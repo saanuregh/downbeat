@@ -100,6 +100,24 @@ mod tests {
     }
 
     #[test]
+    fn a_runs_query_sends_each_filter_it_sets_encoded() {
+        use chrono::TimeZone as _;
+        use downbeat_api::types::{RunStatus, RunsQuery, StartedBy};
+        let query = RunsQuery::new()
+            .job("echo")
+            .status(RunStatus::Failed)
+            .started_by(StartedBy::Person)
+            .from(chrono::Utc.with_ymd_and_hms(2026, 11, 8, 9, 15, 0).unwrap())
+            .input("text", "a&b c=d")
+            .limit(5);
+        assert_eq!(
+            page_path(&["v1", "runs"], query.filters(), "cursor", &query.page),
+            "/v1/runs?job=echo&status=failed&started_by=person&from=2026-11-08T09%3A15%3A00Z&input=text%3Da%26b+c%3Dd&limit=5"
+        );
+        assert_eq!(page_path(&["v1", "runs"], RunsQuery::new().filters(), "cursor", &PageRequest::new()), "/v1/runs");
+    }
+
+    #[test]
     fn an_undecodable_error_body_keeps_its_start() {
         let long = "x".repeat(500);
         assert_eq!(undecoded_message(StatusCode::BAD_GATEWAY, b""), "Bad Gateway");

@@ -159,7 +159,7 @@ fn expect(
 
 /// Our runs in a page, in its order; the scheduler may have started others meanwhile.
 async fn listed(client: &downbeat_client::Client) -> Vec<RunView> {
-    let page = client.runs("limit=200").await.unwrap();
+    let page = client.runs(&downbeat_client::types::RunsQuery::new().limit(200)).await.unwrap();
     page.items.into_iter().filter(|view| (1..=14).any(|n| view.run_id == id(n))).collect()
 }
 

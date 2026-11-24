@@ -131,7 +131,7 @@ async fn a_schedule_that_joins_queued_work_leaves_hidden_rows_that_are_not_deliv
         assert!(!app.finished_dir.join(run_id.to_string()).exists());
     }
 
-    let listed = client.runs("job=ticker").await.unwrap();
+    let listed = client.runs(&downbeat_client::types::RunsQuery::new().job("ticker")).await.unwrap();
     assert!(
         listed.items.iter().all(|run| run.skipped_because != Some(SkippedBecause::Joined)),
         "the runs list hides joined rows"

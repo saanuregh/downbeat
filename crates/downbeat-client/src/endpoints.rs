@@ -5,7 +5,7 @@ use downbeat_api::JobName;
 use downbeat_api::types::{
     AuditEntry, BackfillRequest, BackfillView, CalendarDay, ChainView, Done, JobView, MarkSucceededRequest,
     OverrideRequest, OverrideView, Page, PageRequest, PauseRequest, PauseView, PipelineView, Preview, QueueView,
-    Report, RunView, ScheduleView, StartRequest,
+    Report, RunView, RunsQuery, ScheduleView, StartRequest,
 };
 use serde::Serialize;
 use uuid::Uuid;
@@ -72,9 +72,9 @@ impl Client {
         self.post(&path(&["v1", "chains", &id.to_string(), "cancel"]), None::<&()>, None).await
     }
 
-    /// Runs, newest first; `query` is the filter part of the URL, such as `status=failed&job=x`.
-    pub async fn runs(&self, query: &str) -> Result<Page<RunView>, Error> {
-        self.get(&format!("/v1/runs?{query}")).await
+    /// One page of the runs the query keeps: unfinished runs, newest first, then finished ones.
+    pub async fn runs(&self, query: &RunsQuery) -> Result<Page<RunView>, Error> {
+        self.get(&page_path(&["v1", "runs"], query.filters(), "cursor", &query.page)).await
     }
 
     /// One run by id, with its detail.

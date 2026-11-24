@@ -4,8 +4,8 @@
 mod support;
 
 use chrono::{NaiveDate, Utc};
-use downbeat_client::types::QueuedBecause;
 use downbeat_client::types::{BackfillRequest, MarkSucceededRequest, OverrideRequest, PauseRequest, Preview};
+use downbeat_client::types::{QueuedBecause, RunsQuery};
 use downbeat_client::{Client, Error, PauseKind, Scope};
 use downbeat_e2e::*;
 use serde_json::json;
@@ -376,10 +376,10 @@ async fn a_queued_because_filter_pages_past_the_runs_it_drops() {
     let mut found = Vec::new();
     let mut cursor: Option<String> = None;
     for _ in 0..10 {
-        let query = match &cursor {
-            Some(cursor) => format!("queued_because=scheduled_later&limit=2&cursor={cursor}"),
-            None => "queued_because=scheduled_later&limit=2".to_owned(),
-        };
+        let mut query = RunsQuery::new().queued_because(QueuedBecause::ScheduledLater).limit(2);
+        if let Some(cursor) = &cursor {
+            query = query.cursor(cursor.clone());
+        }
         let page = client.runs(&query).await.unwrap();
         found.extend(page.items.into_iter().map(|run| run.run_id));
         cursor = page.next_cursor;

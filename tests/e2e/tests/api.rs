@@ -3,7 +3,7 @@
 
 mod support;
 
-use downbeat_client::types::{FailedBecause, QueuedBecause, RunStatus, Started};
+use downbeat_client::types::{FailedBecause, QueuedBecause, RunStatus, RunsQuery, Started};
 use std::time::Duration;
 
 use chrono::NaiveDate;
@@ -61,7 +61,7 @@ async fn runs_are_listed_with_their_reasons() {
     let started = client.start("panics", &()).send().await.unwrap();
     finished(&database.pool, started.run_id(), SOON).await;
 
-    let failed = client.runs("status=failed").await.unwrap();
+    let failed = client.runs(&RunsQuery::new().status(RunStatus::Failed)).await.unwrap();
     assert_eq!(failed.items.len(), 1);
     assert_eq!(failed.items[0].failed_because, Some(FailedBecause::Panic));
 

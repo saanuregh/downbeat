@@ -191,13 +191,14 @@ println!("{started:?}"); // Started::New(…), Joined(…) or Repeated(…)
   | --- | --- |
   | Jobs | `jobs()`, `job(name)`, `start(name, &input)`, `start_job(handle, &input)`, `pause(PauseKind::Job, name, &request)`, `resume(PauseKind::Job, name)` |
   | Pipelines and chains | `pipelines()`, `pipeline(name)`, `chain(id)`, `cancel_chain(id)` |
-  | Runs | `runs("status=failed&job=x")`, `run(id)`, `cancel_run(id)`, `retry(id)`, `restart(id)`, `mark_succeeded(id, &request)`, `check_now(id)` |
+  | Runs | `runs(&RunsQuery::new().status(RunStatus::Failed).job("x"))`, `run(id)`, `cancel_run(id)`, `retry(id)`, `restart(id)`, `mark_succeeded(id, &request)`, `check_now(id)` |
   | Schedules and queues | `calendar(date)`, `schedules()`, `queues()`, `pause` and `resume` with `PauseKind::Schedule` or `PauseKind::Queue` |
   | Everything | `everything_paused()`, `pause_everything(&request)`, `resume_everything()` |
   | Overrides and backfills | `overrides(date, &page)`, `add_override(&request)`, `preview_override(&request)`, `remove_override(id)`, `backfills(job, &page)`, `start_backfill(&request)`, `cancel_backfill(id)` |
   | History | `audit(&page)`, `report(days)` |
 
-  `start(…).preview()` previews a start. `audit`, `backfills` and `overrides` return one `Page`
+  `start(…).preview()` previews a start. `RunsQuery` has a setter for each filter `GET /v1/runs`
+  takes, plus `limit` and `cursor`. `audit`, `backfills` and `overrides` return one `Page`
   and take a `PageRequest`: `PageRequest::new()` for the first page, and `.cursor(next)`, with
   the `next_cursor` of the page before, for the next; `overrides` and `backfills` also take an
   optional date or job to keep. `retry` and `restart` answer `Done` with the new run's `run_id`.

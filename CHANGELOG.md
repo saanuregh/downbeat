@@ -38,7 +38,8 @@ major version ([decision 72](docs/decisions.md#72-the-public-api-can-grow-after-
   `ActingClient` and `as_caller()` are gone, `acting_for` returns a `Client`, and the generic
   `get`, `post` and `delete` are private. New methods: `pipeline`, `cancel_chain`, `retry`,
   `restart`, `check_now`, `everything_paused`, `remove_override` and `cancel_backfill`; `cancel`
-  is `cancel_run`. `overrides` and `backfills` take their date or job filter. `Start` owns its
+  is `cancel_run`. `overrides` and `backfills` take their date or job filter, and `runs` takes a typed `RunsQuery`
+  instead of a query string. `Start` owns its
   client, takes every start option, and `send` answers `Started` instead of `StartResponse`.
 - `downbeat_client::Builder::key` sets the one signing key. It used to keep a list "for
   rotation" but only ever signed with the last one; rotation happens in the callers file.

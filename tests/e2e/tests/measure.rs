@@ -141,7 +141,7 @@ async fn a_page_of_a_hundred_queued_runs() {
     for _ in 0..50 {
         let before = statements(&database).await;
         let started = Instant::now();
-        let page = client.runs("limit=100").await.unwrap();
+        let page = client.runs(&downbeat_client::types::RunsQuery::new().limit(100)).await.unwrap();
         samples.push(started.elapsed());
         assert_eq!(page.items.len(), 100);
         if let (Some(before), Some(after)) = (before, statements(&database).await) {
