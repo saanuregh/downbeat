@@ -467,7 +467,7 @@ pub fn definition() -> Definition {
         if dir.join("refuse").exists() {
             return Err(std::io::Error::other("the test refuses this delivery"));
         }
-        std::fs::write(dir.join(finished.run_id.to_string()), finished.status)
+        std::fs::write(dir.join(finished.run_id.to_string()), finished.status.as_str())
     });
     // Each event is written to `event-<id>` in the same directory, holding its name.
     definition.on_event(|delivery: downbeat::EventDelivery| async move {

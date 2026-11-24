@@ -8,6 +8,7 @@ use sqlx::PgPool;
 use crate::events::{Event, EventDelivery, FinishedRun};
 use crate::registry::Registry;
 use crate::store::ending::HistoryRow;
+use downbeat_api::types::{FailedBecause, RunStatus, SkippedBecause, StartedBy};
 
 const BATCH: i64 = 20;
 
@@ -72,11 +73,11 @@ pub(crate) fn finished_run(registry: &Registry, row: HistoryRow) -> FinishedRun 
         run_id: row.run_id,
         job: row.job_name,
         chain_id: row.chain_id,
-        status: row.status,
-        skipped_because: row.skipped_because,
-        failed_because: row.failed_because,
+        status: RunStatus::from(row.status.as_str()),
+        skipped_because: row.skipped_because.as_deref().map(SkippedBecause::from),
+        failed_because: row.failed_because.as_deref().map(FailedBecause::from),
         reason: row.reason,
-        started_by: row.started_by,
+        started_by: StartedBy::from(row.started_by.as_str()),
         actor: row.actor,
         failures: i32::from(row.failures),
         output: row.output,

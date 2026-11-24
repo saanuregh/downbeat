@@ -11,6 +11,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
+use downbeat_api::types::FailedBecause;
+
 use crate::job::{Job, JobData, Shape, decode};
 
 /// How a link's parent must have ended for the child to start.
@@ -125,16 +127,16 @@ tuple_map!(A, B, C, D);
 pub struct Failure {
     pub job: String,
     pub run_id: Uuid,
-    /// The kind of failure, such as `error`, `timeout` or `crash`.
-    pub kind: String,
+    /// How the parent failed: its `failed_because`.
+    pub kind: FailedBecause,
     pub reason: String,
 }
 
 impl Failure {
     /// A failure for testing an `.after_failure(…)` child, with a nil run id, as
     /// [`Run::for_test`](crate::Run::for_test) is a run for testing a job.
-    pub fn for_test(job: impl Into<String>, kind: impl Into<String>, reason: impl Into<String>) -> Self {
-        Failure { job: job.into(), run_id: Uuid::nil(), kind: kind.into(), reason: reason.into() }
+    pub fn for_test(job: impl Into<String>, kind: FailedBecause, reason: impl Into<String>) -> Self {
+        Failure { job: job.into(), run_id: Uuid::nil(), kind, reason: reason.into() }
     }
 }
 

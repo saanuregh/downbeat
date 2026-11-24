@@ -66,6 +66,24 @@ words! {
 }
 
 words! {
+    /// What started a run.
+    StartedBy {
+        /// A schedule's occurrence.
+        Schedule => "schedule",
+        /// A link from a parent run in the same chain.
+        Link => "link",
+        /// A person, through a caller acting for them.
+        Person => "person",
+        /// A program: a caller acting for itself, or `InAppClient`.
+        Program => "program",
+        /// A backfill.
+        Backfill => "backfill",
+        /// Another job, through `run.start`.
+        Job => "job",
+    }
+}
+
+words! {
     /// Why a queued run is not running.
     QueuedBecause {
         NoFreeWorker => "no_free_worker",

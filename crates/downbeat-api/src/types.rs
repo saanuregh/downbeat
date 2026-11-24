@@ -15,7 +15,7 @@ mod codes;
 mod requests;
 
 pub use codes::{
-    BackfillState, CallEnded, ErrorCode, FailedBecause, JobKind, QueuedBecause, RunStatus, SkippedBecause,
+    BackfillState, CallEnded, ErrorCode, FailedBecause, JobKind, QueuedBecause, RunStatus, SkippedBecause, StartedBy,
 };
 pub use requests::{BackfillRequest, MarkSucceededRequest, OverrideRequest, PauseRequest, StartRequest};
 
@@ -96,7 +96,7 @@ pub struct RunView {
     pub failed_because: Option<FailedBecause>,
     /// One plain sentence: what is happening or happened, and why.
     pub reason: String,
-    pub started_by: String,
+    pub started_by: StartedBy,
     pub actor: Option<String>,
     pub schedule: Option<String>,
     pub queue: String,

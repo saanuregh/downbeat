@@ -134,7 +134,7 @@ product do that its own way:
 
 ```rust
 definition.on_finish(|run: FinishedRun| async move {
-    if run.failed() {
+    if run.status == RunStatus::Failed {
         alerts::page(&run.job, &run.reason, run.run_id).await?;
     }
     Ok::<_, anyhow::Error>(())
@@ -152,7 +152,8 @@ definition.redact(|stderr| stderr.replace(&secret_prefix(), "***"));
 - `on_finish` is called for every finished run, except `joined` rows. A run marked as succeeded
   is delivered again. `FinishedRun` carries the run id, job, chain, status, `skipped_because`,
   `failed_because`, reason, who started it, the failure count, the output, the finish time and
-  the log link.
+  the log link. The status, reasons and starter are enums (`RunStatus`, `SkippedBecause`,
+  `FailedBecause`, `StartedBy`), with an `Unknown` variant for a word a newer engine adds.
 - `on_event` is called for each `Event`:
 
   | Event | When |
@@ -187,7 +188,7 @@ callbacks above for anything that must wake someone.
 
 | Signal | Source | Suggested action |
 | --- | --- | --- |
-| A run failed | `on_finish` with `status = "failed"` | Page for important jobs; read the reason. |
+| A run failed | `on_finish` with `status == RunStatus::Failed` | Page for important jobs; read the reason. |
 | A job is overdue | `on_event` `JobOverdue` | Set `expect_success_every` on every job whose absence matters. This catches schedules that stopped, schedule pauses left on, and chains that skip. |
 | Occurrences dropped | `on_event` `OccurrencesDropped` | No scheduler was running; check scheduler deployments. |
 | A schedule cannot fire | `on_event` `ScheduleFailed` | A bug in the schedule's input or day rule. |

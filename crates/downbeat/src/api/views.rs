@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use chrono::{DateTime, Utc};
 use downbeat_api::types::{
     CallView, FailedBecause, PauseView, QueuedBecause, RunDetail, RunStatus, RunSummary, RunView, SkippedBecause,
+    StartedBy,
 };
 use downbeat_api::with_defaults;
 use sqlx::PgPool;
@@ -33,7 +34,7 @@ pub(crate) fn finished(registry: &Registry, row: HistoryRow, detail: Option<RunD
         skipped_because: row.skipped_because.as_deref().map(SkippedBecause::from),
         failed_because: row.failed_because.as_deref().map(FailedBecause::from),
         reason: row.reason,
-        started_by: row.started_by,
+        started_by: StartedBy::from(row.started_by.as_str()),
         actor: row.actor,
         schedule: row.schedule,
         queue: row.queue,
@@ -94,7 +95,7 @@ pub(crate) async fn unfinished(pool: &PgPool, registry: &Registry, rows: Vec<Run
             skipped_because: None,
             failed_because: None,
             reason,
-            started_by: row.started_by,
+            started_by: StartedBy::from(row.started_by.as_str()),
             actor: row.actor,
             schedule: row.schedule,
             queue: row.queue,

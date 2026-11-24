@@ -99,7 +99,7 @@ pub fn definition() -> Definition {
     definition.pipeline("after_close", after_close);
     definition.pipeline("upkeep", upkeep);
     definition.on_finish(|run| async move {
-        if run.failed() {
+        if run.status == RunStatus::Failed {
             eprintln!("[alert] {} failed: {}", run.job, run.reason);
         }
         Ok::<_, std::convert::Infallible>(())

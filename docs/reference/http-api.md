@@ -136,7 +136,8 @@ against an older scheduler as long as it uses only what that scheduler knows.
 
 A word from a closed set is an enum in Rust, written in JSON as the same text: `RunStatus`
 (`status` in `RunView`, `RunSummary`, `StartResponse` and the values of `ChainSummary.statuses`),
-`QueuedBecause`, `SkippedBecause`, `FailedBecause`, `CallEnded` (`CallView.ended`), `JobKind`
+`QueuedBecause`, `SkippedBecause`, `FailedBecause`, `StartedBy` (`RunView.started_by`), `CallEnded`
+(`CallView.ended`), `JobKind`
 (`JobView.kind`), `BackfillState` (`BackfillView.state`) and `ErrorCode` (`ApiError.error`). Each
 has an `Unknown` variant, which a word from a newer scheduler reads as; it is never sent.
 

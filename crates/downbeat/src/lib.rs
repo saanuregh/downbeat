@@ -51,6 +51,7 @@ pub use pipeline::{
 pub use schedule::{Day, Occurrence, Schedule, daily_at, every};
 pub use units::{Bytes, BytesExt, DurationExt};
 
+pub use downbeat_api::types::{FailedBecause, RunStatus, SkippedBecause, StartedBy};
 pub use downbeat_macros::{JobData, command, job};
 
 /// Runs the product: parses the command line (`scheduler`, `worker`, `check`, `run-once`,
@@ -113,9 +114,9 @@ pub fn policy_of(spec: &JobSpec) -> &Policy {
 /// Everything a product's job and pipeline code uses, in one import.
 pub mod prelude {
     pub use crate::{
-        BytesExt, Day, Definition, DoneFor, DoneWithin, DurationExt, Ended, Failure, Job, JobData, JobError, JobResult,
-        MapExt, Occurrence, Outcome, Pipeline, Program, RetryOn, Run, Started, command, daily_at, every, job,
-        not_ready, presets, skip,
+        BytesExt, Day, Definition, DoneFor, DoneWithin, DurationExt, Ended, FailedBecause, Failure, Job, JobData,
+        JobError, JobResult, MapExt, Occurrence, Outcome, Pipeline, Program, RetryOn, Run, RunStatus, Started, command,
+        daily_at, every, job, not_ready, presets, skip,
     };
     pub use chrono::{NaiveDate, Weekday};
 }

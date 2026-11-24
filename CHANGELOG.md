@@ -23,6 +23,11 @@ major version ([decision 72](docs/decisions.md#72-the-public-api-can-grow-after-
   start whose idempotency key was used before, or a `run.start` call an earlier attempt already
   made, answers `Repeated` with that run instead of `New`. `InAppClient` used to report such a
   repeat as `New`.
+- `FinishedRun.status`, `skipped_because`, `failed_because` and `started_by`, `Failure.kind` and
+  `RunView.started_by` are enums (`RunStatus`, `SkippedBecause`, `FailedBecause` and the new
+  `StartedBy`), re-exported from `downbeat`; `RunStatus` and `FailedBecause` are in the prelude.
+  The JSON is unchanged. `FinishedRun::failed()` is gone: compare `status == RunStatus::Failed`.
+  `Failure::for_test` and `FinishedRun::for_test` take the enums.
 - `downbeat_client::Builder::key` sets the one signing key. It used to keep a list "for
   rotation" but only ever signed with the last one; rotation happens in the callers file.
 - `downbeat_client::Error::Connection` holds a `ConnectionError` instead of a `reqwest::Error`;

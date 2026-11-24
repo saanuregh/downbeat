@@ -4,7 +4,7 @@
 
 mod support;
 
-use downbeat_client::types::{QueuedBecause, RunStatus};
+use downbeat_client::types::{QueuedBecause, RunStatus, StartedBy};
 use std::time::Duration;
 
 use downbeat::InAppClient;
@@ -26,7 +26,8 @@ async fn the_api_shows_a_queued_run_as_queued_and_a_running_run_as_running() {
     database.hold("naps").await;
 
     let run = client.start("naps", &Number { n: 4000 }).send().await.unwrap().run_id;
-    assert_eq!(client.run(run).await.unwrap().status, RunStatus::Queued);
+    let queued = client.run(run).await.unwrap();
+    assert_eq!((queued.status, queued.started_by), (RunStatus::Queued, StartedBy::Program));
 
     database.release().await;
     eventually(

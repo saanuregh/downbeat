@@ -20,13 +20,13 @@ use serde_json::Value;
 
 pub use data::{FieldShape, JobData, Shape, without_fields};
 pub(crate) use data::{decode_strict, identity_hash};
+pub use downbeat_api::types::Started;
 pub(crate) use outcome::Stop;
 pub use outcome::{JobError, JobResult, Outcome, not_ready, skip};
 pub use policy::{Backoff, Policy, RetryOn, RetryOnSet, Turn, presets};
 pub(crate) use program::env_names;
 pub use program::{EXIT_NOT_READY, Program, ProgramSpec};
 pub(crate) use run::{MAX_PROGRAM_BYTES, RunLink, StartRequest, decode};
-pub use downbeat_api::types::Started;
 pub use run::{MAX_VALUE_BYTES, Run, Start};
 
 use crate::dependencies::{Dependencies, Dependency};
