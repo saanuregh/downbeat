@@ -7,6 +7,8 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
+# Shipped as a release binary, with its screens built in, not through crates.io (decision 78).
+publish = false
 
 [[bin]]
 name = "downbeat-console"

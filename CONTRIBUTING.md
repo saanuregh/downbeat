@@ -132,6 +132,16 @@ The console's schema is simpler: a list of `(version, sql)` in
 `crates/downbeat-console/migrations/`. There is no `breaking` flag: a console refuses to start
 against any newer schema.
 
+## Releasing
+
+1. Give the changelog's section for the version its date, and set the workspace's `version` in
+   `Cargo.toml`.
+2. Publish the library crates to crates.io in dependency order: `downbeat-api`,
+   `downbeat-macros`, `downbeat`, `downbeat-client`.
+3. Push a tag `v<version>`. The [release workflow](.github/workflows/release.yml) builds the
+   console for Linux on x86_64 and aarch64, with its screens, and attaches it to a GitHub release
+   whose notes are the changelog's section. `downbeat-console` is never published to crates.io.
+
 ## Pull requests
 
 - Keep a pull request to one change. Describe what changes for users, and what else it could

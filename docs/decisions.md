@@ -675,3 +675,21 @@ job or changing its input still compiled, and the service got a 404 or a 422 at 
   a method returns is `Error::Incomplete`.
 - Rejected: a typed answer for every action, which would add types that carry nothing but the
   message.
+
+## 78. The console ships as a release binary
+
+The console compiles its screens into the binary from `web/dist/`, which Bun builds and git
+ignores. A crate published to crates.io packages only tracked files, so `cargo install
+downbeat-console` would build a console without screens: its API works, but its pages say the
+screens were not built.
+
+- **A GitHub release binary.** Pushing a `v*` tag runs `.github/workflows/release.yml`: it builds
+  the screens and the console on Ubuntu 22.04 for `x86_64-unknown-linux-gnu` and
+  `aarch64-unknown-linux-gnu`, packs each with its README and the license into a `.tar.gz` with a
+  `.sha256` beside it, and attaches them to a release whose notes are the changelog's section for
+  the version. The older runner keeps the glibc requirement at 2.35.
+- **Not on crates.io.** `downbeat-console` is `publish = false`, so it cannot be published without
+  its screens by mistake. The libraries are still published there.
+- Rejected: including `web/dist/` in the crate, which needs a Bun build before every `cargo
+  publish` and puts generated files in the package; and static musl builds, which the console's
+  users have not needed while it runs where the schedulers run.

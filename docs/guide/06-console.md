@@ -30,10 +30,27 @@ one stand-in person who administers everything. It listens on `127.0.0.1:7401` a
 `--local` unless they listen on a loopback address, so the development key is worthless anywhere
 else.
 
-## Build it
+## Get it
 
-The screens are a React app built with Bun. Their built files are compiled into the binary, so
-there is one file to deploy:
+Each release attaches the console to the repository's
+[GitHub releases](https://github.com/downbeat-rs/downbeat/releases), for Linux on x86_64 and
+aarch64, with the screens built in. It is not on crates.io, because a crate would come without
+them.
+
+```sh
+version=v0.1.0 target=x86_64-unknown-linux-gnu
+base=https://github.com/downbeat-rs/downbeat/releases/download/$version
+curl -LO "$base/downbeat-console-$version-$target.tar.gz"
+curl -LO "$base/downbeat-console-$version-$target.tar.gz.sha256"
+sha256sum -c "downbeat-console-$version-$target.tar.gz.sha256"
+tar -xzf "downbeat-console-$version-$target.tar.gz"
+```
+
+The archive holds the `downbeat-console` binary, its README and the license. It needs glibc 2.35
+or newer (Ubuntu 22.04, Debian 12 and later).
+
+To build it yourself instead: the screens are a React app built with Bun, and their built files
+are compiled into the binary, so there is still one file to deploy:
 
 ```sh
 cd crates/downbeat-console/web && bun install --frozen-lockfile && bun run build && cd -

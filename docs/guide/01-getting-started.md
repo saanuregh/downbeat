@@ -119,9 +119,9 @@ cargo run -- scheduler worker --queues default=4 --local
   to try things out.
 - On start, each role creates or migrates the `downbeat` schema.
 
-To see the runs, start the console in local mode next to it. Build the `downbeat-console`
-binary from this repository (`cargo build --release -p downbeat-console`, after building its
-screens; see [the console](06-console.md)). It needs a database for its own tables, which may be
+To see the runs, start the console in local mode next to it. Download the `downbeat-console`
+binary from the repository's releases, or build it from a checkout (see
+[getting the console](06-console.md#get-it)). It needs a database for its own tables, which may be
 the same one:
 
 ```sh

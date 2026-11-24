@@ -158,6 +158,9 @@ major version ([decision 72](docs/decisions.md#72-the-public-api-can-grow-after-
 - Screens built with Bun and embedded in the binary.
 - A Report screen: each job's last 7, 14 or 30 days, and yesterday's failed runs.
 - `--local` mode and `keygen`.
+- Release binaries for Linux on x86_64 and aarch64, with the screens built in, on each GitHub
+  release; the console is not published to crates.io
+  ([decision 78](docs/decisions.md#78-the-console-ships-as-a-release-binary)).
 
 ### Project
 
