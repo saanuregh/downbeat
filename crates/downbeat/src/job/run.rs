@@ -11,7 +11,7 @@ use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use super::{Job, JobData, JobError, JobResult};
+use super::{Job, JobData, JobError, JobResult, Started};
 
 /// The run a job function is doing.
 ///
@@ -64,26 +64,6 @@ pub(crate) struct StartRequest {
     pub(crate) input: Value,
     pub(crate) priority: Option<i16>,
     pub(crate) even_if_queued: bool,
-}
-
-/// What starting a job did.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize)]
-#[serde(tag = "result", content = "run_id", rename_all = "snake_case")]
-#[non_exhaustive]
-pub enum Started {
-    /// A new run was created.
-    New(Uuid),
-    /// The same work was already queued; this is its run.
-    Joined(Uuid),
-}
-
-impl Started {
-    /// The run's id, whether it is new or the one the start joined.
-    pub fn run_id(self) -> Uuid {
-        match self {
-            Started::New(id) | Started::Joined(id) => id,
-        }
-    }
 }
 
 /// The largest input, output or checkpoint the engine stores, in bytes.

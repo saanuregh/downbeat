@@ -539,10 +539,7 @@ async fn start_from_job(context: &WorkerContext, run: &RunRow, start: ChildStart
         actor: Some(format!("run {}", reasons::short(run.run_id))),
         idempotency: Some((format!("run:{}", run.run_id), start.position.to_string())),
     };
-    starting::start(&context.pool, &context.registry, request)
-        .await
-        .map(|result| result.started)
-        .map_err(|error| error.to_string())
+    starting::start(&context.pool, &context.registry, request).await.map_err(|error| error.to_string())
 }
 
 /// `<host>-<process id>-<4 hex digits>`; `health` reads the host back out of it.

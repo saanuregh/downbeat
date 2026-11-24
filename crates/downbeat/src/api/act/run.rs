@@ -176,7 +176,7 @@ pub(crate) async fn restart(
         StartError::Database(error) => Failure::from(error),
         other => Failure::unprocessable(other.to_string()),
     })?;
-    done("Restarted from here in a new chain.", Some(result.started.run_id()), None)
+    done("Restarted from here in a new chain.", Some(result.run_id()), None)
 }
 
 /// `POST /runs/{id}/mark-succeeded`: after fixing data by hand, record a failed run as succeeded.

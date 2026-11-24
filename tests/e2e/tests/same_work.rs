@@ -34,7 +34,8 @@ async fn an_idempotency_key_returns_the_first_run() {
     let first = client.start(echo, Text { text: "a".into() }).idempotency_key("order-1").await.unwrap();
     let again =
         client.start(echo, Text { text: "a".into() }).idempotency_key("order-1").even_if_queued().await.unwrap();
-    assert_eq!(first.run_id(), again.run_id());
+    assert!(matches!(first, Started::New(_)), "{first:?}");
+    assert_eq!(again, Started::Repeated(first.run_id()), "a repeat says it is one");
 }
 
 #[tokio::test]

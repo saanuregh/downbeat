@@ -71,21 +71,17 @@ pub(crate) async fn start(
         actor: Some(caller.audit_name()),
         idempotency: key.map(|key| (format!("{}/{}", caller.name, caller.actor), key)),
     };
-    let result = starting::start(&state.pool, &state.registry, request).await.map_err(|error| match error {
+    let started = starting::start(&state.pool, &state.registry, request).await.map_err(|error| match error {
         StartError::Database(error) => Failure::from(error),
         other => Failure::unprocessable(other.to_string()),
     })?;
-    let (status, joined) = match result.started {
-        Started::New(_) if !result.repeated => (StatusCode::CREATED, false),
-        Started::New(_) => (StatusCode::OK, false),
-        Started::Joined(_) => (StatusCode::OK, true),
+    let (status, joined, repeated) = match started {
+        Started::Joined(_) => (StatusCode::OK, true, false),
+        Started::Repeated(_) => (StatusCode::OK, false, true),
+        _ => (StatusCode::CREATED, false, false),
     };
-    let response = with_defaults!(StartResponse {
-        run_id: result.started.run_id(),
-        status: RunStatus::Queued,
-        joined,
-        repeated: result.repeated,
-    });
+    let response =
+        with_defaults!(StartResponse { run_id: started.run_id(), status: RunStatus::Queued, joined, repeated });
     Ok((status, Json(response)).into_response())
 }
 

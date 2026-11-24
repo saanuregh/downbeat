@@ -553,7 +553,8 @@ Modules: `api/mod.rs`, `api/auth.rs`, `api/act/`, `api/read/`, `downbeat-api/src
 16. With an `Idempotency-Key` header, the key must be claimed for `(<caller>/<actor>, job, key)`
     in the same transaction as the run. A repeated key must return the first run with
     `repeated: true` and HTTP 200, creating nothing. A new run answers 201; a joined run 200 with
-    `joined: true`.
+    `joined: true`. In Rust, every way of starting answers one `Started`: `New`, `Joined`, or
+    `Repeated` for a repeated key or a `run.start` call an earlier attempt already made.
 17. Every changing endpoint must accept `?preview=true`, which must change nothing, after the
     same scope and input checks, and answer `Preview { effects, false_conditions }`.
     `false_conditions` is filled only for a start with `ignore_conditions`.

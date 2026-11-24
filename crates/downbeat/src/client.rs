@@ -125,7 +125,7 @@ impl<'a> IntoFuture for InAppStart<'a> {
                 idempotency: self.key.map(|key| (actor.clone(), key)),
                 actor: Some(actor),
             };
-            Ok(starting::start(&self.client.pool, &self.client.registry, request).await?.started)
+            Ok(starting::start(&self.client.pool, &self.client.registry, request).await?)
         })
     }
 }

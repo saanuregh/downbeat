@@ -26,7 +26,8 @@ pub use policy::{Backoff, Policy, RetryOn, RetryOnSet, Turn, presets};
 pub(crate) use program::env_names;
 pub use program::{EXIT_NOT_READY, Program, ProgramSpec};
 pub(crate) use run::{MAX_PROGRAM_BYTES, RunLink, StartRequest, decode};
-pub use run::{MAX_VALUE_BYTES, Run, Start, Started};
+pub use downbeat_api::types::Started;
+pub use run::{MAX_VALUE_BYTES, Run, Start};
 
 use crate::dependencies::{Dependencies, Dependency};
 

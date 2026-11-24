@@ -206,6 +206,7 @@ let started = jobs
 match started {
     Started::New(run_id) => println!("started {run_id}"),
     Started::Joined(run_id) => println!("already queued as {run_id}"),
+    Started::Repeated(run_id) => println!("asked for before, as {run_id}"),
     _ => println!("started {}", started.run_id()),
 }
 ```
@@ -224,7 +225,8 @@ problems (`Definition`), a database it cannot reach (`Database`), a newer breaki
 
 A start with an idempotency key (the `Idempotency-Key` header, or `.idempotency_key(…)`) stores
 the key beside the run it produced, in the same transaction. Repeating the request returns that
-run with `repeated: true` and creates nothing, even if the run has finished since.
+run with `repeated: true` (in Rust, `Started::Repeated`) and creates nothing, even if the run has
+finished since.
 
 - Keys are separate per caller and actor, and per job. Through the API the key's owner is
   `<caller>/<actor>`; through `InAppClient` it is the actor.

@@ -80,14 +80,6 @@ impl StartOptions {
     }
 }
 
-/// What starting did.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct StartResult {
-    pub(crate) started: Started,
-    /// The idempotency key had been used before; this is the run it produced then.
-    pub(crate) repeated: bool,
-}
-
 /// Why a start request was refused.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum StartError {
@@ -108,7 +100,7 @@ pub(crate) fn turn_key(job: &str, policy: &Policy, input_hash: &str, turn_value:
     }
 }
 
-pub(crate) async fn start(pool: &PgPool, registry: &Registry, request: StartJob) -> Result<StartResult, StartError> {
+pub(crate) async fn start(pool: &PgPool, registry: &Registry, request: StartJob) -> Result<Started, StartError> {
     let job = registry.job(&request.job).ok_or_else(|| StartError::UnknownJob(request.job.clone()))?;
     if request.options.dry_run && !job.spec.policy.supports_dry_run {
         return Err(StartError::NoDryRun(request.job));
@@ -137,7 +129,7 @@ pub(crate) async fn start(pool: &PgPool, registry: &Registry, request: StartJob)
             .bind(key)
             .fetch_one(&mut *transaction)
             .await?;
-            return Ok(StartResult { started: Started::New(earlier), repeated: true });
+            return Ok(Started::Repeated(earlier));
         }
     }
     let policy = &job.spec.policy;
@@ -187,11 +179,10 @@ pub(crate) async fn start(pool: &PgPool, registry: &Registry, request: StartJob)
         .await?;
     }
     transaction.commit().await?;
-    let started = match created {
+    Ok(match created {
         Created::New { run_id, .. } => Started::New(run_id),
         Created::Joined { run_id, .. } => Started::Joined(run_id),
-    };
-    Ok(StartResult { started, repeated: false })
+    })
 }
 
 #[cfg(test)]

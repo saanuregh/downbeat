@@ -19,6 +19,10 @@ major version ([decision 72](docs/decisions.md#72-the-public-api-can-grow-after-
   others), are `#[non_exhaustive]`: a match needs a `_` arm, and a request is built with
   `new(…)` and setters, such as `PauseRequest::new(note).until_resumed()`. A product's tests build a
   `Failure` or a `FinishedRun` with `Failure::for_test` and `FinishedRun::for_test`.
+- `Started` lives in `downbeat-api` (still `downbeat::Started`) and has a `Repeated` variant: a
+  start whose idempotency key was used before, or a `run.start` call an earlier attempt already
+  made, answers `Repeated` with that run instead of `New`. `InAppClient` used to report such a
+  repeat as `New`.
 - `downbeat_client::Error::Connection` holds a `ConnectionError` instead of a `reqwest::Error`;
   the `reqwest::Error` is its `source()`.
 - `downbeat::Error::Database` holds a `DatabaseError` instead of a `sqlx::Error`; the

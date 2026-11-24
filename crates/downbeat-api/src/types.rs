@@ -371,6 +371,42 @@ pub struct StartResponse {
     pub repeated: bool,
 }
 
+/// What starting a job did, however it was started: by a job, by code in the product, or through
+/// the control API.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "result", content = "run_id", rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum Started {
+    /// A new run was created.
+    New(Uuid),
+    /// The same work was already queued; this is its run.
+    Joined(Uuid),
+    /// The request was made before, with the same idempotency key, or, from `run.start`, by an
+    /// earlier attempt of the same run; this is the run it produced then.
+    Repeated(Uuid),
+}
+
+impl Started {
+    /// The run's id, whether it is new, joined or repeated.
+    pub fn run_id(self) -> Uuid {
+        match self {
+            Started::New(id) | Started::Joined(id) | Started::Repeated(id) => id,
+        }
+    }
+}
+
+impl From<&StartResponse> for Started {
+    fn from(response: &StartResponse) -> Self {
+        if response.repeated {
+            Started::Repeated(response.run_id)
+        } else if response.joined {
+            Started::Joined(response.run_id)
+        } else {
+            Started::New(response.run_id)
+        }
+    }
+}
+
 /// What an action would do, from `?preview=true`. Nothing is changed.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
