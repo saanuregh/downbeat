@@ -159,7 +159,8 @@ println!("{} joined={} repeated={}", started.run_id, started.joined, started.rep
 - **Retries are safe.** `send` gives every start an idempotency key (yours, or a generated one)
   and retries with the same key after a connection error, a timeout, a 429, 502, 503 or 504, up to
   four tries. A refused request (401, 403, 422) or a 500 is not retried.
-- **Keys rotate by overlap.** Add several keys with `.key(…)`; the last one added signs.
+- **Keys rotate by overlap.** List the new public key beside the old one in the callers file,
+  switch the client to the new private key, then remove the old public key.
 - **Other builder options**: `.scope(Scope::Administer)` (default `operate`),
   `.certificate_authority(pem)?` to trust your own CA, `.timeout(duration)` (default 30 seconds),
   and `.local()` for a scheduler started with `--local`.

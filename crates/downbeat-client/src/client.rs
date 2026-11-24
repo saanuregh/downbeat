@@ -25,7 +25,7 @@ pub struct Builder {
     base: String,
     caller: Option<String>,
     audience: Option<String>,
-    keys: Vec<PrivateKey>,
+    key: Option<PrivateKey>,
     ca: Option<reqwest::Certificate>,
     scope: Scope,
     jobs: Option<Vec<String>>,
@@ -47,11 +47,11 @@ impl Builder {
         self
     }
 
-    /// A private key to sign with. Several may be added; the newest signs, so a key is rotated by
-    /// adding the new one before the scheduler stops trusting the old.
+    /// The private key to sign with. To rotate it, list the new public key beside the old one in
+    /// the scheduler's callers file, switch this client to the new key, then remove the old one.
     #[must_use]
     pub fn key(mut self, key: PrivateKey) -> Self {
-        self.keys.push(key);
+        self.key = Some(key);
         self
     }
 
@@ -107,7 +107,7 @@ impl Builder {
     pub fn local(mut self) -> Self {
         self.caller = Some("local".to_owned());
         self.audience = Some(DEVELOPMENT_AUDIENCE.to_owned());
-        self.keys = vec![development_key()];
+        self.key = Some(development_key());
         self.scope = Scope::Administer;
         self
     }
@@ -125,9 +125,7 @@ impl Builder {
         let audience =
             self.audience.ok_or_else(|| Error::Setup("name the scheduler's audience with .audience(…)".into()))?;
         let key = self
-            .keys
-            .last()
-            .cloned()
+            .key
             .ok_or_else(|| Error::Setup("add a key with .key(…), .key_from_file(…) or .key_from_env(…)".into()))?;
         let mut http = reqwest::Client::builder()
             .timeout(self.timeout)
@@ -173,7 +171,7 @@ impl Client {
             base: base_url.trim_end_matches('/').to_owned(),
             caller: None,
             audience: None,
-            keys: Vec::new(),
+            key: None,
             ca: None,
             scope: Scope::Operate,
             jobs: None,

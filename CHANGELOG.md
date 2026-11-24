@@ -23,6 +23,8 @@ major version ([decision 72](docs/decisions.md#72-the-public-api-can-grow-after-
   start whose idempotency key was used before, or a `run.start` call an earlier attempt already
   made, answers `Repeated` with that run instead of `New`. `InAppClient` used to report such a
   repeat as `New`.
+- `downbeat_client::Builder::key` sets the one signing key. It used to keep a list "for
+  rotation" but only ever signed with the last one; rotation happens in the callers file.
 - `downbeat_client::Error::Connection` holds a `ConnectionError` instead of a `reqwest::Error`;
   the `reqwest::Error` is its `source()`.
 - `downbeat::Error::Database` holds a `DatabaseError` instead of a `sqlx::Error`; the
