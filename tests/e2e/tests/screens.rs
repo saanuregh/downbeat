@@ -51,7 +51,7 @@ async fn every_screen_renders_its_data_without_an_error() {
 
     // Something to show: a chain of echo and its children.
     let started = client.start("echo", &Text { text: "on screen".into() }).send().await.unwrap();
-    let run = finished(&database.pool, started.run_id, SOON).await;
+    let run = finished(&database.pool, started.run_id(), SOON).await;
     finished_job(&database.pool, "both", SOON).await;
 
     let screens: [(String, &[&str]); 14] = [

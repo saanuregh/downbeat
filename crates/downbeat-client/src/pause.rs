@@ -1,7 +1,7 @@
 //! What one pause holds.
 
-/// What [`ActingClient::pause`](crate::ActingClient::pause) and
-/// [`ActingClient::resume`](crate::ActingClient::resume) act on, by name.
+/// What [`Client::pause`](crate::Client::pause) and
+/// [`Client::resume`](crate::Client::resume) act on, by name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum PauseKind {

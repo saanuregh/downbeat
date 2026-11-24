@@ -5,7 +5,6 @@
 mod support;
 
 use downbeat::InAppClient;
-use downbeat_client::types::Done;
 use downbeat_e2e::runtime_rules::*;
 use downbeat_e2e::*;
 use support::{App, Database, SOON, eventually, finished, with_api};
@@ -76,7 +75,7 @@ async fn check_now_makes_a_run_backing_off_due_at_once() {
     let database = Database::fresh().await;
     let (_app, client) = with_api(&database).await;
 
-    let run = client.start("fails_then_waits_a_minute", &()).send().await.unwrap().run_id;
+    let run = client.start("fails_then_waits_a_minute", &()).send().await.unwrap().run_id();
     eventually(
         &database.pool,
         &format!(
@@ -87,7 +86,7 @@ async fn check_now_makes_a_run_backing_off_due_at_once() {
     .await;
 
     // Its backoff is a minute, so only "check now" calls it again this soon.
-    let _: Done = client.as_caller().post(&format!("/v1/runs/{run}/check-now"), None::<&()>, None).await.unwrap();
+    client.check_now(run).await.unwrap();
     let done = finished(&database.pool, run, SOON).await;
     assert_eq!(done.status, "failed", "{}", done.reason);
     assert_eq!(done.starts, 2, "the second attempt ran at once");

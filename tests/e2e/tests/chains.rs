@@ -2,7 +2,7 @@
 
 mod support;
 
-use downbeat_client::types::{Done, PauseRequest, StartRequest, StartResponse};
+use downbeat_client::types::{PauseRequest, StartRequest, StartResponse};
 use downbeat_client::{Client, Error, PauseKind};
 use downbeat_e2e::*;
 use serde_json::json;
@@ -11,7 +11,7 @@ use support::{Database, SOON, Signer, finished, finished_job, with_api, with_api
 /// Pauses a job until it is resumed, so the runs started after stay queued.
 async fn hold(client: &Client, job: &str) {
     let pause = PauseRequest::new("held by the test").until_resumed();
-    client.as_caller().pause(PauseKind::Job, job, &pause).await.unwrap();
+    client.pause(PauseKind::Job, job, &pause).await.unwrap();
 }
 
 #[tokio::test]
@@ -21,8 +21,8 @@ async fn cancelling_a_queued_run_ends_it_as_cancelled() {
     hold(&client, "echo").await;
     let started = client.start("echo", &Text { text: "never".into() }).send().await.unwrap();
 
-    client.cancel(started.run_id).await.unwrap();
-    let done = finished(&database.pool, started.run_id, SOON).await;
+    client.cancel_run(started.run_id()).await.unwrap();
+    let done = finished(&database.pool, started.run_id(), SOON).await;
     assert_eq!(done.status, "cancelled");
     assert_eq!(done.starts, 0, "a queued run is never claimed");
 }
@@ -33,12 +33,11 @@ async fn a_chain_is_cancelled_once() {
     let (_app, client) = with_api(&database).await;
     hold(&client, "echo").await;
     let started = client.start("echo", &Text { text: "held".into() }).send().await.unwrap();
-    let chain = client.run(started.run_id).await.unwrap().chain_id;
-    let path = format!("/v1/chains/{chain}/cancel");
+    let chain = client.run(started.run_id()).await.unwrap().chain_id;
 
-    let _: Done = client.as_caller().post(&path, None::<&()>, None).await.unwrap();
-    assert_eq!(finished(&database.pool, started.run_id, SOON).await.status, "cancelled");
-    let again = client.as_caller().post::<(), Done>(&path, None, None).await.unwrap_err();
+    client.cancel_chain(chain).await.unwrap();
+    assert_eq!(finished(&database.pool, started.run_id(), SOON).await.status, "cancelled");
+    let again = client.cancel_chain(chain).await.unwrap_err();
     assert!(matches!(again, Error::Api { status: 409, .. }), "{again}");
 }
 
@@ -46,14 +45,14 @@ async fn a_chain_is_cancelled_once() {
 async fn a_failed_run_in_a_cancelled_chain_cannot_be_retried() {
     let database = Database::fresh().await;
     let (_app, client) = with_api(&database).await;
-    let admin = client.as_caller();
+    let admin = &client;
     let failed = client.start("panics", &()).send().await.unwrap();
-    let failed = finished(&database.pool, failed.run_id, SOON).await;
+    let failed = finished(&database.pool, failed.run_id(), SOON).await;
     assert_eq!(failed.status, "failed");
     finished_job(&database.pool, "on_failure", SOON).await;
 
-    let _: Done = admin.post(&format!("/v1/chains/{}/cancel", failed.chain_id), None::<&()>, None).await.unwrap();
-    let retry = admin.post::<(), Done>(&format!("/v1/runs/{}/retry", failed.run_id), None, None).await.unwrap_err();
+    admin.cancel_chain(failed.chain_id).await.unwrap();
+    let retry = admin.retry(failed.run_id).await.unwrap_err();
     assert!(matches!(retry, Error::Api { status: 409, .. }), "{retry}");
 }
 
@@ -99,7 +98,7 @@ async fn a_linked_run_cancelled_before_it_ran_is_retried_with_its_parents_output
     let (_app, client) = with_api(&database).await;
     hold(&client, "shout").await;
     let parent = client.start("echo", &Text { text: "quiet".into() }).send().await.unwrap();
-    finished(&database.pool, parent.run_id, SOON).await;
+    finished(&database.pool, parent.run_id(), SOON).await;
     let queued: uuid::Uuid = loop {
         let found: Option<uuid::Uuid> = sqlx::query_scalar("SELECT run_id FROM downbeat.run WHERE job_name = 'shout'")
             .fetch_optional(&database.pool)
@@ -110,11 +109,11 @@ async fn a_linked_run_cancelled_before_it_ran_is_retried_with_its_parents_output
         }
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     };
-    client.cancel(queued).await.unwrap();
+    client.cancel_run(queued).await.unwrap();
     assert_eq!(finished(&database.pool, queued, SOON).await.status, "cancelled");
 
-    let _: Done = client.as_caller().post(&format!("/v1/runs/{queued}/retry"), None::<&()>, None).await.unwrap();
-    client.as_caller().resume(PauseKind::Job, "shout").await.unwrap();
+    client.retry(queued).await.unwrap();
+    client.resume(PauseKind::Job, "shout").await.unwrap();
     let succeeded =
         "SELECT EXISTS (SELECT 1 FROM downbeat.run_history WHERE job_name = 'shout' AND status = 'succeeded')";
     support::eventually(&database.pool, succeeded, SOON).await;
@@ -149,9 +148,9 @@ async fn an_after_any_child_follows_its_parent_however_it_ended() {
     };
 
     let succeeded = client.start("empty", &Text { text: "words".into() }).send().await.unwrap();
-    assert_eq!(told(succeeded.run_id).await, json!({ "text": "succeeded with words" }));
+    assert_eq!(told(succeeded.run_id()).await, json!({ "text": "succeeded with words" }));
     let skipped = client.start("empty", &Text { text: String::new() }).send().await.unwrap();
-    assert_eq!(told(skipped.run_id).await, json!({ "text": "skipped: Skipped: there is nothing to do." }));
+    assert_eq!(told(skipped.run_id()).await, json!({ "text": "skipped: Skipped: there is nothing to do." }));
 }
 
 #[tokio::test]
@@ -160,10 +159,10 @@ async fn a_cancelled_chain_starts_nothing_more() {
     let (_app, client) = with_api(&database).await;
     hold(&client, "empty").await;
     let started = client.start("empty", &Text { text: "held".into() }).send().await.unwrap();
-    let chain = client.run(started.run_id).await.unwrap().chain_id;
+    let chain = client.run(started.run_id()).await.unwrap().chain_id;
 
-    let _: Done = client.as_caller().post(&format!("/v1/chains/{chain}/cancel"), None::<&()>, None).await.unwrap();
-    assert_eq!(finished(&database.pool, started.run_id, SOON).await.status, "cancelled");
+    client.cancel_chain(chain).await.unwrap();
+    assert_eq!(finished(&database.pool, started.run_id(), SOON).await.status, "cancelled");
     let children: i64 = sqlx::query_scalar(
         "SELECT (SELECT count(*) FROM downbeat.run WHERE chain_id = $1)
               + (SELECT count(*) FROM downbeat.run_history WHERE chain_id = $1 AND job_name <> 'empty')",
@@ -184,7 +183,7 @@ async fn a_run_that_would_go_back_to_the_queue_with_a_cancel_pending_ends_cancel
         client.start("not_ready_when_told", &Text { text: signal.display().to_string() }).send().await.unwrap();
     let running = format!(
         "SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE run_id = '{}' AND function_started_at IS NOT NULL)",
-        started.run_id
+        started.run_id()
     );
     support::eventually(&database.pool, &running, SOON).await;
 
@@ -192,7 +191,7 @@ async fn a_run_that_would_go_back_to_the_queue_with_a_cancel_pending_ends_cancel
     // the re-queue before any heartbeat can see the cancel.
     let mut holder = database.pool.begin().await.unwrap();
     sqlx::query("UPDATE downbeat.run SET cancel_requested_by = 'asha' WHERE run_id = $1")
-        .bind(started.run_id)
+        .bind(started.run_id())
         .execute(&mut *holder)
         .await
         .unwrap();
@@ -205,13 +204,13 @@ async fn a_run_that_would_go_back_to_the_queue_with_a_cancel_pending_ends_cancel
     holder.commit().await.unwrap();
     let _ = std::fs::remove_file(&signal);
 
-    let done = finished(&database.pool, started.run_id, SOON).await;
+    let done = finished(&database.pool, started.run_id(), SOON).await;
     assert_eq!(done.status, "cancelled", "{}", done.reason);
     assert_eq!(done.reason, "Cancelled by asha.");
     let last_call: Option<String> = sqlx::query_scalar(
         "SELECT call_log -> (jsonb_array_length(call_log) - 1) ->> 'ended' FROM downbeat.run_history WHERE run_id = $1",
     )
-    .bind(started.run_id)
+    .bind(started.run_id())
     .fetch_one(&database.pool)
     .await
     .unwrap();
@@ -224,12 +223,12 @@ async fn an_after_any_child_follows_a_cancelled_parent_too() {
     let (_app, client) = with_api(&database).await;
     hold(&client, "empty").await;
     let started = client.start("empty", &Text { text: "held".into() }).send().await.unwrap();
-    client.cancel(started.run_id).await.unwrap();
+    client.cancel_run(started.run_id()).await.unwrap();
 
     let told = format!(
         "SELECT EXISTS (SELECT 1 FROM downbeat.run_history WHERE job_name = 'tells_how_empty_ended'
           AND '{}' = ANY(parents) AND status = 'succeeded')",
-        started.run_id
+        started.run_id()
     );
     support::eventually(&database.pool, &told, SOON).await;
     let output: serde_json::Value =
@@ -244,15 +243,14 @@ async fn an_after_any_child_follows_a_cancelled_parent_too() {
 async fn a_run_started_without_children_starts_none_when_it_ends() {
     let database = Database::fresh().await;
     let (_app, client) = with_api(&database).await;
-    let alone = StartRequest::new(json!({ "text": "alone" })).without_children();
-    let alone: StartResponse = client.as_caller().post("/v1/jobs/echo/runs", Some(&alone), None).await.unwrap();
-    assert_eq!(finished(&database.pool, alone.run_id, SOON).await.status, "succeeded");
+    let alone = client.start("echo", &json!({ "text": "alone" })).without_children().send().await.unwrap().run_id();
+    assert_eq!(finished(&database.pool, alone, SOON).await.status, "succeeded");
     tokio::time::sleep(std::time::Duration::from_secs(1)).await;
     let followers: i64 = sqlx::query_scalar(
         "SELECT (SELECT count(*) FROM downbeat.run WHERE $1 = ANY(parents))
               + (SELECT count(*) FROM downbeat.run_history WHERE $1 = ANY(parents))",
     )
-    .bind(alone.run_id)
+    .bind(alone)
     .fetch_one(&database.pool)
     .await
     .unwrap();
@@ -264,10 +262,9 @@ async fn restarting_a_run_starts_a_new_chain_with_the_same_input() {
     let database = Database::fresh().await;
     let (_app, client) = with_api(&database).await;
     let first = client.start("echo", &Text { text: "again".into() }).send().await.unwrap();
-    let first = finished(&database.pool, first.run_id, SOON).await;
+    let first = finished(&database.pool, first.run_id(), SOON).await;
 
-    let restarted: Done =
-        client.as_caller().post(&format!("/v1/runs/{}/restart", first.run_id), None::<&()>, None).await.unwrap();
+    let restarted = client.restart(first.run_id).await.unwrap();
     let new_run = restarted.run_id.expect("a restart names the run it started");
     let second = finished(&database.pool, new_run, SOON).await;
     assert_eq!(second.status, "succeeded");

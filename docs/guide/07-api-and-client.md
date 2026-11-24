@@ -160,7 +160,7 @@ let started = scheduler
     .idempotency_key("report-2026-11-20")
     .send()
     .await?;
-println!("{} joined={} repeated={}", started.run_id, started.joined, started.repeated);
+println!("{started:?}"); // Started::New(…), Joined(…) or Repeated(…)
 ```
 
 - **Typed starts.** A product declares the jobs its services may start, with their input types, in
@@ -185,16 +185,22 @@ println!("{} joined={} repeated={}", started.run_id, started.joined, started.rep
 - **Other builder options**: `.scope(Scope::Administer)` (default `operate`),
   `.certificate_authority(pem)?` to trust your own CA, `.timeout(duration)` (default 30 seconds),
   and `.local()` for a scheduler started with `--local`.
-- **Other calls**: `jobs()`, `job(name)`, `run(id)`, `runs("status=failed&job=x")`, `chain(id)`,
-  `pipelines()`, `calendar(date)`, `cancel(run_id)`, and `start(…).preview()`.
-  `as_caller()` returns an `ActingClient` with `pause` and `resume` (of a `PauseKind::Job`,
-  `Queue` or `Schedule`, by name), `pause_everything`,
-  `resume_everything`, `mark_succeeded`,
-  `add_override`, `preview_override`, `overrides`, `start_backfill`, `backfills`, `schedules`,
-  `queues`, `audit`, and generic `get`, `post` and `delete` for any other endpoint, such as
-  `post("/v1/runs/{id}/retry", None::<&()>, None)`. `audit`, `backfills` and `overrides` return
-  one `Page` and take a `PageRequest`: `PageRequest::new()` for the first page, and
-  `.cursor(next)`, with the `next_cursor` of the page before, for the next.
+- **One method per endpoint**, in the order of the [HTTP API reference](../reference/http-api.md):
+
+  | For | Methods |
+  | --- | --- |
+  | Jobs | `jobs()`, `job(name)`, `start(name, &input)`, `start_job(handle, &input)`, `pause(PauseKind::Job, name, &request)`, `resume(PauseKind::Job, name)` |
+  | Pipelines and chains | `pipelines()`, `pipeline(name)`, `chain(id)`, `cancel_chain(id)` |
+  | Runs | `runs("status=failed&job=x")`, `run(id)`, `cancel_run(id)`, `retry(id)`, `restart(id)`, `mark_succeeded(id, &request)`, `check_now(id)` |
+  | Schedules and queues | `calendar(date)`, `schedules()`, `queues()`, `pause` and `resume` with `PauseKind::Schedule` or `PauseKind::Queue` |
+  | Everything | `everything_paused()`, `pause_everything(&request)`, `resume_everything()` |
+  | Overrides and backfills | `overrides(date, &page)`, `add_override(&request)`, `preview_override(&request)`, `remove_override(id)`, `backfills(job, &page)`, `start_backfill(&request)`, `cancel_backfill(id)` |
+  | History | `audit(&page)`, `report(days)` |
+
+  `start(…).preview()` previews a start. `audit`, `backfills` and `overrides` return one `Page`
+  and take a `PageRequest`: `PageRequest::new()` for the first page, and `.cursor(next)`, with
+  the `next_cursor` of the page before, for the next; `overrides` and `backfills` also take an
+  optional date or job to keep. `retry` and `restart` answer `Done` with the new run's `run_id`.
 - **Requests and answers can grow.** Build a request with `new(…)` from its required fields and a
   setter for each optional one, such as `PauseRequest::new("bad upstream data").until(end)` or
   `BackfillRequest::new("daily_report", from, to).continue_on_failure()`. Every request, answer
@@ -205,7 +211,8 @@ println!("{} joined={} repeated={}", started.run_id, started.joined, started.rep
   Each has an `Unknown` variant: a word a newer scheduler sends that this client does not know
   reads as `Unknown` instead of failing the whole answer.
 - **Acting for someone else**: `client.acting_for("asha@example.com", Scope::Operate, None)`
-  signs as that actor. Only a caller with `acts_for_people = true` may do this.
+  returns another `Client`, sharing the connection, that signs as that actor with that scope and
+  those jobs. Only a caller with `acts_for_people = true` may do this.
 - **Errors**: `Error::Api { status, code, message }` carries the scheduler's answer, with `code`
   an `ErrorCode` such as `ErrorCode::Forbidden`.
   `Error::Connection` means the scheduler could not be reached or its answer could not be read;
@@ -235,8 +242,8 @@ match started {
 
 It builds the definition (using `DOWNBEAT_ENVIRONMENT`), opens a pool of four connections, and
 migrates the schema. The actor defaults to `app`. Beside the [start options](#start-options) it
-takes `.actor(name)` and `.idempotency_key(key)`. It connects by URL, so it works whatever `sqlx` version
-your product uses ([decision 9](../decisions.md#9-inappclient-connects-with-a-database-url)).
+takes `.actor(name)` and `.idempotency_key(key)`. It connects by URL, so it works whatever `sqlx`
+version your product uses ([decision 9](../decisions.md#9-inappclient-connects-with-a-database-url)).
 
 Connecting and starting return `downbeat::Error`, so a caller can tell a definition with
 problems (`Definition`), a database it cannot reach (`Database`), a newer breaking schema

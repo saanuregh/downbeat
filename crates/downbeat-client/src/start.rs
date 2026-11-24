@@ -2,50 +2,28 @@
 
 use std::time::Duration;
 
-use downbeat_api::types::{Preview, StartRequest, StartResponse};
+use downbeat_api::types::{Preview, StartRequest, StartResponse, Started};
 use uuid::Uuid;
 
-use crate::Error;
-use crate::client::ActingClient;
 use crate::paths_and_answers::path;
+use crate::{Client, Error};
 
 /// How many times a start is tried when the scheduler cannot be reached or is busy.
 const START_TRIES: u32 = 4;
 
-/// A pending start; send it with [`Start::send`].
+/// A pending start: set its [options](downbeat_api::types::StartRequest), then send it with
+/// [`Start::send`].
 #[must_use = "a start does nothing until it is sent"]
 #[derive(Debug)]
-pub struct Start<'a> {
-    pub(crate) client: ActingClient<'a>,
+pub struct Start {
+    pub(crate) client: Client,
     pub(crate) job: String,
     pub(crate) request: Result<StartRequest, Error>,
     pub(crate) key: Option<String>,
 }
 
-impl Start<'_> {
-    /// The run's priority in its queue; higher runs first.
-    pub fn priority(mut self, priority: i16) -> Self {
-        if let Ok(request) = &mut self.request {
-            request.priority = Some(priority);
-        }
-        self
-    }
-
-    /// Create a run even when the same work is already queued.
-    pub fn even_if_queued(mut self) -> Self {
-        if let Ok(request) = &mut self.request {
-            request.even_if_queued = true;
-        }
-        self
-    }
-
-    /// Ask the job to do a dry run, for a job that supports one.
-    pub fn dry_run(mut self) -> Self {
-        if let Ok(request) = &mut self.request {
-            request.dry_run = true;
-        }
-        self
-    }
+impl Start {
+    downbeat_api::start_setters!(|this| this.request.as_mut().ok());
 
     /// The idempotency key: repeating the request with it returns the first run. When not given,
     /// one is generated, so the client's own retries never start a second run.
@@ -60,7 +38,7 @@ impl Start<'_> {
     ///
     /// Fails when the input does not serialise to JSON, the scheduler cannot be reached, or it
     /// answers with an error.
-    pub async fn send(self) -> Result<StartResponse, Error> {
+    pub async fn send(self) -> Result<Started, Error> {
         let key = self.key.unwrap_or_else(|| Uuid::new_v4().to_string());
         let request = self.request?;
         let path = path(&["v1", "jobs", &self.job, "runs"]);
@@ -72,7 +50,7 @@ impl Start<'_> {
                 Err(error) if error.is_transient() && tries < START_TRIES => {
                     tokio::time::sleep(Duration::from_millis(250 * 2_u64.pow(tries))).await;
                 }
-                other => return other,
+                other => return other.map(|response| Started::from(&response)),
             }
         }
     }

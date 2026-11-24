@@ -53,7 +53,7 @@ async fn children_of_a_failed_parent_are_handed_its_failure() {
     let database = Database::fresh().await;
     let (_app, client) = with_api(&database).await;
     let started = client.start("may_fail", &Text { text: "fail now".into() }).send().await.unwrap();
-    let parent = finished(&database.pool, started.run_id, SOON).await;
+    let parent = finished(&database.pool, started.run_id(), SOON).await;
     assert_eq!((parent.status.as_str(), parent.failed_because.as_deref()), ("failed", Some("error")));
 
     let ended = output_of_child(&database.pool, "tells_how_it_ended", parent.run_id).await;
@@ -70,12 +70,12 @@ async fn an_after_any_child_follows_an_expired_parent() {
     database.hold("may_fail").await;
     let started = client.start("may_fail", &Text { text: "too late".into() }).send().await.unwrap();
     sqlx::query("UPDATE downbeat.run SET expires_at = now() - interval '1 minute' WHERE run_id = $1")
-        .bind(started.run_id)
+        .bind(started.run_id())
         .execute(&database.pool)
         .await
         .unwrap();
 
-    let parent = finished(&database.pool, started.run_id, SOON).await;
+    let parent = finished(&database.pool, started.run_id(), SOON).await;
     assert_eq!(parent.status, "expired", "{}", parent.reason);
     let ended = output_of_child(&database.pool, "tells_how_it_ended", parent.run_id).await;
     assert_eq!(ended, json!({ "ended": "expired", "value": parent.reason }));
@@ -88,7 +88,7 @@ async fn an_after_failure_child_is_not_created_when_its_parent_succeeds() {
     let database = Database::fresh().await;
     let (_app, client) = with_api(&database).await;
     let started = client.start("may_fail", &Text { text: "fine".into() }).send().await.unwrap();
-    let parent = finished(&database.pool, started.run_id, SOON).await;
+    let parent = finished(&database.pool, started.run_id(), SOON).await;
     assert_eq!(parent.status, "succeeded", "{}", parent.reason);
 
     // Children are created in the transaction that ends the parent, so both answers are final now.
@@ -102,15 +102,15 @@ async fn marking_a_failed_run_as_succeeded_clears_why_it_failed_and_keeps_the_no
     let database = Database::fresh().await;
     let (_app, client) = with_api(&database).await;
     let started = client.start("may_fail", &Text { text: "fail, then be fixed".into() }).send().await.unwrap();
-    let failed = finished(&database.pool, started.run_id, SOON).await;
+    let failed = finished(&database.pool, started.run_id(), SOON).await;
     assert_eq!(failed.failed_because.as_deref(), Some("error"));
 
     let mark = MarkSucceededRequest::new("repaired the rows by hand").output(json!({ "text": "fixed" }));
-    client.as_caller().mark_succeeded(started.run_id, &mark).await.unwrap();
+    client.mark_succeeded(started.run_id(), &mark).await.unwrap();
 
     let marked: (String, Option<String>, Option<String>, Option<Value>) =
         sqlx::query_as("SELECT status, failed_because, note, output FROM downbeat.run_history WHERE run_id = $1")
-            .bind(started.run_id)
+            .bind(started.run_id())
             .fetch_one(&database.pool)
             .await
             .unwrap();

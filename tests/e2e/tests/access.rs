@@ -7,7 +7,7 @@ use downbeat_client::types::{
     ApiError, AuditEntry, BackfillRequest, BackfillView, CalendarDay, ChainView, OverrideRequest, OverrideView, Page,
     PauseRequest, QueueView, RunView, StartRequest, StartResponse,
 };
-use downbeat_client::types::{BackfillState, ErrorCode};
+use downbeat_client::types::{BackfillState, ErrorCode, Started};
 use serde_json::json;
 use support::{Database, Signer, with_api_at, with_callers};
 
@@ -300,12 +300,13 @@ async fn an_idempotency_key_is_scoped_to_its_caller_actor_and_job() {
     let other_actor = start(&console, "bob", "echo").await;
     let other_job = start(&console, "alice", "shout").await;
     let other_caller = start(&portal, "alice", "echo").await;
-    assert!(!first.repeated && !other_actor.repeated && !other_job.repeated && !other_caller.repeated);
-    assert_ne!(first.run_id, other_actor.run_id, "another actor's key starts its own run");
-    assert_ne!(first.run_id, other_job.run_id, "the same key for another job starts its own run");
-    assert_ne!(first.run_id, other_caller.run_id, "the same actor name under another caller starts its own run");
+    for started in [first, other_actor, other_job, other_caller] {
+        assert!(!matches!(started, Started::Repeated(_)), "{started:?}");
+    }
+    assert_ne!(first.run_id(), other_actor.run_id(), "another actor's key starts its own run");
+    assert_ne!(first.run_id(), other_job.run_id(), "the same key for another job starts its own run");
+    assert_ne!(first.run_id(), other_caller.run_id(), "the same actor name under another caller starts its own run");
 
     let again = start(&console, "alice", "echo").await;
-    assert!(again.repeated);
-    assert_eq!(again.run_id, first.run_id);
+    assert_eq!(again, Started::Repeated(first.run_id()));
 }

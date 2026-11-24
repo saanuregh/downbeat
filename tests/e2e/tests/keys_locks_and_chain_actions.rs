@@ -8,7 +8,7 @@ mod support;
 use std::time::Duration;
 
 use downbeat::InAppClient;
-use downbeat_client::types::{Done, MarkSucceededRequest, PauseRequest, Preview, StartResponse};
+use downbeat_client::types::{MarkSucceededRequest, PauseRequest, Preview, Started};
 use downbeat_client::{PauseKind, Scope};
 use downbeat_e2e::runtime_rules::*;
 use downbeat_e2e::*;
@@ -132,21 +132,19 @@ async fn waits_for_the_chain_lock<T>(
 async fn cancel_retry_and_mark_as_succeeded_wait_for_the_chain_lock() {
     let database = Database::fresh().await;
     let (_app, client) = with_api(&database).await;
-    let admin = client.as_caller();
+    let admin = &client;
 
     database.hold("echo").await;
-    let queued = client.start("echo", &Text { text: "to cancel".into() }).send().await.unwrap().run_id;
+    let queued = client.start("echo", &Text { text: "to cancel".into() }).send().await.unwrap().run_id();
     let chain = chain_of(&database, queued).await;
-    let path = format!("/v1/runs/{queued}/cancel");
-    let cancel = admin.post::<(), Done>(&path, None, None);
+    let cancel = admin.cancel_run(queued);
     waits_for_the_chain_lock(&database, chain, cancel).await;
     assert_eq!(finished(&database.pool, queued, SOON).await.status, "cancelled");
 
-    let failed = client.start("panics", &()).send().await.unwrap().run_id;
+    let failed = client.start("panics", &()).send().await.unwrap().run_id();
     assert_eq!(finished(&database.pool, failed, SOON).await.status, "failed");
     let chain = chain_of(&database, failed).await;
-    let path = format!("/v1/runs/{failed}/retry");
-    let retry = admin.post::<(), Done>(&path, None, None);
+    let retry = admin.retry(failed);
     let retried = waits_for_the_chain_lock(&database, chain, retry).await;
     finished(&database.pool, retried.run_id.unwrap(), SOON).await;
 
@@ -178,13 +176,13 @@ async fn an_after_child_is_not_created_after_a_parent_that_was_skipped_cancelled
     let database = Database::fresh().await;
     let (_app, client) = with_api(&database).await;
 
-    let skipped = client.start("may_skip", &Number { n: 0 }).send().await.unwrap().run_id;
+    let skipped = client.start("may_skip", &Number { n: 0 }).send().await.unwrap().run_id();
     assert_eq!(finished(&database.pool, skipped, SOON).await.status, "skipped");
 
     database.hold("may_skip").await;
-    let cancelled = client.start("may_skip", &Number { n: 2 }).send().await.unwrap().run_id;
-    let expired = client.start("may_skip", &Number { n: 3 }).send().await.unwrap().run_id;
-    client.cancel(cancelled).await.unwrap();
+    let cancelled = client.start("may_skip", &Number { n: 2 }).send().await.unwrap().run_id();
+    let expired = client.start("may_skip", &Number { n: 3 }).send().await.unwrap().run_id();
+    client.cancel_run(cancelled).await.unwrap();
     sqlx::query("UPDATE downbeat.run SET expires_at = now() - interval '1 second' WHERE run_id = $1")
         .bind(expired)
         .execute(&database.pool)
@@ -194,7 +192,7 @@ async fn an_after_child_is_not_created_after_a_parent_that_was_skipped_cancelled
     assert_eq!(finished(&database.pool, expired, SOON).await.status, "expired");
     database.release().await;
 
-    let succeeded = client.start("may_skip", &Number { n: 1 }).send().await.unwrap().run_id;
+    let succeeded = client.start("may_skip", &Number { n: 1 }).send().await.unwrap().run_id();
     assert_eq!(finished(&database.pool, succeeded, SOON).await.status, "succeeded");
     assert!(has_child(&database, succeeded).await, "a succeeded parent has its child");
     for (parent, ended) in [(skipped, "skipped"), (cancelled, "cancelled"), (expired, "expired")] {
@@ -206,13 +204,11 @@ async fn an_after_child_is_not_created_after_a_parent_that_was_skipped_cancelled
 async fn a_retry_keeps_the_dry_run() {
     let database = Database::fresh().await;
     let (_app, client) = with_api(&database).await;
-    let admin = client.as_caller();
+    let admin = &client;
 
-    let body = json!({ "input": { "text": "rehearsal" }, "dry_run": true });
-    let started: StartResponse = admin.post("/v1/jobs/rehearses/runs", Some(&body), None).await.unwrap();
-    finished(&database.pool, started.run_id, SOON).await;
-    let retried: Done = admin.post(&format!("/v1/runs/{}/retry", started.run_id), None::<&()>, None).await.unwrap();
-    let retried = retried.run_id.unwrap();
+    let started = admin.start("rehearses", &json!({ "text": "rehearsal" })).dry_run().send().await.unwrap();
+    finished(&database.pool, started.run_id(), SOON).await;
+    let retried = admin.retry(started.run_id()).await.unwrap().run_id.unwrap();
     finished(&database.pool, retried, SOON).await;
     let dry_run: bool = sqlx::query_scalar("SELECT dry_run FROM downbeat.run_history WHERE run_id = $1")
         .bind(retried)
@@ -232,25 +228,21 @@ async fn one_idempotency_key_used_by_two_actors_starts_two_runs() {
 
     let by_alice = alice.start("echo", &Text { text: "alice".into() }).idempotency_key("shared").send().await.unwrap();
     let by_bob = bob.start("echo", &Text { text: "bob".into() }).idempotency_key("shared").send().await.unwrap();
-    assert!(!by_alice.repeated && !by_bob.repeated, "{by_alice:?} {by_bob:?}");
-    assert_ne!(by_alice.run_id, by_bob.run_id);
+    assert!(matches!((by_alice, by_bob), (Started::New(_), Started::New(_))), "{by_alice:?} {by_bob:?}");
+    assert_ne!(by_alice.run_id(), by_bob.run_id());
 
     let again = alice.start("echo", &Text { text: "alice".into() }).idempotency_key("shared").send().await.unwrap();
-    assert!(again.repeated, "the same actor's key is still claimed");
-    assert_eq!(again.run_id, by_alice.run_id);
+    assert_eq!(again, Started::Repeated(by_alice.run_id()), "the same actor's key is still claimed");
 }
 
 #[tokio::test]
 async fn a_preview_lists_false_conditions_only_with_ignore_conditions() {
     let database = Database::fresh().await;
     let (_app, client) = with_api(&database).await;
-    let admin = client.as_caller();
-    let path = "/v1/jobs/guarded/runs?preview=true";
-
-    let plain: Preview = admin.post(path, Some(&json!({ "input": { "n": 0 } })), None).await.unwrap();
+    let admin = &client;
+    let plain: Preview = admin.start("guarded", &json!({ "n": 0 })).preview().await.unwrap();
     assert!(plain.false_conditions.is_empty(), "{:?}", plain.false_conditions);
-    let ignoring: Preview =
-        admin.post(path, Some(&json!({ "input": { "n": 0 }, "ignore_conditions": true })), None).await.unwrap();
+    let ignoring: Preview = admin.start("guarded", &json!({ "n": 0 })).ignore_conditions().preview().await.unwrap();
     assert!(
         ignoring.false_conditions.len() == 1 && ignoring.false_conditions[0].contains("positive"),
         "{:?}",
@@ -262,7 +254,7 @@ async fn a_preview_lists_false_conditions_only_with_ignore_conditions() {
 async fn pausing_and_resuming_a_queue_and_a_schedule_is_audited() {
     let database = Database::fresh().await;
     let (_app, client) = with_api(&database).await;
-    let admin = client.as_caller();
+    let admin = &client;
     let pause = PauseRequest::new("testing").until_resumed();
 
     admin.pause(PauseKind::Queue, "default", &pause).await.unwrap();

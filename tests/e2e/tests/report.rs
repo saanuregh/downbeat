@@ -29,9 +29,9 @@ async fn report_counts_each_day_and_lists_yesterdays_failures() {
     let mut echoes = Vec::new();
     for text in ["a", "b", "c"] {
         let started = client.start("echo", &Text { text: text.into() }).send().await.unwrap();
-        echoes.push(started.run_id);
+        echoes.push(started.run_id());
     }
-    let panicked = client.start("panics", &()).send().await.unwrap().run_id;
+    let panicked = client.start("panics", &()).send().await.unwrap().run_id();
     for run in echoes.iter().chain([&panicked]) {
         finished(&database.pool, *run, SOON).await;
     }
@@ -67,7 +67,7 @@ async fn report_counts_each_day_and_lists_yesterdays_failures() {
 async fn report_shows_only_the_jobs_a_token_covers() {
     let database = Database::fresh().await;
     let (_app, client) = with_api(&database).await;
-    let panicked = client.start("panics", &()).send().await.unwrap().run_id;
+    let panicked = client.start("panics", &()).send().await.unwrap().run_id();
     finished(&database.pool, panicked, SOON).await;
     move_back(&database, &[panicked], 1).await;
 
@@ -95,11 +95,11 @@ async fn report_counts_runs_that_pruning_removed() {
     let (_app, client) = with_api(&database).await;
     let mut runs = Vec::new();
     for text in ["a", "b", "c", "d"] {
-        runs.push(client.start("echo", &Text { text: text.into() }).send().await.unwrap().run_id);
+        runs.push(client.start("echo", &Text { text: text.into() }).send().await.unwrap().run_id());
     }
     // One after the other: a second start while the first waits would join it.
     for _ in 0..2 {
-        let run = client.start("panics", &()).send().await.unwrap().run_id;
+        let run = client.start("panics", &()).send().await.unwrap().run_id();
         finished(&database.pool, run, SOON).await;
         runs.push(run);
     }

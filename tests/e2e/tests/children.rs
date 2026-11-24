@@ -7,7 +7,6 @@ mod support;
 use std::collections::HashSet;
 
 use downbeat::InAppClient;
-use downbeat_client::types::Done;
 use downbeat_e2e::*;
 use serde_json::json;
 use support::{App, Database, SOON, eventually, finished, finished_job, with_api, with_api_in};
@@ -128,7 +127,7 @@ async fn after_a_retry_only_children_that_have_not_run_follow() {
     assert_eq!(counted.status, "succeeded", "{counted:?}");
     let chain = chain_of(&database, parent).await;
 
-    let _: Done = client.as_caller().post(&format!("/v1/runs/{parent}/retry"), None::<&()>, None).await.unwrap();
+    client.retry(parent).await.unwrap();
     eventually(
         &database.pool,
         &format!(

@@ -4,7 +4,7 @@
 
 mod support;
 
-use downbeat_client::types::{ApiError, MarkSucceededRequest, Preview, StartRequest, StartResponse};
+use downbeat_client::types::{ApiError, MarkSucceededRequest, Preview};
 use downbeat_client::{Error, PauseKind};
 use downbeat_e2e::*;
 use serde_json::json;
@@ -69,7 +69,7 @@ async fn inputs_are_checked_strictly_and_for_size() {
 
     // A field sent as null is not an unknown field.
     let with_null = client.start("echo", &json!({ "text": "x", "note": null })).send().await.unwrap();
-    assert_eq!(finished(&database.pool, with_null.run_id, SOON).await.status, "succeeded");
+    assert_eq!(finished(&database.pool, with_null.run_id(), SOON).await.status, "succeeded");
 
     // An unknown field inside a nested value is found and named.
     let nested = json!([{ "text": "a" }, { "text": "b", "typo": 1 }]);
@@ -88,14 +88,13 @@ async fn inputs_are_checked_strictly_and_for_size() {
 async fn a_preview_lists_the_conditions_a_start_would_ignore() {
     let database = Database::fresh().await;
     let (_app, client) = with_api(&database).await;
-    let admin = client.as_caller();
-    let request = StartRequest::new(json!({ "n": -1 })).ignore_conditions();
+    let admin = &client;
 
-    let preview: Preview = admin.post("/v1/jobs/guarded/runs?preview=true", Some(&request), None).await.unwrap();
+    let preview: Preview = admin.start("guarded", &json!({ "n": -1 })).ignore_conditions().preview().await.unwrap();
     assert_eq!(preview.false_conditions, vec!["only if 'positive'".to_owned()]);
 
-    let started: StartResponse = admin.post("/v1/jobs/guarded/runs", Some(&request), None).await.unwrap();
-    assert_eq!(finished(&database.pool, started.run_id, SOON).await.status, "succeeded");
+    let started = admin.start("guarded", &json!({ "n": -1 })).ignore_conditions().send().await.unwrap();
+    assert_eq!(finished(&database.pool, started.run_id(), SOON).await.status, "succeeded");
 }
 
 #[tokio::test]
@@ -109,7 +108,7 @@ async fn resuming_a_pause_that_has_ended_is_a_conflict() {
     .execute(&database.pool)
     .await
     .unwrap();
-    let refused = client.as_caller().resume(PauseKind::Job, "echo").await.unwrap_err();
+    let refused = client.resume(PauseKind::Job, "echo").await.unwrap_err();
     assert!(matches!(refused, Error::Api { status: 409, .. }), "{refused}");
 }
 
@@ -117,20 +116,19 @@ async fn resuming_a_pause_that_has_ended_is_a_conflict() {
 async fn marking_as_succeeded_starts_children_unless_the_run_was_started_without_them() {
     let database = Database::fresh().await;
     let (_app, client) = with_api(&database).await;
-    let admin = client.as_caller();
+    let admin = &client;
     let mark = MarkSucceededRequest::new("fixed by hand");
 
-    let alone = StartRequest::default().without_children();
-    let alone: StartResponse = admin.post("/v1/jobs/panics/runs", Some(&alone), None).await.unwrap();
-    assert_eq!(finished(&database.pool, alone.run_id, SOON).await.status, "failed");
-    admin.mark_succeeded(alone.run_id, &mark).await.unwrap();
-    let marked = client.run(alone.run_id).await.unwrap();
+    let alone = admin.start("panics", &()).without_children().send().await.unwrap();
+    assert_eq!(finished(&database.pool, alone.run_id(), SOON).await.status, "failed");
+    admin.mark_succeeded(alone.run_id(), &mark).await.unwrap();
+    let marked = client.run(alone.run_id()).await.unwrap();
     assert_eq!(marked.marked_by.as_deref(), Some("local"));
     assert!(marked.marked_at.is_some(), "the run says when it was marked");
 
     let linked = client.start("panics", &()).even_if_queued().send().await.unwrap();
-    assert_eq!(finished(&database.pool, linked.run_id, SOON).await.status, "failed");
-    admin.mark_succeeded(linked.run_id, &mark).await.unwrap();
+    assert_eq!(finished(&database.pool, linked.run_id(), SOON).await.status, "failed");
+    admin.mark_succeeded(linked.run_id(), &mark).await.unwrap();
 
     let child = finished_job(&database.pool, "after_panics", SOON).await;
     let parents: Vec<uuid::Uuid> =
@@ -139,7 +137,7 @@ async fn marking_as_succeeded_starts_children_unless_the_run_was_started_without
             .fetch_all(&database.pool)
             .await
             .unwrap();
-    assert_eq!(parents, vec![linked.run_id]);
+    assert_eq!(parents, vec![linked.run_id()]);
     let children: i64 = sqlx::query_scalar("SELECT count(*) FROM downbeat.run_history WHERE job_name = 'after_panics'")
         .fetch_one(&database.pool)
         .await
@@ -153,7 +151,7 @@ async fn on_finish_hears_of_every_finished_run() {
     let (app, client) = with_api(&database).await;
     let succeeded = client.start("echo", &Text { text: "told".into() }).send().await.unwrap();
     let failed = client.start("panics", &()).send().await.unwrap();
-    for (run, status) in [(succeeded.run_id, "succeeded"), (failed.run_id, "failed")] {
+    for (run, status) in [(succeeded.run_id(), "succeeded"), (failed.run_id(), "failed")] {
         finished(&database.pool, run, SOON).await;
         let file = app.finished_dir.join(run.to_string());
         let deadline = tokio::time::Instant::now() + SOON;
@@ -176,8 +174,8 @@ async fn on_finish_hears_of_a_run_marked_as_succeeded_long_after_it_failed() {
     let database = Database::fresh().await;
     let (app, client) = with_api(&database).await;
     let failed = client.start("panics", &()).send().await.unwrap();
-    finished(&database.pool, failed.run_id, SOON).await;
-    let file = app.finished_dir.join(failed.run_id.to_string());
+    finished(&database.pool, failed.run_id(), SOON).await;
+    let file = app.finished_dir.join(failed.run_id().to_string());
     let read_when = |wanted: &'static str| {
         let file = file.clone();
         async move {
@@ -191,12 +189,12 @@ async fn on_finish_hears_of_a_run_marked_as_succeeded_long_after_it_failed() {
     read_when("failed").await;
 
     sqlx::query("UPDATE downbeat.run_history SET finished_at = now() - interval '2 days' WHERE run_id = $1")
-        .bind(failed.run_id)
+        .bind(failed.run_id())
         .execute(&database.pool)
         .await
         .unwrap();
     let mark = MarkSucceededRequest::new("fixed by hand");
-    client.as_caller().mark_succeeded(failed.run_id, &mark).await.unwrap();
+    client.mark_succeeded(failed.run_id(), &mark).await.unwrap();
     read_when("succeeded").await;
 }
 

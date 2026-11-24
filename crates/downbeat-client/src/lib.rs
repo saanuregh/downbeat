@@ -1,7 +1,8 @@
 //! A client for downbeat's control API, for Rust programs outside the product's binary: a service
 //! that starts jobs, an admin tool, or a console.
 //!
-//! It handles the secure connection completely: HTTPS only (except against a scheduler started
+//! One [`Client`] has a method for every endpoint, and [`Client::acting_for`] gives another that
+//! acts for a person. It handles the secure connection completely: HTTPS only (except against a scheduler started
 //! with `--local`), a fresh signed token for every request, an idempotency key on every start that a
 //! retry reuses, and a check that the scheduler speaks a supported API version.
 //!
@@ -18,12 +19,13 @@
 //! ```
 
 mod client;
+mod endpoints;
 mod error;
 mod paths_and_answers;
 mod pause;
 mod start;
 
-pub use client::{ActingClient, Builder, Client};
+pub use client::{Builder, Client};
 pub use downbeat_api::types;
 pub use downbeat_api::{JobName, PrivateKey, PublicKey, Scope, development_key, job_name};
 pub use error::{ConnectionError, Error};

@@ -257,16 +257,12 @@ async fn a_list_says_why_each_unfinished_run_waits_and_agrees_with_the_single_ru
         assert_eq!(single, listed, "the list and the single-run view agree on {}", view.run_id);
     }
 
-    let queues = client.as_caller().queues().await.unwrap();
+    let queues = client.queues().await.unwrap();
     let counts = |name: &str| queues.iter().find(|queue| queue.name == name).unwrap().queued_because.clone();
     assert_eq!(counts("quick"), [("paused".to_owned(), 1)].into());
     assert_eq!(counts("nobody_serves"), [("no_free_worker".to_owned(), 1)].into());
 
-    client
-        .as_caller()
-        .pause_everything(&downbeat_client::types::PauseRequest::new("all stop").until_resumed())
-        .await
-        .unwrap();
+    client.pause_everything(&downbeat_client::types::PauseRequest::new("all stop").until_resumed()).await.unwrap();
     let everything = "Held: paused by local until resumed (all stop).";
     for view in listed(&client).await {
         if view.status == downbeat_client::types::RunStatus::Queued {

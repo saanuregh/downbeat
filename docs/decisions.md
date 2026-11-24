@@ -609,3 +609,24 @@ so each had to be learned on its own.
   sent with `.send()`, because sending retries.
 - Rejected: one `StartRequest` value passed to every start, which would drop the compile-time
   check of the input's type that `run.start` and `InAppClient` give.
+
+## 74. The client is one type with a method for every endpoint
+
+`downbeat-client` used to have a `Client` with some methods and an `ActingClient`, borrowed from
+it with `as_caller()` or `acting_for(…)`, with the rest; several endpoints had no method and were
+reached through generic `get`, `post` and `delete`.
+
+- **One owned `Client`.** It holds the connection behind an `Arc` and signs as one actor. Every
+  endpoint has a method on it, in the reference's order. `acting_for(actor, scope, jobs)` returns
+  another `Client` sharing the connection, so a console or a test holds one type.
+- **No generic requests in the public API.** With a method for every endpoint, `get`, `post` and
+  `delete` are private, so there is one way to call each endpoint. A program that needs an
+  endpoint a newer scheduler added upgrades the client. Tests that check raw answers use their own
+  signer. `cancel` is `cancel_run`, beside `cancel_chain` and `cancel_backfill`.
+- **Paged lists take their filters.** `overrides(date, &page)` and `backfills(job, &page)` pass
+  the optional filter the endpoint takes.
+- **A start answers `Started`.** `Start::send` maps the JSON's `joined` and `repeated` flags to
+  `Started::Joined` and `Started::Repeated`, as `run.start` and `InAppClient` answer
+  ([decision 73](#73-every-way-of-starting-a-job-takes-the-same-options)).
+- Rejected: keeping `ActingClient` and making `Client` dereference to it, which kept two types to
+  explain and hid where each method lives.

@@ -55,7 +55,7 @@ async fn a_shifted_day_moves_the_window_and_an_every_run_expires_after_one_inter
 async fn start_backfill(client: &Client, job: &str, from: &str, to: &str, continue_on_failure: bool) -> i64 {
     let request = BackfillRequest::new(job, date(from), date(to));
     let request = if continue_on_failure { request.continue_on_failure() } else { request };
-    client.as_caller().start_backfill(&request).await.unwrap().id.expect("a backfill names its id")
+    client.start_backfill(&request).await.unwrap().id.expect("a backfill names its id")
 }
 
 /// The id of the backfill's run, once it has created one.
@@ -86,7 +86,7 @@ async fn a_backfill_run_is_due_now_expires_by_its_schedule_and_never_joins_queue
     database.hold("backfilled_day").await;
     let (_app, client, _) = with_api_in(&database, "rules").await;
     let queued = client.start("backfilled_day", &"2030-01-31").send().await.unwrap();
-    assert!(!queued.joined);
+    assert!(matches!(queued, downbeat_client::types::Started::New(_)), "{queued:?}");
 
     let id = start_backfill(&client, "backfilled_day", "2030-01-31", "2030-03-31", false).await;
     let run = backfill_run(pool).await;
@@ -110,14 +110,14 @@ async fn a_backfill_run_is_due_now_expires_by_its_schedule_and_never_joins_queue
     assert!((expires_in - 3600.0).abs() < 1.0, "the schedule's hour from now: {expires_in}");
     assert_eq!(backfill_id, Some(id));
     assert_eq!(same_work_key, None, "not covered by rule 1");
-    assert_ne!(run, queued.run_id);
+    assert_ne!(run, queued.run_id());
     let queued_runs: i64 = sqlx::query_scalar("SELECT count(*) FROM downbeat.run WHERE job_name = 'backfilled_day'")
         .fetch_one(pool)
         .await
         .unwrap();
     assert_eq!(queued_runs, 2, "the backfill's run did not join the same work already queued");
 
-    client.cancel(run).await.unwrap();
+    client.cancel_run(run).await.unwrap();
     assert_eq!(finished(pool, run, SOON).await.status, "cancelled");
     wait_for_state(pool, id, "failed").await;
     let (_, reason) = backfill_state(pool, id).await;

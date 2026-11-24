@@ -8,7 +8,6 @@ use downbeat_client::types::{QueuedBecause, RunStatus, StartedBy};
 use std::time::Duration;
 
 use downbeat::InAppClient;
-use downbeat_client::types::StartResponse;
 use downbeat_e2e::runtime_rules::*;
 use downbeat_e2e::*;
 use serde_json::json;
@@ -25,7 +24,7 @@ async fn the_api_shows_a_queued_run_as_queued_and_a_running_run_as_running() {
     let (_app, client) = with_api(&database).await;
     database.hold("naps").await;
 
-    let run = client.start("naps", &Number { n: 4000 }).send().await.unwrap().run_id;
+    let run = client.start("naps", &Number { n: 4000 }).send().await.unwrap().run_id();
     let queued = client.run(run).await.unwrap();
     assert_eq!((queued.status, queued.started_by), (RunStatus::Queued, StartedBy::Program));
 
@@ -52,7 +51,7 @@ async fn only_a_worker_seen_in_the_last_minute_counts_as_serving_a_queue() {
     )
     .await;
 
-    let run = client.start("on_an_unserved_queue", &()).send().await.unwrap().run_id;
+    let run = client.start("on_an_unserved_queue", &()).send().await.unwrap().run_id();
     let view = client.run(run).await.unwrap();
     assert_eq!(view.queued_because, Some(QueuedBecause::NoFreeWorker));
     assert!(view.reason.contains("no running worker serves queue nobody_serves"), "{}", view.reason);
@@ -68,10 +67,13 @@ async fn preparing_is_bounded_by_the_timeout_a_person_set() {
     let (_app, client, _) = with_api_at(&database).await;
 
     // Its condition takes five seconds, well within the job's own timeout.
-    let body = json!({ "input": { "text": "in a hurry" }, "timeout_seconds": 1 });
-    let started: StartResponse =
-        client.as_caller().post("/v1/jobs/slow_to_prepare/runs", Some(&body), None).await.unwrap();
-    let done = finished(&database.pool, started.run_id, SOON).await;
+    let started = client
+        .start("slow_to_prepare", &json!({ "text": "in a hurry" }))
+        .timeout(Duration::from_secs(1))
+        .send()
+        .await
+        .unwrap();
+    let done = finished(&database.pool, started.run_id(), SOON).await;
     assert_eq!(done.failed_because.as_deref(), Some("timeout"), "{}", done.reason);
     assert!(done.reason.contains("preparing"), "{}", done.reason);
     assert_eq!(done.starts, 0, "the function was never called");

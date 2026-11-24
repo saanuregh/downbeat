@@ -33,6 +33,13 @@ major version ([decision 72](docs/decisions.md#72-the-public-api-can-grow-after-
   `StartedBy`), re-exported from `downbeat`; `RunStatus` and `FailedBecause` are in the prelude.
   The JSON is unchanged. `FinishedRun::failed()` is gone: compare `status == RunStatus::Failed`.
   `Failure::for_test` and `FinishedRun::for_test` take the enums.
+- `downbeat_client` has one `Client` with a method for every endpoint
+  ([decision 74](docs/decisions.md#74-the-client-is-one-type-with-a-method-for-every-endpoint)):
+  `ActingClient` and `as_caller()` are gone, `acting_for` returns a `Client`, and the generic
+  `get`, `post` and `delete` are private. New methods: `pipeline`, `cancel_chain`, `retry`,
+  `restart`, `check_now`, `everything_paused`, `remove_override` and `cancel_backfill`; `cancel`
+  is `cancel_run`. `overrides` and `backfills` take their date or job filter. `Start` owns its
+  client, takes every start option, and `send` answers `Started` instead of `StartResponse`.
 - `downbeat_client::Builder::key` sets the one signing key. It used to keep a list "for
   rotation" but only ever signed with the last one; rotation happens in the callers file.
 - `downbeat_client::Error::Connection` holds a `ConnectionError` instead of a `reqwest::Error`;

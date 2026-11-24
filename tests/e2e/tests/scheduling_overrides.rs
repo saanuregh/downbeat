@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use chrono::{NaiveDate, TimeDelta, Utc};
 use downbeat_client::Scope;
-use downbeat_client::types::{BackfillRequest, Done, OverrideRequest, PageRequest};
+use downbeat_client::types::{BackfillRequest, OverrideRequest, PageRequest};
 use support::{Database, SOON, eventually, with_api_in};
 
 fn request(schedule: &str, date: NaiveDate, change: &str, times: &[&str]) -> OverrideRequest {
@@ -36,7 +36,7 @@ async fn a_window_override_replaces_the_window() {
     let normal_source = |time: &str| (time.to_owned(), "normal".to_owned());
     assert_eq!(times(&normal), [normal_source("09:00"), normal_source("09:30"), normal_source("10:00")]);
 
-    client.as_caller().add_override(&request("replaced_window", day, "window", &["13:00", "13:40"])).await.unwrap();
+    client.add_override(&request("replaced_window", day, "window", &["13:00", "13:40"])).await.unwrap();
     let replaced = client.calendar(day).await.unwrap();
     let override_source = |time: &str| (time.to_owned(), "override".to_owned());
     assert_eq!(times(&replaced), [override_source("13:00"), override_source("13:30")]);
@@ -47,7 +47,7 @@ async fn a_window_override_replaces_the_window() {
 async fn an_override_is_refused_when_its_change_does_not_fit_the_schedule() {
     let database = Database::fresh().await;
     let (_app, client, _) = with_api_in(&database, "rules").await;
-    let admin = client.as_caller();
+    let admin = &client;
     let day = date("2030-01-07");
     let refused = [
         request("never_fires", day, "times", &[]),
@@ -74,12 +74,12 @@ async fn an_override_is_refused_when_its_change_does_not_fit_the_schedule() {
 async fn a_second_override_for_the_same_schedule_and_date_replaces_the_first() {
     let database = Database::fresh().await;
     let (_app, client, _) = with_api_in(&database, "rules").await;
-    let admin = client.as_caller();
+    let admin = &client;
     let day = date("2030-01-07");
     admin.add_override(&request("never_fires", day, "off", &[])).await.unwrap();
     admin.add_override(&request("never_fires", day, "times", &["10:15"])).await.unwrap();
 
-    let overrides = admin.overrides(&PageRequest::new()).await.unwrap().items;
+    let overrides = admin.overrides(None, &PageRequest::new()).await.unwrap().items;
     let saved: Vec<_> = overrides.iter().filter(|row| row.schedule == "never_fires").collect();
     assert_eq!(saved.len(), 1, "{overrides:?}");
     assert_eq!(saved[0].change, "times");
@@ -110,11 +110,7 @@ async fn saving_or_removing_an_override_works_out_the_next_time_at_once() {
     put_off().await;
 
     let tomorrow = Utc::now().date_naive() + TimeDelta::days(1);
-    let saved = client
-        .as_caller()
-        .add_override(&request("missed_window", tomorrow, "window", &["10:00", "10:30"]))
-        .await
-        .unwrap();
+    let saved = client.add_override(&request("missed_window", tomorrow, "window", &["10:00", "10:30"])).await.unwrap();
     let start = tomorrow.and_hms_opt(10, 0, 0).unwrap().and_utc();
     eventually(
         pool,
@@ -128,7 +124,7 @@ async fn saving_or_removing_an_override_works_out_the_next_time_at_once() {
 
     put_off().await;
     let id = saved.id.expect("the override's id");
-    let _: Done = client.as_caller().delete(&format!("/v1/overrides/{id}")).await.unwrap();
+    client.remove_override(id).await.unwrap();
     eventually(
         pool,
         "SELECT next_due_at IS NULL FROM downbeat.schedule_state WHERE schedule = 'missed_window'",
@@ -148,7 +144,7 @@ async fn a_backfill_fails_at_a_failed_date_unless_it_continues_on_failure() {
         let request = BackfillRequest::new("fails_on_its_day", date("2030-01-31"), date("2030-03-31"));
         if continue_on_failure { request.continue_on_failure() } else { request }
     };
-    client.as_caller().start_backfill(&backfill(false)).await.unwrap();
+    client.start_backfill(&backfill(false)).await.unwrap();
     eventually(pool, "SELECT EXISTS (SELECT 1 FROM downbeat.backfill WHERE state = 'failed')", SOON).await;
     let reason: Option<String> =
         sqlx::query_scalar("SELECT reason FROM downbeat.backfill").fetch_one(pool).await.unwrap();
@@ -159,7 +155,7 @@ async fn a_backfill_fails_at_a_failed_date_unless_it_continues_on_failure() {
     assert!(reason.as_deref().is_some_and(|reason| reason.contains("Stopped at 2030-01-31")), "{reason:?}");
     assert_eq!(runs, 1, "no date after the failed one runs");
 
-    client.as_caller().start_backfill(&backfill(true)).await.unwrap();
+    client.start_backfill(&backfill(true)).await.unwrap();
     eventually(pool, "SELECT EXISTS (SELECT 1 FROM downbeat.backfill WHERE state = 'done')", Duration::from_secs(30))
         .await;
     let days: i64 = sqlx::query_scalar("SELECT count(*) FROM downbeat.run_history WHERE job_name = 'fails_on_its_day'")
@@ -187,7 +183,7 @@ async fn the_calendar_lists_a_schedule_whose_day_rule_fails_as_off_and_shows_the
 async fn overrides_of_unknown_schedules_do_not_crowd_out_the_list() {
     let database = Database::fresh().await;
     let (_app, client, _) = with_api_in(&database, "rules").await;
-    let admin = client.as_caller();
+    let admin = &client;
     sqlx::query(
         "INSERT INTO downbeat.schedule_override (schedule, on_date, change, note, created_by)
          SELECT 'removed_schedule', current_date + day, 'off', 'old', 'test' FROM generate_series(0, 499) AS day",
@@ -197,7 +193,7 @@ async fn overrides_of_unknown_schedules_do_not_crowd_out_the_list() {
     .unwrap();
     admin.add_override(&request("never_fires", date("2030-01-07"), "off", &[])).await.unwrap();
 
-    let overrides = admin.overrides(&PageRequest::new()).await.unwrap().items;
+    let overrides = admin.overrides(None, &PageRequest::new()).await.unwrap().items;
     let schedules: Vec<&str> = overrides.iter().map(|row| row.schedule.as_str()).collect();
     assert_eq!(schedules, ["never_fires"]);
 }
@@ -217,7 +213,7 @@ async fn a_token_limited_to_some_jobs_sees_its_backfills_behind_many_others() {
     .unwrap();
 
     let limited = client.acting_for("alice", Scope::Read, Some(vec!["on_the_clock".into()]));
-    let backfills = limited.backfills(&PageRequest::new()).await.unwrap().items;
+    let backfills = limited.backfills(None, &PageRequest::new()).await.unwrap().items;
     let jobs: Vec<&str> = backfills.iter().map(|row| row.job.as_str()).collect();
     assert_eq!(jobs, ["on_the_clock"]);
 }
@@ -226,7 +222,7 @@ async fn a_token_limited_to_some_jobs_sees_its_backfills_behind_many_others() {
 async fn backfills_and_overrides_come_a_page_at_a_time() {
     let database = Database::fresh().await;
     let (_app, client, _) = with_api_in(&database, "rules").await;
-    let admin = client.as_caller();
+    let admin = &client;
     sqlx::query(
         "INSERT INTO downbeat.schedule_override (schedule, on_date, change, note, created_by) VALUES
            ('never_fires', '2030-01-09', 'off', 'n', 't'), ('never_fires', '2030-01-08', 'off', 'n', 't'),
@@ -246,8 +242,8 @@ async fn backfills_and_overrides_come_a_page_at_a_time() {
     .unwrap();
 
     let two = PageRequest::new().limit(2);
-    let first = admin.overrides(&two).await.unwrap();
-    let second = admin.overrides(&two.clone().cursor(first.next_cursor.clone().unwrap())).await.unwrap();
+    let first = admin.overrides(None, &two).await.unwrap();
+    let second = admin.overrides(None, &two.clone().cursor(first.next_cursor.clone().unwrap())).await.unwrap();
     let listed: Vec<(String, String)> =
         [first.items, second.items].concat().into_iter().map(|row| (row.date.to_string(), row.schedule)).collect();
     let expected = [
@@ -258,22 +254,21 @@ async fn backfills_and_overrides_come_a_page_at_a_time() {
     ];
     assert_eq!(listed, expected.map(|(date, schedule)| (date.to_owned(), schedule.to_owned())));
     assert_eq!(second.next_cursor, None);
-    let one_day: downbeat_client::types::Page<downbeat_client::types::OverrideView> =
-        admin.get("/v1/overrides?date=2030-01-08").await.unwrap();
+    let date = chrono::NaiveDate::from_ymd_opt(2030, 1, 8).unwrap();
+    let one_day = admin.overrides(Some(date), &PageRequest::new()).await.unwrap();
     let schedules: Vec<&str> = one_day.items.iter().map(|row| row.schedule.as_str()).collect();
     assert_eq!(schedules, ["missed_window", "never_fires"]);
 
-    let first = admin.backfills(&two).await.unwrap();
-    let second = admin.backfills(&two.clone().cursor(first.next_cursor.clone().unwrap())).await.unwrap();
-    let third = admin.backfills(&two.clone().cursor(second.next_cursor.clone().unwrap())).await.unwrap();
+    let first = admin.backfills(None, &two).await.unwrap();
+    let second = admin.backfills(None, &two.clone().cursor(first.next_cursor.clone().unwrap())).await.unwrap();
+    let third = admin.backfills(None, &two.clone().cursor(second.next_cursor.clone().unwrap())).await.unwrap();
     let ids: Vec<i64> = [first.items, second.items, third.items].concat().iter().map(|row| row.backfill_id).collect();
     assert_eq!(ids, [5, 4, 3, 2, 1], "newest first");
     assert_eq!(third.next_cursor, None);
-    let one_job: downbeat_client::types::Page<downbeat_client::types::BackfillView> =
-        admin.get("/v1/backfills?job=on_the_clock").await.unwrap();
+    let one_job = admin.backfills(Some("on_the_clock"), &PageRequest::new()).await.unwrap();
     let ids: Vec<i64> = one_job.items.iter().map(|row| row.backfill_id).collect();
     assert_eq!(ids, [4, 2]);
 
-    let refused = admin.backfills(&PageRequest::new().cursor("not-an-id")).await.unwrap_err();
+    let refused = admin.backfills(None, &PageRequest::new().cursor("not-an-id")).await.unwrap_err();
     assert!(matches!(refused, downbeat_client::Error::Api { status: 400, .. }), "{refused}");
 }

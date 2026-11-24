@@ -164,7 +164,7 @@ async fn a_backfill_starts_runs_as_backfill_and_never_joins_queued_work() {
 
     let queued = client.start("dated", &day).send().await.unwrap();
     let backfill = BackfillRequest::new("dated", day, day);
-    client.as_caller().start_backfill(&backfill).await.unwrap();
+    client.start_backfill(&backfill).await.unwrap();
     eventually(&database.pool, "SELECT count(*) = 2 FROM downbeat.run WHERE job_name = 'dated'", SOON).await;
 
     let (started_by, key, same_input): (String, Option<String>, bool) = sqlx::query_as(
@@ -172,7 +172,7 @@ async fn a_backfill_starts_runs_as_backfill_and_never_joins_queued_work() {
            FROM downbeat.run b, downbeat.run q
           WHERE b.job_name = 'dated' AND q.run_id = $1 AND b.run_id <> q.run_id",
     )
-    .bind(queued.run_id)
+    .bind(queued.run_id())
     .fetch_one(&database.pool)
     .await
     .unwrap();
@@ -181,7 +181,7 @@ async fn a_backfill_starts_runs_as_backfill_and_never_joins_queued_work() {
     assert_eq!(key, None, "a backfill run is not covered by rule 1");
 
     database.release().await;
-    let done = finished(&database.pool, queued.run_id, SOON).await;
+    let done = finished(&database.pool, queued.run_id(), SOON).await;
     assert_eq!(done.status, "succeeded", "the queued run was not joined: {}", done.reason);
 }
 
@@ -223,23 +223,23 @@ async fn a_queued_run_says_whether_its_queue_is_paused_unserved_or_busy() {
     let busy = client.start("naps", &Number { n: 15_000 }).send().await.unwrap();
     eventually(
         &database.pool,
-        &format!("SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE run_id = '{}' AND starts > 0)", busy.run_id),
+        &format!("SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE run_id = '{}' AND starts > 0)", busy.run_id()),
         SOON,
     )
     .await;
     let waiting = client.start("naps", &Number { n: 1 }).send().await.unwrap();
-    let view = client.run(waiting.run_id).await.unwrap();
+    let view = client.run(waiting.run_id()).await.unwrap();
     assert_eq!(view.queued_because, Some(QueuedBecause::NoFreeWorker));
     assert!(view.reason.contains("every slot on queue default is busy"), "{}", view.reason);
 
     let unserved = client.start("on_an_unserved_queue", &()).send().await.unwrap();
-    let view = client.run(unserved.run_id).await.unwrap();
+    let view = client.run(unserved.run_id()).await.unwrap();
     assert_eq!(view.queued_because, Some(QueuedBecause::NoFreeWorker));
     assert!(view.reason.contains("no running worker serves queue nobody_serves"), "{}", view.reason);
 
     let pause = PauseRequest::new("testing").until_resumed();
-    client.as_caller().pause(PauseKind::Queue, "default", &pause).await.unwrap();
-    let view = client.run(waiting.run_id).await.unwrap();
+    client.pause(PauseKind::Queue, "default", &pause).await.unwrap();
+    let view = client.run(waiting.run_id()).await.unwrap();
     assert_eq!(view.queued_because, Some(QueuedBecause::Paused), "{}", view.reason);
     assert!(view.reason.contains("testing"), "{}", view.reason);
 }

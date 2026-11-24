@@ -18,13 +18,13 @@ async fn a_cancel_asks_the_function_to_stop_before_killing_it() {
     let started = client.start("stops_when_asked", &Text { text: marker.display().to_string() }).send().await.unwrap();
     eventually(
         &database.pool,
-        &format!("SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE run_id = '{}' AND starts > 0)", started.run_id),
+        &format!("SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE run_id = '{}' AND starts > 0)", started.run_id()),
         SOON,
     )
     .await;
-    client.cancel(started.run_id).await.unwrap();
+    client.cancel_run(started.run_id()).await.unwrap();
 
-    let done = finished(&database.pool, started.run_id, SOON).await;
+    let done = finished(&database.pool, started.run_id(), SOON).await;
     let asked = marker.exists();
     let _ = std::fs::remove_file(&marker);
     assert_eq!(done.status, "cancelled", "{}", done.reason);

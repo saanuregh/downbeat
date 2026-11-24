@@ -35,7 +35,7 @@ async fn without_worker(database: &Database) -> (App, downbeat_client::Client) {
 async fn a_pause_whose_until_has_passed_neither_holds_a_queued_run_nor_stops_a_claim() {
     let database = Database::fresh().await;
     let (_app, client) = without_worker(&database).await;
-    let run = client.start("echo", &Text { text: "after the pause".into() }).send().await.unwrap().run_id;
+    let run = client.start("echo", &Text { text: "after the pause".into() }).send().await.unwrap().run_id();
     for (kind, name) in [("job", "echo"), ("queue", "default"), ("all", "all")] {
         sqlx::query(
             "INSERT INTO downbeat.pause (kind, name, until, paused_by, note)
@@ -185,25 +185,25 @@ async fn only_the_link_that_fits_the_parents_ending_creates_a_child() {
         (runs_in_chain(pool, "follows_success", chain).await, runs_in_chain(pool, "follows_failure", chain).await)
     };
 
-    let failed = client.start("ends_as_told", &Text { text: "fail".into() }).send().await.unwrap().run_id;
+    let failed = client.start("ends_as_told", &Text { text: "fail".into() }).send().await.unwrap().run_id();
     let failed = finished(pool, failed, SOON).await;
     assert_eq!(failed.status, "failed", "{}", failed.reason);
     assert_eq!(children(failed.chain_id).await, (0, 1), "a failed parent: no `.after` child, one `.after_failure`");
 
-    let skipped = client.start("ends_as_told", &Text { text: "skip".into() }).send().await.unwrap().run_id;
+    let skipped = client.start("ends_as_told", &Text { text: "skip".into() }).send().await.unwrap().run_id();
     let skipped = finished(pool, skipped, SOON).await;
     assert_eq!(skipped.status, "skipped", "{}", skipped.reason);
     assert_eq!(children(skipped.chain_id).await, (0, 0), "a skipped parent: neither child");
 
     database.hold("ends_as_told").await;
-    let cancelled = client.start("ends_as_told", &Text { text: "cancel".into() }).send().await.unwrap().run_id;
-    client.cancel(cancelled).await.unwrap();
+    let cancelled = client.start("ends_as_told", &Text { text: "cancel".into() }).send().await.unwrap().run_id();
+    client.cancel_run(cancelled).await.unwrap();
     let cancelled = finished(pool, cancelled, SOON).await;
     assert_eq!(cancelled.status, "cancelled", "{}", cancelled.reason);
     assert_eq!(children(cancelled.chain_id).await, (0, 0), "a cancelled parent: neither child");
     database.release().await;
 
-    let succeeded = client.start("ends_as_told", &Text { text: "fine".into() }).send().await.unwrap().run_id;
+    let succeeded = client.start("ends_as_told", &Text { text: "fine".into() }).send().await.unwrap().run_id();
     let succeeded = finished(pool, succeeded, SOON).await;
     assert_eq!(children(succeeded.chain_id).await, (1, 0), "the job's links do create children when they fit");
 }

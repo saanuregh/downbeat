@@ -1,23 +1,20 @@
-//! The client: a builder that sets up the secure connection, and one method per endpoint.
+//! The client: a builder that sets up the secure connection, and the signed request every endpoint
+//! method in `endpoints.rs` sends.
 
+use std::sync::Arc;
 use std::time::Duration;
 
-use downbeat_api::types::{
-    AuditEntry, BackfillRequest, BackfillView, CalendarDay, ChainView, Done, JobView, MarkSucceededRequest,
-    OverrideRequest, OverrideView, Page, PageRequest, PauseRequest, PipelineView, Preview, QueueView, Report, RunView,
-    ScheduleView, StartRequest, Version,
-};
+use downbeat_api::types::Version;
 use downbeat_api::{
-    API_VERSION, Claims, DEVELOPMENT_AUDIENCE, IDEMPOTENCY_HEADER, JobName, PrivateKey, RequestBinding, Scope,
-    development_key, sign,
+    API_VERSION, Claims, DEVELOPMENT_AUDIENCE, IDEMPOTENCY_HEADER, PrivateKey, RequestBinding, Scope, development_key,
+    sign,
 };
 use reqwest::{Method, Url};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use uuid::Uuid;
 
-use crate::paths_and_answers::{decode, page_path, path};
-use crate::{Error, PauseKind, Start};
+use crate::Error;
+use crate::paths_and_answers::decode;
 
 /// Sets up a [`Client`].
 #[derive(Debug)]
@@ -135,11 +132,14 @@ impl Builder {
             http = http.tls_certs_only([ca]);
         }
         let client = Client {
-            http: http.build().map_err(Error::connection)?,
-            base,
-            caller,
-            audience,
-            key,
+            connection: Arc::new(Connection {
+                http: http.build().map_err(Error::connection)?,
+                base,
+                caller: caller.clone(),
+                audience,
+                key,
+            }),
+            actor: caller,
             scope: self.scope,
             jobs: self.jobs,
         };
@@ -152,16 +152,24 @@ impl Builder {
     }
 }
 
-/// A connection to one scheduler's control API. Cheap to clone.
+/// A connection to one scheduler's control API, signing as one actor. Cheap to clone: clones share
+/// the connection.
 #[derive(Debug, Clone)]
 pub struct Client {
+    pub(crate) connection: Arc<Connection>,
+    actor: String,
+    scope: Scope,
+    jobs: Option<Vec<String>>,
+}
+
+/// What every actor's client shares: the HTTP connection and who signs.
+#[derive(Debug)]
+pub(crate) struct Connection {
     http: reqwest::Client,
     base: Url,
     caller: String,
     audience: String,
     key: PrivateKey,
-    scope: Scope,
-    jobs: Option<Vec<String>>,
 }
 
 impl Client {
@@ -179,170 +187,47 @@ impl Client {
         }
     }
 
-    /// The same client, acting for someone else: a console passes on the signed-in person.
+    /// The same connection, acting for someone else, with the scope and jobs decided for them: a
+    /// console passes on the signed-in person. Only a caller with `acts_for_people = true` may.
     #[must_use]
-    pub fn acting_for(&self, actor: &str, scope: Scope, jobs: Option<Vec<String>>) -> ActingClient<'_> {
-        ActingClient { client: self, actor: actor.to_owned(), scope, jobs }
-    }
-
-    fn as_self(&self) -> ActingClient<'_> {
-        ActingClient { client: self, actor: self.caller.clone(), scope: self.scope, jobs: self.jobs.clone() }
+    pub fn acting_for(&self, actor: &str, scope: Scope, jobs: Option<Vec<String>>) -> Client {
+        Client { connection: Arc::clone(&self.connection), actor: actor.to_owned(), scope, jobs }
     }
 
     async fn unsigned_get<T: DeserializeOwned>(&self, path: &str) -> Result<T, Error> {
-        let url = self.base.join(path).map_err(|error| Error::Setup(error.to_string()))?;
-        decode(self.http.get(url).send().await.map_err(Error::connection)?).await
+        let url = self.connection.base.join(path).map_err(|error| Error::Setup(error.to_string()))?;
+        decode(self.connection.http.get(url).send().await.map_err(Error::connection)?).await
     }
 
-    /// Start a job by name, with any input that serialises to what the job takes. Send it with
-    /// [`Start::send`]. The scheduler checks the input against the job's type and refuses one that
-    /// does not fit.
-    pub fn start<I: Serialize>(&self, job: &str, input: &I) -> Start<'_> {
-        self.as_self().start(job, input)
-    }
-
-    /// Start a job declared with `downbeat_api::job_name!`: the compiler checks the input type.
-    pub fn start_job<J: JobName>(&self, _job: J, input: &J::Input) -> Start<'_> {
-        self.as_self().start(J::NAME, input)
-    }
-
-    /// Every job the client may see.
-    ///
-    /// # Errors
-    ///
-    /// Fails when the scheduler cannot be reached or answers with an error.
-    pub async fn jobs(&self) -> Result<Vec<JobView>, Error> {
-        self.as_self().get("/v1/jobs").await
-    }
-
-    /// One job by name.
-    ///
-    /// # Errors
-    ///
-    /// Fails when the scheduler cannot be reached or answers with an error.
-    pub async fn job(&self, name: &str) -> Result<JobView, Error> {
-        self.as_self().get(&path(&["v1", "jobs", name])).await
-    }
-
-    /// One run by id.
-    ///
-    /// # Errors
-    ///
-    /// Fails when the scheduler cannot be reached or answers with an error.
-    pub async fn run(&self, id: Uuid) -> Result<RunView, Error> {
-        self.as_self().get(&format!("/v1/runs/{id}")).await
-    }
-
-    /// Runs, newest first; `query` is the filter part of the URL, such as `status=failed&job=x`.
-    ///
-    /// # Errors
-    ///
-    /// Fails when the scheduler cannot be reached or answers with an error.
-    pub async fn runs(&self, query: &str) -> Result<Page<RunView>, Error> {
-        self.as_self().get(&format!("/v1/runs?{query}")).await
-    }
-
-    /// One chain by id.
-    ///
-    /// # Errors
-    ///
-    /// Fails when the scheduler cannot be reached or answers with an error.
-    pub async fn chain(&self, id: Uuid) -> Result<ChainView, Error> {
-        self.as_self().get(&format!("/v1/chains/{id}")).await
-    }
-
-    /// Every pipeline the client may see.
-    ///
-    /// # Errors
-    ///
-    /// Fails when the scheduler cannot be reached or answers with an error.
-    pub async fn pipelines(&self) -> Result<Vec<PipelineView>, Error> {
-        self.as_self().get("/v1/pipelines").await
-    }
-
-    /// The planned and past runs of one day.
-    ///
-    /// # Errors
-    ///
-    /// Fails when the scheduler cannot be reached or answers with an error.
-    pub async fn calendar(&self, date: chrono::NaiveDate) -> Result<CalendarDay, Error> {
-        self.as_self().get(&format!("/v1/calendar?date={date}")).await
-    }
-
-    /// Each job's last `days` days (1 to 30, ending today), and yesterday's failures.
-    ///
-    /// # Errors
-    ///
-    /// Fails when the scheduler cannot be reached or answers with an error.
-    pub async fn report(&self, days: u32) -> Result<Report, Error> {
-        self.as_self().report(days).await
-    }
-
-    /// Cancels a run.
-    ///
-    /// # Errors
-    ///
-    /// Fails when the scheduler cannot be reached or answers with an error.
-    pub async fn cancel(&self, run: Uuid) -> Result<Done, Error> {
-        self.as_self().post(&format!("/v1/runs/{run}/cancel"), None::<&()>, None).await
-    }
-
-    /// Acts on the client's own behalf; see [`Client::acting_for`] for everything else.
-    pub fn as_caller(&self) -> ActingClient<'_> {
-        self.as_self()
-    }
-}
-
-/// A client acting for one actor, with the scope a console decided they have.
-#[derive(Debug, Clone)]
-pub struct ActingClient<'a> {
-    client: &'a Client,
-    actor: String,
-    scope: Scope,
-    jobs: Option<Vec<String>>,
-}
-
-impl<'a> ActingClient<'a> {
-    /// Start a job, as this actor.
-    pub fn start<I: Serialize>(&self, job: &str, input: &I) -> Start<'a> {
-        let request = serde_json::to_value(input)
-            .map(StartRequest::new)
-            .map_err(|error| Error::Setup(format!("the input for {job} does not serialise to JSON: {error}")));
-        Start { client: self.clone(), job: job.to_owned(), request, key: None }
-    }
-
-    /// Sends one signed request.
-    async fn send<B: Serialize>(
+    /// Sends one signed request with these exact body bytes.
+    pub(crate) async fn send(
         &self,
         method: Method,
         path_and_query: &str,
-        body: Option<&B>,
+        body: Vec<u8>,
         idempotency_key: Option<&str>,
     ) -> Result<reqwest::Response, Error> {
-        let bytes = match body {
-            Some(body) => serde_json::to_vec(body).map_err(|error| Error::Setup(error.to_string()))?,
-            None => Vec::new(),
-        };
-        let url = self.client.base.join(path_and_query).map_err(|error| Error::Setup(error.to_string()))?;
+        let connection = &self.connection;
+        let url = connection.base.join(path_and_query).map_err(|error| Error::Setup(error.to_string()))?;
         let sent = match url.query() {
             Some(query) => format!("{}?{query}", url.path()),
             None => url.path().to_owned(),
         };
-        let binding = RequestBinding { method: method.as_str(), path_and_query: &sent, body: &bytes };
+        let binding = RequestBinding { method: method.as_str(), path_and_query: &sent, body: &body };
         let now = chrono::Utc::now().timestamp();
         let claims = Claims::for_request(
-            &self.client.caller,
+            &connection.caller,
             &self.actor,
-            &self.client.audience,
+            &connection.audience,
             self.scope,
             self.jobs.clone(),
             binding,
             now,
         );
-        let token = sign(&self.client.key, &claims);
-        let mut request = self.client.http.request(method, url).bearer_auth(token);
-        if !bytes.is_empty() {
-            request = request.header(reqwest::header::CONTENT_TYPE, "application/json").body(bytes);
+        let token = sign(&connection.key, &claims);
+        let mut request = connection.http.request(method, url).bearer_auth(token);
+        if !body.is_empty() {
+            request = request.header(reqwest::header::CONTENT_TYPE, "application/json").body(body);
         }
         if let Some(key) = idempotency_key {
             request = request.header(IDEMPOTENCY_HEADER, key);
@@ -351,161 +236,26 @@ impl<'a> ActingClient<'a> {
     }
 
     /// A signed GET of `path_and_query`, decoded as `T`.
-    ///
-    /// # Errors
-    ///
-    /// Fails when the scheduler cannot be reached or answers with an error.
-    pub async fn get<T: DeserializeOwned>(&self, path_and_query: &str) -> Result<T, Error> {
-        decode(self.send(Method::GET, path_and_query, None::<&()>, None).await?).await
+    pub(crate) async fn get<T: DeserializeOwned>(&self, path_and_query: &str) -> Result<T, Error> {
+        decode(self.send(Method::GET, path_and_query, Vec::new(), None).await?).await
     }
 
     /// A signed POST of `body` to `path_and_query`, decoded as `T`.
-    ///
-    /// # Errors
-    ///
-    /// Fails when the scheduler cannot be reached or answers with an error.
-    pub async fn post<B: Serialize, T: DeserializeOwned>(
+    pub(crate) async fn post<B: Serialize, T: DeserializeOwned>(
         &self,
         path_and_query: &str,
         body: Option<&B>,
         idempotency_key: Option<&str>,
     ) -> Result<T, Error> {
-        decode(self.send(Method::POST, path_and_query, body, idempotency_key).await?).await
+        let bytes = match body {
+            Some(body) => serde_json::to_vec(body).map_err(|error| Error::Setup(error.to_string()))?,
+            None => Vec::new(),
+        };
+        decode(self.send(Method::POST, path_and_query, bytes, idempotency_key).await?).await
     }
 
     /// A signed DELETE of `path_and_query`, decoded as `T`.
-    ///
-    /// # Errors
-    ///
-    /// Fails when the scheduler cannot be reached or answers with an error.
-    pub async fn delete<T: DeserializeOwned>(&self, path_and_query: &str) -> Result<T, Error> {
-        decode(self.send(Method::DELETE, path_and_query, None::<&()>, None).await?).await
-    }
-
-    /// Pauses one job, queue or schedule by name.
-    ///
-    /// # Errors
-    ///
-    /// Fails when the scheduler cannot be reached or answers with an error.
-    pub async fn pause(&self, kind: PauseKind, name: &str, request: &PauseRequest) -> Result<Done, Error> {
-        self.post(&path(&["v1", kind.segment(), name, "pause"]), Some(request), None).await
-    }
-
-    /// Ends a pause of one job, queue or schedule.
-    ///
-    /// # Errors
-    ///
-    /// Fails when the scheduler cannot be reached or answers with an error.
-    pub async fn resume(&self, kind: PauseKind, name: &str) -> Result<Done, Error> {
-        self.post(&path(&["v1", kind.segment(), name, "resume"]), None::<&()>, None).await
-    }
-
-    /// Holds every run of every job until resumed or the pause ends.
-    ///
-    /// # Errors
-    ///
-    /// Fails when the scheduler cannot be reached or answers with an error.
-    pub async fn pause_everything(&self, request: &PauseRequest) -> Result<Done, Error> {
-        self.post("/v1/pause", Some(request), None).await
-    }
-
-    /// Ends a pause of everything.
-    ///
-    /// # Errors
-    ///
-    /// Fails when the scheduler cannot be reached or answers with an error.
-    pub async fn resume_everything(&self) -> Result<Done, Error> {
-        self.post("/v1/resume", None::<&()>, None).await
-    }
-
-    /// Marks a failed run as succeeded.
-    ///
-    /// # Errors
-    ///
-    /// Fails when the scheduler cannot be reached or answers with an error.
-    pub async fn mark_succeeded(&self, run: Uuid, request: &MarkSucceededRequest) -> Result<Done, Error> {
-        self.post(&format!("/v1/runs/{run}/mark-succeeded"), Some(request), None).await
-    }
-
-    /// Saves a dated override of one or more schedules.
-    ///
-    /// # Errors
-    ///
-    /// Fails when the scheduler cannot be reached or answers with an error.
-    pub async fn add_override(&self, request: &OverrideRequest) -> Result<Done, Error> {
-        self.post("/v1/overrides", Some(request), None).await
-    }
-
-    /// What an override would change, saving nothing.
-    ///
-    /// # Errors
-    ///
-    /// Fails when the scheduler cannot be reached or answers with an error.
-    pub async fn preview_override(&self, request: &OverrideRequest) -> Result<Preview, Error> {
-        self.post("/v1/overrides?preview=true", Some(request), None).await
-    }
-
-    /// One page of the overrides from 30 days ago on, by date and then schedule.
-    ///
-    /// # Errors
-    ///
-    /// Fails when the scheduler cannot be reached or answers with an error.
-    pub async fn overrides(&self, page: &PageRequest) -> Result<Page<OverrideView>, Error> {
-        self.get(&page_path(&["v1", "overrides"], "cursor", page)).await
-    }
-
-    /// Starts a backfill of a schedule over a range of dates.
-    ///
-    /// # Errors
-    ///
-    /// Fails when the scheduler cannot be reached or answers with an error.
-    pub async fn start_backfill(&self, request: &BackfillRequest) -> Result<Done, Error> {
-        self.post("/v1/backfills", Some(request), None).await
-    }
-
-    /// One page of the backfills, newest first.
-    ///
-    /// # Errors
-    ///
-    /// Fails when the scheduler cannot be reached or answers with an error.
-    pub async fn backfills(&self, page: &PageRequest) -> Result<Page<BackfillView>, Error> {
-        self.get(&page_path(&["v1", "backfills"], "cursor", page)).await
-    }
-
-    /// Every schedule, with its next time.
-    ///
-    /// # Errors
-    ///
-    /// Fails when the scheduler cannot be reached or answers with an error.
-    pub async fn schedules(&self) -> Result<Vec<ScheduleView>, Error> {
-        self.get("/v1/schedules").await
-    }
-
-    /// Every queue, with its waiting and running runs.
-    ///
-    /// # Errors
-    ///
-    /// Fails when the scheduler cannot be reached or answers with an error.
-    pub async fn queues(&self) -> Result<Vec<QueueView>, Error> {
-        self.get("/v1/queues").await
-    }
-
-    /// One page of the audit entries, newest first.
-    ///
-    /// # Errors
-    ///
-    /// Fails when the scheduler cannot be reached or answers with an error.
-    pub async fn audit(&self, page: &PageRequest) -> Result<Page<AuditEntry>, Error> {
-        self.get(&page_path(&["v1", "audit"], "before", page)).await
-    }
-
-    /// Each job's last `days` days (1 to 30, ending today), and yesterday's failures, as this actor
-    /// sees them.
-    ///
-    /// # Errors
-    ///
-    /// Fails when the scheduler cannot be reached or answers with an error.
-    pub async fn report(&self, days: u32) -> Result<Report, Error> {
-        self.get(&format!("/v1/report?days={days}")).await
+    pub(crate) async fn delete<T: DeserializeOwned>(&self, path_and_query: &str) -> Result<T, Error> {
+        decode(self.send(Method::DELETE, path_and_query, Vec::new(), None).await?).await
     }
 }
