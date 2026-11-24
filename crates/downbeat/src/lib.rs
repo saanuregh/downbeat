@@ -144,3 +144,16 @@ pub mod __private {
         true
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::__private::same_text;
+
+    #[test]
+    fn same_text_is_true_only_for_equal_names() {
+        const { assert!(same_text("send_report", "send_report")) };
+        assert!(!same_text("send_report", "send_reports"), "a longer name");
+        assert!(!same_text("send_report", "send_repory"), "the same length, one byte apart");
+        assert!(same_text("", ""));
+    }
+}

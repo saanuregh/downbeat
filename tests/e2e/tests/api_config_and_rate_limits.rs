@@ -180,8 +180,10 @@ async fn each_actor_and_each_caller_has_a_bucket_of_its_own() {
     let http = reqwest::Client::new();
 
     drain(&http, &first, "alice").await;
-    let (_, limited) = burst(&http, &first, "alice", 4).await;
-    assert!(limited >= 3, "alice via first stays limited: {limited} of 4 refused");
+    // The bucket refills one request every 50 ms, so a slow machine between the drain and this
+    // burst lets a few through; most of twenty are still refused only if the bucket is shared.
+    let (_, limited) = burst(&http, &first, "alice", 20).await;
+    assert!(limited >= 10, "alice via first stays limited: {limited} of 20 refused");
     assert_eq!(burst(&http, &first, "bob", 5).await.0, 5, "bob via the same caller has his own bucket");
     assert_eq!(burst(&http, &second, "alice", 5).await.0, 5, "alice via another caller has her own bucket");
 }
