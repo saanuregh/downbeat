@@ -6,7 +6,8 @@ use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use clap::{Parser, Subcommand};
+use clap::parser::ValueSource;
+use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use reqwest::Method;
 
 use crate::paths_and_answers::decode;
@@ -30,7 +31,8 @@ enum Command {
 #[derive(clap::Args)]
 struct Call {
     /// For a scheduler started with `--local`: the development key and the `local` caller and
-    /// audience, at http://127.0.0.1:7400 unless `--scheduler` says otherwise.
+    /// audience, at http://127.0.0.1:7400 unless `--scheduler` says otherwise. The caller,
+    /// audience and key, and the `DOWNBEAT_SCHEDULER` variable, are then ignored.
     #[arg(long)]
     local: bool,
     /// The scheduler's address.
@@ -54,7 +56,8 @@ struct Call {
     /// The `Idempotency-Key` header, so a repeated start returns the first run.
     #[arg(long)]
     idempotency_key: Option<String>,
-    /// The HTTP method, such as GET or POST.
+    /// The HTTP method, such as GET or POST, in any case.
+    #[arg(value_parser = parse_method)]
     method: Method,
     /// The path and query, such as `/v1/jobs`.
     path_and_query: String,
@@ -68,8 +71,14 @@ pub async fn run(args: Vec<OsString>, out: &mut impl Write, err: &mut impl Write
 /// [`run`], returning the exit status as a number: 0 for a 2xx answer or `--help`, 2 for a command
 /// line that does not parse, as for the product's binary, and 1 otherwise.
 pub async fn call(args: Vec<OsString>, out: &mut impl Write, err: &mut impl Write) -> u8 {
-    let program = match Program::try_parse_from(args) {
-        Ok(program) => program,
+    let parsed = Program::command().try_get_matches_from(args).and_then(|matches| {
+        let scheduler_typed = matches
+            .subcommand_matches("call")
+            .is_some_and(|call| call.value_source("scheduler") == Some(ValueSource::CommandLine));
+        Program::from_arg_matches(&matches).map(|program| (program, scheduler_typed))
+    });
+    let (program, scheduler_typed) = match parsed {
+        Ok(parsed) => parsed,
         Err(error) => {
             let text = error.render().to_string();
             return if error.use_stderr() {
@@ -82,7 +91,7 @@ pub async fn call(args: Vec<OsString>, out: &mut impl Write, err: &mut impl Writ
         }
     };
     let Command::Call(call) = program.command;
-    match send(call).await.and_then(|answer| print(&answer, out)) {
+    match send(call, scheduler_typed).await.and_then(|answer| print(&answer, out)) {
         Ok(()) => 0,
         Err(Failure::Client(Error::Api { status, code, message })) => {
             let _ = writeln!(err, "error: {status} {}: {message}", code.as_str());
@@ -103,22 +112,31 @@ enum Failure {
     Io(String),
 }
 
-async fn send(call: Call) -> Result<Vec<u8>, Failure> {
+/// The HTTP method named in any case: `get` is GET, not a method of its own.
+fn parse_method(text: &str) -> Result<Method, String> {
+    text.to_ascii_uppercase().parse().map_err(|_| format!("{text} is not an HTTP method"))
+}
+
+/// Sends the call. With `--local`, only a `--scheduler` typed on the command line moves it off
+/// this machine, so `DOWNBEAT_*` variables set for another scheduler cannot redirect or sign it.
+async fn send(call: Call, scheduler_typed: bool) -> Result<Vec<u8>, Failure> {
     let default_scope = if call.method == Method::GET { Scope::Read } else { Scope::Operate };
-    let scheduler = call.scheduler.as_deref().unwrap_or(LOCAL_SCHEDULER);
-    let mut builder = Client::builder(scheduler);
-    if call.local {
-        builder = builder.local();
-    }
-    if let Some(caller) = &call.caller {
-        builder = builder.caller(caller);
-    }
-    if let Some(audience) = &call.audience {
-        builder = builder.audience(audience);
-    }
-    if let Some(key) = &call.key {
-        builder = builder.key_from_file(key)?;
-    }
+    let builder = if call.local {
+        let scheduler = if scheduler_typed { call.scheduler.as_deref() } else { None };
+        Client::builder(scheduler.unwrap_or(LOCAL_SCHEDULER)).local()
+    } else {
+        let mut builder = Client::builder(call.scheduler.as_deref().unwrap_or(LOCAL_SCHEDULER));
+        if let Some(caller) = &call.caller {
+            builder = builder.caller(caller);
+        }
+        if let Some(audience) = &call.audience {
+            builder = builder.audience(audience);
+        }
+        if let Some(key) = &call.key {
+            builder = builder.key_from_file(key)?;
+        }
+        builder
+    };
     let body = match &call.body {
         None => Vec::new(),
         Some(path) => read_body(path)?,

@@ -193,6 +193,17 @@ pub async fn per_account(_run: Run, input: AccountWork) -> JobResult<()> {
     Ok(())
 }
 
+/// Starts `echo`, then fails its first attempt; the second attempt's same start returns what the
+/// first one started, and the output says how it answered.
+#[job(attempts = 2, backoff = 1.seconds())]
+pub async fn starts_then_fails(run: Run) -> JobResult<Text> {
+    let started = run.start(echo, Text { text: "started once".into() }).await?;
+    if run.attempt() == 1 {
+        return Err(JobError::msg("the first attempt fails on purpose"));
+    }
+    Ok(Text { text: format!("{started:?}") })
+}
+
 /// Starts `echo` for an hour after its own due time, and returns the started run's id.
 #[job]
 pub async fn starts_later(run: Run) -> JobResult<Text> {
@@ -395,6 +406,7 @@ fn basics(pipeline: &mut Pipeline) {
     pipeline.job(tells_how_empty_ended).after_any(empty);
     pipeline.job(starter);
     pipeline.job(starts_later);
+    pipeline.job(starts_then_fails);
     pipeline.job(noop);
     pipeline.job(fresh_noop);
     pipeline.job(child_pid);

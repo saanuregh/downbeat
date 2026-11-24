@@ -147,8 +147,9 @@ pub const NIGHTLY: downbeat::Policy = downbeat::Policy {
 async fn rebuild_index(run: Run) -> JobResult<()> { Ok(()) }
 ```
 
-A person starting a run through the API may give that one run another timeout (it needs the
-`administer` scope). That is the only way a run's policy differs from the function's.
+A start may give that one run another timeout with `.timeout(…)` or `.no_timeout()` (see
+[start options](07-api-and-client.md#start-options)); through the API it needs the `administer`
+scope. That is the only way a run's policy differs from the function's.
 
 ## The `Run` value
 

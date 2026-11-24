@@ -39,6 +39,26 @@ async fn an_idempotency_key_returns_the_first_run() {
 }
 
 #[tokio::test]
+async fn a_start_a_job_made_on_an_earlier_attempt_answers_repeated() {
+    let database = Database::fresh().await;
+    let client = InAppClient::connect(definition, &database.url).await.unwrap();
+    let _app = App::start(&database);
+
+    let run = client.start(starts_then_fails, ()).await.unwrap().run_id();
+    let output = finished(&database.pool, run, SOON).await.output.unwrap();
+    let answer = output["text"].as_str().unwrap();
+    assert!(answer.starts_with("Repeated("), "{answer}");
+    let echoes: i64 = sqlx::query_scalar(
+        "SELECT (SELECT count(*) FROM downbeat.run WHERE job_name = 'echo')
+              + (SELECT count(*) FROM downbeat.run_history WHERE job_name = 'echo')",
+    )
+    .fetch_one(&database.pool)
+    .await
+    .unwrap();
+    assert_eq!(echoes, 1, "both attempts' starts made one run");
+}
+
+#[tokio::test]
 async fn a_job_that_runs_one_at_a_time_never_overlaps() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();

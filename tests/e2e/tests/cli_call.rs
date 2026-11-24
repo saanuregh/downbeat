@@ -59,3 +59,14 @@ async fn a_refused_request_prints_the_error_and_exits_1() {
     assert_eq!(out, "");
     assert!(err.starts_with("error: 404 not_found:"), "{err}");
 }
+
+#[tokio::test]
+async fn a_method_in_lowercase_is_the_same_method() {
+    let database = Database::fresh().await;
+    let (_app, _client, listen) = with_api_at(&database).await;
+    let scheduler = format!("http://{listen}");
+
+    let (code, out, err) = call(&["--local", "--scheduler", &scheduler, "get", "/v1/jobs"]).await;
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("\"echo\""), "{out}");
+}

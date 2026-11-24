@@ -40,7 +40,8 @@ major version ([decision 72](docs/decisions.md#72-the-public-api-can-grow-after-
   `restart`, `check_now`, `everything_paused`, `remove_override` and `cancel_backfill`; `cancel`
   is `cancel_run`. `overrides` and `backfills` take their date or job filter, and `runs` takes a typed `RunsQuery`
   instead of a query string. `Start` owns its
-  client, takes every start option, and `send` answers `Started` instead of `StartResponse`.
+  client, takes every start option, and `send` answers `Started` instead of `StartResponse`; a repeat of its own
+  retry, under a key it generated, answers `New`.
 - `downbeat_client::Builder::key` sets the one signing key. It used to keep a list "for
   rotation" but only ever signed with the last one; rotation happens in the callers file.
 - `downbeat_client::Error::Connection` holds a `ConnectionError` instead of a `reqwest::Error`;

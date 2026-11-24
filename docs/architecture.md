@@ -113,8 +113,8 @@ message broker.
 | Crate | Owns |
 | --- | --- |
 | `downbeat-macros` | `job.rs` (`#[job]`, `#[command]`: signature checks, the handle, `.test`), `policy.rs` (attribute parsing), `data.rs` (`#[derive(JobData)]`). |
-| `downbeat-api` | `token.rs` (claims, signing, verifying, scopes), `keys.rs` (Ed25519 keys, the development key), `types.rs` (every request and response type), `lib.rs` (API version and header names). |
-| `downbeat-client` | `client.rs` (builder, signed requests, retries), `error.rs`. |
+| `downbeat-api` | `token.rs` (claims, signing, verifying, scopes), `keys.rs` (Ed25519 keys, the development key), `types.rs` (every request and response type, with `requests.rs`, `queries.rs` and `codes.rs` beside it), `lib.rs` (API version and header names). |
+| `downbeat-client` | `client.rs` (builder, signed requests), `endpoints.rs` (one method per endpoint), `start.rs` (a start's options and its retries), `paths_and_answers.rs` (encoded paths, reading answers), `error.rs`, and behind the `cli` feature `cli.rs` and `bin/downbeat.rs` (`downbeat call`). |
 | `downbeat-console` | `main.rs` (CLI, router, `keygen`), `config.rs`, `session.rs` (OpenID Connect, sessions, CSRF), `access.rs` (grants to scopes), `proxy.rs` (forwarding signed requests), `api.rs` (the console's own endpoints), `store.rs` (its database), `assets.rs` (embedded screens), `error.rs`, and `web/` (the screens). |
 
 ## Data model

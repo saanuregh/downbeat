@@ -149,7 +149,7 @@ on this machine, and a check of the scheduler's API version. It never retries.
 
 | Argument | Environment | Default | Meaning |
 | --- | --- | --- | --- |
-| `--local` | | Off | For a scheduler started with `--local`: caller and audience `local`, the development key, scope `administer` unless `--scope` says otherwise. |
+| `--local` | | Off | For a scheduler started with `--local`: caller and audience `local` and the development key, at `http://127.0.0.1:7400` unless `--scheduler` is given on the command line. The caller, audience and key, and `DOWNBEAT_SCHEDULER`, are ignored, so variables set for another scheduler cannot redirect or sign the call. |
 | `--scheduler <url>` | `DOWNBEAT_SCHEDULER` | `http://127.0.0.1:7400` with `--local`; required otherwise | The scheduler's address. |
 | `--caller <name>` | `DOWNBEAT_CALLER` | Required unless `--local` | The caller's name in the scheduler's callers file. |
 | `--audience <name>` | `DOWNBEAT_AUDIENCE` | Required unless `--local` | The scheduler's audience. |
@@ -157,7 +157,7 @@ on this machine, and a check of the scheduler's API version. It never retries.
 | `--scope <scope>` | | `read` for GET, `operate` otherwise | The token's scope: `read`, `operate` or `administer`. |
 | `--body <file>` | | No body | The request body, sent byte for byte. `-` reads standard input. |
 | `--idempotency-key <key>` | | None | The `Idempotency-Key` header. |
-| `<METHOD>` | | Required | The HTTP method, such as `GET` or `POST`. |
+| `<METHOD>` | | Required | The HTTP method, such as `GET` or `POST`, in any case. |
 | `<PATH_AND_QUERY>` | | Required | The path and query, such as `/v1/runs?job=echo`. |
 
 A 2xx answer's JSON is printed pretty on standard output; an empty answer prints nothing. Any

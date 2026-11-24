@@ -33,12 +33,15 @@ impl Start {
     }
 
     /// Sends the start, retrying with the same key when the scheduler cannot be reached or is busy.
+    /// Without a key of the caller's own, a repeat can only be this call's own earlier try whose
+    /// answer was lost, so it answers `New`.
     ///
     /// # Errors
     ///
     /// Fails when the input does not serialise to JSON, the scheduler cannot be reached, or it
     /// answers with an error.
     pub async fn send(self) -> Result<Started, Error> {
+        let generated = self.key.is_none();
         let key = self.key.unwrap_or_else(|| Uuid::new_v4().to_string());
         let request = self.request?;
         let path = path(&["v1", "jobs", &self.job, "runs"]);
@@ -50,7 +53,12 @@ impl Start {
                 Err(error) if error.is_transient() && tries < START_TRIES => {
                     tokio::time::sleep(Duration::from_millis(250 * 2_u64.pow(tries))).await;
                 }
-                other => return other.map(|response| Started::from(&response)),
+                other => {
+                    return other.map(|response| match Started::from(&response) {
+                        Started::Repeated(run_id) if generated => Started::New(run_id),
+                        started => started,
+                    });
+                }
             }
         }
     }
