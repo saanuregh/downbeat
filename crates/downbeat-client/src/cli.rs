@@ -132,14 +132,13 @@ async fn send(call: Call) -> Result<Vec<u8>, Failure> {
 }
 
 fn read_body(path: &std::path::Path) -> Result<Vec<u8>, Failure> {
-    let mut body = Vec::new();
     let read = if path.as_os_str() == "-" {
-        std::io::stdin().read_to_end(&mut body).map(|_| ())
+        let mut body = Vec::new();
+        std::io::stdin().read_to_end(&mut body).map(|_| body)
     } else {
-        std::fs::File::open(path).and_then(|mut file| file.read_to_end(&mut body)).map(|_| ())
+        std::fs::read(path)
     };
-    read.map_err(|error| Failure::Io(format!("the body {} could not be read: {error}", path.display())))?;
-    Ok(body)
+    read.map_err(|error| Failure::Io(format!("the body {} could not be read: {error}", path.display())))
 }
 
 /// Writes the answer's JSON pretty-printed, or its text unchanged when it is not JSON.
