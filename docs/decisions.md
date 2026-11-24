@@ -630,3 +630,16 @@ reached through generic `get`, `post` and `delete`.
   ([decision 73](#73-every-way-of-starting-a-job-takes-the-same-options)).
 - Rejected: keeping `ActingClient` and making `Client` dereference to it, which kept two types to
   explain and hid where each method lives.
+
+## 75. `downbeat call` signs one request from a shell
+
+Trying an endpoint with curl needed a hand-made token bound to the method, path and body.
+
+- **A `downbeat` binary with a `call` command**, behind a `cli` feature of `downbeat-client`. It
+  connects with the client's builder, so the HTTPS rule and the version check apply, signs one
+  request through the client's private sender and prints the answer. It never retries.
+- **In `downbeat-client`, behind a feature.** It reuses the client's signing and HTTP code, and a
+  library user does not build `clap`. A separate crate would exist for one binary.
+- Rejected: `call` in the console, which needs Bun-built screens just to send a request.
+- Rejected: unsigned requests under `--local`. Production would still have no shell path, and
+  local mode would stop exercising the token check.

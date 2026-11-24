@@ -221,6 +221,29 @@ println!("{started:?}"); // Started::New(…), Joined(…) or Repeated(…)
   `Error::is_transient()` says whether retrying could help. A 401 for an expired token adds
   "check this machine's clock".
 
+## From a shell
+
+`downbeat call` signs one request with a caller's key and prints the answer, so you need no
+token code to try an endpoint. Install it with
+`cargo install --path crates/downbeat-client --features cli`. Against a scheduler started with
+`--local`:
+
+```sh
+downbeat call --local GET /v1/jobs
+```
+
+Against production, name the caller, the audience and the key; `--body -` reads standard input:
+
+```sh
+echo '{"input":{"user_id":42}}' | downbeat call --scheduler https://jobs.internal:7400 \
+  --caller billing-service --audience production --key billing.pem \
+  --body - POST /v1/jobs/send_report/runs
+```
+
+The token's scope is `read` for a GET and `operate` otherwise; `--scope` changes it. A refused
+request prints `error: <status> <code>: <message>` and exits 1. See the
+[command line reference](../reference/cli.md#downbeat-from-downbeat-client) for every flag.
+
 ## `InAppClient`
 
 Code inside your product's binary, such as its admin web server, starts jobs through the engine's

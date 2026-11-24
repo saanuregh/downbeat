@@ -18,6 +18,9 @@
 //! # Ok(()) }
 //! ```
 
+#[cfg(feature = "cli")]
+#[doc(hidden)]
+pub mod cli;
 mod client;
 mod endpoints;
 mod error;

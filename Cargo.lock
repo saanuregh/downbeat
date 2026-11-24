@@ -832,6 +832,7 @@ name = "downbeat-client"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "clap",
  "downbeat-api",
  "reqwest 0.13.5",
  "serde",

@@ -23,7 +23,7 @@ tokio.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
-downbeat-client.workspace = true
+downbeat-client = { workspace = true, features = ["cli"] }
 hex.workspace = true
 
 [lints]

@@ -128,6 +128,8 @@ major version ([decision 72](docs/decisions.md#72-the-public-api-can-grow-after-
   optional fields that are set.
 - `downbeat-api` crate with the wire types and token signing; `downbeat-client` crate for Rust
   callers, starting jobs by name or, through `job_name!`, with a typed input.
+- `downbeat call` (the `cli` feature of `downbeat-client`): signs one control-API request from a
+  shell, sends it and prints the answer.
 - `GET /v1/report` and `Client::report`: each job's recent days (runs, failures, failure rate,
   timing) and yesterday's failed runs, counting runs that pruning has removed.
 

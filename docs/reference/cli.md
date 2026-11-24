@@ -1,8 +1,10 @@
 # Command line reference
 
-Two programs have a command line: your product's binary, through `downbeat::run`
-([`crates/downbeat/src/cli.rs`](../../crates/downbeat/src/cli.rs)), and `downbeat-console`
-([`crates/downbeat-console/src/main.rs`](../../crates/downbeat-console/src/main.rs)). Both
+Three programs have a command line: your product's binary, through `downbeat::run`
+([`crates/downbeat/src/cli.rs`](../../crates/downbeat/src/cli.rs)), `downbeat-console`
+([`crates/downbeat-console/src/main.rs`](../../crates/downbeat-console/src/main.rs)), and
+`downbeat` from `downbeat-client`
+([`crates/downbeat-client/src/cli.rs`](../../crates/downbeat-client/src/cli.rs)). All three
 accept `--help` and `--version`. A flag with an environment variable can be set either way; the
 flag wins.
 
@@ -126,3 +128,44 @@ downbeat-console keygen <private-key-file>
 Makes an Ed25519 key pair for a caller of a scheduler. It writes the private key to the file as
 PKCS#8 PEM, created with mode `0600`, and refuses to overwrite an existing file. It prints the
 public key (base64url) on standard output for the scheduler's callers file. It needs no database.
+
+## `downbeat` (from `downbeat-client`)
+
+```
+downbeat call [--local] [--scheduler <url>] [--caller <name>] [--audience <name>]
+              [--key <pem file>] [--scope read|operate|administer]
+              [--body <file>|-] [--idempotency-key <key>] <METHOD> <PATH_AND_QUERY>
+```
+
+Install it with:
+
+```sh
+cargo install --path crates/downbeat-client --features cli
+```
+
+`call` signs one request to the [control API](http-api.md) with a caller's key, sends it once,
+and prints the answer. It connects the way `downbeat-client` does: HTTPS unless the scheduler is
+on this machine, and a check of the scheduler's API version. It never retries.
+
+| Argument | Environment | Default | Meaning |
+| --- | --- | --- | --- |
+| `--local` | | Off | For a scheduler started with `--local`: caller and audience `local`, the development key, scope `administer` unless `--scope` says otherwise. |
+| `--scheduler <url>` | `DOWNBEAT_SCHEDULER` | `http://127.0.0.1:7400` with `--local`; required otherwise | The scheduler's address. |
+| `--caller <name>` | `DOWNBEAT_CALLER` | Required unless `--local` | The caller's name in the scheduler's callers file. |
+| `--audience <name>` | `DOWNBEAT_AUDIENCE` | Required unless `--local` | The scheduler's audience. |
+| `--key <pem file>` | `DOWNBEAT_KEY_FILE` | Required unless `--local` | The caller's private key, as written by `downbeat-console keygen`. |
+| `--scope <scope>` | | `read` for GET, `operate` otherwise | The token's scope: `read`, `operate` or `administer`. |
+| `--body <file>` | | No body | The request body, sent byte for byte. `-` reads standard input. |
+| `--idempotency-key <key>` | | None | The `Idempotency-Key` header. |
+| `<METHOD>` | | Required | The HTTP method, such as `GET` or `POST`. |
+| `<PATH_AND_QUERY>` | | Required | The path and query, such as `/v1/runs?job=echo`. |
+
+A 2xx answer's JSON is printed pretty on standard output; an empty answer prints nothing. Any
+other answer prints `error: <status> <code>: <message>` on standard error, such as
+`error: 404 not_found: no run …`.
+
+### Exit status
+
+`0` for a 2xx answer (or `--help` and `--version`); `2` for a command line that does not parse;
+`1` for any other answer, a setup error such as an unreadable key, or a scheduler that cannot be
+reached.
