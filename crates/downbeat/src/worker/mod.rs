@@ -525,16 +525,13 @@ async fn report_unreachable(pool: PgPool, worker: String) {
 
 /// `run.start(…)` from a function: a new chain, keyed on the calling run and the call's position.
 async fn start_from_job(context: &WorkerContext, run: &RunRow, start: ChildStart) -> Result<Started, String> {
+    let options = StartOptions::from_request(&start.request);
     let request = StartJob {
         job: start.job,
-        input: start.input,
+        input: start.request.input,
         input_hash: start.input_hash,
         turn_value: start.turn_value,
-        options: StartOptions {
-            priority: start.priority,
-            even_if_queued: start.even_if_queued,
-            ..StartOptions::default()
-        },
+        options,
         started_by: StartedBy::Job,
         actor: Some(format!("run {}", reasons::short(run.run_id))),
         idempotency: Some((format!("run:{}", run.run_id), start.position.to_string())),

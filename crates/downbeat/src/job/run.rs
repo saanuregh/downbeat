@@ -57,13 +57,11 @@ pub(crate) trait RunLink: Send + Sync {
     }
 }
 
-/// A request to start a job, made by a job, a program or a person.
-#[derive(Debug, Clone, PartialEq, Serialize, serde::Deserialize)]
+/// A `run.start(…)` request: the job, and the input and options the control API's start takes.
+#[derive(Debug, Clone)]
 pub(crate) struct StartRequest {
     pub(crate) job: String,
-    pub(crate) input: Value,
-    pub(crate) priority: Option<i16>,
-    pub(crate) even_if_queued: bool,
+    pub(crate) request: downbeat_api::types::StartRequest,
 }
 
 /// The largest input, output or checkpoint the engine stores, in bytes.
@@ -116,7 +114,10 @@ impl Run {
             run: self,
             request: serde_json::to_value(&input)
                 .map_err(|error| JobError::msg(format!("the input to {} could not be encoded: {error}", J::NAME)))
-                .map(|input| StartRequest { job: J::NAME.to_owned(), input, priority: None, even_if_queued: false }),
+                .map(|input| StartRequest {
+                    job: J::NAME.to_owned(),
+                    request: downbeat_api::types::StartRequest::new(input),
+                }),
         }
     }
 
@@ -200,7 +201,8 @@ impl Run {
     }
 }
 
-/// A pending `run.start(…)`. Await it, optionally after `.priority(…)` or `.even_if_queued()`.
+/// A pending `run.start(…)`. Await it, optionally after setting the start's options, such as
+/// `.priority(…)`, `.not_before(…)` or `.without_children()`.
 #[must_use = "a start request does nothing until it is awaited"]
 pub struct Start<'a> {
     run: &'a Run,
@@ -214,21 +216,7 @@ impl fmt::Debug for Start<'_> {
 }
 
 impl Start<'_> {
-    /// Give this one run a priority.
-    pub fn priority(mut self, priority: i16) -> Self {
-        if let Ok(request) = &mut self.request {
-            request.priority = Some(priority);
-        }
-        self
-    }
-
-    /// Create a run even when the same work is already queued.
-    pub fn even_if_queued(mut self) -> Self {
-        if let Ok(request) = &mut self.request {
-            request.even_if_queued = true;
-        }
-        self
-    }
+    downbeat_api::start_setters!(|this| this.request.as_mut().ok().map(|start| &mut start.request));
 }
 
 impl<'a> IntoFuture for Start<'a> {
@@ -277,7 +265,7 @@ impl RunLink for TestLink {
     }
 
     fn start(&self, request: StartRequest) -> Pin<Box<dyn Future<Output = JobResult<Started>> + Send + '_>> {
-        self.starts.lock().expect("test recorder").push((request.job, request.input));
+        self.starts.lock().expect("test recorder").push((request.job, request.request.input));
         Box::pin(async { Ok(Started::New(Uuid::new_v4())) })
     }
 

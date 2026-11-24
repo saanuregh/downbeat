@@ -1,7 +1,6 @@
 //! Starting a job.
 
 use super::{Acted, PreviewQuery, job, preview, started_by};
-use std::time::Duration;
 
 use axum::Json;
 use axum::extract::{Extension, Path, Query, State as Extract};
@@ -22,7 +21,7 @@ use crate::reasons;
 use crate::registry::RegisteredJob;
 use crate::starting::{self, StartError, StartJob, StartOptions};
 use crate::store::history;
-use crate::store::runs::{self, Timeout};
+use crate::store::runs;
 
 /// `POST /jobs/{name}/runs`: start a job.
 pub(crate) async fn start(
@@ -46,17 +45,7 @@ pub(crate) async fn start(
     if request.dry_run && !found.spec.policy.supports_dry_run {
         return Err(Failure::unprocessable(format!("{name} does not support dry runs")));
     }
-    let options = StartOptions {
-        priority: request.priority,
-        not_before: request.not_before,
-        dry_run: request.dry_run,
-        without_children: request.without_children,
-        even_if_queued: request.even_if_queued,
-        ignore_conditions: request.ignore_conditions,
-        timeout: request
-            .timeout_seconds
-            .map(|seconds| if seconds == 0 { Timeout::Never } else { Timeout::After(Duration::from_secs(seconds)) }),
-    };
+    let options = StartOptions::from_request(&request);
     if query.preview {
         return preview_start(&state, found, &input, &input_hash, &options).await;
     }

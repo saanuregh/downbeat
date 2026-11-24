@@ -23,6 +23,11 @@ major version ([decision 72](docs/decisions.md#72-the-public-api-can-grow-after-
   start whose idempotency key was used before, or a `run.start` call an earlier attempt already
   made, answers `Repeated` with that run instead of `New`. `InAppClient` used to report such a
   repeat as `New`.
+- `run.start`, `InAppClient::start` and `StartRequest` take every start option under the same
+  names: `priority`, `not_before`, `dry_run`, `without_children`, `even_if_queued`,
+  `ignore_conditions`, `timeout(Duration)` and `no_timeout()`
+  ([decision 73](docs/decisions.md#73-every-way-of-starting-a-job-takes-the-same-options)).
+  `StartRequest::timeout_seconds(u64)` is replaced by `timeout` and `no_timeout`.
 - `FinishedRun.status`, `skipped_because`, `failed_because` and `started_by`, `Failure.kind` and
   `RunView.started_by` are enums (`RunStatus`, `SkippedBecause`, `FailedBecause` and the new
   `StartedBy`), re-exported from `downbeat`; `RunStatus` and `FailedBecause` are in the prelude.

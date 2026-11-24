@@ -159,7 +159,7 @@ A person starting a run through the API may give that one run another timeout (i
 | `run.checkpoint(&state)?` | State a later call of the same run reads to continue. At most 64 KiB. Saved with the next heartbeat. |
 | `run.checkpoint_now(&state).await?` | The same, stored before it returns. |
 | `run.last_checkpoint::<S>()` | What an earlier call of this run last saved, if anything. |
-| `run.start(job, input).await?` | Start another job. Calling it again on a later attempt answers `Started::Repeated` with the same run. Add `.priority(n)` or `.even_if_queued()` before awaiting. |
+| `run.start(job, input).await?` | Start another job. Calling it again on a later attempt answers `Started::Repeated` with the same run. Set any [start option](07-api-and-client.md#start-options) before awaiting, such as `.priority(n)` or `.not_before(at)`. |
 | `run.is_dry_run()` | True when a dry run was asked for. |
 | `run.due_at()`, `run.attempt()`, `run.id()` | When the run was due; which attempt this is (1 for the first, counting failed calls); its id. |
 

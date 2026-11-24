@@ -127,11 +127,10 @@ pub(crate) struct Prepared {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct ChildStart {
     pub(crate) job: String,
-    pub(crate) input: Value,
+    /// The input, decoded and encoded again by its type, and the options the job asked for.
+    pub(crate) request: downbeat_api::types::StartRequest,
     pub(crate) input_hash: String,
     pub(crate) turn_value: Option<String>,
-    pub(crate) priority: Option<i16>,
-    pub(crate) even_if_queued: bool,
     /// The position of this call within the run, so a later attempt does not start it again.
     pub(crate) position: u64,
 }

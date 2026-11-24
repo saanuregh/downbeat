@@ -15,6 +15,27 @@ There are three ways to start a job from code:
 All three check the input against the job's type before anything is stored, apply
 [the same-work rules](03-pipelines.md#the-same-work-is-done-once), and record who asked.
 
+## Start options
+
+Every way of starting takes the same options, set with the same methods before the start is
+awaited or sent:
+
+| Method | Effect |
+| --- | --- |
+| `.priority(n)` | The run's priority in its queue (an `i16`), in place of the job's. |
+| `.not_before(at)` | The run waits in the queue until this time. |
+| `.dry_run()` | A dry run; only a job with `supports_dry_run` accepts one. |
+| `.without_children()` | Nothing linked starts when the run ends. |
+| `.even_if_queued()` | Create a run even when the same work is already queued. |
+| `.ignore_conditions()` | Run even when `only_if`, needs or `if_changed` would skip it. |
+| `.timeout(duration)`, `.no_timeout()` | A timeout for this run only, in whole seconds, or none. |
+
+Any of them except `.priority(n)` makes the request deliberate, so it never joins queued work.
+Through the control API, `.ignore_conditions()` and a timeout need the `administer` scope; code
+in your binary and job functions are trusted and need none. Every start answers a `Started`:
+`New(run_id)`, `Joined(run_id)` when the same work was already queued, or `Repeated(run_id)` when
+the request was made before.
+
 ## Serving the API
 
 A scheduler serves the API when started with `--listen <address>` and `--callers <file>`. The
@@ -213,8 +234,8 @@ match started {
 ```
 
 It builds the definition (using `DOWNBEAT_ENVIRONMENT`), opens a pool of four connections, and
-migrates the schema. The actor defaults to `app`. Options: `.priority(n)`, `.even_if_queued()`,
-`.actor(name)`, `.idempotency_key(key)`. It connects by URL, so it works whatever `sqlx` version
+migrates the schema. The actor defaults to `app`. Beside the [start options](#start-options) it
+takes `.actor(name)` and `.idempotency_key(key)`. It connects by URL, so it works whatever `sqlx` version
 your product uses ([decision 9](../decisions.md#9-inappclient-connects-with-a-database-url)).
 
 Connecting and starting return `downbeat::Error`, so a caller can tell a definition with

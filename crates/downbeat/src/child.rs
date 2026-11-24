@@ -336,19 +336,13 @@ impl RunLink for ChildLink {
                 .job(&request.job)
                 .ok_or_else(|| JobError::msg(format!("there is no job named {}", request.job)))?;
             let ops = &job.spec.input_ops;
-            let input = (ops.normalize)(request.input, true).map_err(JobError::msg)?;
-            let input_hash = (ops.hash)(&input).map_err(JobError::msg)?;
-            let turn_value = ops.turn_value.map(|value_of| value_of(&input)).transpose().map_err(JobError::msg)?;
+            let mut options = request.request;
+            options.input = (ops.normalize)(std::mem::take(&mut options.input), true).map_err(JobError::msg)?;
+            let input_hash = (ops.hash)(&options.input).map_err(JobError::msg)?;
+            let turn_value =
+                ops.turn_value.map(|value_of| value_of(&options.input)).transpose().map_err(JobError::msg)?;
             let position = self.starts.fetch_add(1, Ordering::SeqCst);
-            let start = ChildStart {
-                job: request.job,
-                input,
-                input_hash,
-                turn_value,
-                priority: request.priority,
-                even_if_queued: request.even_if_queued,
-                position,
-            };
+            let start = ChildStart { job: request.job, request: options, input_hash, turn_value, position };
             let answer = self.ask(|request| FromChild::Start { run_id: self.run_id, request, start });
             match answer.await {
                 Ok(Ok(Some(started))) => Ok(started),

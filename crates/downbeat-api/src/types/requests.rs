@@ -41,54 +41,7 @@ impl StartRequest {
         StartRequest { input, ..StartRequest::default() }
     }
 
-    /// The run's priority in its queue; higher runs first.
-    #[must_use]
-    pub fn priority(mut self, priority: i16) -> Self {
-        self.priority = Some(priority);
-        self
-    }
-
-    /// The run waits in the queue until this time.
-    #[must_use]
-    pub fn not_before(mut self, at: DateTime<Utc>) -> Self {
-        self.not_before = Some(at);
-        self
-    }
-
-    /// Ask the job to do a dry run, for a job that supports one.
-    #[must_use]
-    pub fn dry_run(mut self) -> Self {
-        self.dry_run = true;
-        self
-    }
-
-    /// Start no children when the run ends.
-    #[must_use]
-    pub fn without_children(mut self) -> Self {
-        self.without_children = true;
-        self
-    }
-
-    /// Create a run even when the same work is already queued.
-    #[must_use]
-    pub fn even_if_queued(mut self) -> Self {
-        self.even_if_queued = true;
-        self
-    }
-
-    /// Run even when the job's conditions are false. Needs `administer`.
-    #[must_use]
-    pub fn ignore_conditions(mut self) -> Self {
-        self.ignore_conditions = true;
-        self
-    }
-
-    /// A timeout for this run only, in seconds; 0 for none. Needs `administer`.
-    #[must_use]
-    pub fn timeout_seconds(mut self, seconds: u64) -> Self {
-        self.timeout_seconds = Some(seconds);
-        self
-    }
+    crate::start_setters!(|this| Some(this));
 }
 
 /// `POST …/pause`.
@@ -247,7 +200,7 @@ mod tests {
         assert_eq!(sent(&StartRequest::new(json!({ "n": 1 }))), json!({ "input": { "n": 1 } }));
         assert_eq!(sent(&StartRequest::default()), json!({}));
         assert_eq!(
-            sent(&StartRequest::new(json!(1)).priority(5).dry_run().timeout_seconds(0)),
+            sent(&StartRequest::new(json!(1)).priority(5).dry_run().no_timeout()),
             json!({ "input": 1, "priority": 5, "dry_run": true, "timeout_seconds": 0 })
         );
         assert_eq!(sent(&PauseRequest::new("hold").until_resumed()), json!({ "note": "hold", "until_resumed": true }));

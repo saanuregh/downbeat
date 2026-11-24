@@ -193,6 +193,14 @@ pub async fn per_account(_run: Run, input: AccountWork) -> JobResult<()> {
     Ok(())
 }
 
+/// Starts `echo` for an hour after its own due time, and returns the started run's id.
+#[job]
+pub async fn starts_later(run: Run) -> JobResult<Text> {
+    let at = run.due_at() + chrono::TimeDelta::hours(1);
+    let started = run.start(echo, Text { text: "for later".into() }).not_before(at).await?;
+    Ok(Text { text: started.run_id().to_string() })
+}
+
 #[job]
 pub async fn starter(run: Run, input: Text) -> JobResult<Text> {
     let started = run.start(echo, Text { text: format!("started by {}", input.text) }).await?;
@@ -386,6 +394,7 @@ fn basics(pipeline: &mut Pipeline) {
     pipeline.job(empty);
     pipeline.job(tells_how_empty_ended).after_any(empty);
     pipeline.job(starter);
+    pipeline.job(starts_later);
     pipeline.job(noop);
     pipeline.job(fresh_noop);
     pipeline.job(child_pid);

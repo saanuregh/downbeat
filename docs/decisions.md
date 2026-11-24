@@ -586,3 +586,26 @@ a status or an error is a minor version, not a major one.
   Backfills take `job` and overrides take `date`, because the Job and Calendar screens show only
   one job's or one date's, and filtering a page in the browser would show empty pages. The client's
   `audit`, `backfills` and `overrides` take a `PageRequest`.
+
+## 73. Every way of starting a job takes the same options
+
+A job, code in the product and other programs start jobs through three front doors: `run.start`,
+`InAppClient::start` and the client's `start`. They used to offer different options (two, four
+and five of the seven the engine has), be finished differently, and answer in different shapes,
+so each had to be learned on its own.
+
+- **The same options, written once.** All three wrap a `downbeat_api::types::StartRequest`, and
+  one hidden macro, `downbeat_api::start_setters!`, writes the setters on them and on
+  `StartRequest` itself: `priority`, `not_before`, `dry_run`, `without_children`,
+  `even_if_queued`, `ignore_conditions`, `timeout` and `no_timeout`. Names and docs cannot drift
+  apart. One engine function turns a `StartRequest` into the engine's options, for the control
+  API, `InAppClient` and the worker answering a `run.start`.
+- **Trusted code needs no scope.** Through the control API, ignoring conditions and a timeout
+  need `administer`. Code in the product's binary and job functions already hold the database, so
+  they may use every option.
+- **One answer.** Every start answers `Started` from `downbeat-api`: `New`, `Joined` or
+  `Repeated`. The JSON answer keeps its `joined` and `repeated` flags for clients in any language.
+- **Finishing stays as it is.** `run.start` and `InAppClient` are awaited; the client's start is
+  sent with `.send()`, because sending retries.
+- Rejected: one `StartRequest` value passed to every start, which would drop the compile-time
+  check of the input's type that `run.start` and `InAppClient` give.

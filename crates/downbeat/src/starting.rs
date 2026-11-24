@@ -38,6 +38,22 @@ pub(crate) struct StartOptions {
 }
 
 impl StartOptions {
+    /// The options a request asks for, however it was made: through the control API, by a job's
+    /// `run.start`, or by `InAppClient`.
+    pub(crate) fn from_request(request: &downbeat_api::types::StartRequest) -> Self {
+        StartOptions {
+            priority: request.priority,
+            not_before: request.not_before,
+            dry_run: request.dry_run,
+            without_children: request.without_children,
+            even_if_queued: request.even_if_queued,
+            ignore_conditions: request.ignore_conditions,
+            timeout: request.timeout_seconds.map(|seconds| {
+                if seconds == 0 { Timeout::Never } else { Timeout::After(std::time::Duration::from_secs(seconds)) }
+            }),
+        }
+    }
+
     /// The options that differ from a plain start, for the audit: `null` when there are none.
     fn chosen(&self) -> serde_json::Value {
         let mut chosen = serde_json::Map::new();

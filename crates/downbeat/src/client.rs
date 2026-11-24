@@ -43,15 +43,16 @@ impl InAppClient {
         Ok(InAppClient { pool: store.pool, registry: Arc::new(registry) })
     }
 
-    /// Start a job. Await the result, optionally after `.priority(…)`, `.even_if_queued()`,
-    /// `.actor(…)` or `.idempotency_key(…)`.
+    /// Start a job. Await the result, optionally after setting the start's options, such as
+    /// `.priority(…)` or `.not_before(…)`, and `.actor(…)` or `.idempotency_key(…)`.
     #[allow(clippy::needless_pass_by_value)] // By value, as `run.start` takes it.
     pub fn start<J: Job>(&self, _job: J, input: J::Input) -> InAppStart<'_> {
         InAppStart {
             client: self,
             job: J::NAME,
-            input: serde_json::to_value(&input).map_err(|error| error.to_string()),
-            options: StartOptions::default(),
+            request: serde_json::to_value(&input)
+                .map(downbeat_api::types::StartRequest::new)
+                .map_err(|error| error.to_string()),
             actor: None,
             key: None,
         }
@@ -63,8 +64,7 @@ impl InAppClient {
 pub struct InAppStart<'a> {
     client: &'a InAppClient,
     job: &'static str,
-    input: Result<serde_json::Value, String>,
-    options: StartOptions,
+    request: Result<downbeat_api::types::StartRequest, String>,
     actor: Option<String>,
     key: Option<String>,
 }
@@ -76,19 +76,7 @@ impl fmt::Debug for InAppStart<'_> {
 }
 
 impl InAppStart<'_> {
-    /// The run's priority, any `i16`, in place of the job's policy (default `0`). Within a queue a
-    /// worker claims the due run with the highest priority first. If the same work is already
-    /// queued, that run keeps the higher of the two.
-    pub fn priority(mut self, priority: i16) -> Self {
-        self.options.priority = Some(priority);
-        self
-    }
-
-    /// Create a run even when the same work is already queued.
-    pub fn even_if_queued(mut self) -> Self {
-        self.options.even_if_queued = true;
-        self
-    }
+    downbeat_api::start_setters!(|this| this.request.as_mut().ok());
 
     /// Who is asking, for the audit trail. Default: `app`.
     pub fn actor(mut self, actor: impl Into<String>) -> Self {
@@ -111,7 +99,9 @@ impl<'a> IntoFuture for InAppStart<'a> {
         Box::pin(async move {
             let job = self.client.registry.job(self.job).ok_or_else(|| Error::UnknownJob(self.job.to_owned()))?;
             let ops = &job.spec.input_ops;
-            let input = (ops.normalize)(self.input.map_err(Error::Input)?, true).map_err(Error::Input)?;
+            let request = self.request.map_err(Error::Input)?;
+            let options = StartOptions::from_request(&request);
+            let input = (ops.normalize)(request.input, true).map_err(Error::Input)?;
             let input_hash = (ops.hash)(&input).map_err(Error::Input)?;
             let turn_value = ops.turn_value.map(|value_of| value_of(&input)).transpose().map_err(Error::Input)?;
             let actor = self.actor.unwrap_or_else(|| "app".to_owned());
@@ -120,7 +110,7 @@ impl<'a> IntoFuture for InAppStart<'a> {
                 input,
                 input_hash,
                 turn_value,
-                options: self.options,
+                options,
                 started_by: StartedBy::Program,
                 idempotency: self.key.map(|key| (actor.clone(), key)),
                 actor: Some(actor),
