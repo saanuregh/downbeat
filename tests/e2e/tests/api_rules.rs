@@ -198,9 +198,9 @@ async fn every_preview_changes_nothing() {
         .unwrap();
     let day = NaiveDate::from_ymd_opt(2030, 1, 7).unwrap();
     let off = |date| OverrideRequest::new(["report"], date, "off", "holiday");
-    let override_id = admin.add_override(&off(day)).await.unwrap().id.unwrap();
+    let override_id = admin.add_override(&off(day)).await.unwrap()[0];
     let backfill = BackfillRequest::new("dated", day, day.succ_opt().unwrap());
-    let backfill_id = admin.start_backfill(&backfill).await.unwrap().id.unwrap();
+    let backfill_id = admin.start_backfill(&backfill).await.unwrap();
     eventually(&database.pool, "SELECT EXISTS (SELECT 1 FROM downbeat.backfill WHERE current_chain IS NOT NULL)", SOON)
         .await;
     eventually(
@@ -283,11 +283,11 @@ async fn audits_every_change(database: &Database, client: &Client, actor: &str) 
     finished(&database.pool, failed.run_id(), SOON).await;
     let retried = client.retry(failed.run_id()).await.unwrap();
     audited("retry").await;
-    finished(&database.pool, retried.run_id.unwrap(), SOON).await;
+    finished(&database.pool, retried, SOON).await;
     let restarted = client.restart(failed.run_id()).await.unwrap();
     // A restart is recorded as the start it makes.
     audited("start").await;
-    finished(&database.pool, restarted.run_id.unwrap(), SOON).await;
+    finished(&database.pool, restarted, SOON).await;
     let note = MarkSucceededRequest::new("fixed by hand");
     client.mark_succeeded(failed.run_id(), &note).await.unwrap();
     audited("mark_succeeded").await;
@@ -331,7 +331,7 @@ async fn audits_every_change(database: &Database, client: &Client, actor: &str) 
     let request = OverrideRequest::new(["report"], NaiveDate::from_ymd_opt(2030, 1, 7).unwrap(), "off", "holiday");
     let added = client.add_override(&request).await.unwrap();
     audited("add_override").await;
-    client.remove_override(added.id.unwrap()).await.unwrap();
+    client.remove_override(added[0]).await.unwrap();
     audited("remove_override").await;
 
     // Held, so the backfill is still running when it is cancelled.
@@ -343,7 +343,7 @@ async fn audits_every_change(database: &Database, client: &Client, actor: &str) 
     );
     let started = client.start_backfill(&backfill).await.unwrap();
     audited("start_backfill").await;
-    client.cancel_backfill(started.id.unwrap()).await.unwrap();
+    client.cancel_backfill(started).await.unwrap();
     audited("cancel_backfill").await;
 }
 

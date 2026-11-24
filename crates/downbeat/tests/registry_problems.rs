@@ -35,7 +35,8 @@ async fn never_named(_run: Run) -> JobResult<u32> {
 type NamedPipeline<'a> = (&'a str, fn(&mut Pipeline));
 
 fn problems_of(pipelines: &[NamedPipeline<'_>]) -> Vec<String> {
-    let mut definition = Definition::new().zone("UTC");
+    let mut definition = Definition::new();
+    definition.zone("UTC");
     for (name, pipeline) in pipelines {
         definition.pipeline(name, *pipeline);
     }
@@ -174,7 +175,8 @@ fn an_unknown_zone_is_reported_for_a_schedule_and_for_the_definition() {
     let problems = problems_of(&[("p", unknown_schedule_zone)]);
     assert_reported(&problems, "plain: 'Mars/Olympus_Mons' is not a time zone");
 
-    let mut definition = Definition::new().zone("Mars/Olympus_Mons");
+    let mut definition = Definition::new();
+    definition.zone("Mars/Olympus_Mons");
     definition.pipeline("p", only_plain);
     assert_reported(&downbeat::check_problems(definition), "definition: 'Mars/Olympus_Mons' is not a time zone");
 }

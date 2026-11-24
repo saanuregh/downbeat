@@ -16,13 +16,8 @@ pub(crate) fn path(segments: &[&str]) -> String {
 }
 
 /// The path of one page of a list: `segments`, with the list's `filters`, the page's `limit` and
-/// its cursor, sent as the query parameter `cursor_name`, all percent-encoded.
-pub(crate) fn page_path(
-    segments: &[&str],
-    filters: Vec<(&str, String)>,
-    cursor_name: &str,
-    page: &PageRequest,
-) -> String {
+/// its `cursor`, all percent-encoded.
+pub(crate) fn page_path(segments: &[&str], filters: Vec<(&str, String)>, page: &PageRequest) -> String {
     let mut url = Url::parse("http://scheduler/").expect("a fixed URL parses");
     url.set_path(&path(segments));
     let mut pairs = filters;
@@ -30,7 +25,7 @@ pub(crate) fn page_path(
         pairs.push(("limit", limit.to_string()));
     }
     if let Some(cursor) = &page.cursor {
-        pairs.push((cursor_name, cursor.clone()));
+        pairs.push(("cursor", cursor.clone()));
     }
     if pairs.is_empty() {
         return url.path().to_owned();
@@ -87,15 +82,15 @@ mod tests {
     #[test]
     fn a_page_path_carries_only_what_the_page_sets() {
         let first = PageRequest::new();
-        assert_eq!(page_path(&["v1", "backfills"], Vec::new(), "cursor", &first), "/v1/backfills");
+        assert_eq!(page_path(&["v1", "backfills"], Vec::new(), &first), "/v1/backfills");
         let next = PageRequest::new().limit(20).cursor("2030-01-07/a b&c");
         assert_eq!(
-            page_path(&["v1", "overrides"], Vec::new(), "cursor", &next),
+            page_path(&["v1", "overrides"], Vec::new(), &next),
             "/v1/overrides?limit=20&cursor=2030-01-07%2Fa+b%26c"
         );
-        let audit = page_path(&["v1", "audit"], Vec::new(), "before", &PageRequest::new().cursor("41"));
-        assert_eq!(audit, "/v1/audit?before=41");
-        let one_job = page_path(&["v1", "backfills"], vec![("job", "a&b".to_owned())], "cursor", &first);
+        let audit = page_path(&["v1", "audit"], Vec::new(), &PageRequest::new().cursor("41"));
+        assert_eq!(audit, "/v1/audit?cursor=41");
+        let one_job = page_path(&["v1", "backfills"], vec![("job", "a&b".to_owned())], &first);
         assert_eq!(one_job, "/v1/backfills?job=a%26b");
     }
 
@@ -111,10 +106,10 @@ mod tests {
             .input("text", "a&b c=d")
             .limit(5);
         assert_eq!(
-            page_path(&["v1", "runs"], query.filters(), "cursor", &query.page),
+            page_path(&["v1", "runs"], query.filters(), &query.page),
             "/v1/runs?job=echo&status=failed&started_by=person&from=2026-11-08T09%3A15%3A00Z&input=text%3Da%26b+c%3Dd&limit=5"
         );
-        assert_eq!(page_path(&["v1", "runs"], RunsQuery::new().filters(), "cursor", &PageRequest::new()), "/v1/runs");
+        assert_eq!(page_path(&["v1", "runs"], RunsQuery::new().filters(), &PageRequest::new()), "/v1/runs");
     }
 
     #[test]

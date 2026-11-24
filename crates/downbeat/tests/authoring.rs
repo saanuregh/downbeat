@@ -23,7 +23,7 @@ struct Candles {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JobData)]
-struct OhlcInput {
+pub(crate) struct OhlcInput {
     date: NaiveDate,
     broker_id: u32,
 }
@@ -46,7 +46,7 @@ async fn bhav_candles(_run: Run, archive: Archive) -> JobResult<Candles> {
     Ok(Candles { day: archive.day, rows: archive.count as u64 * 100 })
 }
 
-#[job(one_per = broker_id, retry_on = [Error, Timeout])]
+#[job(one_per = broker_id, retry_on = [Error, Timeout], serves = shared::eod_report)]
 async fn eod_report(_run: Run, input: OhlcInput) -> JobResult<()> {
     let _ = input;
     Ok(())
@@ -55,6 +55,21 @@ async fn eod_report(_run: Run, input: OhlcInput) -> JobResult<()> {
 #[job]
 async fn snapshot_candles(_run: Run, day: TradingDay) -> JobResult<Candles> {
     Ok(Candles { day, rows: 1 })
+}
+
+/// What a service that starts `eod_report` through the control API shares with the product.
+mod shared {
+    downbeat_api::job_name!(pub(crate) eod_report: super::OhlcInput);
+    downbeat_api::job_name!(pub(crate) eod_ohlc: super::OhlcInput);
+}
+
+/// Asks for tomorrow's snapshot, to run alone a day after this run was due.
+#[job]
+async fn snapshot_tomorrow(run: Run, day: TradingDay) -> JobResult<()> {
+    let tomorrow = TradingDay(day.0.succ_opt().unwrap());
+    let at = run.due_at() + chrono::TimeDelta::days(1);
+    run.start(snapshot_candles, tomorrow).not_before(at).without_children().await?;
+    Ok(())
 }
 
 #[job(one_at_a_time, keep_runs_at_most = 20)]
@@ -80,7 +95,7 @@ async fn day_report(_run: Run, (archive, candles): (Archive, Candles)) -> JobRes
     Ok(())
 }
 
-#[command(preset = heavy)]
+#[command(preset = heavy, serves = shared::eod_ohlc)]
 fn eod_ohlc(input: OhlcInput) -> Program<Candles> {
     Program::new("./compute")
         .args(["eod-ohlc", "--date"])
@@ -112,6 +127,7 @@ fn end_of_day(pipeline: &mut Pipeline) {
     pipeline.job(day_report).after((bhav_archive, bhav_candles));
     pipeline.job(page_oncall).after_failure(bhav_archive);
     pipeline.job(audit_trail).after_any(bhav_candles);
+    pipeline.job(snapshot_tomorrow);
 }
 
 fn pre_market(pipeline: &mut Pipeline) {
@@ -119,7 +135,9 @@ fn pre_market(pipeline: &mut Pipeline) {
 }
 
 fn definition() -> Definition {
-    let mut definition = Definition::new().zone("Asia/Kolkata").environments(["production", "dev"]);
+    let mut definition = Definition::new();
+    definition.zone("Asia/Kolkata");
+    definition.environments(["production", "dev"]);
     definition.provide(|| async { Ok::<_, std::convert::Infallible>(Exchange { files: vec!["a".into()] }) });
     definition.pipeline("end_of_day", end_of_day);
     definition.pipeline("pre_market", pre_market);
@@ -159,8 +177,7 @@ fn a_finished_run_can_be_made_up_for_a_callback_test() {
 
 #[test]
 fn policies_come_from_the_attribute() {
-    let spec = <bhav_candles as Job>::spec();
-    let policy = downbeat::policy_of(&spec);
+    let policy = bhav_candles.policy();
     assert_eq!(policy.queue, "heavy");
     assert_eq!(policy.timeout, 3.hours());
     assert!(policy.fresh_process);
@@ -179,4 +196,18 @@ fn not_compared_fields_do_not_change_identity() {
     let a = Archive { day, sha256: "x".into(), count: 1, fetched_at: "t1".into() };
     let b = Archive { fetched_at: "t2".into(), ..a.clone() };
     assert_eq!(a.identity(), b.identity());
+}
+
+#[tokio::test]
+async fn a_test_sees_the_options_a_job_started_with() {
+    let run = Run::for_test();
+    let day = TradingDay(NaiveDate::from_ymd_opt(2026, 11, 20).unwrap());
+    assert_eq!(snapshot_tomorrow.test(run.clone(), day).await, Outcome::Succeeded(()));
+
+    let started = run.started_jobs();
+    let (job, request) = &started[0];
+    assert_eq!(job, "snapshot_candles");
+    assert_eq!(request.input, serde_json::json!("2026-11-21"));
+    assert_eq!(request.not_before, Some(run.due_at() + chrono::TimeDelta::days(1)));
+    assert!(request.without_children && !request.even_if_queued);
 }

@@ -14,7 +14,8 @@ fn echoes(pipeline: &mut Pipeline) {
 }
 
 fn definition() -> Definition {
-    let mut definition = Definition::new().zone("UTC");
+    let mut definition = Definition::new();
+    definition.zone("UTC");
     definition.pipeline("echoes", echoes);
     definition
 }

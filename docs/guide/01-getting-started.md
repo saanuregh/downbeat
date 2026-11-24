@@ -73,7 +73,9 @@ fn reports(pipeline: &mut Pipeline) {
 }
 
 fn definition() -> Definition {
-    let mut definition = Definition::new().zone("Europe/London").environments(["production", "dev"]);
+    let mut definition = Definition::new();
+    definition.zone("Europe/London");
+    definition.environments(["production", "dev"]);
     definition.pipeline("reports", reports);
     definition
 }

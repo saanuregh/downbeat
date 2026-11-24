@@ -36,13 +36,11 @@ mod worker;
 
 pub use client::{InAppClient, InAppStart};
 pub use definition::{Definition, QueueTimings, Settings};
-pub use dependencies::{Dependencies, Dependency};
 pub use error::{DatabaseError, Error};
 pub use events::{Event, EventDelivery, FinishedRun};
 pub use job::{
-    Backoff, EXIT_NOT_READY, FieldShape, FunctionBody, Job, JobData, JobError, JobResult, JobSpec, MAX_VALUE_BYTES,
-    Outcome, Policy, Program, ProgramSpec, RetryOn, RetryOnSet, Run, Shape, Start, Started, Turn, not_ready, presets,
-    skip,
+    Backoff, EXIT_NOT_READY, FieldShape, Job, JobData, JobError, JobResult, MAX_VALUE_BYTES, Outcome, Policy, Program,
+    ProgramSpec, RetryOn, RetryOnSet, Run, Shape, Start, Started, Turn, not_ready, presets, skip,
 };
 pub use pipeline::{
     DoneFor, DoneWithin, Ended, Failure, HasParents, JobBuilder, LinkKind, MapExt, Mapped, Need, NoParents, Parents,
@@ -51,7 +49,7 @@ pub use pipeline::{
 pub use schedule::{Day, Occurrence, Schedule, daily_at, every};
 pub use units::{Bytes, BytesExt, DurationExt};
 
-pub use downbeat_api::types::{FailedBecause, RunStatus, SkippedBecause, StartedBy};
+pub use downbeat_api::types::{FailedBecause, RunStatus, SkippedBecause, StartRequest, StartedBy};
 pub use downbeat_macros::{JobData, command, job};
 
 /// Runs the product: parses the command line (`scheduler`, `worker`, `check`, `run-once`,
@@ -106,11 +104,6 @@ pub fn check_problems(definition: Definition) -> Vec<String> {
     }
 }
 
-/// A job's policy, as its attribute set it.
-pub fn policy_of(spec: &JobSpec) -> &Policy {
-    &spec.policy
-}
-
 /// Everything a product's job and pipeline code uses, in one import.
 pub mod prelude {
     pub use crate::{
@@ -124,12 +117,30 @@ pub mod prelude {
 /// What the macros' generated code refers to. Not part of the public API.
 #[doc(hidden)]
 pub mod __private {
-    pub use crate::job::Registered;
+    pub use crate::dependencies::{Dependencies, Dependency};
+    pub use crate::job::{FunctionBody, JobSpec, Registered};
     pub use crate::job::{
         ProgramFn, TurnValueFn, decode_input, decode_value, encode_output, field_text, without_fields,
     };
+    pub use downbeat_api::JobName;
     pub use futures::future::BoxFuture;
     pub use inventory;
     pub use serde_json::{Value, to_value};
     pub use std::sync::Arc;
+
+    /// Whether two names are the same, at compile time, for `serves`.
+    pub const fn same_text(left: &str, right: &str) -> bool {
+        let (left, right) = (left.as_bytes(), right.as_bytes());
+        if left.len() != right.len() {
+            return false;
+        }
+        let mut at = 0;
+        while at < left.len() {
+            if left[at] != right[at] {
+                return false;
+            }
+            at += 1;
+        }
+        true
+    }
 }

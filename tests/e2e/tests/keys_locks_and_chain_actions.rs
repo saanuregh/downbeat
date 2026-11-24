@@ -146,7 +146,7 @@ async fn cancel_retry_and_mark_as_succeeded_wait_for_the_chain_lock() {
     let chain = chain_of(&database, failed).await;
     let retry = admin.retry(failed);
     let retried = waits_for_the_chain_lock(&database, chain, retry).await;
-    finished(&database.pool, retried.run_id.unwrap(), SOON).await;
+    finished(&database.pool, retried, SOON).await;
 
     let note = MarkSucceededRequest::new("fixed by hand");
     let mark = admin.mark_succeeded(failed, &note);
@@ -208,7 +208,7 @@ async fn a_retry_keeps_the_dry_run() {
 
     let started = admin.start("rehearses", &json!({ "text": "rehearsal" })).dry_run().send().await.unwrap();
     finished(&database.pool, started.run_id(), SOON).await;
-    let retried = admin.retry(started.run_id()).await.unwrap().run_id.unwrap();
+    let retried = admin.retry(started.run_id()).await.unwrap();
     finished(&database.pool, retried, SOON).await;
     let dry_run: bool = sqlx::query_scalar("SELECT dry_run FROM downbeat.run_history WHERE run_id = $1")
         .bind(retried)

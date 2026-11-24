@@ -63,7 +63,7 @@ A list of clock times often stands in for something else. Say what you mean:
 
 ## Zones and clock changes
 
-The definition must set a zone (`Definition::new().zone("Asia/Kolkata")`), using an IANA name.
+The definition must set a zone (`definition.zone("Asia/Kolkata")`), using an IANA name.
 There is no implicit UTC. `.in_zone(…)` overrides it for one schedule. `check` fails on a zone it
 does not know.
 

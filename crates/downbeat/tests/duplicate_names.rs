@@ -20,7 +20,8 @@ fn reports(pipeline: &mut Pipeline) {
 
 #[test]
 fn two_jobs_with_the_same_name_are_refused() {
-    let mut definition = Definition::new().zone("UTC");
+    let mut definition = Definition::new();
+    definition.zone("UTC");
     definition.pipeline("reports", reports);
     let problems = downbeat::check_problems(definition);
     assert!(

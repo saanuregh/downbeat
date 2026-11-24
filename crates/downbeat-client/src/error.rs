@@ -12,6 +12,9 @@ pub enum Error {
     Connection(#[source] ConnectionError),
     #[error("the scheduler speaks API version {spoken}; this client supports {supported:?}")]
     Version { spoken: u32, supported: Vec<u32> },
+    /// The scheduler answered with success, but left out what the call returns.
+    #[error("the scheduler's answer did not name {0}")]
+    Incomplete(&'static str),
     /// The scheduler answered with an error.
     #[error("{status}: {message}")]
     Api { status: u16, code: downbeat_api::types::ErrorCode, message: String },

@@ -122,7 +122,7 @@ async fn a_failed_step_can_be_retried_in_its_chain_or_marked_as_succeeded() {
     let failed = client.start("panics", &()).send().await.unwrap();
     let failed_run = finished(&database.pool, failed.run_id(), SOON).await;
     let retried = admin.retry(failed.run_id()).await.unwrap();
-    let retry = finished(&database.pool, retried.run_id.unwrap(), SOON).await;
+    let retry = finished(&database.pool, retried, SOON).await;
     assert_eq!(retry.chain_id, failed_run.chain_id);
 
     let note = MarkSucceededRequest::new("fixed by hand");

@@ -47,7 +47,7 @@ pub(crate) trait RunLink: Send + Sync {
     fn start(&self, request: StartRequest) -> Pin<Box<dyn Future<Output = JobResult<Started>> + Send + '_>>;
 
     /// What a test run started; empty for a real run.
-    fn recorded_starts(&self) -> Vec<(String, Value)> {
+    fn recorded_starts(&self) -> Vec<(String, downbeat_api::types::StartRequest)> {
         Vec::new()
     }
 
@@ -190,8 +190,9 @@ impl Run {
         self
     }
 
-    /// In a test: the jobs this run started, as `(job name, input)`.
-    pub fn started_jobs(&self) -> Vec<(String, Value)> {
+    /// In a test: the jobs this run started, as `(job name, request)`. The request holds the
+    /// input and every start option the function set.
+    pub fn started_jobs(&self) -> Vec<(String, downbeat_api::types::StartRequest)> {
         self.link.recorded_starts()
     }
 
@@ -246,7 +247,7 @@ pub(crate) fn decode<T: JobData>(value: Value) -> std::result::Result<T, String>
 /// Records what a test run reports.
 #[derive(Default)]
 struct TestLink {
-    starts: Mutex<Vec<(String, Value)>>,
+    starts: Mutex<Vec<(String, downbeat_api::types::StartRequest)>>,
     reports: Mutex<Vec<String>>,
 }
 
@@ -265,11 +266,11 @@ impl RunLink for TestLink {
     }
 
     fn start(&self, request: StartRequest) -> Pin<Box<dyn Future<Output = JobResult<Started>> + Send + '_>> {
-        self.starts.lock().expect("test recorder").push((request.job, request.request.input));
+        self.starts.lock().expect("test recorder").push((request.job, request.request));
         Box::pin(async { Ok(Started::New(Uuid::new_v4())) })
     }
 
-    fn recorded_starts(&self) -> Vec<(String, Value)> {
+    fn recorded_starts(&self) -> Vec<(String, downbeat_api::types::StartRequest)> {
         self.starts.lock().expect("test recorder").clone()
     }
 

@@ -53,17 +53,18 @@ requests is in [the API chapter](../guide/07-api-and-client.md#signed-requests-f
 | `POST /v1/pause` | A (token covering every job) | `PauseRequest` | `Done`: holds every run of every job | ✓ |
 | `POST /v1/resume` | A (token covering every job) | | `Done` | ✓ |
 | `GET /v1/overrides?date=&limit=&cursor=` | R | | `Page<OverrideView>`, from 30 days ago on, by date and then schedule; `date` keeps one date | |
-| `POST /v1/overrides` | A | `OverrideRequest` | `Done` with the last override's `id` | ✓ |
+| `POST /v1/overrides` | A | `OverrideRequest` | `Done` with every saved override's id in `ids`, in the order of `schedules`, and the last in `id` | ✓ |
 | `DELETE /v1/overrides/{id}` | A | | `Done` | ✓ |
 | `GET /v1/backfills?job=&limit=&cursor=` | R | | `Page<BackfillView>`, newest first; `job` keeps one job | |
 | `POST /v1/backfills` | A | `BackfillRequest` | `Done` with the backfill's `id` | ✓ |
 | `POST /v1/backfills/{id}/cancel` | A, covering every job in its current chain | | `Done` | ✓ |
-| `GET /v1/audit?limit=&before=` | R | | `Page<AuditEntry>`, newest first; `before` is the previous page's `next_cursor` | |
+| `GET /v1/audit?limit=&cursor=` | R | | `Page<AuditEntry>`, newest first | |
 | `GET /v1/report?days=` | R | `days` 1 to 30, default 7 | `Report` | |
 
 Every list that returns a `Page` takes `limit` (default 50, at most 200), and the previous page's
-`next_cursor` as `cursor` (as `before` for the audit). A cursor this API did not return is refused
-(400), as is a query parameter a list does not take.
+`next_cursor` as `cursor`. The audit list also takes it as `before`, its first name, but not both
+at once (400). A cursor this API did not return is refused (400), as is a query parameter a list
+does not take.
 
 ### Endpoint notes
 
@@ -89,8 +90,8 @@ Every list that returns a `Page` takes `limit` (default 50, at most 200), and th
   per schedule and date: a second replaces the first.
 - **Backfills.** `schedule` defaults to the job's first schedule, and must be one of its
   schedules; `from` must not be after `to`. Cancelling a backfill that is not running is 409.
-- **Audit.** `limit` defaults to 50, at most 200. Pass `next_cursor` as `before` for the next
-  page.
+- **Audit.** `limit` defaults to 50, at most 200. Pass `next_cursor` as `cursor` (or, as older
+  callers do, `before`) for the next page.
 
 ### `GET /v1/report`
 
@@ -178,7 +179,7 @@ has an `Unknown` variant, which a word from a newer scheduler reads as; it is ne
 | `MarkSucceededRequest` | `output` (default `null`), `note: string`. Unknown fields refused. |
 | `OverrideRequest` | `schedules: string[]`, `date`, `change`, `times: string[]` (default `[]`), `note`. Unknown fields refused. |
 | `BackfillRequest` | `job`, `schedule?`, `from`, `to`, `continue_on_failure` (default `false`). Unknown fields refused. |
-| `Done` | `message`, `run_id?`, `id?` (both absent when not set) |
+| `Done` | `message`, `run_id?`, `id?`, `ids?: i64[]` (each absent when not set; `ids` only when an action made several) |
 
 ## Errors
 

@@ -55,7 +55,7 @@ async fn a_shifted_day_moves_the_window_and_an_every_run_expires_after_one_inter
 async fn start_backfill(client: &Client, job: &str, from: &str, to: &str, continue_on_failure: bool) -> i64 {
     let request = BackfillRequest::new(job, date(from), date(to));
     let request = if continue_on_failure { request.continue_on_failure() } else { request };
-    client.start_backfill(&request).await.unwrap().id.expect("a backfill names its id")
+    client.start_backfill(&request).await.unwrap()
 }
 
 /// The id of the backfill's run, once it has created one.

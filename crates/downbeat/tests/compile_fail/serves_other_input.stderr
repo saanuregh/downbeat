@@ -1,0 +1,7 @@
+error[E0308]: mismatched types
+ --> tests/compile_fail/serves_other_input.rs:7:16
+  |
+7 | #[job(serves = shared::send_report)]
+  |                ^^^^^^ expected `u32`, found `String`
+8 | async fn send_report(_run: Run, user: u32) -> JobResult<()> {
+  |                                       --- expected `u32` because of return type

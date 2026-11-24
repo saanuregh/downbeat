@@ -1,11 +1,11 @@
-//! The client's methods that no other test reaches: reading the pause of everything, and the runs
-//! list's typed filters.
+//! The client's methods that no other test reaches: reading the pause of everything, the runs
+//! list's typed filters, and the audit list paged by `cursor` as well as `before`.
 
 mod support;
 
-use downbeat_client::types::{PauseRequest, RunStatus, RunsQuery};
+use downbeat_client::types::{AuditEntry, Page, PageRequest, PauseRequest, RunStatus, RunsQuery};
 use downbeat_e2e::*;
-use support::{Database, SOON, finished, with_api};
+use support::{Database, SOON, Signer, finished, with_api, with_api_at};
 
 #[tokio::test]
 async fn the_pause_of_everything_can_be_read() {
@@ -39,4 +39,26 @@ async fn runs_filters_by_status_and_an_input_with_special_characters() {
     let cursor = first.next_cursor.clone().expect("a second page");
     let second = client.runs(&RunsQuery::new().job("echo").limit(1).cursor(cursor)).await.unwrap();
     assert_ne!(first.items[0].run_id, second.items[0].run_id);
+}
+
+#[tokio::test]
+async fn the_audit_list_pages_by_cursor_and_still_by_before() {
+    let database = Database::fresh().await;
+    let (_app, client, listen) = with_api_at(&database).await;
+    let signer = Signer::local(&format!("http://{listen}"));
+    let pause = PauseRequest::new("for the audit").until_resumed();
+    client.pause_everything(&pause).await.unwrap();
+    client.resume_everything().await.unwrap();
+
+    let first: Page<AuditEntry> = signer.get("/v1/audit?limit=1").await;
+    let next = first.next_cursor.clone().expect("a second page");
+    let by_cursor: Page<AuditEntry> = signer.get(&format!("/v1/audit?limit=1&cursor={next}")).await;
+    let by_before: Page<AuditEntry> = signer.get(&format!("/v1/audit?limit=1&before={next}")).await;
+    assert_ne!(by_cursor.items[0].audit_id, first.items[0].audit_id);
+    assert_eq!(by_cursor.items[0].audit_id, by_before.items[0].audit_id);
+    let through_client = client.audit(&PageRequest::new().limit(1).cursor(next.clone())).await.unwrap();
+    assert_eq!(through_client.items[0].audit_id, by_cursor.items[0].audit_id);
+
+    let refused = signer.send("GET", &format!("/v1/audit?cursor={next}&before={next}"), b"").await;
+    assert_eq!(refused.status(), 400, "cursor and before together");
 }

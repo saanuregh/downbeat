@@ -123,8 +123,8 @@ async fn saving_or_removing_an_override_works_out_the_next_time_at_once() {
     .await;
 
     put_off().await;
-    let id = saved.id.expect("the override's id");
-    client.remove_override(id).await.unwrap();
+    assert_eq!(saved.len(), 1, "{saved:?}");
+    client.remove_override(saved[0]).await.unwrap();
     eventually(
         pool,
         "SELECT next_due_at IS NULL FROM downbeat.schedule_state WHERE schedule = 'missed_window'",
@@ -271,4 +271,21 @@ async fn backfills_and_overrides_come_a_page_at_a_time() {
 
     let refused = admin.backfills(None, &PageRequest::new().cursor("not-an-id")).await.unwrap_err();
     assert!(matches!(refused, downbeat_client::Error::Api { status: 400, .. }), "{refused}");
+}
+
+#[tokio::test]
+async fn an_override_for_several_schedules_answers_every_id() {
+    let database = Database::fresh().await;
+    let (_app, client, _) = with_api_in(&database, "rules").await;
+    let both = OverrideRequest::new(["missed_window", "never_fires"], date("2030-01-07"), "off", "two at once");
+
+    let ids = client.add_override(&both).await.unwrap();
+
+    let stored: Vec<i64> =
+        sqlx::query_scalar("SELECT override_id FROM downbeat.schedule_override ORDER BY override_id")
+            .fetch_all(&database.pool)
+            .await
+            .unwrap();
+    assert_eq!(ids, stored, "one id per schedule, in the order saved");
+    assert_eq!(ids.len(), 2);
 }

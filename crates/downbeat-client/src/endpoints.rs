@@ -74,7 +74,7 @@ impl Client {
 
     /// One page of the runs the query keeps: unfinished runs, newest first, then finished ones.
     pub async fn runs(&self, query: &RunsQuery) -> Result<Page<RunView>, Error> {
-        self.get(&page_path(&["v1", "runs"], query.filters(), "cursor", &query.page)).await
+        self.get(&page_path(&["v1", "runs"], query.filters(), &query.page)).await
     }
 
     /// One run by id, with its detail.
@@ -87,15 +87,15 @@ impl Client {
         self.run_action(id, "cancel").await
     }
 
-    /// A new run of a finished run's job with the same input, in the same chain. The answer's
-    /// `run_id` is the new run.
-    pub async fn retry(&self, id: Uuid) -> Result<Done, Error> {
-        self.run_action(id, "retry").await
+    /// A new run of a finished run's job with the same input, in the same chain; answers the new
+    /// run's id.
+    pub async fn retry(&self, id: Uuid) -> Result<Uuid, Error> {
+        named(self.run_action(id, "retry").await?.run_id, "the new run's id")
     }
 
-    /// A new chain from this run's job with the same input. The answer's `run_id` is the new run.
-    pub async fn restart(&self, id: Uuid) -> Result<Done, Error> {
-        self.run_action(id, "restart").await
+    /// A new chain from this run's job with the same input; answers the new run's id.
+    pub async fn restart(&self, id: Uuid) -> Result<Uuid, Error> {
+        named(self.run_action(id, "restart").await?.run_id, "the new run's id")
     }
 
     /// Records a failed run as succeeded, with an output and a note.
@@ -142,12 +142,18 @@ impl Client {
     /// only that date's.
     pub async fn overrides(&self, date: Option<NaiveDate>, page: &PageRequest) -> Result<Page<OverrideView>, Error> {
         let filters = date.map(|date| ("date", date.to_string())).into_iter().collect();
-        self.get(&page_path(&["v1", "overrides"], filters, "cursor", page)).await
+        self.get(&page_path(&["v1", "overrides"], filters, page)).await
     }
 
-    /// Saves a dated override of one or more schedules.
-    pub async fn add_override(&self, request: &OverrideRequest) -> Result<Done, Error> {
-        self.post("/v1/overrides", Some(request), None).await
+    /// Saves a dated override of one or more schedules; answers each saved override's id, in the
+    /// order of the request's schedules.
+    pub async fn add_override(&self, request: &OverrideRequest) -> Result<Vec<i64>, Error> {
+        let done: Done = self.post("/v1/overrides", Some(request), None).await?;
+        if !done.ids.is_empty() {
+            return Ok(done.ids);
+        }
+        // A scheduler older than `ids` names only the last override.
+        named(done.id, "the override's id").map(|id| vec![id])
     }
 
     /// What an override would change, saving nothing.
@@ -163,12 +169,13 @@ impl Client {
     /// One page of the backfills, newest first; with a `job`, only that job's.
     pub async fn backfills(&self, job: Option<&str>, page: &PageRequest) -> Result<Page<BackfillView>, Error> {
         let filters = job.map(|job| ("job", job.to_owned())).into_iter().collect();
-        self.get(&page_path(&["v1", "backfills"], filters, "cursor", page)).await
+        self.get(&page_path(&["v1", "backfills"], filters, page)).await
     }
 
-    /// Starts a backfill of a schedule over a range of dates.
-    pub async fn start_backfill(&self, request: &BackfillRequest) -> Result<Done, Error> {
-        self.post("/v1/backfills", Some(request), None).await
+    /// Starts a backfill of a schedule over a range of dates; answers the backfill's id.
+    pub async fn start_backfill(&self, request: &BackfillRequest) -> Result<i64, Error> {
+        let done: Done = self.post("/v1/backfills", Some(request), None).await?;
+        named(done.id, "the backfill's id")
     }
 
     /// Cancels a running backfill, and the date it is running.
@@ -178,7 +185,7 @@ impl Client {
 
     /// One page of the audit entries, newest first.
     pub async fn audit(&self, page: &PageRequest) -> Result<Page<AuditEntry>, Error> {
-        self.get(&page_path(&["v1", "audit"], Vec::new(), "before", page)).await
+        self.get(&page_path(&["v1", "audit"], Vec::new(), page)).await
     }
 
     /// Each job's last `days` days (1 to 30, ending today), and yesterday's failures, as this actor
@@ -190,4 +197,9 @@ impl Client {
     async fn run_action(&self, id: Uuid, action: &str) -> Result<Done, Error> {
         self.post(&path(&["v1", "runs", &id.to_string(), action]), None::<&()>, None).await
     }
+}
+
+/// The value an answer names, or an error saying the scheduler's answer left it out.
+fn named<T>(value: Option<T>, what: &'static str) -> Result<T, Error> {
+    value.ok_or(Error::Incomplete(what))
 }

@@ -292,6 +292,8 @@ export interface Done {
   message: string;
   run_id?: string;
   id?: number;
+  /** Every id an action made, when it made several: one override per schedule. */
+  ids?: number[];
 }
 
 export interface StartResponse {

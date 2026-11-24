@@ -643,3 +643,35 @@ Trying an endpoint with curl needed a hand-made token bound to the method, path 
 - Rejected: `call` in the console, which needs Bun-built screens just to send a request.
 - Rejected: unsigned requests under `--local`. Production would still have no shell path, and
   local mode would stop exercising the token check.
+
+## 76. A job names the `job_name!` declaration it serves
+
+A service that starts a job through the control API declares it in a small shared crate with
+`job_name!(pub send_report: ReportRequest)`: a name and an input type, so `start_job` checks the
+input at compile time. Nothing tied that declaration to the product's real job, so renaming the
+job or changing its input still compiled, and the service got a 404 or a 422 at runtime.
+
+- **The product's job names it.** `#[job(serves = shared::send_report)]` (or on `#[command]`)
+  adds compile-time checks: the declaration's name must equal the job's (a constant assertion
+  through `__private::same_text`), and its input type must be the job's (a function that returns
+  one as the other). A mismatch fails to compile at the `serves` path. Services keep depending on
+  the small shared crate only.
+- **Only marked declarations are checked.** A declaration no job serves can still drift; `serves`
+  is the product's promise, not something the engine can discover.
+- Rejected: `check` verifying declarations listed on the definition, which catches drift only in
+  CI; and services depending on the product's crate for the real handles, which compiles the
+  product's jobs and their dependencies into every service.
+
+## 77. Paging names and answers that say what was made
+
+- **Every list pages by `cursor`.** `GET /v1/audit` paged by `before` alone. It now takes
+  `cursor` like every other list and keeps `before`, because the console's Audit screen and older
+  clients send it; giving both is refused (400), since two cursors could disagree.
+- **An action that creates something answers it.** In the client, `retry` and `restart` answer
+  the new run's id, `start_backfill` the backfill's id, and `add_override` every override it saved;
+  the other actions keep `Done`, whose message is what a caller shows. On the wire, `Done` gains
+  `ids` (left out when empty) for an override saved for several schedules, and keeps `id` as the
+  last one, so older clients read what they did before. A success answer that leaves out what such
+  a method returns is `Error::Incomplete`.
+- Rejected: a typed answer for every action, which would add types that carry nothing but the
+  message.

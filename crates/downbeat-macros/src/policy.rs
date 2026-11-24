@@ -1,4 +1,5 @@
-//! The arguments of `#[job(…)]` and `#[command(…)]`: policies, and the job's name.
+//! The arguments of `#[job(…)]` and `#[command(…)]`: policies, the job's name, and the
+//! `job_name!` declaration it serves.
 
 use proc_macro2::TokenStream;
 use quote::quote;
@@ -13,12 +14,15 @@ pub(crate) struct Arguments {
     /// Statements that set the policies on `policy`.
     pub(crate) settings: Vec<TokenStream>,
     pub(crate) preset: Option<Expr>,
+    /// For `serves = path`: the `job_name!` declaration whose name and input must match the job.
+    pub(crate) serves: Option<syn::Path>,
 }
 
 const FLAGS: &[&str] = &["fresh_process", "one_at_a_time", "supports_dry_run"];
 const VALUES: &[&str] = &[
     "name",
     "preset",
+    "serves",
     "queue",
     "priority",
     "timeout",
@@ -36,7 +40,7 @@ const VALUES: &[&str] = &[
 
 pub(crate) fn parse(attribute: TokenStream) -> syn::Result<Arguments> {
     let metas = syn::parse::Parser::parse2(Punctuated::<Meta, Token![,]>::parse_terminated, attribute)?;
-    let mut arguments = Arguments { name: None, one_per: None, settings: Vec::new(), preset: None };
+    let mut arguments = Arguments { name: None, one_per: None, settings: Vec::new(), preset: None, serves: None };
     let mut seen = Vec::new();
     for meta in metas {
         let key = meta.path().get_ident().map_or_default(ToString::to_string);
@@ -63,6 +67,16 @@ pub(crate) fn parse(attribute: TokenStream) -> syn::Result<Arguments> {
                     }
                     "preset" => {
                         arguments.preset = Some(value);
+                        continue;
+                    }
+                    "serves" => {
+                        let path = syn::parse2(quote!(#value)).map_err(|_| {
+                            syn::Error::new_spanned(
+                                &value,
+                                "serves names a job_name! declaration: `serves = shared::send_report`",
+                            )
+                        })?;
+                        arguments.serves = Some(path);
                         continue;
                     }
                     "one_per" => {

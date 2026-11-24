@@ -81,7 +81,9 @@ pub fn trading_days(_date: NaiveDate, _holidays: &Holidays) -> Day {
 }
 
 pub fn definition() -> Definition {
-    Definition::new().zone("UTC")
+    let mut definition = Definition::new();
+    definition.zone("UTC");
+    definition
 }
 
 pub mod alerts {

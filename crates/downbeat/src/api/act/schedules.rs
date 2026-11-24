@@ -6,9 +6,11 @@ use std::fmt::Write as _;
 
 use axum::Json;
 use axum::extract::{Extension, Path, Query, State as Extract};
+use axum::response::IntoResponse;
 use chrono::Utc;
 use downbeat_api::Scope;
-use downbeat_api::types::{BackfillRequest, OverrideRequest};
+use downbeat_api::types::{BackfillRequest, Done, OverrideRequest};
+use downbeat_api::with_defaults;
 use serde_json::json;
 use uuid::Uuid;
 
@@ -81,7 +83,7 @@ pub(crate) async fn add_override(
     }
     let by = caller.audit_name();
     let mut transaction = state.pool.begin().await?;
-    let mut last_id = None;
+    let mut ids = Vec::new();
     for name in &request.schedules {
         let id: i64 = sqlx::query_scalar(
             "INSERT INTO downbeat.schedule_override (schedule, on_date, change, times, note, created_by) VALUES ($1, $2, $3, $4, $5, $6)
@@ -97,7 +99,7 @@ pub(crate) async fn add_override(
         .bind(&by)
         .fetch_one(&mut *transaction)
         .await?;
-        last_id = Some(id);
+        ids.push(id);
         // Saving an override marks the schedule due, so its next time is worked out again.
         sqlx::query("UPDATE downbeat.schedule_state SET next_due_at = now() WHERE schedule = $1")
             .bind(name)
@@ -115,7 +117,8 @@ pub(crate) async fn add_override(
         .await?;
     }
     transaction.commit().await?;
-    done(effects.join(" "), None, last_id)
+    let answer = with_defaults!(Done { message: effects.join(" "), id: ids.last().copied(), ids });
+    Ok(Json(answer).into_response())
 }
 
 /// `DELETE /overrides/{id}`.

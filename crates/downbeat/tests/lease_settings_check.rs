@@ -15,7 +15,9 @@ fn jobs(pipeline: &mut Pipeline) {
 }
 
 fn definition(settings: Settings) -> Definition {
-    let mut definition = Definition::new().zone("UTC").settings(settings);
+    let mut definition = Definition::new();
+    definition.zone("UTC");
+    definition.settings(settings);
     definition.pipeline("jobs", jobs);
     definition
 }

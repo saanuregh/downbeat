@@ -510,25 +510,24 @@ pub fn definition() -> Definition {
 pub fn definition_without_callbacks() -> Definition {
     // `rules` is for tests of schedules that must not fire in any other test; `shifting` holds a
     // schedule that fires every hour, for the one test that needs it.
-    let mut definition =
-        Definition::new().zone("UTC").environments(["test", "schedules", "rules", "shifting"]).settings(Settings {
-            heartbeat: Duration::from_secs(1),
-            lease: Duration::from_secs(3),
-            kill_grace: Duration::from_secs(1),
-            drain: Duration::from_secs(1),
-            stop_within: Duration::from_secs(10),
-            poll: Duration::from_millis(200),
-            // A test of child recycling sets a small number through this variable.
-            recycle_child_after: std::env::var("E2E_RECYCLE_CHILD_AFTER")
-                .ok()
-                .and_then(|n| n.parse().ok())
-                .unwrap_or(500),
-            queues: [(
-                "quick".to_owned(),
-                QueueTimings { heartbeat: Duration::from_millis(500), lease: Duration::from_secs(2) },
-            )]
-            .into(),
-        });
+    let mut definition = Definition::new();
+    definition.zone("UTC");
+    definition.environments(["test", "schedules", "rules", "shifting"]);
+    definition.settings(Settings {
+        heartbeat: Duration::from_secs(1),
+        lease: Duration::from_secs(3),
+        kill_grace: Duration::from_secs(1),
+        drain: Duration::from_secs(1),
+        stop_within: Duration::from_secs(10),
+        poll: Duration::from_millis(200),
+        // A test of child recycling sets a small number through this variable.
+        recycle_child_after: std::env::var("E2E_RECYCLE_CHILD_AFTER").ok().and_then(|n| n.parse().ok()).unwrap_or(500),
+        queues: [(
+            "quick".to_owned(),
+            QueueTimings { heartbeat: Duration::from_millis(500), lease: Duration::from_secs(2) },
+        )]
+        .into(),
+    });
     definition.pipeline("basics", basics);
     definition.pipeline("failures", failures);
     definition.pipeline("clock", clock);

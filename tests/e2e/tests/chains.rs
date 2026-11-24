@@ -265,7 +265,7 @@ async fn restarting_a_run_starts_a_new_chain_with_the_same_input() {
     let first = finished(&database.pool, first.run_id(), SOON).await;
 
     let restarted = client.restart(first.run_id).await.unwrap();
-    let new_run = restarted.run_id.expect("a restart names the run it started");
+    let new_run = restarted;
     let second = finished(&database.pool, new_run, SOON).await;
     assert_eq!(second.status, "succeeded");
     assert_ne!(second.chain_id, first.chain_id, "a restart is a new chain");

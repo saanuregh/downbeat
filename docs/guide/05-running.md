@@ -85,11 +85,11 @@ downbeat that time as `stop_within`. Five seconds are kept for step 4, and `chec
 refuse to start when `drain + kill_grace + 5 s` is more than `stop_within`.
 
 ```rust
-Definition::new().zone("UTC").settings(downbeat::Settings {
+definition.settings(downbeat::Settings {
     stop_within: std::time::Duration::from_secs(120),
     drain: std::time::Duration::from_secs(60),
     ..downbeat::Settings::default()
-})
+});
 ```
 
 | Setting | Default | Meaning |

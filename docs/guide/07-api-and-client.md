@@ -175,6 +175,15 @@ println!("{started:?}"); // Started::New(…), Joined(…) or Repeated(…)
   scheduler.start_job(send_report, &ReportRequest { user_id: 42 }).send().await?;
   ```
 
+  In the product, mark the job with the declaration it serves, so the declaration cannot drift
+  from it: renaming the job or changing its input then fails to compile until the shared crate
+  follows.
+
+  ```rust
+  #[job(serves = shared::send_report)]
+  async fn send_report(run: Run, request: ReportRequest) -> JobResult<()> { … }
+  ```
+
   `start(name, &input)` does the same by name, for when there is no shared crate. Either way the
   scheduler checks the input against the job's real type and answers 422 when it does not fit.
 - **Retries are safe.** `send` gives every start an idempotency key (yours, or a generated one)
@@ -201,7 +210,9 @@ println!("{started:?}"); // Started::New(…), Joined(…) or Repeated(…)
   takes, plus `limit` and `cursor`. `audit`, `backfills` and `overrides` return one `Page`
   and take a `PageRequest`: `PageRequest::new()` for the first page, and `.cursor(next)`, with
   the `next_cursor` of the page before, for the next; `overrides` and `backfills` also take an
-  optional date or job to keep. `retry` and `restart` answer `Done` with the new run's `run_id`.
+  optional date or job to keep. A method that creates something answers what it created: `retry`
+  and `restart` the new run's id, `start_backfill` the backfill's id, and `add_override` each
+  saved override's id. The other actions answer `Done`, whose `message` says what happened.
 - **Requests and answers can grow.** Build a request with `new(…)` from its required fields and a
   setter for each optional one, such as `PauseRequest::new("bad upstream data").until(end)` or
   `BackfillRequest::new("daily_report", from, to).continue_on_failure()`. Every request, answer

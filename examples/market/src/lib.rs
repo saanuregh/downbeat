@@ -92,7 +92,9 @@ fn upkeep(pipeline: &mut Pipeline) {
 
 /// The product's definition: every role and every child process builds it.
 pub fn definition() -> Definition {
-    let mut definition = Definition::new().zone("Asia/Kolkata").environments(["production", "dev"]);
+    let mut definition = Definition::new();
+    definition.zone("Asia/Kolkata");
+    definition.environments(["production", "dev"]);
     definition.provide(|| async { Ok::<_, std::convert::Infallible>(Exchange { asked: AtomicU32::new(0) }) });
     definition.provide(|| async { Ok::<_, std::convert::Infallible>(Holidays(Vec::new())) });
     definition.pipeline("market_hours", market_hours);

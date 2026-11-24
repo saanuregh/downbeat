@@ -58,6 +58,11 @@ pub trait Job: Copy + Send + Sync + 'static {
     /// The job with its types erased, for the engine.
     #[doc(hidden)]
     fn spec() -> JobSpec;
+
+    /// The job's policies, as its attribute set them.
+    fn policy(&self) -> Policy {
+        Self::spec().policy
+    }
 }
 
 /// What the engine keeps about a job.

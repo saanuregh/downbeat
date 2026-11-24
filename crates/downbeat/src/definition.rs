@@ -61,24 +61,18 @@ impl Definition {
     }
 
     /// The zone schedules are written in, such as `"Asia/Kolkata"`.
-    #[must_use]
-    pub fn zone(mut self, zone: &str) -> Self {
+    pub fn zone(&mut self, zone: &str) {
         zone.clone_into(&mut self.zone);
-        self
     }
 
     /// The environments the product uses. A schedule limited to another name fails `check`.
-    #[must_use]
-    pub fn environments<const N: usize>(mut self, environments: [&str; N]) -> Self {
+    pub fn environments<const N: usize>(&mut self, environments: [&str; N]) {
         self.environments = environments.iter().map(|name| (*name).to_owned()).collect();
-        self
     }
 
     /// The engine's timings, when the defaults do not fit.
-    #[must_use]
-    pub fn settings(mut self, settings: Settings) -> Self {
+    pub fn settings(&mut self, settings: Settings) {
         self.settings = settings;
-        self
     }
 
     /// How to build a value jobs take by reference. Built lazily, once per process.

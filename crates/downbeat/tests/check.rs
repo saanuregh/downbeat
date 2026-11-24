@@ -61,7 +61,8 @@ fn broken(pipeline: &mut Pipeline) {
 }
 
 fn definition() -> Definition {
-    let mut definition = Definition::new().environments(["production"]);
+    let mut definition = Definition::new();
+    definition.environments(["production"]);
     definition.pipeline("broken", broken);
     definition
 }
@@ -93,7 +94,10 @@ fn check_refuses_shutdown_timings_that_cannot_fit_in_the_stop_window() {
         stop_within: std::time::Duration::from_secs(30),
         ..downbeat::Settings::default()
     };
-    let problems = downbeat::check_problems(Definition::new().zone("UTC").settings(settings));
+    let mut definition = Definition::new();
+    definition.zone("UTC");
+    definition.settings(settings);
+    let problems = downbeat::check_problems(definition);
     assert!(
         problems.iter().any(|problem| problem.starts_with("settings:") && problem.contains("stop_within")),
         "{problems:#?}"

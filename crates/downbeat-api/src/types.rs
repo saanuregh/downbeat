@@ -398,6 +398,9 @@ pub struct Done {
     pub run_id: Option<Uuid>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<i64>,
+    /// Every id an action made, when it made several: one override per schedule. `id` is the last.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ids: Vec<i64>,
 }
 
 /// `/healthz` and `/readyz`.

@@ -42,6 +42,16 @@ major version ([decision 72](docs/decisions.md#72-the-public-api-can-grow-after-
   instead of a query string. `Start` owns its
   client, takes every start option, and `send` answers `Started` instead of `StartResponse`; a repeat of its own
   retry, under a key it generated, answers `New`.
+- The client's `retry` and `restart` answer the new run's `Uuid`, `start_backfill` the backfill's
+  id, and `add_override` every saved override's id, instead of `Done`. A `Done` that leaves out
+  what such a method returns is `Error::Incomplete`.
+- `Run::started_jobs()` returns each start as `(job name, StartRequest)`, the request holding the
+  input and the start options, instead of `(job name, input)`. `downbeat::StartRequest` names it.
+- `JobSpec`, `FunctionBody`, `Dependencies` and `Dependency` are no longer at the crate root;
+  only the macros' generated code uses them. `policy_of(&spec)` is replaced by `job.policy()`,
+  a method of the `Job` trait.
+- `Definition::zone`, `environments` and `settings` take `&mut self`, like every other
+  `Definition` method, instead of consuming and returning the definition.
 - `downbeat_client::Builder::key` sets the one signing key. It used to keep a list "for
   rotation" but only ever signed with the last one; rotation happens in the callers file.
 - `downbeat_client::Error::Connection` holds a `ConnectionError` instead of a `reqwest::Error`;
@@ -127,8 +137,14 @@ major version ([decision 72](docs/decisions.md#72-the-public-api-can-grow-after-
   replay protection, idempotency keys, and a rate limit per caller and actor.
 - Request bodies refuse fields they do not have, naming them; the Rust client sends only the
   optional fields that are set.
+- `#[job(serves = shared::send_report)]` and the same on `#[command]`: compiling fails unless the
+  `job_name!` declaration a service uses has the job's name and input type
+  ([decision 76](docs/decisions.md#76-a-job-names-the-job_name-declaration-it-serves)).
 - `downbeat-api` crate with the wire types and token signing; `downbeat-client` crate for Rust
   callers, starting jobs by name or, through `job_name!`, with a typed input.
+- `POST /v1/overrides` answers every saved override's id in `Done.ids`; `id` is still the last.
+- `GET /v1/audit` takes the previous page's `next_cursor` as `cursor`, like every other list;
+  `before` still works. The client sends `cursor`.
 - `downbeat call` (the `cli` feature of `downbeat-client`): signs one control-API request from a
   shell, sends it and prints the answer.
 - `GET /v1/report` and `Client::report`: each job's recent days (runs, failures, failure rate,

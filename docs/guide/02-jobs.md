@@ -117,6 +117,7 @@ async fn rebuild_history(run: Run, day: TradingDay) -> JobResult<()> { Ok(()) }
 | `expect_success_every = 26.hours()` | Tell `on_event` once when the job has not succeeded for this long. Not while it, its queue or everything is paused. Dry runs are not successes here. | Off |
 | `supports_dry_run` | The job checks `run.is_dry_run()` and writes nothing when it is set. Only such a job accepts a dry-run request. | Off |
 | `name = "…"` | The job's name, when it should differ from the function's. | The function's name |
+| `serves = shared::send_report` | Not a policy: the [`job_name!` declaration](07-api-and-client.md#downbeat-client) services use to start this job. Compiling fails unless its name and input type are the job's. | None |
 | `preset = heavy` | Start from a preset, then apply the other policies. | `Policy::DEFAULT` |
 
 The defaults are `Policy::DEFAULT` in
@@ -252,7 +253,9 @@ async fn skips_when_nothing_is_published() {
   `.due(instant)` sets the clock the job sees, `.on_attempt(n)` the attempt, `.cancelled_already()`
   asks it to stop, `.with_checkpoint(&state)` continues from a checkpoint, and `.dry()` makes it a
   dry run.
-- `run.started_jobs()` lists what the function started with `run.start`, as job name and input.
+- `run.started_jobs()` lists what the function started with `run.start`, as the job's name and
+  a `StartRequest` holding the input and every [start option](07-api-and-client.md#start-options)
+  the function set, such as `not_before`.
   `run.reported()` lists its progress lines and checkpoints, in order.
 - `Failure::for_test(job, FailedBecause::Timeout, reason)` is the input an `.after_failure(…)`
   child receives, and `FinishedRun::for_test(job, RunStatus::Failed)` is what an `on_finish`

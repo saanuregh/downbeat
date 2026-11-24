@@ -1,7 +1,8 @@
 //! `#[job]` and `#[command]`: a function becomes a handle that implements `downbeat::Job`.
 
 use proc_macro2::TokenStream;
-use quote::{format_ident, quote};
+use quote::{format_ident, quote, quote_spanned};
+use syn::spanned::Spanned as _;
 use syn::{FnArg, GenericArgument, ItemFn, PathArguments, ReturnType, Type};
 
 use crate::policy::{self, Arguments};
@@ -52,6 +53,8 @@ pub(crate) fn expand(attribute: TokenStream, item: TokenStream, kind: Kind) -> s
         Kind::Command => command_parts(&function, &signature, &input_type, output_type, &turn_value),
     };
 
+    let serves =
+        arguments.serves.as_ref().map(|declaration| serves_checks(declaration, &name, &input_type, &conditions));
     let documentation = format!("The `{name}` job. Refer to it by this handle in pipelines.");
     Ok(quote! {
         #(#conditions)*
@@ -80,6 +83,8 @@ pub(crate) fn expand(attribute: TokenStream, item: TokenStream, kind: Kind) -> s
             ::downbeat::__private::Registered { name: #name }
         }
 
+        #serves
+
         #(#conditions)*
         #[allow(deprecated)]
         impl ::downbeat::Job for #handle {
@@ -87,11 +92,39 @@ pub(crate) fn expand(attribute: TokenStream, item: TokenStream, kind: Kind) -> s
             type Output = #output_type;
             const NAME: &'static str = #name;
 
-            fn spec() -> ::downbeat::JobSpec {
+            fn spec() -> ::downbeat::__private::JobSpec {
                 Self::__spec()
             }
         }
     })
+}
+
+/// For `serves = declaration`: fails to compile unless the `job_name!` declaration has this job's
+/// name and input type, so a service's shared declaration cannot drift from the job.
+fn serves_checks(
+    declaration: &syn::Path,
+    name: &str,
+    input_type: &syn::Type,
+    conditions: &[&syn::Attribute],
+) -> TokenStream {
+    // The message is a format string: braces in a pinned name must not read as placeholders.
+    let shown = name.replace('{', "{{").replace('}', "}}");
+    let message = format!("`{shown}` serves a job_name! declaration with another name; the names must be equal");
+    quote_spanned! {declaration.span()=>
+        #(#conditions)*
+        const _: () = {
+            #[allow(dead_code)]
+            fn the_declared_input_is_the_job_input(
+                __declared: <#declaration as ::downbeat::__private::JobName>::Input,
+            ) -> #input_type {
+                __declared
+            }
+            ::core::assert!(
+                ::downbeat::__private::same_text(<#declaration as ::downbeat::__private::JobName>::NAME, #name),
+                #message,
+            );
+        };
+    }
 }
 
 /// `async fn name(run: Run, input: In, dep: &Dep, …) -> JobResult<Out>`
@@ -239,7 +272,7 @@ fn function_parts(
             fn __execute(
                 run: ::downbeat::Run,
                 __input: ::downbeat::__private::Value,
-                __dependencies: ::downbeat::__private::Arc<::downbeat::Dependencies>,
+                __dependencies: ::downbeat::__private::Arc<::downbeat::__private::Dependencies>,
             ) -> ::downbeat::__private::BoxFuture<'static, ::downbeat::JobResult<::downbeat::__private::Value>> {
                 ::std::boxed::Box::pin(async move {
                     #decode
@@ -249,10 +282,10 @@ fn function_parts(
                 })
             }
 
-            fn __spec() -> ::downbeat::JobSpec {
-                ::downbeat::JobSpec::function::<Self>(
+            fn __spec() -> ::downbeat::__private::JobSpec {
+                ::downbeat::__private::JobSpec::function::<Self>(
                     Self::__policy(),
-                    vec![#(::downbeat::Dependency::of::<#dependency_types>()),*],
+                    vec![#(::downbeat::__private::Dependency::of::<#dependency_types>()),*],
                     #turn_value,
                     Self::__execute,
                 )
@@ -292,8 +325,8 @@ fn command_parts(
                 ::core::result::Result::Ok(program.into_spec())
             }
 
-            fn __spec() -> ::downbeat::JobSpec {
-                ::downbeat::JobSpec::command::<Self>(Self::__policy(), #turn_value, Self::__program)
+            fn __spec() -> ::downbeat::__private::JobSpec {
+                ::downbeat::__private::JobSpec::command::<Self>(Self::__policy(), #turn_value, Self::__program)
             }
         }
     }
