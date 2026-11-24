@@ -59,11 +59,11 @@ requests is in [the API chapter](../guide/07-api-and-client.md#signed-requests-f
 | `POST /v1/backfills` | A | `BackfillRequest` | `Done` with the backfill's `id` | ✓ |
 | `POST /v1/backfills/{id}/cancel` | A, covering every job in its current chain | | `Done` | ✓ |
 | `GET /v1/audit?limit=&before=` | R | | `Page<AuditEntry>`, newest first; `before` is the previous page's `next_cursor` | |
+| `GET /v1/report?days=` | R | `days` 1 to 30, default 7 | `Report` | |
 
 Every list that returns a `Page` takes `limit` (default 50, at most 200), and the previous page's
 `next_cursor` as `cursor` (as `before` for the audit). A cursor this API did not return is refused
 (400), as is a query parameter a list does not take.
-| `GET /v1/report?days=` | R | `days` 1 to 30, default 7 | `Report` | |
 
 ### Endpoint notes
 
