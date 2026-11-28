@@ -53,7 +53,7 @@ jobs:
         run: cargo run -q -p market -- check --verify-snapshot examples/market/schedules.snapshot > /dev/null
 
       # The real sign-in test runs against Dex, which publishes no release binary; Nix builds it.
-      - uses: cachix/install-nix-action@v31
+      - uses: cachix/install-nix-action@v32
 
       - name: Dex for the real sign-in test
         run: echo "DOWNBEAT_TEST_DEX=$(nix build --no-link --print-out-paths nixpkgs#dex-oidc)/bin/dex" >> "$GITHUB_ENV"
