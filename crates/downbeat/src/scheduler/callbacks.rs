@@ -1,4 +1,4 @@
-//! Delivering `on_finish` and `on_event`, from the database, at least once. A row is pushed five
+//! Delivering finished runs and events to `on_event`, from the database, at least once. A row is pushed five
 //! minutes ahead before its callback runs, so a crash or a failed callback means it comes round
 //! again; after a day of failures it is dropped with a log line. No transaction is held open while
 //! the app's code runs.
@@ -20,11 +20,10 @@ pub(crate) async fn deliver(pool: &PgPool, registry: &Registry) -> sqlx::Result<
     deliver_from::<Events>(pool, registry).await
 }
 
-/// A table whose rows wait for one callback, marked by their `notify_after`.
+/// A table whose rows wait for `on_event`, marked by their `notify_after`.
 trait Source {
     type Row: for<'r> FromRow<'r, PgRow> + Send + Unpin;
     type Key: for<'q> sqlx::Encode<'q, Postgres> + sqlx::Type<Postgres> + Send + Copy;
-    type Argument;
     /// Clears every row's `notify_after`, for when the app set no callback.
     const CLEAR_ALL: &'static str;
     /// Pushes a batch of due rows five minutes ahead and returns them.
@@ -32,14 +31,13 @@ trait Source {
     /// Clears one row's `notify_after`, by its key.
     const CLEAR: &'static str;
 
-    fn callback(registry: &Registry) -> Option<&Callback<Self::Argument>>;
     fn key(row: &Self::Row) -> Self::Key;
     /// Calls the callback for a row, or gives it up; true when the row needs no further delivery.
-    async fn call(callback: &Callback<Self::Argument>, registry: &Registry, row: Self::Row) -> bool;
+    async fn call(on_event: &Callback<EventDelivery>, registry: &Registry, row: Self::Row) -> bool;
 }
 
 async fn deliver_from<S: Source>(pool: &PgPool, registry: &Registry) -> sqlx::Result<()> {
-    let Some(callback) = S::callback(registry) else {
+    let Some(callback) = registry.on_event.as_ref() else {
         sqlx::query(S::CLEAR_ALL).execute(pool).await?;
         return Ok(());
     };
@@ -58,7 +56,6 @@ struct FinishedRuns;
 impl Source for FinishedRuns {
     type Row = ClaimedRun;
     type Key = Uuid;
-    type Argument = FinishedRun;
     const CLEAR_ALL: &'static str =
         "UPDATE downbeat.run_history SET notify_after = NULL WHERE notify_after IS NOT NULL";
     // A row is stale a day after the run last changed (its end, or its marking as succeeded), by
@@ -69,28 +66,27 @@ impl Source for FinishedRuns {
         RETURNING *, greatest(finished_at, marked_at) < now() - interval '1 day' AS stale";
     const CLEAR: &'static str = "UPDATE downbeat.run_history SET notify_after = NULL WHERE run_id = $1";
 
-    fn callback(registry: &Registry) -> Option<&Callback<FinishedRun>> {
-        registry.on_finish.as_ref()
-    }
-
     fn key(row: &ClaimedRun) -> Uuid {
         row.row.run_id
     }
 
     async fn call(
-        on_finish: &Callback<FinishedRun>,
+        on_event: &Callback<EventDelivery>,
         registry: &Registry,
         ClaimedRun { row, stale }: ClaimedRun,
     ) -> bool {
         let run_id = row.run_id;
         if stale {
-            tracing::error!(%run_id, "on_finish failed for a day; this run's notification is dropped");
+            tracing::error!(%run_id, "on_event failed for a day; this run's notification is dropped");
             return true;
         }
-        match crate::guard::guarded_async("on_finish", on_finish(finished_run(registry, row))).await {
+        let at = row.finished_at;
+        let delivery =
+            EventDelivery { id: run_id.to_string(), at, event: Event::Finished(finished_run(registry, row)) };
+        match crate::guard::guarded_async("on_event", on_event(delivery)).await {
             Ok(()) => true,
             Err(error) => {
-                tracing::warn!(%run_id, %error, "on_finish failed; it will be tried again in five minutes");
+                tracing::warn!(%run_id, %error, "on_event failed; it will be tried again in five minutes");
                 false
             }
         }
@@ -137,17 +133,12 @@ struct Events;
 impl Source for Events {
     type Row = EventRow;
     type Key = i64;
-    type Argument = EventDelivery;
     const CLEAR_ALL: &'static str = "UPDATE downbeat.audit SET notify_after = NULL WHERE notify_after IS NOT NULL";
     const CLAIM: &'static str = "UPDATE downbeat.audit SET notify_after = now() + interval '5 minutes'
           WHERE audit_id IN (SELECT audit_id FROM downbeat.audit WHERE notify_after <= now()
                               ORDER BY notify_after LIMIT $1 FOR UPDATE SKIP LOCKED)
         RETURNING audit_id, at, detail, at < now() - interval '1 day' AS stale";
     const CLEAR: &'static str = "UPDATE downbeat.audit SET notify_after = NULL WHERE audit_id = $1";
-
-    fn callback(registry: &Registry) -> Option<&Callback<EventDelivery>> {
-        registry.on_event.as_ref()
-    }
 
     fn key(row: &EventRow) -> i64 {
         row.audit_id
@@ -165,7 +156,7 @@ impl Source for Events {
             }
             Ok(event) => match crate::guard::guarded_async(
                 "on_event",
-                on_event(EventDelivery { id: row.audit_id, at: row.at, event }),
+                on_event(EventDelivery { id: row.audit_id.to_string(), at: row.at, event }),
             )
             .await
             {

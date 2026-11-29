@@ -97,7 +97,6 @@ pub(crate) struct HistoryRow {
     pub(crate) without_children: bool,
     pub(crate) starts: i32,
     pub(crate) failures: i16,
-    pub(crate) lost_count: i16,
     pub(crate) interruptions: i16,
     pub(crate) call_log: Value,
     pub(crate) actor: Option<String>,
@@ -164,12 +163,12 @@ pub(crate) async fn end_locked(
     let row: HistoryRow = sqlx::query_as(
         "INSERT INTO downbeat.run_history (
             run_id, job_name, queue, priority, due_at, started_by, schedule, chain_id, parents, input, input_hash,
-            turn_key, dry_run, ignore_conditions, without_children, starts, failures, lost_count, interruptions,
+            turn_key, dry_run, ignore_conditions, without_children, starts, failures, interruptions,
             call_log, actor, created_at, status, skipped_because, failed_because, reason, error_chain, output,
             stderr_tail, started_at, notify_after)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19,
-                 CASE WHEN $20::jsonb IS NULL THEN $21 ELSE downbeat.append_call($21, $20::jsonb) END,
-                 $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, now())
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18,
+                 CASE WHEN $19::jsonb IS NULL THEN $20 ELSE downbeat.append_call($20, $19::jsonb) END,
+                 $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, now())
          RETURNING *",
     )
     .bind(run.run_id)
@@ -189,7 +188,6 @@ pub(crate) async fn end_locked(
     .bind(run.without_children)
     .bind(run.starts)
     .bind(run.failures + i16::from(ending.failed_call))
-    .bind(run.lost_count)
     .bind(run.interruptions)
     .bind(call)
     .bind(&run.call_log)
@@ -256,7 +254,6 @@ pub(crate) async fn create_children(
 fn satisfies(kind: LinkKind, status: &str) -> bool {
     match kind {
         LinkKind::After => status == "succeeded",
-        LinkKind::AfterFailure => status == "failed",
         LinkKind::AfterAny => true,
     }
 }

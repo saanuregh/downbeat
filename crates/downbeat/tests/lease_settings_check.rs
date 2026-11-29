@@ -1,9 +1,9 @@
-//! `check` reports a lease shorter than two heartbeats, for the default timings and for a queue.
+//! `check` reports a lease shorter than two heartbeats.
 
 use std::time::Duration;
 
+use downbeat::Settings;
 use downbeat::prelude::*;
-use downbeat::{QueueTimings, Settings};
 
 #[job]
 async fn plain(_run: Run) -> JobResult<()> {
@@ -24,17 +24,11 @@ fn definition(settings: Settings) -> Definition {
 
 #[test]
 fn a_lease_shorter_than_two_heartbeats_is_reported() {
-    let tight = QueueTimings { heartbeat: Duration::from_secs(20), lease: Duration::from_secs(30) };
-    let settings = Settings {
-        heartbeat: Duration::from_secs(10),
-        lease: Duration::from_secs(15),
-        queues: [("tight".to_owned(), tight)].into(),
-        ..Settings::default()
-    };
+    let settings =
+        Settings { heartbeat: Duration::from_secs(10), lease: Duration::from_secs(15), ..Settings::default() };
     let problems = downbeat::check_problems(definition(settings));
-    assert_eq!(problems.len(), 2, "{problems:#?}");
-    assert!(problems.iter().any(|p| p.contains("every queue") && p.contains("two heartbeats")), "{problems:#?}");
-    assert!(problems.iter().any(|p| p.contains("queue tight") && p.contains("two heartbeats")), "{problems:#?}");
+    assert_eq!(problems.len(), 1, "{problems:#?}");
+    assert!(problems[0].contains("two heartbeats"), "{problems:#?}");
 }
 
 #[test]

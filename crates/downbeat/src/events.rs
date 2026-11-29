@@ -1,4 +1,5 @@
-//! What the engine tells a product: every finished run, and events worth knowing about.
+//! What the engine tells a product through `on_event`: every finished run, and other events worth
+//! knowing about.
 //!
 //! Both are delivered from the database by the scheduler role, at least once. Each delivery
 //! carries an id that a callback which pages someone should pass on as its de-duplication key.
@@ -9,11 +10,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
-/// A finished run, as `on_finish` receives it.
+/// A finished run, as `on_event` receives it in [`Event::Finished`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct FinishedRun {
-    /// The run's id; also the delivery's de-duplication key.
+    /// The run's id; its text is also the delivery's de-duplication key.
     pub run_id: Uuid,
     pub job: String,
     pub chain_id: Uuid,
@@ -35,7 +36,7 @@ pub struct FinishedRun {
 }
 
 impl FinishedRun {
-    /// A finished run for testing an `on_finish` callback, as [`Run::for_test`](crate::Run::for_test)
+    /// A finished run for testing an `on_event` callback, as [`Run::for_test`](crate::Run::for_test)
     /// is a run for testing a job: nil ids, started by a program, no failures, finished now, and
     /// every optional field empty. Set any other field on the value it returns.
     pub fn for_test(job: impl Into<String>, status: RunStatus) -> Self {
@@ -57,11 +58,13 @@ impl FinishedRun {
     }
 }
 
-/// Something worth knowing about that is not a finished run.
+/// Something worth knowing about: a finished run, or an event the engine recorded.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum Event {
+    /// A run finished, or a failed run was marked as succeeded. Joined runs are not delivered.
+    Finished(FinishedRun),
     /// A worker stopped responding while a run's function was executing.
     WorkerLost { run_id: Uuid, job: String, worker: String },
     /// A run has been interrupted by deploys this many times.
@@ -85,7 +88,9 @@ pub enum Event {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct EventDelivery {
-    pub id: i64,
+    /// Stable across repeated deliveries: the run id for [`Event::Finished`], the event's record
+    /// number otherwise.
+    pub id: String,
     pub at: DateTime<Utc>,
     pub event: Event,
 }

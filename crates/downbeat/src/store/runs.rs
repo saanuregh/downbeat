@@ -38,7 +38,6 @@ pub(crate) struct RunRow {
     pub(crate) timeout_override: Option<PgInterval>,
     pub(crate) starts: i32,
     pub(crate) failures: i16,
-    pub(crate) lost_count: i16,
     pub(crate) interruptions: i16,
     pub(crate) fence: i64,
     pub(crate) lease_owner: Option<String>,

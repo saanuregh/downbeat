@@ -1,10 +1,10 @@
 //! Firing and registering schedules (spec section 8, rules 1 and 7–18, and 10.1), one engine step
-//! at a time against a real database, with no app running. A test moves a schedule's watermark
-//! into the past to stand for missed time, then fires once.
+//! at a time against a real database, with no app running, in the `firing` environment. A test
+//! moves a schedule's watermark into the past to stand for missed time, then fires once.
 
 use crate::support;
 
-use chrono::{DateTime, NaiveTime, TimeDelta, Utc};
+use chrono::{DateTime, NaiveDate, TimeDelta, Timelike, Utc};
 use downbeat::measure;
 use downbeat_e2e::definition;
 use downbeat_e2e::scheduling_rules::CROWD;
@@ -12,7 +12,7 @@ use serde_json::Value;
 use sqlx::PgPool;
 use support::Database;
 
-const ENVIRONMENT: &str = "rules";
+const ENVIRONMENT: &str = "firing";
 
 async fn registered() -> Database {
     let database = Database::fresh().await;
@@ -49,21 +49,33 @@ fn ago(minutes: i64) -> DateTime<Utc> {
     DateTime::from_timestamp(at.timestamp(), 0).unwrap()
 }
 
-/// Saves a dated override straight into its table, on the local date of the first time.
-async fn add_override(pool: &PgPool, schedule: &str, change: &str, times: &[DateTime<Utc>]) {
-    let date = times[0].date_naive();
-    let times: Vec<NaiveTime> = times.iter().map(DateTime::time).collect();
-    sqlx::query(
-        "INSERT INTO downbeat.schedule_override (schedule, on_date, change, times, note, created_by)
-         VALUES ($1, $2, $3, $4, 'test', 'test')",
-    )
-    .bind(schedule)
-    .bind(date)
-    .bind(change)
-    .bind(&times)
-    .execute(pool)
-    .await
-    .unwrap();
+/// The latest ten-minute mark, the latest occurrence of the schedules that fire every ten
+/// minutes. Waits first when now is within five seconds of a mark, so a test that fires at once
+/// sees the same latest occurrence.
+async fn latest_mark() -> DateTime<Utc> {
+    let now = Utc::now();
+    let into = i64::from(now.minute() % 10) * 60 + i64::from(now.second());
+    if !(5..=595).contains(&into) {
+        tokio::time::sleep(std::time::Duration::from_secs(11)).await;
+    }
+    let now = Utc::now();
+    let into = i64::from(now.minute() % 10) * 60 + i64::from(now.second());
+    DateTime::from_timestamp(now.timestamp() - into, 0).unwrap()
+}
+
+/// Turns a schedule off on these dates, straight into the override table.
+async fn turn_off(pool: &PgPool, schedule: &str, dates: &[NaiveDate]) {
+    for date in dates {
+        sqlx::query(
+            "INSERT INTO downbeat.schedule_override (schedule, on_date, change, note, created_by)
+             VALUES ($1, $2, 'off', 'test', 'test') ON CONFLICT DO NOTHING",
+        )
+        .bind(schedule)
+        .bind(date)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
 }
 
 /// The `due_at` and `expires_at` of each run a schedule created, in order.
@@ -114,51 +126,62 @@ fn close_to(seconds: Option<f64>, expected: f64) -> bool {
     seconds.is_some_and(|seconds| (seconds - expected).abs() < 3.0)
 }
 
-// Rule 1, and rule 11 for `daily_at`.
+// Rule 1.
 #[tokio::test]
 async fn an_override_takes_precedence_over_a_day_rule() {
     let database = registered().await;
     let pool = &database.pool;
-    due_only(pool, &["ruled_off"], ago(60)).await;
+    let watermark = ago(60);
+    due_only(pool, &["ruled_normal"], watermark).await;
+    turn_off(pool, "ruled_normal", &[watermark.date_naive(), Utc::now().date_naive()]).await;
     fire(pool).await;
-    assert!(runs(pool, "ruled_off").await.is_empty(), "the day rule turns every day off");
+    assert!(runs(pool, "ruled_normal").await.is_empty(), "the override turns off what the day rule keeps");
 
-    due_only(pool, &["ruled_off"], ago(60)).await;
-    let at = ago(30);
-    add_override(pool, "ruled_off", "times", &[at]).await;
+    sqlx::query("DELETE FROM downbeat.schedule_override").execute(pool).await.unwrap();
+    due_only(pool, &["ruled_normal"], ago(60)).await;
     fire(pool).await;
-    assert_eq!(runs(pool, "ruled_off").await, [(at, None)], "a daily_at run has no expiry");
+    assert_eq!(runs(pool, "ruled_normal").await.len(), 1, "without the override the day rule's day is normal");
 }
 
 // Rule 18.
 #[tokio::test]
-async fn an_override_never_fires_a_time_before_the_watermark() {
+async fn removing_an_override_never_fires_a_time_before_the_watermark() {
     let database = registered().await;
     let pool = &database.pool;
-    due_only(pool, &["never_fires"], ago(10)).await;
-    add_override(pool, "never_fires", "times", &[ago(30)]).await;
+    latest_mark().await;
+    let watermark = ago(60);
+    due_only(pool, &["every_ten_minutes"], watermark).await;
+    turn_off(pool, "every_ten_minutes", &[watermark.date_naive(), Utc::now().date_naive()]).await;
     fire(pool).await;
-    assert!(runs(pool, "never_fires").await.is_empty());
+    assert!(runs(pool, "every_ten_minutes").await.is_empty());
+
+    sqlx::query("DELETE FROM downbeat.schedule_override").execute(pool).await.unwrap();
+    sqlx::query("UPDATE downbeat.schedule_state SET next_due_at = now() WHERE schedule = 'every_ten_minutes'")
+        .execute(pool)
+        .await
+        .unwrap();
+    fire(pool).await;
+    assert!(runs(pool, "every_ten_minutes").await.is_empty(), "the times passed while off stay passed");
 }
 
-// Rules 4 (a window override), 8 and 11 for `expire_after`.
+// Rule 11 for `daily_at` is a unit test of `CompiledSchedule::expiry`.
+
+// Rules 8 and 11 for `expire_after`.
 #[tokio::test]
 async fn only_the_latest_missed_occurrence_creates_a_run_and_the_earlier_ones_are_reported_dropped() {
     let database = registered().await;
     let pool = &database.pool;
-    due_only(pool, &["missed_window"], ago(60)).await;
-    // Every ten minutes: 55, 45, 35, 25, 15 and 5 minutes ago.
-    let start = ago(55);
-    let end = start + TimeDelta::minutes(50);
-    add_override(pool, "missed_window", "window", &[start, end]).await;
+    let latest = latest_mark().await;
+    // Every ten minutes: 50, 40, 30, 20 and 10 minutes before the latest mark, and the mark.
+    due_only(pool, &["every_ten_minutes"], latest - TimeDelta::minutes(55)).await;
     fire(pool).await;
 
-    assert_eq!(runs(pool, "missed_window").await, [(end, Some(end + TimeDelta::hours(1)))]);
-    let dropped = events(pool, "missed_window", "occurrences_dropped").await;
+    assert_eq!(runs(pool, "every_ten_minutes").await, [(latest, Some(latest + TimeDelta::hours(1)))]);
+    let dropped = events(pool, "every_ten_minutes", "occurrences_dropped").await;
     assert_eq!(dropped.len(), 1, "{dropped:?}");
     assert_eq!(dropped[0]["count"], 5);
-    assert_eq!(instant(&dropped[0]["first"]), start);
-    assert_eq!(instant(&dropped[0]["last"]), start + TimeDelta::minutes(40));
+    assert_eq!(instant(&dropped[0]["first"]), latest - TimeDelta::minutes(50));
+    assert_eq!(instant(&dropped[0]["last"]), latest - TimeDelta::minutes(10));
 }
 
 // Rule 8.
@@ -166,17 +189,18 @@ async fn only_the_latest_missed_occurrence_creates_a_run_and_the_earlier_ones_ar
 async fn an_expired_latest_occurrence_creates_no_run_and_is_reported_with_the_dropped_ones() {
     let database = registered().await;
     let pool = &database.pool;
-    due_only(pool, &["missed_and_expired"], ago(60)).await;
-    let start = ago(55);
-    let end = start + TimeDelta::minutes(50);
-    add_override(pool, "missed_and_expired", "window", &[start, end]).await;
+    let latest = latest_mark().await;
+    due_only(pool, &["missed_and_expired"], latest - TimeDelta::minutes(55)).await;
     fire(pool).await;
 
-    assert!(runs(pool, "missed_and_expired").await.is_empty(), "five minutes late is past its two-minute expiry");
+    assert!(
+        runs(pool, "missed_and_expired").await.is_empty(),
+        "at least five seconds late is past its two-second expiry"
+    );
     let dropped = events(pool, "missed_and_expired", "occurrences_dropped").await;
     assert_eq!(dropped.len(), 1, "{dropped:?}");
     assert_eq!(dropped[0]["count"], 6);
-    assert_eq!(instant(&dropped[0]["last"]), end);
+    assert_eq!(instant(&dropped[0]["last"]), latest);
 }
 
 // Rules 8 and 9.
@@ -185,18 +209,17 @@ async fn a_paused_schedule_creates_no_run_and_its_watermark_still_moves_to_now()
     let database = registered().await;
     let pool = &database.pool;
     sqlx::query(
-        "INSERT INTO downbeat.pause (kind, name, paused_by, note) VALUES ('schedule', 'missed_window', 'test', 'held')",
+        "INSERT INTO downbeat.pause (kind, name, paused_by, note) VALUES ('schedule', 'every_ten_minutes', 'test', 'held')",
     )
     .execute(pool)
     .await
     .unwrap();
-    due_only(pool, &["missed_window"], ago(60)).await;
-    add_override(pool, "missed_window", "window", &[ago(55), ago(5)]).await;
+    due_only(pool, &["every_ten_minutes"], ago(60)).await;
     fire(pool).await;
 
-    assert!(runs(pool, "missed_window").await.is_empty());
-    assert!(events(pool, "missed_window", "occurrences_dropped").await.is_empty());
-    assert!(close_to(seconds_from_now(pool, "missed_window", "watermark").await, 0.0));
+    assert!(runs(pool, "every_ten_minutes").await.is_empty());
+    assert!(events(pool, "every_ten_minutes", "occurrences_dropped").await.is_empty());
+    assert!(close_to(seconds_from_now(pool, "every_ten_minutes", "watermark").await, 0.0));
 }
 
 // Rule 9.
@@ -204,17 +227,15 @@ async fn a_paused_schedule_creates_no_run_and_its_watermark_still_moves_to_now()
 async fn after_firing_the_watermark_is_now_and_next_due_at_is_the_next_occurrence() {
     let database = registered().await;
     let pool = &database.pool;
-    let tomorrow = Utc::now().date_naive() + TimeDelta::days(1);
-    let start = tomorrow.and_hms_opt(10, 0, 0).unwrap().and_utc();
-    add_override(pool, "missed_window", "window", &[start, start + TimeDelta::minutes(30)]).await;
-    due_only(pool, &["missed_window", "never_fires"], ago(60)).await;
+    let latest = latest_mark().await;
+    due_only(pool, &["every_ten_minutes", "never_fires"], ago(60)).await;
     let before = Utc::now();
     fire(pool).await;
     let after = Utc::now();
 
-    let (watermark, next_due_at) = state(pool, "missed_window").await;
+    let (watermark, next_due_at) = state(pool, "every_ten_minutes").await;
     assert!(watermark >= before - TimeDelta::seconds(1) && watermark <= after, "{watermark}");
-    assert_eq!(next_due_at, Some(start));
+    assert_eq!(next_due_at, Some(latest + TimeDelta::minutes(10)));
     let (_, never) = state(pool, "never_fires").await;
     assert_eq!(never, None, "a schedule with no occurrence ahead has no next_due_at");
 }
@@ -261,12 +282,10 @@ async fn a_failing_day_rule_raises_schedule_failed_and_is_tried_again_a_minute_l
 async fn a_panicking_input_or_day_rule_costs_only_its_own_schedule() {
     let database = registered().await;
     let pool = &database.pool;
-    due_only(pool, &["input_panics", "day_rule_panics", "missed_window"], ago(60)).await;
-    add_override(pool, "input_panics", "times", &[ago(30)]).await;
-    add_override(pool, "missed_window", "window", &[ago(55), ago(5)]).await;
+    due_only(pool, &["input_panics", "day_rule_panics", "every_ten_minutes"], ago(60)).await;
     fire(pool).await;
 
-    assert_eq!(runs(pool, "missed_window").await.len(), 1, "the other schedule still fires");
+    assert_eq!(runs(pool, "every_ten_minutes").await.len(), 1, "the other schedule still fires");
     for schedule in ["input_panics", "day_rule_panics"] {
         assert!(runs(pool, schedule).await.is_empty(), "{schedule}");
         let failed = events(pool, schedule, "schedule_failed").await;

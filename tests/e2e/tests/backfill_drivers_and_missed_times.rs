@@ -5,7 +5,7 @@ use crate::support;
 
 use std::time::Duration;
 
-use chrono::{DateTime, NaiveDate, NaiveTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use downbeat::measure;
 use downbeat_client::types::BackfillRequest;
 use downbeat_e2e::definition;
@@ -22,63 +22,47 @@ fn seconds_ago(seconds: i64) -> DateTime<Utc> {
     DateTime::from_timestamp(Utc::now().timestamp() - seconds, 0).unwrap()
 }
 
-async fn add_override(pool: &PgPool, schedule: &str, on: NaiveDate, change: &str, times: &[NaiveTime]) {
-    sqlx::query(
-        "INSERT INTO downbeat.schedule_override (schedule, on_date, change, times, note, created_by)
-         VALUES ($1, $2, $3, $4, 'test', 'test')",
-    )
-    .bind(schedule)
-    .bind(on)
-    .bind(change)
-    .bind(times)
-    .execute(pool)
-    .await
-    .unwrap();
-}
-
 // 8.8: of the earlier occurrences, only those more than ten seconds old are reported dropped.
 #[tokio::test]
 async fn missed_occurrences_under_ten_seconds_old_are_not_reported_dropped() {
     let database = Database::fresh().await;
     let pool = &database.pool;
-    measure::register_schedules(pool, definition(), "rules").await.unwrap();
-    let (old, young, latest) = (seconds_ago(40), seconds_ago(6), seconds_ago(3));
-    if old.date_naive() != latest.date_naive() {
-        // The override is for one date; near midnight the times would fall on two.
-        eprintln!("skipped: too close to midnight UTC");
-        return;
-    }
-    sqlx::query("UPDATE downbeat.schedule_state SET next_due_at = NULL WHERE schedule <> 'never_fires'")
+    measure::register_schedules(pool, definition(), "firing").await.unwrap();
+    sqlx::query("UPDATE downbeat.schedule_state SET next_due_at = NULL WHERE schedule <> 'every_second'")
         .execute(pool)
         .await
         .unwrap();
+    let watermark = seconds_ago(40);
     sqlx::query(
-        "UPDATE downbeat.schedule_state SET next_due_at = now(), watermark = now() - interval '1 minute'
-          WHERE schedule = 'never_fires'",
+        "UPDATE downbeat.schedule_state SET next_due_at = now(), watermark = $1 WHERE schedule = 'every_second'",
     )
+    .bind(watermark)
     .execute(pool)
     .await
     .unwrap();
-    add_override(pool, "never_fires", latest.date_naive(), "times", &[old.time(), young.time(), latest.time()]).await;
-    measure::fire_due_schedules(pool, definition(), "rules").await.unwrap();
+    measure::fire_due_schedules(pool, definition(), "firing").await.unwrap();
 
-    let due: Vec<DateTime<Utc>> = sqlx::query_scalar("SELECT due_at FROM downbeat.run WHERE schedule = 'never_fires'")
+    let due: Vec<DateTime<Utc>> = sqlx::query_scalar("SELECT due_at FROM downbeat.run WHERE schedule = 'every_second'")
         .fetch_all(pool)
         .await
         .unwrap();
-    assert_eq!(due, [latest], "only the latest occurrence creates a run");
+    assert_eq!(due.len(), 1, "only the latest occurrence creates a run: {due:?}");
+    let latest = due[0];
     let events: Vec<Value> = sqlx::query_scalar(
         "SELECT detail FROM downbeat.audit
-          WHERE action = 'event' AND schedule = 'never_fires' AND detail->>'event' = 'occurrences_dropped'",
+          WHERE action = 'event' AND schedule = 'every_second' AND detail->>'event' = 'occurrences_dropped'",
     )
     .fetch_all(pool)
     .await
     .unwrap();
     assert_eq!(events.len(), 1, "{events:?}");
-    assert_eq!(events[0]["count"], 1, "the occurrence six seconds old is not reported: {}", events[0]);
     let first: DateTime<Utc> = events[0]["first"].as_str().unwrap().parse().unwrap();
     let last: DateTime<Utc> = events[0]["last"].as_str().unwrap().parse().unwrap();
-    assert_eq!((first, last), (old, old));
+    assert_eq!(first, watermark + chrono::TimeDelta::seconds(1));
+    // The occurrences of the last ten seconds before firing are dropped but not reported.
+    let unreported = (latest - last).num_seconds();
+    assert!((10..=12).contains(&unreported), "{last} is {unreported} s before the latest, {latest}: {}", events[0]);
+    assert_eq!(events[0]["count"], (last - first).num_seconds() + 1, "{}", events[0]);
 }
 
 async fn start_backfill(client: &downbeat_client::Client, job: &str, from: &str, to: &str) -> i64 {
@@ -130,12 +114,15 @@ async fn a_backfill_ignores_overrides_and_passes_over_a_date_its_day_rule_turns_
     let database = Database::fresh().await;
     let pool = &database.pool;
     let schedule = "early_days_but_the_second";
-    let noon = NaiveTime::from_hms_opt(12, 0, 0).unwrap();
     // Turned off by an override, but the backfill still runs it.
-    add_override(pool, schedule, date("2030-01-01"), "off", &[]).await;
-    // Turned off by the day rule and by the filter; the overrides giving them times are ignored.
-    add_override(pool, schedule, date("2030-01-02"), "times", &[noon]).await;
-    add_override(pool, schedule, date("2030-01-05"), "times", &[noon]).await;
+    sqlx::query(
+        "INSERT INTO downbeat.schedule_override (schedule, on_date, change, note, created_by)
+         VALUES ($1, '2030-01-01', 'off', 'test', 'test')",
+    )
+    .bind(schedule)
+    .execute(pool)
+    .await
+    .unwrap();
     let (_app, client, _) = with_api_in(&database, "rules").await;
 
     let id = start_backfill(&client, "backfilled_early_day", "2030-01-01", "2030-01-06").await;

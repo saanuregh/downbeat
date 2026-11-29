@@ -34,7 +34,6 @@ import type {
 
 const sourceLabel: Record<string, string> = {
   rule: "day rule",
-  override: "override",
 };
 
 export function CalendarScreen() {
@@ -143,11 +142,7 @@ export function CalendarScreen() {
             {todaysOverrides.map((item) => (
               <li key={item.override_id} className="day-off">
                 <p className="reason">
-                  {item.schedule}:{" "}
-                  {item.change === "off"
-                    ? "no runs"
-                    : `${item.change === "window" ? "window" : "times"} ${item.times.join(", ")}`}{" "}
-                  ({item.note})
+                  {item.schedule}: no runs ({item.note})
                 </p>
                 <p className="card-meta">
                   <Tag tone="wait">override</Tag> by {item.created_by}

@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use chrono::NaiveDate;
 use downbeat_client::types::{BackfillRequest, MarkSucceededRequest, OverrideChange, OverrideRequest, PauseRequest};
-use downbeat_client::{Error, PauseKind, PrivateKey, Scope};
+use downbeat_client::{Error, PauseTarget, PrivateKey, Scope};
 use downbeat_e2e::*;
 use serde_json::json;
 use support::{Database, SOON, eventually, finished, with_api};
@@ -93,7 +93,7 @@ async fn a_paused_job_holds_its_runs_until_resumed() {
     let (_app, client) = with_api(&database).await;
     let admin = &client;
     let until = chrono::Utc::now() + chrono::TimeDelta::hours(1);
-    admin.pause(PauseKind::Job, "echo", &PauseRequest::new("bad upstream data").until(until)).await.unwrap();
+    admin.pause(&PauseTarget::Job("echo".into()), &PauseRequest::new("bad upstream data").until(until)).await.unwrap();
 
     let started = client.start("echo", &Text { text: "held".into() }).send().await.unwrap();
     tokio::time::sleep(Duration::from_secs(2)).await;
@@ -101,7 +101,7 @@ async fn a_paused_job_holds_its_runs_until_resumed() {
     assert_eq!(held.queued_because, Some(QueuedBecause::Paused));
     assert!(held.reason.contains("bad upstream data"), "{}", held.reason);
 
-    admin.resume(PauseKind::Job, "echo").await.unwrap();
+    admin.resume(&PauseTarget::Job("echo".into())).await.unwrap();
     assert_eq!(finished(&database.pool, started.run_id(), SOON).await.status, "succeeded");
 }
 
@@ -109,7 +109,7 @@ async fn a_paused_job_holds_its_runs_until_resumed() {
 async fn a_pause_needs_an_end_or_an_explicit_until_resumed() {
     let database = Database::fresh().await;
     let (_app, client) = with_api(&database).await;
-    let refused = client.pause(PauseKind::Job, "echo", &PauseRequest::new("why")).await.unwrap_err();
+    let refused = client.pause(&PauseTarget::Job("echo".into()), &PauseRequest::new("why")).await.unwrap_err();
     assert!(matches!(refused, Error::Api { status: 400, .. }), "{refused}");
 }
 
@@ -230,7 +230,7 @@ async fn a_caller_limited_to_some_jobs_sees_and_does_nothing_else() {
     assert!(matches!(other, Error::Api { status: 403, .. }), "{other}");
 
     let pause = PauseRequest::new("maintenance").until_resumed();
-    let queue = service.pause(PauseKind::Queue, "default", &pause).await.unwrap_err();
+    let queue = service.pause(&PauseTarget::Queue("default".into()), &pause).await.unwrap_err();
     assert!(matches!(queue, Error::Api { status: 403, .. }), "{queue}");
 
     let pipelines = service.pipelines().await.unwrap();
@@ -278,7 +278,7 @@ async fn pausing_everything_holds_every_job_until_resumed() {
     let database = Database::fresh().await;
     let (_app, client) = with_api(&database).await;
     let admin = &client;
-    admin.pause_everything(&PauseRequest::new("database maintenance").until_resumed()).await.unwrap();
+    admin.pause(&PauseTarget::All, &PauseRequest::new("database maintenance").until_resumed()).await.unwrap();
 
     let started = client.start("echo", &Text { text: "held".into() }).send().await.unwrap();
     tokio::time::sleep(Duration::from_secs(2)).await;
@@ -286,7 +286,7 @@ async fn pausing_everything_holds_every_job_until_resumed() {
     assert_eq!(held.queued_because, Some(QueuedBecause::Paused));
     assert!(held.reason.contains("database maintenance"), "{}", held.reason);
 
-    admin.resume_everything().await.unwrap();
+    admin.resume(&PauseTarget::All).await.unwrap();
     assert_eq!(finished(&database.pool, started.run_id(), SOON).await.status, "succeeded");
 }
 

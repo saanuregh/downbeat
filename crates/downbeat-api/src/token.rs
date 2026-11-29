@@ -29,7 +29,7 @@ pub const LEEWAY_SECONDS: i64 = 5;
 pub enum Scope {
     /// Every GET.
     Read,
-    /// Start, cancel, retry, restart, check now.
+    /// Start, cancel, retry, check now.
     Operate,
     /// Pauses, overrides, backfills, mark as succeeded, and a start that ignores conditions or
     /// changes the timeout.

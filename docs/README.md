@@ -14,7 +14,7 @@ rule, and the architecture when you change the engine.
 | [5. Running in production](guide/05-running.md) | Roles, the command line, queues and slots, memory, shutdown, health checks, migrations, CI checks. |
 | [6. The console](guide/06-console.md) | Deploying the console, OpenID Connect, keys, grants, local mode, the screens. |
 | [7. The API and the client](guide/07-api-and-client.md) | Signed tokens from any language, `downbeat-client`, `InAppClient`, idempotency. |
-| [8. Operations](guide/08-operations.md) | Reading reasons, pausing, overrides, backfills, retry and restart, callbacks, alerting. |
+| [8. Operations](guide/08-operations.md) | Reading reasons, pausing, overrides, backfills, retrying and starting again, callbacks, alerting. |
 
 ## Reference
 

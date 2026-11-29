@@ -129,19 +129,6 @@ impl<'a, J: Job> JobBuilder<'a, J, NoParents> {
         self.link(LinkSpec { kind: LinkKind::After, parents, adapt, mapped })
     }
 
-    /// Start the job when its parent has failed, with its attempts used up.
-    pub fn after_failure<Parent: Job>(self, _parent: Parent) -> JobBuilder<'a, J, HasParents>
-    where
-        J: Job<Input = Failure>,
-    {
-        self.link(LinkSpec {
-            kind: LinkKind::AfterFailure,
-            parents: vec![Parent::NAME],
-            adapt: first_value(),
-            mapped: false,
-        })
-    }
-
     /// Start the job when its parent has ended in any way.
     pub fn after_any<Parent: Job>(self, _parent: Parent) -> JobBuilder<'a, J, HasParents>
     where

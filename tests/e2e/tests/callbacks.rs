@@ -7,7 +7,7 @@ use downbeat_e2e::*;
 use support::{App, Database, SOON, finished};
 
 #[tokio::test]
-async fn without_on_finish_or_on_event_pending_rows_are_marked_delivered() {
+async fn without_on_event_pending_rows_are_marked_delivered() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
     // A worker alone delivers no callbacks, so the history row stays pending.

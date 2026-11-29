@@ -153,7 +153,7 @@ async fn serve_slot(context: Arc<WorkerContext>, queue: String) {
     let mut warm: Option<ChildHandle> =
         ChildHandle::start(&context.spawner, context.registry.environment.as_deref()).await.ok();
     while !context.shutdown.stop_claiming.is_cancelled() {
-        match runs::claim(&context.pool, &queue, &context.id, settings.timings(&queue).lease, &context.jobs).await {
+        match runs::claim(&context.pool, &queue, &context.id, settings.lease, &context.jobs).await {
             Ok(Some(run)) => execute(&context, &mut warm, run).await,
             Ok(None) => {
                 tokio::select! {
@@ -173,8 +173,7 @@ async fn serve_slot(context: Arc<WorkerContext>, queue: String) {
 async fn execute(context: &WorkerContext, warm: &mut Option<ChildHandle>, run: RunRow) {
     let held = Held { run_id: run.run_id, fence: run.fence, worker: &context.id };
     let settings = &context.registry.settings;
-    let timings = settings.timings(&run.queue);
-    let mut lease = Lease::keep(&context.pool, held, timings.heartbeat, timings.lease);
+    let mut lease = Lease::keep(&context.pool, held, settings.heartbeat, settings.lease);
     let decision = match context.registry.job(&run.job_name) {
         Some(job) => drive(context, warm, &run, job, &mut lease).await,
         None => Decision::child_failed("this worker's build does not have the job"),
@@ -230,7 +229,7 @@ async fn drive(
     };
 
     let held = Held { run_id: run.run_id, fence: run.fence, worker: &context.id };
-    match runs::function_started(&context.pool, held, context.registry.settings.timings(&run.queue).lease).await {
+    match runs::function_started(&context.pool, held, context.registry.settings.lease).await {
         Ok(FunctionStart::Started) => {}
         Ok(FunctionStart::TurnTaken) => return waiting_turn(context, run, job).await,
         Ok(FunctionStart::Lost) => return Decision::Nothing,
@@ -406,10 +405,9 @@ impl<'a> Verdict<'a> {
         detail: String,
     ) -> Decision {
         let policy = &self.job.spec.policy;
-        if !policy.retries(kind, u16::try_from(self.attempt).unwrap_or(u16::MAX)) {
+        let Some(delay) = policy.retry_after(kind, self.attempt) else {
             return self.fail(because, final_reason, Some(detail));
-        }
-        let delay = policy.backoff_before(self.attempt + 1);
+        };
         let next = Utc::now() + chrono::TimeDelta::from_std(delay).unwrap_or_default();
         Decision::Requeue(Requeue {
             delay,

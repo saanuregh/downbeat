@@ -21,7 +21,7 @@ pub use codes::{
 };
 pub use queries::{PageRequest, RunsQuery};
 pub use requests::{
-    BackfillRequest, MarkSucceededRequest, OverrideChange, OverrideRequest, PauseRequest, StartRequest,
+    BackfillRequest, MarkSucceededRequest, OverrideChange, OverrideRequest, PauseKind, PauseRequest, StartRequest,
 };
 
 /// One page of a list, and the cursor for the next.
@@ -86,7 +86,6 @@ pub struct RunView {
     pub attempts: i32,
     /// How many times the function has been called in all.
     pub calls: i32,
-    pub lost_count: i32,
     pub interruptions: i32,
     pub dry_run: bool,
     pub progress: Option<String>,
@@ -182,6 +181,17 @@ pub struct PauseView {
     pub since: DateTime<Utc>,
 }
 
+/// One active pause, as `GET /v1/pauses` lists it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "typescript", derive(ts_rs::TS))]
+#[non_exhaustive]
+pub struct ActivePause {
+    pub kind: PauseKind,
+    /// The schedule, job or queue; `all` for a pause of everything.
+    pub name: String,
+    pub pause: PauseView,
+}
+
 /// A pipeline: its jobs and links, and its recent chains.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "typescript", derive(ts_rs::TS))]
@@ -198,7 +208,7 @@ pub struct PipelineView {
 #[non_exhaustive]
 pub struct PipelineNode {
     pub job: String,
-    /// `after`, `after_failure` or `after_any`, when the job is linked.
+    /// `after` or `after_any`, when the job is linked.
     pub link: Option<String>,
     pub parents: Vec<String>,
     pub schedules: Vec<String>,
@@ -352,7 +362,6 @@ pub struct OverrideView {
     pub schedule: String,
     pub date: NaiveDate,
     pub change: String,
-    pub times: Vec<String>,
     pub note: String,
     pub created_by: String,
 }

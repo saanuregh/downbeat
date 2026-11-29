@@ -13,15 +13,18 @@ import { formatDuration, humanize } from "../format";
 import { useLoad } from "../load";
 import { Link } from "../router";
 import { useScheduler } from "../session";
-import type { PauseView, QueueView } from "../types";
+import type { ActivePause, Page, QueueView } from "../types";
 
 export function QueuesScreen() {
   const { api, href, can } = useScheduler();
   const queues = useLoad<QueueView[]>(api("/queues"));
-  const everything = useLoad<PauseView | null>(api("/pause"));
+  // The pause of everything sorts first, so the first pause says whether there is one.
+  const pauses = useLoad<Page<ActivePause>>(api("/pauses", { limit: 1 }));
+  const first = pauses.data?.items[0];
+  const everything = first?.kind === "all" ? first.pause : null;
   const reload = () => {
     queues.reload();
-    everything.reload();
+    pauses.reload();
   };
 
   return (
@@ -31,10 +34,10 @@ export function QueuesScreen() {
         actions={
           <>
             {can("administer") &&
-              (everything.data ? (
-                <ResumeButton kind="everything" name="all" onDone={reload} />
+              (everything ? (
+                <ResumeButton kind="all" name="all" onDone={reload} />
               ) : (
-                <PauseButton kind="everything" name="all" onDone={reload} />
+                <PauseButton kind="all" name="all" onDone={reload} />
               ))}
             <button type="button" className="button" onClick={reload}>
               Refresh
@@ -42,9 +45,7 @@ export function QueuesScreen() {
           </>
         }
       />
-      {everything.data && (
-        <PauseNote pause={everything.data} what="Every job is" />
-      )}
+      {everything && <PauseNote pause={everything} what="Every job is" />}
       {queues.error && (
         <ErrorNote error={queues.error} onRetry={queues.reload} />
       )}

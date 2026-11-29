@@ -254,6 +254,16 @@ impl Client {
         decode(self.send(Method::POST, path_and_query, bytes, idempotency_key).await?).await
     }
 
+    /// A signed PUT of `body` to `path_and_query`, decoded as `T`.
+    pub(crate) async fn put<B: Serialize, T: DeserializeOwned>(
+        &self,
+        path_and_query: &str,
+        body: &B,
+    ) -> Result<T, Error> {
+        let bytes = serde_json::to_vec(body).map_err(|error| Error::Setup(error.to_string()))?;
+        decode(self.send(Method::PUT, path_and_query, bytes, None).await?).await
+    }
+
     /// A signed DELETE of `path_and_query`, decoded as `T`.
     pub(crate) async fn delete<T: DeserializeOwned>(&self, path_and_query: &str) -> Result<T, Error> {
         decode(self.send(Method::DELETE, path_and_query, Vec::new(), None).await?).await

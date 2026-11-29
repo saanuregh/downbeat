@@ -77,7 +77,7 @@ async fn the_reaper_raises_the_fence_and_logs_a_worker_lost_call() {
     let database = Database::fresh().await;
     let pool = &database.pool;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let run = queued_echo(&client, "its worker is gone").await;
+    let run = client.start(counts, Seconds { seconds: 30 }).await.unwrap().run_id();
     // As if worker gone-1 had claimed it and started its function, then vanished.
     set(
         pool,
@@ -92,7 +92,7 @@ async fn the_reaper_raises_the_fence_and_logs_a_worker_lost_call() {
 
     // A scheduler alone: the reaper runs, but no worker takes the run again.
     let _app = App::with(&database, &["scheduler"], "test");
-    let lost = format!("SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE run_id = '{run}' AND lost_count = 1)");
+    let lost = format!("SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE run_id = '{run}' AND failures = 1)");
     eventually(pool, &lost, SOON).await;
 
     let (state, after, last_call): (String, i64, Value) = sqlx::query_as(

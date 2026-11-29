@@ -125,12 +125,10 @@ pub(crate) fn interrupted(running_for: Duration, has_checkpoint: bool) -> String
     format!("Re-queued: interrupted by a shutdown {} into the run{continuing}.", format_duration(running_for))
 }
 
+/// What happened to a call whose worker stopped renewing its lease, for [`failed`] and
+/// [`another_attempt`].
 pub(crate) fn worker_lost(worker: &str, running_for: Duration) -> String {
-    format!("Re-queued: worker {worker} stopped responding {} into the run.", format_duration(running_for))
-}
-
-pub(crate) fn worker_lost_twice(worker: &str) -> String {
-    format!("Failed: worker {worker} stopped responding while the function ran, for the second time.")
+    format!("worker {worker} was lost {} into the call", format_duration(running_for))
 }
 
 pub(crate) fn expired(due_at: DateTime<Utc>, expires_at: DateTime<Utc>, zone: Tz, why: &str) -> String {

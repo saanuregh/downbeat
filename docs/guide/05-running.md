@@ -7,7 +7,7 @@ process runs with the command line. Every flag is in the [CLI reference](../refe
 
 | Role | Started with | Does |
 | --- | --- | --- |
-| Scheduler | `<binary> scheduler` | Fires schedules, drives backfills, delivers `on_finish` and `on_event`, watches for slow and overdue jobs, serves the control API when `--listen` or `--local` is given. |
+| Scheduler | `<binary> scheduler` | Fires schedules, drives backfills, delivers finished runs and events to `on_event`, watches for slow and overdue jobs, serves the control API when `--listen` or `--local` is given. |
 | Worker | `<binary> worker --queues default=8,heavy=1` | Claims runs from the named queues and runs them in child processes, with that many slots per queue. |
 | Both | `<binary> scheduler worker --queues default=4` | Both roles in one process. Good for development and small setups. |
 
@@ -77,8 +77,8 @@ On SIGTERM or Ctrl-C:
 3. It asks the functions still running to stop (`run.is_cancelled()` turns true), waits
    `kill_grace`, then kills their process groups.
 4. It releases each remaining run straight back to the queue, so another worker can claim it
-   without waiting for the lease. The run's history shows the call as interrupted. This counts
-   neither as a failed attempt nor as a lost worker.
+   without waiting for the lease. The run's history shows the call as interrupted. This never
+   counts as a failed attempt.
 
 All four steps must fit in the time your orchestrator allows between SIGTERM and SIGKILL. Tell
 downbeat that time as `stop_within`. Five seconds are kept for step 4, and `check` and every role
@@ -101,20 +101,7 @@ definition.settings(downbeat::Settings {
 | `stop_within` | 30 s | The time allowed between SIGTERM and SIGKILL. |
 | `poll` | 1 s | How often schedulers and worker slots look for work. |
 | `recycle_child_after` | 500 | A reused child process is replaced after this many runs. |
-| `queues` | none | A heartbeat and lease for particular queues, when theirs differ. |
-
-A queue of short jobs can use a short lease, so a lost worker's runs come back sooner. `check`
-refuses a lease shorter than two heartbeats.
-
-```rust
-use downbeat::{QueueTimings, Settings};
-use std::time::Duration;
-
-Settings {
-    queues: [("quick".to_owned(), QueueTimings { heartbeat: Duration::from_secs(5), lease: Duration::from_secs(30) })].into(),
-    ..Settings::default()
-}
-```
+The heartbeat and lease apply to every queue. `check` refuses a lease shorter than two heartbeats.
 
 A long job cannot be drained in a short stop window, so every deploy of its worker interrupts it.
 That is cheap when the job saves checkpoints: the run is released, picked up by a new worker, and
@@ -123,8 +110,10 @@ it. `on_event` receives `RunInterrupted` at a run's third interruption and at ea
 so a job that never gets to finish is noticed. You can also deploy heavy workers less often than the rest.
 
 If a worker is killed without a clean shutdown, its runs wait for the lease to expire, plus
-`kill_grace` and ten seconds, before the reaper takes them back. A run lost this way once goes
-back to the queue; lost a second time, it fails as `worker_lost`.
+`kill_grace` and ten seconds, before the reaper takes them back. A run whose function had started
+counts the lost call as a crash: it gets another attempt only when `retry_on` lists `Crash` and
+attempts remain, and otherwise fails as `crash`. With the default policy (`attempts = 1`), the
+first lost worker fails the run.
 
 ## Health checks
 

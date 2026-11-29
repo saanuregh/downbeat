@@ -75,6 +75,12 @@ impl Policy {
         self.retry_on.contains(kind) && attempt < self.attempts
     }
 
+    /// The wait before the next attempt after a failure of this kind on attempt number `attempt`,
+    /// or `None` when the run fails for good.
+    pub(crate) fn retry_after(&self, kind: RetryOn, attempt: u32) -> Option<Duration> {
+        self.retries(kind, u16::try_from(attempt).unwrap_or(u16::MAX)).then(|| self.backoff_before(attempt + 1))
+    }
+
     /// The policies that differ from the defaults, in words, for `check` and the API.
     pub(crate) fn describe(&self) -> Vec<String> {
         let default = &Policy::DEFAULT;

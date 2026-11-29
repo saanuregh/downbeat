@@ -22,8 +22,6 @@ use crate::job::{Job, JobData, Shape, decode};
 pub enum LinkKind {
     /// `.after`: every parent succeeded.
     After,
-    /// `.after_failure`: the parent failed, with its attempts used up.
-    AfterFailure,
     /// `.after_any`: the parent ended in any way.
     AfterAny,
 }
@@ -121,7 +119,7 @@ tuple_map!(A, B);
 tuple_map!(A, B, C);
 tuple_map!(A, B, C, D);
 
-/// What an `.after_failure(…)` child receives: which run failed, how and why.
+/// What an `.after_any(…)` child receives in [`Ended::Failed`]: which run failed, how and why.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct Failure {
@@ -133,7 +131,7 @@ pub struct Failure {
 }
 
 impl Failure {
-    /// A failure for testing an `.after_failure(…)` child, with a nil run id, as
+    /// A failure for testing an `.after_any(…)` child, with a nil run id, as
     /// [`Run::for_test`](crate::Run::for_test) is a run for testing a job.
     pub fn for_test(job: impl Into<String>, kind: FailedBecause, reason: impl Into<String>) -> Self {
         Failure { job: job.into(), run_id: Uuid::nil(), kind, reason: reason.into() }

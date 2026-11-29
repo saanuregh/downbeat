@@ -78,7 +78,8 @@ async fn token_refresh(_run: Run) -> JobResult<()> {
 }
 
 #[job]
-async fn page_oncall(_run: Run, failure: Failure) -> JobResult<()> {
+async fn page_oncall(_run: Run, ended: Ended<Archive>) -> JobResult<()> {
+    let Ended::Failed(failure) = ended else { return skip("the archive did not fail") };
     let _ = failure;
     Ok(())
 }
@@ -125,7 +126,7 @@ fn end_of_day(pipeline: &mut Pipeline) {
     pipeline.job(eod_ohlc).after(bhav_archive.map(|a: Archive| OhlcInput { date: a.day.0, broker_id: 1 }));
     pipeline.job(eod_report).after(bhav_archive.map(|a: Archive| OhlcInput { date: a.day.0, broker_id: 2 }));
     pipeline.job(day_report).after((bhav_archive, bhav_candles));
-    pipeline.job(page_oncall).after_failure(bhav_archive);
+    pipeline.job(page_oncall).after_any(bhav_archive);
     pipeline.job(audit_trail).after_any(bhav_candles);
     pipeline.job(snapshot_tomorrow);
 }
@@ -163,7 +164,9 @@ async fn a_job_function_can_be_called_directly() {
 async fn a_failure_child_can_be_called_with_a_made_up_failure() {
     let failure = Failure::for_test("bhav_archive", FailedBecause::Timeout, "took longer than 10m");
     assert_eq!((failure.job.as_str(), failure.kind), ("bhav_archive", FailedBecause::Timeout));
-    assert_eq!(page_oncall.test(Run::for_test(), failure).await, Outcome::Succeeded(()));
+    assert_eq!(page_oncall.test(Run::for_test(), Ended::Failed(failure)).await, Outcome::Succeeded(()));
+    let cancelled = Ended::Cancelled("cancelled by hand".into());
+    assert_eq!(page_oncall.test(Run::for_test(), cancelled).await, Outcome::Skipped("the archive did not fail".into()));
 }
 
 #[test]
@@ -173,6 +176,9 @@ fn a_finished_run_can_be_made_up_for_a_callback_test() {
     assert_eq!(run.status, RunStatus::Failed);
     assert_eq!(run.started_by, downbeat::StartedBy::Program);
     assert_eq!(run.job, "bhav_archive");
+    assert!(
+        matches!(downbeat::Event::Finished(run), downbeat::Event::Finished(finished) if finished.job == "bhav_archive")
+    );
 }
 
 #[test]

@@ -722,3 +722,103 @@ screens' type-check and build, locally (`mise run lint`, `test-web`, `web`) and 
   ts-rs is at its newest version.
 - Rejected: the hand copy, which drifts; and schemars with json-schema-to-typescript, which adds a
   Rust dependency and a Node one, and loses the generic `Page<T>`.
+
+## 81. One pause resource; restart is a start
+
+One way to do each thing, before 0.1 fixes the API.
+
+- **Pauses are one resource.** Eight `POST …/pause` and `…/resume` routes, `GET /v1/pause` and
+  `POST /v1/resume` became `PUT` and `DELETE /v1/pauses/{schedule|job|queue}/{name}`, `PUT` and
+  `DELETE /v1/pauses/all` for the pause of everything, and `GET /v1/pauses`, which lists the
+  active pauses paged by kind and then name. This replaces the routes of decision 34; the pause
+  of everything, its row and its rules stay. Scopes, previews, job limits and the audit actions
+  (`pause_job`, `resume_all` and so on) are unchanged.
+- **`PauseKind`** (`schedule`, `job`, `queue`, `all`) is a path's word, so like `OverrideChange`
+  it has no `Unknown` and is a union in `types.ts`. The client takes a `PauseTarget`, which
+  carries the name except for `All`, so it cannot send a name the pause of everything ignores.
+- **Restart is a start.** `POST /v1/runs/{id}/restart` started the run's job with its input and
+  `even_if_queued` in a new chain, which `POST /v1/jobs/{name}/runs` already does. The console's
+  Restart button sends that start, previewed like any start, and is not offered for a linked run
+  that ended before it was prepared, which has no input.
+- Rejected: keeping the old routes as aliases, which keeps two ways; and a `name` argument the
+  client ignores for the pause of everything.
+
+## 82. `after_failure` merges into `after_any`; overrides only turn a date off
+
+One way to do each thing, before 0.1 fixes the API.
+
+- **`after_failure` merges into `after_any`.** `.after_failure(parent)` started a child only
+  when the parent failed, with a `Failure` as its input. An `.after_any(parent)` child already
+  receives that `Failure` in `Ended::Failed`, so a child that should act only on a failure
+  matches it and returns `skip` otherwise. The cost is one skipped run after each other ending,
+  which says why it did nothing. `LinkKind::AfterFailure` and the `after_failure` link word in
+  `PipelineNode.link` are gone; `Failure` stays as the content of `Ended::Failed`.
+- **Overrides only turn a date off.** The `times` and `window` changes replaced a date's times,
+  ignored weekday filters, needed checks that they fit the schedule, and needed a preview of the
+  times that had already passed. A date that needs other times is a date off plus a start with
+  `not_before`. `OverrideChange` keeps `off` only, so `change` stays on the wire and a later
+  version can add a change without breaking requests; `OverrideRequest.times`,
+  `OverrideView.times` and `CalendarSource::Override` (an `off` date has no occurrences, so no
+  calendar entry came from an override) are gone. Spec 8.18 now says that removing an override
+  never fires a time before the watermark.
+- Decision 11's times digest is unchanged: it covers a schedule's own times in the code, not
+  overrides.
+- Rejected: keeping `after_failure` as a shorthand for the match, which keeps two ways; dropping
+  `change`, which a later kind of override would need back.
+
+## 83. The report counts only kept history
+
+Supersedes the part of decision 68 that kept the counts of pruned runs.
+
+- `downbeat.day_totals`, the insert into it in the statement that removes chains, and the report's
+  `UNION ALL` over it are gone. Pruning still takes each chain's lock without waiting, checks
+  again under the lock, and keeps its batches and budget (decisions 38, 44, 47).
+- The report reads only `run_history`. `Report`, `JobReport` and `DayReport` keep their shape;
+  their counts and times cover the runs the history still holds, so each job's `keep_runs_for` and
+  `keep_runs_at_most` limit how far back they reach.
+- Why: the totals were a second copy of the history with its own zone rule and cleanup, and a
+  frequent job that keeps few runs can keep more with `keep_runs_at_most` if its report matters.
+- Rejected: keeping the totals, which keeps a table, a write in pruning and a merge in the report
+  for one screen.
+
+## 84. One heartbeat and lease for every queue (supersedes 33)
+
+`Settings::queues` and `QueueTimings` are gone; `Settings.heartbeat` and `Settings.lease` apply to
+every queue, as decision 7 first had it. Only the end-to-end tests' product used a per-queue
+lease. `check` still refuses a lease shorter than two heartbeats. A per-queue setting can come back
+after 0.1 when a product needs it: under decision 72 `Settings` is left open and built with
+`..Settings::default()`, so a new field breaks only a product that lists every field.
+
+## 85. A lost worker is a crash attempt
+
+Supersedes the two-strike rule of spec 9.5, which had no decision of its own.
+
+- When the reaper takes back a run whose function had started, the lost call is a failed call of
+  kind `Crash`, the same kind as a crashed child. The reaper raises the fence as before, then
+  either requeues the run as `backing_off` with `failures` raised by one after the job's backoff,
+  when `retry_on` lists `Crash` and attempts remain, or ends it as `failed` (`crash`) with a
+  reason naming the lost worker. The decision uses the worker's own rule (`Policy::retry_after`).
+- `lost_count` (in `run`, `run_history` and `RunView`) and the `worker_lost` failure word are gone.
+  The call log still ends a lost call with `worker lost`, and `WorkerLost` is still sent, also
+  when the loss ends the run. A run lost before its function started still goes back to the queue
+  with nothing counted, and a cancel requested still ends it as `cancelled`.
+- Why: one retry rule for every failed call, and one concept fewer for a reader of a run.
+- The cost: a job with `attempts = 1`, or without `Crash` in `retry_on` (the default is `[Error]`),
+  fails on the first lost worker, where it used to get a second call. A job that must survive
+  machine losses lists `Crash` and enough attempts; one that saves checkpoints continues from them.
+- Rejected: keeping the two strikes beside `retry_on`, which keeps two retry rules and a counter
+  that only the reaper used.
+
+## 86. One callback: `on_event` receives finished runs
+
+- `Definition::on_finish` is gone. A finished run is delivered to `on_event` as
+  `Event::Finished(FinishedRun)`. `EventDelivery.id` is a `String`: the run id for a finished
+  run, the audit id for any other event, so each kind keeps the de-duplication key it had.
+- Storage stays two tables (`run_history` and `audit`, each with its `notify_after`), delivered by
+  the same claim, push, call and clear loop. With no `on_event`, both tables' pending rows are
+  marked delivered. Joined rows are still not delivered.
+- Why: one callback concept, and one way to be told what happened.
+- The cost: a product that wanted only finished runs matches `Event::Finished` and ignores the
+  other variants.
+- Rejected: a single events table for both kinds, which would copy every finished run into the
+  audit log.

@@ -1,6 +1,6 @@
 //! Product code outside a child is guarded (spec 10.1): a panic while an input is decoded, hashed
 //! or has its `one_per` field read at start, in a start preview's `done_for` closure, or in
-//! `on_finish` and `on_event`, costs only that call. A child runs one function at a time and never
+//! `on_event`, costs only that call. A child runs one function at a time and never
 //! connects to the database (spec 10.3).
 
 use crate::support;
@@ -58,7 +58,7 @@ async fn a_need_closure_that_panics_in_a_start_preview_counts_as_unmet() {
     assert_eq!(runs, 0, "a preview creates nothing");
 }
 
-// 10.1: `on_finish` and `on_event`. The test product's own callbacks cannot panic, so this hands
+// 10.1: `on_event`, for a finished run and for an event. The test product's own callbacks cannot panic, so this hands
 // delivery a definition with the same pipelines and callbacks that do.
 #[tokio::test]
 async fn a_callback_that_panics_costs_only_that_delivery() {
@@ -90,10 +90,6 @@ async fn a_callback_that_panics_costs_only_that_delivery() {
     };
 
     let mut panicking = definition_without_callbacks();
-    panicking.on_finish(|_: downbeat::FinishedRun| async move {
-        assert!(std::hint::black_box(false), "on_finish panics on purpose");
-        Ok::<(), std::io::Error>(())
-    });
     panicking.on_event(|_: downbeat::EventDelivery| async move {
         assert!(std::hint::black_box(false), "on_event panics on purpose");
         Ok::<(), std::io::Error>(())

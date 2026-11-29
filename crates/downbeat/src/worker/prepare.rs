@@ -128,7 +128,6 @@ fn view(parent: &HistoryRow, kind: LinkKind) -> Value {
     };
     match kind {
         LinkKind::After => parent.output.clone().unwrap_or(Value::Null),
-        LinkKind::AfterFailure => failure(),
         LinkKind::AfterAny => match parent.status.as_str() {
             "succeeded" => json!({ "ended": "succeeded", "value": parent.output.clone().unwrap_or(Value::Null) }),
             "failed" => json!({ "ended": "failed", "value": failure() }),

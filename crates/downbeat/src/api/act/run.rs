@@ -1,5 +1,4 @@
-//! Acting on runs and chains: cancel, retry this step, restart from here, mark as succeeded,
-//! check now.
+//! Acting on runs and chains: cancel, retry this step, mark as succeeded, check now.
 
 use super::{Acted, Found, PreviewQuery, done, find_run, job, preview, started_by};
 
@@ -14,14 +13,11 @@ use uuid::Uuid;
 use crate::api::State;
 use crate::api::auth::Caller;
 use crate::api::error::Failure;
-use crate::job::KeyedInput;
 use crate::reasons;
-use crate::starting::{self, StartJob, StartOptions};
 use crate::store::audit;
 use crate::store::cancel::{self, Cancelled};
 use crate::store::ending::{self, HistoryRow, lock_chain};
 use crate::store::runs::{self, NewRun, Place};
-use crate::{DatabaseError, Error};
 
 /// `POST /runs/{id}/cancel`.
 pub(crate) async fn cancel_run(
@@ -38,7 +34,7 @@ pub(crate) async fn cancel_run(
         let effect = match run.function_started_at {
             Some(started) => {
                 let checkpoint = if run.checkpoint.is_some() {
-                    "it has a checkpoint, which a restart does not use"
+                    "it has a checkpoint, which a new start does not use"
                 } else {
                     "it has no checkpoint"
                 };
@@ -115,7 +111,7 @@ pub(crate) async fn retry(
         .fetch_one(&mut *transaction)
         .await?;
     if cancelled {
-        return Err(Failure::conflict("the chain was cancelled; restart from here to begin a new chain"));
+        return Err(Failure::conflict("the chain was cancelled; start the job again to begin a new chain"));
     }
     let created = runs::create(&mut transaction, &run).await?;
     audit::record(
@@ -130,51 +126,6 @@ pub(crate) async fn retry(
     .await?;
     transaction.commit().await?;
     done("Retrying this step in the same chain.", Some(created.run_id()), None)
-}
-
-/// `POST /runs/{id}/restart`: a new chain from this job with the same input.
-pub(crate) async fn restart(
-    Extract(state): Extract<State>,
-    Extension(caller): Extension<Caller>,
-    Path(id): Path<Uuid>,
-    Query(query): Query<PreviewQuery>,
-) -> Acted {
-    caller.require(Scope::Operate)?;
-    let (job_name, input) = match find_run(&state, &caller, id).await? {
-        Found::Finished(row) => (row.job_name, row.input),
-        Found::Unfinished(row) => (row.job_name, row.input),
-    };
-    let found = job(&state, &job_name)?;
-    let input =
-        input.ok_or_else(|| Failure::conflict("the run's input is not known yet, because it has not been prepared"))?;
-    // Checked before the preview, so a preview refuses what the restart would refuse.
-    let KeyedInput { input, hash: input_hash, turn_value } =
-        found.spec.input_ops.keyed(&job_name, input, false).map_err(Failure::unprocessable)?;
-    if query.preview {
-        let children = state.registry.children.get(job_name.as_str()).cloned().unwrap_or_default();
-        return preview(
-            vec![format!(
-                "Would start a new chain from {job_name} with the same input; everything downstream ({}) would run again.",
-                children.join(", ")
-            )],
-            Vec::new(),
-        );
-    }
-    let request = StartJob {
-        job: job_name.clone(),
-        input,
-        input_hash,
-        turn_value,
-        options: StartOptions { even_if_queued: true, ..StartOptions::default() },
-        started_by: started_by(&caller),
-        actor: Some(caller.audit_name()),
-        idempotency: None,
-    };
-    let result = starting::start(&state.pool, &state.registry, request).await.map_err(|error| match error {
-        Error::Database(DatabaseError(error)) => Failure::from(error),
-        other => Failure::unprocessable(other.to_string()),
-    })?;
-    done("Restarted from here in a new chain.", Some(result.run_id()), None)
 }
 
 /// `POST /runs/{id}/mark-succeeded`: after fixing data by hand, record a failed run as succeeded.

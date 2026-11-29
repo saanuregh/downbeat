@@ -32,5 +32,5 @@ pub use client::{Builder, Client};
 pub use downbeat_api::types;
 pub use downbeat_api::{JobName, PrivateKey, PublicKey, Scope, development_key, job_name};
 pub use error::{ConnectionError, Error};
-pub use pause::PauseKind;
+pub use pause::PauseTarget;
 pub use start::Start;

@@ -1,6 +1,6 @@
 //! Engine rules at their edges: an ended pause holds nothing (2.5, 3.1), a join never lowers
 //! what the queued run had (5.2), `if_changed` looks only at the latest success (6.7), which
-//! children an ending creates (7), and no transaction is open while `on_finish` runs (12.2).
+//! children an ending creates (7), and no transaction is open while `on_event` runs (12.2).
 
 use crate::support;
 
@@ -173,7 +173,7 @@ async fn runs_in_chain(pool: &PgPool, job: &str, chain: Uuid) -> i64 {
     .unwrap()
 }
 
-// Section 7, child creation: `.after` needs `succeeded`; `.after_failure` needs `failed`.
+// Section 7, child creation: `.after` needs `succeeded`; `.after_any` follows every ending.
 // Children are created in the transaction that ends the parent, so the counts are final once the
 // parent's history row exists.
 #[tokio::test]
@@ -188,29 +188,29 @@ async fn only_the_link_that_fits_the_parents_ending_creates_a_child() {
     let failed = client.start("ends_as_told", &Text { text: "fail".into() }).send().await.unwrap().run_id();
     let failed = finished(pool, failed, SOON).await;
     assert_eq!(failed.status, "failed", "{}", failed.reason);
-    assert_eq!(children(failed.chain_id).await, (0, 1), "a failed parent: no `.after` child, one `.after_failure`");
+    assert_eq!(children(failed.chain_id).await, (0, 1), "a failed parent: no `.after` child, one `.after_any`");
 
     let skipped = client.start("ends_as_told", &Text { text: "skip".into() }).send().await.unwrap().run_id();
     let skipped = finished(pool, skipped, SOON).await;
     assert_eq!(skipped.status, "skipped", "{}", skipped.reason);
-    assert_eq!(children(skipped.chain_id).await, (0, 0), "a skipped parent: neither child");
+    assert_eq!(children(skipped.chain_id).await, (0, 1), "a skipped parent: only the `.after_any` child");
 
     database.hold("ends_as_told").await;
     let cancelled = client.start("ends_as_told", &Text { text: "cancel".into() }).send().await.unwrap().run_id();
     client.cancel_run(cancelled).await.unwrap();
     let cancelled = finished(pool, cancelled, SOON).await;
     assert_eq!(cancelled.status, "cancelled", "{}", cancelled.reason);
-    assert_eq!(children(cancelled.chain_id).await, (0, 0), "a cancelled parent: neither child");
+    assert_eq!(children(cancelled.chain_id).await, (0, 1), "a cancelled parent: only the `.after_any` child");
     database.release().await;
 
     let succeeded = client.start("ends_as_told", &Text { text: "fine".into() }).send().await.unwrap().run_id();
     let succeeded = finished(pool, succeeded, SOON).await;
-    assert_eq!(children(succeeded.chain_id).await, (1, 0), "the job's links do create children when they fit");
+    assert_eq!(children(succeeded.chain_id).await, (1, 1), "a succeeded parent: both children");
 }
 
 // Rule 12.2: the callback runs with no transaction open on the database.
 #[tokio::test]
-async fn no_transaction_is_open_while_on_finish_runs() {
+async fn no_transaction_is_open_while_on_event_runs_for_a_finished_run() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
     // A worker alone delivers no callbacks, so the history row stays pending.
@@ -229,10 +229,12 @@ async fn no_transaction_is_open_while_on_finish_runs() {
     let seen: Arc<Mutex<Vec<(Uuid, i64, bool)>>> = Arc::default();
     let mut definition = definition_without_callbacks();
     let (url, record) = (database.url.clone(), Arc::clone(&seen));
-    definition.on_finish(move |finished: downbeat::FinishedRun| {
+    definition.on_event(move |delivery: downbeat::EventDelivery| {
         let (url, record) = (url.clone(), Arc::clone(&record));
         async move {
             use sqlx::Connection;
+            let downbeat::Event::Finished(finished) = delivery.event else { return Ok(()) };
+            assert_eq!(delivery.id, finished.run_id.to_string(), "a finished run's key is its run id");
             let mut connection = sqlx::PgConnection::connect(&url).await.map_err(|error| error.to_string())?;
             let (open, pushed): (i64, bool) = sqlx::query_as(
                 "SELECT (SELECT count(*) FROM pg_stat_activity
@@ -253,7 +255,7 @@ async fn no_transaction_is_open_while_on_finish_runs() {
     let seen = seen.lock().unwrap().clone();
     assert!(seen.iter().any(|(id, _, _)| *id == run), "the run was delivered: {seen:?}");
     for (id, open, pushed) in seen {
-        assert_eq!(open, 0, "a transaction was open while on_finish ran for {id}");
-        assert!(pushed, "the push five minutes ahead for {id} was not committed before on_finish ran");
+        assert_eq!(open, 0, "a transaction was open while on_event ran for {id}");
+        assert!(pushed, "the push five minutes ahead for {id} was not committed before on_event ran");
     }
 }

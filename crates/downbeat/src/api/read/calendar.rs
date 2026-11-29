@@ -55,7 +55,7 @@ pub(crate) async fn calendar(
         if let DayPlan::Off(reason) = &day_plan {
             let by = match &source {
                 PlanSource::Rule(rule) => format!(" (rule {rule})"),
-                PlanSource::Override { .. } => " (dated override)".to_owned(),
+                PlanSource::Override => " (dated override)".to_owned(),
                 PlanSource::Normal => String::new(),
             };
             days_off.push(with_defaults!(DayOff { schedule: schedule.name.clone(), reason: format!("{reason}{by}") }));
@@ -73,9 +73,8 @@ pub(crate) async fn calendar(
         .fetch_all(&state.pool)
         .await?;
         let (source_name, note) = match &source {
-            PlanSource::Normal => (CalendarSource::Normal, None),
             PlanSource::Rule(rule) => (CalendarSource::Rule, Some(format!("moved by rule {rule}"))),
-            PlanSource::Override { note } => (CalendarSource::Override, Some(note.clone())),
+            PlanSource::Normal | PlanSource::Override => (CalendarSource::Normal, None),
         };
         for occurrence in occurrences {
             entries.push(with_defaults!(CalendarEntry {
@@ -174,7 +173,6 @@ pub(crate) fn override_view(row: plan::OverrideRow) -> OverrideView {
         schedule: row.schedule,
         date: row.on_date,
         change: row.change,
-        times: row.times.iter().map(|time| time.format("%H:%M").to_string()).collect(),
         note: row.note,
         created_by: row.created_by,
     })

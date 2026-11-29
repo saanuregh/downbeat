@@ -1,5 +1,6 @@
 //! The control API's endpoint rules: which scope each action needs, what a token limited to
-//! jobs may pause, what a pause must say, and the version header on every answer.
+//! jobs may pause, what a pause must say, the pauses resource, and the version header on every
+//! answer.
 
 use crate::support;
 
@@ -15,6 +16,9 @@ async fn status_of(signer: &Signer, method: &str, path: &str, body: &Value) -> u
     let body = if body.is_null() { Vec::new() } else { serde_json::to_vec(body).unwrap() };
     signer.send(method, path, &body).await.status().as_u16()
 }
+
+const PAUSES: [&str; 4] =
+    ["/v1/pauses/job/files_dated", "/v1/pauses/queue/default", "/v1/pauses/schedule/report", "/v1/pauses/all"];
 
 async fn changes(database: &Database) -> i64 {
     sqlx::query_scalar("SELECT count(*) FROM downbeat.audit WHERE action <> 'event'")
@@ -38,7 +42,6 @@ async fn a_read_token_is_refused_every_operate_action() {
     let actions = [
         format!("/v1/runs/{id}/cancel"),
         format!("/v1/runs/{id}/retry"),
-        format!("/v1/runs/{id}/restart"),
         format!("/v1/runs/{id}/check-now"),
         format!("/v1/chains/{}/cancel", run.chain_id),
     ];
@@ -55,8 +58,8 @@ async fn an_operate_token_is_refused_resumes_override_removal_and_backfill_cance
     let base = format!("http://{listen}");
     let admin = Signer::local(&base);
     let pause = json!({ "note": "maintenance", "until_resumed": true });
-    for path in ["/v1/jobs/files_dated/pause", "/v1/queues/default/pause", "/v1/schedules/report/pause", "/v1/pause"] {
-        let _: Value = admin.post(path, &pause).await;
+    for path in PAUSES {
+        let _: Value = admin.put(path, &pause).await;
     }
     let day = chrono::NaiveDate::from_ymd_opt(2030, 1, 7).unwrap();
     let off = OverrideRequest::new(["report"], day, OverrideChange::Off, "holiday");
@@ -69,10 +72,10 @@ async fn an_operate_token_is_refused_resumes_override_removal_and_backfill_cance
 
     let operator = Signer { scope: Scope::Operate, ..Signer::local(&base) };
     let actions = [
-        ("POST", "/v1/jobs/files_dated/resume".to_owned()),
-        ("POST", "/v1/queues/default/resume".to_owned()),
-        ("POST", "/v1/schedules/report/resume".to_owned()),
-        ("POST", "/v1/resume".to_owned()),
+        ("DELETE", PAUSES[0].to_owned()),
+        ("DELETE", PAUSES[1].to_owned()),
+        ("DELETE", PAUSES[2].to_owned()),
+        ("DELETE", PAUSES[3].to_owned()),
         ("DELETE", format!("/v1/overrides/{}", overrides[0].override_id)),
         ("POST", format!("/v1/backfills/{}/cancel", backfills[0].backfill_id)),
     ];
@@ -105,13 +108,16 @@ async fn a_token_limited_to_some_jobs_cannot_pause_or_resume_everything() {
     };
 
     let pause = json!({ "note": "maintenance", "until_resumed": true });
-    assert_eq!(status_of(&billing, "POST", "/v1/pause", &pause).await, 403);
-    assert_eq!(status_of(&billing, "POST", "/v1/pause?preview=true", &pause).await, 403, "its preview too");
-    assert_eq!(status_of(&billing, "POST", "/v1/resume", &Value::Null).await, 403);
+    assert_eq!(status_of(&billing, "PUT", "/v1/pauses/all", &pause).await, 403);
+    assert_eq!(status_of(&billing, "PUT", "/v1/pauses/all?preview=true", &pause).await, 403, "its preview too");
+    assert_eq!(status_of(&billing, "DELETE", "/v1/pauses/all", &Value::Null).await, 403);
     let pauses: i64 =
         sqlx::query_scalar("SELECT count(*) FROM downbeat.pause").fetch_one(&database.pool).await.unwrap();
     assert_eq!(pauses, 0);
-    assert_eq!(status_of(&billing, "POST", "/v1/jobs/echo/pause", &pause).await, 200, "its own job it may pause");
+    assert_eq!(status_of(&billing, "PUT", "/v1/pauses/job/echo", &pause).await, 200, "its own job it may pause");
+    let listed: Page<Value> = billing.get("/v1/pauses").await;
+    let names: Vec<&Value> = listed.items.iter().map(|item| &item["name"]).collect();
+    assert_eq!(names, [&json!("echo")], "it lists its own job's pause");
 }
 
 #[tokio::test]
@@ -125,15 +131,69 @@ async fn a_pause_with_an_empty_note_or_an_end_in_the_past_is_refused() {
         json!({ "note": "   ", "until_resumed": true }),
         json!({ "note": "maintenance", "until": past }),
     ];
-    for path in ["/v1/jobs/echo/pause", "/v1/queues/default/pause", "/v1/schedules/report/pause", "/v1/pause"] {
+    for path in ["/v1/pauses/job/echo", "/v1/pauses/queue/default", "/v1/pauses/schedule/report", "/v1/pauses/all"] {
         for body in &refused {
-            let status = status_of(&admin, "POST", path, body).await;
-            assert!((400..500).contains(&status) && status != 403, "POST {path} {body} answered {status}");
+            let status = status_of(&admin, "PUT", path, body).await;
+            assert!((400..500).contains(&status) && status != 403, "PUT {path} {body} answered {status}");
         }
     }
     let pauses: i64 =
         sqlx::query_scalar("SELECT count(*) FROM downbeat.pause").fetch_one(&database.pool).await.unwrap();
     assert_eq!(pauses, 0);
+}
+
+#[tokio::test]
+async fn pauses_are_one_resource() {
+    let database = Database::fresh().await;
+    let (_app, _client, listen) = with_api_at(&database).await;
+    let admin = Signer::local(&format!("http://{listen}"));
+    let pause = json!({ "note": "maintenance", "until_resumed": true });
+    let targets = ["/v1/pauses/schedule/report", "/v1/pauses/job/echo", "/v1/pauses/queue/default", "/v1/pauses/all"];
+
+    for path in targets {
+        let previewed = admin.send("PUT", &format!("{path}?preview=true"), &serde_json::to_vec(&pause).unwrap()).await;
+        assert_eq!(previewed.status(), 200, "PUT {path}?preview=true");
+        assert!(previewed.json::<Value>().await.unwrap()["effects"].is_array(), "PUT {path}?preview=true is a preview");
+    }
+    let previewed_only: Page<Value> = admin.get("/v1/pauses").await;
+    assert!(previewed_only.items.is_empty(), "a preview pauses nothing");
+
+    for path in targets {
+        assert_eq!(status_of(&admin, "PUT", path, &pause).await, 200, "PUT {path}");
+    }
+    let first: Page<Value> = admin.get("/v1/pauses?limit=3").await;
+    let cursor = first.next_cursor.clone().expect("a second page");
+    let second: Page<Value> = admin.get(&format!("/v1/pauses?limit=3&cursor={cursor}")).await;
+    assert_eq!(second.next_cursor, None);
+    let mut every_pause: Vec<(String, String, String)> = first
+        .items
+        .iter()
+        .chain(&second.items)
+        .map(|item| {
+            let text = |value: &Value| value.as_str().unwrap().to_owned();
+            (text(&item["kind"]), text(&item["name"]), text(&item["pause"]["note"]))
+        })
+        .collect();
+    every_pause.sort();
+    let note = || "maintenance".to_owned();
+    assert_eq!(
+        every_pause,
+        [
+            ("all".to_owned(), "all".to_owned(), note()),
+            ("job".to_owned(), "echo".to_owned(), note()),
+            ("queue".to_owned(), "default".to_owned(), note()),
+            ("schedule".to_owned(), "report".to_owned(), note()),
+        ]
+    );
+
+    for path in targets {
+        assert_eq!(status_of(&admin, "DELETE", &format!("{path}?preview=true"), &Value::Null).await, 200);
+        assert_eq!(status_of(&admin, "DELETE", path, &Value::Null).await, 200, "DELETE {path}");
+        assert_eq!(status_of(&admin, "DELETE", path, &Value::Null).await, 409, "DELETE {path} again");
+    }
+    let after_resuming: Page<Value> = admin.get("/v1/pauses").await;
+    assert!(after_resuming.items.is_empty(), "every pause was lifted: {after_resuming:?}");
+    assert_eq!(status_of(&admin, "PUT", "/v1/pauses/everything/echo", &pause).await, 400, "an unknown kind");
 }
 
 fn version_of(response: &reqwest::Response) -> Option<String> {
@@ -156,8 +216,8 @@ async fn every_answer_under_v1_and_every_error_carries_the_api_version() {
         ("wrong method", local.send("DELETE", "/v1/jobs", b"").await),
         ("bad input", local.send("POST", "/v1/jobs/echo/runs", br#"{"input":{"typo":1}}"#).await),
         ("body that does not parse", local.send("POST", "/v1/jobs/echo/runs", b"{not json").await),
-        ("scope", Signer { scope: Scope::Read, ..Signer::local(&base) }.send("POST", "/v1/resume", b"").await),
-        ("conflict", local.send("POST", "/v1/resume", b"").await),
+        ("scope", Signer { scope: Scope::Read, ..Signer::local(&base) }.send("DELETE", "/v1/pauses/all", b"").await),
+        ("conflict", local.send("DELETE", "/v1/pauses/all", b"").await),
     ];
     let http = reqwest::Client::new();
     answers.push(("no token", http.get(format!("{base}/v1/jobs")).send().await.unwrap()));

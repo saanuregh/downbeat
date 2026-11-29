@@ -61,7 +61,6 @@ pub(crate) fn triggers_and_conditions(registry: &Registry, job: &RegisteredJob) 
         let adapted = if link.mapped { ", adapted" } else { "" };
         lines.push(match link.kind {
             LinkKind::After => format!("after {parents}{adapted}"),
-            LinkKind::AfterFailure => format!("after {parents} fails"),
             LinkKind::AfterAny => format!("after {parents} ends in any way"),
         });
     }

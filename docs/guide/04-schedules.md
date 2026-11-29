@@ -110,22 +110,15 @@ of an `Off` day is shown wherever the gap is shown.
 
 For a day nobody put in the calendar, a person with the `administer` scope adds a dated override
 through the API or the console. It names one or more schedules, a local date in each schedule's
-zone, a change and a note:
-
-| Change | For | Effect on that date |
-| --- | --- | --- |
-| `off` | Any schedule | No occurrences |
-| `times` | A `daily_at` schedule | These times instead (at least one) |
-| `window` | An `every(…).between(…)` schedule | This window instead (a start and an end) |
+zone, the change `off` and a note. That date has no occurrences of those schedules.
 
 For a given schedule and date, the first that exists wins: **a dated override, then the day
-rule, then the normal times**. Weekday and day-of-month filters apply to the normal and shifted
-times, not to an override's times, so an override can add a session on a day the schedule
-usually skips.
+rule, then the normal times**.
 
-- An override changes times only. It cannot change the job, its input, its zone or its policies.
-- It never fires the past. A replacement time that has already gone by does not run, and the
-  preview says so before the override is saved. An occurrence that already fired is not undone.
+- An override only turns a date off. To run a job at another time, start it by hand or from a
+  program with `not_before`.
+- It never fires the past. An occurrence that already fired is not undone, and removing an
+  override does not fire the times that passed while it applied.
 - Saving or removing an override makes the scheduler work out the schedule's next time again
   at once.
 - Overrides are deleted 30 days after their date. Their audit rows remain.

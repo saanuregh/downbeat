@@ -60,7 +60,7 @@ Modules: `store/runs.rs`, `store/ending.rs`, `api/views.rs`.
    `skipped_because`: `job_skipped`, `condition_false`, `need_not_met`, `input_unchanged` or
    `joined`. A failed run must have one `failed_because`: `error`, `panic`, `crash`,
    `out_of_memory`, `timeout`, `exit_code`, `signal`, `bad_input`, `output_too_large`,
-   `need_not_met`, `gave_up`, `worker_lost` or `job_not_registered`.
+   `need_not_met`, `gave_up` or `job_not_registered`.
 5. A queued run must report one `queued_because`, decided in this order when it is read:
    1. `paused`, when an active pause covers everything, its job or its queue;
    2. `waiting_turn`, when another run with `starts > 0` holds its turn key;
@@ -109,7 +109,7 @@ Modules: `worker/mod.rs`, `worker/prepare.rs`, `worker/call.rs`, `store/runs.rs`
    | Over `max_memory` | `out_of_memory`: another attempt or `failed` |
    | Past the timeout | `timeout`: another attempt or `failed` |
    | Cancel requested | `cancelled`, naming who asked |
-   | Lease lost, or no heartbeat succeeded for a whole lease | Nothing; the reaper handles the run |
+   | Lease lost, or no heartbeat succeeded for a whole lease | Nothing; the reaper handles the run (section 9) |
    | Worker shutting down | Back to the queue (section 11) |
 
 6. Every write by the worker that holds a run must carry the run's id, its fence, the worker's
@@ -127,8 +127,10 @@ Modules: `worker/mod.rs`, `worker/prepare.rs`, `worker/call.rs`, `store/runs.rs`
 Modules: `job/policy.rs`, `worker/mod.rs`, `reaper.rs`.
 
 1. A run's attempt number is `failures + 1`, where `failures` counts calls that ended in a
-   failure. Waits, lost workers and interruptions must not change it.
-2. A failure of kind `Error`, `Timeout`, `Crash` or `Memory` must get another attempt exactly when
+   failure. A call whose worker was lost is such a call (section 9). Waits and interruptions must
+   not change it.
+2. A failure of kind `Error`, `Timeout`, `Crash` (a crashed child, or a call whose worker was
+   lost) or `Memory` must get another attempt exactly when
    `retry_on` contains the kind and the attempt number is less than `attempts`. Otherwise the run
    fails. `panic`, `bad_input` and `output_too_large` must never get another attempt. A command's
    failure (`exit_code`, `signal`, or a program that could not start) is of kind `Error`.
@@ -161,10 +163,10 @@ Two runs are the same work when they are of the same job and their input hashes 
    `run.start`, unless the request is *deliberate*.
 4. A request is deliberate when it sets any of `even_if_queued`, `dry_run`, `without_children`,
    `ignore_conditions`, `not_before` or a timeout. Rule 1 must not cover deliberate requests,
-   linked children, backfill runs, retries or restarts.
+   linked children, backfill runs or retries.
 5. A scheduled request that joins must write a history row with status `skipped`,
    `skipped_because = 'joined'`, and `joined_run` set to the run it joined. Such rows must not
-   appear in run lists, chains or "latest run" answers, must not be delivered to `on_finish`,
+   appear in run lists, chains or "latest run" answers, must not be delivered to `on_event`,
    and must be pruned after two days.
 6. A person's or program's request that joins must write an audit row `start_joined`, and the API
    must answer 200 with `joined: true`.
@@ -229,16 +231,16 @@ all of these hold:
 | The chain is not cancelled | `chain.cancelled_at` is null |
 | The child is not in the chain yet | No unfinished run, and no non-joined history row, of the child's job in this chain |
 | Every parent has finished in the chain | No parent job has an unfinished run in the chain |
-| Every parent's latest ending fits the link | `.after`: `succeeded`; `.after_failure`: `failed`; `.after_any`: any status |
+| Every parent's latest ending fits the link | `.after`: `succeeded`; `.after_any`: any status |
 
-| Parent's latest ending | `.after` | `.after_failure` | `.after_any` |
-| --- | --- | --- | --- |
-| `succeeded` | Created (when every parent succeeded) | — | Created |
-| `skipped` | — | — | Created |
-| `failed` | — | Created | Created |
-| `cancelled` | — | — | Created |
-| `expired` | — | — | Created |
-| No run in this chain | — | — | — |
+| Parent's latest ending | `.after` | `.after_any` |
+| --- | --- | --- |
+| `succeeded` | Created (when every parent succeeded) | Created |
+| `skipped` | — | Created |
+| `failed` | — | Created |
+| `cancelled` | — | Created |
+| `expired` | — | Created |
+| No run in this chain | — | — |
 
 A created child must: belong to the chain; record its parents' run ids; take its priority and
 queue from its own policy; inherit `dry_run`; not inherit `ignore_conditions`; be
@@ -246,9 +248,9 @@ queue from its own policy; inherit `dry_run`; not inherit `ignore_conditions`; b
 children, so that flag never reaches one.)
 
 **Child input.** At preparation, the child receives one value per parent, in the link's order:
-for `.after`, the parent's output; for `.after_failure`, `Failure { job, run_id, kind, reason }`
-where `kind` is the parent's `failed_because`; for `.after_any`, `Ended<T>`, tagged `ended` with
-content `value` (the output for `succeeded`, a `Failure` for `failed`, the reason otherwise).
+for `.after`, the parent's output; for `.after_any`, `Ended<T>`, tagged `ended` with content
+`value` (the output for `succeeded`, a `Failure { job, run_id, kind, reason }` for `failed`, where
+`kind` is the parent's `failed_because`, and the reason otherwise).
 A single parent's value is passed as is; several parents' values form a tuple. A `.map` adapter
 is applied last. A value that does not fit must fail the child as `bad_input`.
 
@@ -260,7 +262,8 @@ is applied last. A value that does not fit must fail the child as `bad_input`.
    lock and must be refused (409) in a cancelled chain. It is not covered by rule 1. Because
    children already in the chain are not created again, only children that have not run follow
    it.
-2. *Restart* must start a new chain from the job with the same input, as a deliberate request.
+2. *Starting again from a run* is a start of its job with the run's input and `even_if_queued`,
+   which makes a new chain and is a deliberate request; there is no endpoint of its own.
 3. *Mark as succeeded* must apply only to a `failed` row: under the chain lock it sets the status
    to `succeeded`, clears `failed_because`, stores the supplied output (checked strictly against
    the output type), the note, `marked_by` and `marked_at = now()`, sets `notify_after = now()`,
@@ -278,15 +281,14 @@ Modules: `schedule/`, `scheduler/fire.rs`, `scheduler/plan.rs`, `scheduler/backf
 **Occurrences of a date.**
 
 1. A date's plan is, in order of precedence: the dated override for that schedule and date
-   (`off`, `times` or `window`); else the day rule's answer (`Off`, `Shifted(delta)` or
+   (`off`); else the day rule's answer (`Off`, `Shifted(delta)` or
    `Normal`); else the normal times.
 2. Weekday and day-of-month filters must apply only to normal and shifted plans. A date that fails
-   a filter has no occurrences unless an override gives it times.
-3. `daily_at`: each listed time on the date (shifted by `delta` if shifted, replaced by the
-   override's times if overridden).
+   a filter has no occurrences.
+3. `daily_at`: each listed time on the date (shifted by `delta` if shifted).
 4. `every(i)` with a window `start..end`: from `start` on the date, every `i` of elapsed time,
-   while at or before `end` (on the next date when `end < start`). Shifted plans move the window;
-   a `window` override replaces it. Every occurrence belongs to the window's start date.
+   while at or before `end` (on the next date when `end < start`). Shifted plans move the window.
+   Every occurrence belongs to the window's start date.
 5. `every(i)` with no window: from local midnight, every `i`, while before the next local
    midnight. A shift has no effect.
 6. Wall-clock times must be resolved in the schedule's zone. A time that does not exist must
@@ -322,11 +324,11 @@ Modules: `schedule/`, `scheduler/fire.rs`, `scheduler/plan.rs`, `scheduler/backf
 
 **Overrides.**
 
-16. An override has a schedule, a date, a change, times and a required note. `times` needs at least
-    one time and only fits `daily_at`; `window` needs exactly two and only fits
-    `every(…).between(…)`. A second override for the same schedule and date replaces the first.
+16. An override has a schedule, a date, a change and a required note. The only change is `off`:
+    no occurrences that date. A second override for the same schedule and date replaces the first.
 17. Saving or removing an override must set the schedule's `next_due_at = now`.
-18. An override must never fire a time before the watermark.
+18. Removing an override must never fire a time before the watermark: times that passed while it
+    applied stay passed.
 
 **Backfills.**
 
@@ -346,7 +348,8 @@ Modules: `worker/lease.rs`, `reaper.rs`, `definition.rs` (`Settings`).
 
 1. While it holds a run, a worker must send a heartbeat every `heartbeat` that sets
    `lease_expires_at = now() + lease`, saves pending progress and checkpoint, and reads
-   `cancel_requested_by`.
+   `cancel_requested_by`. `heartbeat` and `lease` are the definition's `Settings`, the same for
+   every queue.
 2. A heartbeat that changes no row must stop the call (stop reason *lost*). A cancel requested
    must stop the call (reason *cancel*).
 3. When no heartbeat has succeeded for a whole `lease`, timed by the worker's own monotonic clock
@@ -361,9 +364,12 @@ Modules: `worker/lease.rs`, `reaper.rs`, `definition.rs` (`Settings`).
 
    | State | Action |
    | --- | --- |
+   | Cancel requested | Ended as `cancelled` (rule 3.7) |
    | Function not started in this claim | Back to `queued`, fence raised, nothing counted |
-   | Function started, `lost_count = 0` | Back to `queued`, fence raised, `lost_count = 1`, a "worker lost" call logged, `WorkerLost` event |
-   | Function started, `lost_count ≥ 1` | Ended as `failed` (`worker_lost`) |
+   | Function started, another attempt allowed for `Crash` (section 4) | Back to `queued` as `backing_off` after the backoff, fence raised, `failures` raised by one, a "worker lost" call logged, `WorkerLost` event |
+   | Function started, no attempt left | Ended as `failed` (`crash`) with a "worker lost" call and a reason naming the lost worker, `WorkerLost` event |
+
+   The cancel row is checked first.
 
 6. The reaper must also end: queued runs with a cancel requested (`cancelled`); queued runs with
    `starts = 0` past `expires_at` (`expired`); queued runs past `give_up_after` (`gave_up`); and
@@ -389,7 +395,7 @@ Modules: `worker/process.rs`, `worker/child.rs`, `worker/call.rs`, `child.rs`, `
    decoding, hashing and reading the `one_per` field of an input before a run is created, and
    decoding an output set by hand; and, for the preview of a start with `ignore_conditions`
    (14.17), the job's `only_if` tests and `done_for` closures, where a panic counts as false;
-   and the `on_finish` and `on_event` callbacks (section 12). The definition's `redact` hook runs
+   and the `on_event` callback (section 12). The definition's `redact` hook runs
    in the worker, guarded too: if it panics, the standard error tail is withheld. When one process
    has both roles, that is also the worker's process.
 2. Every process the worker starts must be started from one dedicated thread, in a new process
@@ -459,11 +465,12 @@ Modules: `scheduler/callbacks.rs`, `events.rs`, `store/audit.rs`.
 4. A history row that finished, or was marked as succeeded, more than a day ago (the later of
    the two), or an event recorded more than a day ago, must be dropped (marked delivered) with an
    error log line instead of being called.
-5. When the definition has no `on_finish` (or `on_event`), every pending row of that kind must be
-   marked delivered.
+5. Finished runs (history rows) and events (audit rows) are delivered to the one `on_event`
+   callback, a finished run as `Event::Finished`. When the definition has no `on_event`, every
+   pending row of both kinds must be marked delivered.
 6. An event row that does not decode into a known `Event` must be marked delivered and skipped.
-7. Delivery is at least once. `FinishedRun.run_id` and `EventDelivery.id` are stable keys for
-   de-duplication.
+7. Delivery is at least once. `EventDelivery.id` is a stable key for de-duplication: the run id
+   for a finished run, the audit id for any other event.
 
 ## 13. Pruning and retention
 
@@ -483,12 +490,7 @@ Modules: `pruning.rs`.
    success, and a run marked as succeeded counts from when it was marked). Pruning must take the
    chain's lock without waiting, pass over a chain whose lock is held, and check these conditions
    again after the lock is held, in a statement that sees the data as it is then.
-4. The statement that removes chains must, in the same statement, add their runs (not dry runs,
-   not `joined` rows) to `downbeat.day_totals`: per job and calendar day in the definition's zone,
-   the count of each final status and the longest succeeded run. The report reads them with the
-   history (section 14), so its counts do not change when runs are pruned. Totals older than 31 days are
-   removed.
-5. Also removed: `joined` rows after two days; idempotency keys after seven days; overrides 30
+4. Also removed: `joined` rows after two days; idempotency keys after seven days; overrides 30
    days after their date; delivered audit rows after a year; pauses that have ended; worker rows
    not seen for a day.
 
@@ -536,7 +538,7 @@ Modules: `api/mod.rs`, `api/auth.rs`, `api/act/`, `api/read/`, `downbeat-api/src
 
 **Authorization.**
 
-13. GET endpoints need `read`. Start, cancel, retry, restart, check now and cancel chain need
+13. GET endpoints need `read`. Start, cancel, retry, check now and cancel chain need
     `operate`. Pauses and resumes, overrides, backfills and mark as succeeded need `administer`,
     and so does a start with `ignore_conditions` or `timeout_seconds`.
 14. A token limited to jobs must see and act on only those jobs: lists are filtered, a single
@@ -563,14 +565,17 @@ Modules: `api/mod.rs`, `api/auth.rs`, `api/act/`, `api/read/`, `downbeat-api/src
     `false_conditions` is filled only for a start with `ignore_conditions`.
 18. Every real change must write an audit row naming the actor, as `<actor> (via <caller>)` when
     they differ.
-19. A pause must have a non-empty note and either a future `until` or `until_resumed = true`.
-    A resume of something not paused, or whose pause has already ended, is 409.
+19. Pauses must be one resource: `PUT /v1/pauses/{kind}/{name}` pauses a `schedule`, `job` or
+    `queue`, `PUT /v1/pauses/all` pauses everything, `DELETE` on the same path resumes, and
+    `GET /v1/pauses` lists the active pauses, paged by kind and then name. A pause must have a
+    non-empty note and either a future `until` or `until_resumed = true`. A resume of something
+    not paused, or whose pause has already ended, is 409.
 20. Errors must be JSON `{ "error": "<code>", "message": "<sentence>" }`, including an unknown
     path, a wrong method and a body that does not parse. Every response must carry
     the `downbeat-api-version` header.
 21. The report must count each job's runs by the calendar day, in the definition's zone, on which
-    they finished, adding the history and the day totals of pruned runs (section 13), leaving out
-    dry runs and `joined` rows. Its days must run from `days − 1` days ago to today by the
+    they finished, from the runs the history still holds, leaving out dry runs and `joined` rows.
+    A pruned run (section 13) is no longer counted. Its days must run from `days − 1` days ago to today by the
     database's clock, with `days` from 1 to 30. Failure rate is failed ÷ (succeeded + failed).
 
 ## 15. The console's access model

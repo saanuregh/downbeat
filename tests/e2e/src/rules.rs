@@ -27,7 +27,7 @@ pub async fn counts_letters(_run: Run, input: Number) -> JobResult<Number> {
 
 /// Its condition appends one line to `<input>.conditions` each time it is tested; its function
 /// takes three seconds. A test can see whether the run was prepared more than once.
-#[job]
+#[job(attempts = 2, backoff = 1.seconds(), retry_on = [Error, Crash])]
 pub async fn prepared_once(_run: Run, input: Text) -> JobResult<()> {
     let _ = input;
     tokio::time::sleep(Duration::from_secs(3)).await;

@@ -76,7 +76,7 @@ impl Database {
 /// The test product, running as one process with the roles asked for.
 pub struct App {
     process: Child,
-    /// Where its `on_finish` writes a file for each finished run.
+    /// Where its `on_event` writes a file for each finished run and event.
     pub finished_dir: std::path::PathBuf,
 }
 
@@ -217,7 +217,6 @@ pub struct Finished {
     pub failed_because: Option<String>,
     pub output: Option<Value>,
     pub failures: i16,
-    pub lost_count: i16,
     pub interruptions: i16,
     pub starts: i32,
     pub started_by: String,
@@ -348,8 +347,16 @@ impl Signer {
     }
 
     pub async fn post<T: serde::de::DeserializeOwned>(&self, path: &str, body: &serde_json::Value) -> T {
-        let response = self.send("POST", path, &serde_json::to_vec(body).unwrap()).await;
-        assert!(response.status().is_success(), "POST {path}: {}", response.status());
+        self.send_json("POST", path, body).await
+    }
+
+    pub async fn put<T: serde::de::DeserializeOwned>(&self, path: &str, body: &serde_json::Value) -> T {
+        self.send_json("PUT", path, body).await
+    }
+
+    async fn send_json<T: serde::de::DeserializeOwned>(&self, method: &str, path: &str, body: &serde_json::Value) -> T {
+        let response = self.send(method, path, &serde_json::to_vec(body).unwrap()).await;
+        assert!(response.status().is_success(), "{method} {path}: {}", response.status());
         response.json().await.unwrap()
     }
 }

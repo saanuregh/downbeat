@@ -90,10 +90,10 @@ message broker.
 | `scheduler/fire.rs` | Registering and firing schedules; creating scheduled runs. |
 | `scheduler/plan.rs` | A date's plan: override, day rule or normal times; next occurrence. |
 | `scheduler/backfill.rs` | Driving backfills. |
-| `scheduler/callbacks.rs` | Delivering `on_finish` and `on_event`. |
+| `scheduler/callbacks.rs` | Delivering finished runs and events to `on_event`. |
 | `scheduler/watch.rs` | Slow runs and overdue jobs. |
 | `reaper.rs` | Taking back lost runs; ending expired, cancelled, given-up and unregistered runs. |
-| `pruning.rs` | Removing old history by chain, adding what it removes to the day totals, and other expired rows. |
+| `pruning.rs` | Removing old history by chain, and other expired rows. |
 | `store/mod.rs` | The connection pool; intervals. |
 | `store/migrate.rs` | The engine's migrations. |
 | `store/runs.rs` | Creating, claiming and holding runs: every fenced write. |
@@ -120,8 +120,8 @@ message broker.
 ## Data model
 
 Every engine table is in schema `downbeat`, created by the migrations in
-[`crates/downbeat/migrations/`](../crates/downbeat/migrations) (`0002` adds the pause of
-everything, `0003` adds `run_history.marked_at`, `0004` adds `day_totals`) and tracked in `downbeat.migration`. All times are compared with the database's `now()`.
+[`crates/downbeat/migrations/`](../crates/downbeat/migrations) (one migration before 0.1) and
+tracked in `downbeat.migration`. All times are compared with the database's `now()`.
 
 | Table | Holds | Written by | Read by |
 | --- | --- | --- | --- |
@@ -135,7 +135,6 @@ everything, `0003` adds `run_history.marked_at`, `0004` adds `day_totals`) and t
 | `backfill` | Backfills and their progress. | API, backfill driver | Backfill driver, API |
 | `idempotency` | Idempotency keys and the run each produced. | `starting::start` | `starting::start` |
 | `used_token` | `jti`s of changing requests, until they expire. | API authentication | API authentication |
-| `day_totals` | Per job and day, the runs pruning removed: a count per final status and the longest success. | Pruning, in the statement that removes chains | The report |
 | `audit` | What people did, and the engine's events (`actor = 'engine'`, `action = 'event'`). | API, reaper, scheduler, worker | Audit endpoint, event delivery, overdue check |
 | `migration` | Applied migrations, with a breaking flag. | `store::migrate` | `store::migrate` |
 
@@ -153,7 +152,7 @@ Indexes and what uses them:
 | `run_history_chain` on `(chain_id)` | Reading a chain; parents' endings; pruning |
 | `run_history_failed` on `(finished_at DESC) WHERE status = 'failed'` | Failure lists |
 | `run_history_schedule` on `(schedule, due_at) WHERE schedule IS NOT NULL` | The calendar |
-| `run_history_notify` on `(notify_after) WHERE notify_after IS NOT NULL` | `on_finish` delivery |
+| `run_history_notify` on `(notify_after) WHERE notify_after IS NOT NULL` | Finished-run delivery |
 | `audit_at` on `audit (at DESC)` | The audit list |
 | `audit_notify` on `audit (notify_after) WHERE notify_after IS NOT NULL` | `on_event` delivery |
 
@@ -194,7 +193,7 @@ The console's tables are in schema `console` of its own database
    `Nothing` when the worker no longer holds the run.
    `worker::record` writes it: `store::ending::end` for an ending, `runs::requeue` otherwise.
 8. **Deliver.** The scheduler's `callbacks::deliver` picks up the new history row and calls
-   `on_finish`.
+   `on_event` with `Event::Finished`.
 
 ### A linked child
 
@@ -241,6 +240,9 @@ The console's tables are in schema `console` of its own database
 - **Self-stop before take-back.** A worker stops a call when it has not *sent* a successful
   heartbeat for a whole lease. The reaper waits for the lease plus `kill_grace + 10 s`. So by the
   time another worker can claim the run, the old copy has been killed.
+- **A lost worker is a crash.** A run taken back after its function started counts a failed call
+  of kind `Crash`: the job's `retry_on` and `attempts` decide between another attempt and
+  `failed`, as for a crashed child.
 - **One lock per chain.** Ending a run, cancelling, retrying and marking as succeeded all take
   `pg_advisory_xact_lock` on the chain first. Two parents ending together cannot both miss the
   join, and a cancel cannot race a child's creation.

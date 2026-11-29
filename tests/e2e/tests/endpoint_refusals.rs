@@ -23,10 +23,9 @@ async fn an_operator_is_refused_every_administer_action() {
 
     let operator = Signer { scope: Scope::Operate, ..Signer::local(&base) };
     let actions = [
-        ("/v1/jobs/echo/pause".to_owned(), json!({ "note": "maintenance", "until_resumed": true })),
         (
             "/v1/overrides".to_owned(),
-            json!({ "schedules": ["report"], "date": "2030-01-07", "change": "off", "times": [], "note": "holiday" }),
+            json!({ "schedules": ["report"], "date": "2030-01-07", "change": "off", "note": "holiday" }),
         ),
         ("/v1/backfills".to_owned(), json!({ "job": "dated", "from": "2030-01-04", "to": "2030-01-07" })),
         (format!("/v1/runs/{}/mark-succeeded", failed.run_id), json!({ "output": null, "note": "fixed by hand" })),
@@ -41,6 +40,10 @@ async fn an_operator_is_refused_every_administer_action() {
             "the same request is fine for an administrator: {path}"
         );
     }
+    let pause = serde_json::to_vec(&json!({ "note": "maintenance", "until_resumed": true })).unwrap();
+    assert_eq!(operator.send("PUT", "/v1/pauses/job/echo", &pause).await.status(), 403, "a pause as an operator");
+    let previewed = admin.send("PUT", "/v1/pauses/job/echo?preview=true", &pause).await;
+    assert_eq!(previewed.status(), 200, "a pause is fine for an administrator");
 }
 
 #[tokio::test]

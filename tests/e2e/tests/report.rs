@@ -90,7 +90,7 @@ async fn report_refuses_days_outside_one_to_thirty() {
 }
 
 #[tokio::test]
-async fn report_counts_runs_that_pruning_removed() {
+async fn the_report_counts_only_kept_history() {
     let database = Database::fresh().await;
     let (_app, client) = with_api(&database).await;
     let mut runs = Vec::new();
@@ -117,7 +117,6 @@ async fn report_counts_runs_that_pruning_removed() {
     let everything: Vec<Uuid> =
         sqlx::query_scalar("SELECT run_id FROM downbeat.run_history").fetch_all(&database.pool).await.unwrap();
     move_back(&database, &everything, 1).await;
-    let before = client.report(7).await.unwrap();
 
     // Every chain is past its retention.
     sqlx::query("UPDATE downbeat.chain SET started_at = now() - interval '10 years'")
@@ -125,23 +124,30 @@ async fn report_counts_runs_that_pruning_removed() {
         .await
         .unwrap();
     downbeat::measure::prune(&database.pool, downbeat_e2e::definition()).await.unwrap();
-    let kept: Vec<String> =
-        sqlx::query_scalar("SELECT job_name FROM downbeat.run_history").fetch_all(&database.pool).await.unwrap();
-    // A chain holding a job's latest success stays, so one panics chain (its on_failure run) stays.
-    let count = |name: &str| kept.iter().filter(|job| *job == name).count();
-    assert!(count("echo") < 4 && count("panics") < 2, "some runs were pruned: {kept:?}");
-
-    let after = client.report(7).await.unwrap();
-    let yesterday = |report: &downbeat_client::types::Report, job: &str| {
-        let day = &report.jobs.iter().find(|row| row.job == job).unwrap().days[5];
-        (day.succeeded, day.failed, day.failure_rate, day.longest_seconds)
+    let kept = |job: &str, status: &str| {
+        let pool = database.pool.clone();
+        let (job, status) = (job.to_owned(), status.to_owned());
+        async move {
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM downbeat.run_history
+                  WHERE job_name = $1 AND status = $2 AND joined_run IS NULL AND NOT dry_run",
+            )
+            .bind(job)
+            .bind(status)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        }
     };
-    assert_eq!(yesterday(&after, "echo"), yesterday(&before, "echo"));
-    assert_eq!(yesterday(&after, "panics"), yesterday(&before, "panics"));
-    assert_eq!(yesterday(&after, "echo").0, 4);
-    assert_eq!(yesterday(&after, "panics").1, 2);
+    let (echo_kept, panics_kept) = (kept("echo", "succeeded").await, kept("panics", "failed").await);
+    // A chain holding a job's latest success stays, so one panics chain (its on_failure run) stays.
+    assert!(echo_kept < 4 && panics_kept < 2, "some runs were pruned: {echo_kept} echo, {panics_kept} panics");
 
-    // A second pass finds nothing more to add.
-    downbeat::measure::prune(&database.pool, downbeat_e2e::definition()).await.unwrap();
-    assert_eq!(yesterday(&client.report(7).await.unwrap(), "echo").0, 4);
+    let report = client.report(7).await.unwrap();
+    let yesterday = |job: &str| {
+        let day = &report.jobs.iter().find(|row| row.job == job).unwrap().days[5];
+        (day.succeeded, day.failed)
+    };
+    assert_eq!(yesterday("echo").0, echo_kept);
+    assert_eq!(yesterday("panics").1, panics_kept);
 }

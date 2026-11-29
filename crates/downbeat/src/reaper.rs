@@ -13,9 +13,11 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::events::Event;
+use crate::job::{Policy, RetryOn};
 use crate::reasons;
 use crate::registry::Registry;
 use crate::store::ending::{self, Ending, Status};
+use crate::store::runs::Call;
 use crate::store::{audit, interval};
 
 /// How often the sweeps run.
@@ -113,10 +115,15 @@ impl Sweep<'_> {
         }
     }
 
-    /// Ends one run; a failure is noted and the step goes on with its other runs.
-    async fn end(&mut self, run_id: Uuid, chain_id: Uuid, fence: i64, ending: Ending) {
-        if let Err(source) = ending::end(self.pool, self.registry, run_id, chain_id, fence, ending).await {
-            self.failed.push(SweepError { what: format!("ending run {run_id}"), source });
+    /// Ends one run and says whether it did; a failure is noted and the step goes on with its
+    /// other runs.
+    async fn end(&mut self, run_id: Uuid, chain_id: Uuid, fence: i64, ending: Ending) -> bool {
+        match ending::end(self.pool, self.registry, run_id, chain_id, fence, ending).await {
+            Ok(ended) => ended.is_some(),
+            Err(source) => {
+                self.failed.push(SweepError { what: format!("ending run {run_id}"), source });
+                false
+            }
         }
     }
 }
@@ -128,13 +135,13 @@ struct LostRow {
     chain_id: Uuid,
     fence: i64,
     lease_owner: Option<String>,
-    lost_count: i16,
+    failures: i16,
     function_started_at: Option<DateTime<Utc>>,
     cancel_requested_by: Option<String>,
 }
 
-/// Runs whose lease expired longer ago than the margin: back to the queue, or failed when the
-/// worker was lost while the function ran for the second time.
+/// Runs whose lease expired longer ago than the margin. One whose function had started is a
+/// failed call of kind `Crash`: another attempt if its job's policy allows one, otherwise failed.
 async fn take_back_lost(sweep: &mut Sweep<'_>) -> sqlx::Result<()> {
     let mut after = Some(Uuid::nil());
     while let Some(from) = after {
@@ -148,7 +155,7 @@ async fn take_back_lost_batch(sweep: &mut Sweep<'_>, after: Uuid) -> sqlx::Resul
     let margin = interval(sweep.registry.settings.reaper_margin());
     let mut transaction = sweep.pool.begin().await?;
     let rows: Vec<LostRow> = sqlx::query_as(
-        "SELECT run_id, job_name, chain_id, fence, lease_owner, lost_count, function_started_at, cancel_requested_by
+        "SELECT run_id, job_name, chain_id, fence, lease_owner, failures, function_started_at, cancel_requested_by
            FROM downbeat.run
           WHERE state = 'running' AND lease_expires_at < now() - $1 AND run_id > $3
           ORDER BY run_id LIMIT $2 FOR UPDATE SKIP LOCKED",
@@ -165,17 +172,23 @@ async fn take_back_lost_batch(sweep: &mut Sweep<'_>, after: Uuid) -> sqlx::Resul
         // Someone asked for a cancel: the run is not requeued (spec 3.7), it ends as cancelled.
         if let Some(by) = &row.cancel_requested_by {
             let ending = Ending::new(Status::Cancelled, reasons::cancelled(by));
-            to_end.push((row, ending));
+            to_end.push((row, ending, None));
             continue;
         }
-        if row.function_started_at.is_some() && row.lost_count > 0 {
-            let ending = Ending::failed("worker_lost", reasons::worker_lost_twice(&worker));
-            to_end.push((row, ending));
-            continue;
-        }
+        let take_back = match row.function_started_at {
+            None => TakeBack::NotStarted,
+            Some(started) => {
+                let lost = LostCall::new(sweep.registry, &row, &worker, started);
+                let Some(delay) = lost.retry_after else {
+                    to_end.push((row, lost.ending(), Some(worker)));
+                    continue;
+                };
+                TakeBack::Retry(lost, delay)
+            }
+        };
         // A savepoint per run, so one that fails leaves the others to be taken back.
         let mut savepoint = transaction.begin().await?;
-        match requeue(&mut savepoint, &row, worker).await {
+        match requeue(&mut savepoint, &row, worker, take_back, sweep.registry).await {
             Ok(()) => savepoint.commit().await?,
             Err(source) => {
                 savepoint.rollback().await?;
@@ -184,16 +197,79 @@ async fn take_back_lost_batch(sweep: &mut Sweep<'_>, after: Uuid) -> sqlx::Resul
         }
     }
     transaction.commit().await?;
-    for (row, ending) in to_end {
-        sweep.end(row.run_id, row.chain_id, row.fence, ending).await;
+    for (row, ending, lost_worker) in to_end {
+        let ended = sweep.end(row.run_id, row.chain_id, row.fence, ending).await;
+        if let Some(worker) = lost_worker
+            && ended
+        {
+            let result = report_lost(sweep.pool, &row, worker).await;
+            sweep.note(&format!("reporting the lost worker of run {}", row.run_id), result);
+        }
     }
     Ok(next)
 }
 
-/// Puts a lost run back in the queue. One whose function had started counts the loss, logs the
-/// call and records a `WorkerLost` event.
-async fn requeue(connection: &mut PgConnection, row: &LostRow, worker: String) -> sqlx::Result<()> {
-    let Some(started) = row.function_started_at else {
+/// How a lost run goes back to the queue.
+enum TakeBack {
+    /// The function never started: nothing counts.
+    NotStarted,
+    /// The call failed and gets another attempt after this delay.
+    Retry(LostCall, Duration),
+}
+
+/// A call whose worker was lost: a failed call of kind `Crash`, decided by the job's policy the
+/// same way as a crashed child.
+struct LostCall {
+    attempt: u32,
+    detail: String,
+    call: Call,
+    retry_after: Option<Duration>,
+    attempts: u16,
+}
+
+impl LostCall {
+    fn new(registry: &Registry, row: &LostRow, worker: &str, started: DateTime<Utc>) -> Self {
+        // A job this build does not know gets the default policy.
+        let policy = registry.job(&row.job_name).map_or(&Policy::DEFAULT, |job| &job.spec.policy);
+        let attempt = u32::try_from(row.failures).unwrap_or(0) + 1;
+        let now = Utc::now();
+        let ran_for = (now - started).to_std().unwrap_or_default();
+        let call = Call {
+            worker: worker.to_owned(),
+            build: String::new(),
+            started_at: started,
+            ended_at: now,
+            ended: "worker lost".to_owned(),
+        };
+        LostCall {
+            attempt,
+            detail: reasons::worker_lost(worker, ran_for),
+            call,
+            retry_after: policy.retry_after(RetryOn::Crash, attempt),
+            attempts: policy.attempts,
+        }
+    }
+
+    /// The run's ending when no attempt is left.
+    fn ending(self) -> Ending {
+        let reason = reasons::failed(&self.detail, self.attempt, self.attempts);
+        let mut ending = Ending::failed("crash", reason).with_call(Some(self.call));
+        ending.failed_call = true;
+        ending.error_chain = Some(vec![self.detail]);
+        ending
+    }
+}
+
+/// Puts a lost run back in the queue with its fence raised. One whose function had started logs
+/// the call, counts a failed attempt and records a `WorkerLost` event.
+async fn requeue(
+    connection: &mut PgConnection,
+    row: &LostRow,
+    worker: String,
+    take_back: TakeBack,
+    registry: &Registry,
+) -> sqlx::Result<()> {
+    let TakeBack::Retry(lost, delay) = take_back else {
         sqlx::query(
             "UPDATE downbeat.run SET state = 'queued', fence = fence + 1, lease_owner = NULL, lease_expires_at = NULL,
                     queued_because = 'no_free_worker', queued_reason = $2
@@ -205,23 +281,29 @@ async fn requeue(connection: &mut PgConnection, row: &LostRow, worker: String) -
         .await?;
         return Ok(());
     };
-    let ran_for = (Utc::now() - started).to_std().unwrap_or_default();
+    let next = Utc::now() + chrono::TimeDelta::from_std(delay).unwrap_or_default();
+    let reason = reasons::another_attempt(lost.attempt, lost.attempts, &lost.detail, next, registry.zone);
     sqlx::query(
         "UPDATE downbeat.run SET state = 'queued', fence = fence + 1, lease_owner = NULL, lease_expires_at = NULL,
-                lost_count = lost_count + 1, function_started_at = NULL, queued_because = 'no_free_worker',
-                queued_reason = $2,
-                call_log = downbeat.append_call(call_log, jsonb_build_object(
-                    'worker', $3::text, 'build', '', 'started_at', $4::timestamptz, 'ended_at', now(), 'ended', 'worker lost'))
+                run_at = now() + $2, function_started_at = NULL, failures = failures + 1,
+                queued_because = 'backing_off', queued_reason = $3, call_log = downbeat.append_call(call_log, $4)
           WHERE run_id = $1",
     )
     .bind(row.run_id)
-    .bind(reasons::worker_lost(&worker, ran_for))
-    .bind(&worker)
-    .bind(started)
+    .bind(interval(delay))
+    .bind(reason)
+    .bind(serde_json::to_value(&lost.call).unwrap_or(serde_json::Value::Null))
     .execute(&mut *connection)
     .await?;
     let event = Event::WorkerLost { run_id: row.run_id, job: row.job_name.clone(), worker };
     audit::event(connection, &event, Some(&row.job_name), Some(row.run_id), None).await
+}
+
+/// Records the `WorkerLost` event of a run that the loss ended.
+async fn report_lost(pool: &PgPool, row: &LostRow, worker: String) -> sqlx::Result<()> {
+    let mut connection = pool.acquire().await?;
+    let event = Event::WorkerLost { run_id: row.run_id, job: row.job_name.clone(), worker };
+    audit::event(&mut connection, &event, Some(&row.job_name), Some(row.run_id), None).await
 }
 
 #[derive(sqlx::FromRow)]

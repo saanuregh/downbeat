@@ -239,7 +239,7 @@ async fn the_ending_matches_on_id_and_fence_only() {
         let run = client.start(echo, Text { text: changed.into() }).await.unwrap().run_id();
         let done = finished(&database.pool, run, SOON).await;
         assert_eq!(done.status, "succeeded", "{changed}: {}", done.reason);
-        assert_eq!((done.starts, done.lost_count), (1, 0), "{changed}: the worker's own ending was written");
+        assert_eq!((done.starts, done.failures), (1, 0), "{changed}: the worker's own ending was written");
     }
 }
 

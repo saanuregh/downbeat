@@ -1,5 +1,5 @@
-//! Links and chains (spec section 7): which children an ending creates, what an `.after_any` or
-//! `.after_failure` child is handed, and what marking a failed run as succeeded records.
+//! Links and chains (spec section 7): which children an ending creates, what an `.after_any` child
+//! is handed, and what marking a failed run as succeeded records.
 
 use crate::support;
 
@@ -47,7 +47,7 @@ fn failure_of(parent: &Finished) -> Value {
     })
 }
 
-// Child creation (`.after_any` after `failed`) and child input (`Ended::Failed` and `Failure`).
+// Child creation (`.after_any` after `failed`) and child input (`Ended::Failed`).
 #[tokio::test]
 async fn children_of_a_failed_parent_are_handed_its_failure() {
     let database = Database::fresh().await;
@@ -58,11 +58,9 @@ async fn children_of_a_failed_parent_are_handed_its_failure() {
 
     let ended = output_of_child(&database.pool, "tells_how_it_ended", parent.run_id).await;
     assert_eq!(ended, json!({ "ended": "failed", "value": failure_of(&parent) }));
-    let failure = output_of_child(&database.pool, "takes_the_failure", parent.run_id).await;
-    assert_eq!(failure, failure_of(&parent));
 }
 
-// Child creation: `.after_any` after `expired`, and no `.after_failure` child for it.
+// Child creation: `.after_any` after `expired`.
 #[tokio::test]
 async fn an_after_any_child_follows_an_expired_parent() {
     let database = Database::fresh().await;
@@ -79,21 +77,53 @@ async fn an_after_any_child_follows_an_expired_parent() {
     assert_eq!(parent.status, "expired", "{}", parent.reason);
     let ended = output_of_child(&database.pool, "tells_how_it_ended", parent.run_id).await;
     assert_eq!(ended, json!({ "ended": "expired", "value": parent.reason }));
-    assert_eq!(runs_in_chain(&database.pool, "takes_the_failure", parent.chain_id).await, 0);
 }
 
-// Child creation: `.after_failure` is not created when the parent succeeds.
+// Child creation: `.after_any` is created when the parent succeeds.
 #[tokio::test]
-async fn an_after_failure_child_is_not_created_when_its_parent_succeeds() {
+async fn an_after_any_child_is_created_when_its_parent_succeeds() {
     let database = Database::fresh().await;
     let (_app, client) = with_api(&database).await;
     let started = client.start("may_fail", &Text { text: "fine".into() }).send().await.unwrap();
     let parent = finished(&database.pool, started.run_id(), SOON).await;
     assert_eq!(parent.status, "succeeded", "{}", parent.reason);
 
-    // Children are created in the transaction that ends the parent, so both answers are final now.
+    // Children are created in the transaction that ends the parent, so the answer is final now.
     assert_eq!(runs_in_chain(&database.pool, "tells_how_it_ended", parent.chain_id).await, 1);
-    assert_eq!(runs_in_chain(&database.pool, "takes_the_failure", parent.chain_id).await, 0);
+}
+
+/// How the `acts_on_failure` run after `parent` ended: its status, output and reason.
+async fn acts_on_failure(pool: &PgPool, parent: Uuid) -> (String, Option<Value>, String) {
+    let sql = format!(
+        "SELECT EXISTS (SELECT 1 FROM downbeat.run_history WHERE job_name = 'acts_on_failure'
+          AND '{parent}' = ANY(parents))"
+    );
+    eventually(pool, &sql, SOON).await;
+    sqlx::query_as(
+        "SELECT status, output, reason FROM downbeat.run_history WHERE job_name = 'acts_on_failure' AND $1 = ANY(parents)",
+    )
+    .bind(parent)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+// Child creation: an `.after_any` child that matches `Ended::Failed` acts only on a failure.
+#[tokio::test]
+async fn an_after_any_child_matching_ended_failed_acts_only_on_failure() {
+    let database = Database::fresh().await;
+    let (_app, client) = with_api(&database).await;
+    let failed = client.start("may_fail", &Text { text: "fail now".into() }).send().await.unwrap();
+    let failed = finished(&database.pool, failed.run_id(), SOON).await;
+    assert_eq!(failed.status, "failed", "{}", failed.reason);
+    let (status, output, _) = acts_on_failure(&database.pool, failed.run_id).await;
+    assert_eq!((status.as_str(), output), ("succeeded", Some(failure_of(&failed))));
+
+    let fine = client.start("may_fail", &Text { text: "fine".into() }).send().await.unwrap();
+    let fine = finished(&database.pool, fine.run_id(), SOON).await;
+    assert_eq!(fine.status, "succeeded", "{}", fine.reason);
+    let (status, output, reason) = acts_on_failure(&database.pool, fine.run_id).await;
+    assert_eq!((status.as_str(), output, reason.as_str()), ("skipped", None, "Skipped: may_fail did not fail."));
 }
 
 // Chain action 3: marking as succeeded clears `failed_because` and stores the note and output.

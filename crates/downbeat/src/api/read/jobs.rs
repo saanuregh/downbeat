@@ -213,7 +213,6 @@ fn pipeline_view(state: &State, caller: &Caller, name: &str) -> PipelineView {
 fn link_name(kind: LinkKind) -> &'static str {
     match kind {
         LinkKind::After => "after",
-        LinkKind::AfterFailure => "after_failure",
         LinkKind::AfterAny => "after_any",
     }
 }
@@ -307,7 +306,6 @@ fn why_not(
             Some(row) => {
                 let satisfied = match kind {
                     LinkKind::After => row.status == "succeeded",
-                    LinkKind::AfterFailure => row.status == "failed",
                     LinkKind::AfterAny => true,
                 };
                 if !satisfied {

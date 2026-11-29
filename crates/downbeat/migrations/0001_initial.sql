@@ -44,7 +44,6 @@ CREATE TABLE downbeat.run (
     timeout_override    interval,
     starts              integer NOT NULL DEFAULT 0,
     failures            smallint NOT NULL DEFAULT 0,
-    lost_count          smallint NOT NULL DEFAULT 0,
     interruptions       smallint NOT NULL DEFAULT 0,
     fence               bigint NOT NULL DEFAULT 0,
     lease_owner         text,
@@ -92,7 +91,6 @@ CREATE TABLE downbeat.run_history (
     without_children boolean NOT NULL DEFAULT false,
     starts           integer NOT NULL DEFAULT 0,
     failures         smallint NOT NULL DEFAULT 0,
-    lost_count       smallint NOT NULL DEFAULT 0,
     interruptions    smallint NOT NULL DEFAULT 0,
     call_log         jsonb NOT NULL DEFAULT '[]',
     actor            text,
@@ -106,8 +104,11 @@ CREATE TABLE downbeat.run_history (
     stderr_tail      text,
     started_at       timestamptz,
     finished_at      timestamptz NOT NULL DEFAULT now(),
-    -- Who recorded the outcome when it was not the job ("mark as succeeded"), and their note.
+    -- Who recorded the outcome when it was not the job ("mark as succeeded"), when, and their
+    -- note. Callbacks count their day from marked_at, so a run marked long after it ended is still
+    -- delivered.
     marked_by        text,
+    marked_at        timestamptz,
     note             text,
     -- For a request that joined a queued run: that run.
     joined_run       uuid,
@@ -124,7 +125,7 @@ CREATE INDEX run_history_chain ON downbeat.run_history (chain_id);
 CREATE INDEX run_history_failed ON downbeat.run_history (finished_at DESC) WHERE status = 'failed';
 -- The calendar: what each occurrence of a schedule became.
 CREATE INDEX run_history_schedule ON downbeat.run_history (schedule, due_at) WHERE schedule IS NOT NULL;
--- Delivering on_finish.
+-- Delivering finished runs to on_event.
 CREATE INDEX run_history_notify ON downbeat.run_history (notify_after) WHERE notify_after IS NOT NULL;
 
 CREATE TABLE downbeat.schedule_state (
@@ -140,8 +141,7 @@ CREATE TABLE downbeat.schedule_override (
     override_id  bigserial PRIMARY KEY,
     schedule     text NOT NULL,
     on_date      date NOT NULL,
-    change       text NOT NULL CHECK (change IN ('off', 'times', 'window')),
-    times        time[] NOT NULL DEFAULT '{}',
+    change       text NOT NULL CHECK (change = 'off'),
     note         text NOT NULL,
     created_by   text NOT NULL,
     created_at   timestamptz NOT NULL DEFAULT now(),
@@ -149,7 +149,8 @@ CREATE TABLE downbeat.schedule_override (
 );
 
 CREATE TABLE downbeat.pause (
-    kind       text NOT NULL CHECK (kind IN ('schedule', 'job', 'queue')),
+    -- 'all' pauses everything; its name is 'all'.
+    kind       text NOT NULL CHECK (kind IN ('schedule', 'job', 'queue', 'all')),
     name       text NOT NULL,
     until      timestamptz,
     paused_by  text NOT NULL,

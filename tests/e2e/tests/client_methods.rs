@@ -1,24 +1,32 @@
-//! The client's methods that no other test reaches: reading the pause of everything, the runs
+//! The client's methods that no other test reaches: listing pauses, the runs
 //! list's typed filters, and the audit list paged by `cursor` as well as `before`.
 
 use crate::support;
 
-use downbeat_client::types::{AuditEntry, Page, PageRequest, PauseRequest, RunStatus, RunsQuery};
+use downbeat_client::PauseTarget;
+use downbeat_client::types::{AuditEntry, Page, PageRequest, PauseKind, PauseRequest, RunStatus, RunsQuery};
 use downbeat_e2e::*;
 use support::{Database, SOON, Signer, finished, with_api, with_api_at};
 
 #[tokio::test]
-async fn the_pause_of_everything_can_be_read() {
+async fn the_client_lists_pauses_by_kind_and_name() {
     let database = Database::fresh().await;
     let (_app, client) = with_api(&database).await;
-    assert_eq!(client.everything_paused().await.unwrap(), None);
+    assert!(client.pauses(&PageRequest::new()).await.unwrap().items.is_empty());
 
-    client.pause_everything(&PauseRequest::new("maintenance").until_resumed()).await.unwrap();
-    let paused = client.everything_paused().await.unwrap().expect("everything is paused");
-    assert_eq!((paused.by.as_str(), paused.note.as_str()), ("local", "maintenance"));
+    let pause = PauseRequest::new("maintenance").until_resumed();
+    client.pause(&PauseTarget::All, &pause).await.unwrap();
+    client.pause(&PauseTarget::Job("echo".into()), &pause).await.unwrap();
+    let first = client.pauses(&PageRequest::new().limit(1)).await.unwrap();
+    assert_eq!((first.items[0].kind, first.items[0].name.as_str()), (PauseKind::All, "all"), "everything comes first");
+    assert_eq!((first.items[0].pause.by.as_str(), first.items[0].pause.note.as_str()), ("local", "maintenance"));
+    let cursor = first.next_cursor.expect("a second page");
+    let second = client.pauses(&PageRequest::new().limit(1).cursor(cursor)).await.unwrap();
+    assert_eq!((second.items[0].kind, second.items[0].name.as_str()), (PauseKind::Job, "echo"));
 
-    client.resume_everything().await.unwrap();
-    assert_eq!(client.everything_paused().await.unwrap(), None);
+    client.resume(&PauseTarget::All).await.unwrap();
+    client.resume(&PauseTarget::Job("echo".into())).await.unwrap();
+    assert!(client.pauses(&PageRequest::new()).await.unwrap().items.is_empty());
 }
 
 #[tokio::test]
@@ -47,8 +55,8 @@ async fn the_audit_list_pages_by_cursor_and_still_by_before() {
     let (_app, client, listen) = with_api_at(&database).await;
     let signer = Signer::local(&format!("http://{listen}"));
     let pause = PauseRequest::new("for the audit").until_resumed();
-    client.pause_everything(&pause).await.unwrap();
-    client.resume_everything().await.unwrap();
+    client.pause(&PauseTarget::All, &pause).await.unwrap();
+    client.resume(&PauseTarget::All).await.unwrap();
 
     let first: Page<AuditEntry> = signer.get("/v1/audit?limit=1").await;
     let next = first.next_cursor.clone().expect("a second page");

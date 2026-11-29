@@ -8,7 +8,7 @@ use downbeat_client::types::{
     BackfillRequest, MarkSucceededRequest, OverrideChange, OverrideRequest, PauseRequest, Preview,
 };
 use downbeat_client::types::{QueuedBecause, RunsQuery};
-use downbeat_client::{Client, Error, PauseKind, Scope};
+use downbeat_client::{Client, Error, PauseTarget, Scope};
 use downbeat_e2e::*;
 use serde_json::json;
 use support::{Database, SOON, Signer, eventually, finished, with_api, with_api_at, without_worker};
@@ -53,12 +53,12 @@ async fn a_queued_run_reports_a_pause_first_then_its_stored_reason_while_due_lat
     let later = start_later(admin, "echo", json!({ "text": "later" })).await;
     assert_eq!(queued_because(&client, later).await, "scheduled_later");
 
-    admin.pause(PauseKind::Job, "echo", &until_resumed()).await.unwrap();
+    admin.pause(&PauseTarget::Job("echo".into()), &until_resumed()).await.unwrap();
     assert_eq!(queued_because(&client, later).await, "paused", "a pause comes before a stored reason");
-    admin.pause_everything(&until_resumed()).await.unwrap();
-    admin.resume(PauseKind::Job, "echo").await.unwrap();
+    admin.pause(&PauseTarget::All, &until_resumed()).await.unwrap();
+    admin.resume(&PauseTarget::Job("echo".into())).await.unwrap();
     assert_eq!(queued_because(&client, later).await, "paused", "a pause of everything holds it too");
-    admin.resume_everything().await.unwrap();
+    admin.resume(&PauseTarget::All).await.unwrap();
     assert_eq!(queued_because(&client, later).await, "scheduled_later");
 
     let now = client.start("echo", &Text { text: "now".into() }).send().await.unwrap();
@@ -97,7 +97,7 @@ async fn a_run_waiting_for_its_turn_says_so_before_its_stored_reason_and_after_a
     let waiting = start_later(admin, "single", json!({ "seconds": 1 })).await;
     assert_eq!(queued_because(&client, waiting).await, "waiting_turn");
 
-    admin.pause(PauseKind::Job, "single", &until_resumed()).await.unwrap();
+    admin.pause(&PauseTarget::Job("single".into()), &until_resumed()).await.unwrap();
     assert_eq!(queued_because(&client, waiting).await, "paused");
 }
 
@@ -223,25 +223,22 @@ async fn every_preview_changes_nothing() {
     post("/v1/jobs/echo/runs".into(), Some(json!({ "input": { "text": "held" } }))).await;
     post(format!("/v1/runs/{queued}/cancel"), None).await;
     post(format!("/v1/runs/{failed}/retry"), None).await;
-    post(format!("/v1/runs/{failed}/restart"), None).await;
     post(format!("/v1/runs/{failed}/mark-succeeded"), Some(json!({ "output": null, "note": "fixed" }))).await;
     post(format!("/v1/runs/{queued}/check-now"), None).await;
     post(format!("/v1/chains/{chain}/cancel"), None).await;
-    let pause = Some(json!({ "note": "testing", "until_resumed": true }));
-    post("/v1/jobs/shout/pause".into(), pause.clone()).await;
-    post("/v1/jobs/echo/resume".into(), None).await;
-    post("/v1/queues/default/pause".into(), pause.clone()).await;
-    post("/v1/queues/default/resume".into(), None).await;
-    post("/v1/schedules/report/pause".into(), pause.clone()).await;
-    post("/v1/schedules/report/resume".into(), None).await;
-    post("/v1/pause".into(), pause.clone()).await;
-    post("/v1/resume".into(), None).await;
     post("/v1/overrides".into(), Some(serde_json::to_value(off(day.succ_opt().unwrap())).unwrap())).await;
     let backfill = BackfillRequest::new("dated", day + chrono::TimeDelta::days(7), day + chrono::TimeDelta::days(8));
     post("/v1/backfills".into(), Some(serde_json::to_value(&backfill).unwrap())).await;
     post(format!("/v1/backfills/{backfill_id}/cancel"), None).await;
     let removal = signer.send("DELETE", &format!("/v1/overrides/{override_id}?preview=true"), b"").await;
     previews.push((format!("DELETE /v1/overrides/{override_id}"), removal));
+    let pause = serde_json::to_vec(&json!({ "note": "testing", "until_resumed": true })).unwrap();
+    for path in ["/v1/pauses/job/shout", "/v1/pauses/queue/default", "/v1/pauses/schedule/report", "/v1/pauses/all"] {
+        previews.push((format!("PUT {path}"), signer.send("PUT", &format!("{path}?preview=true"), &pause).await));
+    }
+    for path in ["/v1/pauses/job/echo", "/v1/pauses/queue/default", "/v1/pauses/schedule/report", "/v1/pauses/all"] {
+        previews.push((format!("DELETE {path}"), signer.send("DELETE", &format!("{path}?preview=true"), b"").await));
+    }
 
     for (path, answer) in previews {
         assert_eq!(answer.status(), 200, "{path}");
@@ -286,10 +283,6 @@ async fn audits_every_change(database: &Database, client: &Client, actor: &str) 
     let retried = client.retry(failed.run_id()).await.unwrap();
     audited("retry").await;
     finished(&database.pool, retried, SOON).await;
-    let restarted = client.restart(failed.run_id()).await.unwrap();
-    // A restart is recorded as the start it makes.
-    audited("start").await;
-    finished(&database.pool, restarted, SOON).await;
     let note = MarkSucceededRequest::new("fixed by hand");
     client.mark_succeeded(failed.run_id(), &note).await.unwrap();
     audited("mark_succeeded").await;
@@ -321,13 +314,13 @@ async fn audits_every_change(database: &Database, client: &Client, actor: &str) 
     client.cancel_chain(chain).await.unwrap();
     audited("cancel_chain").await;
 
-    client.pause(PauseKind::Job, "shout", &until_resumed()).await.unwrap();
+    client.pause(&PauseTarget::Job("shout".into()), &until_resumed()).await.unwrap();
     audited("pause_job").await;
-    client.resume(PauseKind::Job, "shout").await.unwrap();
+    client.resume(&PauseTarget::Job("shout".into())).await.unwrap();
     audited("resume_job").await;
-    client.pause_everything(&until_resumed()).await.unwrap();
+    client.pause(&PauseTarget::All, &until_resumed()).await.unwrap();
     audited("pause_all").await;
-    client.resume_everything().await.unwrap();
+    client.resume(&PauseTarget::All).await.unwrap();
     audited("resume_all").await;
 
     let request =

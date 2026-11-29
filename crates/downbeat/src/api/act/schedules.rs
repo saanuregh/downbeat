@@ -2,14 +2,12 @@
 
 use super::pauses::known_schedule;
 use super::{Acted, PreviewQuery, done, job, preview};
-use std::fmt::Write as _;
 
 use axum::Json;
 use axum::extract::{Extension, Path, Query, State as Extract};
 use axum::response::IntoResponse;
-use chrono::Utc;
 use downbeat_api::Scope;
-use downbeat_api::types::{BackfillRequest, Done, OverrideChange, OverrideRequest};
+use downbeat_api::types::{BackfillRequest, Done, OverrideRequest};
 use downbeat_api::with_defaults;
 use serde_json::json;
 use uuid::Uuid;
@@ -17,13 +15,13 @@ use uuid::Uuid;
 use crate::api::State;
 use crate::api::auth::Caller;
 use crate::api::error::Failure;
-use crate::schedule::Times;
+use crate::schedule::DayPlan;
 use crate::scheduler::plan;
 use crate::store::audit;
 use crate::store::cancel::{self};
 use crate::store::ending::lock_chain;
 
-/// `POST /overrides`: other times, another window, or nothing, for one date of some schedules.
+/// `POST /overrides`: turn one date of some schedules off.
 pub(crate) async fn add_override(
     Extract(state): Extract<State>,
     Extension(caller): Extension<Caller>,
@@ -37,43 +35,16 @@ pub(crate) async fn add_override(
     if request.schedules.is_empty() {
         return Err(Failure::bad_request("name at least one schedule"));
     }
-    let times = plan::parse_times(&request.times).map_err(Failure::bad_request)?;
     let mut effects = Vec::new();
     for name in &request.schedules {
         known_schedule(&state, &caller, name)?;
         let schedule = &state.registry.schedules[name];
-        match (request.change, &schedule.times) {
-            (OverrideChange::Times, Times::DailyAt(_)) if !times.is_empty() => {}
-            (OverrideChange::Window, Times::Every { window: Some(_), .. }) if times.len() == 2 => {}
-            (OverrideChange::Times, _) => {
-                return Err(Failure::bad_request(format!(
-                    "{name}: other times are for a daily_at schedule, and need at least one time"
-                )));
-            }
-            (OverrideChange::Window, _) => {
-                return Err(Failure::bad_request(format!(
-                    "{name}: another window is for an every(…).between(…) schedule, and needs a start and an end"
-                )));
-            }
-            _ => {}
-        }
         let overrides = plan::overrides_for(&state.pool, name).await?;
         let (before, _) =
             plan::plan_for(&state.registry, schedule, &overrides, request.date).await.map_err(Failure::bad_request)?;
         let before = schedule.occurrences_on(request.date, &before);
-        let after_plan = match request.change {
-            OverrideChange::Window => crate::schedule::DayPlan::Window(times[0], times[1]),
-            OverrideChange::Times => crate::schedule::DayPlan::Times(times.clone()),
-            _ => crate::schedule::DayPlan::Off(request.note.clone()),
-        };
-        let after = schedule.occurrences_on(request.date, &after_plan);
-        let past = after.iter().filter(|occurrence| occurrence.at <= Utc::now()).count();
-        let mut effect =
-            format!("{name} on {}: {} occurrence(s) instead of {}.", request.date, after.len(), before.len());
-        if past > 0 {
-            let _ = write!(effect, " {past} of the new times have already passed and will not run.");
-        }
-        effects.push(effect);
+        let after = schedule.occurrences_on(request.date, &DayPlan::Off(request.note.clone()));
+        effects.push(format!("{name} on {}: {} occurrence(s) instead of {}.", request.date, after.len(), before.len()));
     }
     if query.preview {
         return preview(effects, Vec::new());
@@ -83,15 +54,14 @@ pub(crate) async fn add_override(
     let mut ids = Vec::new();
     for name in &request.schedules {
         let id: i64 = sqlx::query_scalar(
-            "INSERT INTO downbeat.schedule_override (schedule, on_date, change, times, note, created_by) VALUES ($1, $2, $3, $4, $5, $6)
-             ON CONFLICT (schedule, on_date) DO UPDATE SET change = EXCLUDED.change, times = EXCLUDED.times, note = EXCLUDED.note,
+            "INSERT INTO downbeat.schedule_override (schedule, on_date, change, note, created_by) VALUES ($1, $2, $3, $4, $5)
+             ON CONFLICT (schedule, on_date) DO UPDATE SET change = EXCLUDED.change, note = EXCLUDED.note,
                     created_by = EXCLUDED.created_by, created_at = now()
              RETURNING override_id",
         )
         .bind(name)
         .bind(request.date)
         .bind(request.change.as_str())
-        .bind(&times)
         .bind(&request.note)
         .bind(&by)
         .fetch_one(&mut *transaction)
@@ -109,7 +79,7 @@ pub(crate) async fn add_override(
             None,
             None,
             Some(name),
-            json!({ "date": request.date, "change": request.change, "times": request.times, "note": request.note }),
+            json!({ "date": request.date, "change": request.change, "note": request.note }),
         )
         .await?;
     }

@@ -43,6 +43,8 @@ export function RunScreen({ params }: { params: Record<string, string> }) {
     view.status === "queued" &&
     (view.queued_because === "not_ready" ||
       view.queued_because === "need_not_met");
+  // A linked run that ended before it was prepared has no input to start again with.
+  const unprepared = view.input === null && view.started_by === "link";
   const runPath = (action: string) =>
     api(`/runs/${encodeURIComponent(view.run_id)}/${action}`);
   const because =
@@ -107,13 +109,14 @@ export function RunScreen({ params }: { params: Record<string, string> }) {
                 onDone={run.reload}
               />
             )}
-            {can("operate") && !unfinished && (
+            {can("operate") && !unfinished && !unprepared && (
               <ActionButton
                 label="Restart from here"
                 spec={{
                   title: `Restart a new chain from ${view.job}`,
                   confirm: "Restart",
-                  path: runPath("restart"),
+                  path: api(`/jobs/${encodeURIComponent(view.job)}/runs`),
+                  body: { input: view.input, even_if_queued: true },
                 }}
                 onDone={run.reload}
               />
@@ -153,7 +156,7 @@ export function RunScreen({ params }: { params: Record<string, string> }) {
         </Fact>
         <Fact label="Attempt">{`${view.attempt} of ${view.attempts}`}</Fact>
         <Fact label="Calls">
-          {`${view.calls}${view.lost_count ? `, ${view.lost_count} lost` : ""}${view.interruptions ? `, ${view.interruptions} interrupted` : ""}`}
+          {`${view.calls}${view.interruptions ? `, ${view.interruptions} interrupted` : ""}`}
         </Fact>
         <Fact label="Started by">{formatStartedBy(view)}</Fact>
         {view.marked_by && (

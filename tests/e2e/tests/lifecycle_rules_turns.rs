@@ -130,7 +130,7 @@ async fn a_run_keeps_its_turn_when_its_worker_is_lost() {
 
     let first = finished(&database.pool, first, LONG).await;
     let second = finished(&database.pool, second, LONG).await;
-    assert_eq!(first.lost_count, 1, "{}", first.reason);
+    assert_eq!(first.failures, 1, "the lost call is a failed attempt: {}", first.reason);
     assert_eq!((first.status.as_str(), second.status.as_str()), ("succeeded", "succeeded"));
     ran_after(&database.pool, &first, &second).await;
 }

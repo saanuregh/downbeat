@@ -5,26 +5,37 @@ use crate::support;
 
 use std::time::Duration;
 
-use chrono::{NaiveDate, TimeDelta, Utc};
+use chrono::{DateTime, Datelike, NaiveDate, Utc};
 use downbeat_client::Scope;
-use downbeat_client::types::{BackfillRequest, CalendarSource, OverrideChange, OverrideRequest, PageRequest};
+use downbeat_client::types::{
+    BackfillRequest, CalendarDay, CalendarSource, OverrideChange, OverrideRequest, PageRequest,
+};
 use support::{Database, SOON, eventually, with_api_in};
 
-fn request(schedule: &str, date: NaiveDate, change: OverrideChange, times: &[&str]) -> OverrideRequest {
-    OverrideRequest::new([schedule], date, change, "a test").times(times.iter().copied())
+fn request(schedule: &str, date: NaiveDate, note: &str) -> OverrideRequest {
+    OverrideRequest::new([schedule], date, OverrideChange::Off, note)
 }
 
 fn date(text: &str) -> NaiveDate {
     NaiveDate::parse_from_str(text, "%Y-%m-%d").unwrap()
 }
 
+/// The first 31st whose 09:00, the first time of `replaced_window`, is still to come.
+fn next_31st_after(after: DateTime<Utc>) -> NaiveDate {
+    after
+        .date_naive()
+        .iter_days()
+        .find(|day| day.day() == 31 && day.and_hms_opt(9, 0, 0).unwrap().and_utc() > after)
+        .unwrap()
+}
+
 // Rule 4.
 #[tokio::test]
-async fn a_window_override_replaces_the_window() {
+async fn an_off_override_lists_the_date_as_a_day_off() {
     let database = Database::fresh().await;
     let (_app, client, _) = with_api_in(&database, "rules").await;
     let day = date("2030-01-31");
-    let times = |calendar: &downbeat_client::types::CalendarDay| -> Vec<(String, CalendarSource)> {
+    let times = |calendar: &CalendarDay| -> Vec<(String, CalendarSource)> {
         calendar
             .entries
             .iter()
@@ -36,28 +47,23 @@ async fn a_window_override_replaces_the_window() {
     let normal_source = |time: &str| (time.to_owned(), CalendarSource::Normal);
     assert_eq!(times(&normal), [normal_source("09:00"), normal_source("09:30"), normal_source("10:00")]);
 
-    client.add_override(&request("replaced_window", day, OverrideChange::Window, &["13:00", "13:40"])).await.unwrap();
-    let replaced = client.calendar(day).await.unwrap();
-    let override_source = |time: &str| (time.to_owned(), CalendarSource::Override);
-    assert_eq!(times(&replaced), [override_source("13:00"), override_source("13:30")]);
+    client.add_override(&request("replaced_window", day, "exchange holiday")).await.unwrap();
+    let off = client.calendar(day).await.unwrap();
+    assert!(times(&off).is_empty(), "{:?}", off.entries);
+    let reasons: Vec<_> =
+        off.days_off.iter().filter(|row| row.schedule == "replaced_window").map(|row| row.reason.as_str()).collect();
+    assert_eq!(reasons, ["exchange holiday (dated override)"]);
 }
 
 // Rule 16.
 #[tokio::test]
-async fn an_override_is_refused_when_its_change_does_not_fit_the_schedule() {
+async fn an_override_is_refused_without_a_note_or_a_schedule() {
     let database = Database::fresh().await;
     let (_app, client, _) = with_api_in(&database, "rules").await;
     let admin = &client;
     let day = date("2030-01-07");
-    let refused = [
-        request("never_fires", day, OverrideChange::Times, &[]),
-        request("all_day_every", day, OverrideChange::Times, &["10:00"]),
-        request("missed_window", day, OverrideChange::Window, &["10:00"]),
-        request("missed_window", day, OverrideChange::Window, &["10:00", "11:00", "12:00"]),
-        request("never_fires", day, OverrideChange::Window, &["10:00", "11:00"]),
-        request("all_day_every", day, OverrideChange::Window, &["10:00", "11:00"]),
-        OverrideRequest::new(["never_fires"], day, OverrideChange::Off, " "),
-    ];
+    let refused =
+        [request("never_fires", day, " "), OverrideRequest::new([] as [&str; 0], day, OverrideChange::Off, "n")];
     for refused in &refused {
         assert!(admin.add_override(refused).await.is_err(), "{refused:?}");
     }
@@ -65,8 +71,7 @@ async fn an_override_is_refused_when_its_change_does_not_fit_the_schedule() {
         sqlx::query_scalar("SELECT count(*) FROM downbeat.schedule_override").fetch_one(&database.pool).await.unwrap();
     assert_eq!(saved, 0);
 
-    admin.add_override(&request("never_fires", day, OverrideChange::Times, &["10:00", "11:00"])).await.unwrap();
-    admin.add_override(&request("missed_window", day, OverrideChange::Window, &["10:00", "11:00"])).await.unwrap();
+    admin.add_override(&request("never_fires", day, "a test")).await.unwrap();
 }
 
 // Rule 16.
@@ -76,32 +81,35 @@ async fn a_second_override_for_the_same_schedule_and_date_replaces_the_first() {
     let (_app, client, _) = with_api_in(&database, "rules").await;
     let admin = &client;
     let day = date("2030-01-07");
-    admin.add_override(&request("never_fires", day, OverrideChange::Off, &[])).await.unwrap();
-    admin.add_override(&request("never_fires", day, OverrideChange::Times, &["10:15"])).await.unwrap();
+    admin.add_override(&request("never_fires", day, "first")).await.unwrap();
+    admin.add_override(&request("never_fires", day, "second")).await.unwrap();
 
     let overrides = admin.overrides(None, &PageRequest::new()).await.unwrap().items;
     let saved: Vec<_> = overrides.iter().filter(|row| row.schedule == "never_fires").collect();
     assert_eq!(saved.len(), 1, "{overrides:?}");
-    assert_eq!(saved[0].change, "times");
+    assert_eq!((saved[0].change.as_str(), saved[0].note.as_str()), ("off", "second"));
     assert_eq!(saved[0].date, day);
 }
 
-// Rule 17. The running scheduler fires the schedule as soon as it is due, so the test sees the
-// next time it worked out, not the moment it became due.
+// Rule 17. Each change puts the next time a day away first, so the test sees it worked out again.
 #[tokio::test]
 async fn saving_or_removing_an_override_works_out_the_next_time_at_once() {
     let database = Database::fresh().await;
     let (_app, client, _) = with_api_in(&database, "rules").await;
     let pool = &database.pool;
-    eventually(
-        pool,
-        "SELECT EXISTS (SELECT 1 FROM downbeat.schedule_state WHERE schedule = 'missed_window' AND next_due_at IS NULL)",
-        SOON,
-    )
-    .await;
+    let next_due_is = |at: DateTime<Utc>| {
+        format!(
+            "SELECT EXISTS (SELECT 1 FROM downbeat.schedule_state
+                             WHERE schedule = 'replaced_window' AND next_due_at = '{}'::timestamptz)",
+            at.to_rfc3339()
+        )
+    };
+    let first = next_31st_after(Utc::now());
+    let first_time = first.and_hms_opt(9, 0, 0).unwrap().and_utc();
+    eventually(pool, &next_due_is(first_time), SOON).await;
     let put_off = || async {
         sqlx::query(
-            "UPDATE downbeat.schedule_state SET next_due_at = now() + interval '1 day' WHERE schedule = 'missed_window'",
+            "UPDATE downbeat.schedule_state SET next_due_at = now() + interval '1 day' WHERE schedule = 'replaced_window'",
         )
         .execute(pool)
         .await
@@ -109,31 +117,14 @@ async fn saving_or_removing_an_override_works_out_the_next_time_at_once() {
     };
     put_off().await;
 
-    let tomorrow = Utc::now().date_naive() + TimeDelta::days(1);
-    let saved = client
-        .add_override(&request("missed_window", tomorrow, OverrideChange::Window, &["10:00", "10:30"]))
-        .await
-        .unwrap();
-    let start = tomorrow.and_hms_opt(10, 0, 0).unwrap().and_utc();
-    eventually(
-        pool,
-        &format!(
-            "SELECT next_due_at = '{}'::timestamptz FROM downbeat.schedule_state WHERE schedule = 'missed_window'",
-            start.to_rfc3339()
-        ),
-        Duration::from_secs(5),
-    )
-    .await;
+    let saved = client.add_override(&request("replaced_window", first, "a test")).await.unwrap();
+    let second_time = next_31st_after(first_time).and_hms_opt(9, 0, 0).unwrap().and_utc();
+    eventually(pool, &next_due_is(second_time), Duration::from_secs(5)).await;
 
     put_off().await;
     assert_eq!(saved.len(), 1, "{saved:?}");
     client.remove_override(saved[0]).await.unwrap();
-    eventually(
-        pool,
-        "SELECT next_due_at IS NULL FROM downbeat.schedule_state WHERE schedule = 'missed_window'",
-        Duration::from_secs(5),
-    )
-    .await;
+    eventually(pool, &next_due_is(first_time), Duration::from_secs(5)).await;
 }
 
 // Rule 19, and its counterpart when the backfill continues on failure.
@@ -194,7 +185,7 @@ async fn overrides_of_unknown_schedules_do_not_crowd_out_the_list() {
     .execute(&database.pool)
     .await
     .unwrap();
-    admin.add_override(&request("never_fires", date("2030-01-07"), OverrideChange::Off, &[])).await.unwrap();
+    admin.add_override(&request("never_fires", date("2030-01-07"), "a test")).await.unwrap();
 
     let overrides = admin.overrides(None, &PageRequest::new()).await.unwrap().items;
     let schedules: Vec<&str> = overrides.iter().map(|row| row.schedule.as_str()).collect();

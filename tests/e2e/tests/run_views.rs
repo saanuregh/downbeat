@@ -185,7 +185,7 @@ fn expected() -> Vec<Said> {
             "queued",
             Some("waiting_turn"),
             "Queued: waiting for run 00001009; this job runs one at a time.",
-            (1, 1, 0),
+            (1, 2, 0),
             None,
             "failures",
             plain,
@@ -205,7 +205,7 @@ fn expected() -> Vec<Said> {
             "queued",
             Some("waiting_turn"),
             "Queued: waiting for run 0000100b, which is doing the same work.",
-            (1, 1, 0),
+            (1, 3, 0),
             None,
             "failures",
             plain,
@@ -218,13 +218,13 @@ fn expected() -> Vec<Said> {
             "running",
             None,
             "Running on w1 for {elapsed}.",
-            (1, 1, 1),
+            (1, 2, 1),
             None,
             "failures",
             (true, true, Some("half")),
         ),
         expect(10, "running", None, "Claimed by w1; preparing.", (1, 1, 1), None, "failures", plain),
-        expect(11, "queued", Some("no_free_worker"), busy, (1, 1, 1), None, "failures", plain),
+        expect(11, "queued", Some("no_free_worker"), busy, (1, 3, 1), None, "failures", plain),
         expect(
             12,
             "queued",
@@ -262,7 +262,13 @@ async fn a_list_says_why_each_unfinished_run_waits_and_agrees_with_the_single_ru
     assert_eq!(counts("quick"), [("paused".to_owned(), 1)].into());
     assert_eq!(counts("nobody_serves"), [("no_free_worker".to_owned(), 1)].into());
 
-    client.pause_everything(&downbeat_client::types::PauseRequest::new("all stop").until_resumed()).await.unwrap();
+    client
+        .pause(
+            &downbeat_client::PauseTarget::All,
+            &downbeat_client::types::PauseRequest::new("all stop").until_resumed(),
+        )
+        .await
+        .unwrap();
     let everything = "Held: paused by local until resumed (all stop).";
     for view in listed(&client).await {
         if view.status == downbeat_client::types::RunStatus::Queued {

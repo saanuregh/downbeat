@@ -31,23 +31,6 @@ async fn a_start_preview_refuses_an_input_that_does_not_decode() {
 }
 
 #[tokio::test]
-async fn a_restart_preview_refuses_a_run_whose_stored_input_no_longer_decodes() {
-    let database = Database::fresh().await;
-    let (_app, _client, listen) = with_api_at(&database).await;
-    let signer = Signer::local(&format!("http://{listen}"));
-    let run = started(&signer, "echo", "stored").await;
-    finished(&database.pool, run, SOON).await;
-    sqlx::query("UPDATE downbeat.run_history SET input = '{\"text\": 5}' WHERE run_id = $1")
-        .bind(run)
-        .execute(&database.pool)
-        .await
-        .unwrap();
-
-    let answers = both_answers(&signer, &format!("/v1/runs/{run}/restart"), &json!({})).await;
-    assert_eq!(answers, (422, 422), "(preview, real request)");
-}
-
-#[tokio::test]
 async fn a_mark_as_succeeded_preview_refuses_an_output_that_does_not_fit() {
     let database = Database::fresh().await;
     let (_app, _client, listen) = with_api_at(&database).await;

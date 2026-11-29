@@ -92,8 +92,6 @@ words! {
         Normal => "normal",
         /// A day rule moved them.
         Rule => "rule",
-        /// A dated override.
-        Override => "override",
     }
 }
 
@@ -135,7 +133,6 @@ words! {
         OutputTooLarge => "output_too_large",
         NeedNotMet => "need_not_met",
         GaveUp => "gave_up",
-        WorkerLost => "worker_lost",
         JobNotRegistered => "job_not_registered",
     }
 }

@@ -8,7 +8,7 @@ do about it. Every action here is available on the console's screens and in the
 
 Every run, and every gap where a run might have been, has a `reason`: one plain sentence that
 says what is happening or what happened, and why. Lists return it, not only the detail view, and
-`on_finish` receives it. Start there.
+`on_event` receives it. Start there.
 
 A run's `status` is one of:
 
@@ -26,7 +26,7 @@ A run's `status` is one of:
 
 | Value | Meaning | What to do |
 | --- | --- | --- |
-| `no_free_worker` | Due, and waiting for a slot. The reason says whether every slot on the queue is busy or no running worker serves the queue. Also used for a run that was just released by a shutdown or taken back from a lost worker. | Add slots or workers for the queue, or check that a worker serving it is running. |
+| `no_free_worker` | Due, and waiting for a slot. The reason says whether every slot on the queue is busy or no running worker serves the queue. Also used for a run that was just released by a shutdown, or taken back from a worker lost before the function started. | Add slots or workers for the queue, or check that a worker serving it is running. |
 | `waiting_turn` | Another run holds its turn: the same work, or the whole job with `one_at_a_time`, or the same value with `one_per`. The reason names the run it waits for. | Usually nothing. If the holder is stuck, look at it. |
 | `paused` | Its job or its queue is paused, or everything is. The reason says by whom, until when, and why. | Resume when ready. |
 | `need_not_met` | A need written with `.or_wait()` is not met yet. Checked again every `recheck_every`. | Look at the needed job. "Check now" re-checks at once. |
@@ -53,7 +53,7 @@ were stored when the run was queued, and apply while its next check time is in t
 | --- | --- | --- |
 | `error` | The function returned an error. `error_chain` has the message. Also a command's program that could not be started; the reason says why. | While attempts remain (`Error` is in `retry_on` by default) |
 | `panic` | The function panicked. | Never |
-| `crash` | The child process died without the worker killing it: an abort, a signal, the kernel's out-of-memory killer. Also a crash while the run was being prepared. | Only with `retry_on = [Crash, …]` |
+| `crash` | The child process died without the worker killing it: an abort, a signal, the kernel's out-of-memory killer. Also a crash while the run was being prepared, and a worker that stopped renewing its lease while the function ran (the reason names the lost worker). | Only with `retry_on = [Crash, …]` |
 | `out_of_memory` | The worker killed the process above `max_memory`. | Only with `Memory` in `retry_on` |
 | `timeout` | The function ran past its timeout. Also when preparing the run took longer than the timeout. | Only with `Timeout` in `retry_on` |
 | `exit_code` | A command's program exited with a status other than 0 or 75. `stderr_tail` has the end of its standard error. | Like `error` |
@@ -62,23 +62,25 @@ were stored when the run was queued, and apply while its next check time is in t
 | `output_too_large` | The output was over 64 KiB. | Never |
 | `need_not_met` | A need written with `.or_fail()` was not met. | Never |
 | `gave_up` | Still queued `give_up_after` after it was created. The reason ends with the last reason it was queued for. | Never |
-| `worker_lost` | The worker died while the function ran, for the second time. | Never |
 | `job_not_registered` | No running worker has had this job in its build for an hour. Usually a job that was removed or renamed. | Never |
 
-"Attempt 2 of 3" always counts failed calls. A wait, a lost worker or an interrupted deploy is
-not an attempt. A run also reports how many times its function was called in all (`calls`), how
-often a worker was lost (`lost_count`) and how often a shutdown interrupted it
-(`interruptions`), and its detail view lists the last ten calls with the worker and build that
-made each.
+"Attempt 2 of 3" always counts failed calls, a lost worker's call among them. A wait or an
+interrupted deploy is not an attempt. A run also reports how many times its function was called in
+all (`calls`) and how often a shutdown interrupted it (`interruptions`), and its detail view lists
+the last ten calls with the worker and build that made each; a lost worker's call ends
+`worker lost`.
 
 ## Pausing
 
+Every pause is `PUT /v1/pauses/{kind}/{name}` with a `PauseRequest`, and `DELETE` on the same
+path resumes it; `GET /v1/pauses` lists the active ones.
+
 | Pause | Holds | Needs |
 | --- | --- | --- |
-| A schedule | The schedule creates no runs. Its position still moves forward, so resuming releases no backlog. The job can still be started by hand. | `administer` on the schedule's job |
-| A job | No worker claims any run of the job, however it was started. New runs are still created and wait, and same-work requests join them. | `administer` on the job |
-| A queue | No worker claims any run on the queue. | `administer`, with a token covering every job |
-| Everything (`POST /v1/pause`, "Pause everything" on the Queues screen) | No worker claims any run of any job, for an outage or maintenance. Schedules still create runs, which wait. | `administer`, with a token covering every job |
+| A schedule (`/v1/pauses/schedule/{name}`) | The schedule creates no runs. Its position still moves forward, so resuming releases no backlog. The job can still be started by hand. | `administer` on the schedule's job |
+| A job (`/v1/pauses/job/{name}`) | No worker claims any run of the job, however it was started. New runs are still created and wait, and same-work requests join them. | `administer` on the job |
+| A queue (`/v1/pauses/queue/{name}`) | No worker claims any run on the queue. | `administer`, with a token covering every job |
+| Everything (`/v1/pauses/all`, "Pause everything" on the Queues screen) | No worker claims any run of any job, for an outage or maintenance. Schedules still create runs, which wait. | `administer`, with a token covering every job |
 
 - A pause needs a note, and either an end time (`until`) or an explicit `until_resumed: true`.
   An end in the past is refused.
@@ -90,11 +92,10 @@ made each.
 
 ## Dated overrides
 
-Turn a day off, or give it other times or another window, for one or more schedules. See
+Turn a day off for one or more schedules. See
 [schedules](04-schedules.md#a-dated-override-at-runtime). Add them on the Calendar screen or with
 `POST /v1/overrides`, always after looking at the preview: it says how many occurrences the day
-will have instead, and how many of the new times have already passed and will not run. An
-override for the same schedule and date replaces the earlier one.
+loses. An override for the same schedule and date replaces the earlier one.
 
 ## Backfills
 
@@ -113,35 +114,33 @@ A backfill runs a scheduled job for each date in a range, as if its schedule had
   reached. Cancelling it cancels the date that is running.
 - With several schedules, name the one to take the input from; the default is the job's first.
 
-## Retry, restart, or mark as succeeded
+## Retry, start again, or mark as succeeded
 
 | Action | What it does | Use it when |
 | --- | --- | --- |
 | **Retry this step** (`/retry`) | A new run of the same job with the same input, in the **same** chain. When it ends, children that have not run yet in this chain start, so the pipeline continues from where it broke. Children that already ran are left alone. Refused in a cancelled chain. | A step failed for a passing reason. |
-| **Restart from here** (`/restart`) | A new chain from this job with the same input, so it and everything after it run again. | You fixed something upstream and want everything downstream recomputed. |
+| **Restart from here** (a start of the job with the run's `input` and `even_if_queued: true`) | A new chain from this job with the same input, so it and everything after it run again. The console's button sends this start; it is not offered for a linked run that ended before it was prepared, which has no input. | You fixed something upstream and want everything downstream recomputed. |
 | **Mark as succeeded** (`/mark-succeeded`) | Records a failed run as succeeded, with an output you supply (checked against the job's output type) and a required note. Its children start. The run says for ever who recorded the outcome. Needs `administer`. | You fixed the data by hand. |
 | **Check now** (`/check-now`) | Makes a run that is `not_ready`, `need_not_met` or `backing_off` due at once. | You know what it waits for is there. |
 | **Cancel a run** | A waiting run ends at once as `cancelled`. A running one is asked to stop at its next heartbeat (15 seconds by default) and killed after the grace period. Its `.after` children do not run. | |
 | **Cancel a chain** | Everything queued or running in the chain is cancelled, and nothing more is created in it, not even `.after_any` children. | |
 
-Retry and restart need a finished run (restart also accepts an unfinished one whose input is
-known). Neither applies `if_changed`, because a person asked for the work.
+Retry needs a finished run. Neither a retry nor an `even_if_queued` start applies `if_changed`,
+because a person asked for the work.
 
 ## Being told what happened
 
-downbeat raises no alerts and exports no metrics itself. Two callbacks on the definition let your
+downbeat raises no alerts and exports no metrics itself. One callback on the definition lets your
 product do that its own way:
 
 ```rust
-definition.on_finish(|run: FinishedRun| async move {
-    if run.status == RunStatus::Failed {
-        alerts::page(&run.job, &run.reason, run.run_id).await?;
-    }
-    Ok::<_, anyhow::Error>(())
-});
-
 definition.on_event(|delivery: EventDelivery| async move {
-    metrics::record(&delivery.event);
+    match &delivery.event {
+        Event::Finished(run) if run.status == RunStatus::Failed => {
+            alerts::page(&run.job, &run.reason, run.run_id).await?;
+        }
+        event => metrics::record(event),
+    }
     Ok::<_, anyhow::Error>(())
 });
 
@@ -149,16 +148,16 @@ definition.log_link("https://logs.example.com/search?run={run_id}");
 definition.redact(|stderr| stderr.replace(&secret_prefix(), "***"));
 ```
 
-- `on_finish` is called for every finished run, except `joined` rows. A run marked as succeeded
-  is delivered again. `FinishedRun` carries the run id, job, chain, status, `skipped_because`,
+- `on_event` is called with `Event::Finished` for every finished run, except `joined` rows. A run
+  marked as succeeded is delivered again. `FinishedRun` carries the run id, job, chain, status, `skipped_because`,
   `failed_because`, reason, who started it, the failure count, the output, the finish time and
   the log link. The status, reasons and starter are enums (`RunStatus`, `SkippedBecause`,
   `FailedBecause`, `StartedBy`), with an `Unknown` variant for a word a newer engine adds.
-- `on_event` is called for each `Event`:
+- It is also called for each of these events:
 
   | Event | When |
   | --- | --- |
-  | `WorkerLost` | A worker stopped renewing while a run's function executed; the run went back to the queue. |
+  | `WorkerLost` | A worker stopped renewing while a run's function executed; the run got another attempt or failed as `crash`. |
   | `RunInterrupted` | A run has been interrupted by shutdowns three or more times. |
   | `RunSlow` | A running function has gone past 1.5 times the 90th percentile of the job's last 20 successful durations (once at least five exist). Once per run. |
   | `JobOverdue` | A job with `expect_success_every` has not succeeded for that long. Once per lapse, and not while the job, its queue or everything is paused. |
@@ -167,11 +166,11 @@ definition.redact(|stderr| stderr.replace(&secret_prefix(), "***"));
   | `DatabaseUnreachable` | A worker could not renew a lease for a whole lease length and stopped its function. Sent once the database is back. |
   | `RequestRefused` | The control API refused a request, for example with 401, 403, 413 or 429. |
 
-- Both are delivered by the scheduler role, from the database, **at least once**. A callback
+- Every delivery comes from the scheduler role, from the database, **at least once**. A callback
   that fails (returns an error) is called again five minutes later; after a day of failures the
-  delivery is dropped with a log line. Use `FinishedRun.run_id` or `EventDelivery.id` as a
+  delivery is dropped with a log line. Use `EventDelivery.id` (the run id for a finished run) as a
   de-duplication key in anything that pages someone.
-- If the definition sets no `on_finish` (or `on_event`), pending deliveries are discarded.
+- If the definition sets no `on_event`, pending deliveries are discarded.
 - `log_link` adds a link to your log system to every run the API returns and every `FinishedRun`.
   Every log line a function writes through `tracing` carries its `run_id`.
 - `redact` runs over a failed command's standard error before its tail is stored.
@@ -180,15 +179,16 @@ definition.redact(|stderr| stderr.replace(&secret_prefix(), "***"));
 
 `GET /v1/report?days=7` (`Client::report(7)`, or the console's Report screen) shows each job's
 last days in the definition's zone: runs and failures per day, the failure rate, the typical,
-90th-percentile and longest time, and yesterday's failed runs. Runs that pruning has removed
-still count, so a `frequent` job's failure rate stays right. Use it for a morning check; use the
+90th-percentile and longest time, and yesterday's failed runs. It covers only the runs the history
+still holds, so each job's `keep_runs_at_most` and `keep_runs_for` limit how far back its counts
+reach: a `frequent` job that keeps few runs shows only those. Use it for a morning check; use the
 callbacks above for anything that must wake someone.
 
 ## What to alert on
 
 | Signal | Source | Suggested action |
 | --- | --- | --- |
-| A run failed | `on_finish` with `status == RunStatus::Failed` | Page for important jobs; read the reason. |
+| A run failed | `on_event` `Finished` with `status == RunStatus::Failed` | Page for important jobs; read the reason. |
 | A job is overdue | `on_event` `JobOverdue` | Set `expect_success_every` on every job whose absence matters. This catches schedules that stopped, schedule pauses left on, and chains that skip. |
 | Occurrences dropped | `on_event` `OccurrencesDropped` | No scheduler was running; check scheduler deployments. |
 | A schedule cannot fire | `on_event` `ScheduleFailed` | A bug in the schedule's input or day rule. |
@@ -198,4 +198,4 @@ callbacks above for anything that must wake someone.
 | A run keeps being interrupted | `on_event` `RunInterrupted` | Add checkpoints, or deploy that worker less often. |
 | Bursts of refused requests | `on_event` `RequestRefused` | A misconfigured caller, a wrong clock, or someone probing. |
 | Runs waiting with `no_free_worker` for long | `GET /v1/queues` (`longest_wait_seconds`) | Add capacity. |
-| `job_not_registered` failures | `on_finish` | A job was removed while runs of it waited. |
+| `job_not_registered` failures | `on_event` `Finished` | A job was removed while runs of it waited. |

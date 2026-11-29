@@ -37,12 +37,12 @@ major version ([decision 72](docs/decisions.md#72-the-public-api-can-grow-after-
   ([decision 74](docs/decisions.md#74-the-client-is-one-type-with-a-method-for-every-endpoint)):
   `ActingClient` and `as_caller()` are gone, `acting_for` returns a `Client`, and the generic
   `get`, `post` and `delete` are private. New methods: `pipeline`, `cancel_chain`, `retry`,
-  `restart`, `check_now`, `everything_paused`, `remove_override` and `cancel_backfill`; `cancel`
+  `check_now`, `pauses`, `remove_override` and `cancel_backfill`; `cancel`
   is `cancel_run`. `overrides` and `backfills` take their date or job filter, and `runs` takes a typed `RunsQuery`
   instead of a query string. `Start` owns its
   client, takes every start option, and `send` answers `Started` instead of `StartResponse`; a repeat of its own
   retry, under a key it generated, answers `New`.
-- The client's `retry` and `restart` answer the new run's `Uuid`, `start_backfill` the backfill's
+- The client's `retry` answers the new run's `Uuid`, `start_backfill` the backfill's
   id, and `add_override` every saved override's id, instead of `Done`. A `Done` that leaves out
   what such a method returns is `Error::Incomplete`.
 - `Run::started_jobs()` returns each start as `(job name, StartRequest)`, the request holding the
@@ -61,7 +61,12 @@ major version ([decision 72](docs/decisions.md#72-the-public-api-can-grow-after-
 - Statuses, reason codes, a job's kind, a backfill's state, a call's ending and error codes are
   enums (`RunStatus`, `QueuedBecause`, `SkippedBecause`, `FailedBecause`, `JobKind`,
   `BackfillState`, `CallEnded`, `ErrorCode`) with an `Unknown` variant; the JSON is unchanged.
-  `Error::Api.code` is an `ErrorCode`, and `ActingClient::pause` and `resume` take a `PauseKind`.
+  `Error::Api.code` is an `ErrorCode`, and the client's `pause` and `resume` take a `PauseTarget`
+  ([decision 81](docs/decisions.md#81-one-pause-resource-restart-is-a-start)).
+- `Definition::on_finish` is gone: `on_event` receives a finished run as
+  `Event::Finished(FinishedRun)`, and `EventDelivery.id` is a `String` (the run id for a finished
+  run, the audit id otherwise)
+  ([decision 86](docs/decisions.md#86-one-callback-on_event-receives-finished-runs)).
 - `GET /v1/backfills` and `GET /v1/overrides` return a `Page` with `limit` and `cursor`, and take
   `job` and `date` filters; the console's `GET /api/grants` and `GET /api/people` return a `Page`
   too. The client's `audit`, `backfills` and `overrides` take a `PageRequest`. The Access, Job and
@@ -89,8 +94,9 @@ major version ([decision 72](docs/decisions.md#72-the-public-api-can-grow-after-
 
 ### Pipelines
 
-- Links `.after`, `.after_failure` and `.after_any`, joins over tuples, and `.map` adapters, all
-  checked by the compiler.
+- Links `.after` and `.after_any`, joins over tuples, and `.map` adapters, all checked by the
+  compiler. A child that acts only on a failure matches `Ended::Failed`
+  ([decision 82](docs/decisions.md#82-after_failure-merges-into-after_any-overrides-only-turn-a-date-off)).
 - Chains, with child creation in the same transaction as the parent's ending.
 - Conditions `only_if`, `needs` (`done_for`, `done_within`, `or_wait`, `or_fail`) and
   `if_changed`. A backfill's runs do not meet `done_within`
@@ -102,7 +108,8 @@ major version ([decision 72](docs/decisions.md#72-the-public-api-can-grow-after-
 
 - `daily_at` and `every`, with windows, weekdays, days of the month, zones, environments,
   `expire_after` and names.
-- Day rules (`Day::Normal`, `Off`, `Shifted`) and dated overrides at runtime.
+- Day rules (`Day::Normal`, `Off`, `Shifted`) and dated overrides at runtime, which turn a date
+  off ([decision 82](docs/decisions.md#82-after_failure-merges-into-after_any-overrides-only-turn-a-date-off)).
 - Missed-occurrence handling, clock-change resolution, and predictable behaviour across deploys.
 - Backfills over a date range.
 
@@ -110,12 +117,14 @@ major version ([decision 72](docs/decisions.md#72-the-public-api-can-grow-after-
 
 - Scheduler and worker roles in the product's binary; any number of each, with no leader.
 - Child processes with process groups, a parent-death signal and out-of-memory protection;
-  memory sampling; timeouts; leases, heartbeats and fencing, settable per queue; a reaper for lost
+  memory sampling; timeouts; leases, heartbeats and fencing, with one heartbeat and lease for every queue
+  ([decision 84](docs/decisions.md#84-one-heartbeat-and-lease-for-every-queue-supersedes-33)); a reaper for lost
   workers and expired, given-up and unregistered runs; a child that a function left tasks running
-  in is replaced.
+  in is replaced. A lost worker's call is a `crash` attempt under `retry_on`
+  ([decision 85](docs/decisions.md#85-a-lost-worker-is-a-crash-attempt)).
 - Graceful shutdown that releases runs, with timings checked against `stop_within`.
-- `on_finish` and `on_event` callbacks delivered at least once from the database; `log_link` and
-  `redact`.
+- One `on_event` callback, delivered at least once from the database, for finished runs and
+  other events; `log_link` and `redact`.
 - History pruning by chain, batch after batch within a budget, on a clock of its own beside the
   sweeps; a run a sweep cannot handle is logged and passed over, and each sweep walks its runs
   batch after batch in `run_id` order, so runs that keep failing never hide the rest.
@@ -132,6 +141,10 @@ major version ([decision 72](docs/decisions.md#72-the-public-api-can-grow-after-
 
 - Versioned HTTP API for every read and action, with a reason on every state and a preview of
   every action, including pausing everything for an outage.
+- Pauses are one resource: `PUT` and `DELETE /v1/pauses/{schedule|job|queue}/{name}` and
+  `/v1/pauses/all`, and `GET /v1/pauses`, paged. A new chain from a run is a start of its job with
+  the run's input and `even_if_queued`
+  ([decision 81](docs/decisions.md#81-one-pause-resource-restart-is-a-start)).
 - A database that cannot answer just now (unreachable, a deadlock, a timeout, a read-only server)
   answers 503; any other database failure answers 500, which `downbeat-client` does not retry.
 - Per-request Ed25519 tokens bound to the request, a callers file with scopes and job limits,
@@ -149,7 +162,8 @@ major version ([decision 72](docs/decisions.md#72-the-public-api-can-grow-after-
 - `downbeat call` (the `cli` feature of `downbeat-client`): signs one control-API request from a
   shell, sends it and prints the answer.
 - `GET /v1/report` and `Client::report`: each job's recent days (runs, failures, failure rate,
-  timing) and yesterday's failed runs, counting runs that pruning has removed.
+  timing) and yesterday's failed runs, from the runs the history still holds
+  ([decision 83](docs/decisions.md#83-the-report-counts-only-kept-history)).
 
 ### Console
 

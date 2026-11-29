@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use downbeat::InAppClient;
 use downbeat_client::types::{MarkSucceededRequest, PauseRequest, Preview, Started};
-use downbeat_client::{PauseKind, Scope};
+use downbeat_client::{PauseTarget, Scope};
 use downbeat_e2e::runtime_rules::*;
 use downbeat_e2e::*;
 use serde_json::json;
@@ -257,10 +257,10 @@ async fn pausing_and_resuming_a_queue_and_a_schedule_is_audited() {
     let admin = &client;
     let pause = PauseRequest::new("testing").until_resumed();
 
-    admin.pause(PauseKind::Queue, "default", &pause).await.unwrap();
-    admin.resume(PauseKind::Queue, "default").await.unwrap();
-    admin.pause(PauseKind::Schedule, "report", &pause).await.unwrap();
-    admin.resume(PauseKind::Schedule, "report").await.unwrap();
+    admin.pause(&PauseTarget::Queue("default".into()), &pause).await.unwrap();
+    admin.resume(&PauseTarget::Queue("default".into())).await.unwrap();
+    admin.pause(&PauseTarget::Schedule("report".into()), &pause).await.unwrap();
+    admin.resume(&PauseTarget::Schedule("report".into())).await.unwrap();
 
     let rows: Vec<(String, String, Option<String>)> =
         sqlx::query_as("SELECT actor, action, schedule FROM downbeat.audit WHERE action <> 'event' ORDER BY audit_id")

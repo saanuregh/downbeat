@@ -35,10 +35,6 @@ pub(crate) enum DayPlan {
     Normal,
     Off(String),
     Shifted(TimeDelta),
-    /// A dated override's times, for a `daily_at` schedule.
-    Times(Vec<NaiveTime>),
-    /// A dated override's window, for an `every(…).between(…)` schedule.
-    Window(NaiveTime, NaiveTime),
 }
 
 impl CompiledSchedule {
@@ -52,30 +48,19 @@ impl CompiledSchedule {
 
     /// The schedule's times on one local date, in order.
     pub(crate) fn occurrences_on(&self, date: NaiveDate, plan: &DayPlan) -> Vec<Occurrence> {
-        let normal = matches!(plan, DayPlan::Normal | DayPlan::Shifted(_));
-        if normal && !self.runs_on(date) {
-            return Vec::new();
-        }
         let shift = match plan {
+            DayPlan::Off(_) => return Vec::new(),
+            _ if !self.runs_on(date) => return Vec::new(),
             DayPlan::Shifted(by) => *by,
-            _ => TimeDelta::zero(),
+            DayPlan::Normal => TimeDelta::zero(),
         };
-        let instants: Vec<DateTime<Utc>> = match (&self.times, plan) {
-            (_, DayPlan::Off(_)) => Vec::new(),
-            (Times::DailyAt(_), DayPlan::Times(times)) => {
-                times.iter().filter_map(|time| self.instant(date, *time, TimeDelta::zero())).collect()
-            }
+        let instants: Vec<DateTime<Utc>> = match &self.times {
             // A day rule's shift too large to apply skips the date rather than part of it.
-            (Times::DailyAt(times), _) => {
+            Times::DailyAt(times) => {
                 times.iter().map(|time| self.instant(date, *time, shift)).collect::<Option<_>>().unwrap_or_default()
             }
-            (Times::Every { interval, window: Some(_) }, DayPlan::Window(start, end)) => {
-                self.window(date, *interval, *start, *end, TimeDelta::zero())
-            }
-            (Times::Every { interval, window: Some((start, end)) }, _) => {
-                self.window(date, *interval, *start, *end, shift)
-            }
-            (Times::Every { interval, window: None }, _) => self.all_day(date, *interval),
+            Times::Every { interval, window: Some((start, end)) } => self.window(date, *interval, *start, *end, shift),
+            Times::Every { interval, window: None } => self.all_day(date, *interval),
         };
         let mut occurrences: Vec<Occurrence> = instants
             .into_iter()
@@ -212,13 +197,11 @@ mod tests {
     }
 
     #[test]
-    fn overrides_replace_times_even_on_a_filtered_weekday() {
-        let mut s = schedule(Times::DailyAt(vec![parse_time("09:00").unwrap()]), chrono_tz::UTC);
-        s.weekdays = Some(vec![Weekday::Mon]);
-        // 2026-11-21 is a Saturday.
-        assert!(s.occurrences_on(date("2026-11-21"), &DayPlan::Normal).is_empty());
-        let replaced = s.occurrences_on(date("2026-11-21"), &DayPlan::Times(vec![parse_time("10:00").unwrap()]));
-        assert_eq!(local_times(&replaced), ["11-21 10:00"]);
+    fn only_every_schedules_expire_by_default() {
+        let daily = schedule(Times::DailyAt(vec![parse_time("09:00").unwrap()]), chrono_tz::UTC);
+        assert_eq!(daily.expiry(), None);
+        let every = schedule(Times::Every { interval: 10.minutes(), window: None }, chrono_tz::UTC);
+        assert_eq!(every.expiry(), Some(10.minutes()));
     }
 
     #[test]

@@ -1,5 +1,4 @@
-//! A worker keeps a run's lease with a heartbeat every `heartbeat`, exactly, even when that is
-//! less than a second.
+//! A worker keeps a run's lease with a heartbeat every `heartbeat`, exactly.
 
 use crate::support;
 
@@ -9,7 +8,7 @@ use downbeat_e2e::{Number, definition};
 use support::{App, Database, SOON, finished};
 
 #[tokio::test]
-async fn a_half_second_heartbeat_renews_the_lease_twice_a_second() {
+async fn a_one_second_heartbeat_renews_the_lease_once_a_second() {
     let database = Database::fresh().await;
     // Counts every renewal of a running run's lease.
     sqlx::raw_sql(
@@ -30,11 +29,11 @@ async fn a_half_second_heartbeat_renews_the_lease_twice_a_second() {
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
     let _app = App::with(&database, &["scheduler", "worker", "--queues", "quick=1"], "test");
 
-    // The `quick` queue's heartbeat is half a second and its lease two seconds.
+    // The test product's heartbeat is one second and its lease three seconds.
     let run = client.start(naps_on_the_quick_queue, Number { n: 4000 }).await.unwrap().run_id();
     let done = finished(&database.pool, run, SOON).await;
     assert_eq!(done.status, "succeeded", "{}", done.reason);
     let renewals: i64 = sqlx::query_scalar("SELECT count(*) FROM renewals").fetch_one(&database.pool).await.unwrap();
-    // About eight in four seconds; a one-second rhythm would give about four.
-    assert!(renewals >= 6, "{renewals} renewals in four seconds");
+    // About four in four seconds; a half-second rhythm would give about eight.
+    assert!((3..=5).contains(&renewals), "{renewals} renewals in four seconds");
 }

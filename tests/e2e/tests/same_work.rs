@@ -147,7 +147,7 @@ async fn a_schedule_that_joins_queued_work_leaves_hidden_rows_that_are_not_deliv
     .unwrap();
     for (run_id, joined_run, to_deliver) in &rows {
         assert_eq!(*joined_run, Some(held), "each row names the run it joined");
-        assert!(!to_deliver, "a joined row is not sent to on_finish");
+        assert!(!to_deliver, "a joined row is not sent to on_event");
         assert!(!app.finished_dir.join(run_id.to_string()).exists());
     }
 
@@ -276,7 +276,7 @@ async fn each_deliberate_request_creates_a_run_instead_of_joining() {
 }
 
 #[tokio::test]
-async fn a_retry_or_a_restart_never_joins_queued_work() {
+async fn a_retry_or_an_even_if_queued_start_never_joins_queued_work() {
     let database = Database::fresh().await;
     let (_app, _client, listen) = support::with_api_at(&database).await;
     let local = support::Signer::local(&format!("http://{listen}"));
@@ -287,17 +287,17 @@ async fn a_retry_or_a_restart_never_joins_queued_work() {
     database.hold("echo").await;
     let queued: downbeat_client::types::StartResponse = local.post("/v1/jobs/echo/runs", &body).await;
     assert!(!queued.joined);
-    let mut created = vec![queued.run_id];
-    for action in ["retry", "restart"] {
-        let done: downbeat_client::types::Done =
-            local.post(&format!("/v1/runs/{}/{action}", first.run_id), &serde_json::Value::Null).await;
-        let new_run = done.run_id.unwrap_or_else(|| panic!("a {action} names the run it created"));
-        assert!(!created.contains(&new_run), "the {action} joined {new_run}");
-        created.push(new_run);
-    }
+    let retried: downbeat_client::types::Done =
+        local.post(&format!("/v1/runs/{}/retry", first.run_id), &serde_json::Value::Null).await;
+    let retried = retried.run_id.expect("a retry names the run it created");
+    let again = serde_json::json!({ "input": { "text": "again" }, "even_if_queued": true });
+    let started: downbeat_client::types::StartResponse = local.post("/v1/jobs/echo/runs", &again).await;
+    assert!(!started.joined);
+    let created = std::collections::BTreeSet::from([queued.run_id, retried, started.run_id]);
+    assert_eq!(created.len(), 3, "{created:?}");
     let queued_runs: i64 = sqlx::query_scalar("SELECT count(*) FROM downbeat.run WHERE job_name = 'echo'")
         .fetch_one(&database.pool)
         .await
         .unwrap();
-    assert_eq!(queued_runs, 3, "the queued run, the retry and the restart");
+    assert_eq!(queued_runs, 3, "the queued run, the retry and the start");
 }

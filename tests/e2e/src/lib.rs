@@ -3,8 +3,8 @@
 
 use std::time::Duration;
 
+use downbeat::Settings;
 use downbeat::prelude::*;
-use downbeat::{QueueTimings, Settings};
 use serde::{Deserialize, Serialize};
 
 pub mod chain_rules;
@@ -124,8 +124,10 @@ pub async fn after_panics(_run: Run) -> JobResult<()> {
     Ok(())
 }
 
+/// Follows `panics` however it ended, and acts only when it failed.
 #[job]
-pub async fn on_failure(_run: Run, failure: Failure) -> JobResult<Text> {
+pub async fn on_failure(_run: Run, ended: Ended<()>) -> JobResult<Text> {
+    let Ended::Failed(failure) = ended else { return skip("panics did not fail") };
     Ok(Text { text: format!("{} failed: {}", failure.job, failure.kind) })
 }
 
@@ -140,8 +142,8 @@ pub async fn sleeps(_run: Run, input: Seconds) -> JobResult<()> {
     Ok(())
 }
 
-/// Saves a checkpoint every second, and continues from the last one.
-#[job(timeout = 1.minutes())]
+/// Saves a checkpoint every second, and continues from the last one. A lost worker is retried.
+#[job(timeout = 1.minutes(), attempts = 3, backoff = 1.seconds(), retry_on = [Error, Crash])]
 pub async fn counts(run: Run, input: Seconds) -> JobResult<u64> {
     let mut done: u64 = run.last_checkpoint().unwrap_or(0);
     while done < input.seconds {
@@ -181,7 +183,7 @@ pub async fn hungry(_run: Run) -> JobResult<()> {
     Ok(())
 }
 
-#[job(one_at_a_time)]
+#[job(one_at_a_time, attempts = 2, backoff = 1.seconds(), retry_on = [Error, Crash])]
 pub async fn single(_run: Run, input: Seconds) -> JobResult<()> {
     tokio::time::sleep(Duration::from_secs(input.seconds)).await;
     Ok(())
@@ -436,7 +438,7 @@ fn basics(pipeline: &mut Pipeline) {
 fn failures(pipeline: &mut Pipeline) {
     pipeline.job(flaky);
     pipeline.job(panics);
-    pipeline.job(on_failure).after_failure(panics);
+    pipeline.job(on_failure).after_any(panics);
     pipeline.job(after_panics).after(panics);
     pipeline.job(aborts);
     pipeline.job(sleeps);
@@ -491,49 +493,44 @@ fn clock(pipeline: &mut Pipeline) {
     );
 }
 
-/// The environment variable naming the directory `on_finish` writes to.
+/// The environment variable naming the directory `on_event` writes to.
 pub const FINISHED_DIR: &str = "E2E_FINISHED_DIR";
 
 /// The test product's definition, with short timings so tests run quickly.
 pub fn definition() -> Definition {
     let mut definition = definition_without_callbacks();
-    // Each finished run is written to a file named by its id in this directory, when it is set.
-    // A test can make delivery slow (a `slow` file: wait three seconds first) or fail (a `refuse`
+    // Each finished run is written to a file named by its id in this directory, when it is set,
+    // holding its status; each other event to `event-<id>`, holding its name. A test can make a
+    // finished run's delivery slow (a `slow` file: wait three seconds first) or fail (a `refuse`
     // file) to see how the scheduler handles a callback that is running or returns an error.
-    definition.on_finish(|finished: downbeat::FinishedRun| async move {
+    definition.on_event(|delivery: downbeat::EventDelivery| async move {
         let Some(dir) = std::env::var_os(FINISHED_DIR) else { return Ok(()) };
         let dir = std::path::Path::new(&dir);
-        if dir.join("slow").exists() {
-            tokio::time::sleep(Duration::from_secs(3)).await;
-        }
-        if dir.join("refuse").exists() {
-            return Err(std::io::Error::other("the test refuses this delivery"));
-        }
-        std::fs::write(dir.join(finished.run_id.to_string()), finished.status.as_str())
-    });
-    // Each event is written to `event-<id>` in the same directory, holding its name.
-    definition.on_event(|delivery: downbeat::EventDelivery| async move {
-        match std::env::var_os(FINISHED_DIR) {
-            Some(dir) => {
-                let name = serde_json::to_value(&delivery.event)
-                    .ok()
-                    .and_then(|event| event["event"].as_str().map(str::to_owned))
-                    .unwrap_or_default();
-                std::fs::write(std::path::Path::new(&dir).join(format!("event-{}", delivery.id)), name)
+        if let downbeat::Event::Finished(finished) = &delivery.event {
+            if dir.join("slow").exists() {
+                tokio::time::sleep(Duration::from_secs(3)).await;
             }
-            None => Ok(()),
+            if dir.join("refuse").exists() {
+                return Err(std::io::Error::other("the test refuses this delivery"));
+            }
+            return std::fs::write(dir.join(&delivery.id), finished.status.as_str());
         }
+        let name = serde_json::to_value(&delivery.event)
+            .ok()
+            .and_then(|event| event["event"].as_str().map(str::to_owned))
+            .unwrap_or_default();
+        std::fs::write(dir.join(format!("event-{}", delivery.id)), name)
     });
     definition
 }
 
-/// The same pipelines and settings, with no `on_finish` or `on_event`.
+/// The same pipelines and settings, with no `on_event`.
 pub fn definition_without_callbacks() -> Definition {
     // `rules` is for tests of schedules that must not fire in any other test; `shifting` holds a
     // schedule that fires every hour, for the one test that needs it.
     let mut definition = Definition::new();
     definition.zone("UTC");
-    definition.environments(["test", "schedules", "rules", "shifting"]);
+    definition.environments(["test", "schedules", "rules", "firing", "shifting"]);
     definition.settings(Settings {
         heartbeat: Duration::from_secs(1),
         lease: Duration::from_secs(3),
@@ -543,11 +540,6 @@ pub fn definition_without_callbacks() -> Definition {
         poll: Duration::from_millis(200),
         // A test of child recycling sets a small number through this variable.
         recycle_child_after: std::env::var("E2E_RECYCLE_CHILD_AFTER").ok().and_then(|n| n.parse().ok()).unwrap_or(500),
-        queues: [(
-            "quick".to_owned(),
-            QueueTimings { heartbeat: Duration::from_millis(500), lease: Duration::from_secs(2) },
-        )]
-        .into(),
     });
     definition.pipeline("basics", basics);
     definition.pipeline("failures", failures);

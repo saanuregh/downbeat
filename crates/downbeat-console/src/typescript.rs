@@ -5,10 +5,11 @@ use std::path::Path;
 
 use downbeat_api::Scope;
 use downbeat_api::types::{
-    AuditEntry, BackfillState, BackfillView, CalendarDay, CalendarEntry, CalendarSource, CallEnded, CallView,
-    ChainNode, ChainSummary, ChainView, DayOff, DayReport, Done, FailedBecause, FailedRun, JobKind, JobReport, JobView,
-    OverrideView, Page, PauseView, PipelineNode, PipelineView, Preview, QueueView, QueuedBecause, Report, RunDetail,
-    RunStatus, RunSummary, RunView, ScheduleView, SkippedBecause, StartResponse, StartedBy, WorkerView,
+    ActivePause, AuditEntry, BackfillState, BackfillView, CalendarDay, CalendarEntry, CalendarSource, CallEnded,
+    CallView, ChainNode, ChainSummary, ChainView, DayOff, DayReport, Done, FailedBecause, FailedRun, JobKind,
+    JobReport, JobView, OverrideView, Page, PauseKind, PauseView, PipelineNode, PipelineView, Preview, QueueView,
+    QueuedBecause, Report, RunDetail, RunStatus, RunSummary, RunView, ScheduleView, SkippedBecause, StartResponse,
+    StartedBy, WorkerView,
 };
 use ts_rs::{Config, TS};
 
@@ -54,6 +55,8 @@ fn write_types() {
         declaration::<JobView>(&config),
         declaration::<RunSummary>(&config),
         declaration::<PauseView>(&config),
+        declaration::<PauseKind>(&config),
+        declaration::<ActivePause>(&config),
         declaration::<PipelineView>(&config),
         declaration::<PipelineNode>(&config),
         declaration::<ChainSummary>(&config),

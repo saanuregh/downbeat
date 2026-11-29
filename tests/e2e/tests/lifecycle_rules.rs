@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use chrono::{DateTime, NaiveDate, Utc};
 use downbeat::InAppClient;
-use downbeat_client::PauseKind;
+use downbeat_client::PauseTarget;
 use downbeat_client::types::{BackfillRequest, PauseRequest};
 use downbeat_e2e::runtime_rules::*;
 use downbeat_e2e::*;
@@ -238,7 +238,7 @@ async fn a_queued_run_says_whether_its_queue_is_paused_unserved_or_busy() {
     assert!(view.reason.contains("no running worker serves queue nobody_serves"), "{}", view.reason);
 
     let pause = PauseRequest::new("testing").until_resumed();
-    client.pause(PauseKind::Queue, "default", &pause).await.unwrap();
+    client.pause(&PauseTarget::Queue("default".into()), &pause).await.unwrap();
     let view = client.run(waiting.run_id()).await.unwrap();
     assert_eq!(view.queued_because, Some(QueuedBecause::Paused), "{}", view.reason);
     assert!(view.reason.contains("testing"), "{}", view.reason);
@@ -362,12 +362,16 @@ async fn a_decision_that_cannot_be_written_is_tried_three_times_a_second_apart_t
     }
 
     let done = finished(&database.pool, run.run_id(), Duration::from_secs(40)).await;
-    assert_eq!(done.status, "succeeded", "{}", done.reason);
-    assert_eq!(done.lost_count, 1, "the reaper took the run back after the worker gave up");
-    assert_eq!(done.starts, 2, "the run was called again after the reaper took it back");
+    assert_eq!(
+        (done.status.as_str(), done.failed_because.as_deref()),
+        ("failed", Some("crash")),
+        "the reaper took the run back after the worker gave up, with no attempt left: {}",
+        done.reason
+    );
+    assert_eq!(done.starts, 1, "the run was not called again");
     let last: i64 = sqlx::query_scalar("SELECT last_value FROM public.history_insert_tries")
         .fetch_one(&database.pool)
         .await
         .unwrap();
-    assert_eq!(last, 4, "the worker stopped after three tries; the fourth insert is the second call's");
+    assert_eq!(last, 4, "the worker stopped after three tries; the fourth insert is the reaper's");
 }

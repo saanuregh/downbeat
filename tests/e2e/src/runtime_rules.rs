@@ -201,8 +201,8 @@ pub async fn ticks_unless_unchanged(_run: Run, input: Text) -> JobResult<Text> {
     Ok(input)
 }
 
-/// Sleeps this many milliseconds on the `quick` queue, whose heartbeat is half a second.
-#[job(queue = "quick")]
+/// Sleeps this many milliseconds on the `quick` queue.
+#[job(queue = "quick", attempts = 2, backoff = 1.seconds(), retry_on = [Error, Crash])]
 pub async fn naps_on_the_quick_queue(_run: Run, input: crate::Number) -> JobResult<()> {
     tokio::time::sleep(std::time::Duration::from_millis(u64::try_from(input.n).unwrap_or(0))).await;
     Ok(())
@@ -273,8 +273,11 @@ pub async fn follows_success(_run: Run, input: Text) -> JobResult<Text> {
 }
 
 #[job]
-pub async fn follows_failure(_run: Run, failure: Failure) -> JobResult<Failure> {
-    Ok(failure)
+pub async fn follows_failure(_run: Run, ended: Ended<Text>) -> JobResult<Failure> {
+    match ended {
+        Ended::Failed(failure) => Ok(failure),
+        _ => skip("ends_as_told did not fail"),
+    }
 }
 
 /// Expected to succeed every two seconds, so a test sees it fall overdue quickly.
@@ -327,6 +330,6 @@ pub(crate) fn runtime_rules_jobs(pipeline: &mut Pipeline) {
     pipeline.job(records_its_span);
     pipeline.job(ends_as_told);
     pipeline.job(follows_success).after(ends_as_told);
-    pipeline.job(follows_failure).after_failure(ends_as_told);
+    pipeline.job(follows_failure).after_any(ends_as_told);
     pipeline.job(expected_often);
 }

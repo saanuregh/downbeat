@@ -213,7 +213,7 @@ async fn refusals_by_an_endpoint_are_not_reported() {
 
     assert_eq!(send(&reader, "/v1/jobs/echo/runs", json!({ "input": { "text": "x" } })).await, 403, "scope");
     assert_eq!(send(&admin, "/v1/jobs/no_such_job/runs", json!({ "input": null })).await, 404);
-    assert_eq!(send(&admin, "/v1/jobs/echo/resume", json!(null)).await, 409, "not paused");
+    assert_eq!(admin.send("DELETE", "/v1/pauses/job/echo", b"").await.status(), 409, "not paused");
     assert_eq!(send(&admin, "/v1/jobs/echo/runs", json!({ "input": { "typo": 1 } })).await, 422);
     assert!(refusal_reports(&database, "local").await.is_empty(), "an endpoint's answer was reported");
 

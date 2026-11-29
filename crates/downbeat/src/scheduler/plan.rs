@@ -1,9 +1,9 @@
 //! What a schedule does on a date: its dated override, else its day rule, else its normal times.
 
-use chrono::{DateTime, NaiveDate, NaiveTime, TimeDelta, Utc};
+use chrono::{DateTime, NaiveDate, TimeDelta, Utc};
 
 use crate::registry::Registry;
-use crate::schedule::times::{dates_covering, parse_time};
+use crate::schedule::times::dates_covering;
 use crate::schedule::{CompiledSchedule, Day, DayPlan, Occurrence};
 
 /// Where a date's plan came from, for the calendar.
@@ -11,7 +11,7 @@ use crate::schedule::{CompiledSchedule, Day, DayPlan, Occurrence};
 pub(crate) enum PlanSource {
     Normal,
     Rule(String),
-    Override { note: String },
+    Override,
 }
 
 /// A dated override, as stored.
@@ -21,7 +21,6 @@ pub(crate) struct OverrideRow {
     pub(crate) schedule: String,
     pub(crate) on_date: NaiveDate,
     pub(crate) change: String,
-    pub(crate) times: Vec<NaiveTime>,
     pub(crate) note: String,
     pub(crate) created_by: String,
 }
@@ -44,12 +43,7 @@ pub(crate) async fn plan_for(
     date: NaiveDate,
 ) -> Result<(DayPlan, PlanSource), String> {
     if let Some(row) = overrides.iter().find(|row| row.on_date == date && row.schedule == schedule.name) {
-        let plan = match row.change.as_str() {
-            "off" => DayPlan::Off(row.note.clone()),
-            "window" if row.times.len() == 2 => DayPlan::Window(row.times[0], row.times[1]),
-            _ => DayPlan::Times(row.times.clone()),
-        };
-        return Ok((plan, PlanSource::Override { note: row.note.clone() }));
+        return Ok((DayPlan::Off(row.note.clone()), PlanSource::Override));
     }
     if let Some(rule) = &schedule.calendar {
         let what = format!("day rule {}", rule.name);
@@ -103,11 +97,6 @@ pub(crate) async fn next_after(
 /// A digest of a schedule's times, so a changed schedule starts again from now.
 pub(crate) fn times_hash(schedule: &CompiledSchedule) -> String {
     format!("{:?}|{:?}|{:?}|{}", schedule.times, schedule.weekdays, schedule.month_days, schedule.zone)
-}
-
-/// Parses override times, for the API.
-pub(crate) fn parse_times(texts: &[String]) -> Result<Vec<NaiveTime>, String> {
-    texts.iter().map(|text| parse_time(text)).collect()
 }
 
 /// When an occurrence of this schedule that counts from `from` stops being worth running. An

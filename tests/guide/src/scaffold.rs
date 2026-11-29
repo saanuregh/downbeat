@@ -6,7 +6,7 @@
 pub use std::sync::atomic::AtomicU32;
 
 pub use downbeat::prelude::*;
-pub use downbeat::{EventDelivery, FinishedRun, Started};
+pub use downbeat::{Event, EventDelivery, FinishedRun, Started};
 pub use downbeat_client::PrivateKey as ClientKey;
 pub use serde::{Deserialize, Serialize};
 
@@ -143,7 +143,8 @@ pub async fn notify_users(_run: Run, _report: RefreshReport) -> JobResult<()> {
 }
 
 #[job]
-pub async fn page_oncall(_run: Run, _failure: Failure) -> JobResult<()> {
+pub async fn page_oncall(_run: Run, ended: Ended<RefreshReport>) -> JobResult<()> {
+    let Ended::Failed(_failure) = ended else { return skip("refresh_tokens did not fail") };
     Ok(())
 }
 

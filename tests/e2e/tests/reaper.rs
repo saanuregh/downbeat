@@ -1,5 +1,5 @@
 //! The reaper ends what nothing else will: runs past their expiry or `give_up_after`, runs of a job
-//! no worker has, and runs whose worker was lost twice. A worker cut off from its database stops.
+//! no worker has, and runs whose worker was lost with no attempt left. A worker cut off from its database stops.
 //! It also deletes expired used-token records. Callbacks older than a day are dropped.
 
 use crate::support;
@@ -88,33 +88,57 @@ async fn a_run_of_a_job_no_worker_has_ends_after_an_hour() {
     assert_eq!((done.status.as_str(), done.failed_because.as_deref()), ("failed", Some("job_not_registered")));
 }
 
+/// As if worker `gone-1` had claimed the run and started its function an hour ago, then vanished.
+async fn lost_an_hour_ago(database: &Database, run_id: Uuid) {
+    set(
+        database,
+        "UPDATE downbeat.run SET state = 'running', fence = fence + 1, lease_owner = 'gone-1', starts = 1,
+                lease_expires_at = now() - interval '1 hour', function_started_at = now() - interval '1 hour'
+          WHERE run_id = $1",
+        run_id,
+    )
+    .await;
+}
+
 #[tokio::test]
-async fn a_run_whose_worker_is_lost_a_second_time_fails() {
+async fn a_lost_worker_is_a_crash_retried_while_attempts_remain_and_failed_after() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let first = App::start(&database);
+    let retried = client.start(counts, Seconds { seconds: 30 }).await.unwrap().run_id();
+    let failed = queued_echo(&client, "one attempt only").await;
+    lost_an_hour_ago(&database, retried).await;
+    lost_an_hour_ago(&database, failed).await;
 
-    let run = client.start(counts, Seconds { seconds: 30 }).await.unwrap().run_id();
-    eventually(
-        &database.pool,
-        &format!(
-            "SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE run_id = '{run}' AND function_started_at IS NOT NULL)"
-        ),
-        SOON,
+    // A scheduler alone: the reaper runs, but no worker takes the run again.
+    let _app = App::with(&database, &["scheduler"], "test");
+    let backing_off = format!(
+        "SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE run_id = '{retried}' AND queued_because = 'backing_off')"
+    );
+    eventually(&database.pool, &backing_off, SOON).await;
+    let (state, failures, starts, reason, last_call): (String, i16, i32, String, serde_json::Value) = sqlx::query_as(
+        "SELECT state, failures, starts, queued_reason, call_log -> (jsonb_array_length(call_log) - 1)
+           FROM downbeat.run WHERE run_id = $1",
     )
-    .await;
-    first.kill();
-    // As if this were already its second lost worker, with the lease long gone.
-    set(
-        &database,
-        "UPDATE downbeat.run SET lost_count = 1, lease_expires_at = now() - interval '1 hour' WHERE run_id = $1",
-        run,
-    )
-    .await;
+    .bind(retried)
+    .fetch_one(&database.pool)
+    .await
+    .unwrap();
+    assert_eq!((state.as_str(), failures, starts), ("queued", 1, 1), "a failed attempt; the run keeps its turn");
+    assert!(reason.starts_with("Attempt 1 of 3 failed (") && reason.contains("gone-1 was lost"), "{reason}");
+    assert_eq!((&last_call["ended"], &last_call["worker"]), (&"worker lost".into(), &"gone-1".into()), "{last_call}");
 
-    let _second = App::start(&database);
-    let done = finished(&database.pool, run, SOON).await;
-    assert_eq!((done.status.as_str(), done.failed_because.as_deref()), ("failed", Some("worker_lost")));
+    let done = finished(&database.pool, failed, SOON).await;
+    assert_eq!((done.status.as_str(), done.failed_because.as_deref()), ("failed", Some("crash")), "{}", done.reason);
+    assert!(done.reason.contains("gone-1 was lost"), "{}", done.reason);
+    assert_eq!(done.failures, 1, "the lost call counts as a failed attempt");
+    let reported: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM downbeat.audit WHERE detail->>'event' = 'worker_lost' AND run_id = $1)",
+    )
+    .bind(failed)
+    .fetch_one(&database.pool)
+    .await
+    .unwrap();
+    assert!(reported, "the loss is reported even when it ends the run");
 }
 
 #[tokio::test]
@@ -215,7 +239,7 @@ async fn a_run_whose_worker_died_before_its_function_started_is_queued_again_wit
     let _app = App::start(&database);
     let done = finished(&database.pool, run, SOON).await;
     assert_eq!(done.status, "succeeded", "{}", done.reason);
-    assert_eq!((done.lost_count, done.failures, done.starts), (0, 0, 1));
+    assert_eq!((done.failures, done.starts), (0, 1));
     let reported: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM downbeat.audit WHERE detail->>'event' = 'worker_lost' AND run_id = $1)",
     )
@@ -251,7 +275,7 @@ async fn a_worker_lost_after_the_function_started_is_reported() {
     );
     eventually(&database.pool, &reported, SOON).await;
     let done = finished(&database.pool, run, Duration::from_secs(30)).await;
-    assert_eq!((done.status.as_str(), done.lost_count), ("succeeded", 1), "{}", done.reason);
+    assert_eq!((done.status.as_str(), done.failures), ("succeeded", 1), "{}", done.reason);
 }
 
 #[tokio::test]
@@ -276,7 +300,7 @@ async fn the_reaper_deletes_expired_used_token_records() {
 }
 
 #[tokio::test]
-async fn an_on_finish_delivery_for_a_run_that_finished_over_a_day_ago_is_dropped() {
+async fn a_finished_run_delivery_for_a_run_that_finished_over_a_day_ago_is_dropped() {
     let database = Database::fresh().await;
     let chain = Uuid::new_v4();
     sqlx::query("INSERT INTO downbeat.chain (chain_id, pipeline, first_job, started_by) VALUES ($1, 'basics', 'echo', 'person')")

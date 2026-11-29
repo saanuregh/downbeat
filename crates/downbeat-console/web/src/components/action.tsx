@@ -10,7 +10,7 @@ export interface ActionSpec {
   title: string;
   /** The label of the confirming button, e.g. "Cancel run". */
   confirm: string;
-  method?: "POST" | "DELETE";
+  method?: "POST" | "PUT" | "DELETE";
   path: string;
   /** The JSON body; undefined sends none. */
   body?: unknown;

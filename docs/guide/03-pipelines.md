@@ -26,7 +26,7 @@ Rules that keep it one way:
 | --- | --- |
 | A schedule | `.schedule(daily_at([…]))` or `.schedule(every(…))`; see [schedules](04-schedules.md) |
 | Another job succeeding | `.after(parent)` |
-| Another job failing, or ending in any way | `.after_failure(parent)`, `.after_any(parent)` |
+| Another job ending in any way, such as failing | `.after_any(parent)` |
 | Another job having done its part | `.needs(job.done_for(…))`, `.needs(job.done_within(…))` |
 | A test of the input | `.only_if("name", \|input\| …)` |
 | An input that changed | `.if_changed()` |
@@ -43,11 +43,23 @@ has one link. A second `.after` does not compile.
 | Link | The child starts when the parent | The child's input |
 | --- | --- | --- |
 | `.after(parent)` | Succeeded | The parent's output |
-| `.after_failure(parent)` | Failed for good, with its attempts used up | `Failure { job, run_id, kind, reason }` |
 | `.after_any(parent)` | Ended in any way: succeeded, skipped, failed, cancelled, expired | `Ended<T>`: `Succeeded(T)`, `Skipped(reason)`, `Failed(Failure)`, `Cancelled(reason)`, `Expired(reason)`; a match on it needs a `_` arm |
 
-`kind` in `Failure` is the parent's `failed_because`, a `FailedBecause` such as `Error`,
-`Timeout` or `Crash`.
+`Failure` is `{ job, run_id, kind, reason }`; `kind` is the parent's `failed_because`, a
+`FailedBecause` such as `Error`, `Timeout` or `Crash`. A parent fails only for good, with its
+attempts used up. A child that should act only on a failure matches `Ended::Failed` and skips
+otherwise:
+
+```rust
+#[job]
+async fn page_oncall(_run: Run, ended: Ended<RefreshReport>) -> JobResult<()> {
+    let Ended::Failed(failure) = ended else { return skip("refresh_tokens did not fail") };
+    eprintln!("{} failed: {}", failure.job, failure.reason);
+    Ok(())
+}
+
+pipeline.job(page_oncall).after_any(refresh_tokens);
+```
 
 ### Adapting with `.map`
 
@@ -75,7 +87,7 @@ pipeline.job(day_report).after((fetch_prices, build_candles));
 pipeline.job(day_digest).after((fetch_prices, build_candles).map(|(p, _)| p.day));
 ```
 
-`.after_failure` and `.after_any` take one parent.
+`.after_any` takes one parent.
 
 ## Chains
 
@@ -99,13 +111,13 @@ to its parent's chain, and so does a step a person retries.
 Every way a run can end goes through one routine, in one database transaction, under a lock on
 its chain. It records the ending and creates the children that the ending starts:
 
-| Parent ended as | `.after` children | `.after_failure` children | `.after_any` children |
-| --- | --- | --- | --- |
-| Succeeded | Start (once every parent has succeeded) | | Start |
-| Skipped | | | Start |
-| Failed | | Start | Start |
-| Cancelled | | | Start |
-| Expired | | | Start |
+| Parent ended as | `.after` children | `.after_any` children |
+| --- | --- | --- |
+| Succeeded | Start (once every parent has succeeded) | Start |
+| Skipped | | Start |
+| Failed | | Start |
+| Cancelled | | Start |
+| Expired | | Start |
 
 No child is created when:
 
@@ -131,8 +143,6 @@ pipeline
     .job(notify_users)
     .after(refresh_tokens)
     .only_if("some refreshes failed", |report: &RefreshReport| report.failed > 0);
-
-pipeline.job(page_oncall).after_failure(refresh_tokens);
 ```
 
 The skipped run's reason reads "Skipped: condition 'some refreshes failed' was false." Two
@@ -141,7 +151,7 @@ process, so it may be any Rust code, but it should be quick and depend only on t
 
 For one run per item of a list, call `run.start` once per item. Those runs begin chains of their
 own and cannot be joined on. A job that reacts to the failure of many jobs, such as paging
-someone, is better written as an [`on_finish` callback](08-operations.md#being-told-what-happened).
+someone, is better written as an [`on_event` callback](08-operations.md#being-told-what-happened).
 
 ## Needs: preconditions
 
@@ -196,7 +206,7 @@ new". The run is skipped as `input_unchanged`.
 - For a job with `one_per = field`, it compares with the last success for the same value of that
   field.
 - It applies only to runs started by a schedule or a link. A run that a person or program starts,
-  retries, restarts or backfills does the work.
+  retries or backfills does the work.
 - `check` rejects `.if_changed()` on a job with no input.
 
 ## The order conditions are checked in
@@ -234,7 +244,7 @@ Requests with different inputs do not affect each other.
 | A daily job with no input, still waiting when the next day's occurrence arrives | Today's run waits until yesterday's ends. Give the job the date as input to treat days separately. |
 | The same report requested twice by mistake | One run if the first has not begun; otherwise one more run after it. Use an idempotency key for an exact guarantee. |
 
-**Rule 1 does not apply** to a deliberate run: a linked child, a backfill run, a retry or restart
+**Rule 1 does not apply** to a deliberate run: a linked child, a backfill run, a retry
 by a person, and a request made with `even_if_queued`, `dry_run`, `without_children`,
 `ignore_conditions`, `not_before` or a timeout. A scheduled request that joins leaves a `skipped`
 (`joined`) row naming the run it joined, so the calendar can show where the occurrence went.

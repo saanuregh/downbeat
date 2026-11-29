@@ -35,7 +35,7 @@ mod units;
 mod worker;
 
 pub use client::{InAppClient, InAppStart};
-pub use definition::{Definition, QueueTimings, Settings};
+pub use definition::{Definition, Settings};
 pub use error::{DatabaseError, Error};
 pub use events::{Event, EventDelivery, FinishedRun};
 pub use job::{

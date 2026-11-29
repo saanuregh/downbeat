@@ -90,7 +90,7 @@ async fn a_caller_limited_to_some_jobs_sees_no_runs_of_other_jobs() {
 
     let pause = serde_json::to_value(PauseRequest::new("hold").until_resumed()).unwrap();
     for job in ["echo", "panics"] {
-        let _: serde_json::Value = admin.post(&format!("/v1/jobs/{job}/pause"), &pause).await;
+        let _: serde_json::Value = admin.put(&format!("/v1/pauses/job/{job}"), &pause).await;
     }
     let echo = serde_json::to_value(StartRequest::new(json!({ "text": "mine" })));
     let echo: StartResponse = admin.post("/v1/jobs/echo/runs", &echo.unwrap()).await;
@@ -143,7 +143,7 @@ async fn a_caller_limited_to_some_jobs_cannot_cancel_a_chain_that_reaches_others
     let database = Database::fresh().await;
     let (_app, admin, billing) = operator_and_billing(&database).await;
     let pause = serde_json::to_value(PauseRequest::new("hold").until_resumed()).unwrap();
-    let _: serde_json::Value = admin.post("/v1/jobs/shout/pause", &pause).await;
+    let _: serde_json::Value = admin.put("/v1/pauses/job/shout", &pause).await;
 
     let start = json!({ "input": { "text": "mine" } });
     let echo: StartResponse = billing.post("/v1/jobs/echo/runs", &start).await;
@@ -208,7 +208,7 @@ async fn a_caller_limited_to_some_jobs_cannot_cancel_a_backfill_whose_chain_reac
 
     // The backfill's date runs `dated`, then `files_dated`, which is held.
     let pause = serde_json::to_value(PauseRequest::new("hold").until_resumed()).unwrap();
-    let _: serde_json::Value = admin.post("/v1/jobs/files_dated/pause", &pause).await;
+    let _: serde_json::Value = admin.put("/v1/pauses/job/files_dated", &pause).await;
     let day = chrono::NaiveDate::from_ymd_opt(2030, 1, 7).unwrap();
     let backfill = BackfillRequest::new("dated", day, day);
     let _: serde_json::Value = scheduling.post("/v1/backfills", &serde_json::to_value(backfill).unwrap()).await;

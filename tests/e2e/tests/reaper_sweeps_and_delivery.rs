@@ -12,7 +12,7 @@ use support::{App, Database, SOON, eventually, finished};
 use uuid::Uuid;
 
 async fn state_of(pool: &PgPool, run: Uuid) -> (String, i16) {
-    sqlx::query_as("SELECT state, lost_count FROM downbeat.run WHERE run_id = $1")
+    sqlx::query_as("SELECT state, failures FROM downbeat.run WHERE run_id = $1")
         .bind(run)
         .fetch_one(pool)
         .await

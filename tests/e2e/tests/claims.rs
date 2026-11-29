@@ -106,7 +106,7 @@ async fn a_run_whose_function_started_is_never_prepared_again() {
     let tested = std::fs::read_to_string(&conditions).unwrap_or_default();
     let _ = std::fs::remove_file(&conditions);
     assert_eq!(ended.status, "succeeded", "{ended:?}");
-    assert_eq!((ended.starts, ended.lost_count), (2, 1), "the function was called again after the loss: {ended:?}");
+    assert_eq!((ended.starts, ended.failures), (2, 1), "the function was called again after the loss: {ended:?}");
     assert_eq!(tested.lines().count(), 1, "the condition was tested once: {tested:?}");
 }
 

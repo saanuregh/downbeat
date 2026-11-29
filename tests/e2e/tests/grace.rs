@@ -68,13 +68,13 @@ async fn the_reaper_waits_kill_grace_and_ten_seconds_after_a_lease_expires() {
             .await
             .unwrap();
         tokio::time::sleep(Duration::from_secs(1)).await;
-        let (state, lost_count): (String, i16) =
-            sqlx::query_as("SELECT state, lost_count FROM downbeat.run WHERE run_id = $1")
+        let (state, failures): (String, i16) =
+            sqlx::query_as("SELECT state, failures FROM downbeat.run WHERE run_id = $1")
                 .bind(run)
                 .fetch_one(&database.pool)
                 .await
                 .unwrap();
-        assert_eq!((state.as_str(), lost_count), ("running", 0), "taken back inside the margin");
+        assert_eq!((state.as_str(), failures), ("running", 0), "taken back inside the margin");
     }
 
     sqlx::query("UPDATE downbeat.run SET lease_expires_at = now() - interval '20 seconds' WHERE run_id = $1")
@@ -84,7 +84,7 @@ async fn the_reaper_waits_kill_grace_and_ten_seconds_after_a_lease_expires() {
         .unwrap();
     eventually(
         &database.pool,
-        &format!("SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE run_id = '{run}' AND lost_count = 1)"),
+        &format!("SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE run_id = '{run}' AND failures = 1)"),
         SOON,
     )
     .await;

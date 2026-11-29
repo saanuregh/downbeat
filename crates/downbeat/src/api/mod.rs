@@ -15,7 +15,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use axum::Router;
-use axum::routing::{delete, get, post};
+use axum::routing::{delete, get, post, put};
 use downbeat_api::{DEVELOPMENT_AUDIENCE, PublicKey, Scope, development_key};
 use serde::Deserialize;
 use sqlx::PgPool;
@@ -164,8 +164,6 @@ pub(crate) fn router(state: State) -> Router {
         .route("/jobs", get(read::jobs))
         .route("/jobs/{name}", get(read::job))
         .route("/jobs/{name}/runs", post(act::start))
-        .route("/jobs/{name}/pause", post(act::pause_job))
-        .route("/jobs/{name}/resume", post(act::resume_job))
         .route("/pipelines", get(read::pipelines))
         .route("/pipelines/{name}", get(read::pipeline))
         .route("/chains/{id}", get(read::chain))
@@ -174,18 +172,14 @@ pub(crate) fn router(state: State) -> Router {
         .route("/runs/{id}", get(read::run))
         .route("/runs/{id}/cancel", post(act::cancel_run))
         .route("/runs/{id}/retry", post(act::retry))
-        .route("/runs/{id}/restart", post(act::restart))
         .route("/runs/{id}/mark-succeeded", post(act::mark_succeeded))
         .route("/runs/{id}/check-now", post(act::check_now))
         .route("/calendar", get(read::calendar))
         .route("/schedules", get(read::schedules))
-        .route("/schedules/{name}/pause", post(act::pause_schedule))
-        .route("/schedules/{name}/resume", post(act::resume_schedule))
         .route("/queues", get(read::queues))
-        .route("/queues/{name}/pause", post(act::pause_queue))
-        .route("/queues/{name}/resume", post(act::resume_queue))
-        .route("/pause", get(read::pause_of_everything).post(act::pause_everything))
-        .route("/resume", post(act::resume_everything))
+        .route("/pauses", get(read::pauses))
+        .route("/pauses/all", put(act::put_pause_of_all).delete(act::delete_pause_of_all))
+        .route("/pauses/{kind}/{name}", put(act::put_pause).delete(act::delete_pause))
         .route("/overrides", get(read::overrides).post(act::add_override))
         .route("/overrides/{id}", delete(act::remove_override))
         .route("/backfills", get(read::backfills).post(act::start_backfill))

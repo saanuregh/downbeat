@@ -44,7 +44,7 @@ impl StartRequest {
     crate::start_setters!(|this| Some(this));
 }
 
-/// `POST …/pause`.
+/// `PUT /v1/pauses/{kind}/{name}` and `PUT /v1/pauses/all`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
@@ -111,38 +111,17 @@ pub struct OverrideRequest {
     pub schedules: Vec<String>,
     pub date: NaiveDate,
     pub change: OverrideChange,
-    /// For `times`: the day's times; for `window`: its start and end. `HH:MM`.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub times: Vec<String>,
     pub note: String,
 }
 
 impl OverrideRequest {
-    /// An override of these schedules on one date. Set the times of
-    /// [`OverrideChange::Times`] and [`OverrideChange::Window`] with [`OverrideRequest::times`].
+    /// An override of these schedules on one date.
     pub fn new<I, S>(schedules: I, date: NaiveDate, change: OverrideChange, note: impl Into<String>) -> Self
     where
         I: IntoIterator<Item = S>,
         S: Into<String>,
     {
-        OverrideRequest {
-            schedules: schedules.into_iter().map(Into::into).collect(),
-            date,
-            change,
-            times: Vec::new(),
-            note: note.into(),
-        }
-    }
-
-    /// For `times`: the day's times; for `window`: its start and end. `HH:MM`.
-    #[must_use]
-    pub fn times<I, S>(mut self, times: I) -> Self
-    where
-        I: IntoIterator<Item = S>,
-        S: Into<String>,
-    {
-        self.times = times.into_iter().map(Into::into).collect();
-        self
+        OverrideRequest { schedules: schedules.into_iter().map(Into::into).collect(), date, change, note: note.into() }
     }
 }
 
@@ -153,10 +132,6 @@ impl OverrideRequest {
 pub enum OverrideChange {
     /// No occurrences that day.
     Off,
-    /// A `daily_at` schedule fires at other times that day.
-    Times,
-    /// An `every(…).between(…)` schedule fires in another window that day.
-    Window,
 }
 
 impl OverrideChange {
@@ -164,8 +139,33 @@ impl OverrideChange {
     pub fn as_str(self) -> &'static str {
         match self {
             OverrideChange::Off => "off",
-            OverrideChange::Times => "times",
-            OverrideChange::Window => "window",
+        }
+    }
+}
+
+/// What a pause holds: one schedule's occurrences, every run of one job or on one queue, or every
+/// run of every job. A word this version does not know is refused.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "typescript", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum PauseKind {
+    Schedule,
+    #[default]
+    Job,
+    Queue,
+    /// Every run of every job; its name is `all`.
+    All,
+}
+
+impl PauseKind {
+    /// The word, as the API's paths and the database write it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            PauseKind::Schedule => "schedule",
+            PauseKind::Job => "job",
+            PauseKind::Queue => "queue",
+            PauseKind::All => "all",
         }
     }
 }

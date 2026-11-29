@@ -64,7 +64,7 @@ children receive it, and [`if_changed`](03-pipelines.md#only-when-something-chan
 | Returns `Ok(output)` | `succeeded` | Children linked with `.after` start, with the output. |
 | Returns `skip("reason")` | `skipped` (`job_skipped`) | Nothing that follows success runs. Use it for "there is nothing to do". |
 | Returns `not_ready("reason")` | Back to the queue | Called again after the job's `recheck_every`. Not a failure, and it spends no attempt. Use it for "what I need is not there yet". |
-| Returns an error (`?` on any printable error) | Another attempt after the backoff, while attempts remain; then `failed` (`error`) | Children linked with `.after_failure` start once it has failed for good. |
+| Returns an error (`?` on any printable error) | Another attempt after the backoff, while attempts remain; then `failed` (`error`) | Children linked with `.after_any` start once it has failed for good, with `Ended::Failed`. |
 | Panics | `failed` (`panic`) | A panic is never retried. |
 | Crashes, goes over `max_memory`, or runs past its timeout | `failed` (`crash`, `out_of_memory`, `timeout`), or another attempt if `retry_on` lists that kind | |
 
@@ -257,9 +257,9 @@ async fn skips_when_nothing_is_published() {
   a `StartRequest` holding the input and every [start option](07-api-and-client.md#start-options)
   the function set, such as `not_before`.
   `run.reported()` lists its progress lines and checkpoints, in order.
-- `Failure::for_test(job, FailedBecause::Timeout, reason)` is the input an `.after_failure(…)`
-  child receives, and `FinishedRun::for_test(job, RunStatus::Failed)` is what an `on_finish`
-  callback receives; set any other field on the value. Both have nil ids, as `Run::for_test()`
+- `Failure::for_test(job, FailedBecause::Timeout, reason)` is what an `.after_any(…)` child
+  receives in `Ended::Failed`, and `FinishedRun::for_test(job, RunStatus::Failed)` is what an `on_event`
+  callback receives inside `Event::Finished`; set any other field on the value. Both have nil ids, as `Run::for_test()`
   does.
 - For a command, `.test(input)` returns the `ProgramSpec` it would start, with `program`, `args`
   and `env`, so a test can check the arguments.

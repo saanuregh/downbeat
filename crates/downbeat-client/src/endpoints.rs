@@ -3,15 +3,15 @@
 use chrono::NaiveDate;
 use downbeat_api::JobName;
 use downbeat_api::types::{
-    AuditEntry, BackfillRequest, BackfillView, CalendarDay, ChainView, Done, JobView, MarkSucceededRequest,
-    OverrideRequest, OverrideView, Page, PageRequest, PauseRequest, PauseView, PipelineView, Preview, QueueView,
-    Report, RunView, RunsQuery, ScheduleView, StartRequest,
+    ActivePause, AuditEntry, BackfillRequest, BackfillView, CalendarDay, ChainView, Done, JobView,
+    MarkSucceededRequest, OverrideRequest, OverrideView, Page, PageRequest, PauseRequest, PipelineView, Preview,
+    QueueView, Report, RunView, RunsQuery, ScheduleView, StartRequest,
 };
 use serde::Serialize;
 use uuid::Uuid;
 
 use crate::paths_and_answers::{page_path, path};
-use crate::{Client, Error, PauseKind, Start};
+use crate::{Client, Error, PauseTarget, Start};
 
 // Every method fails when the scheduler cannot be reached or answers with an error; that is said
 // once here rather than on each.
@@ -40,16 +40,6 @@ impl Client {
     /// Start a job declared with `downbeat_api::job_name!`: the compiler checks the input type.
     pub fn start_job<J: JobName>(&self, _job: J, input: &J::Input) -> Start {
         self.start(J::NAME, input)
-    }
-
-    /// Pauses one job, queue or schedule by name.
-    pub async fn pause(&self, kind: PauseKind, name: &str, request: &PauseRequest) -> Result<Done, Error> {
-        self.post(&path(&["v1", kind.segment(), name, "pause"]), Some(request), None).await
-    }
-
-    /// Ends a pause of one job, queue or schedule.
-    pub async fn resume(&self, kind: PauseKind, name: &str) -> Result<Done, Error> {
-        self.post(&path(&["v1", kind.segment(), name, "resume"]), None::<&()>, None).await
     }
 
     /// Every pipeline this client may see, without their recent chains.
@@ -93,11 +83,6 @@ impl Client {
         named(self.run_action(id, "retry").await?.run_id, "the new run's id")
     }
 
-    /// A new chain from this run's job with the same input; answers the new run's id.
-    pub async fn restart(&self, id: Uuid) -> Result<Uuid, Error> {
-        named(self.run_action(id, "restart").await?.run_id, "the new run's id")
-    }
-
     /// Records a failed run as succeeded, with an output and a note.
     pub async fn mark_succeeded(&self, id: Uuid, request: &MarkSucceededRequest) -> Result<Done, Error> {
         self.post(&path(&["v1", "runs", &id.to_string(), "mark-succeeded"]), Some(request), None).await
@@ -123,19 +108,19 @@ impl Client {
         self.get("/v1/queues").await
     }
 
-    /// The pause of everything, if there is one.
-    pub async fn everything_paused(&self) -> Result<Option<PauseView>, Error> {
-        self.get("/v1/pause").await
+    /// One page of the active pauses, by kind and then name.
+    pub async fn pauses(&self, page: &PageRequest) -> Result<Page<ActivePause>, Error> {
+        self.get(&page_path(&["v1", "pauses"], Vec::new(), page)).await
     }
 
-    /// Holds every run of every job until resumed or the pause ends.
-    pub async fn pause_everything(&self, request: &PauseRequest) -> Result<Done, Error> {
-        self.post("/v1/pause", Some(request), None).await
+    /// Pauses one schedule, job or queue, or everything; pausing it again replaces its note and end.
+    pub async fn pause(&self, target: &PauseTarget, request: &PauseRequest) -> Result<Done, Error> {
+        self.put(&target.path(), request).await
     }
 
-    /// Ends a pause of everything.
-    pub async fn resume_everything(&self) -> Result<Done, Error> {
-        self.post("/v1/resume", None::<&()>, None).await
+    /// Ends a pause.
+    pub async fn resume(&self, target: &PauseTarget) -> Result<Done, Error> {
+        self.delete(&target.path()).await
     }
 
     /// One page of the overrides from 30 days ago on, by date and then schedule; with a `date`,

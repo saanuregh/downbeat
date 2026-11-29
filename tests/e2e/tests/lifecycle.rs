@@ -98,7 +98,7 @@ async fn a_failed_write_of_a_decision_is_tried_again() {
     let run = client.start(echo, Text { text: "written at last".into() }).await.unwrap();
     let done = finished(&database.pool, run.run_id(), SOON).await;
     assert_eq!(done.status, "succeeded", "{}", done.reason);
-    assert_eq!(done.lost_count, 0, "the worker wrote the ending itself, not the reaper");
+    assert_eq!((done.starts, done.failures), (1, 0), "the worker wrote the ending itself, not the reaper");
     let tries: i64 = sqlx::query_scalar("SELECT last_value FROM public.history_insert_tries")
         .fetch_one(&database.pool)
         .await

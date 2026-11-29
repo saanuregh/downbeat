@@ -67,29 +67,19 @@ pub(crate) async fn report(
     let yesterday = today - Days::new(1);
     // Yesterday is always read, so jobs that failed then come first even in a one-day report.
     let first = today - Days::new(u64::from(days.max(2) - 1));
-    // The runs still in the history, and the day totals of those pruning removed.
     let rows: Vec<DayRow> = sqlx::query_as(
-        "SELECT job_name, day, sum(succeeded)::int8 AS succeeded, sum(failed)::int8 AS failed,
-                sum(skipped)::int8 AS skipped, sum(cancelled)::int8 AS cancelled, sum(expired)::int8 AS expired,
-                max(median_seconds) AS median_seconds, max(p90_seconds) AS p90_seconds,
-                max(longest_seconds) AS longest_seconds
-           FROM (SELECT job_name, (finished_at AT TIME ZONE $1)::date AS day,
-                        count(*) FILTER (WHERE status = 'succeeded') AS succeeded,
-                        count(*) FILTER (WHERE status = 'failed') AS failed,
-                        count(*) FILTER (WHERE status = 'skipped') AS skipped,
-                        count(*) FILTER (WHERE status = 'cancelled') AS cancelled,
-                        count(*) FILTER (WHERE status = 'expired') AS expired,
-                        percentile_cont(0.5) WITHIN GROUP (ORDER BY seconds) FILTER (WHERE status = 'succeeded') AS median_seconds,
-                        percentile_cont(0.9) WITHIN GROUP (ORDER BY seconds) FILTER (WHERE status = 'succeeded') AS p90_seconds,
-                        max(seconds) FILTER (WHERE status = 'succeeded') AS longest_seconds
-                   FROM (SELECT *, EXTRACT(EPOCH FROM finished_at - started_at)::float8 AS seconds FROM downbeat.run_history
-                          WHERE finished_at >= $2::date::timestamp AT TIME ZONE $1
-                            AND joined_run IS NULL AND NOT dry_run AND ($3::text[] IS NULL OR job_name = ANY($3))) history
-                  GROUP BY 1, 2
-                 UNION ALL
-                 SELECT job_name, day, succeeded, failed, skipped, cancelled, expired, NULL, NULL, longest_seconds
-                   FROM downbeat.day_totals
-                  WHERE day >= $2 AND ($3::text[] IS NULL OR job_name = ANY($3))) both_sources
+        "SELECT job_name, (finished_at AT TIME ZONE $1)::date AS day,
+                count(*) FILTER (WHERE status = 'succeeded') AS succeeded,
+                count(*) FILTER (WHERE status = 'failed') AS failed,
+                count(*) FILTER (WHERE status = 'skipped') AS skipped,
+                count(*) FILTER (WHERE status = 'cancelled') AS cancelled,
+                count(*) FILTER (WHERE status = 'expired') AS expired,
+                percentile_cont(0.5) WITHIN GROUP (ORDER BY seconds) FILTER (WHERE status = 'succeeded') AS median_seconds,
+                percentile_cont(0.9) WITHIN GROUP (ORDER BY seconds) FILTER (WHERE status = 'succeeded') AS p90_seconds,
+                max(seconds) FILTER (WHERE status = 'succeeded') AS longest_seconds
+           FROM (SELECT *, EXTRACT(EPOCH FROM finished_at - started_at)::float8 AS seconds FROM downbeat.run_history
+                  WHERE finished_at >= $2::date::timestamp AT TIME ZONE $1
+                    AND joined_run IS NULL AND NOT dry_run AND ($3::text[] IS NULL OR job_name = ANY($3))) history
           GROUP BY 1, 2",
     )
     .bind(zone)

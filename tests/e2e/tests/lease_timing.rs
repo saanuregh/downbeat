@@ -38,17 +38,18 @@ async fn lock_row(connection: &mut PgConnection, run: Uuid) {
     sqlx::query("SELECT 1 FROM downbeat.run WHERE run_id = $1 FOR UPDATE").bind(run).execute(connection).await.unwrap();
 }
 
-// The `quick` queue's heartbeat is half a second and its lease two seconds. A heartbeat sent at S
-// is held back until S + 1 s, then succeeds. The next one, sent at about S + 1 s, is held back until
-// S + 2.5 s. Timed from the send, the lease ran out at S + 2 s, so the worker must stop the call as
-// unreachable and the reaper takes the run back (`lost_count = 1`). Timed from the reply, it would
-// run out only at S + 3 s, after the second heartbeat succeeded, and the run would finish untouched.
+// The test product's heartbeat is one second and its lease three seconds. A heartbeat sent at S is
+// held back until S + 1.5 s, then succeeds. The next one, sent at about S + 1.5 s, is held back
+// until S + 4 s. Timed from the send, the lease ran out at S + 3 s, so the worker must stop the call
+// as unreachable and the reaper takes the run back as a failed attempt (`failures = 1`). Timed from the reply, it
+// would run out only at S + 4.5 s, after the second heartbeat succeeded, and the run would finish
+// untouched.
 #[tokio::test]
 async fn a_slow_heartbeat_reply_does_not_stretch_the_lease() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
     let _app = App::with(&database, &["worker", "--queues", "quick=1"], "test");
-    let run = client.start(naps_on_the_quick_queue, Number { n: 8000 }).await.unwrap().run_id();
+    let run = client.start(naps_on_the_quick_queue, Number { n: 16000 }).await.unwrap().run_id();
     eventually(
         &database.pool,
         &format!(
@@ -81,7 +82,7 @@ async fn a_slow_heartbeat_reply_does_not_stretch_the_lease() {
     });
     wait_for_lock_waiters(&database.pool, 2).await;
 
-    sleep_until(sent + Duration::from_millis(1000)).await;
+    sleep_until(sent + Duration::from_millis(1500)).await;
     transaction.commit().await.unwrap();
     let deadline = Instant::now() + Duration::from_millis(300);
     loop {
@@ -98,13 +99,13 @@ async fn a_slow_heartbeat_reply_does_not_stretch_the_lease() {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
 
-    sleep_until(sent + Duration::from_millis(2500)).await;
+    sleep_until(sent + Duration::from_millis(4000)).await;
     release.send(()).unwrap();
     second_holder.await.unwrap();
 
     let ended = finished(&database.pool, run, Duration::from_secs(60)).await;
     assert_eq!(ended.status, "succeeded", "{}", ended.reason);
-    assert_eq!(ended.lost_count, 1, "the worker kept the call past a lease timed from the last good send");
+    assert_eq!(ended.failures, 1, "the worker kept the call past a lease timed from the last good send");
     eventually(
         &database.pool,
         "SELECT EXISTS (SELECT 1 FROM downbeat.audit WHERE action = 'event' AND detail::text LIKE '%unreachable%')",

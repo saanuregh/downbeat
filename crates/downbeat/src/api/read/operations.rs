@@ -1,4 +1,4 @@
-//! Queues, backfills and the audit trail.
+//! Queues, pauses, backfills and the audit trail.
 
 use super::{id_cursor, page_of, page_size};
 use std::collections::BTreeMap;
@@ -7,7 +7,9 @@ use axum::Json;
 use axum::extract::{Extension, Query, State as Extract};
 use chrono::{DateTime, Utc};
 use downbeat_api::Scope;
-use downbeat_api::types::{AuditEntry, BackfillState, BackfillView, Page, QueueView, WorkerView};
+use downbeat_api::types::{
+    ActivePause, AuditEntry, BackfillState, BackfillView, Page, PauseView, QueueView, WorkerView,
+};
 use downbeat_api::with_defaults;
 use serde::Deserialize;
 use uuid::Uuid;
@@ -100,6 +102,85 @@ pub(crate) async fn queues(
         }));
     }
     Ok(Json(views))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PausesQuery {
+    limit: Option<i64>,
+    cursor: Option<String>,
+}
+
+#[derive(sqlx::FromRow)]
+struct PauseRow {
+    kind: String,
+    name: String,
+    paused_by: String,
+    note: String,
+    until: Option<DateTime<Utc>>,
+    created_at: DateTime<Utc>,
+}
+
+/// `GET /pauses`: the active pauses, by kind and then name, which the primary key orders, so the
+/// pause of everything comes first. A caller limited to some jobs sees the pauses of queues and of
+/// everything, and of its own jobs and their schedules.
+pub(crate) async fn pauses(
+    Extract(state): Extract<State>,
+    Extension(caller): Extension<Caller>,
+    Query(query): Query<PausesQuery>,
+) -> Answer<Page<ActivePause>> {
+    caller.require(Scope::Read)?;
+    let schedules: Option<Vec<&str>> = caller.jobs.as_ref().map(|_| {
+        state
+            .registry
+            .schedules
+            .values()
+            .filter(|schedule| caller.covers(schedule.job))
+            .map(|schedule| schedule.name.as_str())
+            .collect()
+    });
+    let size = page_size(query.limit);
+    let after = query
+        .cursor
+        .as_deref()
+        .map(|text| text.split_once('/').ok_or_else(|| Failure::bad_request("the cursor is not one this API returned")))
+        .transpose()?;
+    let rows: Vec<PauseRow> = sqlx::query_as(
+        "SELECT kind, name, paused_by, note, until, created_at FROM downbeat.pause
+          WHERE (until IS NULL OR until > now())
+            AND (kind IN ('queue', 'all')
+                 OR (kind = 'job' AND ($1::text[] IS NULL OR name = ANY($1)))
+                 OR (kind = 'schedule' AND ($2::text[] IS NULL OR name = ANY($2))))
+            AND ($3::text IS NULL OR (kind, name) > ($3, $4::text))
+          ORDER BY kind, name LIMIT $5",
+    )
+    .bind(&caller.jobs)
+    .bind(&schedules)
+    .bind(after.map(|(kind, _)| kind))
+    .bind(after.map(|(_, name)| name))
+    .bind(size + 1)
+    .fetch_all(&state.pool)
+    .await?;
+    let items = rows
+        .into_iter()
+        .map(|row| {
+            let kind = serde_json::from_value(serde_json::Value::String(row.kind.clone())).map_err(|_| {
+                Failure::new(
+                    axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                    downbeat_api::types::ErrorCode::Internal,
+                    format!("the database holds a pause of an unknown kind {}", row.kind),
+                )
+            })?;
+            let pause = with_defaults!(PauseView {
+                by: row.paused_by,
+                note: row.note,
+                until: row.until,
+                since: row.created_at
+            });
+            Ok(with_defaults!(ActivePause { kind, name: row.name, pause }))
+        })
+        .collect::<Result<_, Failure>>()?;
+    Ok(Json(page_of(items, size, |item: &ActivePause| format!("{}/{}", item.kind.as_str(), item.name))))
 }
 
 #[derive(Debug, Deserialize)]

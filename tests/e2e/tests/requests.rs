@@ -5,7 +5,7 @@
 use crate::support;
 
 use downbeat_client::types::{ApiError, MarkSucceededRequest, Preview};
-use downbeat_client::{Error, PauseKind};
+use downbeat_client::{Error, PauseTarget};
 use downbeat_e2e::*;
 use serde_json::json;
 use support::{Database, SOON, Signer, finished, finished_job, with_api, with_api_at};
@@ -108,7 +108,7 @@ async fn resuming_a_pause_that_has_ended_is_a_conflict() {
     .execute(&database.pool)
     .await
     .unwrap();
-    let refused = client.resume(PauseKind::Job, "echo").await.unwrap_err();
+    let refused = client.resume(&PauseTarget::Job("echo".into())).await.unwrap_err();
     assert!(matches!(refused, Error::Api { status: 409, .. }), "{refused}");
 }
 
@@ -146,7 +146,7 @@ async fn marking_as_succeeded_starts_children_unless_the_run_was_started_without
 }
 
 #[tokio::test]
-async fn on_finish_hears_of_every_finished_run() {
+async fn on_event_hears_of_every_finished_run() {
     let database = Database::fresh().await;
     let (app, client) = with_api(&database).await;
     let succeeded = client.start("echo", &Text { text: "told".into() }).send().await.unwrap();
@@ -156,7 +156,7 @@ async fn on_finish_hears_of_every_finished_run() {
         let file = app.finished_dir.join(run.to_string());
         let deadline = tokio::time::Instant::now() + SOON;
         while !file.exists() {
-            assert!(tokio::time::Instant::now() < deadline, "on_finish was not called for {run}");
+            assert!(tokio::time::Instant::now() < deadline, "on_event was not called for {run}");
             tokio::time::sleep(std::time::Duration::from_millis(200)).await;
         }
         assert_eq!(std::fs::read_to_string(file).unwrap(), status);
@@ -170,7 +170,7 @@ async fn on_finish_hears_of_every_finished_run() {
 }
 
 #[tokio::test]
-async fn on_finish_hears_of_a_run_marked_as_succeeded_long_after_it_failed() {
+async fn on_event_hears_of_a_run_marked_as_succeeded_long_after_it_failed() {
     let database = Database::fresh().await;
     let (app, client) = with_api(&database).await;
     let failed = client.start("panics", &()).send().await.unwrap();
@@ -181,7 +181,7 @@ async fn on_finish_hears_of_a_run_marked_as_succeeded_long_after_it_failed() {
         async move {
             let deadline = tokio::time::Instant::now() + SOON;
             while std::fs::read_to_string(&file).ok().as_deref() != Some(wanted) {
-                assert!(tokio::time::Instant::now() < deadline, "on_finish never said {wanted}");
+                assert!(tokio::time::Instant::now() < deadline, "on_event never said {wanted}");
                 tokio::time::sleep(std::time::Duration::from_millis(200)).await;
             }
         }
@@ -203,12 +203,12 @@ async fn a_request_with_a_field_it_does_not_have_is_refused_and_names_it() {
     let database = Database::fresh().await;
     let (_app, _client, listen) = with_api_at(&database).await;
     let local = Signer::local(&format!("http://{listen}"));
-    for (path, body, field) in [
-        ("/v1/jobs/echo/runs", json!({ "input": { "text": "x" }, "priorty": 5 }), "priorty"),
-        ("/v1/jobs/echo/pause", json!({ "note": "n", "until_resumed": true, "untill": null }), "untill"),
-        ("/v1/pause", json!({ "note": "n", "until_resumed": true, "scope": "all" }), "scope"),
+    for (method, path, body, field) in [
+        ("POST", "/v1/jobs/echo/runs", json!({ "input": { "text": "x" }, "priorty": 5 }), "priorty"),
+        ("PUT", "/v1/pauses/job/echo", json!({ "note": "n", "until_resumed": true, "untill": null }), "untill"),
+        ("PUT", "/v1/pauses/all", json!({ "note": "n", "until_resumed": true, "scope": "all" }), "scope"),
     ] {
-        let (status, refused) = json_error(local.send("POST", path, &serde_json::to_vec(&body).unwrap()).await).await;
+        let (status, refused) = json_error(local.send(method, path, &serde_json::to_vec(&body).unwrap()).await).await;
         assert_eq!(status, 422, "{path}: {refused:?}");
         assert!(refused.message.contains(&format!("unknown field `{field}`")), "{path}: {}", refused.message);
     }
@@ -231,6 +231,24 @@ async fn an_override_with_a_change_it_does_not_know_is_refused_and_names_it() {
     assert_eq!(status, 422, "{refused:?}");
     assert!(refused.message.contains("change"), "{}", refused.message);
     assert!(refused.message.contains("unknown variant `holiday`"), "{}", refused.message);
+    let saved: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM downbeat.schedule_override").fetch_one(&database.pool).await.unwrap();
+    assert_eq!(saved, 0, "a refused override is not saved");
+}
+
+// An override only turns a date off: `times` is refused as an unknown change and nothing is saved.
+#[tokio::test]
+async fn a_times_override_is_refused_as_an_unknown_change() {
+    let database = Database::fresh().await;
+    let (_app, _client, listen) = with_api_at(&database).await;
+    let local = Signer::local(&format!("http://{listen}"));
+    let body =
+        json!({ "schedules": ["report"], "date": "2030-01-07", "change": "times", "times": ["10:00"], "note": "n" });
+    let (status, refused) =
+        json_error(local.send("POST", "/v1/overrides", &serde_json::to_vec(&body).unwrap()).await).await;
+    assert_eq!(status, 422, "{refused:?}");
+    assert!(refused.message.contains("change"), "{}", refused.message);
+    assert!(refused.message.contains("unknown variant `times`"), "{}", refused.message);
     let saved: i64 =
         sqlx::query_scalar("SELECT count(*) FROM downbeat.schedule_override").fetch_one(&database.pool).await.unwrap();
     assert_eq!(saved, 0, "a refused override is not saved");

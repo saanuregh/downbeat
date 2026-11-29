@@ -4,7 +4,7 @@ import { useId, useState } from "react";
 import { schedulerPath } from "../api";
 import { wallTimeToUtc } from "../format";
 import { useScheduler, useZone } from "../session";
-import type { Json, ScheduleView } from "../types";
+import type { Json, PauseKind, ScheduleView } from "../types";
 import { ActionDialog } from "./action";
 
 function useOpen(): [boolean, () => void, () => void] {
@@ -12,27 +12,20 @@ function useOpen(): [boolean, () => void, () => void] {
   return [open, () => setOpen(true), () => setOpen(false)];
 }
 
-/** What a pause holds: one job, queue or schedule, or (with kind "everything") every run. */
-type PauseTarget = "job" | "queue" | "schedule" | "everything";
-
-/** The API path that pauses or resumes a target. */
-function pausePath(
-  kind: PauseTarget,
-  name: string,
-  verb: "pause" | "resume",
-): string {
-  return kind === "everything"
-    ? `/${verb}`
-    : `/${kind}s/${encodeURIComponent(name)}/${verb}`;
+/** The API path of a pause: PUT pauses, DELETE resumes. */
+function pausePath(kind: PauseKind, name: string): string {
+  return kind === "all"
+    ? "/pauses/all"
+    : `/pauses/${kind}/${encodeURIComponent(name)}`;
 }
 
 /** How a target is named in a dialog's title. */
-function pauseTitle(kind: PauseTarget, name: string): string {
-  return kind === "everything" ? "everything" : `${kind} ${name}`;
+function pauseTitle(kind: PauseKind, name: string): string {
+  return kind === "all" ? "everything" : `${kind} ${name}`;
 }
 
 export function PauseButton(props: {
-  kind: PauseTarget;
+  kind: PauseKind;
   name: string;
   onDone: () => void;
 }) {
@@ -55,7 +48,7 @@ export function PauseButton(props: {
     ? { note, until_resumed: true }
     : { note, until: untilUtc };
   const holds =
-    props.kind === "everything"
+    props.kind === "all"
       ? "every run of every job"
       : props.kind === "queue"
         ? `every run on queue ${props.name}`
@@ -63,16 +56,17 @@ export function PauseButton(props: {
   return (
     <>
       <button type="button" className="button" onClick={show}>
-        {props.kind === "everything" ? "Pause everything" : "Pause"}
+        {props.kind === "all" ? "Pause everything" : "Pause"}
       </button>
       {open && (
         <ActionDialog
           spec={{
             title: `Pause ${pauseTitle(props.kind, props.name)}`,
             confirm: "Pause",
+            method: "PUT",
             path: schedulerPath(
               scheduler.name,
-              pausePath(props.kind, props.name, "pause"),
+              pausePath(props.kind, props.name),
             ),
             body,
             invalid,
@@ -116,7 +110,7 @@ export function PauseButton(props: {
 }
 
 export function ResumeButton(props: {
-  kind: PauseTarget;
+  kind: PauseKind;
   name: string;
   onDone: () => void;
 }) {
@@ -132,9 +126,10 @@ export function ResumeButton(props: {
           spec={{
             title: `Resume ${pauseTitle(props.kind, props.name)}`,
             confirm: "Resume",
+            method: "DELETE",
             path: schedulerPath(
               scheduler.name,
-              pausePath(props.kind, props.name, "resume"),
+              pausePath(props.kind, props.name),
             ),
           }}
           onClose={hide}
@@ -323,26 +318,16 @@ export function OverrideButton(props: {
   const [open, show, hide] = useOpen();
   const [chosen, setChosen] = useState<string[]>([]);
   const [date, setDate] = useState(props.date);
-  const [change, setChange] = useState("off");
-  const [timesText, setTimesText] = useState("");
   const [note, setNote] = useState("");
-  const ids = { date: useId(), change: useId(), times: useId(), note: useId() };
-  const times = timesText
-    .split(/[\s,]+/)
-    .map((time) => time.trim())
-    .filter(Boolean);
+  const ids = { date: useId(), note: useId() };
   const invalid =
     chosen.length === 0
       ? "Choose at least one schedule."
       : !date
         ? "Choose a date."
-        : change === "times" && times.length === 0
-          ? "Write at least one time."
-          : change === "window" && times.length !== 2
-            ? "Write the window's start and end."
-            : note.trim() === ""
-              ? "Write a note saying why."
-              : null;
+        : note.trim() === ""
+          ? "Write a note saying why."
+          : null;
   function toggle(name: string, on: boolean) {
     setChosen((current) =>
       on ? [...current, name] : current.filter((item) => item !== name),
@@ -356,16 +341,10 @@ export function OverrideButton(props: {
       {open && (
         <ActionDialog
           spec={{
-            title: "Add a dated override",
+            title: "Turn a date off",
             confirm: "Add override",
             path: schedulerPath(scheduler.name, "/overrides"),
-            body: {
-              schedules: chosen,
-              date,
-              change,
-              times: change === "off" ? [] : times,
-              note,
-            },
+            body: { schedules: chosen, date, change: "off", note },
             invalid,
           }}
           onClose={hide}
@@ -389,47 +368,14 @@ export function OverrideButton(props: {
               ))}
             </div>
           </fieldset>
-          <div className="form-row">
-            <div>
-              <label htmlFor={ids.date}>Date</label>
-              <input
-                id={ids.date}
-                type="date"
-                value={date}
-                onChange={(event) => setDate(event.target.value)}
-              />
-            </div>
-            <div>
-              <label htmlFor={ids.change}>Change</label>
-              <select
-                id={ids.change}
-                value={change}
-                onChange={(event) => setChange(event.target.value)}
-              >
-                <option value="off">No runs that day</option>
-                <option value="times">Other times that day</option>
-                <option value="window">Another window that day</option>
-              </select>
-            </div>
-          </div>
-          {change !== "off" && (
-            <>
-              <label htmlFor={ids.times}>
-                {change === "times"
-                  ? "Times, HH:MM, separated by commas"
-                  : "Start and end, HH:MM, HH:MM"}{" "}
-                (in the schedule&apos;s zone)
-              </label>
-              <input
-                id={ids.times}
-                value={timesText}
-                onChange={(event) => setTimesText(event.target.value)}
-                placeholder={
-                  change === "times" ? "09:30, 15:00" : "09:15, 15:30"
-                }
-              />
-            </>
-          )}
+          <p className="muted">The chosen schedules have no runs that day.</p>
+          <label htmlFor={ids.date}>Date</label>
+          <input
+            id={ids.date}
+            type="date"
+            value={date}
+            onChange={(event) => setDate(event.target.value)}
+          />
           <label htmlFor={ids.note}>Why</label>
           <input
             id={ids.note}

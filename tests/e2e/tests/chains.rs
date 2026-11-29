@@ -3,7 +3,7 @@
 use crate::support;
 
 use downbeat_client::types::{PauseRequest, StartRequest, StartResponse};
-use downbeat_client::{Client, Error, PauseKind};
+use downbeat_client::{Client, Error, PauseTarget};
 use downbeat_e2e::*;
 use serde_json::json;
 use support::{Database, SOON, Signer, finished, finished_job, with_api, with_api_at};
@@ -11,7 +11,7 @@ use support::{Database, SOON, Signer, finished, finished_job, with_api, with_api
 /// Pauses a job until it is resumed, so the runs started after stay queued.
 async fn hold(client: &Client, job: &str) {
     let pause = PauseRequest::new("held by the test").until_resumed();
-    client.pause(PauseKind::Job, job, &pause).await.unwrap();
+    client.pause(&PauseTarget::Job(job.into()), &pause).await.unwrap();
 }
 
 #[tokio::test]
@@ -113,7 +113,7 @@ async fn a_linked_run_cancelled_before_it_ran_is_retried_with_its_parents_output
     assert_eq!(finished(&database.pool, queued, SOON).await.status, "cancelled");
 
     client.retry(queued).await.unwrap();
-    client.resume(PauseKind::Job, "shout").await.unwrap();
+    client.resume(&PauseTarget::Job("shout".into())).await.unwrap();
     let succeeded =
         "SELECT EXISTS (SELECT 1 FROM downbeat.run_history WHERE job_name = 'shout' AND status = 'succeeded')";
     support::eventually(&database.pool, succeeded, SOON).await;
@@ -258,18 +258,19 @@ async fn a_run_started_without_children_starts_none_when_it_ends() {
 }
 
 #[tokio::test]
-async fn restarting_a_run_starts_a_new_chain_with_the_same_input() {
+async fn a_start_with_a_finished_runs_input_even_if_queued_starts_a_new_chain_with_that_input() {
     let database = Database::fresh().await;
     let (_app, client) = with_api(&database).await;
     let first = client.start("echo", &Text { text: "again".into() }).send().await.unwrap();
     let first = finished(&database.pool, first.run_id(), SOON).await;
+    let input = client.run(first.run_id).await.unwrap().input.expect("a finished run's input");
 
-    let restarted = client.restart(first.run_id).await.unwrap();
-    let new_run = restarted;
-    let second = finished(&database.pool, new_run, SOON).await;
+    let again = client.start("echo", &input).even_if_queued().send().await.unwrap();
+    let second = finished(&database.pool, again.run_id(), SOON).await;
     assert_eq!(second.status, "succeeded");
-    assert_ne!(second.chain_id, first.chain_id, "a restart is a new chain");
-    assert_eq!(second.output, first.output, "with the same input");
+    assert_ne!(second.chain_id, first.chain_id, "a new chain");
+    assert_eq!(client.run(again.run_id()).await.unwrap().input, Some(input), "with that input");
+    assert_eq!(second.output, first.output);
 }
 
 #[tokio::test]

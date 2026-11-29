@@ -25,8 +25,7 @@ async fn a_run_whose_worker_died_is_taken_back_and_continues_from_its_checkpoint
     let _second = App::start(&database);
     let done = finished(&database.pool, run.run_id(), Duration::from_secs(60)).await;
     assert_eq!(done.status, "succeeded", "{}", done.reason);
-    assert_eq!(done.lost_count, 1);
-    assert_eq!(done.failures, 0);
+    assert_eq!(done.failures, 1, "the lost call is a failed attempt");
     assert_eq!(done.output, Some(serde_json::json!(6)));
 }
 
@@ -53,7 +52,7 @@ async fn a_shutdown_releases_a_long_run_for_another_worker() {
     let _second = App::start(&database);
     let done = finished(&database.pool, run.run_id(), Duration::from_secs(30)).await;
     assert_eq!(done.status, "succeeded", "{}", done.reason);
-    assert_eq!((done.interruptions, done.lost_count, done.failures), (1, 0, 0));
+    assert_eq!((done.interruptions, done.failures), (1, 0));
 }
 
 /// The child processes a worker started: those whose parent it is and that carry the child marker.
@@ -142,7 +141,7 @@ async fn a_worker_that_lost_its_fence_stops_and_writes_nothing_more() {
     // The lease lapses, the reaper takes the run back, and it continues from its checkpoint.
     let done = finished(&database.pool, id, Duration::from_secs(60)).await;
     assert_eq!(done.status, "succeeded", "{}", done.reason);
-    assert_eq!(done.lost_count, 1);
+    assert_eq!(done.failures, 1, "the reaper took the run back as a failed attempt");
 }
 
 #[tokio::test]
