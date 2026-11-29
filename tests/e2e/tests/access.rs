@@ -1,4 +1,5 @@
-//! The control API's limits on who may ask for what: body size, a caller's highest scope, the rate limit, and jobs.
+//! The control API's limits on who may ask for what: body size, a caller's highest scope, the rate
+//! limit, and that scope alone decides what a token sees and does.
 
 use crate::support;
 
@@ -11,35 +12,29 @@ use downbeat_client::types::{BackfillState, ErrorCode, Started};
 use serde_json::json;
 use support::{Database, Signer, with_api_at, with_callers};
 
-/// A callers file with one caller of this name, `max_scope` and job list, and its key.
-fn caller(name: &str, max_scope: &str, jobs: Option<&str>) -> (String, PrivateKey) {
+/// A callers file with one caller of this name and `max_scope`, and its key.
+fn caller(name: &str, max_scope: &str) -> (String, PrivateKey) {
     let key = PrivateKey::generate();
-    let jobs = jobs.map_or_default(|jobs| format!("jobs = {jobs}\n"));
     let entry = format!(
-        "[[caller]]\nname = \"{name}\"\nkeys = [\"{}\"]\nmax_scope = \"{max_scope}\"\n{jobs}",
+        "[[caller]]\nname = \"{name}\"\nkeys = [\"{}\"]\nmax_scope = \"{max_scope}\"\n",
         key.public().to_base64()
     );
     (entry, key)
 }
 
-/// The test product trusting two callers: `operator`, who may do anything, and `billing`, who
-/// administers only the job `echo`.
-async fn operator_and_billing(database: &Database) -> (support::App, Signer, Signer) {
-    let (admin_entry, admin_key) = caller("operator", "administer", None);
-    let (billing_entry, billing_key) = caller("billing", "administer", Some("[\"echo\"]"));
-    let callers = format!("audience = \"test\"\n{admin_entry}{billing_entry}");
-    let (app, base) = with_callers(database, &callers).await;
-    let signer = |caller: &str, key, jobs| Signer {
+/// The test product trusting one caller, `operator`, who may be granted anything, and a signer for
+/// it with each scope.
+async fn operator(database: &Database) -> (support::App, [Signer; 3]) {
+    let (entry, key) = caller("operator", "administer");
+    let (app, base) = with_callers(database, &format!("audience = \"test\"\n{entry}")).await;
+    let signer = |scope| Signer {
         base: base.clone(),
-        caller: caller.into(),
+        caller: "operator".into(),
         audience: "test".into(),
-        key,
-        scope: Scope::Administer,
-        jobs,
+        key: key.clone(),
+        scope,
     };
-    let admin = signer("operator", admin_key, None);
-    let billing = signer("billing", billing_key, Some(vec!["echo".into()]));
-    (app, admin, billing)
+    (app, [signer(Scope::Read), signer(Scope::Operate), signer(Scope::Administer)])
 }
 
 #[tokio::test]
@@ -57,10 +52,9 @@ async fn a_body_over_256_kib_is_too_large() {
 #[tokio::test]
 async fn a_token_asking_for_more_than_its_callers_highest_scope_is_forbidden() {
     let database = Database::fresh().await;
-    let (entry, key) = caller("dashboard", "read", None);
+    let (entry, key) = caller("dashboard", "read");
     let (_app, base) = with_callers(&database, &format!("audience = \"test\"\n{entry}")).await;
-    let mut dashboard =
-        Signer { base, caller: "dashboard".into(), audience: "test".into(), key, scope: Scope::Read, jobs: None };
+    let mut dashboard = Signer { base, caller: "dashboard".into(), audience: "test".into(), key, scope: Scope::Read };
 
     assert_eq!(dashboard.send("GET", "/v1/jobs", b"").await.status(), 200);
     dashboard.scope = Scope::Operate;
@@ -84,42 +78,6 @@ async fn a_caller_over_its_burst_is_rate_limited() {
 }
 
 #[tokio::test]
-async fn a_caller_limited_to_some_jobs_sees_no_runs_of_other_jobs() {
-    let database = Database::fresh().await;
-    let (_app, admin, billing) = operator_and_billing(&database).await;
-
-    let pause = serde_json::to_value(PauseRequest::new("hold").until_resumed()).unwrap();
-    for job in ["echo", "panics"] {
-        let _: serde_json::Value = admin.put(&format!("/v1/pauses/job/{job}"), &pause).await;
-    }
-    let echo = serde_json::to_value(StartRequest::new(json!({ "text": "mine" })));
-    let echo: StartResponse = admin.post("/v1/jobs/echo/runs", &echo.unwrap()).await;
-    let other: StartResponse = admin.post("/v1/jobs/panics/runs", &json!({})).await;
-
-    assert_eq!(billing.send("GET", &format!("/v1/runs/{}", other.run_id), b"").await.status(), 403);
-    let own: RunView = billing.get(&format!("/v1/runs/{}", echo.run_id)).await;
-    assert_eq!(own.job, "echo");
-
-    let runs: Page<RunView> = billing.get("/v1/runs").await;
-    let jobs: Vec<&str> = runs.items.iter().map(|run| run.job.as_str()).collect();
-    assert_eq!(jobs, ["echo"]);
-
-    let audit: Page<AuditEntry> = billing.get("/v1/audit").await;
-    assert!(!audit.items.is_empty(), "the pause and start of echo are audited");
-    for entry in &audit.items {
-        assert_eq!(entry.job.as_deref(), Some("echo"), "{entry:?}");
-    }
-    let everything: Page<AuditEntry> = admin.get("/v1/audit").await;
-    assert!(everything.items.iter().any(|entry| entry.job.as_deref() == Some("panics")));
-
-    let queues: Vec<QueueView> = billing.get("/v1/queues").await;
-    let queued_count: i64 = queues.iter().map(|queue| queue.queued).sum();
-    assert_eq!(queued_count, 1, "only the run of echo is counted: {queues:?}");
-    let all: Vec<QueueView> = admin.get("/v1/queues").await;
-    assert_eq!(all.iter().map(|queue| queue.queued).sum::<i64>(), 2);
-}
-
-#[tokio::test]
 async fn refused_requests_are_reported_at_most_once_a_minute() {
     let database = Database::fresh().await;
     let (_app, _client, listen) = with_api_at(&database).await;
@@ -139,110 +97,6 @@ async fn refused_requests_are_reported_at_most_once_a_minute() {
 }
 
 #[tokio::test]
-async fn a_caller_limited_to_some_jobs_cannot_cancel_a_chain_that_reaches_others() {
-    let database = Database::fresh().await;
-    let (_app, admin, billing) = operator_and_billing(&database).await;
-    let pause = serde_json::to_value(PauseRequest::new("hold").until_resumed()).unwrap();
-    let _: serde_json::Value = admin.put("/v1/pauses/job/shout", &pause).await;
-
-    let start = json!({ "input": { "text": "mine" } });
-    let echo: StartResponse = billing.post("/v1/jobs/echo/runs", &start).await;
-    support::eventually(
-        &database.pool,
-        "SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE job_name = 'shout')",
-        support::SOON,
-    )
-    .await;
-    let run: RunView = billing.get(&format!("/v1/runs/{}", echo.run_id)).await;
-
-    let cancel = billing.send("POST", &format!("/v1/chains/{}/cancel", run.chain_id), b"").await;
-    assert_eq!(cancel.status(), 403, "the chain now holds shout, which billing does not cover");
-    let still: ChainView = admin.get(&format!("/v1/chains/{}", run.chain_id)).await;
-    assert_eq!(still.cancelled_at, None);
-}
-
-#[tokio::test]
-async fn a_caller_limited_to_some_jobs_sees_no_overrides_backfills_or_calendar_of_others() {
-    let database = Database::fresh().await;
-    let (_app, admin, billing) = operator_and_billing(&database).await;
-    let day = chrono::NaiveDate::from_ymd_opt(2030, 1, 7).unwrap();
-    let off = OverrideRequest::new(["report"], day, OverrideChange::Off, "holiday");
-    let _: serde_json::Value = admin.post("/v1/overrides", &serde_json::to_value(off).unwrap()).await;
-    let backfill = BackfillRequest::new("dated", day, day);
-    let _: serde_json::Value = admin.post("/v1/backfills", &serde_json::to_value(backfill).unwrap()).await;
-
-    let overrides = admin.get::<Page<OverrideView>>("/v1/overrides").await.items;
-    assert_eq!(overrides.len(), 1);
-    let overrides = billing.get::<Page<OverrideView>>("/v1/overrides").await.items;
-    assert!(overrides.is_empty(), "{overrides:?}");
-
-    let backfills = admin.get::<Page<BackfillView>>("/v1/backfills").await.items;
-    assert_eq!(backfills.len(), 1);
-    let backfills = billing.get::<Page<BackfillView>>("/v1/backfills").await.items;
-    assert!(backfills.is_empty(), "{backfills:?}");
-
-    let next_day = "/v1/calendar?date=2030-01-08";
-    let calendar: CalendarDay = admin.get(next_day).await;
-    assert!(calendar.entries.iter().any(|entry| entry.job == "report"));
-    let calendar: CalendarDay = billing.get(next_day).await;
-    assert!(calendar.entries.is_empty() && calendar.days_off.is_empty(), "{calendar:?}");
-}
-
-#[tokio::test]
-async fn a_caller_limited_to_some_jobs_cannot_cancel_a_backfill_whose_chain_reaches_others() {
-    let database = Database::fresh().await;
-    let (admin_entry, admin_key) = caller("operator", "administer", None);
-    let (scheduling_entry, scheduling_key) = caller("scheduling", "administer", Some("[\"dated\"]"));
-    let callers = format!("audience = \"test\"\n{admin_entry}{scheduling_entry}");
-    let (_app, base) = with_callers(&database, &callers).await;
-    let signer = |caller: &str, key, jobs| Signer {
-        base: base.clone(),
-        caller: caller.into(),
-        audience: "test".into(),
-        key,
-        scope: Scope::Administer,
-        jobs,
-    };
-    let admin = signer("operator", admin_key, None);
-    let scheduling = signer("scheduling", scheduling_key, Some(vec!["dated".into()]));
-
-    // The backfill's date runs `dated`, then `files_dated`, which is held.
-    let pause = serde_json::to_value(PauseRequest::new("hold").until_resumed()).unwrap();
-    let _: serde_json::Value = admin.put("/v1/pauses/job/files_dated", &pause).await;
-    let day = chrono::NaiveDate::from_ymd_opt(2030, 1, 7).unwrap();
-    let backfill = BackfillRequest::new("dated", day, day);
-    let _: serde_json::Value = scheduling.post("/v1/backfills", &serde_json::to_value(backfill).unwrap()).await;
-    support::eventually(
-        &database.pool,
-        "SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE job_name = 'files_dated')",
-        support::SOON,
-    )
-    .await;
-    let backfills = scheduling.get::<Page<BackfillView>>("/v1/backfills").await.items;
-    let id = backfills[0].backfill_id;
-
-    let refused = scheduling.send("POST", &format!("/v1/backfills/{id}/cancel"), b"").await;
-    assert_eq!(refused.status(), 403, "its chain now holds files_dated, which this caller does not cover");
-    let still = admin.get::<Page<BackfillView>>("/v1/backfills").await.items;
-    assert_eq!(still[0].state, BackfillState::Running, "a refused cancel changes nothing");
-
-    let cancelled = admin.send("POST", &format!("/v1/backfills/{id}/cancel"), b"").await;
-    assert_eq!(cancelled.status(), 200);
-}
-
-#[tokio::test]
-async fn a_caller_limited_to_some_jobs_is_refused_a_token_that_names_no_jobs() {
-    let database = Database::fresh().await;
-    let (_app, _admin, mut billing) = operator_and_billing(&database).await;
-
-    assert_eq!(billing.send("GET", "/v1/jobs", b"").await.status(), 200);
-    billing.jobs = None;
-    assert_eq!(billing.send("GET", "/v1/jobs", b"").await.status(), 403);
-    billing.jobs = Some(vec!["echo".into(), "panics".into()]);
-    assert_eq!(billing.send("GET", "/v1/jobs", b"").await.status(), 403, "a job outside the caller's list");
-}
-
-#[tokio::test]
 async fn a_used_changing_token_is_kept_until_six_seconds_after_it_expires() {
     let database = Database::fresh().await;
     let (_app, _client, listen) = with_api_at(&database).await;
@@ -254,7 +108,6 @@ async fn a_used_changing_token_is_kept_until_six_seconds_after_it_expires() {
         &local.caller,
         &local.audience,
         local.scope,
-        None,
         binding,
         chrono::Utc::now().timestamp(),
     );
@@ -279,8 +132,8 @@ async fn an_idempotency_key_is_scoped_to_its_caller_actor_and_job() {
     let database = Database::fresh().await;
     database.hold("echo").await;
     database.hold("shout").await;
-    let (console_entry, console_key) = caller("console", "operate", None);
-    let (portal_entry, portal_key) = caller("portal", "operate", None);
+    let (console_entry, console_key) = caller("console", "operate");
+    let (portal_entry, portal_key) = caller("portal", "operate");
     let people = "acts_for_people = true\n";
     let callers = format!("audience = \"test\"\n{console_entry}{people}{portal_entry}{people}");
     let (_app, base) = with_callers(&database, &callers).await;
@@ -291,7 +144,7 @@ async fn an_idempotency_key_is_scoped_to_its_caller_actor_and_job() {
     let start = |client: &downbeat_client::Client, actor: &'static str, job: &'static str| {
         let client = client.clone();
         async move {
-            let person = client.acting_for(actor, Scope::Operate, None);
+            let person = client.acting_for(actor, Scope::Operate);
             person.start(job, &json!({ "text": "x" })).idempotency_key("shared").even_if_queued().send().await.unwrap()
         }
     };
@@ -309,4 +162,93 @@ async fn an_idempotency_key_is_scoped_to_its_caller_actor_and_job() {
 
     let again = start(&console, "alice", "echo").await;
     assert_eq!(again, Started::Repeated(first.run_id()));
+}
+
+#[tokio::test]
+async fn a_read_token_sees_every_job() {
+    let database = Database::fresh().await;
+    let (_app, [reader, _, admin]) = operator(&database).await;
+    let pause = serde_json::to_value(PauseRequest::new("hold").until_resumed()).unwrap();
+    for job in ["echo", "panics"] {
+        let _: serde_json::Value = admin.put(&format!("/v1/pauses/job/{job}"), &pause).await;
+    }
+    let echo = serde_json::to_value(StartRequest::new(json!({ "text": "mine" })));
+    let _: StartResponse = admin.post("/v1/jobs/echo/runs", &echo.unwrap()).await;
+    let other: StartResponse = admin.post("/v1/jobs/panics/runs", &json!({})).await;
+    let day = chrono::NaiveDate::from_ymd_opt(2030, 1, 7).unwrap();
+    let off = OverrideRequest::new(["report"], day, OverrideChange::Off, "holiday");
+    let _: serde_json::Value = admin.post("/v1/overrides", &serde_json::to_value(off).unwrap()).await;
+    let backfill = BackfillRequest::new("dated", day, day);
+    let _: serde_json::Value = admin.post("/v1/backfills", &serde_json::to_value(backfill).unwrap()).await;
+
+    let run: RunView = reader.get(&format!("/v1/runs/{}", other.run_id)).await;
+    assert_eq!(run.job, "panics");
+    let runs: Page<RunView> = reader.get("/v1/runs").await;
+    let mut jobs: Vec<&str> = runs.items.iter().map(|run| run.job.as_str()).collect();
+    jobs.sort_unstable();
+    assert_eq!(jobs, ["echo", "panics"]);
+    let audit: Page<AuditEntry> = reader.get("/v1/audit").await;
+    for job in ["echo", "panics", "dated"] {
+        assert!(audit.items.iter().any(|entry| entry.job.as_deref() == Some(job)), "{job}: {:?}", audit.items);
+    }
+    assert!(audit.items.iter().any(|entry| entry.schedule.as_deref() == Some("report")), "{:?}", audit.items);
+    let queues: Vec<QueueView> = reader.get("/v1/queues").await;
+    assert_eq!(queues.iter().map(|queue| queue.queued).sum::<i64>(), 2, "{queues:?}");
+    assert_eq!(reader.get::<Page<OverrideView>>("/v1/overrides").await.items.len(), 1);
+    assert_eq!(reader.get::<Page<BackfillView>>("/v1/backfills").await.items.len(), 1);
+    let calendar: CalendarDay = reader.get("/v1/calendar?date=2030-01-08").await;
+    assert!(calendar.entries.iter().any(|entry| entry.job == "report"), "{calendar:?}");
+}
+
+#[tokio::test]
+async fn cancelling_a_chain_that_reaches_other_jobs_needs_only_operate() {
+    let database = Database::fresh().await;
+    let (_app, [reader, operator, admin]) = operator(&database).await;
+    let pause = serde_json::to_value(PauseRequest::new("hold").until_resumed()).unwrap();
+    let _: serde_json::Value = admin.put("/v1/pauses/job/shout", &pause).await;
+
+    let start = json!({ "input": { "text": "mine" } });
+    let echo: StartResponse = operator.post("/v1/jobs/echo/runs", &start).await;
+    support::eventually(
+        &database.pool,
+        "SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE job_name = 'shout')",
+        support::SOON,
+    )
+    .await;
+    let run: RunView = reader.get(&format!("/v1/runs/{}", echo.run_id)).await;
+    let path = format!("/v1/chains/{}/cancel", run.chain_id);
+
+    assert_eq!(reader.send("POST", &path, b"").await.status(), 403, "read does not cancel");
+    let still: ChainView = reader.get(&format!("/v1/chains/{}", run.chain_id)).await;
+    assert_eq!(still.cancelled_at, None);
+    assert_eq!(operator.send("POST", &path, b"").await.status(), 200, "the chain holds echo and shout");
+    let cancelled: ChainView = reader.get(&format!("/v1/chains/{}", run.chain_id)).await;
+    assert!(cancelled.cancelled_at.is_some());
+}
+
+#[tokio::test]
+async fn cancelling_a_backfill_whose_chain_reaches_other_jobs_needs_only_administer() {
+    let database = Database::fresh().await;
+    let (_app, [_, operator, admin]) = operator(&database).await;
+    // The backfill's date runs `dated`, then `files_dated`, which is held.
+    let pause = serde_json::to_value(PauseRequest::new("hold").until_resumed()).unwrap();
+    let _: serde_json::Value = admin.put("/v1/pauses/job/files_dated", &pause).await;
+    let day = chrono::NaiveDate::from_ymd_opt(2030, 1, 7).unwrap();
+    let backfill = BackfillRequest::new("dated", day, day);
+    let _: serde_json::Value = admin.post("/v1/backfills", &serde_json::to_value(backfill).unwrap()).await;
+    support::eventually(
+        &database.pool,
+        "SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE job_name = 'files_dated')",
+        support::SOON,
+    )
+    .await;
+    let id = admin.get::<Page<BackfillView>>("/v1/backfills").await.items[0].backfill_id;
+    let path = format!("/v1/backfills/{id}/cancel");
+
+    assert_eq!(operator.send("POST", &path, b"").await.status(), 403, "operate does not cancel a backfill");
+    let still = admin.get::<Page<BackfillView>>("/v1/backfills").await.items;
+    assert_eq!(still[0].state, BackfillState::Running, "a refused cancel changes nothing");
+    assert_eq!(admin.send("POST", &path, b"").await.status(), 200);
+    let cancelled = admin.get::<Page<BackfillView>>("/v1/backfills").await.items;
+    assert_eq!(cancelled[0].state, BackfillState::Cancelled);
 }

@@ -15,14 +15,14 @@ scheduler's audience and every caller it trusts. Source:
 # such as the product and environment.
 audience = "market-production"
 
-# The console: may act for the people it signs in, up to administer, on every job.
+# The console: may act for the people it signs in, up to administer.
 [[caller]]
 name = "console"
 keys = ["<console public key, as keygen prints it>"]
 max_scope = "administer"
 acts_for_people = true
 
-# A service that only starts its own report, as itself. Two keys while one is being rotated.
+# A service that starts jobs as itself. Two keys while one is being rotated.
 [[caller]]
 name = "billing-service"
 keys = [
@@ -30,7 +30,6 @@ keys = [
   "<old public key>",
 ]
 max_scope = "operate"
-jobs = ["daily_report"]
 ```
 
 | Field | Type | Required | Meaning |
@@ -40,7 +39,6 @@ jobs = ["daily_report"]
 | `caller.name` | string | Yes | The caller's name, matched against tokens' `iss`. Must be unique. |
 | `caller.keys` | array of strings | Yes, non-empty | Ed25519 public keys, each the base64url (no padding) encoding of 32 bytes, as `downbeat-console keygen` prints them. A token signed by any of them is accepted. |
 | `caller.max_scope` | `"read"`, `"operate"` or `"administer"` | Yes | The most any of its tokens may ask for. |
-| `caller.jobs` | array of strings | No | When set, the caller may touch only these jobs, and every token it signs must list jobs within them. |
 | `caller.acts_for_people` | boolean | No, default `false` | Whether its tokens may name an actor other than the caller itself. Set it for a console. |
 
 The file is read once at start. To add, limit, cut off a caller, or rotate a key, edit the file

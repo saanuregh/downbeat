@@ -17,7 +17,7 @@ use crate::{Client, Error, PauseTarget, Start};
 // once here rather than on each.
 #[allow(clippy::missing_errors_doc)]
 impl Client {
-    /// Every job this client may see.
+    /// Every job.
     pub async fn jobs(&self) -> Result<Vec<JobView>, Error> {
         self.get("/v1/jobs").await
     }
@@ -42,7 +42,7 @@ impl Client {
         self.start(J::NAME, input)
     }
 
-    /// Every pipeline this client may see, without their recent chains.
+    /// Every pipeline, without their recent chains.
     pub async fn pipelines(&self) -> Result<Vec<PipelineView>, Error> {
         self.get("/v1/pipelines").await
     }

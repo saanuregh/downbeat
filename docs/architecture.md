@@ -102,7 +102,7 @@ message broker.
 | `store/history.rs` | Questions about finished runs: last success, needs, expected duration. |
 | `store/audit.rs` | Audit rows and engine events. |
 | `api/mod.rs` | The control API's configuration (callers file, `--local`) and router. |
-| `api/auth.rs` | Verifying every request; scopes and job limits; rate limits. |
+| `api/auth.rs` | Verifying every request; scopes; rate limits. |
 | `api/read/` | The GET endpoints, one file per concern: jobs and pipelines, runs, calendar, operations, the report. |
 | `api/act/` | The changing endpoints and their previews: starting, runs and chains, pauses, overrides and backfills. |
 | `api/views.rs` | Rows into API views, with reasons for unstored states. |
@@ -212,15 +212,14 @@ The console's tables are in schema `console` of its own database
    and `x-csrf-token`.
 2. `session::require` finds the session by the cookie's hash, checks idle and absolute expiry and
    the CSRF token.
-3. `proxy::forward` loads the person's grants (direct and through groups), and
-   `access::access` turns them into a scope and pipelines. Pipelines become job names through the
-   scheduler's cached `/v1/pipelines`.
+3. `proxy::forward` loads the person's grants (direct and through groups), and `access::holds`
+   says whether they hold `operate`, counting only grants that list no pipelines.
 4. The console signs a token (`downbeat_api::sign`) with that scheduler's key: `iss` = its caller
-   name, `sub` = the person's email, the scope and jobs, and the method, path and body hash. It
+   name, `sub` = the person's email, the scope, and the method, path and body hash. It
    sends the request, with any `Idempotency-Key`, and relays the answer.
-5. The scheduler's `api::auth::verify` checks the token, the caller's limits, the rate limit and
-   the `jti`, then `api::act::retry` checks `operate`, takes the chain lock, creates the run, and
-   writes an audit row naming `<email> (via console)`.
+5. The scheduler's `api::auth::verify` checks the token, the caller's limits (actor and scope),
+   the rate limit and the `jti`, then `api::act::retry` checks `operate`, takes the chain lock,
+   creates the run, and writes an audit row naming `<email> (via console)`.
 
 ### Shutdown
 

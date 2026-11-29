@@ -522,9 +522,8 @@ Modules: `api/mod.rs`, `api/auth.rs`, `api/act/`, `api/read/`, `downbeat-api/src
    body.
 8. Failing any of 3–7 must answer 401, except a body over 256 KiB, which is 413. The header is
    checked before the body is read, so a request with no token is 401 whatever its size.
-9. `sub` must equal `iss` unless the caller has `acts_for_people`; the token's `scope` must not
-   exceed the caller's `max_scope`; for a caller limited to `jobs`, the token must name jobs, all
-   within that list. Failing these must answer 403.
+9. `sub` must equal `iss` unless the caller has `acts_for_people`, and the token's `scope` must not
+   exceed the caller's `max_scope`. Failing either must answer 403.
 10. Each `<caller>/<actor>` pair is limited to 20 requests a second on average with bursts of 100,
     in memory per scheduler process; beyond that, 429.
 11. For a method other than GET, the token's `(iss, jti)` must be recorded until `exp + 6 s`. A
@@ -541,11 +540,10 @@ Modules: `api/mod.rs`, `api/auth.rs`, `api/act/`, `api/read/`, `downbeat-api/src
 13. GET endpoints need `read`. Start, cancel, retry, check now and cancel chain need
     `operate`. Pauses and resumes, overrides, backfills and mark as succeeded need `administer`,
     and so does a start with `ignore_conditions` or `timeout_seconds`.
-14. A token limited to jobs must see and act on only those jobs: lists are filtered, a single
-    item of another job is 403, and a chain needs its first job covered to be read (and is left out
-    of a pipeline's recent chains otherwise). Cancelling a chain, or a backfill (which cancels the
-    chain of the date it is running), needs every job in that chain covered; a queue pause or the
-    pause of everything needs a token covering every job.
+14. Scope is the only access check: a token covers every job. Lists are never filtered by who
+    asks, and an action needs only the scope of rule 13, also when it spans jobs: cancelling a
+    chain, cancelling a backfill (which cancels the chain of the date it is running), pausing a
+    queue, and pausing everything.
 
 **Requests.**
 
@@ -596,23 +594,23 @@ Modules: `downbeat-console/src/access.rs`, `session.rs`, `proxy.rs`, `api.rs`, `
    address or `localhost`.
 4. A person's access to a scheduler for scope `s` is decided from the grants on that scheduler
    given to them or to one of their groups:
-   - A first administrator, or anyone in `--local` mode, has every scope on every pipeline.
-   - Otherwise the grants with scope ≥ `s` count; with none, the person does not have `s`.
-   - A token for `s` carries exactly the scope `s`, limited to the union of the counted grants'
-     pipelines, or to none when any counted grant lists no pipelines.
+   - A first administrator, or anyone in `--local` mode, has every scope.
+   - Otherwise the grants with scope ≥ `s` that list no pipelines count; with none, the person
+     does not have `s`.
+   - A token for `s` carries exactly the scope `s`.
    - A GET is signed for `read`. A change is signed for `operate`; when the scheduler answers 403
      and the person also holds `administer`, it is signed again for `administer`. A request the
      person has no scope for, or that the scheduler refuses at every scope tried, must be answered
      403 and audited as `refused`.
-5. Pipelines must be turned into the token's `jobs` from the scheduler's `GET /v1/pipelines`,
-   fetched as the console itself and cached for 60 seconds.
+5. A grant that lists pipelines, even an empty list, gives nothing: a scheduler token covers every
+   job (section 14, rule 14). New grants list no pipelines.
 6. The forwarded request must be signed with the scheduler entry's key, `iss` = its `caller`,
    `sub` = the person's email, `aud` = its audience; method, raw path, query, body and any
    `Idempotency-Key` pass through unchanged. Only paths under `/v1/` are forwarded; a path with a
    dot segment or an encoded slash must be refused.
-7. Adding or removing a grant must need `administer` on every pipeline of that grant's scheduler,
-   so nobody can grant more than they hold. Listing grants must show only the schedulers the person
-   administers in full; listing people and the console's audit must need that for at least one
+7. Adding or removing a grant must need `administer` on that grant's scheduler, so nobody can
+   grant more than they hold. Listing grants must show only the schedulers the person
+   administers; listing people and the console's audit must need that for at least one
    scheduler. A grant to a person needs that person to have signed in before.
 8. `--local` must listen on a loopback address only, and must answer only requests whose `Host` is
    `127.0.0.1`, `localhost` or `[::1]` with its port.

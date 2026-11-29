@@ -1,5 +1,4 @@
-//! The control API's rules: the body hash's presence, the log line for every
-//! refused request, and reading a chain with a token limited to some jobs.
+//! The control API's rules: the body hash's presence, and the log line for every refused request.
 
 use crate::support;
 
@@ -12,15 +11,14 @@ use downbeat_api::{Claims, PrivateKey, RequestBinding, Scope, sign};
 use downbeat_e2e::FINISHED_DIR;
 use serde_json::json;
 use sha2::{Digest, Sha256};
-use support::{Database, SOON, Signer, finished_job, with_api_at, with_callers};
+use support::{Database, SOON, Signer, with_api_at};
 use uuid::Uuid;
 
 /// A token for this request whose `body_sha256` is replaced by `body_sha256`.
 fn token_with_hash(signer: &Signer, method: &str, path: &str, body: &[u8], body_sha256: Option<String>) -> String {
     let binding = RequestBinding { method, path_and_query: path, body };
     let now = chrono::Utc::now().timestamp();
-    let claims =
-        Claims::for_request(&signer.caller, &signer.caller, &signer.audience, signer.scope, None, binding, now);
+    let claims = Claims::for_request(&signer.caller, &signer.caller, &signer.audience, signer.scope, binding, now);
     sign(&signer.key, &Claims { body_sha256, ..claims })
 }
 
@@ -77,7 +75,7 @@ async fn every_refused_request_is_logged() {
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
 
-    let reader = Signer { base, caller: "reader".into(), audience: "test".into(), key, scope: Scope::Read, jobs: None };
+    let reader = Signer { base, caller: "reader".into(), audience: "test".into(), key, scope: Scope::Read };
     let impostor = Signer { key: PrivateKey::generate(), ..like(&reader) };
     assert_eq!(impostor.send("GET", "/v1/jobs", b"").await.status(), 401);
     let greedy = Signer { scope: Scope::Administer, ..like(&reader) };
@@ -112,35 +110,5 @@ fn like(signer: &Signer) -> Signer {
         audience: signer.audience.clone(),
         key: signer.key.clone(),
         scope: signer.scope,
-        jobs: signer.jobs.clone(),
     }
-}
-
-#[tokio::test]
-async fn a_chain_is_refused_to_a_token_that_does_not_cover_its_first_job() {
-    let database = Database::fresh().await;
-    let key = PrivateKey::generate();
-    let callers = format!(
-        "audience = \"test\"\n[[caller]]\nname = \"billing\"\nkeys = [\"{}\"]\nmax_scope = \"administer\"\njobs = [\"echo\", \"shout\"]\n",
-        key.public().to_base64()
-    );
-    let (_app, base) = with_callers(&database, &callers).await;
-    let both = Signer {
-        base,
-        caller: "billing".into(),
-        audience: "test".into(),
-        key,
-        scope: Scope::Administer,
-        jobs: Some(vec!["echo".into(), "shout".into()]),
-    };
-
-    let _: serde_json::Value = both.post("/v1/jobs/echo/runs", &json!({ "input": { "text": "chain" } })).await;
-    let shout = finished_job(&database.pool, "shout", SOON).await;
-    let path = format!("/v1/chains/{}", shout.chain_id);
-
-    let only_shout = Signer { jobs: Some(vec!["shout".into()]), ..like(&both) };
-    let refused = only_shout.send("GET", &path, b"").await;
-    assert_eq!(refused.status(), 403, "covering a later job, not the first, is not enough");
-    let only_echo = Signer { jobs: Some(vec!["echo".into()]), ..like(&both) };
-    assert_eq!(only_echo.send("GET", &path, b"").await.status(), 200, "covering the first job is");
 }

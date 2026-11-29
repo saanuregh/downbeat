@@ -41,7 +41,6 @@ pub(crate) struct Config {
 pub(crate) struct TrustedCaller {
     pub(crate) keys: Vec<PublicKey>,
     pub(crate) max_scope: Scope,
-    pub(crate) jobs: Option<Vec<String>>,
     /// Whether its tokens may name someone else as the actor, as a console does for people.
     pub(crate) acts_for_people: bool,
 }
@@ -61,8 +60,6 @@ struct CallerEntry {
     name: String,
     keys: Vec<String>,
     max_scope: Scope,
-    #[serde(default)]
-    jobs: Option<Vec<String>>,
     #[serde(default)]
     acts_for_people: bool,
 }
@@ -84,7 +81,6 @@ impl Config {
             let caller = TrustedCaller {
                 keys: vec![development_key().public()],
                 max_scope: Scope::Administer,
-                jobs: None,
                 acts_for_people: true,
             };
             return Ok(Some(Config {
@@ -109,12 +105,7 @@ impl Config {
             if keys.is_empty() {
                 return Err(ProcessError::Refused(format!("caller {} has no keys", entry.name)));
             }
-            let caller = TrustedCaller {
-                keys,
-                max_scope: entry.max_scope,
-                jobs: entry.jobs,
-                acts_for_people: entry.acts_for_people,
-            };
+            let caller = TrustedCaller { keys, max_scope: entry.max_scope, acts_for_people: entry.acts_for_people };
             if callers.insert(entry.name.clone(), caller).is_some() {
                 return Err(ProcessError::Refused(format!("caller {} is listed twice", entry.name)));
             }

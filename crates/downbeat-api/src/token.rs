@@ -2,7 +2,7 @@
 //! (RFC 7515), following the JWT best practices of RFC 8725.
 //!
 //! A token says who issued it (`iss`), who is asking (`sub`), which scheduler it is for (`aud`), what
-//! it may do (`scope`, `jobs`), and which request it is for: its method (`htm`), its path and query
+//! it may do (`scope`), and which request it is for: its method (`htm`), its path and query
 //! (`htu`) and the SHA-256 of its body (`body_sha256`). It lives for at most a minute.
 
 use base64::Engine;
@@ -81,9 +81,6 @@ pub struct Claims {
     /// A random id; a token for a changing request is accepted once.
     pub jti: String,
     pub scope: Scope,
-    /// The only jobs it covers, when it is limited to some.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub jobs: Option<Vec<String>>,
     /// The request's method.
     pub htm: String,
     /// The request's path and query.
@@ -100,7 +97,6 @@ impl Claims {
         actor: &str,
         audience: &str,
         scope: Scope,
-        jobs: Option<Vec<String>>,
         request: RequestBinding<'_>,
         now: i64,
     ) -> Claims {
@@ -114,16 +110,10 @@ impl Claims {
             exp: now + LIFETIME_SECONDS,
             jti: URL_SAFE_NO_PAD.encode(jti),
             scope,
-            jobs,
             htm: request.method.to_ascii_uppercase(),
             htu: request.path_and_query.to_owned(),
             body_sha256: body_hash(request.body),
         }
-    }
-
-    /// Whether the token may act on this job.
-    pub fn covers_job(&self, job: &str) -> bool {
-        self.jobs.as_ref().is_none_or(|jobs| jobs.iter().any(|allowed| allowed == job))
     }
 }
 
@@ -236,7 +226,7 @@ mod tests {
     }
 
     fn token(key: &PrivateKey, body: &[u8]) -> String {
-        sign(key, &Claims::for_request("console", "asha", "prod", Scope::Operate, None, request(body), NOW))
+        sign(key, &Claims::for_request("console", "asha", "prod", Scope::Operate, request(body), NOW))
     }
 
     #[test]
@@ -300,7 +290,7 @@ mod tests {
     }
 
     fn claims() -> Claims {
-        Claims::for_request("console", "asha", "prod", Scope::Operate, None, request(b""), NOW)
+        Claims::for_request("console", "asha", "prod", Scope::Operate, request(b""), NOW)
     }
 
     #[test]
@@ -421,7 +411,7 @@ mod tests {
         let hash_of_nothing = Claims { body_sha256: Some(URL_SAFE_NO_PAD.encode(Sha256::digest(b""))), ..claims() };
         assert_eq!(check(&hash_of_nothing, b""), Err(TokenError::WrongRequest), "a hash for an empty body");
 
-        let with_body = Claims::for_request("console", "asha", "prod", Scope::Operate, None, request(b"{}"), NOW);
+        let with_body = Claims::for_request("console", "asha", "prod", Scope::Operate, request(b"{}"), NOW);
         assert!(with_body.body_sha256.is_some());
         let no_hash = Claims { body_sha256: None, ..with_body };
         assert_eq!(check(&no_hash, b"{}"), Err(TokenError::WrongRequest), "no hash for a body");

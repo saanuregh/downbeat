@@ -27,7 +27,7 @@ pub(crate) async fn cancel_run(
     Query(query): Query<PreviewQuery>,
 ) -> Acted {
     caller.require(Scope::Operate)?;
-    let Found::Unfinished(run) = find_run(&state, &caller, id).await? else {
+    let Found::Unfinished(run) = find_run(&state, id).await? else {
         return Err(Failure::conflict("the run has already finished"));
     };
     if query.preview {
@@ -69,7 +69,7 @@ pub(crate) async fn retry(
     Query(query): Query<PreviewQuery>,
 ) -> Acted {
     caller.require(Scope::Operate)?;
-    let Found::Finished(row) = find_run(&state, &caller, id).await? else {
+    let Found::Finished(row) = find_run(&state, id).await? else {
         return Err(Failure::conflict("the run has not finished; cancel it first or wait"));
     };
     let found = job(&state, &row.job_name)?;
@@ -140,7 +140,7 @@ pub(crate) async fn mark_succeeded(
     if request.note.trim().is_empty() {
         return Err(Failure::bad_request("marking a run as succeeded needs a note saying why"));
     }
-    let Found::Finished(row) = find_run(&state, &caller, id).await? else {
+    let Found::Finished(row) = find_run(&state, id).await? else {
         return Err(Failure::conflict("only a failed run can be marked as succeeded"));
     };
     if row.status != "failed" {
@@ -204,7 +204,7 @@ pub(crate) async fn check_now(
     Query(query): Query<PreviewQuery>,
 ) -> Acted {
     caller.require(Scope::Operate)?;
-    let Found::Unfinished(run) = find_run(&state, &caller, id).await? else {
+    let Found::Unfinished(run) = find_run(&state, id).await? else {
         return Err(Failure::conflict("the run has already finished"));
     };
     let not_waiting =
@@ -240,7 +240,6 @@ pub(crate) async fn cancel_chain(
     if jobs.is_empty() {
         return Err(Failure::not_found(format!("there is no chain {id}")));
     }
-    caller.require_jobs(&jobs)?;
     if query.preview {
         let unfinished: Vec<String> = sqlx::query_scalar("SELECT job_name FROM downbeat.run WHERE chain_id = $1")
             .bind(id)

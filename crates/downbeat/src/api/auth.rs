@@ -33,7 +33,6 @@ pub(crate) struct Caller {
     /// The person or service acting.
     pub(crate) actor: String,
     pub(crate) scope: Scope,
-    pub(crate) jobs: Option<Vec<String>>,
 }
 
 impl Caller {
@@ -44,34 +43,6 @@ impl Caller {
         } else {
             Err(Failure::forbidden(format!("this needs the {scope} scope; the token has {}", self.scope)))
         }
-    }
-
-    /// Refuses unless the token covers every job: for actions on things that span jobs.
-    pub(crate) fn require_every_job(&self) -> Result<(), Failure> {
-        match self.jobs {
-            Some(_) => Err(Failure::forbidden("this needs a token that covers every job")),
-            None => Ok(()),
-        }
-    }
-
-    /// Whether the token covers this job.
-    pub(crate) fn covers(&self, job: &str) -> bool {
-        self.jobs.as_ref().is_none_or(|jobs| jobs.iter().any(|allowed| allowed == job))
-    }
-
-    /// Refuses unless the token covers this job.
-    pub(crate) fn require_job(&self, job: &str) -> Result<(), Failure> {
-        match &self.jobs {
-            Some(jobs) if !jobs.iter().any(|allowed| allowed == job) => {
-                Err(Failure::forbidden(format!("this caller, or this token, does not cover the job {job}")))
-            }
-            _ => Ok(()),
-        }
-    }
-
-    /// Refuses unless the token covers every one of these jobs, as acting on a whole chain needs.
-    pub(crate) fn require_jobs(&self, jobs: &[String]) -> Result<(), Failure> {
-        jobs.iter().try_for_each(|job| self.require_job(job))
     }
 
     /// How the audit names who did something: the actor, and the caller that vouched for them.
@@ -146,12 +117,6 @@ async fn check(state: &State, request: Request) -> Result<Request, (Failure, Opt
             claims.iss, trusted.max_scope, claims.scope
         )));
     }
-    if let (Some(allowed), asked) = (&trusted.jobs, &claims.jobs) {
-        let within = asked.as_ref().is_some_and(|asked| asked.iter().all(|job| allowed.contains(job)));
-        if !within {
-            return Err(refuse(format!("caller {} is limited to some jobs; its token must name them", claims.iss)));
-        }
-    }
     if !state.rate_limits.allow(&format!("{}/{}", claims.iss, claims.sub)) {
         return Err((
             Failure::new(
@@ -184,7 +149,7 @@ async fn check(state: &State, request: Request) -> Result<Request, (Failure, Opt
             ));
         }
     }
-    let caller = Caller { name: claims.iss, actor: claims.sub, scope: claims.scope, jobs: claims.jobs };
+    let caller = Caller { name: claims.iss, actor: claims.sub, scope: claims.scope };
     let mut request = Request::from_parts(parts, Body::from(body));
     request.extensions_mut().insert(caller);
     Ok(request)

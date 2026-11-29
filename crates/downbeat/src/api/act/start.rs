@@ -34,7 +34,6 @@ pub(crate) async fn start(
     Json(request): Json<StartRequest>,
 ) -> Acted {
     caller.require(Scope::Operate)?;
-    caller.require_job(&name)?;
     if request.ignore_conditions || request.timeout_seconds.is_some() {
         caller.require(Scope::Administer)?;
     }

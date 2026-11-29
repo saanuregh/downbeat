@@ -80,7 +80,7 @@ pub(crate) async fn runs(
     caller.require(Scope::Read)?;
     let limit = query.limit.unwrap_or(50).clamp(1, MAX_PAGE);
     let cursor = query.cursor.as_deref().map(Cursor::parse).transpose()?;
-    let jobs = jobs_filter(&state, &caller, &query)?;
+    let jobs = jobs_filter(&state, &query)?;
     let input = query
         .input
         .as_deref()
@@ -156,13 +156,9 @@ pub(crate) async fn runs(
     Ok(Json(with_defaults!(Page { items, next_cursor: next })))
 }
 
-/// The jobs a list may show: those the token covers, narrowed by `job` and `pipeline`.
-fn jobs_filter(state: &State, caller: &Caller, query: &RunsQuery) -> Result<Option<Vec<String>>, Failure> {
-    let mut jobs: Option<Vec<String>> = caller.jobs.clone();
-    if let Some(job) = &query.job {
-        caller.require_job(job)?;
-        jobs = Some(vec![job.clone()]);
-    }
+/// The jobs a list shows: every job, narrowed by `job` and `pipeline`.
+fn jobs_filter(state: &State, query: &RunsQuery) -> Result<Option<Vec<String>>, Failure> {
+    let mut jobs: Option<Vec<String>> = query.job.clone().map(|job| vec![job]);
     if let Some(pipeline) = &query.pipeline {
         let in_pipeline: Vec<String> = state
             .registry
@@ -215,7 +211,6 @@ pub(crate) async fn run(
     caller.require(Scope::Read)?;
     let mut connection = state.pool.acquire().await?;
     if let Some(row) = crate::store::runs::get(&mut connection, id).await? {
-        caller.require_job(&row.job_name)?;
         let detail = views::detail(&state.pool, id, row.parents.clone(), &row.call_log, None, None).await?;
         let views = views::unfinished(&state.pool, &state.registry, vec![row]).await?;
         let mut view = views.into_iter().next().expect("one view for one row");
@@ -227,7 +222,6 @@ pub(crate) async fn run(
         .fetch_optional(&mut *connection)
         .await?
         .ok_or_else(|| Failure::not_found(format!("there is no run {id}")))?;
-    caller.require_job(&row.job_name)?;
     let detail = views::detail(
         &state.pool,
         id,

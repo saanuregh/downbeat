@@ -58,10 +58,9 @@ enum Found {
     Finished(HistoryRow),
 }
 
-async fn find_run(state: &State, caller: &Caller, id: Uuid) -> Result<Found, Failure> {
+async fn find_run(state: &State, id: Uuid) -> Result<Found, Failure> {
     let mut connection = state.pool.acquire().await?;
     if let Some(row) = runs::get(&mut connection, id).await? {
-        caller.require_job(&row.job_name)?;
         return Ok(Found::Unfinished(row));
     }
     let row: HistoryRow = sqlx::query_as("SELECT * FROM downbeat.run_history WHERE run_id = $1 AND joined_run IS NULL")
@@ -69,6 +68,5 @@ async fn find_run(state: &State, caller: &Caller, id: Uuid) -> Result<Found, Fai
         .fetch_optional(&mut *connection)
         .await?
         .ok_or_else(|| Failure::not_found(format!("there is no run {id}")))?;
-    caller.require_job(&row.job_name)?;
     Ok(Found::Finished(row))
 }

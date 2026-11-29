@@ -121,7 +121,7 @@ async fn someone_who_administers_one_pipeline_cannot_grant_the_whole_scheduler()
         .send()
         .await
         .unwrap();
-    assert_eq!(escalate.status(), 403, "administering one pipeline must not let her grant the whole scheduler");
+    assert_eq!(escalate.status(), 403, "a grant that lists a pipeline gives nothing, so she grants nothing");
 }
 
 #[tokio::test]
@@ -216,7 +216,7 @@ async fn someone_who_may_only_operate_cannot_do_what_needs_administer() {
 }
 
 #[tokio::test]
-async fn a_grant_limited_to_a_pipeline_shows_only_that_pipelines_jobs() {
+async fn a_grant_that_lists_pipelines_gives_no_access() {
     let database = Database::fresh().await;
     let (_app, provider, _console, base) = setup(&database, BY_DOMAIN).await;
     let http = reqwest::Client::new();
@@ -225,18 +225,31 @@ async fn a_grant_limited_to_a_pipeline_shows_only_that_pipelines_jobs() {
     let boss = sign_in(&base).await.unwrap();
     let boss_me: Value =
         http.get(format!("{base}/api/me")).header("cookie", &boss).send().await.unwrap().json().await.unwrap();
-    let granted = http
-        .post(format!("{base}/api/grants"))
-        .header("cookie", &boss)
-        .header("x-csrf-token", boss_me["csrf_token"].as_str().unwrap())
-        .json(&json!({ "to_group": "operators", "scheduler": "test", "scope": "read", "pipelines": ["clock"] }))
-        .send()
-        .await
-        .unwrap();
+    let grant = |body: Value| {
+        http.post(format!("{base}/api/grants"))
+            .header("cookie", &boss)
+            .header("x-csrf-token", boss_me["csrf_token"].as_str().unwrap())
+            .json(&body)
+            .send()
+    };
+    let granted =
+        grant(json!({ "to_group": "operators", "scheduler": "test", "scope": "read", "pipelines": ["clock"] }))
+            .await
+            .unwrap();
     assert!(granted.status().is_success(), "{}", granted.text().await.unwrap());
 
     *provider.next_email.lock().unwrap() = "asha@example.com".into();
     let asha = sign_in(&base).await.unwrap();
+    let me: Value =
+        http.get(format!("{base}/api/me")).header("cookie", &asha).send().await.unwrap().json().await.unwrap();
+    assert_eq!(me["schedulers"][0]["scope"], Value::Null, "{me}");
+    for path in ["/v1/jobs", "/v1/jobs/report"] {
+        let read = http.get(format!("{base}/api/schedulers/test{path}")).header("cookie", &asha).send().await.unwrap();
+        assert_eq!(read.status(), 403, "{path}, a job of the clock pipeline included");
+    }
+
+    let granted = grant(json!({ "to_group": "operators", "scheduler": "test", "scope": "read" })).await.unwrap();
+    assert!(granted.status().is_success(), "{}", granted.text().await.unwrap());
     let jobs: Value = http
         .get(format!("{base}/api/schedulers/test/v1/jobs"))
         .header("cookie", &asha)
@@ -246,14 +259,6 @@ async fn a_grant_limited_to_a_pipeline_shows_only_that_pipelines_jobs() {
         .json()
         .await
         .unwrap();
-    let mut names: Vec<&str> = jobs.as_array().unwrap().iter().map(|job| job["name"].as_str().unwrap()).collect();
-    names.sort_unstable();
-    assert_eq!(
-        names,
-        ["dated", "files_dated", "files_report", "needs_recent_filing", "needs_recent_report", "report", "ticker"],
-        "only the clock pipeline's jobs"
-    );
-    let other =
-        http.get(format!("{base}/api/schedulers/test/v1/jobs/echo")).header("cookie", &asha).send().await.unwrap();
-    assert_eq!(other.status(), 403);
+    let names: Vec<&str> = jobs.as_array().unwrap().iter().map(|job| job["name"].as_str().unwrap()).collect();
+    assert!(names.contains(&"echo") && names.contains(&"report"), "a grant of every pipeline covers all: {names:?}");
 }

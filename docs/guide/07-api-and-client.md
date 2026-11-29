@@ -50,7 +50,6 @@ audience = "market-production"
 name = "billing-service"
 keys = ["<base64url public key>"]   # Ed25519; list several while rotating
 max_scope = "operate"
-jobs = ["daily_report"]
 ```
 
 Keep the API on a private network and encrypt the connection, with a proxy or a load balancer
@@ -66,9 +65,9 @@ answers "who can even try".
 | `administer` | Pauses, dated overrides, backfills, mark as succeeded, and a start with `ignore_conditions` or `timeout_seconds` |
 
 Each scope includes the ones before it. A token can ask for no more than its caller's
-`max_scope`. A caller limited to some `jobs` must name them in every token, sees only those jobs
-in every list, and cannot do what reaches jobs outside its list: pause a queue or everything, or
-cancel a chain or a backfill whose chain includes another job.
+`max_scope`. Scope is the only check: one team runs a scheduler, so every token covers every job.
+Any token with `read` sees everything, and an action needs only its scope, also when it reaches
+several jobs, such as pausing a queue or cancelling a chain.
 
 ## Signed requests from any language
 
@@ -96,7 +95,6 @@ Every request to `/v1/…` carries `Authorization: Bearer <token>`. The token is
   "exp": 1795132860,
   "jti": "kL0x9c2Vq3tYbW1pZ3rS8A",
   "scope": "operate",
-  "jobs": ["daily_report"],
   "htm": "POST",
   "htu": "/v1/jobs/daily_report/runs",
   "body_sha256": "<base64url SHA-256 of the exact body bytes>"
@@ -111,7 +109,6 @@ Every request to `/v1/…` carries `Authorization: Bearer <token>`. The token is
 | `iat`, `exp` | Seconds since the epoch. `exp - iat` is at most 60. Clocks may differ by 5 seconds. |
 | `jti` | A random id. A token for a request that is not a GET is accepted once. |
 | `scope` | `read`, `operate` or `administer`. |
-| `jobs` | Optional. The only jobs the token covers. Required when the caller is limited to some jobs. |
 | `htm` | The request's method. |
 | `htu` | The request's path and query exactly as sent, such as `/v1/runs?status=failed`. Not the host. |
 | `body_sha256` | The SHA-256 of the exact body bytes, base64url without padding. Leave it out when the body is empty. |
@@ -122,7 +119,7 @@ and sign the claims. Sign a fresh token for every request.
 
 The scheduler checks, in order: the form, `typ` and `alg`; the signature against the issuing
 caller's keys; `aud`; the lifetime; that `htm`, `htu` and the body hash match the request; that
-the actor, scope and jobs are within the caller's limits; the caller's rate limit; and, for a
+the actor and scope are within the caller's limits; the caller's rate limit; and, for a
 request that is not a GET, that `jti` has not been used. Then the endpoint checks the scope it
 needs. A missing, invalid, expired or reused token is answered 401; a valid token that does not
 cover the request, 403.
@@ -150,7 +147,6 @@ let scheduler = downbeat_client::Client::builder("https://scheduler.internal:740
     .caller("billing-service")
     .audience("market-production")
     .key_from_env("DOWNBEAT_KEY")?          // or .key_from_file(path)?, or .key(PrivateKey)
-    .jobs(["daily_report"])                 // when the scheduler limits this caller
     .connect()
     .await?;
 
@@ -223,9 +219,8 @@ println!("{started:?}"); // Started::New(…), Joined(…) or Repeated(…)
   `QueuedBecause`, `SkippedBecause` and `FailedBecause`, and an error's `code` is an `ErrorCode`.
   Each has an `Unknown` variant: a word a newer scheduler sends that this client does not know
   reads as `Unknown` instead of failing the whole answer.
-- **Acting for someone else**: `client.acting_for("asha@example.com", Scope::Operate, None)`
-  returns another `Client`, sharing the connection, that signs as that actor with that scope and
-  those jobs. Only a caller with `acts_for_people = true` may do this.
+- **Acting for someone else**: `client.acting_for("asha@example.com", Scope::Operate)` returns
+  another `Client`, sharing the connection, that signs as that actor with that scope. Only a caller with `acts_for_people = true` may do this.
 - **Errors**: `Error::Api { status, code, message }` carries the scheduler's answer, with `code`
   an `ErrorCode` such as `ErrorCode::Forbidden`.
   `Error::Connection` means the scheduler could not be reached or its answer could not be read;

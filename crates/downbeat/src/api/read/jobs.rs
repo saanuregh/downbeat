@@ -36,10 +36,8 @@ struct ChainRow {
 pub(crate) async fn jobs(Extract(state): Extract<State>, Extension(caller): Extension<Caller>) -> Answer<Vec<JobView>> {
     caller.require(Scope::Read)?;
     let mut views = Vec::new();
-    for (name, job) in &state.registry.jobs {
-        if caller.require_job(name).is_ok() {
-            views.push(job_view(&state, job).await?);
-        }
+    for job in state.registry.jobs.values() {
+        views.push(job_view(&state, job).await?);
     }
     Ok(Json(views))
 }
@@ -50,7 +48,6 @@ pub(crate) async fn job(
     Path(name): Path<String>,
 ) -> Answer<JobView> {
     caller.require(Scope::Read)?;
-    caller.require_job(&name)?;
     let job = state.registry.job(&name).ok_or_else(|| Failure::not_found(format!("there is no job named {name}")))?;
     Ok(Json(job_view(&state, job).await?))
 }
@@ -97,15 +94,10 @@ pub(crate) async fn pipelines(
     Extension(caller): Extension<Caller>,
 ) -> Answer<Vec<PipelineView>> {
     caller.require(Scope::Read)?;
-    let mut views: Vec<PipelineView> = state
-        .registry
-        .pipelines
-        .keys()
-        .map(|name| pipeline_view(&state, &caller, name))
-        .filter(|view| !view.jobs.is_empty())
-        .collect();
+    let mut views: Vec<PipelineView> =
+        state.registry.pipelines.keys().map(|name| pipeline_view(&state, name)).collect();
     let names: Vec<String> = views.iter().map(|view| view.name.clone()).collect();
-    let mut chains = recent_chains(&state, &caller, &names, PIPELINES_LIST_CHAINS).await?;
+    let mut chains = recent_chains(&state, &names, PIPELINES_LIST_CHAINS).await?;
     for view in &mut views {
         view.recent_chains = chains.remove(&view.name).unwrap_or_default();
     }
@@ -121,13 +113,9 @@ pub(crate) async fn pipeline(
     if !state.registry.pipelines.contains_key(&name) {
         return Err(Failure::not_found(format!("there is no pipeline named {name}")));
     }
-    let mut view = pipeline_view(&state, &caller, &name);
-    if view.jobs.is_empty() {
-        return Err(Failure::forbidden("this token covers no job in that pipeline"));
-    }
+    let mut view = pipeline_view(&state, &name);
     let names = [name];
-    view.recent_chains =
-        recent_chains(&state, &caller, &names, PIPELINE_CHAINS).await?.remove(&names[0]).unwrap_or_default();
+    view.recent_chains = recent_chains(&state, &names, PIPELINE_CHAINS).await?.remove(&names[0]).unwrap_or_default();
     Ok(Json(view))
 }
 
@@ -136,11 +124,9 @@ const PIPELINES_LIST_CHAINS: i64 = 5;
 const PIPELINE_CHAINS: i64 = 20;
 
 /// The newest chains of each named pipeline, newest first, with each job's latest status: two
-/// queries in all. A chain is readable only when its first job is covered (spec 14.14), so others
-/// are left out, and so are the steps of jobs the token does not cover.
+/// queries in all.
 async fn recent_chains(
     state: &State,
-    caller: &Caller,
     pipelines: &[String],
     per_pipeline: i64,
 ) -> Result<HashMap<String, Vec<ChainSummary>>, Failure> {
@@ -148,12 +134,11 @@ async fn recent_chains(
         "SELECT chain_id, pipeline, first_job, started_at, cancelled_at, cancelled_by FROM (
             SELECT c.*, row_number() OVER (PARTITION BY pipeline ORDER BY started_at DESC) AS newest
               FROM downbeat.chain c
-             WHERE pipeline = ANY($1) AND ($2::text[] IS NULL OR first_job = ANY($2))) ranked
-          WHERE newest <= $3
+             WHERE pipeline = ANY($1)) ranked
+          WHERE newest <= $2
           ORDER BY pipeline, started_at DESC",
     )
     .bind(pipelines)
-    .bind(caller.jobs.as_deref())
     .bind(per_pipeline)
     .fetch_all(&state.pool)
     .await?;
@@ -173,7 +158,7 @@ async fn recent_chains(
     for ChainRow { chain_id, pipeline, first_job, started_at, cancelled_at, .. } in chains {
         let statuses = statuses
             .iter()
-            .filter(|(id, job, _)| *id == chain_id && caller.covers(job))
+            .filter(|(id, _, _)| *id == chain_id)
             .map(|(_, job, status)| (job.clone(), RunStatus::from(status.as_str())))
             .collect();
         by_pipeline.entry(pipeline).or_default().push(with_defaults!(ChainSummary {
@@ -187,12 +172,10 @@ async fn recent_chains(
     Ok(by_pipeline)
 }
 
-/// A pipeline as the caller may see it: only the jobs its token covers.
-fn pipeline_view(state: &State, caller: &Caller, name: &str) -> PipelineView {
+fn pipeline_view(state: &State, name: &str) -> PipelineView {
     let jobs = state.registry.pipelines.get(name).cloned().unwrap_or_default();
     let nodes = jobs
         .iter()
-        .filter(|job| caller.covers(job))
         .filter_map(|job| state.registry.job(job))
         .map(|job| {
             with_defaults!(PipelineNode {
@@ -227,7 +210,6 @@ pub(crate) async fn chain(
         sqlx::query_as("SELECT * FROM downbeat.chain WHERE chain_id = $1").bind(id).fetch_optional(&state.pool).await?;
     let ChainRow { pipeline, first_job, started_at, cancelled_at, cancelled_by, .. } =
         chain.ok_or_else(|| Failure::not_found(format!("there is no chain {id}")))?;
-    caller.require_job(&first_job)?;
     let ended: Vec<HistoryRow> = sqlx::query_as(
         "SELECT * FROM downbeat.run_history WHERE chain_id = $1 AND joined_run IS NULL ORDER BY finished_at DESC",
     )
@@ -250,7 +232,7 @@ pub(crate) async fn chain(
         order.push(job);
     }
     let mut nodes = Vec::new();
-    for job in order.iter().filter(|job| caller.covers(job)) {
+    for job in &order {
         let mut runs: Vec<RunSummary> = unfinished
             .iter()
             .filter(|run| &run.job_name == job)

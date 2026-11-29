@@ -37,7 +37,7 @@ pub(crate) async fn add_override(
     }
     let mut effects = Vec::new();
     for name in &request.schedules {
-        known_schedule(&state, &caller, name)?;
+        known_schedule(&state, name)?;
         let schedule = &state.registry.schedules[name];
         let overrides = plan::overrides_for(&state.pool, name).await?;
         let (before, _) =
@@ -101,7 +101,7 @@ pub(crate) async fn remove_override(
         .fetch_optional(&state.pool)
         .await?
         .ok_or_else(|| Failure::not_found(format!("there is no override {id}")))?;
-    known_schedule(&state, &caller, &row.schedule)?;
+    known_schedule(&state, &row.schedule)?;
     if query.preview {
         return preview(vec![format!("Would restore {}'s usual times on {}.", row.schedule, row.on_date)], Vec::new());
     }
@@ -137,7 +137,6 @@ pub(crate) async fn start_backfill(
     Json(request): Json<BackfillRequest>,
 ) -> Acted {
     caller.require(Scope::Administer)?;
-    caller.require_job(&request.job)?;
     let found = job(&state, &request.job)?;
     let schedule = request
         .schedule
@@ -196,18 +195,12 @@ pub(crate) async fn cancel_backfill(
     Query(query): Query<PreviewQuery>,
 ) -> Acted {
     caller.require(Scope::Administer)?;
-    let (job, current_chain): (String, Option<Uuid>) =
-        sqlx::query_as("SELECT job_name, current_chain FROM downbeat.backfill WHERE backfill_id = $1")
-            .bind(id)
-            .fetch_optional(&state.pool)
-            .await?
-            .ok_or_else(|| Failure::not_found(format!("there is no backfill {id}")))?;
-    caller.require_job(&job)?;
+    let job: String = sqlx::query_scalar("SELECT job_name FROM downbeat.backfill WHERE backfill_id = $1")
+        .bind(id)
+        .fetch_optional(&state.pool)
+        .await?
+        .ok_or_else(|| Failure::not_found(format!("there is no backfill {id}")))?;
     if query.preview {
-        if let Some(chain) = current_chain {
-            let mut connection = state.pool.acquire().await?;
-            caller.require_jobs(&cancel::jobs_in_chain(&mut connection, chain).await?)?;
-        }
         return preview(vec!["Would stop the backfill and cancel the date it is running now.".to_owned()], Vec::new());
     }
     let by = caller.audit_name();
@@ -222,9 +215,6 @@ pub(crate) async fn cancel_backfill(
     let Some(chain) = chain else { return Err(Failure::conflict("the backfill is not running")) };
     if let Some(chain) = chain {
         lock_chain(&mut transaction, chain).await?;
-        // Cancelling the date it is running cancels a chain, which needs every job in it covered,
-        // as cancelling the chain itself does.
-        caller.require_jobs(&cancel::jobs_in_chain(&mut transaction, chain).await?)?;
         cancel::cancel_chain(
             &mut transaction,
             &state.registry,

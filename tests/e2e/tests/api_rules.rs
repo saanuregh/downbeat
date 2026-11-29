@@ -37,7 +37,7 @@ async fn a_caller_acting_as_itself_starts_programs_and_one_acting_for_someone_st
     let database = Database::fresh().await;
     let (_app, client) = with_api(&database).await;
     let own = client.start("echo", &Text { text: "itself".into() }).send().await.unwrap();
-    let alice = client.acting_for("alice", Scope::Operate, None);
+    let alice = client.acting_for("alice", Scope::Operate);
     let theirs = alice.start("echo", &Text { text: "for alice".into() }).send().await.unwrap();
 
     assert_eq!(finished(&database.pool, own.run_id(), SOON).await.started_by, "program");
@@ -347,7 +347,7 @@ async fn audits_every_change(database: &Database, client: &Client, actor: &str) 
 async fn a_change_by_someone_a_caller_acts_for_is_audited_as_them_via_the_caller() {
     let database = Database::fresh().await;
     let (_app, client) = with_api(&database).await;
-    let alice = client.acting_for("alice", Scope::Administer, None);
+    let alice = client.acting_for("alice", Scope::Administer);
     audits_every_change(&database, &alice, "alice (via local)").await;
 }
 

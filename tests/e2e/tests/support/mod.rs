@@ -292,7 +292,6 @@ pub struct Signer {
     pub audience: String,
     pub key: downbeat_api::PrivateKey,
     pub scope: downbeat_api::Scope,
-    pub jobs: Option<Vec<String>>,
 }
 
 impl Signer {
@@ -304,7 +303,6 @@ impl Signer {
             audience: downbeat_api::DEVELOPMENT_AUDIENCE.into(),
             key: downbeat_api::development_key(),
             scope: downbeat_api::Scope::Administer,
-            jobs: None,
         }
     }
 
@@ -316,7 +314,6 @@ impl Signer {
             &self.caller,
             &self.audience,
             self.scope,
-            self.jobs.clone(),
             binding,
             chrono::Utc::now().timestamp(),
         );

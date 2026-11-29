@@ -93,6 +93,14 @@ async fn a_callers_file_with_an_unknown_field_is_refused() {
 }
 
 #[tokio::test]
+async fn a_callers_file_that_limits_a_caller_to_some_jobs_is_refused() {
+    let database = Database::fresh().await;
+    let text = format!("audience = \"test\"\n{}jobs = [\"echo\"]\n", caller_entry("billing"));
+    let stderr = refused_callers(&database, &text);
+    assert!(stderr.contains("unknown field `jobs`"), "{stderr}");
+}
+
+#[tokio::test]
 async fn a_caller_with_no_keys_is_refused() {
     let database = Database::fresh().await;
     let text = "audience = \"test\"\n[[caller]]\nname = \"billing\"\nkeys = []\nmax_scope = \"operate\"\n";

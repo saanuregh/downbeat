@@ -67,6 +67,12 @@ major version ([decision 72](docs/decisions.md#72-the-public-api-can-grow-after-
   `Event::Finished(FinishedRun)`, and `EventDelivery.id` is a `String` (the run id for a finished
   run, the audit id otherwise)
   ([decision 86](docs/decisions.md#86-one-callback-on_event-receives-finished-runs)).
+- Scope is the only access check: the `jobs` claim, `caller.jobs` in the callers file (now refused
+  as an unknown field), `Builder::jobs` and `Claims::covers_job` are gone, and `acting_for` takes
+  an actor and a scope. Every token sees every job, and pausing a queue or everything, or
+  cancelling a chain or a backfill, needs only its scope. A console grant that lists pipelines
+  gives nothing, and the Access screen no longer offers pipelines
+  ([decision 87](docs/decisions.md#87-scope-is-the-only-access-check-supersedes-21-and-52)).
 - `GET /v1/backfills` and `GET /v1/overrides` return a `Page` with `limit` and `cursor`, and take
   `job` and `date` filters; the console's `GET /api/grants` and `GET /api/people` return a `Page`
   too. The client's `audit`, `backfills` and `overrides` take a `PageRequest`. The Access, Job and
@@ -147,7 +153,7 @@ major version ([decision 72](docs/decisions.md#72-the-public-api-can-grow-after-
   ([decision 81](docs/decisions.md#81-one-pause-resource-restart-is-a-start)).
 - A database that cannot answer just now (unreachable, a deadlock, a timeout, a read-only server)
   answers 503; any other database failure answers 500, which `downbeat-client` does not retry.
-- Per-request Ed25519 tokens bound to the request, a callers file with scopes and job limits,
+- Per-request Ed25519 tokens bound to the request, a callers file with scopes,
   replay protection, idempotency keys, and a rate limit per caller and actor.
 - Request bodies refuse fields they do not have, naming them; the Rust client sends only the
   optional fields that are set.
@@ -168,7 +174,7 @@ major version ([decision 72](docs/decisions.md#72-the-public-api-can-grow-after-
 ### Console
 
 - `downbeat-console`: OpenID Connect sign-in, sessions, grants to people and groups by scheduler,
-  scope and pipelines, an audit of sign-ins and grant changes, and preferences.
+  and scope, an audit of sign-ins and grant changes, and preferences.
 - Signed forwarding of the screens' requests to any number of schedulers.
 - Screens built with Bun and embedded in the binary.
 - A Report screen: each job's last 7, 14 or 30 days, and yesterday's failed runs.

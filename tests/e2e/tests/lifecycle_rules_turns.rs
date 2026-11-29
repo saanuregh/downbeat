@@ -204,7 +204,7 @@ async fn if_changed_leaves_runs_started_by_a_program_a_person_or_a_job_alone() {
     let done = finished(&database.pool, by_program, SOON).await;
     assert_eq!((done.started_by.as_str(), done.status.as_str()), ("program", "succeeded"), "{}", done.reason);
 
-    let alice = client.acting_for("alice", Scope::Operate, None);
+    let alice = client.acting_for("alice", Scope::Operate);
     let by_person = alice.start("only_when_changed", &same()).send().await.unwrap().run_id();
     let done = finished(&database.pool, by_person, SOON).await;
     assert_eq!((done.started_by.as_str(), done.status.as_str()), ("person", "succeeded"), "{}", done.reason);

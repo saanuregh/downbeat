@@ -64,18 +64,19 @@ async fn report_counts_each_day_and_lists_yesterdays_failures() {
 }
 
 #[tokio::test]
-async fn report_shows_only_the_jobs_a_token_covers() {
+async fn report_shows_every_job_to_a_read_token() {
     let database = Database::fresh().await;
     let (_app, client) = with_api(&database).await;
     let panicked = client.start("panics", &()).send().await.unwrap().run_id();
     finished(&database.pool, panicked, SOON).await;
     move_back(&database, &[panicked], 1).await;
 
-    let reader = client.acting_for("viewer", Scope::Read, Some(vec!["echo".into()]));
+    let reader = client.acting_for("viewer", Scope::Read);
     let summary = reader.report(7).await.unwrap();
     let jobs: Vec<&str> = summary.jobs.iter().map(|job| job.job.as_str()).collect();
-    assert_eq!(jobs, ["echo"]);
-    assert!(summary.failed_yesterday.is_empty());
+    assert!(jobs.contains(&"echo") && jobs.contains(&"panics"), "{jobs:?}");
+    let failures: Vec<Uuid> = summary.failed_yesterday.iter().map(|run| run.run_id).collect();
+    assert_eq!(failures, [panicked]);
 }
 
 #[tokio::test]

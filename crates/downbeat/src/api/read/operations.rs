@@ -39,15 +39,7 @@ pub(crate) async fn queues(
     Extension(caller): Extension<Caller>,
 ) -> Answer<Vec<QueueView>> {
     caller.require(Scope::Read)?;
-    // A caller limited to some jobs sees only their queues, and only their runs in them.
-    let mut names: Vec<String> = state
-        .registry
-        .jobs
-        .values()
-        .filter(|job| caller.covers(job.spec.name))
-        .map(|job| job.spec.policy.queue.to_owned())
-        .collect();
-    let covered: Option<Vec<String>> = caller.jobs.clone();
+    let mut names: Vec<String> = state.registry.jobs.values().map(|job| job.spec.policy.queue.to_owned()).collect();
     names.sort();
     names.dedup();
     let workers: Vec<(String, serde_json::Value, String, DateTime<Utc>)> = sqlx::query_as(
@@ -58,17 +50,14 @@ pub(crate) async fn queues(
     let mut views = Vec::new();
     for name in names {
         let queued: Vec<RunRow> = sqlx::query_as(
-            "SELECT * FROM downbeat.run WHERE queue = $1 AND state = 'queued' AND ($2::text[] IS NULL OR job_name = ANY($2))
-              ORDER BY run_at LIMIT 500",
+            "SELECT * FROM downbeat.run WHERE queue = $1 AND state = 'queued' ORDER BY run_at LIMIT 500",
         )
         .bind(&name)
-        .bind(&covered)
         .fetch_all(&state.pool)
         .await?;
         let running: i64 =
-            sqlx::query_scalar("SELECT count(*) FROM downbeat.run WHERE queue = $1 AND state = 'running' AND ($2::text[] IS NULL OR job_name = ANY($2))")
+            sqlx::query_scalar("SELECT count(*) FROM downbeat.run WHERE queue = $1 AND state = 'running'")
                 .bind(&name)
-                .bind(&covered)
                 .fetch_one(&state.pool)
                 .await?;
         let longest = queued.iter().map(|run| run.run_at).min().map(|at| (Utc::now() - at).num_seconds().max(0));
@@ -122,23 +111,13 @@ struct PauseRow {
 }
 
 /// `GET /pauses`: the active pauses, by kind and then name, which the primary key orders, so the
-/// pause of everything comes first. A caller limited to some jobs sees the pauses of queues and of
-/// everything, and of its own jobs and their schedules.
+/// pause of everything comes first.
 pub(crate) async fn pauses(
     Extract(state): Extract<State>,
     Extension(caller): Extension<Caller>,
     Query(query): Query<PausesQuery>,
 ) -> Answer<Page<ActivePause>> {
     caller.require(Scope::Read)?;
-    let schedules: Option<Vec<&str>> = caller.jobs.as_ref().map(|_| {
-        state
-            .registry
-            .schedules
-            .values()
-            .filter(|schedule| caller.covers(schedule.job))
-            .map(|schedule| schedule.name.as_str())
-            .collect()
-    });
     let size = page_size(query.limit);
     let after = query
         .cursor
@@ -148,14 +127,9 @@ pub(crate) async fn pauses(
     let rows: Vec<PauseRow> = sqlx::query_as(
         "SELECT kind, name, paused_by, note, until, created_at FROM downbeat.pause
           WHERE (until IS NULL OR until > now())
-            AND (kind IN ('queue', 'all')
-                 OR (kind = 'job' AND ($1::text[] IS NULL OR name = ANY($1)))
-                 OR (kind = 'schedule' AND ($2::text[] IS NULL OR name = ANY($2))))
-            AND ($3::text IS NULL OR (kind, name) > ($3, $4::text))
-          ORDER BY kind, name LIMIT $5",
+            AND ($1::text IS NULL OR (kind, name) > ($1, $2::text))
+          ORDER BY kind, name LIMIT $3",
     )
-    .bind(&caller.jobs)
-    .bind(&schedules)
     .bind(after.map(|(kind, _)| kind))
     .bind(after.map(|(_, name)| name))
     .bind(size + 1)
@@ -200,19 +174,14 @@ pub(crate) async fn backfills(
     Query(query): Query<BackfillsQuery>,
 ) -> Answer<Page<BackfillView>> {
     caller.require(Scope::Read)?;
-    let mut jobs = caller.jobs.clone();
-    if let Some(job) = &query.job {
-        caller.require_job(job)?;
-        jobs = Some(vec![job.clone()]);
-    }
     let size = page_size(query.limit);
     let before = query.cursor.as_deref().map(id_cursor).transpose()?;
     let rows: Vec<BackfillRow> = sqlx::query_as(
         "SELECT * FROM downbeat.backfill
-          WHERE ($1::text[] IS NULL OR job_name = ANY($1)) AND ($2::bigint IS NULL OR backfill_id < $2)
+          WHERE ($1::text IS NULL OR job_name = $1) AND ($2::bigint IS NULL OR backfill_id < $2)
           ORDER BY backfill_id DESC LIMIT $3",
     )
-    .bind(&jobs)
+    .bind(&query.job)
     .bind(before)
     .bind(size + 1)
     .fetch_all(&state.pool)
@@ -259,12 +228,11 @@ pub(crate) async fn audit(
     };
     let rows: Vec<AuditRow> = sqlx::query_as(
         "SELECT audit_id, at, actor, action, job_name, run_id, schedule, detail FROM downbeat.audit
-          WHERE ($1::bigint IS NULL OR audit_id < $1) AND ($3::text[] IS NULL OR job_name = ANY($3))
+          WHERE ($1::bigint IS NULL OR audit_id < $1)
           ORDER BY audit_id DESC LIMIT $2",
     )
     .bind(before)
     .bind(size + 1)
-    .bind(&caller.jobs)
     .fetch_all(&state.pool)
     .await?;
     let items: Vec<AuditEntry> = rows

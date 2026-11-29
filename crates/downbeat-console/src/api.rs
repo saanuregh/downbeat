@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::State;
-use crate::access::{administers_fully, highest};
+use crate::access::{administers, highest};
 use crate::error::Failure;
 use crate::proxy::version_of;
 use crate::session::Session;
@@ -76,16 +76,13 @@ pub(crate) async fn me(
     }))
 }
 
-/// Refuses unless the person administers every pipeline of this scheduler, so nobody can grant
-/// more than they hold.
+/// Refuses unless the person administers this scheduler.
 async fn require_administer(state: &State, session: &Session, scheduler: &str) -> Result<(), Failure> {
     let grants = store::grants_of(&state.pool, &session.person).await?;
-    if administers_fully(&state.config, &session.person, &grants, scheduler) {
+    if administers(&state.config, &session.person, &grants, scheduler) {
         Ok(())
     } else {
-        Err(Failure::forbidden(format!(
-            "only people who administer all of {scheduler} can change who may do what on it"
-        )))
+        Err(Failure::forbidden(format!("only people who administer {scheduler} can change who may do what on it")))
     }
 }
 
@@ -120,7 +117,7 @@ fn keyed_cursor(text: &str) -> Result<(String, i64), Failure> {
     Ok((key.to_owned(), id.parse().map_err(|_| bad())?))
 }
 
-/// `GET /api/grants`: a page of the grants on the schedulers this person administers in full.
+/// `GET /api/grants`: a page of the grants on the schedulers this person administers.
 pub(crate) async fn grants(
     Extract(state): Extract<State>,
     Extension(session): Extension<Arc<Session>>,
@@ -133,14 +130,14 @@ pub(crate) async fn grants(
     Ok(Json(page_of(grants, size, |grant| format!("{}/{}", grant.scheduler, grant.grant_id))))
 }
 
-/// The schedulers this person administers in full.
+/// The schedulers this person administers.
 async fn administered_schedulers(state: &State, session: &Session) -> Result<Vec<String>, Failure> {
     let grants = store::grants_of(&state.pool, &session.person).await?;
     let administered: Vec<String> = state
         .config
         .schedulers
         .iter()
-        .filter(|scheduler| administers_fully(&state.config, &session.person, &grants, &scheduler.name))
+        .filter(|scheduler| administers(&state.config, &session.person, &grants, &scheduler.name))
         .map(|scheduler| scheduler.name.clone())
         .collect();
     if administered.is_empty() {

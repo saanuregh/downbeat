@@ -159,26 +159,23 @@ real one, [Dex](https://dexidp.io), whose login form the test fills in
 
 ## Who may do what: grants
 
-A **grant** gives a person, or a group the identity provider reports, a scope on one scheduler,
-optionally limited to some pipelines.
+A **grant** gives a person, or a group the identity provider reports, a scope on one scheduler. It
+covers the whole scheduler: every pipeline and job.
 
 | Field | Values |
 | --- | --- |
 | To | A person (by email; they must have signed in once) or a group |
 | Scheduler | The `name` of one `[[scheduler]]` |
 | Scope | `read`, `operate` or `administer`: the same words as the control API |
-| Pipelines | All, or a list of pipeline names |
 
 - With no grant, a person sees the scheduler listed and nothing in it.
 - The **first administrators**, listed by email in the configuration, administer every scheduler
   without any grant, so the console can never be locked.
-- Each request carries exactly the scope it needs, limited to the pipelines of every grant that
-  reaches that scope. A read is signed for `read`; a change for `operate`, and again for
-  `administer` if the scheduler says the action needs it.
-- A grant limited to pipelines becomes a list of jobs in the token. The console learns which
-  jobs are in which pipeline from the scheduler, and remembers it for a minute.
-- Grants are made and removed by people who administer the whole scheduler (every pipeline), on
-  the Access screen or with `POST /api/grants`, so nobody can grant more than they hold. Each
+- Each request carries exactly the scope it needs. A read is signed for `read`; a change for
+  `operate`, and again for `administer` if the scheduler says the action needs it.
+- An older grant that lists pipelines no longer gives anything; the Access screen marks it. Remove
+  it and grant the scope on the whole scheduler instead.
+- Grants are made and removed by people who administer the scheduler, on the Access screen or with `POST /api/grants`, so nobody can grant more than they hold. Each
   change is audited with who made it.
 - The identity provider must report the person's email as verified; grants follow emails.
 

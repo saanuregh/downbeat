@@ -23,7 +23,7 @@ async fn pause(
     preview_only: bool,
     request: PauseRequest,
 ) -> Acted {
-    known_target(state, caller, kind, name)?;
+    known_target(state, kind, name)?;
     caller.require(Scope::Administer)?;
     if request.note.trim().is_empty() {
         return Err(Failure::bad_request("a pause needs a note saying why"));
@@ -108,7 +108,7 @@ async fn occurrences_until(state: &State, name: &str, until: Option<DateTime<Utc
 }
 
 async fn resume(state: &State, caller: &Caller, kind: PauseKind, name: &str, preview_only: bool) -> Acted {
-    known_target(state, caller, kind, name)?;
+    known_target(state, kind, name)?;
     caller.require(Scope::Administer)?;
     let kind_word = kind.as_str();
     if preview_only {
@@ -195,30 +195,24 @@ fn named_kind(kind: PauseKind) -> Result<(), Failure> {
     Ok(())
 }
 
-/// Refuses a target this build does not have, or one the caller's job limits do not cover; pausing
-/// a queue or everything needs a token that covers every job.
-fn known_target(state: &State, caller: &Caller, kind: PauseKind, name: &str) -> Result<(), Failure> {
+/// Refuses a target this build does not have.
+fn known_target(state: &State, kind: PauseKind, name: &str) -> Result<(), Failure> {
     match kind {
-        PauseKind::Schedule => known_schedule(state, caller, name),
-        PauseKind::Job => {
-            caller.require_job(name)?;
-            job(state, name).map(|_| ())
-        }
+        PauseKind::Schedule => known_schedule(state, name),
+        PauseKind::Job => job(state, name).map(|_| ()),
         PauseKind::Queue => {
-            caller.require_every_job()?;
             let known = state.registry.jobs.values().any(|job| job.spec.policy.queue == name);
             if known { Ok(()) } else { Err(Failure::not_found(format!("no job in this build uses queue {name}"))) }
         }
-        PauseKind::All => caller.require_every_job(),
+        PauseKind::All => Ok(()),
         _ => Err(Failure::not_found(format!("there is nothing to pause of kind {}", kind.as_str()))),
     }
 }
 
-pub(super) fn known_schedule(state: &State, caller: &Caller, name: &str) -> Result<(), Failure> {
-    let schedule = state
-        .registry
-        .schedules
-        .get(name)
-        .ok_or_else(|| Failure::not_found(format!("there is no schedule named {name}")))?;
-    caller.require_job(schedule.job)
+pub(super) fn known_schedule(state: &State, name: &str) -> Result<(), Failure> {
+    if state.registry.schedules.contains_key(name) {
+        Ok(())
+    } else {
+        Err(Failure::not_found(format!("there is no schedule named {name}")))
+    }
 }

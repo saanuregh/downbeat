@@ -193,7 +193,7 @@ async fn overrides_of_unknown_schedules_do_not_crowd_out_the_list() {
 }
 
 #[tokio::test]
-async fn a_token_limited_to_some_jobs_sees_its_backfills_behind_many_others() {
+async fn a_job_filter_finds_its_backfills_behind_many_others() {
     let database = Database::fresh().await;
     let (_app, client, _) = with_api_in(&database, "rules").await;
     sqlx::query(
@@ -206,8 +206,8 @@ async fn a_token_limited_to_some_jobs_sees_its_backfills_behind_many_others() {
     .await
     .unwrap();
 
-    let limited = client.acting_for("alice", Scope::Read, Some(vec!["on_the_clock".into()]));
-    let backfills = limited.backfills(None, &PageRequest::new()).await.unwrap().items;
+    let reader = client.acting_for("alice", Scope::Read);
+    let backfills = reader.backfills(Some("on_the_clock"), &PageRequest::new()).await.unwrap().items;
     let jobs: Vec<&str> = backfills.iter().map(|row| row.job.as_str()).collect();
     assert_eq!(jobs, ["on_the_clock"]);
 }

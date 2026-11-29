@@ -41,24 +41,23 @@ async fn a_change_refused_at_every_scope_tried_is_answered_403_and_audited() {
     let (_app, provider, _console, base, requests) = setup_counting(&database, BY_DOMAIN).await;
     let asha = signed_in(&provider, &base, "asha@example.com").await;
     let boss = signed_in(&provider, &base, "boss@example.com").await;
-    // Asha operates and administers the links pipeline only; echo is in another.
-    for scope in ["operate", "administer"] {
-        let to_asha =
-            json!({ "to_person": "asha@example.com", "scheduler": "test", "scope": scope, "pipelines": ["links"] });
-        grant(&base, &boss, to_asha).await;
-    }
+    // Asha operates the scheduler and administers only the links pipeline, which gives nothing.
+    grant(&base, &boss, json!({ "to_person": "asha@example.com", "scheduler": "test", "scope": "operate" })).await;
+    let to_asha =
+        json!({ "to_person": "asha@example.com", "scheduler": "test", "scope": "administer", "pipelines": ["links"] });
+    grant(&base, &boss, to_asha).await;
 
     let start = reqwest::Client::new()
         .post(format!("{base}/api/schedulers/test/v1/jobs/echo/runs"))
         .header("cookie", &asha.0)
         .header("x-csrf-token", &asha.1)
-        .json(&json!({ "input": { "text": "not hers" } }))
+        .json(&json!({ "input": { "text": "not hers" }, "ignore_conditions": true }))
         .send()
         .await
         .unwrap();
     assert_eq!(start.status(), 403);
     let tried = requests.lock().unwrap().iter().filter(|(line, _)| line == "POST /v1/jobs/echo/runs").count();
-    assert_eq!(tried, 2, "signed for operate, then again for administer");
+    assert_eq!(tried, 1, "signed for operate, and not again: she holds no administer grant that counts");
     let refused: Vec<Value> =
         sqlx::query_scalar("SELECT detail FROM console.audit WHERE actor = 'asha@example.com' AND action = 'refused'")
             .fetch_all(&database.pool)
@@ -154,7 +153,7 @@ async fn remove(base: &str, person: &(String, String), id: i64) -> u16 {
 }
 
 #[tokio::test]
-async fn only_someone_who_administers_a_scheduler_in_full_lists_or_removes_its_grants() {
+async fn only_someone_who_administers_a_scheduler_lists_or_removes_its_grants() {
     let database = Database::fresh().await;
     let (_app, provider, _console, base) = setup(&database, BY_DOMAIN).await;
     let asha = signed_in(&provider, &base, "asha@example.com").await;
@@ -184,18 +183,18 @@ async fn only_someone_who_administers_a_scheduler_in_full_lists_or_removes_its_g
 
     let mut seen = grant_ids(&base, &asha).await.unwrap();
     seen.sort_unstable();
-    assert_eq!(seen, [full, partial, reader], "only grants on a scheduler she administers in full");
+    assert_eq!(seen, [full, partial, reader], "only grants on a scheduler she administers");
     assert!(!seen.contains(&elsewhere));
-    assert_eq!(grant_ids(&base, &ravi).await, Err(403), "administering one pipeline is not enough to list");
+    assert_eq!(grant_ids(&base, &ravi).await, Err(403), "a grant that lists a pipeline gives nothing");
     assert_eq!(grant_ids(&base, &mina).await, Err(403));
 
-    assert_eq!(remove(&base, &ravi, reader).await, 403, "someone administering one pipeline");
+    assert_eq!(remove(&base, &ravi, reader).await, 403, "someone whose only grant lists a pipeline");
     assert_eq!(remove(&base, &mina, reader).await, 403, "a reader");
     assert_eq!(remove(&base, &asha, elsewhere).await, 403, "a grant on a scheduler she does not administer");
     let kept: i64 = sqlx::query_scalar("SELECT count(*) FROM console.grant").fetch_one(&database.pool).await.unwrap();
     assert_eq!(kept, 4, "a refused removal removed something");
 
-    assert_eq!(remove(&base, &asha, reader).await, 200, "someone administering the scheduler in full");
+    assert_eq!(remove(&base, &asha, reader).await, 200, "someone administering the scheduler");
     let revoked: i64 =
         sqlx::query_scalar("SELECT count(*) FROM console.audit WHERE actor = 'asha@example.com' AND action = 'revoke'")
             .fetch_one(&database.pool)

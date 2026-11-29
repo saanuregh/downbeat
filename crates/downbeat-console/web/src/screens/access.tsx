@@ -55,7 +55,7 @@ export function AccessScreen() {
     <>
       <PageHeader
         title="Access"
-        subtitle="Who may do what. A grant names a person or a group, one scheduler, a scope, and optionally some pipelines."
+        subtitle="Who may do what. A grant names a person or a group, one scheduler and a scope, and covers everything on it."
         actions={
           administered.length > 0 && (
             <AddGrantButton
@@ -99,9 +99,13 @@ export function AccessScreen() {
                     <td>{grant.scope}</td>
                     <td>{labelOf(grant.scheduler)}</td>
                     <td>
-                      {grant.pipelines?.length
-                        ? grant.pipelines.join(", ")
-                        : "All"}
+                      {grant.pipelines ? (
+                        <span className="muted">
+                          {grant.pipelines.join(", ") || "None"} (no access)
+                        </span>
+                      ) : (
+                        "All"
+                      )}
                     </td>
                     <td>
                       by {grant.created_by}, <Time at={grant.created_at} />
@@ -120,11 +124,9 @@ export function AccessScreen() {
                             path: `/api/grants/${encodeURIComponent(String(grant.grant_id))}`,
                             danger: true,
                             localPreview: [
-                              `${whoOf(grant)} would no longer be able to ${scopeWords[grant.scope]} ${
-                                grant.pipelines?.length
-                                  ? `pipelines ${grant.pipelines.join(", ")} on `
-                                  : ""
-                              }${labelOf(grant.scheduler)} through this grant; other grants they hold still apply.`,
+                              grant.pipelines
+                                ? `This grant lists pipelines, so it gives ${whoOf(grant)} no access; removing it changes nothing they may do.`
+                                : `${whoOf(grant)} would no longer be able to ${scopeWords[grant.scope]} ${labelOf(grant.scheduler)} through this grant; other grants they hold still apply.`,
                             ],
                           }}
                           onDone={grants.reload}
@@ -215,19 +217,13 @@ function AddGrantButton(props: {
   const [who, setWho] = useState("");
   const [scheduler, setScheduler] = useState(props.schedulers[0]?.name ?? "");
   const [scope, setScope] = useState<Scope>("read");
-  const [pipelinesText, setPipelinesText] = useState("");
   const ids = {
     kind: useId(),
     who: useId(),
     people: useId(),
     scheduler: useId(),
     scope: useId(),
-    pipelines: useId(),
   };
-  const pipelines = pipelinesText
-    .split(",")
-    .map((item) => item.trim())
-    .filter(Boolean);
   const label =
     props.schedulers.find((item) => item.name === scheduler)?.label ??
     scheduler;
@@ -240,7 +236,7 @@ function AddGrantButton(props: {
     ...(toKind === "person" ? { to_person: target } : { to_group: target }),
     scheduler,
     scope,
-    ...(pipelines.length > 0 ? { pipelines } : {}),
+    pipelines: null,
   };
   const whoText = toKind === "person" ? target : `everyone in group ${target}`;
 
@@ -262,11 +258,7 @@ function AddGrantButton(props: {
             body,
             invalid,
             localPreview: [
-              `${whoText} would be able to ${scopeWords[scope]} ${
-                pipelines.length > 0
-                  ? `pipelines ${pipelines.join(", ")} on `
-                  : "everything on "
-              }${label}.`,
+              `${whoText} would be able to ${scopeWords[scope]} everything on ${label}.`,
             ],
           }}
           onClose={() => setOpen(false)}
@@ -333,14 +325,6 @@ function AddGrantButton(props: {
               </select>
             </div>
           </div>
-          <label htmlFor={ids.pipelines}>
-            Pipelines (comma-separated; empty for all)
-          </label>
-          <input
-            id={ids.pipelines}
-            value={pipelinesText}
-            onChange={(event) => setPipelinesText(event.target.value)}
-          />
         </ActionDialog>
       )}
     </>

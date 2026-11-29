@@ -32,11 +32,13 @@ request and response types are in `crates/downbeat-api/src/types.rs`; the endpoi
 
 - `GET /api/grants?limit=&cursor=` → `{ items: [{ grant_id, to_person: string|null,
   to_group: string|null, scheduler, scope, pipelines: string[]|null, created_by, created_at }],
-  next_cursor? }`: the grants on the schedulers the person administers in full (every pipeline),
-  by scheduler and then in the order they were made.
+  next_cursor? }`: the grants on the schedulers the person administers, by scheduler and then in
+  the order they were made. A grant with `pipelines` set, even to an empty list, gives nothing
+  (spec 15.5).
 - `POST /api/grants` with `{ to_person?: email, to_group?: string, scheduler, scope, pipelines?: string[] }`
-  (exactly one of `to_person`, `to_group`) → the new grant. Needs `administer` on every pipeline of
-  that scheduler, so nobody can grant more than they hold. `DELETE` needs the same.
+  (exactly one of `to_person`, `to_group`) → the new grant. The screens always send `pipelines:
+  null`. Needs `administer` on that scheduler, so nobody can grant more than they hold. `DELETE`
+  needs the same.
 - `DELETE /api/grants/{id}` → `{ "message": "…" }`.
 - `GET /api/people?limit=&cursor=` → `{ items: [{ email, name, groups: string[], last_seen_at }],
   next_cursor? }`, by email. Needs `administer` somewhere.

@@ -92,7 +92,6 @@ fn token_as(signer: &Signer, actor: &str, path: &str) -> String {
         actor,
         &signer.audience,
         signer.scope,
-        signer.jobs.clone(),
         binding,
         chrono::Utc::now().timestamp(),
     );
@@ -172,7 +171,6 @@ async fn each_actor_and_each_caller_has_a_bucket_of_its_own() {
         audience: "test".into(),
         key,
         scope: Scope::Read,
-        jobs: None,
     };
     let first = signer("first", first_key);
     let second = signer("second", second_key);
@@ -238,8 +236,7 @@ async fn a_named_callers_refusals_are_reported_once_a_minute_with_their_count() 
         key.public().to_base64()
     );
     let (_app, base) = with_callers(&database, &entry).await;
-    let over_scope =
-        Signer { base, caller: "dashboard".into(), audience: "test".into(), key, scope: Scope::Operate, jobs: None };
+    let over_scope = Signer { base, caller: "dashboard".into(), audience: "test".into(), key, scope: Scope::Operate };
 
     for _ in 0..3 {
         assert_eq!(over_scope.send("GET", "/v1/jobs", b"").await.status(), 403);

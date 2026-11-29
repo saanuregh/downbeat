@@ -223,8 +223,8 @@ async fn one_idempotency_key_used_by_two_actors_starts_two_runs() {
     let database = Database::fresh().await;
     let (_app, client) = with_api(&database).await;
     database.hold("echo").await;
-    let alice = client.acting_for("alice", Scope::Operate, None);
-    let bob = client.acting_for("bob", Scope::Operate, None);
+    let alice = client.acting_for("alice", Scope::Operate);
+    let bob = client.acting_for("bob", Scope::Operate);
 
     let by_alice = alice.start("echo", &Text { text: "alice".into() }).idempotency_key("shared").send().await.unwrap();
     let by_bob = bob.start("echo", &Text { text: "bob".into() }).idempotency_key("shared").send().await.unwrap();

@@ -25,7 +25,6 @@ pub struct Builder {
     key: Option<PrivateKey>,
     ca: Option<reqwest::Certificate>,
     scope: Scope,
-    jobs: Option<Vec<String>>,
     timeout: Duration,
 }
 
@@ -84,13 +83,6 @@ impl Builder {
         self
     }
 
-    /// Limit every token to these jobs; required when the scheduler limits this caller to some.
-    #[must_use]
-    pub fn jobs<I: IntoIterator<Item = S>, S: Into<String>>(mut self, jobs: I) -> Self {
-        self.jobs = Some(jobs.into_iter().map(Into::into).collect());
-        self
-    }
-
     /// How long one request may take. Default: 30 seconds.
     #[must_use]
     pub fn timeout(mut self, timeout: Duration) -> Self {
@@ -141,7 +133,6 @@ impl Builder {
             }),
             actor: caller,
             scope: self.scope,
-            jobs: self.jobs,
         };
         let version: Version = client.unsigned_get("/version").await?;
         let supported = vec![API_VERSION.saturating_sub(1), API_VERSION];
@@ -159,7 +150,6 @@ pub struct Client {
     pub(crate) connection: Arc<Connection>,
     actor: String,
     scope: Scope,
-    jobs: Option<Vec<String>>,
 }
 
 /// What every actor's client shares: the HTTP connection and who signs.
@@ -182,16 +172,15 @@ impl Client {
             key: None,
             ca: None,
             scope: Scope::Operate,
-            jobs: None,
             timeout: Duration::from_secs(30),
         }
     }
 
-    /// The same connection, acting for someone else, with the scope and jobs decided for them: a
-    /// console passes on the signed-in person. Only a caller with `acts_for_people = true` may.
+    /// The same connection, acting for someone else, with the scope decided for them: a console
+    /// passes on the signed-in person. Only a caller with `acts_for_people = true` may.
     #[must_use]
-    pub fn acting_for(&self, actor: &str, scope: Scope, jobs: Option<Vec<String>>) -> Client {
-        Client { connection: Arc::clone(&self.connection), actor: actor.to_owned(), scope, jobs }
+    pub fn acting_for(&self, actor: &str, scope: Scope) -> Client {
+        Client { connection: Arc::clone(&self.connection), actor: actor.to_owned(), scope }
     }
 
     async fn unsigned_get<T: DeserializeOwned>(&self, path: &str) -> Result<T, Error> {
@@ -215,15 +204,8 @@ impl Client {
         };
         let binding = RequestBinding { method: method.as_str(), path_and_query: &sent, body: &body };
         let now = chrono::Utc::now().timestamp();
-        let claims = Claims::for_request(
-            &connection.caller,
-            &self.actor,
-            &connection.audience,
-            self.scope,
-            self.jobs.clone(),
-            binding,
-            now,
-        );
+        let claims =
+            Claims::for_request(&connection.caller, &self.actor, &connection.audience, self.scope, binding, now);
         let token = sign(&connection.key, &claims);
         let mut request = connection.http.request(method, url).bearer_auth(token);
         if !body.is_empty() {

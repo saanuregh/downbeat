@@ -14,8 +14,8 @@ requests is in [the API chapter](../guide/07-api-and-client.md#signed-requests-f
   256 KiB.
 - Times are RFC 3339 in UTC. Dates are `YYYY-MM-DD`. Ids of runs and chains are UUIDs.
 - Every response carries `downbeat-api-version: 1` (the version this scheduler speaks).
-- **Scopes**: R = `read`, O = `operate`, A = `administer`. A token limited to some jobs sees only
-  those jobs in lists, and gets 403 for anything about another job.
+- **Scopes**: R = `read`, O = `operate`, A = `administer`. Scope is the only check: every token
+  covers every job.
 - **Preview**: every endpoint marked with ✓ accepts `?preview=true`. It runs the same scope and
   input checks, changes nothing, and answers 200 with `Preview`.
 
@@ -32,7 +32,7 @@ requests is in [the API chapter](../guide/07-api-and-client.md#signed-requests-f
 | `GET /v1/pipelines` | R | | `PipelineView[]` (without recent chains) | |
 | `GET /v1/pipelines/{name}` | R | | `PipelineView` with up to 20 recent chains | |
 | `GET /v1/chains/{id}` | R (the chain's first job) | | `ChainView` | |
-| `POST /v1/chains/{id}/cancel` | O (every job in the chain) | | `Done` | ✓ |
+| `POST /v1/chains/{id}/cancel` | O | | `Done` | ✓ |
 | `GET /v1/runs` | R | query, see below | `Page<RunView>` | |
 | `GET /v1/runs/{id}` | R | | `RunView` with `detail` | |
 | `POST /v1/runs/{id}/cancel` | O | | `Done` | ✓ |
@@ -43,16 +43,16 @@ requests is in [the API chapter](../guide/07-api-and-client.md#signed-requests-f
 | `GET /v1/schedules` | R | | `ScheduleView[]` | |
 | `GET /v1/queues` | R | | `QueueView[]` | |
 | `GET /v1/pauses?limit=&cursor=` | R | | `Page<ActivePause>`, the active pauses by kind and then name, so the pause of everything comes first | |
-| `PUT /v1/pauses/{kind}/{name}` | A; a queue needs a token covering every job | `PauseRequest` | `Done`; `kind` is `schedule`, `job` or `queue` | ✓ |
-| `DELETE /v1/pauses/{kind}/{name}` | A; a queue needs a token covering every job | | `Done` | ✓ |
-| `PUT /v1/pauses/all` | A (token covering every job) | `PauseRequest` | `Done`: holds every run of every job | ✓ |
-| `DELETE /v1/pauses/all` | A (token covering every job) | | `Done` | ✓ |
+| `PUT /v1/pauses/{kind}/{name}` | A | `PauseRequest` | `Done`; `kind` is `schedule`, `job` or `queue` | ✓ |
+| `DELETE /v1/pauses/{kind}/{name}` | A | | `Done` | ✓ |
+| `PUT /v1/pauses/all` | A | `PauseRequest` | `Done`: holds every run of every job | ✓ |
+| `DELETE /v1/pauses/all` | A | | `Done` | ✓ |
 | `GET /v1/overrides?date=&limit=&cursor=` | R | | `Page<OverrideView>`, from 30 days ago on, by date and then schedule; `date` keeps one date | |
 | `POST /v1/overrides` | A | `OverrideRequest` | `Done` with every saved override's id in `ids`, in the order of `schedules`, and the last in `id` | ✓ |
 | `DELETE /v1/overrides/{id}` | A | | `Done` | ✓ |
 | `GET /v1/backfills?job=&limit=&cursor=` | R | | `Page<BackfillView>`, newest first; `job` keeps one job | |
 | `POST /v1/backfills` | A | `BackfillRequest` | `Done` with the backfill's `id` | ✓ |
-| `POST /v1/backfills/{id}/cancel` | A, covering every job in its current chain | | `Done` | ✓ |
+| `POST /v1/backfills/{id}/cancel` | A | | `Done` | ✓ |
 | `GET /v1/audit?limit=&cursor=` | R | | `Page<AuditEntry>`, newest first | |
 | `GET /v1/report?days=` | R | `days` 1 to 30, default 7 | `Report` | |
 
@@ -72,8 +72,7 @@ does not take.
 - **Pause.** `PUT` pauses and `DELETE` resumes. `note` must not be empty; give a future `until`,
   or `until_resumed: true`. Pausing again replaces the earlier pause. Resuming something not
   paused, or whose pause has already ended, is 409. An unknown `kind` is refused (400), and
-  `/v1/pauses/all/{name}` is 404: the pause of everything is at `/v1/pauses/all`. A caller limited to
-  some jobs lists the pauses of queues, of everything, and of its own jobs and their schedules.
+  `/v1/pauses/all/{name}` is 404: the pause of everything is at `/v1/pauses/all`.
 - **Cancel a run.** 409 when the run has finished. A running run is asked to stop at its next
   heartbeat; the answer says so.
 - **Retry** needs a finished run (409 otherwise, and 409 in a cancelled chain). To start a new
@@ -199,7 +198,7 @@ example `DELETE /v1/jobs`:
 | --- | --- | --- |
 | 400 | `bad_request` | A rule about the request is broken: a pause with no note or no end, an override with no note or no schedule, a bad cursor or filter, a backfill range that ends before it begins. |
 | 401 | `unauthorized` | No token, or one that is malformed, unsigned by a trusted caller's key, for another audience, expired, made for another request, or already used. |
-| 403 | `forbidden` | A valid token that does not cover the request: the scope, the jobs, or a caller acting for someone it may not. |
+| 403 | `forbidden` | A valid token that does not cover the request: the scope, or a caller acting for someone it may not. |
 | 404 | `not_found` | No such job, pipeline, chain, run, schedule, queue, override, backfill or endpoint. |
 | 405 | `method_not_allowed` | The endpoint exists but not with this method. |
 | 409 | `conflict` | The action does not fit the current state, such as retrying an unfinished run. |

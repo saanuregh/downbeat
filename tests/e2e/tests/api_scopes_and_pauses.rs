@@ -90,34 +90,28 @@ async fn an_operate_token_is_refused_resumes_override_removal_and_backfill_cance
 }
 
 #[tokio::test]
-async fn a_token_limited_to_some_jobs_cannot_pause_or_resume_everything() {
+async fn an_administer_token_pauses_and_resumes_everything_and_a_queue() {
     let database = Database::fresh().await;
     let key = PrivateKey::generate();
     let callers = format!(
-        "audience = \"test\"\n[[caller]]\nname = \"billing\"\nkeys = [\"{}\"]\nmax_scope = \"administer\"\njobs = [\"echo\"]\n",
+        "audience = \"test\"\n[[caller]]\nname = \"billing\"\nkeys = [\"{}\"]\nmax_scope = \"administer\"\n",
         key.public().to_base64()
     );
     let (_app, base) = with_callers(&database, &callers).await;
-    let billing = Signer {
-        base,
-        caller: "billing".into(),
-        audience: "test".into(),
-        key,
-        scope: Scope::Administer,
-        jobs: Some(vec!["echo".into()]),
-    };
+    let billing = Signer { base, caller: "billing".into(), audience: "test".into(), key, scope: Scope::Administer };
 
     let pause = json!({ "note": "maintenance", "until_resumed": true });
-    assert_eq!(status_of(&billing, "PUT", "/v1/pauses/all", &pause).await, 403);
-    assert_eq!(status_of(&billing, "PUT", "/v1/pauses/all?preview=true", &pause).await, 403, "its preview too");
-    assert_eq!(status_of(&billing, "DELETE", "/v1/pauses/all", &Value::Null).await, 403);
+    assert_eq!(status_of(&billing, "PUT", "/v1/pauses/all?preview=true", &pause).await, 200);
+    assert_eq!(status_of(&billing, "PUT", "/v1/pauses/all", &pause).await, 200);
+    assert_eq!(status_of(&billing, "PUT", "/v1/pauses/queue/default", &pause).await, 200);
+    let listed: Page<Value> = billing.get("/v1/pauses").await;
+    let kinds: Vec<&Value> = listed.items.iter().map(|item| &item["kind"]).collect();
+    assert_eq!(kinds, [&json!("all"), &json!("queue")]);
+    assert_eq!(status_of(&billing, "DELETE", "/v1/pauses/all", &Value::Null).await, 200);
+    assert_eq!(status_of(&billing, "DELETE", "/v1/pauses/queue/default", &Value::Null).await, 200);
     let pauses: i64 =
         sqlx::query_scalar("SELECT count(*) FROM downbeat.pause").fetch_one(&database.pool).await.unwrap();
     assert_eq!(pauses, 0);
-    assert_eq!(status_of(&billing, "PUT", "/v1/pauses/job/echo", &pause).await, 200, "its own job it may pause");
-    let listed: Page<Value> = billing.get("/v1/pauses").await;
-    let names: Vec<&Value> = listed.items.iter().map(|item| &item["name"]).collect();
-    assert_eq!(names, [&json!("echo")], "it lists its own job's pause");
 }
 
 #[tokio::test]

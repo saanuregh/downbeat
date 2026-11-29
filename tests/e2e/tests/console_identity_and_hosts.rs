@@ -1,6 +1,5 @@
-//! The console's access rules: an identity token with no email, the
-//! pipelines list fetched as the console itself, who may see people and the audit, and the names
-//! `--local` answers to.
+//! The console's access rules: an identity token with no email, what a forwarded read is signed
+//! with, who may see people and the audit, and the names `--local` answers to.
 
 use crate::fake_provider;
 use crate::support;
@@ -34,14 +33,12 @@ async fn an_identity_token_with_no_email_is_refused() {
 }
 
 #[tokio::test]
-async fn the_pipelines_list_is_fetched_as_the_console_itself() {
+async fn a_persons_read_is_signed_for_them_with_read_alone() {
     let database = Database::fresh().await;
     let (_app, provider, _console, base, tokens) = setup_counting(&database, BY_DOMAIN).await;
     let asha = signed_in(&provider, &base, "asha@example.com").await;
     let boss = signed_in(&provider, &base, "boss@example.com").await;
-    let to_asha =
-        json!({ "to_person": "asha@example.com", "scheduler": "test", "scope": "read", "pipelines": ["links"] });
-    grant(&base, &boss, to_asha).await;
+    grant(&base, &boss, json!({ "to_person": "asha@example.com", "scheduler": "test", "scope": "read" })).await;
 
     let jobs = reqwest::Client::new()
         .get(format!("{base}/api/schedulers/test/v1/jobs"))
@@ -51,18 +48,15 @@ async fn the_pipelines_list_is_fetched_as_the_console_itself() {
         .unwrap();
     assert_eq!(jobs.status(), 200);
 
-    let seen = tokens.lock().unwrap().clone();
-    let token_for = |request: &str| {
-        let (_, token) =
-            seen.iter().find(|(line, _)| line == request).unwrap_or_else(|| panic!("no {request}: {seen:?}"));
-        claims_of(token)
-    };
-    let pipelines = token_for("GET /v1/pipelines");
-    assert_eq!(pipelines["iss"], "console");
-    assert_eq!(pipelines["sub"], "console", "the console fetches the pipelines as itself: {pipelines}");
-    assert!(pipelines.get("jobs").is_none(), "unlimited to any job: {pipelines}");
-    let forwarded = token_for("GET /v1/jobs");
+    let seen: Vec<(String, String)> =
+        tokens.lock().unwrap().iter().filter(|(line, _)| line.starts_with("GET /v1/")).cloned().collect();
+    let lines: Vec<&str> = seen.iter().map(|(line, _)| line.as_str()).collect();
+    assert_eq!(lines, ["GET /v1/jobs"], "the console asks the API nothing else, such as the pipelines");
+    let forwarded = claims_of(&seen[0].1);
+    assert_eq!(forwarded["iss"], "console");
     assert_eq!(forwarded["sub"], "asha@example.com", "the person's own read is signed for her");
+    assert_eq!(forwarded["scope"], "read");
+    assert!(forwarded.get("jobs").is_none(), "{forwarded}");
 }
 
 #[tokio::test]
@@ -78,7 +72,7 @@ async fn someone_who_administers_only_some_pipelines_cannot_see_people_or_the_au
     let http = reqwest::Client::new();
     for path in ["/api/people", "/api/audit"] {
         let refused = http.get(format!("{base}{path}")).header("cookie", &ravi.0).send().await.unwrap();
-        assert_eq!(refused.status(), 403, "{path} for someone administering one pipeline");
+        assert_eq!(refused.status(), 403, "{path} for someone whose only grant lists a pipeline");
         let allowed = http.get(format!("{base}{path}")).header("cookie", &boss.0).send().await.unwrap();
         assert_eq!(allowed.status(), 200, "{path} for a first administrator");
     }

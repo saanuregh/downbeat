@@ -32,7 +32,7 @@ async fn requests_without_a_valid_token_are_refused() {
     let refused = stranger.jobs().await.unwrap_err();
     assert!(matches!(refused, Error::Api { status: 401, .. }), "{refused}");
 
-    let reader = client.acting_for("viewer", Scope::Read, None);
+    let reader = client.acting_for("viewer", Scope::Read);
     let forbidden = reader.start("echo", &Text { text: "x".into() }).send().await.unwrap_err();
     assert!(matches!(forbidden, Error::Api { status: 403, .. }), "{forbidden}");
 
@@ -192,11 +192,11 @@ async fn a_chain_shows_every_job_it_could_reach() {
     }
 }
 
-/// A service limited to one job, which may act only as itself.
-async fn limited_service(database: &Database) -> (support::App, downbeat_client::Client) {
+/// A service, which may act only as itself.
+async fn service(database: &Database) -> (support::App, downbeat_client::Client) {
     let key = PrivateKey::generate();
     let callers = format!(
-        "audience = \"test\"\n[[caller]]\nname = \"billing\"\nkeys = [\"{}\"]\nmax_scope = \"administer\"\njobs = [\"echo\"]\n",
+        "audience = \"test\"\n[[caller]]\nname = \"billing\"\nkeys = [\"{}\"]\nmax_scope = \"administer\"\n",
         key.public().to_base64()
     );
     let (app, base) = support::with_callers(database, &callers).await;
@@ -204,7 +204,6 @@ async fn limited_service(database: &Database) -> (support::App, downbeat_client:
         .caller("billing")
         .audience("test")
         .key(key)
-        .jobs(["echo"])
         .scope(Scope::Administer)
         .connect()
         .await
@@ -215,51 +214,38 @@ async fn limited_service(database: &Database) -> (support::App, downbeat_client:
 #[tokio::test]
 async fn a_service_may_only_act_as_itself() {
     let database = Database::fresh().await;
-    let (_app, service) = limited_service(&database).await;
-    let impersonating = service.acting_for("alice", Scope::Operate, Some(vec!["echo".into()]));
+    let (_app, service) = service(&database).await;
+    let impersonating = service.acting_for("alice", Scope::Operate);
     let refused = impersonating.start("echo", &Text { text: "x".into() }).send().await.unwrap_err();
     assert!(matches!(refused, Error::Api { status: 403, .. }), "{refused}");
     service.start("echo", &Text { text: "as myself".into() }).send().await.unwrap();
 }
 
 #[tokio::test]
-async fn a_caller_limited_to_some_jobs_sees_and_does_nothing_else() {
+async fn a_service_sees_every_chain_and_step_of_a_pipeline() {
     let database = Database::fresh().await;
-    let (_app, service) = limited_service(&database).await;
-    let other = service.start("panics", &()).send().await.unwrap_err();
-    assert!(matches!(other, Error::Api { status: 403, .. }), "{other}");
-
-    let pause = PauseRequest::new("maintenance").until_resumed();
-    let queue = service.pause(&PauseTarget::Queue("default".into()), &pause).await.unwrap_err();
-    assert!(matches!(queue, Error::Api { status: 403, .. }), "{queue}");
-
-    let pipelines = service.pipelines().await.unwrap();
-    let visible: Vec<&str> =
-        pipelines.iter().flat_map(|pipeline| pipeline.jobs.iter().map(|node| node.job.as_str())).collect();
-    assert_eq!(visible, ["echo"]);
-}
-
-#[tokio::test]
-async fn a_caller_limited_to_some_jobs_sees_only_chains_and_steps_of_those_jobs() {
-    let database = Database::fresh().await;
-    let (_app, service) = limited_service(&database).await;
+    let (_app, service) = service(&database).await;
     let product = downbeat::InAppClient::connect(definition, &database.url).await.unwrap();
-    let hidden = product.start(guarded, Number { n: 1 }).await.unwrap();
-    finished(&database.pool, hidden.run_id(), SOON).await;
-    let seen = service.start("echo", &Text { text: "covered".into() }).send().await.unwrap();
-    finished(&database.pool, seen.run_id(), SOON).await;
+    let other = product.start(guarded, Number { n: 1 }).await.unwrap();
+    finished(&database.pool, other.run_id(), SOON).await;
+    let own = service.start("echo", &Text { text: "mine".into() }).send().await.unwrap();
+    finished(&database.pool, own.run_id(), SOON).await;
     support::finished_job(&database.pool, "both", SOON).await;
 
     let basics = service.pipeline("basics").await.unwrap();
-    let firsts: Vec<&str> = basics.recent_chains.iter().map(|chain| chain.first_job.as_str()).collect();
-    assert_eq!(firsts, ["echo"], "a chain whose first job is not covered is left out");
-    let steps: Vec<&String> = basics.recent_chains[0].statuses.keys().collect();
-    assert_eq!(steps, ["echo"], "steps of jobs that are not covered are left out");
+    let mut firsts: Vec<&str> = basics.recent_chains.iter().map(|chain| chain.first_job.as_str()).collect();
+    firsts.sort_unstable();
+    assert_eq!(firsts, ["echo", "guarded"]);
+    let echo_chain = basics.recent_chains.iter().find(|chain| chain.first_job == "echo").unwrap();
+    for step in ["echo", "shout", "both"] {
+        assert!(echo_chain.statuses.contains_key(step), "{step}: {:?}", echo_chain.statuses);
+    }
 
     let listed = service.pipelines().await.unwrap();
-    let firsts: Vec<&str> =
+    let mut firsts: Vec<&str> =
         listed.iter().flat_map(|pipeline| &pipeline.recent_chains).map(|chain| chain.first_job.as_str()).collect();
-    assert_eq!(firsts, ["echo"], "the list of pipelines follows the same rule");
+    firsts.sort_unstable();
+    assert_eq!(firsts, ["echo", "guarded"], "the list of pipelines shows the same chains");
 }
 
 #[tokio::test]

@@ -79,34 +79,29 @@ pub(crate) async fn report(
                 max(seconds) FILTER (WHERE status = 'succeeded') AS longest_seconds
            FROM (SELECT *, EXTRACT(EPOCH FROM finished_at - started_at)::float8 AS seconds FROM downbeat.run_history
                   WHERE finished_at >= $2::date::timestamp AT TIME ZONE $1
-                    AND joined_run IS NULL AND NOT dry_run AND ($3::text[] IS NULL OR job_name = ANY($3))) history
+                    AND joined_run IS NULL AND NOT dry_run) history
           GROUP BY 1, 2",
     )
     .bind(zone)
     .bind(first)
-    .bind(&caller.jobs)
     .fetch_all(&state.pool)
     .await?;
     let failed: Vec<FailedRow> = sqlx::query_as(
         "SELECT run_id, job_name, failed_because, reason, finished_at FROM downbeat.run_history
           WHERE status = 'failed' AND joined_run IS NULL AND NOT dry_run
             AND finished_at >= $2::date::timestamp AT TIME ZONE $1 AND finished_at < $3::date::timestamp AT TIME ZONE $1
-            AND ($4::text[] IS NULL OR job_name = ANY($4))
-          ORDER BY finished_at DESC LIMIT $5",
+          ORDER BY finished_at DESC LIMIT $4",
     )
     .bind(zone)
     .bind(yesterday)
     .bind(today)
-    .bind(&caller.jobs)
     .bind(MAX_FAILURES)
     .fetch_all(&state.pool)
     .await?;
 
     let dates: Vec<NaiveDate> = (0..days).rev().map(|back| today - Days::new(u64::from(back))).collect();
-    // Every registered job the caller covers, and any other covered job that ran: a removed job's
-    // failures still show.
-    let mut names: BTreeSet<String> =
-        state.registry.jobs.keys().filter(|name| caller.covers(name)).map(ToString::to_string).collect();
+    // Every registered job, and any other job that ran: a removed job's failures still show.
+    let mut names: BTreeSet<String> = state.registry.jobs.keys().map(ToString::to_string).collect();
     let window_start = today - Days::new(u64::from(days - 1));
     names.extend(rows.iter().filter(|row| row.day >= window_start).map(|row| row.job_name.clone()));
     let by_day: BTreeMap<(&str, NaiveDate), &DayRow> =

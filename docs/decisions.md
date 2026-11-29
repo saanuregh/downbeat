@@ -822,3 +822,24 @@ Supersedes the two-strike rule of spec 9.5, which had no decision of its own.
   other variants.
 - Rejected: a single events table for both kinds, which would copy every finished run into the
   audit log.
+
+## 87. Scope is the only access check (supersedes 21 and 52)
+
+- One team uses each scheduler, so `read` < `operate` < `administer` is the only check. The
+  `jobs` claim and `caller.jobs` are gone; a callers file that still sets `jobs` is refused at
+  start as an unknown field. Every list shows every job to a token with `read`, and every action
+  needs only the scope of spec 14.13.
+- Actions that span jobs need nothing more: pausing a queue or everything, cancelling a chain, and
+  cancelling a backfill whose current chain reaches other jobs (decision 52's rule).
+- The console signs no job list and no longer fetches or caches a scheduler's pipelines. Decision
+  27's narrowing still applies to scope: a read is signed for `read`, a change for `operate`, and
+  again for `administer` only when the scheduler refuses the first.
+- Until the console's grants leave its database, a grant that lists pipelines gives nothing, so
+  no grant widens to the whole scheduler; the Access screen marks such grants and no longer offers
+  pipelines.
+- Why: the limits cost a job filter on every list, a covering check on every action, special
+  cross-job rules and the console's pipeline cache, for a split no small team needs.
+- The cost: a service or person cannot be kept to some jobs on a scheduler. Give a team that must
+  be kept apart its own scheduler, or limit a service by `max_scope`.
+- Rejected: keeping job limits on callers only, which keeps the filters and checks for one rare
+  setup.

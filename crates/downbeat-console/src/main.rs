@@ -27,7 +27,6 @@ use clap::{Parser, Subcommand};
 use tower_http::set_header::SetResponseHeaderLayer;
 
 use config::Config;
-use proxy::PipelineCache;
 use session::Provider;
 
 /// What every handler shares.
@@ -36,7 +35,6 @@ pub(crate) struct Console {
     pub(crate) config: Config,
     pub(crate) provider: Option<Provider>,
     pub(crate) http: reqwest::Client,
-    pub(crate) pipelines: PipelineCache,
     /// In `--local` mode there is no session; the stand-in person uses this CSRF token.
     pub(crate) local_csrf: String,
 }
@@ -119,7 +117,6 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             .timeout(Duration::from_secs(30))
             .redirect(reqwest::redirect::Policy::none())
             .build()?,
-        pipelines: PipelineCache::default(),
         local_csrf: format!("local-{}", rand::random::<u64>()),
         config,
     });

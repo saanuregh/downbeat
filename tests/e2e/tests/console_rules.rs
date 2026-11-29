@@ -1,16 +1,13 @@
-//! The console's access rules that need a closer look: which signature algorithms it accepts,
-//! what it stores of a session id, and how often it fetches a scheduler's pipelines.
+//! The console's access rules that need a closer look: which signature algorithms it accepts, and
+//! what it stores of a session id.
 
 use crate::fake_provider;
 use crate::support;
 use crate::support::console::sessions;
 
-use std::time::Duration;
-
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use fake_provider::{BY_DOMAIN, Spoil, setup, setup_counting, setup_listing, sign_in};
-use serde_json::{Value, json};
+use fake_provider::{BY_DOMAIN, Spoil, setup, setup_listing, sign_in};
 use sha2::{Digest, Sha256};
 use support::Database;
 
@@ -65,69 +62,4 @@ async fn only_the_sha256_of_a_random_32_byte_session_id_is_stored() {
     .await
     .unwrap();
     assert_eq!(holding_the_id, 0, "no row holds the session id itself");
-}
-
-#[tokio::test]
-async fn pipelines_are_fetched_once_and_cached_for_a_minute() {
-    let database = Database::fresh().await;
-    let (_app, provider, _console, base, requests) = setup_counting(&database, BY_DOMAIN).await;
-    let http = reqwest::Client::new();
-    *provider.next_email.lock().unwrap() = "asha@example.com".into();
-    let asha = sign_in(&base).await.unwrap();
-    *provider.next_email.lock().unwrap() = "boss@example.com".into();
-    let boss = sign_in(&base).await.unwrap();
-    let me: Value =
-        http.get(format!("{base}/api/me")).header("cookie", &boss).send().await.unwrap().json().await.unwrap();
-    let granted = http
-        .post(format!("{base}/api/grants"))
-        .header("cookie", &boss)
-        .header("x-csrf-token", me["csrf_token"].as_str().unwrap())
-        .json(&json!({ "to_person": "asha@example.com", "scheduler": "test", "scope": "read", "pipelines": ["links"] }))
-        .send()
-        .await
-        .unwrap();
-    assert!(granted.status().is_success(), "{}", granted.status());
-
-    let fetches = || requests.lock().unwrap().iter().filter(|(line, _)| line == "GET /v1/pipelines").count();
-    for attempt in 0..2 {
-        if attempt == 1 {
-            tokio::time::sleep(Duration::from_secs(3)).await;
-        }
-        let jobs =
-            http.get(format!("{base}/api/schedulers/test/v1/jobs")).header("cookie", &asha).send().await.unwrap();
-        assert_eq!(jobs.status(), 200, "a read limited to the links pipeline");
-    }
-    assert_eq!(fetches(), 1, "two requests three seconds apart fetched the pipelines once");
-    let forwarded = requests.lock().unwrap().iter().filter(|(line, _)| line == "GET /v1/jobs").count();
-    assert_eq!(forwarded, 2, "both reads reached the scheduler");
-}
-
-#[tokio::test]
-async fn pipelines_are_fetched_again_once_the_minute_is_over() {
-    let database = Database::fresh().await;
-    let (_app, provider, _console, base, requests) = setup_counting(&database, BY_DOMAIN).await;
-    let http = reqwest::Client::new();
-    *provider.next_email.lock().unwrap() = "asha@example.com".into();
-    let asha = sign_in(&base).await.unwrap();
-    *provider.next_email.lock().unwrap() = "boss@example.com".into();
-    let boss = sign_in(&base).await.unwrap();
-    let me: Value =
-        http.get(format!("{base}/api/me")).header("cookie", &boss).send().await.unwrap().json().await.unwrap();
-    let granted = http
-        .post(format!("{base}/api/grants"))
-        .header("cookie", &boss)
-        .header("x-csrf-token", me["csrf_token"].as_str().unwrap())
-        .json(&json!({ "to_person": "asha@example.com", "scheduler": "test", "scope": "read", "pipelines": ["links"] }))
-        .send()
-        .await
-        .unwrap();
-    assert!(granted.status().is_success(), "{}", granted.status());
-
-    let fetches = || requests.lock().unwrap().iter().filter(|(line, _)| line == "GET /v1/pipelines").count();
-    let read = || http.get(format!("{base}/api/schedulers/test/v1/jobs")).header("cookie", &asha).send();
-    assert_eq!(read().await.unwrap().status(), 200);
-    assert_eq!(fetches(), 1);
-    tokio::time::sleep(Duration::from_secs(61)).await;
-    assert_eq!(read().await.unwrap().status(), 200);
-    assert_eq!(fetches(), 2, "after sixty seconds the pipelines are fetched again");
 }

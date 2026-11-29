@@ -35,9 +35,6 @@ pub(crate) async fn calendar(
     let mut entries = Vec::new();
     let mut days_off = Vec::new();
     for schedule in registry.schedules.values() {
-        if caller.require_job(schedule.job).is_err() {
-            continue;
-        }
         let overrides = plan::overrides_for(&state.pool, &schedule.name).await?;
         // A day rule that fails costs only its own schedule (spec 10.1): it is listed as having no
         // occurrences, with why, and every other schedule is shown as usual.
@@ -98,7 +95,7 @@ pub(crate) async fn schedules(
 ) -> Answer<Vec<ScheduleView>> {
     caller.require(Scope::Read)?;
     let mut views = Vec::new();
-    for schedule in state.registry.schedules.values().filter(|schedule| caller.covers(schedule.job)) {
+    for schedule in state.registry.schedules.values() {
         let next: Option<DateTime<Utc>> =
             sqlx::query_scalar("SELECT next_due_at FROM downbeat.schedule_state WHERE schedule = $1")
                 .bind(&schedule.name)
@@ -134,13 +131,7 @@ pub(crate) async fn overrides(
     Query(query): Query<OverridesQuery>,
 ) -> Answer<Page<OverrideView>> {
     caller.require(Scope::Read)?;
-    let visible: Vec<&str> = state
-        .registry
-        .schedules
-        .values()
-        .filter(|schedule| caller.covers(schedule.job))
-        .map(|schedule| schedule.name.as_str())
-        .collect();
+    let visible: Vec<&str> = state.registry.schedules.values().map(|schedule| schedule.name.as_str()).collect();
     let size = page_size(query.limit);
     let after = query.cursor.as_deref().map(override_cursor).transpose()?;
     let rows: Vec<plan::OverrideRow> = sqlx::query_as(
