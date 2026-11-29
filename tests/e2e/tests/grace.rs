@@ -1,6 +1,5 @@
-//! Grace periods: a child cut short while preparing is never reused, the reaper waits
-//! `kill_grace + 10 s` past an expired lease, and a call that ends by itself while being stopped is
-//! recorded as it ended.
+//! Grace periods: the reaper waits `kill_grace + 10 s` past an expired lease, and a call that ends
+//! by itself while being stopped is recorded as it ended.
 
 use crate::support;
 
@@ -13,38 +12,6 @@ use uuid::Uuid;
 
 fn running_function(run: Uuid) -> String {
     format!("SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE run_id = '{run}' AND function_started_at IS NOT NULL)")
-}
-
-#[tokio::test]
-async fn a_child_killed_while_preparing_is_never_reused() {
-    let database = Database::fresh().await;
-    let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let _app = App::start(&database);
-    let pids = std::env::temp_dir().join(format!("children-{}", Uuid::new_v4()));
-
-    let run = client.start(records_its_child, Text { text: pids.display().to_string() }).await.unwrap().run_id();
-    eventually(
-        &database.pool,
-        &format!(
-            "SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE run_id = '{run}' AND queued_because = 'backing_off')"
-        ),
-        SOON,
-    )
-    .await;
-    // The second attempt need not wait out the 30-second backoff.
-    sqlx::query("UPDATE downbeat.run SET run_at = now() WHERE run_id = $1")
-        .bind(run)
-        .execute(&database.pool)
-        .await
-        .unwrap();
-    let done = finished(&database.pool, run, SOON).await;
-    let recorded = std::fs::read_to_string(&pids).unwrap_or_default();
-    let _ = std::fs::remove_file(&pids);
-
-    assert_eq!(done.status, "succeeded", "{}", done.reason);
-    let children: Vec<&str> = recorded.lines().collect();
-    assert_eq!(children.len(), 2, "prepared once per attempt: {children:?}");
-    assert_ne!(children[0], children[1], "the second attempt ran in another child");
 }
 
 #[tokio::test]

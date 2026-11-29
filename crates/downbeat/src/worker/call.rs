@@ -1,24 +1,22 @@
-//! Calling a run's function in a child, or a command's program, under its timeout, memory limit,
-//! cancellation and the worker's shutdown.
+//! Calling a run's function in a child, or a command's function and program in the worker, under
+//! the run's timeout, memory limit, cancellation and the worker's shutdown.
 
 use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
-use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use serde_json::Value;
 use tokio::time::{Instant, MissedTickBehavior, sleep_until};
-use uuid::Uuid;
+use tokio_util::sync::CancellationToken;
 
 use super::child::ChildHandle;
 use super::lease::{Lease, StopReason};
-use super::prepare::run_info;
 use super::process::{Launch, Process, describe_exit};
 use super::{WorkerContext, start_from_job};
-use crate::job::{EXIT_NOT_READY, MAX_VALUE_BYTES, ProgramSpec, env_names};
-use crate::protocol::{ChildEnding, FromChild, ToChild};
+use crate::job::{EXIT_NOT_READY, MAX_VALUE_BYTES, OutputFn, ProgramFn, ProgramSpec, env_names};
+use crate::protocol::{ChildEnding, FromChild, RunInfo, ToChild};
 use crate::registry::RegisteredJob;
 use crate::store::runs::{RunRow, Timeout};
 
@@ -27,66 +25,52 @@ const MEMORY_SAMPLE: Duration = Duration::from_secs(2);
 /// How much of a failed command's standard error is kept.
 const STDERR_TAIL: usize = 16 * 1024;
 
-/// What may cut short a wait for the child's answer.
+/// How product code the worker runs on a blocking thread was cut short.
 #[derive(Debug)]
-pub(crate) enum Interrupted {
-    Crashed { code: Option<i32>, signal: Option<i32> },
+pub(crate) enum Unfinished {
+    Panicked(String),
     TimedOut,
     Stopped(StopReason),
     Shutdown,
 }
 
-impl From<Interrupted> for CallOutcome {
-    fn from(interrupted: Interrupted) -> CallOutcome {
-        match interrupted {
-            Interrupted::Crashed { code, signal } => CallOutcome::Crashed { code, signal },
-            Interrupted::TimedOut => CallOutcome::TimedOut,
-            Interrupted::Stopped(reason) => CallOutcome::Stopped(reason),
-            Interrupted::Shutdown => CallOutcome::Interrupted,
+impl From<Unfinished> for CallOutcome {
+    fn from(unfinished: Unfinished) -> CallOutcome {
+        match unfinished {
+            Unfinished::Panicked(message) => CallOutcome::Panicked(message),
+            Unfinished::TimedOut => CallOutcome::TimedOut,
+            Unfinished::Stopped(reason) => CallOutcome::Stopped(reason),
+            Unfinished::Shutdown => CallOutcome::Interrupted,
         }
     }
 }
 
-/// Whether the worker's shutdown cuts a wait for the child short.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum AtShutdown {
-    /// Stop waiting: the run goes back to the queue.
-    Stop,
-    /// Keep waiting: the work is already done, and only its result is being checked.
-    Finish,
-}
-
-/// Waits for the child message `pick` accepts, while the run's deadline, its lease and (as
-/// `at_shutdown` says) the worker's shutdown can still stop it. A child that is cut short is
-/// killed: it may be stuck in app code.
-pub(crate) async fn wait_for<T>(
-    context: &WorkerContext,
-    child: &mut ChildHandle,
-    run_id: Uuid,
+/// Runs product code (`what`) on a blocking thread of the worker, while the run's deadline, its
+/// lease and, when given, the worker's shutdown can still end the wait. A panic is caught. Code that
+/// is cut short cannot be stopped: its thread runs on until the code returns, and its result is
+/// dropped.
+pub(crate) async fn in_worker<T: Send + 'static>(
+    what: &str,
     lease: &mut Lease,
     deadline_at: Option<Instant>,
-    at_shutdown: AtShutdown,
-    mut pick: impl FnMut(FromChild) -> Option<T>,
-) -> Result<T, Interrupted> {
-    let interrupted = loop {
-        tokio::select! {
-            message = child.next_for(run_id) => match message {
-                Some(message) => if let Some(found) = pick(message) { return Ok(found) },
-                None => return Err(match crashed(child).await {
-                    CallOutcome::Crashed { code, signal } => Interrupted::Crashed { code, signal },
-                    _ => Interrupted::Crashed { code: None, signal: None },
-                }),
-            },
-            () = deadline(deadline_at) => break Interrupted::TimedOut,
-            _ = lease.stop.changed() => break Interrupted::Stopped(lease.stopped().unwrap_or(StopReason::Lost)),
-            () = context.shutdown.stop_running.cancelled(), if at_shutdown == AtShutdown::Stop => {
-                break Interrupted::Shutdown;
-            }
+    shutdown: Option<&CancellationToken>,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, Unfinished> {
+    let shutdown = async {
+        match shutdown {
+            Some(shutdown) => shutdown.cancelled().await,
+            None => std::future::pending().await,
         }
     };
-    child.process.kill();
-    child.spoiled = true;
-    Err(interrupted)
+    tokio::select! {
+        joined = tokio::task::spawn_blocking(work) => joined.map_err(|join| match join.try_into_panic() {
+            Ok(panic) => Unfinished::Panicked(crate::guard::panicked(what, &*panic)),
+            Err(join) => Unfinished::Panicked(format!("{what} did not finish: {join}")),
+        }),
+        () = deadline(deadline_at) => Err(Unfinished::TimedOut),
+        _ = lease.stop.changed() => Err(Unfinished::Stopped(lease.stopped().unwrap_or(StopReason::Lost))),
+        () = shutdown => Err(Unfinished::Shutdown),
+    }
 }
 
 /// How long a database call made for a running function may take, so the call loop keeps watching
@@ -111,6 +95,9 @@ pub(crate) enum CallOutcome {
     Stopped(StopReason),
     /// The worker is shutting down.
     Interrupted,
+    /// A command's function or output check, which the worker calls, panicked; the message names
+    /// which.
+    Panicked(String),
     /// A command's program could not be started at all, and why.
     ProgramNotStarted(String),
     /// A command's program exited with a failure status.
@@ -137,13 +124,13 @@ impl CallOutcome {
 }
 
 /// What may stop a call, and when.
-struct Limits {
-    deadline: Option<Instant>,
+pub(crate) struct Limits {
+    pub(crate) deadline: Option<Instant>,
     max_memory: Option<u64>,
 }
 
 impl Limits {
-    fn of(run: &RunRow, job: &RegisteredJob) -> Limits {
+    pub(crate) fn of(run: &RunRow, job: &RegisteredJob) -> Limits {
         let timeout = match run.timeout_override() {
             Some(Timeout::Never) => None,
             Some(Timeout::After(timeout)) => Some(timeout),
@@ -274,33 +261,31 @@ async fn crashed(child: &mut ChildHandle) -> CallOutcome {
     }
 }
 
-/// Runs a command: its function (in the child) names the program; the worker starts it.
+/// Runs a command: its function names the program, the worker starts it and checks its output.
+/// The command's function and output check are product code, run in the worker, guarded.
 pub(crate) async fn command(
     context: &WorkerContext,
-    child: &mut ChildHandle,
     run: &RunRow,
     job: &RegisteredJob,
+    program: ProgramFn,
+    check: OutputFn,
     input: Value,
     lease: &mut Lease,
 ) -> CallOutcome {
     let limits = Limits::of(run, job);
-    if child.send(&ToChild::Go { run: run_info(run), input: input.clone(), checkpoint: None }).await.is_err() {
-        return crashed(child).await;
-    }
-    let spec =
-        match wait_for(context, child, run.run_id, lease, limits.deadline, AtShutdown::Stop, |message| match message {
-            FromChild::Program { result, .. } => Some(result),
-            _ => None,
-        })
-        .await
-        {
-            Ok(spec) => spec,
-            Err(interrupted) => return interrupted.into(),
-        };
-    let spec = match spec {
-        Ok(spec) => spec,
-        Err(error) => return CallOutcome::Ended(ChildEnding::BadInput(error)),
+    let given = input.clone();
+    let what = format!("the command function of {}", run.job_name);
+    let named = in_worker(&what, lease, limits.deadline, Some(&context.shutdown.stop_running), move || program(given));
+    let spec = match named.await {
+        Ok(Ok(spec)) => spec,
+        Ok(Err(error)) => return CallOutcome::Ended(ChildEnding::BadInput(error)),
+        Err(unfinished) => return unfinished.into(),
     };
+    if let Some(argument) = spec.smuggled_option() {
+        return CallOutcome::Ended(ChildEnding::BadInput(format!(
+            "the argument '{argument}' came from a value but looks like an option; use .values_may_be_options() if that is intended"
+        )));
+    }
     let output_file = std::env::temp_dir().join(format!("downbeat-{}-{}.json", run.run_id, run.starts));
     // Created here, only for this user, so nobody else can plant the file or read the output.
     if let Err(error) = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&output_file) {
@@ -312,9 +297,7 @@ pub(crate) async fn command(
     }
     let outcome = run_program(context, run, &spec, &input, &output_file, &limits, lease).await;
     let outcome = match outcome {
-        CallOutcome::Ended(ChildEnding::Output(_)) => {
-            read_output(context, child, run, &output_file, &limits, lease).await
-        }
+        CallOutcome::Ended(ChildEnding::Output(_)) => read_output(run, check, &output_file, &limits, lease).await,
         other => other,
     };
     let _ = std::fs::remove_file(&output_file);
@@ -423,13 +406,13 @@ async fn program_ended(
     }
 }
 
-/// Reads what a program wrote to its output file, and has the child check it against the command's
-/// output type.
+/// Reads what a program wrote to its output file, and checks it against the command's output type.
+/// The check is not cut short by the worker's shutdown: the program's work is done, and a clean
+/// exit during the shutdown keeps its result.
 async fn read_output(
-    context: &WorkerContext,
-    child: &mut ChildHandle,
     run: &RunRow,
-    output_file: &PathBuf,
+    check: OutputFn,
+    output_file: &std::path::Path,
     limits: &Limits,
     lease: &mut Lease,
 ) -> CallOutcome {
@@ -460,21 +443,13 @@ async fn read_output(
     if let Some(reason) = written.get("skip").and_then(Value::as_str) {
         return CallOutcome::Ended(ChildEnding::Skip(reason.to_owned()));
     }
-    let check = ToChild::CheckOutput { run_id: run.run_id, job: run.job_name.clone(), output: written };
-    if child.send(&check).await.is_err() {
-        return crashed(child).await;
-    }
-    match wait_for(context, child, run.run_id, lease, limits.deadline, AtShutdown::Finish, |message| match message {
-        FromChild::Checked { result, .. } => Some(result),
-        _ => None,
-    })
-    .await
-    {
+    let what = format!("the output type of {}", run.job_name);
+    match in_worker(&what, lease, limits.deadline, None, move || check(written)).await {
         Ok(Ok(output)) => CallOutcome::Ended(ChildEnding::Output(output)),
         Ok(Err(error)) => CallOutcome::Ended(ChildEnding::BadInput(format!(
             "the program's output does not fit the command's output type: {error}"
         ))),
-        Err(interrupted) => interrupted.into(),
+        Err(unfinished) => unfinished.into(),
     }
 }
 
@@ -496,4 +471,14 @@ fn keep_tail(mut stderr: std::process::ChildStderr) -> String {
 
 fn last_line(text: &str) -> Option<&str> {
     text.lines().rev().map(str::trim).find(|line| !line.is_empty())
+}
+
+fn run_info(run: &RunRow) -> RunInfo {
+    RunInfo {
+        run_id: run.run_id,
+        job: run.job_name.clone(),
+        attempt: u32::try_from(run.failures).unwrap_or(0) + 1,
+        due_at: run.due_at,
+        dry_run: run.dry_run,
+    }
 }

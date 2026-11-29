@@ -17,6 +17,8 @@ use crate::api::auth::Caller;
 use crate::api::error::Failure;
 use crate::job::KeyedInput;
 use crate::job::Started;
+use crate::pipeline::NeedTest;
+use crate::preparing;
 use crate::reasons;
 use crate::registry::RegisteredJob;
 use crate::starting::{self, StartJob, StartOptions};
@@ -106,27 +108,20 @@ async fn preview_start(
     preview(effects, false_conditions)
 }
 
-/// The conditions of a job that are false right now, for a start that would ignore them. These
-/// call the product's code, so each call is guarded: a panic marks that condition as false.
+/// The conditions of a job that are false right now, for a start that would ignore them. Unlike
+/// preparing a run, every condition is evaluated, and one that panics or errs counts as false.
 async fn false_conditions(state: &State, found: &RegisteredJob, input: &Value) -> Result<Vec<String>, Failure> {
     let mut false_now = Vec::new();
     for condition in &found.conditions {
-        let what = format!("the condition '{}' of {}", condition.name, found.spec.name);
-        if !crate::guard::guarded(&what, || (condition.test)(input)).unwrap_or(false) {
+        if !preparing::holds(found, condition, input).unwrap_or(false) {
             false_now.push(format!("only if '{}'", condition.name));
         }
     }
     for need in &found.needs {
-        let met = match &need.test {
-            crate::pipeline::NeedTest::DoneFor(hash_of) => {
-                match crate::guard::guarded(&format!("the input a need on {} looks for", need.job), || hash_of(input)) {
-                    Ok(hash) => history::succeeded_for(&state.pool, need.job, &hash).await?,
-                    Err(_) => false,
-                }
-            }
-            crate::pipeline::NeedTest::DoneWithin(within) => {
-                history::succeeded_within(&state.pool, need.job, *within).await?
-            }
+        let met = match (&need.test, preparing::need_hash(need, input)) {
+            (NeedTest::DoneWithin(within), _) => history::succeeded_within(&state.pool, need.job, *within).await?,
+            (NeedTest::DoneFor(_), Ok(Some(hash))) => history::succeeded_for(&state.pool, need.job, &hash).await?,
+            (NeedTest::DoneFor(_), _) => false,
         };
         if !met {
             false_now.push(format!("needs {}", need.job));

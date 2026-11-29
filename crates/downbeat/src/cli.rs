@@ -128,7 +128,11 @@ pub(crate) fn run(args: Vec<OsString>, definition: fn() -> Definition) -> ExitCo
     };
     init_logging();
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("a tokio runtime");
-    match runtime.block_on(dispatch(cli.command, definition)) {
+    let result = runtime.block_on(dispatch(cli.command, definition));
+    // Product code the worker gave up waiting for (a condition that hangs, say) still holds a
+    // blocking thread; dropping the runtime would wait for it forever.
+    runtime.shutdown_background();
+    match result {
         Ok(code) => code,
         Err(error) => {
             tracing::error!(%error, "stopped");

@@ -139,45 +139,8 @@ scheduler reads as; it is never sent. `OverrideChange` (`OverrideRequest.change`
 word, and `PauseKind` (`schedule`, `job`, `queue` or `all`; `ActivePause.kind` and the pause
 paths) is a path's word, so neither has an `Unknown`: a word the scheduler does not know is refused.
 
-| Type | Fields |
-| --- | --- |
-| `Health` | `ok: bool`, `api: u32` |
-| `Version` | `api: u32`, `engine: string` (the engine crate's version) |
-| `Page<T>` | `items: T[]`, `next_cursor?: string` (absent on the last page) |
-| `ApiError` | `error: string` (a code), `message: string` (a sentence that says what to do) |
-| `JobView` | `name`, `pipeline`, `kind` (`function` or `command`), `queue`, `triggers: string[]`, `policies: string[]` (those that differ from the defaults), `input` and `output` (shapes: `type_name`, `fields[]` of `name`, `type_name`, `compared`), `input_schema` (the input as a JSON Schema, draft 2020-12; a type downbeat does not recognise accepts any value there, but the scheduler still checks the real type), `supports_dry_run`, `last_run: RunSummary?`, `next_occurrence?`, `expected_seconds?`, `paused: PauseView?`, `overdue: bool` |
-| `RunView` | `run_id`, `job`, `pipeline?`, `chain_id`, `status`, `queued_because?`, `skipped_because?`, `failed_because?`, `reason`, `started_by`, `actor?`, `schedule?`, `queue`, `priority`, `due_at`, `created_at`, `started_at?`, `finished_at?`, `attempt`, `attempts`, `calls`, `interruptions`, `dry_run`, `progress?`, `has_checkpoint`, `slow`, `expected_seconds?`, `input?`, `output?`, `log_link?`, `marked_by?`, `marked_at?`, `note?`, `detail?: RunDetail` (single-run view only; absent otherwise) |
-| `RunDetail` | `error_chain: string[]`, `stderr_tail?`, `call_log: CallView[]` (the last ten calls), `parents: uuid[]`, `children: uuid[]` |
-| `CallView` | `worker`, `build`, `started_at`, `ended_at`, `ended` (a few words, such as `succeeded`, `error`, `not ready`, `interrupted`, `worker lost`) |
-| `RunSummary` | `run_id`, `status`, `reason`, `at` |
-| `PauseView` | `by`, `note`, `until?`, `since` |
-| `ActivePause` | `kind: PauseKind`, `name` (`all` for the pause of everything), `pause: PauseView` |
-| `PipelineView` | `name`, `jobs: PipelineNode[]`, `recent_chains: ChainSummary[]` (the newest chains whose first job the token covers: 20 for one pipeline, 5 each in the list; each with the statuses of covered jobs only) |
-| `PipelineNode` | `job`, `link?` (`after` or `after_any`), `parents: string[]`, `schedules: string[]` |
-| `ChainSummary` | `chain_id`, `first_job`, `started_at`, `statuses: {job: status}`, `cancelled: bool` |
-| `ChainView` | `chain_id`, `pipeline`, `first_job`, `started_at`, `cancelled_at?`, `cancelled_by?`, `nodes: ChainNode[]` (every job the chain could reach, from its first job) |
-| `ChainNode` | `job`, `parents: string[]`, `runs: RunSummary[]` (more than one after a retry), `why_not?` (when it has no run: why) |
-| `ScheduleView` | `name`, `job`, `times` (in words), `next_occurrence?`, `paused: PauseView?` |
-| `CalendarDay` | `date`, `entries: CalendarEntry[]` (in time order), `days_off: DayOff[]` |
-| `CalendarEntry` | `schedule`, `job`, `at`, `source` (`normal` or `rule`), `note?`, `paused: bool`, `run: RunSummary?` |
-| `DayOff` | `schedule`, `reason` |
-| `QueueView` | `name`, `queued`, `running`, `queued_because: {code: count}`, `longest_wait_seconds?`, `workers: WorkerView[]` (seen in the last minute), `paused: PauseView?` |
-| `WorkerView` | `worker_id`, `slots`, `build`, `last_seen_at` |
-| `BackfillView` | `backfill_id`, `job`, `schedule`, `from`, `to`, `reached` (the next date to run, or the one running), `state` (`running`, `done`, `failed`, `cancelled`), `reason?`, `continue_on_failure`, `created_by`, `created_at` |
-| `Report` | `zone`, `days: date[]` (oldest first), `jobs: JobReport[]`, `failed_yesterday: FailedRun[]` (newest first, at most 50) |
-| `JobReport` | `job`, `days: DayReport[]` (one per `Report.days`, same order) |
-| `DayReport` | `date`, `succeeded`, `failed`, `skipped`, `cancelled`, `expired`, `failure_rate?` (failed ÷ (succeeded + failed)), `median_seconds?`, `p90_seconds?`, `longest_seconds?` (start to finish, over succeeded runs) |
-| `FailedRun` | `run_id`, `job`, `failed_because?`, `reason`, `finished_at`, `log_link?` |
-| `AuditEntry` | `audit_id`, `at`, `actor`, `action`, `job?`, `run_id?`, `schedule?`, `detail` (JSON) |
-| `OverrideView` | `override_id`, `schedule`, `date`, `change`, `note`, `created_by` |
-| `StartRequest` | `input` (default `null`), `priority?: i16`, `not_before?: time`, `dry_run`, `without_children`, `even_if_queued`, `ignore_conditions` (booleans, default `false`), `timeout_seconds?: u64` (0 for none). Unknown fields refused. |
-| `StartResponse` | `run_id`, `status`, `joined: bool`, `repeated: bool` |
-| `Preview` | `effects: string[]`, `false_conditions: string[]` |
-| `PauseRequest` | `note: string`, `until?: time`, `until_resumed: bool` (default `false`). Unknown fields refused. |
-| `MarkSucceededRequest` | `output` (default `null`), `note: string`. Unknown fields refused. |
-| `OverrideRequest` | `schedules: string[]`, `date`, `change` (`off`), `note`. Unknown fields refused. |
-| `BackfillRequest` | `job`, `schedule?`, `from`, `to`, `continue_on_failure` (default `false`). Unknown fields refused. |
-| `Done` | `message`, `run_id?`, `id?`, `ids?: i64[]` (each absent when not set; `ids` only when an action made several) |
+Each field is documented on its type: see [`downbeat_api::types` on docs.rs](https://docs.rs/downbeat-api/latest/downbeat_api/types/),
+or run `cargo doc -p downbeat-api --open` for an unreleased build.
 
 ## Errors
 

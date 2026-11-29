@@ -135,8 +135,14 @@ major version ([decision 72](docs/decisions.md#72-the-public-api-can-grow-after-
   batch after batch in `run_id` order, so runs that keep failing never hide the rest.
 - Progress text and the reasons of errors, panics, skips and not-ready are cut at 64 KiB; a child
   that sends a message the worker cannot read is killed and counted as a crash.
-- A command whose program, arguments and environment exceed 1 MiB as JSON fails as `bad_input`, naming
-  the limit, instead of crashing.
+- Preparing a run (link adapter, input type, `only_if` conditions, `done_for` closures) and a
+  command's function and output check run in the worker, guarded and bounded by the run's
+  timeout; functions still run in child processes. A panic there fails the run as `panic`, with
+  no other attempt; a hang fails it as `timeout` but holds a thread until the code returns; an
+  abort stops the worker process. A command run needs no child
+  ([decision 89](docs/decisions.md#89-preparing-and-commands-run-in-the-worker)).
+- A command's program has no size limit of its own: one that Linux cannot start, such as one with
+  arguments that are too long, fails as not started (`error`).
 - The `check`, `run-once` and `health` commands, and schedule snapshots for CI.
 - `InAppClient` for starting jobs from inside the product. It and `migrate` return a typed
   `downbeat::Error`.

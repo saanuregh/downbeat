@@ -1,16 +1,18 @@
-//! Preparing a run, before its function is first called: build the input in the child, store it,
-//! and check the run's conditions. A run that has begun its work is never prepared again.
+//! Preparing a run, before its function is first called: build its input and evaluate its
+//! conditions in the worker, store the input, and check needs and `if_changed` against history. A
+//! run that has begun its work is never prepared again.
+
+use std::sync::Arc;
 
 use downbeat_api::types::StartedBy;
 use serde_json::{Value, json};
 
-use super::call::{AtShutdown, Interrupted, wait_for};
-use super::child::ChildHandle;
+use super::call::{Limits, Unfinished, in_worker};
 use super::lease::{Lease, StopReason};
 use super::{Decision, WorkerContext};
 use crate::job::RetryOn;
 use crate::pipeline::{LinkKind, NeedTest, WhenUnmet};
-use crate::protocol::{FromChild, Prepared, RunInfo, ToChild};
+use crate::preparing::{self, Prepared, Unprepared};
 use crate::reasons;
 use crate::registry::RegisteredJob;
 use crate::starting::turn_key;
@@ -22,7 +24,6 @@ use crate::store::runs::{self, Held, Requeue, RunRow};
 #[allow(clippy::result_large_err)] // Once per run; boxing the decision would only add noise.
 pub(crate) async fn prepare(
     context: &WorkerContext,
-    child: &mut ChildHandle,
     run: &RunRow,
     job: &RegisteredJob,
     lease: &mut Lease,
@@ -31,60 +32,48 @@ pub(crate) async fn prepare(
         (Some(link), StartedBy::Link) => Some(handed_over(context, run, link.kind).await?),
         _ => None,
     };
-    let info = run_info(run);
-    if child
-        .send(&ToChild::Prepare {
-            run: info,
-            input: run.input.clone(),
-            parents,
-            ignore_conditions: run.ignore_conditions,
-        })
-        .await
-        .is_err()
-    {
-        return Err(Decision::child_failed("the child process stopped while the run was being prepared"));
-    }
-    // Building the input and testing conditions run app code; they get the job's timeout.
-    let timeout = match run.timeout_override() {
-        Some(crate::store::runs::Timeout::After(timeout)) => Some(timeout),
-        Some(crate::store::runs::Timeout::Never) => None,
-        None => Some(job.spec.policy.timeout),
+    // Building the input and testing conditions run product code; they get the run's timeout.
+    let deadline = Limits::of(run, job).deadline;
+    let registry = Arc::clone(&context.registry);
+    let (name, input, ignore_conditions) = (run.job_name.clone(), run.input.clone(), run.ignore_conditions);
+    let what = format!("preparing a run of {name}");
+    let work = move || match registry.job(&name) {
+        Some(job) => preparing::prepare(job, input, parents, ignore_conditions),
+        None => Err(Unprepared::BadInput(format!("this build has no job named {name}"))),
     };
-    let deadline = timeout.map(|timeout| tokio::time::Instant::now() + timeout);
-    // A crash or a timeout here is a failed call like any other: `retry_on` and `attempts` apply.
+    let prepared = in_worker(&what, lease, deadline, Some(&context.shutdown.stop_running), work).await;
+    // A timeout here is a failed call like any other, under `retry_on` and `attempts`; a panic
+    // fails the run, as a function's panic does.
     let verdict = super::Verdict::new(context, job, run, chrono::Utc::now());
-    let prepared = wait_for(context, child, run.run_id, lease, deadline, AtShutdown::Stop, |message| match message {
-        FromChild::Prepared { result, .. } => Some(result),
-        _ => None,
-    })
-    .await
-    .map_err(|interrupted| match interrupted {
-        Interrupted::Crashed { .. } => verdict.fail_or_retry(
-            RetryOn::Crash,
-            "crash",
-            "Failed: the process crashed while the run was being prepared.".to_owned(),
-            "the process crashed while the run was being prepared".to_owned(),
-        ),
-        Interrupted::TimedOut => verdict.fail_or_retry(
+    let prepared = match prepared {
+        Ok(Ok(prepared)) => prepared,
+        Ok(Err(Unprepared::BadInput(error))) => {
+            return Err(Decision::End(Ending::failed("bad_input", reasons::bad_input(&error))));
+        }
+        Ok(Err(Unprepared::Panic(message))) | Err(Unfinished::Panicked(message)) => {
+            return Err(verdict.fail("panic", reasons::code_panicked(&message), Some(message)));
+        }
+        Err(Unfinished::TimedOut) => return Err(verdict.fail_or_retry(
             RetryOn::Timeout,
             "timeout",
             "Failed: preparing the run (building its input and testing its conditions) took longer than the job's timeout.".to_owned(),
             "preparing the run took longer than the job's timeout".to_owned(),
-        ),
-        Interrupted::Stopped(StopReason::CancelRequested(by)) => Decision::End(Ending::new(Status::Cancelled, reasons::cancelled(&by))),
-        Interrupted::Stopped(StopReason::Unreachable) => super::unreachable(context, run),
-        Interrupted::Stopped(_) => Decision::Nothing,
+        )),
+        Err(Unfinished::Stopped(StopReason::CancelRequested(by))) => {
+            return Err(Decision::End(Ending::new(Status::Cancelled, reasons::cancelled(&by))));
+        }
+        Err(Unfinished::Stopped(StopReason::Unreachable)) => return Err(super::unreachable(context, run)),
+        Err(Unfinished::Stopped(_)) => return Err(Decision::Nothing),
         // Nothing ran yet: the run goes back at once for the next worker, with nothing counted.
-        Interrupted::Shutdown => Decision::Requeue(Requeue {
+        Err(Unfinished::Shutdown) => return Err(Decision::Requeue(Requeue {
             delay: std::time::Duration::ZERO,
             because: "no_free_worker",
             reason: "Re-queued: the worker shut down while the run was being prepared.".to_owned(),
             failed: false,
             interrupted: false,
             call: None,
-        }),
-    })?;
-    let prepared = prepared.map_err(|error| Decision::End(Ending::failed("bad_input", reasons::bad_input(&error))))?;
+        })),
+    };
 
     let policy = &job.spec.policy;
     let turn = turn_key(&run.job_name, policy, &prepared.input_hash, prepared.turn_value.as_deref());
@@ -98,16 +87,6 @@ pub(crate) async fn prepare(
         check_conditions(context, run, job, &prepared, &turn).await?;
     }
     Ok(prepared.input)
-}
-
-pub(crate) fn run_info(run: &RunRow) -> RunInfo {
-    RunInfo {
-        run_id: run.run_id,
-        job: run.job_name.clone(),
-        attempt: u32::try_from(run.failures).unwrap_or(0) + 1,
-        due_at: run.due_at,
-        dry_run: run.dry_run,
-    }
 }
 
 /// What each parent handed over, in the link's order, in the shape the link's kind gives the child.

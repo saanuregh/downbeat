@@ -1,5 +1,6 @@
 //! The worker: a supervisor that claims runs, keeps their leases, enforces their limits and records
-//! how they end. It runs no job code: each slot owns a child process where functions run.
+//! how they end. Each slot owns a child process where job functions run; the worker itself calls
+//! only short product code, guarded: preparing a run, a command's function and its output check.
 
 mod call;
 mod child;
@@ -16,7 +17,7 @@ use sqlx::PgPool;
 use tokio_util::sync::CancellationToken;
 
 use crate::events::Event;
-use crate::job::{RetryOn, Started};
+use crate::job::{Body, OutputFn, ProgramFn, RetryOn, Started};
 use crate::protocol::{ChildEnding, ChildStart};
 use crate::reasons;
 use crate::registry::{RegisteredJob, Registry};
@@ -190,41 +191,25 @@ async fn drive(
     job: &RegisteredJob,
     lease: &mut Lease,
 ) -> Decision {
-    let environment = context.registry.environment.as_deref();
-    let fresh = job.spec.policy.fresh_process && !job.spec.is_command();
+    let fresh = job.spec.policy.fresh_process;
     let mut own_child = None;
-    let child = if fresh {
-        match ChildHandle::start(&context.spawner, environment).await {
-            Ok(child) => own_child.insert(child),
+    // A command needs no child: the worker calls its function and starts its program itself.
+    let call_in = match &job.spec.body {
+        Body::Command { program, output } => CallIn::Worker(*program, *output),
+        Body::Function(_) => match child_for(context, warm, &mut own_child, fresh).await {
+            Ok(child) => CallIn::Child(child),
             Err(error) => {
                 return Decision::child_failed(&format!("the worker could not start a child process ({error})"));
             }
-        }
-    } else {
-        if warm.as_ref().is_none_or(|child| child.process.has_exited()) {
-            *warm = None;
-            match ChildHandle::start(&context.spawner, environment).await {
-                Ok(child) => *warm = Some(child),
-                Err(error) => {
-                    return Decision::child_failed(&format!("the worker could not start a child process ({error})"));
-                }
-            }
-        }
-        warm.as_mut().expect("a warm child was just ensured")
+        },
     };
 
     let input = if run.has_begun() {
         run.input.clone().unwrap_or(serde_json::Value::Null)
     } else {
-        match prepare::prepare(context, child, run, job, lease).await {
+        match prepare::prepare(context, run, job, lease).await {
             Ok(input) => input,
-            Err(decision) => {
-                // A child cut short while preparing was killed; the next run gets a new one.
-                if child.spoiled && !fresh {
-                    *warm = None;
-                }
-                return decision;
-            }
+            Err(decision) => return decision,
         }
     };
 
@@ -237,18 +222,46 @@ async fn drive(
     }
 
     let started_at = Utc::now();
-    let outcome = if job.spec.is_command() {
-        call::command(context, child, run, job, input, lease).await
-    } else {
-        call::function(context, child, run, job, input, lease).await
+    let outcome = match call_in {
+        CallIn::Worker(program, output) => call::command(context, run, job, program, output, input, lease).await,
+        CallIn::Child(child) => {
+            let outcome = call::function(context, child, run, job, input, lease).await;
+            child.runs += 1;
+            let spoiled =
+                outcome.spoils_child() || child.spoiled || child.runs >= context.registry.settings.recycle_child_after;
+            if spoiled && !fresh {
+                *warm = None;
+            }
+            outcome
+        }
     };
-    child.runs += 1;
-    let spoiled =
-        outcome.spoils_child() || child.spoiled || child.runs >= context.registry.settings.recycle_child_after;
-    if spoiled && !fresh {
-        *warm = None;
-    }
     decide(context, run, job, outcome, started_at)
+}
+
+/// Where a run's call happens: a command's function and program in the worker, a function in a
+/// child.
+enum CallIn<'a> {
+    Worker(ProgramFn, OutputFn),
+    Child(&'a mut ChildHandle),
+}
+
+/// The child a function's run is called in: a new one for a `fresh_process` job, otherwise the
+/// slot's warm child, started again when it is missing or has exited.
+async fn child_for<'a>(
+    context: &WorkerContext,
+    warm: &'a mut Option<ChildHandle>,
+    own_child: &'a mut Option<ChildHandle>,
+    fresh: bool,
+) -> std::io::Result<&'a mut ChildHandle> {
+    let environment = context.registry.environment.as_deref();
+    if fresh {
+        return Ok(own_child.insert(ChildHandle::start(&context.spawner, environment).await?));
+    }
+    if warm.as_ref().is_none_or(|child| child.process.has_exited()) {
+        *warm = None;
+        *warm = Some(ChildHandle::start(&context.spawner, environment).await?);
+    }
+    Ok(warm.as_mut().expect("a warm child was just ensured"))
 }
 
 async fn waiting_turn(context: &WorkerContext, run: &RunRow, job: &RegisteredJob) -> Decision {
@@ -333,6 +346,7 @@ fn decide(
             let reason = reasons::out_of_memory(limit_mib);
             verdict.fail_or_retry(RetryOn::Memory, "out_of_memory", reason.clone(), reason)
         }
+        CallOutcome::Panicked(message) => verdict.fail("panic", reasons::code_panicked(&message), Some(message)),
         CallOutcome::ProgramNotStarted(error) => {
             let reason = reasons::program_not_started(&error);
             verdict.fail_or_retry(RetryOn::Error, "error", reason, error)
@@ -389,7 +403,7 @@ impl<'a> Verdict<'a> {
     }
 
     /// A failed call that never gets another attempt.
-    fn fail(&self, because: &'static str, reason: String, detail: Option<String>) -> Decision {
+    pub(super) fn fail(&self, because: &'static str, reason: String, detail: Option<String>) -> Decision {
         let mut ending = Ending::failed(because, reason).with_call(Some(self.call(because)));
         ending.failed_call = true;
         ending.error_chain = detail.map(|detail| vec![detail]);

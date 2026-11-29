@@ -150,6 +150,6 @@ async fn fresh_process_has_no_effect_on_a_command() {
     let done = slot.finished(run.run_id()).await;
     assert_eq!(done.status, "succeeded", "{}", done.reason);
     let namer: u32 = std::fs::read_to_string(&namer_file).unwrap().trim().parse().unwrap();
-    assert_eq!(namer, before, "the command named its program in the slot's warm child");
+    assert_eq!(namer, slot.app.pid(), "the command named its program in the worker");
     assert_eq!(slot.child().await, before, "and the warm child is kept");
 }

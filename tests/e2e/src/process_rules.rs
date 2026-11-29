@@ -7,8 +7,9 @@ use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::{FINISHED_DIR, Number, Text};
 
-/// An output whose decoding reacts to its text: `panic` panics, and `slow` writes the decoding
-/// process's id to `checking.pid` in the app's finished directory, then takes five seconds.
+/// An output whose decoding reacts to its text: `panic` panics; `where` writes the decoding
+/// process's id to `checking.pid` in the app's finished directory, and `slow` does too, then takes
+/// five seconds.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JobData)]
 pub struct Touchy {
     #[serde(deserialize_with = "touchy_text")]
@@ -19,19 +20,21 @@ fn touchy_text<'de, D: Deserializer<'de>>(deserializer: D) -> std::result::Resul
     let text = String::deserialize(deserializer)?;
     match text.as_str() {
         "panic" => panic!("this output panics on purpose when it is decoded"),
-        "slow" => {
+        "where" | "slow" => {
             if let Some(dir) = std::env::var_os(FINISHED_DIR) {
                 let _ = std::fs::write(std::path::Path::new(&dir).join("checking.pid"), std::process::id().to_string());
             }
-            std::thread::sleep(Duration::from_secs(5));
+            if text == "slow" {
+                std::thread::sleep(Duration::from_secs(5));
+            }
         }
         _ => {}
     }
     Ok(text)
 }
 
-/// Writes its child's process id to the file its input names, then takes five seconds to name
-/// its program, past its one-second timeout.
+/// Writes the id of the process its function runs in to the file its input names, then takes five
+/// seconds to name its program, past its one-second timeout.
 #[command(timeout = 1.seconds())]
 pub fn names_its_program_slowly(input: Text) -> Program<()> {
     let _ = std::fs::write(&input.text, std::process::id().to_string());
@@ -59,7 +62,7 @@ fn calm(input: &Text) -> bool {
     true
 }
 
-/// A `fresh_process` command: it writes the id of the child that names its program to the file
+/// A `fresh_process` command: it writes the id of the process that names its program to the file
 /// its input names.
 #[command(fresh_process)]
 pub fn fresh_command(input: Text) -> Program<()> {
@@ -208,8 +211,7 @@ pub fn reports_its_output_file_mode() -> Program<Text> {
 /// More than the four MiB a message from the child may hold.
 const OVER_A_MESSAGE: usize = 5 * 1024 * 1024;
 
-/// Names a program with an argument too large for one message from the child; the child refuses
-/// it before sending.
+/// Names a program with an argument far longer than Linux accepts, so it cannot be started.
 #[command]
 pub fn names_a_huge_program() -> Program<()> {
     Program::new("/bin/true").args(["x".repeat(OVER_A_MESSAGE)])

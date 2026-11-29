@@ -310,18 +310,29 @@ pub async fn leaves_a_task(_run: Run) -> JobResult<()> {
     Ok(())
 }
 
-/// Its condition crashes the child the first time it is tested for an input (it leaves the file
-/// the input names), so the run is prepared twice.
-#[job(attempts = 2, backoff = 1.seconds(), retry_on = [Crash])]
-pub async fn crashes_while_prepared(_run: Run, input: Text) -> JobResult<Text> {
+/// Its condition adds a line to the file the input names, then panics. Every kind of failure it
+/// can retry is listed, so only the rule that a panic is never retried keeps it from a second try.
+#[job(attempts = 2, backoff = 1.seconds(), retry_on = [Error, Crash, Timeout])]
+pub async fn panics_while_prepared(_run: Run, input: Text) -> JobResult<Text> {
     Ok(input)
 }
 
-fn not_tested_before(input: &Text) -> bool {
-    if !std::path::Path::new(&input.text).exists() {
-        let _ = std::fs::write(&input.text, "tested");
-        std::process::abort();
+fn tested_then_panics(input: &Text) -> bool {
+    use std::io::Write as _;
+    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(&input.text) {
+        let _ = writeln!(file, "tested");
     }
+    panic!("this condition panics on purpose");
+}
+
+/// Its condition sleeps for three seconds, past the job's one-second timeout, every time.
+#[job(timeout = 1.seconds())]
+pub async fn hangs_while_prepared(_run: Run, input: Text) -> JobResult<Text> {
+    Ok(input)
+}
+
+fn hangs_when_tested(_input: &Text) -> bool {
+    std::thread::sleep(Duration::from_secs(3));
     true
 }
 
@@ -451,7 +462,8 @@ fn failures(pipeline: &mut Pipeline) {
     pipeline.job(exits);
     pipeline.job(leaves_a_process_behind);
     pipeline.job(times_out_with_a_helper);
-    pipeline.job(crashes_while_prepared).only_if("not tested before", not_tested_before);
+    pipeline.job(panics_while_prepared).only_if("panics", tested_then_panics);
+    pipeline.job(hangs_while_prepared).only_if("hangs", hangs_when_tested);
     pipeline.job(finishes_when_asked_to_stop);
     pipeline.job(too_big);
     pipeline.job(times_out_while_prepared).only_if("slow the first time", slow_the_first_time);
@@ -466,7 +478,6 @@ fn links(pipeline: &mut Pipeline) {
         .job(counts_letters)
         .after(starts_line.map(|line: Text| Number { n: i64::try_from(line.text.len()).unwrap_or(0) }));
     pipeline.job(prepared_once).only_if("counted", counts_conditions);
-    pipeline.job(records_its_child).only_if("recorded", records_child_pid);
     pipeline.job(frequent_flop);
     pipeline.job(naps);
     pipeline.job(fails_when_asked_to_stop);

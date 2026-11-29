@@ -54,6 +54,7 @@ pub struct ApiError {
 #[non_exhaustive]
 pub struct Version {
     pub api: u32,
+    /// The engine crate's version.
     pub engine: String,
 }
 
@@ -104,6 +105,7 @@ pub struct RunView {
     pub marked_at: Option<DateTime<Utc>>,
     pub note: Option<String>,
     /// Only in the detail view.
+    /// Absent otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<RunDetail>,
 }
@@ -115,6 +117,7 @@ pub struct RunView {
 pub struct RunDetail {
     pub error_chain: Vec<String>,
     pub stderr_tail: Option<String>,
+    /// The last ten calls, oldest first.
     pub call_log: Vec<CallView>,
     pub parents: Vec<Uuid>,
     pub children: Vec<Uuid>,
@@ -145,11 +148,15 @@ pub struct JobView {
     pub triggers: Vec<String>,
     /// Its policies that differ from the defaults, in words.
     pub policies: Vec<String>,
+    /// The input's shape: `type_name`, and `fields`, each with `name`, `type_name` and `compared`.
     #[cfg_attr(feature = "typescript", ts(type = "Json"))]
     pub input: Value,
+    /// The output's shape, as `input` describes it.
     #[cfg_attr(feature = "typescript", ts(type = "Json"))]
     pub output: Value,
     /// The input as a JSON Schema, for forms and callers in other languages.
+    /// Draft 2020-12. A type downbeat does not recognise accepts any value there, but the scheduler
+    /// still checks the real type.
     #[cfg_attr(feature = "typescript", ts(type = "Json"))]
     pub input_schema: Value,
     pub supports_dry_run: bool,
@@ -199,6 +206,7 @@ pub struct ActivePause {
 pub struct PipelineView {
     pub name: String,
     pub jobs: Vec<PipelineNode>,
+    /// The newest chains, newest first: 20 for one pipeline, 5 each in the list.
     #[serde(default)]
     pub recent_chains: Vec<ChainSummary>,
 }
@@ -237,6 +245,7 @@ pub struct ChainView {
     pub started_at: DateTime<Utc>,
     pub cancelled_at: Option<DateTime<Utc>>,
     pub cancelled_by: Option<String>,
+    /// Every job the chain could reach, from its first job.
     pub nodes: Vec<ChainNode>,
 }
 
@@ -259,6 +268,7 @@ pub struct ChainNode {
 pub struct ScheduleView {
     pub name: String,
     pub job: String,
+    /// In words.
     pub times: String,
     pub next_occurrence: Option<DateTime<Utc>>,
     pub paused: Option<PauseView>,
@@ -270,6 +280,7 @@ pub struct ScheduleView {
 #[non_exhaustive]
 pub struct CalendarDay {
     pub date: NaiveDate,
+    /// In time order.
     pub entries: Vec<CalendarEntry>,
     /// Schedules with no occurrences that day, and why.
     pub days_off: Vec<DayOff>,
@@ -305,8 +316,10 @@ pub struct QueueView {
     pub name: String,
     pub queued: i64,
     pub running: i64,
+    /// How many queued runs wait for each reason code.
     pub queued_because: BTreeMap<String, i64>,
     pub longest_wait_seconds: Option<i64>,
+    /// Workers seen in the last minute.
     pub workers: Vec<WorkerView>,
     pub paused: Option<PauseView>,
 }
@@ -435,10 +448,12 @@ pub struct Preview {
 #[non_exhaustive]
 pub struct Done {
     pub message: String,
+    /// Absent when not set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     // Never sent as null.
     #[cfg_attr(feature = "typescript", ts(optional))]
     pub run_id: Option<Uuid>,
+    /// Absent when not set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     // Never sent as null.
     #[cfg_attr(feature = "typescript", ts(optional))]

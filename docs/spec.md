@@ -71,7 +71,7 @@ Modules: `store/runs.rs`, `store/ending.rs`, `api/views.rs`.
 
 ## 3. The run lifecycle
 
-Modules: `worker/mod.rs`, `worker/prepare.rs`, `worker/call.rs`, `store/runs.rs`.
+Modules: `worker/mod.rs`, `worker/prepare.rs`, `preparing.rs`, `worker/call.rs`, `store/runs.rs`.
 
 1. **Claim.** One statement must mark the most urgent claimable run `running`, raise its fence,
    set its lease owner and `lease_expires_at = now() + lease`, and clear `function_started_at`.
@@ -80,20 +80,22 @@ Modules: `worker/mod.rs`, `worker/prepare.rs`, `worker/call.rs`, `store/runs.rs`
    queue, and no other run with `starts > 0` holds its turn key (a null turn key never blocks).
    The most urgent is the highest `priority`, then the earliest `run_at`. Concurrent claims must
    skip locked rows.
-2. **Prepare.** While `starts = 0`, the worker must prepare the run before calling it: the child
-   builds the input (for a `link` run, from its parents' history rows, through the link's
-   adapter), computes the input hash and the turn key, and evaluates conditions (section 6).
-   The worker stores the input, hash and turn key, fenced. Preparing is bounded by the run's
-   timeout (rule 10.5). A crash or a timeout while preparing is a failed call: it gets another
-   attempt when `retry_on` lists it and attempts remain (section 4). A run with `starts > 0` must
-   never be prepared again.
+2. **Prepare.** While `starts = 0`, the worker must prepare the run before calling it: it builds
+   the input (for a `link` run, from its parents' history rows, through the link's adapter),
+   computes the input hash and the turn key, and evaluates conditions (section 6), on a blocking
+   thread of its own process (rule 10.1). It stores the input, hash and turn key, fenced.
+   Preparing is bounded by the run's timeout (rule 10.5), its lease and shutdown. A timeout while
+   preparing is a failed call: it gets another attempt when `retry_on` lists it and attempts
+   remain (section 4). A panic while preparing fails the run as `panic`, with no other attempt.
+   An input that does not fit fails it as `bad_input`. A run with `starts > 0` must never be
+   prepared again.
 3. **Function start.** The worker must record `starts = starts + 1`,
    `function_started_at = now()` and a renewed lease, fenced. On the run's first call this write
    takes the run's turn (section 5). If another run holds the turn, the write must fail, and the
    run must go back to the queue as `waiting_turn` with no delay and nothing counted; it is then
    prepared again on its next claim.
-4. **Call.** The function runs in a child process (section 10) under its timeout, memory limit,
-   lease and the worker's shutdown.
+4. **Call.** The function runs in a child process (section 10), a command's program in a process
+   of its own, under the run's timeout, memory limit, lease and the worker's shutdown.
 5. **Decide.** How the call ended decides what is recorded:
 
    | Call ended | Recorded |
@@ -190,12 +192,12 @@ Two runs are the same work when they are of the same job and their input hashes 
 
 ## 6. Conditions
 
-Modules: `worker/prepare.rs`, `child.rs` (`prepare`), `store/history.rs`, `pipeline/need.rs`.
+Modules: `worker/prepare.rs`, `preparing.rs`, `store/history.rs`, `pipeline/need.rs`.
 
 1. Conditions must be evaluated only while the run has not begun (`starts = 0`), and must be
    skipped entirely when the run was started with `ignore_conditions`.
-2. With `ignore_conditions`, the child must not call any `only_if` test or `done_for` closure, so
-   one that fails cannot fail the run.
+2. With `ignore_conditions`, the worker must not call any `only_if` test or `done_for` closure,
+   so one that fails cannot fail the run.
 3. Order: `only_if` conditions in the order written; then needs in the order written; then
    `if_changed`. The first that stops the run decides.
 4. A false `only_if` must end the run as `skipped` (`condition_false`), naming the condition.
@@ -356,9 +358,9 @@ Modules: `worker/lease.rs`, `reaper.rs`, `definition.rs` (`Settings`).
    from when the last successful heartbeat was *sent*, the worker must stop the call (reason
    *unreachable*), record nothing, and later record a `DatabaseUnreachable` event.
 4. Stopping a call means: ask the function to stop, wait `kill_grace`, then kill the process group.
-   A child cut short while it runs other product code (preparing a run, naming a command's
-   program, or checking a command's output) is killed at once: that code is synchronous and cannot
-   be asked to stop. Such a child is never reused.
+   Product code the worker runs itself (preparing a run, naming a command's program, or checking a
+   command's output) cannot be stopped: the worker stops waiting for it, and its thread runs on
+   until the code returns, its result dropped.
 5. The reaper runs every five seconds in every process with a role. A `running` run whose lease
    expired more than `kill_grace + 10 s` ago must be handled, skipping locked rows:
 
@@ -388,16 +390,23 @@ Modules: `worker/lease.rs`, `reaper.rs`, `definition.rs` (`Settings`).
 
 Modules: `worker/process.rs`, `worker/child.rs`, `worker/call.rs`, `child.rs`, `protocol.rs`.
 
-1. Job code must never run in the worker process. Functions, `only_if` tests, link adapters and
-   command functions run in a child: the product's own binary started with `DOWNBEAT_CHILD_FD`.
-   Some product code runs in the scheduler or API process instead, each call guarded so that a
-   panic costs only that call: a schedule's `.input(…)` function and its day rule (section 8);
-   decoding, hashing and reading the `one_per` field of an input before a run is created, and
-   decoding an output set by hand; and, for the preview of a start with `ignore_conditions`
-   (14.17), the job's `only_if` tests and `done_for` closures, where a panic counts as false;
-   and the `on_event` callback (section 12). The definition's `redact` hook runs
-   in the worker, guarded too: if it panics, the standard error tail is withheld. When one process
-   has both roles, that is also the worker's process.
+1. Job functions must never run in the worker process: they run in a child, the product's own
+   binary started with `DOWNBEAT_CHILD_FD`. Other product code runs outside a child, each call
+   guarded so that a panic costs only that call:
+   - in the worker, on a blocking thread bounded by the run's timeout and lease: building a
+     run's input (a link's adapter and the input type), its `only_if` tests and `done_for`
+     closures (rule 3.2), and a command's function and its output check (rules 10.7 and 10.8). A
+     panic fails the run as `panic`. Code that hangs holds its thread until it returns, while the
+     run fails at its timeout; code that aborts the process takes the worker down, and the
+     reaper takes its runs back (section 9). The definition's `redact` hook runs in the worker
+     too: if it panics, the standard error tail is withheld;
+   - in the scheduler or API process: a schedule's `.input(…)` function and its day rule
+     (section 8); decoding, hashing and reading the `one_per` field of an input before a run is
+     created, and decoding an output set by hand; for the preview of a start with
+     `ignore_conditions` (14.17), the job's `only_if` tests and `done_for` closures, where a panic
+     counts as false; and the `on_event` callback (section 12).
+
+   When one process has both roles, that is also the worker's process.
 2. Every process the worker starts must be started from one dedicated thread, in a new process
    group, with a parent-death signal of SIGKILL and `oom_score_adj` 1000. It must exit at once if
    the worker died before the signal was set.
@@ -421,9 +430,7 @@ Modules: `worker/process.rs`, `worker/child.rs`, `worker/call.rs`, `child.rs`, `
    empty first, readable only by its user (a program that cannot have it fails as not started);
    its input as JSON on standard
    input; and arguments passed directly, without a shell. An argument from `.arg(…)` that begins
-   with `-` must fail the run as `bad_input` unless the command allows options. A program whose
-   name, arguments, environment, passed variable names and directory together exceed 1 MiB as
-   JSON (`MAX_PROGRAM_BYTES`) must fail the run as `bad_input` before it starts. When the program
+   with `-` must fail the run as `bad_input` unless the command allows options. When the program
    exits, its process group must be killed. At a stop, the group gets SIGTERM, then SIGKILL after
    `kill_grace`.
 8. A command's exit status 0 means success: an empty output file is `null`, a JSON object with a

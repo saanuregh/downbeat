@@ -1,8 +1,8 @@
 //! The child process: where job functions run.
 //!
 //! A worker starts its own binary with `DOWNBEAT_CHILD_FD` set. The child builds the definition,
-//! says it is ready, and then does what the worker asks over the socket on that descriptor: prepare
-//! a run, call a function, check a command's output. It never touches the engine's tables.
+//! says it is ready, and then calls the functions the worker asks for over the socket on that
+//! descriptor, one at a time. It never touches the engine's tables.
 
 use crate::process_error::ProcessError;
 use std::collections::HashMap;
@@ -21,11 +21,8 @@ use tracing::Instrument;
 use uuid::Uuid;
 
 use crate::definition::Definition;
-use crate::job::{
-    Body, JobError, KeyedInput, MAX_PROGRAM_BYTES, MAX_VALUE_BYTES, Run, RunLink, StartRequest, Started, Stop,
-};
-use crate::pipeline::NeedTest;
-use crate::protocol::{self, ChildEnding, ChildStart, FromChild, Prepared, RunInfo, ToChild};
+use crate::job::{Body, JobError, KeyedInput, MAX_VALUE_BYTES, Run, RunLink, StartRequest, Started, Stop};
+use crate::protocol::{self, ChildEnding, ChildStart, FromChild, RunInfo, ToChild};
 use crate::registry::Registry;
 
 /// The variable that tells a process it is a child, and which descriptor is its socket.
@@ -73,20 +70,10 @@ async fn serve(definition: fn() -> Definition, descriptor: &str) -> Result<(), P
     let mut current: Option<(Uuid, CancellationToken)> = None;
     while let Some(message) = protocol::read::<_, ToChild>(&mut reader).await.map_err(socket_error)? {
         match message {
-            ToChild::Prepare { run, input, parents, ignore_conditions } => {
-                let result = prepare(&registry, &run, input, parents, ignore_conditions);
-                outgoing
-                    .send(FromChild::Prepared { run_id: run.run_id, result })
-                    .map_err(|_| ProcessError::WorkerGone)?;
-            }
             ToChild::Go { run, input, checkpoint } => {
                 let cancelled = CancellationToken::new();
                 current = Some((run.run_id, cancelled.clone()));
                 go(&registry, &run, input, checkpoint, cancelled, &outgoing, &pending);
-            }
-            ToChild::CheckOutput { run_id, job, output } => {
-                let result = check_output(&registry, &job, output);
-                outgoing.send(FromChild::Checked { run_id, result }).map_err(|_| ProcessError::WorkerGone)?;
             }
             ToChild::Cancel { run_id } => {
                 if let Some((current_id, token)) = &current
@@ -113,63 +100,6 @@ async fn write_messages(mut writer: OwnedWriteHalf, mut receiver: mpsc::Unbounde
     }
 }
 
-/// Builds the run's input, and evaluates its conditions and needs, where the types are known.
-fn prepare(
-    registry: &Registry,
-    run: &RunInfo,
-    input: Option<Value>,
-    parents: Option<Vec<Value>>,
-    ignore_conditions: bool,
-) -> Result<Prepared, String> {
-    let job = registry.job(&run.job).ok_or_else(|| format!("this build has no job named {}", run.job))?;
-    let input = match (parents, &job.link) {
-        (Some(handed_over), Some(link)) => {
-            (link.adapt)(handed_over).map_err(|error| format!("the link's data does not fit: {error}"))?
-        }
-        _ => input.unwrap_or(Value::Null),
-    };
-    let KeyedInput { input, hash: input_hash, turn_value } = job.spec.input_ops.keyed(&run.job, input, false)?;
-    if ignore_conditions {
-        return Ok(Prepared { input, input_hash, turn_value, failed_condition: None, need_hashes: Vec::new() });
-    }
-    // The first condition that stops the run decides (spec 6.3), so nothing after it is called.
-    if let Some(condition) = first_false(&job.conditions, &input)? {
-        return Ok(Prepared {
-            input,
-            input_hash,
-            turn_value,
-            failed_condition: Some(condition),
-            need_hashes: Vec::new(),
-        });
-    }
-    let need_hashes = job
-        .needs
-        .iter()
-        .map(|need| match &need.test {
-            NeedTest::DoneFor(hash_of) => hash_of(&input).map(Some),
-            NeedTest::DoneWithin(_) => Ok(None),
-        })
-        .collect::<Result<_, _>>()?;
-    Ok(Prepared { input, input_hash, turn_value, failed_condition: None, need_hashes })
-}
-
-/// The name of the first `only_if` condition that is false for this input, if any.
-fn first_false(conditions: &[crate::pipeline::Condition], input: &Value) -> Result<Option<String>, String> {
-    for condition in conditions {
-        if !(condition.test)(input)? {
-            return Ok(Some(condition.name.clone()));
-        }
-    }
-    Ok(None)
-}
-
-fn check_output(registry: &Registry, job: &str, output: Value) -> Result<Value, String> {
-    match registry.job(job).map(|job| &job.spec.body) {
-        Some(Body::Command { output: check, .. }) => check(output),
-        _ => Err(format!("{job} is not a command in this build")),
-    }
-}
-
 fn go(
     registry: &Arc<Registry>,
     info: &RunInfo,
@@ -180,71 +110,51 @@ fn go(
     pending: &Pending,
 ) {
     let run_id = info.run_id;
-    let Some(job) = registry.job(&info.job) else {
+    // A command never comes here: the worker calls its function and starts its program itself.
+    let Some(Body::Function(body)) = registry.job(&info.job).map(|job| &job.spec.body) else {
         let _ = outgoing.send(FromChild::Ended {
             run_id,
-            ending: ChildEnding::BadInput(format!("this build has no job named {}", info.job)),
+            ending: ChildEnding::BadInput(format!("this build has no job function named {}", info.job)),
         });
         return;
     };
-    match &job.spec.body {
-        Body::Command { program, .. } => {
-            let result = program(input).and_then(|spec| {
-                if let Some(argument) = spec.smuggled_option() {
-                    return Err(format!(
-                        "the argument '{argument}' came from a value but looks like an option; use .values_may_be_options() if that is intended"
-                    ));
-                }
-                let size = spec.size()?;
-                if size > MAX_PROGRAM_BYTES {
-                    return Err(format!(
-                        "the program, its arguments and environment are {size} bytes as JSON; the limit is {MAX_PROGRAM_BYTES}"
-                    ));
-                }
-                Ok(spec)
-            });
-            let _ = outgoing.send(FromChild::Program { run_id, result });
+    let link = Arc::new(ChildLink {
+        run_id,
+        outgoing: outgoing.clone(),
+        pending: Arc::clone(pending),
+        registry: Arc::clone(registry),
+        next: AtomicU64::new(0),
+        starts: AtomicU64::new(0),
+    });
+    let run = Run {
+        id: run_id,
+        attempt: info.attempt,
+        due_at: info.due_at,
+        dry_run: info.dry_run,
+        cancelled,
+        last_checkpoint: checkpoint,
+        link,
+    };
+    let future = body(run, input, Arc::clone(&registry.dependencies));
+    let outgoing = outgoing.clone();
+    let span = tracing::info_span!("run", run_id = %run_id, job = %info.job);
+    // Tasks alive before the run: the child's own. Whatever the function leaves behind is
+    // counted against this when it returns.
+    let before = tokio::runtime::Handle::current().metrics().num_alive_tasks();
+    tokio::spawn(async move {
+        let _ = outgoing.send(FromChild::Started { run_id });
+        let ending = match tokio::spawn(future.instrument(span)).await {
+            Ok(result) => ending_of(result),
+            Err(join) => ChildEnding::Panic(cap_text(panic_message(join))),
+        };
+        // This wrapper task is still alive; anything more was spawned by the function and
+        // has outlived it. The worker then replaces this child, so it cannot touch the next run.
+        let left = tokio::runtime::Handle::current().metrics().num_alive_tasks().saturating_sub(before + 1);
+        if left > 0 {
+            let _ = outgoing.send(FromChild::LeftTasks { run_id, count: left });
         }
-        Body::Function(body) => {
-            let link = Arc::new(ChildLink {
-                run_id,
-                outgoing: outgoing.clone(),
-                pending: Arc::clone(pending),
-                registry: Arc::clone(registry),
-                next: AtomicU64::new(0),
-                starts: AtomicU64::new(0),
-            });
-            let run = Run {
-                id: run_id,
-                attempt: info.attempt,
-                due_at: info.due_at,
-                dry_run: info.dry_run,
-                cancelled,
-                last_checkpoint: checkpoint,
-                link,
-            };
-            let future = body(run, input, Arc::clone(&registry.dependencies));
-            let outgoing = outgoing.clone();
-            let span = tracing::info_span!("run", run_id = %run_id, job = %info.job);
-            // Tasks alive before the run: the child's own. Whatever the function leaves behind is
-            // counted against this when it returns.
-            let before = tokio::runtime::Handle::current().metrics().num_alive_tasks();
-            tokio::spawn(async move {
-                let _ = outgoing.send(FromChild::Started { run_id });
-                let ending = match tokio::spawn(future.instrument(span)).await {
-                    Ok(result) => ending_of(result),
-                    Err(join) => ChildEnding::Panic(cap_text(panic_message(join))),
-                };
-                // This wrapper task is still alive; anything more was spawned by the function and
-                // has outlived it. The worker then replaces this child, so it cannot touch the next run.
-                let left = tokio::runtime::Handle::current().metrics().num_alive_tasks().saturating_sub(before + 1);
-                if left > 0 {
-                    let _ = outgoing.send(FromChild::LeftTasks { run_id, count: left });
-                }
-                let _ = outgoing.send(FromChild::Ended { run_id, ending });
-            });
-        }
-    }
+        let _ = outgoing.send(FromChild::Ended { run_id, ending });
+    });
 }
 
 fn ending_of(result: Result<Value, JobError>) -> ChildEnding {

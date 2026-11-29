@@ -26,8 +26,8 @@ pub use outcome::{JobError, JobResult, Outcome, not_ready, skip};
 pub use policy::{Backoff, Policy, RetryOn, RetryOnSet, Turn, presets};
 pub(crate) use program::env_names;
 pub use program::{EXIT_NOT_READY, Program, ProgramSpec};
-pub(crate) use run::{MAX_PROGRAM_BYTES, RunLink, StartRequest, decode};
 pub use run::{MAX_VALUE_BYTES, Run, Start};
+pub(crate) use run::{RunLink, StartRequest, decode};
 
 use crate::dependencies::{Dependencies, Dependency};
 
@@ -89,9 +89,13 @@ impl std::fmt::Debug for JobSpec {
 pub(crate) enum Body {
     /// A Rust function, called in a child process.
     Function(FunctionBody),
-    /// A program the worker starts, described by the command's function.
-    Command { program: ProgramFn, output: fn(Value) -> std::result::Result<Value, String> },
+    /// A program the worker starts, described by the command's function, which the worker calls.
+    Command { program: ProgramFn, output: OutputFn },
 }
+
+/// A command's output type with its types erased: decode what its program wrote, and encode it
+/// again.
+pub(crate) type OutputFn = fn(Value) -> std::result::Result<Value, String>;
 
 /// A command's function with its types erased: from the input, the program to start.
 pub type ProgramFn = fn(Value) -> std::result::Result<ProgramSpec, String>;
@@ -125,12 +129,15 @@ impl InputOps {
     /// Decodes, hashes and reads `one_per` from an input, outside a child process. These call the
     /// product's types, so a panic is caught and becomes an error that names `job`.
     pub(crate) fn keyed(&self, job: &str, value: Value, strict: bool) -> std::result::Result<KeyedInput, String> {
-        crate::guard::guarded(&format!("the input type of {job}"), || {
-            let input = (self.normalize)(value, strict)?;
-            let hash = (self.hash)(&input)?;
-            let turn_value = self.turn_value.map(|value_of| value_of(&input)).transpose()?;
-            Ok(KeyedInput { input, hash, turn_value })
-        })
+        crate::guard::guarded(&format!("the input type of {job}"), || self.key(value, strict))
+    }
+
+    /// [`InputOps::keyed`] without the guard, for a caller that guards it and tells a panic apart.
+    pub(crate) fn key(&self, value: Value, strict: bool) -> std::result::Result<KeyedInput, String> {
+        let input = (self.normalize)(value, strict)?;
+        let hash = (self.hash)(&input)?;
+        let turn_value = self.turn_value.map(|value_of| value_of(&input)).transpose()?;
+        Ok(KeyedInput { input, hash, turn_value })
     }
 }
 

@@ -877,3 +877,32 @@ and the audit rows of 58 (each refused sign-in is now a log line).
 - Rejected: keeping a database for sessions only, which keeps the migration runner and pruning for
   the one feature of ending a session server-side; and signed-only cookies, which would let the
   browser read the PKCE verifier and the person's groups.
+
+## 89. Preparing and commands run in the worker
+
+Supersedes 48, 54 and 57, and the parts of 43, 49 and 71 that concern the child.
+
+- **Preparing a run happens in the worker.** Building the input (through a link's `.map`
+  adapter), keying it, the `only_if` conditions in order and the `done_for` hashes are one
+  function, `preparing::prepare`, which the worker runs on a blocking thread, bounded by the run's
+  timeout, its lease and shutdown. A start preview evaluates the same conditions with the same
+  helpers. A panic there fails the run as `panic`, with no other attempt, like a function's panic;
+  a timeout is a `timeout` attempt under `retry_on`; an input that does not fit is still
+  `bad_input`. A shutdown while preparing still sends the run back at once, with nothing counted.
+- **A command runs with no child.** The worker calls the command's function on a blocking thread,
+  starts the program as before, and checks the output file against the output type on another;
+  that check still finishes during a shutdown, so a clean exit keeps its result. A panic in
+  either fails the run as `panic`. A command run neither starts nor uses a child: the slot's warm
+  child, started when the slot starts, stays idle and is kept.
+- **The child only runs functions.** `Prepare`, `Prepared`, `Program`, `CheckOutput` and
+  `Checked` are gone, and so are `MAX_PROGRAM_BYTES` and its 1 MiB refusal: nothing is sent to
+  the worker any more. A program Linux cannot start, with arguments that are too long for
+  example, fails as not started (`error`).
+- Why: one protocol round trip and its crash, timeout and cut-short cases fewer; preparing,
+  previews and commands share one path; a run whose condition is false no longer needs a child.
+- The cost: a condition, adapter, command function or output check that hangs holds a blocking
+  thread until it returns; the run fails at its timeout and the slot goes on, but the thread
+  cannot be killed. One that aborts (a stack overflow, `std::process::abort`) takes down the
+  worker process, and the reaper takes its runs back. This code is meant to be short and pure.
+- Rejected: keeping the round trip for isolation only, which keeps four message kinds, a size
+  limit and the reuse rules for a child cut short, to protect code that should not block.

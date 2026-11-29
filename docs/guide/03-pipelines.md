@@ -129,9 +129,8 @@ No child is created when:
 A skip stops a chain: nothing linked with `.after` follows it. That is why a function with
 nothing to do returns `skip`, not an empty `Ok`.
 
-A child is created knowing only its parents' run ids. Its input is built in the worker's child
-process just before it first runs, through the link's `map`. A child of a dry run is a dry run
-too.
+A child is created knowing only its parents' run ids. Its input is built in the worker just
+before it first runs, through the link's `map`. A child of a dry run is a dry run too.
 
 ## Branching with `only_if`
 
@@ -146,8 +145,10 @@ pipeline
 ```
 
 The skipped run's reason reads "Skipped: condition 'some refreshes failed' was false." Two
-children with opposite conditions make an if and an else. The test runs in the worker's child
-process, so it may be any Rust code, but it should be quick and depend only on the input.
+children with opposite conditions make an if and an else. The test runs in the worker process
+itself, like a link's `map`, so it must be quick and depend only on the input. A panic fails the
+run as `panic`; one that hangs fails it at the job's timeout but holds a worker thread until it
+returns, and one that aborts stops the worker ([decision 89](../decisions.md#89-preparing-and-commands-run-in-the-worker)).
 
 For one run per item of a list, call `run.start` once per item. Those runs begin chains of their
 own and cannot be joined on. A job that reacts to the failure of many jobs, such as paging

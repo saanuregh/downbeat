@@ -8,7 +8,7 @@ use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use uuid::Uuid;
 
-use crate::job::{ProgramSpec, Started};
+use crate::job::Started;
 
 /// The largest message either side accepts: inputs and outputs are capped well below this.
 const MAX_MESSAGE: u32 = 4 * 1024 * 1024;
@@ -27,14 +27,8 @@ pub(crate) struct RunInfo {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "message", rename_all = "snake_case")]
 pub(crate) enum ToChild {
-    /// Build the run's input and evaluate its conditions. For a linked run, `parents` holds what
-    /// each parent handed over, in the link's order; otherwise `input` is the stored input. A run
-    /// started with `ignore_conditions` asks for no conditions or needs to be evaluated.
-    Prepare { run: RunInfo, input: Option<Value>, parents: Option<Vec<Value>>, ignore_conditions: bool },
-    /// Call the function. For a command, answer with the program to start.
+    /// Call the function.
     Go { run: RunInfo, input: Value, checkpoint: Option<Value> },
-    /// Check what a command's program wrote against the command's output type.
-    CheckOutput { run_id: Uuid, job: String, output: Value },
     /// Ask the running function to stop.
     Cancel { run_id: Uuid },
     /// The answer to a `Start` or a `Checkpoint` that asked for one.
@@ -47,14 +41,6 @@ pub(crate) enum ToChild {
 pub(crate) enum FromChild {
     /// The child has built the definition and is ready for runs.
     Ready,
-    Prepared {
-        run_id: Uuid,
-        result: Result<Prepared, String>,
-    },
-    Program {
-        run_id: Uuid,
-        result: Result<ProgramSpec, String>,
-    },
     /// The function has been called.
     Started {
         run_id: Uuid,
@@ -85,10 +71,6 @@ pub(crate) enum FromChild {
         run_id: Uuid,
         ending: ChildEnding,
     },
-    Checked {
-        run_id: Uuid,
-        result: Result<Value, String>,
-    },
 }
 
 impl FromChild {
@@ -96,31 +78,14 @@ impl FromChild {
     pub(crate) fn run_id(&self) -> Option<Uuid> {
         match self {
             FromChild::Ready => None,
-            FromChild::Prepared { run_id, .. }
-            | FromChild::Program { run_id, .. }
-            | FromChild::Started { run_id }
+            FromChild::Started { run_id }
             | FromChild::Progress { run_id, .. }
             | FromChild::Checkpoint { run_id, .. }
             | FromChild::Start { run_id, .. }
             | FromChild::LeftTasks { run_id, .. }
-            | FromChild::Ended { run_id, .. }
-            | FromChild::Checked { run_id, .. } => Some(*run_id),
+            | FromChild::Ended { run_id, .. } => Some(*run_id),
         }
     }
-}
-
-/// What preparing a run found.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub(crate) struct Prepared {
-    pub(crate) input: Value,
-    pub(crate) input_hash: String,
-    /// For `one_per`: the field's value.
-    pub(crate) turn_value: Option<String>,
-    /// The first `only_if` condition that was false.
-    pub(crate) failed_condition: Option<String>,
-    /// For each need, in order: the hash of the input the needed job must have succeeded for, or
-    /// nothing for a `done_within` need.
-    pub(crate) need_hashes: Vec<Option<String>>,
 }
 
 /// A `run.start(…)` request, checked in the child where the input's type is known.
@@ -190,9 +155,7 @@ mod tests {
             FromChild::Progress { run_id, text: "half".into() },
             FromChild::Checkpoint { run_id, state: Value::Null, request: None },
             FromChild::LeftTasks { run_id, count: 1 },
-            FromChild::Checked { run_id, result: Ok(Value::Null) },
-            FromChild::Program { run_id, result: Err("no program".into()) },
-            FromChild::Prepared { run_id, result: Err("no input".into()) },
+            FromChild::Ended { run_id, ending: ChildEnding::Output(Value::Null) },
         ];
         for message in about_the_run {
             assert_eq!(message.run_id(), Some(run_id), "{message:?}");

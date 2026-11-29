@@ -20,6 +20,7 @@ mod job;
 #[doc(hidden)]
 pub mod measure;
 mod pipeline;
+mod preparing;
 mod process_error;
 mod protocol;
 mod pruning;

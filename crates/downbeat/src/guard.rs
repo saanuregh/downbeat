@@ -1,5 +1,6 @@
-//! Calling the app's code from the scheduler role: a schedule's input, a day rule, a callback. A
-//! panic there must cost that one call, never the scheduler, so each call is guarded.
+//! Calling the app's code outside a child: in the scheduler role a schedule's input, a day rule, a
+//! callback; in the worker a run's conditions, link adapter, command function and output check. A
+//! panic there must cost that one call, never the process, so each call is guarded.
 
 use std::future::Future;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -8,7 +9,13 @@ use futures::FutureExt;
 
 /// Calls `call`, turning a panic into an error that names `what`.
 pub(crate) fn guarded<T>(what: &str, call: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
-    catch_unwind(AssertUnwindSafe(call)).unwrap_or_else(|panic| Err(panicked(what, &*panic)))
+    caught(what, call).and_then(|result| result)
+}
+
+/// Calls `call`, turning a panic into an error that names `what`, and keeping apart what the call
+/// returned, so a caller can tell a panic from an error.
+pub(crate) fn caught<T>(what: &str, call: impl FnOnce() -> T) -> Result<T, String> {
+    catch_unwind(AssertUnwindSafe(call)).map_err(|panic| panicked(what, &*panic))
 }
 
 /// Awaits `call`, turning a panic into an error that names `what`.
@@ -16,7 +23,8 @@ pub(crate) async fn guarded_async<T>(what: &str, call: impl Future<Output = Resu
     AssertUnwindSafe(call).catch_unwind().await.unwrap_or_else(|panic| Err(panicked(what, &*panic)))
 }
 
-fn panicked(what: &str, panic: &(dyn std::any::Any + Send)) -> String {
+/// The text of a panic in the code `what` names.
+pub(crate) fn panicked(what: &str, panic: &(dyn std::any::Any + Send)) -> String {
     let message = panic
         .downcast_ref::<&str>()
         .map(|text| (*text).to_owned())

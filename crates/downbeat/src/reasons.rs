@@ -76,6 +76,11 @@ pub(crate) fn panicked(message: &str) -> String {
     format!("Failed: the function panicked: {}.", first_line(message))
 }
 
+/// Product code the worker called panicked; `message` names that code.
+pub(crate) fn code_panicked(message: &str) -> String {
+    format!("Failed: {}.", first_line(message))
+}
+
 pub(crate) fn timed_out(after: Duration, attempt: u32, attempts: u16) -> String {
     format!("Failed: timed out after {} on attempt {attempt} of {attempts}.", format_duration(after))
 }

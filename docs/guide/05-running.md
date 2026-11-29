@@ -315,6 +315,13 @@ a readable diff. The market example's snapshot is
 - **A command's background processes** are killed when the program exits only if they stayed in
   its process group. A program that detaches them is not contained; run such a worker in a
   container whose teardown kills everything inside.
+- **Only job functions are isolated in children.** Preparing a run (a link's `map`, the input
+  type, `only_if` tests and `done_for` closures) and a command's function and output check run in
+  the worker itself, guarded and bounded by the run's timeout. A panic there fails the run as
+  `panic`. One that hangs fails the run at its timeout but holds a worker thread until it returns,
+  and one that aborts (a stack overflow, say) stops the worker process; the reaper then takes its
+  runs back. Keep that code short and pure
+  ([decision 89](../decisions.md#89-preparing-and-commands-run-in-the-worker)).
 - **No sandbox.** Every child runs as the same operating-system user with the same credentials.
 - **No CPU limit**, and memory sampling has gaps (see above).
 - **Rate limits are in memory, per scheduler.**

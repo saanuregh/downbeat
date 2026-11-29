@@ -1,6 +1,6 @@
-//! Rules of child processes (spec 9.4, 10.1, 10.2): a child cut short while it names a command's
-//! program or checks its output is killed at once and not reused; product code guarded in the API
-//! process; and every process started from one dedicated thread.
+//! Rules of child processes (spec 10.1, 10.2, 10.7): a command's function and output check run in
+//! the worker, bounded by the run's timeout; product code guarded in the API process; and every
+//! process started from one dedicated thread.
 
 use crate::support;
 
@@ -33,18 +33,6 @@ fn alive(pid: u32) -> bool {
         .is_ok_and(|stat| stat.rsplit_once(')').is_some_and(|(_, rest)| !rest.trim_start().starts_with('Z')))
 }
 
-/// Waits up to `within` for the process to stop running; returns how long that took.
-async fn stopped_within(pid: u32, within: Duration) -> Option<Duration> {
-    let started = tokio::time::Instant::now();
-    while alive(pid) {
-        if started.elapsed() > within {
-            return None;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    Some(started.elapsed())
-}
-
 /// Waits for a file holding a process id, and returns the id.
 async fn pid_in(file: &std::path::Path) -> u32 {
     let deadline = tokio::time::Instant::now() + SOON;
@@ -69,43 +57,47 @@ fn one_slot(database: &Database) -> App {
 }
 
 #[tokio::test]
-async fn a_child_cut_short_while_naming_a_program_is_killed_at_once_and_not_reused() {
+async fn a_command_names_its_program_and_checks_its_output_in_the_worker_not_a_child() {
+    let database = Database::fresh().await;
+    let client = InAppClient::connect(definition, &database.url).await.unwrap();
+    let app = one_slot(&database);
+    let child = child_of_next_run(&client, &database).await;
+
+    let run = client.start(touchy_output, Text { text: "where".into() }).await.unwrap();
+    let done = finished(&database.pool, run.run_id(), SOON).await;
+    assert_eq!(done.status, "succeeded", "{}", done.reason);
+    assert_eq!(done.output, Some(json!({ "text": "where" })));
+    let checker = pid_in(&app.finished_dir.join("checking.pid")).await;
+    assert_eq!(checker, app.pid(), "the output was checked in the worker");
+    assert_eq!(child_of_next_run(&client, &database).await, child, "the slot's child was not used or replaced");
+}
+
+#[tokio::test]
+async fn a_command_function_that_hangs_fails_the_run_at_its_timeout_and_frees_the_slot() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
     let app = one_slot(&database);
     let pid_file = app.finished_dir.join("naming.pid");
 
     let run = client.start(names_its_program_slowly, Text { text: pid_file.display().to_string() }).await.unwrap();
-    let namer = pid_in(&pid_file).await;
-    let _reaper = Reaper(vec![namer]);
-    // The one-second timeout counts from the call's start, just before the pid is written. Asking
-    // first would add kill_grace (1 s); naming the program would take five.
-    let took = stopped_within(namer, Duration::from_secs(5)).await;
-    assert!(took.is_some_and(|took| took < Duration::from_millis(1700)), "the child stopped after {took:?}");
     let done = finished(&database.pool, run.run_id(), SOON).await;
     assert_eq!((done.status.as_str(), done.failed_because.as_deref()), ("failed", Some("timeout")), "{}", done.reason);
+    assert_eq!(pid_in(&pid_file).await, app.pid(), "the command function ran in the worker");
 
-    assert_ne!(child_of_next_run(&client, &database).await, namer, "the next run got another child");
+    let next = client.start(child_pid, Number { n: 1 }).await.unwrap().run_id();
+    assert_eq!(finished(&database.pool, next, SOON).await.status, "succeeded", "the slot is free again");
 }
 
 #[tokio::test]
-async fn a_child_cut_short_while_checking_a_command_output_is_killed_at_once_and_not_reused() {
+async fn an_output_check_that_hangs_fails_the_run_at_its_timeout() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
     let app = one_slot(&database);
-    let pid_file = app.finished_dir.join("checking.pid");
 
     let run = client.start(touchy_output, Text { text: "slow".into() }).await.unwrap();
-    let checker = pid_in(&pid_file).await;
-    let _reaper = Reaper(vec![checker]);
-    // The two-second timeout counts from the call's start, before the program ran; the check takes
-    // five seconds, and asking first would add kill_grace (1 s).
-    let took = stopped_within(checker, Duration::from_secs(6)).await;
-    assert!(took.is_some_and(|took| took < Duration::from_millis(2500)), "the child stopped after {took:?}");
     let done = finished(&database.pool, run.run_id(), SOON).await;
     assert_eq!((done.status.as_str(), done.failed_because.as_deref()), ("failed", Some("timeout")), "{}", done.reason);
-
-    assert_ne!(child_of_next_run(&client, &database).await, checker, "the next run got another child");
+    assert_eq!(pid_in(&app.finished_dir.join("checking.pid")).await, app.pid(), "the output was checked in the worker");
 }
 
 #[tokio::test]
@@ -203,20 +195,15 @@ async fn every_process_is_started_from_one_dedicated_thread() {
 }
 
 #[tokio::test]
-async fn a_program_too_large_to_send_fails_as_bad_input() {
+async fn a_program_too_large_to_start_fails_as_not_started() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
     let _app = one_slot(&database);
 
     let run = client.start(names_a_huge_program, ()).await.unwrap().run_id();
     let done = finished(&database.pool, run, SOON).await;
-    assert_eq!(
-        (done.status.as_str(), done.failed_because.as_deref()),
-        ("failed", Some("bad_input")),
-        "{}",
-        done.reason
-    );
-    assert!(done.reason.contains("the limit is 1048576"), "{}", done.reason);
+    assert_eq!((done.status.as_str(), done.failed_because.as_deref()), ("failed", Some("error")), "{}", done.reason);
+    assert!(done.reason.contains("/bin/true"), "{}", done.reason);
 
     let next = client.start(child_pid, Number { n: 1 }).await.unwrap().run_id();
     assert_eq!(finished(&database.pool, next, SOON).await.status, "succeeded", "the slot is free again");

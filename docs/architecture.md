@@ -19,7 +19,7 @@ the data model, the main flows, and how failures are handled. The rules themselv
                                          product Postgres, schema downbeat ◄────┘       │   │
                                                                                          │   │
                                      child processes (same binary, DOWNBEAT_CHILD_FD=3) ◄┘   │
-                                     · run job functions, conditions, link adapters          │
+                                     · run job functions                                     │
                                      · never touch the engine's tables                       │
                                      command programs (started by the worker)                │
                          └───────────────────────────────────────────────────────────────────┘
@@ -35,8 +35,13 @@ the data model, the main flows, and how failures are handled. The rules themselv
   by side.
 - **Child processes** are the same binary, started by a worker with `DOWNBEAT_CHILD_FD` set.
   `downbeat::run` sees the variable and runs `child::main` instead of the command line. A child
-  talks to its worker over a Unix socket on descriptor 3. Each worker slot owns one child.
-- **Command programs** are started by the worker itself, after the child has described them.
+  talks to its worker over a Unix socket on descriptor 3. Each worker slot owns one child, which
+  runs only job functions.
+- **Product code in the worker.** Preparing a run (link adapters, the input type, conditions) and
+  a command's function and output check run in the worker, on blocking threads, guarded and
+  bounded by the run's timeout ([decision 89](decisions.md#89-preparing-and-commands-run-in-the-worker)).
+- **Command programs** are started by the worker itself, from what the command's function
+  returned. A command run uses no child.
 - **The console** is a separate binary with no database: grants come from its configuration file,
   sessions and sign-ins in progress live in encrypted cookies, and its audit is its log
   ([decision 88](decisions.md#88-the-console-keeps-no-state)). It reaches schedulers only through
@@ -55,7 +60,8 @@ message broker.
 | `lib.rs` | The public API: re-exports, `run`, `run_as`, `child_process`, `migrate`, `check_problems`, the prelude. |
 | `definition.rs` | `Definition` (zone, environments, dependencies, pipelines, callbacks) and `Settings` (timings), with the shutdown-fit check. |
 | `cli.rs` | The product binary's command line; starting roles; signal handling; the `health` command. |
-| `guard.rs` | Calls into product code outside a child (schedule inputs, day rules, callbacks, `redact`), with a panic turned into an error that costs only that call. |
+| `guard.rs` | Calls into product code outside a child (schedule inputs, day rules, callbacks, `redact`, preparing, a command's function and output check), with a panic turned into an error that costs only that call. |
+| `preparing.rs` | Building a run's input, keying it, and evaluating its `only_if` conditions and `done_for` hashes, guarded; used by the worker and by a start preview. |
 | `testing.rs` | `downbeat::testing::Schedules`: a definition's schedules on any date or instant, with no database. |
 | `measure.rs` | Hidden entry points that run one engine step (claim, prune, deliver, fire, watch) for the measurements and tests; not part of the API. |
 | `check.rs` | `check` (print, snapshot, verify, warnings) and `run-once`. |
@@ -81,10 +87,10 @@ message broker.
 | `error.rs` | `Error`, what `migrate` and `InAppClient` fail with. |
 | `process_error.rs` | `ProcessError` (crate-private), why a role, a command or a child stopped; printed before the process exits. |
 | `protocol.rs` | The messages between a worker and its child, and their framing. |
-| `child.rs` | The child process: prepare, call, check a command's output. |
+| `child.rs` | The child process: calling job functions. |
 | `worker/mod.rs` | The worker role: slots, claiming, driving a run, deciding how a call ended, recording it, shutdown. |
-| `worker/prepare.rs` | Preparing a run: building its input, storing it, checking conditions. |
-| `worker/call.rs` | Calling a function or a command under its timeout, memory limit, lease and shutdown. |
+| `worker/prepare.rs` | Preparing a run: running `preparing` on a blocking thread, storing the input, checking needs and `if_changed`. |
+| `worker/call.rs` | Calling a function in its child, or a command in the worker, under its timeout, memory limit, lease and shutdown; product code on blocking threads (`in_worker`). |
 | `worker/lease.rs` | Heartbeats, and noticing when a run must stop. |
 | `worker/child.rs` | The worker's handle on a child process. |
 | `worker/process.rs` | Spawning processes from one thread: process groups, parent-death signal, OOM score, `/proc` memory. The only `unsafe` code. |
@@ -181,15 +187,16 @@ and the screens' time zone the browser's `localStorage`.
    are updated in the same transaction.
 3. **Claim.** A worker slot's `store::runs::claim` takes the most urgent claimable run, raising
    its fence.
-4. **Prepare.** `worker::prepare` sends `Prepare` to the slot's child; the child builds the
-   input, hash, turn value, condition result and need hashes (`child::prepare`) and answers
-   `Prepared`. The worker stores them (`runs::prepared`) and checks needs and `if_changed`
-   against `run_history`.
+4. **Prepare.** `worker::prepare` runs `preparing::prepare` on a blocking thread, which builds the
+   input, hash, turn value, condition result and need hashes. The worker stores them
+   (`runs::prepared`) and checks needs and `if_changed` against `run_history`.
 5. **Start.** `runs::function_started` raises `starts`, which takes the turn (or fails on
    `run_turn`, and the run is requeued as `waiting_turn`).
 6. **Call.** `worker::call::function` sends `Go`; the child spawns the function and answers
    `Started`, then `Progress`, `Checkpoint` and `Start` messages, and finally `Ended`. Meanwhile
-   `worker::lease` heartbeats, and `call` watches the timeout, memory, lease and shutdown.
+   `worker::lease` heartbeats, and `call` watches the timeout, memory, lease and shutdown. A
+   command instead goes through `worker::call::command`: the worker calls its function, starts
+   the program and checks its output file, with no child.
 7. **Decide and record.** `worker::decide` maps the ending to a `Decision`: `End`, `Requeue`, or
    `Nothing` when the worker no longer holds the run.
    `worker::record` writes it: `store::ending::end` for an ending, `runs::requeue` otherwise.
@@ -204,7 +211,7 @@ and the screens' time zone the browser's `localStorage`.
    parent's latest ending in the chain fits the link. If so it inserts the child with
    `started_by = link`, its parents' run ids, no input and no turn key.
 2. When a worker claims the child, `worker::prepare::handed_over` reads the parents' history rows
-   and shapes each per link kind. The child process applies the link's adapter (`.map`), and the
+   and shapes each per link kind. `preparing::prepare` applies the link's adapter (`.map`), and the
    rest is the same as any run. The child's turn key is set when it is prepared.
 
 ### A request through the console to a scheduler
@@ -251,12 +258,16 @@ and the screens' time zone the browser's `localStorage`.
   concurrent schedulers, workers and API calls cannot break them.
 - **Database clock.** Leases, due times, delays and expiry use `now()`. A process's own clock is
   used only to time its own heartbeats.
-- **Bounded waits.** Every wait on a child is bounded by the run's timeout, its lease and shutdown.
+- **Bounded waits.** Every wait on a child, and on product code the worker runs on a blocking
+  thread, is bounded by the run's timeout and its lease, and (except a command's output check,
+  which finishes during a shutdown) by shutdown. A wait that ends leaves that thread running.
   Database calls made for a running function have deadlines, and every connection has a 60-second
   statement timeout.
-- **Isolation.** App code runs in children (functions, conditions, adapters, command functions)
-  or in the scheduler (schedule inputs, day rules, callbacks). Children never write to the
-  engine's tables.
+- **Isolation.** Job functions run in children, so a crash, a memory kill or a hang costs only the
+  child. Shorter app code runs guarded in the worker (conditions, adapters, the input type, command
+  functions and output checks, `redact`) or in the scheduler (schedule inputs, day rules,
+  callbacks): a panic costs that call, but a hang holds a thread and an abort stops the process.
+  Children never write to the engine's tables.
 - **Callbacks.** Rows are pushed five minutes ahead and committed before the callback runs, so a
   crash or a failing callback means another delivery, never a lost one.
 - **Migrations.** Serialised by an advisory lock; additive; a newer breaking schema stops an

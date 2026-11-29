@@ -43,26 +43,6 @@ pub(crate) fn counts_conditions(input: &Text) -> bool {
     true
 }
 
-/// Its condition writes the child process's id to the file the input names; the first time, it
-/// then outlasts the one-second timeout, so the next attempt runs in another child.
-#[job(timeout = 1.seconds(), attempts = 2, retry_on = [Timeout])]
-pub async fn records_its_child(_run: Run, input: Text) -> JobResult<()> {
-    let _ = input;
-    Ok(())
-}
-
-pub(crate) fn records_child_pid(input: &Text) -> bool {
-    use std::io::Write as _;
-    let first = !std::path::Path::new(&input.text).exists();
-    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(&input.text) {
-        let _ = writeln!(file, "{}", std::process::id());
-    }
-    if first {
-        std::thread::sleep(Duration::from_secs(3));
-    }
-    true
-}
-
 /// Fails for a negative number; a `frequent` job, which keeps at most twenty chains.
 #[job(preset = frequent)]
 pub async fn frequent_flop(_run: Run, input: Number) -> JobResult<Number> {

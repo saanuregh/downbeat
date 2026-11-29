@@ -10,24 +10,29 @@ use chrono::{DateTime, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-/// `POST /jobs/{name}/runs`.
+/// `POST /jobs/{name}/runs`. Unknown fields are refused.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[allow(clippy::struct_excessive_bools)]
 #[non_exhaustive]
 pub struct StartRequest {
+    /// Default `null`.
     #[serde(default, skip_serializing_if = "Value::is_null")]
     pub input: Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub priority: Option<i16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub not_before: Option<DateTime<Utc>>,
+    /// Default `false`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub dry_run: bool,
+    /// Default `false`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub without_children: bool,
+    /// Default `false`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub even_if_queued: bool,
+    /// Default `false`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub ignore_conditions: bool,
     /// A timeout for this run only, in seconds; 0 for none. Needs `administer`.
@@ -44,7 +49,7 @@ impl StartRequest {
     crate::start_setters!(|this| Some(this));
 }
 
-/// `PUT /v1/pauses/{kind}/{name}` and `PUT /v1/pauses/all`.
+/// `PUT /v1/pauses/{kind}/{name}` and `PUT /v1/pauses/all`. Unknown fields are refused.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
@@ -53,6 +58,7 @@ pub struct PauseRequest {
     /// When the pause ends. Required unless `until_resumed`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub until: Option<DateTime<Utc>>,
+    /// Default `false`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub until_resumed: bool,
 }
@@ -79,11 +85,12 @@ impl PauseRequest {
     }
 }
 
-/// `POST /runs/{id}/mark-succeeded`.
+/// `POST /runs/{id}/mark-succeeded`. Unknown fields are refused.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
 pub struct MarkSucceededRequest {
+    /// Default `null`.
     #[serde(default, skip_serializing_if = "Value::is_null")]
     pub output: Value,
     pub note: String,
@@ -103,7 +110,7 @@ impl MarkSucceededRequest {
     }
 }
 
-/// `POST /overrides`.
+/// `POST /overrides`. Unknown fields are refused.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
@@ -170,7 +177,7 @@ impl PauseKind {
     }
 }
 
-/// `POST /backfills`.
+/// `POST /backfills`. Unknown fields are refused.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
@@ -181,6 +188,7 @@ pub struct BackfillRequest {
     pub schedule: Option<String>,
     pub from: NaiveDate,
     pub to: NaiveDate,
+    /// Default `false`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub continue_on_failure: bool,
 }

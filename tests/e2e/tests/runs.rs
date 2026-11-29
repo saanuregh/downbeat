@@ -286,17 +286,32 @@ async fn a_child_is_replaced_after_a_function_leaves_a_task_running() {
 }
 
 #[tokio::test]
-async fn a_crash_while_a_run_is_prepared_gets_another_attempt() {
+async fn a_condition_that_panics_fails_the_run_as_a_panic_with_no_other_attempt() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
     let _app = App::start(&database);
     let marker = std::env::temp_dir().join(format!("prepared-{}", uuid::Uuid::new_v4()));
 
-    let run = client.start(crashes_while_prepared, Text { text: marker.display().to_string() }).await.unwrap();
+    let run = client.start(panics_while_prepared, Text { text: marker.display().to_string() }).await.unwrap();
     let done = finished(&database.pool, run.run_id(), SOON).await;
+    let tested = std::fs::read_to_string(&marker).unwrap_or_default();
     let _ = std::fs::remove_file(&marker);
-    assert_eq!(done.status, "succeeded", "{}", done.reason);
-    assert_eq!(done.failures, 1, "the crash counted as a failed attempt");
+    assert_eq!((done.status.as_str(), done.failed_because.as_deref()), ("failed", Some("panic")), "{}", done.reason);
+    assert!(done.reason.contains("the condition 'panics' of panics_while_prepared panicked"), "{}", done.reason);
+    assert_eq!((done.failures, done.starts), (1, 0), "one failed call, and the function never started");
+    assert_eq!(tested.lines().count(), 1, "the run was prepared once");
+}
+
+#[tokio::test]
+async fn a_condition_that_hangs_past_the_timeout_fails_the_run_as_a_timeout() {
+    let database = Database::fresh().await;
+    let client = InAppClient::connect(definition, &database.url).await.unwrap();
+    let _app = App::start(&database);
+
+    let run = client.start(hangs_while_prepared, Text { text: "slowly".into() }).await.unwrap();
+    let done = finished(&database.pool, run.run_id(), SOON).await;
+    assert_eq!((done.status.as_str(), done.failed_because.as_deref()), ("failed", Some("timeout")), "{}", done.reason);
+    assert!(done.reason.contains("preparing the run"), "{}", done.reason);
 }
 
 #[tokio::test]
