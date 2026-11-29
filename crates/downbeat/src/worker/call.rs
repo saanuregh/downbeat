@@ -108,21 +108,6 @@ pub(crate) enum CallOutcome {
     },
 }
 
-impl CallOutcome {
-    /// Whether the warm child cannot be trusted with another run.
-    pub(crate) fn spoils_child(&self) -> bool {
-        matches!(
-            self,
-            CallOutcome::Ended(ChildEnding::Panic(_))
-                | CallOutcome::Crashed { .. }
-                | CallOutcome::TimedOut
-                | CallOutcome::OutOfMemory { .. }
-                | CallOutcome::Stopped(_)
-                | CallOutcome::Interrupted
-        )
-    }
-}
-
 /// What may stop a call, and when.
 pub(crate) struct Limits {
     pub(crate) deadline: Option<Instant>,
@@ -174,7 +159,7 @@ pub(crate) async fn function(
     memory.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let stop = loop {
         tokio::select! {
-            message = child.next_for(run.run_id) => match message {
+            message = child.next() => match message {
                 None => return crashed(child).await,
                 Some(FromChild::Ended { ending, .. }) => return CallOutcome::Ended(ending),
                 Some(message) => answer(context, child, run, lease, message).await,
@@ -189,11 +174,11 @@ pub(crate) async fn function(
         }
     };
     // Ask the function to stop, give it the grace period, then kill its process group.
-    let _ = child.send(&ToChild::Cancel { run_id: run.run_id }).await;
+    let _ = child.send(&ToChild::Cancel).await;
     let grace = Instant::now() + context.registry.settings.kill_grace;
     loop {
         tokio::select! {
-            message = child.next_for(run.run_id) => match message {
+            message = child.next() => match message {
                 Some(FromChild::Ended { ending, .. }) => {
                     // Work that finished during a shutdown is kept; a timeout or a cancel stands.
                     return if matches!(stop, CallOutcome::Interrupted) { CallOutcome::Ended(ending) } else { stop };
@@ -212,12 +197,8 @@ pub(crate) async fn function(
 /// Handles what a running function sends besides its ending.
 async fn answer(context: &WorkerContext, child: &mut ChildHandle, run: &RunRow, lease: &Lease, message: FromChild) {
     match message {
-        FromChild::LeftTasks { run_id, count } => {
-            tracing::warn!(%run_id, count, "the function left tasks running; its child process will be replaced");
-            child.spoiled = true;
-        }
         FromChild::Progress { text, .. } => lease.progress(text),
-        FromChild::Checkpoint { run_id, state, request } => match request {
+        FromChild::Checkpoint { state, request } => match request {
             None => lease.checkpoint(state),
             Some(request) => {
                 let result = match tokio::time::timeout(ANSWER_WITHIN, lease.checkpoint_now(state)).await {
@@ -226,15 +207,15 @@ async fn answer(context: &WorkerContext, child: &mut ChildHandle, run: &RunRow, 
                     Ok(Err(error)) => Err(error.to_string()),
                     Err(_) => Err("storing the checkpoint took too long".to_owned()),
                 };
-                let _ = child.send(&ToChild::Answer { run_id, request, result }).await;
+                let _ = child.send(&ToChild::Answer { request, result }).await;
             }
         },
-        FromChild::Start { run_id, request, start } => {
+        FromChild::Start { request, start } => {
             let result = match tokio::time::timeout(ANSWER_WITHIN, start_from_job(context, run, start)).await {
                 Ok(result) => result.map(Some),
                 Err(_) => Err("starting the job took too long".to_owned()),
             };
-            let _ = child.send(&ToChild::Answer { run_id, request, result }).await;
+            let _ = child.send(&ToChild::Answer { request, result }).await;
         }
         _ => {}
     }

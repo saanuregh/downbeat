@@ -35,8 +35,10 @@ the data model, the main flows, and how failures are handled. The rules themselv
   by side.
 - **Child processes** are the same binary, started by a worker with `DOWNBEAT_CHILD_FD` set.
   `downbeat::run` sees the variable and runs `child::main` instead of the command line. A child
-  talks to its worker over a Unix socket on descriptor 3. Each worker slot owns one child, which
-  runs only job functions.
+  talks to its worker over a Unix socket on descriptor 3. A child runs one job function's run and
+  is killed when it ends. Each worker slot keeps one spare child started ahead, takes it for its
+  next function run, and starts the next spare when that run ends
+  ([decision 91](decisions.md#91-one-child-per-run)).
 - **Product code in the worker.** Preparing a run (link adapters, the input type, conditions) and
   a command's function and output check run in the worker, on blocking threads, guarded and
   bounded by the run's timeout ([decision 89](decisions.md#89-preparing-and-commands-run-in-the-worker)).
@@ -87,12 +89,12 @@ message broker.
 | `error.rs` | `Error`, what `migrate` and `InAppClient` fail with. |
 | `process_error.rs` | `ProcessError` (crate-private), why a role, a command or a child stopped; printed before the process exits. |
 | `protocol.rs` | The messages between a worker and its child, and their framing. |
-| `child.rs` | The child process: calling job functions. |
+| `child.rs` | The child process: calling one run's job function. |
 | `worker/mod.rs` | The worker role: slots, claiming, driving a run, deciding how a call ended, recording it, shutdown. |
 | `worker/prepare.rs` | Preparing a run: running `preparing` on a blocking thread, storing the input, checking needs and `if_changed`. |
 | `worker/call.rs` | Calling a function in its child, or a command in the worker, under its timeout, memory limit, lease and shutdown; product code on blocking threads (`in_worker`). |
 | `worker/lease.rs` | Heartbeats, and noticing when a run must stop. |
-| `worker/child.rs` | The worker's handle on a child process. |
+| `worker/child.rs` | The worker's handle on a child process, and each slot's spare. |
 | `worker/process.rs` | Spawning processes from one thread: process groups, parent-death signal, OOM score, `/proc` memory. The only `unsafe` code. |
 | `scheduler/mod.rs` | The scheduler role's periodic tasks. |
 | `scheduler/fire.rs` | Registering and firing schedules; creating scheduled runs. |
@@ -194,9 +196,11 @@ and the screens' time zone the browser's `localStorage`.
    (`runs::prepared`) and checks needs and `if_changed` against `run_history`.
 5. **Start.** `runs::function_started` raises `starts`, which takes the turn (or fails on
    `run_turn`, and the run is requeued as `waiting_turn`).
-6. **Call.** `worker::call::function` sends `Go`; the child spawns the function and answers
+6. **Call.** The slot takes its spare child (`worker::child::Spare`), and
+   `worker::call::function` sends `Go`; the child spawns the function and answers
    `Started`, then `Progress`, `Checkpoint` and `Start` messages, and finally `Ended`. Meanwhile
-   `worker::lease` heartbeats, and `call` watches the timeout, memory, lease and shutdown. A
+   `worker::lease` heartbeats, and `call` watches the timeout, memory, lease and shutdown. The
+   child is then killed with its process group, and the slot starts its next spare. A
    command instead goes through `worker::call::command`: the worker calls its function, starts
    the program and checks its output file, with no child.
 7. **Decide and record.** `worker::decide` maps the ending to a `Decision`: `End`, `Requeue`, or
@@ -240,7 +244,7 @@ and the screens' time zone the browser's `localStorage`.
    `stop_running`. Each busy `call` sends `Cancel` to its child (or SIGTERM to its program), waits
    `kill_grace`, and kills it; the run is requeued with `interruptions + 1`.
 3. The worker waits up to `kill_grace + 5 s` for the slots, deletes its `worker` row, and the
-   process exits.
+   process exits. Each slot's idle spare is killed when the slot stops.
 
 ## Concurrency and failure handling
 
@@ -265,8 +269,8 @@ and the screens' time zone the browser's `localStorage`.
   which finishes during a shutdown) by shutdown. A wait that ends leaves that thread running.
   Database calls made for a running function have deadlines, and every connection has a 60-second
   statement timeout.
-- **Isolation.** Job functions run in children, so a crash, a memory kill or a hang costs only the
-  child. Shorter app code runs guarded in the worker (conditions, adapters, the input type, command
+- **Isolation.** Job functions run in children, one per run, so a crash, a memory kill or a hang
+  costs only that run, and nothing a function leaves behind reaches the next. Shorter app code runs guarded in the worker (conditions, adapters, the input type, command
   functions and output checks, `redact`) or in the scheduler (schedule inputs, day rules,
   callbacks): a panic costs that call, but a hang holds a thread and an abort stops the process.
   Children never write to the engine's tables.

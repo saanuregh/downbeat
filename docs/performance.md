@@ -19,9 +19,8 @@ carries over.
 | --- | --- |
 | Claiming a run, with 100,000 runs queued in one queue | mean 0.23 ms, 95th percentile 0.33 ms (500 claims) |
 | A heartbeat of a running run | mean 0.12 ms, 95th percentile 0.16 ms (500 heartbeats) |
-| 2,000 queued runs on one worker with 8 slots | 0.81 s, about 2,500 runs a second |
-| One run alone, from the request to its end, on a reused child | mean 203 ms |
-| The same on a fresh child (`fresh_process`) | mean 213 ms; 95th percentile 404 ms |
+| 2,000 queued runs on one worker with 8 slots, a child each | 3.44 s, about 580 runs a second (debug build, local Postgres over TCP, 2026-11-29; 0.81 s when children were reused) |
+| One run alone, from the request to its end, on its own child | mean 204 ms, 95th percentile 207 ms (debug build, local Postgres over TCP, 2026-11-29) |
 | A `/runs` page of 100 queued runs | mean 3.4 ms, 95th percentile 10.2 ms, 5 statements (release build, 2026-11-23; 31.5 ms and 601 statements before reasons were worked out for the whole page at once) |
 | One pruning pass over 60,000 chains past their retention | 2.4 s, in debug and release builds alike, measured 2026-11-23 over TCP; every chain removed except the one holding the job's latest success, while pruning still added the removed runs to day totals (dropped by decision 83). The code before decision 71 took 8.4 s in a debug build but 2.3–2.6 s in a release build, so the rewrite made no difference to an optimized build |
 
@@ -33,9 +32,14 @@ carries over.
   place. An hour-long run's 240 heartbeats cost about 30 ms of database time.
 - **A single run's latency is the poll interval.** Workers look for work every `poll` (200 ms in
   the test product, 1 s by default). Throughput, not latency, is what the slots give.
-- **A fresh child adds about 10 ms** to a run on this machine. Its 95th percentile includes one
-  missed poll. A product with a heavy start-up (large dependencies, connections made eagerly) should
-  measure its own binary before using `fresh_process` for frequent jobs.
+- **A child per run costs a single run nothing**, because each slot starts its next child when a
+  run ends, before it claims again. Starting the child at the run instead added about 10 ms and
+  missed a poll at the 95th percentile.
+- **Short runs back to back are bound by child start-up**: each slot waits about 14 ms for its
+  next child in a debug build with 8 slots busy, so 2,000 no-op runs take four times as long as on
+  reused children. A product with a heavy start-up (large dependencies, connections made eagerly)
+  pays it on every run; measure its own binary for frequent short jobs
+  ([decision 91](decisions.md#91-one-child-per-run)).
 - **Pruning keeps up.** The first measurement found that one hourly pass removed only 500 chains,
   about 12,000 runs a day, below the volume the engine is sized for. Pruning now deletes batch
   after batch, for up to five minutes a pass, at about 25,000 chains a second here (60,000 in 2.4 s).

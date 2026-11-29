@@ -10,7 +10,6 @@ market_hours
     if its input changed
     queue heavy
     timeout 30m
-    fresh process
     max memory 512 MiB
   export_csv (command)
     after build_candles

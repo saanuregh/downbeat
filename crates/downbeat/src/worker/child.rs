@@ -1,4 +1,5 @@
-//! A worker's handle on one child process: start it, talk to it, replace it.
+//! A worker's handle on one child process, which serves one run, and the spare each slot starts
+//! ahead for its next run.
 
 use std::io;
 use std::os::fd::OwnedFd;
@@ -8,7 +9,7 @@ use std::time::Duration;
 use tokio::net::UnixStream;
 use tokio::net::unix::OwnedWriteHalf;
 use tokio::sync::mpsc;
-use uuid::Uuid;
+use tokio::task::JoinHandle;
 
 use super::process::{Launch, Process, Spawner};
 use crate::child::{CHILD_FD, ENVIRONMENT};
@@ -17,14 +18,11 @@ use crate::protocol::{self, FromChild, ToChild};
 /// How long a new child may take to build the definition and say it is ready.
 const READY_WITHIN: Duration = Duration::from_secs(60);
 
+/// A child, killed with its process group when the handle is dropped.
 pub(crate) struct ChildHandle {
     pub(crate) process: Process,
     writer: OwnedWriteHalf,
     messages: mpsc::UnboundedReceiver<FromChild>,
-    /// Runs this child has done, so it is replaced after a set number.
-    pub(crate) runs: u32,
-    /// A function left tasks running here: the child is replaced after its run.
-    pub(crate) spoiled: bool,
 }
 
 impl ChildHandle {
@@ -58,7 +56,7 @@ impl ChildHandle {
                 }
             }
         });
-        let mut child = ChildHandle { process, writer, messages, runs: 0, spoiled: false };
+        let mut child = ChildHandle { process, writer, messages };
         match tokio::time::timeout(READY_WITHIN, child.next()).await {
             Ok(Some(FromChild::Ready)) => Ok(child),
             Ok(_) => Err(io::Error::other("the child process stopped before it was ready; see its output above")),
@@ -74,40 +72,48 @@ impl ChildHandle {
     pub(crate) async fn next(&mut self) -> Option<FromChild> {
         self.messages.recv().await
     }
+}
 
-    /// The next message about this run, or `None` once the child has closed its end. A message
-    /// about any other run is dropped (spec 10.3). Safe to cancel: a message is taken only when it
-    /// is returned or dropped.
-    pub(crate) async fn next_for(&mut self, run_id: Uuid) -> Option<FromChild> {
-        next_about(&mut self.messages, run_id).await
+/// A slot's next child, started ahead so that a run does not wait for it.
+pub(crate) enum Spare {
+    Starting(Starting),
+    /// Started for a run whose function was never called, so it is still unused.
+    Ready(ChildHandle),
+    /// Taken by a run, or not started: the next run starts a child itself.
+    None,
+}
+
+/// A child being started in the background. Dropping it cuts the start short, which kills the
+/// child; a child already started goes with the task's output.
+pub(crate) struct Starting(JoinHandle<io::Result<ChildHandle>>);
+
+impl Drop for Starting {
+    fn drop(&mut self) {
+        self.0.abort();
     }
 }
 
-/// The next message on `messages` about this run, dropping any about another run.
-async fn next_about(messages: &mut mpsc::UnboundedReceiver<FromChild>, run_id: Uuid) -> Option<FromChild> {
-    loop {
-        let message = messages.recv().await?;
-        if message.run_id() == Some(run_id) {
-            return Some(message);
+impl Spare {
+    /// Starts a child in the background.
+    pub(crate) fn start(spawner: &Spawner, environment: Option<&str>) -> Spare {
+        let (spawner, environment) = (spawner.clone(), environment.map(str::to_owned));
+        Spare::Starting(Starting(tokio::spawn(
+            async move { ChildHandle::start(&spawner, environment.as_deref()).await },
+        )))
+    }
+
+    /// The spare once it is ready, or a new child when it did not start or has exited since.
+    pub(crate) async fn take(&mut self, spawner: &Spawner, environment: Option<&str>) -> io::Result<ChildHandle> {
+        let spare = match std::mem::replace(self, Spare::None) {
+            Spare::Starting(mut starting) => (&mut starting.0).await.unwrap_or_else(|join| Err(io::Error::other(join))),
+            Spare::Ready(child) => Ok(child),
+            Spare::None => return ChildHandle::start(spawner, environment).await,
+        };
+        match spare {
+            Ok(child) if !child.process.has_exited() => return Ok(child),
+            Ok(_) => tracing::warn!("the spare child process exited before its run; starting another"),
+            Err(error) => tracing::warn!(%error, "the spare child process did not start; starting another"),
         }
-        tracing::debug!(%run_id, ?message, "a message from the child about another run was ignored");
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn a_message_about_another_run_is_dropped() {
-        let (ours, theirs) = (Uuid::now_v7(), Uuid::now_v7());
-        let (sender, mut messages) = mpsc::unbounded_channel();
-        sender.send(FromChild::Started { run_id: theirs }).unwrap();
-        sender.send(FromChild::Ready).unwrap();
-        sender.send(FromChild::Started { run_id: ours }).unwrap();
-        drop(sender);
-
-        assert_eq!(next_about(&mut messages, ours).await, Some(FromChild::Started { run_id: ours }));
-        assert_eq!(next_about(&mut messages, ours).await, None, "nothing else was about this run");
+        ChildHandle::start(spawner, environment).await
     }
 }

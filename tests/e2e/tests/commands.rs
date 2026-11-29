@@ -1,15 +1,14 @@
 //! Commands and child processes: what a program receives, how its output file is read, its
-//! standard error redacted, when a reused child is replaced, and a person's timeout override.
+//! standard error redacted, and a person's timeout override.
 
 use crate::support;
 
-use std::collections::HashSet;
 use std::time::Duration;
 
 use downbeat::InAppClient;
 use downbeat_client::types::StartResponse;
 use downbeat_e2e::condition_rules::*;
-use downbeat_e2e::{Number, Text, child_pid, definition, echo, guarded};
+use downbeat_e2e::{Text, definition, echo};
 use serde_json::{Value, json};
 use support::{App, Database, SOON, Signer, finished, with_api_at};
 use uuid::Uuid;
@@ -134,52 +133,6 @@ async fn a_redact_hook_that_panics_withholds_the_tail_and_costs_nothing_else() {
     // The only worker slot still works.
     let after = client.start(echo, Text { text: "still here".into() }).await.unwrap().run_id();
     assert_eq!(finished(&database.pool, after, SOON).await.status, "succeeded");
-}
-
-#[tokio::test]
-async fn a_reused_child_is_replaced_after_recycle_child_after_called_runs() {
-    let database = Database::fresh().await;
-    let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let _app = App::with_env(
-        &database,
-        &["scheduler", "worker", "--queues", "default=1"],
-        "test",
-        &[("E2E_RECYCLE_CHILD_AFTER", "2")],
-    );
-    let pid = |n| {
-        let client = client.clone();
-        let pool = database.pool.clone();
-        async move {
-            let run = client.start(child_pid, Number { n }).await.unwrap();
-            finished(&pool, run.run_id(), SOON).await.output.unwrap()
-        }
-    };
-
-    let first = pid(1).await;
-    // Skipped while prepared: its function is never called, so it does not count.
-    let skipped = client.start(guarded, Number { n: -1 }).await.unwrap().run_id();
-    assert_eq!(finished(&database.pool, skipped, SOON).await.status, "skipped");
-    assert_eq!(pid(2).await, first, "the second called run shares the child");
-    let second = pid(3).await;
-    assert_ne!(second, first, "the child was replaced after two called runs");
-    assert_eq!(pid(4).await, second);
-    assert_ne!(pid(5).await, second);
-}
-
-#[tokio::test]
-async fn a_fresh_process_job_gets_a_new_child_for_each_run() {
-    let database = Database::fresh().await;
-    let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let _app = App::with(&database, &["scheduler", "worker", "--queues", "default=1"], "test");
-
-    let mut pids = HashSet::new();
-    for n in 0..3 {
-        let run = client.start(fresh_child_pid, Number { n }).await.unwrap().run_id();
-        let done = finished(&database.pool, run, SOON).await;
-        assert_eq!(done.status, "succeeded", "{}", done.reason);
-        pids.insert(done.output.unwrap());
-    }
-    assert_eq!(pids.len(), 3, "each run had a child of its own: {pids:?}");
 }
 
 #[tokio::test]

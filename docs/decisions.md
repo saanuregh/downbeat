@@ -923,3 +923,36 @@ Supersedes 48, 54 and 57, and the parts of 43, 49 and 71 that concern the child.
   run; `GET /v1/runs/{id}` no longer finds a joined request.
 - Rejected: keeping the rows in `run_history` behind a partial view, which still needs every
   reader to choose the view.
+
+## 91. One child per run
+
+Supersedes 8 and 40, and the reuse rules of spec 10.4.
+
+- **Every function run gets a child of its own.** A slot keeps one spare child, started when the
+  slot starts and again as soon as a function run ends. A function run takes the spare, and the
+  child is killed with its process group when the run ends, however it ended. A run that ends
+  while it is prepared, or waits for its turn, leaves the spare unused. A command run uses no
+  child and leaves the spare alone. Idle spares are killed when their slots stop.
+- **Gone:** reusing a child, counting the tasks a function left behind (`LeftTasks`), the rules
+  for replacing a child after a panic, crash, timeout, memory kill, stop or shutdown,
+  `recycle_child_after`, `Policy.fresh_process` and `#[job(fresh_process)]`, which the `heavy`
+  preset set; and the run id on every message between worker and child, since a child that serves
+  one run cannot receive a message about another.
+- **A spare that fails to start** is replaced when the run needs it, as a missing child was
+  before; when the new one cannot start either, the run is re-queued, as before.
+- Why: a child that never served an earlier run cannot carry anything from it, whether tasks,
+  threads, processes, globals or a corrupted state, so there is no reuse rule to get wrong. The
+  task count could not see threads or processes a function left running; a test showed a thread
+  writing to a file after its run had ended.
+- Measured cost (debug build of the test product, one laptop, 2026-11-29): one run alone, from the
+  request to its end, takes a mean 203.9 ms with a 95th percentile of 207.1 ms, the same as on a
+  reused child (203.9 ms, 207.3 ms); starting a fresh child at the run instead took a mean
+  213.1 ms and missed a poll at the 95th percentile (404.4 ms). Back-to-back short runs are bound
+  by child start-up: 2,000 runs on 8 slots take 3.44 s, against 0.81 s with reused children.
+  Starting the next spare when the run starts, rather than when it ends, did not change that
+  number.
+- The cost for products: dependencies are built once per child, so now once per run. A
+  dependency that is slow to build, such as a large cache or a pool that connects eagerly, costs
+  that time on every run; a frequent short job pays it most.
+- Rejected: keeping reuse with a stricter leftover check, which still cannot see threads or
+  processes; starting a fresh child only when a job asks for one, which keeps both paths.

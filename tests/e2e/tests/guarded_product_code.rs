@@ -1,7 +1,7 @@
 //! Product code outside a child is guarded (spec 10.1): a panic while an input is decoded, hashed
 //! or has its `one_per` field read at start, in a start preview's `done_for` closure, or in
-//! `on_event`, costs only that call. A child runs one function at a time and never
-//! connects to the database (spec 10.3).
+//! `on_event`, costs only that call. A child serves one run and never connects to the
+//! database (spec 10.3).
 
 use crate::support;
 
@@ -100,9 +100,9 @@ async fn a_callback_that_panics_costs_only_that_delivery() {
     assert!((240.0..=360.0).contains(&event_ahead), "the event comes round again in five minutes: {event_ahead}");
 }
 
-// 10.3: one function at a time per child.
+// 10.3: a child serves one run, so it never runs two functions at once.
 #[tokio::test]
-async fn a_child_never_runs_two_functions_at_once() {
+async fn a_child_serves_one_run() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
     let _app = App::with(&database, &["worker", "--queues", "default=2"], "test");
@@ -129,13 +129,7 @@ async fn a_child_never_runs_two_functions_at_once() {
     }
     std::fs::remove_dir_all(&base).unwrap();
 
-    assert!(by_child.values().any(|spans| spans.len() >= 2), "some child ran several functions: {by_child:?}");
-    for (child, spans) in &mut by_child {
-        spans.sort_unstable();
-        for pair in spans.windows(2) {
-            assert!(pair[0].1 <= pair[1].0, "child {child} ran two functions at once: {spans:?}");
-        }
-    }
+    assert_eq!(by_child.len(), 8, "each of the eight runs had a child of its own: {by_child:?}");
 }
 
 /// The ids of processes holding a connection to the test cluster, read with `ss`: the processes

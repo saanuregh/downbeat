@@ -90,8 +90,7 @@ impl App {
         App::with_env(database, args, environment, &[])
     }
 
-    /// The same, with extra environment variables for the test product, such as
-    /// `E2E_RECYCLE_CHILD_AFTER`.
+    /// The same, with extra environment variables for the test product.
     pub fn with_env(database: &Database, args: &[&str], environment: &str, env: &[(&str, &str)]) -> App {
         let finished_dir = std::env::temp_dir().join(format!("finished-{}", Uuid::new_v4()));
         std::fs::create_dir_all(&finished_dir).unwrap();
@@ -110,6 +109,30 @@ impl App {
 
     pub fn pid(&self) -> u32 {
         self.process.id()
+    }
+
+    /// The processes it started that are still running (not zombies waiting to be reaped).
+    pub fn children(&self) -> Vec<u32> {
+        let Ok(threads) = std::fs::read_dir(format!("/proc/{}/task", self.pid())) else { return Vec::new() };
+        threads
+            .flatten()
+            .filter_map(|thread| std::fs::read_to_string(thread.path().join("children")).ok())
+            .flat_map(|children| children.split_whitespace().filter_map(|child| child.parse().ok()).collect::<Vec<_>>())
+            .filter(|child| running(*child))
+            .collect()
+    }
+
+    /// Waits until exactly one of its running children is not in `other_than`, and returns it.
+    pub async fn one_child_besides(&self, other_than: &[u32]) -> u32 {
+        let deadline = tokio::time::Instant::now() + SOON;
+        loop {
+            let children: Vec<u32> = self.children().into_iter().filter(|child| !other_than.contains(child)).collect();
+            if let [child] = children[..] {
+                return child;
+            }
+            assert!(tokio::time::Instant::now() < deadline, "children besides {other_than:?}: {children:?}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
     }
 
     /// Sends SIGTERM and waits for the process to stop.
@@ -132,6 +155,12 @@ impl Drop for App {
         let _ = self.process.wait();
         let _ = std::fs::remove_dir_all(&self.finished_dir);
     }
+}
+
+/// Whether a process runs: it exists and is not a zombie waiting to be reaped.
+pub fn running(pid: u32) -> bool {
+    std::fs::read_to_string(format!("/proc/{pid}/stat"))
+        .is_ok_and(|stat| stat.rsplit_once(')').is_some_and(|(_, rest)| !rest.trim_start().starts_with('Z')))
 }
 
 /// The test product with the control API on a free local port, and a client for it.

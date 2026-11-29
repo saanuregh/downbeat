@@ -12,7 +12,7 @@ use downbeat_client::types::{Preview, StartResponse};
 use downbeat_e2e::process_rules::*;
 use downbeat_e2e::{Number, Text, child_pid, definition};
 use serde_json::json;
-use support::{App, Database, SOON, Signer, eventually, finished, with_api_at};
+use support::{App, Database, SOON, Signer, eventually, finished, running, with_api_at};
 
 /// Kills the processes it holds when dropped, so a failing test leaves none running.
 struct Reaper(Vec<u32>);
@@ -20,17 +20,11 @@ struct Reaper(Vec<u32>);
 impl Drop for Reaper {
     fn drop(&mut self) {
         for pid in &self.0 {
-            if alive(*pid) {
+            if running(*pid) {
                 let _ = std::process::Command::new("kill").args(["-KILL", &pid.to_string()]).status();
             }
         }
     }
-}
-
-/// Whether the process runs: it exists and is not a zombie waiting to be reaped.
-fn alive(pid: u32) -> bool {
-    std::fs::read_to_string(format!("/proc/{pid}/stat"))
-        .is_ok_and(|stat| stat.rsplit_once(')').is_some_and(|(_, rest)| !rest.trim_start().starts_with('Z')))
 }
 
 /// Waits for a file holding a process id, and returns the id.
@@ -45,13 +39,6 @@ async fn pid_in(file: &std::path::Path) -> u32 {
     }
 }
 
-async fn child_of_next_run(client: &InAppClient, database: &Database) -> u32 {
-    let run = client.start(child_pid, Number { n: 1 }).await.unwrap().run_id();
-    let done = finished(&database.pool, run, SOON).await;
-    assert_eq!(done.status, "succeeded", "{}", done.reason);
-    u32::try_from(done.output.unwrap().as_u64().unwrap()).unwrap()
-}
-
 fn one_slot(database: &Database) -> App {
     App::with(database, &["scheduler", "worker", "--queues", "default=1"], "test")
 }
@@ -61,7 +48,6 @@ async fn a_command_names_its_program_and_checks_its_output_in_the_worker_not_a_c
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
     let app = one_slot(&database);
-    let child = child_of_next_run(&client, &database).await;
 
     let run = client.start(touchy_output, Text { text: "where".into() }).await.unwrap();
     let done = finished(&database.pool, run.run_id(), SOON).await;
@@ -69,7 +55,6 @@ async fn a_command_names_its_program_and_checks_its_output_in_the_worker_not_a_c
     assert_eq!(done.output, Some(json!({ "text": "where" })));
     let checker = pid_in(&app.finished_dir.join("checking.pid")).await;
     assert_eq!(checker, app.pid(), "the output was checked in the worker");
-    assert_eq!(child_of_next_run(&client, &database).await, child, "the slot's child was not used or replaced");
 }
 
 #[tokio::test]
@@ -176,7 +161,7 @@ async fn every_process_is_started_from_one_dedicated_thread() {
         SOON,
     )
     .await;
-    // Two warm children (one per slot) and the command's program.
+    // Two spare children (one per slot) and the command's program.
     let deadline = tokio::time::Instant::now() + SOON;
     let by_thread = loop {
         let by_thread = children_by_thread(app.pid());

@@ -116,13 +116,6 @@ pub async fn changed_per_key(_run: Run, input: Keyed) -> JobResult<Keyed> {
     Ok(input)
 }
 
-/// A new child process for each run; returns that child's id.
-#[job(fresh_process)]
-pub async fn fresh_child_pid(_run: Run, input: Number) -> JobResult<u32> {
-    let _ = input;
-    Ok(std::process::id())
-}
-
 /// Writes what its program received into the directory its input names: `env` (every exported
 /// variable), `stdin`, and one file per variable it checks.
 #[command]
@@ -204,7 +197,6 @@ pub(crate) fn condition_rules_jobs(pipeline: &mut Pipeline) {
         .if_changed();
     pipeline.job(keyed_parent);
     pipeline.job(changed_per_key).after(keyed_parent).if_changed();
-    pipeline.job(fresh_child_pid);
     pipeline.job(shows_what_it_gets);
     pipeline.job(takes_a_value);
     pipeline.job(takes_an_option);

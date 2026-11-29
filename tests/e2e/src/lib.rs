@@ -290,12 +290,6 @@ pub async fn noop(_run: Run, input: Number) -> JobResult<()> {
     Ok(())
 }
 
-#[job(fresh_process)]
-pub async fn fresh_noop(_run: Run, input: Number) -> JobResult<()> {
-    let _ = input;
-    Ok(())
-}
-
 /// Its child process's id, to see whether runs share a child.
 #[job]
 pub async fn child_pid(_run: Run, input: Number) -> JobResult<u32> {
@@ -303,11 +297,49 @@ pub async fn child_pid(_run: Run, input: Number) -> JobResult<u32> {
     Ok(std::process::id())
 }
 
-/// Spawns a task that outlives the function.
+/// Where a function ran: its process and that process's parent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JobData)]
+pub struct Processes {
+    pub process: u32,
+    pub parent: u32,
+}
+
+/// Its child process's id and that child's parent, to see where the function runs.
 #[job]
-pub async fn leaves_a_task(_run: Run) -> JobResult<()> {
-    tokio::spawn(async { tokio::time::sleep(Duration::from_secs(3600)).await });
+pub async fn child_and_parent(_run: Run) -> JobResult<Processes> {
+    Ok(Processes { process: std::process::id(), parent: std::os::unix::process::parent_id() })
+}
+
+/// Spawns a task that outlives the function and adds a line to the file the input names every
+/// 50 ms.
+#[job]
+pub async fn leaves_a_task(_run: Run, input: Text) -> JobResult<()> {
+    tokio::spawn(async move {
+        loop {
+            add_a_line(&input.text);
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    });
     Ok(())
+}
+
+/// The same with a thread, which the child's runtime cannot see.
+#[job]
+pub async fn leaves_a_thread(_run: Run, input: Text) -> JobResult<()> {
+    std::thread::spawn(move || {
+        loop {
+            add_a_line(&input.text);
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    });
+    Ok(())
+}
+
+fn add_a_line(path: &str) {
+    use std::io::Write as _;
+    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        let _ = writeln!(file, "still running");
+    }
 }
 
 /// Its condition adds a line to the file the input names, then panics. Every kind of failure it
@@ -439,9 +471,10 @@ fn basics(pipeline: &mut Pipeline) {
     pipeline.job(starts_later);
     pipeline.job(starts_then_fails);
     pipeline.job(noop);
-    pipeline.job(fresh_noop);
     pipeline.job(child_pid);
+    pipeline.job(child_and_parent);
     pipeline.job(leaves_a_task);
+    pipeline.job(leaves_a_thread);
     pipeline.job(rehearses);
     pipeline.job(after_rehearses).after(rehearses);
 }
@@ -549,8 +582,6 @@ pub fn definition_without_callbacks() -> Definition {
         drain: Duration::from_secs(1),
         stop_within: Duration::from_secs(10),
         poll: Duration::from_millis(200),
-        // A test of child recycling sets a small number through this variable.
-        recycle_child_after: std::env::var("E2E_RECYCLE_CHILD_AFTER").ok().and_then(|n| n.parse().ok()).unwrap_or(500),
     });
     definition.pipeline("basics", basics);
     definition.pipeline("failures", failures);

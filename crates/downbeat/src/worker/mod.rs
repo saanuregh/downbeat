@@ -1,6 +1,7 @@
 //! The worker: a supervisor that claims runs, keeps their leases, enforces their limits and records
-//! how they end. Each slot owns a child process where job functions run; the worker itself calls
-//! only short product code, guarded: preparing a run, a command's function and its output check.
+//! how they end. Each function run gets a child process of its own, which its slot started ahead
+//! as a spare; the worker itself calls only short product code, guarded: preparing a run, a
+//! command's function and its output check.
 
 mod call;
 mod child;
@@ -26,7 +27,7 @@ use crate::store::audit;
 use crate::store::ending::{self, Ending, Status};
 use crate::store::runs::{self, Call, FunctionStart, Held, Requeue, RunRow};
 use call::CallOutcome;
-use child::ChildHandle;
+use child::{ChildHandle, Spare};
 use lease::{Lease, StopReason};
 use process::Spawner;
 
@@ -148,14 +149,14 @@ async fn refresh(context: Arc<WorkerContext>) {
     }
 }
 
-/// One slot: claim a run from its queue, execute it, repeat.
+/// One slot: claim a run from its queue, execute it, repeat. The spare is killed when the slot
+/// stops.
 async fn serve_slot(context: Arc<WorkerContext>, queue: String) {
     let settings = &context.registry.settings;
-    let mut warm: Option<ChildHandle> =
-        ChildHandle::start(&context.spawner, context.registry.environment.as_deref()).await.ok();
+    let mut spare = Spare::start(&context.spawner, context.registry.environment.as_deref());
     while !context.shutdown.stop_claiming.is_cancelled() {
         match runs::claim(&context.pool, &queue, &context.id, settings.lease, &context.jobs).await {
-            Ok(Some(run)) => execute(&context, &mut warm, run).await,
+            Ok(Some(run)) => execute(&context, &mut spare, run).await,
             Ok(None) => {
                 tokio::select! {
                     () = tokio::time::sleep(settings.poll) => {}
@@ -171,32 +172,33 @@ async fn serve_slot(context: Arc<WorkerContext>, queue: String) {
 }
 
 /// Executes one claimed run and records how its turn ended.
-async fn execute(context: &WorkerContext, warm: &mut Option<ChildHandle>, run: RunRow) {
+async fn execute(context: &WorkerContext, spare: &mut Spare, run: RunRow) {
     let held = Held { run_id: run.run_id, fence: run.fence, worker: &context.id };
     let settings = &context.registry.settings;
     let mut lease = Lease::keep(&context.pool, held, settings.heartbeat, settings.lease);
     let decision = match context.registry.job(&run.job_name) {
-        Some(job) => drive(context, warm, &run, job, &mut lease).await,
+        Some(job) => drive(context, spare, &run, job, &mut lease).await,
         None => Decision::child_failed("this worker's build does not have the job"),
     };
     lease.release();
     record(context, &run, decision).await;
 }
 
-/// Prepares the run if it has not begun, takes its turn, calls the function and decides.
+/// Prepares the run if it has not begun, takes its turn, calls the function and decides. A
+/// function is called in the slot's spare, which is killed when the call ends; the slot then starts
+/// its next spare.
 async fn drive(
     context: &WorkerContext,
-    warm: &mut Option<ChildHandle>,
+    spare: &mut Spare,
     run: &RunRow,
     job: &RegisteredJob,
     lease: &mut Lease,
 ) -> Decision {
-    let fresh = job.spec.policy.fresh_process;
-    let mut own_child = None;
+    let environment = context.registry.environment.as_deref();
     // A command needs no child: the worker calls its function and starts its program itself.
     let call_in = match &job.spec.body {
         Body::Command { program, output } => CallIn::Worker(*program, *output),
-        Body::Function(_) => match child_for(context, warm, &mut own_child, fresh).await {
+        Body::Function(_) => match spare.take(&context.spawner, environment).await {
             Ok(child) => CallIn::Child(child),
             Err(error) => {
                 return Decision::child_failed(&format!("the worker could not start a child process ({error})"));
@@ -204,64 +206,58 @@ async fn drive(
         },
     };
 
-    let input = if run.has_begun() {
-        run.input.clone().unwrap_or(serde_json::Value::Null)
-    } else {
-        match prepare::prepare(context, run, job, lease).await {
-            Ok(input) => input,
-            Err(decision) => return decision,
+    let input = match begin(context, run, job, lease).await {
+        Ok(input) => input,
+        Err(decision) => {
+            // The function was never called, so its child is still unused.
+            if let CallIn::Child(child) = call_in {
+                *spare = Spare::Ready(child);
+            }
+            return decision;
         }
     };
-
-    let held = Held { run_id: run.run_id, fence: run.fence, worker: &context.id };
-    match runs::function_started(&context.pool, held, context.registry.settings.lease).await {
-        Ok(FunctionStart::Started) => {}
-        Ok(FunctionStart::TurnTaken) => return waiting_turn(context, run, job).await,
-        Ok(FunctionStart::Lost) => return Decision::Nothing,
-        Err(error) => return Decision::database(error),
-    }
 
     let started_at = Utc::now();
     let outcome = match call_in {
         CallIn::Worker(program, output) => call::command(context, run, job, program, output, input, lease).await,
-        CallIn::Child(child) => {
-            let outcome = call::function(context, child, run, job, input, lease).await;
-            child.runs += 1;
-            let spoiled =
-                outcome.spoils_child() || child.spoiled || child.runs >= context.registry.settings.recycle_child_after;
-            if spoiled && !fresh {
-                *warm = None;
-            }
+        CallIn::Child(mut child) => {
+            let outcome = call::function(context, &mut child, run, job, input, lease).await;
+            drop(child);
+            *spare = Spare::start(&context.spawner, environment);
             outcome
         }
     };
     decide(context, run, job, outcome, started_at)
 }
 
-/// Where a run's call happens: a command's function and program in the worker, a function in a
-/// child.
-enum CallIn<'a> {
-    Worker(ProgramFn, OutputFn),
-    Child(&'a mut ChildHandle),
+/// Prepares the run if it has not begun and takes its turn: the input to call it with, or what to
+/// record instead.
+#[allow(clippy::result_large_err)] // As for `prepare`.
+async fn begin(
+    context: &WorkerContext,
+    run: &RunRow,
+    job: &RegisteredJob,
+    lease: &mut Lease,
+) -> Result<serde_json::Value, Decision> {
+    let input = if run.has_begun() {
+        run.input.clone().unwrap_or(serde_json::Value::Null)
+    } else {
+        prepare::prepare(context, run, job, lease).await?
+    };
+    let held = Held { run_id: run.run_id, fence: run.fence, worker: &context.id };
+    match runs::function_started(&context.pool, held, context.registry.settings.lease).await {
+        Ok(FunctionStart::Started) => Ok(input),
+        Ok(FunctionStart::TurnTaken) => Err(waiting_turn(context, run, job).await),
+        Ok(FunctionStart::Lost) => Err(Decision::Nothing),
+        Err(error) => Err(Decision::database(error)),
+    }
 }
 
-/// The child a function's run is called in: a new one for a `fresh_process` job, otherwise the
-/// slot's warm child, started again when it is missing or has exited.
-async fn child_for<'a>(
-    context: &WorkerContext,
-    warm: &'a mut Option<ChildHandle>,
-    own_child: &'a mut Option<ChildHandle>,
-    fresh: bool,
-) -> std::io::Result<&'a mut ChildHandle> {
-    let environment = context.registry.environment.as_deref();
-    if fresh {
-        return Ok(own_child.insert(ChildHandle::start(&context.spawner, environment).await?));
-    }
-    if warm.as_ref().is_none_or(|child| child.process.has_exited()) {
-        *warm = None;
-        *warm = Some(ChildHandle::start(&context.spawner, environment).await?);
-    }
-    Ok(warm.as_mut().expect("a warm child was just ensured"))
+/// Where a run's call happens: a command's function and program in the worker, a function in a
+/// child.
+enum CallIn {
+    Worker(ProgramFn, OutputFn),
+    Child(ChildHandle),
 }
 
 async fn waiting_turn(context: &WorkerContext, run: &RunRow, job: &RegisteredJob) -> Decision {

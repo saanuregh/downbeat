@@ -33,10 +33,10 @@ queue.
 
 ## Queues and slots
 
-A **queue** is a lane that runs wait in, named by the job's `queue` policy. A **slot** is one
-child process that runs one function at a time. `--queues heavy=1,default=8` gives this worker
-one slot on `heavy` and eight on `default`. A queue's capacity is the sum of its slots across
-all worker processes.
+A **queue** is a lane that runs wait in, named by the job's `queue` policy. A **slot** runs one
+run at a time, each function run in a new child process. `--queues heavy=1,default=8` gives this
+worker one slot on `heavy` and eight on `default`. A queue's capacity is the sum of its slots
+across all worker processes.
 
 - Within a queue, a worker claims the due run with the highest priority, and the oldest among
   equals. Priority is strict: a steady supply of high-priority runs can starve a low-priority
@@ -50,8 +50,8 @@ all worker processes.
 ### Connections
 
 Each process opens a pool of `4 + 2 × slots` connections to the engine's tables. Each child
-process builds its own dependencies, so a worker with eight slots holds eight sets of your pools.
-Size them small, or put a connection pooler in front of Postgres. Every engine connection has a
+process builds its own dependencies, so a worker with eight busy slots holds eight sets of your
+pools, and every function run builds the dependencies it takes. Size them small, or put a connection pooler in front of Postgres. Every engine connection has a
 60-second statement timeout.
 
 ## Memory limits
@@ -100,7 +100,6 @@ definition.settings(downbeat::Settings {
 | `drain` | 10 s | On shutdown, how long to wait for functions to end on their own. |
 | `stop_within` | 30 s | The time allowed between SIGTERM and SIGKILL. |
 | `poll` | 1 s | How often schedulers and worker slots look for work. |
-| `recycle_child_after` | 500 | A reused child process is replaced after this many runs. |
 The heartbeat and lease apply to every queue. `check` refuses a lease shorter than two heartbeats.
 
 A long job cannot be drained in a short stop window, so every deploy of its worker interrupts it.
@@ -308,10 +307,11 @@ a readable diff. The market example's snapshot is
 ## Known limits
 
 - **Linux only.** Workers rely on process groups, the parent-death signal and `/proc`.
-- **Tasks a function spawns are not cancelled one by one.** When a function returns with tasks it
-  spawned still running, the child counts them, logs it, and is replaced after the run, so they
-  cannot touch the next run ([decision 40](../decisions.md#40-a-child-that-holds-leftover-tasks-is-replaced-supersedes-8)).
-  A function should still await what it spawns.
+- **What a function leaves running ends with its run.** Every run of a function has a child
+  process of its own, killed with its process group when the run ends, so tasks, threads and
+  processes the function left behind cannot touch the next run
+  ([decision 91](../decisions.md#91-one-child-per-run)). A function should still await what it
+  spawns, because what is left is killed, not finished.
 - **A command's background processes** are killed when the program exits only if they stayed in
   its process group. A program that detaches them is not contained; run such a worker in a
   container whose teardown kills everything inside.

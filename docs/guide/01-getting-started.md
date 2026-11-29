@@ -113,8 +113,8 @@ cargo run -- scheduler worker --queues default=4 --local
 ```
 
 - `scheduler worker` runs both roles. In production you usually run them as separate processes.
-- `--queues default=4` gives the worker four slots on the `default` queue. A *slot* is one child
-  process that runs one function at a time.
+- `--queues default=4` gives the worker four slots on the `default` queue. A *slot* runs one
+  run at a time, each function run in a new child process.
 - `--local` serves the control API on `127.0.0.1:7400` and trusts a development key. Use it only
   to try things out.
 - On start, each role creates or migrates the `downbeat` schema.

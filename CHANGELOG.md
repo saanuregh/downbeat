@@ -77,6 +77,11 @@ major version ([decision 72](docs/decisions.md#72-the-public-api-can-grow-after-
   `skipped_because = "joined"`: it is kept apart for two days, and the calendar shows its
   occurrence as skipped with the id of the run it joined. `SkippedBecause::Joined` is gone
   ([decision 90](docs/decisions.md#90-joined-requests-get-their-own-table)).
+- Every function run gets a child process of its own: `Policy.fresh_process` and
+  `#[job(fresh_process)]` are gone (writing it no longer compiles), the `heavy` preset is queue
+  `heavy` with a 2-hour timeout, and `Settings.recycle_child_after` is gone. Dependencies are
+  built once per run, so one that is slow to build costs that time on every run
+  ([decision 91](docs/decisions.md#91-one-child-per-run)).
 - `GET /v1/backfills` and `GET /v1/overrides` return a `Page` with `limit` and `cursor`, and take
   `job` and `date` filters. The client's `audit`, `backfills` and `overrides` take a
   `PageRequest`. The Job and Calendar screens page these lists as the Audit screen does.
@@ -91,11 +96,11 @@ major version ([decision 72](docs/decisions.md#72-the-public-api-can-grow-after-
 - Attributes on a job function stay on the function; a `#[cfg]` after `#[job]` removes the job
   and everything generated for it.
 - Policies on the job: queue, priority, timeout, attempts, backoff, `retry_on`, `recheck_every`,
-  `give_up_after`, `one_at_a_time`, `one_per`, `fresh_process`, `max_memory`, `keep_runs_for`,
+  `give_up_after`, `one_at_a_time`, `one_per`, `max_memory`, `keep_runs_for`,
   `keep_runs_at_most`, `expect_success_every`, `supports_dry_run`, `name`; presets `frequent`,
   `heavy` and `external`, and product-defined presets.
 - `Run`: cancellation, progress, checkpoints, `run.start`, dry runs.
-- Dependencies built lazily per process with `Definition::provide`.
+- Dependencies built lazily per run's child process with `Definition::provide`.
 - `.test(…)` on every job handle, and `Run::for_test()` with `.due(…)`, `.on_attempt(…)` and
   `.cancelled_already()`.
 - `downbeat::testing::Schedules`: a definition's schedules on any date or instant, with no database.
@@ -128,8 +133,9 @@ major version ([decision 72](docs/decisions.md#72-the-public-api-can-grow-after-
 - Child processes with process groups, a parent-death signal and out-of-memory protection;
   memory sampling; timeouts; leases, heartbeats and fencing, with one heartbeat and lease for every queue
   ([decision 84](docs/decisions.md#84-one-heartbeat-and-lease-for-every-queue-supersedes-33)); a reaper for lost
-  workers and expired, given-up and unregistered runs; a child that a function left tasks running
-  in is replaced. A lost worker's call is a `crash` attempt under `retry_on`
+  workers and expired, given-up and unregistered runs. Each function run has a child of its own,
+  started ahead as the slot's spare and killed with its process group when the run ends
+  ([decision 91](docs/decisions.md#91-one-child-per-run)). A lost worker's call is a `crash` attempt under `retry_on`
   ([decision 85](docs/decisions.md#85-a-lost-worker-is-a-crash-attempt)).
 - Graceful shutdown that releases runs, with timings checked against `stop_within`.
 - One `on_event` callback, delivered at least once from the database, for finished runs and

@@ -410,17 +410,17 @@ Modules: `worker/process.rs`, `worker/child.rs`, `worker/call.rs`, `child.rs`, `
 2. Every process the worker starts must be started from one dedicated thread, in a new process
    group, with a parent-death signal of SIGKILL and `oom_score_adj` 1000. It must exit at once if
    the worker died before the signal was set.
-3. A child must report ready within 60 seconds, and runs one function at a time. Messages are
-   length-framed JSON over a Unix socket; after the opening `Ready`, each carries its run id, and
-   a message for another run must be ignored. A child must not touch the engine's tables. When
+3. A child must report ready within 60 seconds, and serves one run. Messages are length-framed
+   JSON over a Unix socket. A child must not touch the engine's tables. When
    the worker can no longer read the child's messages (it exited, or sent one over 4 MiB), a child
    that has not exited within a second is killed, so the slot never waits on it.
-4. A reused child must be replaced after `recycle_child_after` runs whose function it called (a run
-   that ends while it is prepared does not count), after any call that ended
-   in a panic, crash, timeout, memory kill, stop or shutdown, and after a function that returned
-   with tasks it spawned still running (the child counts the runtime's alive tasks before and after
-   the call). A `fresh_process` job must get a new child for its run. It has no effect on a
-   command, whose program is always a new process.
+4. Every call of a function must get a child no earlier call used, and the child's process group
+   must be killed when the call ends, however it ended. Each slot keeps one spare child, started
+   when the slot starts and again when a function call ends, and takes it for its next function
+   run. A spare that did not become ready or has exited is replaced by a new child when the run
+   needs it; when that one cannot start either, the run is re-queued. A run that ends while it is
+   prepared, or that waits for its turn, leaves the spare unused for the next run. A command run
+   uses no child and leaves the spare alone. A slot's spare is killed when the slot stops.
 5. The timeout clock starts when the call starts. The timeout is the run's override when a person
    set one (`0` meaning none), else the job's `timeout`.
 6. With `max_memory`, the resident memory of the child (or the command's program) must be sampled

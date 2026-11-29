@@ -1,8 +1,8 @@
 //! The child process: where job functions run.
 //!
 //! A worker starts its own binary with `DOWNBEAT_CHILD_FD` set. The child builds the definition,
-//! says it is ready, and then calls the functions the worker asks for over the socket on that
-//! descriptor, one at a time. It never touches the engine's tables.
+//! says it is ready, and then calls the one function the worker asks for over the socket on that
+//! descriptor. The worker kills it when that run ends. It never touches the engine's tables.
 
 use crate::process_error::ProcessError;
 use std::collections::HashMap;
@@ -18,7 +18,6 @@ use tokio::net::unix::OwnedWriteHalf;
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 use tracing::Instrument;
-use uuid::Uuid;
 
 use crate::definition::Definition;
 use crate::job::{Body, JobError, KeyedInput, MAX_VALUE_BYTES, Run, RunLink, StartRequest, Started, Stop};
@@ -30,8 +29,8 @@ pub(crate) const CHILD_FD: &str = "DOWNBEAT_CHILD_FD";
 /// The environment whose schedules apply; children build the definition the same way.
 pub(crate) const ENVIRONMENT: &str = "DOWNBEAT_ENVIRONMENT";
 
-/// Answers the running functions wait for, by run and request number.
-type Pending = Arc<Mutex<HashMap<(Uuid, u64), oneshot::Sender<Result<Option<Started>, String>>>>>;
+/// Answers the running function waits for, by request number.
+type Pending = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Option<Started>, String>>>>>;
 
 /// Runs the child until the worker closes the socket.
 pub(crate) fn main(definition: fn() -> Definition, descriptor: &str) -> std::process::ExitCode {
@@ -67,23 +66,15 @@ async fn serve(definition: fn() -> Definition, descriptor: &str) -> Result<(), P
     outgoing.send(FromChild::Ready).map_err(|_| ProcessError::WorkerGone)?;
 
     let pending: Pending = Arc::default();
-    let mut current: Option<(Uuid, CancellationToken)> = None;
+    let cancelled = CancellationToken::new();
     while let Some(message) = protocol::read::<_, ToChild>(&mut reader).await.map_err(socket_error)? {
         match message {
             ToChild::Go { run, input, checkpoint } => {
-                let cancelled = CancellationToken::new();
-                current = Some((run.run_id, cancelled.clone()));
-                go(&registry, &run, input, checkpoint, cancelled, &outgoing, &pending);
+                go(&registry, &run, input, checkpoint, cancelled.clone(), &outgoing, &pending);
             }
-            ToChild::Cancel { run_id } => {
-                if let Some((current_id, token)) = &current
-                    && *current_id == run_id
-                {
-                    token.cancel();
-                }
-            }
-            ToChild::Answer { run_id, request, result } => {
-                if let Some(answer) = pending.lock().expect("pending answers").remove(&(run_id, request)) {
+            ToChild::Cancel => cancelled.cancel(),
+            ToChild::Answer { request, result } => {
+                if let Some(answer) = pending.lock().expect("pending answers").remove(&request) {
                     let _ = answer.send(result);
                 }
             }
@@ -113,13 +104,11 @@ fn go(
     // A command never comes here: the worker calls its function and starts its program itself.
     let Some(Body::Function(body)) = registry.job(&info.job).map(|job| &job.spec.body) else {
         let _ = outgoing.send(FromChild::Ended {
-            run_id,
             ending: ChildEnding::BadInput(format!("this build has no job function named {}", info.job)),
         });
         return;
     };
     let link = Arc::new(ChildLink {
-        run_id,
         outgoing: outgoing.clone(),
         pending: Arc::clone(pending),
         registry: Arc::clone(registry),
@@ -138,22 +127,13 @@ fn go(
     let future = body(run, input, Arc::clone(&registry.dependencies));
     let outgoing = outgoing.clone();
     let span = tracing::info_span!("run", run_id = %run_id, job = %info.job);
-    // Tasks alive before the run: the child's own. Whatever the function leaves behind is
-    // counted against this when it returns.
-    let before = tokio::runtime::Handle::current().metrics().num_alive_tasks();
     tokio::spawn(async move {
-        let _ = outgoing.send(FromChild::Started { run_id });
+        let _ = outgoing.send(FromChild::Started);
         let ending = match tokio::spawn(future.instrument(span)).await {
             Ok(result) => ending_of(result),
             Err(join) => ChildEnding::Panic(cap_text(panic_message(join))),
         };
-        // This wrapper task is still alive; anything more was spawned by the function and
-        // has outlived it. The worker then replaces this child, so it cannot touch the next run.
-        let left = tokio::runtime::Handle::current().metrics().num_alive_tasks().saturating_sub(before + 1);
-        if left > 0 {
-            let _ = outgoing.send(FromChild::LeftTasks { run_id, count: left });
-        }
-        let _ = outgoing.send(FromChild::Ended { run_id, ending });
+        let _ = outgoing.send(FromChild::Ended { ending });
     });
 }
 
@@ -196,7 +176,6 @@ fn panic_message(join: tokio::task::JoinError) -> String {
 
 /// A running function's way back to the worker.
 struct ChildLink {
-    run_id: Uuid,
     outgoing: mpsc::UnboundedSender<FromChild>,
     pending: Pending,
     registry: Arc<Registry>,
@@ -210,7 +189,7 @@ impl ChildLink {
     fn ask(&self, message: impl FnOnce(u64) -> FromChild) -> oneshot::Receiver<Result<Option<Started>, String>> {
         let request = self.next.fetch_add(1, Ordering::SeqCst);
         let (answer, receiver) = oneshot::channel();
-        self.pending.lock().expect("pending answers").insert((self.run_id, request), answer);
+        self.pending.lock().expect("pending answers").insert(request, answer);
         let _ = self.outgoing.send(message(request));
         receiver
     }
@@ -218,15 +197,15 @@ impl ChildLink {
 
 impl RunLink for ChildLink {
     fn progress(&self, text: String) {
-        let _ = self.outgoing.send(FromChild::Progress { run_id: self.run_id, text: cap_text(text) });
+        let _ = self.outgoing.send(FromChild::Progress { text: cap_text(text) });
     }
 
     fn checkpoint(&self, state: Value) {
-        let _ = self.outgoing.send(FromChild::Checkpoint { run_id: self.run_id, state, request: None });
+        let _ = self.outgoing.send(FromChild::Checkpoint { state, request: None });
     }
 
     fn checkpoint_now(&self, state: Value) -> Pin<Box<dyn Future<Output = crate::job::JobResult<()>> + Send + '_>> {
-        let answer = self.ask(|request| FromChild::Checkpoint { run_id: self.run_id, state, request: Some(request) });
+        let answer = self.ask(|request| FromChild::Checkpoint { state, request: Some(request) });
         Box::pin(async move {
             match answer.await {
                 Ok(Ok(_)) => Ok(()),
@@ -254,7 +233,7 @@ impl RunLink for ChildLink {
             options.input = input;
             let position = self.starts.fetch_add(1, Ordering::SeqCst);
             let start = ChildStart { job: request.job, request: options, input_hash, turn_value, position };
-            let answer = self.ask(|request| FromChild::Start { run_id: self.run_id, request, start });
+            let answer = self.ask(|request| FromChild::Start { request, start });
             match answer.await {
                 Ok(Ok(Some(started))) => Ok(started),
                 Ok(Ok(None)) => Err(JobError::msg("the worker gave no run for this start")),

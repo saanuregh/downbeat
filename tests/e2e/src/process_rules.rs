@@ -62,14 +62,6 @@ fn calm(input: &Text) -> bool {
     true
 }
 
-/// A `fresh_process` command: it writes the id of the process that names its program to the file
-/// its input names.
-#[command(fresh_process)]
-pub fn fresh_command(input: Text) -> Program<()> {
-    let _ = std::fs::write(&input.text, std::process::id().to_string());
-    Program::new("/bin/true")
-}
-
 /// A program that holds about 64 MiB, over its 32 MB limit, and then spins.
 #[command(max_memory = 32.mb(), timeout = 30.seconds())]
 pub fn hungry_program() -> Program<()> {
@@ -232,7 +224,6 @@ pub(crate) fn process_rules_jobs(pipeline: &mut Pipeline) {
     pipeline.job(names_its_program_slowly);
     pipeline.job(touchy_output);
     pipeline.job(panics_when_tested).only_if("calm", calm);
-    pipeline.job(fresh_command);
     pipeline.job(hungry_program);
     pipeline.job(leaves_a_helper);
     pipeline.job(killed_by_a_signal);

@@ -85,7 +85,7 @@ async fn pruning_a_month_of_history() {
 
 #[tokio::test]
 #[ignore = "a measurement, not a test: run it on purpose"]
-async fn throughput_and_child_start_up() {
+async fn throughput_and_one_run_start_to_end() {
     let database = Database::fresh().await;
     seed_queued(&database, "noop", 2000).await;
     let started = Instant::now();
@@ -97,25 +97,19 @@ async fn throughput_and_child_start_up() {
         .await
         .unwrap();
     assert_eq!(succeeded, 2000);
-    println!("2,000 runs on 8 slots: {elapsed:?}, {:.0} runs a second", 2000.0 / elapsed.as_secs_f64());
+    println!("2,000 runs on 8 slots, a child each: {elapsed:?}, {:.0} runs a second", 2000.0 / elapsed.as_secs_f64());
     drop(app);
 
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
     let _app = App::with(&database, &["worker", "--queues", "default=1"], "test");
-    for (label, fresh) in [("a reused child", false), ("a fresh child", true)] {
-        let mut samples = Vec::new();
-        for n in 0..20 {
-            let started = Instant::now();
-            let run = if fresh {
-                client.start(fresh_noop, Number { n }).await
-            } else {
-                client.start(noop, Number { n: 1000 + n }).await
-            };
-            finished(&database.pool, run.unwrap().run_id(), Duration::from_secs(30)).await;
-            samples.push(started.elapsed());
-        }
-        summary(&format!("one run, start to end, on {label}"), samples);
+    let mut samples = Vec::new();
+    for n in 0..20 {
+        let started = Instant::now();
+        let run = client.start(noop, Number { n: 1000 + n }).await;
+        finished(&database.pool, run.unwrap().run_id(), Duration::from_secs(30)).await;
+        samples.push(started.elapsed());
     }
+    summary("one run, start to end, on its own child", samples);
 }
 
 /// The statements run in this test database so far, when the cluster loads `pg_stat_statements`.

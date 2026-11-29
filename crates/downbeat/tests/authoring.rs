@@ -186,7 +186,7 @@ fn policies_come_from_the_attribute() {
     let policy = bhav_candles.policy();
     assert_eq!(policy.queue, "heavy");
     assert_eq!(policy.timeout, 3.hours());
-    assert!(policy.fresh_process);
+    assert_eq!(policy.max_memory, Some(8.gb()));
 }
 
 #[test]

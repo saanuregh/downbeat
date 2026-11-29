@@ -148,8 +148,6 @@ pub struct Settings {
     pub stop_within: Duration,
     /// How often schedulers and workers look for work.
     pub poll: Duration,
-    /// A reused child process is replaced after this many runs.
-    pub recycle_child_after: u32,
 }
 
 impl Default for Settings {
@@ -161,7 +159,6 @@ impl Default for Settings {
             drain: Duration::from_secs(10),
             stop_within: Duration::from_secs(30),
             poll: Duration::from_secs(1),
-            recycle_child_after: 500,
         }
     }
 }

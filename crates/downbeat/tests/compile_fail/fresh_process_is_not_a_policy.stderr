@@ -1,0 +1,5 @@
+error: `fresh_process` is not a policy; the policies are: attempts, backoff, expect_success_every, give_up_after, keep_runs_at_most, keep_runs_for, max_memory, name, one_at_a_time, one_per, preset, priority, queue, recheck_every, retry_on, serves, supports_dry_run, timeout
+ --> tests/compile_fail/fresh_process_is_not_a_policy.rs:3:7
+  |
+3 | #[job(fresh_process)]
+  |       ^^^^^^^^^^^^^

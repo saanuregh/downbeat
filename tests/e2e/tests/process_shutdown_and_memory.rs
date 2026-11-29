@@ -12,12 +12,6 @@ use sqlx::PgPool;
 use support::{App, Database, SOON, eventually, finished, finished_job, with_api_in};
 use uuid::Uuid;
 
-/// The parent of a live process, from `/proc`.
-fn parent_of(pid: u32) -> Option<u32> {
-    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    stat.rsplit_once(')')?.1.split_whitespace().nth(1)?.parse().ok()
-}
-
 /// Whether a process has exited (gone, or a zombie its parent has not reaped).
 fn exited(pid: u32) -> bool {
     std::fs::read_to_string(format!("/proc/{pid}/stat"))
@@ -39,12 +33,11 @@ async fn a_function_runs_in_a_child_of_the_worker() {
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
     let app = App::with(&database, &["worker", "--queues", "default=1"], "test");
 
-    let run = client.start(child_pid, Number { n: 1 }).await.unwrap().run_id();
+    let run = client.start(child_and_parent, ()).await.unwrap().run_id();
     let done = finished(&database.pool, run, SOON).await;
-    let pid = u32::try_from(done.output.unwrap().as_u64().unwrap()).unwrap();
-    assert_ne!(pid, app.pid(), "the function did not run in the worker");
-    // The child is kept for the next run, so it is still alive.
-    assert_eq!(parent_of(pid), Some(app.pid()), "the function ran in the worker's child");
+    let ran: Processes = serde_json::from_value(done.output.unwrap()).unwrap();
+    assert_ne!(ran.process, app.pid(), "the function did not run in the worker");
+    assert_eq!(ran.parent, app.pid(), "the function ran in the worker's child");
 }
 
 // 10.1: a link's adapter is called while the run is prepared, which happens in the worker.

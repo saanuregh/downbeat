@@ -110,7 +110,6 @@ async fn rebuild_history(run: Run, day: TradingDay) -> JobResult<()> { Ok(()) }
 | `give_up_after = 4.hours()` | A run still queued this long after it was created fails as `gave_up`. | 24 hours |
 | `one_at_a_time` | No two runs of this job execute at once, whatever their input. | Off |
 | `one_per = field` | No two runs with the same value of this input field execute at once. | Off |
-| `fresh_process` | A new child process for every run, instead of a reused one. No effect on a command. | Off |
 | `max_memory = 8.gb()` | The run is killed when its process's resident memory goes above this. | No limit |
 | `keep_runs_for = 30.days()` | How long finished runs stay in the history. For a chain, the first job's setting decides. | 30 days |
 | `keep_runs_at_most = 20` | Also keep only the newest this many chains whose first run did not fail. | No limit |
@@ -132,7 +131,7 @@ only what differs: `#[job(preset = heavy, timeout = 3.hours())]`.
 | Preset | Sets | For |
 | --- | --- | --- |
 | `frequent` | 1-minute timeout, `keep_runs_at_most = 20` | A job on a short interval |
-| `heavy` | Queue `heavy`, 2-hour timeout, `fresh_process` | A long, CPU- or memory-heavy job |
+| `heavy` | Queue `heavy`, 2-hour timeout | A long, CPU- or memory-heavy job |
 | `external` | 10-minute timeout, `attempts = 3`, `retry_on = [Error, Timeout]` | A job that calls an outside service that is sometimes slow or down |
 
 A product defines its own presets as constants of type `Policy`:
@@ -205,7 +204,7 @@ program to start, and the worker calls it in its own process, so it must be quic
 | Output | `Program<T>` declares the output type. JSON the program writes to `JOB_OUTPUT_FILE` becomes the output. An empty file is `null`, which fits `Program<()>`. `{"skip": "reason"}` ends the run as skipped. Output that is not JSON, or does not fit `T`, fails as `bad_input`. Output over 64 KiB fails as `output_too_large`. |
 | Standard streams | Standard output passes through to the worker's and is never stored. Standard error passes through too, and the last 16 KiB is stored with a failed run after the definition's `redact` hook has run over it. |
 | Stopping | At a timeout or a cancel, the program's process group gets SIGTERM, then SIGKILL after the grace period. When the program exits, anything it left running in its process group is killed. |
-| Not available | Progress, checkpoints and `run.start`. Another attempt starts the program again. `fresh_process` has no effect, because the program is always a new process. |
+| Not available | Progress, checkpoints and `run.start`. Another attempt starts the program again. |
 
 When the program's work is ported later, `#[command]` becomes `#[job]` on a function of the same
 name. Its history and its place in every pipeline carry over.
@@ -225,10 +224,12 @@ definition.provide(|| async { Ok::<_, std::convert::Infallible>(Exchange::new())
 
 - The builder is async and may fail. Its error type only needs `Display`.
 - It is called lazily, once per process, the first time a job in that process asks for the type.
-  Each child process has its own copy, so runs that execute at the same time never share a pool.
+  Every run of a function has a child process of its own, so each run builds the dependencies it
+  takes, and runs never share a pool. A dependency that is slow to build, such as a large cache,
+  costs that time on every run.
 - `check` fails when a job takes a type that the definition does not provide.
 - A worker's child inherits the worker's environment, so a builder can read credentials from it.
-- Size pools small: a child runs one function at a time, and a worker has one child per slot.
+- Size pools small: a child runs one function, and a worker has one busy child per slot.
 
 ## Testing a job
 

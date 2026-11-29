@@ -18,7 +18,7 @@ pub(crate) struct Arguments {
     pub(crate) serves: Option<syn::Path>,
 }
 
-const FLAGS: &[&str] = &["fresh_process", "one_at_a_time", "supports_dry_run"];
+const FLAGS: &[&str] = &["one_at_a_time", "supports_dry_run"];
 const VALUES: &[&str] = &[
     "name",
     "preset",
@@ -51,7 +51,6 @@ pub(crate) fn parse(attribute: TokenStream) -> syn::Result<Arguments> {
         match meta {
             Meta::Path(path) => {
                 let setting = match key.as_str() {
-                    "fresh_process" => quote!(policy.fresh_process = true;),
                     "supports_dry_run" => quote!(policy.supports_dry_run = true;),
                     "one_at_a_time" => quote!(policy.turn = ::downbeat::Turn::OneAtATime;),
                     _ => return Err(unknown(&path, &key)),

@@ -29,8 +29,6 @@ pub struct Policy {
     pub give_up_after: Duration,
     /// What a run takes turns on, beyond "the same work".
     pub turn: Turn,
-    /// A new child process for every run.
-    pub fresh_process: bool,
     /// The run is killed above this resident memory.
     pub max_memory: Option<Bytes>,
     /// How long finished runs stay in the history.
@@ -55,7 +53,6 @@ impl Policy {
         recheck_every: Duration::from_mins(1),
         give_up_after: Duration::from_hours(24),
         turn: Turn::SameWork,
-        fresh_process: false,
         max_memory: None,
         keep_runs_for: Duration::from_hours(30 * 24),
         keep_runs_at_most: None,
@@ -115,9 +112,6 @@ impl Policy {
             Turn::SameWork => {}
             Turn::OneAtATime => lines.push("one at a time".to_owned()),
             Turn::OnePer(field) => lines.push(format!("one per {field}")),
-        }
-        if self.fresh_process {
-            lines.push("fresh process".to_owned());
         }
         if let Some(Bytes(bytes)) = self.max_memory {
             lines.push(format!("max memory {} MiB", bytes >> 20));
@@ -229,9 +223,8 @@ pub mod presets {
     pub const frequent: Policy =
         Policy { timeout: Duration::from_mins(1), keep_runs_at_most: Some(20), ..Policy::DEFAULT };
 
-    /// A long, CPU- or memory-heavy job: queue `heavy`, a 2-hour timeout, a fresh process per run.
-    pub const heavy: Policy =
-        Policy { queue: "heavy", timeout: Duration::from_hours(2), fresh_process: true, ..Policy::DEFAULT };
+    /// A long, CPU- or memory-heavy job: queue `heavy` and a 2-hour timeout.
+    pub const heavy: Policy = Policy { queue: "heavy", timeout: Duration::from_hours(2), ..Policy::DEFAULT };
 
     /// A job calling an outside service that is sometimes slow or down.
     pub const external: Policy = Policy {
@@ -267,6 +260,6 @@ mod tests {
     #[test]
     fn describes_only_what_differs() {
         assert!(Policy::DEFAULT.describe().is_empty());
-        assert_eq!(presets::heavy.describe(), vec!["queue heavy", "timeout 2h", "fresh process"]);
+        assert_eq!(presets::heavy.describe(), vec!["queue heavy", "timeout 2h"]);
     }
 }
