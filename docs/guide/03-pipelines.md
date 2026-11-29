@@ -160,7 +160,7 @@ pipeline.job(sync_accounts).needs(refresh_token.done_within(18.hours()));
 | Form | For a needed job that | Met when |
 | --- | --- | --- |
 | `job.done_for(\|input\| …)` | takes an input | It has ever succeeded for exactly the input the closure returns, given this run's input. The compiler checks the types. |
-| `job.done_within(duration)` | takes no input | It has succeeded within that time. |
+| `job.done_within(duration)` | takes no input | It has succeeded within that time, outside a backfill. A backfill redoes past dates, so its runs and their linked children do not count. |
 
 If the need is not met:
 

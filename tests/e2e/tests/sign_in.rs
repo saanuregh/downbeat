@@ -248,7 +248,11 @@ async fn a_grant_limited_to_a_pipeline_shows_only_that_pipelines_jobs() {
         .unwrap();
     let mut names: Vec<&str> = jobs.as_array().unwrap().iter().map(|job| job["name"].as_str().unwrap()).collect();
     names.sort_unstable();
-    assert_eq!(names, ["dated", "files_dated", "report", "ticker"], "only the clock pipeline's jobs");
+    assert_eq!(
+        names,
+        ["dated", "files_dated", "files_report", "needs_recent_filing", "needs_recent_report", "report", "ticker"],
+        "only the clock pipeline's jobs"
+    );
     let other =
         http.get(format!("{base}/api/schedulers/test/v1/jobs/echo")).header("cookie", &asha).send().await.unwrap();
     assert_eq!(other.status(), 403);

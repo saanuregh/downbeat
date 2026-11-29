@@ -11,7 +11,10 @@ export interface SchedulerAccess {
   label: string;
   scope: Scope | null;
   reachable: boolean;
-  api_version: number;
+  /** Null when the scheduler could not be reached. */
+  api_version: number | null;
+  /** Whether this console understands the scheduler's API version. */
+  supported: boolean;
 }
 
 export interface Me {

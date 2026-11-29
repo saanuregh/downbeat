@@ -39,11 +39,16 @@ pub(crate) async fn succeeded_for(pool: &PgPool, job: &str, input_hash: &str) ->
     .await
 }
 
-/// Whether the job has succeeded within this long.
+/// Whether the job has succeeded within this long, outside a backfill: a backfill redoes a past
+/// date, so its runs say nothing about how fresh the job's work is now.
 pub(crate) async fn succeeded_within(pool: &PgPool, job: &str, within: Duration) -> sqlx::Result<bool> {
     sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM downbeat.run_history
-                         WHERE job_name = $1 AND status = 'succeeded' AND finished_at > now() - $2)",
+        "SELECT EXISTS (SELECT 1 FROM downbeat.run_history history
+                         WHERE history.job_name = $1 AND history.status = 'succeeded'
+                           AND history.finished_at > now() - $2
+                           AND NOT EXISTS (SELECT 1 FROM downbeat.chain
+                                            WHERE chain.chain_id = history.chain_id
+                                              AND chain.backfill_id IS NOT NULL))",
     )
     .bind(job)
     .bind(interval(within))

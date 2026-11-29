@@ -256,6 +256,24 @@ pub async fn dated(_run: Run, day: NaiveDate) -> JobResult<NaiveDate> {
     Ok(day)
 }
 
+/// Follows `report`, so a backfill's chain has a linked run that a need can name.
+#[job]
+pub async fn files_report(_run: Run) -> JobResult<()> {
+    Ok(())
+}
+
+/// Needs a success of `report` in the last minute, and fails without it.
+#[job]
+pub async fn needs_recent_report(_run: Run) -> JobResult<()> {
+    Ok(())
+}
+
+/// Needs a success of `files_report` in the last minute, and fails without it.
+#[job]
+pub async fn needs_recent_filing(_run: Run) -> JobResult<()> {
+    Ok(())
+}
+
 #[command]
 pub fn exits(plan: ExitPlan) -> Program<Text> {
     Program::new("/bin/sh")
@@ -463,6 +481,9 @@ fn clock(pipeline: &mut Pipeline) {
     pipeline.job(ticker).schedule(every(1.seconds()).in_environments(["schedules"]));
     pipeline.job(report).schedule(daily_at(["09:00", "17:00"]));
     pipeline.job(files_dated).after(dated);
+    pipeline.job(files_report).after(report);
+    pipeline.job(needs_recent_report).needs(report.done_within(60.seconds()).or_fail());
+    pipeline.job(needs_recent_filing).needs(files_report.done_within(60.seconds()).or_fail());
     pipeline.job(dated).schedule(
         daily_at(["06:00"])
             .on_weekdays([Weekday::Mon, Weekday::Tue, Weekday::Wed, Weekday::Thu, Weekday::Fri])

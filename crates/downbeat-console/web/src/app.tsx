@@ -253,6 +253,13 @@ function Content({
           to load.
         </p>
       )}
+      {!scheduler.supported && (
+        <p className="note note-bad" role="alert">
+          {scheduler.label} speaks control API version {scheduler.api_version},
+          which this console does not support; update the console or the
+          scheduler so their versions match.
+        </p>
+      )}
       <Screen key={JSON.stringify(resolved.params)} params={resolved.params} />
     </SchedulerProvider>
   );
@@ -292,6 +299,7 @@ function SchedulerPicker({
             {item.label}
             {item.scope ? "" : " (no access)"}
             {item.reachable ? "" : " (unreachable)"}
+            {item.supported ? "" : " (unsupported)"}
           </option>
         ))}
       </select>

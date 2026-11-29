@@ -199,7 +199,8 @@ Modules: `worker/prepare.rs`, `child.rs` (`prepare`), `store/history.rs`, `pipel
 4. A false `only_if` must end the run as `skipped` (`condition_false`), naming the condition.
 5. A `done_for` need is met when the needed job has any `succeeded` history row whose input hash
    equals the hash of the input the need's closure returns. A `done_within(d)` need is met when the
-   needed job has a `succeeded` row that finished less than `d` ago.
+   needed job has a `succeeded` row that finished less than `d` ago, in a chain that no backfill
+   started.
 6. An unmet need must: skip the run (`need_not_met`) by default; with `.or_wait()`, requeue it as
    `need_not_met` after `recheck_every`; with `.or_fail()`, fail it (`need_not_met`).
 7. `if_changed` applies only to runs started by `schedule` or `link`. It must skip the run

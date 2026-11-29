@@ -693,3 +693,14 @@ screens were not built.
 - Rejected: including `web/dist/` in the crate, which needs a Bun build before every `cargo
   publish` and puts generated files in the package; and static musl builds, which the console's
   users have not needed while it runs where the schedulers run.
+
+## 79. A backfill's runs do not meet `done_within`
+
+A backfill redoes past dates, so a success it produces says nothing about how fresh the job's work
+is now. Without this rule, backfilling last week made a job's `done_within(1.hours())` need look
+met even when today's run had never happened.
+
+- Every run in a chain that a backfill started is left out, not only the run `started_by =
+  backfill`: its linked children are `started_by = link` and redo the same past date.
+- `done_for` is unchanged. It matches an exact input, which already names the date.
+- Rejected: documenting that any success counts, which lets stale data meet a need unnoticed.

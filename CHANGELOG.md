@@ -93,7 +93,8 @@ major version ([decision 72](docs/decisions.md#72-the-public-api-can-grow-after-
   checked by the compiler.
 - Chains, with child creation in the same transaction as the parent's ending.
 - Conditions `only_if`, `needs` (`done_for`, `done_within`, `or_wait`, `or_fail`) and
-  `if_changed`.
+  `if_changed`. A backfill's runs do not meet `done_within`
+  ([decision 79](docs/decisions.md#79-a-backfills-runs-do-not-meet-done_within)).
 - The same-work rules: a request joins queued work for the same input, and the same work never
   runs twice at once.
 
@@ -158,6 +159,8 @@ major version ([decision 72](docs/decisions.md#72-the-public-api-can-grow-after-
 - Screens built with Bun and embedded in the binary.
 - A Report screen: each job's last 7, 14 or 30 days, and yesterday's failed runs.
 - `--local` mode and `keygen`.
+- The scheduler picker and a notice on every screen say when a scheduler speaks an API version
+  the console does not support.
 - Release binaries for Linux on x86_64 and aarch64, with the screens built in, on each GitHub
   release; the console is not published to crates.io
   ([decision 78](docs/decisions.md#78-the-console-ships-as-a-release-binary)).

@@ -7,11 +7,11 @@ mod support;
 use std::time::Duration;
 
 use downbeat::InAppClient;
-use downbeat_client::types::StartResponse;
+use downbeat_client::types::{BackfillRequest, StartResponse};
 use downbeat_e2e::condition_rules::*;
 use downbeat_e2e::{Number, Text, definition};
 use serde_json::json;
-use support::{App, Database, SOON, Signer, eventually, finished, with_api_at};
+use support::{App, Database, SOON, Signer, eventually, finished, with_api, with_api_at};
 use uuid::Uuid;
 
 fn unique(prefix: &str) -> String {
@@ -105,6 +105,31 @@ async fn a_done_within_need_is_met_only_by_a_success_inside_the_window() {
 
     tokio::time::sleep(Duration::from_secs(5)).await;
     assert_eq!(outcome(4).await, unmet, "the success is now older than the window");
+}
+
+#[tokio::test]
+async fn a_backfill_run_does_not_meet_a_done_within_need() {
+    let database = Database::fresh().await;
+    let (_app, client) = with_api(&database).await;
+    let day = chrono::NaiveDate::from_ymd_opt(2030, 1, 7).unwrap();
+    client.start_backfill(&BackfillRequest::new("report", day, day)).await.unwrap();
+    eventually(
+        &database.pool,
+        "SELECT EXISTS (SELECT 1 FROM downbeat.backfill WHERE state = 'done')",
+        Duration::from_secs(30),
+    )
+    .await;
+
+    for (job, needed) in [("needs_recent_report", "the backfill run"), ("needs_recent_filing", "its linked child")] {
+        let started = client.start(job, &()).send().await.unwrap();
+        let done = finished(&database.pool, started.run_id(), SOON).await;
+        assert_eq!(
+            (done.status.as_str(), done.failed_because.as_deref()),
+            ("failed", Some("need_not_met")),
+            "a backfill of an old date is not a recent success, nor is {needed}: {}",
+            done.reason
+        );
+    }
 }
 
 #[tokio::test]
