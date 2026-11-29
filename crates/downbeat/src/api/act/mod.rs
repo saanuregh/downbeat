@@ -16,7 +16,7 @@ pub(crate) use start::start;
 
 use axum::Json;
 use axum::response::{IntoResponse, Response};
-use downbeat_api::types::{Done, Preview};
+use downbeat_api::types::{Done, Preview, StartedBy};
 use downbeat_api::with_defaults;
 use serde::Deserialize;
 use uuid::Uuid;
@@ -26,7 +26,7 @@ use crate::api::auth::Caller;
 use crate::api::error::Failure;
 use crate::registry::RegisteredJob;
 use crate::store::ending::HistoryRow;
-use crate::store::runs::{self, RunRow, StartedBy};
+use crate::store::runs::{self, RunRow};
 
 #[derive(Debug, Default, Deserialize)]
 pub(crate) struct PreviewQuery {

@@ -1,6 +1,6 @@
 //! A command or function that runs past its timeout takes every process it started with it.
 
-mod support;
+use crate::support;
 
 use std::time::Duration;
 

@@ -1,6 +1,6 @@
 //! Callback delivery when the definition has no callbacks.
 
-mod support;
+use crate::support;
 
 use downbeat::InAppClient;
 use downbeat_e2e::*;

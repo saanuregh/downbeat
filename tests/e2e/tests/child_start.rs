@@ -1,7 +1,7 @@
 //! A child process must say it is ready within a minute; one that does not is given up on, and the
 //! run waits in the queue with the reason.
 
-mod support;
+use crate::support;
 
 use std::time::Duration;
 

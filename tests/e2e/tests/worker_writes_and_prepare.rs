@@ -2,7 +2,7 @@
 //! preparing is bounded and fenced, what the function-start write does, which writes a worker's
 //! ownership guards, how the backoff doubles, and the progress a heartbeat saves.
 
-mod support;
+use crate::support;
 
 use downbeat_client::types::{QueuedBecause, RunStatus, StartedBy};
 use std::time::Duration;

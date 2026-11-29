@@ -3,7 +3,7 @@
 //! retried (4.2), a wait goes back to the queue after `recheck_every` (3.5, 4.4), and a heartbeat
 //! moves the lease forward and saves a pending checkpoint (9.1).
 
-mod support;
+use crate::support;
 
 use std::time::Duration;
 

@@ -2,7 +2,7 @@
 //! program or checks its output is killed at once and not reused; product code guarded in the API
 //! process; and every process started from one dedicated thread.
 
-mod support;
+use crate::support;
 
 use std::collections::BTreeMap;
 use std::time::Duration;

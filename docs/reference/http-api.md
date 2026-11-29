@@ -86,8 +86,9 @@ does not take.
   `backing_off` (409 otherwise).
 - **Cancel a chain** is 404 for a chain with no runs, 409 when it was already cancelled.
 - **Overrides.** `change` is `off`, `times` (a `daily_at` schedule, at least one time) or `window`
-  (an `every(…).between(…)` schedule, exactly two times); `note` must not be empty. One override
-  per schedule and date: a second replaces the first.
+  (an `every(…).between(…)` schedule, exactly two times); another word is refused (422, naming
+  `change`). `note` must not be empty. One override per schedule and date: a second replaces the
+  first.
 - **Backfills.** `schedule` defaults to the job's first schedule, and must be one of its
   schedules; `from` must not be after `to`. Cancelling a backfill that is not running is 409.
 - **Audit.** `limit` defaults to 50, at most 200. Pass `next_cursor` as `cursor` (or, as older
@@ -139,8 +140,10 @@ A word from a closed set is an enum in Rust, written in JSON as the same text: `
 (`status` in `RunView`, `RunSummary`, `StartResponse` and the values of `ChainSummary.statuses`),
 `QueuedBecause`, `SkippedBecause`, `FailedBecause`, `StartedBy` (`RunView.started_by`), `CallEnded`
 (`CallView.ended`), `JobKind`
-(`JobView.kind`), `BackfillState` (`BackfillView.state`) and `ErrorCode` (`ApiError.error`). Each
-has an `Unknown` variant, which a word from a newer scheduler reads as; it is never sent.
+(`JobView.kind`), `BackfillState` (`BackfillView.state`), `CalendarSource` (`CalendarEntry.source`)
+and `ErrorCode` (`ApiError.error`). Each has an `Unknown` variant, which a word from a newer
+scheduler reads as; it is never sent. `OverrideChange` (`OverrideRequest.change`) is a request's
+word, so it has no `Unknown`: a word the scheduler does not know is refused.
 
 | Type | Fields |
 | --- | --- |

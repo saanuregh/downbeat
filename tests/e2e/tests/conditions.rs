@@ -2,7 +2,7 @@
 //! nothing tested under `ignore_conditions`, the order conditions are checked in, and `if_changed`
 //! per turn key.
 
-mod support;
+use crate::support;
 
 use std::time::Duration;
 

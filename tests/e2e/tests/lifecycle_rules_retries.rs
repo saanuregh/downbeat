@@ -2,7 +2,7 @@
 //! error, and never a panic, a bad input or an output that is too large; and "check now" on a run
 //! that is backing off.
 
-mod support;
+use crate::support;
 
 use downbeat::InAppClient;
 use downbeat_e2e::runtime_rules::*;

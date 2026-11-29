@@ -1,6 +1,6 @@
 //! How runs end: success, links and joins, conditions, retries, failures of every kind.
 
-mod support;
+use crate::support;
 
 use downbeat::InAppClient;
 use downbeat_e2e::*;

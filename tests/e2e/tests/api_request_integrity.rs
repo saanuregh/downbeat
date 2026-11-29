@@ -1,7 +1,7 @@
 //! The control API's rules: the body hash's presence, the log line for every
 //! refused request, and reading a chain with a token limited to some jobs.
 
-mod support;
+use crate::support;
 
 use std::process::{Command, Stdio};
 use std::time::Duration;

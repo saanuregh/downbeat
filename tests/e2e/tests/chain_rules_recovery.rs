@@ -2,7 +2,7 @@
 //! (9.6), which processes deliver callbacks and how many (12.1), and pruning in every role and by
 //! count (13.1, 13.2).
 
-mod support;
+use crate::support;
 
 use std::time::Duration;
 
@@ -82,8 +82,7 @@ async fn the_reaper_raises_the_fence_and_logs_a_worker_lost_call() {
     set(
         pool,
         "UPDATE downbeat.run SET state = 'running', fence = fence + 1, lease_owner = 'gone-1', starts = 1,
-                lease_expires_at = now() - interval '1 hour', claimed_at = now() - interval '1 hour',
-                function_started_at = now() - interval '1 hour'
+                lease_expires_at = now() - interval '1 hour', function_started_at = now() - interval '1 hour'
           WHERE run_id = $1",
         run,
     )

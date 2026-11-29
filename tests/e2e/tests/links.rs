@@ -1,6 +1,6 @@
 //! Links that join several parents: the child is created once, from every parent.
 
-mod support;
+use crate::support;
 
 use downbeat::InAppClient;
 use downbeat_e2e::*;

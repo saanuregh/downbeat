@@ -1,7 +1,7 @@
 //! Rules of a command's program (spec 10.6, 10.7, 10.8, 11.2): its memory limit, its process group
 //! killed when it exits, how it ends, and a "not ready" during the shutdown grace period.
 
-mod support;
+use crate::support;
 
 use std::time::Duration;
 

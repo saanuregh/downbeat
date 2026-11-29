@@ -11,6 +11,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::Utc;
+use downbeat_api::types::StartedBy;
 use sqlx::PgPool;
 use tokio_util::sync::CancellationToken;
 
@@ -22,7 +23,7 @@ use crate::registry::{RegisteredJob, Registry};
 use crate::starting::{self, StartJob, StartOptions};
 use crate::store::audit;
 use crate::store::ending::{self, Ending, Status};
-use crate::store::runs::{self, Call, FunctionStart, Held, Requeue, RunRow, StartedBy};
+use crate::store::runs::{self, Call, FunctionStart, Held, Requeue, RunRow};
 use call::CallOutcome;
 use child::ChildHandle;
 use lease::{Lease, StopReason};

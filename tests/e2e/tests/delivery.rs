@@ -1,6 +1,6 @@
 //! Callback delivery with a callback that is slow or refuses, and with rows too old to deliver.
 
-mod support;
+use crate::support;
 
 use downbeat::InAppClient;
 use downbeat_e2e::*;

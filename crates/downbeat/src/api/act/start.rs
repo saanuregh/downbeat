@@ -19,9 +19,10 @@ use crate::job::KeyedInput;
 use crate::job::Started;
 use crate::reasons;
 use crate::registry::RegisteredJob;
-use crate::starting::{self, StartError, StartJob, StartOptions};
+use crate::starting::{self, StartJob, StartOptions};
 use crate::store::history;
 use crate::store::runs;
+use crate::{DatabaseError, Error};
 
 /// `POST /jobs/{name}/runs`: start a job.
 pub(crate) async fn start(
@@ -61,7 +62,7 @@ pub(crate) async fn start(
         idempotency: key.map(|key| (format!("{}/{}", caller.name, caller.actor), key)),
     };
     let started = starting::start(&state.pool, &state.registry, request).await.map_err(|error| match error {
-        StartError::Database(error) => Failure::from(error),
+        Error::Database(DatabaseError(error)) => Failure::from(error),
         other => Failure::unprocessable(other.to_string()),
     })?;
     let (status, joined, repeated) = match started {

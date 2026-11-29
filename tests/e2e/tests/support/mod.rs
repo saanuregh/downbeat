@@ -3,6 +3,8 @@
 
 #![allow(dead_code, unreachable_pub)]
 
+pub mod console;
+
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 

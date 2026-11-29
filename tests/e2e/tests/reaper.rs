@@ -2,7 +2,7 @@
 //! no worker has, and runs whose worker was lost twice. A worker cut off from its database stops.
 //! It also deletes expired used-token records. Callbacks older than a day are dropped.
 
-mod support;
+use crate::support;
 
 use std::time::Duration;
 
@@ -206,7 +206,7 @@ async fn a_run_whose_worker_died_before_its_function_started_is_queued_again_wit
     set(
         &database,
         "UPDATE downbeat.run SET state = 'running', fence = fence + 1, lease_owner = 'gone-1',
-                lease_expires_at = now() - interval '1 hour', claimed_at = now() - interval '1 hour'
+                lease_expires_at = now() - interval '1 hour'
           WHERE run_id = $1",
         run,
     )

@@ -1,7 +1,7 @@
 //! Shifted windows, the default expiry of an `every` occurrence, and backfills (spec section 8,
 //! rules 4, 11, 19 and 20), with schedules that run only in the `rules` environment.
 
-mod support;
+use crate::support;
 
 use std::time::Duration;
 

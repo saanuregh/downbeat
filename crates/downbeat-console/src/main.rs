@@ -10,6 +10,8 @@ mod error;
 mod proxy;
 mod session;
 mod store;
+#[cfg(all(test, feature = "typescript"))]
+mod typescript;
 
 use std::net::SocketAddr;
 use std::path::PathBuf;

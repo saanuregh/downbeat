@@ -1,7 +1,7 @@
 //! A worker keeps a run's lease with a heartbeat every `heartbeat`, exactly, even when that is
 //! less than a second.
 
-mod support;
+use crate::support;
 
 use downbeat::InAppClient;
 use downbeat_e2e::runtime_rules::naps_on_the_quick_queue;

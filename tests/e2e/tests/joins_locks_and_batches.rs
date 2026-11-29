@@ -2,7 +2,7 @@
 //! "mark as succeeded" checks its output strictly (7, chain action 3), a schedule locked by
 //! another transaction is skipped (8.7), and pruning deletes at most 500 chains a statement (13.1).
 
-mod support;
+use crate::support;
 
 use std::time::Duration;
 

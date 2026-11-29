@@ -1,40 +1,10 @@
 //! Pruning works through any number of old chains in one pass, and removes the other rows that
 //! expire. Needs the throwaway Postgres cluster `mise-tasks/test-rust` starts.
 
-use downbeat::prelude::*;
+use downbeat_e2e::definition;
 use sqlx::PgPool;
 
-#[job]
-async fn echo(_run: Run) -> JobResult<()> {
-    Ok(())
-}
-
-fn echoes(pipeline: &mut Pipeline) {
-    pipeline.job(echo);
-}
-
-fn definition() -> Definition {
-    let mut definition = Definition::new();
-    definition.zone("UTC");
-    definition.pipeline("echoes", echoes);
-    definition
-}
-
-/// A database of its own for one test, in the test cluster.
-async fn fresh_database() -> PgPool {
-    let base = std::env::var("DOWNBEAT_TEST_DATABASE_URL")
-        .expect("DOWNBEAT_TEST_DATABASE_URL is not set; run the tests with mise-tasks/test-rust");
-    let admin = PgPool::connect(&base).await.expect("the test cluster is reachable");
-    let name: String = sqlx::query_scalar("SELECT 'test_' || replace(gen_random_uuid()::text, '-', '')")
-        .fetch_one(&admin)
-        .await
-        .unwrap();
-    sqlx::query(sqlx::AssertSqlSafe(format!("CREATE DATABASE {name}"))).execute(&admin).await.expect("a test database");
-    admin.close().await;
-    let url = base.replacen("/postgres", &format!("/{name}"), 1);
-    downbeat::migrate(&url).await.expect("the engine's tables are created");
-    PgPool::connect(&url).await.expect("the test database is reachable")
-}
+use crate::support::Database;
 
 async fn count(pool: &PgPool, sql: &'static str) -> i64 {
     sqlx::query_scalar(sql).fetch_one(pool).await.unwrap()
@@ -42,7 +12,7 @@ async fn count(pool: &PgPool, sql: &'static str) -> i64 {
 
 #[tokio::test]
 async fn one_pass_removes_more_old_chains_than_one_batch_holds() {
-    let pool = fresh_database().await;
+    let pool = Database::fresh().await.pool;
     // Pruning deletes 500 chains per statement; 1,201 needs three statements in the same pass.
     sqlx::query(
         "INSERT INTO downbeat.chain (chain_id, pipeline, first_job, started_at, started_by)
@@ -60,7 +30,7 @@ async fn one_pass_removes_more_old_chains_than_one_batch_holds() {
 
 #[tokio::test]
 async fn pruning_removes_expired_keys_overrides_audit_rows_pauses_and_workers() {
-    let pool = fresh_database().await;
+    let pool = Database::fresh().await.pool;
     for statement in [
         "INSERT INTO downbeat.idempotency (actor, job_name, key, run_id, created_at) VALUES
             ('local/local', 'echo', 'old', gen_random_uuid(), now() - interval '8 days'),

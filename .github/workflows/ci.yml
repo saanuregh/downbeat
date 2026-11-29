@@ -24,6 +24,9 @@ jobs:
         with:
           bun-version: 1.4.5
 
+      - name: Generate the screens' types
+        run: mise-tasks/types
+
       - name: Console screens
         working-directory: crates/downbeat-console/web
         run: |

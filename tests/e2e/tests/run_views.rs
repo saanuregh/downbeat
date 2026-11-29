@@ -2,7 +2,7 @@
 //! queued state, the running sentences, and the numbers taken from the job and its history. The
 //! list and the single-run view must agree.
 
-mod support;
+use crate::support;
 
 use downbeat_client::types::RunView;
 use support::{Database, without_worker};

@@ -2,7 +2,7 @@
 //! what the queued run had (5.2), `if_changed` looks only at the latest success (6.7), which
 //! children an ending creates (7), and no transaction is open while `on_finish` runs (12.2).
 
-mod support;
+use crate::support;
 
 use downbeat_client::types::QueuedBecause;
 use std::sync::{Arc, Mutex};

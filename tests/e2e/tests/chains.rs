@@ -1,6 +1,6 @@
 //! Chain actions on queued and failed runs, and a start that joins the same work already queued.
 
-mod support;
+use crate::support;
 
 use downbeat_client::types::{PauseRequest, StartRequest, StartResponse};
 use downbeat_client::{Client, Error, PauseKind};

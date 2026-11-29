@@ -17,7 +17,12 @@ serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
+ts-rs = { workspace = true, optional = true }
 uuid.workspace = true
+
+[features]
+# Derives ts-rs's `TS` for the console's generated `types.ts` (decision 80).
+typescript = ["dep:ts-rs"]
 
 [lints]
 workspace = true

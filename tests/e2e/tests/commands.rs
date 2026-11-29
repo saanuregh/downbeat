@@ -1,7 +1,7 @@
 //! Commands and child processes: what a program receives, how its output file is read, its
 //! standard error redacted, when a reused child is replaced, and a person's timeout override.
 
-mod support;
+use crate::support;
 
 use std::collections::HashSet;
 use std::time::Duration;

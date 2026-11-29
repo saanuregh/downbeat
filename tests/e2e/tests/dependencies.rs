@@ -1,6 +1,6 @@
 //! A dependency that cannot be built fails the call that needs it, and nothing else.
 
-mod support;
+use crate::support;
 
 use downbeat::InAppClient;
 use downbeat_e2e::*;

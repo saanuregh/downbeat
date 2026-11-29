@@ -1,16 +1,16 @@
 //! Dated overrides and backfills through the control API (spec section 8, rules 4, 16, 17 and 19),
 //! with the test app running in the `rules` environment.
 
-mod support;
+use crate::support;
 
 use std::time::Duration;
 
 use chrono::{NaiveDate, TimeDelta, Utc};
 use downbeat_client::Scope;
-use downbeat_client::types::{BackfillRequest, OverrideRequest, PageRequest};
+use downbeat_client::types::{BackfillRequest, CalendarSource, OverrideChange, OverrideRequest, PageRequest};
 use support::{Database, SOON, eventually, with_api_in};
 
-fn request(schedule: &str, date: NaiveDate, change: &str, times: &[&str]) -> OverrideRequest {
+fn request(schedule: &str, date: NaiveDate, change: OverrideChange, times: &[&str]) -> OverrideRequest {
     OverrideRequest::new([schedule], date, change, "a test").times(times.iter().copied())
 }
 
@@ -24,21 +24,21 @@ async fn a_window_override_replaces_the_window() {
     let database = Database::fresh().await;
     let (_app, client, _) = with_api_in(&database, "rules").await;
     let day = date("2030-01-31");
-    let times = |calendar: &downbeat_client::types::CalendarDay| -> Vec<(String, String)> {
+    let times = |calendar: &downbeat_client::types::CalendarDay| -> Vec<(String, CalendarSource)> {
         calendar
             .entries
             .iter()
             .filter(|entry| entry.schedule == "replaced_window")
-            .map(|entry| (entry.at.format("%H:%M").to_string(), entry.source.clone()))
+            .map(|entry| (entry.at.format("%H:%M").to_string(), entry.source))
             .collect()
     };
     let normal = client.calendar(day).await.unwrap();
-    let normal_source = |time: &str| (time.to_owned(), "normal".to_owned());
+    let normal_source = |time: &str| (time.to_owned(), CalendarSource::Normal);
     assert_eq!(times(&normal), [normal_source("09:00"), normal_source("09:30"), normal_source("10:00")]);
 
-    client.add_override(&request("replaced_window", day, "window", &["13:00", "13:40"])).await.unwrap();
+    client.add_override(&request("replaced_window", day, OverrideChange::Window, &["13:00", "13:40"])).await.unwrap();
     let replaced = client.calendar(day).await.unwrap();
-    let override_source = |time: &str| (time.to_owned(), "override".to_owned());
+    let override_source = |time: &str| (time.to_owned(), CalendarSource::Override);
     assert_eq!(times(&replaced), [override_source("13:00"), override_source("13:30")]);
 }
 
@@ -50,13 +50,13 @@ async fn an_override_is_refused_when_its_change_does_not_fit_the_schedule() {
     let admin = &client;
     let day = date("2030-01-07");
     let refused = [
-        request("never_fires", day, "times", &[]),
-        request("all_day_every", day, "times", &["10:00"]),
-        request("missed_window", day, "window", &["10:00"]),
-        request("missed_window", day, "window", &["10:00", "11:00", "12:00"]),
-        request("never_fires", day, "window", &["10:00", "11:00"]),
-        request("all_day_every", day, "window", &["10:00", "11:00"]),
-        OverrideRequest::new(["never_fires"], day, "off", " "),
+        request("never_fires", day, OverrideChange::Times, &[]),
+        request("all_day_every", day, OverrideChange::Times, &["10:00"]),
+        request("missed_window", day, OverrideChange::Window, &["10:00"]),
+        request("missed_window", day, OverrideChange::Window, &["10:00", "11:00", "12:00"]),
+        request("never_fires", day, OverrideChange::Window, &["10:00", "11:00"]),
+        request("all_day_every", day, OverrideChange::Window, &["10:00", "11:00"]),
+        OverrideRequest::new(["never_fires"], day, OverrideChange::Off, " "),
     ];
     for refused in &refused {
         assert!(admin.add_override(refused).await.is_err(), "{refused:?}");
@@ -65,8 +65,8 @@ async fn an_override_is_refused_when_its_change_does_not_fit_the_schedule() {
         sqlx::query_scalar("SELECT count(*) FROM downbeat.schedule_override").fetch_one(&database.pool).await.unwrap();
     assert_eq!(saved, 0);
 
-    admin.add_override(&request("never_fires", day, "times", &["10:00", "11:00"])).await.unwrap();
-    admin.add_override(&request("missed_window", day, "window", &["10:00", "11:00"])).await.unwrap();
+    admin.add_override(&request("never_fires", day, OverrideChange::Times, &["10:00", "11:00"])).await.unwrap();
+    admin.add_override(&request("missed_window", day, OverrideChange::Window, &["10:00", "11:00"])).await.unwrap();
 }
 
 // Rule 16.
@@ -76,8 +76,8 @@ async fn a_second_override_for_the_same_schedule_and_date_replaces_the_first() {
     let (_app, client, _) = with_api_in(&database, "rules").await;
     let admin = &client;
     let day = date("2030-01-07");
-    admin.add_override(&request("never_fires", day, "off", &[])).await.unwrap();
-    admin.add_override(&request("never_fires", day, "times", &["10:15"])).await.unwrap();
+    admin.add_override(&request("never_fires", day, OverrideChange::Off, &[])).await.unwrap();
+    admin.add_override(&request("never_fires", day, OverrideChange::Times, &["10:15"])).await.unwrap();
 
     let overrides = admin.overrides(None, &PageRequest::new()).await.unwrap().items;
     let saved: Vec<_> = overrides.iter().filter(|row| row.schedule == "never_fires").collect();
@@ -110,7 +110,10 @@ async fn saving_or_removing_an_override_works_out_the_next_time_at_once() {
     put_off().await;
 
     let tomorrow = Utc::now().date_naive() + TimeDelta::days(1);
-    let saved = client.add_override(&request("missed_window", tomorrow, "window", &["10:00", "10:30"])).await.unwrap();
+    let saved = client
+        .add_override(&request("missed_window", tomorrow, OverrideChange::Window, &["10:00", "10:30"]))
+        .await
+        .unwrap();
     let start = tomorrow.and_hms_opt(10, 0, 0).unwrap().and_utc();
     eventually(
         pool,
@@ -191,7 +194,7 @@ async fn overrides_of_unknown_schedules_do_not_crowd_out_the_list() {
     .execute(&database.pool)
     .await
     .unwrap();
-    admin.add_override(&request("never_fires", date("2030-01-07"), "off", &[])).await.unwrap();
+    admin.add_override(&request("never_fires", date("2030-01-07"), OverrideChange::Off, &[])).await.unwrap();
 
     let overrides = admin.overrides(None, &PageRequest::new()).await.unwrap().items;
     let schedules: Vec<&str> = overrides.iter().map(|row| row.schedule.as_str()).collect();
@@ -277,7 +280,8 @@ async fn backfills_and_overrides_come_a_page_at_a_time() {
 async fn an_override_for_several_schedules_answers_every_id() {
     let database = Database::fresh().await;
     let (_app, client, _) = with_api_in(&database, "rules").await;
-    let both = OverrideRequest::new(["missed_window", "never_fires"], date("2030-01-07"), "off", "two at once");
+    let both =
+        OverrideRequest::new(["missed_window", "never_fires"], date("2030-01-07"), OverrideChange::Off, "two at once");
 
     let ids = client.add_override(&both).await.unwrap();
 

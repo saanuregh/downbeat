@@ -2,7 +2,7 @@
 //! kind of request, who started a run, why a queued run waits, what a claim writes, and how a
 //! failed decision write is retried.
 
-mod support;
+use crate::support;
 
 use downbeat_client::types::QueuedBecause;
 use std::process::{Command, Stdio};

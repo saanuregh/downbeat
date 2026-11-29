@@ -1,6 +1,6 @@
 //! `downbeat call`: one signed request from a shell, its answer printed.
 
-mod support;
+use crate::support;
 
 use std::ffi::OsString;
 

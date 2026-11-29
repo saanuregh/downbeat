@@ -6,15 +6,15 @@ use std::future::{Future, IntoFuture};
 use std::pin::Pin;
 use std::sync::Arc;
 
+use downbeat_api::types::StartedBy;
 use sqlx::PgPool;
 
 use crate::Error;
 use crate::definition::Definition;
-use crate::job::{Job, Started};
+use crate::job::{Job, KeyedInput, Started};
 use crate::registry::Registry;
 use crate::starting::{self, StartJob, StartOptions};
 use crate::store::Store;
-use crate::store::runs::StartedBy;
 
 /// Starts jobs from inside the product's binary.
 #[derive(Clone)]
@@ -98,12 +98,10 @@ impl<'a> IntoFuture for InAppStart<'a> {
     fn into_future(self) -> Self::IntoFuture {
         Box::pin(async move {
             let job = self.client.registry.job(self.job).ok_or_else(|| Error::UnknownJob(self.job.to_owned()))?;
-            let ops = &job.spec.input_ops;
             let request = self.request.map_err(Error::Input)?;
             let options = StartOptions::from_request(&request);
-            let input = (ops.normalize)(request.input, true).map_err(Error::Input)?;
-            let input_hash = (ops.hash)(&input).map_err(Error::Input)?;
-            let turn_value = ops.turn_value.map(|value_of| value_of(&input)).transpose().map_err(Error::Input)?;
+            let KeyedInput { input, hash: input_hash, turn_value } =
+                job.spec.input_ops.keyed(self.job, request.input, true).map_err(Error::Input)?;
             let actor = self.actor.unwrap_or_else(|| "app".to_owned());
             let request = StartJob {
                 job: self.job.to_owned(),
@@ -115,7 +113,7 @@ impl<'a> IntoFuture for InAppStart<'a> {
                 idempotency: self.key.map(|key| (actor.clone(), key)),
                 actor: Some(actor),
             };
-            Ok(starting::start(&self.client.pool, &self.client.registry, request).await?)
+            starting::start(&self.client.pool, &self.client.registry, request).await
         })
     }
 }

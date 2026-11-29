@@ -5,7 +5,7 @@ use axum::Json;
 use axum::extract::{Extension, Query, State as Extract};
 use chrono::{DateTime, NaiveDate, Utc};
 use downbeat_api::Scope;
-use downbeat_api::types::{CalendarDay, CalendarEntry, DayOff, OverrideView, Page, ScheduleView};
+use downbeat_api::types::{CalendarDay, CalendarEntry, CalendarSource, DayOff, OverrideView, Page, ScheduleView};
 use downbeat_api::with_defaults;
 use serde::Deserialize;
 
@@ -73,16 +73,16 @@ pub(crate) async fn calendar(
         .fetch_all(&state.pool)
         .await?;
         let (source_name, note) = match &source {
-            PlanSource::Normal => ("normal", None),
-            PlanSource::Rule(rule) => ("rule", Some(format!("moved by rule {rule}"))),
-            PlanSource::Override { note } => ("override", Some(note.clone())),
+            PlanSource::Normal => (CalendarSource::Normal, None),
+            PlanSource::Rule(rule) => (CalendarSource::Rule, Some(format!("moved by rule {rule}"))),
+            PlanSource::Override { note } => (CalendarSource::Override, Some(note.clone())),
         };
         for occurrence in occurrences {
             entries.push(with_defaults!(CalendarEntry {
                 schedule: schedule.name.clone(),
                 job: schedule.job.to_owned(),
                 at: occurrence.at,
-                source: source_name.to_owned(),
+                source: source_name,
                 note: note.clone(),
                 paused,
                 run: runs.iter().find(|run| run.due_at == occurrence.at).map(views::summary),

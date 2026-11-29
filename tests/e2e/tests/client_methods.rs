@@ -1,7 +1,7 @@
 //! The client's methods that no other test reaches: reading the pause of everything, the runs
 //! list's typed filters, and the audit list paged by `cursor` as well as `before`.
 
-mod support;
+use crate::support;
 
 use downbeat_client::types::{AuditEntry, Page, PageRequest, PauseRequest, RunStatus, RunsQuery};
 use downbeat_e2e::*;

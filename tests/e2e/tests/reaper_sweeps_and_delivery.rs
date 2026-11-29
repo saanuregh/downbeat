@@ -1,6 +1,6 @@
 //! Reaper, delivery and retention rules (spec 9.5, 9.6, 12.4 and 13.2).
 
-mod support;
+use crate::support;
 
 use std::process::{Command, Stdio};
 use std::time::Duration;

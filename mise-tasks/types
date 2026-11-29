@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+#MISE description="Write the console screens' web/src/types.ts from the Rust types (decision 80)"
+# Plain bash, so CI runs it without mise. Needs cargo and bun; no database.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+cargo test -q -p downbeat-console --features typescript --bin downbeat-console write_types -- --ignored >/dev/null
+cd crates/downbeat-console/web
+bun fmt --no-script src/types.ts >/dev/null

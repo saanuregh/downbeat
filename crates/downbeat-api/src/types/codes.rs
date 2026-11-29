@@ -13,6 +13,8 @@ macro_rules! words {
     ($(#[$meta:meta])* $name:ident { $($(#[$variant_meta:meta])* $variant:ident => $text:literal,)* }) => {
         $(#[$meta])*
         #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+        // Any string in TypeScript, so the console still shows a word from a newer scheduler.
+        #[cfg_attr(feature = "typescript", derive(ts_rs::TS), ts(type = "string"))]
         #[non_exhaustive]
         pub enum $name {
             $(
@@ -80,6 +82,18 @@ words! {
         Backfill => "backfill",
         /// Another job, through `run.start`.
         Job => "job",
+    }
+}
+
+words! {
+    /// Where a calendar occurrence's times came from.
+    CalendarSource {
+        /// The schedule's own times.
+        Normal => "normal",
+        /// A day rule moved them.
+        Rule => "rule",
+        /// A dated override.
+        Override => "override",
     }
 }
 

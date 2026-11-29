@@ -1,7 +1,7 @@
 //! "The same work is done once": requests join queued work, and the same work never runs twice at
 //! once.
 
-mod support;
+use crate::support;
 
 use downbeat::{InAppClient, Started};
 use downbeat_client::types::SkippedBecause;

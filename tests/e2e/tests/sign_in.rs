@@ -1,8 +1,8 @@
 //! Signing in to the console through OpenID Connect, against a small fake identity provider that
 //! checks PKCE and signs identity tokens with Ed25519.
 
-mod fake_provider;
-mod support;
+use crate::fake_provider;
+use crate::support;
 
 use fake_provider::{BY_DOMAIN, setup, sign_in};
 use serde_json::{Value, json};

@@ -1,7 +1,7 @@
 //! Retention rules: which chains `keep_runs_at_most` counts, the check pruning makes after taking
 //! a chain's lock, and the size of one callback delivery pass.
 
-mod support;
+use crate::support;
 
 use downbeat::InAppClient;
 use downbeat_e2e::*;

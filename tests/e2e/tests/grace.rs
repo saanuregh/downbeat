@@ -2,7 +2,7 @@
 //! `kill_grace + 10 s` past an expired lease, and a call that ends by itself while being stopped is
 //! recorded as it ended.
 
-mod support;
+use crate::support;
 
 use std::time::Duration;
 

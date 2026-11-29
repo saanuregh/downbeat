@@ -16,13 +16,17 @@ mod queries;
 mod requests;
 
 pub use codes::{
-    BackfillState, CallEnded, ErrorCode, FailedBecause, JobKind, QueuedBecause, RunStatus, SkippedBecause, StartedBy,
+    BackfillState, CalendarSource, CallEnded, ErrorCode, FailedBecause, JobKind, QueuedBecause, RunStatus,
+    SkippedBecause, StartedBy,
 };
 pub use queries::{PageRequest, RunsQuery};
-pub use requests::{BackfillRequest, MarkSucceededRequest, OverrideRequest, PauseRequest, StartRequest};
+pub use requests::{
+    BackfillRequest, MarkSucceededRequest, OverrideChange, OverrideRequest, PauseRequest, StartRequest,
+};
 
 /// One page of a list, and the cursor for the next.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "typescript", derive(ts_rs::TS))]
 #[non_exhaustive]
 pub struct Page<T> {
     pub items: Vec<T>,
@@ -55,6 +59,7 @@ pub struct Version {
 
 /// One run, queued, running or finished.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "typescript", derive(ts_rs::TS))]
 #[non_exhaustive]
 pub struct RunView {
     pub run_id: Uuid,
@@ -88,7 +93,9 @@ pub struct RunView {
     pub has_checkpoint: bool,
     pub slow: bool,
     pub expected_seconds: Option<i64>,
+    #[cfg_attr(feature = "typescript", ts(type = "Json | null"))]
     pub input: Option<Value>,
+    #[cfg_attr(feature = "typescript", ts(type = "Json | null"))]
     pub output: Option<Value>,
     pub log_link: Option<String>,
     /// Set when a person, not the job, recorded the outcome.
@@ -104,6 +111,7 @@ pub struct RunView {
 
 /// What only the single-run view returns.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "typescript", derive(ts_rs::TS))]
 #[non_exhaustive]
 pub struct RunDetail {
     pub error_chain: Vec<String>,
@@ -115,6 +123,7 @@ pub struct RunDetail {
 
 /// One call of a run's function.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "typescript", derive(ts_rs::TS))]
 #[non_exhaustive]
 pub struct CallView {
     pub worker: String,
@@ -126,6 +135,7 @@ pub struct CallView {
 
 /// A job: what it is, what starts it, how it runs, and how it has been doing.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "typescript", derive(ts_rs::TS))]
 #[non_exhaustive]
 pub struct JobView {
     pub name: String,
@@ -136,9 +146,12 @@ pub struct JobView {
     pub triggers: Vec<String>,
     /// Its policies that differ from the defaults, in words.
     pub policies: Vec<String>,
+    #[cfg_attr(feature = "typescript", ts(type = "Json"))]
     pub input: Value,
+    #[cfg_attr(feature = "typescript", ts(type = "Json"))]
     pub output: Value,
     /// The input as a JSON Schema, for forms and callers in other languages.
+    #[cfg_attr(feature = "typescript", ts(type = "Json"))]
     pub input_schema: Value,
     pub supports_dry_run: bool,
     pub last_run: Option<RunSummary>,
@@ -150,6 +163,7 @@ pub struct JobView {
 
 /// A run in a few fields, for lists inside other views.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "typescript", derive(ts_rs::TS))]
 #[non_exhaustive]
 pub struct RunSummary {
     pub run_id: Uuid,
@@ -159,6 +173,7 @@ pub struct RunSummary {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "typescript", derive(ts_rs::TS))]
 #[non_exhaustive]
 pub struct PauseView {
     pub by: String,
@@ -169,6 +184,7 @@ pub struct PauseView {
 
 /// A pipeline: its jobs and links, and its recent chains.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "typescript", derive(ts_rs::TS))]
 #[non_exhaustive]
 pub struct PipelineView {
     pub name: String,
@@ -178,6 +194,7 @@ pub struct PipelineView {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "typescript", derive(ts_rs::TS))]
 #[non_exhaustive]
 pub struct PipelineNode {
     pub job: String,
@@ -188,6 +205,7 @@ pub struct PipelineNode {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "typescript", derive(ts_rs::TS))]
 #[non_exhaustive]
 pub struct ChainSummary {
     pub chain_id: Uuid,
@@ -200,6 +218,7 @@ pub struct ChainSummary {
 
 /// One chain: every job it could reach, with its run, or why it did not run.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "typescript", derive(ts_rs::TS))]
 #[non_exhaustive]
 pub struct ChainView {
     pub chain_id: Uuid,
@@ -212,6 +231,7 @@ pub struct ChainView {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "typescript", derive(ts_rs::TS))]
 #[non_exhaustive]
 pub struct ChainNode {
     pub job: String,
@@ -224,6 +244,7 @@ pub struct ChainNode {
 
 /// A schedule: its times in words, its next occurrence, its pause.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "typescript", derive(ts_rs::TS))]
 #[non_exhaustive]
 pub struct ScheduleView {
     pub name: String,
@@ -235,6 +256,7 @@ pub struct ScheduleView {
 
 /// Every occurrence of every schedule on one date.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "typescript", derive(ts_rs::TS))]
 #[non_exhaustive]
 pub struct CalendarDay {
     pub date: NaiveDate,
@@ -244,13 +266,13 @@ pub struct CalendarDay {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "typescript", derive(ts_rs::TS))]
 #[non_exhaustive]
 pub struct CalendarEntry {
     pub schedule: String,
     pub job: String,
     pub at: DateTime<Utc>,
-    /// `normal`, `rule` or `override`.
-    pub source: String,
+    pub source: CalendarSource,
     pub note: Option<String>,
     pub paused: bool,
     /// For a past occurrence: its run, if it had one.
@@ -258,6 +280,7 @@ pub struct CalendarEntry {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "typescript", derive(ts_rs::TS))]
 #[non_exhaustive]
 pub struct DayOff {
     pub schedule: String,
@@ -266,6 +289,7 @@ pub struct DayOff {
 
 /// A queue: what is waiting and why, and who serves it.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "typescript", derive(ts_rs::TS))]
 #[non_exhaustive]
 pub struct QueueView {
     pub name: String,
@@ -278,6 +302,7 @@ pub struct QueueView {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "typescript", derive(ts_rs::TS))]
 #[non_exhaustive]
 pub struct WorkerView {
     pub worker_id: String,
@@ -287,6 +312,7 @@ pub struct WorkerView {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "typescript", derive(ts_rs::TS))]
 #[non_exhaustive]
 pub struct BackfillView {
     pub backfill_id: i64,
@@ -304,6 +330,7 @@ pub struct BackfillView {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "typescript", derive(ts_rs::TS))]
 #[non_exhaustive]
 pub struct AuditEntry {
     pub audit_id: i64,
@@ -313,10 +340,12 @@ pub struct AuditEntry {
     pub job: Option<String>,
     pub run_id: Option<Uuid>,
     pub schedule: Option<String>,
+    #[cfg_attr(feature = "typescript", ts(type = "Json"))]
     pub detail: Value,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "typescript", derive(ts_rs::TS))]
 #[non_exhaustive]
 pub struct OverrideView {
     pub override_id: i64,
@@ -330,6 +359,7 @@ pub struct OverrideView {
 
 /// What a start did.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "typescript", derive(ts_rs::TS))]
 #[non_exhaustive]
 pub struct StartResponse {
     pub run_id: Uuid,
@@ -380,6 +410,7 @@ impl From<&StartResponse> for Started {
 
 /// What an action would do, from `?preview=true`. Nothing is changed.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "typescript", derive(ts_rs::TS))]
 #[non_exhaustive]
 pub struct Preview {
     /// One sentence per effect.
@@ -391,12 +422,17 @@ pub struct Preview {
 
 /// What a changing action did.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "typescript", derive(ts_rs::TS))]
 #[non_exhaustive]
 pub struct Done {
     pub message: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    // Never sent as null.
+    #[cfg_attr(feature = "typescript", ts(optional))]
     pub run_id: Option<Uuid>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    // Never sent as null.
+    #[cfg_attr(feature = "typescript", ts(optional))]
     pub id: Option<i64>,
     /// Every id an action made, when it made several: one override per schedule. `id` is the last.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -414,6 +450,7 @@ pub struct Health {
 /// `GET /report`: each job's recent days, and yesterday's failures. Days are calendar days in the
 /// definition's zone.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "typescript", derive(ts_rs::TS))]
 #[non_exhaustive]
 pub struct Report {
     pub zone: String,
@@ -427,6 +464,7 @@ pub struct Report {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "typescript", derive(ts_rs::TS))]
 #[non_exhaustive]
 pub struct JobReport {
     pub job: String,
@@ -436,6 +474,7 @@ pub struct JobReport {
 
 /// One job's runs that finished on one day. Dry runs and joined requests are not counted.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "typescript", derive(ts_rs::TS))]
 #[non_exhaustive]
 pub struct DayReport {
     pub date: NaiveDate,
@@ -454,6 +493,7 @@ pub struct DayReport {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "typescript", derive(ts_rs::TS))]
 #[non_exhaustive]
 pub struct FailedRun {
     pub run_id: Uuid,

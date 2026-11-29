@@ -26,16 +26,6 @@ pub enum Error {
     Input(String),
 }
 
-impl From<crate::starting::StartError> for Error {
-    fn from(error: crate::starting::StartError) -> Error {
-        match error {
-            crate::starting::StartError::UnknownJob(job) => Error::UnknownJob(job),
-            crate::starting::StartError::NoDryRun(job) => Error::NoDryRun(job),
-            crate::starting::StartError::Database(error) => Error::database(error),
-        }
-    }
-}
-
 impl Error {
     /// The database could not be reached, or a statement failed.
     pub(crate) fn database(error: sqlx::Error) -> Error {
@@ -47,7 +37,7 @@ impl Error {
 /// is its [`source`](std::error::Error::source), so this crate can change that library without
 /// breaking callers.
 #[derive(Debug)]
-pub struct DatabaseError(sqlx::Error);
+pub struct DatabaseError(pub(crate) sqlx::Error);
 
 impl std::fmt::Display for DatabaseError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

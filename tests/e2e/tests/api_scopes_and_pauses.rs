@@ -1,10 +1,12 @@
 //! The control API's endpoint rules: which scope each action needs, what a token limited to
 //! jobs may pause, what a pause must say, and the version header on every answer.
 
-mod support;
+use crate::support;
 
 use downbeat_api::{PrivateKey, Scope};
-use downbeat_client::types::{BackfillRequest, BackfillView, OverrideRequest, OverrideView, Page, StartResponse};
+use downbeat_client::types::{
+    BackfillRequest, BackfillView, OverrideChange, OverrideRequest, OverrideView, Page, StartResponse,
+};
 use serde_json::{Value, json};
 use support::{Database, SOON, Signer, finished, with_api_at, with_callers};
 use uuid::Uuid;
@@ -57,7 +59,7 @@ async fn an_operate_token_is_refused_resumes_override_removal_and_backfill_cance
         let _: Value = admin.post(path, &pause).await;
     }
     let day = chrono::NaiveDate::from_ymd_opt(2030, 1, 7).unwrap();
-    let off = OverrideRequest::new(["report"], day, "off", "holiday");
+    let off = OverrideRequest::new(["report"], day, OverrideChange::Off, "holiday");
     let _: Value = admin.post("/v1/overrides", &serde_json::to_value(off).unwrap()).await;
     let overrides = admin.get::<Page<OverrideView>>("/v1/overrides").await.items;
     let backfill = BackfillRequest::new("dated", day, day);

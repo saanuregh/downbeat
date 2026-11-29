@@ -1,7 +1,7 @@
 //! How a worker claims, prepares and decodes a run: urgency order, locked rows, its own jobs, one
 //! preparation per run, and an input that no longer decodes.
 
-mod support;
+use crate::support;
 
 use std::time::Duration;
 

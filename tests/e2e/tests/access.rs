@@ -1,11 +1,11 @@
 //! The control API's limits on who may ask for what: body size, a caller's highest scope, the rate limit, and jobs.
 
-mod support;
+use crate::support;
 
 use downbeat_api::{PrivateKey, Scope};
 use downbeat_client::types::{
-    ApiError, AuditEntry, BackfillRequest, BackfillView, CalendarDay, ChainView, OverrideRequest, OverrideView, Page,
-    PauseRequest, QueueView, RunView, StartRequest, StartResponse,
+    ApiError, AuditEntry, BackfillRequest, BackfillView, CalendarDay, ChainView, OverrideChange, OverrideRequest,
+    OverrideView, Page, PauseRequest, QueueView, RunView, StartRequest, StartResponse,
 };
 use downbeat_client::types::{BackfillState, ErrorCode, Started};
 use serde_json::json;
@@ -166,7 +166,7 @@ async fn a_caller_limited_to_some_jobs_sees_no_overrides_backfills_or_calendar_o
     let database = Database::fresh().await;
     let (_app, admin, billing) = operator_and_billing(&database).await;
     let day = chrono::NaiveDate::from_ymd_opt(2030, 1, 7).unwrap();
-    let off = OverrideRequest::new(["report"], day, "off", "holiday");
+    let off = OverrideRequest::new(["report"], day, OverrideChange::Off, "holiday");
     let _: serde_json::Value = admin.post("/v1/overrides", &serde_json::to_value(off).unwrap()).await;
     let backfill = BackfillRequest::new("dated", day, day);
     let _: serde_json::Value = admin.post("/v1/backfills", &serde_json::to_value(backfill).unwrap()).await;

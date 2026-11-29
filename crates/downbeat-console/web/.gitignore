@@ -1,2 +1,4 @@
 node_modules/
 dist/
+# Written by mise-tasks/types from the Rust types (decision 80).
+src/types.ts

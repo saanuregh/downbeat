@@ -1,7 +1,7 @@
 //! When a reused child is replaced (spec 10.4): after a call that ended in a panic, a crash, a
 //! timeout, a memory kill, a stop or a shutdown; and `fresh_process` has no effect on a command.
 
-mod support;
+use crate::support;
 
 use std::time::Duration;
 

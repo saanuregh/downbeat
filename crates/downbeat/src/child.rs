@@ -21,7 +21,9 @@ use tracing::Instrument;
 use uuid::Uuid;
 
 use crate::definition::Definition;
-use crate::job::{Body, JobError, MAX_PROGRAM_BYTES, MAX_VALUE_BYTES, Run, RunLink, StartRequest, Started, Stop};
+use crate::job::{
+    Body, JobError, KeyedInput, MAX_PROGRAM_BYTES, MAX_VALUE_BYTES, Run, RunLink, StartRequest, Started, Stop,
+};
 use crate::pipeline::NeedTest;
 use crate::protocol::{self, ChildEnding, ChildStart, FromChild, Prepared, RunInfo, ToChild};
 use crate::registry::Registry;
@@ -126,9 +128,7 @@ fn prepare(
         }
         _ => input.unwrap_or(Value::Null),
     };
-    let input = (job.spec.input_ops.normalize)(input, false)?;
-    let input_hash = (job.spec.input_ops.hash)(&input)?;
-    let turn_value = job.spec.input_ops.turn_value.map(|value_of| value_of(&input)).transpose()?;
+    let KeyedInput { input, hash: input_hash, turn_value } = job.spec.input_ops.keyed(&run.job, input, false)?;
     if ignore_conditions {
         return Ok(Prepared { input, input_hash, turn_value, failed_condition: None, need_hashes: Vec::new() });
     }
@@ -335,12 +335,13 @@ impl RunLink for ChildLink {
                 .registry
                 .job(&request.job)
                 .ok_or_else(|| JobError::msg(format!("there is no job named {}", request.job)))?;
-            let ops = &job.spec.input_ops;
             let mut options = request.request;
-            options.input = (ops.normalize)(std::mem::take(&mut options.input), true).map_err(JobError::msg)?;
-            let input_hash = (ops.hash)(&options.input).map_err(JobError::msg)?;
-            let turn_value =
-                ops.turn_value.map(|value_of| value_of(&options.input)).transpose().map_err(JobError::msg)?;
+            let KeyedInput { input, hash: input_hash, turn_value } = job
+                .spec
+                .input_ops
+                .keyed(&request.job, std::mem::take(&mut options.input), true)
+                .map_err(JobError::msg)?;
+            options.input = input;
             let position = self.starts.fetch_add(1, Ordering::SeqCst);
             let start = ChildStart { job: request.job, request: options, input_hash, turn_value, position };
             let answer = self.ask(|request| FromChild::Start { run_id: self.run_id, request, start });

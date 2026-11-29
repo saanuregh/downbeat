@@ -60,8 +60,7 @@ CREATE TABLE downbeat.run (
     slow_reported       boolean NOT NULL DEFAULT false,
     call_log            jsonb NOT NULL DEFAULT '[]',
     actor               text,
-    created_at          timestamptz NOT NULL DEFAULT now(),
-    claimed_at          timestamptz
+    created_at          timestamptz NOT NULL DEFAULT now()
 );
 
 -- The claim: the most urgent due run in a queue.

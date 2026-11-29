@@ -107,12 +107,15 @@ pub(crate) async fn prune(pool: &PgPool, idle: Duration) -> sqlx::Result<()> {
 
 /// A grant, as stored, with the person's email for display.
 #[derive(Debug, Clone, sqlx::FromRow, serde::Serialize)]
+#[cfg_attr(feature = "typescript", derive(ts_rs::TS))]
 #[allow(clippy::struct_field_names)] // `grant_id` is the column's name.
 pub(crate) struct Grant {
     pub(crate) grant_id: i64,
     pub(crate) to_person: Option<String>,
     pub(crate) to_group: Option<String>,
     pub(crate) scheduler: String,
+    /// Stored only as one of `Scope`'s words.
+    #[cfg_attr(feature = "typescript", ts(type = "Scope"))]
     pub(crate) scope: String,
     pub(crate) pipelines: Option<Vec<String>>,
     pub(crate) created_by: String,

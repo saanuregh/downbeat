@@ -1,6 +1,6 @@
 //! The daily report: each job's recent days, counted from the history, and yesterday's failures.
 
-mod support;
+use crate::support;
 
 use downbeat_client::types::FailedBecause;
 use downbeat_client::{Error, Scope};

@@ -2,7 +2,7 @@
 //! link's adapter, and only the children that have not run after a retry. Also that joined rows
 //! stay out of the chain view and "latest run".
 
-mod support;
+use crate::support;
 
 use std::collections::HashSet;
 

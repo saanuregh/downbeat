@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #MISE description="Run the Rust tests against a throwaway Postgres; arguments go to cargo test"
 # Plain bash, so CI runs it without mise. Arguments go to `cargo test`, for example
-# `mise run test-rust -p downbeat-e2e --test runs`.
+# `mise run test-rust -p downbeat-e2e --test e2e runs::`.
 set -euo pipefail
 # shellcheck source=mise-tasks/postgres.sh
 source "$(dirname "$0")/postgres.sh"

@@ -1,10 +1,11 @@
 //! The console's access rules: the return path after sign-in, a change the scheduler
 //! refuses at every scope tried, and who may list and remove grants.
 
-mod fake_provider;
-mod support;
+use crate::fake_provider;
+use crate::support;
+use crate::support::console::{grant, signed_in};
 
-use fake_provider::{BY_DOMAIN, Provider, setup, setup_counting, sign_in};
+use fake_provider::{BY_DOMAIN, setup, setup_counting};
 use serde_json::{Value, json};
 use support::Database;
 
@@ -32,36 +33,6 @@ async fn a_return_path_with_a_backslash_is_replaced_by_the_home_page() {
         assert_eq!(sign_in_returning_to(&base, path).await, "/", "{path:?}");
     }
     assert_eq!(sign_in_returning_to(&base, "/runs?status=failed").await, "/runs?status=failed");
-}
-
-/// Signs in this person and returns their cookie and CSRF token.
-async fn signed_in(provider: &Provider, base: &str, email: &str) -> (String, String) {
-    *provider.next_email.lock().unwrap() = email.into();
-    let cookie = sign_in(base).await.unwrap();
-    let me: Value = reqwest::Client::new()
-        .get(format!("{base}/api/me"))
-        .header("cookie", &cookie)
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    (cookie, me["csrf_token"].as_str().unwrap().to_owned())
-}
-
-/// Grants as `by` (cookie, CSRF token) and returns the grant's id.
-async fn grant(base: &str, by: &(String, String), grant: Value) -> i64 {
-    let response = reqwest::Client::new()
-        .post(format!("{base}/api/grants"))
-        .header("cookie", &by.0)
-        .header("x-csrf-token", &by.1)
-        .json(&grant)
-        .send()
-        .await
-        .unwrap();
-    assert!(response.status().is_success(), "{grant}: {}", response.status());
-    response.json::<Value>().await.unwrap()["grant_id"].as_i64().unwrap()
 }
 
 #[tokio::test]

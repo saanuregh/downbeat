@@ -1,6 +1,6 @@
 //! Schedules fire on time, and two schedulers never fire the same occurrence twice.
 
-mod support;
+use crate::support;
 
 use std::time::Duration;
 

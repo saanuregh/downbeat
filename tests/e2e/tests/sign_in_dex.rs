@@ -2,7 +2,7 @@
 //! with an in-memory store and one password user. Skipped unless `DOWNBEAT_TEST_DEX` names a Dex
 //! binary, for example `$(nix build --no-link --print-out-paths nixpkgs#dex-oidc)/bin/dex`.
 
-mod support;
+use crate::support;
 
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;

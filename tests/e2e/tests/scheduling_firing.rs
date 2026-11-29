@@ -2,7 +2,7 @@
 //! at a time against a real database, with no app running. A test moves a schedule's watermark
 //! into the past to stand for missed time, then fires once.
 
-mod support;
+use crate::support;
 
 use chrono::{DateTime, NaiveTime, TimeDelta, Utc};
 use downbeat::measure;

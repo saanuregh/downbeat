@@ -1,6 +1,6 @@
 //! The run lifecycle: preparing a run, taking its turn, and writing its decision.
 
-mod support;
+use crate::support;
 
 use downbeat::InAppClient;
 use downbeat_e2e::*;

@@ -1,7 +1,7 @@
 //! Links and chains (spec section 7): which children an ending creates, what an `.after_any` or
 //! `.after_failure` child is handed, and what marking a failed run as succeeded records.
 
-mod support;
+use crate::support;
 
 use downbeat_client::types::MarkSucceededRequest;
 use downbeat_e2e::Text;

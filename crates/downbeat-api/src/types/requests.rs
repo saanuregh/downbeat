@@ -110,8 +110,7 @@ impl MarkSucceededRequest {
 pub struct OverrideRequest {
     pub schedules: Vec<String>,
     pub date: NaiveDate,
-    /// `off`, `times` or `window`.
-    pub change: String,
+    pub change: OverrideChange,
     /// For `times`: the day's times; for `window`: its start and end. `HH:MM`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub times: Vec<String>,
@@ -119,9 +118,9 @@ pub struct OverrideRequest {
 }
 
 impl OverrideRequest {
-    /// An override of these schedules on one date: `change` is `off`, `times` or `window`. Set the
-    /// times of `times` and `window` with [`OverrideRequest::times`].
-    pub fn new<I, S>(schedules: I, date: NaiveDate, change: impl Into<String>, note: impl Into<String>) -> Self
+    /// An override of these schedules on one date. Set the times of
+    /// [`OverrideChange::Times`] and [`OverrideChange::Window`] with [`OverrideRequest::times`].
+    pub fn new<I, S>(schedules: I, date: NaiveDate, change: OverrideChange, note: impl Into<String>) -> Self
     where
         I: IntoIterator<Item = S>,
         S: Into<String>,
@@ -129,7 +128,7 @@ impl OverrideRequest {
         OverrideRequest {
             schedules: schedules.into_iter().map(Into::into).collect(),
             date,
-            change: change.into(),
+            change,
             times: Vec::new(),
             note: note.into(),
         }
@@ -144,6 +143,30 @@ impl OverrideRequest {
     {
         self.times = times.into_iter().map(Into::into).collect();
         self
+    }
+}
+
+/// What an override does to its date. A word this version does not know is refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum OverrideChange {
+    /// No occurrences that day.
+    Off,
+    /// A `daily_at` schedule fires at other times that day.
+    Times,
+    /// An `every(…).between(…)` schedule fires in another window that day.
+    Window,
+}
+
+impl OverrideChange {
+    /// The word, as the API and the database write it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            OverrideChange::Off => "off",
+            OverrideChange::Times => "times",
+            OverrideChange::Window => "window",
+        }
     }
 }
 
@@ -206,7 +229,7 @@ mod tests {
         assert_eq!(sent(&PauseRequest::new("hold").until_resumed()), json!({ "note": "hold", "until_resumed": true }));
         assert_eq!(sent(&MarkSucceededRequest::new("fixed")), json!({ "note": "fixed" }));
         assert_eq!(
-            sent(&OverrideRequest::new(["report"], date, "off", "holiday")),
+            sent(&OverrideRequest::new(["report"], date, OverrideChange::Off, "holiday")),
             json!({ "schedules": ["report"], "date": "2030-01-07", "change": "off", "note": "holiday" })
         );
         assert_eq!(

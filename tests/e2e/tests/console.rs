@@ -1,7 +1,7 @@
 //! The console in `--local` mode, in front of a scheduler: it forwards the screens' requests,
 //! signed for the stand-in person, and refuses changes without the session's CSRF token.
 
-mod support;
+use crate::support;
 
 use std::process::{Command, Stdio};
 use std::time::Duration;

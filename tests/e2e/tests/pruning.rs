@@ -1,6 +1,6 @@
 //! Pruning removes old history a whole chain at a time, and never a chain that is still in use.
 
-mod support;
+use crate::support;
 
 use downbeat::InAppClient;
 use downbeat_e2e::*;

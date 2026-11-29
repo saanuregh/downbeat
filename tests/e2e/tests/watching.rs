@@ -1,7 +1,7 @@
 //! Watching (spec 16.1–16.5): slow runs and overdue jobs are told once. The health endpoints and
 //! command are in `health.rs`.
 
-mod support;
+use crate::support;
 
 use std::time::Duration;
 

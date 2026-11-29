@@ -1,7 +1,7 @@
 //! Rule 14.17: a preview makes the same input checks as the real request, so each refuses the
 //! same input with the same 422.
 
-mod support;
+use crate::support;
 
 use serde_json::{Value, json};
 use support::{Database, SOON, Signer, finished, with_api_at};

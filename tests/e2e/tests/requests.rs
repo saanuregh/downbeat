@@ -2,7 +2,7 @@
 //! are checked strictly and for size, previews tell the truth, and "mark as succeeded" keeps the
 //! run's own choices.
 
-mod support;
+use crate::support;
 
 use downbeat_client::types::{ApiError, MarkSucceededRequest, Preview};
 use downbeat_client::{Error, PauseKind};
@@ -218,4 +218,20 @@ async fn a_request_with_a_field_it_does_not_have_is_refused_and_names_it() {
             .await
             .unwrap();
     assert_eq!(changed, 0, "a refused request changes nothing");
+}
+
+#[tokio::test]
+async fn an_override_with_a_change_it_does_not_know_is_refused_and_names_it() {
+    let database = Database::fresh().await;
+    let (_app, _client, listen) = with_api_at(&database).await;
+    let local = Signer::local(&format!("http://{listen}"));
+    let body = json!({ "schedules": ["report"], "date": "2030-01-07", "change": "holiday", "note": "n" });
+    let (status, refused) =
+        json_error(local.send("POST", "/v1/overrides", &serde_json::to_vec(&body).unwrap()).await).await;
+    assert_eq!(status, 422, "{refused:?}");
+    assert!(refused.message.contains("change"), "{}", refused.message);
+    assert!(refused.message.contains("unknown variant `holiday`"), "{}", refused.message);
+    let saved: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM downbeat.schedule_override").fetch_one(&database.pool).await.unwrap();
+    assert_eq!(saved, 0, "a refused override is not saved");
 }

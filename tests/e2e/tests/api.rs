@@ -1,13 +1,13 @@
 //! The control API, through the Rust client: every request is signed and checked, and every action
 //! does what its preview says.
 
-mod support;
+use crate::support;
 
 use downbeat_client::types::{FailedBecause, QueuedBecause, RunStatus, RunsQuery, Started};
 use std::time::Duration;
 
 use chrono::NaiveDate;
-use downbeat_client::types::{BackfillRequest, MarkSucceededRequest, OverrideRequest, PauseRequest};
+use downbeat_client::types::{BackfillRequest, MarkSucceededRequest, OverrideChange, OverrideRequest, PauseRequest};
 use downbeat_client::{Error, PauseKind, PrivateKey, Scope};
 use downbeat_e2e::*;
 use serde_json::json;
@@ -142,7 +142,7 @@ async fn an_override_turns_a_day_off_and_the_calendar_shows_it() {
     let normal = client.calendar(day).await.unwrap();
     assert_eq!(normal.entries.iter().filter(|entry| entry.schedule == "report").count(), 2);
 
-    let request = OverrideRequest::new(["report"], day, "off", "exchange holiday");
+    let request = OverrideRequest::new(["report"], day, OverrideChange::Off, "exchange holiday");
     let preview = admin.preview_override(&request).await.unwrap();
     assert_eq!(preview.effects, ["report on 2030-01-07: 0 occurrence(s) instead of 2."]);
     admin.add_override(&request).await.unwrap();

@@ -9,7 +9,10 @@ use sqlx::postgres::types::PgInterval;
 use sqlx::{FromRow, PgConnection, PgPool};
 use uuid::Uuid;
 
+use downbeat_api::types::StartedBy;
+
 use super::interval;
+use crate::job::Policy;
 
 /// An unfinished run, as stored. Its flags mirror the table's columns.
 #[derive(Debug, Clone, FromRow)]
@@ -83,32 +86,6 @@ impl Timeout {
     }
 }
 
-/// Who or what asked for a run.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum StartedBy {
-    Schedule,
-    Link,
-    Person,
-    Program,
-    Backfill,
-    /// Another job, through `run.start`.
-    Job,
-}
-
-impl StartedBy {
-    pub(crate) fn as_str(self) -> &'static str {
-        match self {
-            StartedBy::Schedule => "schedule",
-            StartedBy::Link => "link",
-            StartedBy::Person => "person",
-            StartedBy::Program => "program",
-            StartedBy::Backfill => "backfill",
-            StartedBy::Job => "job",
-        }
-    }
-}
-
 /// Where a new run belongs.
 #[derive(Debug, Clone)]
 pub(crate) enum Place {
@@ -142,6 +119,33 @@ pub(crate) struct NewRun {
     pub(crate) timeout_override: Option<Timeout>,
     pub(crate) actor: Option<String>,
     pub(crate) queued_reason: Option<String>,
+}
+
+impl NewRun {
+    /// A run of `job` with the queue and priority of its policy and every other field at its default.
+    pub(crate) fn new(job: &str, policy: &Policy, started_by: StartedBy, place: Place) -> NewRun {
+        NewRun {
+            job: job.to_owned(),
+            queue: policy.queue.to_owned(),
+            priority: policy.priority,
+            input: None,
+            input_hash: None,
+            turn_key: None,
+            joins_queued_work: false,
+            due_at: None,
+            expires_at: None,
+            not_before: None,
+            started_by,
+            schedule: None,
+            place,
+            dry_run: false,
+            ignore_conditions: false,
+            without_children: false,
+            timeout_override: None,
+            actor: None,
+            queued_reason: None,
+        }
+    }
 }
 
 /// What creating a run did.
@@ -251,7 +255,7 @@ pub(crate) async fn claim(
     sqlx::query_as(
         "UPDATE downbeat.run r
             SET state = 'running', fence = fence + 1, lease_owner = $2, lease_expires_at = now() + $3,
-                claimed_at = now(), function_started_at = NULL, queued_because = NULL
+                function_started_at = NULL, queued_because = NULL
           WHERE run_id = (
                 SELECT c.run_id FROM downbeat.run c
                  WHERE c.state = 'queued' AND c.queue = $1 AND c.run_at <= now() AND c.cancel_requested_by IS NULL

@@ -1,7 +1,7 @@
 //! Requests an endpoint refuses: actions above the token's scope, starts it cannot accept, and a mark
 //! as succeeded that does not apply.
 
-mod support;
+use crate::support;
 
 use downbeat_api::Scope;
 use downbeat_client::types::StartResponse;

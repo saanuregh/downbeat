@@ -1,6 +1,6 @@
 //! Stopping a run: a cancel asks the function first, and a shutdown during preparing counts nothing.
 
-mod support;
+use crate::support;
 
 use std::time::Duration;
 

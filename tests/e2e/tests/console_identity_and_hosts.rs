@@ -2,47 +2,15 @@
 //! pipelines list fetched as the console itself, who may see people and the audit, and the names
 //! `--local` answers to.
 
-mod fake_provider;
-mod support;
+use crate::fake_provider;
+use crate::support;
+use crate::support::console::{grant, sessions, signed_in};
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use fake_provider::{BY_DOMAIN, Provider, Spoil, setup, setup_counting, sign_in};
+use fake_provider::{BY_DOMAIN, Spoil, setup, setup_counting, sign_in};
 use serde_json::{Value, json};
 use support::{Database, with_api_at};
-
-async fn sessions(database: &Database) -> i64 {
-    sqlx::query_scalar("SELECT count(*) FROM console.session").fetch_one(&database.pool).await.unwrap()
-}
-
-/// Signs in this person and returns their cookie and CSRF token.
-async fn signed_in(provider: &Provider, base: &str, email: &str) -> (String, String) {
-    *provider.next_email.lock().unwrap() = email.into();
-    let cookie = sign_in(base).await.unwrap();
-    let me: Value = reqwest::Client::new()
-        .get(format!("{base}/api/me"))
-        .header("cookie", &cookie)
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    (cookie, me["csrf_token"].as_str().unwrap().to_owned())
-}
-
-/// Grants as `by` (cookie, CSRF token).
-async fn grant(base: &str, by: &(String, String), grant: Value) {
-    let response = reqwest::Client::new()
-        .post(format!("{base}/api/grants"))
-        .header("cookie", &by.0)
-        .header("x-csrf-token", &by.1)
-        .json(&grant)
-        .send()
-        .await
-        .unwrap();
-    assert!(response.status().is_success(), "{grant}: {}", response.status());
-}
 
 /// The claims of a request token, read without checking it.
 fn claims_of(token: &str) -> Value {

@@ -9,7 +9,7 @@ use axum::extract::{Extension, Path, Query, State as Extract};
 use axum::response::IntoResponse;
 use chrono::Utc;
 use downbeat_api::Scope;
-use downbeat_api::types::{BackfillRequest, Done, OverrideRequest};
+use downbeat_api::types::{BackfillRequest, Done, OverrideChange, OverrideRequest};
 use downbeat_api::with_defaults;
 use serde_json::json;
 use uuid::Uuid;
@@ -42,32 +42,29 @@ pub(crate) async fn add_override(
     for name in &request.schedules {
         known_schedule(&state, &caller, name)?;
         let schedule = &state.registry.schedules[name];
-        match (request.change.as_str(), &schedule.times) {
-            ("off", _) => {}
-            ("times", Times::DailyAt(_)) if !times.is_empty() => {}
-            ("window", Times::Every { window: Some(_), .. }) if times.len() == 2 => {}
-            ("times", _) => {
+        match (request.change, &schedule.times) {
+            (OverrideChange::Times, Times::DailyAt(_)) if !times.is_empty() => {}
+            (OverrideChange::Window, Times::Every { window: Some(_), .. }) if times.len() == 2 => {}
+            (OverrideChange::Times, _) => {
                 return Err(Failure::bad_request(format!(
                     "{name}: other times are for a daily_at schedule, and need at least one time"
                 )));
             }
-            ("window", _) => {
+            (OverrideChange::Window, _) => {
                 return Err(Failure::bad_request(format!(
                     "{name}: another window is for an every(…).between(…) schedule, and needs a start and an end"
                 )));
             }
-            (other, _) => {
-                return Err(Failure::bad_request(format!("'{other}' is not a change; use off, times or window")));
-            }
+            _ => {}
         }
         let overrides = plan::overrides_for(&state.pool, name).await?;
         let (before, _) =
             plan::plan_for(&state.registry, schedule, &overrides, request.date).await.map_err(Failure::bad_request)?;
         let before = schedule.occurrences_on(request.date, &before);
-        let after_plan = match request.change.as_str() {
-            "off" => crate::schedule::DayPlan::Off(request.note.clone()),
-            "window" => crate::schedule::DayPlan::Window(times[0], times[1]),
-            _ => crate::schedule::DayPlan::Times(times.clone()),
+        let after_plan = match request.change {
+            OverrideChange::Window => crate::schedule::DayPlan::Window(times[0], times[1]),
+            OverrideChange::Times => crate::schedule::DayPlan::Times(times.clone()),
+            _ => crate::schedule::DayPlan::Off(request.note.clone()),
         };
         let after = schedule.occurrences_on(request.date, &after_plan);
         let past = after.iter().filter(|occurrence| occurrence.at <= Utc::now()).count();
@@ -93,7 +90,7 @@ pub(crate) async fn add_override(
         )
         .bind(name)
         .bind(request.date)
-        .bind(&request.change)
+        .bind(request.change.as_str())
         .bind(&times)
         .bind(&request.note)
         .bind(&by)

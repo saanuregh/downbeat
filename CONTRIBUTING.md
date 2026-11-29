@@ -40,11 +40,12 @@ mise run check
 | `mise run test-web` | The screens' unit tests. |
 | `mise run test-rust [args]` | Every Rust test against a throwaway Postgres; arguments go to `cargo test`. |
 | `mise run web` | Install, type-check and build the console's screens. |
+| `mise run types` | Write the screens' `web/src/types.ts` from the Rust types ([decision 80](docs/decisions.md)). It is git-ignored; `lint`, `test-web` and `web` run it first. |
 | `mise run demo` | Run the example product and the console locally, with a throwaway database. |
 | `mise run measure` | Measure the engine's hot paths ([docs/performance.md](docs/performance.md)). |
 
 CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) does not use mise. It installs its own
-tools, runs the same steps except actionlint, and runs `mise-tasks/test-rust` directly, with the
+tools, runs the same steps except actionlint, and runs `mise-tasks/types` and `mise-tasks/test-rust` directly, with the
 Dex sign-in test always on.
 
 ## How the tests run
@@ -56,7 +57,7 @@ authentication and its port on 127.0.0.1 only, and removes it on exit. It export
 and runs `cargo test --workspace`. Arguments are passed to `cargo test`:
 
 ```sh
-mise run test-rust -p downbeat-e2e --test runs     # one end-to-end test file
+mise run test-rust -p downbeat-e2e --test e2e runs::   # one end-to-end test file (a module)
 mise run test-rust -p downbeat schedule            # unit tests whose name matches
 ```
 
@@ -66,8 +67,8 @@ mise run test-rust -p downbeat schedule            # unit tests whose name match
 | Authoring | `crates/downbeat/tests/authoring.rs` | The product-facing API compiles and behaves as the guide says. |
 | Check | `crates/downbeat/tests/check.rs`, `registry_problems.rs` | `check` names each mistake. |
 | Compile errors | `crates/downbeat/tests/macro_signatures.rs` with `compile_fail/` | `trybuild` cases: a wrong job or command signature does not compile, with a clear message. Keep only cases whose compiler output lists no engine internals. |
-| Engine steps | `crates/downbeat/tests/pruning_rules.rs` and others that use `downbeat::measure` | One engine step against the throwaway cluster, run through `mise run test-rust`. |
-| End to end | `tests/e2e/tests/` | Behaviour through real processes: a test product (`tests/e2e/src/lib.rs`) as scheduler and workers, the API through `downbeat-client`, the console. |
+| Engine steps | `tests/e2e/tests/pruning_rules.rs` and others that use `downbeat::measure` | One engine step against the throwaway cluster, run through `mise run test-rust`. |
+| End to end | `tests/e2e/tests/` | One test binary, `e2e`: `main.rs` declares each file as a module, with shared helpers in `support/`. Behaviour through real processes: a test product (`tests/e2e/src/lib.rs`) as scheduler and workers, the API through `downbeat-client`, the console. |
 | Real sign-in | `tests/e2e/tests/sign_in_dex.rs` | The console signing a person in through Dex. Needs `DOWNBEAT_TEST_DEX` naming a `dex` binary; `mise-tasks/test-rust` sets it when `dex` is on `PATH` (for example `nix shell nixpkgs#dex-oidc`). Otherwise it reports itself skipped. CI always runs it. |
 | Screens | `tests/e2e/tests/screens.rs` | Every console screen renders its data in headless Chromium with no error. Runs when `DOWNBEAT_TEST_BROWSER` names a Chromium-based browser or one is on `PATH`; CI always runs it. |
 | Docs | `tests/guide` | Every Rust sample in the README and the user guide compiles; samples written with "…" are syntax templates and are skipped. A sample may use the names in `tests/guide/src/scaffold.rs`. |

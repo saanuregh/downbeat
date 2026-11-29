@@ -2,7 +2,7 @@
 //! when its reply came, so a slow reply does not stretch the time the worker believes it holds
 //! the run.
 
-mod support;
+use crate::support;
 
 use std::time::Duration;
 

@@ -2,7 +2,7 @@
 //! a wait, a lost worker and an interruption, conditions and needs are checked in the order
 //! written, and `if_changed` leaves runs started on request alone.
 
-mod support;
+use crate::support;
 
 use std::time::Duration;
 

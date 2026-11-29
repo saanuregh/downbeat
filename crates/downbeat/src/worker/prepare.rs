@@ -1,6 +1,7 @@
 //! Preparing a run, before its function is first called: build the input in the child, store it,
 //! and check the run's conditions. A run that has begun its work is never prepared again.
 
+use downbeat_api::types::StartedBy;
 use serde_json::{Value, json};
 
 use super::call::{AtShutdown, Interrupted, wait_for};
@@ -26,8 +27,8 @@ pub(crate) async fn prepare(
     job: &RegisteredJob,
     lease: &mut Lease,
 ) -> Result<Value, Decision> {
-    let parents = match (&job.link, run.started_by.as_str()) {
-        (Some(link), "link") => Some(handed_over(context, run, link.kind).await?),
+    let parents = match (&job.link, StartedBy::from(run.started_by.as_str())) {
+        (Some(link), StartedBy::Link) => Some(handed_over(context, run, link.kind).await?),
         _ => None,
     };
     let info = run_info(run);
@@ -180,7 +181,7 @@ async fn check_conditions(
             }),
         });
     }
-    let compared = matches!(run.started_by.as_str(), "schedule" | "link");
+    let compared = matches!(StartedBy::from(run.started_by.as_str()), StartedBy::Schedule | StartedBy::Link);
     if job.if_changed && compared {
         let per_value = matches!(job.spec.policy.turn, crate::job::Turn::OnePer(_)).then_some(turn);
         if let Some((Some(last_hash), at)) =

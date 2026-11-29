@@ -704,3 +704,21 @@ met even when today's run had never happened.
   backfill`: its linked children are `started_by = link` and redo the same past date.
 - `done_for` is unchanged. It matches an exact input, which already names the date.
 - Rejected: documenting that any success counts, which lets stale data meet a need unnoticed.
+
+## 80. `types.ts` is generated with ts-rs
+
+The screens' `web/src/types.ts` was a hand copy of the API's Rust types, and it had drifted once.
+It is now written from the Rust types by `mise-tasks/types`, git-ignored, and generated before the
+screens' type-check and build, locally (`mise run lint`, `test-web`, `web`) and in CI and release.
+
+- **ts-rs**, behind a non-default `typescript` feature of `downbeat-api` and of the console, so a
+  product that uses the API crate does not build it. The derive follows serde's attributes, so a
+  field the API omits when empty is optional (`?:`) and an `Option` is `| null`.
+- **Closed sets of words are `string`.** Decision 72 lets a newer scheduler send a word this
+  console does not know; the screens must still show it, so `RunStatus` and the other word sets
+  are declared as `string`, not as unions. `Scope` is the console's own and stays a union.
+- **`i64` is `number`**, because it travels as a JSON number; times, dates and UUIDs are strings.
+- This supersedes the rule that `types.ts` mirrors `types.rs` by hand. Decision 66 still applies:
+  ts-rs is at its newest version.
+- Rejected: the hand copy, which drifts; and schemars with json-schema-to-typescript, which adds a
+  Rust dependency and a Node one, and loses the generic `Page<T>`.

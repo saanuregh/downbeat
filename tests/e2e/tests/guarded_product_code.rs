@@ -3,7 +3,7 @@
 //! `on_finish` and `on_event`, costs only that call. A child runs one function at a time and never
 //! connects to the database (spec 10.3).
 
-mod support;
+use crate::support;
 
 use std::collections::BTreeMap;
 use std::time::Duration;

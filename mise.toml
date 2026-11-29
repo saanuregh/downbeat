@@ -28,11 +28,12 @@ run = [
 
 [tasks.lint]
 description = "Clippy, the screens' type-check and oxlint, actionlint and shellcheck; warnings as errors"
+depends = ["types"]
 run = [
   "cargo clippy --workspace --all-targets -- -D warnings",
   "cd crates/downbeat-console/web && bun run check && bun run lint",
   "actionlint",
-  "shellcheck --external-sources mise-tasks/test-rust mise-tasks/demo mise-tasks/postgres.sh",
+  "shellcheck --external-sources mise-tasks/test-rust mise-tasks/demo mise-tasks/postgres.sh mise-tasks/types",
 ]
 
 [tasks.doc]
@@ -50,14 +51,16 @@ depends = ["test-web", "test-rust"]
 
 [tasks.test-web]
 description = "Run the screens' unit tests"
+depends = ["types"]
 dir = "crates/downbeat-console/web"
 run = "bun run test"
 
 [tasks.measure]
 description = "Measure the engine's hot paths (see docs/performance.md)"
-run = "mise-tasks/test-rust -p downbeat-e2e --test measure -- --ignored --nocapture --test-threads=1"
+run = "mise-tasks/test-rust -p downbeat-e2e --test e2e -- measure:: --ignored --nocapture --test-threads=1"
 
 [tasks.web]
 description = "Build the console's screens"
+depends = ["types"]
 dir = "crates/downbeat-console/web"
 run = ["bun install --frozen-lockfile", "bun check", "bun run build"]

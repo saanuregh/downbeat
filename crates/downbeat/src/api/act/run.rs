@@ -7,7 +7,7 @@ use axum::Json;
 use axum::extract::{Extension, Path, Query, State as Extract};
 use chrono::Utc;
 use downbeat_api::Scope;
-use downbeat_api::types::MarkSucceededRequest;
+use downbeat_api::types::{MarkSucceededRequest, StartedBy};
 use serde_json::json;
 use uuid::Uuid;
 
@@ -16,11 +16,12 @@ use crate::api::auth::Caller;
 use crate::api::error::Failure;
 use crate::job::KeyedInput;
 use crate::reasons;
-use crate::starting::{self, StartError, StartJob, StartOptions};
+use crate::starting::{self, StartJob, StartOptions};
 use crate::store::audit;
 use crate::store::cancel::{self, Cancelled};
 use crate::store::ending::{self, HistoryRow, lock_chain};
-use crate::store::runs::{self, NewRun, Place, StartedBy};
+use crate::store::runs::{self, NewRun, Place};
+use crate::{DatabaseError, Error};
 
 /// `POST /runs/{id}/cancel`.
 pub(crate) async fn cancel_run(
@@ -87,28 +88,25 @@ pub(crate) async fn retry(
     }
     let by = caller.audit_name();
     let policy = &found.spec.policy;
+    // A linked run that ended before it was prepared has no input of its own; as a link run
+    // again, it builds its input from what its parents handed over.
+    let run_started_by = if row.input.is_none() && StartedBy::from(row.started_by.as_str()) == StartedBy::Link {
+        StartedBy::Link
+    } else {
+        started_by(&caller)
+    };
     let run = NewRun {
-        job: row.job_name.clone(),
-        queue: policy.queue.to_owned(),
-        priority: policy.priority,
         turn_key: row.turn_key.clone(),
         input: row.input.clone(),
         input_hash: row.input_hash.clone(),
-        joins_queued_work: false,
-        due_at: None,
-        expires_at: None,
-        not_before: None,
-        // A linked run that ended before it was prepared has no input of its own; as a link run
-        // again, it builds its input from what its parents handed over.
-        started_by: if row.input.is_none() && row.started_by == "link" { StartedBy::Link } else { started_by(&caller) },
-        schedule: None,
-        place: Place::Chain { chain_id: row.chain_id, parents: row.parents.clone() },
         dry_run: row.dry_run,
-        ignore_conditions: false,
-        without_children: false,
-        timeout_override: None,
         actor: Some(by.clone()),
-        queued_reason: None,
+        ..NewRun::new(
+            &row.job_name,
+            policy,
+            run_started_by,
+            Place::Chain { chain_id: row.chain_id, parents: row.parents.clone() },
+        )
     };
     let mut transaction = state.pool.begin().await?;
     lock_chain(&mut transaction, row.chain_id).await?;
@@ -173,7 +171,7 @@ pub(crate) async fn restart(
         idempotency: None,
     };
     let result = starting::start(&state.pool, &state.registry, request).await.map_err(|error| match error {
-        StartError::Database(error) => Failure::from(error),
+        Error::Database(DatabaseError(error)) => Failure::from(error),
         other => Failure::unprocessable(other.to_string()),
     })?;
     done("Restarted from here in a new chain.", Some(result.run_id()), None)

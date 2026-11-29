@@ -17,7 +17,9 @@ use crate::session::Session;
 use crate::store::{self, Grant};
 
 #[derive(Debug, Serialize)]
+#[cfg_attr(feature = "typescript", derive(ts_rs::TS))]
 pub(crate) struct Me {
+    #[cfg_attr(feature = "typescript", ts(inline))]
     person: PersonView,
     csrf_token: String,
     local: bool,
@@ -25,17 +27,21 @@ pub(crate) struct Me {
 }
 
 #[derive(Debug, Serialize)]
+#[cfg_attr(feature = "typescript", derive(ts_rs::TS))]
 struct PersonView {
     email: String,
     name: String,
 }
 
 #[derive(Debug, Serialize)]
-struct SchedulerView {
+#[cfg_attr(feature = "typescript", derive(ts_rs::TS))]
+#[cfg_attr(feature = "typescript", ts(rename = "SchedulerAccess"))]
+pub(crate) struct SchedulerView {
     name: String,
     label: String,
     scope: Option<Scope>,
     reachable: bool,
+    /// Null when the scheduler could not be reached.
     api_version: Option<u32>,
     /// Whether this console understands the scheduler's API version.
     supported: bool,
@@ -213,6 +219,8 @@ pub(crate) async fn remove_grant(
 }
 
 #[derive(Debug, Serialize, sqlx::FromRow)]
+#[cfg_attr(feature = "typescript", derive(ts_rs::TS))]
+#[cfg_attr(feature = "typescript", ts(rename = "Person"))]
 pub(crate) struct PersonRow {
     /// With `sorted_by`, where the next page starts.
     #[serde(skip)]
@@ -255,11 +263,14 @@ pub(crate) struct AuditQuery {
 }
 
 #[derive(Debug, Serialize, sqlx::FromRow)]
+#[cfg_attr(feature = "typescript", derive(ts_rs::TS))]
+#[cfg_attr(feature = "typescript", ts(rename = "ConsoleAuditEntry"))]
 pub(crate) struct AuditRow {
     audit_id: i64,
     at: chrono::DateTime<chrono::Utc>,
     actor: String,
     action: String,
+    #[cfg_attr(feature = "typescript", ts(type = "Json"))]
     detail: Value,
 }
 
@@ -294,10 +305,13 @@ pub(crate) struct Preferences {
 /// Preferences as stored. Lenient, unlike the request type, so after a rollback the fields this
 /// console knows survive a row written by a newer one instead of resetting to defaults.
 #[derive(Debug, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "typescript", derive(ts_rs::TS))]
+#[cfg_attr(feature = "typescript", ts(rename = "Preferences"))]
 pub(crate) struct StoredPreferences {
     #[serde(default)]
     time_zone: Option<String>,
     #[serde(default)]
+    #[cfg_attr(feature = "typescript", ts(type = "Json"))]
     filters: Value,
 }
 

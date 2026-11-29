@@ -1,8 +1,9 @@
 //! The console's access rules that need a closer look: which signature algorithms it accepts,
 //! what it stores of a session id, and how often it fetches a scheduler's pipelines.
 
-mod fake_provider;
-mod support;
+use crate::fake_provider;
+use crate::support;
+use crate::support::console::sessions;
 
 use std::time::Duration;
 
@@ -12,10 +13,6 @@ use fake_provider::{BY_DOMAIN, Spoil, setup, setup_counting, setup_listing, sign
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use support::Database;
-
-async fn sessions(database: &Database) -> i64 {
-    sqlx::query_scalar("SELECT count(*) FROM console.session").fetch_one(&database.pool).await.unwrap()
-}
 
 #[tokio::test]
 async fn an_identity_token_signed_with_a_shared_secret_is_refused() {

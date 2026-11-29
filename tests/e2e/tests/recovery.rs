@@ -1,6 +1,6 @@
 //! What happens when a worker dies or is shut down in the middle of a run.
 
-mod support;
+use crate::support;
 
 use std::time::Duration;
 

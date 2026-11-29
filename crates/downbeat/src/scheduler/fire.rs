@@ -5,6 +5,7 @@
 use std::time::Duration;
 
 use chrono::{DateTime, TimeDelta, Utc};
+use downbeat_api::types::StartedBy;
 use sqlx::{Acquire, PgConnection, PgPool};
 
 use super::plan;
@@ -15,7 +16,7 @@ use crate::registry::Registry;
 use crate::schedule::{CompiledSchedule, Occurrence};
 use crate::starting::turn_key;
 use crate::store::audit;
-use crate::store::runs::{self, Created, NewRun, Place, StartedBy};
+use crate::store::runs::{self, Created, NewRun, Place};
 
 /// Missed occurrences older than this are reported as dropped; younger ones were only a tick apart.
 const REPORT_DROPPED_AFTER: TimeDelta = TimeDelta::seconds(10);
@@ -155,25 +156,19 @@ pub(crate) async fn create_run(
     let policy = &job.spec.policy;
     let expires_at = plan::expires_at(schedule, occurrence.at);
     let run = NewRun {
-        job: schedule.job.to_owned(),
-        queue: policy.queue.to_owned(),
-        priority: policy.priority,
         turn_key: Some(turn_key(schedule.job, policy, &input_hash, turn_value.as_deref())),
         input: Some(input),
         input_hash: Some(input_hash),
         joins_queued_work: true,
         due_at: Some(occurrence.at),
         expires_at,
-        not_before: None,
-        started_by: StartedBy::Schedule,
         schedule: Some(schedule.name.clone()),
-        place: Place::NewChain { pipeline: job.pipeline.clone(), backfill_id: None },
-        dry_run: false,
-        ignore_conditions: false,
-        without_children: false,
-        timeout_override: None,
-        actor: None,
-        queued_reason: None,
+        ..NewRun::new(
+            schedule.job,
+            policy,
+            StartedBy::Schedule,
+            Place::NewChain { pipeline: job.pipeline.clone(), backfill_id: None },
+        )
     };
     let created = runs::create(connection, &run).await.map_err(|error| error.to_string())?;
     if let Created::Joined { run_id, chain_id } = created {

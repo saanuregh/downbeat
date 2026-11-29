@@ -3,7 +3,7 @@
 //! found (`DOWNBEAT_TEST_BROWSER`, or `chromium`, `chromium-browser` or `google-chrome` on `PATH`);
 //! otherwise it reports itself skipped.
 
-mod support;
+use crate::support;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};

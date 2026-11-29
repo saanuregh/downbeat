@@ -1,6 +1,18 @@
 // Builds a start form from a job's input shape, and turns the form's text back into input JSON.
 // Pure, so it can be tested without a browser.
-import type { FieldShape, Json, Shape } from "./types";
+import type { Json } from "./types";
+
+/** A job's input shape, as `JobView.input` carries it (the engine's `downbeat::Shape`). */
+export interface Shape {
+  type_name: string;
+  fields?: FieldShape[];
+}
+
+export interface FieldShape {
+  name: string;
+  type_name: string;
+  compared: boolean;
+}
 
 export type FieldKind =
   "boolean" | "integer" | "number" | "date" | "datetime" | "text" | "json";

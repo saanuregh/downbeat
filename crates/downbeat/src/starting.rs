@@ -2,13 +2,15 @@
 //! `run.start`, or from code in the app. One path, so every request follows the same rules.
 
 use chrono::{DateTime, Utc};
+use downbeat_api::types::StartedBy;
 use serde_json::Value;
 use sqlx::PgPool;
 use uuid::Uuid;
 
+use crate::Error;
 use crate::job::{Policy, Started, Turn};
-use crate::registry::Registry;
-use crate::store::runs::{self, Created, NewRun, Place, StartedBy, Timeout};
+use crate::registry::{RegisteredJob, Registry};
+use crate::store::runs::{self, Created, NewRun, Place, Timeout};
 
 /// A request to start a job, with its input already checked and hashed.
 #[derive(Debug, Clone)]
@@ -96,17 +98,6 @@ impl StartOptions {
     }
 }
 
-/// Why a start request was refused.
-#[derive(Debug, thiserror::Error)]
-pub(crate) enum StartError {
-    #[error("there is no job named {0}")]
-    UnknownJob(String),
-    #[error("{0} does not support dry runs; only a job marked supports_dry_run can be asked")]
-    NoDryRun(String),
-    #[error(transparent)]
-    Database(#[from] sqlx::Error),
-}
-
 /// The key a run takes turns on (rule 2), given its job's policy.
 pub(crate) fn turn_key(job: &str, policy: &Policy, input_hash: &str, turn_value: Option<&str>) -> String {
     match policy.turn {
@@ -116,11 +107,16 @@ pub(crate) fn turn_key(job: &str, policy: &Policy, input_hash: &str, turn_value:
     }
 }
 
-pub(crate) async fn start(pool: &PgPool, registry: &Registry, request: StartJob) -> Result<Started, StartError> {
-    let job = registry.job(&request.job).ok_or_else(|| StartError::UnknownJob(request.job.clone()))?;
+/// Starts a run, or refuses with [`Error::UnknownJob`], [`Error::NoDryRun`] or [`Error::Database`].
+pub(crate) async fn start(pool: &PgPool, registry: &Registry, request: StartJob) -> Result<Started, Error> {
+    let job = registry.job(&request.job).ok_or_else(|| Error::UnknownJob(request.job.clone()))?;
     if request.options.dry_run && !job.spec.policy.supports_dry_run {
-        return Err(StartError::NoDryRun(request.job));
+        return Err(Error::NoDryRun(request.job));
     }
+    create_started(pool, job, &request).await.map_err(Error::database)
+}
+
+async fn create_started(pool: &PgPool, job: &RegisteredJob, request: &StartJob) -> sqlx::Result<Started> {
     let mut transaction = pool.begin().await?;
     // The key is claimed before the run is created. A second request with the same key waits on the
     // unique index until the first commits, then finds its run, so two retries in flight never
@@ -151,25 +147,23 @@ pub(crate) async fn start(pool: &PgPool, registry: &Registry, request: StartJob)
     let policy = &job.spec.policy;
     let options = &request.options;
     let run = NewRun {
-        job: request.job.clone(),
-        queue: policy.queue.to_owned(),
         priority: options.priority.unwrap_or(policy.priority),
         input: Some(request.input.clone()),
         input_hash: Some(request.input_hash.clone()),
         turn_key: Some(turn_key(&request.job, policy, &request.input_hash, request.turn_value.as_deref())),
         joins_queued_work: !options.deliberate(),
-        due_at: None,
-        expires_at: None,
         not_before: options.not_before,
-        started_by: request.started_by,
-        schedule: None,
-        place: Place::NewChain { pipeline: job.pipeline.clone(), backfill_id: None },
         dry_run: options.dry_run,
         ignore_conditions: options.ignore_conditions,
         without_children: options.without_children,
         timeout_override: options.timeout,
         actor: request.actor.clone(),
-        queued_reason: None,
+        ..NewRun::new(
+            &request.job,
+            policy,
+            request.started_by,
+            Place::NewChain { pipeline: job.pipeline.clone(), backfill_id: None },
+        )
     };
     let created = runs::create(&mut transaction, &run).await?;
     if let Some((actor, key)) = &request.idempotency {

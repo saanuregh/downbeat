@@ -1,7 +1,7 @@
 //! Health (spec 16.6 and 16.7): the health endpoints and the `health` command say whether the
 //! scheduler and the workers on this host can do their work.
 
-mod support;
+use crate::support;
 
 use std::process::{Command, Stdio};
 use std::time::Duration;

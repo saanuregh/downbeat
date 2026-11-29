@@ -48,6 +48,7 @@ tower-http = { version = "0.7", features = ["trace", "limit", "compression-full"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 trybuild = "1"
+ts-rs = { version = "12", features = ["chrono-impl", "uuid-impl", "no-serde-warnings"] }
 uuid = { version = "1", features = ["v4", "v7", "serde"] }
 
 [workspace.lints.rust]

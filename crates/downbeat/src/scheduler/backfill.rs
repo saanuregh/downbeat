@@ -2,6 +2,7 @@
 //! each date its own chain.
 
 use chrono::{NaiveDate, Utc};
+use downbeat_api::types::StartedBy;
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -9,7 +10,7 @@ use super::plan;
 use crate::job::KeyedInput;
 use crate::registry::Registry;
 use crate::starting::turn_key;
-use crate::store::runs::{self, Created, NewRun, Place, StartedBy};
+use crate::store::runs::{self, Created, NewRun, Place};
 
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub(crate) struct BackfillRow {
@@ -129,25 +130,18 @@ async fn start_next_date(
                 .map_err(|error| error.to_string())?;
             let expires_at = plan::expires_at(schedule, now);
             let run = NewRun {
-                job: schedule.job.to_owned(),
-                queue: policy.queue.to_owned(),
-                priority: policy.priority,
                 turn_key: Some(turn_key(schedule.job, policy, &input_hash, turn_value.as_deref())),
                 input: Some(input),
                 input_hash: Some(input_hash),
-                joins_queued_work: false,
-                due_at: None,
                 expires_at,
-                not_before: None,
-                started_by: StartedBy::Backfill,
                 schedule: Some(schedule.name.clone()),
-                place: Place::NewChain { pipeline: job.pipeline.clone(), backfill_id: Some(backfill.backfill_id) },
-                dry_run: false,
-                ignore_conditions: false,
-                without_children: false,
-                timeout_override: None,
                 actor: Some(backfill.created_by.clone()),
-                queued_reason: None,
+                ..NewRun::new(
+                    schedule.job,
+                    policy,
+                    StartedBy::Backfill,
+                    Place::NewChain { pipeline: job.pipeline.clone(), backfill_id: Some(backfill.backfill_id) },
+                )
             };
             let (Created::New { chain_id, .. } | Created::Joined { chain_id, .. }) =
                 runs::create(connection, &run).await.map_err(|error| error.to_string())?;

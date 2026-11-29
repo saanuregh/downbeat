@@ -2,11 +2,12 @@
 //! the history and creates the children that its ending starts.
 
 use chrono::{DateTime, Utc};
+use downbeat_api::types::StartedBy;
 use serde_json::Value;
 use sqlx::{FromRow, PgConnection, PgPool};
 use uuid::Uuid;
 
-use super::runs::{Call, NewRun, Place, RunRow, StartedBy, create};
+use super::runs::{Call, NewRun, Place, RunRow, create};
 use crate::pipeline::LinkKind;
 use crate::registry::Registry;
 
@@ -244,25 +245,8 @@ pub(crate) async fn create_children(
         }
         let policy = &child.spec.policy;
         let run = NewRun {
-            job: (*child_name).to_owned(),
-            queue: policy.queue.to_owned(),
-            priority: policy.priority,
-            input: None,
-            input_hash: None,
-            turn_key: None,
-            joins_queued_work: false,
-            due_at: None,
-            expires_at: None,
-            not_before: None,
-            started_by: StartedBy::Link,
-            schedule: None,
-            place: Place::Chain { chain_id: ended.chain_id, parents },
             dry_run: ended.dry_run,
-            ignore_conditions: false,
-            without_children: false,
-            timeout_override: None,
-            actor: None,
-            queued_reason: None,
+            ..NewRun::new(child_name, policy, StartedBy::Link, Place::Chain { chain_id: ended.chain_id, parents })
         };
         create(connection, &run).await?;
     }

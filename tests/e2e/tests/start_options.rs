@@ -1,7 +1,7 @@
 //! Every way of starting a job takes the same options: here a start for later, from code in the
 //! product and from a job, and a dry run, which only a job that supports one accepts.
 
-mod support;
+use crate::support;
 
 use downbeat::{Error, InAppClient};
 use downbeat_client::types::{QueuedBecause, RunStatus};

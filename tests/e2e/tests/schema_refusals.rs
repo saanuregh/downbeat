@@ -1,7 +1,7 @@
 //! `downbeat::migrate` refuses a schema with a newer breaking migration, with an error a deploy
 //! script can match on.
 
-mod support;
+use crate::support;
 
 use support::Database;
 

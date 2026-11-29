@@ -3,7 +3,7 @@
 //! takes, which `.after` children are not created, a retry's dry run, idempotency keys per actor,
 //! a preview's false conditions, and audit rows for pausing queues and schedules.
 
-mod support;
+use crate::support;
 
 use std::time::Duration;
 

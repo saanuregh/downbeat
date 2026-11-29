@@ -1,16 +1,13 @@
 //! What the console refuses at sign-in and in its own API: spoiled identity tokens, people outside
 //! the allowed domains, and people who administer nothing.
 
-mod fake_provider;
-mod support;
+use crate::fake_provider;
+use crate::support;
+use crate::support::console::sessions;
 
 use fake_provider::{BY_DOMAIN, Spoil, setup, sign_in};
 use serde_json::{Value, json};
 use support::Database;
-
-async fn sessions(database: &Database) -> i64 {
-    sqlx::query_scalar("SELECT count(*) FROM console.session").fetch_one(&database.pool).await.unwrap()
-}
 
 #[tokio::test]
 async fn an_identity_token_that_is_not_valid_starts_no_session() {

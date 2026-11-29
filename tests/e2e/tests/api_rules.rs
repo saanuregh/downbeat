@@ -1,10 +1,12 @@
 //! Rules of the control API: who a run was started by, why a queued run waits, what "check now"
 //! accepts, that a preview changes nothing, and that every real change is audited by its actor.
 
-mod support;
+use crate::support;
 
 use chrono::{NaiveDate, Utc};
-use downbeat_client::types::{BackfillRequest, MarkSucceededRequest, OverrideRequest, PauseRequest, Preview};
+use downbeat_client::types::{
+    BackfillRequest, MarkSucceededRequest, OverrideChange, OverrideRequest, PauseRequest, Preview,
+};
 use downbeat_client::types::{QueuedBecause, RunsQuery};
 use downbeat_client::{Client, Error, PauseKind, Scope};
 use downbeat_e2e::*;
@@ -197,7 +199,7 @@ async fn every_preview_changes_nothing() {
         .await
         .unwrap();
     let day = NaiveDate::from_ymd_opt(2030, 1, 7).unwrap();
-    let off = |date| OverrideRequest::new(["report"], date, "off", "holiday");
+    let off = |date| OverrideRequest::new(["report"], date, OverrideChange::Off, "holiday");
     let override_id = admin.add_override(&off(day)).await.unwrap()[0];
     let backfill = BackfillRequest::new("dated", day, day.succ_opt().unwrap());
     let backfill_id = admin.start_backfill(&backfill).await.unwrap();
@@ -328,7 +330,8 @@ async fn audits_every_change(database: &Database, client: &Client, actor: &str) 
     client.resume_everything().await.unwrap();
     audited("resume_all").await;
 
-    let request = OverrideRequest::new(["report"], NaiveDate::from_ymd_opt(2030, 1, 7).unwrap(), "off", "holiday");
+    let request =
+        OverrideRequest::new(["report"], NaiveDate::from_ymd_opt(2030, 1, 7).unwrap(), OverrideChange::Off, "holiday");
     let added = client.add_override(&request).await.unwrap();
     audited("add_override").await;
     client.remove_override(added[0]).await.unwrap();

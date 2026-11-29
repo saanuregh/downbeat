@@ -273,10 +273,11 @@ The console's tables are in schema `console` of its own database
 
 Each layer of tests, and when to use it, is listed in
 [CONTRIBUTING.md](../CONTRIBUTING.md#how-the-tests-run). In short: unit tests beside the code for
-pure calculation; `crates/downbeat/tests` for the product-facing API, `check`, compile errors
-(`trybuild` cases in `compile_fail/`) and engine steps against Postgres; and
-end-to-end tests in [`tests/e2e`](../tests/e2e) that run a test product
-([`src/lib.rs`](../tests/e2e/src/lib.rs)) as real scheduler, worker and console processes.
+pure calculation; `crates/downbeat/tests` for the product-facing API, `check` and compile errors
+(`trybuild` cases in `compile_fail/`), none of which need Postgres; and end-to-end tests in
+[`tests/e2e`](../tests/e2e) that run a test product ([`src/lib.rs`](../tests/e2e/src/lib.rs)) as
+real scheduler, worker and console processes. The end-to-end tests, and the engine steps against
+Postgres, build as one test binary, `e2e`, with one module per file.
 
 [`mise-tasks/test-rust`](../mise-tasks/test-rust) starts a throwaway Postgres in a podman
 container (through [`mise-tasks/postgres.sh`](../mise-tasks/postgres.sh)), builds every binary (the

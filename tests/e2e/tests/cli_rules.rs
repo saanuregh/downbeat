@@ -2,7 +2,7 @@
 //! definition does not list, an API with no trusted callers or open beyond this machine in
 //! `--local` mode, and a callers file that is wrong.
 
-mod support;
+use crate::support;
 
 use std::process::{Command, Stdio};
 use std::time::Duration;

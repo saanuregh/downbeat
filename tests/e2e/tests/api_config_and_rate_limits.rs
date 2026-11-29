@@ -2,7 +2,7 @@
 //! `--local` listens, a request with no token, the rate limit's refill and buckets, and which
 //! refusals are reported, and a database error is not one.
 
-mod support;
+use crate::support;
 
 use std::time::Duration;
 
