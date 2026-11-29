@@ -46,7 +46,7 @@ async fn every_screen_renders_its_data_without_an_error() {
     };
     let database = Database::fresh().await;
     let (_app, client, scheduler) = with_api_at(&database).await;
-    let console = support::local_console(&database, &scheduler).await;
+    let console = support::local_console(&scheduler).await;
     let base = &console.base;
 
     // Something to show: a chain of echo and its children.
@@ -73,7 +73,7 @@ async fn every_screen_renders_its_data_without_an_error() {
         // The test product has a queue no worker serves; the screen says so, as a warning.
         ("/s/local/queues".into(), &["Queues", "default", "No running worker serves this queue."]),
         ("/s/local/audit".into(), &["Audit", "start"]),
-        ("/access".into(), &["Access", "Grants", "People"]),
+        ("/access".into(), &["Access", "This machine", "administer", "runs with --local"]),
     ];
     for (path, expected) in screens {
         let page = rendered(&browser, format!("{base}{path}")).await;

@@ -14,7 +14,6 @@ cargo build -p market -p downbeat-console
 target=$(cargo metadata --format-version 1 --no-deps | grep -o '"target_directory":"[^"]*"' | cut -d'"' -f4)
 
 export DOWNBEAT_DATABASE_URL="$DOWNBEAT_PG_URL"
-export DOWNBEAT_CONSOLE_DATABASE_URL="$DOWNBEAT_PG_URL"
 export DOWNBEAT_ENVIRONMENT=dev
 
 "$target/debug/market" scheduler worker --queues default=4,heavy=1 --local &

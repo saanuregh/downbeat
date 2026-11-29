@@ -103,9 +103,10 @@ role that stopped with an error); `2` for a command line that does not parse.
 ## `downbeat-console`
 
 ```
-downbeat-console --config <file> [--database-url <url>]
-downbeat-console --local [--scheduler <url>] [--listen <addr>] [--database-url <url>]
+downbeat-console --config <file>
+downbeat-console --local [--scheduler <url>] [--listen <addr>]
 downbeat-console keygen <private-key-file>
+downbeat-console keygen --cookie-key
 ```
 
 | Argument | Environment | Default | Meaning |
@@ -114,10 +115,12 @@ downbeat-console keygen <private-key-file>
 | `--local` | | Off | No sign-in; one stand-in person who administers everything; the development key; a scheduler on this machine. Must listen on a loopback address. |
 | `--scheduler <url>` | | `http://127.0.0.1:7400` | With `--local`: the scheduler's address. Refused without `--local`. |
 | `--listen <address>` | | `127.0.0.1:7401` | With `--local`: where to listen. Refused without `--local`; otherwise the configuration file's `listen` applies. |
-| `--database-url <url>` | `DOWNBEAT_CONSOLE_DATABASE_URL` | Required | The console's own Postgres database. Its tables are in schema `console`. |
 
-The console runs until SIGTERM or Ctrl-C. `RUST_LOG` sets its log filter (default
-`info,sqlx=warn`).
+The console needs no database. It runs until SIGTERM or Ctrl-C. `RUST_LOG` sets its log filter
+(default `info`). Its log, on standard error, is also its audit: `sign_in` and `sign_out` at
+`info`, `sign_in_refused` (with the reason) and `refused` (a request it or the scheduler refused)
+at `warn`, each with the `actor` when known. Colours are used only when standard error is a
+terminal.
 
 ### `keygen`
 
@@ -127,7 +130,14 @@ downbeat-console keygen <private-key-file>
 
 Makes an Ed25519 key pair for a caller of a scheduler. It writes the private key to the file as
 PKCS#8 PEM, created with mode `0600`, and refuses to overwrite an existing file. It prints the
-public key (base64url) on standard output for the scheduler's callers file. It needs no database.
+public key (base64url) on standard output for the scheduler's callers file.
+
+```sh
+downbeat-console keygen --cookie-key
+```
+
+Prints a key for the console's cookies: 64 random bytes in base64, for the variable
+`cookie_key_env` names.
 
 ## `downbeat` (from `downbeat-client`)
 

@@ -1,8 +1,11 @@
-//! Signing in with OpenID Connect, and sessions.
+//! Signing in with OpenID Connect, and sessions, kept only in cookies.
 //!
-//! Sign-in is the authorization-code flow with PKCE (`S256`), `state` and `nonce` (RFC 9700). A
-//! session is a random id in a cookie scripts cannot read, sent only over HTTPS and never on
-//! requests from other sites; only its hash is stored, so it can be ended from the database.
+//! Sign-in is the authorization-code flow with PKCE (`S256`), `state` and `nonce` (RFC 9700). What
+//! the callback must check waits in the `downbeat_sign_in` cookie for ten minutes. A session is the
+//! `downbeat_session` cookie, which scripts cannot read, sent only over HTTPS and never on requests
+//! from other sites. Both are encrypted and authenticated with the console's cookie key, so a
+//! browser can neither read nor change them, and the console stores nothing: a session ends when
+//! its times run out or the browser drops it.
 
 use std::sync::Arc;
 
@@ -13,26 +16,66 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Redirect, Response};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use cookie::{Cookie, CookieJar, Key, SameSite};
 use openidconnect::core::{CoreAuthenticationFlow, CoreClient, CoreJwsSigningAlgorithm, CoreProviderMetadata};
 use openidconnect::{
     AuthorizationCode, ClientId, ClientSecret, CsrfToken, IssuerUrl, Nonce, PkceCodeChallenge, PkceCodeVerifier,
     RedirectUrl, Scope, TokenResponse,
 };
-use serde::Deserialize;
-use serde_json::json;
-use sha2::{Digest, Sha256};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 
 use crate::State;
+use crate::access::granted_groups;
 use crate::error::Failure;
-use crate::store::{self, Person};
 
-const COOKIE: &str = "downbeat_session";
+const SESSION: &str = "downbeat_session";
+const SIGN_IN: &str = "downbeat_sign_in";
+/// The sign-in cookie is sent back by the identity provider's redirect, a request from another
+/// site, which a `SameSite=Strict` cookie would miss; it is only sent to `/auth`.
+const SIGN_IN_PATH: &str = "/auth";
+/// How long a sign-in may take, in seconds.
+const SIGN_IN_LIFETIME: i64 = 600;
+/// How old, in seconds, a session's `last_used_at` may get before a request sends the cookie again.
+const RENEW_AFTER: i64 = 60;
+
+/// Who is signed in.
+#[derive(Debug, Clone)]
+pub(crate) struct Person {
+    pub(crate) email: String,
+    pub(crate) name: String,
+    /// The provider's groups at sign-in that some grant names.
+    pub(crate) groups: Vec<String>,
+}
 
 /// The signed-in person and their session's CSRF token, put on every API request.
 #[derive(Debug, Clone)]
 pub(crate) struct Session {
     pub(crate) person: Person,
     pub(crate) csrf_token: String,
+}
+
+/// What the session cookie holds. Times are Unix seconds.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SessionCookie {
+    email: String,
+    name: String,
+    groups: Vec<String>,
+    csrf_token: String,
+    issued_at: i64,
+    last_used_at: i64,
+}
+
+/// What the sign-in cookie holds until the callback.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SignInCookie {
+    state: String,
+    pkce_verifier: String,
+    nonce: String,
+    return_to: String,
+    created_at: i64,
 }
 
 /// The identity provider, discovered at start.
@@ -86,8 +129,72 @@ fn random_token() -> String {
     URL_SAFE_NO_PAD.encode(bytes)
 }
 
-fn hash(text: &str) -> String {
-    URL_SAFE_NO_PAD.encode(Sha256::digest(text.as_bytes()))
+fn now() -> i64 {
+    chrono::Utc::now().timestamp()
+}
+
+/// The cookie `name` from the request, opened with the key; `None` when it is missing, changed,
+/// sealed with another key or as another cookie, or not what this console writes.
+fn opened<T: DeserializeOwned>(key: &Key, headers: &HeaderMap, name: &str) -> Option<T> {
+    let mut jar = CookieJar::new();
+    for value in headers.get_all(header::COOKIE).iter().filter_map(|value| value.to_str().ok()) {
+        for cookie in Cookie::split_parse(value.to_owned()).flatten() {
+            jar.add_original(cookie);
+        }
+    }
+    let cookie = jar.private(key).get(name)?;
+    serde_json::from_str(cookie.value()).ok()
+}
+
+/// A `Set-Cookie` value: `value` as JSON, encrypted with the key under the cookie's name.
+fn sealed(
+    key: &Key,
+    name: &'static str,
+    path: &'static str,
+    same_site: SameSite,
+    max_age: i64,
+    value: &impl Serialize,
+) -> HeaderValue {
+    let json = serde_json::to_string(value).expect("a cookie's fields serialise");
+    let mut jar = CookieJar::new();
+    jar.private_mut(key).add(
+        attributes(Cookie::build((name, json)), path, same_site).max_age(cookie::time::Duration::seconds(max_age)),
+    );
+    let cookie = jar.get(name).expect("the cookie just added");
+    HeaderValue::from_str(&cookie.to_string()).expect("a valid cookie")
+}
+
+/// A `Set-Cookie` value that removes the cookie.
+fn removal(name: &'static str, path: &'static str, same_site: SameSite) -> HeaderValue {
+    let cookie = attributes(Cookie::build((name, "")), path, same_site).removal().build();
+    HeaderValue::from_str(&cookie.to_string()).expect("a valid cookie")
+}
+
+fn attributes(
+    cookie: cookie::CookieBuilder<'static>,
+    path: &'static str,
+    same_site: SameSite,
+) -> cookie::CookieBuilder<'static> {
+    cookie.path(path).http_only(true).secure(true).same_site(same_site)
+}
+
+fn session_cookie(state: &State, session: &SessionCookie) -> HeaderValue {
+    let absolute = seconds(state.config.session_absolute);
+    let max_age = absolute.saturating_sub(now().saturating_sub(session.issued_at));
+    sealed(&state.cookie_key, SESSION, "/", SameSite::Strict, max_age, session)
+}
+
+fn seconds(duration: std::time::Duration) -> i64 {
+    i64::try_from(duration.as_secs()).unwrap_or(i64::MAX)
+}
+
+/// A refused sign-in, in the log; `actor` is the email, when the identity token gave a valid one.
+fn refused(actor: Option<&str>, reason: &str) {
+    if let Some(actor) = actor {
+        tracing::warn!(actor, action = "sign_in_refused", reason, "a sign-in was refused");
+    } else {
+        tracing::warn!(action = "sign_in_refused", reason, "a sign-in was refused");
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -118,14 +225,17 @@ pub(crate) async fn login(
         .add_scope(Scope::new("profile".to_owned()))
         .set_pkce_challenge(challenge)
         .url();
-    sqlx::query("INSERT INTO console.sign_in (state, pkce_verifier, nonce, return_to) VALUES ($1, $2, $3, $4)")
-        .bind(csrf.secret())
-        .bind(verifier.secret())
-        .bind(nonce.secret())
-        .bind(&return_to)
-        .execute(&state.pool)
-        .await?;
-    Ok(Redirect::to(url.as_str()).into_response())
+    let pending = SignInCookie {
+        state: csrf.secret().clone(),
+        pkce_verifier: verifier.secret().clone(),
+        nonce: nonce.secret().clone(),
+        return_to,
+        created_at: now(),
+    };
+    let mut response = Redirect::to(url.as_str()).into_response();
+    let cookie = sealed(&state.cookie_key, SIGN_IN, SIGN_IN_PATH, SameSite::Lax, SIGN_IN_LIFETIME, &pending);
+    response.headers_mut().insert(header::SET_COOKIE, cookie);
+    Ok(response)
 }
 
 /// Only paths on this console, so the return address cannot send the browser elsewhere.
@@ -150,19 +260,26 @@ pub(crate) struct CallbackQuery {
     state: String,
 }
 
-/// `GET /auth/callback`: checks the provider's answer and starts a session.
+/// `GET /auth/callback`: checks the provider's answer and starts a session. The sign-in cookie is
+/// cleared whatever the answer, so a callback cannot be used twice from the same browser.
 pub(crate) async fn callback(
     Extract(state): Extract<State>,
     Query(query): Query<CallbackQuery>,
-) -> Result<Response, Failure> {
+    headers: HeaderMap,
+) -> Response {
+    let mut response = sign_in(&state, query, &headers).await.unwrap_or_else(IntoResponse::into_response);
+    response.headers_mut().append(header::SET_COOKIE, removal(SIGN_IN, SIGN_IN_PATH, SameSite::Lax));
+    response
+}
+
+async fn sign_in(state: &State, query: CallbackQuery, headers: &HeaderMap) -> Result<Response, Failure> {
     let provider = state.provider.as_ref().ok_or_else(|| Failure::not_found("sign-in is not configured"))?;
-    let pending: Option<(String, String, String)> =
-        sqlx::query_as("DELETE FROM console.sign_in WHERE state = $1 AND created_at > now() - interval '10 minutes' RETURNING pkce_verifier, nonce, return_to")
-            .bind(&query.state)
-            .fetch_optional(&state.pool)
-            .await?;
-    let (verifier, nonce, return_to) =
-        pending.ok_or_else(|| Failure::unauthorized("this sign-in has expired or was not started here; try again"))?;
+    let Some(pending) = opened::<SignInCookie>(&state.cookie_key, headers, SIGN_IN)
+        .filter(|pending| pending.state == query.state && now() - pending.created_at <= SIGN_IN_LIFETIME)
+    else {
+        refused(None, "the sign-in cookie is missing, expired or for another sign-in");
+        return Err(Failure::unauthorized("this sign-in has expired or was not started here; try again"));
+    };
     let redirect = RedirectUrl::new(format!("{}/auth/callback", state.config.public_url))
         .map_err(|error| Failure::internal(error.to_string()))?;
     let client = CoreClient::from_provider_metadata(
@@ -174,25 +291,31 @@ pub(crate) async fn callback(
     let tokens = client
         .exchange_code(AuthorizationCode::new(query.code))
         .map_err(|error| Failure::internal(error.to_string()))?
-        .set_pkce_verifier(PkceCodeVerifier::new(verifier))
+        .set_pkce_verifier(PkceCodeVerifier::new(pending.pkce_verifier))
         .request_async(&provider.http)
         .await
-        .map_err(|error| Failure::unauthorized(format!("the identity provider refused the sign-in: {error}")))?;
-    let id_token =
-        tokens.id_token().ok_or_else(|| Failure::unauthorized("the identity provider returned no identity token"))?;
+        .map_err(|error| {
+            refused(None, "the identity provider refused the code");
+            Failure::unauthorized(format!("the identity provider refused the sign-in: {error}"))
+        })?;
+    let id_token = tokens.id_token().ok_or_else(|| {
+        refused(None, "no identity token");
+        Failure::unauthorized("the identity provider returned no identity token")
+    })?;
     // Checks the signature, issuer, audience, expiry and nonce.
     let claims = id_token
-        .claims(&client.id_token_verifier().set_allowed_algs(provider.algorithms.clone()), &Nonce::new(nonce))
-        .map_err(|error| Failure::unauthorized(format!("the identity token is not valid: {error}")))?;
-    let subject = claims.subject().as_str().to_owned();
-    let email = claims
-        .email()
-        .map(|email| email.as_str().to_owned())
-        .ok_or_else(|| Failure::unauthorized("the identity provider did not share an email address"))?;
+        .claims(&client.id_token_verifier().set_allowed_algs(provider.algorithms.clone()), &Nonce::new(pending.nonce))
+        .map_err(|error| {
+            refused(None, "the identity token is not valid");
+            Failure::unauthorized(format!("the identity token is not valid: {error}"))
+        })?;
+    let email = claims.email().map(|email| email.as_str().to_owned()).ok_or_else(|| {
+        refused(None, "the identity token has no email address");
+        Failure::unauthorized("the identity provider did not share an email address")
+    })?;
     // An email the provider has not verified could be anyone's, and grants follow emails.
     if claims.email_verified() != Some(true) {
-        store::audit(&state.pool, &email, "sign_in_refused", json!({ "reason": "the email address is not verified" }))
-            .await?;
+        refused(Some(&email), "the email address is not verified");
         return Err(Failure::forbidden("the identity provider has not verified this email address"));
     }
     let name =
@@ -205,24 +328,21 @@ pub(crate) async fn callback(
         .is_some_and(|(_, domain)| sign_in.allowed_domains.iter().any(|allowed| allowed.eq_ignore_ascii_case(domain)));
     let group_ok = groups.iter().any(|group| sign_in.allowed_groups.contains(group));
     if !domain_ok && !group_ok {
-        store::audit(&state.pool, &email, "sign_in_refused", json!({ "reason": "not in an allowed domain or group" }))
-            .await?;
+        refused(Some(&email), "not in an allowed domain or group");
         return Err(Failure::forbidden("you may not sign in to this console; ask its administrators"));
     }
-    let person = store::upsert_person(&state.pool, &subject, &email, &name, &groups).await?;
-    let session = random_token();
-    sqlx::query(
-        "INSERT INTO console.session (session_hash, person_id, csrf_token, expires_at) VALUES ($1, $2, $3, now() + $4)",
-    )
-    .bind(hash(&session))
-    .bind(person.person_id)
-    .bind(random_token())
-    .bind(interval(state.config.session_absolute))
-    .execute(&state.pool)
-    .await?;
-    store::audit(&state.pool, &email, "sign_in", json!({})).await?;
-    let mut response = Redirect::to(&return_to).into_response();
-    response.headers_mut().insert(header::SET_COOKIE, cookie(&session, state.config.session_absolute.as_secs()));
+    let started = now();
+    let session = SessionCookie {
+        groups: granted_groups(&state.config, groups),
+        email,
+        name,
+        csrf_token: random_token(),
+        issued_at: started,
+        last_used_at: started,
+    };
+    tracing::info!(actor = session.email, action = "sign_in", "signed in");
+    let mut response = Redirect::to(&pending.return_to).into_response();
+    response.headers_mut().insert(header::SET_COOKIE, session_cookie(state, &session));
     Ok(response)
 }
 
@@ -236,89 +356,69 @@ fn groups_of(id_token: &str, claim: &str) -> Vec<String> {
         .map_or_default(|groups| groups.iter().filter_map(|group| group.as_str().map(str::to_owned)).collect())
 }
 
-fn cookie(value: &str, max_age: u64) -> HeaderValue {
-    HeaderValue::from_str(&format!("{COOKIE}={value}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age={max_age}"))
-        .expect("a valid cookie")
-}
-
-fn interval(duration: std::time::Duration) -> sqlx::postgres::types::PgInterval {
-    sqlx::postgres::types::PgInterval {
-        months: 0,
-        days: 0,
-        microseconds: i64::try_from(duration.as_micros()).unwrap_or(i64::MAX),
-    }
-}
-
-/// `POST /auth/logout`: ends the session at once.
-pub(crate) async fn logout(Extract(state): Extract<State>, headers: HeaderMap) -> Result<Response, Failure> {
-    if let Some(session) = session_cookie(&headers) {
-        // Signing out changes something, so it carries the session's CSRF token like everything else.
-        let csrf = headers.get("x-csrf-token").and_then(|value| value.to_str().ok()).unwrap_or_default();
-        let person: Option<String> = sqlx::query_scalar(
-            "DELETE FROM console.session s USING console.person p
-              WHERE s.session_hash = $1 AND s.csrf_token = $2 AND p.person_id = s.person_id RETURNING p.email",
-        )
-        .bind(hash(&session))
-        .bind(csrf)
-        .fetch_optional(&state.pool)
-        .await?;
-        if let Some(email) = person {
-            store::audit(&state.pool, &email, "sign_out", json!({})).await?;
+/// `POST /auth/logout`: tells the browser to drop the session, when the request carries its CSRF
+/// token. A copy of the cookie kept elsewhere stays valid until it expires.
+pub(crate) async fn logout(Extract(state): Extract<State>, headers: HeaderMap) -> Response {
+    if let Some(session) = opened::<SessionCookie>(&state.cookie_key, &headers, SESSION) {
+        let csrf = headers.get("x-csrf-token").and_then(|value| value.to_str().ok());
+        if csrf != Some(session.csrf_token.as_str()) {
+            return Failure::forbidden("signing out needs this session's CSRF token").into_response();
         }
+        tracing::info!(actor = session.email, action = "sign_out", "signed out");
     }
     let mut response = StatusCode::NO_CONTENT.into_response();
-    response.headers_mut().insert(header::SET_COOKIE, cookie("", 0));
-    Ok(response)
+    response.headers_mut().insert(header::SET_COOKIE, removal(SESSION, "/", SameSite::Strict));
+    response
 }
 
-fn session_cookie(headers: &HeaderMap) -> Option<String> {
-    headers
+/// Puts the signed-in person on every `/api` request, checks the CSRF token on every request that
+/// changes something, and sends the session again when its `last_used_at` is a minute old, so the
+/// idle limit counts from the last use.
+pub(crate) async fn require(Extract(state): Extract<State>, mut request: Request, next: Next) -> Response {
+    let (session, renewed) = match authenticate(&state, request.headers()) {
+        Ok(found) => found,
+        Err(failure) => return failure.into_response(),
+    };
+    if request.method() != Method::GET {
+        let sent = request.headers().get("x-csrf-token").and_then(|value| value.to_str().ok());
+        if sent != Some(session.csrf_token.as_str()) {
+            return Failure::forbidden("the request is missing this session's CSRF token").into_response();
+        }
+    }
+    request.extensions_mut().insert(Arc::new(session));
+    let mut response = next.run(request).await;
+    if let Some(cookie) = renewed {
+        response.headers_mut().append(header::SET_COOKIE, cookie);
+    }
+    response
+}
+
+fn authenticate(state: &State, headers: &HeaderMap) -> Result<(Session, Option<HeaderValue>), Failure> {
+    if state.config.local {
+        let person = Person { email: "local@localhost".to_owned(), name: "Local".to_owned(), groups: Vec::new() };
+        return Ok((Session { person, csrf_token: state.local_csrf.clone() }, None));
+    }
+    let sent = headers
         .get_all(header::COOKIE)
         .iter()
         .filter_map(|value| value.to_str().ok())
-        .flat_map(|value| value.split(';'))
-        .filter_map(|pair| pair.trim().split_once('='))
-        .find(|(name, _)| *name == COOKIE)
-        .map(|(_, value)| value.to_owned())
-}
-
-/// Puts the signed-in person on every `/api` request, and checks the CSRF token on every request
-/// that changes something.
-pub(crate) async fn require(Extract(state): Extract<State>, mut request: Request, next: Next) -> Response {
-    match authenticate(&state, request.headers()).await {
-        Ok(session) => {
-            if request.method() != Method::GET {
-                let sent = request.headers().get("x-csrf-token").and_then(|value| value.to_str().ok());
-                if sent != Some(session.csrf_token.as_str()) {
-                    return Failure::forbidden("the request is missing this session's CSRF token").into_response();
-                }
-            }
-            request.extensions_mut().insert(Arc::new(session));
-            next.run(request).await
-        }
-        Err(failure) => failure.into_response(),
+        .any(|value| Cookie::split_parse(value).flatten().any(|cookie| cookie.name() == SESSION));
+    if !sent {
+        return Err(Failure::unauthorized("sign in first"));
     }
-}
-
-async fn authenticate(state: &State, headers: &HeaderMap) -> Result<Session, Failure> {
-    if state.config.local {
-        let person = store::upsert_person(&state.pool, "local", "local@localhost", "Local", &[]).await?;
-        return Ok(Session { person, csrf_token: state.local_csrf.clone() });
-    }
-    let session = session_cookie(headers).ok_or_else(|| Failure::unauthorized("sign in first"))?;
-    let found: Option<(i64, String, String, Vec<String>, String)> = sqlx::query_as(
-        "UPDATE console.session s SET last_used_at = now()
-           FROM console.person p
-          WHERE s.session_hash = $1 AND p.person_id = s.person_id AND s.expires_at > now() AND s.last_used_at > now() - $2
-        RETURNING p.person_id, p.email, p.name, p.groups, s.csrf_token",
-    )
-    .bind(hash(&session))
-    .bind(interval(state.config.session_idle))
-    .fetch_optional(&state.pool)
-    .await?;
-    let (person_id, email, name, groups, csrf_token) =
-        found.ok_or_else(|| Failure::unauthorized("the session has ended; sign in again"))?;
-    Ok(Session { person: Person { person_id, email, name, groups }, csrf_token })
+    let now = now();
+    let mut session = opened::<SessionCookie>(&state.cookie_key, headers, SESSION)
+        .filter(|session| {
+            now - session.issued_at < seconds(state.config.session_absolute)
+                && now - session.last_used_at < seconds(state.config.session_idle)
+        })
+        .ok_or_else(|| Failure::unauthorized("the session has ended; sign in again"))?;
+    let renewed = (now - session.last_used_at >= RENEW_AFTER).then(|| {
+        session.last_used_at = now;
+        session_cookie(state, &session)
+    });
+    let person = Person { email: session.email, name: session.name, groups: session.groups };
+    Ok((Session { person, csrf_token: session.csrf_token }, renewed))
 }
 
 /// In `--local` mode everyone is an administrator, so a page elsewhere must not reach the console

@@ -9,11 +9,11 @@ the data model, the main flows, and how failures are handled. The rules themselv
 ```
                          ┌──────────────────────── product binary ────────────────────────┐
   people ──HTTPS──► downbeat-console ──signed──► scheduler role            worker role     │
-                     │   (separate binary)  HTTP  · fires schedules         · claims runs   │
-                     │                            · drives backfills        · keeps leases  │
-                     ▼                            · delivers callbacks      · supervises    │
-              console Postgres                    · control API (/v1)         children ─┐   │
-              (schema console)                    · reaper                  · reaper    │   │
+                     (separate binary,  HTTP      · fires schedules         · claims runs   │
+                      no database)                · drives backfills        · keeps leases  │
+                                                  · delivers callbacks      · supervises    │
+                                                  · control API (/v1)         children ─┐   │
+                                                  · reaper                  · reaper    │   │
                                                          │                      │       │   │
                                                          ▼                      ▼       │   │
                                          product Postgres, schema downbeat ◄────┘       │   │
@@ -37,8 +37,10 @@ the data model, the main flows, and how failures are handled. The rules themselv
   `downbeat::run` sees the variable and runs `child::main` instead of the command line. A child
   talks to its worker over a Unix socket on descriptor 3. Each worker slot owns one child.
 - **Command programs** are started by the worker itself, after the child has described them.
-- **The console** is a separate binary with its own database, which it prunes every ten minutes
-  (ended sessions, unfinished sign-ins older than ten minutes, audit rows older than a year). It reaches schedulers only through the control API, as a trusted caller.
+- **The console** is a separate binary with no database: grants come from its configuration file,
+  sessions and sign-ins in progress live in encrypted cookies, and its audit is its log
+  ([decision 88](decisions.md#88-the-console-keeps-no-state)). It reaches schedulers only through
+  the control API, as a trusted caller.
 
 All coordination goes through Postgres: row locks with `SKIP LOCKED`, unique indexes for the
 same-work rules, advisory locks per chain, and the database's clock. There is no leader and no
@@ -115,7 +117,7 @@ message broker.
 | `downbeat-macros` | `job.rs` (`#[job]`, `#[command]`: signature checks, the handle, `.test`), `policy.rs` (attribute parsing), `data.rs` (`#[derive(JobData)]`). |
 | `downbeat-api` | `token.rs` (claims, signing, verifying, scopes), `keys.rs` (Ed25519 keys, the development key), `types.rs` (every request and response type, with `requests.rs`, `queries.rs` and `codes.rs` beside it), `lib.rs` (API version and header names). |
 | `downbeat-client` | `client.rs` (builder, signed requests), `endpoints.rs` (one method per endpoint), `start.rs` (a start's options and its retries), `paths_and_answers.rs` (encoded paths, reading answers), `error.rs`, and behind the `cli` feature `cli.rs` and `bin/downbeat.rs` (`downbeat call`). |
-| `downbeat-console` | `main.rs` (CLI, router, `keygen`), `config.rs`, `session.rs` (OpenID Connect, sessions, CSRF), `access.rs` (grants to scopes), `proxy.rs` (forwarding signed requests), `api.rs` (the console's own endpoints), `store.rs` (its database), `assets.rs` (embedded screens), `error.rs`, and `web/` (the screens). |
+| `downbeat-console` | `main.rs` (CLI, router, `keygen`), `config.rs`, `session.rs` (OpenID Connect, cookie sessions, CSRF), `access.rs` (the configuration's grants to scopes), `proxy.rs` (forwarding signed requests), `api.rs` (`/api/me`), `assets.rs` (embedded screens), `error.rs`, and `web/` (the screens). |
 
 ## Data model
 
@@ -160,10 +162,9 @@ There is deliberately no index on `lease_expires_at`, `progress` or `checkpoint`
 changes no indexed column and Postgres can update the row in place. The reaper scans the
 `running` rows instead; `run` holds only unfinished work, so it stays small.
 
-The console's tables are in schema `console` of its own database
-([`migrations/0001_initial.sql`](../crates/downbeat-console/migrations/0001_initial.sql)):
-`person`, `grant`, `session`, `sign_in` (sign-ins in progress), `audit`, `preference`, and
-`migration`.
+The console has no tables. Its grants are in its configuration file, a session is the encrypted
+`downbeat_session` cookie, a sign-in in progress the `downbeat_sign_in` cookie, its audit its log,
+and the screens' time zone the browser's `localStorage`.
 
 ## Main flows
 
@@ -210,10 +211,11 @@ The console's tables are in schema `console` of its own database
 
 1. The browser calls `POST /api/schedulers/production/v1/runs/{id}/retry` with its session cookie
    and `x-csrf-token`.
-2. `session::require` finds the session by the cookie's hash, checks idle and absolute expiry and
-   the CSRF token.
-3. `proxy::forward` loads the person's grants (direct and through groups), and `access::holds`
-   says whether they hold `operate`, counting only grants that list no pipelines.
+2. `session::require` opens the session cookie with the cookie key, checks idle and absolute expiry
+   from its times and the CSRF token, and sends the cookie again when it was last used over a
+   minute ago.
+3. `proxy::forward` asks `access::holds` whether the configuration's grants, to the person's email
+   or to a group in their session, give them `operate`.
 4. The console signs a token (`downbeat_api::sign`) with that scheduler's key: `iss` = its caller
    name, `sub` = the person's email, the scope, and the method, path and body hash. It
    sends the request, with any `Idempotency-Key`, and relays the answer.

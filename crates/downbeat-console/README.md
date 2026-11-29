@@ -1,6 +1,6 @@
 # downbeat-console
 
-The console of [downbeat](https://github.com/downbeat-rs/downbeat): OpenID Connect sign-in, grants by scheduler, scope and pipeline, and the screens for seeing and controlling jobs, in front of any number of schedulers.
+The console of [downbeat](https://github.com/downbeat-rs/downbeat): OpenID Connect sign-in, grants by scheduler and scope in its configuration file, and the screens for seeing and controlling jobs, in front of any number of schedulers. It keeps no database.
 
 Download the binary for your machine from the repository's
 [releases](https://github.com/downbeat-rs/downbeat/releases): Linux on x86_64 or aarch64, with the

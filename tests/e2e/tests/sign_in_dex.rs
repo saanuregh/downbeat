@@ -3,7 +3,9 @@
 //! binary, for example `$(nix build --no-link --print-out-paths nixpkgs#dex-oidc)/bin/dex`.
 
 use crate::support;
+use crate::support::console::set_cookies;
 
+use base64::Engine;
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
@@ -41,7 +43,7 @@ async fn a_person_signs_in_through_dex() {
     let (dex_port, console_port) = (free_port(), free_port());
     let console = format!("http://127.0.0.1:{console_port}");
     let (_dex, issuer) = start_dex(&dex, dex_port, &console).await;
-    let _console = start_console(&database, console_port, &issuer, &scheduler, &key_file).await;
+    let _console = start_console(console_port, &issuer, &scheduler, &key_file).await;
 
     let session = sign_in(&console, dex_port).await;
 
@@ -112,18 +114,13 @@ staticClients:
 }
 
 /// The console, configured to sign people in through Dex and to reach the scheduler.
-async fn start_console(
-    database: &Database,
-    port: u16,
-    issuer: &str,
-    scheduler: &str,
-    key_file: &std::path::Path,
-) -> Process {
+async fn start_console(port: u16, issuer: &str, scheduler: &str, key_file: &std::path::Path) -> Process {
     let console = format!("http://127.0.0.1:{port}");
     let config = format!(
         r#"listen = "127.0.0.1:{port}"
 public_url = "{console}"
 first_administrators = ["asha@example.com"]
+cookie_key_env = "TEST_COOKIE_KEY"
 
 [sign_in]
 issuer = "{issuer}"
@@ -144,8 +141,9 @@ key_file = "{key}"
     let process = Process(
         Command::new(support::console_binary())
             .args(["--config", &file.display().to_string()])
-            .env("DOWNBEAT_CONSOLE_DATABASE_URL", &database.url)
+            .env_remove("DOWNBEAT_CONSOLE_DATABASE_URL")
             .env("TEST_CLIENT_SECRET", "console-secret")
+            .env("TEST_COOKIE_KEY", base64::engine::general_purpose::STANDARD.encode([5_u8; 64]))
             .env("RUST_LOG", "warn")
             .stdin(Stdio::null())
             .spawn()
@@ -194,6 +192,6 @@ async fn sign_in(console: &str, dex_port: u16) -> String {
 }
 
 fn session_cookie(response: &reqwest::Response) -> Option<String> {
-    let cookie = response.headers().get("set-cookie")?.to_str().ok()?;
-    cookie.starts_with("downbeat_session=").then(|| cookie.split(';').next().unwrap_or_default().to_owned())
+    let cookie = set_cookies(response, "downbeat_session").into_iter().next()?;
+    Some(cookie.split(';').next().unwrap_or_default().to_owned())
 }

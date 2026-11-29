@@ -28,6 +28,7 @@ mod console;
 mod console_grants_and_return_paths;
 mod console_identity_and_hosts;
 mod console_rules;
+mod console_sessions;
 mod delivery;
 mod dependencies;
 mod due_times_crashes_and_waits;

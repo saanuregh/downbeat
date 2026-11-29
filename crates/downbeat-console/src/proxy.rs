@@ -12,14 +12,12 @@ use axum::extract::{Extension, OriginalUri, Path, State as Extract};
 use axum::http::{HeaderMap, Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use downbeat_api::{Claims, IDEMPOTENCY_HEADER, RequestBinding, Scope, sign};
-use serde_json::json;
 
 use crate::State;
 use crate::access::holds;
 use crate::config::Scheduler;
 use crate::error::Failure;
 use crate::session::Session;
-use crate::store;
 
 /// `ANY /api/schedulers/{name}/v1/{*rest}`.
 pub(crate) async fn forward(
@@ -41,10 +39,9 @@ pub(crate) async fn forward(
     // A read is signed with `read`; a change first with `operate`, then, if the scheduler says the
     // action needs more, with `administer`.
     let scopes: &[Scope] = if method == Method::GET { &[Scope::Read] } else { &[Scope::Operate, Scope::Administer] };
-    let grants = store::grants_of(&state.pool, &session.person).await?;
     let mut response = None;
     for scope in scopes {
-        if !holds(&state.config, &session.person, &grants, &name, *scope) {
+        if !holds(&state.config, &session.person, &name, *scope) {
             continue;
         }
         let answer = send(
@@ -66,13 +63,14 @@ pub(crate) async fn forward(
     }
     let refused = response.as_ref().is_none_or(|answer| answer.status() == StatusCode::FORBIDDEN);
     if refused {
-        store::audit(
-            &state.pool,
-            &session.person.email,
-            "refused",
-            json!({ "scheduler": name, "method": method.as_str(), "path": target }),
-        )
-        .await?;
+        tracing::warn!(
+            actor = session.person.email,
+            action = "refused",
+            scheduler = name,
+            method = method.as_str(),
+            path = target,
+            "a request was refused"
+        );
     }
     response
         .ok_or_else(|| Failure::forbidden(format!("you have no grant that lets you do this on {}", scheduler.label)))

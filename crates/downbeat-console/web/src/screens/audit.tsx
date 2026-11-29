@@ -1,4 +1,5 @@
-// Who did what: to jobs, from the scheduler's audit; and sign-ins and grants, from the console's.
+// Who did what to jobs, from the scheduler's audit. The console's own events (sign-ins, sign-outs,
+// refusals) are in its log, not here.
 import { queryString } from "../api";
 import {
   Empty,
@@ -12,79 +13,34 @@ import { formatActor, shortId } from "../format";
 import { useLoad } from "../load";
 import { Link, useLocation } from "../router";
 import { useScheduler } from "../session";
-import type { AuditEntry, ConsoleAuditEntry, Json, Page } from "../types";
+import type { AuditEntry, Json, Page } from "../types";
 
 export function AuditScreen() {
-  const { scheduler, href } = useScheduler();
-  const { query } = useLocation();
-  const tab = query.get("of") === "console" ? "console" : "scheduler";
-  const before = query.get("before");
-  const base = href("/audit");
-
+  const { api, href } = useScheduler();
+  const before = useLocation().query.get("before");
+  const page = useLoad<Page<AuditEntry>>(api("/audit", { before, limit: 50 }));
   return (
     <>
-      <PageHeader title="Audit" />
-      <nav className="tabs" aria-label="Which audit">
-        <Link to={base} aria-current={tab === "scheduler" ? "page" : undefined}>
-          Jobs, on {scheduler.label}
-        </Link>
-        <Link
-          to={`${base}?of=console`}
-          aria-current={tab === "console" ? "page" : undefined}
-        >
-          Sign-ins and access, in the console
-        </Link>
-      </nav>
-      {tab === "scheduler" ? (
-        <SchedulerAudit before={before} />
-      ) : (
-        <ConsoleAudit before={before} />
-      )}
+      <PageHeader
+        title="Audit"
+        subtitle="Who did what to jobs on this scheduler, newest first."
+      />
+      <AuditTable
+        page={page}
+        firstHref={before ? href("/audit") : null}
+        nextHref={
+          page.data?.next_cursor
+            ? href("/audit") + queryString({ before: page.data.next_cursor })
+            : null
+        }
+      />
     </>
   );
 }
 
-function SchedulerAudit({ before }: { before: string | null }) {
-  const { api, href } = useScheduler();
-  const page = useLoad<Page<AuditEntry>>(api("/audit", { before, limit: 50 }));
-  return (
-    <AuditTable
-      page={page}
-      firstHref={before ? href("/audit") : null}
-      nextHref={
-        page.data?.next_cursor
-          ? href("/audit") + queryString({ before: page.data.next_cursor })
-          : null
-      }
-      showTarget
-    />
-  );
-}
-
-function ConsoleAudit({ before }: { before: string | null }) {
-  const { href } = useScheduler();
-  const page = useLoad<Page<ConsoleAuditEntry>>(
-    `/api/audit${queryString({ before })}`,
-  );
-  return (
-    <AuditTable
-      page={page}
-      firstHref={before ? `${href("/audit")}?of=console` : null}
-      nextHref={
-        page.data?.next_cursor
-          ? href("/audit") +
-            queryString({ of: "console", before: page.data.next_cursor })
-          : null
-      }
-      showTarget={false}
-    />
-  );
-}
-
 /** What a scheduler audit entry was done to: a job, a schedule, a run. */
-function Target({ entry }: { entry: AuditEntry | ConsoleAuditEntry }) {
+function Target({ entry }: { entry: AuditEntry }) {
   const { href } = useScheduler();
-  if (!("job" in entry)) return null;
   return (
     <>
       {entry.job && (
@@ -109,13 +65,12 @@ function Target({ entry }: { entry: AuditEntry | ConsoleAuditEntry }) {
 
 function AuditTable(props: {
   page: {
-    data: Page<AuditEntry | ConsoleAuditEntry> | undefined;
+    data: Page<AuditEntry> | undefined;
     error: Error | undefined;
     reload: () => void;
   };
   firstHref: string | null;
   nextHref: string | null;
-  showTarget: boolean;
 }) {
   const { page } = props;
   if (page.error) return <ErrorNote error={page.error} onRetry={page.reload} />;
@@ -132,7 +87,7 @@ function AuditTable(props: {
                 <th scope="col">When</th>
                 <th scope="col">Who</th>
                 <th scope="col">Did</th>
-                {props.showTarget && <th scope="col">To</th>}
+                <th scope="col">To</th>
                 <th scope="col">Detail</th>
               </tr>
             </thead>
@@ -144,11 +99,9 @@ function AuditTable(props: {
                   </td>
                   <td>{formatActor(entry.actor)}</td>
                   <td>{entry.action.replaceAll("_", " ")}</td>
-                  {props.showTarget && (
-                    <td>
-                      <Target entry={entry} />
-                    </td>
-                  )}
+                  <td>
+                    <Target entry={entry} />
+                  </td>
                   <td>
                     <DetailText detail={entry.detail} />
                   </td>

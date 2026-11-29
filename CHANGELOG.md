@@ -70,13 +70,12 @@ major version ([decision 72](docs/decisions.md#72-the-public-api-can-grow-after-
 - Scope is the only access check: the `jobs` claim, `caller.jobs` in the callers file (now refused
   as an unknown field), `Builder::jobs` and `Claims::covers_job` are gone, and `acting_for` takes
   an actor and a scope. Every token sees every job, and pausing a queue or everything, or
-  cancelling a chain or a backfill, needs only its scope. A console grant that lists pipelines
-  gives nothing, and the Access screen no longer offers pipelines
+  cancelling a chain or a backfill, needs only its scope. A console grant covers a whole
+  scheduler
   ([decision 87](docs/decisions.md#87-scope-is-the-only-access-check-supersedes-21-and-52)).
 - `GET /v1/backfills` and `GET /v1/overrides` return a `Page` with `limit` and `cursor`, and take
-  `job` and `date` filters; the console's `GET /api/grants` and `GET /api/people` return a `Page`
-  too. The client's `audit`, `backfills` and `overrides` take a `PageRequest`. The Access, Job and
-  Calendar screens page these lists as the Audit screen does.
+  `job` and `date` filters. The client's `audit`, `backfills` and `overrides` take a
+  `PageRequest`. The Job and Calendar screens page these lists as the Audit screen does.
 
 ### Jobs
 
@@ -173,12 +172,21 @@ major version ([decision 72](docs/decisions.md#72-the-public-api-can-grow-after-
 
 ### Console
 
-- `downbeat-console`: OpenID Connect sign-in, sessions, grants to people and groups by scheduler,
-  and scope, an audit of sign-ins and grant changes, and preferences.
+- `downbeat-console`: OpenID Connect sign-in, and grants to people and groups by scheduler and
+  scope, as `[[grant]]` tables in its configuration file.
+- The console keeps no database
+  ([decision 88](docs/decisions.md#88-the-console-keeps-no-state)): sessions and sign-ins in
+  progress are cookies encrypted with a key from `cookie_key_env`; sign-ins, sign-outs and refused
+  requests are lines in its log; the screens keep the time zone in the browser. Signing out clears
+  the cookie but cannot end a copy of it before it expires. `DOWNBEAT_CONSOLE_DATABASE_URL` and
+  `--database-url` are gone, and so are `/api/grants`, `/api/people`, `/api/audit` and
+  `/api/preferences`.
+- An Access screen shows each signed-in person their scope on every scheduler; the Audit screen
+  shows the scheduler's audit.
 - Signed forwarding of the screens' requests to any number of schedulers.
 - Screens built with Bun and embedded in the binary.
 - A Report screen: each job's last 7, 14 or 30 days, and yesterday's failed runs.
-- `--local` mode and `keygen`.
+- `--local` mode, `keygen`, and `keygen --cookie-key` for the cookie key.
 - The scheduler picker and a notice on every screen say when a scheduler speaks an API version
   the console does not support.
 - Release binaries for Linux on x86_64 and aarch64, with the screens built in, on each GitHub

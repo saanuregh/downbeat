@@ -3,14 +3,12 @@ import { createRoot } from "react-dom/client";
 import { ApiError, getJson, loginPath, messageOf, setCsrfToken } from "./api";
 import { Shell } from "./app";
 import { SessionProvider } from "./session";
-import type { Me, Preferences } from "./types";
+import type { Me } from "./types";
 
 type Boot =
   | { state: "loading" }
-  | { state: "ready"; me: Me; preferences: Preferences }
+  | { state: "ready"; me: Me }
   | { state: "failed"; message: string };
-
-const defaultPreferences: Preferences = { time_zone: null, filters: {} };
 
 /** Loads who is signed in, or sends the browser to sign in and come back here. */
 function Root() {
@@ -21,11 +19,7 @@ function Root() {
       try {
         const me = await getJson<Me>("/api/me");
         setCsrfToken(me.csrf_token);
-        // Preferences only change how times are shown; the screens work without them.
-        const preferences = await getJson<Preferences>(
-          "/api/preferences",
-        ).catch(() => defaultPreferences);
-        setBoot({ state: "ready", me, preferences });
+        setBoot({ state: "ready", me });
       } catch (error) {
         if (error instanceof ApiError && error.status === 401) {
           window.location.assign(
@@ -60,7 +54,7 @@ function Root() {
     );
   }
   return (
-    <SessionProvider me={boot.me} preferences={boot.preferences}>
+    <SessionProvider me={boot.me}>
       <Shell />
     </SessionProvider>
   );

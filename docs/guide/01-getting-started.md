@@ -121,11 +121,10 @@ cargo run -- scheduler worker --queues default=4 --local
 
 To see the runs, start the console in local mode next to it. Download the `downbeat-console`
 binary from the repository's releases, or build it from a checkout (see
-[getting the console](06-console.md#get-it)). It needs a database for its own tables, which may be
-the same one:
+[getting the console](06-console.md#get-it)). It needs no database of its own:
 
 ```sh
-DOWNBEAT_CONSOLE_DATABASE_URL=$DOWNBEAT_DATABASE_URL downbeat-console --local
+downbeat-console --local
 ```
 
 Then open <http://127.0.0.1:7401>. See [the console](06-console.md).

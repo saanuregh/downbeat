@@ -1,14 +1,14 @@
 //! The console's access rules: an identity token with no email, what a forwarded read is signed
-//! with, who may see people and the audit, and the names `--local` answers to.
+//! with, and the names `--local` answers to.
 
 use crate::fake_provider;
 use crate::support;
-use crate::support::console::{grant, sessions, signed_in};
+use crate::support::console::signed_in;
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use fake_provider::{BY_DOMAIN, Spoil, setup, setup_counting, sign_in};
-use serde_json::{Value, json};
+use serde_json::Value;
 use support::{Database, with_api_at};
 
 /// The claims of a request token, read without checking it.
@@ -25,20 +25,15 @@ async fn an_identity_token_with_no_email_is_refused() {
 
     *provider.next_spoil.lock().unwrap() = Some(Spoil::NoEmail);
     assert!(sign_in(&base).await.is_err(), "a token with no email claim signed someone in");
-    assert_eq!(sessions(&database).await, 0);
-    let people: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM console.person").fetch_one(&database.pool).await.unwrap();
-    assert_eq!(people, 0);
     assert!(sign_in(&base).await.is_ok(), "the same person with an email signs in");
 }
 
 #[tokio::test]
 async fn a_persons_read_is_signed_for_them_with_read_alone() {
     let database = Database::fresh().await;
-    let (_app, provider, _console, base, tokens) = setup_counting(&database, BY_DOMAIN).await;
+    let grants = "[[grant]]\nscheduler = \"test\"\nto = \"asha@example.com\"\nscope = \"read\"\n";
+    let (_app, provider, _console, base, tokens) = setup_counting(&database, BY_DOMAIN, grants).await;
     let asha = signed_in(&provider, &base, "asha@example.com").await;
-    let boss = signed_in(&provider, &base, "boss@example.com").await;
-    grant(&base, &boss, json!({ "to_person": "asha@example.com", "scheduler": "test", "scope": "read" })).await;
 
     let jobs = reqwest::Client::new()
         .get(format!("{base}/api/schedulers/test/v1/jobs"))
@@ -59,31 +54,12 @@ async fn a_persons_read_is_signed_for_them_with_read_alone() {
     assert!(forwarded.get("jobs").is_none(), "{forwarded}");
 }
 
-#[tokio::test]
-async fn someone_who_administers_only_some_pipelines_cannot_see_people_or_the_audit() {
-    let database = Database::fresh().await;
-    let (_app, provider, _console, base) = setup(&database, BY_DOMAIN).await;
-    let ravi = signed_in(&provider, &base, "ravi@example.com").await;
-    let boss = signed_in(&provider, &base, "boss@example.com").await;
-    let partial =
-        json!({ "to_person": "ravi@example.com", "scheduler": "test", "scope": "administer", "pipelines": ["links"] });
-    grant(&base, &boss, partial).await;
-
-    let http = reqwest::Client::new();
-    for path in ["/api/people", "/api/audit"] {
-        let refused = http.get(format!("{base}{path}")).header("cookie", &ravi.0).send().await.unwrap();
-        assert_eq!(refused.status(), 403, "{path} for someone whose only grant lists a pipeline");
-        let allowed = http.get(format!("{base}{path}")).header("cookie", &boss.0).send().await.unwrap();
-        assert_eq!(allowed.status(), 200, "{path} for a first administrator");
-    }
-}
-
 /// The console binary, built next to this test's own binary by `mise-tasks/test-rust`.
 #[tokio::test]
 async fn in_local_mode_each_own_name_is_answered_only_with_the_consoles_port() {
     let database = Database::fresh().await;
     let (_app, _client, scheduler) = with_api_at(&database).await;
-    let console = support::local_console(&database, &scheduler).await;
+    let console = support::local_console(&scheduler).await;
     let port = console.port;
     let http = reqwest::Client::new();
     let status = |host: String| {

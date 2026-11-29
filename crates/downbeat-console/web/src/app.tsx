@@ -3,7 +3,7 @@
 import { useEffect, useRef, type ComponentType } from "react";
 import { csrfToken, messageOf } from "./api";
 import { Link, matchPath, navigate, useLocation } from "./router";
-import { allows, SchedulerProvider, screenPath, useSession } from "./session";
+import { SchedulerProvider, screenPath, useSession } from "./session";
 import type { SchedulerAccess } from "./types";
 import { AccessScreen } from "./screens/access";
 import { AuditScreen } from "./screens/audit";
@@ -134,10 +134,6 @@ export function Shell() {
       .join(" · ");
   }, [section, scheduler, resolved.kind]);
 
-  const administersAny = me.schedulers.some((item) =>
-    allows(item.scope, "administer"),
-  );
-
   return (
     <div className="shell">
       <a className="skip-link" href="#main">
@@ -179,33 +175,25 @@ export function Shell() {
             ))}
           </ul>
         )}
-        {administersAny && (
-          <ul className="sidebar-console">
-            <li>
-              <Link
-                to="/access"
-                aria-current={resolved.kind === "access" ? "page" : undefined}
-              >
-                Access
-              </Link>
-            </li>
-          </ul>
-        )}
+        <ul className="sidebar-console">
+          <li>
+            <Link
+              to="/access"
+              aria-current={resolved.kind === "access" ? "page" : undefined}
+            >
+              Access
+            </Link>
+          </li>
+        </ul>
       </nav>
       <main id="main" ref={main} tabIndex={-1} className="content">
-        <Content resolved={resolved} administersAny={administersAny} />
+        <Content resolved={resolved} />
       </main>
     </div>
   );
 }
 
-function Content({
-  resolved,
-  administersAny,
-}: {
-  resolved: ReturnType<typeof resolve>;
-  administersAny: boolean;
-}) {
+function Content({ resolved }: { resolved: ReturnType<typeof resolve> }) {
   const { me } = useSession();
   if (resolved.kind === "home") {
     return me.schedulers.length === 0 ? (
@@ -214,15 +202,7 @@ function Content({
       </Message>
     ) : null;
   }
-  if (resolved.kind === "access") {
-    return administersAny ? (
-      <AccessScreen />
-    ) : (
-      <Message title="Access">
-        Only people who administer a scheduler can see grants.
-      </Message>
-    );
-  }
+  if (resolved.kind === "access") return <AccessScreen />;
   const { scheduler } = resolved;
   if (!scheduler) {
     return (
@@ -234,8 +214,8 @@ function Content({
   if (!scheduler.scope) {
     return (
       <Message title={scheduler.label}>
-        You have no grant on this scheduler, so nothing in it is shown. Ask
-        someone who administers it.
+        You have no grant on this scheduler, so nothing in it is shown. Grants
+        are set in the console&apos;s configuration file; Access lists yours.
       </Message>
     );
   }

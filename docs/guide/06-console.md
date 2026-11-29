@@ -3,24 +3,23 @@
 The console is where people see and control jobs. It is a separate program, `downbeat-console`,
 the same for every product. It signs people in, decides what each person may do, serves the
 screens, and talks to one or more schedulers through their control API. It contains no product
-code and has no credentials to your product's data: only its own database and a signing key.
+code, has no credentials to your product's data and keeps no database: it holds a signing key per
+scheduler and a key for its cookies, and reads who may do what from its configuration file.
 
 ```
 browser ──HTTPS──► downbeat-console ──signed requests──► scheduler (control API) ──► Postgres
-                       │
-                       └──► its own Postgres (people, grants, sessions, audit)
 ```
 
 The browser never talks to a scheduler and never holds a scheduler token. For every request, the
 console checks the person's grants, then signs a request naming that person as the actor, with
-exactly the scope and jobs they hold. The scheduler checks it again.
+exactly the scope they hold. The scheduler checks it again.
 
 ## Try it locally
 
 ```sh
 export DOWNBEAT_DATABASE_URL=postgres://localhost/myproduct
 <binary> scheduler worker --queues default=4 --local
-DOWNBEAT_CONSOLE_DATABASE_URL=$DOWNBEAT_DATABASE_URL downbeat-console --local
+downbeat-console --local
 ```
 
 `--local` on the scheduler makes it trust a published development key and listen on
@@ -62,9 +61,15 @@ and its pages say that the screens were not built.
 
 ## Deploy it
 
-1. **Give it a database.** Any Postgres database; the console creates and migrates a `console`
-   schema there at start, and refuses to start against a newer schema than it knows. It may be on
-   the same server as the product's database, but it never needs the product's credentials.
+1. **Make a cookie key.** Sessions and sign-ins in progress live in cookies the console encrypts
+   with this key, so it needs no database:
+
+   ```sh
+   downbeat-console keygen --cookie-key
+   ```
+
+   This prints 64 random bytes in base64. Keep it in your secret store and give it to the console
+   in the variable `cookie_key_env` names. Changing it signs everyone out.
 2. **Make a key pair** for each scheduler it will connect to (or one for all):
 
    ```sh
@@ -94,7 +99,7 @@ and its pages say that the screens were not built.
 5. **Write the configuration file** and start it:
 
    ```sh
-   DOWNBEAT_CONSOLE_DATABASE_URL=postgres://… CONSOLE_OIDC_SECRET=… \
+   CONSOLE_OIDC_SECRET=… CONSOLE_COOKIE_KEY=… \
      downbeat-console --config /etc/downbeat/console.toml
    ```
 
@@ -107,30 +112,30 @@ and its pages say that the screens were not built.
 listen = "0.0.0.0:7401"
 public_url = "https://jobs.example.com"
 first_administrators = ["ops-lead@example.com"]
-session_idle_hours = 12
-session_absolute_hours = 168
+cookie_key_env = "CONSOLE_COOKIE_KEY"
 
 [sign_in]
 issuer = "https://login.example.com"
 client_id = "downbeat-console"
 client_secret_env = "CONSOLE_OIDC_SECRET"
 allowed_domains = ["example.com"]
-allowed_groups = []
-groups_claim = "groups"
 
 [[scheduler]]
 name = "production"
-label = "Market production"
 url = "https://scheduler.internal:7400"
 audience = "market-production"
-caller = "console"
 key_file = "/secrets/console-production.pem"
+
+[[grant]]
+scheduler = "production"
+to_group = "job-operators"
+scope = "operate"
 ```
 
 Every field, its default and its checks are in the
 [configuration reference](../reference/configuration.md#the-console-configuration-file). Secrets
-never go in this file: the client secret and the signing key come from the environment or from
-files it names, and the database URL from `DOWNBEAT_CONSOLE_DATABASE_URL`.
+never go in this file: the client secret, the cookie key and the signing keys come from the
+environment or from files it names.
 
 ## Signing in
 
@@ -143,13 +148,20 @@ The console uses OpenID Connect with the authorization-code flow, PKCE (`S256`),
 - It asks for the `openid`, `email` and `profile` scopes. The identity token must carry an
   `email`; groups are read from the claim named by `groups_claim`.
 - A person may sign in when their email's domain is in `allowed_domains`, or one of their groups
-  is in `allowed_groups`. The console refuses to start with both lists empty. A refused sign-in is
-  written to the console's audit.
-- The console records the person (the provider's stable subject id, their email, name and groups)
-  and starts a session: a random id in a cookie that scripts cannot read
-  (`HttpOnly; Secure; SameSite=Strict`). Only a hash of the id is stored. A session ends after
-  `session_idle_hours` without use, after `session_absolute_hours` in all, or at sign-out.
-- Every request that is not a GET must carry the session's CSRF token in an `x-csrf-token` header.
+  is in `allowed_groups`. The console refuses to start with both lists empty.
+- What the callback must check (the state, the PKCE verifier and the nonce) waits for ten minutes
+  in an encrypted `downbeat_sign_in` cookie, which the callback clears.
+- The session is an encrypted cookie that scripts cannot read
+  (`HttpOnly; Secure; SameSite=Strict`), holding the person's email, name, the groups some grant
+  names, and its times. A session ends after `session_idle_hours` without use or after
+  `session_absolute_hours` in all. Signing out clears the browser's cookie; because the console
+  keeps no list of sessions, a copy of the cookie taken earlier works until those limits, and
+  changing the cookie key is the way to end every session at once.
+- Every request that is not a GET, and signing out, must carry the session's CSRF token in an
+  `x-csrf-token` header.
+- The console's log is its audit: each sign-in and sign-out, each refused sign-in with its reason,
+  and each refused request, with who it was
+  ([`RUST_LOG`](../reference/cli.md#downbeat-console) keeps them at the default `info`).
 
 The sign-in flow is tested end to end against a small fake provider that checks PKCE and signs
 Ed25519 tokens ([`tests/e2e/tests/sign_in.rs`](../../tests/e2e/tests/sign_in.rs)), and against a
@@ -159,25 +171,22 @@ real one, [Dex](https://dexidp.io), whose login form the test fills in
 
 ## Who may do what: grants
 
-A **grant** gives a person, or a group the identity provider reports, a scope on one scheduler. It
-covers the whole scheduler: every pipeline and job.
-
-| Field | Values |
-| --- | --- |
-| To | A person (by email; they must have signed in once) or a group |
-| Scheduler | The `name` of one `[[scheduler]]` |
-| Scope | `read`, `operate` or `administer`: the same words as the control API |
+A **grant**, a `[[grant]]` table in the configuration file, gives a person (`to`, by email) or a
+group the identity provider reports (`to_group`) a scope on one scheduler: `read`, `operate` or
+`administer`, the same words as the control API. It covers the whole scheduler: every pipeline and
+job.
 
 - With no grant, a person sees the scheduler listed and nothing in it.
 - The **first administrators**, listed by email in the configuration, administer every scheduler
   without any grant, so the console can never be locked.
+- Grants are read on every request. To give or take away access, edit the file and restart the
+  console; a removed grant stops counting at the person's next request. A session keeps only the
+  groups some grant named when the person signed in, so a group named in a new grant counts after
+  they sign in again.
 - Each request carries exactly the scope it needs. A read is signed for `read`; a change for
   `operate`, and again for `administer` if the scheduler says the action needs it.
-- An older grant that lists pipelines no longer gives anything; the Access screen marks it. Remove
-  it and grant the scope on the whole scheduler instead.
-- Grants are made and removed by people who administer the scheduler, on the Access screen or with `POST /api/grants`, so nobody can grant more than they hold. Each
-  change is audited with who made it.
 - The identity provider must report the person's email as verified; grants follow emails.
+- The Access screen shows each signed-in person their own scope on every scheduler.
 
 The [specification](../spec.md#15-the-consoles-access-model) has the exact rules, and the
 [console contract](../console-contract.md) the console's own HTTP API.
@@ -199,8 +208,8 @@ confirmed. When the console connects to several schedulers, one is in view at a 
 | Runs | One list of runs, filtered by status, reason, job, pipeline, queue, a time window (From and To, in your zone) or an input field. |
 | Run | The reason first, then timing, every call, progress, input, output, error and logs; cancel, check now, retry, restart (a new start with the run's input), mark as succeeded. |
 | Queues | Queued and running per queue, why the queued ones wait, the workers serving each; pause. |
-| Audit | Who did what to jobs (from the scheduler), and sign-ins and grant changes (from the console). |
-| Access | Grants, for people who administer a scheduler. |
+| Audit | Who did what to jobs, from the scheduler's audit. The console's own events are in its log. |
+| Access | Your scope on each scheduler. Grants are changed in the configuration file. |
 
 ## Versions
 

@@ -22,6 +22,7 @@ base64 = "0.23"
 chrono = { version = "0.4", default-features = false, features = ["std", "clock", "serde"] }
 chrono-tz = "0.10"
 clap = { version = "4", features = ["derive", "env"] }
+cookie = { version = "0.18", features = ["private"] }
 futures = "0.3"
 hex = "0.4"
 inventory = "0.3"

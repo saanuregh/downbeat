@@ -174,7 +174,7 @@ After=network-online.target
 
 [Service]
 User=downbeat-console
-EnvironmentFile=/etc/downbeat/console-env   # DOWNBEAT_CONSOLE_DATABASE_URL, CONSOLE_OIDC_SECRET
+EnvironmentFile=/etc/downbeat/console-env   # CONSOLE_OIDC_SECRET, CONSOLE_COOKIE_KEY
 ExecStart=/usr/local/bin/downbeat-console --config /etc/downbeat/console.toml
 Restart=always
 

@@ -52,14 +52,15 @@ the published development key, with `administer` and `acts_for_people`, and audi
 
 Read by `downbeat-console --config <file>` (or `DOWNBEAT_CONSOLE_CONFIG`). Source:
 [`crates/downbeat-console/src/config.rs`](../../crates/downbeat-console/src/config.rs). Secrets
-are never in this file: the database URL comes from `DOWNBEAT_CONSOLE_DATABASE_URL`, the
-identity provider's client secret from the variable `client_secret_env` names, and each signing
-key from a file or a variable.
+are never in this file: the identity provider's client secret and the cookie key come from the
+variables `client_secret_env` and `cookie_key_env` name, and each signing key from a file or a
+variable. The console has no database.
 
 ```toml
 listen = "0.0.0.0:7401"
 public_url = "https://jobs.example.com"
 first_administrators = ["ops-lead@example.com"]
+cookie_key_env = "CONSOLE_COOKIE_KEY"
 session_idle_hours = 12
 session_absolute_hours = 168
 
@@ -84,6 +85,16 @@ name = "staging"
 url = "https://scheduler.staging.internal:7400"
 audience = "market-staging"
 key_env = "CONSOLE_STAGING_KEY"
+
+[[grant]]
+scheduler = "production"
+to_group = "job-operators"
+scope = "operate"
+
+[[grant]]
+scheduler = "staging"
+to = "asha@example.com"
+scope = "administer"
 ```
 
 ### Top level
@@ -93,10 +104,12 @@ key_env = "CONSOLE_STAGING_KEY"
 | `listen` | socket address | Yes | | Where the console listens, such as `0.0.0.0:7401`. |
 | `public_url` | string | Yes | | The address people reach the console at. Sign-in redirects back to `<public_url>/auth/callback`. A trailing `/` is removed. Must be `https`, or `http` on a loopback host such as `127.0.0.1` or `localhost`. |
 | `first_administrators` | array of emails | No | `[]` | People who administer every scheduler without any grant, matched by email, ignoring case. |
+| `cookie_key_env` | string | Yes | | The name of the environment variable that holds the key the session and sign-in cookies are encrypted with: 64 random bytes in base64, as `downbeat-console keygen --cookie-key` prints. The console refuses to start when it is not set or is not 64 bytes. Every console behind one `public_url` needs the same key. Changing it ends every session. |
 | `session_idle_hours` | integer | No | `12` | A session ends after this long without use. |
 | `session_absolute_hours` | integer | No | `168` (7 days) | A session ends this long after sign-in, whatever its use. |
 | `[sign_in]` | table | Yes | | How people sign in. |
 | `[[scheduler]]` | table, repeated | Yes, at least one | | Each scheduler the console connects to. |
+| `[[grant]]` | table, repeated | No | none | Who may do what on each scheduler. |
 
 ### `[sign_in]`
 
@@ -124,10 +137,23 @@ key_env = "CONSOLE_STAGING_KEY"
 The matching callers-file entry on the scheduler needs `acts_for_people = true`, and a
 `max_scope` as high as anything people should do there.
 
+### `[[grant]]`
+
+A grant gives a person or a provider group a scope on one whole scheduler: every pipeline and job.
+A person's scope is the highest any grant gives them. Grants are read on every request; to change
+them, edit the file and restart the console.
+
+| Field | Type | Required | Default | Meaning |
+| --- | --- | --- | --- | --- |
+| `scheduler` | string | Yes | | The `name` of a `[[scheduler]]`. The console refuses to start when no scheduler has it. |
+| `to` | email | Exactly one of the two | | A person, matched by email, ignoring case. |
+| `to_group` | string | | | Everyone the identity provider reports in this group, through `groups_claim`. A session keeps the groups some grant names when the person signs in, so a group named in a new grant counts after they sign in again. |
+| `scope` | `"read"`, `"operate"` or `"administer"` | Yes | | What the grant allows, as in the control API: `read` sees; `operate` also starts, cancels and retries; `administer` also pauses, overrides, backfills and marks runs as succeeded. |
+
 ### Local mode
 
 `downbeat-console --local` reads no file. It listens on `127.0.0.1:7401` (or `--listen`, which
 must be a loopback address), connects to one scheduler named `local` at
 `http://127.0.0.1:7400` (or `--scheduler`) with the development key, caller `local` and audience
 `local`, and has no sign-in: every request is the stand-in person `local@localhost`, who
-administers everything. Sessions keep their default lengths.
+administers everything. It needs no cookie key.

@@ -22,8 +22,8 @@ programs see and act on everything.
 - **The control API is signed.** Each request carries a short-lived Ed25519 token that is bound
   to that exact request. The scheduler holds only public keys, so it cannot forge a request.
 - **The console is a separate program.** It signs people in with OpenID Connect, decides what
-  each person may do, and serves the screens. It contains no product code and holds no product
-  credentials.
+  each person may do from grants in its configuration file, and serves the screens. It contains
+  no product code, holds no product credentials and keeps no database.
 
 ## A taste
 
@@ -95,7 +95,7 @@ are compiled into the console), create a database, and run the two programs:
 (cd crates/downbeat-console/web && bun install --frozen-lockfile && bun run build)
 createdb downbeat_demo
 export DOWNBEAT_DATABASE_URL=postgres://localhost/downbeat_demo
-export DOWNBEAT_CONSOLE_DATABASE_URL=$DOWNBEAT_DATABASE_URL DOWNBEAT_ENVIRONMENT=dev
+export DOWNBEAT_ENVIRONMENT=dev
 cargo run -p market -- scheduler worker --queues default=4,heavy=1 --local &
 cargo run -p downbeat-console -- --local
 ```

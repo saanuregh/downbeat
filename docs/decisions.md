@@ -843,3 +843,37 @@ Supersedes the two-strike rule of spec 9.5, which had no decision of its own.
   be kept apart its own scheduler, or limit a service by `max_scope`.
 - Rejected: keeping job limits on callers only, which keeps the filters and checks for one rare
   setup.
+
+## 88. The console keeps no state
+
+Supersedes 28, the session table of 29 (sign-out now clears the cookie instead of deleting a row),
+and the audit rows of 58 (each refused sign-in is now a log line).
+
+- **Grants are in the configuration file**: `[[grant]]` with `scheduler`, exactly one of `to` (an
+  email, matched ignoring case) or `to_group`, and `scope`, on the whole scheduler. They are read
+  on every request, so a grant removed from the file stops counting at the next request after a
+  restart. The first administrators work as before. There is no grant API, people list or Access
+  editor; the Access screen shows the signed-in person's scope on each scheduler.
+- **Sessions and sign-ins in progress are cookies** encrypted and authenticated with AES-256-GCM
+  (the `cookie` crate's private jar), under a 64-byte key from the variable `cookie_key_env`
+  names; `downbeat-console keygen --cookie-key` prints one. `downbeat_session` holds the email,
+  name, the groups some grant names (so it stays small), the CSRF token, `issued_at` and
+  `last_used_at`; the idle and absolute limits are checked from those times, and a request sends
+  the cookie again once `last_used_at` is a minute old. `downbeat_sign_in` holds the state, PKCE
+  verifier, nonce and return path for ten minutes, is sent only to `/auth` and is cleared at the
+  callback. It is `SameSite=Lax`, because the provider's redirect back is a request from another
+  site, which a `Strict` cookie would miss; the session cookie stays `Strict`.
+- **The console's audit is its log**: `sign_in` and `sign_out` at `info`, `sign_in_refused` (with
+  the reason) and `refused` at `warn`, with the fields the audit rows had. What people do to jobs
+  is still the scheduler's audit. The time zone is kept in the browser's `localStorage`.
+- `--local` signs nobody in, so it needs no key: it makes a new one at each start.
+- Why: one process to deploy with no database to create, migrate, back up or prune, for a console
+  that a small team runs beside its schedulers.
+- The cost: a session cannot be ended from the server. Signing out clears the browser's cookie,
+  but a copy taken earlier works until its idle or absolute limit; to end every session at once,
+  change the cookie key. Grants change by editing the file and restarting, not from the screens,
+  and a group named in a new grant counts only for sessions started after it. A person's groups
+  are those at sign-in, as before.
+- Rejected: keeping a database for sessions only, which keeps the migration runner and pruning for
+  the one feature of ending a session server-side; and signed-only cookies, which would let the
+  browser read the PKCE verifier and the person's groups.

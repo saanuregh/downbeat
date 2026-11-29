@@ -1,6 +1,8 @@
 //! The console in `--local` mode, in front of a scheduler: it forwards the screens' requests,
-//! signed for the stand-in person, and refuses changes without the session's CSRF token.
+//! signed for the stand-in person, and refuses changes without the session's CSRF token. It needs
+//! no database in either mode.
 
+use crate::fake_provider;
 use crate::support;
 
 use std::process::{Command, Stdio};
@@ -13,7 +15,7 @@ use support::{Database, SOON, finished, with_api_at};
 async fn the_console_forwards_signed_requests_for_the_signed_in_person() {
     let database = Database::fresh().await;
     let (_app, _client, scheduler) = with_api_at(&database).await;
-    let console = support::local_console(&database, &scheduler).await;
+    let console = support::local_console(&scheduler).await;
     let base = &console.base;
     let http = reqwest::Client::new();
 
@@ -62,7 +64,7 @@ async fn the_console_forwards_signed_requests_for_the_signed_in_person() {
 async fn the_console_serves_its_screens_with_a_strict_content_policy() {
     let database = Database::fresh().await;
     let (_app, _client, scheduler) = with_api_at(&database).await;
-    let console = support::local_console(&database, &scheduler).await;
+    let console = support::local_console(&scheduler).await;
     let base = &console.base;
     let page = reqwest::get(format!("{base}/runs")).await.unwrap();
     assert!(page.headers()["content-security-policy"].to_str().unwrap().starts_with("default-src 'self'"));
@@ -73,7 +75,7 @@ async fn the_console_serves_its_screens_with_a_strict_content_policy() {
 async fn in_local_mode_only_this_machines_own_names_are_answered() {
     let database = Database::fresh().await;
     let (_app, _client, scheduler) = with_api_at(&database).await;
-    let console = support::local_console(&database, &scheduler).await;
+    let console = support::local_console(&scheduler).await;
     let base = &console.base;
     let http = reqwest::Client::new();
 
@@ -89,7 +91,7 @@ async fn in_local_mode_only_this_machines_own_names_are_answered() {
 async fn an_action_that_needs_administer_is_signed_again_for_someone_who_holds_it() {
     let database = Database::fresh().await;
     let (_app, _client, scheduler) = with_api_at(&database).await;
-    let console = support::local_console(&database, &scheduler).await;
+    let console = support::local_console(&scheduler).await;
     let base = &console.base;
     let http = reqwest::Client::new();
     let me: serde_json::Value = http.get(format!("{base}/api/me")).send().await.unwrap().json().await.unwrap();
@@ -110,7 +112,7 @@ async fn an_action_that_needs_administer_is_signed_again_for_someone_who_holds_i
 async fn a_start_repeated_with_the_same_idempotency_key_returns_the_first_run() {
     let database = Database::fresh().await;
     let (_app, _client, scheduler) = with_api_at(&database).await;
-    let console = support::local_console(&database, &scheduler).await;
+    let console = support::local_console(&scheduler).await;
     let base = &console.base;
     let http = reqwest::Client::new();
     let me: Value = http.get(format!("{base}/api/me")).send().await.unwrap().json().await.unwrap();
@@ -134,12 +136,24 @@ async fn a_start_repeated_with_the_same_idempotency_key_returns_the_first_run() 
 }
 
 #[tokio::test]
-async fn in_local_mode_the_console_refuses_to_listen_beyond_this_machine() {
+async fn the_console_starts_with_no_database_url() {
     let database = Database::fresh().await;
+    let (_app, _client, scheduler) = with_api_at(&database).await;
+    let local = support::local_console(&scheduler).await;
+    let me = reqwest::get(format!("{}/api/me", local.base)).await.unwrap();
+    assert_eq!(me.status(), 200, "--local without DOWNBEAT_CONSOLE_DATABASE_URL");
+
+    let (_app, _provider, _console, base) =
+        fake_provider::setup(&Database::fresh().await, fake_provider::BY_DOMAIN).await;
+    let me = reqwest::get(format!("{base}/api/me")).await.unwrap();
+    assert_eq!(me.status(), 401, "--config without DOWNBEAT_CONSOLE_DATABASE_URL answers, asking to sign in");
+}
+
+#[tokio::test]
+async fn in_local_mode_the_console_refuses_to_listen_beyond_this_machine() {
     let listen = format!("0.0.0.0:{}", support::free_port());
     let mut process = Command::new(support::console_binary())
         .args(["--local", "--scheduler", "http://127.0.0.1:7400", "--listen", &listen])
-        .env("DOWNBEAT_CONSOLE_DATABASE_URL", &database.url)
         .stdin(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()

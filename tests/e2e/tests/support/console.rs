@@ -1,13 +1,10 @@
-//! Helpers for the console tests: counting sessions, signing someone in, and granting as them.
+//! Helpers for the console tests: signing someone in, and opening and sealing the console's
+//! encrypted cookies with its key, as the console does.
 
+use cookie::{Cookie, CookieJar, Key};
 use serde_json::Value;
 
 use crate::fake_provider::{Provider, sign_in};
-use crate::support::Database;
-
-pub async fn sessions(database: &Database) -> i64 {
-    sqlx::query_scalar("SELECT count(*) FROM console.session").fetch_one(&database.pool).await.unwrap()
-}
 
 /// Signs in this person and returns their cookie and CSRF token.
 pub async fn signed_in(provider: &Provider, base: &str, email: &str) -> (String, String) {
@@ -25,16 +22,32 @@ pub async fn signed_in(provider: &Provider, base: &str, email: &str) -> (String,
     (cookie, me["csrf_token"].as_str().unwrap().to_owned())
 }
 
-/// Grants as `by` (cookie, CSRF token) and returns the grant's id.
-pub async fn grant(base: &str, by: &(String, String), grant: Value) -> i64 {
-    let response = reqwest::Client::new()
-        .post(format!("{base}/api/grants"))
-        .header("cookie", &by.0)
-        .header("x-csrf-token", &by.1)
-        .json(&grant)
-        .send()
-        .await
-        .unwrap();
-    assert!(response.status().is_success(), "{grant}: {}", response.status());
-    response.json::<Value>().await.unwrap()["grant_id"].as_i64().unwrap()
+/// What an encrypted cookie (`name=value`) holds, or `None` when this key does not open it.
+pub fn open(key: &[u8], pair: &str) -> Option<Value> {
+    let mut jar = CookieJar::new();
+    let cookie = Cookie::parse(pair.to_owned()).ok()?;
+    let name = cookie.name().to_owned();
+    jar.add_original(cookie);
+    let opened = jar.private(&Key::from(key)).get(&name)?;
+    serde_json::from_str(opened.value()).ok()
+}
+
+/// `value` encrypted with this key as the cookie `name`, as `name=value` for a `cookie` header.
+pub fn seal(key: &[u8], name: &str, value: &Value) -> String {
+    let mut jar = CookieJar::new();
+    jar.private_mut(&Key::from(key)).add(Cookie::new(name.to_owned(), value.to_string()));
+    let sealed = jar.get(name).unwrap();
+    format!("{}={}", sealed.name(), sealed.value())
+}
+
+/// The `Set-Cookie` headers of a response for the cookie `name`, whole.
+pub fn set_cookies(response: &reqwest::Response, name: &str) -> Vec<String> {
+    response
+        .headers()
+        .get_all("set-cookie")
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .filter(|value| value.starts_with(&format!("{name}=")))
+        .map(str::to_owned)
+        .collect()
 }

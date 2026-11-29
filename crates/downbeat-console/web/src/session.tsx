@@ -1,15 +1,14 @@
 // Who is signed in, which scheduler is in view, what they may do there, and their time zone.
 import {
   createContext,
-  useCallback,
   useContext,
   useMemo,
   useState,
   type ReactNode,
 } from "react";
-import { request, schedulerPath } from "./api";
+import { schedulerPath } from "./api";
 import { browserTimeZone } from "./format";
-import type { Me, Preferences, SchedulerAccess, Scope } from "./types";
+import type { Me, SchedulerAccess, Scope } from "./types";
 
 const rank: Record<Scope, number> = { read: 1, operate: 2, administer: 3 };
 
@@ -21,34 +20,42 @@ export function allows(have: Scope | null | undefined, need: Scope): boolean {
 interface Session {
   me: Me;
   zone: string;
-  preferences: Preferences;
-  setZone: (zone: string) => Promise<void>;
+  setZone: (zone: string) => void;
 }
 
 const SessionContext = createContext<Session | null>(null);
 
-export function SessionProvider(props: {
-  me: Me;
-  preferences: Preferences;
-  children: ReactNode;
-}) {
-  const [preferences, setPreferences] = useState(props.preferences);
-  const setZone = useCallback(
-    async (zone: string) => {
-      const next = { ...preferences, time_zone: zone };
-      await request<unknown>("PUT", "/api/preferences", next);
-      setPreferences(next);
-    },
-    [preferences],
-  );
+const zoneKey = "downbeat.time_zone";
+
+/** The zone this browser chose before, if storage is on and holds one. */
+function savedZone(): string | null {
+  try {
+    return window.localStorage.getItem(zoneKey);
+  } catch {
+    return null;
+  }
+}
+
+function saveZone(zone: string) {
+  try {
+    window.localStorage.setItem(zoneKey, zone);
+  } catch {
+    // Storage can be off, as in a private window; the zone then holds until the page reloads.
+  }
+}
+
+export function SessionProvider(props: { me: Me; children: ReactNode }) {
+  const [zone, setZoneState] = useState(() => savedZone() ?? browserTimeZone());
   const value = useMemo<Session>(
     () => ({
       me: props.me,
-      preferences,
-      zone: preferences.time_zone ?? browserTimeZone(),
-      setZone,
+      zone,
+      setZone: (next) => {
+        saveZone(next);
+        setZoneState(next);
+      },
     }),
-    [props.me, preferences, setZone],
+    [props.me, zone],
   );
   return (
     <SessionContext.Provider value={value}>

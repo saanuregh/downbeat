@@ -18,6 +18,7 @@ use ed25519_dalek::{Signer, SigningKey};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+use crate::support::console::set_cookies;
 use crate::support::{self, Console, Database, SOON, console_binary};
 
 /// How the provider spoils the next identity token it hands out.
@@ -225,9 +226,18 @@ async fn start_relay(target: String, seen: SchedulerTraffic) -> String {
 }
 
 /// The scheduler trusting the console's key, the fake provider, and the console configured for both,
-/// with `who_may_sign_in` as the `[sign_in]` section's rules.
-pub async fn setup(database: &Database, who_may_sign_in: &str) -> (support::App, Provider, Console, String) {
-    let (app, provider, console, base, ..) = start(database, who_may_sign_in, &["EdDSA"], false).await;
+/// with `who_may_sign_in` as the `[sign_in]` section's rules and no grants.
+pub async fn setup(database: &Database, who_may_sign_in: &str) -> (support::App, Provider, ConsoleUnderTest, String) {
+    setup_granting(database, who_may_sign_in, "").await
+}
+
+/// The same, with these `[[grant]]` tables in the console's configuration.
+pub async fn setup_granting(
+    database: &Database,
+    who_may_sign_in: &str,
+    grants: &str,
+) -> (support::App, Provider, ConsoleUnderTest, String) {
+    let (app, provider, console, base, ..) = start(database, who_may_sign_in, grants, &["EdDSA"], false).await;
     (app, provider, console, base)
 }
 
@@ -237,26 +247,109 @@ pub async fn setup_listing(
     database: &Database,
     who_may_sign_in: &str,
     listed: &[&str],
-) -> (support::App, Provider, Console, String) {
-    let (app, provider, console, base, ..) = start(database, who_may_sign_in, listed, false).await;
+) -> (support::App, Provider, ConsoleUnderTest, String) {
+    let (app, provider, console, base, ..) = start(database, who_may_sign_in, "", listed, false).await;
     (app, provider, console, base)
 }
 
-/// The same as `setup`, with the console reaching the scheduler through a relay that notes every
-/// request it sends, with its token.
+/// The same as `setup_granting`, with the console reaching the scheduler through a relay that notes
+/// every request it sends, with its token.
 pub async fn setup_counting(
     database: &Database,
     who_may_sign_in: &str,
-) -> (support::App, Provider, Console, String, SchedulerTraffic) {
-    start(database, who_may_sign_in, &["EdDSA"], true).await
+    grants: &str,
+) -> (support::App, Provider, ConsoleUnderTest, String, SchedulerTraffic) {
+    start(database, who_may_sign_in, grants, &["EdDSA"], true).await
+}
+
+/// The console process signing people in through the fake provider, stopped when dropped. It logs
+/// at `info` to a file, and keeps its configuration and cookie key so a test can restart it with
+/// other grants, read what it logged, and make cookies as it would.
+pub struct ConsoleUnderTest {
+    process: Option<Console>,
+    pub base: String,
+    /// The configuration without its grants.
+    config: String,
+    config_file: std::path::PathBuf,
+    log_file: std::path::PathBuf,
+    /// The 64 bytes of the cookie key, given to the console in base64 as `TEST_COOKIE_KEY`.
+    pub cookie_key: Vec<u8>,
+}
+
+impl ConsoleUnderTest {
+    /// Starts the console with these environment variables set, or left unset when `None`.
+    fn spawn(&self, cookie_key: Option<&str>) -> std::process::Child {
+        let log = std::fs::OpenOptions::new().create(true).append(true).open(&self.log_file).unwrap();
+        let mut command = Command::new(console_binary());
+        command
+            .args(["--config", &self.config_file.display().to_string()])
+            .env_remove("DOWNBEAT_CONSOLE_DATABASE_URL")
+            .env("TEST_CLIENT_SECRET", CLIENT_SECRET)
+            .env("RUST_LOG", "info")
+            .stdin(Stdio::null())
+            .stderr(log);
+        match cookie_key {
+            Some(key) => command.env("TEST_COOKIE_KEY", key),
+            None => command.env_remove("TEST_COOKIE_KEY"),
+        };
+        command.spawn().unwrap()
+    }
+
+    async fn up(&mut self) {
+        let key = base64::engine::general_purpose::STANDARD.encode(&self.cookie_key);
+        self.process = Some(Console(self.spawn(Some(&key))));
+        let deadline = tokio::time::Instant::now() + SOON;
+        while reqwest::get(format!("{}/api/me", self.base)).await.is_err() {
+            assert!(tokio::time::Instant::now() < deadline, "the console did not come up:\n{}", self.log());
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    }
+
+    fn write_config(&self, grants: &str) {
+        std::fs::write(&self.config_file, format!("{}\n{grants}", self.config)).unwrap();
+    }
+
+    /// Stops the console and starts it again, with the same key, on these grants instead.
+    pub async fn restart(&mut self, grants: &str) {
+        self.process = None;
+        self.write_config(grants);
+        self.up().await;
+    }
+
+    /// Starts the console on these grants with this cookie key variable, expecting it to refuse to
+    /// start; returns what it logged.
+    pub async fn refusal(&mut self, grants: &str, cookie_key: Option<&str>) -> String {
+        self.process = None;
+        self.write_config(grants);
+        let mut process = self.spawn(cookie_key);
+        let deadline = std::time::Instant::now() + SOON;
+        let status = loop {
+            if let Some(status) = process.try_wait().unwrap() {
+                break status;
+            }
+            if std::time::Instant::now() > deadline {
+                let _ = process.kill();
+                panic!("the console started:\n{}", self.log());
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        };
+        assert!(!status.success());
+        self.log()
+    }
+
+    /// Everything the console has logged so far, across restarts.
+    pub fn log(&self) -> String {
+        std::fs::read_to_string(&self.log_file).unwrap_or_default()
+    }
 }
 
 async fn start(
     database: &Database,
     who_may_sign_in: &str,
+    grants: &str,
     listed: &[&str],
     counting: bool,
-) -> (support::App, Provider, Console, String, SchedulerTraffic) {
+) -> (support::App, Provider, ConsoleUnderTest, String, SchedulerTraffic) {
     let key = downbeat_client::PrivateKey::generate();
     let key_file = std::env::temp_dir().join(format!("console-{}.pem", uuid::Uuid::new_v4()));
     std::fs::write(&key_file, key.to_pem()).unwrap();
@@ -275,6 +368,7 @@ async fn start(
         r#"listen = "127.0.0.1:{port}"
 public_url = "{base}"
 first_administrators = ["boss@example.com"]
+cookie_key_env = "TEST_COOKIE_KEY"
 
 [sign_in]
 issuer = "{issuer}"
@@ -291,37 +385,50 @@ key_file = "{key}"
         issuer = provider.base,
         key = key_file.display(),
     );
-    let config_file = std::env::temp_dir().join(format!("console-{}.toml", uuid::Uuid::new_v4()));
-    std::fs::write(&config_file, config).unwrap();
-    let process = Command::new(console_binary())
-        .args(["--config", &config_file.display().to_string()])
-        .env("DOWNBEAT_CONSOLE_DATABASE_URL", &database.url)
-        .env("TEST_CLIENT_SECRET", CLIENT_SECRET)
-        .env("RUST_LOG", "warn")
-        .stdin(Stdio::null())
-        .spawn()
-        .unwrap();
-    let deadline = tokio::time::Instant::now() + SOON;
-    while reqwest::get(format!("{base}/api/me")).await.is_err() {
-        assert!(tokio::time::Instant::now() < deadline, "the console did not come up");
-        tokio::time::sleep(Duration::from_millis(200)).await;
-    }
-    (app, provider, Console(process), base, seen)
+    let id = uuid::Uuid::new_v4();
+    // Four random UUIDs make the 64 bytes; a test key needs no better randomness.
+    let cookie_key: Vec<u8> = (0..4).flat_map(|_| *uuid::Uuid::new_v4().as_bytes()).collect();
+    let mut console = ConsoleUnderTest {
+        process: None,
+        base: base.clone(),
+        config,
+        config_file: std::env::temp_dir().join(format!("console-{id}.toml")),
+        log_file: std::env::temp_dir().join(format!("console-{id}.log")),
+        cookie_key,
+    };
+    console.write_config(grants);
+    console.up().await;
+    (app, provider, console, base, seen)
 }
 
-/// Follows the sign-in redirects by hand and returns the session cookie, or the refusal's status.
-pub async fn sign_in(base: &str) -> Result<String, u16> {
+/// Follows the sign-in redirects by hand, asking to come back to `return_to`, and returns where
+/// the console sent the browser and the session cookie, or the refusal's status. A refusal must
+/// set no session cookie.
+pub async fn sign_in_returning_to(base: &str, return_to: &str) -> Result<(String, String), u16> {
     let http = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().unwrap();
-    let to_provider = http.get(format!("{base}/auth/login?return=/runs")).send().await.unwrap();
+    let login = reqwest::Url::parse_with_params(&format!("{base}/auth/login"), [("return", return_to)]).unwrap();
+    let to_provider = http.get(login).send().await.unwrap();
+    let pending = set_cookies(&to_provider, "downbeat_sign_in");
+    let pending = pending.first().expect("the console remembers the sign-in in a cookie");
+    let pending = pending.split(';').next().unwrap().to_owned();
     let authorize = to_provider.headers()["location"].to_str().unwrap().to_owned();
     let back = http.get(&authorize).send().await.unwrap();
     let callback = back.headers()["location"].to_str().unwrap().to_owned();
-    let signed_in = http.get(&callback).send().await.unwrap();
+    let signed_in = http.get(&callback).header("cookie", &pending).send().await.unwrap();
+    let session = set_cookies(&signed_in, "downbeat_session");
     if !signed_in.status().is_redirection() {
+        assert!(session.is_empty(), "a refused sign-in set a session: {session:?}");
         return Err(signed_in.status().as_u16());
     }
-    assert_eq!(signed_in.headers()["location"], "/runs");
-    let cookie = signed_in.headers()["set-cookie"].to_str().unwrap();
+    let location = signed_in.headers()["location"].to_str().unwrap().to_owned();
+    let [cookie] = session.as_slice() else { panic!("one session cookie, not {session:?}") };
     assert!(cookie.contains("HttpOnly") && cookie.contains("Secure") && cookie.contains("SameSite=Strict"), "{cookie}");
-    Ok(cookie.split(';').next().unwrap().to_owned())
+    Ok((location, cookie.split(';').next().unwrap().to_owned()))
+}
+
+/// Signs in whoever the provider has next and returns the session cookie, or the refusal's status.
+pub async fn sign_in(base: &str) -> Result<String, u16> {
+    let (location, cookie) = sign_in_returning_to(base, "/runs").await?;
+    assert_eq!(location, "/runs");
+    Ok(cookie)
 }

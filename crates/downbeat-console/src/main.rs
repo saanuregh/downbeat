@@ -9,7 +9,6 @@ mod config;
 mod error;
 mod proxy;
 mod session;
-mod store;
 #[cfg(all(test, feature = "typescript"))]
 mod typescript;
 
@@ -22,7 +21,7 @@ use std::time::Duration;
 use anyhow::Context;
 use axum::Router;
 use axum::http::{HeaderValue, header};
-use axum::routing::{any, delete, get, post};
+use axum::routing::{any, get, post};
 use clap::{Parser, Subcommand};
 use tower_http::set_header::SetResponseHeaderLayer;
 
@@ -31,8 +30,9 @@ use session::Provider;
 
 /// What every handler shares.
 pub(crate) struct Console {
-    pub(crate) pool: sqlx::PgPool,
     pub(crate) config: Config,
+    /// Encrypts and authenticates the session and sign-in cookies.
+    pub(crate) cookie_key: cookie::Key,
     pub(crate) provider: Option<Provider>,
     pub(crate) http: reqwest::Client,
     /// In `--local` mode there is no session; the stand-in person uses this CSRF token.
@@ -42,7 +42,7 @@ pub(crate) struct Console {
 pub(crate) type State = Arc<Console>;
 
 #[derive(Debug, Parser)]
-#[command(about = "The downbeat console: sign-in, grants and the screens.", version)]
+#[command(about = "The downbeat console: sign-in, access and the screens.", version)]
 struct Cli {
     #[command(subcommand)]
     command: Option<Command>,
@@ -59,27 +59,28 @@ struct Cli {
     /// With --local: where to listen. Default: `127.0.0.1:7401`.
     #[arg(long, requires = "local")]
     listen: Option<SocketAddr>,
-    /// The console's own Postgres database.
-    #[arg(long, env = "DOWNBEAT_CONSOLE_DATABASE_URL")]
-    database_url: Option<String>,
 }
 
 #[derive(Debug, Subcommand)]
 enum Command {
     /// Make a key pair for a caller: the private key (PKCS#8 PEM) is written to the file, the public
-    /// key is printed for the scheduler's callers file.
+    /// key is printed for the scheduler's callers file. With --cookie-key, print a key for the
+    /// console's cookies instead.
     Keygen {
         /// Where to write the private key. It is created readable by its owner only.
-        private_key_file: PathBuf,
+        #[arg(required_unless_present = "cookie_key", conflicts_with = "cookie_key")]
+        private_key_file: Option<PathBuf>,
+        /// Print 64 random bytes in base64, for the variable `cookie_key_env` names.
+        #[arg(long)]
+        cookie_key: bool,
     },
 }
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
     tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info,sqlx=warn".into()),
-        )
+        .with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
+        .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stderr()))
         .with_writer(std::io::stderr)
         .init();
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("a tokio runtime");
@@ -93,25 +94,28 @@ fn main() -> ExitCode {
 }
 
 async fn run(cli: Cli) -> anyhow::Result<()> {
-    if let Some(Command::Keygen { private_key_file }) = cli.command {
-        return keygen(&private_key_file);
+    match cli.command {
+        Some(Command::Keygen { cookie_key: true, .. }) => {
+            cookie_keygen();
+            return Ok(());
+        }
+        Some(Command::Keygen { private_key_file: Some(path), .. }) => return keygen(&path),
+        Some(Command::Keygen { private_key_file: None, .. }) => unreachable!("clap requires a file or --cookie-key"),
+        None => {}
     }
     let config = match (&cli.config, cli.local) {
         (_, true) => Config::local(cli.listen, cli.scheduler.as_deref().unwrap_or("http://127.0.0.1:7400"))?,
         (Some(path), false) => Config::from_file(path)?,
         (None, false) => anyhow::bail!("give --config <file>, or --local to try the console out"),
     };
-    let database_url = cli
-        .database_url
-        .ok_or_else(|| anyhow::anyhow!("set DOWNBEAT_CONSOLE_DATABASE_URL to the console's own Postgres database"))?;
-    let pool = store::connect(&database_url).await?;
+    let cookie_key = config.cookie_key()?;
     let provider = match &config.sign_in {
         Some(sign_in) => Some(Provider::discover(sign_in).await?),
         None => None,
     };
     let listen = config.listen;
     let state = Arc::new(Console {
-        pool,
+        cookie_key,
         provider,
         http: reqwest::Client::builder()
             .timeout(Duration::from_secs(30))
@@ -120,7 +124,6 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         local_csrf: format!("local-{}", rand::random::<u64>()),
         config,
     });
-    tokio::spawn(prune(Arc::clone(&state)));
     let listener = tokio::net::TcpListener::bind(listen).await.with_context(|| format!("listening on {listen}"))?;
     tracing::info!(%listen, local = state.config.local, "console listening");
     axum::serve(listener, router(state)).with_graceful_shutdown(shutdown()).await?;
@@ -130,11 +133,6 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
 fn router(state: State) -> Router {
     let api = Router::new()
         .route("/me", get(api::me))
-        .route("/grants", get(api::grants).post(api::add_grant))
-        .route("/grants/{id}", delete(api::remove_grant))
-        .route("/people", get(api::people))
-        .route("/audit", get(api::audit))
-        .route("/preferences", get(api::preferences).put(api::save_preferences))
         .route("/schedulers/{name}/{*rest}", any(proxy::forward))
         .layer(axum::middleware::from_fn_with_state(Arc::clone(&state), session::require));
     Router::new()
@@ -154,16 +152,6 @@ fn router(state: State) -> Router {
         .layer(tower_http::compression::CompressionLayer::new())
         .layer(axum::middleware::from_fn_with_state(Arc::clone(&state), session::local_host_only))
         .with_state(state)
-}
-
-async fn prune(state: State) {
-    let mut tick = tokio::time::interval(Duration::from_secs(600));
-    loop {
-        tick.tick().await;
-        if let Err(error) = store::prune(&state.pool, state.config.session_idle).await {
-            tracing::warn!(%error, "pruning the console's database failed");
-        }
-    }
 }
 
 async fn shutdown() {
@@ -189,4 +177,12 @@ fn keygen(path: &std::path::Path) -> anyhow::Result<()> {
     println!("{}", key.public().to_base64());
     eprintln!("Wrote the private key to {}. Put the public key above in the scheduler's callers file.", path.display());
     Ok(())
+}
+
+fn cookie_keygen() {
+    use base64::Engine;
+    let mut key = [0_u8; 64];
+    rand::fill(&mut key);
+    println!("{}", base64::engine::general_purpose::STANDARD.encode(key));
+    eprintln!("Put the key above in the variable the configuration's cookie_key_env names; keep it secret.");
 }

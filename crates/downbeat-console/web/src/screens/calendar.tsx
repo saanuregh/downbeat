@@ -1,6 +1,6 @@
 // What runs on a date, and what ran: one timeline, in the person's time zone, with days off,
 // overrides and pauses marked.
-import { useId, useState } from "react";
+import { useId } from "react";
 import { ActionButton } from "../components/action";
 import { OverrideButton } from "../components/action-forms";
 import {
@@ -13,7 +13,7 @@ import {
   StatusBadge,
   Tag,
 } from "../components/ui";
-import { messageOf, queryString } from "../api";
+import { queryString } from "../api";
 import {
   addDays,
   dateInZone,
@@ -253,7 +253,6 @@ function TimelineEntry(props: {
 
 function ZonePicker() {
   const { zone, setZone } = useSession();
-  const [error, setError] = useState<string | null>(null);
   const id = useId();
   const zones = knownTimeZones();
   if (!zones.includes(zone)) zones.unshift(zone);
@@ -263,12 +262,7 @@ function ZonePicker() {
       <select
         id={id}
         value={zone}
-        onChange={(event) => {
-          setError(null);
-          setZone(event.target.value).catch((caught: unknown) =>
-            setError(messageOf(caught)),
-          );
-        }}
+        onChange={(event) => setZone(event.target.value)}
       >
         {zones.map((item) => (
           <option key={item} value={item}>
@@ -276,11 +270,6 @@ function ZonePicker() {
           </option>
         ))}
       </select>
-      {error && (
-        <span className="field-error" role="alert">
-          Not saved: {error}
-        </span>
-      )}
     </span>
   );
 }

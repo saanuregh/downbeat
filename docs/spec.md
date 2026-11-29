@@ -578,40 +578,46 @@ Modules: `api/mod.rs`, `api/auth.rs`, `api/act/`, `api/read/`, `downbeat-api/src
 
 ## 15. The console's access model
 
-Modules: `downbeat-console/src/access.rs`, `session.rs`, `proxy.rs`, `api.rs`, `config.rs`.
+Modules: `downbeat-console/src/access.rs`, `session.rs`, `proxy.rs`, `api.rs`, `config.rs`. The
+console keeps no state of its own ([decision 88](decisions.md#88-the-console-keeps-no-state)).
 
 1. A person may sign in only when the identity token is valid (signature with an asymmetric
    algorithm the provider lists, issuer, audience, expiry, nonce), carries an email the provider
    has verified (`email_verified` is true), and the email's domain is in `allowed_domains` or one
-   of the token's groups is in `allowed_groups`. The return path after sign-in must be a path on
-   the console: starting with one `/`, with no backslash and no control character.
-2. A session id is 32 random bytes, sent as unpadded base64url in the cookie; only the SHA-256 of
-   that cookie value is stored. A session must be refused after
-   `session_idle_hours` without use or `session_absolute_hours` after it started. Sign-out must
-   delete it, and only when the request carries the session's CSRF token.
+   of the token's groups is in `allowed_groups`. The callback must carry the `state` of a sign-in
+   cookie this console set less than ten minutes before, and must clear that cookie whatever its
+   answer. The return path after sign-in must be a path on the console: starting with one `/`,
+   with no backslash and no control character. Every refused sign-in must be logged at `warn` as
+   `sign_in_refused` with its reason, and every sign-in and sign-out at `info`.
+2. A session is the `downbeat_session` cookie, encrypted and authenticated with the console's
+   64-byte cookie key, holding the email, name, the provider's groups that some grant names, the
+   CSRF token, `issued_at` and `last_used_at`. A cookie that does not open with the key, under
+   that name, must be refused. A session must be refused `session_idle_hours` after
+   `last_used_at` or `session_absolute_hours` after `issued_at`; a request on a session whose
+   `last_used_at` is a minute old or more sends it again with the current time. The cookie is
+   `HttpOnly; Secure; SameSite=Strict; Path=/`. Sign-out clears it, and only when the request
+   carries the session's CSRF token; a copy of the cookie stays valid until it expires.
 3. Every `/api` request except a GET, and `POST /auth/logout`, must carry the session's CSRF
    token in `x-csrf-token`. `public_url` must be `https://`, or plain `http://` on a loopback
    address or `localhost`.
-4. A person's access to a scheduler for scope `s` is decided from the grants on that scheduler
-   given to them or to one of their groups:
+4. A person's access to a scheduler for scope `s` is decided on every request from the
+   configuration's grants on that scheduler, to their email (ignoring case) or to one of the
+   groups in their session:
    - A first administrator, or anyone in `--local` mode, has every scope.
-   - Otherwise the grants with scope ≥ `s` that list no pipelines count; with none, the person
-     does not have `s`.
+   - Otherwise the grants with scope ≥ `s` count; with none, the person does not have `s`.
    - A token for `s` carries exactly the scope `s`.
    - A GET is signed for `read`. A change is signed for `operate`; when the scheduler answers 403
      and the person also holds `administer`, it is signed again for `administer`. A request the
      person has no scope for, or that the scheduler refuses at every scope tried, must be answered
-     403 and audited as `refused`.
-5. A grant that lists pipelines, even an empty list, gives nothing: a scheduler token covers every
-   job (section 14, rule 14). New grants list no pipelines.
+     403 and logged at `warn` as `refused`.
+5. A grant covers its whole scheduler: a scheduler token covers every job (section 14, rule 14).
+   The console must refuse to start with a grant that names no configured scheduler, names both
+   or neither of `to` and `to_group`, or has a field it does not know.
 6. The forwarded request must be signed with the scheduler entry's key, `iss` = its `caller`,
    `sub` = the person's email, `aud` = its audience; method, raw path, query, body and any
    `Idempotency-Key` pass through unchanged. Only paths under `/v1/` are forwarded; a path with a
    dot segment or an encoded slash must be refused.
-7. Adding or removing a grant must need `administer` on that grant's scheduler, so nobody can
-   grant more than they hold. Listing grants must show only the schedulers the person
-   administers; listing people and the console's audit must need that for at least one
-   scheduler. A grant to a person needs that person to have signed in before.
+7. Grants change only in the configuration file; the console has no endpoint that changes them.
 8. `--local` must listen on a loopback address only, and must answer only requests whose `Host` is
    `127.0.0.1`, `localhost` or `[::1]` with its port.
 

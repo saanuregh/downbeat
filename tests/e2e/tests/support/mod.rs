@@ -386,12 +386,12 @@ pub struct LocalConsole {
     _process: Console,
 }
 
-pub async fn local_console(database: &Database, scheduler: &str) -> LocalConsole {
+pub async fn local_console(scheduler: &str) -> LocalConsole {
     let port = free_port();
     let base = format!("http://127.0.0.1:{port}");
     let process = Command::new(console_binary())
         .args(["--local", "--scheduler", &format!("http://{scheduler}"), "--listen", &format!("127.0.0.1:{port}")])
-        .env("DOWNBEAT_CONSOLE_DATABASE_URL", &database.url)
+        .env_remove("DOWNBEAT_CONSOLE_DATABASE_URL")
         .env("RUST_LOG", "warn")
         .stdin(Stdio::null())
         .spawn()

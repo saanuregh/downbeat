@@ -128,10 +128,7 @@ The engine's schema is versioned in
 5. Each migration runs in one transaction under an advisory lock. Cover it with an end-to-end
    test that exercises the new column or table.
 
-The console's schema is simpler: a list of `(version, sql)` in
-[`crates/downbeat-console/src/store.rs`](crates/downbeat-console/src/store.rs), with the files in
-`crates/downbeat-console/migrations/`. There is no `breaking` flag: a console refuses to start
-against any newer schema.
+The console has no database, so it has no migrations.
 
 ## Releasing
 
