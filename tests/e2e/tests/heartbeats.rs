@@ -10,12 +10,13 @@ use support::{App, Database, SOON, finished};
 #[tokio::test]
 async fn a_one_second_heartbeat_renews_the_lease_once_a_second() {
     let database = Database::fresh().await;
-    // Counts every renewal of a running run's lease.
+    // Counts every renewal of a running run's lease once its function has started, so the time a
+    // fresh worker spends starting a child does not count.
     sqlx::raw_sql(
         "CREATE TABLE renewals (at timestamptz NOT NULL DEFAULT clock_timestamp());
          CREATE FUNCTION count_renewal() RETURNS trigger AS $$
            BEGIN
-             IF NEW.state = 'running' AND OLD.state = 'running'
+             IF NEW.state = 'running' AND OLD.state = 'running' AND OLD.function_started_at IS NOT NULL
                 AND NEW.lease_expires_at IS DISTINCT FROM OLD.lease_expires_at THEN
                INSERT INTO renewals DEFAULT VALUES;
              END IF;

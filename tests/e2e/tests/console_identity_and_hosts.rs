@@ -29,6 +29,18 @@ async fn an_identity_token_with_no_email_is_refused() {
 }
 
 #[tokio::test]
+async fn a_session_too_large_for_a_cookie_is_refused_rather_than_dropped_by_the_browser() {
+    let database = Database::fresh().await;
+    let (_app, provider, console, base) = setup(&database, BY_DOMAIN).await;
+    *provider.next_email.lock().unwrap() = "asha@example.com".into();
+
+    *provider.next_spoil.lock().unwrap() = Some(Spoil::LongName);
+    assert_eq!(sign_in(&base).await, Err(403), "a session cookie browsers would drop was handed out");
+    assert!(console.log().contains("the session does not fit in a cookie"), "{}", console.log());
+    assert!(sign_in(&base).await.is_ok(), "the same person with a short name signs in");
+}
+
+#[tokio::test]
 async fn a_persons_read_is_signed_for_them_with_read_alone() {
     let database = Database::fresh().await;
     let grants = "[[grant]]\nscheduler = \"test\"\nto = \"asha@example.com\"\nscope = \"read\"\n";

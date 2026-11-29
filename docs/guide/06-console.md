@@ -156,7 +156,9 @@ The console uses OpenID Connect with the authorization-code flow, PKCE (`S256`),
   names, and its times. A session ends after `session_idle_hours` without use or after
   `session_absolute_hours` in all. Signing out clears the browser's cookie; because the console
   keeps no list of sessions, a copy of the cookie taken earlier works until those limits, and
-  changing the cookie key is the way to end every session at once.
+  changing the cookie key is the way to end every session at once. A sign-in whose session would
+  not fit in the 4 KB browsers keep for a cookie (a very long name, or very many long granted
+  groups) is refused with a message, rather than lost silently.
 - Every request that is not a GET, and signing out, must carry the session's CSRF token in an
   `x-csrf-token` header.
 - The console's log is its audit: each sign-in and sign-out, each refused sign-in with its reason,

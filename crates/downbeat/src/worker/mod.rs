@@ -185,8 +185,9 @@ async fn execute(context: &WorkerContext, spare: &mut Spare, run: RunRow) {
 }
 
 /// Prepares the run if it has not begun, takes its turn, calls the function and decides. A
-/// function is called in the slot's spare, which is killed when the call ends; the slot then starts
-/// its next spare.
+/// function is called in the slot's spare, taken once the run is prepared, so a run that a
+/// condition stops never waits for a child; the spare is killed when the call ends and the slot
+/// starts its next one.
 async fn drive(
     context: &WorkerContext,
     spare: &mut Spare,
@@ -194,8 +195,19 @@ async fn drive(
     job: &RegisteredJob,
     lease: &mut Lease,
 ) -> Decision {
+    let input = if run.has_begun() {
+        run.input.clone().unwrap_or(serde_json::Value::Null)
+    } else {
+        match prepare::prepare(context, run, job, lease).await {
+            Ok(input) => input,
+            Err(decision) => return decision,
+        }
+    };
+
     let environment = context.registry.environment.as_deref();
-    // A command needs no child: the worker calls its function and starts its program itself.
+    // A command needs no child: the worker calls its function and starts its program itself. The
+    // child is taken before the turn, so a child that fails to start never leaves a run that
+    // holds its turn without having been called.
     let call_in = match &job.spec.body {
         Body::Command { program, output } => CallIn::Worker(*program, *output),
         Body::Function(_) => match spare.take(&context.spawner, environment).await {
@@ -206,16 +218,13 @@ async fn drive(
         },
     };
 
-    let input = match begin(context, run, job, lease).await {
-        Ok(input) => input,
-        Err(decision) => {
-            // The function was never called, so its child is still unused.
-            if let CallIn::Child(child) = call_in {
-                *spare = Spare::Ready(child);
-            }
-            return decision;
+    if let Err(decision) = take_turn(context, run, job).await {
+        // The function was never called, so its child is still unused.
+        if let CallIn::Child(child) = call_in {
+            *spare = Spare::Ready(child);
         }
-    };
+        return decision;
+    }
 
     let started_at = Utc::now();
     let outcome = match call_in {
@@ -223,30 +232,22 @@ async fn drive(
         CallIn::Child(mut child) => {
             let outcome = call::function(context, &mut child, run, job, input, lease).await;
             drop(child);
-            *spare = Spare::start(&context.spawner, environment);
+            if !context.shutdown.stop_claiming.is_cancelled() {
+                *spare = Spare::start(&context.spawner, environment);
+            }
             outcome
         }
     };
     decide(context, run, job, outcome, started_at)
 }
 
-/// Prepares the run if it has not begun and takes its turn: the input to call it with, or what to
-/// record instead.
+/// Records the function's start, which takes the run's turn: what to record instead when it
+/// cannot.
 #[allow(clippy::result_large_err)] // As for `prepare`.
-async fn begin(
-    context: &WorkerContext,
-    run: &RunRow,
-    job: &RegisteredJob,
-    lease: &mut Lease,
-) -> Result<serde_json::Value, Decision> {
-    let input = if run.has_begun() {
-        run.input.clone().unwrap_or(serde_json::Value::Null)
-    } else {
-        prepare::prepare(context, run, job, lease).await?
-    };
+async fn take_turn(context: &WorkerContext, run: &RunRow, job: &RegisteredJob) -> Result<(), Decision> {
     let held = Held { run_id: run.run_id, fence: run.fence, worker: &context.id };
     match runs::function_started(&context.pool, held, context.registry.settings.lease).await {
-        Ok(FunctionStart::Started) => Ok(input),
+        Ok(FunctionStart::Started) => Ok(()),
         Ok(FunctionStart::TurnTaken) => Err(waiting_turn(context, run, job).await),
         Ok(FunctionStart::Lost) => Err(Decision::Nothing),
         Err(error) => Err(Decision::database(error)),

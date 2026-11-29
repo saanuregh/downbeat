@@ -45,7 +45,7 @@ jobs:
 
       # The runners include shellcheck. The tasks are plain bash, so CI runs them without mise.
       - name: Lint the task scripts
-        run: shellcheck --external-sources mise-tasks/test-rust mise-tasks/demo mise-tasks/postgres.sh
+        run: shellcheck --external-sources mise-tasks/test-rust mise-tasks/demo mise-tasks/postgres.sh mise-tasks/types
 
       - name: API docs build without warnings
         run: cargo doc --no-deps -p downbeat -p downbeat-api -p downbeat-client -p downbeat-macros

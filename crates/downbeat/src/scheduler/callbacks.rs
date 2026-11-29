@@ -101,7 +101,7 @@ struct ClaimedRun {
     stale: bool,
 }
 
-pub(crate) fn finished_run(registry: &Registry, row: HistoryRow) -> FinishedRun {
+fn finished_run(registry: &Registry, row: HistoryRow) -> FinishedRun {
     FinishedRun {
         log_link: registry.log_link_for(row.run_id),
         run_id: row.run_id,

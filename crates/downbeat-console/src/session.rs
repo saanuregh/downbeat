@@ -146,6 +146,10 @@ fn opened<T: DeserializeOwned>(key: &Key, headers: &HeaderMap, name: &str) -> Op
     serde_json::from_str(cookie.value()).ok()
 }
 
+/// The largest cookie browsers keep, counted over the whole `Set-Cookie` value to stay on the safe
+/// side.
+const MAX_COOKIE_BYTES: usize = 4096;
+
 /// A `Set-Cookie` value: `value` as JSON, encrypted with the key under the cookie's name.
 fn sealed(
     key: &Key,
@@ -340,9 +344,17 @@ async fn sign_in(state: &State, query: CallbackQuery, headers: &HeaderMap) -> Re
         issued_at: started,
         last_used_at: started,
     };
+    let cookie = session_cookie(state, &session);
+    // A browser silently drops a larger cookie, which would send the person round sign-in forever.
+    if cookie.len() > MAX_COOKIE_BYTES {
+        refused(Some(&session.email), "the session does not fit in a cookie");
+        return Err(Failure::forbidden(
+            "your name and groups are too long to keep in this console's session; ask its administrators",
+        ));
+    }
     tracing::info!(actor = session.email, action = "sign_in", "signed in");
     let mut response = Redirect::to(&pending.return_to).into_response();
-    response.headers_mut().insert(header::SET_COOKIE, session_cookie(state, &session));
+    response.headers_mut().insert(header::SET_COOKIE, cookie);
     Ok(response)
 }
 

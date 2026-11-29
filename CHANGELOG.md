@@ -135,8 +135,9 @@ major version ([decision 72](docs/decisions.md#72-the-public-api-can-grow-after-
   ([decision 84](docs/decisions.md#84-one-heartbeat-and-lease-for-every-queue-supersedes-33)); a reaper for lost
   workers and expired, given-up and unregistered runs. Each function run has a child of its own,
   started ahead as the slot's spare and killed with its process group when the run ends
-  ([decision 91](docs/decisions.md#91-one-child-per-run)). A lost worker's call is a `crash` attempt under `retry_on`
-  ([decision 85](docs/decisions.md#85-a-lost-worker-is-a-crash-attempt)).
+  ([decision 91](docs/decisions.md#91-one-child-per-run)). A lost worker's call is a `crash` attempt under `retry_on`,
+  so with the default `retry_on = [Error]` a run whose worker is lost fails at once; add `Crash`
+  to retry it ([decision 85](docs/decisions.md#85-a-lost-worker-is-a-crash-attempt)).
 - Graceful shutdown that releases runs, with timings checked against `stop_within`.
 - One `on_event` callback, delivered at least once from the database, for finished runs and
   other events; `log_link` and `redact`.

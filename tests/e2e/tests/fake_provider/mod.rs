@@ -35,6 +35,8 @@ pub enum Spoil {
     SharedSecret,
     /// No `email` claim at all.
     NoEmail,
+    /// A display name too long for a session cookie.
+    LongName,
 }
 
 /// The fake provider's state: who signs in next, how their token is spoiled, and the sign-ins in
@@ -113,6 +115,7 @@ async fn token(
         Some(Spoil::NoEmail) => {
             claims.as_object_mut().unwrap().remove("email");
         }
+        Some(Spoil::LongName) => claims["name"] = json!("n".repeat(5000)),
         Some(Spoil::Expired) => {
             claims["iat"] = json!(now - 7200);
             claims["exp"] = json!(now - 3600);
