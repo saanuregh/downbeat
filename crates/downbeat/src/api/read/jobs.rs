@@ -54,12 +54,11 @@ pub(crate) async fn job(
 
 async fn job_view(state: &State, job: &RegisteredJob) -> Result<JobView, Failure> {
     let name = job.spec.name;
-    let last: Option<HistoryRow> = sqlx::query_as(
-        "SELECT * FROM downbeat.run_history WHERE job_name = $1 AND joined_run IS NULL ORDER BY finished_at DESC LIMIT 1",
-    )
-    .bind(name)
-    .fetch_optional(&state.pool)
-    .await?;
+    let last: Option<HistoryRow> =
+        sqlx::query_as("SELECT * FROM downbeat.run_history WHERE job_name = $1 ORDER BY finished_at DESC LIMIT 1")
+            .bind(name)
+            .fetch_optional(&state.pool)
+            .await?;
     let next: Option<DateTime<Utc>> =
         sqlx::query_scalar("SELECT min(next_due_at) FROM downbeat.schedule_state WHERE schedule = ANY($1)")
             .bind(&job.schedules)
@@ -148,7 +147,7 @@ async fn recent_chains(
             SELECT chain_id, job_name, state AS status, created_at AS at FROM downbeat.run WHERE chain_id = ANY($1)
             UNION ALL
             SELECT chain_id, job_name, status, finished_at FROM downbeat.run_history
-             WHERE chain_id = ANY($1) AND joined_run IS NULL) runs
+             WHERE chain_id = ANY($1)) runs
          ORDER BY chain_id, job_name, at DESC",
     )
     .bind(&chain_ids)
@@ -210,12 +209,11 @@ pub(crate) async fn chain(
         sqlx::query_as("SELECT * FROM downbeat.chain WHERE chain_id = $1").bind(id).fetch_optional(&state.pool).await?;
     let ChainRow { pipeline, first_job, started_at, cancelled_at, cancelled_by, .. } =
         chain.ok_or_else(|| Failure::not_found(format!("there is no chain {id}")))?;
-    let ended: Vec<HistoryRow> = sqlx::query_as(
-        "SELECT * FROM downbeat.run_history WHERE chain_id = $1 AND joined_run IS NULL ORDER BY finished_at DESC",
-    )
-    .bind(id)
-    .fetch_all(&state.pool)
-    .await?;
+    let ended: Vec<HistoryRow> =
+        sqlx::query_as("SELECT * FROM downbeat.run_history WHERE chain_id = $1 ORDER BY finished_at DESC")
+            .bind(id)
+            .fetch_all(&state.pool)
+            .await?;
     let unfinished: Vec<RunRow> =
         sqlx::query_as("SELECT * FROM downbeat.run WHERE chain_id = $1").bind(id).fetch_all(&state.pool).await?;
 

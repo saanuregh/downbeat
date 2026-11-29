@@ -43,12 +43,10 @@ async fn a_scheduled_run_that_joins_keeps_the_later_expiry() {
     assert_eq!(runs, 1, "the second occurrence joined the queued run");
     let joined = joined.expect("both had an expiry, so the join keeps one");
     assert!(joined > first, "the join kept {joined}, not the later expiry; the first was {first}");
-    let joins: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM downbeat.run_history WHERE job_name = 'ticker' AND skipped_because = 'joined'",
-    )
-    .fetch_one(&database.pool)
-    .await
-    .unwrap();
+    let joins: i64 = sqlx::query_scalar("SELECT count(*) FROM downbeat.joined_request WHERE schedule = 'ticker'")
+        .fetch_one(&database.pool)
+        .await
+        .unwrap();
     assert_eq!(joins, 1);
 }
 

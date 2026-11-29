@@ -115,7 +115,6 @@ words! {
         ConditionFalse => "condition_false",
         NeedNotMet => "need_not_met",
         InputUnchanged => "input_unchanged",
-        Joined => "joined",
     }
 }
 

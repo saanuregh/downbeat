@@ -248,13 +248,12 @@ pub async fn finished(pool: &PgPool, run_id: Uuid, within: Duration) -> Finished
 pub async fn finished_job(pool: &PgPool, job: &str, within: Duration) -> Finished {
     let deadline = tokio::time::Instant::now() + within;
     loop {
-        let row: Option<Finished> = sqlx::query_as(
-            "SELECT * FROM downbeat.run_history WHERE job_name = $1 AND joined_run IS NULL ORDER BY finished_at LIMIT 1",
-        )
-        .bind(job)
-        .fetch_optional(pool)
-        .await
-        .unwrap();
+        let row: Option<Finished> =
+            sqlx::query_as("SELECT * FROM downbeat.run_history WHERE job_name = $1 ORDER BY finished_at LIMIT 1")
+                .bind(job)
+                .fetch_optional(pool)
+                .await
+                .unwrap();
         if let Some(row) = row {
             return row;
         }

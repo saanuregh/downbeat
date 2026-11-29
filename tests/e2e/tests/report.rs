@@ -131,7 +131,7 @@ async fn the_report_counts_only_kept_history() {
         async move {
             sqlx::query_scalar::<_, i64>(
                 "SELECT count(*) FROM downbeat.run_history
-                  WHERE job_name = $1 AND status = $2 AND joined_run IS NULL AND NOT dry_run",
+                  WHERE job_name = $1 AND status = $2 AND NOT dry_run",
             )
             .bind(job)
             .bind(status)

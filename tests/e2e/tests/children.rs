@@ -1,15 +1,12 @@
 //! What a linked child takes: its own queue and priority, never joining, its input through the
-//! link's adapter, and only the children that have not run after a retry. Also that joined rows
-//! stay out of the chain view and "latest run".
+//! link's adapter, and only the children that have not run after a retry.
 
 use crate::support;
-
-use std::collections::HashSet;
 
 use downbeat::InAppClient;
 use downbeat_e2e::*;
 use serde_json::json;
-use support::{App, Database, SOON, eventually, finished, finished_job, with_api, with_api_in};
+use support::{App, Database, SOON, eventually, finished, finished_job, with_api};
 use uuid::Uuid;
 
 async fn chain_of(database: &Database, run_id: Uuid) -> Uuid {
@@ -21,41 +18,6 @@ async fn chain_of(database: &Database, run_id: Uuid) -> Uuid {
     .fetch_one(&database.pool)
     .await
     .unwrap()
-}
-
-#[tokio::test]
-async fn joined_rows_are_hidden_from_the_chain_view_and_the_latest_run() {
-    let database = Database::fresh().await;
-    database.hold("ticker").await;
-    let (_app, client, _) = with_api_in(&database, "schedules").await;
-    eventually(
-        &database.pool,
-        "SELECT count(*) >= 2 FROM downbeat.run_history WHERE job_name = 'ticker' AND joined_run IS NOT NULL",
-        SOON,
-    )
-    .await;
-    let held: Uuid = sqlx::query_scalar("SELECT run_id FROM downbeat.run WHERE job_name = 'ticker'")
-        .fetch_one(&database.pool)
-        .await
-        .unwrap();
-    let joined: HashSet<Uuid> = sqlx::query_scalar(
-        "SELECT run_id FROM downbeat.run_history WHERE job_name = 'ticker' AND joined_run IS NOT NULL",
-    )
-    .fetch_all(&database.pool)
-    .await
-    .unwrap()
-    .into_iter()
-    .collect();
-
-    let chain = client.chain(chain_of(&database, held).await).await.unwrap();
-    let shown: Vec<Uuid> = chain.nodes.iter().flat_map(|node| node.runs.iter().map(|run| run.run_id)).collect();
-    assert!(shown.contains(&held), "the held run is in its chain: {chain:?}");
-    assert!(shown.iter().all(|run_id| !joined.contains(run_id)), "no joined row in the chain: {chain:?}");
-
-    let job = client.job("ticker").await.unwrap();
-    if let Some(last) = &job.last_run {
-        assert!(!joined.contains(&last.run_id), "the latest run is not a joined row: {last:?}");
-    }
 }
 
 #[tokio::test]

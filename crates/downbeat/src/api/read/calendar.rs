@@ -5,14 +5,18 @@ use axum::Json;
 use axum::extract::{Extension, Query, State as Extract};
 use chrono::{DateTime, NaiveDate, Utc};
 use downbeat_api::Scope;
-use downbeat_api::types::{CalendarDay, CalendarEntry, CalendarSource, DayOff, OverrideView, Page, ScheduleView};
+use downbeat_api::types::{
+    CalendarDay, CalendarEntry, CalendarSource, DayOff, OverrideView, Page, RunStatus, RunSummary, ScheduleView,
+};
 use downbeat_api::with_defaults;
 use serde::Deserialize;
+use uuid::Uuid;
 
 use crate::api::State;
 use crate::api::auth::Caller;
 use crate::api::error::{Answer, Failure};
 use crate::api::views;
+use crate::reasons;
 use crate::schedule::DayPlan;
 use crate::scheduler::plan::{self, PlanSource};
 use crate::store::ending::HistoryRow;
@@ -69,6 +73,15 @@ pub(crate) async fn calendar(
         .bind(last.at)
         .fetch_all(&state.pool)
         .await?;
+        let joined: Vec<(DateTime<Utc>, Uuid, DateTime<Utc>)> = sqlx::query_as(
+            "SELECT due_at, joined_run, joined_at FROM downbeat.joined_request
+              WHERE schedule = $1 AND due_at BETWEEN $2 AND $3",
+        )
+        .bind(&schedule.name)
+        .bind(first.at)
+        .bind(last.at)
+        .fetch_all(&state.pool)
+        .await?;
         let (source_name, note) = match &source {
             PlanSource::Rule(rule) => (CalendarSource::Rule, Some(format!("moved by rule {rule}"))),
             PlanSource::Normal | PlanSource::Override => (CalendarSource::Normal, None),
@@ -81,12 +94,30 @@ pub(crate) async fn calendar(
                 source: source_name,
                 note: note.clone(),
                 paused,
-                run: runs.iter().find(|run| run.due_at == occurrence.at).map(views::summary),
+                run: became(&runs, &joined, occurrence.at),
             }));
         }
     }
     entries.sort_by_key(|entry| entry.at);
     Ok(Json(with_defaults!(CalendarDay { date, entries, days_off })))
+}
+
+/// What an occurrence became: its latest run, or the run it joined, whichever came later.
+fn became(
+    runs: &[HistoryRow],
+    joined: &[(DateTime<Utc>, Uuid, DateTime<Utc>)],
+    at: DateTime<Utc>,
+) -> Option<RunSummary> {
+    let run = runs.iter().find(|run| run.due_at == at).map(views::summary);
+    let join = joined.iter().find(|(due_at, ..)| *due_at == at).map(|(_, joined_run, joined_at)| {
+        with_defaults!(RunSummary {
+            run_id: *joined_run,
+            status: RunStatus::Skipped,
+            reason: reasons::joined(*joined_run),
+            at: *joined_at
+        })
+    });
+    run.into_iter().chain(join).max_by_key(|summary| summary.at)
 }
 
 pub(crate) async fn schedules(

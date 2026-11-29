@@ -63,7 +63,7 @@ async fn find_run(state: &State, id: Uuid) -> Result<Found, Failure> {
     if let Some(row) = runs::get(&mut connection, id).await? {
         return Ok(Found::Unfinished(row));
     }
-    let row: HistoryRow = sqlx::query_as("SELECT * FROM downbeat.run_history WHERE run_id = $1 AND joined_run IS NULL")
+    let row: HistoryRow = sqlx::query_as("SELECT * FROM downbeat.run_history WHERE run_id = $1")
         .bind(id)
         .fetch_optional(&mut *connection)
         .await?

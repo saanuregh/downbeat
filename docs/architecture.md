@@ -135,7 +135,8 @@ tracked in `downbeat.migration`. All times are compared with the database's `now
 | --- | --- | --- | --- |
 | `chain` | One row per chain: pipeline, first job, who started it, backfill id, cancellation. | `store::runs::create`, `store::cancel` | Ending routine (cancelled?), chain and pipeline views, pruning |
 | `run` | Unfinished runs (`queued`, `running`) with their lease, fence, counters, keys, progress, checkpoint, call log. | Every start, the worker, the reaper | Claim, reaper, sweeps, API, backfill |
-| `run_history` | Finished runs with status, reasons, output, error chain, stderr tail, callback state, and who marked a run as succeeded and when. | The ending routine, joined requests, mark as succeeded | Needs, `if_changed`, children's input, API, callbacks, pruning |
+| `run_history` | Finished runs with status, reasons, output, error chain, stderr tail, callback state, and who marked a run as succeeded and when. | The ending routine, mark as succeeded | Needs, `if_changed`, children's input, API, callbacks, pruning |
+| `joined_request` | Scheduled requests that joined a queued run: schedule, due time, the run joined, when. Kept two days. | Firing | Calendar, pruning |
 | `schedule_state` | Per schedule: watermark, next due time, last registration, times digest. | Scheduler registration and firing, override changes | Firing, job and schedule views |
 | `schedule_override` | Dated overrides. Unique per schedule and date. | API | Firing, calendar, previews |
 | `pause` | Active pauses of schedules, jobs and queues, and of everything (`kind = 'all'`). | API | Claim, firing, views, overdue check |
@@ -161,6 +162,7 @@ Indexes and what uses them:
 | `run_history_failed` on `(finished_at DESC) WHERE status = 'failed'` | Failure lists |
 | `run_history_schedule` on `(schedule, due_at) WHERE schedule IS NOT NULL` | The calendar |
 | `run_history_notify` on `(notify_after) WHERE notify_after IS NOT NULL` | Finished-run delivery |
+| `joined_request` primary key `(schedule, due_at)` | The calendar |
 | `audit_at` on `audit (at DESC)` | The audit list |
 | `audit_notify` on `audit (notify_after) WHERE notify_after IS NOT NULL` | `on_event` delivery |
 

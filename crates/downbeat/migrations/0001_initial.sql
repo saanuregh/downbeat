@@ -110,8 +110,6 @@ CREATE TABLE downbeat.run_history (
     marked_by        text,
     marked_at        timestamptz,
     note             text,
-    -- For a request that joined a queued run: that run.
-    joined_run       uuid,
     notify_after     timestamptz
 );
 
@@ -127,6 +125,16 @@ CREATE INDEX run_history_failed ON downbeat.run_history (finished_at DESC) WHERE
 CREATE INDEX run_history_schedule ON downbeat.run_history (schedule, due_at) WHERE schedule IS NOT NULL;
 -- Delivering finished runs to on_event.
 CREATE INDEX run_history_notify ON downbeat.run_history (notify_after) WHERE notify_after IS NOT NULL;
+
+-- Scheduled requests that joined a queued run, kept two days for the calendar.
+CREATE TABLE downbeat.joined_request (
+    schedule   text NOT NULL,
+    due_at     timestamptz NOT NULL,
+    joined_run uuid NOT NULL,
+    joined_at  timestamptz NOT NULL DEFAULT now(),
+    -- The calendar: what each occurrence of a schedule became.
+    PRIMARY KEY (schedule, due_at)
+);
 
 CREATE TABLE downbeat.schedule_state (
     schedule    text PRIMARY KEY,

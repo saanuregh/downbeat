@@ -98,14 +98,14 @@ yesterday's failed runs. Unknown query parameters are refused (400), as is `days
 - Jobs listed: every registered job the token covers, and any other covered job that ran in the
   window (a removed job's failures still show). Jobs that failed yesterday come first, most
   failures first, then the rest by name.
-- Counted by the day a run finished. Dry runs and `joined` rows are not counted.
+- Counted by the day a run finished. Dry runs are not counted.
 - Every count, time and listed failure comes from the runs still in the history. A run pruned since
   (a short `keep_runs_for`, or a chain beyond `keep_runs_at_most`) is neither counted nor listed.
 
 ### `GET /v1/runs`
 
 One list of unfinished runs (newest created first) followed by finished runs (newest finished
-first). `joined` rows are never listed. Unknown query parameters are refused (400).
+first). Unknown query parameters are refused (400).
 
 | Parameter | Meaning |
 | --- | --- |

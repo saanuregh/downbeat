@@ -261,7 +261,7 @@ fn satisfies(kind: LinkKind, status: &str) -> bool {
 async fn already_in_chain(connection: &mut PgConnection, job: &str, chain_id: Uuid) -> sqlx::Result<bool> {
     sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE job_name = $1 AND chain_id = $2)
-             OR EXISTS (SELECT 1 FROM downbeat.run_history WHERE job_name = $1 AND chain_id = $2 AND joined_run IS NULL)",
+             OR EXISTS (SELECT 1 FROM downbeat.run_history WHERE job_name = $1 AND chain_id = $2)",
     )
     .bind(job)
     .bind(chain_id)
@@ -286,7 +286,7 @@ async fn latest_ending(
     }
     sqlx::query_as(
         "SELECT run_id, status FROM downbeat.run_history
-          WHERE job_name = $1 AND chain_id = $2 AND joined_run IS NULL
+          WHERE job_name = $1 AND chain_id = $2
           ORDER BY finished_at DESC LIMIT 1",
     )
     .bind(job)

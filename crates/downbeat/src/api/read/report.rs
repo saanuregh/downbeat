@@ -79,7 +79,7 @@ pub(crate) async fn report(
                 max(seconds) FILTER (WHERE status = 'succeeded') AS longest_seconds
            FROM (SELECT *, EXTRACT(EPOCH FROM finished_at - started_at)::float8 AS seconds FROM downbeat.run_history
                   WHERE finished_at >= $2::date::timestamp AT TIME ZONE $1
-                    AND joined_run IS NULL AND NOT dry_run) history
+                    AND NOT dry_run) history
           GROUP BY 1, 2",
     )
     .bind(zone)
@@ -88,7 +88,7 @@ pub(crate) async fn report(
     .await?;
     let failed: Vec<FailedRow> = sqlx::query_as(
         "SELECT run_id, job_name, failed_because, reason, finished_at FROM downbeat.run_history
-          WHERE status = 'failed' AND joined_run IS NULL AND NOT dry_run
+          WHERE status = 'failed' AND NOT dry_run
             AND finished_at >= $2::date::timestamp AT TIME ZONE $1 AND finished_at < $3::date::timestamp AT TIME ZONE $1
           ORDER BY finished_at DESC LIMIT $4",
     )

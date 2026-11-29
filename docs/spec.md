@@ -57,8 +57,8 @@ Modules: `store/runs.rs`, `store/ending.rs`, `api/views.rs`.
    API, a token whose actor equals its caller starts runs as `program`; any other actor as
    `person`. `InAppClient` starts runs as `program`; `run.start` as `job`.
 4. A finished run must have exactly one reason sentence. A skipped run must have one
-   `skipped_because`: `job_skipped`, `condition_false`, `need_not_met`, `input_unchanged` or
-   `joined`. A failed run must have one `failed_because`: `error`, `panic`, `crash`,
+   `skipped_because`: `job_skipped`, `condition_false`, `need_not_met` or `input_unchanged`. A
+   failed run must have one `failed_because`: `error`, `panic`, `crash`,
    `out_of_memory`, `timeout`, `exit_code`, `signal`, `bad_input`, `output_too_large`,
    `need_not_met`, `gave_up` or `job_not_registered`.
 5. A queued run must report one `queued_because`, decided in this order when it is read:
@@ -166,10 +166,10 @@ Two runs are the same work when they are of the same job and their input hashes 
 4. A request is deliberate when it sets any of `even_if_queued`, `dry_run`, `without_children`,
    `ignore_conditions`, `not_before` or a timeout. Rule 1 must not cover deliberate requests,
    linked children, backfill runs or retries.
-5. A scheduled request that joins must write a history row with status `skipped`,
-   `skipped_because = 'joined'`, and `joined_run` set to the run it joined. Such rows must not
-   appear in run lists, chains or "latest run" answers, must not be delivered to `on_event`,
-   and must be pruned after two days.
+5. A scheduled request that joins must write a `joined_request` row naming its schedule, its
+   occurrence's due time and the run it joined, and no run or history row. The calendar must show
+   that occurrence as `skipped` with the joined run's id, unless a run of the occurrence finished
+   later. Such rows must be pruned after two days.
 6. A person's or program's request that joins must write an audit row `start_joined`, and the API
    must answer 200 with `joined: true`.
 
@@ -231,7 +231,7 @@ all of these hold:
 | Condition | Rule |
 | --- | --- |
 | The chain is not cancelled | `chain.cancelled_at` is null |
-| The child is not in the chain yet | No unfinished run, and no non-joined history row, of the child's job in this chain |
+| The child is not in the chain yet | No unfinished run, and no history row, of the child's job in this chain |
 | Every parent has finished in the chain | No parent job has an unfinished run in the chain |
 | Every parent's latest ending fits the link | `.after`: `succeeded`; `.after_any`: any status |
 
@@ -489,15 +489,15 @@ Modules: `pruning.rs`.
 2. History must be removed a whole chain at a time (deleting the chain cascades to its rows), by
    the policy of the chain's first job:
    - chains started more than `keep_runs_for` ago;
-   - with `keep_runs_at_most = n`, chains beyond the newest `n` whose first run did not fail and
-     did not join. Each chain counts once, by its first run of that job, and a chain that may not
-     be pruned (rule 3) still counts toward the `n`.
+   - with `keep_runs_at_most = n`, chains beyond the newest `n` whose first run did not fail.
+     Each chain counts once, by its first run of that job, and a chain that may not be pruned
+     (rule 3) still counts toward the `n`.
 3. A chain must not be pruned while it has an unfinished run, a history row waiting for its
    callback, or a row that is its job's latest success, by the rule of 16.4 (a dry run is not a
    success, and a run marked as succeeded counts from when it was marked). Pruning must take the
    chain's lock without waiting, pass over a chain whose lock is held, and check these conditions
    again after the lock is held, in a statement that sees the data as it is then.
-4. Also removed: `joined` rows after two days; idempotency keys after seven days; overrides 30
+4. Also removed: joined requests after two days; idempotency keys after seven days; overrides 30
    days after their date; delivered audit rows after a year; pauses that have ended; worker rows
    not seen for a day.
 
@@ -579,7 +579,7 @@ Modules: `api/mod.rs`, `api/auth.rs`, `api/act/`, `api/read/`, `downbeat-api/src
     path, a wrong method and a body that does not parse. Every response must carry
     the `downbeat-api-version` header.
 21. The report must count each job's runs by the calendar day, in the definition's zone, on which
-    they finished, from the runs the history still holds, leaving out dry runs and `joined` rows.
+    they finished, from the runs the history still holds, leaving out dry runs.
     A pruned run (section 13) is no longer counted. Its days must run from `days − 1` days ago to today by the
     database's clock, with `days` from 1 to 30. Failure rate is failed ÷ (succeeded + failed).
 

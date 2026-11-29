@@ -247,8 +247,8 @@ Requests with different inputs do not affect each other.
 
 **Rule 1 does not apply** to a deliberate run: a linked child, a backfill run, a retry
 by a person, and a request made with `even_if_queued`, `dry_run`, `without_children`,
-`ignore_conditions`, `not_before` or a timeout. A scheduled request that joins leaves a `skipped`
-(`joined`) row naming the run it joined, so the calendar can show where the occurrence went.
+`ignore_conditions`, `not_before` or a timeout. A scheduled request that joins is not a run:
+the calendar shows its occurrence as skipped, naming the run it joined, for two days.
 
 **Rule 2 has no exceptions.** Two policies widen it: `one_at_a_time` makes the whole job one
 turn, and `one_per = field` makes each value of that field one turn. A run waiting its turn shows

@@ -25,11 +25,9 @@ pub(crate) async fn prune(pool: &PgPool, registry: &Registry) -> sqlx::Result<()
             while prune_beyond_count(pool, name, i64::from(count)).await? == BATCH && started.elapsed() < PASS_BUDGET {}
         }
     }
-    sqlx::query(
-        "DELETE FROM downbeat.run_history WHERE joined_run IS NOT NULL AND finished_at < now() - interval '2 days'",
-    )
-    .execute(pool)
-    .await?;
+    sqlx::query("DELETE FROM downbeat.joined_request WHERE joined_at < now() - interval '2 days'")
+        .execute(pool)
+        .await?;
     sqlx::query("DELETE FROM downbeat.idempotency WHERE created_at < now() - interval '7 days'").execute(pool).await?;
     sqlx::query("DELETE FROM downbeat.schedule_override WHERE on_date < (now() - interval '30 days')::date")
         .execute(pool)
@@ -119,7 +117,7 @@ async fn prune_beyond_count(pool: &PgPool, job: &str, keep: i64) -> sqlx::Result
             SELECT chain_id FROM (
                 SELECT DISTINCT ON (h.chain_id) h.chain_id, h.status, h.finished_at
                   FROM downbeat.run_history h JOIN downbeat.chain c ON c.chain_id = h.chain_id
-                 WHERE c.first_job = $1 AND h.job_name = $1 AND h.joined_run IS NULL
+                 WHERE c.first_job = $1 AND h.job_name = $1
                  ORDER BY h.chain_id, h.finished_at) first_runs
              WHERE status <> 'failed'
              ORDER BY finished_at DESC

@@ -19,7 +19,7 @@ async fn two_schedulers_fire_each_occurrence_once() {
     )
     .await;
     let duplicates: i64 = sqlx::query_scalar(
-        "SELECT count(*) - count(DISTINCT due_at) FROM downbeat.run_history WHERE job_name = 'ticker' AND joined_run IS NULL",
+        "SELECT count(*) - count(DISTINCT due_at) FROM downbeat.run_history WHERE job_name = 'ticker'",
     )
     .fetch_one(&database.pool)
     .await

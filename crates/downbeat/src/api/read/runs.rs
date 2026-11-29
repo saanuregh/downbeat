@@ -129,7 +129,7 @@ pub(crate) async fn runs(
     }
     if next.is_none() && wants_finished && (i64::try_from(items.len()).unwrap_or(i64::MAX)) < limit {
         let room = limit - i64::try_from(items.len()).unwrap_or(i64::MAX);
-        let mut sql = QueryBuilder::<Postgres>::new("SELECT * FROM downbeat.run_history WHERE joined_run IS NULL");
+        let mut sql = QueryBuilder::<Postgres>::new("SELECT * FROM downbeat.run_history WHERE true");
         common_filters(&mut sql, &query, jobs.as_ref(), input.as_ref(), "finished_at");
         for (column, value) in [
             ("status", &query.status),

@@ -124,7 +124,7 @@ pub(crate) async fn wait_for_success(pool: &PgPool, job: &str, every: Duration) 
          waiting AS (
               SELECT COALESCE((SELECT at FROM success), (
                        SELECT min(began) FROM (
-                         SELECT created_at AS began FROM downbeat.run_history WHERE job_name = $1 AND joined_run IS NULL
+                         SELECT created_at AS began FROM downbeat.run_history WHERE job_name = $1
                          UNION ALL
                          SELECT CASE WHEN starts = 0 THEN run_at ELSE created_at END FROM downbeat.run WHERE job_name = $1
                        ) runs)) AS since)

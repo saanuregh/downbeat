@@ -11,7 +11,6 @@ use sqlx::{Acquire, PgConnection, PgPool};
 use super::plan;
 use crate::events::Event;
 use crate::job::KeyedInput;
-use crate::reasons;
 use crate::registry::Registry;
 use crate::schedule::{CompiledSchedule, Occurrence};
 use crate::starting::turn_key;
@@ -171,35 +170,26 @@ pub(crate) async fn create_run(
         )
     };
     let created = runs::create(connection, &run).await.map_err(|error| error.to_string())?;
-    if let Created::Joined { run_id, chain_id } = created {
-        record_joined(connection, &run, run_id, chain_id).await.map_err(|error| error.to_string())?;
+    if let Created::Joined { run_id, .. } = created {
+        record_joined(connection, &schedule.name, occurrence.at, run_id).await.map_err(|error| error.to_string())?;
     }
     Ok(created)
 }
 
-/// A scheduled request that joined a queued run leaves a `skipped (joined)` row, so the calendar
-/// can show where the occurrence went.
+/// A scheduled request that joined a queued run is recorded apart from runs, so the calendar can
+/// show where the occurrence went.
 async fn record_joined(
     connection: &mut PgConnection,
-    run: &NewRun,
+    schedule: &str,
+    due_at: DateTime<Utc>,
     joined: uuid::Uuid,
-    chain_id: uuid::Uuid,
 ) -> sqlx::Result<()> {
     sqlx::query(
-        "INSERT INTO downbeat.run_history (run_id, job_name, queue, priority, due_at, started_by, schedule, chain_id, input,
-                                           input_hash, created_at, status, skipped_because, reason, joined_run)
-         VALUES ($1, $2, $3, $4, $5, 'schedule', $6, $7, $8, $9, now(), 'skipped', 'joined', $10, $11)",
+        "INSERT INTO downbeat.joined_request (schedule, due_at, joined_run) VALUES ($1, $2, $3)
+         ON CONFLICT (schedule, due_at) DO UPDATE SET joined_run = EXCLUDED.joined_run, joined_at = now()",
     )
-    .bind(uuid::Uuid::now_v7())
-    .bind(&run.job)
-    .bind(&run.queue)
-    .bind(run.priority)
-    .bind(run.due_at.unwrap_or_else(Utc::now))
-    .bind(&run.schedule)
-    .bind(chain_id)
-    .bind(&run.input)
-    .bind(&run.input_hash)
-    .bind(reasons::joined(joined))
+    .bind(schedule)
+    .bind(due_at)
     .bind(joined)
     .execute(connection)
     .await?;

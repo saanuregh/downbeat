@@ -906,3 +906,20 @@ Supersedes 48, 54 and 57, and the parts of 43, 49 and 71 that concern the child.
   worker process, and the reaper takes its runs back. This code is meant to be short and pure.
 - Rejected: keeping the round trip for isolation only, which keeps four message kinds, a size
   limit and the reuse rules for a child cut short, to protect code that should not block.
+
+## 90. Joined requests get their own table
+
+- A scheduled request that joins a queued run (rule 1) writes a `joined_request` row: schedule,
+  due time, the run it joined and when, keyed by schedule and due time. It writes no history row,
+  and `run_history.joined_run` and the `joined` skip reason are gone.
+- The calendar reads both tables for a schedule's day and shows, per occurrence, whichever came
+  later: a finished run, or the join as `skipped` with the joined run's id and the same reason
+  sentence. Pruning deletes joined requests after two days, as before.
+- Why: every query of `run_history` had to leave joined rows out, twelve filters in all, and one
+  forgotten filter would show a request that never ran as a run, in lists, chains, the report or
+  `on_event`. A joined request stored once, apart from runs, cannot leak.
+- The cost: the calendar runs a second small query per schedule. Its entry for a joined occurrence
+  now carries the joined run's id instead of an id of its own, so the console's link opens that
+  run; `GET /v1/runs/{id}` no longer finds a joined request.
+- Rejected: keeping the rows in `run_history` behind a partial view, which still needs every
+  reader to choose the view.

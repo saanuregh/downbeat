@@ -45,7 +45,6 @@ were stored when the run was queued, and apply while its next check time is in t
 | `condition_false` | An `only_if` condition was false; the reason names it. |
 | `need_not_met` | A need was not met, and the need does not wait. |
 | `input_unchanged` | `.if_changed()`: the input equals the input of the job's last success. |
-| `joined` | A scheduled occurrence joined a run already queued for the same work. These rows are hidden from run lists and chains, shown on the calendar, and deleted after two days. |
 
 ### `failed_because`
 
@@ -148,7 +147,7 @@ definition.log_link("https://logs.example.com/search?run={run_id}");
 definition.redact(|stderr| stderr.replace(&secret_prefix(), "***"));
 ```
 
-- `on_event` is called with `Event::Finished` for every finished run, except `joined` rows. A run
+- `on_event` is called with `Event::Finished` for every finished run. A run
   marked as succeeded is delivered again. `FinishedRun` carries the run id, job, chain, status, `skipped_because`,
   `failed_because`, reason, who started it, the failure count, the output, the finish time and
   the log link. The status, reasons and starter are enums (`RunStatus`, `SkippedBecause`,

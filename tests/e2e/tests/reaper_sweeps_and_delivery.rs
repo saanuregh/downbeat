@@ -150,8 +150,8 @@ async fn dropping_a_stale_delivery_logs_an_error() {
 }
 
 /// Puts a chain straight into the tables, started by `first_job`, holding one finished run per
-/// `(job, minutes ago, joined)`; returns the chain.
-async fn chain_of(pool: &PgPool, first_job: &str, runs: &[(&str, i32, bool)]) -> Uuid {
+/// `(job, minutes ago)`; returns the chain.
+async fn chain_of(pool: &PgPool, first_job: &str, runs: &[(&str, i32)]) -> Uuid {
     let chain = Uuid::new_v4();
     sqlx::query(
         "INSERT INTO downbeat.chain (chain_id, pipeline, first_job, started_by, started_at)
@@ -163,19 +163,17 @@ async fn chain_of(pool: &PgPool, first_job: &str, runs: &[(&str, i32, bool)]) ->
     .execute(pool)
     .await
     .unwrap();
-    for (job, minutes, joined) in runs {
+    for (job, minutes) in runs {
         sqlx::query(
             "INSERT INTO downbeat.run_history (run_id, job_name, queue, priority, due_at, started_by, chain_id,
-                    created_at, status, skipped_because, reason, finished_at, joined_run)
+                    created_at, status, reason, finished_at)
              VALUES ($1, $2, 'default', 0, now(), 'person', $3, now() - make_interval(mins => $4),
-                     CASE WHEN $5 THEN 'skipped' ELSE 'succeeded' END, CASE WHEN $5 THEN 'joined' END,
-                     'Test.', now() - make_interval(mins => $4), CASE WHEN $5 THEN gen_random_uuid() END)",
+                     'succeeded', 'Test.', now() - make_interval(mins => $4))",
         )
         .bind(Uuid::new_v4())
         .bind(job)
         .bind(chain)
         .bind(minutes)
-        .bind(joined)
         .execute(pool)
         .await
         .unwrap();
@@ -187,26 +185,6 @@ async fn kept(pool: &PgPool) -> Vec<Uuid> {
     sqlx::query_scalar("SELECT chain_id FROM downbeat.chain").fetch_all(pool).await.unwrap()
 }
 
-// 13.2: a chain whose first run of the job joined other work is left out of the count.
-#[tokio::test]
-async fn keep_runs_at_most_leaves_out_chains_whose_first_run_joined() {
-    let database = Database::fresh().await;
-    let pool = &database.pool;
-    let oldest = chain_of(pool, "keeps_three", &[("keeps_three", 50, false)]).await;
-    let older = chain_of(pool, "keeps_three", &[("keeps_three", 40, false)]).await;
-    let joined = chain_of(pool, "keeps_three", &[("keeps_three", 35, true)]).await;
-    let newer = chain_of(pool, "keeps_three", &[("keeps_three", 30, false)]).await;
-    let newest = chain_of(pool, "keeps_three", &[("keeps_three", 20, false)]).await;
-
-    downbeat::measure::prune(pool, definition()).await.unwrap();
-
-    let left = kept(pool).await;
-    for (name, chain) in [("newest", newest), ("newer", newer), ("older", older), ("joined", joined)] {
-        assert!(left.contains(&chain), "{name} stays: the joined chain is not one of the three");
-    }
-    assert!(!left.contains(&oldest), "the fourth counted chain goes");
-}
-
 // 13.2: retention comes from the chain's first job: runs of the job in chains another job started
 // are not counted, and a pruned chain goes with the runs of other jobs in it.
 #[tokio::test]
@@ -215,13 +193,11 @@ async fn keep_runs_at_most_counts_only_chains_the_job_started() {
     let pool = &database.pool;
     let mut started = Vec::new();
     for minutes in [50, 40, 30, 20] {
-        started.push(
-            chain_of(pool, "keeps_three", &[("keeps_three", minutes, false), ("echo", minutes - 1, false)]).await,
-        );
+        started.push(chain_of(pool, "keeps_three", &[("keeps_three", minutes), ("echo", minutes - 1)]).await);
     }
     let mut others = Vec::new();
     for minutes in [15, 10] {
-        others.push(chain_of(pool, "echo", &[("echo", minutes, false), ("keeps_three", minutes - 1, false)]).await);
+        others.push(chain_of(pool, "echo", &[("echo", minutes), ("keeps_three", minutes - 1)]).await);
     }
 
     downbeat::measure::prune(pool, definition()).await.unwrap();

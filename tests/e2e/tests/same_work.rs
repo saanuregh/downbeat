@@ -3,10 +3,12 @@
 
 use crate::support;
 
+use chrono::{DateTime, Utc};
 use downbeat::{InAppClient, Started};
-use downbeat_client::types::SkippedBecause;
+use downbeat_client::types::{RunStatus, RunsQuery};
 use downbeat_e2e::*;
 use support::{App, Database, SOON, finished};
+use uuid::Uuid;
 
 #[tokio::test]
 async fn a_request_for_work_already_queued_joins_it() {
@@ -124,53 +126,77 @@ async fn one_per_keeps_runs_for_one_value_apart_and_lets_others_run() {
     assert!(overlapped(&database, "per_account", other_account).await, "account b waited for account a");
 }
 
+// Rule 5.5: a scheduled request that joins is not a run. The calendar shows its occurrence as
+// skipped, pointing at the run it joined; no run list, chain, latest run, report or on_event sees
+// it; and it goes after two days.
 #[tokio::test]
-async fn a_schedule_that_joins_queued_work_leaves_hidden_rows_that_are_not_delivered_and_go_soon() {
+async fn a_joined_scheduled_request_shows_only_in_the_calendar_and_goes_after_two_days() {
     let database = Database::fresh().await;
     database.hold("ticker").await;
     let (app, client, _) = support::with_api_in(&database, "schedules").await;
 
     // Each second the schedule asks for the same work again, and joins the one held run.
-    let joined =
-        "SELECT count(*) >= 2 FROM downbeat.run_history WHERE job_name = 'ticker' AND skipped_because = 'joined'";
+    let joined = "SELECT count(*) >= 2 FROM downbeat.joined_request WHERE schedule = 'ticker'";
     support::eventually(&database.pool, joined, SOON).await;
-    let held: uuid::Uuid = sqlx::query_scalar("SELECT run_id FROM downbeat.run WHERE job_name = 'ticker'")
-        .fetch_one(&database.pool)
-        .await
-        .unwrap();
-    let rows: Vec<(uuid::Uuid, Option<uuid::Uuid>, bool)> = sqlx::query_as(
-        "SELECT run_id, joined_run, notify_after IS NOT NULL FROM downbeat.run_history
-          WHERE job_name = 'ticker' AND skipped_because = 'joined'",
+    let (held, chain): (Uuid, Uuid) =
+        sqlx::query_as("SELECT run_id, chain_id FROM downbeat.run WHERE job_name = 'ticker'")
+            .fetch_one(&database.pool)
+            .await
+            .unwrap();
+    let requests: Vec<(DateTime<Utc>, Uuid)> = sqlx::query_as(
+        "SELECT due_at, joined_run FROM downbeat.joined_request WHERE schedule = 'ticker' ORDER BY due_at",
     )
     .fetch_all(&database.pool)
     .await
     .unwrap();
-    for (run_id, joined_run, to_deliver) in &rows {
-        assert_eq!(*joined_run, Some(held), "each row names the run it joined");
-        assert!(!to_deliver, "a joined row is not sent to on_event");
-        assert!(!app.finished_dir.join(run_id.to_string()).exists());
-    }
+    assert!(requests.iter().all(|(_, joined_run)| *joined_run == held), "each names the run it joined: {requests:?}");
+    let in_history: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM downbeat.run_history WHERE skipped_because = 'joined'")
+            .fetch_one(&database.pool)
+            .await
+            .unwrap();
+    assert_eq!(in_history, 0, "a joined request is not a finished run, so on_event never gets it");
+    let delivered: Vec<_> = std::fs::read_dir(&app.finished_dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .filter(|name| !name.to_string_lossy().starts_with("event-"))
+        .collect();
+    assert!(delivered.is_empty(), "no finished run was delivered: {delivered:?}");
 
-    let listed = client.runs(&downbeat_client::types::RunsQuery::new().job("ticker")).await.unwrap();
-    assert!(
-        listed.items.iter().all(|run| run.skipped_because != Some(SkippedBecause::Joined)),
-        "the runs list hides joined rows"
-    );
+    let (due_at, _) = requests[0];
+    let calendar = client.calendar(due_at.date_naive()).await.unwrap();
+    let entry = calendar
+        .entries
+        .iter()
+        .find(|entry| entry.schedule == "ticker" && entry.at == due_at)
+        .expect("the occurrence is on the calendar");
+    let run = entry.run.as_ref().expect("the calendar shows where the occurrence went");
+    assert_eq!((run.run_id, run.status), (held, RunStatus::Skipped), "{run:?}");
+    assert!(run.reason.starts_with("Joined run "), "{run:?}");
 
-    sqlx::query(
-        "UPDATE downbeat.run_history SET finished_at = now() - interval '3 days' WHERE skipped_because = 'joined'",
-    )
-    .execute(&database.pool)
-    .await
-    .unwrap();
+    let listed = client.runs(&RunsQuery::new().job("ticker")).await.unwrap();
+    assert!(listed.items.iter().all(|run| run.run_id == held), "the runs list shows only the held run: {listed:?}");
+    let chain = client.chain(chain).await.unwrap();
+    let shown: Vec<Uuid> = chain.nodes.iter().flat_map(|node| node.runs.iter().map(|run| run.run_id)).collect();
+    assert_eq!(shown, vec![held], "the chain shows only the held run: {chain:?}");
+    let job = client.job("ticker").await.unwrap();
+    assert!(job.last_run.is_none(), "nothing of ticker has finished: {:?}", job.last_run);
+    let day_report = client.report(1).await.unwrap();
+    let skipped: i64 =
+        day_report.jobs.iter().filter(|job| job.job == "ticker").flat_map(|job| &job.days).map(|day| day.skipped).sum();
+    assert_eq!(skipped, 0, "the report counts no joined request");
+
+    sqlx::query("UPDATE downbeat.joined_request SET joined_at = now() - interval '3 days'")
+        .execute(&database.pool)
+        .await
+        .unwrap();
     downbeat::measure::prune(&database.pool, definition()).await.unwrap();
-    let left: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM downbeat.run_history WHERE skipped_because = 'joined' AND finished_at < now() - interval '2 days'",
-    )
-    .fetch_one(&database.pool)
-    .await
-    .unwrap();
-    assert_eq!(left, 0, "joined rows go after two days");
+    let left: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM downbeat.joined_request WHERE joined_at < now() - interval '2 days'")
+            .fetch_one(&database.pool)
+            .await
+            .unwrap();
+    assert_eq!(left, 0, "joined requests go after two days");
 }
 
 #[tokio::test]

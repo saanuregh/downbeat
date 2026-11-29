@@ -116,7 +116,7 @@ async fn a_scheduled_request_that_joins_lowers_neither_priority_nor_due_time_nor
     fire().await.unwrap();
     let (runs, joins): (i64, i64) = sqlx::query_as(
         "SELECT (SELECT count(*) FROM downbeat.run WHERE job_name = 'ticker'),
-                (SELECT count(*) FROM downbeat.run_history WHERE job_name = 'ticker' AND joined_run = $1)",
+                (SELECT count(*) FROM downbeat.joined_request WHERE schedule = 'ticker' AND joined_run = $1)",
     )
     .bind(first)
     .fetch_one(&database.pool)

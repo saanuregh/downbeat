@@ -73,6 +73,10 @@ major version ([decision 72](docs/decisions.md#72-the-public-api-can-grow-after-
   cancelling a chain or a backfill, needs only its scope. A console grant covers a whole
   scheduler
   ([decision 87](docs/decisions.md#87-scope-is-the-only-access-check-supersedes-21-and-52)).
+- A scheduled request that joins queued work is no longer a `skipped` run with
+  `skipped_because = "joined"`: it is kept apart for two days, and the calendar shows its
+  occurrence as skipped with the id of the run it joined. `SkippedBecause::Joined` is gone
+  ([decision 90](docs/decisions.md#90-joined-requests-get-their-own-table)).
 - `GET /v1/backfills` and `GET /v1/overrides` return a `Page` with `limit` and `cursor`, and take
   `job` and `date` filters. The client's `audit`, `backfills` and `overrides` take a
   `PageRequest`. The Job and Calendar screens page these lists as the Audit screen does.
