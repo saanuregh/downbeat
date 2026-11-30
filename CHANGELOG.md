@@ -155,6 +155,10 @@ major version ([decision 72](docs/decisions.md#72-the-public-api-can-grow-after-
   no other attempt; a hang fails it as `timeout` but holds a thread until the code returns; an
   abort stops the worker process. A command run needs no child
   ([decision 89](docs/decisions.md#89-preparing-and-commands-run-in-the-worker)).
+- A spare child waits for its run on one thread and starts the multi-thread runtime the function
+  runs on when the run arrives, so an idle slot costs one thread. A thread the system refuses,
+  to watch a child or feed a command, fails that start like any other instead of stopping the
+  worker.
 - A command's program has no size limit of its own: one that Linux cannot start, such as one with
   arguments that are too long, fails as not started (`error`).
 - The `check`, `run-once` and `health` commands, and schedule snapshots for CI.

@@ -220,7 +220,15 @@ pub async fn says_too_much(run: Run, input: Text) -> JobResult<()> {
     Ok(())
 }
 
+/// The kind of runtime the function runs on, and how many threads its process has.
+#[job]
+pub async fn tells_its_runtime(_run: Run) -> JobResult<Text> {
+    let flavor = format!("{:?}", tokio::runtime::Handle::current().runtime_flavor());
+    Ok(Text { text: flavor })
+}
+
 pub(crate) fn process_rules_jobs(pipeline: &mut Pipeline) {
+    pipeline.job(tells_its_runtime);
     pipeline.job(names_its_program_slowly);
     pipeline.job(touchy_output);
     pipeline.job(panics_when_tested).only_if("calm", calm);

@@ -412,8 +412,12 @@ Modules: `worker/process.rs`, `worker/child.rs`, `worker/call.rs`, `child.rs`, `
    When one process has both roles, that is also the worker's process.
 2. Every process the worker starts must be started from one dedicated thread, in a new process
    group, with a parent-death signal of SIGKILL and `oom_score_adj` 1000. It must exit at once if
-   the worker died before the signal was set.
-3. A child must report ready within 60 seconds, and serves one run. Messages are length-framed
+   the worker died before the signal was set. When the thread that waits for the process cannot
+   start, the process group must be killed and reaped, and the start fails like any other. When a
+   thread that feeds a command's input or keeps its standard error cannot start, the program must
+   be killed and the call ends as a program that did not start.
+3. A child must report ready within 60 seconds, and serves one run. Until its run arrives it waits
+   on one thread; the function runs on a multi-thread runtime started when the run arrives. Messages are length-framed
    JSON over a Unix socket. A child must not touch the engine's tables. When
    the worker can no longer read the child's messages (it exited, or sent one over 4 MiB), a child
    that has not exited within a second is killed, so the slot never waits on it.

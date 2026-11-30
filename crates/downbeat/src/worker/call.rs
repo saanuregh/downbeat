@@ -314,13 +314,28 @@ async fn run_program(
         Ok(process) => process,
         Err(error) => return CallOutcome::ProgramNotStarted(format!("{}: {error}", spec.program)),
     };
+    // A thread the system refuses ends the call as not started, with the program killed, rather
+    // than panicking the worker.
+    let not_started = |process: &Process, error: std::io::Error| {
+        process.kill();
+        CallOutcome::ProgramNotStarted(format!("{}: {error}", spec.program))
+    };
     if let Some(mut stdin) = process.child_pipes.stdin.take() {
         let input = input.to_string();
-        std::thread::spawn(move || {
+        let writer = std::thread::Builder::new().spawn(move || {
             let _ = stdin.write_all(input.as_bytes());
         });
+        if let Err(error) = writer {
+            return not_started(&process, error);
+        }
     }
-    let tail = process.child_pipes.stderr.take().map(|stderr| std::thread::spawn(move || keep_tail(stderr)));
+    let tail = match process.child_pipes.stderr.take() {
+        None => None,
+        Some(stderr) => match std::thread::Builder::new().spawn(move || keep_tail(stderr)) {
+            Ok(tail) => Some(tail),
+            Err(error) => return not_started(&process, error),
+        },
+    };
 
     let mut memory = tokio::time::interval(MEMORY_SAMPLE);
     memory.set_missed_tick_behavior(MissedTickBehavior::Skip);

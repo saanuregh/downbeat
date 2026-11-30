@@ -230,6 +230,9 @@ definition.provide(|| async { Ok::<_, std::convert::Infallible>(Exchange::new())
 - `check` fails when a job takes a type that the definition does not provide.
 - A worker's child inherits the worker's environment, so a builder can read credentials from it.
 - Size pools small: a child runs one function, and a worker has one busy child per slot.
+- Start anything that needs the async runtime (a connection, a background task) in a builder, not
+  in the body of your definition function: a child builds the definition while it waits for its
+  run, before the runtime the function runs on starts, and a task spawned there is gone.
 
 ## Testing a job
 

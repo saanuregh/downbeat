@@ -49,7 +49,7 @@ impl Spawner {
         let (answer, receiver) = oneshot::channel();
         self.requests.send((launch, answer)).map_err(|_| io::Error::other("the spawner thread has stopped"))?;
         let child = receiver.await.map_err(|_| io::Error::other("the spawner thread has stopped"))??;
-        Ok(Process::watch(child))
+        Process::watch(child)
     }
 }
 
@@ -111,21 +111,29 @@ pub(crate) struct Pipes {
 }
 
 impl Process {
-    fn watch(mut child: Child) -> Process {
+    /// Starts the thread that waits for the process. When the system refuses that thread, the
+    /// process is killed with its group and reaped, so none runs unwatched, and the error returns.
+    fn watch(mut child: Child) -> io::Result<Process> {
         let pid = i32::try_from(child.id()).expect("a process id fits in i32");
         let child_pipes = Pipes { stdin: child.stdin.take(), stderr: child.stderr.take() };
         let exited = Arc::new(AtomicBool::new(false));
         let (sender, exit) = oneshot::channel();
         let flag = Arc::clone(&exited);
-        std::thread::Builder::new()
-            .name(format!("downbeat-wait-{pid}"))
-            .spawn(move || {
-                let status = child.wait();
-                flag.store(true, Ordering::SeqCst);
-                let _ = sender.send(status);
-            })
-            .expect("a waiting thread starts");
-        Process { pid, exited, exit, status: None, child_pipes }
+        let started = std::thread::Builder::new().name(format!("downbeat-wait-{pid}")).spawn(move || {
+            let status = child.wait();
+            flag.store(true, Ordering::SeqCst);
+            let _ = sender.send(status);
+        });
+        if let Err(error) = started {
+            // SAFETY: plain system calls on the process group and the process this worker started,
+            // which no other thread waits for, since the waiting thread never started.
+            unsafe {
+                libc::kill(-pid, libc::SIGKILL);
+                libc::waitpid(pid, std::ptr::null_mut(), 0);
+            }
+            return Err(error);
+        }
+        Ok(Process { pid, exited, exit, status: None, child_pipes })
     }
 
     /// Waits for the process to exit. Returns at once if it already has. Safe to cancel, so it
