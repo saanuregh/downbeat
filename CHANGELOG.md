@@ -213,7 +213,8 @@ major version ([decision 72](docs/decisions.md#72-the-public-api-can-grow-after-
 ### Project
 
 - Example product `examples/market`, `mise run demo`, end-to-end tests against throwaway
-  Postgres, documentation whose Rust samples are compiled, and a measurement of the hot paths
-  (`docs/performance.md`).
+  Postgres, documentation whose Rust samples are compiled, a measurement of the hot paths
+  (`docs/performance.md`), and measurements at increasing scale (`mise run measure-scale`,
+  `docs/scale.md`).
 
 [0.1.0]: https://github.com/downbeat-rs/downbeat

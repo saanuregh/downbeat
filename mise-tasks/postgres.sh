@@ -2,10 +2,12 @@
 # Sourced by the tasks that need a database, and not a task itself (it is not executable): starts a
 # throwaway Postgres in a podman container, with its data in memory and its port on 127.0.0.1
 # only, removes it on exit, and exports DOWNBEAT_PG_URL for its `postgres` database.
+# DOWNBEAT_PG_OPTIONS adds server settings, such as `-c max_connections=5000`; a later setting wins.
 postgres_image=docker.io/library/postgres:18.7
+read -r -a postgres_options <<<"${DOWNBEAT_PG_OPTIONS:-}"
 postgres_container="$(podman run --detach --rm --tmpfs /var/lib/postgresql --shm-size 256m \
   --publish 127.0.0.1::5432 --env POSTGRES_USER=downbeat --env POSTGRES_HOST_AUTH_METHOD=trust \
-  "$postgres_image" -c max_connections=400 -c fsync=off)"
+  "$postgres_image" -c max_connections=400 -c fsync=off "${postgres_options[@]}")"
 stop_postgres() {
   podman rm --force --time 0 "$postgres_container" >/dev/null 2>&1 || true
 }

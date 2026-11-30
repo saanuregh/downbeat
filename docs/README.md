@@ -36,3 +36,4 @@ rule, and the architecture when you change the engine.
 | [Security policy](../SECURITY.md) | Threat model summary and how to report a vulnerability. |
 | [Changelog](../CHANGELOG.md) | What each release contains. |
 | [Performance](performance.md) | What the hot paths cost, measured, and how to measure them again. |
+| [Scale](scale.md) | How the engine behaves with many workers, slots and schedules, and the limits found. |

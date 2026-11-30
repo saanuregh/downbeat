@@ -73,6 +73,24 @@ impl Database {
     }
 }
 
+/// Puts `count` queued runs of a job straight into the table, each its own chain and input.
+pub async fn seed_queued(database: &Database, job: &str, count: i64) {
+    sqlx::query(
+        "WITH c AS (INSERT INTO downbeat.chain (chain_id, pipeline, first_job, started_by)
+                    SELECT gen_random_uuid(), 'basics', $1, 'program' FROM generate_series(1, $2) RETURNING chain_id)
+         INSERT INTO downbeat.run (run_id, job_name, queue, priority, due_at, started_by, chain_id, input, input_hash, turn_key)
+         SELECT gen_random_uuid(), $1, 'default', (random() * 10)::int, now(), 'program', chain_id,
+                jsonb_build_object('n', (random() * 1000000)::int, 'text', chain_id::text), md5(chain_id::text), $1 || ':' || md5(chain_id::text)
+           FROM c",
+    )
+    .bind(job)
+    .bind(count)
+    .execute(&database.pool)
+    .await
+    .unwrap();
+    sqlx::query("ANALYZE downbeat.run").execute(&database.pool).await.unwrap();
+}
+
 /// The test product, running as one process with the roles asked for.
 pub struct App {
     process: Child,

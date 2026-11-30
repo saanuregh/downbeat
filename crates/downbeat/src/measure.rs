@@ -9,11 +9,50 @@ use uuid::Uuid;
 
 use crate::definition::Definition;
 use crate::registry::Registry;
+use crate::store::ending::{self, Ending, Status};
 use crate::store::runs::{self, Held};
 
 /// Claims one run from a queue, as a worker slot does; returns its id and fence.
 pub async fn claim(pool: &PgPool, queue: &str, jobs: &[String]) -> sqlx::Result<Option<(Uuid, i64)>> {
     Ok(runs::claim(pool, queue, "measure", Duration::from_secs(180), jobs).await?.map(|run| (run.run_id, run.fence)))
+}
+
+/// Engine steps with the registry built once, as a running process holds it, so a measurement
+/// times the step and not the building of the registry.
+pub struct Engine {
+    registry: Registry,
+}
+
+impl std::fmt::Debug for Engine {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Engine").finish_non_exhaustive()
+    }
+}
+
+impl Engine {
+    pub fn new(definition: Definition, environment: Option<&str>) -> sqlx::Result<Engine> {
+        Ok(Engine { registry: registry(definition, environment)? })
+    }
+
+    /// One pass of firing the due schedules, as the scheduler runs it every `poll`.
+    pub async fn fire_due(&self, pool: &PgPool) -> sqlx::Result<()> {
+        crate::scheduler::fire::fire_due(pool, &self.registry).await
+    }
+
+    /// Ends a claimed run as succeeded, as a worker records a function that returned. False when
+    /// the run had changed hands. It reads the run's chain first, which a worker already knows:
+    /// one primary-key read more than a worker's ending.
+    pub async fn finish(&self, pool: &PgPool, run_id: Uuid, fence: i64) -> sqlx::Result<bool> {
+        let Some(chain_id): Option<Uuid> = sqlx::query_scalar("SELECT chain_id FROM downbeat.run WHERE run_id = $1")
+            .bind(run_id)
+            .fetch_optional(pool)
+            .await?
+        else {
+            return Ok(false);
+        };
+        let ending = Ending::new(Status::Succeeded, "Succeeded.");
+        Ok(ending::end(pool, &self.registry, run_id, chain_id, fence, ending).await?.is_some())
+    }
 }
 
 /// One heartbeat of a claimed run, as a worker's lease keeper sends it.

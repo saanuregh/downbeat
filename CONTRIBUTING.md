@@ -31,7 +31,7 @@ mise run check
 
 | Command | What it does |
 | --- | --- |
-| `mise run check` | Everything below except `web`, `demo` and `measure`. Run it before you open a pull request. |
+| `mise run check` | Everything below except `web`, `demo`, `measure` and `measure-scale`. Run it before you open a pull request. |
 | `mise run fmt` / `fmt-check` | Format the Rust code and the console's screens, or fail if anything is not formatted. |
 | `mise run lint` | Clippy with warnings as errors, the screens' type-check and oxlint, actionlint on the CI workflow, and shellcheck on the task scripts. |
 | `mise run doc` | Build the public crates' API docs, warnings as errors. |
@@ -43,6 +43,7 @@ mise run check
 | `mise run types` | Write the screens' `web/src/types.ts` from the Rust types ([decision 80](docs/decisions.md)). It is git-ignored; `lint`, `test-web` and `web` run it first. |
 | `mise run demo` | Run the example product and the console locally, with a throwaway database. |
 | `mise run measure` | Measure the engine's hot paths ([docs/performance.md](docs/performance.md)). |
+| `mise run measure-scale` | Measure the engine at increasing scale, in a release build ([docs/scale.md](docs/scale.md)). |
 
 CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) does not use mise. It installs its own
 tools, runs the same steps except actionlint, and runs `mise-tasks/types` and `mise-tasks/test-rust` directly, with the
@@ -74,6 +75,7 @@ mise run test-rust -p downbeat schedule            # unit tests whose name match
 | Docs | `tests/guide` | Every Rust sample in the README and the user guide compiles; samples written with "…" are syntax templates and are skipped. A sample may use the names in `tests/guide/src/scaffold.rs`. |
 | Example | `examples/market/tests` | The test kit (`downbeat::testing`) on a real definition: schedules on any date, with no database. |
 | Measurement | `tests/e2e/tests/measure.rs` | Opt-in (`-- --ignored`): the numbers in [docs/performance.md](docs/performance.md). |
+| Measurement at scale | `tests/e2e/tests/measure_at_scale.rs` | Opt-in, slow, and needs `pg_stat_statements` and thousands of connections: `mise run measure-scale`, the numbers in [docs/scale.md](docs/scale.md). |
 
 Prefer an end-to-end test that drives the public API through a realistic scenario. Each test gets
 its own database (`Database::fresh()`), so tests run in parallel. Add a job to the test product

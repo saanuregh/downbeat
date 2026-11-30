@@ -45,3 +45,9 @@ carries over.
   after batch, for up to five minutes a pass, at about 25,000 chains a second here (60,000 in 2.4 s).
 - **An index on chains by first job and start time did not help pruning** (12.7 s with it against
   9 s without), so it was not added.
+
+
+## At scale
+
+How the engine behaves with many workers, slots, queued runs and schedules is in
+[Scale](scale.md).

@@ -47,6 +47,7 @@ mod lifecycle_rules_retries;
 mod lifecycle_rules_turns;
 mod links;
 mod measure;
+mod measure_at_scale;
 mod preview_input_checks;
 mod process_rules;
 mod process_rules_children;
