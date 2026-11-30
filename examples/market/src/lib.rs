@@ -51,6 +51,7 @@ async fn daily_report(run: Run, day: TradingDay) -> JobResult<String> {
 fn export_csv(candles: Candles) -> Program<()> {
     Program::new("/bin/sh")
         .args(["-c", "echo \"exporting $ROWS rows for $DAY\" >&2; sleep 1"])
+        .pass_env(["PATH"])
         .env("ROWS", candles.rows)
         .env("DAY", candles.day.date)
 }

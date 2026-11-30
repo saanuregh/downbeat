@@ -188,7 +188,7 @@ async fn a_program_too_large_to_start_fails_as_not_started() {
     let run = client.start(names_a_huge_program, ()).await.unwrap().run_id();
     let done = finished(&database.pool, run, SOON).await;
     assert_eq!((done.status.as_str(), done.failed_because.as_deref()), ("failed", Some("error")), "{}", done.reason);
-    assert!(done.reason.contains("/bin/true"), "{}", done.reason);
+    assert!(done.reason.contains("/bin/sh"), "{}", done.reason);
 
     let next = client.start(child_pid, Number { n: 1 }).await.unwrap().run_id();
     assert_eq!(finished(&database.pool, next, SOON).await.status, "succeeded", "the slot is free again");

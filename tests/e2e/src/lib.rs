@@ -279,10 +279,15 @@ pub async fn needs_recent_filing(_run: Run) -> JobResult<()> {
     Ok(())
 }
 
+/// `/bin/sh -c script` with the worker's `PATH`. A command's environment starts empty, and some
+/// shells, such as NixOS's, then find no other program.
+fn shell<Out>(script: &str) -> Program<Out> {
+    Program::new("/bin/sh").args(["-c", script]).pass_env(["PATH"])
+}
+
 #[command]
 pub fn exits(plan: ExitPlan) -> Program<Text> {
-    Program::new("/bin/sh")
-        .args(["-c", "echo \"$PLAN_OUTPUT\" > \"$JOB_OUTPUT_FILE\"; echo 'a line on stderr' >&2; exit \"$PLAN_CODE\""])
+    shell("echo \"$PLAN_OUTPUT\" > \"$JOB_OUTPUT_FILE\"; echo 'a line on stderr' >&2; exit \"$PLAN_CODE\"")
         .env("PLAN_OUTPUT", plan.output)
         .env("PLAN_CODE", plan.code)
 }
@@ -443,7 +448,7 @@ pub async fn chorus(_run: Run, (loud, soft): (Text, Text)) -> JobResult<Text> {
 /// Waits until it is asked to stop, then exits cleanly at once.
 #[command]
 pub fn finishes_when_asked_to_stop() -> Program<()> {
-    Program::new("/bin/sh").args(["-c", "trap 'exit 0' TERM; sleep 60 & wait"])
+    shell("trap 'exit 0' TERM; sleep 60 & wait")
 }
 
 /// Starts a helper that ignores SIGTERM in the background, writes its process id to the file the
@@ -451,14 +456,12 @@ pub fn finishes_when_asked_to_stop() -> Program<()> {
 /// helper.
 #[command(timeout = 1.seconds())]
 pub fn times_out_with_a_helper(input: Text) -> Program<()> {
-    Program::new("/bin/sh")
-        .args(["-c", "(trap '' TERM; exec sleep 300) & echo $! > \"$PID_FILE\"; sleep 300"])
-        .env("PID_FILE", input.text)
+    shell("(trap '' TERM; exec sleep 300) & echo $! > \"$PID_FILE\"; sleep 300").env("PID_FILE", input.text)
 }
 
 #[command]
 pub fn leaves_a_process_behind() -> Program<()> {
-    Program::new("/bin/sh").args(["-c", "sleep 300 & echo started"])
+    shell("sleep 300 & echo started")
 }
 
 fn basics(pipeline: &mut Pipeline) {

@@ -5,7 +5,7 @@ use std::time::Duration;
 use downbeat::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use crate::{Number, Text};
+use crate::{Number, Text, shell};
 
 /// Writes `written_only` but never reads it back, so a value it writes itself has a field its
 /// decoder does not know.
@@ -57,13 +57,13 @@ pub async fn checkpoints_too_much(run: Run) -> JobResult<Text> {
 /// Kills its own shell with SIGKILL; may be tried twice.
 #[command(attempts = 2, backoff = 1.seconds())]
 pub fn kills_itself() -> Program<()> {
-    Program::new("/bin/sh").args(["-c", "kill -9 $$"])
+    shell("kill -9 $$")
 }
 
 /// Exits with 3; may be tried twice.
 #[command(attempts = 2, backoff = 1.seconds())]
 pub fn exits_with_three() -> Program<()> {
-    Program::new("/bin/sh").args(["-c", "exit 3"])
+    shell("exit 3")
 }
 
 /// Goes past its 64 MiB limit; another attempt follows an out-of-memory failure.
@@ -226,7 +226,7 @@ pub async fn not_ready_for_two_seconds(_run: Run, input: Text) -> JobResult<()> 
 /// Exits 75 (not ready) until the file its input names exists; checked again every two seconds.
 #[command(recheck_every = 2.seconds())]
 pub fn exits_not_ready_for_two_seconds(input: Text) -> Program<()> {
-    Program::new("/bin/sh").args(["-c", r#"[ -e "$WAIT_FOR" ] && exit 0; exit 75"#]).env("WAIT_FOR", input.text)
+    shell(r#"[ -e "$WAIT_FOR" ] && exit 0; exit 75"#).env("WAIT_FOR", input.text)
 }
 
 /// A program that does not exist; may be tried twice.

@@ -3,7 +3,7 @@
 use downbeat::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use crate::{FINISHED_DIR, Number, Text};
+use crate::{FINISHED_DIR, Number, Text, shell};
 
 /// A value with a key that decides its turn, and a flag that is left out of its comparison.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JobData)]
@@ -120,10 +120,8 @@ pub async fn changed_per_key(_run: Run, input: Keyed) -> JobResult<Keyed> {
 /// variable), `stdin`, and one file per variable it checks.
 #[command]
 pub fn shows_what_it_gets(input: Text) -> Program<()> {
-    Program::new("/bin/sh")
-        .args([
-            "-c",
-            r#"export -p > "$DIR/env"
+    shell(
+        r#"export -p > "$DIR/env"
 IFS= read -r line || true
 printf '%s' "$line" > "$DIR/stdin"
 printf '%s' "$E2E_PASSED" > "$DIR/E2E_PASSED"
@@ -131,51 +129,49 @@ printf '%s' "$JOB_RUN_ID" > "$DIR/JOB_RUN_ID"
 printf '%s' "$JOB_ATTEMPT" > "$DIR/JOB_ATTEMPT"
 printf '%s' "$JOB_DRY_RUN" > "$DIR/JOB_DRY_RUN"
 printf '%s' "$JOB_OUTPUT_FILE" > "$DIR/JOB_OUTPUT_FILE""#,
-        ])
-        .pass_env(["E2E_PASSED", "E2E_NOT_SET"])
-        .env("DIR", input.text)
+    )
+    .pass_env(["E2E_PASSED", "E2E_NOT_SET"])
+    .env("DIR", input.text)
 }
 
 /// Takes its input as one argument.
 #[command]
 pub fn takes_a_value(input: Text) -> Program<()> {
-    Program::new("/bin/sh").args(["-c", "exit 0", "sh"]).arg(input.text)
+    shell("exit 0").args(["sh"]).arg(input.text)
 }
 
 /// Takes its input as one argument, which may be an option.
 #[command]
 pub fn takes_an_option(input: Text) -> Program<()> {
-    Program::new("/bin/sh").args(["-c", "exit 0", "sh"]).arg(input.text).values_may_be_options()
+    shell("exit 0").args(["sh"]).arg(input.text).values_may_be_options()
 }
 
 /// Writes to its output file as its plan says: `empty`, `skip`, `huge` (a JSON string over
 /// 64 KiB), `not_json` or `not_utf8`.
 #[command]
 pub fn writes_its_output(plan: OutputPlan) -> Program<serde_json::Value> {
-    Program::new("/bin/sh")
-        .args([
-            "-c",
-            r#"case "$KIND" in
+    shell(
+        r#"case "$KIND" in
   empty) : > "$JOB_OUTPUT_FILE" ;;
   skip) printf '{"skip": "nothing new"}' > "$JOB_OUTPUT_FILE" ;;
   huge) { printf '"'; i=0; while [ "$i" -lt 70 ]; do printf '%1024s' ''; i=$((i+1)); done; printf '"'; } > "$JOB_OUTPUT_FILE" ;;
   not_json) printf 'not json' > "$JOB_OUTPUT_FILE" ;;
   not_utf8) printf '"\377\376"' > "$JOB_OUTPUT_FILE" ;;
 esac"#,
-        ])
-        .env("KIND", plan.kind)
+    )
+    .env("KIND", plan.kind)
 }
 
 /// Fails with a secret on standard error.
 #[command]
 pub fn fails_with_a_secret() -> Program<()> {
-    Program::new("/bin/sh").args(["-c", "echo 'the password is hunter2' >&2; exit 4"])
+    shell("echo 'the password is hunter2' >&2; exit 4")
 }
 
 /// Fails with standard error that makes the test product's `redact` hook panic.
 #[command]
 pub fn breaks_redact() -> Program<()> {
-    Program::new("/bin/sh").args(["-c", "echo 'this breaks redact' >&2; exit 4"])
+    shell("echo 'this breaks redact' >&2; exit 4")
 }
 
 pub(crate) fn condition_rules_jobs(pipeline: &mut Pipeline) {

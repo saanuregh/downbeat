@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use downbeat::prelude::*;
 
-use crate::{Number, Text};
+use crate::{Number, Text, shell};
 
 /// Starts a line of children with policies of their own, for tests of what a child takes.
 #[job]
@@ -62,7 +62,7 @@ pub async fn naps(_run: Run, input: Number) -> JobResult<()> {
 /// Exits with a failure as soon as it is asked to stop.
 #[command]
 pub fn fails_when_asked_to_stop() -> Program<()> {
-    Program::new("/bin/sh").args(["-c", "trap 'exit 3' TERM; sleep 60 & wait"])
+    shell("trap 'exit 3' TERM; sleep 60 & wait")
 }
 
 /// A dependency whose build always fails: the definition provides it with a builder that errs.

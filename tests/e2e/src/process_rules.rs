@@ -5,7 +5,7 @@ use std::time::Duration;
 use downbeat::prelude::*;
 use serde::{Deserialize, Deserializer, Serialize};
 
-use crate::{FINISHED_DIR, Number, Text};
+use crate::{FINISHED_DIR, Number, Text, shell};
 
 /// An output whose decoding reacts to its text: `panic` panics; `where` writes the decoding
 /// process's id to `checking.pid` in the app's finished directory, and `slow` does too, then takes
@@ -46,8 +46,7 @@ pub fn names_its_program_slowly(input: Text) -> Program<()> {
 /// output outlasts the two-second timeout.
 #[command(timeout = 2.seconds())]
 pub fn touchy_output(input: Text) -> Program<Touchy> {
-    Program::new("/bin/sh")
-        .args(["-c", r#"[ "$TEXT" = fail ] && exit 1; printf '{"text": "%s"}' "$TEXT" > "$JOB_OUTPUT_FILE""#])
+    shell(r#"[ "$TEXT" = fail ] && exit 1; printf '{"text": "%s"}' "$TEXT" > "$JOB_OUTPUT_FILE""#)
         .env("TEXT", input.text)
 }
 
@@ -65,8 +64,7 @@ fn calm(input: &Text) -> bool {
 /// A program that holds about 64 MiB, over its 32 MB limit, and then spins.
 #[command(max_memory = 32.mb(), timeout = 30.seconds())]
 pub fn hungry_program() -> Program<()> {
-    Program::new("/bin/sh")
-        .args(["-c", r#"exec awk 'BEGIN { s = "x"; while (length(s) < 67108864) s = s s; while (1) {} }'"#])
+    shell(r#"exec awk 'BEGIN { s = "x"; while (length(s) < 67108864) s = s s; while (1) {} }'"#)
 }
 
 /// Returns its input; its link to `keeps_its_number` maps it to the id of the process the
@@ -103,32 +101,31 @@ pub async fn function_times_out_with_a_helper(_run: Run, input: Text) -> JobResu
 /// Starts a helper in the background, writes its id to the file its input names, and exits 0.
 #[command]
 pub fn leaves_a_helper(input: Text) -> Program<()> {
-    Program::new("/bin/sh").args(["-c", r#"sleep 300 & echo $! > "$PID_FILE""#]).env("PID_FILE", input.text)
+    shell(r#"sleep 300 & echo $! > "$PID_FILE""#).env("PID_FILE", input.text)
 }
 
 /// Ends itself with SIGKILL.
 #[command]
 pub fn killed_by_a_signal() -> Program<()> {
-    Program::new("/bin/sh").args(["-c", "kill -KILL $$"])
+    shell("kill -KILL $$")
 }
 
 /// Writes 40 000 bytes of `a`, then a line `the end`, to standard error, and exits 1.
 #[command]
 pub fn long_stderr() -> Program<()> {
-    Program::new("/bin/sh")
-        .args(["-c", "head -c 40000 /dev/zero | tr '\\0' a >&2; echo >&2; echo 'the end' >&2; exit 1"])
+    shell("head -c 40000 /dev/zero | tr '\\0' a >&2; echo >&2; echo 'the end' >&2; exit 1")
 }
 
 /// Says it is not ready (exit 75) as soon as it is asked to stop.
 #[command]
 pub fn not_ready_when_asked_to_stop() -> Program<()> {
-    Program::new("/bin/sh").args(["-c", "trap 'exit 75' TERM; sleep 60 & wait"])
+    shell("trap 'exit 75' TERM; sleep 60 & wait")
 }
 
 /// A program that sleeps for a minute as the group leader itself.
 #[command]
 pub fn sleeps_a_minute() -> Program<()> {
-    Program::new("/bin/sh").args(["-c", "exec sleep 60"])
+    shell("exec sleep 60")
 }
 
 /// An input that panics at one stage of being started, by its `stage`: `decode` when it is
@@ -196,8 +193,7 @@ fn fragile_need(input: &Text) -> Text {
 /// Writes the permission bits its output file already had when it started, as its output text.
 #[command]
 pub fn reports_its_output_file_mode() -> Program<Text> {
-    Program::new("/bin/sh")
-        .args(["-c", r#"printf '{"text": "%s"}' "$(stat -c %a "$JOB_OUTPUT_FILE")" > "$JOB_OUTPUT_FILE""#])
+    shell(r#"printf '{"text": "%s"}' "$(stat -c %a "$JOB_OUTPUT_FILE")" > "$JOB_OUTPUT_FILE""#)
 }
 
 /// More than the four MiB a message from the child may hold.
@@ -206,7 +202,7 @@ const OVER_A_MESSAGE: usize = 5 * 1024 * 1024;
 /// Names a program with an argument far longer than Linux accepts, so it cannot be started.
 #[command]
 pub fn names_a_huge_program() -> Program<()> {
-    Program::new("/bin/true").args(["x".repeat(OVER_A_MESSAGE)])
+    Program::new("/bin/sh").args(["x".repeat(OVER_A_MESSAGE)])
 }
 
 /// Reports a progress line too large for one message, then fails with an error as large for the
