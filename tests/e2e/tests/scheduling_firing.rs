@@ -297,7 +297,7 @@ async fn a_panicking_input_or_day_rule_costs_only_its_own_schedule() {
 
 // Rule 7.
 #[tokio::test]
-async fn at_most_fifty_schedules_are_handled_in_one_poll() {
+async fn one_poll_fires_every_due_schedule_a_batch_of_fifty_at_a_time() {
     let database = registered().await;
     let pool = &database.pool;
     let crowd: Vec<String> = (0..CROWD).map(|index| format!("crowd_{index:02}")).collect();
@@ -312,9 +312,8 @@ async fn at_most_fifty_schedules_are_handled_in_one_poll() {
         .unwrap();
         count
     };
+    // More are due than one batch of 50 holds; the next batch runs at once.
     assert_eq!(still_due().await, i64::try_from(CROWD).unwrap());
-    fire(pool).await;
-    assert_eq!(still_due().await, i64::try_from(CROWD - 50).unwrap());
     fire(pool).await;
     assert_eq!(still_due().await, 0);
 }
@@ -372,4 +371,29 @@ async fn a_schedule_whose_times_changed_starts_five_seconds_before_now_and_is_du
     assert!(close_to(seconds_from_now(pool, "never_fires", "watermark").await, -5.0), "changed");
     assert!(close_to(seconds_from_now(pool, "never_fires", "next_due_at").await, 0.0), "changed");
     assert_eq!(state(pool, "all_day_every").await, (watermark, None), "unchanged");
+}
+
+#[tokio::test]
+async fn a_firing_pass_ends_even_when_firing_takes_longer_than_the_schedules_interval() {
+    use std::sync::atomic::Ordering;
+    // Firing 60 schedules takes about 1.8 s, longer than their one-second interval, so the first
+    // ones fired are due again before the pass reaches the last.
+    downbeat_e2e::measured::SLOW_SCHEDULES.store(60, Ordering::Relaxed);
+    let database = Database::fresh().await;
+    measure::register_schedules(&database.pool, definition(), "measured").await.unwrap();
+    sqlx::query(
+        "UPDATE downbeat.schedule_state SET watermark = now() - interval '2 seconds', next_due_at = now() - interval '1 second'
+          WHERE schedule LIKE 'slow_every_second_%'",
+    )
+    .execute(&database.pool)
+    .await
+    .unwrap();
+    let pass = measure::fire_due_schedules(&database.pool, definition(), "measured");
+    tokio::time::timeout(std::time::Duration::from_secs(30), pass).await.expect("one firing pass ends").unwrap();
+    let fired: i64 =
+        sqlx::query_scalar("SELECT count(DISTINCT schedule) FROM downbeat.run WHERE job_name = 'on_slow_schedules'")
+            .fetch_one(&database.pool)
+            .await
+            .unwrap();
+    assert_eq!(fired, 60, "every schedule due when the pass began fired");
 }

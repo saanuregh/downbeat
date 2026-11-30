@@ -300,7 +300,9 @@ Modules: `schedule/`, `scheduler/fire.rs`, `scheduler/plan.rs`, `scheduler/backf
 **Firing.**
 
 7. Every scheduler, every `poll`, must lock up to 50 of its registered schedules whose
-   `next_due_at` has passed, skipping rows another scheduler holds, and read `now()` once.
+   `next_due_at` has passed, skipping rows another scheduler holds, and read `now()` once. When it
+   locked a full 50, it must fire them and lock the next 50 at once, until a batch comes back short;
+   each batch takes only schedules due by the time the pass began, so a pass always ends.
 8. For each locked schedule, inside its own savepoint: if the schedule is paused, create nothing.
    Otherwise take the occurrences after its watermark up to now. Only the latest may produce a run.
    It must be dropped when an expiry applies and `occurrence + expiry < now`; otherwise a run is
@@ -316,7 +318,8 @@ Modules: `schedule/`, `scheduler/fire.rs`, `scheduler/plan.rs`, `scheduler/backf
     expiry is `expire_after`, or one interval for `every`, or none for `daily_at`.
 12. A watermark must never move backwards.
 
-**Registration.** At start and every minute, each scheduler must register its schedules:
+**Registration.** At start and every minute, each scheduler must register its schedules, all in one
+statement:
 
 13. A schedule with no state row starts with `watermark = now`, `next_due_at = now`.
 14. A schedule whose state was last registered more than ten minutes ago gets

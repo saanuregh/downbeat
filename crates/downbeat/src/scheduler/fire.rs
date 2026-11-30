@@ -25,44 +25,65 @@ const RETRY_FAILED_AFTER: Duration = Duration::from_secs(60);
 /// Records that this scheduler has the definition's schedules. A new one starts from now, and so
 /// does one whose times changed or that no scheduler has registered for ten minutes.
 pub(crate) async fn register(pool: &PgPool, registry: &Registry) -> sqlx::Result<()> {
-    for schedule in registry.schedules.values() {
-        sqlx::query(
-            "INSERT INTO downbeat.schedule_state (schedule, watermark, next_due_at, times_hash) VALUES ($1, now(), now(), $2)
-             ON CONFLICT (schedule) DO UPDATE SET
-                watermark = CASE WHEN schedule_state.seen_at < now() - interval '10 minutes'
-                                 THEN GREATEST(schedule_state.watermark, now())
-                                 -- Changed times start from now, less a few seconds, so builds that
-                                 -- alternate during a rolling deploy never skip an occurrence just due.
-                                 WHEN schedule_state.times_hash <> $2
-                                 THEN GREATEST(schedule_state.watermark, now() - interval '5 seconds')
-                                 ELSE schedule_state.watermark END,
-                next_due_at = CASE WHEN schedule_state.times_hash <> $2 THEN now() ELSE schedule_state.next_due_at END,
-                times_hash = $2,
-                seen_at = now()",
-        )
-        .bind(&schedule.name)
-        .bind(plan::times_hash(schedule))
-        .execute(pool)
-        .await?;
+    if registry.schedules.is_empty() {
+        return Ok(());
     }
+    let (names, hashes): (Vec<&str>, Vec<String>) =
+        registry.schedules.values().map(|schedule| (schedule.name.as_str(), plan::times_hash(schedule))).unzip();
+    // One statement for every schedule: thousands of schedules register in one round trip.
+    sqlx::query(
+        "INSERT INTO downbeat.schedule_state (schedule, watermark, next_due_at, times_hash)
+         SELECT name, now(), now(), hash FROM unnest($1::text[], $2::text[]) AS s(name, hash)
+         ON CONFLICT (schedule) DO UPDATE SET
+            watermark = CASE WHEN schedule_state.seen_at < now() - interval '10 minutes'
+                             THEN GREATEST(schedule_state.watermark, now())
+                             -- Changed times start from now, less a few seconds, so builds that
+                             -- alternate during a rolling deploy never skip an occurrence just due.
+                             WHEN schedule_state.times_hash <> excluded.times_hash
+                             THEN GREATEST(schedule_state.watermark, now() - interval '5 seconds')
+                             ELSE schedule_state.watermark END,
+            next_due_at = CASE WHEN schedule_state.times_hash <> excluded.times_hash THEN now() ELSE schedule_state.next_due_at END,
+            times_hash = excluded.times_hash,
+            seen_at = now()",
+    )
+    .bind(&names)
+    .bind(&hashes)
+    .execute(pool)
+    .await?;
     Ok(())
 }
 
-/// Fires every due schedule once.
+/// How many due schedules one transaction locks and fires.
+const BATCH: i64 = 50;
+
+/// Fires every schedule due when the pass began once, a batch at a time, until a batch comes back
+/// short. A schedule that falls due again during the pass, as one every second does when the pass
+/// takes longer, waits for the next pass, so a pass always ends.
 pub(crate) async fn fire_due(pool: &PgPool, registry: &Registry) -> sqlx::Result<()> {
     let names: Vec<String> = registry.schedules.keys().cloned().collect();
+    let began: DateTime<Utc> = sqlx::query_scalar("SELECT now()").fetch_one(pool).await?;
+    while fire_batch(pool, registry, &names, began).await? == BATCH {}
+    Ok(())
+}
+
+/// Locks up to a batch of the schedules due by `due_by`, fires each, and commits. Returns how many
+/// it locked.
+async fn fire_batch(pool: &PgPool, registry: &Registry, names: &[String], due_by: DateTime<Utc>) -> sqlx::Result<i64> {
     let mut transaction = pool.begin().await?;
     let due: Vec<(String, DateTime<Utc>)> = sqlx::query_as(
         "SELECT schedule, watermark FROM downbeat.schedule_state
-          WHERE schedule = ANY($1) AND next_due_at <= now()
-          ORDER BY next_due_at LIMIT 50 FOR UPDATE SKIP LOCKED",
+          WHERE schedule = ANY($1) AND next_due_at <= $3
+          ORDER BY next_due_at LIMIT $2 FOR UPDATE SKIP LOCKED",
     )
-    .bind(&names)
+    .bind(names)
+    .bind(BATCH)
+    .bind(due_by)
     .fetch_all(&mut *transaction)
     .await?;
     if due.is_empty() {
-        return Ok(());
+        return Ok(0);
     }
+    let locked = i64::try_from(due.len()).unwrap_or(BATCH);
     let now: DateTime<Utc> = sqlx::query_scalar("SELECT now()").fetch_one(&mut *transaction).await?;
     for (name, watermark) in due {
         let Some(schedule) = registry.schedules.get(&name) else { continue };
@@ -82,7 +103,8 @@ pub(crate) async fn fire_due(pool: &PgPool, registry: &Registry) -> sqlx::Result
             }
         }
     }
-    transaction.commit().await
+    transaction.commit().await?;
+    Ok(locked)
 }
 
 async fn fire(
