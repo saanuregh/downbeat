@@ -126,6 +126,9 @@ major version ([decision 72](docs/decisions.md#72-the-public-api-can-grow-after-
   off ([decision 82](docs/decisions.md#82-after_failure-merges-into-after_any-overrides-only-turn-a-date-off)).
 - Missed-occurrence handling, clock-change resolution, and predictable behaviour across deploys.
 - Backfills over a date range.
+- `check` refuses an `every` interval over one day, which would fire once a day; a weekly or
+  monthly job is `daily_at` with `.on_weekdays` or `.on_days_of_month`
+  ([decision 93](docs/decisions.md#93-every-is-at-most-one-day)).
 - `check`, the schedule snapshot and the API's schedule text name the environments a schedule is
   limited to, as in `daily at 06:03, in production`.
 - Every schedule registers in one statement, and one firing pass fires batch after batch of 50

@@ -293,6 +293,14 @@ fn compile_schedule(
             if interval.as_secs() < 1 {
                 problems.add(name, "the shortest interval is one second");
             }
+            // `every` counts from each local midnight, so a longer interval would fire once a day.
+            if interval > std::time::Duration::from_hours(24) {
+                problems.add(
+                    name,
+                    "the longest interval is one day; for a weekly or monthly job use daily_at(…) with \
+                     .on_weekdays(…) or .on_days_of_month(…)",
+                );
+            }
             Times::Every { interval, window }
         }
     };

@@ -292,7 +292,9 @@ Modules: `schedule/`, `scheduler/fire.rs`, `scheduler/plan.rs`, `scheduler/backf
    while at or before `end` (on the next date when `end < start`). Shifted plans move the window.
    Every occurrence belongs to the window's start date.
 5. `every(i)` with no window: from local midnight, every `i`, while before the next local
-   midnight. A shift has no effect.
+   midnight. A shift has no effect. In both forms `i` must be from one second to one day;
+   building the registry must fail otherwise, because a longer interval would still fire once a
+   day.
 6. Wall-clock times must be resolved in the schedule's zone. A time that does not exist must
    resolve to the first existing minute after it; a time that exists twice, to the earlier
    instant.

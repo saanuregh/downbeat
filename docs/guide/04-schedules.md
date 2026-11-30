@@ -23,7 +23,7 @@ pipeline.job(housekeeping).schedule(daily_at(["02:00"]));
 | Start with | Fires |
 | --- | --- |
 | `daily_at(["07:33", "16:00"])` | Every day at those wall-clock times. Times are `HH:MM` or `HH:MM:SS`. |
-| `every(30.minutes())` | Every interval, counted from local midnight, or from the start of its window. The shortest interval is one second. |
+| `every(30.minutes())` | Every interval, counted from local midnight, or from the start of its window. The shortest interval is one second and the longest one day; a weekly or monthly job is `daily_at` with `.on_weekdays` or `.on_days_of_month`. Intervals are real time, so `every(1.days())` fires twice on a day the clocks go back; a daily job is `daily_at`. |
 
 | Then, optionally | Meaning | Default |
 | --- | --- | --- |

@@ -120,6 +120,23 @@ fn an_interval_under_one_second_is_reported() {
     assert_reported(&problems, "plain: the shortest interval is one second");
 }
 
+fn weekly_interval(pipeline: &mut Pipeline) {
+    pipeline.job(plain).schedule(every(7.days()));
+}
+
+fn daily_interval(pipeline: &mut Pipeline) {
+    pipeline.job(plain).schedule(every(1.days()));
+}
+
+#[test]
+fn an_interval_over_one_day_is_reported() {
+    let problems = problems_of(&[("p", weekly_interval)]);
+    assert_reported(&problems, "plain: the longest interval is one day");
+
+    let problems = problems_of(&[("p", daily_interval)]);
+    assert!(!problems.iter().any(|problem| problem.contains("interval")), "one day is allowed: {problems:#?}");
+}
+
 fn day_zero(pipeline: &mut Pipeline) {
     pipeline.job(plain).schedule(daily_at(["07:00"]).on_days_of_month([0]));
 }

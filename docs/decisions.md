@@ -987,3 +987,20 @@ Changes spec rules 7 and 10.2–10.3. Measured in [Scale](scale.md).
   transactions hold more row locks for longer and share worse between schedulers. A small fixed
   child runtime: it would change parallelism for products' jobs. A pool size in `Settings`: slots
   and connection limits vary per process and per deployment, not per product.
+
+## 93. `every` is at most one day
+
+Changes spec rule 8.5.
+
+`every(i)` counts from each local midnight (or its window's start), so an interval over a day
+fired once a day, at midnight or at the window's start, and `check` accepted it:
+`every(7.days())` ran daily.
+
+- `check` now refuses an interval over one day and says to use `daily_at` with `.on_weekdays` or
+  `.on_days_of_month`, which already covers weekly and monthly jobs.
+- One day stays allowed. Its steps are real time, so on a day the clocks go back (25 hours)
+  `every(1.days())` fires at 00:00 and 23:00. Accepted as a rare corner: the guide says a daily
+  job is `daily_at`, and refusing one day would also refuse it in zones with no clock changes.
+- Rejected: counting a long interval from a fixed start. It needs an anchor (a date, or the
+  first registration), and a schedule that restarts from now after a change of times would then
+  move its weekday at every deploy that touches it.
