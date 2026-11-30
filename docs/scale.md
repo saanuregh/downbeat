@@ -10,6 +10,10 @@ until throughput stops growing. Run it with:
 mise run measure-scale
 ```
 
+The task's Postgres keeps its data in memory, so a commit costs no disk flush even with
+`fsync=on`: compare its numbers with the `fsync=off` rows below. The other rows were measured
+against a cluster on disk.
+
 Measured on 2026-11-30 on one laptop (16 cores, 61 GB): a release build, Postgres 18 on the same
 machine over TCP, `fsync=on` unless a row says otherwise, and the engine's default settings (poll
 1 s, heartbeat 15 s, lease 3 min). Workers, children and Postgres share the 16 cores, so a step
