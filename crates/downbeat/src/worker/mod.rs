@@ -41,6 +41,8 @@ pub(crate) struct Shutdown {
 /// What every slot of a worker shares.
 pub(crate) struct WorkerContext {
     pub(crate) pool: PgPool,
+    /// Heartbeats and checkpoints only, so they never wait behind the other statements.
+    leases: PgPool,
     pub(crate) registry: Arc<Registry>,
     pub(crate) id: String,
     pub(crate) build: String,
@@ -81,12 +83,14 @@ impl Decision {
 #[allow(clippy::needless_pass_by_value)] // Owned, because the role runs as a spawned task.
 pub(crate) async fn serve(
     pool: PgPool,
+    leases: PgPool,
     registry: Arc<Registry>,
     queues: Vec<(String, u32)>,
     shutdown: Shutdown,
 ) -> sqlx::Result<()> {
     let context = Arc::new(WorkerContext {
         pool: pool.clone(),
+        leases,
         jobs: registry.job_names(),
         id: worker_id(),
         build: build_id(),
@@ -175,7 +179,7 @@ async fn serve_slot(context: Arc<WorkerContext>, queue: String) {
 async fn execute(context: &WorkerContext, spare: &mut Spare, run: RunRow) {
     let held = Held { run_id: run.run_id, fence: run.fence, worker: &context.id };
     let settings = &context.registry.settings;
-    let mut lease = Lease::keep(&context.pool, held, settings.heartbeat, settings.lease);
+    let mut lease = Lease::keep(&context.leases, held, settings.heartbeat, settings.lease);
     let decision = match context.registry.job(&run.job_name) {
         Some(job) => drive(context, spare, &run, job, &mut lease).await,
         None => Decision::child_failed("this worker's build does not have the job"),

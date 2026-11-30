@@ -159,6 +159,10 @@ major version ([decision 72](docs/decisions.md#72-the-public-api-can-grow-after-
   runs on when the run arrives, so an idle slot costs one thread. A thread the system refuses,
   to watch a child or feed a command, fails that start like any other instead of stopping the
   worker.
+- Each process's engine pool holds up to `8 + slots / 2` connections, at most 40, or what
+  `--connections` (`DOWNBEAT_CONNECTIONS`) sets, and a worker's heartbeats and checkpoints have a
+  pool of two of their own, so they never wait behind other statements
+  ([decision 92](docs/decisions.md#92-limits-found-at-scale-schedules-spare-children-and-connections)).
 - A command's program has no size limit of its own: one that Linux cannot start, such as one with
   arguments that are too long, fails as not started (`error`).
 - The `check`, `run-once` and `health` commands, and schedule snapshots for CI.

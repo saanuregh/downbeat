@@ -47,21 +47,39 @@ A claim costs the same with 100,000 and 1,000,000 runs queued (mean 1.4 and 1.3 
 | --- | --- |
 | A busy slot, its run held for 90 s (16 and 64 workers × 8 slots) | 0.28–0.70 statements a second per slot, about 0.01–0.02 ms of statement time |
 | An idle slot polling (64 to 2,048 slots) | 1 claim a second, about 0.011 ms of statement time; 2,048 idle slots use 2.3% of one core |
-| Connections | About one per slot, plus four per process: 2,048 idle slots held 2,179 backends |
-| An idle slot's spare child | 17 threads (one per core, plus one) and about 12 MiB; the worker adds a thread per child |
+| Connections | At most 42 per process (an engine pool of `8 + slots / 2`, at most 40, and 2 for heartbeats): 2,048 idle slots in processes of 64 held 1,313 backends. Before the fix of the same day, about one per slot: 2,176 |
+| An idle slot's spare child | 1 thread and about 12 MiB; the worker adds a thread per child. Before the fix of the same day: 17 threads, one per core plus one |
 
-At 2,048 idle slots some workers stopped because the system refused them a new thread
-(`EAGAIN`). The session that measured this was capped at 75,402 processes and threads, which is the
-likely cause; a worker machine has its own such limit.
+Before that fix, at 2,048 idle slots some workers stopped because the system refused them a new
+thread (`EAGAIN`). The session that measured this was capped at 75,402 processes and threads, which
+is the likely cause. After it, 2,048 idle slots ran without errors.
 
 ## Schedules
 
-| Schedules | Registering (every 60 s) | Firing every one at once | A pass with nothing due |
+Registering is one statement for every schedule, and one firing call fires batch after batch of 50
+until a batch comes back short. Before (one statement per schedule, one batch per `poll`) and after:
+
+| Schedules | Registering (every 60 s), before → after | Firing every one at once, before → after | A call with nothing due, after |
 | --- | --- | --- | --- |
-| 10 | 56 ms | 13 ms, 1 pass | 0.5 ms |
-| 100 | 389 ms | 56 ms, 3 passes | 0.8 ms |
-| 1,000 | 4.7 s | 0.6 s, 21 passes | 1.5 ms |
-| 10,000 | 39.5 s | 12.5 s, 318 passes | 11.7 ms |
+| 10 | 56 ms → 6 ms | 13 ms in 1 poll → 10 ms | 0.4 ms |
+| 100 | 389 ms → 7 ms | 56 ms over 3 polls → 61 ms | 0.3 ms |
+| 1,000 | 4.7 s → 13 ms | 0.6 s over 21 polls → 0.5 s | 0.8 ms |
+| 10,000 | 39.5 s → 74 ms | 12.5 s over 318 polls → 6.5 s | 7.6 ms |
+
+"Over n polls" means the last schedule started about n seconds late with the default 1 s poll;
+after the fix, every due schedule fires in the first poll.
+
+## A run on its own child
+
+`measure::throughput_and_one_run_start_to_end` (test settings, poll 200 ms), before and after the
+spare child began waiting on one thread:
+
+| What | Before | After |
+| --- | --- | --- |
+| 2,000 no-op runs on 8 slots | 9.7 s | 6.9 s |
+| One run, start to end | mean 227 ms, p95 407 ms | mean 208 ms, p95 217 ms |
+
+Building the multi-thread runtime when the run arrives adds no measurable time.
 
 ## What the numbers say
 
@@ -73,27 +91,35 @@ likely cause; a worker machine has its own such limit.
 - **Polling costs nearly nothing.** An idle slot's claim takes about 0.011 ms of database time a
   second. Even 2,048 idle slots use 2.3% of one core. LISTEN/NOTIFY would only lower start
   latency, not load.
-- **Connections grow with slots.** Each slot keeps about one connection open, so 1,000 slots need
-  about 1,100 connections, more than many managed Postgres instances allow.
-- **An idle slot is not free on its machine.** Its spare child holds a thread per core and about
-  12 MiB.
-- **Schedules are the first limit.** Registering is one statement per schedule, about 4 ms each
-  with durable commits, every 60 s: past about 15,000 schedules it cannot finish within the
-  minute, and past about 150,000 it would take longer than the ten minutes after which a schedule
-  counts as gone and starts again from now. Firing takes at most 50 schedules a pass and one pass
-  a `poll`: 1,000 schedules due at the same minute took 21 passes, so the last starts about 21 s
-  late with the default 1 s poll, and 10,000 took 318 passes, about 5 minutes. Each scheduler
-  added shares the firing.
+- **Connections no longer grow with slots past 64 per process.** The pool keeps every connection
+  it opens while slots poll, so it held about one per slot until it was capped. A process now holds
+  at most 42; 1,000 slots in processes of 64 need about 700. Smaller processes still hold up to
+  `10 + slots / 2`, so fewer, larger workers use fewer connections. In an interleaved comparison
+  2,000 short runs took 3.2–3.4 s with the capped pool and 3.2–3.6 s with the old one.
+- **An idle slot costs about 12 MiB on its machine,** for its spare child, and one thread.
+- **Schedules were the first limit, and are fixed.** Registering 10,000 schedules took 39.5 s of
+  every minute, and 10,000 due at once started up to about 5 minutes late. Both now finish in
+  seconds or less: 74 ms to register, 6.5 s to fire all 10,000. Each scheduler added shares the
+  firing.
 - **Beyond about 256 claimers at once**, claims wait on each other (p95 from 27 to 93 ms). Real
   slots claim once per run, so this needs thousands of runs a second, which the worker machines
   reach first.
 
 ## Issues found
 
-| Issue | Where | Effect |
-| --- | --- | --- |
-| Registering schedules takes one statement per schedule, every 60 s | `scheduler/fire.rs` `register` | Past about 15,000 schedules it cannot finish within the minute; past about 150,000, schedules count as gone and restart from now |
-| Firing takes 50 schedules a pass and one pass a `poll` | `scheduler/fire.rs` `fire_due` | Schedules due at the same time start late: about 21 s for 1,000, about 5 minutes for 10,000 |
-| A spare child starts a thread per core | the child's runtime | An idle slot holds 17 threads and about 12 MiB here, more on bigger machines |
-| A worker panics when the system refuses a thread | `worker/process.rs` `Process::spawn` | A worker stops instead of giving its run back |
-| Connections grow with slots | `cli.rs` pool of `4 + 2 × slots` | About one connection per slot; 1,000 slots need about 1,100 |
+| Issue | Where | Effect | State |
+| --- | --- | --- | --- |
+| Registering schedules took one statement per schedule, every 60 s | `scheduler/fire.rs` `register` | Past about 15,000 schedules it could not finish within the minute | Fixed: one statement |
+| Firing took 50 schedules a pass and one pass a `poll` | `scheduler/fire.rs` `fire_due` | Schedules due at the same time started late: about 21 s for 1,000, about 5 minutes for 10,000 | Fixed: batches back to back |
+| A spare child started a thread per core | `child.rs` | An idle slot held 17 threads here, more on bigger machines | Fixed: one thread until its run |
+| A worker panicked when the system refused the thread that waits for a child | `worker/process.rs` `Process::watch` | A worker stopped instead of giving its run back | Fixed: the error takes the path of a child that cannot start |
+| Connections grew with slots | `store::engine_connections` | About one connection per slot; 1,000 slots needed about 1,100 | Fixed: at most 40 per process, plus 2 for heartbeats |
+
+## Not done, and when to do it
+
+- **One claimer per queue.** A task per queue in each worker would claim up to as many runs as it
+  has free slots in one statement and hand them out, so idle polling would cost one query per queue
+  a second instead of one per slot. It is left out because idle polling measured about 2% of one
+  core at 2,048 idle slots, while the change would touch the hand-off every run goes through. Build
+  it when idle claims become a visible share of a deployment's database load; until then, a longer
+  `poll` lowers that load without code.

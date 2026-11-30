@@ -12,8 +12,8 @@ flag wins.
 
 ```
 <binary> scheduler [worker] [--queues <q>] [--listen <addr>] [--callers <file>] [--local]
-                   --database-url <url> [--environment <name>]
-<binary> worker [--queues <q>] --database-url <url> [--environment <name>]
+                   [--connections <n>] --database-url <url> [--environment <name>]
+<binary> worker [--queues <q>] [--connections <n>] --database-url <url> [--environment <name>]
 <binary> check [--snapshot <file>] [--verify-snapshot <file>]
 <binary> run-once <job> [--input <json>] [--environment <name>]
 <binary> health --database-url <url> [--environment <name>]
@@ -35,6 +35,7 @@ or Ctrl-C.
 | `--listen <address>` | `DOWNBEAT_LISTEN` | Off | Where to serve the control API, such as `0.0.0.0:7400`. Needs `--callers`. |
 | `--callers <file>` | `DOWNBEAT_CALLERS` | | The [callers file](configuration.md#the-callers-file). |
 | `--local` | | Off | Trust the development key, with audience `local`, and listen on `127.0.0.1:7400` (or `--listen`, which must then be a loopback address). For trying downbeat out. |
+| `--connections <n>` | `DOWNBEAT_CONNECTIONS` | 8, plus one for every two slots, at most 40 | The most connections the engine's pool opens. With `worker`, heartbeats use two more of their own. See [connections](../guide/05-running.md#connections). |
 | `--database-url <url>` | `DOWNBEAT_DATABASE_URL` | Required | The product's Postgres. The engine's tables are in its `downbeat` schema. |
 | `--environment <name>` | `DOWNBEAT_ENVIRONMENT` | None | Which of the definition's environments this is. It selects the schedules. |
 
@@ -45,6 +46,7 @@ Claims and runs jobs from the named queues, and runs the reaper. Runs until SIGT
 | Argument | Environment | Default | Meaning |
 | --- | --- | --- | --- |
 | `--queues <name=slots,…>` | | `default=4` | The queues and how many slots (child processes) each gets. |
+| `--connections <n>` | `DOWNBEAT_CONNECTIONS` | As above | As above. Heartbeats use two more of their own. |
 | `--database-url <url>` | `DOWNBEAT_DATABASE_URL` | Required | As above. |
 | `--environment <name>` | `DOWNBEAT_ENVIRONMENT` | None | As above. Passed on to child processes. |
 

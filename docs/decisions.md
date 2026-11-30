@@ -956,3 +956,34 @@ Supersedes 8 and 40, and the reuse rules of spec 10.4.
   that time on every run; a frequent short job pays it most.
 - Rejected: keeping reuse with a stricter leftover check, which still cannot see threads or
   processes; starting a fresh child only when a job asks for one, which keeps both paths.
+
+## 92. Limits found at scale: schedules, spare children and connections
+
+Changes spec rules 7 and 10.2–10.3. Measured in [Scale](scale.md).
+
+- **Every schedule registers in one statement** (`unnest` over names and digests), with the same
+  rules. One statement per schedule took 39.5 s for 10,000, every minute; one takes 74 ms.
+- **A firing pass fires batch after batch of 50** until a batch comes back short, instead of one
+  batch per `poll`. Each batch takes only schedules due by the time the pass began. Without that
+  bound, schedules that fall due again during a long pass, such as ones every second, kept every
+  batch full and the pass never ended. 10,000 schedules due together started over 318 polls; now
+  within one pass of 6.5 s.
+- **A spare child waits for its run on a current-thread runtime** and starts the multi-thread
+  runtime the function runs on when the run arrives. An idle slot holds one thread instead of one
+  per core plus one (17 here). Jobs run on the same kind of runtime as before. The definition is
+  now built before that runtime starts, so runtime work belongs in dependency builders.
+- **A thread the system refuses fails that start** (watching a child, feeding a command's input,
+  keeping its standard error) instead of panicking the worker; the process is killed and reaped.
+- **The engine pool is `8 + slots / 2`, at most 40, or `--connections`**, instead of
+  `4 + 2 × slots`. sqlx hands out idle connections first in, first out, so while slots poll every
+  connection is reused before its idle timeout and the pool never shrinks below its start-up burst:
+  about one connection per slot. `4 + slots / 4` was tried first and lowered short-run throughput
+  for 8-slot workers.
+- **Heartbeats and checkpoints have a pool of two of their own**, so a busy engine pool can never
+  delay them long enough for a held run's lease to lapse.
+- Rejected: one claimer per queue, which would claim for all of a worker's free slots in one
+  statement. Idle polling measured about 2% of one core at 2,048 idle slots, and the change would
+  sit in the hand-off every run goes through. Raising the batch of 50 instead of looping: larger
+  transactions hold more row locks for longer and share worse between schedulers. A small fixed
+  child runtime: it would change parallelism for products' jobs. A pool size in `Settings`: slots
+  and connection limits vary per process and per deployment, not per product.

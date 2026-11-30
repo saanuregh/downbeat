@@ -36,12 +36,16 @@ enum Command {
         #[command(flatten)]
         api: ApiArgs,
         #[command(flatten)]
+        pool: PoolArgs,
+        #[command(flatten)]
         common: Common,
     },
     /// Claim and run jobs from the named queues.
     Worker {
         #[command(flatten)]
         worker: WorkerArgs,
+        #[command(flatten)]
+        pool: PoolArgs,
         #[command(flatten)]
         common: Common,
     },
@@ -89,6 +93,14 @@ struct WorkerArgs {
 
 #[derive(Debug, Clone)]
 struct Queues(Vec<(String, u32)>);
+
+#[derive(Debug, Args)]
+struct PoolArgs {
+    /// The most connections the engine's pool opens. Default: 8 and one for every two slots, at
+    /// most 40. A worker's heartbeats use two more of their own.
+    #[arg(long, env = "DOWNBEAT_CONNECTIONS", value_parser = clap::value_parser!(u32).range(1..))]
+    connections: Option<u32>,
+}
 
 #[derive(Debug, Args)]
 struct ApiArgs {
@@ -159,10 +171,12 @@ async fn dispatch(command: Command, definition: fn() -> Definition) -> Result<Ex
             crate::check::run_once(definition(), environment.as_deref(), &job, input.as_deref()).await
         }
         Command::Health { common } => health(&common, definition()).await,
-        Command::Worker { worker, common } => serve(definition, &common, Some(worker.queues.0), None).await,
-        Command::Scheduler { also, queues, api, common } => {
+        Command::Worker { worker, pool, common } => {
+            serve(definition, &common, &pool, Some(worker.queues.0), None).await
+        }
+        Command::Scheduler { also, queues, api, pool, common } => {
             let queues = also.map(|_| queues.map_or_else(|| vec![("default".to_owned(), 4)], |queues| queues.0));
-            serve(definition, &common, queues, Some(api)).await
+            serve(definition, &common, &pool, queues, Some(api)).await
         }
     }
 }
@@ -175,12 +189,14 @@ fn build_registry(definition: Definition, environment: Option<&str>) -> Result<A
 async fn serve(
     definition: fn() -> Definition,
     common: &Common,
+    pool: &PoolArgs,
     queues: Option<Vec<(String, u32)>>,
     api: Option<ApiArgs>,
 ) -> Result<ExitCode, ProcessError> {
     let registry = build_registry(definition(), common.environment.as_deref())?;
     let slots: u32 = queues.iter().flatten().map(|(_, slots)| *slots).sum();
-    let store = Store::connect(&common.database_url, 4 + slots * 2).await?;
+    let connections = pool.connections.unwrap_or_else(|| crate::store::engine_connections(slots));
+    let store = Store::connect(&common.database_url, connections).await?;
     let shutdown = Shutdown::default();
     let stop_scheduler = CancellationToken::new();
     tokio::spawn(wait_for_signal(shutdown.clone(), stop_scheduler.clone()));
@@ -201,7 +217,8 @@ async fn serve(
         roles.spawn(async move { Ok(scheduler.await?) });
     }
     if let Some(queues) = queues {
-        let worker = crate::worker::serve(store.pool.clone(), Arc::clone(&registry), queues, shutdown.clone());
+        let leases = crate::store::open(&common.database_url, crate::store::LEASE_CONNECTIONS).await?;
+        let worker = crate::worker::serve(store.pool.clone(), leases, Arc::clone(&registry), queues, shutdown.clone());
         roles.spawn(async move { Ok(worker.await?) });
     }
     while let Some(ended) = roles.join_next().await {

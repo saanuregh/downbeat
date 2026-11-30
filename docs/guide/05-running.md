@@ -49,7 +49,9 @@ across all worker processes.
 
 ### Connections
 
-Each process opens a pool of `4 + 2 × slots` connections to the engine's tables. Each child
+Each process opens a pool of up to `8 + slots / 2` connections to the engine's tables, at most 40,
+and a process with the worker role two more for its heartbeats. Set the pool's size with
+`--connections` (`DOWNBEAT_CONNECTIONS`) when your Postgres allows fewer connections in all. Each child
 process builds its own dependencies, so a worker with eight busy slots holds eight sets of your
 pools, and every function run builds the dependencies it takes. Size them small, or put a connection pooler in front of Postgres. Every engine connection has a
 60-second statement timeout.

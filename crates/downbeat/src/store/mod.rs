@@ -21,17 +21,34 @@ pub(crate) struct Store {
 impl Store {
     /// Connects, and brings the schema up to date.
     pub(crate) async fn connect(url: &str, connections: u32) -> Result<Store, crate::Error> {
-        let options: PgConnectOptions = url.parse().map_err(crate::Error::database)?;
-        let pool = PgPoolOptions::new()
-            .max_connections(connections)
-            .acquire_timeout(Duration::from_secs(10))
-            .connect_with(options.application_name("downbeat").options([("statement_timeout", "60s")]))
-            .await
-            .map_err(crate::Error::database)?;
+        let pool = open(url, connections).await?;
         migrate(&pool).await?;
         Ok(Store { pool })
     }
 }
+
+/// A pool of at most this many connections to the engine's database.
+pub(crate) async fn open(url: &str, connections: u32) -> Result<PgPool, crate::Error> {
+    let options: PgConnectOptions = url.parse().map_err(crate::Error::database)?;
+    PgPoolOptions::new()
+        .max_connections(connections)
+        .acquire_timeout(Duration::from_secs(10))
+        .connect_with(options.application_name("downbeat").options([("statement_timeout", "60s")]))
+        .await
+        .map_err(crate::Error::database)
+}
+
+/// The engine pool's size for a process with this many slots: eight for the reaper, the
+/// scheduler and the API, and one for every two slots, at most 40. The pool keeps every
+/// connection it opens while slots poll, so one per slot would hold a connection per slot for
+/// good; short runs measured no slower with half (see `docs/scale.md`).
+pub(crate) fn engine_connections(slots: u32) -> u32 {
+    (8 + slots.div_ceil(2)).min(40)
+}
+
+/// The size of a worker's own pool for heartbeats and checkpoints, which must never wait behind
+/// other statements, or a busy pool could let a held run's lease lapse.
+pub(crate) const LEASE_CONNECTIONS: u32 = 2;
 
 /// A Postgres interval from a duration.
 pub(crate) fn interval(duration: Duration) -> sqlx::postgres::types::PgInterval {
