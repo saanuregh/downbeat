@@ -351,6 +351,25 @@ statement:
 
 Modules: `worker/lease.rs`, `reaper.rs`, `definition.rs` (`Settings`).
 
+A lost worker, with the default `heartbeat` and `lease` (an illustration; the rules follow):
+
+```mermaid
+sequenceDiagram
+    participant A as Worker A
+    participant P as Postgres
+    participant R as Reaper (any process)
+    participant B as Worker B
+    A->>P: claim the run (fence 5, lease 3 min)
+    loop every heartbeat (15 s)
+        A->>P: renew the lease, fenced on 5
+    end
+    Note over A,P: A loses the database
+    A->>A: no heartbeat for a whole lease: stop the call, record nothing
+    R->>P: lease expired over kill_grace + 10 s ago: back to the queue,<br/>or ended if no attempt is left (fence 6)
+    B->>P: claim the run (fence 7)
+    A-xP: a late write fenced on 5 changes no row: A records nothing more
+```
+
 1. While it holds a run, a worker must send a heartbeat every `heartbeat` that sets
    `lease_expires_at = now() + lease`, saves pending progress and checkpoint, and reads
    `cancel_requested_by`. `heartbeat` and `lease` are the definition's `Settings`, the same for

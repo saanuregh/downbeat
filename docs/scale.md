@@ -3,6 +3,19 @@
 How downbeat behaves as workers, slots, queued runs and schedules grow, measured against a real
 Postgres, and the limits found. The cost of single hot paths is in [Performance](performance.md).
 
+## In short
+
+- **Workers need no transport or broker.** Each idle slot claims from Postgres once a `poll`; one
+  statement with `SKIP LOCKED` takes the most urgent run. That polling costs about 2% of one core at
+  2,048 idle slots, and a claim costs the same with 100,000 or 1,000,000 runs queued.
+- **One Postgres is far from the limit.** It claimed and ended about 6,000 runs a second with
+  durable commits while sharing a laptop with its clients. Worker CPU, mostly starting a child per
+  run, ran out first in every test, and more worker machines raise that.
+- **The limits found were in the engine, and are fixed:** registering and firing many schedules,
+  a thread per core in each idle slot's spare child, and a connection per slot.
+- **Measured on one machine.** Several machines over a network, several schedulers at once and
+  several queues are not measured yet; see [What was not measured](#what-was-not-measured).
+
 [`tests/e2e/tests/measure_at_scale.rs`](../tests/e2e/tests/measure_at_scale.rs) climbs six ladders
 until throughput stops growing. Run it with:
 
@@ -109,15 +122,20 @@ Building the multi-thread runtime when the run arrives adds no measurable time.
   slots claim once per run, so this needs thousands of runs a second, which the worker machines
   reach first.
 
-## Issues found
+## What was not measured
 
-| Issue | Where | Effect | State |
-| --- | --- | --- | --- |
-| Registering schedules took one statement per schedule, every 60 s | `scheduler/fire.rs` `register` | Past about 15,000 schedules it could not finish within the minute | Fixed: one statement |
-| Firing took 50 schedules a pass and one pass a `poll` | `scheduler/fire.rs` `fire_due` | Schedules due at the same time started late: about 21 s for 1,000, about 5 minutes for 10,000 | Fixed: batches back to back |
-| A spare child started a thread per core | `child.rs` | An idle slot held 17 threads here, more on bigger machines | Fixed: one thread until its run |
-| A worker panicked when the system refused the thread that waits for a child | `worker/process.rs` `Process::watch` | A worker stopped instead of giving its run back | Fixed: the error takes the path of a child that cannot start |
-| Connections grew with slots | `store::engine_connections` | About one connection per slot; 1,000 slots needed about 1,100 | Fixed: at most 40 per process, plus 2 for heartbeats |
+- **Several machines over a network.** Workers, children and Postgres shared one laptop, so short
+  runs hit its CPU at 4–8 workers. Separate worker machines move that limit. At 1 ms per round
+  trip, a run's 9 statements would add about 9 ms each; the database's capacity is unchanged.
+- **Several schedulers at once.** They share due schedules through row locks that skip each
+  other's rows; the schedule ladder used one scheduler.
+- **Several queues.** Every ladder used one queue.
+- **Pool exhaustion when many runs of one chain end at once,** and heartbeats when connections
+  hang on a failed network. Both are judged unlikely to matter: a chain's lock is held for one
+  short transaction, and on a failed network the engine pool hangs alike.
+
+To confirm the first, run the worker ladder from two or three machines against one shared
+Postgres.
 
 ## Not done, and when to do it
 

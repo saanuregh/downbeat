@@ -6,23 +6,20 @@ the data model, the main flows, and how failures are handled. The rules themselv
 
 ## Processes
 
-```
-                         ┌──────────────────────── product binary ────────────────────────┐
-  people ──HTTPS──► downbeat-console ──signed──► scheduler role            worker role     │
-                     (separate binary,  HTTP      · fires schedules         · claims runs   │
-                      no database)                · drives backfills        · keeps leases  │
-                                                  · delivers callbacks      · supervises    │
-                                                  · control API (/v1)         children ─┐   │
-                                                  · reaper                  · reaper    │   │
-                                                         │                      │       │   │
-                                                         ▼                      ▼       │   │
-                                         product Postgres, schema downbeat ◄────┘       │   │
-                                                                                         │   │
-                                     child processes (same binary, DOWNBEAT_CHILD_FD=3) ◄┘   │
-                                     · run job functions                                     │
-                                     · never touch the engine's tables                       │
-                                     command programs (started by the worker)                │
-                         └───────────────────────────────────────────────────────────────────┘
+```mermaid
+flowchart LR
+    people([People]) -- HTTPS --> console["downbeat-console<br/>separate binary, no database"]
+    console -- "signed HTTP" --> scheduler
+    subgraph binary [Product binary]
+        scheduler["Scheduler role<br/>· fires schedules<br/>· drives backfills<br/>· delivers callbacks<br/>· control API (/v1)<br/>· reaper"]
+        worker["Worker role<br/>· claims runs<br/>· keeps leases<br/>· supervises children<br/>· reaper"]
+        children["Child processes<br/>same binary, DOWNBEAT_CHILD_FD=3<br/>· run job functions<br/>· never touch the engine's tables"]
+        programs["Command programs<br/>started by the worker"]
+    end
+    scheduler --> postgres[("Product Postgres<br/>schema downbeat")]
+    worker --> postgres
+    worker -- supervises --> children
+    worker -- starts --> programs
 ```
 
 - **The product binary** embeds the `downbeat` crate and calls `downbeat::run(definition)`. Its
@@ -51,7 +48,7 @@ the data model, the main flows, and how failures are handled. The rules themselv
 
 All coordination goes through Postgres: row locks with `SKIP LOCKED`, unique indexes for the
 same-work rules, advisory locks per chain, and the database's clock. There is no leader and no
-message broker.
+message broker; [Scale](scale.md) measures how far that goes.
 
 ## Crates and modules
 
@@ -179,6 +176,30 @@ and the screens' time zone the browser's `localStorage`.
 ## Main flows
 
 ### A scheduled run, end to end
+
+```mermaid
+sequenceDiagram
+    participant S as Scheduler
+    participant P as Postgres
+    participant W as Worker slot
+    participant C as Child process
+    S->>P: register every schedule (every minute)
+    S->>P: lock due schedules, create runs, move watermarks (every poll)
+    W->>P: claim the most urgent run (fence raised, lease set)
+    W->>W: prepare: input, turn key, conditions
+    W->>P: store the input, record the function start (takes the turn)
+    W->>C: Go (the slot's spare child)
+    par the call
+        C-->>W: Started, Progress, Checkpoint, Start
+    and the lease
+        W->>P: heartbeat every 15 s (its own pool)
+    end
+    C-->>W: Ended
+    W->>C: kill the process group, start the next spare
+    W->>P: end the run: history row and children, under the chain lock
+    S->>P: read the new history row
+    S->>S: on_event(Finished)
+```
 
 1. **Register.** At start and every minute, `scheduler::fire::register` upserts each schedule's
    `schedule_state` row.

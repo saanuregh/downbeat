@@ -6,8 +6,11 @@ screens, and talks to one or more schedulers through their control API. It conta
 code, has no credentials to your product's data and keeps no database: it holds a signing key per
 scheduler and a key for its cookies, and reads who may do what from its configuration file.
 
-```
-browser ──HTTPS──► downbeat-console ──signed requests──► scheduler (control API) ──► Postgres
+```mermaid
+flowchart LR
+    browser([Browser]) -- HTTPS --> console[downbeat-console]
+    console -- signed requests --> scheduler["Scheduler<br/>control API"]
+    scheduler --> postgres[(Postgres)]
 ```
 
 The browser never talks to a scheduler and never holds a scheduler token. For every request, the

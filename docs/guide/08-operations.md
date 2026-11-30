@@ -22,6 +22,32 @@ A run's `status` is one of:
 | `cancelled` | Someone cancelled it, or its chain or backfill. |
 | `expired` | A scheduled or backfill run that was not started before its occurrence expired. |
 
+How a run moves between them:
+
+```mermaid
+stateDiagram-v2
+    direction LR
+    [*] --> queued: started
+    queued --> running: claimed
+    running --> queued: back to the queue
+    running --> succeeded
+    running --> skipped
+    running --> failed
+    running --> cancelled
+    queued --> cancelled: cancel requested
+    queued --> expired: past its expiry, never called
+    queued --> failed: gave up, or no worker has its job
+    succeeded --> [*]
+    skipped --> [*]
+    failed --> [*]
+    cancelled --> [*]
+    expired --> [*]
+```
+
+A running run goes back to the queue when another run holds its turn, when it is not ready or a
+need is unmet with `.or_wait()`, when it failed and has another attempt, when its worker shuts
+down, or when its worker is lost and the reaper takes it back. `queued_because` says which.
+
 ### `queued_because`
 
 | Value | Meaning | What to do |
