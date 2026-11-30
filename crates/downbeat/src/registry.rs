@@ -310,6 +310,7 @@ fn compile_schedule(
         month_days: spec.month_days,
         calendar: spec.calendar,
         input: spec.input,
+        environments: spec.environments,
         expire_after: spec.expire_after,
     })
 }

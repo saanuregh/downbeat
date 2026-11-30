@@ -26,6 +26,8 @@ pub(crate) struct CompiledSchedule {
     pub(crate) month_days: Option<Vec<u32>>,
     pub(crate) calendar: Option<CalendarRule>,
     pub(crate) input: Option<InputFn>,
+    /// The environments it is limited to, as written; `None` for every environment.
+    pub(crate) environments: Option<Vec<String>>,
     pub(crate) expire_after: Option<Duration>,
 }
 
@@ -152,6 +154,7 @@ mod tests {
             month_days: None,
             calendar: None,
             input: None,
+            environments: None,
             expire_after: None,
         }
     }

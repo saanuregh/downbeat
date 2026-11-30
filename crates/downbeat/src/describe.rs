@@ -44,6 +44,10 @@ pub(crate) fn schedule(schedule: &CompiledSchedule) -> String {
     if let Some(expire) = schedule.expire_after {
         write!(text, ", expires after {}", format_duration(expire)).ok();
     }
+    if let Some(environments) = &schedule.environments {
+        let environments = if environments.is_empty() { "no environment".to_owned() } else { environments.join(", ") };
+        write!(text, ", in {environments}").ok();
+    }
     text
 }
 
@@ -108,4 +112,33 @@ pub(crate) fn snapshot(registry: &Registry) -> String {
         }
     }
     text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::schedule::times::parse_time;
+
+    fn at_seven(environments: Option<Vec<String>>) -> CompiledSchedule {
+        CompiledSchedule {
+            name: "report".into(),
+            job: "report",
+            times: Times::DailyAt(vec![parse_time("07:00").unwrap()]),
+            zone: chrono_tz::Asia::Kolkata,
+            weekdays: None,
+            month_days: None,
+            calendar: None,
+            input: None,
+            environments,
+            expire_after: None,
+        }
+    }
+
+    #[test]
+    fn a_schedule_names_the_environments_it_is_limited_to() {
+        let limited = at_seven(Some(vec!["production".into(), "staging".into()]));
+        assert_eq!(schedule(&limited), "Asia/Kolkata daily at 07:00, in production, staging");
+        assert_eq!(schedule(&at_seven(Some(Vec::new()))), "Asia/Kolkata daily at 07:00, in no environment");
+        assert_eq!(schedule(&at_seven(None)), "Asia/Kolkata daily at 07:00");
+    }
 }

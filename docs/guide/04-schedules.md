@@ -157,7 +157,8 @@ time or an explicit "until resumed", because a forgotten pause is a silent outag
 one it is with `DOWNBEAT_ENVIRONMENT` (or `--environment`).
 
 - A schedule with `.in_environments([…])` exists only in those environments. Elsewhere it is not
-  registered at all and never fires.
+  registered at all and never fires. `check`, the schedule snapshot and the API name the
+  environments after its times, as in `daily at 06:03, in production`.
 - `check` fails on an environment name the definition does not list, so a typo cannot silently
   turn a schedule off. When the definition lists environments, a process started with another
   name refuses to start.
