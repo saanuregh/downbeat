@@ -1,6 +1,6 @@
 // What runs on a date, and what ran: one timeline, in the person's time zone, with days off,
 // overrides and pauses marked.
-import { useId } from "react";
+import { useId, useRef, useState } from "react";
 import { ActionButton } from "../components/action";
 import { OverrideButton } from "../components/action-forms";
 import {
@@ -22,6 +22,7 @@ import {
   knownTimeZones,
 } from "../format";
 import { useLoad, useNow } from "../load";
+import { entryMatches } from "../screen-filters";
 import { Link, navigate, useLocation } from "../router";
 import { useScheduler, useSession } from "../session";
 import type {
@@ -61,10 +62,19 @@ export function CalendarScreen() {
   };
   const todaysOverrides = overrides.data?.items ?? [];
   const dateHref = href(`/calendar${queryString({ date })}`);
-  const entries = (day.data?.entries ?? []).toSorted(
-    (a, b) => Date.parse(a.at) - Date.parse(b.at),
-  );
+  const [find, setFind] = useState("");
+  const timeline = useRef<HTMLOListElement>(null);
+  const allEntries = day.data?.entries ?? [];
+  const entries = allEntries
+    .filter((entry) => entryMatches(entry, find))
+    .toSorted((a, b) => Date.parse(a.at) - Date.parse(b.at));
   const firstFuture = entries.findIndex((entry) => Date.parse(entry.at) > now);
+  // The first entry still to come, or the last one when the day is over.
+  const scrollToNow = () => {
+    const list = timeline.current;
+    const target = list?.querySelector(".now-before") ?? list?.lastElementChild;
+    target?.scrollIntoView({ block: "center" });
+  };
 
   return (
     <>
@@ -115,6 +125,20 @@ export function CalendarScreen() {
             Today
           </button>
         )}
+        {date === today && entries.length > 0 && (
+          <button type="button" className="button" onClick={scrollToNow}>
+            Now
+          </button>
+        )}
+        <label className="search">
+          <span className="visually-hidden">Find a schedule or job</span>
+          <input
+            type="search"
+            placeholder="Find a schedule or job"
+            value={find}
+            onChange={(event) => setFind(event.target.value)}
+          />
+        </label>
         <ZonePicker />
       </div>
 
@@ -180,10 +204,23 @@ export function CalendarScreen() {
 
       {day.data && (
         <Section title="Timeline">
+          {/* Always on the page, so a screen reader announces each new count. */}
+          <p
+            className={find.trim() === "" ? "visually-hidden" : "muted"}
+            role="status"
+          >
+            {find.trim() === ""
+              ? ""
+              : `${entries.length} of ${allEntries.length} entries match.`}
+          </p>
           {entries.length === 0 ? (
-            <Empty>No occurrences on this date.</Empty>
+            <Empty>
+              {allEntries.length === 0
+                ? "No occurrences on this date."
+                : "No schedule or job matches."}
+            </Empty>
           ) : (
-            <ol className="timeline">
+            <ol className="timeline" ref={timeline}>
               {entries.map((entry, index) => (
                 <TimelineEntry
                   key={`${entry.schedule}@${entry.at}`}

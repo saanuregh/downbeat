@@ -24,15 +24,20 @@ import {
   formatStartedBy,
   formatActor,
 } from "../format";
+import { Description } from "../components/description";
 import { useLoad } from "../load";
 import { Link } from "../router";
 import { useScheduler } from "../session";
-import type { RunView } from "../types";
+import type { JobView, RunView } from "../types";
 
 export function RunScreen({ params }: { params: Record<string, string> }) {
   const id = params.id ?? "";
   const { api, href, can } = useScheduler();
   const run = useLoad<RunView>(api(`/runs/${encodeURIComponent(id)}`));
+  // For the job's description, once the run says which job it is.
+  const job = useLoad<JobView>(
+    run.data ? api(`/jobs/${encodeURIComponent(run.data.job)}`) : null,
+  );
 
   if (run.error) return <ErrorNote error={run.error} onRetry={run.reload} />;
   if (!run.data) return <Loading />;
@@ -131,6 +136,9 @@ export function RunScreen({ params }: { params: Record<string, string> }) {
           </>
         }
       />
+      {job.data?.description && (
+        <Description text={job.data.description} clamp className="lede" />
+      )}
 
       <Facts>
         <Fact label="Timing">

@@ -217,3 +217,76 @@ describe("typeWords", () => {
     expect(words("Lopsided")).toBe("JSON");
   });
 });
+
+describe("a list of values", () => {
+  const listed = formFields(
+    asShape({
+      type_name: "Fetch",
+      fields: [
+        {
+          name: "segments",
+          type_name: "Vec<Segment>",
+          compared: true,
+          values: ["Equity", "Currency"],
+          list: true,
+        },
+        {
+          name: "also",
+          type_name: "Option<Vec<Segment>>",
+          compared: true,
+          values: ["Equity", "Currency"],
+          list: true,
+        },
+      ],
+    }),
+  );
+
+  test("is checkboxes, any of its values", () => {
+    expect(listed.map((field) => [field.kind, field.optional])).toEqual([
+      ["choices", false],
+      ["choices", true],
+    ]);
+    expect(listed[0] && typeWords(listed[0])).toBe("any of 2");
+    expect(listed[1] && typeWords(listed[1])).toBe("any of 2, optional");
+  });
+
+  test("sends the checked values in their order, [] for none checked", () => {
+    expect(
+      inputFromValues(listed, {
+        segments: '["Currency","Equity"]',
+        also: "[]",
+      }),
+    ).toEqual({
+      ok: true,
+      input: { segments: ["Equity", "Currency"], also: [] },
+    });
+    expect(inputFromValues(listed, { segments: "", also: "" })).toEqual({
+      ok: true,
+      input: { segments: [], also: null },
+    });
+  });
+
+  test("gives back null and [] as they were", () => {
+    for (const also of [null, []]) {
+      const values = valuesFromInput(listed, { segments: ["Equity"], also });
+      expect(inputFromValues(listed, values)).toEqual({
+        ok: true,
+        input: { segments: ["Equity"], also },
+      });
+    }
+  });
+
+  test("reads one value written alone as a list of it", () => {
+    const values = valuesFromInput(listed, { segments: "Equity", also: null });
+    expect(inputFromValues(listed, values)).toEqual({
+      ok: true,
+      input: { segments: ["Equity"], also: null },
+    });
+  });
+
+  test("keeps an earlier value that is no longer listed, after the listed ones", () => {
+    expect(
+      inputFromValues(listed, { segments: '["Old","Equity"]', also: "" }),
+    ).toEqual({ ok: true, input: { segments: ["Equity", "Old"], also: null } });
+  });
+});

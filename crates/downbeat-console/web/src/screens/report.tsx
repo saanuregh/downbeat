@@ -1,4 +1,5 @@
 // How each job did over the last days (failures, failure rate, timing), then yesterday's failures.
+import { useState } from "react";
 import { ApiError, queryString } from "../api";
 import {
   Empty,
@@ -11,6 +12,7 @@ import {
 } from "../components/ui";
 import { addDays, formatDuration, shortId, wallTimeToUtc } from "../format";
 import { useLoad } from "../load";
+import { ranInDays } from "../screen-filters";
 import { Link, useLocation } from "../router";
 import { useScheduler } from "../session";
 import type { DayReport, JobReport, Report } from "../types";
@@ -70,11 +72,57 @@ export function ReportScreen() {
 function ReportBody({ report }: { report: Report }) {
   const { href } = useScheduler();
   const yesterday = report.days.length - 2;
+  const [find, setFind] = useState("");
+  const [onlyRan, setOnlyRan] = useState(true);
+  const shown = report.jobs.filter(
+    (job) =>
+      (!onlyRan || ranInDays(job)) &&
+      job.job.toLowerCase().includes(find.trim().toLowerCase()),
+  );
   return (
     <>
       <Section title="Jobs">
+        {report.jobs.length > 0 && (
+          <div className="toolbar">
+            <label className="search">
+              <span className="visually-hidden">Find a job</span>
+              <input
+                type="search"
+                placeholder="Find a job"
+                value={find}
+                onChange={(event) => setFind(event.target.value)}
+              />
+            </label>
+            <label className="check">
+              <input
+                type="checkbox"
+                checked={onlyRan}
+                onChange={(event) => setOnlyRan(event.target.checked)}
+              />
+              Only jobs that ran in these days
+            </label>
+            <span className="muted" role="status">
+              {shown.length} of {report.jobs.length} jobs
+            </span>
+          </div>
+        )}
         {report.jobs.length === 0 ? (
           <Empty>No jobs.</Empty>
+        ) : shown.length === 0 ? (
+          <Empty>
+            {onlyRan && !find.trim()
+              ? "No job ran in these days."
+              : "No job matches."}{" "}
+            {onlyRan && (
+              <button
+                type="button"
+                className="button button-quiet button-small"
+                onClick={() => setOnlyRan(false)}
+              >
+                Show every job
+              </button>
+            )}
+          </Empty>
         ) : (
           <div className="table-scroll">
             <table className="table report-table">
@@ -92,7 +140,7 @@ function ReportBody({ report }: { report: Report }) {
                 </tr>
               </thead>
               <tbody>
-                {report.jobs.map((job) => (
+                {shown.map((job) => (
                   <JobRow
                     key={job.job}
                     job={job}

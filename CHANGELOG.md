@@ -58,8 +58,8 @@ major version ([decision 72](docs/decisions.md#72-the-public-api-can-grow-after-
   the `reqwest::Error` is its `source()`.
 - `downbeat::Error::Database` holds a `DatabaseError` instead of a `sqlx::Error`; the
   `sqlx::Error` is its `source()`.
-- `FieldShape` has `values` and `description`, and derives `Default`: code that builds one by
-  hand adds `..FieldShape::default()`.
+- `FieldShape` has `values`, `list` and `description`, and derives `Default`: code that builds
+  one by hand adds `..FieldShape::default()`.
 - Statuses, reason codes, a job's kind, a backfill's state, a call's ending and error codes are
   enums (`RunStatus`, `QueuedBecause`, `SkippedBecause`, `FailedBecause`, `JobKind`,
   `BackfillState`, `CallEnded`, `ErrorCode`) with an `Unknown` variant; the JSON is unchanged.
@@ -113,6 +113,8 @@ major version ([decision 72](docs/decisions.md#72-the-public-api-can-grow-after-
 - An input field that is an enum of unit variants, including one from another crate, lists its
   values on its shape and in the schema, read from its serde code
   ([decision 101](docs/decisions.md#101-an-enum-fields-values-are-read-from-its-serde-code)).
+- A list of such an enum (a `Vec`, a set) lists its items' values, with `list: true`
+  ([decision 104](docs/decisions.md#104-a-list-of-an-enum-is-a-list-of-checkboxes)).
 - A job function's and an input field's `///` comment is published as its description
   ([decision 102](docs/decisions.md#102-doc-comments-are-a-jobs-and-a-fields-description)).
 
@@ -203,7 +205,7 @@ major version ([decision 72](docs/decisions.md#72-the-public-api-can-grow-after-
 
 - Versioned HTTP API for every read and action, with a reason on every state and a preview of
   every action, including pausing everything for an outage.
-- `JobView.description`, each input field's `values` and `description`, and
+- `JobView.description`, each input field's `values`, `list` and `description`, and
   `ScheduleView.input_now`, the input Run now would take
   ([decision 103](docs/decisions.md#103-a-schedules-input-now-is-part-of-the-schedule)).
 - Pauses are one resource: `PUT` and `DELETE /v1/pauses/{schedule|job|queue}/{name}` and
@@ -243,6 +245,10 @@ major version ([decision 72](docs/decisions.md#72-the-public-api-can-grow-after-
   input a schedule would give now, and "What this sends" shows the request and the same start as a
   `downbeat call` command. The job screen shows the job's description, each schedule's input now,
   and each input field's values.
+- A list of an enum is a set of checkboxes in the start form.
+- The Jobs list shows each job's summary and finds by description; the Run screen shows its job's
+  description; the Runs filters suggest job, pipeline and queue names; the Calendar has a find box
+  and a Now button; the Report finds a job and shows only the jobs that ran, unless asked.
 - Run now on each schedule card of the Job screen: the start options, then a preview showing the
   input the schedule supplies. A run started this way reads "asha via console, from schedule X".
 - `downbeat-console`: OpenID Connect sign-in, and grants to people and groups by scheduler and

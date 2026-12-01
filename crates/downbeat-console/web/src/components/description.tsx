@@ -48,7 +48,7 @@ export function Description(props: {
       {props.clamp && (longer || open) && (
         <button
           type="button"
-          className="button button-quiet button-small"
+          className="button button-quiet button-small description-toggle"
           aria-expanded={open}
           onClick={() => setOpen(!open)}
         >

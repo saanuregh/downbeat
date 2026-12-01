@@ -8,7 +8,8 @@ import { humanize, utcToWallTime, wallTimeToUtc } from "../format";
 import { useLoad } from "../load";
 import { Link, navigate, useLocation } from "../router";
 import { useScheduler, useZone } from "../session";
-import type { Page, RunView } from "../types";
+import { nameSuggestions } from "../screen-filters";
+import type { JobView, Page, RunView } from "../types";
 
 const statuses = [
   "queued",
@@ -47,6 +48,7 @@ const textFilters = [
 ] as const;
 
 type Filters = Record<string, string>;
+type TextFilter = (typeof textFilters)[number][0];
 
 function filtersFrom(query: URLSearchParams): Filters {
   const filters: Filters = {};
@@ -71,6 +73,10 @@ export function RunsScreen() {
     api("/runs", { ...applied, cursor, limit: 50 }),
   );
   const appliedKey = JSON.stringify(applied);
+  // The names to suggest, read once a name filter is first focused. Kept here, because applying
+  // filters builds the form anew.
+  const [wantNames, setWantNames] = useState(false);
+  const jobs = useLoad<JobView[]>(wantNames ? api("/jobs") : null);
 
   return (
     <>
@@ -78,6 +84,8 @@ export function RunsScreen() {
       <FilterForm
         key={appliedKey}
         applied={applied}
+        names={nameSuggestions(jobs.data ?? [])}
+        onNamesWanted={() => setWantNames(true)}
         onApply={(filters) => navigate(href("/runs") + queryString(filters))}
       />
       {runs.error && <ErrorNote error={runs.error} onRetry={runs.reload} />}
@@ -112,9 +120,14 @@ export function RunsScreen() {
 
 function FilterForm({
   applied,
+  names,
+  onNamesWanted,
   onApply,
 }: {
   applied: Filters;
+  /** The job, pipeline and queue names to suggest; empty until wanted. */
+  names: { jobs: string[]; pipelines: string[]; queues: string[] };
+  onNamesWanted: () => void;
   onApply: (filters: Filters) => void;
 }) {
   const initialKind =
@@ -134,7 +147,13 @@ function FilterForm({
       ]),
     ),
   );
+  const suggested: Partial<Record<TextFilter, string[]>> = {
+    job: names.jobs,
+    pipeline: names.pipelines,
+    queue: names.queues,
+  };
   const ids = {
+    names: useId(),
     status: useId(),
     kind: useId(),
     code: useId(),
@@ -205,19 +224,37 @@ function FilterForm({
           </datalist>
         </div>
       </div>
-      {textFilters.map(([key, label]) => (
-        <div className="filter" key={key}>
-          <label htmlFor={`${ids.text}-${key}`}>{label}</label>
-          <input
-            id={`${ids.text}-${key}`}
-            value={text[key] ?? ""}
-            placeholder={key === "input" ? "day=2026-11-08" : undefined}
-            onChange={(event) =>
-              setText((current) => ({ ...current, [key]: event.target.value }))
-            }
-          />
-        </div>
-      ))}
+      {textFilters.map(([key, label]) => {
+        const named = suggested[key];
+        return (
+          <div className="filter" key={key}>
+            <label htmlFor={`${ids.text}-${key}`}>{label}</label>
+            <input
+              id={`${ids.text}-${key}`}
+              value={text[key] ?? ""}
+              placeholder={key === "input" ? "day=2026-11-08" : undefined}
+              list={named ? `${ids.names}-${key}` : undefined}
+              autoComplete={named ? "off" : undefined}
+              onFocus={named ? onNamesWanted : undefined}
+              onChange={(event) =>
+                setText((current) => ({
+                  ...current,
+                  [key]: event.target.value,
+                }))
+              }
+            />
+            {named && (
+              <datalist id={`${ids.names}-${key}`}>
+                {named.map((name) => (
+                  <option key={name} value={name}>
+                    {name}
+                  </option>
+                ))}
+              </datalist>
+            )}
+          </div>
+        );
+      })}
       {timeFilters.map(([key, label]) => (
         <div className="filter" key={key}>
           <label htmlFor={`${ids.time}-${key}`}>

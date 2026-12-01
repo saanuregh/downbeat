@@ -39,8 +39,8 @@ pub(crate) fn expand(item: TokenStream) -> syn::Result<TokenStream> {
                 "skip_deserializing",
                 "skip_serializing",
             ]);
-            let values = if converted || own_way || mentions_any(ty, &generic_types) {
-                quote!(::std::vec::Vec::new())
+            let choices = if converted || own_way || mentions_any(ty, &generic_types) {
+                quote!(::downbeat::__private::Choices::default())
             } else {
                 quote!(::downbeat::__private::choices::<#ty>())
             };
@@ -48,15 +48,17 @@ pub(crate) fn expand(item: TokenStream) -> syn::Result<TokenStream> {
                 || quote!(::std::option::Option::None),
                 |text| quote!(::std::option::Option::Some(#text.to_owned())),
             );
-            fields.push(quote! {
+            fields.push(quote! {{
+                let choices = #choices;
                 ::downbeat::FieldShape {
                     name: #serialized.to_owned(),
                     type_name: #ty_text.to_owned(),
                     compared: #compared,
-                    values: #values,
+                    values: choices.values,
+                    list: choices.list,
                     description: #description,
                 }
-            });
+            }});
         }
     } else if let Some(attribute) = input.attrs.iter().find(|a| a.path().is_ident("job_data")) {
         return Err(syn::Error::new_spanned(attribute, "#[job_data(…)] belongs on a field of a struct"));

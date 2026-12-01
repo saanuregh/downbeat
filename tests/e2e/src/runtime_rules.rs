@@ -46,6 +46,8 @@ pub struct MarketDay {
     pub market: Market,
     /// Another market to compare with.
     pub compare_with: Option<Market>,
+    /// Markets whose holidays count too.
+    pub holidays_of: Vec<Market>,
 }
 
 /// Reads one market's files.
@@ -324,11 +326,11 @@ pub(crate) fn runtime_rules_jobs(pipeline: &mut Pipeline) {
     );
     // Never fires; its input shows in the console's start form.
     pipeline.job(reads_a_market).schedule(
-        daily_at(["03:00"])
-            .on_weekdays([])
-            .in_environments(["rules"])
-            .named("reads_bse")
-            .input(|_| MarketDay { market: Market::Bse, compare_with: None }),
+        daily_at(["03:00"]).on_weekdays([]).in_environments(["rules"]).named("reads_bse").input(|_| MarketDay {
+            market: Market::Bse,
+            compare_with: None,
+            holidays_of: vec![Market::Nse],
+        }),
     );
     pipeline.job(starts_lopsided);
     pipeline.job(checkpoints_too_much);

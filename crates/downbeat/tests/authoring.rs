@@ -245,6 +245,7 @@ struct Fetch {
     day: NaiveDate,
     #[serde(deserialize_with = "any_venue")]
     read_by_hand: Venue,
+    also: Vec<Venue>,
 }
 
 fn any_venue<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Venue, D::Error> {
@@ -313,6 +314,19 @@ fn an_enum_field_lists_its_values() {
     assert_eq!(field(&shape, "exchange").values, ["nse", "bse"]);
     assert_eq!(field(&shape, "segment").values, ["nse", "bse"]);
     assert!(field(&shape, "day").values.is_empty());
+}
+
+#[test]
+fn a_list_of_an_enum_lists_its_items_values() {
+    let shape = Fetch::shape();
+    let also = field(&shape, "also");
+    assert_eq!(also.values, ["nse", "bse"]);
+    assert!(also.list);
+    assert!(!field(&shape, "exchange").list);
+    assert_eq!(
+        shape.json_schema()["properties"]["also"],
+        json!({ "type": "array", "items": { "type": "string", "enum": ["nse", "bse"] } })
+    );
 }
 
 #[test]

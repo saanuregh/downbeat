@@ -19,7 +19,7 @@ use std::sync::Arc;
 use futures::future::BoxFuture;
 use serde_json::Value;
 
-pub use choices::choices;
+pub use choices::{Choices, choices};
 pub use data::{FieldShape, JobData, Shape, without_fields};
 pub(crate) use data::{decode_strict, identity_hash};
 pub use downbeat_api::types::Started;

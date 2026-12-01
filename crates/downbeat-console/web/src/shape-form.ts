@@ -12,8 +12,10 @@ export interface FieldShape {
   name: string;
   type_name: string;
   compared: boolean;
-  /** An enum's values to pick from, as serde writes them. */
+  /** An enum's values to pick from, as serde writes them; with `list`, each item's. */
   values?: string[];
+  /** The field is a list (a Vec or a set) of `values`. */
+  list?: boolean;
   /** The field's doc comment. */
   description?: string;
 }
@@ -27,6 +29,7 @@ export type FieldKind =
   | "datetime"
   | "text"
   | "choice"
+  | "choices"
   | "json";
 
 export interface FormField {
@@ -34,7 +37,7 @@ export interface FormField {
   typeName: string;
   kind: FieldKind;
   optional: boolean;
-  /** For a choice, the values to pick from; empty otherwise. */
+  /** For a choice or choices, the values to pick from; empty otherwise. */
   values: string[];
   description?: string;
 }
@@ -55,8 +58,9 @@ export function asShape(value: unknown): Shape | null {
     : [];
   return {
     type_name: shape.type_name,
-    fields: fields.map(({ values, description, ...field }) => ({
+    fields: fields.map(({ values, description, list, ...field }) => ({
       ...field,
+      ...(list === true ? { list } : {}),
       ...(Array.isArray(values) &&
       values.every((item) => typeof item === "string")
         ? { values }
@@ -105,7 +109,7 @@ export function fieldFor(field: FieldShape): FormField {
   const { type, optional } = unwrapOption(field.type_name);
   const values = field.values ?? [];
   let kind: FieldKind = "json";
-  if (values.length > 0) kind = "choice";
+  if (values.length > 0) kind = field.list === true ? "choices" : "choice";
   else if (type === "bool") kind = "boolean";
   else if (integers.has(type)) kind = "integer";
   else if (type === "f32" || type === "f64") kind = "number";
@@ -145,6 +149,7 @@ export function typeWords(field: FormField): string {
     datetime: "date and time",
     text: type === "Uuid" ? "ID" : "text",
     choice: `one of ${field.values.length}`,
+    choices: `any of ${field.values.length}`,
     json: type.startsWith("Vec<") ? "JSON list" : "JSON",
   };
   return words[field.kind] + (field.optional ? ", optional" : "");
@@ -188,6 +193,14 @@ export function inputFromValues(
   const errors: Record<string, string> = {};
   for (const field of fields) {
     const text = (values[field.name] ?? "").trim();
+    if (field.kind === "choices") {
+      // Empty text is a list never set: null for an Option, so a restart keeps `null` and `[]`
+      // apart; once a box is touched the text is an array, and none checked is `[]`.
+      const picked = pickedValues(field, text);
+      if (picked === null) errors[field.name] = "Choose from the list.";
+      else input[field.name] = text === "" && field.optional ? null : picked;
+      continue;
+    }
     if (text === "" && field.kind !== "boolean") {
       if (field.optional) input[field.name] = null;
       else if (field.kind === "text") input[field.name] = "";
@@ -240,6 +253,32 @@ export function inputFromValues(
   return Object.keys(errors).length > 0
     ? { ok: false, errors }
     : { ok: true, input };
+}
+
+/**
+ * The checked values of a list field, from its form text (a JSON array): the listed values first,
+ * in their order, then any earlier value no longer listed. Null when the text is not such an
+ * array.
+ */
+export function pickedValues(field: FormField, text: string): string[] | null {
+  let parsed: unknown = [];
+  try {
+    if (text !== "") parsed = JSON.parse(text);
+  } catch {
+    // An earlier input from before the field was a list: one bare value.
+    parsed = [text];
+  }
+  if (typeof parsed === "string") parsed = [parsed];
+  if (
+    !Array.isArray(parsed) ||
+    !parsed.every((item) => typeof item === "string")
+  )
+    return null;
+  const checked = new Set(parsed as string[]);
+  return [
+    ...field.values.filter((value) => checked.has(value)),
+    ...[...checked].filter((value) => !field.values.includes(value)),
+  ];
 }
 
 /** Parses the JSON box used when the shape has no fields; an empty box is null. */

@@ -1,4 +1,5 @@
-// What exists: each job, when it last ran and how, when it runs next, whether it is held.
+// What exists: each job with its summary, when it last ran and how, when it runs next, whether it
+// is held.
 import { useState } from "react";
 import {
   Empty,
@@ -9,7 +10,9 @@ import {
   Tag,
   Time,
 } from "../components/ui";
+import { Description } from "../components/description";
 import { useLoad } from "../load";
+import { firstParagraph, jobMatches } from "../screen-filters";
 import { Link } from "../router";
 import { useScheduler } from "../session";
 import type { JobView } from "../types";
@@ -18,13 +21,7 @@ export function JobsScreen() {
   const { api, href } = useScheduler();
   const jobs = useLoad<JobView[]>(api("/jobs"));
   const [filter, setFilter] = useState("");
-  const needle = filter.trim().toLowerCase();
-  const shown = (jobs.data ?? []).filter(
-    (job) =>
-      !needle ||
-      job.name.toLowerCase().includes(needle) ||
-      job.pipeline.toLowerCase().includes(needle),
-  );
+  const shown = (jobs.data ?? []).filter((job) => jobMatches(job, filter));
 
   return (
     <>
@@ -35,7 +32,7 @@ export function JobsScreen() {
             <span className="visually-hidden">Find a job</span>
             <input
               type="search"
-              placeholder="Find a job or pipeline"
+              placeholder="Find a job, pipeline or description"
               value={filter}
               onChange={(event) => setFilter(event.target.value)}
             />
@@ -66,6 +63,12 @@ export function JobsScreen() {
                     </Link>
                     {job.paused && <Tag tone="wait">paused</Tag>}
                     {job.overdue && <Tag tone="bad">overdue</Tag>}
+                    {job.description && (
+                      <Description
+                        text={firstParagraph(job.description)}
+                        className="job-summary"
+                      />
+                    )}
                   </td>
                   <td className="cell-reason">
                     {job.last_run ? (

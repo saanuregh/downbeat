@@ -41,10 +41,14 @@ pub struct FieldShape {
     pub type_name: String,
     /// False for a field marked `#[job_data(not_compared)]`.
     pub compared: bool,
-    /// The values a person can pick, when the field is an enum of unit variants (or an `Option`
-    /// of one): the names serde writes, in order. Empty otherwise.
+    /// The values a person can pick, when the field is an enum of unit variants, an `Option` of
+    /// one, or (with `list`) a list of one: the names serde writes, in order. Empty otherwise.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub values: Vec<String>,
+    /// True for a list (a `Vec` or a set, also inside an `Option`) whose items each take one of
+    /// `values`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub list: bool,
     /// The field's doc comment.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
@@ -86,7 +90,8 @@ impl FieldShape {
         let mut schema = if self.values.is_empty() {
             schema_of(&self.type_name)
         } else {
-            let picked = serde_json::json!({ "type": "string", "enum": self.values });
+            let item = serde_json::json!({ "type": "string", "enum": self.values });
+            let picked = if self.list { serde_json::json!({ "type": "array", "items": item }) } else { item };
             let written = self.type_name.replace(' ', "");
             let outer = written.split('<').next().unwrap_or_default();
             if outer.rsplit("::").next() == Some("Option") {

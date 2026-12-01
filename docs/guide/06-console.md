@@ -206,13 +206,13 @@ confirmed. When the console connects to several schedulers, one is in view at a 
 | Screen | Answers |
 | --- | --- |
 | Overview | Is anything failing, stuck, slow, overdue or held right now? |
-| Report | How each job did over the last 7, 14 or 30 days: runs and failures per day (a day's failures link to that day's failed runs), failure rate, typical and longest time, and yesterday's failed runs, counted from the runs the history still holds. |
-| Calendar | What runs on a date, after day rules, overrides and pauses. A dated override turning a date off is added here. |
+| Report | How each job did over the last 7, 14 or 30 days: runs and failures per day (a day's failures link to that day's failed runs), failure rate, typical and longest time, and yesterday's failed runs, counted from the runs the history still holds. It shows the jobs that ran in those days unless you ask for every job, and finds a job by name. |
+| Calendar | What runs on a date, after day rules, overrides and pauses, found by schedule or job; on today, **Now** scrolls to the next entry still to come. A dated override turning a date off is added here. |
 | Pipelines and Pipeline | Each pipeline's jobs and links, coloured by its recent chains. |
 | Chain | One chain job by job, with reasons, "retry this step", and cancel. |
-| Jobs and Job | What exists; for one job, what starts it, its policies, its runs; start, pause, backfill, and run one of its schedules now. |
-| Runs | One list of runs, filtered by status, reason, job, pipeline, queue, a time window (From and To, in your zone) or an input field. |
-| Run | The reason first, then timing, every call, progress, input, output, error and logs; cancel, check now, retry, restart (a new start with the run's input), mark as succeeded. |
+| Jobs and Job | What exists, each job with its summary, found by name, pipeline or description; for one job, its description, what starts it, its policies, its runs; start, pause, backfill, and run one of its schedules now. |
+| Runs | One list of runs, filtered by status, reason, job, pipeline, queue (with the names suggested), a time window (From and To, in your zone) or an input field. |
+| Run | The reason first, then the job's description, timing, every call, progress, input, output, error and logs; cancel, check now, retry, restart (a new start with the run's input), mark as succeeded. |
 | Queues | Queued and running per queue, why the queued ones wait, the workers serving each; pause. |
 | Audit | Who did what to jobs, from the scheduler's audit. The console's own events are in its log. |
 | Access | Your scope on each scheduler. Grants are changed in the configuration file. |
@@ -223,7 +223,7 @@ The Job screen's **Start…** opens a form built from the job's input type, fill
 run:
 
 - Each field says its type in plain words (the Rust type is its tooltip) and shows its doc
-  comment. An enum field is a select.
+  comment. An enum field is a select, and a list of an enum is a set of checkboxes.
 - An empty field shows no mistake until it has been changed, and a value that cannot be read shows
   one at once; the footer names the fields to fill in or correct.
 - **Same input as a schedule** fills the input a schedule would give if it ran now, and a linked

@@ -1199,3 +1199,17 @@ when the schedule gives no input or its input function fails; Run now reports th
 computed when the schedules are read, not stored. It belongs to the schedule, not to the job's
 view, because it is a fact about the schedule; the job screen already reads the schedules.
 
+## 104. A list of an enum is a list of checkboxes
+
+A field such as `segments: Vec<Segment>` stayed a JSON box after decision 101. The stand-in
+decoder now follows one list down to one item, so a `Vec`, a set or an `Option` of either gets its
+items' values too, and the field's shape says `list: true`.
+
+- The flag is explicit because the console cannot tell a list from its type name: a `BTreeSet`, a
+  type alias or a path would each need parsing.
+- The schema is an array whose items are one of the values.
+- The start form shows a checkbox per value; the checked values are sent in the order of the
+  values, none as `[]` (or `null` for an `Option`). A value an earlier input holds that the type no
+  longer has stays as a checked box marked as such, so restarting does not drop it silently.
+- A list of lists, a map, and a list of an enum with data in a variant keep the JSON box.
+- Rejected: `<select multiple>`, which needs Ctrl-click and hides how many are chosen.

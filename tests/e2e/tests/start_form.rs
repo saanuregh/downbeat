@@ -30,6 +30,14 @@ async fn a_job_publishes_its_doc_comments_and_an_enum_fields_values() {
                 "values": ["nse", "bse", "MCX"],
                 "description": "Another market to compare with.",
             },
+            {
+                "name": "holidays_of",
+                "type_name": "Vec<Market>",
+                "compared": true,
+                "values": ["nse", "bse", "MCX"],
+                "list": true,
+                "description": "Markets whose holidays count too.",
+            },
         ])
     );
     assert_eq!(job.input_schema["properties"]["market"]["enum"], json!(["nse", "bse", "MCX"]));

@@ -60,8 +60,9 @@ job by hand:
 - A field's `///` comment shows under it, and the job function's comment above the form and on
   the job's screen.
 - A field whose type is an enum of unit variants, such as `Exchange` or another crate's `Broker`,
-  is a select of the names serde writes. An enum with data in a variant, or a field read with
-  `deserialize_with`, stays a JSON box
+  is a select of the names serde writes, and a list of such an enum (`Vec<Exchange>`, a set) is
+  a set of checkboxes. An enum with data in a variant, or a field read with `deserialize_with`,
+  stays a JSON box
   ([decision 101](../decisions.md#101-an-enum-fields-values-are-read-from-its-serde-code)).
 
 An output should say what was produced: counts, ids, a content hash, a pointer to a file. Its

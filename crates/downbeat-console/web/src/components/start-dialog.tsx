@@ -13,6 +13,7 @@ import {
   formFields,
   inputFromJsonText,
   inputFromValues,
+  pickedValues,
   typeWords,
   valuesFromInput,
   type FormField,
@@ -301,6 +302,7 @@ function InputField(props: {
   const { field } = props;
   const id = useId();
   const hintId = useId();
+  const errorId = useId();
   const label = (
     <>
       {field.name}{" "}
@@ -313,6 +315,55 @@ function InputField(props: {
     <Description text={field.description} className="hint" />
   );
   const describedBy = field.description ? hintId : undefined;
+  if (field.kind === "choices") {
+    const picked = pickedValues(field, props.value) ?? [];
+    const shown = [
+      ...field.values,
+      ...picked.filter((value) => !field.values.includes(value)),
+    ];
+    const toggle = (value: string, on: boolean) =>
+      props.onChange(
+        JSON.stringify(
+          on ? [...picked, value] : picked.filter((item) => item !== value),
+        ),
+      );
+    return (
+      <div className="field">
+        <span className="field-label" id={id}>
+          {label}
+        </span>
+        <div
+          role="group"
+          aria-labelledby={id}
+          aria-describedby={
+            [describedBy, props.error ? errorId : undefined]
+              .filter(Boolean)
+              .join(" ") || undefined
+          }
+          className="choice-list"
+        >
+          {shown.map((value) => (
+            <label key={value} className="check">
+              <input
+                type="checkbox"
+                checked={picked.includes(value)}
+                onChange={(event) => toggle(value, event.target.checked)}
+              />
+              {field.values.includes(value)
+                ? value
+                : `${value} (no longer a value)`}
+            </label>
+          ))}
+        </div>
+        {hint && <div id={hintId}>{hint}</div>}
+        {props.error && (
+          <p className="field-error" id={errorId}>
+            {props.error}
+          </p>
+        )}
+      </div>
+    );
+  }
   if (field.kind === "boolean") {
     return (
       <div className="check-field">

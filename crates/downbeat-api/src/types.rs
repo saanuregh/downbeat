@@ -151,8 +151,8 @@ pub struct JobView {
     /// Its policies that differ from the defaults, in words.
     pub policies: Vec<String>,
     /// The input's shape: `type_name`, and `fields`, each with `name`, `type_name` and `compared`,
-    /// and when there are any, `values` (an enum's values to pick from) and `description` (the
-    /// field's doc comment).
+    /// and when there are any, `values` (an enum's values to pick from; with `list`, each item's)
+    /// and `description` (the field's doc comment).
     #[cfg_attr(feature = "typescript", ts(type = "Json"))]
     pub input: Value,
     /// The output's shape, as `input` describes it.

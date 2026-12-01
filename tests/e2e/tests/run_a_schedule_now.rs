@@ -150,7 +150,7 @@ async fn a_schedule_shows_the_input_run_now_would_take() {
 
     let today = input_now("fails_on_its_day").expect("a dated schedule has an input now");
     assert!([json!(before), json!(after)].contains(&today), "{today:?}");
-    assert_eq!(input_now("reads_bse"), Some(json!({ "market": "bse", "compare_with": null })));
+    assert_eq!(input_now("reads_bse"), Some(json!({ "market": "bse", "compare_with": null, "holidays_of": ["nse"] })));
     assert_eq!(input_now("all_day_every"), None, "a schedule without an input");
     assert_eq!(input_now("backfill_input_panics"), None, "an input function that panics");
     assert_eq!(
