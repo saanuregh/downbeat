@@ -54,7 +54,11 @@ async fn a_need_closure_that_panics_in_a_start_preview_counts_as_unmet() {
     assert_eq!(panicked.false_conditions, ["needs echo"], "{panicked:?}");
     let met: Preview = local.post(path, &json!({ "input": { "text": "fine" }, "ignore_conditions": true })).await;
     assert!(met.false_conditions.is_empty(), "the API still answers, and the need is met: {met:?}");
-    let runs: i64 = sqlx::query_scalar("SELECT count(*) FROM downbeat.run").fetch_one(&database.pool).await.unwrap();
+    // Only the previewed job: echo's linked children may still be running.
+    let runs: i64 = sqlx::query_scalar("SELECT count(*) FROM downbeat.run WHERE job_name = 'has_a_fragile_need'")
+        .fetch_one(&database.pool)
+        .await
+        .unwrap();
     assert_eq!(runs, 0, "a preview creates nothing");
 }
 
