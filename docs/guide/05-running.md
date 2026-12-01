@@ -24,7 +24,7 @@ queue.
 | Variable | Used by | Meaning |
 | --- | --- | --- |
 | `DOWNBEAT_DATABASE_URL` | `scheduler`, `worker`, `health` | The product's Postgres. The engine's tables are in its `downbeat` schema. |
-| `DOWNBEAT_ENVIRONMENT` | `scheduler`, `worker`, `run-once`, `health` (`check` checks every environment) | Which of the definition's environments this is. It selects the schedules. Children inherit it. |
+| `DOWNBEAT_ENVIRONMENT` | `scheduler`, `worker`, `run-once`, `health` (`check` checks every environment) | Which of the definition's environments this is. It selects the schedules. Children inherit it. Required by `scheduler` and `worker` when the definition lists environments. |
 | `DOWNBEAT_LISTEN` | `scheduler` | Where to serve the control API, such as `0.0.0.0:7400`. Off when unset. |
 | `DOWNBEAT_CALLERS` | `scheduler` | The [callers file](../reference/configuration.md#the-callers-file). Required with `DOWNBEAT_LISTEN`. |
 | `DOWNBEAT_BUILD` | `worker` | A build label recorded with each call of a function. Default: the binary's name and modification time. |

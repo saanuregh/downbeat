@@ -148,6 +148,9 @@ major version ([decision 72](docs/decisions.md#72-the-public-api-can-grow-after-
   so with the default `retry_on = [Error]` a run whose worker is lost fails at once; add `Crash`
   to retry it ([decision 85](docs/decisions.md#85-a-lost-worker-is-a-crash-attempt)).
 - Graceful shutdown that releases runs, with timings checked against `stop_within`.
+- When the definition lists environments, `scheduler` and `worker` refuse to start without one,
+  because they would register every schedule, production-only ones included
+  ([decision 94](docs/decisions.md#94-a-scheduler-or-worker-needs-an-environment)).
 - One `on_event` callback, delivered at least once from the database, for finished runs and
   other events; `log_link` and `redact`.
 - History pruning by chain, batch after batch within a budget, on a clock of its own beside the

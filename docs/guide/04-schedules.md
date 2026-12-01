@@ -160,8 +160,10 @@ one it is with `DOWNBEAT_ENVIRONMENT` (or `--environment`).
   registered at all and never fires. `check`, the schedule snapshot and the API name the
   environments after its times, as in `daily at 06:03, in production`.
 - `check` fails on an environment name the definition does not list, and on an empty list, so a
-  typo cannot silently turn a schedule off. When the definition lists environments, a process
-  started with another name refuses to start.
+  typo cannot silently turn a schedule off.
+- When the definition lists environments, a process started with another name refuses to start,
+  and so does a scheduler or worker started with none, which would otherwise register every
+  schedule ([decision 94](../decisions.md#94-a-scheduler-or-worker-needs-an-environment)).
 - A different schedule for another environment is another `.schedule(…)`, with its own name and
   `.in_environments`.
 

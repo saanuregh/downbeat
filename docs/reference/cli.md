@@ -37,7 +37,7 @@ or Ctrl-C.
 | `--local` | | Off | Trust the development key, with audience `local`, and listen on `127.0.0.1:7400` (or `--listen`, which must then be a loopback address). For trying downbeat out. |
 | `--connections <n>` | `DOWNBEAT_CONNECTIONS` | 8, plus one for every two slots, at most 40 | The most connections the engine's pool opens. With `worker`, heartbeats use two more of their own. See [connections](../guide/05-running.md#connections). |
 | `--database-url <url>` | `DOWNBEAT_DATABASE_URL` | Required | The product's Postgres. The engine's tables are in its `downbeat` schema. |
-| `--environment <name>` | `DOWNBEAT_ENVIRONMENT` | None | Which of the definition's environments this is. It selects the schedules. |
+| `--environment <name>` | `DOWNBEAT_ENVIRONMENT` | None | Which of the definition's environments this is. It selects the schedules. Required when the definition lists environments. |
 
 ### `worker`
 
@@ -71,7 +71,7 @@ command, it starts the program and fails when it exits with a failure status.
 | --- | --- | --- |
 | `<job>` (positional) | | The job's name. |
 | `--input <json>` | | The input as JSON, checked strictly against the job's type. Default `null`, which fits a job with no input. |
-| `--environment <name>` | `DOWNBEAT_ENVIRONMENT` | As above. |
+| `--environment <name>` | `DOWNBEAT_ENVIRONMENT` | Which of the definition's environments this is. Optional. |
 
 `run-once` starts a command's program with the worker's full environment, without its input on
 standard input and without the `JOB_*` variables. Use it to check that a program starts, not to
@@ -86,7 +86,7 @@ container as its health check.
 | Argument | Environment | Meaning |
 | --- | --- | --- |
 | `--database-url <url>` | `DOWNBEAT_DATABASE_URL` | Required. |
-| `--environment <name>` | `DOWNBEAT_ENVIRONMENT` | As above. |
+| `--environment <name>` | `DOWNBEAT_ENVIRONMENT` | Which of the definition's environments this is. Optional. |
 
 ### Other environment variables
 

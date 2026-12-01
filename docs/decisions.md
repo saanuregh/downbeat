@@ -1004,3 +1004,23 @@ fired once a day, at midnight or at the window's start, and `check` accepted it:
 - Rejected: counting a long interval from a fixed start. It needs an anchor (a date, or the
   first registration), and a schedule that restarts from now after a change of times would then
   move its weekday at every deploy that touches it.
+
+## 94. A scheduler or worker needs an environment
+
+Changes spec rule 1.4.
+
+A process started without an environment registered every schedule, because the environment
+filter only runs when one is given. A staging scheduler deployed without `DOWNBEAT_ENVIRONMENT`
+would fire production-only schedules, such as an archive that writes to a production bucket.
+
+- When the definition lists environments, `scheduler` and `worker`, alone or together, refuse to
+  start without one, and name the variable and the listed environments.
+- The worker is included although it fires no schedules, so one rule covers every process a
+  deploy starts, and a worker cannot run with a different idea of the definition than its
+  scheduler.
+- Unchanged: `check` (it covers every environment), `run-once`, `health`, `InAppClient`, child
+  processes (they inherit the worker's) and `testing::Schedules::of(…, None)`, which mean "every
+  schedule" on purpose. A definition that lists no environments starts as before.
+- Rejected: refusing inside the registry for every caller, which would break `check`, the test
+  kit and an admin server's `InAppClient`; refusing only in the scheduler.
+

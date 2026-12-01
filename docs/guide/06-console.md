@@ -21,6 +21,7 @@ exactly the scope they hold. The scheduler checks it again.
 
 ```sh
 export DOWNBEAT_DATABASE_URL=postgres://localhost/myproduct
+export DOWNBEAT_ENVIRONMENT=dev
 <binary> scheduler worker --queues default=4 --local
 downbeat-console --local
 ```

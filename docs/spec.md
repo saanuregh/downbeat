@@ -30,7 +30,9 @@ Modules: `job/`, `definition.rs`, `registry.rs`, `check.rs`, `downbeat-macros`.
    any problem listed in [the guide](guide/05-running.md#check-and-snapshots-in-ci), and a role
    must refuse to start.
 4. The definition must set a zone; there is no default. When a process is given an environment
-   and the definition lists environments, the environment must be one of them.
+   and the definition lists environments, the environment must be one of them. When the
+   definition lists environments, the scheduler and worker roles must refuse to start without
+   one.
 5. A dependency must be built at most once per process, on first use, by the definition's
    builder. A failed build must fail the call that needed it, as an `error`.
 6. A value (input, output, checkpoint) must be at most 64 KiB as JSON (`MAX_VALUE_BYTES`).

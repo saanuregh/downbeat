@@ -193,7 +193,15 @@ async fn serve(
     queues: Option<Vec<(String, u32)>>,
     api: Option<ApiArgs>,
 ) -> Result<ExitCode, ProcessError> {
-    let registry = build_registry(definition(), common.environment.as_deref())?;
+    let definition = definition();
+    // Without an environment every schedule registers, including those limited to production.
+    if common.environment.is_none() && !definition.environments.is_empty() {
+        return Err(ProcessError::Refused(format!(
+            "say which environment this is with DOWNBEAT_ENVIRONMENT or --environment; the definition lists {}",
+            definition.environments.join(", ")
+        )));
+    }
+    let registry = build_registry(definition, common.environment.as_deref())?;
     let slots: u32 = queues.iter().flatten().map(|(_, slots)| *slots).sum();
     let connections = pool.connections.unwrap_or_else(|| crate::store::engine_connections(slots));
     let store = Store::connect(&common.database_url, connections).await?;

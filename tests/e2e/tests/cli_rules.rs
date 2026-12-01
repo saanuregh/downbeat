@@ -12,16 +12,19 @@ use uuid::Uuid;
 
 /// What a refused start printed, after checking it exited with a failure.
 fn refused(database: &Database, args: &[&str], environment: &str) -> String {
-    let mut process = Command::new(env!("CARGO_BIN_EXE_e2e-app"))
-        .args(args)
-        .env("DOWNBEAT_DATABASE_URL", &database.url)
-        .env("DOWNBEAT_ENVIRONMENT", environment)
-        .env("RUST_LOG", "warn")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("the test app starts");
+    refused_in(database, args, Some(environment))
+}
+
+/// The same, with no environment when `environment` is `None`.
+fn refused_in(database: &Database, args: &[&str], environment: Option<&str>) -> String {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_e2e-app"));
+    command.args(args).env("DOWNBEAT_DATABASE_URL", &database.url).env("RUST_LOG", "warn");
+    match environment {
+        Some(environment) => command.env("DOWNBEAT_ENVIRONMENT", environment),
+        None => command.env_remove("DOWNBEAT_ENVIRONMENT"),
+    };
+    let mut process =
+        command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().expect("the test app starts");
     let deadline = std::time::Instant::now() + Duration::from_secs(30);
     let status = loop {
         if let Some(status) = process.try_wait().unwrap() {
@@ -66,6 +69,20 @@ async fn an_environment_the_definition_does_not_list_is_refused_at_start() {
     let database = Database::fresh().await;
     let stderr = refused(&database, &["scheduler", "worker", "--queues", "default=1"], "nowhere");
     assert!(stderr.contains("environment 'nowhere' is not one the definition lists"), "{stderr}");
+}
+
+#[tokio::test]
+async fn a_scheduler_or_worker_without_an_environment_is_refused() {
+    let database = Database::fresh().await;
+    for args in
+        [&["scheduler"][..], &["worker", "--queues", "default=1"], &["scheduler", "worker", "--queues", "default=1"]]
+    {
+        let stderr = refused_in(&database, args, None);
+        assert!(
+            stderr.contains("say which environment this is with DOWNBEAT_ENVIRONMENT or --environment"),
+            "{args:?}: {stderr}"
+        );
+    }
 }
 
 #[tokio::test]
