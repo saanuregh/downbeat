@@ -23,7 +23,7 @@ pub(crate) use data::{decode_strict, identity_hash};
 pub use downbeat_api::types::Started;
 pub(crate) use outcome::Stop;
 pub use outcome::{JobError, JobResult, Outcome, not_ready, skip};
-pub use policy::{Backoff, Policy, RetryOn, RetryOnSet, Turn, presets};
+pub use policy::{Backoff, Policy, RetryOn, RetryOnSet, Turn};
 pub(crate) use program::env_names;
 pub use program::{EXIT_NOT_READY, Program, ProgramSpec};
 pub use run::{MAX_VALUE_BYTES, Run, Start};

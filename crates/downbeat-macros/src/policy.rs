@@ -144,8 +144,6 @@ pub(crate) fn policy_function(arguments: &Arguments) -> TokenStream {
         fn __policy() -> ::downbeat::Policy {
             #[allow(unused_imports)]
             use ::downbeat::{BytesExt as _, DurationExt as _};
-            #[allow(unused_imports)]
-            use ::downbeat::presets::*;
             #[allow(unused_mut)]
             let mut policy: ::downbeat::Policy = #base;
             #(#settings)*

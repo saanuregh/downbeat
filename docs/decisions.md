@@ -1024,3 +1024,15 @@ would fire production-only schedules, such as an archive that writes to a produc
 - Rejected: refusing inside the registry for every caller, which would break `check`, the test
   kit and an admin server's `InAppClient`; refusing only in the scheduler.
 
+## 95. Presets belong to the product
+
+downbeat shipped three presets (`frequent`, `heavy`, `external`) beside the product's own
+`Policy` constants, so there were two ways to name a set of policies, and the macro brought the
+built-in names into every job's scope. Fitting Axon and platform to downbeat used none of them
+except `frequent` once, with its timeout overridden.
+
+- `downbeat::presets` and the macro's import of it are gone. `preset = X` stays, with `X` a
+  product's own `Policy` constant; a product that wants the old values writes them, such as
+  `Policy { queue: "heavy", timeout: Duration::from_hours(2), ..Policy::DEFAULT }`.
+- Rejected: keeping `heavy` alone, which keeps two ways; keeping all three, which picks values
+  (a 2-hour timeout, 20 kept runs) that no product chose.

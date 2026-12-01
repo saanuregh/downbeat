@@ -78,10 +78,13 @@ major version ([decision 72](docs/decisions.md#72-the-public-api-can-grow-after-
   occurrence as skipped with the id of the run it joined. `SkippedBecause::Joined` is gone
   ([decision 90](docs/decisions.md#90-joined-requests-get-their-own-table)).
 - Every function run gets a child process of its own: `Policy.fresh_process` and
-  `#[job(fresh_process)]` are gone (writing it no longer compiles), the `heavy` preset is queue
-  `heavy` with a 2-hour timeout, and `Settings.recycle_child_after` is gone. Dependencies are
-  built once per run, so one that is slow to build costs that time on every run
+  `#[job(fresh_process)]` are gone (writing it no longer compiles), and
+  `Settings.recycle_child_after` is gone. Dependencies are built once per run, so one that is
+  slow to build costs that time on every run
   ([decision 91](docs/decisions.md#91-one-child-per-run)).
+- The built-in presets `frequent`, `heavy` and `external` (`downbeat::presets`) are gone; a
+  product defines its own as `Policy` constants, and `preset = heavy` no longer compiles
+  ([decision 95](docs/decisions.md#95-presets-belong-to-the-product)).
 - `GET /v1/backfills` and `GET /v1/overrides` return a `Page` with `limit` and `cursor`, and take
   `job` and `date` filters. The client's `audit`, `backfills` and `overrides` take a
   `PageRequest`. The Job and Calendar screens page these lists as the Audit screen does.
@@ -97,8 +100,8 @@ major version ([decision 72](docs/decisions.md#72-the-public-api-can-grow-after-
   and everything generated for it.
 - Policies on the job: queue, priority, timeout, attempts, backoff, `retry_on`, `recheck_every`,
   `give_up_after`, `one_at_a_time`, `one_per`, `max_memory`, `keep_runs_for`,
-  `keep_runs_at_most`, `expect_success_every`, `supports_dry_run`, `name`; presets `frequent`,
-  `heavy` and `external`, and product-defined presets.
+  `keep_runs_at_most`, `expect_success_every`, `supports_dry_run`, `name`; product-defined
+  presets (`preset = NIGHTLY`).
 - `Run`: cancellation, progress, checkpoints, `run.start`, dry runs.
 - Dependencies built lazily per run's child process with `Definition::provide`.
 - `.test(…)` on every job handle, and `Run::for_test()` with `.due(…)`, `.on_attempt(…)` and

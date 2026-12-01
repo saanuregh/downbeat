@@ -41,7 +41,7 @@ pub use error::{DatabaseError, Error};
 pub use events::{Event, EventDelivery, FinishedRun};
 pub use job::{
     Backoff, EXIT_NOT_READY, FieldShape, Job, JobData, JobError, JobResult, MAX_VALUE_BYTES, Outcome, Policy, Program,
-    ProgramSpec, RetryOn, RetryOnSet, Run, Shape, Start, Started, Turn, not_ready, presets, skip,
+    ProgramSpec, RetryOn, RetryOnSet, Run, Shape, Start, Started, Turn, not_ready, skip,
 };
 pub use pipeline::{
     DoneFor, DoneWithin, Ended, Failure, HasParents, JobBuilder, LinkKind, MapExt, Mapped, Need, NoParents, Parents,
@@ -110,7 +110,7 @@ pub mod prelude {
     pub use crate::{
         BytesExt, Day, Definition, DoneFor, DoneWithin, DurationExt, Ended, FailedBecause, Failure, Job, JobData,
         JobError, JobResult, MapExt, Occurrence, Outcome, Pipeline, Program, RetryOn, Run, RunStatus, Started, command,
-        daily_at, every, job, not_ready, presets, skip,
+        daily_at, every, job, not_ready, skip,
     };
     pub use chrono::{NaiveDate, Weekday};
 }

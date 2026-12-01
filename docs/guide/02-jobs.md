@@ -117,7 +117,7 @@ async fn rebuild_history(run: Run, day: TradingDay) -> JobResult<()> { Ok(()) }
 | `supports_dry_run` | The job checks `run.is_dry_run()` and writes nothing when it is set. Only such a job accepts a dry-run request. | Off |
 | `name = "…"` | The job's name, when it should differ from the function's. | The function's name |
 | `serves = shared::send_report` | Not a policy: the [`job_name!` declaration](07-api-and-client.md#downbeat-client) services use to start this job. Compiling fails unless its name and input type are the job's. | None |
-| `preset = heavy` | Start from a preset, then apply the other policies. | `Policy::DEFAULT` |
+| `preset = NIGHTLY` | Start from one of the product's [presets](#presets), then apply the other policies. | `Policy::DEFAULT` |
 
 The defaults are `Policy::DEFAULT` in
 [`crates/downbeat/src/job/policy.rs`](../../crates/downbeat/src/job/policy.rs). An unknown
@@ -125,16 +125,9 @@ policy, or one set twice, fails to compile with the list of valid policies.
 
 ### Presets
 
-A preset is a named set of policies for a kind of job that recurs. A job starts from it and sets
-only what differs: `#[job(preset = heavy, timeout = 3.hours())]`.
-
-| Preset | Sets | For |
-| --- | --- | --- |
-| `frequent` | 1-minute timeout, `keep_runs_at_most = 20` | A job on a short interval |
-| `heavy` | Queue `heavy`, 2-hour timeout | A long, CPU- or memory-heavy job |
-| `external` | 10-minute timeout, `attempts = 3`, `retry_on = [Error, Timeout]` | A job that calls an outside service that is sometimes slow or down |
-
-A product defines its own presets as constants of type `Policy`:
+A preset is a named set of policies for a kind of job that recurs in a product. The product
+defines it as a constant of type `Policy`, and a job starts from it and sets only what differs.
+downbeat ships none ([decision 95](../decisions.md#95-presets-belong-to-the-product)).
 
 ```rust
 pub const NIGHTLY: downbeat::Policy = downbeat::Policy {
@@ -180,7 +173,7 @@ pub struct Export { pub date: NaiveDate, pub region: String }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JobData)]
 pub struct ExportSummary { pub rows: u64, pub file: String }
 
-#[command(preset = heavy)]
+#[command(queue = "heavy")]
 fn export_ledger(input: Export) -> Program<ExportSummary> {
     Program::new("./bin/ledger")
         .args(["export", "--date"])

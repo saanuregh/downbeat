@@ -25,7 +25,7 @@ pub fn job(attribute: TokenStream, item: TokenStream) -> TokenStream {
 /// Turns a function that returns a `downbeat::Program` into a job done by that program.
 ///
 /// ```ignore
-/// #[command(preset = heavy)]
+/// #[command(queue = "heavy")]
 /// fn export_csv(input: Candles) -> Program<()> { Program::new("./export").arg(input.day) }
 /// ```
 #[proc_macro_attribute]

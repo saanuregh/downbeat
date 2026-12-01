@@ -206,8 +206,8 @@ definition.redact(|stderr| stderr.replace(&secret_prefix(), "***"));
 last days in the definition's zone: runs and failures per day, the failure rate, the typical,
 90th-percentile and longest time, and yesterday's failed runs. It covers only the runs the history
 still holds, so each job's `keep_runs_at_most` and `keep_runs_for` limit how far back its counts
-reach: a `frequent` job that keeps few runs shows only those. Use it for a morning check; use the
-callbacks above for anything that must wake someone.
+reach: a job with a low `keep_runs_at_most` shows only the runs it keeps. Use it for a morning
+check; use the callbacks above for anything that must wake someone.
 
 ## What to alert on
 

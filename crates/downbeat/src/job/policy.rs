@@ -7,8 +7,8 @@ use crate::units::{Bytes, format_duration};
 
 /// Every policy a job can set, with the defaults from the design.
 ///
-/// `#[job(…)]` builds one of these from its arguments, starting from a preset when one is named.
-/// A product's own presets are constants of this type.
+/// `#[job(…)]` builds one of these from its arguments, starting from a preset when one is named:
+/// a product's own constant of this type.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Policy {
     /// The lane the run waits in. A worker serves chosen queues.
@@ -212,29 +212,6 @@ pub enum Turn {
     OnePer(&'static str),
 }
 
-/// Ready-made policies for kinds of job that recur. A job starts from one and sets what differs:
-/// `#[job(preset = heavy, timeout = 3.hours())]`.
-#[allow(non_upper_case_globals)]
-pub mod presets {
-    use super::{Policy, RetryOn, RetryOnSet};
-    use std::time::Duration;
-
-    /// A job on a short interval: a 1-minute timeout and only the newest 20 runs kept.
-    pub const frequent: Policy =
-        Policy { timeout: Duration::from_mins(1), keep_runs_at_most: Some(20), ..Policy::DEFAULT };
-
-    /// A long, CPU- or memory-heavy job: queue `heavy` and a 2-hour timeout.
-    pub const heavy: Policy = Policy { queue: "heavy", timeout: Duration::from_hours(2), ..Policy::DEFAULT };
-
-    /// A job calling an outside service that is sometimes slow or down.
-    pub const external: Policy = Policy {
-        timeout: Duration::from_mins(10),
-        attempts: 3,
-        retry_on: RetryOnSet::of(&[RetryOn::Error, RetryOn::Timeout]),
-        ..Policy::DEFAULT
-    };
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -251,7 +228,8 @@ mod tests {
 
     #[test]
     fn retries_only_listed_kinds_while_attempts_remain() {
-        let policy = Policy { attempts: 3, ..presets::external };
+        let policy =
+            Policy { attempts: 3, retry_on: RetryOnSet::of(&[RetryOn::Error, RetryOn::Timeout]), ..Policy::DEFAULT };
         assert!(policy.retries(RetryOn::Timeout, 1));
         assert!(!policy.retries(RetryOn::Crash, 1));
         assert!(!policy.retries(RetryOn::Error, 3));
@@ -260,6 +238,7 @@ mod tests {
     #[test]
     fn describes_only_what_differs() {
         assert!(Policy::DEFAULT.describe().is_empty());
-        assert_eq!(presets::heavy.describe(), vec!["queue heavy", "timeout 2h"]);
+        let heavy = Policy { queue: "heavy", timeout: Duration::from_hours(2), ..Policy::DEFAULT };
+        assert_eq!(heavy.describe(), vec!["queue heavy", "timeout 2h"]);
     }
 }

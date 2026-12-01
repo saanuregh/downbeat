@@ -160,7 +160,7 @@ async fn keep_runs_at_most_keeps_that_many_of_the_newest_chains() {
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
     let _app = App::start(&database);
 
-    // `ticker` uses the `frequent` preset: keep_runs_at_most = 20.
+    // `ticker` keeps at most 20 chains.
     let mut runs = Vec::new();
     for _ in 0..23 {
         let run = client.start(ticker, ()).await.unwrap();

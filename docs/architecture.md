@@ -69,7 +69,7 @@ message broker; [Scale](scale.md) measures how far that goes.
 | `job/mod.rs` | The `Job` trait and `JobSpec`, a job with its types erased; input normalising and hashing. |
 | `job/data.rs` | `JobData`, shapes, the canonical identity hash. |
 | `job/outcome.rs` | `JobResult`, `JobError`, `skip`, `not_ready`, `Outcome`. |
-| `job/policy.rs` | `Policy`, its defaults, backoff and retry rules, presets. |
+| `job/policy.rs` | `Policy`, its defaults, backoff and retry rules. |
 | `job/program.rs` | `Program`, `ProgramSpec`, the command environment names. |
 | `job/run.rs` | `Run`, `run.start`, the test recorder. |
 | `pipeline/mod.rs` | `Pipeline` and `JobBuilder`: schedules, `only_if`, `if_changed`, needs, links. |

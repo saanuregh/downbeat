@@ -41,7 +41,11 @@ async fn bhav_archive(run: Run, day: TradingDay, exchange: &Exchange) -> JobResu
     Ok(Archive { day, sha256: exchange.files.join(","), count: exchange.files.len(), fetched_at: "now".into() })
 }
 
-#[job(preset = heavy, timeout = 3.hours(), max_memory = 8.gb())]
+/// A product-defined preset: a long job on the `heavy` queue.
+const HEAVY: downbeat::Policy =
+    downbeat::Policy { queue: "heavy", timeout: std::time::Duration::from_hours(2), ..downbeat::Policy::DEFAULT };
+
+#[job(preset = HEAVY, timeout = 3.hours(), max_memory = 8.gb())]
 async fn bhav_candles(_run: Run, archive: Archive) -> JobResult<Candles> {
     Ok(Candles { day: archive.day, rows: archive.count as u64 * 100 })
 }
@@ -96,7 +100,7 @@ async fn day_report(_run: Run, (archive, candles): (Archive, Candles)) -> JobRes
     Ok(())
 }
 
-#[command(preset = heavy, serves = shared::eod_ohlc)]
+#[command(preset = HEAVY, serves = shared::eod_ohlc)]
 fn eod_ohlc(input: OhlcInput) -> Program<Candles> {
     Program::new("./compute")
         .args(["eod-ohlc", "--date"])

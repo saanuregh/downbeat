@@ -240,7 +240,7 @@ pub async fn after_rehearses(_run: Run, input: Text) -> JobResult<Text> {
     Ok(input)
 }
 
-#[job(preset = frequent)]
+#[job(timeout = 1.minutes(), keep_runs_at_most = 20)]
 pub async fn ticker(_run: Run) -> JobResult<()> {
     Ok(())
 }

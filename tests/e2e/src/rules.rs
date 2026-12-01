@@ -43,8 +43,8 @@ pub(crate) fn counts_conditions(input: &Text) -> bool {
     true
 }
 
-/// Fails for a negative number; a `frequent` job, which keeps at most twenty chains.
-#[job(preset = frequent)]
+/// Fails for a negative number.
+#[job(timeout = 1.minutes(), keep_runs_at_most = 20)]
 pub async fn frequent_flop(_run: Run, input: Number) -> JobResult<Number> {
     if input.n < 0 {
         return Err(JobError::msg("a negative number fails on purpose"));
