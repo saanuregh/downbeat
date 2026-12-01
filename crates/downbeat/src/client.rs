@@ -39,7 +39,7 @@ impl InAppClient {
     pub async fn connect(definition: fn() -> Definition, database_url: &str) -> Result<InAppClient, Error> {
         let environment = std::env::var(crate::child::ENVIRONMENT).ok();
         let registry = Registry::build_or_explain(definition(), environment.as_deref())?;
-        let store = Store::connect(database_url, 4).await?;
+        let store = Store::connect(database_url, 4, registry.migrations).await?;
         Ok(InAppClient { pool: store.pool, registry: Arc::new(registry) })
     }
 

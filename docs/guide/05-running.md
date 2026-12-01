@@ -249,7 +249,8 @@ volumes:
 ```
 
 - Every service runs the same binary; only the command picks the role. Each role migrates the
-  schema when it starts, so the order they start in does not matter.
+  schema when it starts (unless the definition leaves that to a [separate step](#migrations)), so
+  the order they start in does not matter.
 - Add workers with `docker compose up --scale worker=3`; they share the queue's runs. Run a
   second scheduler the same way when you want one to survive the other's restart.
 - The scheduler's port is not published: keep the control API on a private network, behind a
@@ -267,12 +268,31 @@ several processes starting together are safe. Migrations are additive, so an eng
 older keeps working during a rolling deploy. An engine refuses to start against a schema that has
 a newer migration marked as breaking.
 
-To migrate as a separate deploy step, call `downbeat::migrate(&database_url).await` from a small
-program of your own. It returns `downbeat::Error`: `NewerSchema` when the database has a
-breaking migration this build does not know, `Database` when it cannot be reached. The database
-role needs to create a schema the first time, and read and write its own schema after that.
-
 `InAppClient::connect` also migrates when it connects.
+
+To migrate as a separate deploy step instead, so that your services' database user needs no
+right to change the schema, tell the definition and run the step before you roll out:
+
+```rust
+definition.migrations(downbeat::Migrations::Manual);
+```
+
+```sh
+my-product migrate   # reads DOWNBEAT_DATABASE_URL, or --database-url
+```
+
+- `migrate` brings the schema up to date and exits. Several running at once are safe, and running
+  it again changes nothing. From code, `downbeat::migrate(&database_url).await` does the same.
+- With `Manual`, no role and no `InAppClient` migrates. One whose schema lacks a migration it
+  knows refuses to start with `downbeat::Error::OlderSchema`, which names both versions and says
+  to run `migrate`; a scheduler or worker prints it and exits with failure.
+- Either way, an engine refuses a schema with a newer migration marked as breaking
+  (`NewerSchema`), and `Database` means the database could not be reached.
+- The user that migrates needs to create a schema the first time, and to change its own schema
+  after that; the services' user needs only to read and write the `downbeat` schema
+  ([decision 100](../decisions.md#100-migrations-run-on-start-or-as-a-separate-step)). Grant
+  that through `ALTER DEFAULT PRIVILEGES` as the migrating user, so the tables and sequences a
+  later migration creates are granted too; a grant on the tables that exist covers only those.
 
 ## Check and snapshots in CI
 

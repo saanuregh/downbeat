@@ -1134,3 +1134,26 @@ take their percentiles; reading the rows is about a tenth.
   It brings back the second copy of the history decision 83 removed, must be cleared whenever
   pruning or a person's mark changes a day, and helps little for a job whose runs pruning trims
   every hour. Revive it if a product's real volume makes the report too slow to open.
+
+## 100. Migrations run on start, or as a separate step
+
+Every process that connected migrated the `downbeat` schema, so a product could not keep schema
+changes to a controlled deploy step, nor keep the right to change the schema away from its
+services' database user.
+
+- `Definition::migrations` takes `Migrations::Automatic`, the default and the behaviour before,
+  or `Migrations::Manual`. It is in the definition because every role and `InAppClient::connect`
+  read it there, so one switch covers them all. A product that wants manual in one deployment and
+  automatic in another chooses in its definition function, from its own configuration.
+- With `Manual`, a process only checks: when the schema lacks a migration it knows, it refuses to
+  start with `Error::OlderSchema` (version 0 when there is no schema), rather than run and fail
+  later on a missing table or index. A newer schema is accepted unless a newer migration is marked
+  breaking, as before.
+- `<binary> migrate` runs the step from the product's own binary, so a deploy job needs nothing
+  else; `downbeat::migrate` stays for code. Both migrate whatever the definition says, under the
+  same advisory lock as the roles, so several at once are safe.
+- `Migrations` is `#[non_exhaustive]`, as decision 72 asks of an enum a product names, so a
+  third mode can be added in a minor version.
+- Rejected: a role flag and environment variable, which would need a second way for
+  `InAppClient`; only `downbeat::migrate`, which leaves every product to write the same small
+  program; starting anyway with a warning when the schema is behind.

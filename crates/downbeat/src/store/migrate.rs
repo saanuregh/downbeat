@@ -63,14 +63,8 @@ async fn apply(connection: &mut sqlx::PgConnection) -> Result<(), crate::Error> 
     .await
     .map_err(crate::Error::database)?;
 
-    let applied: Vec<(i32, bool)> = sqlx::query_as("SELECT version, breaking FROM downbeat.migration")
-        .fetch_all(&mut *connection)
-        .await
-        .map_err(crate::Error::database)?;
-    let known_newest = MIGRATIONS.last().map_or(0, |migration| migration.version);
-    if let Some((version, _)) = applied.iter().find(|(version, breaking)| *version > known_newest && *breaking) {
-        return Err(crate::Error::NewerSchema { found: *version, known: known_newest });
-    }
+    let applied = applied(&mut *connection).await?;
+    refuse_newer_breaking(&applied)?;
 
     for migration in
         MIGRATIONS.iter().filter(|migration| !applied.iter().any(|(version, _)| *version == migration.version))
@@ -88,4 +82,41 @@ async fn apply(connection: &mut sqlx::PgConnection) -> Result<(), crate::Error> 
         tracing::info!(version = migration.version, name = migration.name, "applied a downbeat migration");
     }
     Ok(())
+}
+
+/// With migrating left to a separate step: fails when the schema lacks a migration this engine
+/// knows, or has a breaking one it does not; changes nothing.
+pub(crate) async fn check(pool: &PgPool) -> Result<(), crate::Error> {
+    let exists: bool = sqlx::query_scalar("SELECT to_regclass('downbeat.migration') IS NOT NULL")
+        .fetch_one(pool)
+        .await
+        .map_err(crate::Error::database)?;
+    let applied = if exists { applied(pool).await? } else { Vec::new() };
+    refuse_newer_breaking(&applied)?;
+    if MIGRATIONS.iter().all(|migration| applied.iter().any(|(version, _)| *version == migration.version)) {
+        return Ok(());
+    }
+    let found = applied.iter().map(|(version, _)| *version).max().unwrap_or(0);
+    Err(crate::Error::OlderSchema { found, known: known_newest() })
+}
+
+/// The applied migrations: version, and whether it was marked breaking.
+async fn applied(executor: impl sqlx::PgExecutor<'_>) -> Result<Vec<(i32, bool)>, crate::Error> {
+    sqlx::query_as("SELECT version, breaking FROM downbeat.migration")
+        .fetch_all(executor)
+        .await
+        .map_err(crate::Error::database)
+}
+
+fn known_newest() -> i32 {
+    MIGRATIONS.last().map_or(0, |migration| migration.version)
+}
+
+/// An engine stops before a breaking migration it does not know.
+fn refuse_newer_breaking(applied: &[(i32, bool)]) -> Result<(), crate::Error> {
+    let known = known_newest();
+    match applied.iter().find(|(version, breaking)| *version > known && *breaking) {
+        Some((found, _)) => Err(crate::Error::NewerSchema { found: *found, known }),
+        None => Ok(()),
+    }
 }

@@ -29,6 +29,7 @@ pub struct Definition {
     pub(crate) log_link: Option<String>,
     pub(crate) redact: Option<Redact>,
     pub(crate) settings: Settings,
+    pub(crate) migrations: Migrations,
 }
 
 impl std::fmt::Debug for Definition {
@@ -54,6 +55,7 @@ impl Definition {
             log_link: None,
             redact: None,
             settings: Settings::default(),
+            migrations: Migrations::default(),
         }
     }
 
@@ -70,6 +72,12 @@ impl Definition {
     /// The engine's timings, when the defaults do not fit.
     pub fn settings(&mut self, settings: Settings) {
         self.settings = settings;
+    }
+
+    /// Whether processes bring the `downbeat` schema up to date when they connect: automatically
+    /// (the default), or only through a separate step, `<binary> migrate` or [`crate::migrate`].
+    pub fn migrations(&mut self, migrations: Migrations) {
+        self.migrations = migrations;
     }
 
     /// How to build a value jobs take by reference. Built lazily, once per process.
@@ -130,6 +138,19 @@ where
         let called = callback(value);
         Box::pin(async move { called.await.map_err(|error| error.to_string()) })
     })
+}
+
+/// Whether processes bring the `downbeat` schema up to date when they connect.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Migrations {
+    /// Every role and [`crate::InAppClient`] migrates when it connects, under a lock, so processes
+    /// starting together are safe.
+    #[default]
+    Automatic,
+    /// Nothing migrates when it connects: run `<binary> migrate` or [`crate::migrate`] first, as a
+    /// separate deploy step. A process whose schema lacks a migration it knows refuses to start.
+    Manual,
 }
 
 /// The engine's timings. The defaults fit a platform that allows 30 seconds between SIGTERM and

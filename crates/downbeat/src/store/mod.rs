@@ -10,6 +10,7 @@ use std::time::Duration;
 use sqlx::PgPool;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 
+use crate::definition::Migrations;
 pub(crate) use migrate::migrate;
 
 /// The engine's connection to its database.
@@ -19,10 +20,14 @@ pub(crate) struct Store {
 }
 
 impl Store {
-    /// Connects, and brings the schema up to date.
-    pub(crate) async fn connect(url: &str, connections: u32) -> Result<Store, crate::Error> {
+    /// Connects, and brings the schema up to date, or with [`Migrations::Manual`] checks that it
+    /// is.
+    pub(crate) async fn connect(url: &str, connections: u32, migrations: Migrations) -> Result<Store, crate::Error> {
         let pool = open(url, connections).await?;
-        migrate(&pool).await?;
+        match migrations {
+            Migrations::Automatic => migrate(&pool).await?,
+            Migrations::Manual => migrate::check(&pool).await?,
+        }
         Ok(Store { pool })
     }
 }

@@ -141,6 +141,10 @@ major version ([decision 72](docs/decisions.md#72-the-public-api-can-grow-after-
 
 ### Runtime
 
+- Migrating on start can be turned off: `definition.migrations(Migrations::Manual)` leaves it to
+  `<binary> migrate`, a new command, or `downbeat::migrate`, and a process whose schema is behind
+  refuses to start with `Error::OlderSchema`. Automatic stays the default
+  ([decision 100](docs/decisions.md#100-migrations-run-on-start-or-as-a-separate-step)).
 - A claim passes over the queued runs of paused jobs, of jobs its worker does not serve, and of a
   paused queue without reading them, so a paused job's backlog no longer slows its queue
   ([decision 97](docs/decisions.md#97-the-claim-passes-over-paused-and-unserved-jobs-inside-its-index)).

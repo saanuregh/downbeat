@@ -67,6 +67,13 @@ enum Command {
         #[arg(long, env = "DOWNBEAT_ENVIRONMENT")]
         environment: Option<String>,
     },
+    /// Bring the `downbeat` schema up to date and exit, for a definition that leaves migrating to
+    /// a separate deploy step. Safe to run several at once, and again.
+    Migrate {
+        /// The product's Postgres; the engine's tables are in its `downbeat` schema.
+        #[arg(long, env = "DOWNBEAT_DATABASE_URL")]
+        database_url: String,
+    },
     /// Succeed when a worker on this machine has refreshed its row within two heartbeats.
     Health {
         #[command(flatten)]
@@ -170,6 +177,10 @@ async fn dispatch(command: Command, definition: fn() -> Definition) -> Result<Ex
         Command::RunOnce { job, input, environment } => {
             crate::check::run_once(definition(), environment.as_deref(), &job, input.as_deref()).await
         }
+        Command::Migrate { database_url } => {
+            crate::migrate(&database_url).await?;
+            Ok(ExitCode::SUCCESS)
+        }
         Command::Health { common } => health(&common, definition()).await,
         Command::Worker { worker, pool, common } => {
             serve(definition, &common, &pool, Some(worker.queues.0), None).await
@@ -204,7 +215,7 @@ async fn serve(
     let registry = build_registry(definition, common.environment.as_deref())?;
     let slots: u32 = queues.iter().flatten().map(|(_, slots)| *slots).sum();
     let connections = pool.connections.unwrap_or_else(|| crate::store::engine_connections(slots));
-    let store = Store::connect(&common.database_url, connections).await?;
+    let store = Store::connect(&common.database_url, connections, registry.migrations).await?;
     let shutdown = Shutdown::default();
     let stop_scheduler = CancellationToken::new();
     tokio::spawn(wait_for_signal(shutdown.clone(), stop_scheduler.clone()));

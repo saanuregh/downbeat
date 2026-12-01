@@ -77,6 +77,17 @@ command, it starts the program and fails when it exits with a failure status.
 standard input and without the `JOB_*` variables. Use it to check that a program starts, not to
 test the program's contract.
 
+### `migrate`
+
+Brings the `downbeat` schema up to date and exits with success, or prints why it could not and
+exits with failure. Run it as a deploy step before the roles when the definition says
+`Migrations::Manual` ([migrations](../guide/05-running.md#migrations)). Several at once are safe,
+and running it again changes nothing.
+
+| Argument | Environment | Meaning |
+| --- | --- | --- |
+| `--database-url <url>` | `DOWNBEAT_DATABASE_URL` | Required. |
+
 ### `health`
 
 Exits with success when a worker process on this host (matched by the host name in its worker

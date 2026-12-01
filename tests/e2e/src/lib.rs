@@ -15,7 +15,9 @@ mod rules;
 pub mod runtime_rules;
 pub mod scheduling_rules;
 
-pub use definition::{DEFAULT_SETTINGS, FINISHED_DIR, definition, definition_without_callbacks};
+pub use definition::{
+    DEFAULT_SETTINGS, FINISHED_DIR, definition, definition_with_manual_migrations, definition_without_callbacks,
+};
 pub use rules::*;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JobData)]

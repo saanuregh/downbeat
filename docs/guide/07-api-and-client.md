@@ -273,13 +273,15 @@ match started {
 ```
 
 It builds the definition (using `DOWNBEAT_ENVIRONMENT`), opens a pool of four connections, and
-migrates the schema. The actor defaults to `app`. Beside the [start options](#start-options) it
-takes `.actor(name)` and `.idempotency_key(key)`. It connects by URL, so it works whatever `sqlx`
+migrates the schema, or with `Migrations::Manual` checks that it is up to date
+([migrations](05-running.md#migrations)). The actor defaults to `app`. Beside the
+[start options](#start-options) it takes `.actor(name)` and `.idempotency_key(key)`. It connects by URL, so it works whatever `sqlx`
 version your product uses ([decision 9](../decisions.md#9-inappclient-connects-with-a-database-url)).
 
 Connecting and starting return `downbeat::Error`, so a caller can tell a definition with
 problems (`Definition`), a database it cannot reach (`Database`), a newer breaking schema
-(`NewerSchema`), a job not in the definition (`UnknownJob`), a dry run the job does not support
+(`NewerSchema`), a schema behind it with migrating left to a separate step (`OlderSchema`), a job
+not in the definition (`UnknownJob`), a dry run the job does not support
 (`NoDryRun`) and an input that does not fit (`Input`) apart.
 
 ## Idempotency

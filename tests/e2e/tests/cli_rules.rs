@@ -4,8 +4,7 @@
 
 use crate::support;
 
-use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::process::Command;
 
 use support::{Database, free_port};
 use uuid::Uuid;
@@ -23,22 +22,8 @@ fn refused_in(database: &Database, args: &[&str], environment: Option<&str>) -> 
         Some(environment) => command.env("DOWNBEAT_ENVIRONMENT", environment),
         None => command.env_remove("DOWNBEAT_ENVIRONMENT"),
     };
-    let mut process =
-        command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().expect("the test app starts");
-    let deadline = std::time::Instant::now() + Duration::from_secs(30);
-    let status = loop {
-        if let Some(status) = process.try_wait().unwrap() {
-            break status;
-        }
-        if std::time::Instant::now() > deadline {
-            let _ = process.kill();
-            let _ = process.wait();
-            panic!("the app started with {args:?} in {environment:?} instead of refusing");
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    };
-    let mut stderr = String::new();
-    std::io::Read::read_to_string(&mut process.stderr.take().unwrap(), &mut stderr).unwrap();
+    let (status, stderr) =
+        support::run_to_exit(command, &format!("the app started with {args:?} in {environment:?} instead of refusing"));
     assert!(!status.success(), "{args:?} exited successfully: {stderr}");
     stderr
 }

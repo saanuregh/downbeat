@@ -117,7 +117,8 @@ cargo run -- scheduler worker --queues default=4 --local
   run at a time, each function run in a new child process.
 - `--local` serves the control API on `127.0.0.1:7400` and trusts a development key. Use it only
   to try things out.
-- On start, each role creates or migrates the `downbeat` schema.
+- On start, each role creates or migrates the `downbeat` schema. To do that as a separate deploy
+  step instead, see [migrations](05-running.md#migrations).
 
 To see the runs, start the console in local mode next to it. Download the `downbeat-console`
 binary from the repository's releases, or build it from a checkout (see

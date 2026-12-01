@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use downbeat::{Definition, Settings};
+use downbeat::{Definition, Migrations, Settings};
 
 use super::*;
 
@@ -40,6 +40,13 @@ pub fn definition() -> Definition {
     definition
 }
 
+/// The test product, set to leave migrating to a separate step.
+pub fn definition_with_manual_migrations() -> Definition {
+    let mut definition = definition();
+    definition.migrations(Migrations::Manual);
+    definition
+}
+
 /// The same pipelines and settings, with no `on_event`.
 pub fn definition_without_callbacks() -> Definition {
     // `rules` is for tests of schedules that must not fire in any other test; `shifting` holds a
@@ -49,6 +56,10 @@ pub fn definition_without_callbacks() -> Definition {
     // `tests/zones.rs` sets E2E_ZONE to run the product outside UTC.
     definition.zone(&std::env::var("E2E_ZONE").unwrap_or_else(|_| "UTC".into()));
     definition.environments(["test", "schedules", "rules", "firing", "shifting", "measured"]);
+    // `tests/migrations.rs` sets E2E_MIGRATIONS to `manual` to start the product without migrating.
+    if std::env::var("E2E_MIGRATIONS").as_deref() == Ok("manual") {
+        definition.migrations(Migrations::Manual);
+    }
     // The measurements at scale run with the engine's own defaults, as a product would.
     definition.settings(if std::env::var_os(DEFAULT_SETTINGS).is_some() {
         Settings::default()

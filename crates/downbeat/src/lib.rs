@@ -36,7 +36,7 @@ mod units;
 mod worker;
 
 pub use client::{InAppClient, InAppStart};
-pub use definition::{Definition, Settings};
+pub use definition::{Definition, Migrations, Settings};
 pub use error::{DatabaseError, Error};
 pub use events::{Event, EventDelivery, FinishedRun};
 pub use job::{
@@ -87,14 +87,15 @@ pub fn child_process(definition: fn() -> Definition) -> Option<std::process::Exi
     std::env::var(child::CHILD_FD).ok().map(|descriptor| child::main(definition, &descriptor))
 }
 
-/// Brings the engine's tables in the `downbeat` schema up to date. Every role does this at start;
-/// call it yourself to migrate as a separate deploy step.
+/// Brings the engine's tables in the `downbeat` schema up to date, whatever the definition's
+/// [`Migrations`]. Every role does this at start unless the definition says
+/// [`Migrations::Manual`]; call it, or run `<binary> migrate`, to migrate as a separate deploy step.
 ///
 /// # Errors
 ///
 /// When the URL is not a Postgres URL, the database cannot be reached, or a migration fails.
 pub async fn migrate(database_url: &str) -> std::result::Result<(), Error> {
-    store::Store::connect(database_url, 1).await.map(|_| ())
+    store::Store::connect(database_url, 1, Migrations::Automatic).await.map(|_| ())
 }
 
 /// The problems `check` would report for a definition, as lines of text. Empty when it is sound.

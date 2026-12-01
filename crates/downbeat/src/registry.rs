@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use chrono_tz::Tz;
 
-use crate::definition::{Callback, Definition, Redact, Settings};
+use crate::definition::{Callback, Definition, Migrations, Redact, Settings};
 use crate::dependencies::Dependencies;
 use crate::events::EventDelivery;
 use crate::job::JobSpec;
@@ -42,6 +42,7 @@ pub(crate) struct Registry {
     pub(crate) log_link: Option<String>,
     pub(crate) redact: Option<Redact>,
     pub(crate) settings: Settings,
+    pub(crate) migrations: Migrations,
 }
 
 impl std::fmt::Debug for Registry {
@@ -159,6 +160,7 @@ impl Registry {
             log_link: definition.log_link,
             redact: definition.redact,
             settings: definition.settings,
+            migrations: definition.migrations,
         })
     }
 

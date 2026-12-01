@@ -102,7 +102,7 @@ message broker; [Scale](scale.md) measures how far that goes.
 | `reaper.rs` | Taking back lost runs; ending expired, cancelled, given-up and unregistered runs. |
 | `pruning.rs` | Removing old history by chain, and other expired rows. |
 | `store/mod.rs` | The connection pool; intervals. |
-| `store/migrate.rs` | The engine's migrations. |
+| `store/migrate.rs` | The engine's migrations, and the check a process set to manual makes instead. |
 | `store/runs.rs` | Creating, claiming and holding runs: every fenced write. |
 | `store/ending.rs` | The one ending routine, and creating children. |
 | `store/cancel.rs` | Cancelling a run or a chain. |
@@ -303,7 +303,8 @@ sequenceDiagram
 - **Callbacks.** Rows are pushed five minutes ahead and committed before the callback runs, so a
   crash or a failing callback means another delivery, never a lost one.
 - **Migrations.** Serialised by an advisory lock; additive; a newer breaking schema stops an
-  older engine.
+  older engine. With `Migrations::Manual` a process only checks, and a schema that is behind
+  stops it.
 
 ## Where to start reading
 

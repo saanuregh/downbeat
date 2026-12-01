@@ -48,6 +48,7 @@ mod lifecycle_rules_turns;
 mod links;
 mod measure;
 mod measure_at_scale;
+mod migrations;
 mod preview_input_checks;
 mod process_rules;
 mod process_rules_children;

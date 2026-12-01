@@ -5,7 +5,7 @@
 
 pub mod console;
 
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::Duration;
 
 use serde_json::Value;
@@ -34,6 +34,28 @@ pub fn free_port() -> u16 {
     panic!("no free port in 127.0.0.1:{base}..{}; something else holds the whole range", base + 100);
 }
 
+/// Runs `command` until it exits, with a time limit, panicking with `stuck` past it; its exit
+/// status and what it wrote to standard error.
+pub fn run_to_exit(mut command: Command, stuck: &str) -> (ExitStatus, String) {
+    let mut process =
+        command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().expect("the test app starts");
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    let status = loop {
+        if let Some(status) = process.try_wait().unwrap() {
+            break status;
+        }
+        if std::time::Instant::now() > deadline {
+            let _ = process.kill();
+            let _ = process.wait();
+            panic!("{stuck}");
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    let mut stderr = String::new();
+    std::io::Read::read_to_string(&mut process.stderr.take().unwrap(), &mut stderr).unwrap();
+    (status, stderr)
+}
+
 /// A database of its own for one test, created in the throwaway cluster `mise-tasks/test-rust` starts.
 pub struct Database {
     pub url: String,
@@ -42,6 +64,13 @@ pub struct Database {
 
 impl Database {
     pub async fn fresh() -> Database {
+        let database = Database::empty().await;
+        downbeat::migrate(&database.url).await.expect("the engine's tables are created");
+        database
+    }
+
+    /// A database of its own with nothing in it: no `downbeat` schema.
+    pub async fn empty() -> Database {
         let base = std::env::var("DOWNBEAT_TEST_DATABASE_URL")
             .expect("DOWNBEAT_TEST_DATABASE_URL is not set; run the tests with mise-tasks/test-rust");
         let admin = PgPool::connect(&base).await.expect("the test cluster is reachable");
@@ -52,7 +81,6 @@ impl Database {
             .expect("a test database");
         admin.close().await;
         let url = base.replacen("/postgres", &format!("/{name}"), 1);
-        downbeat::migrate(&url).await.expect("the engine's tables are created");
         let pool = PgPool::connect(&url).await.expect("the test database is reachable");
         Database { url, pool }
     }

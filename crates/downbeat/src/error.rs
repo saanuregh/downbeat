@@ -15,6 +15,12 @@ pub enum Error {
         "the database's downbeat schema is at version {found}, which this engine (schema {known}) cannot use; deploy a newer build"
     )]
     NewerSchema { found: i32, known: i32 },
+    /// The definition leaves migrating to a separate step, and the schema lacks a migration this
+    /// engine knows; `found` is 0 when there is no schema yet.
+    #[error(
+        "the database's downbeat schema is at version {found}, but this engine needs version {known}; the definition leaves migrating to a separate step, so run `<binary> migrate` (or downbeat::migrate) first"
+    )]
+    OlderSchema { found: i32, known: i32 },
     /// The job is not in this definition.
     #[error("there is no job named {0}")]
     UnknownJob(String),
