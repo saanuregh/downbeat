@@ -85,6 +85,7 @@ async fn job_views(state: &State, jobs: &[&RegisteredJob]) -> Result<Vec<JobView
         };
         views.push(with_defaults!(JobView {
             name: name.to_owned(),
+            description: job.spec.description.map(str::to_owned),
             pipeline: job.pipeline.clone(),
             kind: if job.spec.is_command() { JobKind::Command } else { JobKind::Function },
             queue: job.spec.policy.queue.to_owned(),

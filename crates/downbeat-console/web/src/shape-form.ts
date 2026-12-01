@@ -12,16 +12,31 @@ export interface FieldShape {
   name: string;
   type_name: string;
   compared: boolean;
+  /** An enum's values to pick from, as serde writes them. */
+  values?: string[];
+  /** The field's doc comment. */
+  description?: string;
 }
 
 export type FieldKind =
-  "boolean" | "integer" | "number" | "date" | "datetime" | "text" | "json";
+  | "boolean"
+  | "integer"
+  | "number"
+  | "date"
+  | "time"
+  | "datetime"
+  | "text"
+  | "choice"
+  | "json";
 
 export interface FormField {
   name: string;
   typeName: string;
   kind: FieldKind;
   optional: boolean;
+  /** For a choice, the values to pick from; empty otherwise. */
+  values: string[];
+  description?: string;
 }
 
 /** The shape, when the value is one; null otherwise. */
@@ -38,7 +53,17 @@ export function asShape(value: unknown): Shape | null {
           typeof (field as FieldShape).type_name === "string",
       )
     : [];
-  return { type_name: shape.type_name, fields };
+  return {
+    type_name: shape.type_name,
+    fields: fields.map(({ values, description, ...field }) => ({
+      ...field,
+      ...(Array.isArray(values) &&
+      values.every((item) => typeof item === "string")
+        ? { values }
+        : {}),
+      ...(typeof description === "string" ? { description } : {}),
+    })),
+  };
 }
 
 const integers = new Set([
@@ -66,20 +91,26 @@ function baseName(typeName: string): string {
   return generic === -1 ? last : last + compact.slice(generic);
 }
 
+/** The type inside an `Option`, and whether there was one. */
+function unwrapOption(typeName: string): { type: string; optional: boolean } {
+  const type = baseName(typeName);
+  const option = /^Option<(.*)>$/.exec(type);
+  return option?.[1] === undefined
+    ? { type, optional: false }
+    : { type: baseName(option[1]), optional: true };
+}
+
 /** How a field of this Rust type is edited. */
 export function fieldFor(field: FieldShape): FormField {
-  let type = baseName(field.type_name);
-  let optional = false;
-  const option = /^Option<(.*)>$/.exec(type);
-  if (option?.[1] !== undefined) {
-    optional = true;
-    type = baseName(option[1]);
-  }
+  const { type, optional } = unwrapOption(field.type_name);
+  const values = field.values ?? [];
   let kind: FieldKind = "json";
-  if (type === "bool") kind = "boolean";
+  if (values.length > 0) kind = "choice";
+  else if (type === "bool") kind = "boolean";
   else if (integers.has(type)) kind = "integer";
   else if (type === "f32" || type === "f64") kind = "number";
   else if (type === "NaiveDate") kind = "date";
+  else if (type === "NaiveTime") kind = "time";
   else if (/^DateTime<.*>$/.test(type)) kind = "datetime";
   else if (
     type === "String" ||
@@ -90,7 +121,33 @@ export function fieldFor(field: FieldShape): FormField {
   ) {
     kind = "text";
   }
-  return { name: field.name, typeName: field.type_name, kind, optional };
+  return {
+    name: field.name,
+    typeName: field.type_name,
+    kind,
+    optional,
+    values,
+    ...(field.description === undefined
+      ? {}
+      : { description: field.description }),
+  };
+}
+
+/** The field's type in plain words, such as "date, optional" or "one of 5". */
+export function typeWords(field: FormField): string {
+  const { type } = unwrapOption(field.typeName);
+  const words: Record<FieldKind, string> = {
+    boolean: "yes or no",
+    integer: type.startsWith("u") ? "whole number, 0 or more" : "whole number",
+    number: "number",
+    date: "date",
+    time: "time",
+    datetime: "date and time",
+    text: type === "Uuid" ? "ID" : "text",
+    choice: `one of ${field.values.length}`,
+    json: type.startsWith("Vec<") ? "JSON list" : "JSON",
+  };
+  return words[field.kind] + (field.optional ? ", optional" : "");
 }
 
 /** The fields of the form, or an empty list when the shape has none (use a JSON box then). */
@@ -134,6 +191,7 @@ export function inputFromValues(
     if (text === "" && field.kind !== "boolean") {
       if (field.optional) input[field.name] = null;
       else if (field.kind === "text") input[field.name] = "";
+      else if (field.kind === "choice") errors[field.name] = "Choose one.";
       else errors[field.name] = "Required.";
       continue;
     }
@@ -159,8 +217,16 @@ export function inputFromValues(
           input[field.name] = new Date(text).toISOString();
         else errors[field.name] = "A time such as 2026-11-20T08:00:00Z.";
         break;
+      case "time":
+        if (/^\d{2}:\d{2}$/.test(text)) input[field.name] = `${text}:00`;
+        else if (/^\d{2}:\d{2}:\d{2}$/.test(text)) input[field.name] = text;
+        else errors[field.name] = "A time as HH:MM.";
+        break;
       case "text":
         input[field.name] = values[field.name] ?? "";
+        break;
+      case "choice":
+        input[field.name] = text;
         break;
       case "json":
         try {

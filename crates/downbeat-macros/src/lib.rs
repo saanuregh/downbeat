@@ -4,6 +4,7 @@
 //! The generated code refers to the `downbeat` crate by its absolute path.
 
 mod data;
+mod doc;
 mod job;
 mod policy;
 

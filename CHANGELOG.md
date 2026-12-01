@@ -58,6 +58,8 @@ major version ([decision 72](docs/decisions.md#72-the-public-api-can-grow-after-
   the `reqwest::Error` is its `source()`.
 - `downbeat::Error::Database` holds a `DatabaseError` instead of a `sqlx::Error`; the
   `sqlx::Error` is its `source()`.
+- `FieldShape` has `values` and `description`, and derives `Default`: code that builds one by
+  hand adds `..FieldShape::default()`.
 - Statuses, reason codes, a job's kind, a backfill's state, a call's ending and error codes are
   enums (`RunStatus`, `QueuedBecause`, `SkippedBecause`, `FailedBecause`, `JobKind`,
   `BackfillState`, `CallEnded`, `ErrorCode`) with an `Unknown` variant; the JSON is unchanged.
@@ -108,6 +110,11 @@ major version ([decision 72](docs/decisions.md#72-the-public-api-can-grow-after-
   `.cancelled_already()`.
 - `downbeat::testing::Schedules`: a definition's schedules on any date or instant, with no database.
 - Each job's input published as a JSON Schema.
+- An input field that is an enum of unit variants, including one from another crate, lists its
+  values on its shape and in the schema, read from its serde code
+  ([decision 101](docs/decisions.md#101-an-enum-fields-values-are-read-from-its-serde-code)).
+- A job function's and an input field's `///` comment is published as its description
+  ([decision 102](docs/decisions.md#102-doc-comments-are-a-jobs-and-a-fields-description)).
 
 ### Pipelines
 
@@ -196,6 +203,9 @@ major version ([decision 72](docs/decisions.md#72-the-public-api-can-grow-after-
 
 - Versioned HTTP API for every read and action, with a reason on every state and a preview of
   every action, including pausing everything for an outage.
+- `JobView.description`, each input field's `values` and `description`, and
+  `ScheduleView.input_now`, the input Run now would take
+  ([decision 103](docs/decisions.md#103-a-schedules-input-now-is-part-of-the-schedule)).
 - Pauses are one resource: `PUT` and `DELETE /v1/pauses/{schedule|job|queue}/{name}` and
   `/v1/pauses/all`, and `GET /v1/pauses`, paged. A new chain from a run is a start of its job with
   the run's input and `even_if_queued`
@@ -226,6 +236,13 @@ major version ([decision 72](docs/decisions.md#72-the-public-api-can-grow-after-
 
 ### Console
 
+- The start form explains itself: an enum field is a select, each field says its type in plain
+  words and shows its doc comment, an empty field is not marked until it is changed while a value
+  that cannot be read is marked at once, each start option has a line saying what it does, the
+  timeout is typed as `90s`, `10m` or `1h30m`, a time field has a time picker, one click fills the
+  input a schedule would give now, and "What this sends" shows the request and the same start as a
+  `downbeat call` command. The job screen shows the job's description, each schedule's input now,
+  and each input field's values.
 - Run now on each schedule card of the Job screen: the start options, then a preview showing the
   input the schedule supplies. A run started this way reads "asha via console, from schedule X".
 - `downbeat-console`: OpenID Connect sign-in, and grants to people and groups by scheduler and

@@ -29,6 +29,34 @@ pub struct Flags {
     pub second: bool,
 }
 
+/// A market, to pick from a list in the console.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Market {
+    Nse,
+    Bse,
+    #[serde(rename = "MCX")]
+    Mcx,
+}
+
+/// What `reads_a_market` reads.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JobData)]
+pub struct MarketDay {
+    /// The market whose files to read.
+    pub market: Market,
+    /// Another market to compare with.
+    pub compare_with: Option<Market>,
+}
+
+/// Reads one market's files.
+///
+/// Each market publishes at its own time.
+#[job]
+pub async fn reads_a_market(_run: Run, input: MarketDay) -> JobResult<()> {
+    let _ = input;
+    Ok(())
+}
+
 #[job]
 pub async fn takes_lopsided(_run: Run, input: Wrapped) -> JobResult<Text> {
     Ok(Text { text: input.inner.kept })
@@ -293,6 +321,14 @@ pub(crate) fn runtime_rules_jobs(pipeline: &mut Pipeline) {
             .on_weekdays([])
             .in_environments(["rules"])
             .input(|_| Wrapped { inner: Lopsided { kept: "a".into(), written_only: "b".into() } }),
+    );
+    // Never fires; its input shows in the console's start form.
+    pipeline.job(reads_a_market).schedule(
+        daily_at(["03:00"])
+            .on_weekdays([])
+            .in_environments(["rules"])
+            .named("reads_bse")
+            .input(|_| MarketDay { market: Market::Bse, compare_with: None }),
     );
     pipeline.job(starts_lopsided);
     pipeline.job(checkpoints_too_much);

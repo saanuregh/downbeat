@@ -91,10 +91,59 @@ label {
   font-size: 0.86rem;
 }
 
-.parent-outputs {
+/* Buttons that fill the start form: a schedule's input, a parent's latest output. */
+.fill-from {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: var(--space-2);
+}
+
+/* The button whose input the form now holds. */
+.fill-from .button-chosen {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+/* A line under a field or option saying what it is for. */
+.hint {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.86rem;
+}
+
+.hint p {
+  margin: 0;
+}
+
+.check-field {
+  display: grid;
+  gap: 2px;
+}
+
+/* Under a checkbox, lined up with its label's text. */
+.hint-check {
+  padding-left: calc(16px + var(--space-2));
+}
+
+.sent-as {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.sent-as > summary {
+  cursor: pointer;
+  font-size: 0.88rem;
+  font-weight: 520;
+  color: var(--muted);
+}
+
+.sent-as[open] > summary {
+  margin-bottom: var(--space-1);
+}
+
+select[aria-invalid="true"] {
+  border-color: var(--bad);
 }
 
 .filters {

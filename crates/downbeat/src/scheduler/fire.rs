@@ -161,12 +161,7 @@ pub(crate) async fn create_run(
     occurrence: &Occurrence,
 ) -> Result<Created, String> {
     let job = registry.job(schedule.job).ok_or_else(|| format!("there is no job named {}", schedule.job))?;
-    let input = match &schedule.input {
-        Some(input) => {
-            crate::guard::guarded(&format!("the input of schedule {}", schedule.name), || input(occurrence))?
-        }
-        None => serde_json::Value::Null,
-    };
+    let input = schedule.input_for(occurrence)?;
     let KeyedInput { input, hash: input_hash, turn_value } = job.spec.input_ops.keyed(schedule.job, input, false)?;
     let policy = &job.spec.policy;
     let expires_at = plan::expires_at(schedule, occurrence.at);

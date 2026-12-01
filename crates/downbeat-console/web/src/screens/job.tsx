@@ -6,6 +6,7 @@ import {
   ResumeButton,
 } from "../components/action-forms";
 import { queryString } from "../api";
+import { Description } from "../components/description";
 import { RunTable } from "../components/run-table";
 import { RunNowButton, StartButton } from "../components/start-dialog";
 import {
@@ -95,6 +96,9 @@ export function JobScreen({ params }: { params: Record<string, string> }) {
           </>
         }
       />
+      {view.description && (
+        <Description text={view.description} className="lede" />
+      )}
       {view.paused && <PauseNote pause={view.paused} what="This job is" />}
       {view.overdue && (
         <p className="note note-bad">
@@ -217,6 +221,14 @@ export function JobScreen({ params }: { params: Record<string, string> }) {
                       />
                     ))}
                 </p>
+                {schedule.input_now != null && (
+                  <p className="card-meta">
+                    Input now:{" "}
+                    <code className="code-inline">
+                      {JSON.stringify(schedule.input_now)}
+                    </code>
+                  </p>
+                )}
                 {schedule.paused && (
                   <PauseNote pause={schedule.paused} what="This schedule is" />
                 )}
@@ -297,7 +309,15 @@ function ShapeView({ value }: { value: Json }) {
             <li key={field.name}>
               <span className="code-inline">{field.name}</span>{" "}
               <span className="muted">{field.type_name}</span>
+              {field.values && field.values.length > 0 && (
+                <span className="muted">
+                  : one of {field.values.join(", ")}
+                </span>
+              )}
               {!field.compared && <Tag>not compared</Tag>}
+              {field.description && (
+                <Description text={field.description} className="hint" />
+              )}
             </li>
           ))}
         </ul>

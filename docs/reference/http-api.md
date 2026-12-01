@@ -91,7 +91,8 @@ does not take.
   schedule not registered in this environment is 404; an input that fails or panics is 422. The
   day rule, dated overrides and a pause of the schedule do not hold it back; the preview says when
   today is off or the schedule is paused. The run and its audit row record the schedule's name,
-  and an `Idempotency-Key` is scoped to the schedule as well as the job.
+  and an `Idempotency-Key` is scoped to the schedule as well as the job. `GET /v1/schedules` shows the same input as
+  each schedule's `input_now`, null when it gives none or its input function fails.
 - **Backfills.** `schedule` defaults to the job's first schedule, and must be one of its
   schedules; `from` must not be after `to`. Cancelling a backfill that is not running is 409.
 - **Audit.** `limit` defaults to 50, at most 200. Pass `next_cursor` as `cursor` (or, as older

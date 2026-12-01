@@ -5,6 +5,7 @@ import {
   formFields,
   inputFromJsonText,
   inputFromValues,
+  typeWords,
   valuesFromInput,
 } from "./shape-form";
 
@@ -128,5 +129,91 @@ describe("the JSON box", () => {
     expect(inputFromJsonText('{"a":1}')).toEqual({ ok: true, input: { a: 1 } });
     expect(inputFromJsonText("  ")).toEqual({ ok: true, input: null });
     expect(inputFromJsonText("{").ok).toBe(false);
+  });
+});
+
+describe("a field with values, a time and a description", () => {
+  const picked = formFields(
+    asShape({
+      type_name: "MarketDay",
+      fields: [
+        {
+          name: "market",
+          type_name: "Market",
+          compared: true,
+          values: ["nse", "bse"],
+          description: "The market whose files to read.",
+        },
+        {
+          name: "compare_with",
+          type_name: "Option<Market>",
+          compared: true,
+          values: ["nse", "bse"],
+        },
+        { name: "at", type_name: "chrono::NaiveTime", compared: true },
+      ],
+    }),
+  );
+
+  test("is a choice, or a time, with its description", () => {
+    expect(
+      picked.map((field) => [field.name, field.kind, field.optional]),
+    ).toEqual([
+      ["market", "choice", false],
+      ["compare_with", "choice", true],
+      ["at", "time", false],
+    ]);
+    expect(picked[0]?.values).toEqual(["nse", "bse"]);
+    expect(picked[0]?.description).toBe("The market whose files to read.");
+    expect(picked[2]?.description).toBeUndefined();
+  });
+
+  test("sends the picked value, null for none, and a time with seconds", () => {
+    expect(
+      inputFromValues(picked, { market: "bse", compare_with: "", at: "08:15" }),
+    ).toEqual({
+      ok: true,
+      input: { market: "bse", compare_with: null, at: "08:15:00" },
+    });
+    expect(
+      valuesFromInput(picked, {
+        market: "nse",
+        compare_with: null,
+        at: "08:15:30",
+      }),
+    ).toEqual({ market: "nse", compare_with: "", at: "08:15:30" });
+  });
+
+  test("asks for a choice and for a time it can read", () => {
+    const built = inputFromValues(picked, {
+      market: "",
+      compare_with: "",
+      at: "8 o'clock",
+    });
+    expect(built).toEqual({
+      ok: false,
+      errors: { market: "Choose one.", at: "A time as HH:MM." },
+    });
+  });
+});
+
+const words = (type_name: string, values?: string[]) =>
+  typeWords(fieldFor({ name: "x", type_name, compared: true, values }));
+
+describe("typeWords", () => {
+  test("says each type in plain words", () => {
+    expect(words("bool")).toBe("yes or no");
+    expect(words("u32")).toBe("whole number, 0 or more");
+    expect(words("i64")).toBe("whole number");
+    expect(words("f64")).toBe("number");
+    expect(words("String")).toBe("text");
+    expect(words("chrono::NaiveDate")).toBe("date");
+    expect(words("NaiveTime")).toBe("time");
+    expect(words("DateTime<Utc>")).toBe("date and time");
+    expect(words("uuid::Uuid")).toBe("ID");
+    expect(words("Market", ["nse", "bse"])).toBe("one of 2");
+    expect(words("Option<NaiveDate>")).toBe("date, optional");
+    expect(words("Vec<String>")).toBe("JSON list");
+    expect(words("Lopsided")).toBe("JSON");
   });
 });

@@ -141,6 +141,8 @@ pub struct CallView {
 #[non_exhaustive]
 pub struct JobView {
     pub name: String,
+    /// The job function's doc comment, as written: lines joined with newlines.
+    pub description: Option<String>,
     pub pipeline: String,
     pub kind: JobKind,
     pub queue: String,
@@ -148,7 +150,9 @@ pub struct JobView {
     pub triggers: Vec<String>,
     /// Its policies that differ from the defaults, in words.
     pub policies: Vec<String>,
-    /// The input's shape: `type_name`, and `fields`, each with `name`, `type_name` and `compared`.
+    /// The input's shape: `type_name`, and `fields`, each with `name`, `type_name` and `compared`,
+    /// and when there are any, `values` (an enum's values to pick from) and `description` (the
+    /// field's doc comment).
     #[cfg_attr(feature = "typescript", ts(type = "Json"))]
     pub input: Value,
     /// The output's shape, as `input` describes it.
@@ -272,6 +276,10 @@ pub struct ScheduleView {
     pub times: String,
     pub next_occurrence: Option<DateTime<Utc>>,
     pub paused: Option<PauseView>,
+    /// The input the schedule gives an occurrence now, in its zone: what Run now would start the
+    /// job with. Null when it gives no input or its input function fails.
+    #[cfg_attr(feature = "typescript", ts(type = "Json | null"))]
+    pub input_now: Option<Value>,
 }
 
 /// Every occurrence of every schedule on one date.

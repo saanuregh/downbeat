@@ -137,3 +137,25 @@ async fn an_input_that_panics_is_refused() {
         "{refused}"
     );
 }
+
+#[tokio::test]
+async fn a_schedule_shows_the_input_run_now_would_take() {
+    let database = Database::fresh().await;
+    let (_app, client, _) = with_api_in(&database, "rules").await;
+
+    let before = Utc::now().date_naive();
+    let schedules = client.schedules().await.unwrap();
+    let after = Utc::now().date_naive();
+    let input_now = |name: &str| schedules.iter().find(|schedule| schedule.name == name).unwrap().input_now.clone();
+
+    let today = input_now("fails_on_its_day").expect("a dated schedule has an input now");
+    assert!([json!(before), json!(after)].contains(&today), "{today:?}");
+    assert_eq!(input_now("reads_bse"), Some(json!({ "market": "bse", "compare_with": null })));
+    assert_eq!(input_now("all_day_every"), None, "a schedule without an input");
+    assert_eq!(input_now("backfill_input_panics"), None, "an input function that panics");
+    assert_eq!(
+        input_now("takes_lopsided"),
+        Some(json!({ "inner": { "kept": "a", "written_only": "" } })),
+        "read as the job's input type reads it, as Run now reads it"
+    );
+}

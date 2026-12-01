@@ -234,6 +234,12 @@ fn turn_value(arguments: &Arguments, input_type: &Type) -> TokenStream {
     }
 }
 
+/// The function's doc comment, as an `Option<&'static str>` expression.
+fn description(function: &ItemFn) -> TokenStream {
+    crate::doc::doc_text(&function.attrs)
+        .map_or_else(|| quote!(::core::option::Option::None), |text| quote!(::core::option::Option::Some(#text)))
+}
+
 fn function_parts(
     function: &ItemFn,
     signature: &Signature,
@@ -242,6 +248,7 @@ fn function_parts(
     turn_value: &TokenStream,
 ) -> TokenStream {
     let handle = &function.sig.ident;
+    let description = description(function);
     let visibility = &function.vis;
     let dependency_names: Vec<_> =
         (0..signature.dependencies.len()).map(|index| format_ident!("__dependency_{index}")).collect();
@@ -284,6 +291,7 @@ fn function_parts(
 
             fn __spec() -> ::downbeat::__private::JobSpec {
                 ::downbeat::__private::JobSpec::function::<Self>(
+                    #description,
                     Self::__policy(),
                     vec![#(::downbeat::__private::Dependency::of::<#dependency_types>()),*],
                     #turn_value,
@@ -302,6 +310,7 @@ fn command_parts(
     turn_value: &TokenStream,
 ) -> TokenStream {
     let handle = &function.sig.ident;
+    let description = description(function);
     let visibility = &function.vis;
     let (decode, argument, parameter) = if signature.input.is_some() {
         (
@@ -326,7 +335,7 @@ fn command_parts(
             }
 
             fn __spec() -> ::downbeat::__private::JobSpec {
-                ::downbeat::__private::JobSpec::command::<Self>(Self::__policy(), #turn_value, Self::__program)
+                ::downbeat::__private::JobSpec::command::<Self>(#description, Self::__policy(), #turn_value, Self::__program)
             }
         }
     }

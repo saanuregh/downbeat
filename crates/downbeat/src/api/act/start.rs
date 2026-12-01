@@ -16,7 +16,6 @@ use uuid::Uuid;
 use crate::api::State;
 use crate::api::auth::Caller;
 use crate::api::error::Failure;
-use crate::guard;
 use crate::job::KeyedInput;
 use crate::job::Started;
 use crate::pipeline::NeedTest;
@@ -64,11 +63,7 @@ pub(crate) async fn start_schedule(
     let found = job(&state, schedule.job)?;
     let now = crate::store::database_now(&state.pool).await?;
     let occurrence = Occurrence::at_instant(now, schedule.zone);
-    let input = match &schedule.input {
-        Some(input) => guard::guarded(&format!("the input of schedule {name}"), || input(&occurrence))
-            .map_err(Failure::unprocessable)?,
-        None => Value::Null,
-    };
+    let input = schedule.input_for(&occurrence).map_err(Failure::unprocessable)?;
     let mut effects = vec![format!("Would take the input {input} from schedule {name}.")];
     if query.preview {
         if plan::schedule_paused(&state.pool, &name).await? {

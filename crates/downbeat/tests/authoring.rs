@@ -1,8 +1,10 @@
 //! A product's view of the API: jobs, commands and pipelines compile as the design writes them,
-//! and job functions can be tested directly.
+//! job functions can be tested directly, and the derive publishes what a form needs of each field.
 
 use downbeat::prelude::*;
+use downbeat::{FieldShape, Shape};
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JobData)]
 struct TradingDay(NaiveDate);
@@ -220,4 +222,147 @@ async fn a_test_sees_the_options_a_job_started_with() {
     assert_eq!(request.input, serde_json::json!("2026-11-21"));
     assert_eq!(request.not_before, Some(run.due_at() + chrono::TimeDelta::days(1)));
     assert!(request.without_children && !request.even_if_queued);
+}
+
+// ---- What the derive publishes about each field: values to pick from and descriptions.
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Venue {
+    Nse,
+    Bse,
+}
+
+/// Which exchange's files to read.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JobData)]
+struct Fetch {
+    /// The exchange whose files to read.
+    ///
+    /// Each one publishes at its own time.
+    exchange: Venue,
+    /// Leave empty for every segment.
+    segment: Option<Venue>,
+    day: NaiveDate,
+    #[serde(deserialize_with = "any_venue")]
+    read_by_hand: Venue,
+}
+
+fn any_venue<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Venue, D::Error> {
+    Venue::deserialize(deserializer)
+}
+
+/// A type with no serde code, which serde never reads in the structs below.
+#[derive(Debug, Clone, PartialEq, Default)]
+struct Stamp(u64);
+
+fn stamp<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Stamp, D::Error> {
+    u64::deserialize(deserializer).map(Stamp)
+}
+
+fn write_stamp<S: serde::Serializer>(stamp: &Stamp, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.serialize_u64(stamp.0)
+}
+
+/// Fields serde skips, reads with the product's functions after a list-form option, or a struct
+/// converted through another type: the derive must not ask their types for values.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JobData)]
+struct Unread {
+    #[serde(skip)]
+    skipped: Stamp,
+    #[serde(rename(deserialize = "read"), deserialize_with = "stamp", serialize_with = "write_stamp")]
+    read_by_hand: Stamp,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JobData)]
+#[serde(from = "RawStamped", into = "RawStamped")]
+struct Stamped {
+    stamp: Stamp,
+}
+
+#[derive(Serialize, Deserialize)]
+struct RawStamped {
+    stamp: u64,
+}
+
+impl From<RawStamped> for Stamped {
+    fn from(raw: RawStamped) -> Self {
+        Stamped { stamp: Stamp(raw.stamp) }
+    }
+}
+
+impl From<Stamped> for RawStamped {
+    fn from(stamped: Stamped) -> Self {
+        RawStamped { stamp: stamped.stamp.0 }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JobData)]
+#[serde(bound(deserialize = "T: serde::de::DeserializeOwned"))]
+struct Tagged<T: Serialize + serde::de::DeserializeOwned + Send + Sync + 'static> {
+    tag: T,
+    exchange: Venue,
+}
+
+fn field<'a>(shape: &'a Shape, name: &str) -> &'a FieldShape {
+    shape.fields.iter().find(|field| field.name == name).unwrap()
+}
+
+#[test]
+fn an_enum_field_lists_its_values() {
+    let shape = Fetch::shape();
+    assert_eq!(field(&shape, "exchange").values, ["nse", "bse"]);
+    assert_eq!(field(&shape, "segment").values, ["nse", "bse"]);
+    assert!(field(&shape, "day").values.is_empty());
+}
+
+#[test]
+fn a_field_serde_does_not_read_with_its_own_type_lists_none() {
+    assert!(Unread::shape().fields.iter().all(|field| field.values.is_empty()));
+    assert!(Stamped::shape().fields.iter().all(|field| field.values.is_empty()));
+}
+
+#[test]
+fn a_field_read_its_own_way_or_of_a_generic_type_lists_none() {
+    assert!(field(&Fetch::shape(), "read_by_hand").values.is_empty());
+    let tagged = Tagged::<Venue>::shape();
+    assert!(field(&tagged, "tag").values.is_empty());
+    assert_eq!(field(&tagged, "exchange").values, ["nse", "bse"]);
+}
+
+#[test]
+fn a_field_takes_its_doc_comment_as_its_description() {
+    let shape = Fetch::shape();
+    assert_eq!(
+        field(&shape, "exchange").description.as_deref(),
+        Some("The exchange whose files to read.\n\nEach one publishes at its own time.")
+    );
+    assert_eq!(field(&shape, "segment").description.as_deref(), Some("Leave empty for every segment."));
+    assert_eq!(field(&shape, "day").description, None);
+}
+
+#[test]
+fn the_schema_lists_the_values_and_descriptions() {
+    let schema = Fetch::shape().json_schema();
+    assert_eq!(
+        schema["properties"]["exchange"],
+        json!({
+            "type": "string",
+            "enum": ["nse", "bse"],
+            "description": "The exchange whose files to read.\n\nEach one publishes at its own time.",
+        })
+    );
+    assert_eq!(
+        schema["properties"]["segment"],
+        json!({
+            "anyOf": [{ "type": "string", "enum": ["nse", "bse"] }, { "type": "null" }],
+            "description": "Leave empty for every segment.",
+        })
+    );
+    assert_eq!(schema["properties"]["day"], json!({ "type": "string", "format": "date" }));
+}
+
+#[test]
+fn the_shape_leaves_out_empty_values_and_descriptions() {
+    let published = serde_json::to_value(Fetch::shape()).unwrap();
+    assert_eq!(published["fields"][2], json!({ "name": "day", "type_name": "NaiveDate", "compared": true }));
 }

@@ -114,12 +114,7 @@ async fn start_next_date(
         let (day_plan, _) = plan::plan_for(registry, schedule, &overrides, date).await?;
         // A date the day rule turns off is passed over; dated overrides do not apply to the past.
         if let Some(first) = schedule.occurrences_on(date, &day_plan).into_iter().next() {
-            let input = match &schedule.input {
-                Some(input) => {
-                    crate::guard::guarded(&format!("the input of schedule {}", schedule.name), || input(&first))?
-                }
-                None => serde_json::Value::Null,
-            };
+            let input = schedule.input_for(&first)?;
             let KeyedInput { input, hash: input_hash, turn_value } =
                 job.spec.input_ops.keyed(schedule.job, input, false)?;
             let policy = &job.spec.policy;

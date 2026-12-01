@@ -158,19 +158,27 @@ fn became(run: Option<&HistoryRow>, joined: Option<&(Uuid, DateTime<Utc>)>) -> O
     run.into_iter().chain(join).max_by_key(|summary| summary.at)
 }
 
+/// The database's now, then a schedule and its next due time, both null when no schedule has state.
+type NowAndNextDue = (DateTime<Utc>, Option<String>, Option<DateTime<Utc>>);
+
 pub(crate) async fn schedules(
     Extract(state): Extract<State>,
     Extension(caller): Extension<Caller>,
 ) -> Answer<Vec<ScheduleView>> {
     caller.require(Scope::Read)?;
     let names: Vec<&str> = state.registry.schedules.keys().map(String::as_str).collect();
+    // One row at least, so the database's now comes back with no schedule state too.
+    let rows: Vec<NowAndNextDue> = sqlx::query_as(
+        "SELECT now(), state.schedule, state.next_due_at
+           FROM (SELECT 1) AS one
+           LEFT JOIN downbeat.schedule_state AS state ON state.schedule = ANY($1)",
+    )
+    .bind(&names)
+    .fetch_all(&state.pool)
+    .await?;
+    let now = rows.first().map_or_else(Utc::now, |(now, _, _)| *now);
     let next: HashMap<String, Option<DateTime<Utc>>> =
-        sqlx::query_as("SELECT schedule, next_due_at FROM downbeat.schedule_state WHERE schedule = ANY($1)")
-            .bind(&names)
-            .fetch_all(&state.pool)
-            .await?
-            .into_iter()
-            .collect();
+        rows.into_iter().filter_map(|(_, schedule, next_due_at)| Some((schedule?, next_due_at))).collect();
     let mut pauses = views::active_pauses_of_kind(&state.pool, "schedule", names).await?;
     let views = state
         .registry
@@ -183,10 +191,20 @@ pub(crate) async fn schedules(
                 times: crate::describe::schedule(schedule),
                 next_occurrence: next.get(&schedule.name).copied().flatten(),
                 paused: pauses.remove(&schedule.name),
+                input_now: input_now(&state, schedule, now),
             })
         })
         .collect();
     Ok(Json(views))
+}
+
+/// The input Run now would start the schedule's job with, read as the job's input type reads it;
+/// `None` without one, and when the input function or the type fails, which Run now reports.
+fn input_now(state: &State, schedule: &CompiledSchedule, now: DateTime<Utc>) -> Option<serde_json::Value> {
+    let job = state.registry.job(schedule.job)?;
+    let input = schedule.input_for(&Occurrence::at_instant(now, schedule.zone)).ok()?;
+    let keyed = job.spec.input_ops.keyed(schedule.job, input, false).ok()?;
+    Some(keyed.input).filter(|input| !input.is_null())
 }
 
 #[derive(Debug, Deserialize)]

@@ -1157,3 +1157,45 @@ services' database user.
 - Rejected: a role flag and environment variable, which would need a second way for
   `InAppClient`; only `downbeat::migrate`, which leaves every product to write the same small
   program; starting anyway with a warning when the schema is behind.
+
+## 101. An enum field's values are read from its serde code
+
+The console's start form showed an enum field, such as a broker, as a free JSON box: the derive
+knew only the field's type name. The values now come from the type's own `Deserialize`.
+
+- `#[derive(JobData)]` asks each field's decoder, through a stand-in decoder, for variant 0, 1, …
+  with no data, and encodes each value it gets back. A variant counts only when it encodes as a
+  string that decodes again. So the list is exactly what serde writes and accepts: renames
+  followed; aliases, skipped variants and a `#[serde(other)]` catch-all left out. It works for an
+  enum from another crate, which a product cannot derive anything on, and through `Option` and
+  newtypes.
+- An enum with a variant that carries data, an untagged enum and an enum written as its number
+  have no values and keep the JSON box. So does a field serde skips or reads with the product's
+  own function (`skip`, `with`, `deserialize_with` and the like), every field of a struct serde
+  converts through another type (`from`, `try_from`, `into`), and a field whose type uses one of
+  the struct's generic parameters: their types need not have serde code to ask.
+- The values are published once, on the field's shape (`values`), and the JSON Schema says the
+  same (`enum`).
+- Rejected: strum's `VariantNames`, which must be derived on the enum itself and reads its own
+  attributes rather than serde's, so its names can differ from what the scheduler accepts; a list
+  written on the field, which goes stale; the values a job's schedules and runs used, which miss
+  values no schedule uses.
+
+## 102. Doc comments are a job's and a field's description
+
+A product already explains its jobs and inputs in `///` comments. `#[job]` and `#[command]`
+publish the function's comment as `JobView.description`, and `#[derive(JobData)]` publishes each
+field's as its `description` and in the JSON Schema. The text is as written, lines joined with
+newlines; the console shows paragraphs and `inline code`, and no other Markdown. The job screen
+shows the whole description, the start dialog its first three lines with the rest on request,
+each field its own under its label.
+
+## 103. A schedule's input now is part of the schedule
+
+`ScheduleView.input_now` is the input the schedule gives an occurrence at the database's now, in
+its zone: what Run now starts the job with. The start form offers it as "Same input as a
+schedule", so a job with one schedule per broker is started for one broker in a click. It is null
+when the schedule gives no input or its input function fails; Run now reports that failure. It is
+computed when the schedules are read, not stored. It belongs to the schedule, not to the job's
+view, because it is a fact about the schedule; the job screen already reads the schedules.
+

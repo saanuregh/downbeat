@@ -431,3 +431,36 @@ td.cell-reason > .inline-status {
   text-align: center;
   white-space: nowrap;
 }
+
+/* A job's description, from its doc comment. */
+.description {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.description p {
+  margin: 0;
+}
+
+.lede {
+  max-width: 72ch;
+}
+
+.dialog-lede {
+  display: grid;
+  justify-items: start;
+  gap: var(--space-1);
+}
+
+.dialog-lede .button {
+  padding-inline: 0;
+}
+
+/* The first three lines; the rest behind "Show all". */
+.description-clamped {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+  overflow: hidden;
+}

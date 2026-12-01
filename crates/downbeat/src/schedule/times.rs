@@ -40,6 +40,15 @@ pub(crate) enum DayPlan {
 }
 
 impl CompiledSchedule {
+    /// The input the schedule gives this occurrence: its input function's value, or null without
+    /// one. A failing or panicking function is an error that names the schedule.
+    pub(crate) fn input_for(&self, occurrence: &Occurrence) -> Result<serde_json::Value, String> {
+        match &self.input {
+            Some(input) => crate::guard::guarded(&format!("the input of schedule {}", self.name), || input(occurrence)),
+            None => Ok(serde_json::Value::Null),
+        }
+    }
+
     /// How long an occurrence stays worth running: `expire_after`, or one interval for `every`.
     pub(crate) fn expiry(&self) -> Option<Duration> {
         self.expire_after.or(match self.times {

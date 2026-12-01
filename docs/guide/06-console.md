@@ -217,6 +217,21 @@ confirmed. When the console connects to several schedulers, one is in view at a 
 | Audit | Who did what to jobs, from the scheduler's audit. The console's own events are in its log. |
 | Access | Your scope on each scheduler. Grants are changed in the configuration file. |
 
+### Starting a job by hand
+
+The Job screen's **Start…** opens a form built from the job's input type, filled in from its last
+run:
+
+- Each field says its type in plain words (the Rust type is its tooltip) and shows its doc
+  comment. An enum field is a select.
+- An empty field shows no mistake until it has been changed, and a value that cannot be read shows
+  one at once; the footer names the fields to fill in or correct.
+- **Same input as a schedule** fills the input a schedule would give if it ran now, and a linked
+  job can take a parent's latest output.
+- Each start option says what it does. The timeout is typed as `90s`, `10m` or `1h30m`.
+- **What this sends** shows the request, and the same start as a `downbeat call` command to copy
+  into a script.
+
 ## Versions
 
 The console and a scheduler are released separately, so the control API is versioned. A console

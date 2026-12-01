@@ -122,7 +122,7 @@ pub mod __private {
     pub use crate::dependencies::{Dependencies, Dependency};
     pub use crate::job::{FunctionBody, JobSpec, Registered};
     pub use crate::job::{
-        ProgramFn, TurnValueFn, decode_input, decode_value, encode_output, field_text, without_fields,
+        ProgramFn, TurnValueFn, choices, decode_input, decode_value, encode_output, field_text, without_fields,
     };
     pub use downbeat_api::JobName;
     pub use futures::future::BoxFuture;

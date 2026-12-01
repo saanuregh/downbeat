@@ -6,6 +6,7 @@
 //! erased, so it can store inputs and outputs as JSON and call the function by name in a child
 //! process.
 
+mod choices;
 mod data;
 mod outcome;
 mod policy;
@@ -18,6 +19,7 @@ use std::sync::Arc;
 use futures::future::BoxFuture;
 use serde_json::Value;
 
+pub use choices::choices;
 pub use data::{FieldShape, JobData, Shape, without_fields};
 pub(crate) use data::{decode_strict, identity_hash};
 pub use downbeat_api::types::Started;
@@ -68,6 +70,8 @@ pub trait Job: Copy + Send + Sync + 'static {
 /// What the engine keeps about a job.
 pub struct JobSpec {
     pub(crate) name: &'static str,
+    /// The job function's doc comment.
+    pub(crate) description: Option<&'static str>,
     pub(crate) policy: Policy,
     pub(crate) input: Shape,
     pub(crate) output: Shape,
@@ -145,24 +149,37 @@ impl JobSpec {
     /// A job done by a Rust function. Used by `#[job]`.
     #[doc(hidden)]
     pub fn function<J: Job>(
+        description: Option<&'static str>,
         policy: Policy,
         dependencies: Vec<Dependency>,
         turn_value: Option<TurnValueFn>,
         body: FunctionBody,
     ) -> Self {
-        Self::new::<J>(policy, dependencies, turn_value, Body::Function(body))
+        Self::new::<J>(description, policy, dependencies, turn_value, Body::Function(body))
     }
 
     /// A job done by a program. Used by `#[command]`.
     #[doc(hidden)]
-    pub fn command<J: Job>(policy: Policy, turn_value: Option<TurnValueFn>, program: ProgramFn) -> Self {
+    pub fn command<J: Job>(
+        description: Option<&'static str>,
+        policy: Policy,
+        turn_value: Option<TurnValueFn>,
+        program: ProgramFn,
+    ) -> Self {
         let output = |value: Value| normalize::<J::Output>(value, false);
-        Self::new::<J>(policy, Vec::new(), turn_value, Body::Command { program, output })
+        Self::new::<J>(description, policy, Vec::new(), turn_value, Body::Command { program, output })
     }
 
-    fn new<J: Job>(policy: Policy, dependencies: Vec<Dependency>, turn_value: Option<TurnValueFn>, body: Body) -> Self {
+    fn new<J: Job>(
+        description: Option<&'static str>,
+        policy: Policy,
+        dependencies: Vec<Dependency>,
+        turn_value: Option<TurnValueFn>,
+        body: Body,
+    ) -> Self {
         JobSpec {
             name: J::NAME,
+            description,
             policy,
             input: J::Input::shape(),
             output: J::Output::shape(),

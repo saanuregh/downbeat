@@ -35,12 +35,19 @@ pub struct Shape {
 }
 
 /// One field of a struct's [`Shape`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, serde::Deserialize)]
 pub struct FieldShape {
     pub name: String,
     pub type_name: String,
     /// False for a field marked `#[job_data(not_compared)]`.
     pub compared: bool,
+    /// The values a person can pick, when the field is an enum of unit variants (or an `Option`
+    /// of one): the names serde writes, in order. Empty otherwise.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub values: Vec<String>,
+    /// The field's doc comment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
 }
 
 impl Shape {
@@ -57,7 +64,7 @@ impl Shape {
             schema_of(&self.type_name)
         } else {
             let properties: serde_json::Map<String, Value> =
-                self.fields.iter().map(|field| (field.name.clone(), schema_of(&field.type_name))).collect();
+                self.fields.iter().map(|field| (field.name.clone(), field.json_schema())).collect();
             let required: Vec<&str> = self
                 .fields
                 .iter()
@@ -68,6 +75,28 @@ impl Shape {
         };
         if let Value::Object(map) = &mut schema {
             map.insert("title".to_owned(), Value::String(self.type_name.clone()));
+        }
+        schema
+    }
+}
+
+impl FieldShape {
+    /// The field's JSON Schema: its type's, narrowed to its values, with its description.
+    fn json_schema(&self) -> Value {
+        let mut schema = if self.values.is_empty() {
+            schema_of(&self.type_name)
+        } else {
+            let picked = serde_json::json!({ "type": "string", "enum": self.values });
+            let written = self.type_name.replace(' ', "");
+            let outer = written.split('<').next().unwrap_or_default();
+            if outer.rsplit("::").next() == Some("Option") {
+                serde_json::json!({ "anyOf": [picked, { "type": "null" }] })
+            } else {
+                picked
+            }
+        };
+        if let (Some(description), Value::Object(map)) = (&self.description, &mut schema) {
+            map.insert("description".to_owned(), Value::String(description.clone()));
         }
         schema
     }
@@ -274,9 +303,24 @@ mod tests {
         let shape = Shape {
             type_name: "Report".into(),
             fields: vec![
-                FieldShape { name: "day".into(), type_name: "NaiveDate".into(), compared: true },
-                FieldShape { name: "note".into(), type_name: "Option<String>".into(), compared: false },
-                FieldShape { name: "ids".into(), type_name: "Vec<u32>".into(), compared: true },
+                FieldShape {
+                    name: "day".into(),
+                    type_name: "NaiveDate".into(),
+                    compared: true,
+                    ..FieldShape::default()
+                },
+                FieldShape {
+                    name: "note".into(),
+                    type_name: "Option<String>".into(),
+                    compared: false,
+                    ..FieldShape::default()
+                },
+                FieldShape {
+                    name: "ids".into(),
+                    type_name: "Vec<u32>".into(),
+                    compared: true,
+                    ..FieldShape::default()
+                },
             ],
         };
         assert_eq!(

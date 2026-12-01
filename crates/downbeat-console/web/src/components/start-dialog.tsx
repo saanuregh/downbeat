@@ -1,6 +1,8 @@
 // Starting a job by hand: a form built from the job's input shape, prefilled from its last run,
-// with the start options the person's scope allows. Running a schedule now offers the same options;
-// the schedule supplies the input.
+// with the start options the person's scope allows. Each field says its type in plain words and
+// its doc comment; an enum field is a select; the input of a schedule or of a parent's latest
+// output fills the form in one click. Running a schedule now offers the same options; the
+// schedule supplies the input.
 import { useEffect, useId, useMemo, useState } from "react";
 import { schedulerPath } from "../api";
 import { useLoad } from "../load";
@@ -11,6 +13,7 @@ import {
   formFields,
   inputFromJsonText,
   inputFromValues,
+  typeWords,
   valuesFromInput,
   type FormField,
 } from "../shape-form";
@@ -20,9 +23,12 @@ import type {
   Page,
   PipelineView,
   RunView,
+  ScheduleView,
   StartResponse,
 } from "../types";
 import { ActionDialog } from "./action";
+import { Description } from "./description";
+import { SentAs, useStartOptions } from "./start-options";
 
 export function StartButton({ job }: { job: JobView }) {
   const [open, setOpen] = useState(false);
@@ -49,9 +55,16 @@ function StartDialog({ job, onClose }: { job: JobView; onClose: () => void }) {
   );
   const [jsonText, setJsonText] = useState("");
   const [touched, setTouched] = useState(false);
+  // Fields the person changed: only their mistakes are shown in red.
+  const [changed, setChanged] = useState<ReadonlySet<string>>(new Set());
+  const [filledFrom, setFilledFrom] = useState<string | null>(null);
   const options = useStartOptions(job.supports_dry_run);
   const jsonId = useId();
 
+  // Read when the dialog opens, so a schedule's input is today's.
+  const schedules = useLoad<ScheduleView[]>(
+    schedulerPath(scheduler.name, "/schedules"),
+  );
   const lastRun = useLoad<RunView>(
     job.last_run
       ? schedulerPath(
@@ -61,13 +74,15 @@ function StartDialog({ job, onClose }: { job: JobView; onClose: () => void }) {
       : null,
   );
 
-  function fill(input: Json | null) {
+  function fill(input: Json | null, from: string) {
     if (fields.length > 0) setValues(valuesFromInput(fields, input));
     else setJsonText(input === null ? "" : JSON.stringify(input, null, 2));
+    setChanged(new Set());
+    setFilledFrom(from);
   }
 
   useEffect(() => {
-    if (!touched && lastRun.data) fill(lastRun.data.input);
+    if (!touched && lastRun.data) fill(lastRun.data.input, "the last run");
     // Prefill once, when the last run arrives, and never over the person's own typing.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [lastRun.data]);
@@ -76,11 +91,35 @@ function StartDialog({ job, onClose }: { job: JobView; onClose: () => void }) {
     fields.length > 0
       ? inputFromValues(fields, values)
       : inputFromJsonText(jsonText);
+  const errors = built.ok ? {} : built.errors;
+  const isEmpty = (field: FormField) =>
+    (values[field.name] ?? "").trim() === "";
+  // An empty field the person has not reached yet is not a mistake; a value that cannot be read
+  // is, whoever filled it in.
+  const shownError = (field: FormField) =>
+    changed.has(field.name) || !isEmpty(field) ? errors[field.name] : undefined;
+  const unready = fields.filter((field) => errors[field.name] !== undefined);
+  const toFill = unready.filter(isEmpty).map((field) => field.name);
+  const toCorrect = unready
+    .filter((field) => !isEmpty(field))
+    .map((field) => field.name);
   const invalid = !built.ok
-    ? "Some fields need a value they can be read as (see above)."
+    ? fields.length > 0
+      ? [
+          toFill.length > 0 ? `Fill in ${toFill.join(", ")}` : null,
+          toCorrect.length > 0
+            ? `${toFill.length > 0 ? "correct" : "Correct"} ${toCorrect.join(", ")}`
+            : null,
+        ]
+          .filter((part) => part !== null)
+          .join(" and ") + " to start."
+      : "The input is not valid JSON."
     : options.invalid;
   const body = { input: built.ok ? built.input : null, ...options.body };
-  const errors = built.ok ? {} : built.errors;
+  // A scheduler older than `input_now` leaves it out.
+  const withInput = (schedules.data ?? []).filter(
+    (schedule) => schedule.job === job.name && schedule.input_now != null,
+  );
 
   return (
     <ActionDialog
@@ -97,12 +136,44 @@ function StartDialog({ job, onClose }: { job: JobView; onClose: () => void }) {
       onClose={onClose}
       onDone={(result) => openStartedRun(scheduler.name, result)}
     >
+      {job.description && (
+        <Description text={job.description} clamp className="dialog-lede" />
+      )}
       <fieldset>
-        <legend>Input ({shape?.type_name ?? "JSON"})</legend>
+        <legend>Input</legend>
+        {withInput.length > 0 && (
+          <div className="fill-from">
+            <span className="muted">Same input as a schedule:</span>
+            {withInput.map((schedule) => (
+              <button
+                key={schedule.name}
+                type="button"
+                className={
+                  filledFrom === `schedule ${schedule.name}`
+                    ? "button button-small button-chosen"
+                    : "button button-small"
+                }
+                onClick={() => {
+                  setTouched(true);
+                  fill(schedule.input_now, `schedule ${schedule.name}`);
+                }}
+              >
+                {schedule.name}
+              </button>
+            ))}
+          </div>
+        )}
+        <ParentOutputs
+          job={job}
+          onUse={(output, parent) => {
+            setTouched(true);
+            fill(output, `the latest output of ${parent}`);
+          }}
+        />
         <p className="muted">
-          {lastRun.data
-            ? "Filled in from the last run."
-            : job.last_run
+          {filledFrom
+            ? `Filled in from ${filledFrom}.`
+            : job.last_run && !lastRun.data
               ? "Loading the last run's input…"
               : ""}
         </p>
@@ -112,9 +183,10 @@ function StartDialog({ job, onClose }: { job: JobView; onClose: () => void }) {
               key={field.name}
               field={field}
               value={values[field.name] ?? ""}
-              error={errors[field.name]}
+              error={shownError(field)}
               onChange={(value) => {
                 setTouched(true);
+                setChanged((current) => new Set(current).add(field.name));
                 setValues((current) => ({ ...current, [field.name]: value }));
               }}
             />
@@ -130,21 +202,23 @@ function StartDialog({ job, onClose }: { job: JobView; onClose: () => void }) {
               value={jsonText}
               onChange={(event) => {
                 setTouched(true);
+                setChanged(new Set(["input"]));
                 setJsonText(event.target.value);
               }}
             />
-            {errors.input && <p className="field-error">{errors.input}</p>}
+            {changed.has("input") && errors.input && (
+              <p className="field-error">{errors.input}</p>
+            )}
           </>
         )}
-        <ParentOutputs
-          job={job}
-          onUse={(output) => {
-            setTouched(true);
-            fill(output);
-          }}
-        />
       </fieldset>
       {options.fields}
+      {invalid === null && (
+        <SentAs
+          path={`/v1/jobs/${encodeURIComponent(job.name)}/runs`}
+          body={body}
+        />
+      )}
     </ActionDialog>
   );
 }
@@ -202,6 +276,12 @@ function RunNowDialog(props: {
         hold it back.
       </p>
       {options.fields}
+      {options.invalid === null && (
+        <SentAs
+          path={`/v1/schedules/${encodeURIComponent(props.schedule)}/runs`}
+          body={options.body}
+        />
+      )}
     </ActionDialog>
   );
 }
@@ -212,100 +292,6 @@ function openStartedRun(schedulerName: string, result: unknown) {
     navigate(`/s/${encodeURIComponent(schedulerName)}/runs/${started.run_id}`);
 }
 
-/** The start options the person's scope allows, as form fields and as the request's fields. */
-function useStartOptions(supportsDryRun: boolean) {
-  const { can } = useScheduler();
-  const administer = can("administer");
-  const [priority, setPriority] = useState("");
-  const [dryRun, setDryRun] = useState(false);
-  const [withoutChildren, setWithoutChildren] = useState(false);
-  const [evenIfQueued, setEvenIfQueued] = useState(false);
-  const [ignoreConditions, setIgnoreConditions] = useState(false);
-  const [timeout, setTimeoutText] = useState("");
-  const ids = { priority: useId(), timeout: useId() };
-
-  const priorityValue = priority.trim() === "" ? null : Number(priority);
-  const timeoutValue = timeout.trim() === "" ? null : Number(timeout);
-  const invalid =
-    priorityValue !== null && !Number.isInteger(priorityValue)
-      ? "Priority is a whole number."
-      : timeoutValue !== null &&
-          !(Number.isInteger(timeoutValue) && timeoutValue >= 0)
-        ? "The timeout is a whole number of seconds."
-        : null;
-  const body = {
-    priority: priorityValue,
-    dry_run: dryRun,
-    without_children: withoutChildren,
-    even_if_queued: evenIfQueued,
-    ...(administer
-      ? { ignore_conditions: ignoreConditions, timeout_seconds: timeoutValue }
-      : {}),
-  };
-  const fields = (
-    <fieldset>
-      <legend>Options</legend>
-      <label htmlFor={ids.priority}>
-        Priority (optional; higher runs sooner)
-      </label>
-      <input
-        id={ids.priority}
-        inputMode="numeric"
-        value={priority}
-        onChange={(event) => setPriority(event.target.value)}
-      />
-      {supportsDryRun && (
-        <label className="check">
-          <input
-            type="checkbox"
-            checked={dryRun}
-            onChange={(event) => setDryRun(event.target.checked)}
-          />
-          Dry run
-        </label>
-      )}
-      <label className="check">
-        <input
-          type="checkbox"
-          checked={withoutChildren}
-          onChange={(event) => setWithoutChildren(event.target.checked)}
-        />
-        Without children (nothing linked after it starts)
-      </label>
-      <label className="check">
-        <input
-          type="checkbox"
-          checked={evenIfQueued}
-          onChange={(event) => setEvenIfQueued(event.target.checked)}
-        />
-        Even if the same work is already queued
-      </label>
-      {administer && (
-        <>
-          <label className="check">
-            <input
-              type="checkbox"
-              checked={ignoreConditions}
-              onChange={(event) => setIgnoreConditions(event.target.checked)}
-            />
-            Ignore conditions
-          </label>
-          <label htmlFor={ids.timeout}>
-            Timeout for this run, in seconds (optional; 0 for none)
-          </label>
-          <input
-            id={ids.timeout}
-            inputMode="numeric"
-            value={timeout}
-            onChange={(event) => setTimeoutText(event.target.value)}
-          />
-        </>
-      )}
-    </fieldset>
-  );
-  return { body, invalid, dryRun, fields };
-}
-
 function InputField(props: {
   field: FormField;
   value: string;
@@ -314,60 +300,115 @@ function InputField(props: {
 }) {
   const { field } = props;
   const id = useId();
+  const hintId = useId();
   const label = (
     <>
-      {field.name} <span className="muted">{field.typeName}</span>
+      {field.name}{" "}
+      <span className="muted" title={field.typeName}>
+        {typeWords(field)}
+      </span>
     </>
   );
+  const hint = field.description && (
+    <Description text={field.description} className="hint" />
+  );
+  const describedBy = field.description ? hintId : undefined;
   if (field.kind === "boolean") {
     return (
-      <label className="check">
-        <input
-          type="checkbox"
-          checked={props.value === "true"}
-          onChange={(event) =>
-            props.onChange(event.target.checked ? "true" : "false")
-          }
-        />
-        {label}
-      </label>
+      <div className="check-field">
+        <label className="check">
+          <input
+            type="checkbox"
+            checked={props.value === "true"}
+            aria-describedby={describedBy}
+            onChange={(event) =>
+              props.onChange(event.target.checked ? "true" : "false")
+            }
+          />
+          {label}
+        </label>
+        {hint && (
+          <div id={hintId} className="hint-check">
+            {hint}
+          </div>
+        )}
+      </div>
     );
   }
-  const type = field.kind === "date" ? "date" : "text";
+  const common = {
+    id,
+    value: props.value,
+    "aria-invalid": props.error !== undefined,
+    "aria-describedby": describedBy,
+  };
+  let editor;
+  if (field.kind === "choice") {
+    const unknown = props.value !== "" && !field.values.includes(props.value);
+    editor = (
+      <select
+        {...common}
+        onChange={(event) => props.onChange(event.target.value)}
+      >
+        {field.optional ? (
+          <option value="">(none)</option>
+        ) : (
+          <option value="" disabled>
+            Choose…
+          </option>
+        )}
+        {field.values.map((value) => (
+          <option key={value} value={value}>
+            {value}
+          </option>
+        ))}
+        {unknown && (
+          <option value={props.value}>{props.value} (no longer a value)</option>
+        )}
+      </select>
+    );
+  } else if (field.kind === "json") {
+    editor = (
+      <textarea
+        {...common}
+        className="code-input"
+        rows={3}
+        spellCheck={false}
+        placeholder={field.typeName.includes("Vec<") ? "[ … ]" : undefined}
+        onChange={(event) => props.onChange(event.target.value)}
+      />
+    );
+  } else {
+    editor = (
+      <input
+        {...common}
+        type={
+          field.kind === "date"
+            ? "date"
+            : field.kind === "time"
+              ? "time"
+              : "text"
+        }
+        inputMode={
+          field.kind === "integer" || field.kind === "number"
+            ? "decimal"
+            : undefined
+        }
+        placeholder={
+          field.kind === "datetime"
+            ? "2026-11-20T08:00:00Z"
+            : field.optional
+              ? "(none)"
+              : undefined
+        }
+        onChange={(event) => props.onChange(event.target.value)}
+      />
+    );
+  }
   return (
     <div className="field">
       <label htmlFor={id}>{label}</label>
-      {field.kind === "json" ? (
-        <textarea
-          id={id}
-          className="code-input"
-          rows={3}
-          spellCheck={false}
-          value={props.value}
-          aria-invalid={props.error !== undefined}
-          onChange={(event) => props.onChange(event.target.value)}
-        />
-      ) : (
-        <input
-          id={id}
-          type={type}
-          inputMode={
-            field.kind === "integer" || field.kind === "number"
-              ? "decimal"
-              : undefined
-          }
-          placeholder={
-            field.kind === "datetime"
-              ? "2026-11-20T08:00:00Z"
-              : field.optional
-                ? "(none)"
-                : undefined
-          }
-          value={props.value}
-          aria-invalid={props.error !== undefined}
-          onChange={(event) => props.onChange(event.target.value)}
-        />
-      )}
+      {editor}
+      {hint && <div id={hintId}>{hint}</div>}
       {props.error && <p className="field-error">{props.error}</p>}
     </div>
   );
@@ -379,7 +420,7 @@ function ParentOutputs({
   onUse,
 }: {
   job: JobView;
-  onUse: (output: Json | null) => void;
+  onUse: (output: Json | null, parent: string) => void;
 }) {
   const { scheduler } = useScheduler();
   const pipeline = useLoad<PipelineView>(
@@ -392,7 +433,7 @@ function ParentOutputs({
     pipeline.data?.jobs.find((node) => node.job === job.name)?.parents ?? [];
   if (parents.length === 0) return null;
   return (
-    <div className="parent-outputs">
+    <div className="fill-from">
       {parents.map((parent) => (
         <ParentOutput key={parent} parent={parent} onUse={onUse} />
       ))}
@@ -405,7 +446,7 @@ function ParentOutput({
   onUse,
 }: {
   parent: string;
-  onUse: (output: Json | null) => void;
+  onUse: (output: Json | null, parent: string) => void;
 }) {
   const { scheduler } = useScheduler();
   const runs = useLoad<Page<RunView>>(
@@ -421,7 +462,7 @@ function ParentOutput({
     <button
       type="button"
       className="button button-small"
-      onClick={() => onUse(latest.output)}
+      onClick={() => onUse(latest.output, parent)}
     >
       Use the latest output of {parent}
     </button>

@@ -74,6 +74,7 @@ mod screens;
 mod sign_in;
 mod sign_in_dex;
 mod sign_in_refusals;
+mod start_form;
 mod start_options;
 mod stopping;
 mod timeouts;
