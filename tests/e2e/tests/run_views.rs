@@ -286,6 +286,13 @@ async fn a_list_says_why_each_unfinished_run_waits_and_agrees_with_the_single_ru
 async fn the_jobs_and_queues_lists_show_each_ones_history_schedules_and_queued_runs() {
     let database = Database::fresh().await;
     sqlx::raw_sql(SEED).execute(&database.pool).await.unwrap();
+    // `report` fires in every environment; paused, it adds no run between the reads below.
+    sqlx::query(
+        "INSERT INTO downbeat.pause (kind, name, paused_by, note) VALUES ('schedule', 'report', 'test', 'held')",
+    )
+    .execute(&database.pool)
+    .await
+    .unwrap();
     // `expected_often` has waited since a failure an hour ago, so it is overdue.
     sqlx::query(
         "INSERT INTO downbeat.run_history (run_id, job_name, queue, priority, due_at, started_by, chain_id, created_at,

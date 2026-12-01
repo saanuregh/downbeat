@@ -107,17 +107,19 @@ async fn an_input_or_an_unknown_schedule_is_refused() {
 async fn the_preview_shows_the_input_and_a_day_off() {
     let database = Database::fresh().await;
     let (_app, client, _) = with_api_in(&database, "rules").await;
+    // Tomorrow too, in case midnight passes before the preview reads the date.
     let today = Utc::now().date_naive();
-    let off = OverrideRequest::new(["fails_on_its_day"], today, OverrideChange::Off, "a holiday");
-    client.add_override(&off).await.unwrap();
+    let tomorrow = today.succ_opt().unwrap();
+    for date in [today, tomorrow] {
+        let off = OverrideRequest::new(["fails_on_its_day"], date, OverrideChange::Off, "a holiday");
+        client.add_override(&off).await.unwrap();
+    }
 
     let preview = client.start_schedule("fails_on_its_day").preview().await.unwrap();
 
     let effects = preview.effects.join("\n");
-    assert!(
-        effects.contains(&format!("Would take the input \"{today}\" from schedule fails_on_its_day.")),
-        "{effects}"
-    );
+    let input = |date| format!("Would take the input \"{date}\" from schedule fails_on_its_day.");
+    assert!(effects.contains(&input(today)) || effects.contains(&input(tomorrow)), "{effects}");
     assert!(effects.contains("Today is off for this schedule: a holiday"), "{effects}");
     let runs = client.runs(&RunsQuery::default().job("fails_on_its_day")).await.unwrap();
     assert!(runs.items.is_empty(), "a preview starts nothing");
