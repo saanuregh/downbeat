@@ -120,6 +120,16 @@ fn an_interval_under_one_second_is_reported() {
     assert_reported(&problems, "plain: the shortest interval is one second");
 }
 
+fn in_no_environment(pipeline: &mut Pipeline) {
+    pipeline.job(plain).schedule(daily_at(["07:00"]).in_environments([]));
+}
+
+#[test]
+fn an_empty_environment_list_is_reported() {
+    let problems = problems_of(&[("p", in_no_environment)]);
+    assert_reported(&problems, "plain: its environment list is empty, so it never fires");
+}
+
 fn weekly_interval(pipeline: &mut Pipeline) {
     pipeline.job(plain).schedule(every(7.days()));
 }

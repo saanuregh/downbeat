@@ -287,9 +287,10 @@ environment, prints every pipeline, and fails, naming the job and the fix, on:
   no first job;
 - `.if_changed()` on a job with no input, `done_for` on a needed job with no input, a job that
   needs itself;
-- a missing or unknown zone, an environment the definition does not list, a time that does not
-  parse, an interval under one second or over one day, a day of the month outside 1 to 31, a
-  second schedule with no name, `daily_at` with no times, `.between` on `daily_at`;
+- a missing or unknown zone, an environment the definition does not list, an empty environment
+  list, a time that does not parse, an interval under one second or over one day, a day of the
+  month outside 1 to 31, a second schedule with no name, `daily_at` with no times, `.between` on
+  `daily_at`;
 - settings whose shutdown steps do not fit in `stop_within`, or a lease (for all queues or one)
   shorter than two heartbeats.
 

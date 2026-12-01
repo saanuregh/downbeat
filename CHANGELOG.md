@@ -131,6 +131,7 @@ major version ([decision 72](docs/decisions.md#72-the-public-api-can-grow-after-
   ([decision 93](docs/decisions.md#93-every-is-at-most-one-day)).
 - `check`, the schedule snapshot and the API's schedule text name the environments a schedule is
   limited to, as in `daily at 06:03, in production`.
+- `check` and every role refuse `.in_environments([])`, a schedule that would never fire.
 - Every schedule registers in one statement, and one firing pass fires batch after batch of 50
   until none is due: 10,000 schedules register in under 100 ms and all fire within one poll
   ([decision 92](docs/decisions.md#92-limits-found-at-scale-schedules-spare-children-and-connections)).

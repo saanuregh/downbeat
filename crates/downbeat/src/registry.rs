@@ -222,6 +222,12 @@ fn register(
             problems.add(job_name, "a job's second schedule needs a name: add .named(\"…\")");
         }
         if let Some(environments) = &schedule.environments {
+            if environments.is_empty() {
+                problems.add(
+                    &name,
+                    "its environment list is empty, so it never fires: name environments or remove the schedule",
+                );
+            }
             for unknown in environments.iter().filter(|e| !definition.environments.contains(e)) {
                 problems.add(&name, format!("environment '{unknown}' is not one the definition lists"));
             }
