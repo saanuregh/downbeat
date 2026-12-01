@@ -4,12 +4,13 @@ import {
   Empty,
   ErrorNote,
   Loading,
+  MutedNote,
   PageHeader,
   Section,
   StatusBadge,
   Time,
 } from "../components/ui";
-import { humanize } from "../format";
+import { humanize, reasonsCoverage } from "../format";
 import { useLoad } from "../load";
 import { Link } from "../router";
 import { useScheduler } from "../session";
@@ -156,6 +157,16 @@ export function OverviewScreen() {
                   ))}
               </ul>
             )}
+            <MutedNote
+              text={reasonsCoverage(
+                (queues.data ?? []).reduce(
+                  (total, queue) => total + queue.queued,
+                  0,
+                ),
+                queuedBecause.values(),
+                "several",
+              )}
+            />
           </Section>
           <Section title="Slow">
             {slow.length === 0 ? (

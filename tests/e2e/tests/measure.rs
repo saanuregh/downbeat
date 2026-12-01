@@ -111,24 +111,117 @@ async fn a_page_of_a_hundred_queued_runs() {
     let _ = sqlx::query("CREATE EXTENSION IF NOT EXISTS pg_stat_statements").execute(&database.pool).await;
     seed_queued(&database, "noop", 100).await;
     let (_app, client) = without_worker(&database).await;
-    let mut samples = Vec::new();
-    // The scheduler runs statements of its own meanwhile, so the fewest seen is the page's cost.
-    let mut fewest: Option<i64> = None;
-    for _ in 0..50 {
-        let before = statements(&database).await;
-        let started = Instant::now();
+    measure_calls(&database, "GET /runs, a page of 100 queued runs", 50, async || {
         let page = client.runs(&downbeat_client::types::RunsQuery::new().limit(100)).await.unwrap();
-        samples.push(started.elapsed());
         assert_eq!(page.items.len(), 100);
-        if let (Some(before), Some(after)) = (before, statements(&database).await) {
+    })
+    .await;
+}
+
+/// The test product with `count` schedules every minute, every tenth paused, once the scheduler has
+/// fired them all at start and is quiet.
+async fn with_measured_schedules(count: usize) -> (Database, App, downbeat_client::Client) {
+    let database = Database::fresh().await;
+    let _ = sqlx::query("CREATE EXTENSION IF NOT EXISTS pg_stat_statements").execute(&database.pool).await;
+    let schedules = count.to_string();
+    let (app, client) =
+        support::without_worker_in(&database, "measured", &[("E2E_MEASURED_SCHEDULES", &schedules)]).await;
+    // Written directly: a request per pause would meet the rate limit.
+    sqlx::query(
+        "INSERT INTO downbeat.pause (kind, name, paused_by, note)
+         SELECT 'schedule', 'every_minute_' || n, 'measure', 'measured' FROM generate_series(0, $1 - 1, 10) AS n",
+    )
+    .bind(i32::try_from(count).unwrap())
+    .execute(&database.pool)
+    .await
+    .unwrap();
+    let fired = format!(
+        "SELECT count(*) >= {count} FROM downbeat.schedule_state WHERE schedule LIKE 'every_minute_%' AND next_due_at > now()"
+    );
+    eventually(&database.pool, &fired, support::SOON).await;
+    (database, app, client)
+}
+
+/// Times `samples` calls and prints them, with the statements of the cheapest call.
+async fn measure_calls(database: &Database, name: &str, samples: usize, mut call: impl AsyncFnMut()) {
+    let mut times = Vec::new();
+    // The scheduler runs statements of its own meanwhile, so the fewest seen is the call's cost.
+    let mut fewest: Option<i64> = None;
+    for _ in 0..samples {
+        let before = statements(database).await;
+        let started = Instant::now();
+        call().await;
+        times.push(started.elapsed());
+        if let (Some(before), Some(after)) = (before, statements(database).await) {
             // Less the statement that read the count before.
             let spent = after - before - 1;
             fewest = Some(fewest.map_or(spent, |fewest| fewest.min(spent)));
         }
     }
-    summary("GET /runs, a page of 100 queued runs", samples);
+    summary(name, times);
     match fewest {
-        Some(count) => println!("statements for that page: {count}"),
-        None => println!("statements for that page: not counted; the cluster does not load pg_stat_statements"),
+        Some(count) => println!("statements for that call: {count}"),
+        None => println!("statements for that call: not counted; the cluster does not load pg_stat_statements"),
     }
+}
+
+#[tokio::test]
+#[ignore = "a measurement, not a test: run it on purpose"]
+async fn the_schedules_list() {
+    for count in [100, 1000] {
+        let (database, _app, client) = with_measured_schedules(count).await;
+        measure_calls(&database, &format!("GET /schedules, {count} schedules"), 50, async || {
+            let list = client.schedules().await.unwrap();
+            assert_eq!(list.iter().filter(|schedule| schedule.name.starts_with("every_minute_")).count(), count);
+            assert_eq!(list.iter().filter(|schedule| schedule.paused.is_some()).count(), count / 10);
+        })
+        .await;
+    }
+}
+
+#[tokio::test]
+#[ignore = "a measurement, not a test: run it on purpose"]
+async fn the_calendar() {
+    for count in [10, 100] {
+        let (database, _app, client) = with_measured_schedules(count).await;
+        let today = chrono::Utc::now().date_naive();
+        let name = format!("GET /calendar, {count} schedules every minute");
+        measure_calls(&database, &name, 10, async || {
+            let day = client.calendar(today).await.unwrap();
+            assert!(day.entries.len() >= count * 1440, "{}", day.entries.len());
+        })
+        .await;
+    }
+}
+
+#[tokio::test]
+#[ignore = "a measurement, not a test: run it on purpose"]
+async fn the_jobs_and_queues_lists() {
+    let database = Database::fresh().await;
+    let _ = sqlx::query("CREATE EXTENSION IF NOT EXISTS pg_stat_statements").execute(&database.pool).await;
+    let (_app, client) = without_worker(&database).await;
+    let jobs = client.jobs().await.unwrap().len();
+    let queues = client.queues().await.unwrap().len();
+    measure_calls(&database, &format!("GET /jobs, {jobs} jobs"), 20, async || {
+        client.jobs().await.unwrap();
+    })
+    .await;
+    measure_calls(&database, &format!("GET /queues, {queues} queues"), 20, async || {
+        client.queues().await.unwrap();
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "a measurement, not a test: run it on purpose"]
+async fn the_queues_list_with_a_hundred_thousand_queued_runs() {
+    let database = Database::fresh().await;
+    let _ = sqlx::query("CREATE EXTENSION IF NOT EXISTS pg_stat_statements").execute(&database.pool).await;
+    seed_queued(&database, "noop", 100_000).await;
+    let (_app, client) = without_worker(&database).await;
+    measure_calls(&database, "GET /queues, 100,000 queued runs in one queue", 20, async || {
+        let queues = client.queues().await.unwrap();
+        assert!(queues.iter().any(|queue| queue.queued >= 500));
+    })
+    .await;
 }

@@ -1,5 +1,7 @@
 //! The calendar, schedules and dated overrides.
 
+use std::collections::HashMap;
+
 use super::{page_of, page_size};
 use axum::Json;
 use axum::extract::{Extension, Query, State as Extract};
@@ -17,7 +19,7 @@ use crate::api::auth::Caller;
 use crate::api::error::{Answer, Failure};
 use crate::api::views;
 use crate::reasons;
-use crate::schedule::DayPlan;
+use crate::schedule::{CompiledSchedule, DayPlan, Occurrence};
 use crate::scheduler::plan::{self, PlanSource};
 use crate::store::ending::HistoryRow;
 
@@ -27,7 +29,8 @@ pub(crate) struct CalendarQuery {
 }
 
 /// Every occurrence of every schedule on a date, in time order, after day rules, overrides and
-/// pauses; past occurrences show their run, or why there was none.
+/// pauses; past occurrences show their run, or why there was none. Four statements whatever the
+/// number of schedules: overrides, pauses, finished runs and joined requests.
 pub(crate) async fn calendar(
     Extract(state): Extract<State>,
     Extension(caller): Extension<Caller>,
@@ -36,14 +39,21 @@ pub(crate) async fn calendar(
     caller.require(Scope::Read)?;
     let registry = &state.registry;
     let date = query.date.unwrap_or_else(|| Utc::now().with_timezone(&registry.zone).date_naive());
-    let mut entries = Vec::new();
+    let names: Vec<&str> = registry.schedules.keys().map(String::as_str).collect();
+    let overrides: Vec<plan::OverrideRow> =
+        sqlx::query_as("SELECT * FROM downbeat.schedule_override WHERE schedule = ANY($1) AND on_date = $2")
+            .bind(&names)
+            .bind(date)
+            .fetch_all(&state.pool)
+            .await?;
+    let paused_schedules = views::active_pauses_of_kind(&state.pool, "schedule", names.iter().copied()).await?;
     let mut days_off = Vec::new();
+    let mut planned = Vec::new();
     for schedule in registry.schedules.values() {
-        let overrides = plan::overrides_for(&state.pool, &schedule.name).await?;
         // A day rule that fails costs only its own schedule (spec 10.1): it is listed as having no
         // occurrences, with why, and every other schedule is shown as usual.
         let (day_plan, source) = match plan::plan_for(registry, schedule, &overrides, date).await {
-            Ok(planned) => planned,
+            Ok(plan) => plan,
             Err(error) => {
                 days_off.push(with_defaults!(DayOff {
                     schedule: schedule.name.clone(),
@@ -52,7 +62,6 @@ pub(crate) async fn calendar(
                 continue;
             }
         };
-        let paused = views::pause_of(&state.pool, "schedule", &schedule.name).await?.is_some();
         if let DayPlan::Off(reason) = &day_plan {
             let by = match &source {
                 PlanSource::Rule(rule) => format!(" (rule {rule})"),
@@ -63,30 +72,20 @@ pub(crate) async fn calendar(
             continue;
         }
         let occurrences = schedule.occurrences_on(date, &day_plan);
-        let (Some(first), Some(last)) = (occurrences.first(), occurrences.last()) else { continue };
-        let runs: Vec<HistoryRow> = sqlx::query_as(
-            "SELECT DISTINCT ON (due_at) * FROM downbeat.run_history
-              WHERE schedule = $1 AND due_at BETWEEN $2 AND $3 ORDER BY due_at, finished_at DESC",
-        )
-        .bind(&schedule.name)
-        .bind(first.at)
-        .bind(last.at)
-        .fetch_all(&state.pool)
-        .await?;
-        let joined: Vec<(DateTime<Utc>, Uuid, DateTime<Utc>)> = sqlx::query_as(
-            "SELECT due_at, joined_run, joined_at FROM downbeat.joined_request
-              WHERE schedule = $1 AND due_at BETWEEN $2 AND $3",
-        )
-        .bind(&schedule.name)
-        .bind(first.at)
-        .bind(last.at)
-        .fetch_all(&state.pool)
-        .await?;
+        if !occurrences.is_empty() {
+            planned.push((schedule, source, occurrences));
+        }
+    }
+    let (became_runs, became_joined) = what_occurrences_became(&state, &planned).await?;
+    let mut entries = Vec::new();
+    for (schedule, source, occurrences) in planned {
+        let paused = paused_schedules.contains_key(&schedule.name);
         let (source_name, note) = match &source {
             PlanSource::Rule(rule) => (CalendarSource::Rule, Some(format!("moved by rule {rule}"))),
             PlanSource::Normal | PlanSource::Override => (CalendarSource::Normal, None),
         };
         for occurrence in occurrences {
+            let key = (schedule.name.clone(), occurrence.at);
             entries.push(with_defaults!(CalendarEntry {
                 schedule: schedule.name.clone(),
                 job: schedule.job.to_owned(),
@@ -94,7 +93,7 @@ pub(crate) async fn calendar(
                 source: source_name,
                 note: note.clone(),
                 paused,
-                run: became(&runs, &joined, occurrence.at),
+                run: became(became_runs.get(&key), became_joined.get(&key)),
             }));
         }
     }
@@ -102,14 +101,53 @@ pub(crate) async fn calendar(
     Ok(Json(with_defaults!(CalendarDay { date, entries, days_off })))
 }
 
+/// An occurrence: its schedule and due time.
+type OccurrenceKey = (String, DateTime<Utc>);
+
+/// The latest finished run of each planned occurrence, and the run each joined, read for every
+/// schedule at once between its first and last occurrence of the day.
+async fn what_occurrences_became(
+    state: &State,
+    planned: &[(&CompiledSchedule, PlanSource, Vec<Occurrence>)],
+) -> Result<(HashMap<OccurrenceKey, HistoryRow>, HashMap<OccurrenceKey, (Uuid, DateTime<Utc>)>), Failure> {
+    let schedules: Vec<&str> = planned.iter().map(|(schedule, ..)| schedule.name.as_str()).collect();
+    let firsts: Vec<DateTime<Utc>> =
+        planned.iter().filter_map(|(.., occurrences)| occurrences.first()).map(|o| o.at).collect();
+    let lasts: Vec<DateTime<Utc>> =
+        planned.iter().filter_map(|(.., occurrences)| occurrences.last()).map(|o| o.at).collect();
+    let runs: Vec<HistoryRow> = sqlx::query_as(
+        "SELECT DISTINCT ON (h.schedule, h.due_at) h.*
+           FROM unnest($1::text[], $2::timestamptz[], $3::timestamptz[]) AS w(schedule, first_at, last_at)
+           JOIN downbeat.run_history h ON h.schedule = w.schedule AND h.due_at BETWEEN w.first_at AND w.last_at
+          ORDER BY h.schedule, h.due_at, h.finished_at DESC",
+    )
+    .bind(&schedules)
+    .bind(&firsts)
+    .bind(&lasts)
+    .fetch_all(&state.pool)
+    .await?;
+    let joined: Vec<(String, DateTime<Utc>, Uuid, DateTime<Utc>)> = sqlx::query_as(
+        "SELECT j.schedule, j.due_at, j.joined_run, j.joined_at
+           FROM unnest($1::text[], $2::timestamptz[], $3::timestamptz[]) AS w(schedule, first_at, last_at)
+           JOIN downbeat.joined_request j ON j.schedule = w.schedule AND j.due_at BETWEEN w.first_at AND w.last_at",
+    )
+    .bind(&schedules)
+    .bind(&firsts)
+    .bind(&lasts)
+    .fetch_all(&state.pool)
+    .await?;
+    let runs = runs.into_iter().filter_map(|run| Some(((run.schedule.clone()?, run.due_at), run))).collect();
+    let joined = joined
+        .into_iter()
+        .map(|(schedule, due_at, joined_run, joined_at)| ((schedule, due_at), (joined_run, joined_at)))
+        .collect();
+    Ok((runs, joined))
+}
+
 /// What an occurrence became: its latest run, or the run it joined, whichever came later.
-fn became(
-    runs: &[HistoryRow],
-    joined: &[(DateTime<Utc>, Uuid, DateTime<Utc>)],
-    at: DateTime<Utc>,
-) -> Option<RunSummary> {
-    let run = runs.iter().find(|run| run.due_at == at).map(views::summary);
-    let join = joined.iter().find(|(due_at, ..)| *due_at == at).map(|(_, joined_run, joined_at)| {
+fn became(run: Option<&HistoryRow>, joined: Option<&(Uuid, DateTime<Utc>)>) -> Option<RunSummary> {
+    let run = run.map(views::summary);
+    let join = joined.map(|(joined_run, joined_at)| {
         with_defaults!(RunSummary {
             run_id: *joined_run,
             status: RunStatus::Skipped,
@@ -125,22 +163,29 @@ pub(crate) async fn schedules(
     Extension(caller): Extension<Caller>,
 ) -> Answer<Vec<ScheduleView>> {
     caller.require(Scope::Read)?;
-    let mut views = Vec::new();
-    for schedule in state.registry.schedules.values() {
-        let next: Option<DateTime<Utc>> =
-            sqlx::query_scalar("SELECT next_due_at FROM downbeat.schedule_state WHERE schedule = $1")
-                .bind(&schedule.name)
-                .fetch_optional(&state.pool)
-                .await?
-                .flatten();
-        views.push(with_defaults!(ScheduleView {
-            name: schedule.name.clone(),
-            job: schedule.job.to_owned(),
-            times: crate::describe::schedule(schedule),
-            next_occurrence: next,
-            paused: views::pause_of(&state.pool, "schedule", &schedule.name).await?,
-        }));
-    }
+    let names: Vec<&str> = state.registry.schedules.keys().map(String::as_str).collect();
+    let next: HashMap<String, Option<DateTime<Utc>>> =
+        sqlx::query_as("SELECT schedule, next_due_at FROM downbeat.schedule_state WHERE schedule = ANY($1)")
+            .bind(&names)
+            .fetch_all(&state.pool)
+            .await?
+            .into_iter()
+            .collect();
+    let mut pauses = views::active_pauses_of_kind(&state.pool, "schedule", names).await?;
+    let views = state
+        .registry
+        .schedules
+        .values()
+        .map(|schedule| {
+            with_defaults!(ScheduleView {
+                name: schedule.name.clone(),
+                job: schedule.job.to_owned(),
+                times: crate::describe::schedule(schedule),
+                next_occurrence: next.get(&schedule.name).copied().flatten(),
+                paused: pauses.remove(&schedule.name),
+            })
+        })
+        .collect();
     Ok(Json(views))
 }
 

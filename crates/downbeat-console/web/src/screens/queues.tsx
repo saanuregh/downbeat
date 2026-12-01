@@ -4,12 +4,13 @@ import {
   Empty,
   ErrorNote,
   Loading,
+  MutedNote,
   PageHeader,
   PauseNote,
   Section,
   Time,
 } from "../components/ui";
-import { formatDuration, humanize } from "../format";
+import { formatDuration, humanize, reasonsCoverage } from "../format";
 import { useLoad } from "../load";
 import { Link } from "../router";
 import { useScheduler } from "../session";
@@ -111,6 +112,12 @@ export function QueuesScreen() {
               ))}
             </ul>
           )}
+          <MutedNote
+            text={reasonsCoverage(
+              queue.queued,
+              Object.values(queue.queued_because),
+            )}
+          />
           {queue.workers.length === 0 ? (
             <p className="note note-bad">
               No running worker serves this queue.

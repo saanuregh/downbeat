@@ -271,3 +271,21 @@ export function formatStartedBy(view: {
   const who = view.actor ? formatActor(view.actor) : view.started_by;
   return view.schedule ? `${who}, from schedule ${view.schedule}` : who;
 }
+
+/**
+ * A note for reason counts that cover fewer runs than are queued: the server works out reasons
+ * only for the runs of each queue that have waited longest. Null when they cover every run.
+ * `queues` says whether the counts add up several queues.
+ */
+export function reasonsCoverage(
+  queued: number,
+  counts: Iterable<number>,
+  queues: "one" | "several" = "one",
+): string | null {
+  let shown = 0;
+  for (const count of counts) shown += count;
+  if (shown >= queued) return null;
+  return queues === "one"
+    ? `Reasons for the ${shown} that have waited longest, of ${queued} queued.`
+    : `Reasons for ${shown} of ${queued} queued runs: those that have waited longest in each queue.`;
+}

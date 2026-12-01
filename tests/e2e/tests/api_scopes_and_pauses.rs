@@ -1,6 +1,6 @@
 //! The control API's endpoint rules: which scope each action needs, what a token limited to
-//! jobs may pause, what a pause must say, the pauses resource, and the version header on every
-//! answer.
+//! jobs may pause, what a pause must say, the pauses resource and the pauses the lists show, and the
+//! version header on every answer.
 
 use crate::support;
 
@@ -225,4 +225,30 @@ async fn every_answer_under_v1_and_every_error_carries_the_api_version() {
         assert_eq!(version_of(response).as_deref(), Some(expected.as_str()), "{what} ({})", response.status());
     }
     assert!(statuses.iter().filter(|status| **status >= 400).count() >= 9, "{statuses:?}");
+}
+
+#[tokio::test]
+async fn the_jobs_and_queues_lists_show_their_pauses() {
+    let database = Database::fresh().await;
+    let (_app, client, _) = with_api_at(&database).await;
+    let held = |note: &str| downbeat_client::types::PauseRequest::new(note).until_resumed();
+    client.pause(&downbeat_client::PauseTarget::Job("echo".into()), &held("job held")).await.unwrap();
+    client.pause(&downbeat_client::PauseTarget::Queue("default".into()), &held("queue held")).await.unwrap();
+
+    let jobs = client.jobs().await.unwrap();
+    let queues = client.queues().await.unwrap();
+
+    let job_note = |name: &str| {
+        let job = jobs.iter().find(|job| job.name == name).unwrap();
+        job.paused.as_ref().map(|pause| pause.note.clone())
+    };
+    assert_eq!(job_note("echo").as_deref(), Some("job held"));
+    assert_eq!(job_note("panics"), None, "another job is not paused");
+    assert_eq!(client.job("echo").await.unwrap().paused, jobs.iter().find(|job| job.name == "echo").unwrap().paused);
+    let queue_note = |name: &str| {
+        let queue = queues.iter().find(|queue| queue.name == name).unwrap();
+        queue.paused.as_ref().map(|pause| pause.note.clone())
+    };
+    assert_eq!(queue_note("default").as_deref(), Some("queue held"));
+    assert!(queues.iter().filter(|queue| queue.name != "default").all(|queue| queue.paused.is_none()), "{queues:?}");
 }

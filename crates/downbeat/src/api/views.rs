@@ -237,12 +237,6 @@ struct PauseRow {
     since: DateTime<Utc>,
 }
 
-/// An active pause, if there is one.
-pub(crate) async fn pause_of(pool: &PgPool, kind: &str, name: &str) -> sqlx::Result<Option<PauseView>> {
-    let key = (kind.to_owned(), name.to_owned());
-    Ok(active_pauses(pool, std::slice::from_ref(&key)).await?.remove(&key))
-}
-
 /// The active pauses among these kinds and names, in one query.
 async fn active_pauses(
     pool: &PgPool,
@@ -268,6 +262,16 @@ async fn active_pauses(
             )
         })
         .collect())
+}
+
+/// The active pauses of one kind among these names, by name, in one query.
+pub(crate) async fn active_pauses_of_kind(
+    pool: &PgPool,
+    kind: &str,
+    names: impl IntoIterator<Item = impl Into<String>>,
+) -> sqlx::Result<HashMap<String, PauseView>> {
+    let asked: Vec<(String, String)> = names.into_iter().map(|name| (kind.to_owned(), name.into())).collect();
+    Ok(active_pauses(pool, &asked).await?.into_iter().map(|((_, name), pause)| (name, pause)).collect())
 }
 
 /// The detail only the single-run view returns.

@@ -238,8 +238,17 @@ pub async fn with_api_in(database: &Database, environment: &str) -> (App, downbe
 
 /// The test product as a scheduler with the `--local` API and no worker, so runs stay queued.
 pub async fn without_worker(database: &Database) -> (App, downbeat_client::Client) {
+    without_worker_in(database, "test", &[]).await
+}
+
+/// The same, in this environment and with extra environment variables for the test product.
+pub async fn without_worker_in(
+    database: &Database,
+    environment: &str,
+    env: &[(&str, &str)],
+) -> (App, downbeat_client::Client) {
     let listen = format!("127.0.0.1:{}", free_port());
-    let app = App::with(database, &["scheduler", "--local", "--listen", &listen], "test");
+    let app = App::with_env(database, &["scheduler", "--local", "--listen", &listen], environment, env);
     let deadline = tokio::time::Instant::now() + SOON;
     loop {
         match downbeat_client::Client::builder(&format!("http://{listen}")).local().connect().await {

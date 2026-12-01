@@ -3,6 +3,7 @@ import {
   addDays,
   formatActor,
   formatStartedBy,
+  reasonsCoverage,
   dateInZone,
   formatClock,
   formatDateTime,
@@ -186,5 +187,22 @@ describe("who started a run", () => {
         schedule: "daily_report",
       }),
     ).toBe("schedule daily_report");
+  });
+});
+
+describe("reasonsCoverage", () => {
+  test("says nothing when every queued run has a reason", () => {
+    expect(reasonsCoverage(3, [2, 1])).toBeNull();
+    expect(reasonsCoverage(0, [])).toBeNull();
+  });
+  test("says how many have reasons when the server gave fewer", () => {
+    expect(reasonsCoverage(600, [450, 50])).toBe(
+      "Reasons for the 500 that have waited longest, of 600 queued.",
+    );
+  });
+  test("over several queues, says the longest waits are each queue's", () => {
+    expect(reasonsCoverage(610, [510], "several")).toBe(
+      "Reasons for 510 of 610 queued runs: those that have waited longest in each queue.",
+    );
   });
 });

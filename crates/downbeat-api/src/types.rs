@@ -316,7 +316,7 @@ pub struct QueueView {
     pub name: String,
     pub queued: i64,
     pub running: i64,
-    /// How many queued runs wait for each reason code.
+    /// How many queued runs wait for each reason code, among the 500 that have waited longest.
     pub queued_because: BTreeMap<String, i64>,
     pub longest_wait_seconds: Option<i64>,
     /// Workers seen in the last minute.

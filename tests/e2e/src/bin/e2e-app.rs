@@ -5,5 +5,9 @@ fn main() -> std::process::ExitCode {
             std::thread::park();
         }
     }
+    // For the measurement of the schedules list: how many schedules `on_many_schedules` gets.
+    if let Some(count) = std::env::var("E2E_MEASURED_SCHEDULES").ok().and_then(|count| count.parse().ok()) {
+        downbeat_e2e::measured::MEASURED_SCHEDULES.store(count, std::sync::atomic::Ordering::Relaxed);
+    }
     downbeat::run(downbeat_e2e::definition)
 }

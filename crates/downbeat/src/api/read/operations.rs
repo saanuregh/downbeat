@@ -1,7 +1,7 @@
 //! Queues, pauses, backfills and the audit trail.
 
 use super::{id_cursor, page_of, page_size};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use axum::Json;
 use axum::extract::{Extension, Query, State as Extract};
@@ -34,6 +34,14 @@ struct AuditRow {
     detail: serde_json::Value,
 }
 
+/// A queued run, with how many runs are queued in its queue.
+#[derive(sqlx::FromRow)]
+struct QueuedRun {
+    #[sqlx(flatten)]
+    run: RunRow,
+    queued_in_queue: i64,
+}
+
 pub(crate) async fn queues(
     Extract(state): Extract<State>,
     Extension(caller): Extension<Caller>,
@@ -47,26 +55,48 @@ pub(crate) async fn queues(
     )
     .fetch_all(&state.pool)
     .await?;
+    let mut paused_queues = views::active_pauses_of_kind(&state.pool, "queue", &names).await?;
+    // The reasons come from each queue's 500 queued runs that have waited longest, so the list
+    // stays bounded however long a queue grows. The count is taken in the same statement, so it
+    // sees the same runs as the reasons.
+    let sample: Vec<QueuedRun> = sqlx::query_as(
+        "SELECT r.*, c.queued_in_queue FROM unnest($1::text[]) AS q(name)
+          CROSS JOIN LATERAL (SELECT count(*) AS queued_in_queue FROM downbeat.run
+                               WHERE queue = q.name AND state = 'queued') c
+          CROSS JOIN LATERAL (SELECT * FROM downbeat.run WHERE queue = q.name AND state = 'queued'
+                               ORDER BY run_at LIMIT 500) r",
+    )
+    .bind(&names)
+    .fetch_all(&state.pool)
+    .await?;
+    let running: HashMap<String, i64> = sqlx::query_as(
+        "SELECT queue, count(*) FROM downbeat.run WHERE queue = ANY($1) AND state = 'running' GROUP BY queue",
+    )
+    .bind(&names)
+    .fetch_all(&state.pool)
+    .await?
+    .into_iter()
+    .collect();
+    let mut queued_in: HashMap<String, (i64, DateTime<Utc>)> = HashMap::new();
+    for QueuedRun { run, queued_in_queue } in &sample {
+        queued_in
+            .entry(run.queue.clone())
+            .and_modify(|(_, oldest)| *oldest = (*oldest).min(run.run_at))
+            .or_insert((*queued_in_queue, run.run_at));
+    }
+    let queued: Vec<RunRow> = sample.into_iter().map(|row| row.run).collect();
+    let run_queues: Vec<String> = queued.iter().map(|run| run.queue.clone()).collect();
+    let mut because: HashMap<String, BTreeMap<String, i64>> = HashMap::new();
+    for (queue, view) in run_queues.into_iter().zip(views::unfinished(&state.pool, &state.registry, queued).await?) {
+        let reason = view.queued_because.map_or_else(String::new, |because| because.to_string());
+        *because.entry(queue).or_default().entry(reason).or_default() += 1;
+    }
     let mut views = Vec::new();
     for name in names {
-        let queued: Vec<RunRow> = sqlx::query_as(
-            "SELECT * FROM downbeat.run WHERE queue = $1 AND state = 'queued' ORDER BY run_at LIMIT 500",
-        )
-        .bind(&name)
-        .fetch_all(&state.pool)
-        .await?;
-        let running: i64 =
-            sqlx::query_scalar("SELECT count(*) FROM downbeat.run WHERE queue = $1 AND state = 'running'")
-                .bind(&name)
-                .fetch_one(&state.pool)
-                .await?;
-        let longest = queued.iter().map(|run| run.run_at).min().map(|at| (Utc::now() - at).num_seconds().max(0));
-        let mut because: BTreeMap<String, i64> = BTreeMap::new();
-        let count = i64::try_from(queued.len()).unwrap_or(i64::MAX);
-        for view in views::unfinished(&state.pool, &state.registry, queued).await? {
-            *because.entry(view.queued_because.map_or_else(String::new, |because| because.to_string())).or_default() +=
-                1;
-        }
+        let because = because.remove(&name).unwrap_or_default();
+        let queued = queued_in.get(&name).map_or(0, |(count, _)| *count);
+        let longest = queued_in.get(&name).map(|(_, oldest)| (Utc::now() - *oldest).num_seconds().max(0));
+        let running = running.get(&name).copied().unwrap_or(0);
         let serving = workers
             .iter()
             .filter_map(|(id, queues, build, seen)| {
@@ -81,9 +111,9 @@ pub(crate) async fn queues(
             })
             .collect();
         views.push(with_defaults!(QueueView {
-            paused: views::pause_of(&state.pool, "queue", &name).await?,
+            paused: paused_queues.remove(&name),
             name,
-            queued: count,
+            queued,
             running,
             queued_because: because,
             longest_wait_seconds: longest,

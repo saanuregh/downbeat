@@ -35,11 +35,8 @@ struct ChainRow {
 
 pub(crate) async fn jobs(Extract(state): Extract<State>, Extension(caller): Extension<Caller>) -> Answer<Vec<JobView>> {
     caller.require(Scope::Read)?;
-    let mut views = Vec::new();
-    for job in state.registry.jobs.values() {
-        views.push(job_view(&state, job).await?);
-    }
-    Ok(Json(views))
+    let jobs: Vec<&RegisteredJob> = state.registry.jobs.values().collect();
+    Ok(Json(job_views(&state, &jobs).await?))
 }
 
 pub(crate) async fn job(
@@ -49,43 +46,62 @@ pub(crate) async fn job(
 ) -> Answer<JobView> {
     caller.require(Scope::Read)?;
     let job = state.registry.job(&name).ok_or_else(|| Failure::not_found(format!("there is no job named {name}")))?;
-    Ok(Json(job_view(&state, job).await?))
+    let mut views = job_views(&state, &[job]).await?;
+    Ok(Json(views.remove(0)))
 }
 
-async fn job_view(state: &State, job: &RegisteredJob) -> Result<JobView, Failure> {
-    let name = job.spec.name;
-    let last: Option<HistoryRow> =
-        sqlx::query_as("SELECT * FROM downbeat.run_history WHERE job_name = $1 ORDER BY finished_at DESC LIMIT 1")
-            .bind(name)
-            .fetch_optional(&state.pool)
-            .await?;
-    let next: Option<DateTime<Utc>> =
-        sqlx::query_scalar("SELECT min(next_due_at) FROM downbeat.schedule_state WHERE schedule = ANY($1)")
-            .bind(&job.schedules)
-            .fetch_one(&state.pool)
-            .await?;
-    let expected = history::expected_duration(&state.pool, name).await?;
-    let overdue = match job.spec.policy.expect_success_every {
-        Some(every) => history::wait_for_success(&state.pool, name, every).await?.is_some_and(|wait| wait.overdue),
-        None => false,
-    };
-    Ok(with_defaults!(JobView {
-        name: name.to_owned(),
-        pipeline: job.pipeline.clone(),
-        kind: if job.spec.is_command() { JobKind::Command } else { JobKind::Function },
-        queue: job.spec.policy.queue.to_owned(),
-        triggers: crate::describe::triggers_and_conditions(&state.registry, job),
-        policies: job.spec.policy.describe(),
-        input: serde_json::to_value(&job.spec.input).unwrap_or_default(),
-        input_schema: job.spec.input.json_schema(),
-        output: serde_json::to_value(&job.spec.output).unwrap_or_default(),
-        supports_dry_run: job.spec.policy.supports_dry_run,
-        last_run: last.as_ref().map(views::summary),
-        next_occurrence: next,
-        expected_seconds: expected.map(|(median, _)| i64::try_from(median.as_secs()).unwrap_or(i64::MAX)),
-        paused: views::pause_of(&state.pool, "job", name).await?,
-        overdue,
-    }))
+/// The views of these jobs, in their order. Each fact is read for every job at once, except
+/// `expect_success_every`'s wait, which only jobs that set it read, one at a time.
+async fn job_views(state: &State, jobs: &[&RegisteredJob]) -> Result<Vec<JobView>, Failure> {
+    let names: Vec<String> = jobs.iter().map(|job| job.spec.name.to_owned()).collect();
+    let last_runs: Vec<HistoryRow> = sqlx::query_as(
+        "SELECT h.* FROM unnest($1::text[]) AS job(name)
+          CROSS JOIN LATERAL (SELECT * FROM downbeat.run_history WHERE job_name = job.name
+                               ORDER BY finished_at DESC LIMIT 1) h",
+    )
+    .bind(&names)
+    .fetch_all(&state.pool)
+    .await?;
+    let mut last_runs: HashMap<String, HistoryRow> =
+        last_runs.into_iter().map(|row| (row.job_name.clone(), row)).collect();
+    let schedules: Vec<&String> = jobs.iter().flat_map(|job| &job.schedules).collect();
+    let next_due: HashMap<String, DateTime<Utc>> = sqlx::query_as::<_, (String, Option<DateTime<Utc>>)>(
+        "SELECT schedule, next_due_at FROM downbeat.schedule_state WHERE schedule = ANY($1)",
+    )
+    .bind(&schedules)
+    .fetch_all(&state.pool)
+    .await?
+    .into_iter()
+    .filter_map(|(schedule, next)| Some((schedule, next?)))
+    .collect();
+    let expected = history::expected_durations(&state.pool, &names).await?;
+    let mut paused_jobs = views::active_pauses_of_kind(&state.pool, "job", &names).await?;
+    let mut views = Vec::with_capacity(jobs.len());
+    for job in jobs {
+        let name = job.spec.name;
+        let overdue = match job.spec.policy.expect_success_every {
+            Some(every) => history::wait_for_success(&state.pool, name, every).await?.is_some_and(|wait| wait.overdue),
+            None => false,
+        };
+        views.push(with_defaults!(JobView {
+            name: name.to_owned(),
+            pipeline: job.pipeline.clone(),
+            kind: if job.spec.is_command() { JobKind::Command } else { JobKind::Function },
+            queue: job.spec.policy.queue.to_owned(),
+            triggers: crate::describe::triggers_and_conditions(&state.registry, job),
+            policies: job.spec.policy.describe(),
+            input: serde_json::to_value(&job.spec.input).unwrap_or_default(),
+            input_schema: job.spec.input.json_schema(),
+            output: serde_json::to_value(&job.spec.output).unwrap_or_default(),
+            supports_dry_run: job.spec.policy.supports_dry_run,
+            last_run: last_runs.remove(name).as_ref().map(views::summary),
+            next_occurrence: job.schedules.iter().filter_map(|schedule| next_due.get(schedule)).min().copied(),
+            expected_seconds: expected.get(name).map(|(median, _)| i64::try_from(median.as_secs()).unwrap_or(i64::MAX)),
+            paused: paused_jobs.remove(name),
+            overdue,
+        }));
+    }
+    Ok(views)
 }
 
 pub(crate) async fn pipelines(

@@ -74,6 +74,11 @@ export function Empty({ children }: { children: ReactNode }) {
   return <p className="empty">{children}</p>;
 }
 
+/** A quiet line of text, or nothing when there is none. */
+export function MutedNote({ text }: { text: string | null }) {
+  return text ? <p className="muted">{text}</p> : null;
+}
+
 /** The links under a paged list: back to its first page, and on to the next. Shows nothing on a
  * list that fits one page. */
 export function Pager(props: {

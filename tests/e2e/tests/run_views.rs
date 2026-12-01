@@ -1,6 +1,6 @@
 //! What a list of queued and running runs says about each one: the reason worked out for every
 //! queued state, the running sentences, and the numbers taken from the job and its history. The
-//! list and the single-run view must agree.
+//! list and the single-run view must agree, and the jobs and queues lists must say the same.
 
 use crate::support;
 
@@ -280,4 +280,85 @@ async fn a_list_says_why_each_unfinished_run_waits_and_agrees_with_the_single_ru
             );
         }
     }
+}
+
+#[tokio::test]
+async fn the_jobs_and_queues_lists_show_each_ones_history_schedules_and_queued_runs() {
+    let database = Database::fresh().await;
+    sqlx::raw_sql(SEED).execute(&database.pool).await.unwrap();
+    // `expected_often` has waited since a failure an hour ago, so it is overdue.
+    sqlx::query(
+        "INSERT INTO downbeat.run_history (run_id, job_name, queue, priority, due_at, started_by, chain_id, created_at,
+                                           status, reason, started_at, finished_at, dry_run)
+         VALUES (gen_random_uuid(), 'expected_often', 'default', 0, now(), 'program',
+                 '00000000-0000-0000-0000-000000000c00', now() - interval '1 hour', 'failed', 'Failed.',
+                 now() - interval '1 hour', now() - interval '1 hour', false)",
+    )
+    .execute(&database.pool)
+    .await
+    .unwrap();
+    let (_app, client) = without_worker(&database).await;
+
+    let schedules_before = client.schedules().await.unwrap();
+    let jobs = client.jobs().await.unwrap();
+    let queues = client.queues().await.unwrap();
+    let schedules_after = client.schedules().await.unwrap();
+
+    let job = |name: &str| jobs.iter().find(|job| job.name == name).unwrap();
+    assert_eq!(job("noop").expected_seconds, Some(10));
+    assert!(job("noop").last_run.is_some());
+    assert_eq!(job("counts").expected_seconds, None, "four successes are too few");
+    assert!(job("counts").last_run.is_some());
+    assert_eq!(job("echo").paused.as_ref().map(|pause| pause.note.as_str()), Some("deploy"));
+    assert_eq!(job("echo").last_run, None);
+    assert!(job("expected_often").overdue);
+    assert_eq!(jobs.iter().filter(|job| job.overdue).count(), 1);
+    for name in ["noop", "counts", "echo", "expected_often", "sleeps"] {
+        assert_eq!(&client.job(name).await.unwrap(), job(name), "the list and the single job agree");
+    }
+    for view in &jobs {
+        if schedules_before == schedules_after {
+            let next = schedules_after.iter().filter(|schedule| schedule.job == view.name);
+            assert_eq!(
+                view.next_occurrence,
+                next.filter_map(|schedule| schedule.next_occurrence).min(),
+                "{}",
+                view.name
+            );
+        }
+    }
+
+    let runs = client.runs(&downbeat_client::types::RunsQuery::new().limit(200)).await.unwrap().items;
+    for queue in &queues {
+        let waiting: Vec<&RunView> = runs
+            .iter()
+            .filter(|run| run.queue == queue.name && run.status == downbeat_client::types::RunStatus::Queued)
+            .collect();
+        let mut because = std::collections::BTreeMap::new();
+        for run in &waiting {
+            *because.entry(run.queued_because.map_or_else(String::new, |because| because.to_string())).or_insert(0) +=
+                1;
+        }
+        assert_eq!(queue.queued, i64::try_from(waiting.len()).unwrap(), "{}", queue.name);
+        assert_eq!(queue.queued_because, because, "{}", queue.name);
+        assert_eq!(queue.longest_wait_seconds.is_some(), !waiting.is_empty(), "{}", queue.name);
+    }
+    let queue = |name: &str| queues.iter().find(|queue| queue.name == name).unwrap();
+    assert_eq!((queue("default").queued, queue("default").running), (9, 3));
+    assert_eq!(queue("default").workers.iter().map(|worker| worker.worker_id.as_str()).collect::<Vec<_>>(), ["w1"]);
+    assert_eq!(queue("quick").paused.as_ref().map(|pause| pause.note.as_str()), Some("maintenance"));
+    assert_eq!((queue("nobody_serves").queued, queue("nobody_serves").running), (1, 0));
+}
+
+#[tokio::test]
+async fn a_queue_counts_every_queued_run_and_gives_reasons_for_the_500_that_waited_longest() {
+    let database = Database::fresh().await;
+    support::seed_queued(&database, "noop", 600).await;
+    let (_app, client) = without_worker(&database).await;
+
+    let queues = client.queues().await.unwrap();
+
+    let default = queues.iter().find(|queue| queue.name == "default").unwrap();
+    assert_eq!(default.queued, 600);
+    assert_eq!(default.queued_because.values().sum::<i64>(), 500, "{:?}", default.queued_because);
 }
