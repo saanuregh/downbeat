@@ -1089,3 +1089,48 @@ about 400 ms instead of 0.05 ms, repeated by every idle slot every `poll`.
   or misses runs under contention; marking a paused job's runs, which rewrites them all on every
   pause and needs an event when a timed pause ends.
 
+## 98. The reaper's sweeps read only the runs they may act on
+
+Every five seconds, in every process with a role, the reaper's duties each read every queued or
+running run, and the watch did too every 30 seconds: 554 ms of database time a sweep with 300,000
+runs queued two hours earlier (about 200 ms while they were younger than an hour), for each
+process, growing with the backlog.
+
+- Four partial indexes find the runs each duty may act on: `run_running` (lost leases, slow
+  runs), `run_cancel_requested` (queued runs someone asked to cancel), `run_expiring` (queued
+  runs not begun that can expire) and `run_waiting` (queued runs by when they were created, for
+  giving up). With them, a sweep over a 300,000-run backlog it leaves alone takes about 2 ms.
+- The unregistered duty first reads the names of the queued jobs, one search of `run_job_chain`
+  each, and keeps those no worker seen in the last hour serves; it reads runs only of those,
+  found through the job first, and checks the workers again in each batch, as one may have come
+  up. Read in one statement, once a backlog was over an hour old it checked every old run against
+  the workers (515 ms), and the planner chose a slow join (195 ms) when the two steps were one
+  statement. Ending a large backlog of a job no worker serves still reads that job's remaining
+  runs for each batch, as before; it happens once.
+- None of the indexes holds a column a heartbeat writes, so a heartbeat still updates its row in
+  place. An update that changes an indexed column writes a new entry into every index whose
+  condition the row meets, so a claim, a function start, a requeue or a check now adds one or
+  two entries, and a cancel request, which used to update its row in place, now writes to every
+  index. The measured claims and throughput did not change beyond their run-to-run spread.
+- The watch reads the expected durations of all running runs' jobs in one statement, not one per
+  running run (13.4 ms and 66 statements with 64 running, 1.8 ms and 3 after).
+- Spec rules 9.5, 9.6 and 16.1 are unchanged: every duty runs on every sweep, in `run_id` order.
+- Rejected: running the queued duties in one process at a time, which changes rule 9.6 and still
+  reads the whole backlog; only `run_running`, which leaves about 130 ms of reading a sweep.
+
+## 99. The report is read from the history on each request
+
+At the sizing target, 50,000 runs a day kept for 30 days, the report takes about 0.4 s for 7 days
+and 1.6 s for 30. Most of it is sorting every run of those days by job and day to count them and
+take their percentiles; reading the rows is about a tenth.
+
+- It stays a query over `run_history` on each request, exact and counting only the runs the
+  history holds (spec rule 14.21, decision 83). Its cost is written in the guide and in
+  `docs/performance.md`.
+- Tried and measured, without gain: both percentiles from one sort (`percentile_cont` of an array),
+  and more memory for the sort, which made 30 days slower (2.2 s) because the planner then dropped
+  its parallel workers.
+- Rejected: keeping each finished day's counts and percentiles in a table, filled on first read.
+  It brings back the second copy of the history decision 83 removed, must be cleared whenever
+  pruning or a person's mark changes a day, and helps little for a job whose runs pruning trims
+  every hour. Revive it if a product's real volume makes the report too slow to open.

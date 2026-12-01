@@ -24,7 +24,7 @@ async fn events(pool: &PgPool, event: &str, job: &str) -> Vec<Value> {
 }
 
 async fn watch(pool: &PgPool) {
-    downbeat::measure::watch_once(pool, downbeat_e2e::definition()).await.unwrap();
+    downbeat::measure::Engine::new(downbeat_e2e::definition(), None).unwrap().watch(pool).await.unwrap();
 }
 
 async fn new_chain(pool: &PgPool, job: &str) -> Uuid {

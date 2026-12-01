@@ -63,14 +63,10 @@ pub(crate) async fn by_ids(pool: &PgPool, ids: &[Uuid]) -> sqlx::Result<Vec<Hist
     Ok(ids.iter().filter_map(|id| rows.iter().find(|row| row.run_id == *id).cloned()).collect())
 }
 
-/// A job's expected duration (the median of its last twenty successes) and the "slow" threshold
-/// (one and a half times their 90th percentile). Needs at least five successes. A success lasts
-/// from its first start to its end, retries included; dry runs are left out.
-pub(crate) async fn expected_duration(pool: &PgPool, job: &str) -> sqlx::Result<Option<(Duration, Duration)>> {
-    Ok(expected_durations(pool, &[job.to_owned()]).await?.remove(job))
-}
-
-/// [`expected_duration`] for several jobs in one query; a job without one is left out.
+/// Each job's expected duration (the median of its last twenty successes) and "slow" threshold
+/// (one and a half times their 90th percentile), in one query. A job needs at least five
+/// successes and is left out otherwise. A success lasts from its first start to its end, retries
+/// included; dry runs are left out.
 pub(crate) async fn expected_durations(
     pool: &PgPool,
     jobs: &[String],

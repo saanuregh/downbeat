@@ -59,6 +59,17 @@ impl Engine {
         let ending = Ending::new(Status::Succeeded, "Succeeded.");
         Ok(ending::end(pool, &self.registry, run_id, chain_id, fence, ending).await?.is_some())
     }
+
+    /// One sweep of the reaper, as every process with a role runs it every five seconds; what it
+    /// could not do, empty when it did everything.
+    pub async fn sweep(&self, pool: &PgPool) -> Vec<String> {
+        crate::reaper::sweep_once(pool, &self.registry).await.iter().map(ToString::to_string).collect()
+    }
+
+    /// One pass of the watch for slow runs and overdue jobs, as the scheduler runs it every 30 s.
+    pub async fn watch(&self, pool: &PgPool) -> sqlx::Result<()> {
+        crate::scheduler::watch::check(pool, &self.registry).await
+    }
 }
 
 /// One heartbeat of a claimed run, as a worker's lease keeper sends it.
@@ -111,9 +122,4 @@ pub async fn fire_due_schedules(pool: &PgPool, definition: Definition, environme
 /// problems as an error.
 fn registry(definition: Definition, environment: Option<&str>) -> sqlx::Result<Registry> {
     Registry::build(definition, environment).map_err(|problems| sqlx::Error::Protocol(format!("{problems:?}")))
-}
-
-/// One pass of the watch for slow runs and overdue jobs, as the scheduler runs it every 30 s.
-pub async fn watch_once(pool: &PgPool, definition: Definition) -> sqlx::Result<()> {
-    crate::scheduler::watch::check(pool, &registry(definition, None)?).await
 }

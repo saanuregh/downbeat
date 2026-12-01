@@ -62,7 +62,7 @@ message broker; [Scale](scale.md) measures how far that goes.
 | `guard.rs` | Calls into product code outside a child (schedule inputs, day rules, callbacks, `redact`, preparing, a command's function and output check), with a panic turned into an error that costs only that call. |
 | `preparing.rs` | Building a run's input, keying it, and evaluating its `only_if` conditions and `done_for` hashes, guarded; used by the worker and by a start preview. |
 | `testing.rs` | `downbeat::testing::Schedules`: a definition's schedules on any date or instant, with no database. |
-| `measure.rs` | Hidden entry points that run one engine step (claim, prune, deliver, fire, watch) for the measurements and tests; not part of the API. |
+| `measure.rs` | Hidden entry points that run one engine step (claim, prune, deliver, fire, sweep, watch) for the measurements and tests; not part of the API. |
 | `check.rs` | `check` (print, snapshot, verify, warnings) and `run-once`. |
 | `registry.rs` | Running the pipeline functions and checking the result: the `Registry` every process uses. All `check` problems are found here. |
 | `describe.rs` | Jobs and schedules in words, for `check`, the snapshot and the API. |
@@ -151,9 +151,13 @@ Indexes and what uses them:
 | Index | Serves |
 | --- | --- |
 | `run_claim` on `run (queue, priority DESC, run_at, job_name) WHERE state = 'queued'` | The claim, which passes over paused and unserved jobs' runs inside it ([decision 97](decisions.md#97-the-claim-passes-over-paused-and-unserved-jobs-inside-its-index)) |
+| `run_running` on `run (run_id) WHERE state = 'running'` | The reaper's lost leases; the watch's slow runs ([decision 98](decisions.md#98-the-reapers-sweeps-read-only-the-runs-they-may-act-on)) |
+| `run_cancel_requested` on `run (run_id) WHERE cancel_requested_by IS NOT NULL` | The reaper's cancels of queued runs |
+| `run_expiring` on `run (expires_at) WHERE state = 'queued' AND starts = 0 AND expires_at IS NOT NULL` | The reaper's expiry |
+| `run_waiting` on `run (created_at) WHERE state = 'queued'` | The reaper's give-up duty |
 | `run_same_work` unique on `run (same_work_key) WHERE starts = 0 AND same_work_key IS NOT NULL` | Rule 1 (the insert's `ON CONFLICT`) |
 | `run_turn` unique on `run (turn_key) WHERE starts > 0` | Rule 2 (the function-start write fails on it) |
-| `run_job_chain` on `run (job_name, chain_id)` | "Is this child already in the chain?" |
+| `run_job_chain` on `run (job_name, chain_id)` | "Is this child already in the chain?"; the names of queued jobs for the unregistered duty |
 | `run_chain` on `run (chain_id)` | Reading and cancelling a chain; backfill progress |
 | `run_history_job` on `(job_name, finished_at DESC)` | A job's runs; last success for needs, `if_changed`, overdue |
 | `run_history_finished` on `(finished_at DESC)` | The runs list |
@@ -166,8 +170,9 @@ Indexes and what uses them:
 | `audit_notify` on `audit (notify_after) WHERE notify_after IS NOT NULL` | `on_event` delivery |
 
 There is deliberately no index on `lease_expires_at`, `progress` or `checkpoint`, so a heartbeat
-changes no indexed column and Postgres can update the row in place. The reaper scans the
-`running` rows instead; `run` holds only unfinished work, so it stays small.
+changes no indexed column and Postgres can update the row in place. The reaper finds the
+`running` rows through `run_running` and checks their leases one by one; there are only as many
+as busy slots.
 
 The console has no tables. Its grants are in its configuration file, a session is the encrypted
 `downbeat_session` cookie, a sign-in in progress the `downbeat_sign_in` cookie, its audit its log,

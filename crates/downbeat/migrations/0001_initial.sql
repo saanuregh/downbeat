@@ -65,6 +65,15 @@ CREATE TABLE downbeat.run (
 -- The claim: the most urgent due run in a queue. The job lets it pass over the runs of paused jobs,
 -- and of jobs its worker does not serve, without reading them.
 CREATE INDEX run_claim ON downbeat.run (queue, priority DESC, run_at, job_name) WHERE state = 'queued';
+-- The reaper's sweeps and the watch read only the runs they may act on, not the whole queue:
+-- the few running runs (lost leases, slow runs);
+CREATE INDEX run_running ON downbeat.run (run_id) WHERE state = 'running';
+-- the few runs someone asked to cancel;
+CREATE INDEX run_cancel_requested ON downbeat.run (run_id) WHERE cancel_requested_by IS NOT NULL;
+-- queued runs not begun that can expire;
+CREATE INDEX run_expiring ON downbeat.run (expires_at) WHERE state = 'queued' AND starts = 0 AND expires_at IS NOT NULL;
+-- queued runs by how long they have waited (giving up).
+CREATE INDEX run_waiting ON downbeat.run (created_at) WHERE state = 'queued';
 -- Rule 1: the same work has at most one run that has not begun.
 CREATE UNIQUE INDEX run_same_work ON downbeat.run (same_work_key) WHERE starts = 0 AND same_work_key IS NOT NULL;
 -- Rule 2: one run at a time holds a turn, from its first call until it ends.

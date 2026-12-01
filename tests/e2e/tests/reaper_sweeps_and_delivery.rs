@@ -8,7 +8,10 @@ use std::time::Duration;
 use downbeat::InAppClient;
 use downbeat_e2e::*;
 use sqlx::PgPool;
-use support::{App, Database, SOON, eventually, finished};
+use support::{
+    App, Backlog, Database, SOON, eventually, finished, queued_two_hours_ago, seed_backlog, start_first_runs,
+    worker_serving,
+};
 use uuid::Uuid;
 
 async fn state_of(pool: &PgPool, run: Uuid) -> (String, i16) {
@@ -303,4 +306,75 @@ async fn more_failing_runs_than_a_batch_hold_up_no_later_run() {
     // A scheduler alone runs the reaper and claims nothing.
     let _reaper = App::with(&database, &["scheduler"], "test");
     assert_eq!(finished(pool, good, SOON).await.status, "cancelled");
+}
+
+/// Runs of a job at priority 0, queued two hours ago, put straight into the table.
+async fn backlog_two_hours_old(database: &Database, job: &str, count: i64) {
+    seed_backlog(database, Backlog::at_priority(job, count, 0)).await;
+    queued_two_hours_ago(database, job).await;
+}
+
+/// Sequential scans of `downbeat.run` and the entries read from its indexes, counted so far,
+/// with this connection's own counts sent first.
+async fn reads_of_runs(connection: &PgPool) -> (i64, i64) {
+    sqlx::query("SELECT pg_stat_force_next_flush()").execute(connection).await.unwrap();
+    sqlx::query_as(
+        "SELECT coalesce(t.seq_scan, 0),
+                (SELECT coalesce(sum(i.idx_tup_read), 0)::int8 FROM pg_stat_user_indexes i WHERE i.relid = t.relid)
+           FROM pg_stat_user_tables t WHERE t.schemaname = 'downbeat' AND t.relname = 'run'",
+    )
+    .fetch_one(connection)
+    .await
+    .unwrap()
+}
+
+// 9.5, 9.6, 16.1: with a large backlog and nothing to do, a sweep and a watch pass read none of it,
+// even while a job no worker serves yet has runs queued, as during a deploy.
+#[tokio::test]
+async fn a_sweep_and_a_watch_pass_read_no_backlog_they_leave_alone() {
+    // Every statement on one connection, so the statistics read count only the sweep's own reads.
+    let pool =
+        sqlx::postgres::PgPoolOptions::new().max_connections(1).connect(&Database::fresh().await.url).await.unwrap();
+    let database = Database { url: String::new(), pool };
+    backlog_two_hours_old(&database, "noop", 20_000).await;
+    worker_serving(&database, &["noop"]).await;
+    start_first_runs(&database, 5).await;
+    seed_backlog(&database, Backlog::at_priority("echo", 5, 0)).await;
+
+    let engine = downbeat::measure::Engine::new(definition(), None).unwrap();
+    let before = reads_of_runs(&database.pool).await;
+    assert_eq!(engine.sweep(&database.pool).await, Vec::<String>::new());
+    engine.watch(&database.pool).await.unwrap();
+    let after = reads_of_runs(&database.pool).await;
+    let (scans, entries) = (after.0 - before.0, after.1 - before.1);
+    assert_eq!(scans, 0, "the sweep and the watch read the whole table {scans} times");
+    assert!(entries < 200, "the sweep and the watch read {entries} index entries");
+    let queued: i64 = sqlx::query_scalar("SELECT count(*) FROM downbeat.run WHERE state = 'queued'")
+        .fetch_one(&database.pool)
+        .await
+        .unwrap();
+    assert_eq!(queued, 20_000, "the sweep ended none of the backlog");
+}
+
+// 9.6: in one backlog, the runs of a job no worker serves end as job_not_registered; the others wait.
+#[tokio::test]
+async fn only_the_runs_of_a_job_no_worker_serves_end_as_not_registered() {
+    let database = Database::fresh().await;
+    backlog_two_hours_old(&database, "echo", 3).await;
+    backlog_two_hours_old(&database, "noop", 3).await;
+    worker_serving(&database, &["noop"]).await;
+
+    let engine = downbeat::measure::Engine::new(definition(), None).unwrap();
+    assert_eq!(engine.sweep(&database.pool).await, Vec::<String>::new());
+    let ended: Vec<(String, Option<String>)> =
+        sqlx::query_as("SELECT job_name, failed_because FROM downbeat.run_history ORDER BY job_name")
+            .fetch_all(&database.pool)
+            .await
+            .unwrap();
+    assert_eq!(ended, vec![("echo".to_owned(), Some("job_not_registered".to_owned())); 3]);
+    let waiting: Vec<String> = sqlx::query_scalar("SELECT job_name FROM downbeat.run WHERE state = 'queued'")
+        .fetch_all(&database.pool)
+        .await
+        .unwrap();
+    assert_eq!(waiting, ["noop"; 3]);
 }

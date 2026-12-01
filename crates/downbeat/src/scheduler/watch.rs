@@ -20,8 +20,13 @@ async fn slow_runs(pool: &PgPool) -> sqlx::Result<()> {
     )
     .fetch_all(pool)
     .await?;
+    if running.is_empty() {
+        return Ok(());
+    }
+    let jobs: Vec<String> = running.iter().map(|(_, job, _)| job.clone()).collect();
+    let expected_durations = history::expected_durations(pool, &jobs).await?;
     for (run_id, job, seconds) in running {
-        let Some((expected, slow_after)) = history::expected_duration(pool, &job).await? else { continue };
+        let Some(&(expected, slow_after)) = expected_durations.get(&job) else { continue };
         let running_for = std::time::Duration::from_secs_f64(seconds.max(0.0));
         if running_for > slow_after && runs::mark_slow(pool, run_id).await? {
             let event = Event::RunSlow {

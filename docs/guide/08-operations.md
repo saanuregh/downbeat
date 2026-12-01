@@ -212,6 +212,10 @@ still holds, so each job's `keep_runs_at_most` and `keep_runs_for` limit how far
 reach: a job with a low `keep_runs_at_most` shows only the runs it keeps. Use it for a morning
 check; use the callbacks above for anything that must wake someone.
 
+The report reads every run of the days it shows on each request, so its time grows with your
+volume: at 50,000 runs a day, about 0.4 s for 7 days and 1.6 s for 30
+([performance](../performance.md), [decision 99](../decisions.md#99-the-report-is-read-from-the-history-on-each-request)).
+
 ## What to alert on
 
 | Signal | Source | Suggested action |

@@ -10,8 +10,8 @@ use downbeat::InAppClient;
 use downbeat_client::types::{RunStatus, RunsQuery};
 use downbeat_e2e::*;
 use support::{
-    App, Backlog, Database, eventually, finished, seed_backlog, seed_history, seed_queued, start_one_of_turn,
-    without_worker,
+    App, Backlog, Database, eventually, finished, queued_two_hours_ago, seed_backlog, seed_history, seed_queued,
+    start_first_runs, start_one_of_turn, without_worker, worker_serving,
 };
 
 /// Calls made before the timed ones, so a measurement does not time the first statement
@@ -87,6 +87,26 @@ async fn claim_in_a_mixed_queue() {
     seed_backlog(&database, Backlog { job: "noop", count: 10_000, priority: Some(10), turn_key: Some("noop:*") }).await;
     start_one_of_turn(&database, "noop:*").await;
     time_claims(&database, "claim, and 10,000 turn-blocked runs ahead", &jobs, 200).await;
+}
+
+#[tokio::test]
+#[ignore = "a measurement, not a test: run it on purpose"]
+async fn a_sweep_and_a_watch_pass_over_a_long_backlog() {
+    let database = Database::fresh().await;
+    let _ = sqlx::query("CREATE EXTENSION IF NOT EXISTS pg_stat_statements").execute(&database.pool).await;
+    // 300,000 runs queued two hours ago, of jobs a worker serves, and 64 running: nothing for the
+    // reaper or the watch to do, which is their usual case.
+    seed_queued(&database, "noop", 300_000).await;
+    queued_two_hours_ago(&database, "noop").await;
+    start_first_runs(&database, 64).await;
+    worker_serving(&database, &["noop"]).await;
+    sqlx::query("VACUUM ANALYZE downbeat.run").execute(&database.pool).await.unwrap();
+    let engine = downbeat::measure::Engine::new(definition(), None).unwrap();
+    let name = "a reaper sweep, 300,000 runs queued two hours ago and 64 running";
+    measure_calls(&database, name, 50, async || assert_eq!(engine.sweep(&database.pool).await, Vec::<String>::new()))
+        .await;
+    measure_calls(&database, "a watch pass, the same runs", 50, async || engine.watch(&database.pool).await.unwrap())
+        .await;
 }
 
 #[tokio::test]

@@ -144,6 +144,9 @@ major version ([decision 72](docs/decisions.md#72-the-public-api-can-grow-after-
 - A claim passes over the queued runs of paused jobs, of jobs its worker does not serve, and of a
   paused queue without reading them, so a paused job's backlog no longer slows its queue
   ([decision 97](docs/decisions.md#97-the-claim-passes-over-paused-and-unserved-jobs-inside-its-index)).
+- The reaper's sweeps and the watch read only the runs they may act on, through four small partial
+  indexes, instead of the whole queue every five seconds in every process
+  ([decision 98](docs/decisions.md#98-the-reapers-sweeps-read-only-the-runs-they-may-act-on)).
 - Scheduler and worker roles in the product's binary; any number of each, with no leader.
 - Child processes with process groups, a parent-death signal and out-of-memory protection;
   memory sampling; timeouts; leases, heartbeats and fencing, with one heartbeat and lease for every queue

@@ -398,20 +398,48 @@ async fn give_up(sweep: &mut Sweep<'_>) -> sqlx::Result<()> {
 }
 
 /// Queued runs of a job that no worker seen in the last hour has in its build.
+///
+/// The names of the queued jobs come first, one index search each, so a sweep reads the runs only
+/// of jobs no worker serves, not the whole backlog of the ones it does.
 async fn unregistered(sweep: &mut Sweep<'_>) -> sqlx::Result<()> {
+    let unserved: Vec<String> = sqlx::query_scalar(
+        "WITH RECURSIVE names AS (
+              SELECT min(job_name) AS name FROM downbeat.run WHERE state = 'queued'
+              UNION ALL
+              SELECT (SELECT min(job_name) FROM downbeat.run WHERE state = 'queued' AND job_name > names.name)
+                FROM names WHERE name IS NOT NULL)
+         SELECT name FROM names
+          WHERE name IS NOT NULL
+            AND EXISTS (SELECT 1 FROM downbeat.worker w WHERE w.role = 'worker')
+            AND NOT EXISTS (SELECT 1 FROM downbeat.worker w
+                             WHERE w.role = 'worker' AND w.last_seen_at > now() - interval '1 hour'
+                               AND names.name = ANY(w.jobs))",
+    )
+    .fetch_all(sweep.pool)
+    .await?;
+    if unserved.is_empty() {
+        return Ok(());
+    }
     let mut after = Some(Uuid::nil());
     while let Some(from) = after {
+        // The jobs' queued runs are found through the job index first, so the order by `run_id`
+        // never walks the whole table; the workers are checked again, as one may have come up or
+        // every row may have gone.
         let rows: Vec<QueuedRow> = sqlx::query_as(
-            "SELECT r.run_id, r.chain_id, r.fence, r.due_at, r.expires_at, r.queued_reason, r.queued_because
-               FROM downbeat.run r
-              WHERE r.state = 'queued' AND r.created_at < now() - interval '1 hour' AND r.run_id > $2
+            "WITH theirs AS MATERIALIZED (
+                  SELECT run_id, chain_id, fence, due_at, expires_at, queued_reason, queued_because, job_name, created_at
+                    FROM downbeat.run WHERE state = 'queued' AND job_name = ANY($3) AND run_id > $2)
+             SELECT run_id, chain_id, fence, due_at, expires_at, queued_reason, queued_because FROM theirs r
+              WHERE r.created_at < now() - interval '1 hour'
                 AND EXISTS (SELECT 1 FROM downbeat.worker w WHERE w.role = 'worker')
                 AND NOT EXISTS (SELECT 1 FROM downbeat.worker w
-                                 WHERE w.role = 'worker' AND w.last_seen_at > now() - interval '1 hour' AND r.job_name = ANY(w.jobs))
-              ORDER BY r.run_id LIMIT $1",
+                                 WHERE w.role = 'worker' AND w.last_seen_at > now() - interval '1 hour'
+                                   AND r.job_name = ANY(w.jobs))
+              ORDER BY run_id LIMIT $1",
         )
         .bind(BATCH)
         .bind(from)
+        .bind(&unserved)
         .fetch_all(sweep.pool)
         .await?;
         after = next_batch(&rows, |row| row.run_id);

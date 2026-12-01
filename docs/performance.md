@@ -15,9 +15,15 @@ statements are counted.
 
 Measured on 2026-12-01 in one setup, on one laptop (16 cores, 61 GB, NVMe disk), with Postgres on
 the same machine over TCP; the API rows come from a second run that afternoon, after the calls
-were spaced under the rate limit. A production database adds a network round trip to every
-statement (multiply it by the statements column) and is usually on slower storage than a laptop's
-NVMe, so writes cost more there; the shape of the results is what carries over.
+were spaced under the rate limit, and the sweep and watch rows from two later runs, after the
+changes they measure. A production database adds a network round trip to every statement
+(multiply it by the statements column) and is usually on slower storage than a laptop's NVMe, so
+writes cost more there; the shape of the results is what carries over.
+
+Not measured, an estimate: on a managed Postgres such as RDS with gp3 storage, a commit's flush
+usually takes a few milliseconds rather than this laptop's 1 to 4, and more with a standby in
+another zone. Each claim, heartbeat and run ending is one commit, so those rows grow by that much
+each; the reads, the sweeps and the API lists do not commit and change only by the round trips.
 
 The API measurements read 30 days of history at 50,000 runs a day (1,500,000 runs over the test
 product's 145 jobs), the sizing target of the design. Each timed call follows 5 warm-up calls;
@@ -32,6 +38,8 @@ calls are spaced 60 ms apart to stay under the API's rate limit, outside the tim
 | 2,000 queued no-op runs on one worker with 8 slots, a child each | 5.85 s, 342 runs a second | | 1 | |
 | One run alone, from the request to its end, on its own child | 227 ms | 206 / 417 / 417 ms | 20 | |
 | One pruning pass over 60,000 chains past their retention | 31.0 s | | 1 | |
+| A reaper sweep, 300,000 runs queued two hours ago and 64 running | 1.94 ms | 1.80 / 2.88 / 7.67 ms | 50 | 8 |
+| A watch pass, the same runs | 1.79 ms | 1.63 / 2.33 / 5.82 ms | 50 | 3 |
 | `GET /runs`, a page of 100 queued runs | 2.88 ms | 2.74 / 4.23 / 5.39 ms | 200 | 5 |
 | `GET /runs`, the 100 newest finished runs | 2.23 ms | 2.06 / 3.40 / 6.86 ms | 200 | 3 |
 | `GET /runs`, one job's 100 newest runs | 4.66 ms | 4.34 / 6.66 / 8.93 ms | 200 | 3 |
@@ -49,7 +57,7 @@ calls are spaced 60 ms apart to stay under the API's rate limit, outside the tim
 The statement counts of the claims, the heartbeat, the calendar at 100 schedules and the report
 are read from the code; the others are counted. A call over about 100 ms overlaps the scheduler's
 own statements, which the count cannot tell apart.
-The raw output is kept with the plan that made this table.
+The raw output is kept with the plans that made this table.
 
 ## What the numbers say
 
@@ -69,9 +77,10 @@ The raw output is kept with the plan that made this table.
   the test product, 1 s by default); a run that just misses one waits for the next, which is the
   417 ms at the 95th percentile. Throughput, not latency, is what the slots give.
 - **Short runs back to back are bound by child start-up and commits**: 2,000 no-op runs on 8 slots
-  ran at 342 a second, against 580 in a debug build with data in memory. A product with a heavy
-  start-up (large dependencies, connections made eagerly) pays it on every run; measure its own
-  binary for frequent short jobs ([decision 91](decisions.md#91-one-child-per-run)).
+  ran at 342 a second in the table's run and 550 in two later runs the same day, as the laptop's
+  flush time varied; 580 in a debug build with data in memory. A product with a heavy start-up
+  (large dependencies, connections made eagerly) pays it on every run; measure its own binary for
+  frequent short jobs ([decision 91](decisions.md#91-one-child-per-run)).
 - **Pruning keeps up, with room.** On disk it removed about 1,900 chains a second (60,000 in 31 s,
   against 2.4 s with data in memory). At the sizing target of 50,000 runs a day that is under half
   a minute a day; a pass may run for five minutes an hour.
@@ -81,7 +90,19 @@ The raw output is kept with the plan that made this table.
 - **The calendar and the report grow with the data they summarise.** The calendar builds and
   sends every entry of the day: 100 every-minute schedules are 144,000 entries and about half a
   second. The report groups each day's runs of every job with percentiles: about 0.4 s for 7 days
-  and 1.6 s for 30 at the sizing target, once per page view.
+  and 1.6 s for 30 at the sizing target, once per page view. Sorting the runs by job and day
+  takes most of it; one percentile sort instead of two, or more memory for the sort, did not help,
+  and keeping finished days was not worth a second copy of the history
+  ([decision 99](decisions.md#99-the-report-is-read-from-the-history-on-each-request)).
+- **The reaper and the watch read only what they may act on.** Every process with a role sweeps
+  every five seconds; over a backlog of 300,000 runs two hours old, a sweep took 554 ms and a watch
+  pass 47 ms when each duty read the whole queue, and 1.9 ms and 13 ms with the indexes of
+  [decision 98](decisions.md#98-the-reapers-sweeps-read-only-the-runs-they-may-act-on). The
+  watch's 13 ms was one statement per running run for its job's expected duration (66 statements
+  with 64 running); read for all of them at once, a watch pass is 1.8 ms and 3 statements,
+  measured later the same day. The indexes' extra write when a run is queued or claimed did not
+  show: claims, heartbeats and 2,000 runs on 8 slots (550 a second) measured the same with and
+  without them, within a run-to-run spread of 1 to 4 ms per durable commit on this laptop.
 - **An index on chains by first job and start time did not help pruning** (12.7 s with it against
   9 s without, measured 2026-11-23), so it was not added.
 

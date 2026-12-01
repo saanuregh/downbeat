@@ -128,6 +128,38 @@ pub async fn start_one_of_turn(database: &Database, turn_key: &str) {
     .unwrap();
 }
 
+/// Moves every run of a job back to having been queued two hours ago.
+pub async fn queued_two_hours_ago(database: &Database, job: &str) {
+    sqlx::query("UPDATE downbeat.run SET created_at = now() - interval '2 hours' WHERE job_name = $1")
+        .bind(job)
+        .execute(&database.pool)
+        .await
+        .unwrap();
+}
+
+/// Marks the first `count` runs by id as running, with a live lease held by the worker that
+/// `worker_serving` adds.
+pub async fn start_first_runs(database: &Database, count: i64) {
+    sqlx::query(
+        "UPDATE downbeat.run SET state = 'running', starts = 1, lease_owner = 'serving',
+                lease_expires_at = now() + interval '3 minutes', function_started_at = now()
+          WHERE run_id IN (SELECT run_id FROM downbeat.run ORDER BY run_id LIMIT $1)",
+    )
+    .bind(count)
+    .execute(&database.pool)
+    .await
+    .unwrap();
+}
+
+/// A worker `serving`, seen just now, with these jobs in its build.
+pub async fn worker_serving(database: &Database, jobs: &[&str]) {
+    sqlx::query("INSERT INTO downbeat.worker (worker_id, role, jobs, build) VALUES ('serving', 'worker', $1, 'b')")
+        .bind(jobs)
+        .execute(&database.pool)
+        .await
+        .unwrap();
+}
+
 /// Fills the history with `per_day` finished runs a day for the last `days` days, each its own
 /// chain, spread evenly over time and over `jobs`: nine in ten succeeded, then failed and skipped.
 pub async fn seed_history(database: &Database, jobs: &[String], days: i64, per_day: i64) {
