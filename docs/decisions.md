@@ -1036,3 +1036,31 @@ except `frequent` once, with its timeout overridden.
   `Policy { queue: "heavy", timeout: Duration::from_hours(2), ..Policy::DEFAULT }`.
 - Rejected: keeping `heavy` alone, which keeps two ways; keeping all three, which picks values
   (a 2-hour timeout, 20 kept runs) that no product chose.
+
+## 96. A schedule can run now
+
+Changes spec rules 14.13 and 14.15.
+
+Requeuing one scheduled piece of work, such as one broker's morning read, meant finding its last
+run and restarting it (which copies that run's input, an old date included), or starting the job
+and typing its input. A backfill of today through the schedule did it in one step but needs
+`administer`.
+
+- `POST /v1/schedules/{name}/runs` starts the schedule's job with the input the schedule gives an
+  occurrence at the database's now, in the schedule's zone. The body is `StartRequest` without
+  `input`, so it takes every start option; scopes, previews, idempotency and answers are a
+  start's. The run is a person's or program's start that records the schedule, and the same-work
+  rule applies: it joins that work when it is already queued.
+- The day rule, dated overrides and a pause of the schedule do not hold it back, because a person
+  asked; the preview says when today is off or the schedule is paused, and running it does not
+  resume it. A pause of the job or its queue still holds the run. Only schedules registered in
+  the scheduler's environment can run.
+- The input is the schedule's, so it is read as firing reads it, not strictly as a caller's. An
+  `Idempotency-Key` is scoped to the schedule too, so one key cannot return another schedule's
+  run of the same job. The audit row names the schedule.
+- It is for the control API and the console. `InAppClient` and `run.start` do not have it: code
+  that knows the schedule builds the input itself.
+- Rejected: a `from_schedule` field on the start request, which gives one start two ways to name
+  its input and, by decision 73, would reach `run.start` and `InAppClient` too; using the last or
+  next real occurrence as "now", which gives yesterday's or tomorrow's date around the day's first
+  time.

@@ -171,4 +171,20 @@ describe("who started a run", () => {
     );
     expect(formatStartedBy({ started_by: "link" })).toBe("link");
   });
+  test("a schedule run now names who asked, then the schedule", () => {
+    expect(
+      formatStartedBy({
+        started_by: "person",
+        actor: "asha (via console)",
+        schedule: "read_scripmaster_upstox",
+      }),
+    ).toBe("asha via console, from schedule read_scripmaster_upstox");
+    expect(
+      formatStartedBy({
+        started_by: "backfill",
+        actor: "asha",
+        schedule: "daily_report",
+      }),
+    ).toBe("schedule daily_report");
+  });
 });

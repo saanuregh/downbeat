@@ -35,6 +35,16 @@ pub(crate) async fn overrides_for(
         .await
 }
 
+/// Whether a pause of this schedule is in force now.
+pub(crate) async fn schedule_paused(executor: impl sqlx::PgExecutor<'_>, schedule: &str) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM downbeat.pause WHERE kind = 'schedule' AND name = $1 AND (until IS NULL OR until > now()))",
+    )
+    .bind(schedule)
+    .fetch_one(executor)
+    .await
+}
+
 /// The plan for one date.
 pub(crate) async fn plan_for(
     registry: &Registry,

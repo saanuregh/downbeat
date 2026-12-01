@@ -5,7 +5,6 @@ use std::time::Duration;
 use downbeat_api::types::{Preview, StartRequest, StartResponse, Started};
 use uuid::Uuid;
 
-use crate::paths_and_answers::path;
 use crate::{Client, Error};
 
 /// How many times a start is tried when the scheduler cannot be reached or is busy.
@@ -17,7 +16,8 @@ const START_TRIES: u32 = 4;
 #[derive(Debug)]
 pub struct Start {
     pub(crate) client: Client,
-    pub(crate) job: String,
+    /// Where the start is sent: a job's runs, or a schedule's.
+    pub(crate) path: String,
     pub(crate) request: Result<StartRequest, Error>,
     pub(crate) key: Option<String>,
 }
@@ -44,11 +44,10 @@ impl Start {
         let generated = self.key.is_none();
         let key = self.key.unwrap_or_else(|| Uuid::new_v4().to_string());
         let request = self.request?;
-        let path = path(&["v1", "jobs", &self.job, "runs"]);
         let mut tries = 0;
         loop {
             tries += 1;
-            let result = self.client.post::<_, StartResponse>(&path, Some(&request), Some(&key)).await;
+            let result = self.client.post::<_, StartResponse>(&self.path, Some(&request), Some(&key)).await;
             match result {
                 Err(error) if error.is_transient() && tries < START_TRIES => {
                     tokio::time::sleep(Duration::from_millis(250 * 2_u64.pow(tries))).await;
@@ -71,7 +70,7 @@ impl Start {
     /// answers with an error.
     pub async fn preview(self) -> Result<Preview, Error> {
         let request = self.request?;
-        let path = format!("{}?preview=true", path(&["v1", "jobs", &self.job, "runs"]));
+        let path = format!("{}?preview=true", self.path);
         self.client.post(&path, Some(&request), None).await
     }
 }

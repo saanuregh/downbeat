@@ -41,6 +41,7 @@ requests is in [the API chapter](../guide/07-api-and-client.md#signed-requests-f
 | `POST /v1/runs/{id}/check-now` | O | | `Done` | ✓ |
 | `GET /v1/calendar?date=YYYY-MM-DD` | R | `date` defaults to today in the definition's zone | `CalendarDay` | |
 | `GET /v1/schedules` | R | | `ScheduleView[]` | |
+| `POST /v1/schedules/{name}/runs` | O; A with `ignore_conditions` or `timeout_seconds` | `StartRequest` without `input`, optional `Idempotency-Key` header | `StartResponse` | ✓ |
 | `GET /v1/queues` | R | | `QueueView[]` | |
 | `GET /v1/pauses?limit=&cursor=` | R | | `Page<ActivePause>`, the active pauses by kind and then name, so the pause of everything comes first | |
 | `PUT /v1/pauses/{kind}/{name}` | A | `PauseRequest` | `Done`; `kind` is `schedule`, `job` or `queue` | ✓ |
@@ -85,6 +86,12 @@ does not take.
 - **Overrides.** `change` is `off`; another word, such as the earlier `times` or `window`, is
   refused (422, naming `change`). `note` must not be empty. One override per schedule and date: a second replaces the
   first.
+- **Run a schedule now** starts the schedule's job with the input the schedule gives an
+  occurrence at the database's now, in the schedule's zone. An `input` in the request is 422; a
+  schedule not registered in this environment is 404; an input that fails or panics is 422. The
+  day rule, dated overrides and a pause of the schedule do not hold it back; the preview says when
+  today is off or the schedule is paused. The run and its audit row record the schedule's name,
+  and an `Idempotency-Key` is scoped to the schedule as well as the job.
 - **Backfills.** `schedule` defaults to the job's first schedule, and must be one of its
   schedules; `from` must not be after `to`. Cancelling a backfill that is not running is 409.
 - **Audit.** `limit` defaults to 50, at most 200. Pass `next_cursor` as `cursor` (or, as older

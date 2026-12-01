@@ -167,6 +167,7 @@ pub(crate) fn router(state: State) -> Router {
         .route("/runs/{id}/check-now", post(act::check_now))
         .route("/calendar", get(read::calendar))
         .route("/schedules", get(read::schedules))
+        .route("/schedules/{name}/runs", post(act::start_schedule))
         .route("/queues", get(read::queues))
         .route("/pauses", get(read::pauses))
         .route("/pauses/all", put(act::put_pause_of_all).delete(act::delete_pause_of_all))

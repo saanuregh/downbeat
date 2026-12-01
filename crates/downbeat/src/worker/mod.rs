@@ -549,6 +549,7 @@ async fn start_from_job(context: &WorkerContext, run: &RunRow, start: ChildStart
         started_by: StartedBy::Job,
         actor: Some(format!("run {}", reasons::short(run.run_id))),
         idempotency: Some((format!("run:{}", run.run_id), start.position.to_string())),
+        schedule: None,
     };
     starting::start(&context.pool, &context.registry, request).await.map_err(|error| error.to_string())
 }

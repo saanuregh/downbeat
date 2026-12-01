@@ -162,7 +162,8 @@ Two runs are the same work when they are of the same job and their input hashes 
 2. Creating a covered run whose key already has a run with `starts = 0` must instead *join* that
    run, in the same statement: the existing run's `priority` becomes the greater of the two, its
    `due_at` the later, and its `expires_at` the later, or null when either is null. No run and no
-   chain is created.
+   chain is created. The calendar matches runs to occurrences by `due_at`, so the occurrence the
+   run was created for no longer shows it; this is accepted.
 3. Rule 1 covers: runs created by a schedule; and runs started by a person, a program or
    `run.start`, unless the request is *deliberate*.
 4. A request is deliberate when it sets any of `even_if_queued`, `dry_run`, `without_children`,
@@ -574,8 +575,8 @@ Modules: `api/mod.rs`, `api/auth.rs`, `api/act/`, `api/read/`, `downbeat-api/src
 
 **Authorization.**
 
-13. GET endpoints need `read`. Start, cancel, retry, check now and cancel chain need
-    `operate`. Pauses and resumes, overrides, backfills and mark as succeeded need `administer`,
+13. GET endpoints need `read`. Start, run a schedule now, cancel, retry, check now and cancel
+    chain need `operate`. Pauses and resumes, overrides, backfills and mark as succeeded need `administer`,
     and so does a start with `ignore_conditions` or `timeout_seconds`.
 14. Scope is the only access check: a token covers every job. Lists are never filtered by who
     asks, and an action needs only the scope of rule 13, also when it spans jobs: cancelling a
@@ -587,7 +588,12 @@ Modules: `api/mod.rs`, `api/auth.rs`, `api/act/`, `api/read/`, `downbeat-api/src
 15. A start's input must be decoded strictly into the job's input type; failure is 422. A dry run
     of a job without `supports_dry_run` is 422. An unknown job is 404. A request body with a
     field its request type does not have must be refused with 422, naming the field. The Rust
-    client must leave out every optional request field that is not set.
+    client must leave out every optional request field that is not set. Running a schedule now
+    must take its input from the schedule's input for an occurrence at the database's now in the
+    schedule's zone, decoded as firing decodes it; refuse an `input` in the request (422); answer
+    404 for a schedule not registered here; ignore the day rule, dated overrides and a pause of the
+    schedule; record the schedule on the run and its audit row; and claim an `Idempotency-Key` for
+    the schedule as well as the job ([decision 96](decisions.md#96-a-schedule-can-run-now)).
 16. With an `Idempotency-Key` header, the key must be claimed for `(<caller>/<actor>, job, key)`
     in the same transaction as the run. A repeated key must return the first run with
     `repeated: true` and HTTP 200, creating nothing. A new run answers 201; a joined run 200 with

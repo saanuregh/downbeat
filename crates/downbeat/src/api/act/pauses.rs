@@ -12,6 +12,7 @@ use serde_json::json;
 use crate::api::State;
 use crate::api::auth::Caller;
 use crate::api::error::Failure;
+use crate::schedule::CompiledSchedule;
 use crate::scheduler::plan;
 use crate::store::audit;
 
@@ -198,7 +199,7 @@ fn named_kind(kind: PauseKind) -> Result<(), Failure> {
 /// Refuses a target this build does not have.
 fn known_target(state: &State, kind: PauseKind, name: &str) -> Result<(), Failure> {
     match kind {
-        PauseKind::Schedule => known_schedule(state, name),
+        PauseKind::Schedule => known_schedule(state, name).map(|_| ()),
         PauseKind::Job => job(state, name).map(|_| ()),
         PauseKind::Queue => {
             let known = state.registry.jobs.values().any(|job| job.spec.policy.queue == name);
@@ -209,10 +210,6 @@ fn known_target(state: &State, kind: PauseKind, name: &str) -> Result<(), Failur
     }
 }
 
-pub(super) fn known_schedule(state: &State, name: &str) -> Result<(), Failure> {
-    if state.registry.schedules.contains_key(name) {
-        Ok(())
-    } else {
-        Err(Failure::not_found(format!("there is no schedule named {name}")))
-    }
+pub(super) fn known_schedule<'a>(state: &'a State, name: &str) -> Result<&'a CompiledSchedule, Failure> {
+    state.registry.schedules.get(name).ok_or_else(|| Failure::not_found(format!("there is no schedule named {name}")))
 }

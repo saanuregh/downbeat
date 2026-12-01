@@ -1,5 +1,6 @@
 // Starting a job by hand: a form built from the job's input shape, prefilled from its last run,
-// with the start options the person's scope allows.
+// with the start options the person's scope allows. Running a schedule now offers the same options;
+// the schedule supplies the input.
 import { useEffect, useId, useMemo, useState } from "react";
 import { schedulerPath } from "../api";
 import { useLoad } from "../load";
@@ -40,8 +41,7 @@ export function StartButton({ job }: { job: JobView }) {
 }
 
 function StartDialog({ job, onClose }: { job: JobView; onClose: () => void }) {
-  const { scheduler, can } = useScheduler();
-  const administer = can("administer");
+  const { scheduler } = useScheduler();
   const shape = useMemo(() => asShape(job.input), [job.input]);
   const fields = useMemo(() => formFields(shape), [shape]);
   const [values, setValues] = useState<Record<string, string>>(() =>
@@ -49,13 +49,8 @@ function StartDialog({ job, onClose }: { job: JobView; onClose: () => void }) {
   );
   const [jsonText, setJsonText] = useState("");
   const [touched, setTouched] = useState(false);
-  const [priority, setPriority] = useState("");
-  const [dryRun, setDryRun] = useState(false);
-  const [withoutChildren, setWithoutChildren] = useState(false);
-  const [evenIfQueued, setEvenIfQueued] = useState(false);
-  const [ignoreConditions, setIgnoreConditions] = useState(false);
-  const [timeout, setTimeoutText] = useState("");
-  const ids = { priority: useId(), timeout: useId(), json: useId() };
+  const options = useStartOptions(job.supports_dry_run);
+  const jsonId = useId();
 
   const lastRun = useLoad<RunView>(
     job.last_run
@@ -81,34 +76,17 @@ function StartDialog({ job, onClose }: { job: JobView; onClose: () => void }) {
     fields.length > 0
       ? inputFromValues(fields, values)
       : inputFromJsonText(jsonText);
-  const priorityValue = priority.trim() === "" ? null : Number(priority);
-  const timeoutValue = timeout.trim() === "" ? null : Number(timeout);
   const invalid = !built.ok
     ? "Some fields need a value they can be read as (see above)."
-    : priorityValue !== null && !Number.isInteger(priorityValue)
-      ? "Priority is a whole number."
-      : timeoutValue !== null &&
-          !(Number.isInteger(timeoutValue) && timeoutValue >= 0)
-        ? "The timeout is a whole number of seconds."
-        : null;
-
-  const body = {
-    input: built.ok ? built.input : null,
-    priority: priorityValue,
-    dry_run: dryRun,
-    without_children: withoutChildren,
-    even_if_queued: evenIfQueued,
-    ...(administer
-      ? { ignore_conditions: ignoreConditions, timeout_seconds: timeoutValue }
-      : {}),
-  };
+    : options.invalid;
+  const body = { input: built.ok ? built.input : null, ...options.body };
   const errors = built.ok ? {} : built.errors;
 
   return (
     <ActionDialog
       spec={{
         title: `Start ${job.name}`,
-        confirm: dryRun ? "Start dry run" : "Start",
+        confirm: options.dryRun ? "Start dry run" : "Start",
         path: schedulerPath(
           scheduler.name,
           `/jobs/${encodeURIComponent(job.name)}/runs`,
@@ -117,13 +95,7 @@ function StartDialog({ job, onClose }: { job: JobView; onClose: () => void }) {
         invalid,
       }}
       onClose={onClose}
-      onDone={(result) => {
-        const started = result as StartResponse;
-        if (started.run_id)
-          navigate(
-            `/s/${encodeURIComponent(scheduler.name)}/runs/${started.run_id}`,
-          );
-      }}
+      onDone={(result) => openStartedRun(scheduler.name, result)}
     >
       <fieldset>
         <legend>Input ({shape?.type_name ?? "JSON"})</legend>
@@ -149,9 +121,9 @@ function StartDialog({ job, onClose }: { job: JobView; onClose: () => void }) {
           ))
         ) : (
           <>
-            <label htmlFor={ids.json}>Input as JSON</label>
+            <label htmlFor={jsonId}>Input as JSON</label>
             <textarea
-              id={ids.json}
+              id={jsonId}
               className="code-input"
               rows={8}
               spellCheck={false}
@@ -172,67 +144,166 @@ function StartDialog({ job, onClose }: { job: JobView; onClose: () => void }) {
           }}
         />
       </fieldset>
-      <fieldset>
-        <legend>Options</legend>
-        <label htmlFor={ids.priority}>
-          Priority (optional; higher runs sooner)
-        </label>
-        <input
-          id={ids.priority}
-          inputMode="numeric"
-          value={priority}
-          onChange={(event) => setPriority(event.target.value)}
+      {options.fields}
+    </ActionDialog>
+  );
+}
+
+/** Starts a schedule's job now, with the input the schedule gives a run now. */
+export function RunNowButton({
+  job,
+  schedule,
+}: {
+  job: JobView;
+  schedule: string;
+}) {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <button type="button" className="button" onClick={() => setOpen(true)}>
+        Run now…
+      </button>
+      {open && (
+        <RunNowDialog
+          job={job}
+          schedule={schedule}
+          onClose={() => setOpen(false)}
         />
-        {job.supports_dry_run && (
+      )}
+    </>
+  );
+}
+
+function RunNowDialog(props: {
+  job: JobView;
+  schedule: string;
+  onClose: () => void;
+}) {
+  const { scheduler } = useScheduler();
+  const options = useStartOptions(props.job.supports_dry_run);
+  return (
+    <ActionDialog
+      spec={{
+        title: `Run ${props.schedule} now`,
+        confirm: options.dryRun ? "Start dry run" : "Run now",
+        path: schedulerPath(
+          scheduler.name,
+          `/schedules/${encodeURIComponent(props.schedule)}/runs`,
+        ),
+        body: options.body,
+        invalid: options.invalid,
+      }}
+      onClose={props.onClose}
+      onDone={(result) => openStartedRun(scheduler.name, result)}
+    >
+      <p className="muted">
+        Starts {props.job.name} now, with the input this schedule gives a run
+        now. The preview shows that input; a day the schedule has off does not
+        hold it back.
+      </p>
+      {options.fields}
+    </ActionDialog>
+  );
+}
+
+function openStartedRun(schedulerName: string, result: unknown) {
+  const started = result as StartResponse;
+  if (started.run_id)
+    navigate(`/s/${encodeURIComponent(schedulerName)}/runs/${started.run_id}`);
+}
+
+/** The start options the person's scope allows, as form fields and as the request's fields. */
+function useStartOptions(supportsDryRun: boolean) {
+  const { can } = useScheduler();
+  const administer = can("administer");
+  const [priority, setPriority] = useState("");
+  const [dryRun, setDryRun] = useState(false);
+  const [withoutChildren, setWithoutChildren] = useState(false);
+  const [evenIfQueued, setEvenIfQueued] = useState(false);
+  const [ignoreConditions, setIgnoreConditions] = useState(false);
+  const [timeout, setTimeoutText] = useState("");
+  const ids = { priority: useId(), timeout: useId() };
+
+  const priorityValue = priority.trim() === "" ? null : Number(priority);
+  const timeoutValue = timeout.trim() === "" ? null : Number(timeout);
+  const invalid =
+    priorityValue !== null && !Number.isInteger(priorityValue)
+      ? "Priority is a whole number."
+      : timeoutValue !== null &&
+          !(Number.isInteger(timeoutValue) && timeoutValue >= 0)
+        ? "The timeout is a whole number of seconds."
+        : null;
+  const body = {
+    priority: priorityValue,
+    dry_run: dryRun,
+    without_children: withoutChildren,
+    even_if_queued: evenIfQueued,
+    ...(administer
+      ? { ignore_conditions: ignoreConditions, timeout_seconds: timeoutValue }
+      : {}),
+  };
+  const fields = (
+    <fieldset>
+      <legend>Options</legend>
+      <label htmlFor={ids.priority}>
+        Priority (optional; higher runs sooner)
+      </label>
+      <input
+        id={ids.priority}
+        inputMode="numeric"
+        value={priority}
+        onChange={(event) => setPriority(event.target.value)}
+      />
+      {supportsDryRun && (
+        <label className="check">
+          <input
+            type="checkbox"
+            checked={dryRun}
+            onChange={(event) => setDryRun(event.target.checked)}
+          />
+          Dry run
+        </label>
+      )}
+      <label className="check">
+        <input
+          type="checkbox"
+          checked={withoutChildren}
+          onChange={(event) => setWithoutChildren(event.target.checked)}
+        />
+        Without children (nothing linked after it starts)
+      </label>
+      <label className="check">
+        <input
+          type="checkbox"
+          checked={evenIfQueued}
+          onChange={(event) => setEvenIfQueued(event.target.checked)}
+        />
+        Even if the same work is already queued
+      </label>
+      {administer && (
+        <>
           <label className="check">
             <input
               type="checkbox"
-              checked={dryRun}
-              onChange={(event) => setDryRun(event.target.checked)}
+              checked={ignoreConditions}
+              onChange={(event) => setIgnoreConditions(event.target.checked)}
             />
-            Dry run
+            Ignore conditions
           </label>
-        )}
-        <label className="check">
+          <label htmlFor={ids.timeout}>
+            Timeout for this run, in seconds (optional; 0 for none)
+          </label>
           <input
-            type="checkbox"
-            checked={withoutChildren}
-            onChange={(event) => setWithoutChildren(event.target.checked)}
+            id={ids.timeout}
+            inputMode="numeric"
+            value={timeout}
+            onChange={(event) => setTimeoutText(event.target.value)}
           />
-          Without children (nothing linked after it starts)
-        </label>
-        <label className="check">
-          <input
-            type="checkbox"
-            checked={evenIfQueued}
-            onChange={(event) => setEvenIfQueued(event.target.checked)}
-          />
-          Even if the same work is already queued
-        </label>
-        {administer && (
-          <>
-            <label className="check">
-              <input
-                type="checkbox"
-                checked={ignoreConditions}
-                onChange={(event) => setIgnoreConditions(event.target.checked)}
-              />
-              Ignore conditions
-            </label>
-            <label htmlFor={ids.timeout}>
-              Timeout for this run, in seconds (optional; 0 for none)
-            </label>
-            <input
-              id={ids.timeout}
-              inputMode="numeric"
-              value={timeout}
-              onChange={(event) => setTimeoutText(event.target.value)}
-            />
-          </>
-        )}
-      </fieldset>
-    </ActionDialog>
+        </>
+      )}
+    </fieldset>
   );
+  return { body, invalid, dryRun, fields };
 }
 
 function InputField(props: {

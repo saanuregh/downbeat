@@ -7,7 +7,7 @@ import {
 } from "../components/action-forms";
 import { queryString } from "../api";
 import { RunTable } from "../components/run-table";
-import { StartButton } from "../components/start-dialog";
+import { RunNowButton, StartButton } from "../components/start-dialog";
 import {
   Empty,
   ErrorNote,
@@ -198,6 +198,9 @@ export function JobScreen({ params }: { params: Record<string, string> }) {
                     <Time at={schedule.next_occurrence} />
                   ) : (
                     "none"
+                  )}
+                  {can("operate") && (
+                    <RunNowButton job={view} schedule={schedule.name} />
                   )}
                   {can("administer") &&
                     (schedule.paused ? (

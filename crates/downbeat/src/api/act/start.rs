@@ -1,5 +1,6 @@
 //! Starting a job.
 
+use super::pauses::known_schedule;
 use super::{Acted, PreviewQuery, job, preview, started_by};
 
 use axum::Json;
@@ -15,12 +16,15 @@ use uuid::Uuid;
 use crate::api::State;
 use crate::api::auth::Caller;
 use crate::api::error::Failure;
+use crate::guard;
 use crate::job::KeyedInput;
 use crate::job::Started;
 use crate::pipeline::NeedTest;
 use crate::preparing;
 use crate::reasons;
 use crate::registry::RegisteredJob;
+use crate::schedule::{DayPlan, Occurrence};
+use crate::scheduler::plan;
 use crate::starting::{self, StartJob, StartOptions};
 use crate::store::history;
 use crate::store::runs;
@@ -35,32 +39,111 @@ pub(crate) async fn start(
     headers: HeaderMap,
     Json(request): Json<StartRequest>,
 ) -> Acted {
+    require_start_scopes(&caller, &request)?;
+    let found = job(&state, &name)?;
+    let asked = Asked { job: found, input: request.input.clone(), strict: true, schedule: None, effects: Vec::new() };
+    start_asked(&state, &caller, asked, &request, &query, &headers).await
+}
+
+/// `POST /schedules/{name}/runs`: start a schedule's job now, with the input the schedule gives an
+/// occurrence now. The day rule and dated overrides do not hold it back; the preview says when
+/// today is off.
+pub(crate) async fn start_schedule(
+    Extract(state): Extract<State>,
+    Extension(caller): Extension<Caller>,
+    Path(name): Path<String>,
+    Query(query): Query<PreviewQuery>,
+    headers: HeaderMap,
+    Json(request): Json<StartRequest>,
+) -> Acted {
+    require_start_scopes(&caller, &request)?;
+    let schedule = known_schedule(&state, &name)?;
+    if !request.input.is_null() {
+        return Err(Failure::unprocessable(format!("schedule {name} supplies the input; leave `input` out")));
+    }
+    let found = job(&state, schedule.job)?;
+    let now = crate::store::database_now(&state.pool).await?;
+    let occurrence = Occurrence::at_instant(now, schedule.zone);
+    let input = match &schedule.input {
+        Some(input) => guard::guarded(&format!("the input of schedule {name}"), || input(&occurrence))
+            .map_err(Failure::unprocessable)?,
+        None => Value::Null,
+    };
+    let mut effects = vec![format!("Would take the input {input} from schedule {name}.")];
+    if query.preview {
+        if plan::schedule_paused(&state.pool, &name).await? {
+            effects.push("This schedule is paused; running it now does not resume it.".to_owned());
+        }
+        let overrides = plan::overrides_for(&state.pool, &name).await?;
+        match plan::plan_for(&state.registry, schedule, &overrides, occurrence.date()).await {
+            Ok((DayPlan::Off(reason), _)) => {
+                effects.push(format!("Today is off for this schedule: {reason}; it would run anyway."));
+            }
+            Ok(_) => {}
+            Err(error) => effects.push(format!("Today's plan for this schedule could not be read: {error}.")),
+        }
+    }
+    let asked = Asked { job: found, input, strict: false, schedule: Some(name), effects };
+    start_asked(&state, &caller, asked, &request, &query, &headers).await
+}
+
+fn require_start_scopes(caller: &Caller, request: &StartRequest) -> Result<(), Failure> {
     caller.require(Scope::Operate)?;
     if request.ignore_conditions || request.timeout_seconds.is_some() {
         caller.require(Scope::Administer)?;
     }
-    let found = job(&state, &name)?;
+    Ok(())
+}
+
+/// A start once its job and input are known.
+struct Asked<'a> {
+    job: &'a RegisteredJob,
+    input: Value,
+    /// Whether the input is decoded strictly, as a caller's is; a schedule's is read as firing
+    /// reads it.
+    strict: bool,
+    /// The schedule that supplied the input, for a schedule run now.
+    schedule: Option<String>,
+    /// What a preview says before the start's own effects.
+    effects: Vec<String>,
+}
+
+async fn start_asked(
+    state: &State,
+    caller: &Caller,
+    asked: Asked<'_>,
+    request: &StartRequest,
+    query: &PreviewQuery,
+    headers: &HeaderMap,
+) -> Acted {
+    let Asked { job: found, input, strict, schedule, effects } = asked;
+    let name = found.spec.name;
     let KeyedInput { input, hash: input_hash, turn_value } =
-        found.spec.input_ops.keyed(&name, request.input.clone(), true).map_err(|error| {
+        found.spec.input_ops.keyed(name, input, strict).map_err(|error| {
             Failure::unprocessable(format!("the input does not match {name}'s input type: {error}"))
         })?;
     if request.dry_run && !found.spec.policy.supports_dry_run {
         return Err(Failure::unprocessable(format!("{name} does not support dry runs")));
     }
-    let options = StartOptions::from_request(&request);
+    let options = StartOptions::from_request(request);
     if query.preview {
-        return preview_start(&state, found, &input, &input_hash, &options).await;
+        return preview_start(state, found, &input, &input_hash, &options, effects).await;
     }
     let key = headers.get(IDEMPOTENCY_HEADER).and_then(|value| value.to_str().ok()).map(str::to_owned);
     let request = StartJob {
-        job: name.clone(),
+        job: name.to_owned(),
         input,
         input_hash,
         turn_value,
         options,
-        started_by: started_by(&caller),
+        started_by: started_by(caller),
         actor: Some(caller.audit_name()),
-        idempotency: key.map(|key| (format!("{}/{}", caller.name, caller.actor), key)),
+        // A schedule run now keys on its schedule too, so one key cannot cross a job's schedules.
+        idempotency: key.map(|key| {
+            let key = schedule.as_ref().map_or_else(|| key.clone(), |schedule| format!("schedule {schedule}: {key}"));
+            (format!("{}/{}", caller.name, caller.actor), key)
+        }),
+        schedule,
     };
     let started = starting::start(&state.pool, &state.registry, request).await.map_err(|error| match error {
         Error::Database(DatabaseError(error)) => Failure::from(error),
@@ -82,9 +165,9 @@ async fn preview_start(
     input: &Value,
     input_hash: &str,
     options: &StartOptions,
+    mut effects: Vec<String>,
 ) -> Acted {
     let name = found.spec.name;
-    let mut effects = Vec::new();
     let queued: Option<Uuid> =
         sqlx::query_scalar("SELECT run_id FROM downbeat.run WHERE same_work_key = $1 AND starts = 0")
             .bind(runs::same_work_key(name, Some(input_hash)))

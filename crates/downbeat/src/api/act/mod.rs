@@ -9,7 +9,7 @@ mod start;
 pub(crate) use pauses::{delete_pause, delete_pause_of_all, put_pause, put_pause_of_all};
 pub(crate) use run::{cancel_chain, cancel_run, check_now, mark_succeeded, retry};
 pub(crate) use schedules::{add_override, cancel_backfill, remove_override, start_backfill};
-pub(crate) use start::start;
+pub(crate) use start::{start, start_schedule};
 
 use axum::Json;
 use axum::response::{IntoResponse, Response};

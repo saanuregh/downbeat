@@ -64,6 +64,12 @@ impl Occurrence {
     pub fn at(&self) -> DateTime<Utc> {
         self.at
     }
+
+    /// An occurrence at this instant in `zone`, as if a schedule fired then.
+    pub(crate) fn at_instant(at: DateTime<Utc>, zone: chrono_tz::Tz) -> Occurrence {
+        let local = at.with_timezone(&zone).naive_local();
+        Occurrence { at, local, date: local.date() }
+    }
 }
 
 /// What a day rule says about one date.

@@ -257,13 +257,17 @@ export function formatActor(actor: string): string {
   return actor.replace(/ \(via (.+)\)$/, " via $1");
 }
 
-/** Who or what started a run: "asha via console", or "schedule market_open". */
+/**
+ * Who or what started a run: "schedule market_open" for a schedule or a backfill through it,
+ * "asha via console", or "asha via console, from schedule market_open" for a schedule run now.
+ */
 export function formatStartedBy(view: {
   started_by: string;
   actor?: string | null;
   schedule?: string | null;
 }): string {
-  if (view.schedule) return `schedule ${view.schedule}`;
-  if (view.actor) return formatActor(view.actor);
-  return view.started_by;
+  const byHand = view.started_by === "person" || view.started_by === "program";
+  if (view.schedule && !byHand) return `schedule ${view.schedule}`;
+  const who = view.actor ? formatActor(view.actor) : view.started_by;
+  return view.schedule ? `${who}, from schedule ${view.schedule}` : who;
 }

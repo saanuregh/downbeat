@@ -287,7 +287,13 @@ pub async fn expected_often(_run: Run) -> JobResult<()> {
 }
 
 pub(crate) fn runtime_rules_jobs(pipeline: &mut Pipeline) {
-    pipeline.job(takes_lopsided);
+    // Never fires; run now builds its input, which has a field the decoder does not read back.
+    pipeline.job(takes_lopsided).schedule(
+        daily_at(["03:00"])
+            .on_weekdays([])
+            .in_environments(["rules"])
+            .input(|_| Wrapped { inner: Lopsided { kept: "a".into(), written_only: "b".into() } }),
+    );
     pipeline.job(starts_lopsided);
     pipeline.job(checkpoints_too_much);
     pipeline.job(kills_itself);

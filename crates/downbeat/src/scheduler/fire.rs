@@ -61,7 +61,7 @@ const BATCH: i64 = 50;
 /// takes longer, waits for the next pass, so a pass always ends.
 pub(crate) async fn fire_due(pool: &PgPool, registry: &Registry) -> sqlx::Result<()> {
     let names: Vec<String> = registry.schedules.keys().cloned().collect();
-    let began: DateTime<Utc> = sqlx::query_scalar("SELECT now()").fetch_one(pool).await?;
+    let began = crate::store::database_now(pool).await?;
     while fire_batch(pool, registry, &names, began).await? == BATCH {}
     Ok(())
 }
@@ -84,7 +84,7 @@ async fn fire_batch(pool: &PgPool, registry: &Registry, names: &[String], due_by
         return Ok(0);
     }
     let locked = i64::try_from(due.len()).unwrap_or(BATCH);
-    let now: DateTime<Utc> = sqlx::query_scalar("SELECT now()").fetch_one(&mut *transaction).await?;
+    let now = crate::store::database_now(&mut *transaction).await?;
     for (name, watermark) in due {
         let Some(schedule) = registry.schedules.get(&name) else { continue };
         let mut savepoint = transaction.begin().await?;
@@ -115,13 +115,7 @@ async fn fire(
     now: DateTime<Utc>,
 ) -> Result<(), String> {
     let overrides = plan::overrides_for(&mut *connection, &schedule.name).await.map_err(|error| error.to_string())?;
-    let paused: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM downbeat.pause WHERE kind = 'schedule' AND name = $1 AND (until IS NULL OR until > now()))",
-    )
-    .bind(&schedule.name)
-    .fetch_one(&mut *connection)
-    .await
-    .map_err(|error| error.to_string())?;
+    let paused = plan::schedule_paused(&mut *connection, &schedule.name).await.map_err(|error| error.to_string())?;
 
     if !paused {
         let missed = plan::occurrences_between(registry, schedule, &overrides, watermark, now).await?;

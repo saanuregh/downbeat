@@ -24,6 +24,8 @@ pub(crate) struct StartJob {
     pub(crate) actor: Option<String>,
     /// A key that makes repeating the request return the run it first produced: `(actor, key)`.
     pub(crate) idempotency: Option<(String, String)>,
+    /// The schedule that supplied the input, for a schedule run now.
+    pub(crate) schedule: Option<String>,
 }
 
 /// What a person or program may choose for one run.
@@ -158,6 +160,7 @@ async fn create_started(pool: &PgPool, job: &RegisteredJob, request: &StartJob) 
         without_children: options.without_children,
         timeout_override: options.timeout,
         actor: request.actor.clone(),
+        schedule: request.schedule.clone(),
         ..NewRun::new(
             &request.job,
             policy,
@@ -183,7 +186,7 @@ async fn create_started(pool: &PgPool, job: &RegisteredJob, request: &StartJob) 
             action,
             Some(&request.job),
             Some(created.run_id()),
-            None,
+            request.schedule.as_deref(),
             options.chosen(),
         )
         .await?;

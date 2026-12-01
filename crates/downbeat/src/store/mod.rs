@@ -50,6 +50,12 @@ pub(crate) fn engine_connections(slots: u32) -> u32 {
 /// other statements, or a busy pool could let a held run's lease lapse.
 pub(crate) const LEASE_CONNECTIONS: u32 = 2;
 
+/// "Now" by the database's clock, which every rule uses (spec, preamble). Inside a transaction it
+/// is the transaction's start.
+pub(crate) async fn database_now(executor: impl sqlx::PgExecutor<'_>) -> sqlx::Result<chrono::DateTime<chrono::Utc>> {
+    sqlx::query_scalar("SELECT now()").fetch_one(executor).await
+}
+
 /// A Postgres interval from a duration.
 pub(crate) fn interval(duration: Duration) -> sqlx::postgres::types::PgInterval {
     sqlx::postgres::types::PgInterval {

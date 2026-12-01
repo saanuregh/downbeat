@@ -34,7 +34,14 @@ impl Client {
         let request = serde_json::to_value(input)
             .map(StartRequest::new)
             .map_err(|error| Error::Setup(format!("the input for {job} does not serialise to JSON: {error}")));
-        Start { client: self.clone(), job: job.to_owned(), request, key: None }
+        Start { client: self.clone(), path: path(&["v1", "jobs", job, "runs"]), request, key: None }
+    }
+
+    /// Start a schedule's job now, with the input the schedule gives an occurrence now. Set the
+    /// [start options](Start) and send it with [`Start::send`]; the schedule supplies the input.
+    pub fn start_schedule(&self, schedule: &str) -> Start {
+        let path = path(&["v1", "schedules", schedule, "runs"]);
+        Start { client: self.clone(), path, request: Ok(StartRequest::default()), key: None }
     }
 
     /// Start a job declared with `downbeat_api::job_name!`: the compiler checks the input type.

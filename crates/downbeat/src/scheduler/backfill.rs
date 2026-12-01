@@ -123,11 +123,7 @@ async fn start_next_date(
             let KeyedInput { input, hash: input_hash, turn_value } =
                 job.spec.input_ops.keyed(schedule.job, input, false)?;
             let policy = &job.spec.policy;
-            // "Now" is the database's clock, as everywhere else (spec, preamble).
-            let now: chrono::DateTime<Utc> = sqlx::query_scalar("SELECT now()")
-                .fetch_one(&mut *connection)
-                .await
-                .map_err(|error| error.to_string())?;
+            let now = crate::store::database_now(&mut *connection).await.map_err(|error| error.to_string())?;
             let expires_at = plan::expires_at(schedule, now);
             let run = NewRun {
                 turn_key: Some(turn_key(schedule.job, policy, &input_hash, turn_value.as_deref())),

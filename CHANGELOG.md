@@ -209,9 +209,15 @@ major version ([decision 72](docs/decisions.md#72-the-public-api-can-grow-after-
 - `GET /v1/report` and `Client::report`: each job's recent days (runs, failures, failure rate,
   timing) and yesterday's failed runs, from the runs the history still holds
   ([decision 83](docs/decisions.md#83-the-report-counts-only-kept-history)).
+- `POST /v1/schedules/{name}/runs` runs a schedule now: its job starts with the input the
+  schedule gives a run now, with every start option, and the run records the schedule. The Rust
+  client's `start_schedule(name)` sends it
+  ([decision 96](docs/decisions.md#96-a-schedule-can-run-now)).
 
 ### Console
 
+- Run now on each schedule card of the Job screen: the start options, then a preview showing the
+  input the schedule supplies. A run started this way reads "asha via console, from schedule X".
 - `downbeat-console`: OpenID Connect sign-in, and grants to people and groups by scheduler and
   scope, as `[[grant]]` tables in its configuration file.
 - The console keeps no database

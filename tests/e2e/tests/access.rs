@@ -165,11 +165,23 @@ async fn an_idempotency_key_is_scoped_to_its_caller_actor_and_job() {
 }
 
 #[tokio::test]
+async fn running_a_schedule_now_needs_operate_and_administer_to_ignore_conditions() {
+    let database = Database::fresh().await;
+    let (_app, [reader, operator, _]) = operator(&database).await;
+    let path = "/v1/schedules/report/runs";
+
+    assert_eq!(reader.send("POST", path, b"{}").await.status(), 403, "read does not start");
+    let ignoring = serde_json::to_vec(&json!({ "ignore_conditions": true })).unwrap();
+    assert_eq!(operator.send("POST", path, &ignoring).await.status(), 403, "operate does not ignore conditions");
+    assert_eq!(operator.send("POST", path, b"{}").await.status(), 201);
+}
+
+#[tokio::test]
 async fn a_read_token_sees_every_job() {
     let database = Database::fresh().await;
     let (_app, [reader, _, admin]) = operator(&database).await;
     let pause = serde_json::to_value(PauseRequest::new("hold").until_resumed()).unwrap();
-    for job in ["echo", "panics"] {
+    for job in ["echo", "panics", "dated"] {
         let _: serde_json::Value = admin.put(&format!("/v1/pauses/job/{job}"), &pause).await;
     }
     let echo = serde_json::to_value(StartRequest::new(json!({ "text": "mine" })));
@@ -180,20 +192,26 @@ async fn a_read_token_sees_every_job() {
     let _: serde_json::Value = admin.post("/v1/overrides", &serde_json::to_value(off).unwrap()).await;
     let backfill = BackfillRequest::new("dated", day, day);
     let _: serde_json::Value = admin.post("/v1/backfills", &serde_json::to_value(backfill).unwrap()).await;
+    support::eventually(
+        &database.pool,
+        "SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE job_name = 'dated')",
+        support::SOON,
+    )
+    .await;
 
     let run: RunView = reader.get(&format!("/v1/runs/{}", other.run_id)).await;
     assert_eq!(run.job, "panics");
     let runs: Page<RunView> = reader.get("/v1/runs").await;
     let mut jobs: Vec<&str> = runs.items.iter().map(|run| run.job.as_str()).collect();
     jobs.sort_unstable();
-    assert_eq!(jobs, ["echo", "panics"]);
+    assert_eq!(jobs, ["dated", "echo", "panics"]);
     let audit: Page<AuditEntry> = reader.get("/v1/audit").await;
     for job in ["echo", "panics", "dated"] {
         assert!(audit.items.iter().any(|entry| entry.job.as_deref() == Some(job)), "{job}: {:?}", audit.items);
     }
     assert!(audit.items.iter().any(|entry| entry.schedule.as_deref() == Some("report")), "{:?}", audit.items);
     let queues: Vec<QueueView> = reader.get("/v1/queues").await;
-    assert_eq!(queues.iter().map(|queue| queue.queued).sum::<i64>(), 2, "{queues:?}");
+    assert_eq!(queues.iter().map(|queue| queue.queued).sum::<i64>(), 3, "{queues:?}");
     assert_eq!(reader.get::<Page<OverrideView>>("/v1/overrides").await.items.len(), 1);
     assert_eq!(reader.get::<Page<BackfillView>>("/v1/backfills").await.items.len(), 1);
     let calendar: CalendarDay = reader.get("/v1/calendar?date=2030-01-08").await;

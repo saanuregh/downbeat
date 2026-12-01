@@ -250,6 +250,11 @@ by a person, and a request made with `even_if_queued`, `dry_run`, `without_child
 `ignore_conditions`, `not_before` or a timeout. A scheduled request that joins is not a run:
 the calendar shows its occurrence as skipped, naming the run it joined, for two days.
 
+The calendar finds an occurrence's run by its due time. A run that a later request joined has
+that request's due time, so the occurrence it was created for shows no run. When the later
+request is the schedule's next occurrence, the run shows there; when it is a person's or a
+program's start, such as Run now, it shows under no occurrence.
+
 **Rule 2 has no exceptions.** Two policies widen it: `one_at_a_time` makes the whole job one
 turn, and `one_per = field` makes each value of that field one turn. A run waiting its turn shows
 `queued_because = waiting_turn`. Waiting counts toward `give_up_after`.

@@ -61,6 +61,7 @@ mod recovery;
 mod report;
 mod requests;
 mod retention;
+mod run_a_schedule_now;
 mod run_views;
 mod runs;
 mod same_work;

@@ -197,12 +197,13 @@ println!("{started:?}"); // Started::New(…), Joined(…) or Repeated(…)
   | Jobs | `jobs()`, `job(name)`, `start(name, &input)`, `start_job(handle, &input)` |
   | Pipelines and chains | `pipelines()`, `pipeline(name)`, `chain(id)`, `cancel_chain(id)` |
   | Runs | `runs(&RunsQuery::new().status(RunStatus::Failed).job("x"))`, `run(id)`, `cancel_run(id)`, `retry(id)`, `mark_succeeded(id, &request)`, `check_now(id)` |
-  | Schedules and queues | `calendar(date)`, `schedules()`, `queues()` |
+  | Schedules and queues | `calendar(date)`, `schedules()`, `start_schedule(name)`, `queues()` |
   | Pauses | `pauses(&page)`, `pause(&PauseTarget::Job("x".into()), &request)`, `resume(&PauseTarget::All)`; a `PauseTarget` is `Schedule`, `Job` or `Queue` with a name, or `All` |
   | Overrides and backfills | `overrides(date, &page)`, `add_override(&request)`, `preview_override(&request)`, `remove_override(id)`, `backfills(job, &page)`, `start_backfill(&request)`, `cancel_backfill(id)` |
   | History | `audit(&page)`, `report(days)` |
 
-  `start(…).preview()` previews a start. To start a new chain from a finished run, start its job
+  `start(…).preview()` previews a start. `start_schedule(name)` starts the schedule's job now with
+  the input the schedule gives a run now, and takes the same options. To start a new chain from a finished run, start its job
   with the run's `input` and `.even_if_queued()`, as the console's Restart button does. `RunsQuery` has a setter for each filter `GET /v1/runs`
   takes, plus `limit` and `cursor`. `audit`, `backfills`, `overrides` and `pauses` return one `Page`
   and take a `PageRequest`: `PageRequest::new()` for the first page, and `.cursor(next)`, with

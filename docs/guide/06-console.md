@@ -210,7 +210,7 @@ confirmed. When the console connects to several schedulers, one is in view at a 
 | Calendar | What runs on a date, after day rules, overrides and pauses. A dated override turning a date off is added here. |
 | Pipelines and Pipeline | Each pipeline's jobs and links, coloured by its recent chains. |
 | Chain | One chain job by job, with reasons, "retry this step", and cancel. |
-| Jobs and Job | What exists; for one job, what starts it, its policies, its runs; start, pause, backfill. |
+| Jobs and Job | What exists; for one job, what starts it, its policies, its runs; start, pause, backfill, and run one of its schedules now. |
 | Runs | One list of runs, filtered by status, reason, job, pipeline, queue, a time window (From and To, in your zone) or an input field. |
 | Run | The reason first, then timing, every call, progress, input, output, error and logs; cancel, check now, retry, restart (a new start with the run's input), mark as succeeded. |
 | Queues | Queued and running per queue, why the queued ones wait, the workers serving each; pause. |
