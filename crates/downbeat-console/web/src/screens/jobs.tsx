@@ -1,6 +1,6 @@
 // What exists: each job with its summary, when it last ran and how, when it runs next, whether it
 // is held.
-import { useState } from "react";
+import { useEffect } from "react";
 import {
   Empty,
   ErrorNote,
@@ -13,14 +13,18 @@ import {
 import { Description } from "../components/description";
 import { useLoad } from "../load";
 import { firstParagraph, jobMatches } from "../screen-filters";
-import { Link } from "../router";
+import { rememberDescriptions } from "../job-descriptions";
+import { Link, useQueryParam } from "../router";
 import { useScheduler } from "../session";
 import type { JobView } from "../types";
 
 export function JobsScreen() {
-  const { api, href } = useScheduler();
+  const { scheduler, api, href } = useScheduler();
   const jobs = useLoad<JobView[]>(api("/jobs"));
-  const [filter, setFilter] = useState("");
+  const [filter, setFilter] = useQueryParam("find");
+  useEffect(() => {
+    if (jobs.data) rememberDescriptions(scheduler.name, jobs.data);
+  }, [jobs.data, scheduler.name]);
   const shown = (jobs.data ?? []).filter((job) => jobMatches(job, filter));
 
   return (

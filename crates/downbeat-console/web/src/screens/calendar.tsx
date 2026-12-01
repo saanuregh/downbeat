@@ -1,6 +1,6 @@
 // What runs on a date, and what ran: one timeline, in the person's time zone, with days off,
 // overrides and pauses marked.
-import { useId, useRef, useState } from "react";
+import { useId, useRef } from "react";
 import { ActionButton } from "../components/action";
 import { OverrideButton } from "../components/action-forms";
 import {
@@ -23,7 +23,7 @@ import {
 } from "../format";
 import { useLoad, useNow } from "../load";
 import { entryMatches } from "../screen-filters";
-import { Link, navigate, useLocation } from "../router";
+import { Link, navigate, useLocation, useQueryParam } from "../router";
 import { useScheduler, useSession } from "../session";
 import type {
   CalendarDay,
@@ -55,14 +55,18 @@ export function CalendarScreen() {
     can("administer") ? api("/schedules") : null,
   );
   const dateId = useId();
-  const go = (next: string) => navigate(href(`/calendar?date=${next}`));
+  const [find, setFind] = useQueryParam("find");
+  // Another date keeps what is being looked for.
+  const go = (next: string) =>
+    navigate(
+      href(`/calendar${queryString({ date: next, find: find || null })}`),
+    );
   const reload = () => {
     day.reload();
     overrides.reload();
   };
   const todaysOverrides = overrides.data?.items ?? [];
   const dateHref = href(`/calendar${queryString({ date })}`);
-  const [find, setFind] = useState("");
   const timeline = useRef<HTMLOListElement>(null);
   const allEntries = day.data?.entries ?? [];
   const entries = allEntries

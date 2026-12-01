@@ -1,10 +1,11 @@
 // One list of runs, filtered; the filters and the page live in the address, so a view can be
 // shared and the browser's Back button returns to the previous page.
-import { useId, useState, type FormEvent } from "react";
+import { useEffect, useId, useState, type FormEvent } from "react";
 import { queryString } from "../api";
 import { RunTable } from "../components/run-table";
 import { Empty, ErrorNote, Loading, PageHeader } from "../components/ui";
 import { humanize, utcToWallTime, wallTimeToUtc } from "../format";
+import { rememberDescriptions } from "../job-descriptions";
 import { useLoad } from "../load";
 import { Link, navigate, useLocation } from "../router";
 import { useScheduler, useZone } from "../session";
@@ -65,7 +66,7 @@ function filtersFrom(query: URLSearchParams): Filters {
 }
 
 export function RunsScreen() {
-  const { api, href } = useScheduler();
+  const { scheduler, api, href } = useScheduler();
   const { query } = useLocation();
   const applied = filtersFrom(query);
   const cursor = query.get("cursor");
@@ -77,6 +78,9 @@ export function RunsScreen() {
   // filters builds the form anew.
   const [wantNames, setWantNames] = useState(false);
   const jobs = useLoad<JobView[]>(wantNames ? api("/jobs") : null);
+  useEffect(() => {
+    if (jobs.data) rememberDescriptions(scheduler.name, jobs.data);
+  }, [jobs.data, scheduler.name]);
 
   return (
     <>

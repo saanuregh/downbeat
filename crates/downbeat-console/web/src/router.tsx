@@ -22,12 +22,12 @@ function snapshot(): string {
 
 export function navigate(
   to: string,
-  options: { replace?: boolean } = {},
+  options: { replace?: boolean; scroll?: boolean } = {},
 ): void {
   if (to === snapshot()) return;
   if (options.replace) window.history.replaceState(null, "", to);
   else window.history.pushState(null, "", to);
-  window.scrollTo(0, 0);
+  if (options.scroll !== false) window.scrollTo(0, 0);
   for (const listener of listeners) listener();
 }
 
@@ -36,6 +36,34 @@ export function useLocation(): { path: string; query: URLSearchParams } {
   const location = useSyncExternalStore(subscribe, snapshot);
   const [path = "/", search = ""] = location.split("?", 2);
   return { path, query: new URLSearchParams(search) };
+}
+
+/** The location with one query parameter set to `value`, or removed when it is empty or null. */
+export function withQueryParam(
+  location: string,
+  name: string,
+  value: string | null,
+): string {
+  const [path = "", search = ""] = location.split("?", 2);
+  const query = new URLSearchParams(search);
+  if (value) query.set(name, value);
+  else query.delete(name);
+  const text = query.toString();
+  return text ? `${path}?${text}` : path;
+}
+
+/**
+ * One query parameter as screen state, such as a find box's text: kept in the URL, so a reload
+ * or a shared link keeps it, and replaced as it changes, so typing adds no history entries.
+ */
+export function useQueryParam(name: string): [string, (value: string) => void] {
+  const { query } = useLocation();
+  const set = (value: string) =>
+    navigate(withQueryParam(snapshot(), name, value), {
+      replace: true,
+      scroll: false,
+    });
+  return [query.get(name) ?? "", set];
 }
 
 /**

@@ -1,4 +1,5 @@
 // One job: what starts it, its conditions and policies in words, its runs, and its actions.
+import { useEffect } from "react";
 import { ActionButton } from "../components/action";
 import {
   BackfillButton,
@@ -24,6 +25,7 @@ import {
   Time,
 } from "../components/ui";
 import { formatDuration, secondsBetween } from "../format";
+import { rememberDescriptions } from "../job-descriptions";
 import { useLoad } from "../load";
 import { Link, useLocation } from "../router";
 import { useScheduler } from "../session";
@@ -39,10 +41,13 @@ import type {
 
 export function JobScreen({ params }: { params: Record<string, string> }) {
   const name = params.name ?? "";
-  const { api, href, can } = useScheduler();
+  const { scheduler, api, href, can } = useScheduler();
   const { query } = useLocation();
   const backfillsCursor = query.get("backfills");
   const job = useLoad<JobView>(api(`/jobs/${encodeURIComponent(name)}`));
+  useEffect(() => {
+    if (job.data) rememberDescriptions(scheduler.name, [job.data]);
+  }, [job.data, scheduler.name]);
   const runs = useLoad<Page<RunView>>(api("/runs", { job: name, limit: 20 }));
   const schedules = useLoad<ScheduleView[]>(api("/schedules"));
   const backfills = useLoad<Page<BackfillView>>(

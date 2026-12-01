@@ -1,5 +1,4 @@
 // How each job did over the last days (failures, failure rate, timing), then yesterday's failures.
-import { useState } from "react";
 import { ApiError, queryString } from "../api";
 import {
   Empty,
@@ -13,18 +12,18 @@ import {
 import { addDays, formatDuration, shortId, wallTimeToUtc } from "../format";
 import { useLoad } from "../load";
 import { ranInDays } from "../screen-filters";
-import { Link, useLocation } from "../router";
+import { Link, useLocation, useQueryParam, withQueryParam } from "../router";
 import { useScheduler } from "../session";
 import type { DayReport, JobReport, Report } from "../types";
 
 const spans = [7, 14, 30] as const;
 
 export function ReportScreen() {
-  const { scheduler, api, href } = useScheduler();
-  const { query } = useLocation();
+  const { scheduler, api } = useScheduler();
+  const { path, query } = useLocation();
+  const here = `${path}?${query.toString()}`;
   const days = spans.find((span) => String(span) === query.get("days")) ?? 7;
   const report = useLoad<Report>(api("/report", { days }));
-  const base = href("/report");
   const tooOld =
     report.error instanceof ApiError && report.error.status === 404;
 
@@ -47,7 +46,7 @@ export function ReportScreen() {
         {spans.map((span) => (
           <Link
             key={span}
-            to={span === 7 ? base : `${base}?days=${span}`}
+            to={withQueryParam(here, "days", span === 7 ? null : String(span))}
             aria-current={span === days ? "page" : undefined}
           >
             {span} days
@@ -72,8 +71,10 @@ export function ReportScreen() {
 function ReportBody({ report }: { report: Report }) {
   const { href } = useScheduler();
   const yesterday = report.days.length - 2;
-  const [find, setFind] = useState("");
-  const [onlyRan, setOnlyRan] = useState(true);
+  const [find, setFind] = useQueryParam("find");
+  const [every, setEvery] = useQueryParam("all");
+  const onlyRan = every !== "1";
+  const setOnlyRan = (only: boolean) => setEvery(only ? "" : "1");
   const shown = report.jobs.filter(
     (job) =>
       (!onlyRan || ranInDays(job)) &&

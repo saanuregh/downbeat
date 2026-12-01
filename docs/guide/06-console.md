@@ -217,6 +217,9 @@ confirmed. When the console connects to several schedulers, one is in view at a 
 | Audit | Who did what to jobs, from the scheduler's audit. The console's own events are in its log. |
 | Access | Your scope on each scheduler. Grants are changed in the configuration file. |
 
+The text of a find box, and the Report's "every job", are kept in the address, so a reload, the
+back button or a shared link keeps them.
+
 ### Starting a job by hand
 
 The Job screen's **Start…** opens a form built from the job's input type, filled in from its last

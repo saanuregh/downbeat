@@ -248,7 +248,8 @@ major version ([decision 72](docs/decisions.md#72-the-public-api-can-grow-after-
 - A list of an enum is a set of checkboxes in the start form.
 - The Jobs list shows each job's summary and finds by description; the Run screen shows its job's
   description; the Runs filters suggest job, pipeline and queue names; the Calendar has a find box
-  and a Now button; the Report finds a job and shows only the jobs that ran, unless asked.
+  and a Now button; the Report finds a job and shows only the jobs that ran, unless asked. Find
+  boxes are kept in the address.
 - Run now on each schedule card of the Job screen: the start options, then a preview showing the
   input the schedule supplies. A run started this way reads "asha via console, from schedule X".
 - `downbeat-console`: OpenID Connect sign-in, and grants to people and groups by scheduler and
