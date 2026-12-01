@@ -150,7 +150,7 @@ Indexes and what uses them:
 
 | Index | Serves |
 | --- | --- |
-| `run_claim` on `run (queue, priority DESC, run_at) WHERE state = 'queued'` | The claim |
+| `run_claim` on `run (queue, priority DESC, run_at, job_name) WHERE state = 'queued'` | The claim, which passes over paused and unserved jobs' runs inside it ([decision 97](decisions.md#97-the-claim-passes-over-paused-and-unserved-jobs-inside-its-index)) |
 | `run_same_work` unique on `run (same_work_key) WHERE starts = 0 AND same_work_key IS NOT NULL` | Rule 1 (the insert's `ON CONFLICT`) |
 | `run_turn` unique on `run (turn_key) WHERE starts > 0` | Rule 2 (the function-start write fails on it) |
 | `run_job_chain` on `run (job_name, chain_id)` | "Is this child already in the chain?" |

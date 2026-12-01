@@ -78,3 +78,4 @@ mod stopping;
 mod timeouts;
 mod watching;
 mod worker_writes_and_prepare;
+mod zones;

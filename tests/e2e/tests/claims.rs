@@ -1,5 +1,6 @@
-//! How a worker claims, prepares and decodes a run: urgency order, locked rows, its own jobs, one
-//! preparation per run, and an input that no longer decodes.
+//! How a worker claims, prepares and decodes a run: urgency order, locked rows, its own jobs, runs
+//! it must pass over, many claimers at once, one preparation per run, and an input that no longer
+//! decodes.
 
 use crate::support;
 
@@ -7,7 +8,7 @@ use std::time::Duration;
 
 use downbeat::InAppClient;
 use downbeat_e2e::*;
-use support::{App, Database, SOON, eventually, finished};
+use support::{App, Backlog, Database, SOON, eventually, finished, seed_backlog, seed_queued, start_one_of_turn};
 use uuid::Uuid;
 
 async fn queued_echo(client: &InAppClient, database: &Database, text: &str, minutes_ago: i32) -> Uuid {
@@ -127,4 +128,100 @@ async fn an_input_that_no_longer_decodes_fails_the_run_as_bad_input() {
     let ended = finished(&database.pool, run_id, SOON).await;
     assert_eq!(ended.status, "failed", "{ended:?}");
     assert_eq!(ended.failed_because.as_deref(), Some("bad_input"));
+}
+
+/// The rows of `downbeat.run` that index scans fetched so far in this transaction.
+async fn rows_fetched(transaction: &mut sqlx::PgConnection) -> i64 {
+    sqlx::query_scalar(
+        "SELECT coalesce(idx_tup_fetch, 0) FROM pg_stat_xact_user_tables WHERE schemaname = 'downbeat' AND relname = 'run'",
+    )
+    .fetch_one(transaction)
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn a_claim_reads_no_paused_or_unserved_runs_ahead_of_its_own() {
+    let database = Database::fresh().await;
+    seed_backlog(&database, Backlog::at_priority("echo", 20_000, 10)).await;
+    database.hold("echo").await;
+    seed_backlog(&database, Backlog::at_priority("not_in_this_build", 20_000, 10)).await;
+    seed_backlog(&database, Backlog::at_priority("noop", 1, 0)).await;
+    let jobs = vec!["echo".to_owned(), "noop".to_owned()];
+
+    let mut transaction = database.pool.begin().await.unwrap();
+    let (run_id, _) =
+        downbeat::measure::claim(&mut *transaction, "default", &jobs).await.unwrap().expect("the noop run is claimed");
+    let fetched = rows_fetched(&mut transaction).await;
+    let job: String = sqlx::query_scalar("SELECT job_name FROM downbeat.run WHERE run_id = $1")
+        .bind(run_id)
+        .fetch_one(&mut *transaction)
+        .await
+        .unwrap();
+    assert_eq!(job, "noop");
+    assert!(fetched < 50, "the claim fetched {fetched} runs to pass over 40,000 it cannot take");
+}
+
+#[tokio::test]
+async fn a_paused_queue_gives_nothing_and_reads_nothing() {
+    let database = Database::fresh().await;
+    seed_backlog(&database, Backlog::at_priority("noop", 20_000, 0)).await;
+    let jobs = vec!["noop".to_owned()];
+    for (kind, name) in [("queue", "default"), ("all", "all")] {
+        sqlx::query("INSERT INTO downbeat.pause (kind, name, paused_by, note) VALUES ($1, $2, 'test', 'held')")
+            .bind(kind)
+            .bind(name)
+            .execute(&database.pool)
+            .await
+            .unwrap();
+        let mut transaction = database.pool.begin().await.unwrap();
+        let claimed = downbeat::measure::claim(&mut *transaction, "default", &jobs).await.unwrap();
+        assert_eq!(claimed, None, "a pause of kind {kind} lets nothing be claimed");
+        let fetched = rows_fetched(&mut transaction).await;
+        assert!(fetched < 50, "with a pause of kind {kind}, the claim fetched {fetched} runs");
+        transaction.rollback().await.unwrap();
+        sqlx::query("DELETE FROM downbeat.pause").execute(&database.pool).await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn many_claimers_at_once_claim_each_run_exactly_once() {
+    let database = Database::fresh().await;
+    seed_queued(&database, "noop", 2000).await;
+    seed_backlog(&database, Backlog::at_priority("echo", 2000, 10)).await;
+    database.hold("echo").await;
+    seed_backlog(&database, Backlog::at_priority("not_in_this_build", 2000, 10)).await;
+    // Runs waiting for a turn that one of them holds.
+    seed_backlog(&database, Backlog { job: "noop", count: 2000, priority: Some(10), turn_key: Some("noop:*") }).await;
+    start_one_of_turn(&database, "noop:*").await;
+
+    let claimers = 32;
+    let pool = sqlx::postgres::PgPoolOptions::new().max_connections(claimers).connect(&database.url).await.unwrap();
+    let jobs = vec!["echo".to_owned(), "noop".to_owned()];
+    let mut tasks = tokio::task::JoinSet::new();
+    for _ in 0..claimers {
+        let (pool, jobs) = (pool.clone(), jobs.clone());
+        tasks.spawn(async move {
+            let mut claimed = Vec::new();
+            while let Some((run_id, _)) = downbeat::measure::claim(&pool, "default", &jobs).await.unwrap() {
+                claimed.push(run_id);
+            }
+            claimed
+        });
+    }
+    let claimed: Vec<Uuid> = tasks.join_all().await.into_iter().flatten().collect();
+    let distinct: std::collections::HashSet<Uuid> = claimed.iter().copied().collect();
+    assert_eq!((claimed.len(), distinct.len()), (2000, 2000), "each claimable run is claimed exactly once");
+
+    let (wrong, fenced): (i64, i64) = sqlx::query_as(
+        "SELECT count(*) FILTER (WHERE job_name <> 'noop' OR turn_key = 'noop:*'),
+                count(*) FILTER (WHERE state = 'running' AND fence = 1 AND lease_owner = 'measure')
+           FROM downbeat.run WHERE run_id = ANY($1)",
+    )
+    .bind(&claimed)
+    .fetch_one(&database.pool)
+    .await
+    .unwrap();
+    assert_eq!(wrong, 0, "no paused, unserved or turn-blocked run is claimed");
+    assert_eq!(fenced, 2000, "every claimed run is running, fenced once, under the claimer's lease");
 }

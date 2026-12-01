@@ -244,8 +244,13 @@ pub(crate) fn same_work_key(job: &str, input_hash: Option<&str>) -> String {
 }
 
 /// Claims the most urgent due run in a queue that this worker can run, or nothing.
+///
+/// The pauses are read once, not for each run: a paused queue ends the claim before the index is
+/// read, and the jobs it may take (its own, less the paused ones) are an index condition, so the
+/// runs of other jobs ahead of them are passed over inside the index. Runs waiting for a turn are
+/// still read one by one.
 pub(crate) async fn claim(
-    pool: &PgPool,
+    executor: impl sqlx::PgExecutor<'_>,
     queue: &str,
     worker: &str,
     lease: Duration,
@@ -258,10 +263,13 @@ pub(crate) async fn claim(
           WHERE run_id = (
                 SELECT c.run_id FROM downbeat.run c
                  WHERE c.state = 'queued' AND c.queue = $1 AND c.run_at <= now() AND c.cancel_requested_by IS NULL
-                   AND c.job_name = ANY($4)
                    AND NOT EXISTS (SELECT 1 FROM downbeat.pause p
-                                    WHERE ((p.kind = 'job' AND p.name = c.job_name) OR (p.kind = 'queue' AND p.name = c.queue) OR p.kind = 'all')
+                                    WHERE (p.kind = 'all' OR (p.kind = 'queue' AND p.name = $1))
                                       AND (p.until IS NULL OR p.until > now()))
+                   AND c.job_name = ANY(ARRAY(SELECT j FROM unnest($4::text[]) AS j
+                                               WHERE NOT EXISTS (SELECT 1 FROM downbeat.pause p
+                                                                  WHERE p.kind = 'job' AND p.name = j
+                                                                    AND (p.until IS NULL OR p.until > now()))))
                    AND (c.turn_key IS NULL OR NOT EXISTS (
                           SELECT 1 FROM downbeat.run x
                            WHERE x.turn_key = c.turn_key AND x.starts > 0 AND x.run_id <> c.run_id))
@@ -273,7 +281,7 @@ pub(crate) async fn claim(
     .bind(worker)
     .bind(interval(lease))
     .bind(jobs)
-    .fetch_optional(pool)
+    .fetch_optional(executor)
     .await
 }
 

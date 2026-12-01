@@ -56,8 +56,9 @@ dir = "crates/downbeat-console/web"
 run = "bun run test"
 
 [tasks.measure]
-description = "Measure the engine's hot paths (see docs/performance.md)"
-run = "mise-tasks/test-rust -p downbeat-e2e --test e2e -- measure:: --ignored --nocapture --test-threads=1"
+description = "Measure the engine's hot paths, in a release build against Postgres on disk (see docs/performance.md)"
+env = { DOWNBEAT_PG_ON_DISK = "1", DOWNBEAT_PG_OPTIONS = "-c shared_preload_libraries=pg_stat_statements -c fsync=on" }
+run = "mise-tasks/test-rust --release -p downbeat-e2e --test e2e -- measure:: --ignored --nocapture --test-threads=1"
 
 [tasks.measure-scale]
 description = "Measure the engine at increasing scale, in a release build (see docs/scale.md)"

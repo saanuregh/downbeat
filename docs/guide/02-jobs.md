@@ -119,6 +119,10 @@ async fn rebuild_history(run: Run, day: TradingDay) -> JobResult<()> { Ok(()) }
 | `serves = shared::send_report` | Not a policy: the [`job_name!` declaration](07-api-and-client.md#downbeat-client) services use to start this job. Compiling fails unless its name and input type are the job's. | None |
 | `preset = NIGHTLY` | Start from one of the product's [presets](#presets), then apply the other policies. | `Policy::DEFAULT` |
 
+Runs waiting for their turn under `one_at_a_time` or `one_per` are read by every claim of their
+queue that finds them ahead of other work, so give such a job a queue of its own when it can build
+up a backlog of thousands ([decision 97](../decisions.md#97-the-claim-passes-over-paused-and-unserved-jobs-inside-its-index)).
+
 The defaults are `Policy::DEFAULT` in
 [`crates/downbeat/src/job/policy.rs`](../../crates/downbeat/src/job/policy.rs). An unknown
 policy, or one set twice, fails to compile with the list of valid policies.

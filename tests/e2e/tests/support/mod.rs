@@ -75,20 +75,89 @@ impl Database {
 
 /// Puts `count` queued runs of a job straight into the table, each its own chain and input.
 pub async fn seed_queued(database: &Database, job: &str, count: i64) {
+    seed_backlog(database, Backlog { job, count, priority: None, turn_key: None }).await;
+}
+
+/// Queued runs of one job in the `default` queue, due now, put straight into the table.
+pub struct Backlog<'a> {
+    pub job: &'a str,
+    pub count: i64,
+    /// Every run's priority; random from 0 to 10 when `None`.
+    pub priority: Option<i16>,
+    /// One turn key every run shares; each its own when `None`.
+    pub turn_key: Option<&'a str>,
+}
+
+impl<'a> Backlog<'a> {
+    /// Runs of one job, all at one priority, each with its own turn.
+    pub fn at_priority(job: &'a str, count: i64, priority: i16) -> Self {
+        Backlog { job, count, priority: Some(priority), turn_key: None }
+    }
+}
+
+/// Puts a backlog into the table, each run its own chain and input.
+pub async fn seed_backlog(database: &Database, backlog: Backlog<'_>) {
     sqlx::query(
         "WITH c AS (INSERT INTO downbeat.chain (chain_id, pipeline, first_job, started_by)
                     SELECT gen_random_uuid(), 'basics', $1, 'program' FROM generate_series(1, $2) RETURNING chain_id)
          INSERT INTO downbeat.run (run_id, job_name, queue, priority, due_at, started_by, chain_id, input, input_hash, turn_key)
-         SELECT gen_random_uuid(), $1, 'default', (random() * 10)::int, now(), 'program', chain_id,
-                jsonb_build_object('n', (random() * 1000000)::int, 'text', chain_id::text), md5(chain_id::text), $1 || ':' || md5(chain_id::text)
+         SELECT gen_random_uuid(), $1, 'default', coalesce($3, (random() * 10)::int), now(), 'program', chain_id,
+                jsonb_build_object('n', (random() * 1000000)::int, 'text', chain_id::text), md5(chain_id::text),
+                coalesce($4, $1 || ':' || md5(chain_id::text))
            FROM c",
     )
-    .bind(job)
-    .bind(count)
+    .bind(backlog.job)
+    .bind(backlog.count)
+    .bind(backlog.priority)
+    .bind(backlog.turn_key)
     .execute(&database.pool)
     .await
     .unwrap();
     sqlx::query("ANALYZE downbeat.run").execute(&database.pool).await.unwrap();
+}
+
+/// Marks one queued run of a turn as running, so the turn's other runs wait for it.
+pub async fn start_one_of_turn(database: &Database, turn_key: &str) {
+    sqlx::query(
+        "UPDATE downbeat.run SET state = 'running', starts = 1
+          WHERE run_id = (SELECT run_id FROM downbeat.run WHERE turn_key = $1 LIMIT 1)",
+    )
+    .bind(turn_key)
+    .execute(&database.pool)
+    .await
+    .unwrap();
+}
+
+/// Fills the history with `per_day` finished runs a day for the last `days` days, each its own
+/// chain, spread evenly over time and over `jobs`: nine in ten succeeded, then failed and skipped.
+pub async fn seed_history(database: &Database, jobs: &[String], days: i64, per_day: i64) {
+    sqlx::query(
+        "WITH n AS (SELECT g, now() - g * (86400.0 / $3) * interval '1 second' AS at
+                      FROM generate_series(1, $2 * $3) AS g),
+              c AS (INSERT INTO downbeat.chain (chain_id, pipeline, first_job, started_by, started_at)
+                    SELECT gen_random_uuid(), 'basics', $1[1 + g % cardinality($1)], 'program', at FROM n
+                    RETURNING chain_id, first_job, started_at)
+         INSERT INTO downbeat.run_history (run_id, job_name, queue, priority, due_at, started_by, chain_id, created_at,
+                                           starts, status, skipped_because, failed_because, reason, started_at, finished_at)
+         SELECT gen_random_uuid(), first_job, 'default', 0, started_at, 'program', chain_id, started_at, 1,
+                o.status, o.skipped_because, o.failed_because, o.reason,
+                started_at, started_at + (1 + (hashtext(chain_id::text) & 2147483647) % 20) * interval '1 second'
+           FROM c CROSS JOIN LATERAL (
+                SELECT * FROM (VALUES ('succeeded', NULL, NULL, 'Succeeded.'),
+                                      ('failed', NULL, 'error', 'Failed: an error.'),
+                                      ('skipped', 'condition_false', NULL, 'Skipped: a condition is false.'))
+                                AS o(status, skipped_because, failed_because, reason)
+                 WHERE o.status = CASE WHEN (hashtext(c.chain_id::text) & 2147483647) % 100 < 90 THEN 'succeeded'
+                                       WHEN (hashtext(c.chain_id::text) & 2147483647) % 100 < 97 THEN 'failed'
+                                       ELSE 'skipped' END) o",
+    )
+    .bind(jobs)
+    .bind(days)
+    .bind(per_day)
+    .execute(&database.pool)
+    .await
+    .unwrap();
+    sqlx::query("ANALYZE downbeat.chain, downbeat.run_history").execute(&database.pool).await.unwrap();
 }
 
 /// The test product, running as one process with the roles asked for.
@@ -238,21 +307,24 @@ pub async fn with_api_in(database: &Database, environment: &str) -> (App, downbe
 
 /// The test product as a scheduler with the `--local` API and no worker, so runs stay queued.
 pub async fn without_worker(database: &Database) -> (App, downbeat_client::Client) {
-    without_worker_in(database, "test", &[]).await
+    let (app, client, _) = without_worker_in(database, "test", &[]).await;
+    (app, client)
 }
 
-/// The same, in this environment and with extra environment variables for the test product.
+/// The same, in this environment and with extra environment variables for the test product, with
+/// the API's base URL.
 pub async fn without_worker_in(
     database: &Database,
     environment: &str,
     env: &[(&str, &str)],
-) -> (App, downbeat_client::Client) {
+) -> (App, downbeat_client::Client, String) {
     let listen = format!("127.0.0.1:{}", free_port());
+    let base = format!("http://{listen}");
     let app = App::with_env(database, &["scheduler", "--local", "--listen", &listen], environment, env);
     let deadline = tokio::time::Instant::now() + SOON;
     loop {
-        match downbeat_client::Client::builder(&format!("http://{listen}")).local().connect().await {
-            Ok(client) => return (app, client),
+        match downbeat_client::Client::builder(&base).local().connect().await {
+            Ok(client) => return (app, client, base),
             Err(error) => {
                 assert!(tokio::time::Instant::now() < deadline, "the API did not come up: {error}");
                 tokio::time::sleep(Duration::from_millis(200)).await;

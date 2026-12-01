@@ -13,8 +13,14 @@ use crate::store::ending::{self, Ending, Status};
 use crate::store::runs::{self, Held};
 
 /// Claims one run from a queue, as a worker slot does; returns its id and fence.
-pub async fn claim(pool: &PgPool, queue: &str, jobs: &[String]) -> sqlx::Result<Option<(Uuid, i64)>> {
-    Ok(runs::claim(pool, queue, "measure", Duration::from_secs(180), jobs).await?.map(|run| (run.run_id, run.fence)))
+pub async fn claim(
+    executor: impl sqlx::PgExecutor<'_>,
+    queue: &str,
+    jobs: &[String],
+) -> sqlx::Result<Option<(Uuid, i64)>> {
+    Ok(runs::claim(executor, queue, "measure", Duration::from_secs(180), jobs)
+        .await?
+        .map(|run| (run.run_id, run.fence)))
 }
 
 /// Engine steps with the registry built once, as a running process holds it, so a measurement

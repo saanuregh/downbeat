@@ -1064,3 +1064,28 @@ and typing its input. A backfill of today through the schedule did it in one ste
   its input and, by decision 73, would reach `run.start` and `InAppClient` too; using the last or
   next real occurrence as "now", which gives yesterday's or tomorrow's date around the day's first
   time.
+
+## 97. The claim passes over paused and unserved jobs inside its index
+
+A claim read every queued run ahead of the one it took. Runs of a paused job, of a job the worker
+does not serve, of a paused queue (or with everything paused) and runs waiting for a turn sit in
+the claim index in priority order, so a paused job with 300,000 queued runs made each claim take
+about 400 ms instead of 0.05 ms, repeated by every idle slot every `poll`.
+
+- The claim index is `(queue, priority DESC, run_at, job_name) WHERE state = 'queued'`. The claim
+  reads the pauses once per statement: a pause of the queue or of everything ends it before the
+  index is read, and the jobs it may take, the worker's own less the paused ones, are an index
+  condition. The runs of other jobs are passed over inside the index, in Postgres 18 by skipping
+  them and in 17 without reading their rows. Postgres 16 checks the job only after reading each
+  row, as before; there, only a paused queue or everything is passed over at once. Spec rule 3.1
+  is unchanged.
+- Runs waiting for a turn are still read one by one, at about 0.6 µs each, because whether a
+  turn is free is a fact about another run. A `one_at_a_time` or `one_per` job with a large
+  backlog ahead of other work in its queue slows that queue's claims; give it a queue of its own.
+- The index changed in the first migration, as every schema change before 0.1 does.
+- Rejected: skipping a whole `one_at_a_time` job while its turn is held, which would hold a linked
+  run that is not prepared yet, against rule 5.9; finding each job's most urgent run and choosing
+  among them, which costs one index search per job on every claim and either locks a run per job
+  or misses runs under contention; marking a paused job's runs, which rewrites them all on every
+  pause and needs an event when a timed pause ends.
+

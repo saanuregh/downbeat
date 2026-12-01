@@ -1,20 +1,38 @@
 //! A measurement of the engine's hot paths against a real Postgres, for `docs/performance.md`.
-//! It seeds a large table, so it does not run with the other tests:
-//! `mise-tasks/test-rust -p downbeat-e2e --test e2e -- measure:: --ignored --nocapture`.
+//! It seeds large tables, so it does not run with the other tests: `mise run measure`, which runs
+//! a release build against Postgres with its data on disk, `fsync=on` and `pg_stat_statements`.
 
 use crate::support;
 
 use std::time::{Duration, Instant};
 
 use downbeat::InAppClient;
+use downbeat_client::types::{RunStatus, RunsQuery};
 use downbeat_e2e::*;
-use support::{App, Database, eventually, finished, seed_queued, without_worker};
+use support::{
+    App, Backlog, Database, eventually, finished, seed_backlog, seed_history, seed_queued, start_one_of_turn,
+    without_worker,
+};
+
+/// Calls made before the timed ones, so a measurement does not time the first statement
+/// preparations and cold caches.
+const WARM_UP: usize = 5;
+/// The history the API measurements read: the design's sizing target of tens of thousands of runs
+/// a day, kept for thirty days.
+const HISTORY_DAYS: i64 = 30;
+const RUNS_A_DAY: i64 = 50_000;
+/// The least time from one API call's start to the next's.
+const CALL_SPACING: Duration = Duration::from_millis(60);
+
+fn percentile(sorted: &[Duration], share: usize) -> Duration {
+    sorted[(sorted.len() * share / 100).min(sorted.len() - 1)]
+}
 
 fn summary(name: &str, mut samples: Vec<Duration>) {
     samples.sort();
     let mean = samples.iter().sum::<Duration>() / u32::try_from(samples.len()).unwrap();
-    let p95 = samples[samples.len() * 95 / 100];
-    println!("{name}: mean {mean:?}, p95 {p95:?}, over {} samples", samples.len());
+    let [p50, p95, p99] = [50, 95, 99].map(|share| percentile(&samples, share));
+    println!("{name}: mean {mean:?}, p50 {p50:?}, p95 {p95:?}, p99 {p99:?}, over {} samples", samples.len());
 }
 
 #[tokio::test]
@@ -38,6 +56,37 @@ async fn claim_and_heartbeat_with_a_hundred_thousand_queued_runs() {
         beats.push(started.elapsed());
     }
     summary("heartbeat", beats);
+}
+
+/// Claims `count` runs one after another and prints their times.
+async fn time_claims(database: &Database, name: &str, jobs: &[String], count: usize) {
+    let mut claims = Vec::new();
+    for _ in 0..count {
+        let started = Instant::now();
+        downbeat::measure::claim(&database.pool, "default", jobs).await.unwrap().expect("a claimable run");
+        claims.push(started.elapsed());
+    }
+    summary(name, claims);
+}
+
+#[tokio::test]
+#[ignore = "a measurement, not a test: run it on purpose"]
+async fn claim_in_a_mixed_queue() {
+    let database = Database::fresh().await;
+    // Ahead of 100,000 claimable runs: a paused job's backlog and the backlog of a job this
+    // claimer does not serve, at a higher priority.
+    seed_backlog(&database, Backlog::at_priority("noop", 100_000, 0)).await;
+    for job in ["echo", "not_in_this_build"] {
+        seed_backlog(&database, Backlog::at_priority(job, 100_000, 10)).await;
+    }
+    database.hold("echo").await;
+    let jobs = vec!["echo".to_owned(), "noop".to_owned()];
+    time_claims(&database, "claim, 200,000 paused and unserved runs ahead", &jobs, 500).await;
+
+    // And 10,000 runs waiting for a turn one of them holds, which a claim still reads one by one.
+    seed_backlog(&database, Backlog { job: "noop", count: 10_000, priority: Some(10), turn_key: Some("noop:*") }).await;
+    start_one_of_turn(&database, "noop:*").await;
+    time_claims(&database, "claim, and 10,000 turn-blocked runs ahead", &jobs, 200).await;
 }
 
 #[tokio::test]
@@ -111,7 +160,7 @@ async fn a_page_of_a_hundred_queued_runs() {
     let _ = sqlx::query("CREATE EXTENSION IF NOT EXISTS pg_stat_statements").execute(&database.pool).await;
     seed_queued(&database, "noop", 100).await;
     let (_app, client) = without_worker(&database).await;
-    measure_calls(&database, "GET /runs, a page of 100 queued runs", 50, async || {
+    measure_calls(&database, "GET /runs, a page of 100 queued runs", 200, async || {
         let page = client.runs(&downbeat_client::types::RunsQuery::new().limit(100)).await.unwrap();
         assert_eq!(page.items.len(), 100);
     })
@@ -124,7 +173,7 @@ async fn with_measured_schedules(count: usize) -> (Database, App, downbeat_clien
     let database = Database::fresh().await;
     let _ = sqlx::query("CREATE EXTENSION IF NOT EXISTS pg_stat_statements").execute(&database.pool).await;
     let schedules = count.to_string();
-    let (app, client) =
+    let (app, client, _) =
         support::without_worker_in(&database, "measured", &[("E2E_MEASURED_SCHEDULES", &schedules)]).await;
     // Written directly: a request per pause would meet the rate limit.
     sqlx::query(
@@ -145,6 +194,14 @@ async fn with_measured_schedules(count: usize) -> (Database, App, downbeat_clien
 /// Times `samples` calls and prints them, with the statements of the cheapest call.
 async fn measure_calls(database: &Database, name: &str, samples: usize, mut call: impl AsyncFnMut()) {
     let mut times = Vec::new();
+    // The API lets one caller make 20 requests a second after a burst of 100, so calls are spaced;
+    // the wait is outside the timed call.
+    let spaced = async |started: Instant| tokio::time::sleep(CALL_SPACING.saturating_sub(started.elapsed())).await;
+    for _ in 0..WARM_UP {
+        let started = Instant::now();
+        call().await;
+        spaced(started).await;
+    }
     // The scheduler runs statements of its own meanwhile, so the fewest seen is the call's cost.
     let mut fewest: Option<i64> = None;
     for _ in 0..samples {
@@ -157,6 +214,7 @@ async fn measure_calls(database: &Database, name: &str, samples: usize, mut call
             let spent = after - before - 1;
             fewest = Some(fewest.map_or(spent, |fewest| fewest.min(spent)));
         }
+        spaced(started).await;
     }
     summary(name, times);
     match fewest {
@@ -170,7 +228,7 @@ async fn measure_calls(database: &Database, name: &str, samples: usize, mut call
 async fn the_schedules_list() {
     for count in [100, 1000] {
         let (database, _app, client) = with_measured_schedules(count).await;
-        measure_calls(&database, &format!("GET /schedules, {count} schedules"), 50, async || {
+        measure_calls(&database, &format!("GET /schedules, {count} schedules"), 200, async || {
             let list = client.schedules().await.unwrap();
             assert_eq!(list.iter().filter(|schedule| schedule.name.starts_with("every_minute_")).count(), count);
             assert_eq!(list.iter().filter(|schedule| schedule.paused.is_some()).count(), count / 10);
@@ -179,14 +237,39 @@ async fn the_schedules_list() {
     }
 }
 
+/// A finished run for every minute of today so far of each of the first `count` every-minute
+/// schedules, as a day of firing leaves them.
+async fn seed_todays_occurrences(database: &Database, count: usize) {
+    sqlx::query(
+        "WITH o AS MATERIALIZED (
+              SELECT gen_random_uuid() AS chain_id, 'every_minute_' || n AS schedule, due
+                FROM generate_series(0, $1 - 1) AS n
+               CROSS JOIN generate_series(date_trunc('day', now()), now() - interval '1 minute', interval '1 minute') AS due),
+              c AS (INSERT INTO downbeat.chain (chain_id, pipeline, first_job, started_by, started_at)
+                    SELECT chain_id, 'measured', 'on_many_schedules', 'schedule', due FROM o)
+         INSERT INTO downbeat.run_history (run_id, job_name, queue, priority, due_at, started_by, schedule, chain_id,
+                                           created_at, starts, status, reason, started_at, finished_at)
+         SELECT gen_random_uuid(), 'on_many_schedules', 'default', 0, due, 'schedule', schedule, chain_id, due, 1,
+                'succeeded', 'Succeeded.', due, due + interval '1 second'
+           FROM o",
+    )
+    .bind(i32::try_from(count).unwrap())
+    .execute(&database.pool)
+    .await
+    .unwrap();
+    sqlx::query("ANALYZE downbeat.chain, downbeat.run_history").execute(&database.pool).await.unwrap();
+}
+
 #[tokio::test]
 #[ignore = "a measurement, not a test: run it on purpose"]
 async fn the_calendar() {
-    for count in [10, 100] {
+    for (count, samples) in [(10, 200), (100, 50)] {
         let (database, _app, client) = with_measured_schedules(count).await;
+        seed_history(&database, &["noop".to_owned()], HISTORY_DAYS, RUNS_A_DAY).await;
+        seed_todays_occurrences(&database, count).await;
         let today = chrono::Utc::now().date_naive();
-        let name = format!("GET /calendar, {count} schedules every minute");
-        measure_calls(&database, &name, 10, async || {
+        let name = format!("GET /calendar, {count} schedules every minute, today's runs and a month of history");
+        measure_calls(&database, &name, samples, async || {
             let day = client.calendar(today).await.unwrap();
             assert!(day.entries.len() >= count * 1440, "{}", day.entries.len());
         })
@@ -196,20 +279,41 @@ async fn the_calendar() {
 
 #[tokio::test]
 #[ignore = "a measurement, not a test: run it on purpose"]
-async fn the_jobs_and_queues_lists() {
+async fn reads_over_a_month_of_history() {
     let database = Database::fresh().await;
     let _ = sqlx::query("CREATE EXTENSION IF NOT EXISTS pg_stat_statements").execute(&database.pool).await;
     let (_app, client) = without_worker(&database).await;
-    let jobs = client.jobs().await.unwrap().len();
+    let jobs: Vec<String> = client.jobs().await.unwrap().into_iter().map(|job| job.name).collect();
+    seed_history(&database, &jobs, HISTORY_DAYS, RUNS_A_DAY).await;
+    let history = format!("{} runs of {} jobs over {HISTORY_DAYS} days", HISTORY_DAYS * RUNS_A_DAY, jobs.len());
     let queues = client.queues().await.unwrap().len();
-    measure_calls(&database, &format!("GET /jobs, {jobs} jobs"), 20, async || {
+
+    measure_calls(&database, &format!("GET /jobs, {history}"), 200, async || {
         client.jobs().await.unwrap();
     })
     .await;
-    measure_calls(&database, &format!("GET /queues, {queues} queues"), 20, async || {
+    measure_calls(&database, &format!("GET /queues, {queues} queues"), 200, async || {
         client.queues().await.unwrap();
     })
     .await;
+    let pages = [
+        ("newest", RunsQuery::new()),
+        ("one job's", RunsQuery::new().job("noop")),
+        ("failed", RunsQuery::new().status(RunStatus::Failed)),
+    ];
+    for (which, query) in pages {
+        let query = query.limit(100);
+        measure_calls(&database, &format!("GET /runs, a page of the 100 {which} runs, {history}"), 200, async || {
+            assert_eq!(client.runs(&query).await.unwrap().items.len(), 100);
+        })
+        .await;
+    }
+    for days in [7, 30] {
+        measure_calls(&database, &format!("GET /report, {days} days, {history}"), 50, async || {
+            client.report(days).await.unwrap();
+        })
+        .await;
+    }
 }
 
 #[tokio::test]
@@ -219,7 +323,7 @@ async fn the_queues_list_with_a_hundred_thousand_queued_runs() {
     let _ = sqlx::query("CREATE EXTENSION IF NOT EXISTS pg_stat_statements").execute(&database.pool).await;
     seed_queued(&database, "noop", 100_000).await;
     let (_app, client) = without_worker(&database).await;
-    measure_calls(&database, "GET /queues, 100,000 queued runs in one queue", 20, async || {
+    measure_calls(&database, "GET /queues, 100,000 queued runs in one queue", 200, async || {
         let queues = client.queues().await.unwrap();
         assert!(queues.iter().any(|queue| queue.queued >= 500));
     })

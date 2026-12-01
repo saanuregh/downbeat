@@ -62,8 +62,9 @@ CREATE TABLE downbeat.run (
     created_at          timestamptz NOT NULL DEFAULT now()
 );
 
--- The claim: the most urgent due run in a queue.
-CREATE INDEX run_claim ON downbeat.run (queue, priority DESC, run_at) WHERE state = 'queued';
+-- The claim: the most urgent due run in a queue. The job lets it pass over the runs of paused jobs,
+-- and of jobs its worker does not serve, without reading them.
+CREATE INDEX run_claim ON downbeat.run (queue, priority DESC, run_at, job_name) WHERE state = 'queued';
 -- Rule 1: the same work has at most one run that has not begun.
 CREATE UNIQUE INDEX run_same_work ON downbeat.run (same_work_key) WHERE starts = 0 AND same_work_key IS NOT NULL;
 -- Rule 2: one run at a time holds a turn, from its first call until it ends.

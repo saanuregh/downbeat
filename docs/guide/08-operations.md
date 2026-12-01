@@ -110,6 +110,8 @@ path resumes it; `GET /v1/pauses` lists the active ones.
 - A pause needs a note, and either an end time (`until`) or an explicit `until_resumed: true`.
   An end in the past is refused.
 - Runs already executing are not interrupted.
+- Runs held by a pause barely slow the other runs of their queue: a claim passes over them inside
+  its index (on Postgres 17 or newer).
 - When a job or queue is resumed, held runs are claimed as usual. Scheduled runs whose occurrence
   expired meanwhile end as `expired`.
 - A pause that has ended stops applying at once, and is deleted within the hour.

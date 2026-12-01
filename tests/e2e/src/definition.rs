@@ -46,7 +46,8 @@ pub fn definition_without_callbacks() -> Definition {
     // schedule that fires every hour, for the one test that needs it; `measured` holds the many
     // schedules of the firing measurements.
     let mut definition = Definition::new();
-    definition.zone("UTC");
+    // `tests/zones.rs` sets E2E_ZONE to run the product outside UTC.
+    definition.zone(&std::env::var("E2E_ZONE").unwrap_or_else(|_| "UTC".into()));
     definition.environments(["test", "schedules", "rules", "firing", "shifting", "measured"]);
     // The measurements at scale run with the engine's own defaults, as a product would.
     definition.settings(if std::env::var_os(DEFAULT_SETTINGS).is_some() {

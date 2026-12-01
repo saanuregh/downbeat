@@ -42,7 +42,7 @@ mise run check
 | `mise run web` | Install, type-check and build the console's screens. |
 | `mise run types` | Write the screens' `web/src/types.ts` from the Rust types ([decision 80](docs/decisions.md)). It is git-ignored; `lint`, `test-web` and `web` run it first. |
 | `mise run demo` | Run the example product and the console locally, with a throwaway database. |
-| `mise run measure` | Measure the engine's hot paths ([docs/performance.md](docs/performance.md)). |
+| `mise run measure` | Measure the engine's hot paths in a release build, against Postgres with its data on disk and `fsync=on` ([docs/performance.md](docs/performance.md)). |
 | `mise run measure-scale` | Measure the engine at increasing scale, in a release build ([docs/scale.md](docs/scale.md)). |
 
 CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) does not use mise. It installs its own
@@ -53,7 +53,8 @@ Dex sign-in test always on.
 
 [`mise-tasks/test-rust`](mise-tasks/test-rust) starts Postgres in a podman container (the image is
 named in [`mise-tasks/postgres.sh`](mise-tasks/postgres.sh)), with its data in memory, trust
-authentication and its port on 127.0.0.1 only, and removes it on exit. It exports
+authentication and its port on 127.0.0.1 only, and removes it on exit; `DOWNBEAT_PG_ON_DISK=1` puts
+the data in a volume on disk instead, as `mise run measure` does. It exports
 `DOWNBEAT_TEST_DATABASE_URL`, builds every binary (the end-to-end tests start the console binary),
 and runs `cargo test --workspace`. Arguments are passed to `cargo test`:
 

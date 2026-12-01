@@ -167,6 +167,73 @@ mod tests {
         occurrences.iter().map(|o| o.local.format("%m-%d %H:%M").to_string()).collect()
     }
 
+    fn utc_times(occurrences: &[Occurrence]) -> Vec<String> {
+        occurrences.iter().map(|o| o.at.format("%m-%d %H:%M").to_string()).collect()
+    }
+
+    /// The occurrences of `every(interval)` in New York on a date, between two times or all day.
+    fn new_york_every(on: &str, interval: Duration, window: Option<(&str, &str)>) -> Vec<Occurrence> {
+        let window = window.map(|(start, end)| (parse_time(start).unwrap(), parse_time(end).unwrap()));
+        let s = schedule(Times::Every { interval, window }, chrono_tz::America::New_York);
+        s.occurrences_on(date(on), &DayPlan::Normal)
+    }
+
+    // Clocks in New York moved from 02:00 EST to 03:00 EDT on 2026-03-08, a 23-hour day, and from
+    // 02:00 EDT back to 01:00 EST on 2026-11-01, a 25-hour day. `every` counts elapsed time.
+
+    #[test]
+    fn every_on_a_short_day_counts_elapsed_time_from_local_midnight() {
+        let occurrences = new_york_every("2026-03-08", 6.hours(), None);
+        assert_eq!(utc_times(&occurrences), ["03-08 05:00", "03-08 11:00", "03-08 17:00", "03-08 23:00"]);
+        assert_eq!(local_times(&occurrences), ["03-08 00:00", "03-08 07:00", "03-08 13:00", "03-08 19:00"]);
+    }
+
+    #[test]
+    fn every_on_a_long_day_fires_once_more_before_the_next_midnight() {
+        let occurrences = new_york_every("2026-11-01", 6.hours(), None);
+        assert_eq!(
+            utc_times(&occurrences),
+            ["11-01 04:00", "11-01 10:00", "11-01 16:00", "11-01 22:00", "11-02 04:00"]
+        );
+        assert_eq!(
+            local_times(&occurrences),
+            ["11-01 00:00", "11-01 05:00", "11-01 11:00", "11-01 17:00", "11-01 23:00"]
+        );
+    }
+
+    #[test]
+    fn a_window_across_the_spring_change_is_two_hours_long() {
+        let occurrences = new_york_every("2026-03-08", 30.minutes(), Some(("01:00", "04:00")));
+        assert_eq!(
+            utc_times(&occurrences),
+            ["03-08 06:00", "03-08 06:30", "03-08 07:00", "03-08 07:30", "03-08 08:00"]
+        );
+        assert_eq!(
+            local_times(&occurrences),
+            ["03-08 01:00", "03-08 01:30", "03-08 03:00", "03-08 03:30", "03-08 04:00"]
+        );
+    }
+
+    #[test]
+    fn a_window_across_the_autumn_change_fires_through_the_repeated_hour() {
+        let occurrences = new_york_every("2026-11-01", 30.minutes(), Some(("00:30", "02:30")));
+        assert_eq!(
+            utc_times(&occurrences),
+            ["11-01 04:30", "11-01 05:00", "11-01 05:30", "11-01 06:00", "11-01 06:30", "11-01 07:00", "11-01 07:30"]
+        );
+        assert_eq!(
+            local_times(&occurrences),
+            ["11-01 00:30", "11-01 01:00", "11-01 01:30", "11-01 01:00", "11-01 01:30", "11-01 02:00", "11-01 02:30"]
+        );
+    }
+
+    #[test]
+    fn a_window_starting_in_the_missing_hour_starts_at_the_next_valid_minute() {
+        let occurrences = new_york_every("2026-03-08", 30.minutes(), Some(("02:30", "04:00")));
+        assert_eq!(utc_times(&occurrences), ["03-08 07:00", "03-08 07:30", "03-08 08:00"]);
+        assert_eq!(local_times(&occurrences), ["03-08 03:00", "03-08 03:30", "03-08 04:00"]);
+    }
+
     #[test]
     fn daily_times_are_wall_clock_in_the_zone() {
         let s = schedule(Times::DailyAt(vec![parse_time("07:33").unwrap()]), chrono_tz::Asia::Kolkata);
