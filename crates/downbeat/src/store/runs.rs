@@ -269,7 +269,7 @@ pub(crate) async fn claim(
                 function_started_at = NULL, queued_because = NULL
           WHERE run_id = (
                 SELECT c.run_id FROM downbeat.run c
-                 WHERE c.state = 'queued' AND c.queue = $1 AND c.run_at <= now() AND c.cancel_requested_by IS NULL
+                 WHERE c.state = 'queued' AND c.queue = $1 AND c.run_at <= now()
                    AND (c.expires_at IS NULL OR c.expires_at > now())
                    AND NOT EXISTS (SELECT 1 FROM downbeat.pause p
                                     WHERE (p.kind = 'all' OR (p.kind = 'queue' AND p.name = $1))

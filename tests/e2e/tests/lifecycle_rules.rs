@@ -316,7 +316,7 @@ async fn a_claim_marks_the_run_running_raises_its_fence_sets_its_lease_and_clear
 }
 
 #[tokio::test]
-async fn a_claim_skips_a_run_whose_queue_is_paused_or_whose_cancel_was_requested() {
+async fn a_claim_skips_a_run_whose_queue_is_paused() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
     let jobs = vec!["echo".to_owned()];
@@ -329,20 +329,8 @@ async fn a_claim_skips_a_run_whose_queue_is_paused_or_whose_cancel_was_requested
     assert_eq!(downbeat::measure::claim(&database.pool, "default", &jobs).await.unwrap(), None, "a queue pause");
     database.release().await;
 
-    sqlx::query("UPDATE downbeat.run SET cancel_requested_by = 'someone' WHERE run_id = $1")
-        .bind(run)
-        .execute(&database.pool)
-        .await
-        .unwrap();
-    assert_eq!(downbeat::measure::claim(&database.pool, "default", &jobs).await.unwrap(), None, "a pending cancel");
-
-    sqlx::query("UPDATE downbeat.run SET cancel_requested_by = NULL WHERE run_id = $1")
-        .bind(run)
-        .execute(&database.pool)
-        .await
-        .unwrap();
     let claimed = downbeat::measure::claim(&database.pool, "default", &jobs).await.unwrap();
-    assert_eq!(claimed.map(|(id, _)| id), Some(run), "with neither, the run is claimed");
+    assert_eq!(claimed.map(|(id, _)| id), Some(run), "without the pause, the run is claimed");
 }
 
 #[tokio::test]

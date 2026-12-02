@@ -224,15 +224,16 @@ async fn a_run_that_cannot_be_ended_holds_up_no_other_sweep() {
     let pool = &database.pool;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
     let stuck = client.start(echo, Text { text: "stuck".into() }).await.unwrap().run_id();
-    let cancelled = client.start(echo, Text { text: "cancelled".into() }).await.unwrap().run_id();
     let expired = client.start(echo, Text { text: "expired".into() }).await.unwrap().run_id();
-    sqlx::query("UPDATE downbeat.run SET cancel_requested_by = 'tester' WHERE run_id = ANY($1)")
-        .bind([stuck, cancelled])
+    let gave_up = client.start(echo, Text { text: "gave up".into() }).await.unwrap().run_id();
+    sqlx::query("UPDATE downbeat.run SET expires_at = now() - interval '1 minute' WHERE run_id = ANY($1)")
+        .bind([stuck, expired])
         .execute(pool)
         .await
         .unwrap();
-    sqlx::query("UPDATE downbeat.run SET expires_at = now() - interval '1 minute' WHERE run_id = $1")
-        .bind(expired)
+    // Past the default `give_up_after` of a day: the step after expiry ends it.
+    sqlx::query("UPDATE downbeat.run SET created_at = now() - interval '2 days', due_at = now() - interval '2 days' WHERE run_id = $1")
+        .bind(gave_up)
         .execute(pool)
         .await
         .unwrap();
@@ -253,8 +254,8 @@ async fn a_run_that_cannot_be_ended_holds_up_no_other_sweep() {
 
     // A scheduler alone runs the reaper and claims nothing.
     let _reaper = App::with(&database, &["scheduler"], "test");
-    assert_eq!(finished(pool, cancelled, SOON).await.status, "cancelled");
     assert_eq!(finished(pool, expired, SOON).await.status, "expired");
+    assert_eq!(finished(pool, gave_up, SOON).await.status, "failed");
     let left: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE run_id = $1)")
         .bind(stuck)
         .fetch_one(pool)
@@ -290,12 +291,12 @@ async fn more_failing_runs_than_a_batch_hold_up_no_later_run() {
     .await
     .unwrap();
     sqlx::query("INSERT INTO stuck SELECT unnest($1::uuid[])").bind(&stuck).execute(pool).await.unwrap();
-    sqlx::query("UPDATE downbeat.run SET cancel_requested_by = 'tester' WHERE run_id = ANY($1)")
+    sqlx::query("UPDATE downbeat.run SET expires_at = now() - interval '1 minute' WHERE run_id = ANY($1)")
         .bind(&stuck)
         .execute(pool)
         .await
         .unwrap();
-    sqlx::query("UPDATE downbeat.run SET cancel_requested_by = 'tester' WHERE run_id = $1")
+    sqlx::query("UPDATE downbeat.run SET expires_at = now() - interval '1 minute' WHERE run_id = $1")
         .bind(good)
         .execute(pool)
         .await
@@ -303,7 +304,7 @@ async fn more_failing_runs_than_a_batch_hold_up_no_later_run() {
 
     // A scheduler alone runs the reaper and claims nothing.
     let _reaper = App::with(&database, &["scheduler"], "test");
-    assert_eq!(finished(pool, good, SOON).await.status, "cancelled");
+    assert_eq!(finished(pool, good, SOON).await.status, "expired");
 }
 
 /// Runs of a job at priority 0, queued two hours ago, put straight into the table.

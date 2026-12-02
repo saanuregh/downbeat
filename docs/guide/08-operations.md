@@ -34,7 +34,7 @@ stateDiagram-v2
     running --> skipped
     running --> failed
     running --> cancelled
-    queued --> cancelled: cancel requested
+    queued --> cancelled: cancelled
     queued --> expired: past its expiry, never called
     queued --> failed: gave up, or no worker has its job
     succeeded --> [*]

@@ -157,7 +157,6 @@ Indexes and what uses them:
 | --- | --- |
 | `run_claim` on `run (queue, priority DESC, run_at, job_name) WHERE state = 'queued'` | The claim, which passes over paused and unserved jobs' runs inside it ([decision 97](decisions.md#97-the-claim-passes-over-paused-and-unserved-jobs-inside-its-index)) |
 | `run_running` on `run (run_id) WHERE state = 'running'` | The reaper's lost leases; the watch's slow runs ([decision 98](decisions.md#98-the-reapers-sweeps-read-only-the-runs-they-may-act-on)) |
-| `run_cancel_requested` on `run (run_id) WHERE cancel_requested_by IS NOT NULL` | The reaper's cancels of queued runs |
 | `run_expiring` on `run (expires_at) WHERE state = 'queued' AND expires_at IS NOT NULL` | The reaper's expiry ([decision 106](decisions.md#106-deadlines-count-from-when-work-may-start)) |
 | `run_waiting` on `run (created_at) WHERE state = 'queued'` | The reaper's give-up duty; the list of unfinished runs by age |
 | `run_same_work` unique on `run (same_work_key) WHERE starts = 0 AND same_work_key IS NOT NULL` | Rule 1 (the insert's `ON CONFLICT`) |

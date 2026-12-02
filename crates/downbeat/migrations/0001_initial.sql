@@ -60,7 +60,10 @@ CREATE TABLE downbeat.run (
     slow_reported       boolean NOT NULL DEFAULT false,
     call_log            jsonb NOT NULL DEFAULT '[]',
     actor               text,
-    created_at          timestamptz NOT NULL DEFAULT now()
+    created_at          timestamptz NOT NULL DEFAULT now(),
+    -- Only a running run can be asked to stop: a queued run is ended at once when cancelled, and
+    -- nothing puts a run with a cancel request back in the queue (spec 3.7).
+    CONSTRAINT run_cancel_only_while_running CHECK (cancel_requested_by IS NULL OR state = 'running')
 );
 
 -- The claim: the most urgent due run in a queue. The job lets it pass over the runs of paused jobs,
@@ -69,8 +72,6 @@ CREATE INDEX run_claim ON downbeat.run (queue, priority DESC, run_at, job_name) 
 -- The reaper's sweeps and the watch read only the runs they may act on, not the whole queue:
 -- the few running runs (lost leases, slow runs);
 CREATE INDEX run_running ON downbeat.run (run_id) WHERE state = 'running';
--- the few runs someone asked to cancel;
-CREATE INDEX run_cancel_requested ON downbeat.run (run_id) WHERE cancel_requested_by IS NOT NULL;
 -- queued runs that can expire;
 CREATE INDEX run_expiring ON downbeat.run (expires_at) WHERE state = 'queued' AND expires_at IS NOT NULL;
 -- queued runs by how long they have waited (giving up; the list of unfinished runs by age).

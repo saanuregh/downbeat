@@ -121,11 +121,11 @@ async fn no_job_not_registered_sweep_runs_while_no_worker_row_exists() {
     )
     .await;
     let unwanted = queued_echo(&client, "unwanted").await;
-    set(pool, "UPDATE downbeat.run SET cancel_requested_by = 'asha' WHERE run_id = $1", unwanted).await;
+    set(pool, "UPDATE downbeat.run SET expires_at = now() - interval '1 minute' WHERE run_id = $1", unwanted).await;
 
     let _app = App::with(&database, &["scheduler"], "test");
-    // The cancel is ended by the same sweep, before it looks for unregistered jobs.
-    assert_eq!(finished(pool, unwanted, SOON).await.status, "cancelled");
+    // The expired run is ended by the same sweep, before it looks for unregistered jobs.
+    assert_eq!(finished(pool, unwanted, SOON).await.status, "expired");
     tokio::time::sleep(Duration::from_secs(6)).await;
 
     let workers: i64 = sqlx::query_scalar("SELECT count(*) FROM downbeat.worker").fetch_one(pool).await.unwrap();

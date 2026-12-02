@@ -297,7 +297,8 @@ is applied last. A value that does not fit must fail the child as `bad_input`.
    run of it as below.
 5. *Cancel a run*: a queued run must end at once as `cancelled`; a running run must get
    `cancel_requested_by` set, which its worker sees at its next heartbeat and acts on (section 9).
-   A queued run with a cancel requested must never be claimed, and the reaper must end it.
+   Only a running run may have a cancel requested: nothing may put such a run back in the queue,
+   and the database must refuse a queued run with one (decision 117).
 
 ## 8. Schedules and occurrences
 
@@ -427,7 +428,7 @@ sequenceDiagram
 
    The cancel row is checked first.
 
-6. The reaper must also end: queued runs with a cancel requested (`cancelled`); queued runs past
+6. The reaper must also end: queued runs past
    `expires_at` (`expired`), whether or not their function has been called; queued runs past
    `give_up_after` (`gave_up`); and
    queued runs created more than an hour ago whose job is in the build of no worker seen in the

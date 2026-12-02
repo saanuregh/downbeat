@@ -88,8 +88,6 @@ pub(crate) async fn sweep_once(pool: &PgPool, registry: &Registry) -> Vec<SweepE
     let mut sweep = Sweep { pool, registry, failed: Vec::new() };
     let result = take_back_lost(&mut sweep).await;
     sweep.note("taking back runs of lost workers", result);
-    let result = cancel_requested(&mut sweep).await;
-    sweep.note("ending queued runs with a cancel requested", result);
     let result = expire(&mut sweep).await;
     sweep.note("expiring queued runs", result);
     let result = give_up(&mut sweep).await;
@@ -313,27 +311,6 @@ struct QueuedRow {
     expires_at: Option<DateTime<Utc>>,
     queued_reason: Option<String>,
     queued_because: Option<String>,
-}
-
-/// Queued runs that someone asked to cancel while they were held: they end as cancelled.
-async fn cancel_requested(sweep: &mut Sweep<'_>) -> sqlx::Result<()> {
-    let mut after = Some(Uuid::nil());
-    while let Some(from) = after {
-        let rows: Vec<(Uuid, Uuid, i64, String)> = sqlx::query_as(
-            "SELECT run_id, chain_id, fence, cancel_requested_by FROM downbeat.run
-              WHERE state = 'queued' AND cancel_requested_by IS NOT NULL AND run_id > $2
-              ORDER BY run_id LIMIT $1",
-        )
-        .bind(BATCH)
-        .bind(from)
-        .fetch_all(sweep.pool)
-        .await?;
-        after = next_batch(&rows, |row| row.0);
-        for (run_id, chain_id, fence, by) in rows {
-            sweep.end(run_id, chain_id, fence, Ending::new(Status::Cancelled, reasons::cancelled(&by))).await;
-        }
-    }
-    Ok(())
 }
 
 /// Queued runs past their expiry, whether or not their function was called before.

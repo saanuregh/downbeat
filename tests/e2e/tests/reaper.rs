@@ -200,17 +200,20 @@ async fn a_worker_cut_off_from_its_database_stops_the_run_and_says_so_later() {
     assert!(!ended, "the cut-off worker recorded nothing for the run");
 }
 
+// 3.7: only a running run can be asked to stop; the database refuses a queued one with a request.
 #[tokio::test]
-async fn a_queued_run_with_a_cancel_requested_is_ended_by_the_reaper() {
+async fn a_queued_run_cannot_hold_a_cancel_request() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
     database.hold("echo").await;
-    let _app = App::start(&database);
 
     let run = queued_echo(&client, "unwanted").await;
-    set(&database, "UPDATE downbeat.run SET cancel_requested_by = 'asha' WHERE run_id = $1", run).await;
-    let done = finished(&database.pool, run, SOON).await;
-    assert_eq!((done.status.as_str(), done.reason.as_str()), ("cancelled", "Cancelled by asha."));
+    let refused = sqlx::query("UPDATE downbeat.run SET cancel_requested_by = 'asha' WHERE run_id = $1")
+        .bind(run)
+        .execute(&database.pool)
+        .await
+        .unwrap_err();
+    assert!(refused.to_string().contains("run_cancel_only_while_running"), "{refused}");
 }
 
 #[tokio::test]

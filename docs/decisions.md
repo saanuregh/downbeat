@@ -1474,3 +1474,35 @@ Some answers and parameters were kept only for clients of a version that was nev
   (decision 27). Signing once with the person's highest scope was tried and rejected: a scheduler
   may cap the console's caller below `administer` (`max_scope`), which the console cannot see, and
   then every change an administrator made, even one needing only `operate`, would be refused.
+
+## 116. A slot keeps its spare child
+
+The simplify audit asked whether the spare child each slot starts ahead (decision 91) still pays
+for its hand-over code. Measured again in a release build (the test product, one laptop,
+2026-12-02, `measure::throughput_and_one_run_start_to_end`):
+
+| | 2,000 runs on 8 slots | One run: mean / p50 / p95 |
+| --- | --- | --- |
+| With a spare | 4.04 s, 495 a second | 206 / 204 / 217 ms |
+| Starting the child at the run | 4.45 s, 450 a second | 214 / 204 / 405 ms |
+
+- **The spare stays.** Without it, throughput drops about a tenth and the slowest runs miss a poll,
+  as decision 91 found in a debug build.
+- Rejected: starting each run's child when the run is claimed, which costs the same poll.
+
+## 117. Only a running run can be asked to stop
+
+Cancelling a queued run ends it at once under its row lock, and every path that puts a running run
+back in the queue either refuses when a cancel was requested (the worker's requeue) or ends the
+run as cancelled (the reaper's take-back), both under the row lock. So a queued run with a cancel
+request could not arise, yet the reaper swept for it every 5 seconds through its own index, and
+the claim filtered it out.
+
+- **The database refuses the state**: `run_cancel_only_while_running` checks that a run with
+  `cancel_requested_by` set is running. A path that ever tried to make one would fail loudly
+  instead of leaving a run the claim skips.
+- **Gone:** the reaper's queued-cancel duty, the `run_cancel_requested` index and the claim's
+  filter. The end-to-end tests, including the races of a cancel against a requeue, pass with the
+  constraint in place.
+- Rejected: keeping the sweep as a safety net, which repairs silently a state that would mean a
+  bug.
