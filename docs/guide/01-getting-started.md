@@ -69,7 +69,11 @@ async fn nightly_report(run: Run, date: NaiveDate) -> JobResult<Report> {
 fn reports(pipeline: &mut Pipeline) {
     pipeline
         .job(nightly_report)
-        .schedule(daily_at(["02:30"]).input(|occurrence| occurrence.date().pred_opt().unwrap()));
+        .schedule(
+            daily_at(["02:30"])
+                .input(|occurrence| occurrence.date().pred_opt().unwrap())
+                .backfillable(),
+        );
 }
 
 fn definition() -> Definition {
@@ -86,7 +90,8 @@ fn main() -> std::process::ExitCode {
 ```
 
 - A pipeline names each job once, and says what starts it. Here a schedule starts it every day
-  at 02:30 London time, with the previous day's date as input.
+  at 02:30 London time, with the previous day's date as input. `.backfillable()` lets an
+  operator run it again for a range of past dates, because its input comes from the date.
 - The definition must set a zone. There is no implicit UTC.
 - The engine calls `definition()` in every process it starts, including each child process. Keep
   it free of side effects, and let `main` do nothing but call `downbeat::run`.

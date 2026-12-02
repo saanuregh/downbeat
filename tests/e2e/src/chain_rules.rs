@@ -79,6 +79,7 @@ pub(crate) fn chain_rules_jobs(pipeline: &mut Pipeline) {
             .input(Occurrence::date)
             .expire_after(1.hours())
             .in_environments(["rules"])
+            .backfillable()
             .named("backfilled_on_the_31st"),
     );
     pipeline.job(backfill_cannot_start).schedule(
@@ -86,6 +87,7 @@ pub(crate) fn chain_rules_jobs(pipeline: &mut Pipeline) {
             .on_days_of_month([31])
             .input(|_: &Occurrence| -> NaiveDate { panic!("the backfill's input panics on purpose") })
             .in_environments(["rules"])
+            .backfillable()
             .named("backfill_input_panics"),
     );
     pipeline.job(on_a_shifted_window).schedule(
@@ -102,6 +104,7 @@ pub(crate) fn chain_rules_jobs(pipeline: &mut Pipeline) {
             .by_calendar(off_on_the_second)
             .input(Occurrence::date)
             .in_environments(["rules"])
+            .backfillable()
             .named("early_days_but_the_second"),
     );
 }

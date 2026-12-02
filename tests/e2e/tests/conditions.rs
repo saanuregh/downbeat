@@ -112,24 +112,31 @@ async fn a_backfill_run_does_not_meet_a_done_within_need() {
     let database = Database::fresh().await;
     let (_app, client) = with_api(&database).await;
     let day = chrono::NaiveDate::from_ymd_opt(2030, 1, 7).unwrap();
-    client.start_backfill(&BackfillRequest::new("report", day, day)).await.unwrap();
+    // A job with no input cannot be backfilled, so the need names a linked child in the chain.
+    client.start_backfill(&BackfillRequest::new("dated", day, day)).await.unwrap();
     eventually(
         &database.pool,
         "SELECT EXISTS (SELECT 1 FROM downbeat.backfill WHERE state = 'done')",
         Duration::from_secs(30),
     )
     .await;
+    let noted: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM downbeat.run_history
+                         WHERE job_name = 'notes_dated' AND status = 'succeeded' AND finished_at > now() - interval '1 minute')",
+    )
+    .fetch_one(&database.pool)
+    .await
+    .unwrap();
+    assert!(noted, "the backfill's chain ran notes_dated, so only its chain can leave the need unmet");
 
-    for (job, needed) in [("needs_recent_report", "the backfill run"), ("needs_recent_filing", "its linked child")] {
-        let started = client.start(job, &()).send().await.unwrap();
-        let done = finished(&database.pool, started.run_id(), SOON).await;
-        assert_eq!(
-            (done.status.as_str(), done.failed_because.as_deref()),
-            ("failed", Some("need_not_met")),
-            "a backfill of an old date is not a recent success, nor is {needed}: {}",
-            done.reason
-        );
-    }
+    let started = client.start("needs_recent_note", &()).send().await.unwrap();
+    let done = finished(&database.pool, started.run_id(), SOON).await;
+    assert_eq!(
+        (done.status.as_str(), done.failed_because.as_deref()),
+        ("failed", Some("need_not_met")),
+        "a linked child in a backfill's chain is not a recent success: {}",
+        done.reason
+    );
 }
 
 #[tokio::test]

@@ -137,7 +137,11 @@ major version ([decision 72](docs/decisions.md#72-the-public-api-can-grow-after-
 - Day rules (`Day::Normal`, `Off`, `Shifted`) and dated overrides at runtime, which turn a date
   off ([decision 82](docs/decisions.md#82-after_failure-merges-into-after_any-overrides-only-turn-a-date-off)).
 - Missed-occurrence handling, clock-change resolution, and predictable behaviour across deploys.
-- Backfills over a date range.
+- Backfills over a date range, of a schedule marked `.backfillable()`: `check` refuses the mark on
+  a job with no input, and the API refuses a backfill of an unmarked schedule
+  ([decision 105](docs/decisions.md#105-a-schedule-opts-in-to-backfills)). `check`, the schedule
+  snapshot and a job's "what starts it" end a marked schedule's line with `backfillable`, and the
+  console's Calendar tags its entries for administrators.
 - `check` refuses an `every` interval over one day, which would fire once a day; a weekly or
   monthly job is `daily_at` with `.on_weekdays` or `.on_days_of_month`
   ([decision 93](docs/decisions.md#93-every-is-at-most-one-day)).
@@ -207,7 +211,8 @@ major version ([decision 72](docs/decisions.md#72-the-public-api-can-grow-after-
   every action, including pausing everything for an outage.
 - `JobView.description`, each input field's `values`, `list` and `description`, and
   `ScheduleView.input_now`, the input Run now would take
-  ([decision 103](docs/decisions.md#103-a-schedules-input-now-is-part-of-the-schedule)).
+  ([decision 103](docs/decisions.md#103-a-schedules-input-now-is-part-of-the-schedule)), and
+  `ScheduleView.backfillable`.
 - Pauses are one resource: `PUT` and `DELETE /v1/pauses/{schedule|job|queue}/{name}` and
   `/v1/pauses/all`, and `GET /v1/pauses`, paged. A new chain from a run is a start of its job with
   the run's input and `even_if_queued`

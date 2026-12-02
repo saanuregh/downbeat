@@ -82,7 +82,10 @@ fn after_close(pipeline: &mut Pipeline) {
     pipeline
         .job(daily_report)
         .schedule(
-            daily_at(["16:00"]).by_calendar(trading_days).input(|occurrence| TradingDay { date: occurrence.date() }),
+            daily_at(["16:00"])
+                .by_calendar(trading_days)
+                .input(|occurrence| TradingDay { date: occurrence.date() })
+                .backfillable(),
         )
         .needs(fetch_prices.done_for(|day: &TradingDay| *day).or_wait());
 }

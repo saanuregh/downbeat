@@ -90,7 +90,7 @@ pub(crate) fn scheduling_rules_jobs(pipeline: &mut Pipeline) {
         all_day().named("input_panics").input(|_: &Occurrence| -> NaiveDate { panic!("the input panics on purpose") }),
     );
     // Fires on the 31st only, so a backfill over a range has few dates.
-    pipeline
-        .job(fails_on_its_day)
-        .schedule(daily_at(["00:00"]).on_days_of_month([31]).input(Occurrence::date).in_environments(RULES));
+    pipeline.job(fails_on_its_day).schedule(
+        daily_at(["00:00"]).on_days_of_month([31]).input(Occurrence::date).in_environments(RULES).backfillable(),
+    );
 }

@@ -51,7 +51,7 @@ fn holidays(_date: NaiveDate, _calendar: &Calendar) -> Day {
 }
 
 fn broken(pipeline: &mut Pipeline) {
-    pipeline.job(first).schedule(daily_at(["25:00"])).if_changed();
+    pipeline.job(first).schedule(daily_at(["25:00"]).backfillable()).if_changed();
     pipeline.job(second).schedule(every(1.hours()).in_environments(["prodution"]).by_calendar(holidays));
     pipeline.job(needs_both).after((first, second));
     pipeline.job(loop_a).after(loop_b);
@@ -73,6 +73,7 @@ fn check_names_each_problem_and_its_fix() {
     let expect = [
         "definition: no zone is set",
         "first: .if_changed() needs a job that takes an input",
+        "first: .backfillable() needs a job that takes an input",
         "first: '25:00' is not a time",
         "second: environment 'prodution' is not one the definition lists",
         "second: its day rule holidays takes &check::Calendar but the definition does not provide one",

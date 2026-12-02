@@ -305,8 +305,8 @@ environment, prints every pipeline, and fails, naming the job and the fix, on:
 - a dependency a job or a day rule takes that the definition does not provide;
 - a link to a job no pipeline names, a parent listed twice, a cycle, or a join whose parents share
   no first job;
-- `.if_changed()` on a job with no input, `done_for` on a needed job with no input, a job that
-  needs itself;
+- `.if_changed()` or `.backfillable()` on a job with no input, `done_for` on a needed job with no
+  input, a job that needs itself;
 - a missing or unknown zone, an environment the definition does not list, an empty environment
   list, a time that does not parse, an interval under one second or over one day, a day of the
   month outside 1 to 31, a second schedule with no name, `daily_at` with no times, `.between` on
@@ -323,8 +323,8 @@ Commit a snapshot of your schedules and fail CI when it is stale:
 <binary> check --verify-snapshot schedules.snapshot   # fail when it differs
 ```
 
-A pull request that moves a time, changes a policy, renames a job or adds a link then shows it as
-a readable diff. The market example's snapshot is
+A pull request that moves a time, changes a policy, renames a job, adds a link or marks a
+schedule `.backfillable()` then shows it as a readable diff. The market example's snapshot is
 [`examples/market/schedules.snapshot`](../../examples/market/schedules.snapshot).
 
 ## Known limits

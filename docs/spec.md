@@ -351,6 +351,9 @@ statement:
     input computed from that date's first occurrence. The run is `started_by = backfill`, due now,
     expiring at now + expiry, never joined, in a new chain marked with the backfill's id. When no
     date is left, the backfill becomes `done`. An error makes it `failed`.
+21. A backfill must start only from a schedule the definition marks `.backfillable()`, and the
+    mark must be refused on a job that takes no input. A running backfill is driven to its end
+    whether or not its schedule is still marked.
 
 ## 9. Leases, fencing, lost workers and the reaper
 

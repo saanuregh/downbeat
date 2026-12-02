@@ -147,7 +147,7 @@ export function BackfillButton(props: {
 }) {
   const { scheduler } = useScheduler();
   const [open, show, hide] = useOpen();
-  const [schedule, setSchedule] = useState("");
+  const [schedule, setSchedule] = useState(props.schedules[0]?.name ?? "");
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
   const [continueOnFailure, setContinueOnFailure] = useState(false);
@@ -183,6 +183,8 @@ export function BackfillButton(props: {
         >
           <p className="muted">
             Runs the job once for each date, one date at a time, oldest first.
+            {props.schedules.length === 1 &&
+              ` Each date's input comes from the schedule ${props.schedules[0]?.name}.`}
           </p>
           {props.schedules.length > 1 && (
             <>
@@ -194,7 +196,6 @@ export function BackfillButton(props: {
                 value={schedule}
                 onChange={(event) => setSchedule(event.target.value)}
               >
-                <option value="">The job&apos;s own</option>
                 {props.schedules.map((item) => (
                   <option key={item.name} value={item.name}>
                     {item.name}

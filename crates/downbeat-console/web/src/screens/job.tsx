@@ -66,6 +66,8 @@ export function JobScreen({ params }: { params: Record<string, string> }) {
   const ownSchedules = (schedules.data ?? []).filter(
     (schedule) => schedule.job === name,
   );
+  // Only a schedule the definition marks with .backfillable() can be backfilled.
+  const backfillable = ownSchedules.filter((schedule) => schedule.backfillable);
   const ownBackfills = backfills.data?.items ?? [];
   const jobHref = href(`/jobs/${encodeURIComponent(name)}`);
 
@@ -91,10 +93,10 @@ export function JobScreen({ params }: { params: Record<string, string> }) {
               ) : (
                 <PauseButton kind="job" name={view.name} onDone={reload} />
               ))}
-            {can("administer") && ownSchedules.length > 0 && (
+            {can("administer") && backfillable.length > 0 && (
               <BackfillButton
                 job={view.name}
-                schedules={ownSchedules}
+                schedules={backfillable}
                 onDone={reload}
               />
             )}

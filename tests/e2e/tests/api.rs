@@ -153,6 +153,30 @@ async fn an_override_turns_a_day_off_and_the_calendar_shows_it() {
 }
 
 #[tokio::test]
+async fn a_backfill_needs_a_schedule_marked_backfillable() {
+    let database = Database::fresh().await;
+    let (_app, client) = with_api(&database).await;
+    let day = NaiveDate::from_ymd_opt(2030, 1, 7).unwrap();
+
+    let schedules = client.schedules().await.unwrap();
+    let backfillable = |name: &str| schedules.iter().find(|schedule| schedule.name == name).unwrap().backfillable;
+    assert!(backfillable("dated"), "{schedules:?}");
+    assert!(!backfillable("report"), "{schedules:?}");
+
+    let unnamed = client.start_backfill(&BackfillRequest::new("report", day, day)).await.unwrap_err();
+    assert!(
+        matches!(&unnamed, Error::Api { status: 400, message, .. } if message == "report has no backfillable schedule"),
+        "{unnamed}"
+    );
+    let named = client.start_backfill(&BackfillRequest::new("report", day, day).schedule("report")).await.unwrap_err();
+    assert!(
+        matches!(&named, Error::Api { status: 400, message, .. } if message.starts_with("report is not backfillable")),
+        "{named}"
+    );
+    client.start_backfill(&BackfillRequest::new("dated", day, day)).await.unwrap();
+}
+
+#[tokio::test]
 async fn a_backfill_runs_each_weekday_in_the_range_in_order() {
     let database = Database::fresh().await;
     let (_app, client) = with_api(&database).await;

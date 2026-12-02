@@ -223,6 +223,12 @@ fn register(
         if index > 0 && schedule.name.is_none() {
             problems.add(job_name, "a job's second schedule needs a name: add .named(\"…\")");
         }
+        if schedule.backfillable && !entry.job.takes_input {
+            problems.add(
+                job_name,
+                ".backfillable() needs a job that takes an input; with none, every date's run is the same",
+            );
+        }
         if let Some(environments) = &schedule.environments {
             if environments.is_empty() {
                 problems.add(
@@ -328,6 +334,7 @@ fn compile_schedule(
         input: spec.input,
         environments: spec.environments,
         expire_after: spec.expire_after,
+        backfillable: spec.backfillable,
     })
 }
 

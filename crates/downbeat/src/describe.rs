@@ -56,7 +56,8 @@ pub(crate) fn triggers_and_conditions(registry: &Registry, job: &RegisteredJob) 
     for name in &job.schedules {
         if let Some(compiled) = registry.schedules.get(name) {
             let label = if name == job.spec.name { String::new() } else { format!(" ({name})") };
-            lines.push(format!("schedule{label}: {}", schedule(compiled)));
+            let backfillable = if compiled.backfillable { ", backfillable" } else { "" };
+            lines.push(format!("schedule{label}: {}{backfillable}", schedule(compiled)));
         }
     }
     if let Some(link) = &job.link {
@@ -130,6 +131,7 @@ mod tests {
             input: None,
             environments,
             expire_after: None,
+            backfillable: false,
         }
     }
 

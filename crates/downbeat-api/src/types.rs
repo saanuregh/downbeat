@@ -280,6 +280,9 @@ pub struct ScheduleView {
     /// job with. Null when it gives no input or its input function fails.
     #[cfg_attr(feature = "typescript", ts(type = "Json | null"))]
     pub input_now: Option<Value>,
+    /// Whether a backfill can take its input from this schedule (`.backfillable()`).
+    #[serde(default)]
+    pub backfillable: bool,
 }
 
 /// Every occurrence of every schedule on one date.

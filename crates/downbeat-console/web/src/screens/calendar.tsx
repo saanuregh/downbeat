@@ -73,6 +73,12 @@ export function CalendarScreen() {
     .filter((entry) => entryMatches(entry, find))
     .toSorted((a, b) => Date.parse(a.at) - Date.parse(b.at));
   const firstFuture = entries.findIndex((entry) => Date.parse(entry.at) > now);
+  // Read only for administrators, the only ones who can backfill.
+  const backfillable = new Set(
+    (schedules.data ?? [])
+      .filter((schedule) => schedule.backfillable)
+      .map((schedule) => schedule.name),
+  );
   // The first entry still to come, or the last one when the day is over.
   const scrollToNow = () => {
     const list = timeline.current;
@@ -232,6 +238,7 @@ export function CalendarScreen() {
                   zone={zone}
                   now={now}
                   nowBefore={index === firstFuture && date === today}
+                  backfillable={backfillable.has(entry.schedule)}
                   jobHref={href(`/jobs/${encodeURIComponent(entry.job)}`)}
                   runHref={entry.run ? href(`/runs/${entry.run.run_id}`) : null}
                 />
@@ -249,6 +256,7 @@ function TimelineEntry(props: {
   zone: string;
   now: number;
   nowBefore: boolean;
+  backfillable: boolean;
   jobHref: string;
   runHref: string | null;
 }) {
@@ -283,6 +291,7 @@ function TimelineEntry(props: {
           )}
           {source && <Tag tone="wait">{source}</Tag>}
           {entry.paused && <Tag tone="wait">paused</Tag>}
+          {props.backfillable && <Tag>backfillable</Tag>}
           {entry.run && <StatusBadge status={entry.run.status} />}
           {props.runHref && <Link to={props.runHref}>Open run</Link>}
           {!past && !entry.run && <span className="muted">upcoming</span>}

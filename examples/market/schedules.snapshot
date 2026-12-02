@@ -1,6 +1,6 @@
 after_close
   daily_report
-    schedule: Asia/Kolkata daily at 16:00, by calendar trading_days
+    schedule: Asia/Kolkata daily at 16:00, by calendar trading_days, backfillable
     needs fetch_prices for the input this run needs, or wait
     expect success every 1d2h
     supports dry run

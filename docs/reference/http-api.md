@@ -92,9 +92,12 @@ does not take.
   day rule, dated overrides and a pause of the schedule do not hold it back; the preview says when
   today is off or the schedule is paused. The run and its audit row record the schedule's name,
   and an `Idempotency-Key` is scoped to the schedule as well as the job. `GET /v1/schedules` shows the same input as
-  each schedule's `input_now`, null when it gives none or its input function fails.
-- **Backfills.** `schedule` defaults to the job's first schedule, and must be one of its
-  schedules; `from` must not be after `to`. Cancelling a backfill that is not running is 409.
+  each schedule's `input_now`, null when it gives none or its input function fails, and
+  `backfillable`, whether the definition marks it `.backfillable()`.
+- **Backfills.** `schedule` defaults to the job's first backfillable schedule, and must be one of
+  its schedules and marked `.backfillable()`; a job with no such schedule, or an unmarked
+  schedule, is 400. `from` must not be after `to`. Cancelling a backfill that is not running is
+  409.
 - **Audit.** `limit` defaults to 50, at most 200. Pass `next_cursor` as `cursor` (or, as older
   callers do, `before`) for the next page.
 
@@ -167,7 +170,7 @@ example `DELETE /v1/jobs`:
 
 | Status | `error` | When |
 | --- | --- | --- |
-| 400 | `bad_request` | A rule about the request is broken: a pause with no note or no end, an override with no note or no schedule, a bad cursor or filter, a backfill range that ends before it begins. |
+| 400 | `bad_request` | A rule about the request is broken: a pause with no note or no end, an override with no note or no schedule, a bad cursor or filter, a backfill of a schedule not marked `.backfillable()`, a backfill range that ends before it begins. |
 | 401 | `unauthorized` | No token, or one that is malformed, unsigned by a trusted caller's key, for another audience, expired, made for another request, or already used. |
 | 403 | `forbidden` | A valid token that does not cover the request: the scope, or a caller acting for someone it may not. |
 | 404 | `not_found` | No such job, pipeline, chain, run, schedule, queue, override, backfill or endpoint. |

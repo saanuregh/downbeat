@@ -36,6 +36,7 @@ pipeline.job(housekeeping).schedule(daily_at(["02:00"]));
 | `.in_environments(["production"])` | The schedule exists only in these environments. | Every environment |
 | `.expire_after(1.hours())` | An occurrence is only worth running within this long of its time; see [late and missed occurrences](#late-and-missed-occurrences). | `every`: one interval. `daily_at`: no limit. |
 | `.named("morning")` | The schedule's name. A job's second schedule needs one. | The job's name |
+| `.backfillable()` | Offer [backfills](08-operations.md#backfills) of this schedule. Mark one whose input comes from the date; a job with no input cannot have it. | Not backfillable |
 
 `Occurrence` gives `date()` (the local date, or the window's start date), `local()` (the local
 date and time) and `at()` (the instant in UTC). When the input is the date itself,
@@ -47,8 +48,11 @@ A job can have several schedules, each with its own name:
 pipeline
     .job(fetch_prices)
     .schedule(every(30.minutes()).between("09:15", "15:30").input(|o| TradingDay { date: o.date() }))
-    .schedule(daily_at(["18:00"]).named("evening_check").input(|o| TradingDay { date: o.date() }));
+    .schedule(daily_at(["18:00"]).named("evening_check").input(|o| TradingDay { date: o.date() }).backfillable());
 ```
+
+Only `evening_check` is marked `.backfillable()`: a backfill takes each date's input from one
+schedule, and one run per past date is what the evening check does.
 
 ### Say why, not when
 

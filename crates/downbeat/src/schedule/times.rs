@@ -29,6 +29,8 @@ pub(crate) struct CompiledSchedule {
     /// The environments it is limited to, as written; `None` for every environment.
     pub(crate) environments: Option<Vec<String>>,
     pub(crate) expire_after: Option<Duration>,
+    /// `.backfillable()`: a backfill may take its input from this schedule.
+    pub(crate) backfillable: bool,
 }
 
 /// What happens on one date, after dated overrides and the day rule.
@@ -165,6 +167,7 @@ mod tests {
             input: None,
             environments: None,
             expire_after: None,
+            backfillable: false,
         }
     }
 

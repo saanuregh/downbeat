@@ -128,6 +128,12 @@ loses. An override for the same schedule and date replaces the earlier one.
 
 A backfill runs a scheduled job for each date in a range, as if its schedule had fired on each.
 
+- Only a schedule marked `.backfillable()` can be backfilled, because a backfill is useful only
+  when the schedule turns the date into the job's input; a job with no input, or an input that
+  ignores the date, would repeat the same run once per date. `check` refuses the mark on a job
+  with no input, the API refuses a backfill of an unmarked schedule, and the console offers
+  Backfill only for marked schedules. A backfill already running when a deploy removes the mark
+  keeps running until it ends or is cancelled.
 - The input comes from the schedule's `.input`, called with that date's first occurrence. A date
   the schedule's weekdays, days of the month or day rule turn off is passed over. Dated
   overrides do not apply.
@@ -139,7 +145,8 @@ A backfill runs a scheduled job for each date in a range, as if its schedule had
   it is created, so expiry and `give_up_after` count from then.
 - Its progress is stored, so it survives restarts. `GET /v1/backfills` shows the date it has
   reached. Cancelling it cancels the date that is running.
-- With several schedules, name the one to take the input from; the default is the job's first.
+- With several marked schedules, name the one to take the input from; the default is the job's
+  first marked schedule.
 
 ## Retry, start again, or mark as succeeded
 

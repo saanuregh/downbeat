@@ -138,13 +138,19 @@ pub(crate) async fn start_backfill(
 ) -> Acted {
     caller.require(Scope::Administer)?;
     let found = job(&state, &request.job)?;
+    let backfillable = |name: &str| state.registry.schedules.get(name).is_some_and(|schedule| schedule.backfillable);
     let schedule = request
         .schedule
         .clone()
-        .or_else(|| found.schedules.first().cloned())
-        .ok_or_else(|| Failure::bad_request(format!("{} has no schedule to take its input from", request.job)))?;
+        .or_else(|| found.schedules.iter().find(|name| backfillable(name)).cloned())
+        .ok_or_else(|| Failure::bad_request(format!("{} has no backfillable schedule", request.job)))?;
     if !found.schedules.contains(&schedule) {
         return Err(Failure::bad_request(format!("{schedule} is not one of {}'s schedules", request.job)));
+    }
+    if !backfillable(&schedule) {
+        return Err(Failure::bad_request(format!(
+            "{schedule} is not backfillable: mark it with .backfillable() in the definition"
+        )));
     }
     if request.from > request.to {
         return Err(Failure::bad_request("the range ends before it begins"));

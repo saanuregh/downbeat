@@ -263,21 +263,16 @@ pub async fn dated(_run: Run, day: NaiveDate) -> JobResult<NaiveDate> {
     Ok(day)
 }
 
-/// Follows `report`, so a backfill's chain has a linked run that a need can name.
+/// Follows `dated` and takes no input, so a backfill's chain has a linked run that a
+/// `done_within` need can name.
 #[job]
-pub async fn files_report(_run: Run) -> JobResult<()> {
+pub async fn notes_dated(_run: Run) -> JobResult<()> {
     Ok(())
 }
 
-/// Needs a success of `report` in the last minute, and fails without it.
+/// Needs a success of `notes_dated` in the last minute, and fails without it.
 #[job]
-pub async fn needs_recent_report(_run: Run) -> JobResult<()> {
-    Ok(())
-}
-
-/// Needs a success of `files_report` in the last minute, and fails without it.
-#[job]
-pub async fn needs_recent_filing(_run: Run) -> JobResult<()> {
+pub async fn needs_recent_note(_run: Run) -> JobResult<()> {
     Ok(())
 }
 
@@ -535,12 +530,12 @@ fn clock(pipeline: &mut Pipeline) {
     pipeline.job(ticker).schedule(every(1.seconds()).in_environments(["schedules"]));
     pipeline.job(report).schedule(daily_at(["09:00", "17:00"]));
     pipeline.job(files_dated).after(dated);
-    pipeline.job(files_report).after(report);
-    pipeline.job(needs_recent_report).needs(report.done_within(60.seconds()).or_fail());
-    pipeline.job(needs_recent_filing).needs(files_report.done_within(60.seconds()).or_fail());
+    pipeline.job(notes_dated).after(dated.map(|_: NaiveDate| ()));
+    pipeline.job(needs_recent_note).needs(notes_dated.done_within(60.seconds()).or_fail());
     pipeline.job(dated).schedule(
         daily_at(["06:00"])
             .on_weekdays([Weekday::Mon, Weekday::Tue, Weekday::Wed, Weekday::Thu, Weekday::Fri])
-            .input(Occurrence::date),
+            .input(Occurrence::date)
+            .backfillable(),
     );
 }

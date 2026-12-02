@@ -1213,3 +1213,23 @@ items' values too, and the field's shape says `list: true`.
   longer has stays as a checked box marked as such, so restarting does not drop it silently.
 - A list of lists, a map, and a list of an enum with data in a variant keep the JSON box.
 - Rejected: `<select multiple>`, which needs Ctrl-click and hides how many are chosen.
+
+## 105. A schedule opts in to backfills
+
+The console offered Backfill on every scheduled job, and the API accepted a backfill of any of a
+job's schedules. A backfill does new work only when the schedule turns the date into the job's
+input; a job with no input, or an input that ignores the date (one schedule per broker), repeats
+the same run once per date.
+
+- A schedule is backfillable only when the definition says so, with `.backfillable()`. The mark is
+  on the schedule, not the job, because a backfill takes its input from one schedule, and a job
+  can have an evening schedule for today and a morning one for yesterday.
+- `check` refuses the mark on a job with no input, as it refuses `.if_changed()` there. It cannot
+  be a compile-time bound: `()` is `JobData` too.
+- `POST /v1/backfills` refuses an unmarked schedule with 400, and without a `schedule` uses the
+  job's first marked one. `ScheduleView.backfillable` says which are marked; the console offers
+  Backfill only for those.
+- A backfill already running keeps running when a deploy removes the mark; Cancel stops it.
+- Rejected: deciding from whether the job takes an input, which still offers backfills where the
+  input ignores the date; an opt-out, which is easy to forget; and comparing two dates' inputs,
+  which a month or week input defeats.

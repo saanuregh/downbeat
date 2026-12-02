@@ -116,6 +116,7 @@ pub(crate) struct ScheduleSpec {
     pub(crate) zone: Option<String>,
     pub(crate) environments: Option<Vec<String>>,
     pub(crate) expire_after: Option<Duration>,
+    pub(crate) backfillable: bool,
 }
 
 impl Schedule<()> {
@@ -132,6 +133,7 @@ impl Schedule<()> {
                 zone: None,
                 environments: None,
                 expire_after: None,
+                backfillable: false,
             },
             input: PhantomData,
         }
@@ -212,6 +214,14 @@ impl<I> Schedule<I> {
     #[must_use]
     pub fn expire_after(mut self, limit: Duration) -> Self {
         self.spec.expire_after = Some(limit);
+        self
+    }
+
+    /// Offer backfills of this schedule: each date's run takes its input from that date's first
+    /// occurrence. Needs a job that takes an input; without the mark, a backfill is refused.
+    #[must_use]
+    pub fn backfillable(mut self) -> Self {
+        self.spec.backfillable = true;
         self
     }
 
