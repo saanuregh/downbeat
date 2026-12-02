@@ -142,9 +142,11 @@ Modules: `job/policy.rs`, `worker/mod.rs`, `reaper.rs`.
    after `min(first × 2^(n−2), max)` for attempt `n`, where `first..=max` is the job's backoff.
 4. A wait (`not_ready`, a command's exit 75, an unmet need with `.or_wait()`) must go back to the
    queue after `recheck_every`, with nothing counted.
-5. A queued run whose `created_at` is more than its job's `give_up_after` ago must end as `failed`
+5. A queued run whose `created_at` and `due_at` are both more than its job's `give_up_after` ago
+   must end as `failed`
    (`gave_up`), whatever it is waiting for, with a reason that ends with its last stored queued
-   reason (without that reason's final full stop), if it has one.
+   reason (without that reason's final full stop), if it has one. A scheduled run is due at its
+   occurrence, a start with `not_before` at that time, and any other run when it is created.
 6. "Check now" must make a queued run due at once only when its stored `queued_because` is
    `not_ready`, `need_not_met` or `backing_off`.
 
@@ -403,8 +405,9 @@ sequenceDiagram
 
    The cancel row is checked first.
 
-6. The reaper must also end: queued runs with a cancel requested (`cancelled`); queued runs with
-   `starts = 0` past `expires_at` (`expired`); queued runs past `give_up_after` (`gave_up`); and
+6. The reaper must also end: queued runs with a cancel requested (`cancelled`); queued runs past
+   `expires_at` (`expired`), whether or not their function has been called; queued runs past
+   `give_up_after` (`gave_up`); and
    queued runs created more than an hour ago whose job is in the build of no worker seen in the
    last hour, when at least one row of a process in the worker role exists
    (`job_not_registered`). It must delete expired
@@ -414,7 +417,10 @@ sequenceDiagram
    full, so runs that keep failing never fill every batch and hide the runs after them. Pruning (section 13) runs beside
    the sweeps, so a long pass delays none, and a sweep or a prune that overruns its period delays
    the next rather than making up the missed ones.
-7. A run whose function has been called at least once must never be expired.
+7. `expires_at` is the deadline for starting any call: no worker may claim a run past it, and a
+   queued run past it is expired whether it waits for a first call, another attempt or a
+   recheck. It is checked when the run is claimed, so preparing a first call (its conditions)
+   may end a few seconds after it. A call already running must never be stopped for its expiry.
 
 ## 10. Child processes and limits
 
@@ -511,7 +517,12 @@ Modules: `scheduler/callbacks.rs`, `events.rs`, `store/audit.rs`.
    pending row of both kinds must be marked delivered.
 6. An event row that does not decode into a known `Event` must be marked delivered and skipped.
 7. Delivery is at least once. `EventDelivery.id` is a stable key for de-duplication: the run id
-   for a finished run, the audit id for any other event.
+   for a finished run, `<run id>:marked` for its delivery after being marked as succeeded, the
+   audit id for any other event.
+8. Each call must be bounded at 10 seconds; a call that takes longer counts as an error (rule 3).
+   Ten seconds keeps a batch of 20 inside the five minutes its rows are pushed ahead.
+9. A finished run is delivered as `Event::Finished(RunView)`, the list view `GET /v1/runs`
+   returns, without `detail`.
 
 ## 13. Pruning and retention
 

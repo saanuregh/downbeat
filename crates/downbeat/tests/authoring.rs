@@ -177,7 +177,7 @@ async fn a_failure_child_can_be_called_with_a_made_up_failure() {
 
 #[test]
 fn a_finished_run_can_be_made_up_for_a_callback_test() {
-    let mut run = downbeat::FinishedRun::for_test("bhav_archive", RunStatus::Failed);
+    let mut run = downbeat::RunView::for_test("bhav_archive", RunStatus::Failed);
     run.failed_because = Some(FailedBecause::Timeout);
     assert_eq!(run.status, RunStatus::Failed);
     assert_eq!(run.started_by, downbeat::StartedBy::Program);

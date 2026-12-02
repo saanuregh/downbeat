@@ -150,6 +150,12 @@ impl Run {
         }
     }
 
+    /// A run for `run-once`: like [`Run::for_test`], but `run.start` fails, because `run-once`
+    /// has no database to start another job in.
+    pub(crate) fn for_run_once() -> Self {
+        Run { link: Arc::new(RunOnceLink), ..Run::for_test() }
+    }
+
     /// The same as [`Run::for_test`], continuing from a checkpoint.
     #[must_use]
     pub fn with_checkpoint<S: Serialize>(mut self, state: &S) -> Self {
@@ -237,6 +243,25 @@ pub(crate) fn encode_small<T: Serialize + ?Sized>(value: &T, what: &str) -> JobR
 /// Decodes a value a job receives into its type.
 pub(crate) fn decode<T: JobData>(value: Value) -> std::result::Result<T, String> {
     serde_json::from_value(value).map_err(|error| error.to_string())
+}
+
+/// The link of a `run-once` run: progress and checkpoints go nowhere, and a start fails.
+struct RunOnceLink;
+
+impl RunLink for RunOnceLink {
+    fn progress(&self, _text: String) {}
+
+    fn checkpoint(&self, _state: Value) {}
+
+    fn checkpoint_now(&self, _state: Value) -> Pin<Box<dyn Future<Output = JobResult<()>> + Send + '_>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn start(&self, request: StartRequest) -> Pin<Box<dyn Future<Output = JobResult<Started>> + Send + '_>> {
+        let message =
+            format!("run-once cannot start other jobs: {}; start it from the console or the API", request.job);
+        Box::pin(async move { Err(JobError::msg(message)) })
+    }
 }
 
 /// Records what a test run reports.

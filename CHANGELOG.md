@@ -15,10 +15,10 @@ Changes to the API of the pre-release crates, made so later versions can add to 
 major version ([decision 72](docs/decisions.md#72-the-public-api-can-grow-after-01)):
 
 - Request, answer and error types in `downbeat-api` and `downbeat-client`, and the engine's
-  output types (`FinishedRun`, `Event`, `Started`, `Failure`, `Ended`, `Outcome`, `Day` and
+  output types (`Event`, `Started`, `Failure`, `Ended`, `Outcome`, `Day` and
   others), are `#[non_exhaustive]`: a match needs a `_` arm, and a request is built with
   `new(…)` and setters, such as `PauseRequest::new(note).until_resumed()`. A product's tests build a
-  `Failure` or a `FinishedRun` with `Failure::for_test` and `FinishedRun::for_test`.
+  `Failure` or a finished run's `RunView` with `Failure::for_test` and `RunView::for_test`.
 - `Started` lives in `downbeat-api` (still `downbeat::Started`) and has a `Repeated` variant: a
   start whose idempotency key was used before, or a `run.start` call an earlier attempt already
   made, answers `Repeated` with that run instead of `New`. `InAppClient` used to report such a
@@ -28,11 +28,11 @@ major version ([decision 72](docs/decisions.md#72-the-public-api-can-grow-after-
   `ignore_conditions`, `timeout(Duration)` and `no_timeout()`
   ([decision 73](docs/decisions.md#73-every-way-of-starting-a-job-takes-the-same-options)).
   `StartRequest::timeout_seconds(u64)` is replaced by `timeout` and `no_timeout`.
-- `FinishedRun.status`, `skipped_because`, `failed_because` and `started_by`, `Failure.kind` and
-  `RunView.started_by` are enums (`RunStatus`, `SkippedBecause`, `FailedBecause` and the new
+- `RunView.status`, `skipped_because`, `failed_because` and `started_by`, and `Failure.kind`, are
+  enums (`RunStatus`, `SkippedBecause`, `FailedBecause` and the new
   `StartedBy`), re-exported from `downbeat`; `RunStatus` and `FailedBecause` are in the prelude.
-  The JSON is unchanged. `FinishedRun::failed()` is gone: compare `status == RunStatus::Failed`.
-  `Failure::for_test` and `FinishedRun::for_test` take the enums.
+  The JSON is unchanged. Compare `status == RunStatus::Failed`. `Failure::for_test` and
+  `RunView::for_test` take the enums.
 - `downbeat_client` has one `Client` with a method for every endpoint
   ([decision 74](docs/decisions.md#74-the-client-is-one-type-with-a-method-for-every-endpoint)):
   `ActingClient` and `as_caller()` are gone, `acting_for` returns a `Client`, and the generic
@@ -65,10 +65,13 @@ major version ([decision 72](docs/decisions.md#72-the-public-api-can-grow-after-
   `BackfillState`, `CallEnded`, `ErrorCode`) with an `Unknown` variant; the JSON is unchanged.
   `Error::Api.code` is an `ErrorCode`, and the client's `pause` and `resume` take a `PauseTarget`
   ([decision 81](docs/decisions.md#81-one-pause-resource-restart-is-a-start)).
-- `Definition::on_finish` is gone: `on_event` receives a finished run as
-  `Event::Finished(FinishedRun)`, and `EventDelivery.id` is a `String` (the run id for a finished
-  run, the audit id otherwise)
-  ([decision 86](docs/decisions.md#86-one-callback-on_event-receives-finished-runs)).
+- `Definition::on_finish` is gone: `on_event` receives a finished run as `Event::Finished(RunView)`,
+  the view the API's run list returns, so it carries `dry_run`, the pipeline, schedule, queue,
+  input and attempts; `FinishedRun` is gone. `EventDelivery.id` is a `String` (the run id for a
+  finished run, `<run id>:marked` for its delivery after being marked as succeeded, the audit id
+  otherwise). Each call is bounded at 10 seconds
+  ([decision 86](docs/decisions.md#86-one-callback-on_event-receives-finished-runs),
+  [decision 106](docs/decisions.md#106-deadlines-count-from-when-work-may-start)).
 - Scope is the only access check: the `jobs` claim, `caller.jobs` in the callers file (now refused
   as an unknown field), `Builder::jobs` and `Claims::covers_job` are gone, and `acting_for` takes
   an actor and a scope. Every token sees every job, and pausing a queue or everything, or
@@ -154,6 +157,13 @@ major version ([decision 72](docs/decisions.md#72-the-public-api-can-grow-after-
 
 ### Runtime
 
+- `expire_after` is the deadline for starting any call: a run still waiting at its expiry for
+  another attempt or a recheck now ends `expired` too, and no worker claims a run past it.
+  `give_up_after` counts from when a run was created or became due, whichever is later, so a start
+  with `not_before` days ahead no longer gives up before it is due
+  ([decision 106](docs/decisions.md#106-deadlines-count-from-when-work-may-start)).
+- `run-once` fails a run that calls `run.start(…)`, naming the job, instead of reporting success
+  while starting nothing.
 - Migrating on start can be turned off: `definition.migrations(Migrations::Manual)` leaves it to
   `<binary> migrate`, a new command, or `downbeat::migrate`, and a process whose schema is behind
   refuses to start with `Error::OlderSchema`. Automatic stays the default

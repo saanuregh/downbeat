@@ -40,7 +40,7 @@ SELECT gen_random_uuid(), 'counts', 'default', 0, now(), 'program', '00000000-00
 INSERT INTO downbeat.run (run_id, job_name, queue, state, run_at, due_at, started_by, chain_id, input, turn_key,
                           starts, failures, queued_because, queued_reason, lease_owner, lease_expires_at,
                           function_started_at, first_started_at, progress, checkpoint, slow_reported, created_at)
-SELECT run_id::uuid, job, queue, state, run_at, '2026-01-01 00:00:00+00', 'program',
+SELECT run_id::uuid, job, queue, state, run_at, now() - interval '1 second' * n, 'program',
        '00000000-0000-0000-0000-000000000c00'::uuid, '{\"n\": 1}'::jsonb, turn_key, starts, failures, because, reason, owner,
        CASE WHEN state = 'running' THEN now() + interval '1 hour' END, function_started, first_started, progress,
        checkpoint, slow, now() - interval '1 second' * n

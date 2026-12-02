@@ -115,6 +115,21 @@ fn run_once_decodes_strictly_and_names_the_unknown_field() {
     assert!(accepted.status.success(), "{}", String::from_utf8_lossy(&accepted.stderr));
 }
 
+#[test]
+fn run_once_refuses_to_start_other_jobs() {
+    // `starts_then_fails` starts `echo` first; run-once has no database to start it in.
+    let output = Command::new(env!("CARGO_BIN_EXE_e2e-app"))
+        .args(["run-once", "starts_then_fails"])
+        .env("DOWNBEAT_ENVIRONMENT", "test")
+        .env("RUST_LOG", "warn")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let printed = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    assert!(!output.status.success(), "{printed}");
+    assert!(printed.contains("run-once cannot start other jobs: echo"), "{printed}");
+}
+
 #[tokio::test]
 async fn a_stored_input_with_extra_fields_is_still_read() {
     let database = Database::fresh().await;

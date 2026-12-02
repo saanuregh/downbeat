@@ -86,7 +86,7 @@ were stored when the run was queued, and apply while its next check time is in t
 | `bad_input` | The input did not decode into the job's type, a link's data did not fit, a command's argument looked like an option, or a command's output did not fit its type. | Never |
 | `output_too_large` | The output was over 64 KiB. | Never |
 | `need_not_met` | A need written with `.or_fail()` was not met. | Never |
-| `gave_up` | Still queued `give_up_after` after it was created. The reason ends with the last reason it was queued for. | Never |
+| `gave_up` | Still queued `give_up_after` after it was created and after it was due (a start's `not_before`). The reason ends with the last reason it was queued for. | Never |
 | `job_not_registered` | No running worker has had this job in its build for an hour. Usually a job that was removed or renamed. | Never |
 
 "Attempt 2 of 3" always counts failed calls, a lost worker's call among them. A wait or an
@@ -171,7 +171,7 @@ product do that its own way:
 ```rust
 definition.on_event(|delivery: EventDelivery| async move {
     match &delivery.event {
-        Event::Finished(run) if run.status == RunStatus::Failed => {
+        Event::Finished(run) if run.status == RunStatus::Failed && !run.dry_run => {
             alerts::page(&run.job, &run.reason, run.run_id).await?;
         }
         event => metrics::record(event),
@@ -183,11 +183,13 @@ definition.log_link("https://logs.example.com/search?run={run_id}");
 definition.redact(|stderr| stderr.replace(&secret_prefix(), "***"));
 ```
 
-- `on_event` is called with `Event::Finished` for every finished run. A run
-  marked as succeeded is delivered again. `FinishedRun` carries the run id, job, chain, status, `skipped_because`,
-  `failed_because`, reason, who started it, the failure count, the output, the finish time and
-  the log link. The status, reasons and starter are enums (`RunStatus`, `SkippedBecause`,
-  `FailedBecause`, `StartedBy`), with an `Unknown` variant for a word a newer engine adds.
+- `on_event` is called with `Event::Finished` for every finished run, carrying the same `RunView`
+  the API's run list returns: the run id, job, pipeline, chain, schedule, queue, status and
+  reasons, who started it, whether it was a dry run, the input and output, the attempts, the
+  times, who marked it as succeeded, and the log link. Check `run.dry_run` before paging. The
+  status, reasons and starter are enums (`RunStatus`, `SkippedBecause`, `FailedBecause`,
+  `StartedBy`), with an `Unknown` variant for a word a newer engine adds. A run marked as
+  succeeded is delivered again, with the id `<run id>:marked`, so it can resolve an alert.
 - It is also called for each of these events:
 
   | Event | When |
@@ -202,11 +204,12 @@ definition.redact(|stderr| stderr.replace(&secret_prefix(), "***"));
   | `RequestRefused` | The control API refused a request, for example with 401, 403, 413 or 429. |
 
 - Every delivery comes from the scheduler role, from the database, **at least once**. A callback
-  that fails (returns an error) is called again five minutes later; after a day of failures the
-  delivery is dropped with a log line. Use `EventDelivery.id` (the run id for a finished run) as a
+  that fails (returns an error) or takes longer than 10 seconds is called again five minutes
+  later; after a day of failures the delivery is dropped with a log line. Hand slow work to a
+  task of your own rather than waiting for it in the callback. Use `EventDelivery.id` (the run id for a finished run) as a
   de-duplication key in anything that pages someone.
 - If the definition sets no `on_event`, pending deliveries are discarded.
-- `log_link` adds a link to your log system to every run the API returns and every `FinishedRun`.
+- `log_link` adds a link to your log system to every run the API returns and `on_event` receives.
   Every log line a function writes through `tracing` carries its `run_id`.
 - `redact` runs over a failed command's standard error before its tail is stored.
 

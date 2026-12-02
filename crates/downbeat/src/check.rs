@@ -78,7 +78,8 @@ pub(crate) async fn run_once(
         .map_err(|error| crate::Error::Input(format!("the input does not fit {job}: {error}")))?;
     match &found.spec.body {
         Body::Function(body) => {
-            let outcome: Outcome<Value> = body(Run::for_test(), input, Arc::clone(&registry.dependencies)).await.into();
+            let outcome: Outcome<Value> =
+                body(Run::for_run_once(), input, Arc::clone(&registry.dependencies)).await.into();
             println!("{outcome:?}");
             Ok(if matches!(outcome, Outcome::Failed(_)) { ExitCode::FAILURE } else { ExitCode::SUCCESS })
         }

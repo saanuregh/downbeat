@@ -338,13 +338,13 @@ async fn cancel_requested(sweep: &mut Sweep<'_>) -> sqlx::Result<()> {
     Ok(())
 }
 
-/// Queued runs never started whose occurrence has expired.
+/// Queued runs past their expiry, whether or not their function was called before.
 async fn expire(sweep: &mut Sweep<'_>) -> sqlx::Result<()> {
     let mut after = Some(Uuid::nil());
     while let Some(from) = after {
         let rows: Vec<QueuedRow> = sqlx::query_as(
             "SELECT run_id, chain_id, fence, due_at, expires_at, queued_reason, queued_because FROM downbeat.run
-              WHERE state = 'queued' AND starts = 0 AND expires_at < now() AND run_id > $2
+              WHERE state = 'queued' AND expires_at < now() AND run_id > $2
               ORDER BY run_id LIMIT $1",
         )
         .bind(BATCH)
@@ -356,6 +356,8 @@ async fn expire(sweep: &mut Sweep<'_>) -> sqlx::Result<()> {
             let why = match row.queued_because.as_deref() {
                 Some("paused") => "its job or queue was paused",
                 Some("waiting_turn") => "it was waiting its turn",
+                Some("backing_off") => "it was waiting to try again",
+                Some("not_ready" | "need_not_met") => "it was waiting for its condition",
                 _ => "no worker started it in time",
             };
             let expires_at = row.expires_at.unwrap_or(row.due_at);
@@ -378,7 +380,7 @@ async fn give_up(sweep: &mut Sweep<'_>) -> sqlx::Result<()> {
         while let Some(from) = after {
             let rows: Vec<QueuedRow> = sqlx::query_as(
                 "SELECT run_id, chain_id, fence, due_at, expires_at, queued_reason, queued_because FROM downbeat.run
-                  WHERE state = 'queued' AND job_name = ANY($1) AND created_at < now() - $2 AND run_id > $4
+                  WHERE state = 'queued' AND job_name = ANY($1) AND created_at < now() - $2 AND due_at < now() - $2 AND run_id > $4
                   ORDER BY run_id LIMIT $3",
             )
             .bind(&jobs)

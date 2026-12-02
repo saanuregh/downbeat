@@ -175,9 +175,8 @@ async fn on_event_hears_of_a_run_marked_as_succeeded_long_after_it_failed() {
     let (app, client) = with_api(&database).await;
     let failed = client.start("panics", &()).send().await.unwrap();
     finished(&database.pool, failed.run_id(), SOON).await;
-    let file = app.finished_dir.join(failed.run_id().to_string());
-    let read_when = |wanted: &'static str| {
-        let file = file.clone();
+    let read_when = |id: String, wanted: &'static str| {
+        let file = app.finished_dir.join(id);
         async move {
             let deadline = tokio::time::Instant::now() + SOON;
             while std::fs::read_to_string(&file).ok().as_deref() != Some(wanted) {
@@ -186,7 +185,7 @@ async fn on_event_hears_of_a_run_marked_as_succeeded_long_after_it_failed() {
             }
         }
     };
-    read_when("failed").await;
+    read_when(failed.run_id().to_string(), "failed").await;
 
     sqlx::query("UPDATE downbeat.run_history SET finished_at = now() - interval '2 days' WHERE run_id = $1")
         .bind(failed.run_id())
@@ -195,7 +194,7 @@ async fn on_event_hears_of_a_run_marked_as_succeeded_long_after_it_failed() {
         .unwrap();
     let mark = MarkSucceededRequest::new("fixed by hand");
     client.mark_succeeded(failed.run_id(), &mark).await.unwrap();
-    read_when("succeeded").await;
+    read_when(format!("{}:marked", failed.run_id()), "succeeded").await;
 }
 
 #[tokio::test]

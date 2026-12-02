@@ -191,7 +191,7 @@ pub(crate) async fn create(connection: &mut PgConnection, run: &NewRun) -> sqlx:
             run_id, job_name, queue, priority, run_at, due_at, expires_at, started_by, schedule, chain_id,
             parents, input, input_hash, same_work_key, turn_key, dry_run, ignore_conditions, without_children,
             timeout_override, actor, queued_because, queued_reason)
-         VALUES ($1, $2, $3, $4, COALESCE($5, now()), COALESCE($6, now()), $7, $8, $9, $10,
+         VALUES ($1, $2, $3, $4, COALESCE($5, now()), COALESCE($6, $5, now()), $7, $8, $9, $10,
                  $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22)
          ON CONFLICT (same_work_key) WHERE starts = 0 AND same_work_key IS NOT NULL
          DO UPDATE SET priority = GREATEST(r.priority, EXCLUDED.priority),
@@ -263,6 +263,7 @@ pub(crate) async fn claim(
           WHERE run_id = (
                 SELECT c.run_id FROM downbeat.run c
                  WHERE c.state = 'queued' AND c.queue = $1 AND c.run_at <= now() AND c.cancel_requested_by IS NULL
+                   AND (c.expires_at IS NULL OR c.expires_at > now())
                    AND NOT EXISTS (SELECT 1 FROM downbeat.pause p
                                     WHERE (p.kind = 'all' OR (p.kind = 'queue' AND p.name = $1))
                                       AND (p.until IS NULL OR p.until > now()))

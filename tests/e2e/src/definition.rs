@@ -16,12 +16,19 @@ pub const DEFAULT_SETTINGS: &str = "E2E_DEFAULT_SETTINGS";
 pub fn definition() -> Definition {
     let mut definition = definition_without_callbacks();
     // Each finished run is written to a file named by its id in this directory, when it is set,
-    // holding its status; each other event to `event-<id>`, holding its name. A test can make a
-    // finished run's delivery slow (a `slow` file: wait three seconds first) or fail (a `refuse`
-    // file) to see how the scheduler handles a callback that is running or returns an error.
+    // holding its status, and to `<id>.json`, holding the delivered view; each other event to
+    // `event-<id>`, holding its name. A test can make a finished run's delivery slow (a `slow`
+    // file: wait three seconds first) or fail (a `refuse` file) to see how the scheduler handles a
+    // callback that is running or returns an error. A `hang` file makes every call wait a minute
+    // first, longer than the scheduler waits for one, after leaving a `hanging-<id>` file so a test
+    // knows the call is waiting.
     definition.on_event(|delivery: downbeat::EventDelivery| async move {
         let Some(dir) = std::env::var_os(FINISHED_DIR) else { return Ok(()) };
         let dir = std::path::Path::new(&dir);
+        if dir.join("hang").exists() {
+            std::fs::write(dir.join(format!("hanging-{}", delivery.id)), "")?;
+            tokio::time::sleep(Duration::from_secs(60)).await;
+        }
         if let downbeat::Event::Finished(finished) = &delivery.event {
             if dir.join("slow").exists() {
                 tokio::time::sleep(Duration::from_secs(3)).await;
@@ -29,6 +36,8 @@ pub fn definition() -> Definition {
             if dir.join("refuse").exists() {
                 return Err(std::io::Error::other("the test refuses this delivery"));
             }
+            let view = serde_json::to_vec(finished).map_err(std::io::Error::other)?;
+            std::fs::write(dir.join(format!("{}.json", delivery.id)), view)?;
             return std::fs::write(dir.join(&delivery.id), finished.status.as_str());
         }
         let name = serde_json::to_value(&delivery.event)

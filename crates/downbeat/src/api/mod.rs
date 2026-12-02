@@ -6,7 +6,7 @@ mod act;
 mod auth;
 mod error;
 mod read;
-mod views;
+pub(crate) mod views;
 
 use crate::process_error::ProcessError;
 use std::collections::BTreeMap;

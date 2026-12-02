@@ -118,7 +118,7 @@ async fn rebuild_history(run: Run, day: TradingDay) -> JobResult<()> { Ok(()) }
 | `backoff = 1.minutes()..=10.minutes()` | The delay before the next attempt. It doubles from the first value up to the second. A single duration is a constant delay. | 30 seconds up to 10 minutes |
 | `retry_on = [Error, Timeout]` | Which failures get another attempt: `Error`, `Timeout`, `Crash`, `Memory`. A panic never does. | `[Error]` |
 | `recheck_every = 5.minutes()` | How soon a waiting run is looked at again: after `not_ready`, a need with `.or_wait()`, or a command that exits with 75. | 1 minute |
-| `give_up_after = 4.hours()` | A run still queued this long after it was created fails as `gave_up`. | 24 hours |
+| `give_up_after = 4.hours()` | A run still queued this long after it was created, and after it was due, fails as `gave_up`: a start with `not_before` is due at that time, so one booked days ahead waits. | 24 hours |
 | `one_at_a_time` | No two runs of this job execute at once, whatever their input. | Off |
 | `one_per = field` | No two runs with the same value of this input field execute at once. | Off |
 | `max_memory = 8.gb()` | The run is killed when its process's resident memory goes above this. | No limit |
@@ -270,7 +270,7 @@ async fn skips_when_nothing_is_published() {
   the function set, such as `not_before`.
   `run.reported()` lists its progress lines and checkpoints, in order.
 - `Failure::for_test(job, FailedBecause::Timeout, reason)` is what an `.after_any(…)` child
-  receives in `Ended::Failed`, and `FinishedRun::for_test(job, RunStatus::Failed)` is what an `on_event`
+  receives in `Ended::Failed`, and `RunView::for_test(job, RunStatus::Failed)` is what an `on_event`
   callback receives inside `Event::Finished`; set any other field on the value. Both have nil ids, as `Run::for_test()`
   does.
 - For a command, `.test(input)` returns the `ProgramSpec` it would start, with `program`, `args`

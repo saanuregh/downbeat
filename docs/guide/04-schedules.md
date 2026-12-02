@@ -144,8 +144,9 @@ within this long of its time".
   It runs if it has not expired, and is dropped if it has. The earlier ones are dropped too.
   Dropped occurrences more than ten seconds late, and an expired latest one, are reported to
   `on_event` as `OccurrencesDropped`, with the count.
-- A run that was created but not started by its expiry ends as `expired`, and never runs late.
-- A run whose function has been called at least once is never expired.
+- The expiry is the deadline for starting any call: a run not started by then ends as `expired`,
+  and so does one still waiting at that time for another attempt or a recheck. A call already
+  running is never stopped for its expiry.
 
 ## Pausing a schedule
 

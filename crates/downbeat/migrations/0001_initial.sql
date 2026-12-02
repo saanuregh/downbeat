@@ -70,9 +70,9 @@ CREATE INDEX run_claim ON downbeat.run (queue, priority DESC, run_at, job_name) 
 CREATE INDEX run_running ON downbeat.run (run_id) WHERE state = 'running';
 -- the few runs someone asked to cancel;
 CREATE INDEX run_cancel_requested ON downbeat.run (run_id) WHERE cancel_requested_by IS NOT NULL;
--- queued runs not begun that can expire;
-CREATE INDEX run_expiring ON downbeat.run (expires_at) WHERE state = 'queued' AND starts = 0 AND expires_at IS NOT NULL;
--- queued runs by how long they have waited (giving up).
+-- queued runs that can expire;
+CREATE INDEX run_expiring ON downbeat.run (expires_at) WHERE state = 'queued' AND expires_at IS NOT NULL;
+-- queued runs by how long they have waited (giving up; the list of unfinished runs by age).
 CREATE INDEX run_waiting ON downbeat.run (created_at) WHERE state = 'queued';
 -- Rule 1: the same work has at most one run that has not begun.
 CREATE UNIQUE INDEX run_same_work ON downbeat.run (same_work_key) WHERE starts = 0 AND same_work_key IS NOT NULL;

@@ -80,7 +80,7 @@ message broker; [Scale](scale.md) measures how far that goes.
 | `dependencies.rs` | Lazily built, per-process values jobs take by reference. |
 | `units.rs` | `30.minutes()`, `8.gb()`, and compact duration text. |
 | `reasons.rs` | Every reason sentence, in one place. |
-| `events.rs` | `FinishedRun`, `Event`, `EventDelivery`. |
+| `events.rs` | `Event`, `EventDelivery`. |
 | `starting.rs` | Starting a job on request (API, `run.start`, `InAppClient`): idempotency, rule 1, audit. |
 | `client.rs` | `InAppClient`. |
 | `error.rs` | `Error`, what `migrate` and `InAppClient` fail with. |
@@ -153,8 +153,8 @@ Indexes and what uses them:
 | `run_claim` on `run (queue, priority DESC, run_at, job_name) WHERE state = 'queued'` | The claim, which passes over paused and unserved jobs' runs inside it ([decision 97](decisions.md#97-the-claim-passes-over-paused-and-unserved-jobs-inside-its-index)) |
 | `run_running` on `run (run_id) WHERE state = 'running'` | The reaper's lost leases; the watch's slow runs ([decision 98](decisions.md#98-the-reapers-sweeps-read-only-the-runs-they-may-act-on)) |
 | `run_cancel_requested` on `run (run_id) WHERE cancel_requested_by IS NOT NULL` | The reaper's cancels of queued runs |
-| `run_expiring` on `run (expires_at) WHERE state = 'queued' AND starts = 0 AND expires_at IS NOT NULL` | The reaper's expiry |
-| `run_waiting` on `run (created_at) WHERE state = 'queued'` | The reaper's give-up duty |
+| `run_expiring` on `run (expires_at) WHERE state = 'queued' AND expires_at IS NOT NULL` | The reaper's expiry ([decision 106](decisions.md#106-deadlines-count-from-when-work-may-start)) |
+| `run_waiting` on `run (created_at) WHERE state = 'queued'` | The reaper's give-up duty; the list of unfinished runs by age |
 | `run_same_work` unique on `run (same_work_key) WHERE starts = 0 AND same_work_key IS NOT NULL` | Rule 1 (the insert's `ON CONFLICT`) |
 | `run_turn` unique on `run (turn_key) WHERE starts > 0` | Rule 2 (the function-start write fails on it) |
 | `run_job_chain` on `run (job_name, chain_id)` | "Is this child already in the chain?"; the names of queued jobs for the unregistered duty |

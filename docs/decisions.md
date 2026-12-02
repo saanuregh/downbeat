@@ -1233,3 +1233,32 @@ the same run once per date.
 - Rejected: deciding from whether the job takes an input, which still offers backfills where the
   input ignores the date; an opt-out, which is easy to forget; and comparing two dates' inputs,
   which a month or week input defeats.
+
+## 106. Deadlines count from when work may start
+
+A design review found two deadlines that did not hold for the runs products wrote them for.
+
+- **`expire_after` is the deadline for starting any call.** Before, a run whose function had been
+  called once was never expired, so a retry, a backoff or an `.or_wait()` recheck could start
+  after the deadline; Axon's truncate job sets one because touching the table near the session
+  loses live ticks. Now a queued run past `expires_at` ends `expired` whatever it was waiting
+  for, and the claim also refuses one, so none starts in the seconds before the sweep. A call
+  already running is never stopped. A product that wants half-done work finished whatever the
+  time leaves `expire_after` off, as `daily_at` already does by default. This reverses the
+  earlier promise in spec 9.7.
+- **`give_up_after` counts from the later of `created_at` and `due_at`.** A start with
+  `not_before` is due at that time (`due_at`, which `run.due_at()` and the API also show), so
+  `.not_before(t)` more than a day ahead, the guide's answer for a moved day, no longer gives up
+  before it is due; a scheduled run created late, or a `not_before` in the past, still counts from
+  its creation. The sweep finds candidates through `run_waiting (created_at)` and checks `due_at`
+  on them: moving the index to `due_at` slowed the list of unfinished runs about 200 times on a
+  300,000-run backlog (0.12 ms to 26 ms), which this keeps at 0.12 ms.
+- `on_event` calls are bounded at 10 seconds, so one hung callback no longer stops every later
+  delivery; a finished run is delivered as the API's `RunView`, so `dry_run` and the run's
+  pipeline, schedule and input reach alerting; and the delivery after marking as succeeded has
+  its own id, `<run id>:marked`, so de-duplicating on the id keeps it.
+- The `run_expiring` index changes in the first migration, as every schema change before 0.1 does.
+- Rejected: a separate `retry_until` beside `expire_after` (two ways to say one deadline);
+  counting giving up from the first `run_at` (it moves with every backoff); a configurable
+  callback limit (no product asked).
+

@@ -38,7 +38,7 @@ mod worker;
 pub use client::{InAppClient, InAppStart};
 pub use definition::{Definition, Migrations, Settings};
 pub use error::{DatabaseError, Error};
-pub use events::{Event, EventDelivery, FinishedRun};
+pub use events::{Event, EventDelivery};
 pub use job::{
     Backoff, EXIT_NOT_READY, FieldShape, Job, JobData, JobError, JobResult, MAX_VALUE_BYTES, Outcome, Policy, Program,
     ProgramSpec, RetryOn, RetryOnSet, Run, Shape, Start, Started, Turn, not_ready, skip,
@@ -50,7 +50,7 @@ pub use pipeline::{
 pub use schedule::{Day, Occurrence, Schedule, daily_at, every};
 pub use units::{Bytes, BytesExt, DurationExt};
 
-pub use downbeat_api::types::{FailedBecause, RunStatus, SkippedBecause, StartRequest, StartedBy};
+pub use downbeat_api::types::{FailedBecause, RunStatus, RunView, SkippedBecause, StartRequest, StartedBy};
 pub use downbeat_macros::{JobData, command, job};
 
 /// Runs the product: parses the command line (`scheduler`, `worker`, `check`, `run-once`,

@@ -67,6 +67,28 @@ async fn a_row_locked_by_another_transaction_is_skipped_not_waited_on() {
 }
 
 #[tokio::test]
+async fn a_run_past_its_expiry_is_never_claimed() {
+    let database = Database::fresh().await;
+    let client = InAppClient::connect(definition, &database.url).await.unwrap();
+    let past = queued_echo(&client, &database, "past its expiry", 3).await;
+    let retry = queued_echo(&client, &database, "a retry past its expiry", 2).await;
+    let open = queued_echo(&client, &database, "no expiry", 1).await;
+    for (run_id, starts) in [(past, 0), (retry, 1)] {
+        sqlx::query("UPDATE downbeat.run SET expires_at = now() - interval '1 second', starts = $2 WHERE run_id = $1")
+            .bind(run_id)
+            .bind(starts)
+            .execute(&database.pool)
+            .await
+            .unwrap();
+    }
+
+    // No reaper runs here, so nothing ends the expired runs before the claim reaches them.
+    let claimed = downbeat::measure::claim(&database.pool, "default", &echo_only()).await.unwrap();
+    assert_eq!(claimed.map(|(run_id, _)| run_id), Some(open), "the runs past their expiry are passed over");
+    assert_eq!(downbeat::measure::claim(&database.pool, "default", &echo_only()).await.unwrap(), None);
+}
+
+#[tokio::test]
 async fn a_worker_never_claims_a_run_of_a_job_not_in_its_list() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();

@@ -64,7 +64,9 @@ It needs no database.
 ### `run-once`
 
 Calls one job's function in this process, in the foreground: no supervisor, no history, no
-limits, no database. It prints the `Outcome` and fails when the outcome is `Failed`. For a
+limits, no database. It prints the `Outcome` and fails when the outcome is `Failed`. A
+`run.start(…)` in the function fails the run, naming the job, because there is no database to
+start it in: start such a job from the console or the API. For a
 command, it starts the program and fails when it exits with a failure status.
 
 | Argument | Environment | Meaning |

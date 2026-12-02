@@ -20,7 +20,7 @@ async fn set(database: &Database, sql: &'static str, run_id: Uuid) {
 }
 
 #[tokio::test]
-async fn a_queued_run_past_its_expiry_expires_but_a_started_one_never_does() {
+async fn a_queued_run_past_its_expiry_expires_even_after_a_start() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
     database.hold("echo").await;
@@ -32,19 +32,17 @@ async fn a_queued_run_past_its_expiry_expires_but_a_started_one_never_does() {
         .await;
     set(
         &database,
-        "UPDATE downbeat.run SET expires_at = now() - interval '1 minute', starts = 1 WHERE run_id = $1",
+        "UPDATE downbeat.run SET expires_at = now() - interval '1 minute', starts = 1, queued_because = 'backing_off'
+          WHERE run_id = $1",
         started_once,
     )
     .await;
 
     let done = finished(&database.pool, never_started, SOON).await;
     assert_eq!(done.status, "expired", "{}", done.reason);
-    let still_queued: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE run_id = $1)")
-        .bind(started_once)
-        .fetch_one(&database.pool)
-        .await
-        .unwrap();
-    assert!(still_queued, "a run whose function was called is never expired");
+    let done = finished(&database.pool, started_once, SOON).await;
+    assert_eq!(done.status, "expired", "a retry past the deadline is not started: {}", done.reason);
+    assert!(done.reason.contains("waiting to try again"), "the reason says what it was waiting for: {}", done.reason);
 }
 
 #[tokio::test]
@@ -61,11 +59,40 @@ async fn a_run_queued_past_give_up_after_fails_with_its_last_reason() {
         SOON,
     )
     .await;
-    set(&database, "UPDATE downbeat.run SET created_at = now() - interval '25 hours' WHERE run_id = $1", run).await;
+    set(
+        &database,
+        "UPDATE downbeat.run SET created_at = now() - interval '25 hours', due_at = now() - interval '25 hours'
+          WHERE run_id = $1",
+        run,
+    )
+    .await;
 
     let done = finished(&database.pool, run, SOON).await;
     assert_eq!((done.status.as_str(), done.failed_because.as_deref()), ("failed", Some("gave_up")));
     assert!(done.reason.contains("is not there yet"), "the reason ends with why it was waiting: {}", done.reason);
+}
+
+#[tokio::test]
+async fn a_start_due_later_than_give_up_after_waits_until_due() {
+    let database = Database::fresh().await;
+    let client = InAppClient::connect(definition, &database.url).await.unwrap();
+    let later = chrono::Utc::now() + chrono::TimeDelta::hours(25);
+    let run =
+        client.start(echo, Text { text: "the day after tomorrow".into() }).not_before(later).await.unwrap().run_id();
+    set(&database, "UPDATE downbeat.run SET created_at = now() - interval '25 hours' WHERE run_id = $1", run).await;
+
+    let engine = downbeat::measure::Engine::new(definition(), Some("test")).unwrap();
+    assert_eq!(engine.sweep(&database.pool).await, Vec::<String>::new());
+
+    let (state, due_at): (String, chrono::DateTime<chrono::Utc>) =
+        sqlx::query_as("SELECT state, due_at FROM downbeat.run WHERE run_id = $1")
+            .bind(run)
+            .fetch_optional(&database.pool)
+            .await
+            .unwrap()
+            .expect("a run not yet due is not given up");
+    assert_eq!(state, "queued");
+    assert_eq!(due_at.timestamp_micros(), later.timestamp_micros(), "it is due when it may start");
 }
 
 #[tokio::test]
