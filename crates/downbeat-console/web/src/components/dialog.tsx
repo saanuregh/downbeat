@@ -1,6 +1,9 @@
 // A modal dialog on the native <dialog> element: the browser makes the rest of the page inert
 // (so focus stays inside) and closes it on Escape; focus then returns to what opened it.
 import {
+  createContext,
+  useCallback,
+  useContext,
   useEffect,
   useEffectEvent,
   useId,
@@ -63,24 +66,51 @@ export function Dialog(props: {
   );
 }
 
-/** A button that opens a dialog: `children` renders the dialog, given the function that closes it.
- * State the dialog's form keeps belongs to the caller, so it survives closing and reopening. */
+type OpenDialog = (render: (close: () => void) => ReactNode) => void;
+
+const DialogContext = createContext<OpenDialog | null>(null);
+
+/**
+ * Holds the screen's open dialog, so a dialog outlives the button that opened it: an action that
+ * turns Pause into Resume, or finishes the run its Cancel was for, still shows its answer. A dialog
+ * is rendered from what was on screen when it opened and keeps its own form state.
+ */
+export function DialogHost(props: { children: ReactNode }) {
+  const [render, setRender] = useState<
+    ((close: () => void) => ReactNode) | null
+  >(null);
+  const close = useCallback(() => setRender(null), []);
+  // A function in state must be wrapped, or React calls it as an updater.
+  const open = useCallback<OpenDialog>((next) => setRender(() => next), []);
+  return (
+    <DialogContext.Provider value={open}>
+      {props.children}
+      {render?.(close)}
+    </DialogContext.Provider>
+  );
+}
+
+/** Opens a dialog in the screen's host; `render` gets the function that closes it. */
+export function useDialog(): OpenDialog {
+  const open = useContext(DialogContext);
+  if (!open) throw new Error("useDialog is used outside DialogHost");
+  return open;
+}
+
+/** A button that opens a dialog: `children` renders it, given the function that closes it. */
 export function DialogButton(props: {
   label: ReactNode;
   className?: string;
   children: (close: () => void) => ReactNode;
 }) {
-  const [open, setOpen] = useState(false);
+  const open = useDialog();
   return (
-    <>
-      <button
-        type="button"
-        className={props.className ?? "button"}
-        onClick={() => setOpen(true)}
-      >
-        {props.label}
-      </button>
-      {open && props.children(() => setOpen(false))}
-    </>
+    <button
+      type="button"
+      className={props.className ?? "button"}
+      onClick={() => open(props.children)}
+    >
+      {props.label}
+    </button>
   );
 }

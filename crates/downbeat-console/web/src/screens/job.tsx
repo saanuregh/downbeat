@@ -1,5 +1,5 @@
 // One job: what starts it, its conditions and policies in words, its runs, and its actions.
-import { useEffect, useState } from "react";
+import { useEffect } from "react";
 import { ActionButton } from "../components/action";
 import {
   BackfillButton,
@@ -8,6 +8,7 @@ import {
 } from "../components/action-forms";
 import { queryString } from "../api";
 import { DateStrip } from "../components/date-strip";
+import { useDialog } from "../components/dialog";
 import { Description } from "../components/description";
 import { RunTable } from "../components/run-table";
 import { RunNowButton, StartButton } from "../components/start-dialog";
@@ -65,8 +66,7 @@ export function JobScreen({ params }: { params: Record<string, string> }) {
     if (job.data) rememberDescriptions(scheduler.name, [job.data]);
   }, [job.data, scheduler.name]);
   const schedules = useLoad<ScheduleView[]>(api("/schedules"));
-  // The date picked on the dates strip, whose Backfill dialog is open.
-  const [backfillDate, setBackfillDate] = useState<string | null>(null);
+  const openDialog = useDialog();
   if (job.error) return <ErrorNote error={job.error} onRetry={job.reload} />;
   if (!job.data) return <Loading />;
   const view = job.data;
@@ -121,16 +121,20 @@ export function JobScreen({ params }: { params: Record<string, string> }) {
           job={view.name}
           rule={view.dates}
           days={view.recent_dates}
-          onBackfill={canBackfill ? setBackfillDate : undefined}
-        />
-      )}
-      {backfillDate && (
-        <BackfillDialog
-          job={view}
-          schedules={ownSchedules}
-          from={backfillDate}
-          to={backfillDate}
-          onClose={() => setBackfillDate(null)}
+          onBackfill={
+            canBackfill
+              ? (date) =>
+                  openDialog((close) => (
+                    <BackfillDialog
+                      job={view}
+                      schedules={ownSchedules}
+                      from={date}
+                      to={date}
+                      onClose={close}
+                    />
+                  ))
+              : undefined
+          }
         />
       )}
       {view.paused && <PauseNote pause={view.paused} what="This job is" />}

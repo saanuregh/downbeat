@@ -2,6 +2,7 @@
 // the top, and the screen the path names.
 import { useEffect, useRef, type ComponentType } from "react";
 import { csrfToken, messageOf } from "./api";
+import { DialogHost } from "./components/dialog";
 import { Link, matchPath, navigate, useLocation } from "./router";
 import { SchedulerProvider, screenPath, useSession } from "./session";
 import type { SchedulerAccess } from "./types";
@@ -234,7 +235,16 @@ function Content({ resolved }: { resolved: ReturnType<typeof resolve> }) {
           scheduler so their versions match.
         </p>
       )}
-      <Screen key={JSON.stringify(resolved.params)} params={resolved.params} />
+      {/* A new screen starts without the last one's dialog. */}
+      <DialogHost
+        key={JSON.stringify([
+          scheduler.name,
+          resolved.section,
+          resolved.params,
+        ])}
+      >
+        <Screen params={resolved.params} />
+      </DialogHost>
     </SchedulerProvider>
   );
 }

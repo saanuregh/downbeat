@@ -33,14 +33,23 @@ export function PauseToggle(props: {
   name: string;
   paused: PauseView | null;
 }) {
+  const { kind, name } = props;
   return props.paused ? (
-    <ResumeButton kind={props.kind} name={props.name} />
+    <DialogButton label="Resume">
+      {(close) => <ResumeDialog kind={kind} name={name} onClose={close} />}
+    </DialogButton>
   ) : (
-    <PauseButton kind={props.kind} name={props.name} />
+    <DialogButton label={kind === "all" ? "Pause everything" : "Pause"}>
+      {(close) => <PauseDialog kind={kind} name={name} onClose={close} />}
+    </DialogButton>
   );
 }
 
-function PauseButton(props: { kind: PauseKind; name: string }) {
+function PauseDialog(props: {
+  kind: PauseKind;
+  name: string;
+  onClose: () => void;
+}) {
   const { api } = useScheduler();
   const zone = useZone();
   const [note, setNote] = useState("");
@@ -65,70 +74,66 @@ function PauseButton(props: { kind: PauseKind; name: string }) {
         ? `every run on queue ${props.name}`
         : `every run of ${props.kind} ${props.name}`;
   return (
-    <DialogButton label={props.kind === "all" ? "Pause everything" : "Pause"}>
-      {(close) => (
-        <ActionDialog
-          spec={{
-            title: `Pause ${pauseTitle(props.kind, props.name)}`,
-            confirm: "Pause",
-            method: "PUT",
-            path: api(pausePath(props.kind, props.name)),
-            body,
-            invalid,
-          }}
-          onClose={close}
-        >
-          <p className="muted">
-            Holds {holds} until it is resumed or the pause ends.
-          </p>
-          <label htmlFor={noteId}>Why</label>
+    <ActionDialog
+      spec={{
+        title: `Pause ${pauseTitle(props.kind, props.name)}`,
+        confirm: "Pause",
+        method: "PUT",
+        path: api(pausePath(props.kind, props.name)),
+        body,
+        invalid,
+      }}
+      onClose={props.onClose}
+    >
+      <p className="muted">
+        Holds {holds} until it is resumed or the pause ends.
+      </p>
+      <label htmlFor={noteId}>Why</label>
+      <input
+        id={noteId}
+        value={note}
+        onChange={(event) => setNote(event.target.value)}
+        required
+      />
+      <label className="check">
+        <input
+          type="checkbox"
+          checked={untilResumed}
+          onChange={(event) => setUntilResumed(event.target.checked)}
+        />
+        Until someone resumes it
+      </label>
+      {!untilResumed && (
+        <>
+          <label htmlFor={untilId}>Ends at ({zone})</label>
           <input
-            id={noteId}
-            value={note}
-            onChange={(event) => setNote(event.target.value)}
-            required
+            id={untilId}
+            type="datetime-local"
+            value={until}
+            onChange={(event) => setUntil(event.target.value)}
           />
-          <label className="check">
-            <input
-              type="checkbox"
-              checked={untilResumed}
-              onChange={(event) => setUntilResumed(event.target.checked)}
-            />
-            Until someone resumes it
-          </label>
-          {!untilResumed && (
-            <>
-              <label htmlFor={untilId}>Ends at ({zone})</label>
-              <input
-                id={untilId}
-                type="datetime-local"
-                value={until}
-                onChange={(event) => setUntil(event.target.value)}
-              />
-            </>
-          )}
-        </ActionDialog>
+        </>
       )}
-    </DialogButton>
+    </ActionDialog>
   );
 }
 
-function ResumeButton(props: { kind: PauseKind; name: string }) {
+function ResumeDialog(props: {
+  kind: PauseKind;
+  name: string;
+  onClose: () => void;
+}) {
   const { api } = useScheduler();
   return (
-    <DialogButton label="Resume">
-      {(close) => (
-        <ActionDialog
-          spec={{
-            title: `Resume ${pauseTitle(props.kind, props.name)}`,
-            confirm: "Resume",
-            method: "DELETE",
-            path: api(pausePath(props.kind, props.name)),
-          }}
-          onClose={close}
-        />
-      )}
-    </DialogButton>
+    <ActionDialog
+      spec={{
+        title: `Resume ${pauseTitle(props.kind, props.name)}`,
+        confirm: "Resume",
+        method: "DELETE",
+        path: api(pausePath(props.kind, props.name)),
+      }}
+      onClose={props.onClose}
+    />
   );
 }
 
@@ -246,9 +251,10 @@ export function BackfillDialog(props: {
   );
 }
 
-export function MarkSucceededButton(props: {
+function MarkSucceededDialog(props: {
   runId: string;
   output: Json | null;
+  onClose: () => void;
 }) {
   const { api } = useScheduler();
   const [note, setNote] = useState("");
@@ -270,50 +276,45 @@ export function MarkSucceededButton(props: {
         ? "Write a note saying why."
         : null;
   return (
-    <DialogButton label="Mark as succeeded">
-      {(close) => (
-        <ActionDialog
-          spec={{
-            title: "Mark the run as succeeded",
-            confirm: "Mark as succeeded",
-            path: api(
-              `/runs/${encodeURIComponent(props.runId)}/mark-succeeded`,
-            ),
-            body: { output: output ?? null, note },
-            invalid,
-          }}
-          onClose={close}
-        >
-          <p className="muted">
-            Records the run as succeeded with this output; what follows it then
-            starts.
-          </p>
-          <label htmlFor={outputId}>
-            Output (JSON, in the job&apos;s output type)
-          </label>
-          <textarea
-            id={outputId}
-            className="code-input"
-            rows={8}
-            value={outputText}
-            onChange={(event) => setOutputText(event.target.value)}
-            spellCheck={false}
-          />
-          <label htmlFor={noteId}>Why</label>
-          <input
-            id={noteId}
-            value={note}
-            onChange={(event) => setNote(event.target.value)}
-          />
-        </ActionDialog>
-      )}
-    </DialogButton>
+    <ActionDialog
+      spec={{
+        title: "Mark the run as succeeded",
+        confirm: "Mark as succeeded",
+        path: api(`/runs/${encodeURIComponent(props.runId)}/mark-succeeded`),
+        body: { output: output ?? null, note },
+        invalid,
+      }}
+      onClose={props.onClose}
+    >
+      <p className="muted">
+        Records the run as succeeded with this output; what follows it then
+        starts.
+      </p>
+      <label htmlFor={outputId}>
+        Output (JSON, in the job&apos;s output type)
+      </label>
+      <textarea
+        id={outputId}
+        className="code-input"
+        rows={8}
+        value={outputText}
+        onChange={(event) => setOutputText(event.target.value)}
+        spellCheck={false}
+      />
+      <label htmlFor={noteId}>Why</label>
+      <input
+        id={noteId}
+        value={note}
+        onChange={(event) => setNote(event.target.value)}
+      />
+    </ActionDialog>
   );
 }
 
-export function OverrideButton(props: {
+function OverrideDialog(props: {
   date: string;
   schedules: ScheduleView[];
+  onClose: () => void;
 }) {
   const { api } = useScheduler();
   const [chosen, setChosen] = useState<string[]>([]);
@@ -334,52 +335,69 @@ export function OverrideButton(props: {
     );
   }
   return (
+    <ActionDialog
+      spec={{
+        title: "Turn a date off",
+        confirm: "Add override",
+        path: api("/overrides"),
+        body: { schedules: chosen, date, change: "off", note },
+        invalid,
+      }}
+      onClose={props.onClose}
+    >
+      <fieldset>
+        <legend>Schedules</legend>
+        <div className="check-list">
+          {props.schedules.map((schedule) => (
+            <label key={schedule.name} className="check">
+              <input
+                type="checkbox"
+                checked={chosen.includes(schedule.name)}
+                onChange={(event) =>
+                  toggle(schedule.name, event.target.checked)
+                }
+              />
+              {schedule.name} <span className="muted">({schedule.times})</span>
+            </label>
+          ))}
+        </div>
+      </fieldset>
+      <p className="muted">The chosen schedules have no runs that day.</p>
+      <label htmlFor={ids.date}>Date</label>
+      <input
+        id={ids.date}
+        type="date"
+        value={date}
+        onChange={(event) => setDate(event.target.value)}
+      />
+      <label htmlFor={ids.note}>Why</label>
+      <input
+        id={ids.note}
+        value={note}
+        onChange={(event) => setNote(event.target.value)}
+      />
+    </ActionDialog>
+  );
+}
+
+export function MarkSucceededButton(props: {
+  runId: string;
+  output: Json | null;
+}) {
+  return (
+    <DialogButton label="Mark as succeeded">
+      {(close) => <MarkSucceededDialog {...props} onClose={close} />}
+    </DialogButton>
+  );
+}
+
+export function OverrideButton(props: {
+  date: string;
+  schedules: ScheduleView[];
+}) {
+  return (
     <DialogButton label="Add override">
-      {(close) => (
-        <ActionDialog
-          spec={{
-            title: "Turn a date off",
-            confirm: "Add override",
-            path: api("/overrides"),
-            body: { schedules: chosen, date, change: "off", note },
-            invalid,
-          }}
-          onClose={close}
-        >
-          <fieldset>
-            <legend>Schedules</legend>
-            <div className="check-list">
-              {props.schedules.map((schedule) => (
-                <label key={schedule.name} className="check">
-                  <input
-                    type="checkbox"
-                    checked={chosen.includes(schedule.name)}
-                    onChange={(event) =>
-                      toggle(schedule.name, event.target.checked)
-                    }
-                  />
-                  {schedule.name}{" "}
-                  <span className="muted">({schedule.times})</span>
-                </label>
-              ))}
-            </div>
-          </fieldset>
-          <p className="muted">The chosen schedules have no runs that day.</p>
-          <label htmlFor={ids.date}>Date</label>
-          <input
-            id={ids.date}
-            type="date"
-            value={date}
-            onChange={(event) => setDate(event.target.value)}
-          />
-          <label htmlFor={ids.note}>Why</label>
-          <input
-            id={ids.note}
-            value={note}
-            onChange={(event) => setNote(event.target.value)}
-          />
-        </ActionDialog>
-      )}
+      {(close) => <OverrideDialog {...props} onClose={close} />}
     </DialogButton>
   );
 }

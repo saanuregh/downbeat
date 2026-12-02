@@ -370,3 +370,19 @@ async fn a_queue_counts_every_queued_run_and_gives_reasons_for_the_500_that_wait
     assert_eq!(default.queued, 600);
     assert_eq!(default.queued_because.values().sum::<i64>(), 500, "{:?}", default.queued_because);
 }
+
+/// 16.4 in the API: a scheduled job that never ran is overdue once its expected wait has passed
+/// since its schedule was first registered, in the jobs list and the single job alike.
+#[tokio::test]
+async fn the_jobs_list_marks_a_scheduled_job_that_never_ran_overdue() {
+    let database = Database::fresh().await;
+    let (_app, client) = without_worker(&database).await;
+    let job = "expected_but_never_fires";
+    assert!(!client.job(job).await.unwrap().overdue, "its schedule was registered just now");
+
+    // It expects a success every two seconds.
+    tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
+    let listed = client.jobs().await.unwrap().into_iter().find(|view| view.name == job).unwrap();
+    assert!(listed.overdue, "two seconds have passed since its schedule was registered");
+    assert_eq!(client.job(job).await.unwrap(), listed, "the list and the single job agree");
+}
