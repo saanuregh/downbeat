@@ -108,11 +108,7 @@ impl Policy {
         if self.give_up_after != default.give_up_after {
             lines.push(format!("give up after {}", format_duration(self.give_up_after)));
         }
-        match self.turn {
-            Turn::SameWork => {}
-            Turn::OneAtATime => lines.push("one at a time".to_owned()),
-            Turn::OnePer(field) => lines.push(format!("one per {field}")),
-        }
+        lines.extend(self.turn.describe());
         if let Some(Bytes(bytes)) = self.max_memory {
             lines.push(format!("max memory {} MiB", bytes >> 20));
         }
@@ -210,6 +206,17 @@ pub enum Turn {
     OneAtATime,
     /// `one_per = field`: no two runs with the same value of that input field execute at once.
     OnePer(&'static str),
+}
+
+impl Turn {
+    /// The turn in words, or `None` for the default.
+    pub(crate) fn describe(self) -> Option<String> {
+        match self {
+            Turn::SameWork => None,
+            Turn::OneAtATime => Some("one at a time".to_owned()),
+            Turn::OnePer(field) => Some(format!("one per {field}")),
+        }
+    }
 }
 
 #[cfg(test)]

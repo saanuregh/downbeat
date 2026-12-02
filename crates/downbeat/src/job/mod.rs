@@ -66,6 +66,7 @@ pub trait Job: Copy + Send + Sync + 'static {
     fn spec() -> JobSpec;
 
     /// The job's policies, as its attribute set them.
+    #[doc(hidden)]
     fn policy(&self) -> Policy {
         Self::spec().policy
     }

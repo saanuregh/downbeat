@@ -18,8 +18,7 @@ use crate::job::{Job, JobData, Shape, decode};
 /// How a link's parent must have ended for the child to start.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
-#[non_exhaustive]
-pub enum LinkKind {
+pub(crate) enum LinkKind {
     /// `.after`: every parent succeeded.
     After,
     /// `.after_any`: the parent ended in any way.

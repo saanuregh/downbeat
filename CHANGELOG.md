@@ -54,8 +54,7 @@ major version ([decision 72](docs/decisions.md#72-the-public-api-can-grow-after-
 - `Run::started_jobs()` returns each start as `(job name, StartRequest)`, the request holding the
   input and the start options, instead of `(job name, input)`. `downbeat::StartRequest` names it.
 - `JobSpec`, `FunctionBody`, `Dependencies` and `Dependency` are no longer at the crate root;
-  only the macros' generated code uses them. `policy_of(&spec)` is replaced by `job.policy()`,
-  a method of the `Job` trait.
+  only the macros' generated code uses them. `policy_of(&spec)` is removed.
 - `Definition::zone`, `environments` and `settings` take `&mut self`, like every other
   `Definition` method, instead of consuming and returning the definition.
 - `downbeat_client::Builder::key` sets the one signing key. It used to keep a list "for

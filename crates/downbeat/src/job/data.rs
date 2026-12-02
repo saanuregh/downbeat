@@ -16,6 +16,8 @@ use sha2::{Digest, Sha256};
 )]
 pub trait JobData: Serialize + DeserializeOwned + Send + Sync + 'static {
     /// The part of the value that decides "the same work" and "unchanged". By default, all of it.
+    /// Mark a field `#[job_data(not_compared)]` to leave it out; do not write this method by hand.
+    #[doc(hidden)]
     fn identity(&self) -> Value {
         serde_json::to_value(self).unwrap_or(Value::Null)
     }

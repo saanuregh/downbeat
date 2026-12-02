@@ -14,9 +14,11 @@ use chrono::NaiveDate;
 use crate::job::{Job, JobSpec, decode};
 use crate::schedule::{CalendarRule, Day, Schedule, ScheduleSpec};
 
+pub(crate) use link::LinkKind;
 pub(crate) use link::LinkSpec;
-pub use link::{Ended, Failure, LinkKind, MapExt, Mapped, Parents};
-pub use need::{DoneFor, DoneOnSameDate, DoneWithin, Need, WhenUnmet};
+pub use link::{Ended, Failure, MapExt, Mapped, Parents};
+pub(crate) use need::WhenUnmet;
+pub use need::{DoneFor, DoneOnSameDate, DoneWithin, Need};
 pub(crate) use need::{NeedSpec, NeedTest};
 
 /// A named group of jobs that belong to one flow. Its function names each job once and says what

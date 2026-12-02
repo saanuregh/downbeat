@@ -47,8 +47,8 @@ pub use job::{
     Program, ProgramSpec, RetryOn, RetryOnSet, Run, Shape, Start, Started, StartedRun, Turn, not_ready, skip,
 };
 pub use pipeline::{
-    DoneFor, DoneOnSameDate, DoneWithin, Ended, Failure, HasParents, JobBuilder, LinkKind, MapExt, Mapped, Need,
-    NoParents, Parents, Pipeline, WhenUnmet,
+    DoneFor, DoneOnSameDate, DoneWithin, Ended, Failure, HasParents, JobBuilder, MapExt, Mapped, Need, NoParents,
+    Parents, Pipeline,
 };
 pub use schedule::{Day, Occurrence, Schedule, daily_at, every};
 pub use units::{Bytes, BytesExt, DurationExt};

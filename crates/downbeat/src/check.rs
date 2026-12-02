@@ -51,7 +51,7 @@ fn warnings(registry: &Registry) -> Vec<String> {
             format!(
                 "{}: it takes turns ({}); a run that returns not_ready keeps its turn while it waits, holding back the job's other runs",
                 job.spec.name,
-                job.spec.policy.describe().into_iter().find(|line| line.starts_with("one ")).unwrap_or_default()
+                job.spec.policy.turn.describe().unwrap_or_default()
             )
         },
     );
