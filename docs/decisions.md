@@ -4,12 +4,9 @@ The specification (`docs/spec.md`) says what downbeat does. This file records ea
 build made that the original design left open, or where the build differs from that design, with
 the reason. Newest last. Each entry is final once written; a later entry may supersede it.
 
-## 1. Dependency versions
+## 1. Dependency versions (superseded by 66)
 
-The workspace uses widely deployed major versions whose APIs are known and stable: `sqlx` 0.8,
-`axum` 0.8, `reqwest` 0.12, `jsonwebtoken` 10, `rand` 0.8, `syn` 2. Newer majors exist for some
-(`sqlx` 0.9, `reqwest` 0.13, `syn` 3). `sqlx` 0.8 is also what many existing
-services use, so a product's binary is likely to carry one copy. Upgrading is a later, separate change.
+Superseded by [decision 66](#66-every-rust-dependency-at-its-newest-version); the earlier text is in the git history.
 
 ## 2. The database schema is named `downbeat`
 
@@ -39,18 +36,13 @@ provides (usually the product's calendar). `check` fails when it is not provided
 Rust cannot express "a job whose input is not `()`" as a bound. `done_within` is still limited to
 jobs with no input by the compiler.
 
-## 7. Engine timings are set for the whole definition
+## 7. Engine timings are set for the whole definition (superseded by 84)
 
-`Definition::settings(Settings { … })` sets the heartbeat, lease, grace, drain and stop time for
-every queue. The design allowed a lease per queue; that is left for when a product needs it.
+Superseded by [decision 84](#84-one-heartbeat-and-lease-for-every-queue-supersedes-33); the earlier text is in the git history.
 
-## 8. Tasks a function spawns are not tracked
+## 8. Tasks a function spawns are not tracked (superseded by 91)
 
-The design asked the engine to cancel what a function spawned when it returns. A tokio task
-spawned with `tokio::spawn` cannot be found from outside, and running each function on its own
-runtime would break the dependencies the app provides, which must live across runs. Instead a
-function should await what it spawns; a reused child is replaced after 500 runs and after any
-forced kill, and `fresh_process` gives a clean process every run.
+Superseded by [decision 91](#91-one-child-per-run); the earlier text is in the git history.
 
 ## 9. `InAppClient` connects with a database URL
 
@@ -103,12 +95,9 @@ and query only.
 `keys` (base64url Ed25519 public keys), `max_scope` and optional `jobs`. Unknown fields are
 rejected so a typo cannot silently widen or narrow a grant.
 
-## 18. The Rust client starts jobs by name
+## 18. The Rust client starts jobs by name (superseded by 37)
 
-`downbeat-client` does not depend on the engine, so it cannot name a job by its handle. It starts
-a job by name with any `Serialize` input; the scheduler checks the input against the job's type and
-answers 422 when it does not fit. Typed starts through a shared crate of job handles are left for
-when a product asks for them.
+Superseded by [decision 37](#37-typed-starts-through-declared-job-names-supersedes-18); the earlier text is in the git history.
 
 ## 19. Rate limit per actor
 
@@ -122,10 +111,9 @@ From the first independent review. A caller's token names itself as the actor (`
 limits and idempotency keys are per caller and actor together, so one caller cannot use another's
 keys or escape its own limit by changing the actor.
 
-## 21. A caller limited to some jobs sees and changes only those
+## 21. A caller limited to some jobs sees and changes only those (superseded by 87)
 
-Every read filters to the jobs the token covers (pipelines, chains, schedules, queues, overrides,
-backfills, audit); actions that span jobs (pausing a queue) need a token that covers every job.
+Superseded by [decision 87](#87-scope-is-the-only-access-check-supersedes-21-and-52); the earlier text is in the git history.
 
 ## 22. Cancels read under the chain's lock, in one routine
 
@@ -158,15 +146,11 @@ against a throwaway Postgres.
 
 ## 27. A console token carries exactly the scope a request needs (superseded by 115)
 
-From the console review. A read is signed with `read`; a change first with `operate`, and again
-with `administer` only when the scheduler refuses the first. Each token is limited to the pipelines
-of every grant that reaches its scope, so a pipeline administration never narrows what a person may
-operate elsewhere.
+Superseded by [decision 115](#115-the-console-signs-once-pre-release-shims-go-supersedes-27-and-part-of-77); the earlier text is in the git history.
 
-## 28. Only someone who administers a whole scheduler manages its grants
+## 28. Only someone who administers a whole scheduler manages its grants (superseded by 88)
 
-Administering some pipelines does not let a person change grants, so nobody can grant more than
-they hold. The grants list shows the schedulers the person administers in full.
+Superseded by [decision 88](#88-the-console-keeps-no-state); the earlier text is in the git history.
 
 ## 29. Console sign-in hardening
 
@@ -195,11 +179,9 @@ Every refused control API request is logged; `RequestRefused` carries how many t
 the last report and is recorded at most once a minute per caller and status, so a flood of bad
 requests cannot flood the audit table.
 
-## 33. Lease and heartbeat per queue (supersedes 7)
+## 33. Lease and heartbeat per queue (supersedes 7) (superseded by 84)
 
-`Settings::queues` maps a queue to its own `QueueTimings` (heartbeat and lease), as the design
-allowed; every other queue uses the definition-wide values. `check` refuses a lease shorter than
-two heartbeats.
+Superseded by [decision 84](#84-one-heartbeat-and-lease-for-every-queue-supersedes-33); the earlier text is in the git history.
 
 ## 34. A pause of everything
 
@@ -240,12 +222,9 @@ the user guide and compiles it against a small scaffold of the names the samples
 doctests were not used: their hidden setup lines would show on GitHub. Samples written with "…"
 are syntax templates and are skipped.
 
-## 40. A child that holds leftover tasks is replaced (supersedes 8)
+## 40. A child that holds leftover tasks is replaced (supersedes 8) (superseded by 91)
 
-A task spawned with `tokio::spawn` cannot be cancelled from outside, but it can be counted. The
-child compares the runtime's alive tasks before and after each function; if the function left any
-running, the child says so and the worker replaces it after the run. The leftover tasks die with
-the process and never reach the next run.
+Superseded by [decision 91](#91-one-child-per-run); the earlier text is in the git history.
 
 ## 41. Sign-in is tested against a real provider when Dex is available
 
@@ -306,11 +285,9 @@ the data as it was before the lock. A retry or a "mark as succeeded" committed i
 deleted with the chain. Pruning now takes the locks in one statement and deletes, re-checking, in
 a second statement of the same transaction, which sees the data as it is once the locks are held.
 
-## 48. A crash or timeout while preparing is a failed attempt
+## 48. A crash or timeout while preparing is a failed attempt (superseded by 89)
 
-Preparing a run calls product code (input adapters and conditions), so it can crash or hang like
-a function. It now counts as a failed call and follows `retry_on` and `attempts`, as the guide
-already said, instead of failing the run at once.
+Superseded by [decision 89](#89-preparing-and-commands-run-in-the-worker); the earlier text is in the git history.
 
 ## 49. A command that exits cleanly during a shutdown keeps its result
 
@@ -333,12 +310,9 @@ Dex publishes no release binary, so decision 41 left its test to machines that h
 installs Nix and builds `nixpkgs#dex-oidc`, and the test runs on every pull request. Nix is used
 for this one binary only; the rest of CI is unchanged and does not use mise.
 
-## 52. Cancelling a backfill needs every job in its current chain
+## 52. Cancelling a backfill needs every job in its current chain (superseded by 87)
 
-Cancelling a backfill cancels the chain of the date it is running, and a chain can reach jobs
-other than the backfill's own. A token limited to some jobs could therefore cancel runs of jobs it
-does not cover. It now needs every job in that chain covered, checked under the chain lock, as
-cancelling a chain does; one method on the caller, `require_jobs`, holds that rule for both.
+Superseded by [decision 87](#87-scope-is-the-only-access-check-supersedes-21-and-52); the earlier text is in the git history.
 
 ## 53. Keying an input outside a child is guarded
 
@@ -348,16 +322,13 @@ scheduled firings, and on the next tick the same schedule came first again. Thes
 now one guarded method, `InputOps::keyed`, used by every caller, and an output set by hand is
 decoded under the same guard.
 
-## 54. A child cut short while preparing is not reused
+## 54. A child cut short while preparing is not reused (superseded by 89)
 
-When preparing a run times out, is cancelled or loses its lease, the worker kills the child. The
-child is now marked spoiled when that happens, and the slot starts a new one, so the next run is
-never charged with a crash it did not cause.
+Superseded by [decision 89](#89-preparing-and-commands-run-in-the-worker); the earlier text is in the git history.
 
 ## 55. The scheduler removes its own process row (superseded by 114)
 
-The worker deleted its row from `downbeat.worker` when it stopped, but the scheduler did not, so a
-stopped scheduler looked alive for up to a day. Both roles now delete their own rows.
+Superseded by [decision 114](#114-only-workers-keep-a-process-row-fewer-clocks-and-rows-supersedes-55); the earlier text is in the git history.
 
 ## 56. The screens are checked by rendering, not by comparing pixels
 
@@ -368,11 +339,9 @@ a real scheduler in headless Chromium, and checks each page's heading, its data 
 of an error note. CI runs it with the Google Chrome that GitHub's runners include. How a change
 looks is still checked by a person, with screenshots, as CONTRIBUTING.md asks.
 
-## 57. A run interrupted while being prepared goes back at once
+## 57. A run interrupted while being prepared goes back at once (superseded by 89)
 
-A shutdown that caught a run while it was being prepared re-queued it like a failed child, ten
-seconds later. A shutdown is usually a deploy, and nothing of the run has happened yet, so it now
-goes back at once for the next worker, with nothing counted, as an interrupted call does.
+Superseded by [decision 89](#89-preparing-and-commands-run-in-the-worker); the earlier text is in the git history.
 
 ## 58. Every refused sign-in is audited
 
@@ -456,24 +425,21 @@ dependency with `bun lint --max-warnings=0`, and update CONTRIBUTING.
 
 ## 66. Every Rust dependency at its newest version
 
-All direct dependencies are at their newest versions: base64 0.23, ed25519-dalek 3, rand 0.10,
-reqwest 0.13, sha2 0.11, sqlx 0.9, syn 3, toml 1 and tower-http 0.7. The lock file holds the newest
-compatible versions of the rest. What changed:
+Direct dependencies are kept at their newest versions, and the lock file at the newest compatible
+versions of the rest (the versions are in `Cargo.toml` and `Cargo.lock`). Choices the upgrade
+forced:
 
-- **sqlx 0.9:** a query must be a `&'static str`, or SQL built at run time wrapped in
-  `AssertSqlSafe`. The engine's three pruning queries are built from a constant and are wrapped.
-  Test helpers that take only fixed SQL now require `&'static str`. Both migration runners are
-  hand-written, so sqlx's `migrate` feature is no longer enabled. sqlx's migrator cannot keep the
-  engine's rule that an older engine runs on a newer schema unless that newer migration is
+- **sqlx:** a query is a `&'static str`, or SQL built at run time wrapped in `AssertSqlSafe`. Both
+  migration runners are hand-written, so sqlx's `migrate` feature is off: sqlx's migrator cannot
+  keep the engine's rule that an older engine runs on a newer schema unless that newer migration is
   breaking, and one way of migrating is simpler than two, so the console keeps its own runner too.
-- **reqwest 0.13:** TLS now checks certificates against the operating system's store, not a
-  bundled copy of Mozilla's roots, and uses the aws-lc crypto library. A client given its own
-  certificate authority trusts only that authority (`tls_certs_only`).
-- **rand 0.10:** API keys come from the operating system's generator (`SysRng`), as before. Session
-  ids and token ids come from the thread-local generator, as before.
-- **sha2 0.11:** digests no longer format as hex with `{:x}`; one test uses `hex::encode`.
-- **Still held back by other crates:** openidconnect 4.1, its newest release, still uses reqwest
-  0.12, so the console builds both reqwest versions. axum pins matchit 0.8.4.
+- **reqwest:** TLS checks certificates against the operating system's store, not a bundled copy of
+  Mozilla's roots. A client given its own certificate authority trusts only that authority
+  (`tls_certs_only`).
+- **rand:** API keys come from the operating system's generator (`SysRng`); session ids and token
+  ids from the thread-local generator.
+- **Held back by other crates:** openidconnect still uses an older reqwest, so the console builds
+  two reqwest versions; axum pins matchit.
 
 ## 67. MIT license only
 
@@ -617,7 +583,7 @@ it with `as_caller()` or `acting_for(…)`, with the rest; several endpoints had
 reached through generic `get`, `post` and `delete`.
 
 - **One owned `Client`.** It holds the connection behind an `Arc` and signs as one actor. Every
-  endpoint has a method on it, in the reference's order. `acting_for(actor, scope, jobs)` returns
+  endpoint has a method on it, in the reference's order. `acting_for(actor, scope, jobs)` (decision 87 removed `jobs`) returns
   another `Client` sharing the connection, so a console or a test holds one type.
 - **No generic requests in the public API.** With a method for every endpoint, `get`, `post` and
   `delete` are private, so there is one way to call each endpoint. A program that needs an
@@ -709,7 +675,7 @@ met even when today's run had never happened.
 
 The screens' `web/src/types.ts` was a hand copy of the API's Rust types, and it had drifted once.
 It is now written from the Rust types by `mise-tasks/types`, git-ignored, and generated before the
-screens' type-check and build, locally (`mise run lint`, `test-web`, `web`) and in CI and release.
+screens' type-check and build, locally (`mise run check`, `test-web`, `web`) and in CI and release.
 
 - **ts-rs**, behind a non-default `typescript` feature of `downbeat-api` and of the console, so a
   product that uses the API crate does not build it. The derive follows serde's attributes, so a
@@ -1214,25 +1180,9 @@ items' values too, and the field's shape says `list: true`.
 - A list of lists, a map, and a list of an enum with data in a variant keep the JSON box.
 - Rejected: `<select multiple>`, which needs Ctrl-click and hides how many are chosen.
 
-## 105. A schedule opts in to backfills
+## 105. A schedule opts in to backfills (superseded by 107)
 
-The console offered Backfill on every scheduled job, and the API accepted a backfill of any of a
-job's schedules. A backfill does new work only when the schedule turns the date into the job's
-input; a job with no input, or an input that ignores the date (one schedule per broker), repeats
-the same run once per date.
-
-- A schedule is backfillable only when the definition says so, with `.backfillable()`. The mark is
-  on the schedule, not the job, because a backfill takes its input from one schedule, and a job
-  can have an evening schedule for today and a morning one for yesterday.
-- `check` refuses the mark on a job with no input, as it refuses `.if_changed()` there. It cannot
-  be a compile-time bound: `()` is `JobData` too.
-- `POST /v1/backfills` refuses an unmarked schedule with 400, and without a `schedule` uses the
-  job's first marked one. `ScheduleView.backfillable` says which are marked; the console offers
-  Backfill only for those.
-- A backfill already running keeps running when a deploy removes the mark; Cancel stops it.
-- Rejected: deciding from whether the job takes an input, which still offers backfills where the
-  input ignores the date; an opt-out, which is easy to forget; and comparing two dates' inputs,
-  which a month or week input defeats.
+Superseded by [decision 107](#107-dated-jobs); the earlier text is in the git history.
 
 ## 106. Deadlines count from when work may start
 

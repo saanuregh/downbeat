@@ -11,43 +11,9 @@ idiomatic_version_file_enable_tools = ["rust"]
 "aqua:rhysd/actionlint" = "1.7.12"
 bun = "1.4.5"
 
-[tasks.check]
-description = "Format check, lint and test everything"
-depends = ["fmt-check", "lint", "doc", "snapshot", "test"]
-
 [tasks.fmt]
 description = "Format Rust and the console's screens"
 run = ["cargo fmt --all", "cd crates/downbeat-console/web && bun fmt"]
-
-[tasks.fmt-check]
-description = "Fail if anything is not formatted"
-run = [
-  "cargo fmt --all --check",
-  "cd crates/downbeat-console/web && bun fmt --check",
-]
-
-[tasks.lint]
-description = "Clippy, the screens' type-check and oxlint, actionlint and shellcheck; warnings as errors"
-depends = ["types"]
-run = [
-  "cargo clippy --workspace --all-targets -- -D warnings",
-  "cd crates/downbeat-console/web && bun run check && bun run lint",
-  "actionlint",
-  "shellcheck --external-sources mise-tasks/test-rust mise-tasks/demo mise-tasks/postgres.sh mise-tasks/types",
-]
-
-[tasks.doc]
-description = "Build the public crates' API docs, warnings as errors"
-env = { RUSTDOCFLAGS = "-D warnings" }
-run = "cargo doc --no-deps -p downbeat -p downbeat-api -p downbeat-client -p downbeat-macros"
-
-[tasks.snapshot]
-description = "Fail if the example product's schedule snapshot is stale"
-run = "cargo run -q -p market -- check --verify-snapshot examples/market/schedules.snapshot > /dev/null"
-
-[tasks.test]
-description = "Run every test: the screens' unit tests and the Rust tests"
-depends = ["test-web", "test-rust"]
 
 [tasks.test-web]
 description = "Run the screens' unit tests"

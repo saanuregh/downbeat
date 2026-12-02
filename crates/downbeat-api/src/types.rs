@@ -582,7 +582,7 @@ pub struct DayReport {
     /// From start to finish, over succeeded runs still in the history.
     pub median_seconds: Option<f64>,
     pub p90_seconds: Option<f64>,
-    /// Over every succeeded run, including those pruned since.
+    /// Over succeeded runs still in the history.
     pub longest_seconds: Option<f64>,
 }
 

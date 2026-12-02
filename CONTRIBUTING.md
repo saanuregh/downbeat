@@ -31,23 +31,19 @@ mise run check
 
 | Command | What it does |
 | --- | --- |
-| `mise run check` | Everything below except `web`, `demo`, `measure` and `measure-scale`. Run it before you open a pull request. |
-| `mise run fmt` / `fmt-check` | Format the Rust code and the console's screens, or fail if anything is not formatted. |
-| `mise run lint` | Clippy with warnings as errors, the screens' type-check and oxlint, actionlint on the CI workflow, and shellcheck on the task scripts. |
-| `mise run doc` | Build the public crates' API docs, warnings as errors. |
-| `mise run snapshot` | Fail if the example product's schedule snapshot is stale. |
-| `mise run test` | `test-web` and `test-rust`. |
+| `mise run check` | Every check, in [`mise-tasks/check`](mise-tasks/check): the screens' format, type-check, oxlint, unit tests and build; `cargo fmt --check`; Clippy with warnings as errors; shellcheck and actionlint; the API docs with warnings as errors; the example's schedule snapshot; and `test-rust`. Run it before you open a pull request. |
+| `mise run fmt` | Format the Rust code and the console's screens. |
 | `mise run test-web` | The screens' unit tests. |
 | `mise run test-rust [args]` | Every Rust test against a throwaway Postgres; arguments go to `cargo test`. |
 | `mise run web` | Install, type-check and build the console's screens. |
-| `mise run types` | Write the screens' `web/src/types.ts` from the Rust types ([decision 80](docs/decisions.md)). It is git-ignored; `lint`, `test-web` and `web` run it first. |
+| `mise run types` | Write the screens' `web/src/types.ts` from the Rust types ([decision 80](docs/decisions.md)). It is git-ignored; `check`, `test-web` and `web` run it first. |
 | `mise run demo` | Run the example product and the console locally, with a throwaway database. |
 | `mise run measure` | Measure the engine's hot paths in a release build, against Postgres with its data on disk and `fsync=on` ([docs/performance.md](docs/performance.md)). |
 | `mise run measure-scale` | Measure the engine at increasing scale, in a release build ([docs/scale.md](docs/scale.md)). |
 
 CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) does not use mise. It installs its own
-tools, runs the same steps except actionlint, and runs `mise-tasks/types` and `mise-tasks/test-rust` directly, with the
-Dex sign-in test always on.
+tools and runs `mise-tasks/check` directly, with the Dex sign-in and screens tests always on; its
+runners have no actionlint, so that one step is skipped there.
 
 ## How the tests run
 

@@ -174,6 +174,7 @@ Indexes and what uses them:
 | `joined_request` primary key `(schedule, due_at)` | The calendar |
 | `audit_at` on `audit (at DESC)` | The audit list |
 | `audit_notify` on `audit (notify_after) WHERE notify_after IS NOT NULL` | `on_event` delivery |
+| `audit_lapses` on `audit (job_name, schedule, at)` for the `job_overdue`, `job_recovered` and `schedule_failed` events | The watch's overdue and recovered checks; the schedules list's failing schedules ([decision 108](decisions.md#108-events-say-when-they-need-attention-and-failing-schedules-show)) |
 
 There is deliberately no index on `lease_expires_at`, `progress` or `checkpoint`, so a heartbeat
 changes no indexed column and Postgres can update the row in place. The reaper finds the

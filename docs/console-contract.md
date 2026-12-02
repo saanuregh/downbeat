@@ -6,15 +6,9 @@ Errors are `{ "error": "<code>", "message": "<sentence>" }` with a 4xx/5xx statu
 
 ## Session
 
-- `GET /api/me` →
-  ```json
-  { "person": { "email": "asha@example.com", "name": "Asha" },
-    "csrf_token": "…",
-    "local": false,
-    "schedulers": [ { "name": "production", "label": "Production",
-                      "scope": "operate", "reachable": true, "api_version": 1,
-                      "supported": true } ] }
-  ```
+- `GET /api/me` answers `Me` (`crates/downbeat-console/src/api.rs`, generated into the screens'
+  `types.ts`): the person, the CSRF token, whether the console runs `--local`, and each scheduler
+  with the person's scope, whether it answers, and its API version.
   `scope` is `read`, `operate`, `administer`, or `null` (no grant: the scheduler is listed but
   nothing in it is shown). 401 when not signed in: the screens then send the browser to
   `/auth/login?return=<path>`.

@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+#MISE description="Format check, lint and test everything; CI runs this same file"
+# Plain bash, so CI runs it without mise. The one list of checks a change must pass.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+mise-tasks/types
+
+(
+  cd crates/downbeat-console/web
+  bun install --frozen-lockfile
+  bun fmt --check
+  bun run check
+  bun run lint
+  bun run test
+  bun run build
+)
+
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+shellcheck --external-sources mise-tasks/check mise-tasks/test-rust mise-tasks/demo mise-tasks/postgres.sh mise-tasks/types
+# mise installs actionlint; CI's runners do not have it, and GitHub reads the workflow itself.
+if command -v actionlint >/dev/null; then
+  actionlint
+fi
+RUSTDOCFLAGS="-D warnings" cargo doc --no-deps -p downbeat -p downbeat-api -p downbeat-client -p downbeat-macros
+cargo run -q -p market -- check --verify-snapshot examples/market/schedules.snapshot >/dev/null
+
+mise-tasks/test-rust
