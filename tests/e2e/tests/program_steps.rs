@@ -4,7 +4,6 @@
 
 use crate::support;
 
-use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use chrono::NaiveDate;
@@ -12,7 +11,7 @@ use downbeat::{InAppClient, Outcome, Run};
 use downbeat_e2e::program_steps::*;
 use downbeat_e2e::{Text, definition};
 use serde_json::json;
-use support::{App, Database, SOON, eventually, finished, running, with_api};
+use support::{App, Database, SOON, e2e_app, eventually, finished, running, with_api};
 use uuid::Uuid;
 
 #[tokio::test]
@@ -317,16 +316,4 @@ fn run_once_starts_a_command_as_a_worker_would() {
     let (ok, printed) = e2e_app(&["run-once", "dated_command", "--date", "2030-01-03"]);
     assert!(ok, "{printed}");
     assert!(printed.contains("2030-01-03 2030-01-03"), "{printed}");
-}
-
-fn e2e_app(args: &[&str]) -> (bool, String) {
-    let output = Command::new(env!("CARGO_BIN_EXE_e2e-app"))
-        .args(args)
-        .env("DOWNBEAT_ENVIRONMENT", "test")
-        .env("RUST_LOG", "warn")
-        .stdin(Stdio::null())
-        .output()
-        .unwrap();
-    let printed = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
-    (output.status.success(), printed)
 }

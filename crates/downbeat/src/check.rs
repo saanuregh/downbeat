@@ -75,7 +75,14 @@ fn warnings(registry: &Registry) -> Vec<String> {
             ))
         })
     });
-    turns.chain(dates).chain(registry.jobs.values().filter_map(passes_no_environment)).collect()
+    // Every `only_if` is tested before any need (spec 6.3), whatever order the definition writes.
+    let order = registry.jobs.values().filter(|job| job.needs_before_only_if).map(|job| {
+        format!(
+            "{}: .needs(…) is written before .only_if(…), but every only_if is tested first; write them in that order",
+            job.spec.name
+        )
+    });
+    turns.chain(dates).chain(registry.jobs.values().filter_map(passes_no_environment)).chain(order).collect()
 }
 
 /// A command whose program names no `pass_env` and no `env` starts with an empty environment, so a

@@ -218,7 +218,8 @@ Modules: `worker/prepare.rs`, `preparing.rs`, `store/history.rs`, `pipeline/need
 2. With `ignore_conditions`, the worker must not call any `only_if` test or `done_for` closure,
    so one that fails cannot fail the run.
 3. Order: `only_if` conditions in the order written; then needs in the order written; then
-   `if_changed`. The first that stops the run decides.
+   `if_changed`. The first that stops the run decides. `check` must warn when a job's `.needs`
+   is written before one of its `.only_if`.
 4. A false `only_if` must end the run as `skipped` (`condition_false`), naming the condition.
 5. A `done_for` need is met when the needed job has any `succeeded` history row whose input hash
    equals the hash of the input the need's closure returns. A `done_within(d)` need is met when the

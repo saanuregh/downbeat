@@ -318,6 +318,7 @@ environment, prints every pipeline, and fails, naming the job and the fix, on:
 It warns, without failing, about:
 
 - each job that takes turns with `one_at_a_time` or `one_per`;
+- each job whose `.needs` is written before an `.only_if`, which is always tested first;
 - each dated job without `.dates` whose schedule has a day rule, weekdays or days of the month;
 - each command whose program names no `.pass_env(…)` and no `.env(…)`, so it starts with an
   empty environment. `check` calls the command's function to see its program, so it can only look

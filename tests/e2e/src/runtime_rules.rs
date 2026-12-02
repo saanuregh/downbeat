@@ -164,6 +164,12 @@ pub async fn needed_second(_run: Run, input: Text) -> JobResult<Text> {
     Ok(input)
 }
 
+/// Writes its need before its `only_if`, which is tested first: `check` warns.
+#[job]
+pub async fn needs_written_first(_run: Run, input: Text) -> JobResult<Text> {
+    Ok(input)
+}
+
 /// Needs `needed_first`, then `needed_second`, each done for the same input, or fails.
 #[job]
 pub async fn two_needs(_run: Run, input: Text) -> JobResult<Text> {
@@ -353,6 +359,10 @@ pub(crate) fn runtime_rules_jobs(pipeline: &mut Pipeline) {
         .job(two_needs)
         .needs(needed_first.done_for(|input: &Text| input.clone()).or_fail())
         .needs(needed_second.done_for(|input: &Text| input.clone()).or_fail());
+    pipeline
+        .job(needs_written_first)
+        .needs(needed_first.done_for(|input: &Text| input.clone()))
+        .only_if("not empty", |input: &Text| !input.text.is_empty());
     pipeline.job(only_when_changed).if_changed();
     pipeline.job(starts_only_when_changed);
     pipeline.job(may_skip).only_if("positive", |input: &Number| input.n > 0);

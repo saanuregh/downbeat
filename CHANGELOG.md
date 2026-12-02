@@ -141,7 +141,8 @@ major version ([decision 72](docs/decisions.md#72-the-public-api-can-grow-after-
 - Chains, with child creation in the same transaction as the parent's ending.
 - Conditions `only_if`, `needs` (`done_for`, `done_within`, `or_wait`, `or_fail`) and
   `if_changed`. A backfill's runs do not meet `done_within`
-  ([decision 79](docs/decisions.md#79-a-backfills-runs-do-not-meet-done_within)).
+  ([decision 79](docs/decisions.md#79-a-backfills-runs-do-not-meet-done_within)). `check` warns
+  when a `.needs` is written before an `.only_if`, which is always tested first.
 - The same-work rules: a request joins queued work for the same input, and the same work never
   runs twice at once.
 

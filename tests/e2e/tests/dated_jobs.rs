@@ -11,8 +11,7 @@ use downbeat_client::types::{BackfillRequest, Started};
 use downbeat_e2e::{Text, definition};
 use serde_json::{Value, json};
 use sqlx::PgPool;
-use std::process::{Command, Stdio};
-use support::{Database, SOON, eventually, finished, latest_odd_on_or_before, with_api, with_api_in};
+use support::{Database, SOON, e2e_app, eventually, finished, latest_odd_on_or_before, with_api, with_api_in};
 use uuid::Uuid;
 
 fn date(text: &str) -> NaiveDate {
@@ -288,18 +287,6 @@ async fn a_dated_command_gets_its_date_in_its_function_and_its_environment() {
     let done = finished(pool, started.run_id(), SOON).await;
     assert_eq!(done.status, "succeeded", "{}", done.reason);
     assert_eq!(done.output, Some(json!({ "text": "2030-01-03 2030-01-03" })));
-}
-
-fn e2e_app(args: &[&str]) -> (bool, String) {
-    let output = Command::new(env!("CARGO_BIN_EXE_e2e-app"))
-        .args(args)
-        .env("DOWNBEAT_ENVIRONMENT", "test")
-        .env("RUST_LOG", "warn")
-        .stdin(Stdio::null())
-        .output()
-        .unwrap();
-    let printed = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
-    (output.status.success(), printed)
 }
 
 #[test]

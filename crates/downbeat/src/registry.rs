@@ -26,6 +26,8 @@ pub(crate) struct RegisteredJob {
     pub(crate) schedules: Vec<String>,
     /// `.dates(…)`: which dates a dated job has; every date without it.
     pub(crate) dates: Option<CalendarRule>,
+    /// A `.needs` was written before an `.only_if`, which is tested first: `check` warns.
+    pub(crate) needs_before_only_if: bool,
 }
 
 /// Everything an engine process needs from the definition, checked.
@@ -280,6 +282,7 @@ fn register(
         conditions: entry.conditions,
         schedules: names,
         dates: entry.dates,
+        needs_before_only_if: entry.needs_before_only_if,
     }
 }
 

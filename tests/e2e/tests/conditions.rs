@@ -271,3 +271,16 @@ async fn if_changed_with_one_per_compares_only_succeeded_rows_with_the_same_turn
     assert_eq!(child_of("a", "three", false).await, ran, "a failed row with the same input does not count");
     assert_eq!(child_of("a", "three", false).await, unchanged);
 }
+
+#[test]
+fn check_warns_when_a_need_is_written_before_an_only_if() {
+    let (ok, printed) = support::e2e_app(&["check"]);
+    assert!(ok, "{printed}");
+    assert!(
+        printed.contains(
+            "warning: needs_written_first: .needs(…) is written before .only_if(…), but every only_if is tested first"
+        ),
+        "{printed}"
+    );
+    assert!(!printed.contains("warning: two_needs:"), "needs alone are not warned about: {printed}");
+}

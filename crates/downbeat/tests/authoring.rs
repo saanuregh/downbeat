@@ -124,8 +124,8 @@ fn end_of_day(pipeline: &mut Pipeline) {
         .job(bhav_candles)
         .after(bhav_archive)
         .if_changed()
-        .needs(snapshot_candles.done_for(|a: &Archive| a.day))
-        .only_if("has files", |a: &Archive| a.count > 0);
+        .only_if("has files", |a: &Archive| a.count > 0)
+        .needs(snapshot_candles.done_for(|a: &Archive| a.day));
     pipeline
         .job(snapshot_candles)
         .schedule(daily_at(["17:15"]).expire_after(3.hours()).input(|o| TradingDay(o.date())));

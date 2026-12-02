@@ -43,6 +43,8 @@ pub(crate) struct Entry {
     pub(crate) conditions: Vec<Condition>,
     /// `.dates(…)`: which dates a dated job has.
     pub(crate) dates: Option<CalendarRule>,
+    /// A `.needs` was written before an `.only_if`, which is tested first: `check` warns.
+    pub(crate) needs_before_only_if: bool,
 }
 
 /// An `.only_if` condition with its types erased.
@@ -69,6 +71,7 @@ impl Pipeline {
             needs: Vec::new(),
             conditions: Vec::new(),
             dates: None,
+            needs_before_only_if: false,
         });
         let entry = self.entries.last_mut().expect("just pushed");
         JobBuilder { entry, state: PhantomData }
@@ -134,6 +137,7 @@ impl<J: Job, P> JobBuilder<'_, J, P> {
     {
         let test = Arc::new(move |input: &Value| decode::<J::Input>(input.clone()).map(|input| test(&input)));
         self.entry.conditions.push(Condition { name: name.to_owned(), test });
+        self.entry.needs_before_only_if |= !self.entry.needs.is_empty();
         self
     }
 }

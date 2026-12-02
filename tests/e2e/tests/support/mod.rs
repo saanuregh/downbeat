@@ -601,3 +601,17 @@ pub async fn local_console(scheduler: &str) -> LocalConsole {
     }
     console
 }
+
+/// Runs the test app with these arguments in the `test` environment, to its end: whether it
+/// succeeded, and what it printed on standard output and error.
+pub fn e2e_app(args: &[&str]) -> (bool, String) {
+    let output = Command::new(env!("CARGO_BIN_EXE_e2e-app"))
+        .args(args)
+        .env("DOWNBEAT_ENVIRONMENT", "test")
+        .env("RUST_LOG", "warn")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let printed = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    (output.status.success(), printed)
+}
