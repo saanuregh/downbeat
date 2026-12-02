@@ -16,6 +16,13 @@ fn always_normal(_date: NaiveDate, _rules: &DayRules) -> Day {
     Day::Normal
 }
 
+/// Every date but yesterday is valid: today always is, and the date before today is not, so a
+/// schedule for the date before must pass over one.
+fn all_but_yesterday(date: NaiveDate, _rules: &DayRules) -> Day {
+    let yesterday = chrono::Utc::now().date_naive().pred_opt().unwrap_or(date);
+    if date == yesterday { Day::Off("yesterday is off".into()) } else { Day::Normal }
+}
+
 /// Started by two schedules: one for its occurrence's date, one for the valid date before it.
 #[job]
 pub async fn dated_clock(_run: Run, date: ForDate) -> JobResult<NaiveDate> {
@@ -122,7 +129,7 @@ pub async fn yesterday_at_most(_run: Run, date: ForDate) -> JobResult<NaiveDate>
 pub(crate) fn dated_rules_jobs(pipeline: &mut Pipeline) {
     pipeline
         .job(dated_clock)
-        .dates(odd_days)
+        .dates(all_but_yesterday)
         .schedule(every(10.minutes()).in_environments(["firing"]).named("dated_today"))
         .schedule(every(10.minutes()).for_previous_date().in_environments(["firing"]).named("dated_previous"));
     pipeline.job(dated_parent);
