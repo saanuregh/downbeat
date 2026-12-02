@@ -172,6 +172,7 @@ scope. That is the only way a run's policy differs from the function's.
 | `run.start(job, input).await?` | Start another job. Calling it again on a later attempt answers `Started::Repeated` with the same run. Set any [start option](07-api-and-client.md#start-options) before awaiting, such as `.priority(n)` or `.not_before(at)`. |
 | `run.is_dry_run()` | True when a dry run was asked for. |
 | `run.due_at()`, `run.attempt()`, `run.id()` | When the run was due; which attempt this is (1 for the first, counting failed calls); its id. |
+| `run.now()`, `run.today()` | The current time, and its date in the definition's zone. Read them instead of `Utc::now()`, so a test can set the time. |
 
 `run.start` keys each call on the calling run and the call's position within the function. So a
 function that calls it twice starts two runs, and a later attempt that reaches the same calls
@@ -356,7 +357,9 @@ async fn skips_when_nothing_is_published() {
 - `.test` returns `Outcome::Succeeded(output)`, `Skipped(reason)`, `NotReady(reason)` or
   `Failed(error)`.
 - `Run::for_test()` is attempt 1, due now, never cancelled. Builders change that:
-  `.due(instant)` sets the clock the job sees, `.on_attempt(n)` the attempt, `.cancelled_already()`
+  `.due(instant)` sets when it was due, `.at(instant)` stops the clock `run.now()` and
+  `run.today()` read (it does not change the due time), `.in_zone("Asia/Kolkata")` sets the zone
+  `run.today()` uses (UTC otherwise), `.on_attempt(n)` the attempt, `.cancelled_already()`
   asks it to stop, `.with_checkpoint(&state)` continues from a checkpoint, `.dry()` makes it a
   dry run, and `.on_date(date)` sets the date a dated job's run is for; testing a dated job
   without it panics.

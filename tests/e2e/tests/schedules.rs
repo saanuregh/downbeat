@@ -157,3 +157,19 @@ async fn the_schedules_list_shows_a_schedule_that_cannot_fire_until_it_fires_aga
     let after = schedules.iter().find(|schedule| schedule.name == "day_rule_fails").unwrap();
     assert_eq!(after.failing, None);
 }
+
+#[test]
+fn check_warns_when_a_schedule_has_both_day_filters_and_a_day_rule() {
+    let (ok, printed) = support::e2e_app(&["check"]);
+    assert!(ok, "{printed}");
+    assert!(
+        printed.contains(
+            "warning: backfilled_early_day: its schedule early_days_but_the_second has days of the month and a day rule; the filter still removes days the rule calls normal, so let the rule choose the days"
+        ),
+        "{printed}"
+    );
+    assert!(
+        !printed.contains("on_a_shifted_window: its schedule shifted_window has"),
+        "a day rule alone is not warned about: {printed}"
+    );
+}

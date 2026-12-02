@@ -86,10 +86,10 @@ async fn wait_for_state(pool: &PgPool, id: i64, state: &str) {
     eventually(pool, &sql, SOON).await;
 }
 
-// Rule 20 (started_by, due now, expiry, never joins, the chain's backfill id), then rule 19 for a
-// cancelled run.
+// Rule 20 (started_by, due now, no expiry, never joins, the chain's backfill id), then rule 19 for
+// a cancelled run.
 #[tokio::test]
-async fn a_backfill_run_is_due_now_expires_by_its_schedule_and_never_joins_queued_work() {
+async fn a_backfill_run_is_due_now_never_expires_and_never_joins_queued_work() {
     let database = Database::fresh().await;
     let pool = &database.pool;
     database.hold("backfilled_day").await;
@@ -103,7 +103,7 @@ async fn a_backfill_run_is_due_now_expires_by_its_schedule_and_never_joins_queue
         Option<NaiveDate>,
         Option<String>,
         f64,
-        f64,
+        Option<f64>,
         Option<i64>,
     ) = sqlx::query_as(
         "SELECT r.for_date, r.same_work_key, extract(epoch FROM r.due_at - r.created_at)::float8,
@@ -116,7 +116,7 @@ async fn a_backfill_run_is_due_now_expires_by_its_schedule_and_never_joins_queue
     .unwrap();
     assert_eq!(for_date, Some(date("2030-01-31")));
     assert!(due_in.abs() < 1.0, "due when it was created, not at the occurrence: {due_in}");
-    assert!((expires_in - 3600.0).abs() < 1.0, "the schedule's hour from now: {expires_in}");
+    assert_eq!(expires_in, None, "a person asked for it, so the schedule's hour does not apply");
     assert_eq!(backfill_id, Some(id));
     assert_eq!(same_work_key, None, "not covered by rule 1");
     assert_ne!(run, queued.run_id());
@@ -133,7 +133,8 @@ async fn a_backfill_run_is_due_now_expires_by_its_schedule_and_never_joins_queue
     assert!(reason.as_deref().is_some_and(|reason| reason.contains("cancelled")), "{reason:?}");
 }
 
-// Rule 19 for an expired run.
+// Rule 19 for an expired run. Backfill runs no longer expire (rule 20), so the test sets the
+// expiry by hand.
 #[tokio::test]
 async fn a_backfill_stops_when_a_date_s_run_expires() {
     let database = Database::fresh().await;

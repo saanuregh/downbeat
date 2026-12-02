@@ -144,7 +144,8 @@ one, or one that only follows another, such as an upsert after an archive.
 - If any run in a date's chain failed, expired or was cancelled, the backfill stops there as
   `failed`, unless it was started with `continue_on_failure`.
 - Backfill runs never join other work, and `if_changed` does not apply to them. Each is due when
-  it is created; a backfill that names a schedule takes that schedule's expiry.
+  it is created and has no expiry, even when the backfill names a schedule: a person asked for
+  it. `give_up_after` still applies.
 - Its progress is stored, so it survives restarts. `GET /v1/backfills` shows the date it has
   reached. Cancelling it cancels the date that is running.
 
@@ -198,13 +199,15 @@ definition.redact(|stderr| stderr.replace(&secret_prefix(), "***"));
   | `WorkerLost` | A worker stopped renewing while a run's function executed; the run got another attempt or failed as `crash`. |
   | `RunInterrupted` | A run has been interrupted by shutdowns three or more times. |
   | `RunSlow` | A running function has gone past 1.5 times the 90th percentile of the job's last 20 successful durations (once at least five exist). Once per run. |
-  | `JobOverdue` | A job with `expect_success_every` has not succeeded for that long. Once per lapse, and not while the job, its queue or everything is paused. |
+  | `JobOverdue` | A job with `expect_success_every` has not succeeded for that long. A job that has never run counts from when its first schedule was first registered, so a schedule that never fires is reported; one with no schedule and no run is never overdue. Once per lapse, and not while the job, its queue or everything is paused. |
   | `JobRecovered` | A job told `JobOverdue` has succeeded again, with when it was told overdue. Once per lapse; use it to resolve the overdue alert. |
   | `OccurrencesDropped` | A schedule's missed occurrences were dropped, with the count and the first and last. |
   | `ScheduleFailed` | Creating a schedule's run returned an error (for example a day rule's dependency could not be built, or the input does not fit the job). It is tried again a minute later; other schedules are not affected. |
   | `DatabaseUnreachable` | A worker could not renew a lease for a whole lease length and stopped its function. Sent once the database is back. |
   | `RequestRefused` | The control API refused a request, for example with 401, 403, 413 or 429. |
 
+- The callback returns nothing when it cannot fail, or a `Result` whose error is any `Display`
+  type.
 - Every delivery comes from the scheduler role, from the database, **at least once**. A callback
   that fails (returns an error) or takes longer than 10 seconds is called again five minutes
   later; after a day of failures the delivery is dropped with a log line. Hand slow work to a

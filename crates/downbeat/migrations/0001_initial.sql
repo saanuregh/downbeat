@@ -157,7 +157,9 @@ CREATE TABLE downbeat.schedule_state (
     next_due_at timestamptz,
     seen_at     timestamptz NOT NULL DEFAULT now(),
     -- A digest of the schedule's times as last registered; a change starts it again from now.
-    times_hash  text NOT NULL DEFAULT ''
+    times_hash  text NOT NULL DEFAULT '',
+    -- When a scheduler first registered the schedule: a job that has never run is overdue from here.
+    registered_at timestamptz NOT NULL DEFAULT now()
 );
 
 CREATE TABLE downbeat.schedule_override (

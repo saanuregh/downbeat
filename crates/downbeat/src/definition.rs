@@ -97,12 +97,13 @@ impl Definition {
     }
 
     /// Called for every finished run and every event (a lost worker, a slow run, an overdue job,
-    /// dropped occurrences), at least once. An error is retried five minutes later.
-    pub fn on_event<F, Fut, E>(&mut self, callback: F)
+    /// dropped occurrences), at least once. The callback returns nothing, or a `Result` whose
+    /// error is retried five minutes later.
+    pub fn on_event<F, Fut>(&mut self, callback: F)
     where
         F: Fn(EventDelivery) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Result<(), E>> + Send + 'static,
-        E: Display,
+        Fut: Future + Send + 'static,
+        Fut::Output: CallbackResult,
     {
         self.on_event = Some(callback_of(callback));
     }
@@ -127,16 +128,35 @@ impl Default for Definition {
     }
 }
 
-fn callback_of<T, F, Fut, E>(callback: F) -> Callback<T>
+/// What a callback such as [`Definition::on_event`] may return: nothing, when it cannot fail, or
+/// a `Result` whose error is displayed.
+pub trait CallbackResult {
+    /// The error's text, if the callback failed.
+    fn into_result(self) -> Result<(), String>;
+}
+
+impl CallbackResult for () {
+    fn into_result(self) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+impl<E: Display> CallbackResult for Result<(), E> {
+    fn into_result(self) -> Result<(), String> {
+        self.map_err(|error| error.to_string())
+    }
+}
+
+fn callback_of<T, F, Fut>(callback: F) -> Callback<T>
 where
     T: Send + 'static,
     F: Fn(T) -> Fut + Send + Sync + 'static,
-    Fut: Future<Output = Result<(), E>> + Send + 'static,
-    E: Display,
+    Fut: Future + Send + 'static,
+    Fut::Output: CallbackResult,
 {
     Arc::new(move |value| {
         let called = callback(value);
-        Box::pin(async move { called.await.map_err(|error| error.to_string()) })
+        Box::pin(async move { called.await.into_result() })
     })
 }
 

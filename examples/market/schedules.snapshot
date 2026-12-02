@@ -14,7 +14,7 @@ market_hours
   export_csv (command)
     after build_candles
   fetch_prices
-    schedule: Asia/Kolkata every 30m from 09:15 to 15:30 on Mon, Tue, Wed, Thu, Fri, by calendar trading_days
+    schedule: Asia/Kolkata every 30m from 09:15 to 15:30, by calendar trading_days
     attempts 3, backoff 10s..=2m
     keep at most 50 runs
 upkeep

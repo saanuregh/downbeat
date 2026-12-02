@@ -40,8 +40,8 @@ async fn a_trading_day_and_a_saturday_at_a_glance() {
     let saturday = schedules.day(date(2026, 11, 21)).await.unwrap();
     assert_eq!(
         summary(saturday),
-        ["fetch_prices x0", "02:00:00 housekeeping", "16:00:00 daily_report"],
-        "no fetching at the weekend"
+        ["fetch_prices x0", "02:00:00 housekeeping"],
+        "no fetching and no report at the weekend"
     );
 }
 

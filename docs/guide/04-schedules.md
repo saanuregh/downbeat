@@ -13,16 +13,18 @@ job.
 pipeline.job(fetch_prices).schedule(
     every(30.minutes())
         .between("09:15", "15:30")
-        .on_weekdays([Weekday::Mon, Weekday::Tue, Weekday::Wed, Weekday::Thu, Weekday::Fri])
         .by_calendar(trading_days)
         .input(|occurrence| TradingDay { date: occurrence.date() }),
 );
 pipeline.job(housekeeping).schedule(daily_at(["02:00"]));
 ```
 
+`trading_days` is a [day rule](#a-day-rule-in-code) that knows weekends and holidays, so it alone
+says which days trade.
+
 | Start with | Fires |
 | --- | --- |
-| `daily_at(["07:33", "16:00"])` | Every day at those wall-clock times. Times are `HH:MM` or `HH:MM:SS`. |
+| `daily_at(["07:33", "16:00"])` | Every day at those wall-clock times. Times are `HH:MM` or `HH:MM:SS`. Any list of strings works, such as a `Vec<String>` the product computes. |
 | `every(30.minutes())` | Every interval, counted from local midnight, or from the start of its window. The shortest interval is one second and the longest one day; a weekly or monthly job is `daily_at` with `.on_weekdays` or `.on_days_of_month`. Intervals are real time, so `every(1.days())` fires twice on a day the clocks go back; a daily job is `daily_at`. |
 
 | Then, optionally | Meaning | Default |
@@ -30,7 +32,7 @@ pipeline.job(housekeeping).schedule(daily_at(["02:00"]));
 | `.between("18:45", "22:30")` | For `every`: a window. It fires at the first time, then every interval, up to and including the second time. A window may cross midnight; it then belongs to the date it started on. | All day |
 | `.on_weekdays([Mon, Tue, …])` | Only on these weekdays (`chrono::Weekday`, in the prelude). | Every day |
 | `.on_days_of_month([1, 15])` | Only on these days of the month (1 to 31). | Every day |
-| `.by_calendar(rule)` | A day rule that can turn a day off or move its times; see [special days](#special-days). | None |
+| `.by_calendar(rule)` | A day rule that can turn a day off or move its times; see [special days](#special-days). Weekday and day-of-month filters still apply after it and remove days it calls normal, such as a special Saturday session, so `check` warns when a schedule has both; let the rule choose the days. | None |
 | `.input(\|occurrence\| …)` | The input of each run, computed from the `&Occurrence`. Required when the job takes an input: without it, the code does not compile. A fixed value is `\|_\| value`. | None |
 | `.in_zone("UTC")` | A zone for this schedule only. | The definition's zone |
 | `.in_environments(["production"])` | The schedule exists only in these environments. | Every environment |
@@ -89,8 +91,16 @@ For what your product's calendar knows. A rule is a function of the date and one
 definition provides:
 
 ```rust
+use chrono::Datelike;
+
 fn trading_days(date: NaiveDate, holidays: &Holidays) -> Day {
-    if holidays.0.contains(&date) { Day::Off("exchange holiday".into()) } else { Day::Normal }
+    if matches!(date.weekday(), Weekday::Sat | Weekday::Sun) {
+        Day::Off("weekend".into())
+    } else if holidays.0.contains(&date) {
+        Day::Off("exchange holiday".into())
+    } else {
+        Day::Normal
+    }
 }
 
 definition.provide(|| async { Ok::<_, std::convert::Infallible>(Holidays(load_holidays())) });

@@ -11,7 +11,7 @@ use downbeat_client::types::{BackfillRequest, Started};
 use downbeat_e2e::{Text, definition};
 use serde_json::{Value, json};
 use sqlx::PgPool;
-use support::{Database, SOON, e2e_app, eventually, finished, latest_odd_on_or_before, with_api, with_api_in};
+use support::{Database, SOON, e2e_app, eventually, finished, latest_odd_on_or_before, with_api};
 use uuid::Uuid;
 
 fn date(text: &str) -> NaiveDate {
@@ -321,23 +321,4 @@ fn check_warns_about_a_dated_job_whose_schedule_limits_days_but_the_job_has_no_d
         "{printed}"
     );
     assert!(!printed.contains("warning: dated_clock"), "a job with .dates is not warned about: {printed}");
-}
-
-// A backfill that names no schedule takes no expiry from one: its runs have none.
-#[tokio::test]
-async fn a_backfill_without_a_schedule_gives_its_runs_no_expiry() {
-    let database = Database::fresh().await;
-    let pool = &database.pool;
-    database.hold("backfilled_day").await;
-    let (_app, client, _) = with_api_in(&database, "rules").await;
-    let request = BackfillRequest::new("backfilled_day", date("2030-01-31"), date("2030-01-31"));
-    client.start_backfill(&request).await.unwrap();
-    eventually(pool, "SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE started_by = 'backfill')", SOON).await;
-    let (expires, for_date): (Option<f64>, Option<NaiveDate>) = sqlx::query_as(
-        "SELECT extract(epoch FROM expires_at - created_at)::float8, for_date FROM downbeat.run WHERE started_by = 'backfill'",
-    )
-    .fetch_one(pool)
-    .await
-    .unwrap();
-    assert_eq!((expires, for_date), (None, Some(date("2030-01-31"))));
 }

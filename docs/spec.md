@@ -309,7 +309,8 @@ Modules: `schedule/`, `scheduler/fire.rs`, `scheduler/plan.rs`, `scheduler/backf
    (`off`); else the day rule's answer (`Off`, `Shifted(delta)` or
    `Normal`); else the normal times.
 2. Weekday and day-of-month filters must apply only to normal and shifted plans. A date that fails
-   a filter has no occurrences.
+   a filter has no occurrences, even when the day rule calls it normal, so `check` must warn about
+   a schedule that has a filter and a day rule.
 3. `daily_at`: each listed time on the date (shifted by `delta` if shifted).
 4. `every(i)` with a window `start..end`: from `start` on the date, every `i` of elapsed time,
    while at or before `end` (on the next date when `end < start`). Shifted plans move the window.
@@ -370,8 +371,8 @@ statement:
     `.dates` rule does not turn off (every date, without one; overrides do not apply), for that
     date, with the input the backfill was started with, or, when it named a schedule and no
     input, that schedule's `.input` at the date's first occurrence. The run is
-    `started_by = backfill`, due now, expiring at now + the named schedule's expiry (none without
-    one), never joined, in a new chain marked with the backfill's id. When no date is left, the
+    `started_by = backfill`, due now, with no expiry (a person asked for the date, so a named
+    schedule's expiry does not apply; `give_up_after` does), never joined, in a new chain marked with the backfill's id. When no date is left, the
     backfill becomes `done`. An error makes it `failed`.
 21. A backfill must start only for a dated job that is not `latest_date_only`; a job that takes
     an input needs an `input` or a schedule to take it from.
@@ -734,8 +735,9 @@ Modules: `scheduler/watch.rs`, `store/history.rs`, `api/read/mod.rs`, `api/read/
 3. A running function that has run longer than its job's slow threshold must raise `RunSlow`,
    with how long it has run and the expected duration, once per run.
 4. A job with `expect_success_every = d` is *overdue* when more than `d` has passed since its
-   latest success, or, when it has never succeeded, since its first run, finished or not. A job
-   that has never run is never overdue. A dry run is not a success here. A run marked as
+   latest success, or, when it has never succeeded, since the earlier of its first run, finished
+   or not, and the first registration of any of its schedules (`schedule_state.registered_at`).
+   A job that has never run and has no registered schedule is never overdue. A dry run is not a success here. A run marked as
    succeeded is a success from when it was marked. A run that has not started yet counts from when
    it may first start.
 5. An overdue job must raise `JobOverdue`, with its latest success if any, once per lapse, however

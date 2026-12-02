@@ -38,7 +38,7 @@ mod units;
 mod worker;
 
 pub use client::{InAppClient, InAppStart};
-pub use definition::{Definition, Migrations, Settings};
+pub use definition::{CallbackResult, Definition, Migrations, Settings};
 pub use error::{DatabaseError, Error};
 pub use events::{Event, EventDelivery};
 pub use job::{

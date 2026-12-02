@@ -208,6 +208,27 @@ async fn overdue_counts_from_the_first_run_when_nothing_succeeded() {
     assert_eq!(told[0]["last_success"], Value::Null);
 }
 
+/// 16.4: a scheduled job that has never run counts from its schedule's first registration, so a
+/// schedule that never fires is told.
+#[tokio::test]
+async fn a_scheduled_job_that_never_ran_is_overdue_from_its_schedules_registration() {
+    let database = Database::fresh().await;
+    let job = "expected_but_never_fires";
+    watch(&database.pool).await;
+    assert!(events(&database.pool, "job_overdue", job).await.is_empty(), "its schedule is not registered yet");
+
+    downbeat::measure::register_schedules(&database.pool, downbeat_e2e::definition(), "test").await.unwrap();
+    watch(&database.pool).await;
+    assert!(events(&database.pool, "job_overdue", job).await.is_empty(), "its schedule was registered just now");
+
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    downbeat::measure::register_schedules(&database.pool, downbeat_e2e::definition(), "test").await.unwrap();
+    watch(&database.pool).await;
+    let told = events(&database.pool, "job_overdue", job).await;
+    assert_eq!(told.len(), 1, "registering again does not restart the wait: {told:?}");
+    assert_eq!(told[0]["last_success"], Value::Null);
+}
+
 /// 16.4 and 16.5: overdue since the latest success, once per lapse, and again after a new lapse.
 #[tokio::test]
 async fn overdue_is_told_once_per_lapse() {

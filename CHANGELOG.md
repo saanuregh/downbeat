@@ -124,6 +124,9 @@ major version ([decision 72](docs/decisions.md#72-the-public-api-can-grow-after-
   tail stored. A test run records the program (`run.programs()`) and returns the output given with
   `Run::with_program_output`
   ([decision 109](docs/decisions.md#109-a-job-runs-a-program-as-one-step)).
+- `run.now()` and `run.today()` (its date in the definition's zone) give a job the time a test
+  can set with `Run::for_test().at(instant)`, and `.in_zone(zone)` sets a test run's zone
+  ([decision 110](docs/decisions.md#110-callbacks-that-cannot-fail-a-runs-clock-backfill-expiry-and-never-run-jobs)).
 - Each job's input published as a JSON Schema.
 - An input field that is an enum of unit variants, including one from another crate, lists its
   values on its shape and in the schema, read from its serde code
@@ -164,7 +167,11 @@ major version ([decision 72](docs/decisions.md#72-the-public-api-can-grow-after-
 - Backfills over a date range of any dated job, scheduled or only linked, one date at a time,
   passing over the dates its `.dates` rule turns off, with the job's other input given once.
   `check` and the schedule snapshot show each dated job's dates. This replaces the
-  `.backfillable()` schedule mark of decision 105.
+  `.backfillable()` schedule mark of decision 105. A backfill's runs have no expiry, even when it
+  names a schedule ([decision 110](docs/decisions.md#110-callbacks-that-cannot-fail-a-runs-clock-backfill-expiry-and-never-run-jobs)).
+- `daily_at` takes any list of times, such as a computed `Vec<String>`.
+- `check` warns about a schedule that has both weekday or day-of-month filters and a day rule,
+  because the filters remove days the rule calls normal ([decision 110](docs/decisions.md#110-callbacks-that-cannot-fail-a-runs-clock-backfill-expiry-and-never-run-jobs)).
 - `check` refuses an `every` interval over one day, which would fire once a day; a weekly or
   monthly job is `daily_at` with `.on_weekdays` or `.on_days_of_month`
   ([decision 93](docs/decisions.md#93-every-is-at-most-one-day)).
@@ -212,6 +219,8 @@ major version ([decision 72](docs/decisions.md#72-the-public-api-can-grow-after-
   and `Event::summary()` gives one sentence for the page; `Event::JobRecovered` says an overdue
   job succeeded again
   ([decision 108](docs/decisions.md#108-events-say-when-they-need-attention-and-failing-schedules-show)).
+  The callback may return `()` when it cannot fail. A job that has never run is overdue counting
+  from its schedules' first registration ([decision 110](docs/decisions.md#110-callbacks-that-cannot-fail-a-runs-clock-backfill-expiry-and-never-run-jobs)).
 - History pruning by chain, batch after batch within a budget, on a clock of its own beside the
   sweeps; a run a sweep cannot handle is logged and passed over, and each sweep walks its runs
   batch after batch in `run_id` order, so runs that keep failing never hide the rest.

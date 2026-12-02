@@ -173,6 +173,10 @@ fn definition() -> Definition {
     definition.provide(|| async { Ok::<_, std::convert::Infallible>(Exchange { files: vec!["a".into()] }) });
     definition.pipeline("end_of_day", end_of_day);
     definition.pipeline("pre_market", pre_market);
+    // A callback that cannot fail returns nothing; one that can returns a `Result`.
+    definition.on_event(|delivery: downbeat::EventDelivery| async move {
+        let _ = delivery.event;
+    });
     definition
 }
 

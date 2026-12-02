@@ -140,7 +140,7 @@ tracked in `downbeat.migration`. All times are compared with the database's `now
 | `run` | Unfinished runs (`queued`, `running`) with their lease, fence, counters, keys, progress, checkpoint, call log. | Every start, the worker, the reaper | Claim, reaper, sweeps, API, backfill |
 | `run_history` | Finished runs with status, reasons, output, error chain, stderr tail, callback state, and who marked a run as succeeded and when. | The ending routine, mark as succeeded | Needs, `if_changed`, children's input, API, callbacks, pruning |
 | `joined_request` | Scheduled requests that joined a queued run: schedule, due time, the run joined, when. Kept two days. | Firing | Calendar, pruning |
-| `schedule_state` | Per schedule: watermark, next due time, last registration, times digest. | Scheduler registration and firing, override changes | Firing, job and schedule views |
+| `schedule_state` | Per schedule: watermark, next due time, first and last registration, times digest. | Scheduler registration and firing, override changes | Firing, job and schedule views |
 | `schedule_override` | Dated overrides. Unique per schedule and date. | API | Firing, calendar, previews |
 | `pause` | Active pauses of schedules, jobs and queues, and of everything (`kind = 'all'`). | API | Claim, firing, views, overdue check |
 | `worker` | One row per worker or scheduler process: role, queues, jobs in its build, build, last seen. | Worker and scheduler heartbeats | `job_not_registered` sweep, queue views, `no_free_worker` reasons, `health` |

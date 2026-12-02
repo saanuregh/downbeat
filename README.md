@@ -60,7 +60,6 @@ fn market_hours(pipeline: &mut Pipeline) {
     pipeline.job(fetch_prices).schedule(
         every(30.minutes())
             .between("09:15", "15:30")
-            .on_weekdays([Weekday::Mon, Weekday::Tue, Weekday::Wed, Weekday::Thu, Weekday::Fri])
             .by_calendar(trading_days)
             .input(|occurrence| TradingDay { date: occurrence.date() }),
     );

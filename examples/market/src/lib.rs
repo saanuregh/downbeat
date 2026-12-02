@@ -10,6 +10,8 @@ mod exchange;
 
 use std::sync::atomic::AtomicU32;
 
+use chrono::Datelike;
+
 use downbeat::prelude::*;
 use exchange::now_rfc3339;
 pub use exchange::{Candles, Exchange, Holidays, Prices, TradingDay};
@@ -63,14 +65,19 @@ async fn housekeeping(run: Run) -> JobResult<()> {
 }
 
 pub fn trading_days(date: NaiveDate, holidays: &Holidays) -> Day {
-    if holidays.0.contains(&date) { Day::Off("exchange holiday".into()) } else { Day::Normal }
+    if matches!(date.weekday(), Weekday::Sat | Weekday::Sun) {
+        Day::Off("weekend".into())
+    } else if holidays.0.contains(&date) {
+        Day::Off("exchange holiday".into())
+    } else {
+        Day::Normal
+    }
 }
 
 fn market_hours(pipeline: &mut Pipeline) {
     pipeline.job(fetch_prices).schedule(
         every(30.minutes())
             .between("09:15", "15:30")
-            .on_weekdays([Weekday::Mon, Weekday::Tue, Weekday::Wed, Weekday::Thu, Weekday::Fri])
             .by_calendar(trading_days)
             .input(|occurrence| TradingDay { date: occurrence.date() }),
     );
@@ -107,7 +114,6 @@ pub fn definition() -> Definition {
         {
             eprintln!("[alert] {} failed: {}", run.job, run.reason);
         }
-        Ok::<_, std::convert::Infallible>(())
     });
     definition.log_link("https://logs.example.com/search?run={run_id}");
     definition

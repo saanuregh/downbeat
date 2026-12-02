@@ -322,7 +322,14 @@ pub async fn expected_often(_run: Run) -> JobResult<()> {
     Ok(())
 }
 
+/// Expected to succeed every two seconds, with a schedule that never fires.
+#[job(expect_success_every = 2.seconds())]
+pub async fn expected_but_never_fires(_run: Run) -> JobResult<()> {
+    Ok(())
+}
+
 pub(crate) fn runtime_rules_jobs(pipeline: &mut Pipeline) {
+    pipeline.job(expected_but_never_fires).schedule(daily_at(["03:00"]).on_weekdays([]));
     // Never fires; run now builds its input, which has a field the decoder does not read back.
     pipeline.job(takes_lopsided).schedule(
         daily_at(["03:00"])

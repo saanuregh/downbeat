@@ -47,7 +47,7 @@ async fn slow_runs(pool: &PgPool) -> sqlx::Result<()> {
 async fn overdue_jobs(pool: &PgPool, registry: &Registry) -> sqlx::Result<()> {
     for (name, job) in &registry.jobs {
         let Some(every) = job.spec.policy.expect_success_every else { continue };
-        let Some(wait) = history::wait_for_success(pool, name, every).await? else { continue };
+        let Some(wait) = history::wait_for_success(pool, name, &job.schedules, every).await? else { continue };
         if wait.overdue {
             report_overdue(pool, name, job.spec.policy.queue, wait).await?;
         } else if let Some(last_success) = wait.last_success {

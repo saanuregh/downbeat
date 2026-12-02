@@ -134,7 +134,8 @@ pub(crate) async fn expected_durations(
 /// How long a job has gone without a success, for `expect_success_every`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, sqlx::FromRow)]
 pub(crate) struct Wait {
-    /// When the wait began: the latest success, or, if there is none, the first run.
+    /// When the wait began: the latest success, or, if there is none, the first run or the first
+    /// registration of one of the job's schedules, whichever came first.
     pub(crate) since: DateTime<Utc>,
     pub(crate) last_success: Option<DateTime<Utc>>,
     /// Whether the wait is longer than the job allows, by the database's clock.
@@ -142,13 +143,18 @@ pub(crate) struct Wait {
 }
 
 /// The one rule `expect_success_every` is measured by, for the API and for `on_event` alike.
-/// `None` for a job that has never run.
+/// `None` for a job that has never run and has no registered schedule among `schedules`.
 ///
 /// A dry run does no work, so it is not a success here. A run a person marked as succeeded counts
 /// from when it was marked. A run still waiting to start counts from when it may first start, so a
 /// run started with `not_before` is not overdue before it was due, and one still queued or running
 /// counts at all, so a job whose runs never finish is overdue too.
-pub(crate) async fn wait_for_success(pool: &PgPool, job: &str, every: Duration) -> sqlx::Result<Option<Wait>> {
+pub(crate) async fn wait_for_success(
+    pool: &PgPool,
+    job: &str,
+    schedules: &[String],
+    every: Duration,
+) -> sqlx::Result<Option<Wait>> {
     sqlx::query_as(
         "WITH success AS (
               SELECT max(GREATEST(finished_at, marked_at)) AS at FROM downbeat.run_history
@@ -159,12 +165,15 @@ pub(crate) async fn wait_for_success(pool: &PgPool, job: &str, every: Duration) 
                          SELECT created_at AS began FROM downbeat.run_history WHERE job_name = $1
                          UNION ALL
                          SELECT CASE WHEN starts = 0 THEN run_at ELSE created_at END FROM downbeat.run WHERE job_name = $1
+                         UNION ALL
+                         SELECT registered_at FROM downbeat.schedule_state WHERE schedule = ANY($3)
                        ) runs)) AS since)
          SELECT since, (SELECT at FROM success) AS last_success, since < now() - $2 AS overdue
            FROM waiting WHERE since IS NOT NULL",
     )
     .bind(job)
     .bind(interval(every))
+    .bind(schedules)
     .fetch_optional(pool)
     .await
 }

@@ -304,6 +304,12 @@ pub async fn noop(_run: Run, input: Number) -> JobResult<()> {
     Ok(())
 }
 
+/// Returns the run's date, as `run.today()` reads it in the definition's zone.
+#[job]
+pub async fn tells_today(run: Run) -> JobResult<NaiveDate> {
+    Ok(run.today())
+}
+
 /// Its child process's id, to see whether runs share a child.
 #[job]
 pub async fn child_pid(_run: Run, input: Number) -> JobResult<u32> {
@@ -483,6 +489,7 @@ fn basics(pipeline: &mut Pipeline) {
     pipeline.job(starts_later);
     pipeline.job(starts_then_fails);
     pipeline.job(noop);
+    pipeline.job(tells_today);
     pipeline.job(child_pid);
     pipeline.job(child_and_parent);
     pipeline.job(leaves_a_task);

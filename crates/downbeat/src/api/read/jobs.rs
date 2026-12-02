@@ -152,7 +152,9 @@ async fn job_views(state: &State, jobs: &[&RegisteredJob]) -> Result<Vec<JobView
     for job in jobs {
         let name = job.spec.name;
         let overdue = match job.spec.policy.expect_success_every {
-            Some(every) => history::wait_for_success(&state.pool, name, every).await?.is_some_and(|wait| wait.overdue),
+            Some(every) => history::wait_for_success(&state.pool, name, &job.schedules, every)
+                .await?
+                .is_some_and(|wait| wait.overdue),
             None => false,
         };
         views.push(with_defaults!(JobView {

@@ -1288,7 +1288,8 @@ day off. The prototypes of Axon's and platform's jobs showed all of it.
   start names one or takes the latest valid date up to today, looking back 31 days.
 - **Backfills** work on any dated job that is not `latest_date_only`, over its valid dates, one
   date at a time, in order, stopping at the first failure unless `continue_on_failure`. The job's
-  other input is given once (`input`), or taken from a named schedule as before.
+  other input is given once (`input`), or taken from a named schedule as before. A named
+  schedule gives no expiry: decision 110 removed it.
   `.backfillable()` and `ScheduleView.backfillable` are removed; this supersedes decision 105.
 - **`latest_date_only` means "no newer date has run":** a run is skipped when the job has
   succeeded for a newer date. Comparing with today's default date instead skipped the job's own
@@ -1401,3 +1402,41 @@ helpers a program starts.
 - Rejected: the program leading its own group with the child telling the worker its group id,
   which needs a new message and a second group for the worker to measure and kill; scanning a
   command's syntax in the macro for `.pass_env`, which misses programs built in helper functions.
+
+## 110. Callbacks that cannot fail, a run's clock, backfill expiry and never-run jobs
+
+A design review found products writing `Ok::<_, Infallible>(…)` in callbacks that cannot fail,
+jobs reading `Utc::now()` (one took the UTC date by mistake) with no clock a test controls, a
+backfill run of an `every` schedule expiring one interval after it was created, and a job whose
+schedule never fires never reported overdue.
+
+- **Only `on_event` takes `CallbackResult`**, implemented for `()` and for
+  `Result<(), E: Display>`: its success type is always `()`, so either return type is
+  unambiguous, and callers that return a `Result` compile unchanged. `provide` still needs a
+  builder that returns a `Result`. A trait implemented for both `T` and `Result<T, E>` makes
+  every `Result`-returning builder fail inference (E0283: `T` could be the `Result` itself or
+  its `Ok` type), which would break every existing product.
+- **`run.now()` and `run.today()`.** `now()` is the real clock, or the instant a test gave with
+  `Run::for_test().at(instant)`; `today()` is that instant's date in the definition's zone. The
+  child reads the zone from the definition it already builds, so the protocol between worker and
+  child is unchanged. A test run's zone is UTC unless `.in_zone("Area/City")` sets it, because
+  `Run::for_test()` has no definition. `.at` sets only the clock and `.due` only the due time,
+  so a test can make a run late, and the order of the calls does not matter.
+- **Backfill runs have no expiry.** A person asked for each date, and a busy queue would
+  otherwise fail the backfill; `give_up_after` still applies. A run that expires anyway still
+  stops the backfill (rule 8.19).
+- **A never-run job counts from its schedules' first registration.** `schedule_state` gains
+  `registered_at`, set when the row is created and never updated: no other column carries it,
+  because the watermark only moves forward and restarts after a times change. With several
+  schedules the earliest counts, and the earliest of that and its first run when it has runs. A
+  job with no registered schedule and no run is still never overdue, since nothing says when it
+  should have started.
+- **`check` warns about a schedule with weekday or day-of-month filters and a day rule.** The
+  filters apply after the rule, so they remove days it calls normal, such as a special Saturday
+  session; the guide's first example and the market example now let the rule choose the days.
+- **`daily_at` takes any list of times** (`IntoIterator<Item: AsRef<str>>`). An empty array
+  literal now needs its element type, `daily_at(Vec::<&str>::new())`; `check` refuses an empty
+  list anyway.
+- Rejected: copying the zone into `RunInfo` (the child has it already); keeping backfill expiry
+  with a longer default (any limit can fail a long backfill on a busy queue); a separate
+  `provide_value` (a second way to write a builder for a few `Ok::<_, Infallible>` lines).

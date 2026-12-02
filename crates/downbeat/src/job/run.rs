@@ -7,6 +7,7 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 
 use chrono::{DateTime, NaiveDate, Utc};
+use chrono_tz::Tz;
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
@@ -26,6 +27,10 @@ pub struct Run {
     /// The date a dated job's run is for; `None` for an undated job.
     pub(crate) for_date: Option<NaiveDate>,
     pub(crate) dry_run: bool,
+    /// The definition's zone, which [`Run::today`] reads the date in.
+    pub(crate) zone: Tz,
+    /// A test's fixed time; `None` reads the real clock.
+    pub(crate) clock: Option<DateTime<Utc>>,
     pub(crate) cancelled: CancellationToken,
     pub(crate) last_checkpoint: Option<Value>,
     pub(crate) link: Arc<dyn RunLink>,
@@ -39,6 +44,8 @@ impl fmt::Debug for Run {
             .field("due_at", &self.due_at)
             .field("for_date", &self.for_date)
             .field("dry_run", &self.dry_run)
+            .field("zone", &self.zone)
+            .field("clock", &self.clock)
             .finish_non_exhaustive()
     }
 }
@@ -175,6 +182,18 @@ impl Run {
         self.due_at
     }
 
+    /// The current time: the real clock, or in a test the time given to [`Run::at`]. Read it here
+    /// rather than from `Utc::now()`, so a test can choose it.
+    pub fn now(&self) -> DateTime<Utc> {
+        self.clock.unwrap_or_else(Utc::now)
+    }
+
+    /// The date of [`Run::now`] in the definition's zone (in a test, the zone given to
+    /// [`Run::in_zone`], or UTC).
+    pub fn today(&self) -> NaiveDate {
+        self.now().with_timezone(&self.zone).date_naive()
+    }
+
     /// Which attempt this is, counting failed calls: 1 for the first.
     pub fn attempt(&self) -> u32 {
         self.attempt
@@ -194,6 +213,8 @@ impl Run {
             due_at: Utc::now(),
             for_date: None,
             dry_run: false,
+            zone: Tz::UTC,
+            clock: None,
             cancelled: CancellationToken::new(),
             last_checkpoint: None,
             link: Arc::new(TestLink::default()),
@@ -202,8 +223,8 @@ impl Run {
 
     /// A run for `run-once`, for this date: like [`Run::for_test`], but `run.start` fails, because
     /// `run-once` has no database to start another job in.
-    pub(crate) fn for_run_once(for_date: Option<NaiveDate>) -> Self {
-        Run { link: Arc::new(RunOnceLink), for_date, ..Run::for_test() }
+    pub(crate) fn for_run_once(for_date: Option<NaiveDate>, zone: Tz) -> Self {
+        Run { link: Arc::new(RunOnceLink), for_date, zone, ..Run::for_test() }
     }
 
     /// The same as [`Run::for_test`], continuing from a checkpoint.
@@ -213,10 +234,31 @@ impl Run {
         self
     }
 
-    /// The same as [`Run::for_test`], due at this instant: a test's clock.
+    /// The same as [`Run::for_test`], due at this instant. It does not set [`Run::now`]; see
+    /// [`Run::at`].
     #[must_use]
     pub fn due(mut self, at: DateTime<Utc>) -> Self {
         self.due_at = at;
+        self
+    }
+
+    /// The same as [`Run::for_test`], with its clock stopped at this instant: [`Run::now`] returns
+    /// it and [`Run::today`] its date. It does not set [`Run::due_at`]; see [`Run::due`].
+    #[must_use]
+    pub fn at(mut self, now: DateTime<Utc>) -> Self {
+        self.clock = Some(now);
+        self
+    }
+
+    /// The same as [`Run::for_test`], with [`Run::today`] read in this zone, such as
+    /// `"Asia/Kolkata"`, as the definition's zone would be.
+    ///
+    /// # Panics
+    ///
+    /// When the zone is not an IANA name.
+    #[must_use]
+    pub fn in_zone(mut self, zone: &str) -> Self {
+        self.zone = zone.parse().unwrap_or_else(|_| panic!("'{zone}' is not a time zone; use an IANA name"));
         self
     }
 

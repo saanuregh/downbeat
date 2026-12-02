@@ -174,7 +174,7 @@ fn a_second_schedule_without_a_name_is_reported() {
 }
 
 fn empty_daily_at(pipeline: &mut Pipeline) {
-    pipeline.job(plain).schedule(daily_at([]));
+    pipeline.job(plain).schedule(daily_at(Vec::<&str>::new()));
 }
 
 #[test]

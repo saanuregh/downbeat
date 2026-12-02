@@ -134,3 +134,21 @@ async fn a_test_reads_a_jobs_starts_through_its_input_type() {
     assert_eq!(run.started(ping).len(), 1);
     assert_eq!(run.started_jobs().len(), 3, "started_jobs keeps every start, in order");
 }
+
+#[test]
+fn a_test_run_reads_the_time_and_date_it_is_given() {
+    // 20:00 UTC on Monday is 01:30 on Tuesday in Kolkata.
+    let instant = Utc.with_ymd_and_hms(2026, 11, 23, 20, 0, 0).unwrap();
+    let due = Utc.with_ymd_and_hms(2026, 11, 23, 3, 45, 0).unwrap();
+    let run = Run::for_test().due(due).at(instant).in_zone("Asia/Kolkata");
+    assert_eq!((run.now(), run.today()), (instant, NaiveDate::from_ymd_opt(2026, 11, 24).unwrap()));
+    assert_eq!(run.due_at(), due, "the clock does not move the due time");
+    assert_eq!(Run::for_test().at(instant).today(), monday(), "a test run's zone is UTC unless given");
+}
+
+#[test]
+fn a_test_run_without_a_time_reads_the_real_clock() {
+    let before = Utc::now();
+    let now = Run::for_test().now();
+    assert!(before <= now && now <= Utc::now());
+}

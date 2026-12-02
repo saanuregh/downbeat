@@ -75,6 +75,25 @@ fn warnings(registry: &Registry) -> Vec<String> {
             ))
         })
     });
+    // Weekday and day-of-month filters apply after the day rule, so they remove days the rule
+    // calls normal, such as a special Saturday session.
+    let filtered = registry.jobs.values().flat_map(|job| {
+        job.schedules.iter().filter_map(|name| {
+            let schedule = registry.schedules.get(name)?;
+            schedule.calendar.as_ref()?;
+            let filter = if schedule.weekdays.is_some() {
+                "weekdays"
+            } else if schedule.month_days.is_some() {
+                "days of the month"
+            } else {
+                return None;
+            };
+            Some(format!(
+                "{}: its schedule {name} has {filter} and a day rule; the filter still removes days the rule calls normal, so let the rule choose the days",
+                job.spec.name
+            ))
+        })
+    });
     // Every `only_if` is tested before any need (spec 6.3), whatever order the definition writes.
     let order = registry.jobs.values().filter(|job| job.needs_before_only_if).map(|job| {
         format!(
@@ -82,7 +101,12 @@ fn warnings(registry: &Registry) -> Vec<String> {
             job.spec.name
         )
     });
-    turns.chain(dates).chain(registry.jobs.values().filter_map(passes_no_environment)).chain(order).collect()
+    turns
+        .chain(dates)
+        .chain(filtered)
+        .chain(registry.jobs.values().filter_map(passes_no_environment))
+        .chain(order)
+        .collect()
 }
 
 /// A command whose program names no `pass_env` and no `env` starts with an empty environment, so a
@@ -133,7 +157,9 @@ pub(crate) async fn run_once(
         .await
         .map_err(|error| crate::Error::Dates { job: job.to_owned(), error })?;
     let result = match &found.spec.body {
-        Body::Function(body) => body(Run::for_run_once(date), input, Arc::clone(&registry.dependencies)).await,
+        Body::Function(body) => {
+            body(Run::for_run_once(date, registry.zone), input, Arc::clone(&registry.dependencies)).await
+        }
         Body::Command { program, output } => {
             let spec = program(input.clone(), date).map_err(crate::Error::Input)?;
             println!("starting {} {:?}", spec.program, spec.args);
@@ -141,7 +167,7 @@ pub(crate) async fn run_once(
             match crate::programs::refused_argument(&spec) {
                 Some(refused) => Err(JobError(Stop::BadInput(refused))),
                 None => crate::programs::run_step(
-                    &Run::for_run_once(date),
+                    &Run::for_run_once(date, registry.zone),
                     spec,
                     input.to_string(),
                     registry.settings.kill_grace,

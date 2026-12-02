@@ -7,7 +7,6 @@ use serde_json::Value;
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use super::plan;
 use crate::job::KeyedInput;
 use crate::registry::Registry;
 use crate::schedule::{CompiledSchedule, DayPlan, Occurrence};
@@ -18,7 +17,7 @@ use crate::store::runs::{self, Created, NewRun, Place};
 pub(crate) struct BackfillRow {
     pub(crate) backfill_id: i64,
     pub(crate) job_name: String,
-    /// The schedule each date's input (unless `input` is given) and expiry come from.
+    /// The schedule each date's input comes from, unless `input` is given.
     pub(crate) schedule: Option<String>,
     /// The job's input for every date.
     pub(crate) input: Option<Value>,
@@ -128,13 +127,12 @@ async fn start_next_date(
             };
             let KeyedInput { input, hash: input_hash, turn_value } = job.spec.input_ops.keyed(name, input, false)?;
             let policy = &job.spec.policy;
-            let now = crate::store::database_now(&mut *connection).await.map_err(|error| error.to_string())?;
+            // A person asked for this date, so no occurrence expiry applies; `give_up_after` does.
             let run = NewRun {
                 turn_key: Some(turn_key(name, policy, Some(date), &input_hash, turn_value.as_deref())),
                 input: Some(input),
                 input_hash: Some(input_hash),
                 for_date: Some(date),
-                expires_at: schedule.and_then(|schedule| plan::expires_at(schedule, now)),
                 schedule: backfill.schedule.clone(),
                 actor: Some(backfill.created_by.clone()),
                 ..NewRun::new(

@@ -1,12 +1,14 @@
 //! The test product with its definition in a zone whose date is not UTC's while the test runs, so
 //! the rules that read a zone are seen apart from UTC: the report's days, the calendar's default
-//! date and Run now's date.
+//! date, Run now's date and a run's `today()`.
 
 use crate::support;
 
 use chrono::{NaiveDate, Timelike, Utc};
+use downbeat::InAppClient;
 use downbeat_client::types::{CalendarDay, Report};
-use support::{App, Database, Signer};
+use downbeat_e2e::{definition, tells_today};
+use support::{App, Database, SOON, Signer, finished};
 
 /// A zone whose date differs from UTC's for at least the next hour: UTC+14 from 10:00 UTC,
 /// otherwise UTC-11. A zone that shares UTC's date for part of the day would let a mix-up of
@@ -107,6 +109,25 @@ async fn run_now_takes_the_date_in_the_schedules_zone() {
             .await
             .unwrap();
         assert_eq!(for_date, Some(today));
+        return;
+    }
+    panic!("the local date changed during both tries");
+}
+
+#[tokio::test]
+async fn a_run_reads_today_in_the_definitions_zone() {
+    let zone = zone_off_utcs_date();
+    let database = Database::fresh().await;
+    let _app = App::with_env(&database, &["worker", "--queues", "default=1"], "test", &[("E2E_ZONE", zone)]);
+    let client = InAppClient::connect(definition, &database.url).await.unwrap();
+    for _ in 0..2 {
+        let today = local_today(&database, zone).await;
+        let run = client.start(tells_today, ()).await.unwrap();
+        let done = finished(&database.pool, run.run_id(), SOON).await;
+        if local_today(&database, zone).await != today {
+            continue;
+        }
+        assert_eq!(done.output, Some(serde_json::json!(today)));
         return;
     }
     panic!("the local date changed during both tries");

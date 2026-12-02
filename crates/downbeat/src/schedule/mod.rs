@@ -16,9 +16,10 @@ use crate::job::JobData;
 
 pub(crate) use times::{CompiledSchedule, DayPlan, Times};
 
-/// Fire every day at these wall-clock times, such as `daily_at(["07:33", "08:01"])`.
-pub fn daily_at<const N: usize>(times: [&str; N]) -> Schedule<()> {
-    Schedule::new(ScheduleForm::DailyAt(times.iter().map(|time| (*time).to_owned()).collect()))
+/// Fire every day at these wall-clock times, such as `daily_at(["07:33", "08:01"])`. Any list of
+/// strings works, so computed times need no conversion.
+pub fn daily_at<T: AsRef<str>>(times: impl IntoIterator<Item = T>) -> Schedule<()> {
+    Schedule::new(ScheduleForm::DailyAt(times.into_iter().map(|time| time.as_ref().to_owned()).collect()))
 }
 
 /// Fire every interval, counted from local midnight, or from the start of a window when it has
