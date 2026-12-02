@@ -10,17 +10,13 @@ pipeline. Everything about *when* is in that value. Everything about *how the jo
 job.
 
 ```rust
-pipeline.job(fetch_prices).schedule(
-    every(30.minutes())
-        .between("09:15", "15:30")
-        .by_calendar(trading_days)
-        .input(|occurrence| TradingDay { date: occurrence.date() }),
-);
+pipeline.job(fetch_prices).dates(trading_days).schedule(every(30.minutes()).between("09:15", "15:30"));
 pipeline.job(housekeeping).schedule(daily_at(["02:00"]));
 ```
 
-`trading_days` is a [day rule](#a-day-rule-in-code) that knows weekends and holidays, so it alone
-says which days trade.
+`fetch_prices` is a [dated job](02-jobs.md#dated-jobs), and `trading_days` is a
+[day rule](#a-day-rule-in-code) that knows weekends and holidays. `.dates(trading_days)` alone says
+which days trade: the job's schedules fire only on its dates.
 
 | Start with | Fires |
 | --- | --- |
@@ -49,8 +45,9 @@ A job can have several schedules, each with its own name:
 ```rust
 pipeline
     .job(fetch_prices)
-    .schedule(every(30.minutes()).between("09:15", "15:30").input(|o| TradingDay { date: o.date() }))
-    .schedule(daily_at(["18:00"]).named("evening_check").input(|o| TradingDay { date: o.date() }));
+    .dates(trading_days)
+    .schedule(every(30.minutes()).between("09:15", "15:30"))
+    .schedule(daily_at(["18:00"]).named("evening_check"));
 ```
 
 Each schedule has its own name, so it can be paused, overridden or run now on its own.

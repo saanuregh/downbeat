@@ -87,7 +87,7 @@ Every request to `/v1/…` carries `Authorization: Bearer <token>`. The token is
 - `typ` must be exactly `downbeat-request+jwt`.
 - `kid` is the first 12 characters of the base64url public key. It must be present.
 
-**Payload**, for `POST /v1/jobs/daily_report/runs` with body `{"input":{"date":"2026-11-20"}}`:
+**Payload**, for `POST /v1/jobs/daily_report/runs` with body `{"for_date":"2026-11-20"}`:
 
 ```json
 {
@@ -154,7 +154,8 @@ let scheduler = downbeat_client::Client::builder("https://scheduler.internal:740
     .await?;
 
 let started = scheduler
-    .start("daily_report", &serde_json::json!({ "date": "2026-11-20" }))
+    .start("daily_report", &())
+    .on_date(NaiveDate::from_ymd_opt(2026, 11, 20).unwrap())
     .priority(10)
     .idempotency_key("report-2026-11-20")
     .send()
@@ -266,7 +267,8 @@ tables, with typed handles and no key:
 ```rust
 let jobs = downbeat::InAppClient::connect(definition, &database_url).await?;
 let started = jobs
-    .start(daily_report, TradingDay { date })
+    .start(daily_report, ())
+    .on_date(date)
     .actor("admin-ui:asha")
     .idempotency_key(format!("report-{date}"))
     .await?;

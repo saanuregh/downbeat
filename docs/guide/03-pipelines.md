@@ -5,7 +5,7 @@ what starts it and on what conditions. It reads from top to bottom as the flow.
 
 ```rust
 fn market_hours(pipeline: &mut Pipeline) {
-    pipeline.job(fetch_prices).schedule(every(30.minutes()).input(|o| TradingDay { date: o.date() }));
+    pipeline.job(fetch_prices).dates(trading_days).schedule(every(30.minutes()));
     pipeline.job(build_candles).after(fetch_prices).if_changed();
     pipeline.job(export_csv).after(build_candles);
 }
@@ -68,7 +68,7 @@ When the child wants a different shape, the link adapts the parent's output with
 is converted silently.
 
 ```rust
-pipeline.job(send_summary).after(build_candles.map(|c: Candles| Summary { day: c.day }));
+pipeline.job(send_summary).after(build_candles.map(|c: Candles| Summary { date: c.date }));
 pipeline.job(refresh_cache).after(build_candles.map(|_| ()));   // a child with no input
 ```
 
@@ -85,7 +85,7 @@ async fn day_report(run: Run, (prices, candles): (Prices, Candles)) -> JobResult
 }
 
 pipeline.job(day_report).after((fetch_prices, build_candles));
-pipeline.job(day_digest).after((fetch_prices, build_candles).map(|(p, _)| p.day));
+pipeline.job(day_digest).after((fetch_prices, build_candles).map(|(p, _)| p.date));
 ```
 
 `.after_any` takes one parent.
@@ -102,7 +102,7 @@ to its parent's chain, and so does a step a person retries.
 - A link may cross into another pipeline. The child belongs to its own pipeline and to its
   parent's chain.
 - When several jobs should start together, give them a common first job. When it does no real
-  work, it is one line: `async fn start_of_day(run: Run, day: TradingDay) -> JobResult<TradingDay> { Ok(day) }`.
+  work, it is one line: `async fn start_of_day(run: Run, date: ForDate) -> JobResult<()> { Ok(()) }`.
 - A child is created at most once per chain.
 - The history of a chain is kept and pruned as a whole, by the first job's `keep_runs_for` and
   `keep_runs_at_most`.
@@ -163,8 +163,11 @@ nothing.
 ```rust
 pipeline
     .job(daily_report)
-    .schedule(daily_at(["16:00"]).input(|occurrence| TradingDay { date: occurrence.date() }))
-    .needs(fetch_prices.done_for(|day: &TradingDay| *day).or_wait());
+    .dates(trading_days)
+    .schedule(daily_at(["16:00"]))
+    .needs(fetch_prices.done_on_same_date().or_wait());
+
+pipeline.job(send_statement).needs(sync_account.done_for(|statement: &Statement| statement.account));
 
 pipeline.job(sync_accounts).needs(refresh_token.done_within(18.hours()));
 ```

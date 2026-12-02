@@ -6,7 +6,7 @@ use std::sync::atomic::AtomicU32;
 use chrono::{NaiveDate, NaiveTime, TimeZone, Utc};
 use downbeat::testing::{Firing, Schedules};
 use downbeat::{Outcome, Run};
-use market::{Exchange, TradingDay, definition, fetch_prices};
+use market::{Exchange, definition, fetch_prices};
 
 fn date(year: i32, month: u32, day: u32) -> NaiveDate {
     NaiveDate::from_ymd_opt(year, month, day).unwrap()
@@ -21,8 +21,7 @@ async fn prices_are_fetched_every_half_hour_of_a_trading_day() {
     assert_eq!(times.last(), Some(&NaiveTime::from_hms_opt(15, 15, 0).unwrap()));
     assert_eq!(times.len(), 13);
 
-    let input = schedules.input_for("fetch_prices", &monday[0]).unwrap();
-    assert_eq!(input, serde_json::json!({ "date": "2026-11-23" }));
+    assert_eq!(schedules.date_for("fetch_prices", &monday[0]).await.unwrap(), Some(date(2026, 11, 23)));
 }
 
 #[tokio::test]
@@ -65,14 +64,14 @@ async fn a_scheduler_down_for_an_hour_finds_two_missed_fetches() {
 #[tokio::test]
 async fn fetching_skips_until_the_exchange_has_published() {
     let exchange = Exchange { asked: AtomicU32::new(0) };
-    let day = TradingDay { date: date(2026, 11, 23) };
-    let run = Run::for_test().due(Utc.with_ymd_and_hms(2026, 11, 23, 3, 45, 0).unwrap());
-    let first = fetch_prices.test(run.clone(), day, &exchange).await;
+    let monday = date(2026, 11, 23);
+    let run = Run::for_test().due(Utc.with_ymd_and_hms(2026, 11, 23, 3, 45, 0).unwrap()).on_date(monday);
+    let first = fetch_prices.test(run.clone(), &exchange).await;
     assert_eq!(first, Outcome::Skipped("the exchange has published nothing yet".into()));
     assert_eq!(run.reported(), ["progress: asking the exchange"]);
 
-    let _ = fetch_prices.test(Run::for_test(), day, &exchange).await;
-    let third = fetch_prices.test(Run::for_test().on_attempt(2), day, &exchange).await;
+    let _ = fetch_prices.test(Run::for_test().on_date(monday), &exchange).await;
+    let third = fetch_prices.test(Run::for_test().on_attempt(2).on_date(monday), &exchange).await;
     let Outcome::Succeeded(prices) = third else { panic!("the third fetch succeeds: {third:?}") };
     assert_eq!(prices.count, 50);
     assert!(chrono::DateTime::parse_from_rfc3339(&prices.fetched_at).is_ok(), "{}", prices.fetched_at);

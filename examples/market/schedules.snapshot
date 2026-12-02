@@ -1,7 +1,8 @@
 after_close
   daily_report
-    schedule: Asia/Kolkata daily at 16:00, by calendar trading_days
-    needs fetch_prices for the input this run needs, or wait
+    schedule: Asia/Kolkata daily at 16:00
+    needs fetch_prices for the same date, or wait
+    for dates by trading_days
     expect success every 1d2h
     supports dry run
 market_hours
@@ -14,7 +15,8 @@ market_hours
   export_csv (command)
     after build_candles
   fetch_prices
-    schedule: Asia/Kolkata every 30m from 09:15 to 15:30, by calendar trading_days
+    schedule: Asia/Kolkata every 30m from 09:15 to 15:30
+    for dates by trading_days
     attempts 3, backoff 10s..=2m
     keep at most 50 runs
 upkeep

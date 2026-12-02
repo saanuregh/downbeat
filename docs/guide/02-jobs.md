@@ -32,7 +32,7 @@ decides whether two requests are "the same work" and whether an input is unchang
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JobData)]
 pub struct Prices {
-    pub day: TradingDay,
+    pub date: NaiveDate,
     pub count: u32,
     pub digest: String,
     #[job_data(not_compared)]
@@ -106,7 +106,7 @@ None is required. Values are ordinary Rust expressions. `30.seconds()`, `5.minut
 ```rust
 #[job(queue = "heavy", timeout = 3.hours(), attempts = 3, backoff = 1.minutes()..=10.minutes(),
       max_memory = 8.gb())]
-async fn rebuild_history(run: Run, day: TradingDay) -> JobResult<()> { Ok(()) }
+async fn rebuild_history(run: Run, date: ForDate) -> JobResult<()> { Ok(()) }
 ```
 
 | Policy | Meaning | Default |
@@ -347,10 +347,9 @@ process, with the dependencies passed as ordinary arguments. In the market examp
 ```rust
 #[tokio::test]
 async fn skips_when_nothing_is_published() {
-    let run = Run::for_test();
-    let day = TradingDay { date: NaiveDate::from_ymd_opt(2026, 11, 20).unwrap() };
+    let run = Run::for_test().on_date(NaiveDate::from_ymd_opt(2026, 11, 20).unwrap());
     let exchange = Exchange { asked: AtomicU32::new(0) };
-    let outcome = fetch_prices.test(run.clone(), day, &exchange).await;
+    let outcome = fetch_prices.test(run.clone(), &exchange).await;
     assert_eq!(outcome, Outcome::Skipped("the exchange has published nothing yet".into()));
     assert_eq!(run.reported(), ["progress: asking the exchange"]);
 }

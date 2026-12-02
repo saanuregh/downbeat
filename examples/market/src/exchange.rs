@@ -6,16 +6,10 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use downbeat::prelude::*;
 use serde::{Deserialize, Serialize};
 
-/// A trading day.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JobData)]
-pub struct TradingDay {
-    pub date: NaiveDate,
-}
-
 /// What a fetch found: how many prices, and a hash that changes when they do.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JobData)]
 pub struct Prices {
-    pub day: TradingDay,
+    pub date: NaiveDate,
     pub count: u32,
     pub digest: String,
     #[job_data(not_compared)]
@@ -24,7 +18,7 @@ pub struct Prices {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JobData)]
 pub struct Candles {
-    pub day: TradingDay,
+    pub date: NaiveDate,
     pub rows: u32,
 }
 
@@ -35,7 +29,7 @@ pub struct Exchange {
 }
 
 impl Exchange {
-    pub(crate) fn prices_for(&self, _day: TradingDay) -> u32 {
+    pub(crate) fn prices_for(&self, _date: NaiveDate) -> u32 {
         let asked = self.asked.fetch_add(1, Ordering::SeqCst);
         (asked / 2) * 50
     }

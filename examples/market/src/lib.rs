@@ -14,16 +14,21 @@ use chrono::Datelike;
 
 use downbeat::prelude::*;
 use exchange::now_rfc3339;
-pub use exchange::{Candles, Exchange, Holidays, Prices, TradingDay};
+pub use exchange::{Candles, Exchange, Holidays, Prices};
 
 #[job(attempts = 3, backoff = 10.seconds()..=2.minutes(), keep_runs_at_most = 50)]
-pub async fn fetch_prices(run: Run, day: TradingDay, exchange: &Exchange) -> JobResult<Prices> {
+pub async fn fetch_prices(run: Run, date: ForDate, exchange: &Exchange) -> JobResult<Prices> {
     run.progress("asking the exchange");
-    let count = exchange.prices_for(day);
+    let count = exchange.prices_for(*date);
     if count == 0 {
         return skip("the exchange has published nothing yet");
     }
-    Ok(Prices { day, count, digest: format!("{:x}", u64::from(count) * 2_654_435_761), fetched_at: now_rfc3339() })
+    Ok(Prices {
+        date: *date,
+        count,
+        digest: format!("{:x}", u64::from(count) * 2_654_435_761),
+        fetched_at: now_rfc3339(),
+    })
 }
 
 #[job(queue = "heavy", timeout = 30.minutes(), max_memory = 512.mb())]
@@ -38,15 +43,15 @@ async fn build_candles(run: Run, prices: Prices) -> JobResult<Candles> {
             return Err(JobError::msg("stopped on request"));
         }
     }
-    Ok(Candles { day: prices.day, rows: built })
+    Ok(Candles { date: prices.date, rows: built })
 }
 
 #[job(expect_success_every = 26.hours(), supports_dry_run)]
-async fn daily_report(run: Run, day: TradingDay) -> JobResult<String> {
+async fn daily_report(run: Run, date: ForDate) -> JobResult<String> {
     if run.is_dry_run() {
-        return Ok(format!("would write the report for {}", day.date));
+        return Ok(format!("would write the report for {date}"));
     }
-    Ok(format!("report for {} written", day.date))
+    Ok(format!("report for {date} written"))
 }
 
 #[command]
@@ -55,7 +60,7 @@ fn export_csv(candles: Candles) -> Program<()> {
         .args(["-c", "echo \"exporting $ROWS rows for $DAY\" >&2; sleep 1"])
         .pass_env(["PATH"])
         .env("ROWS", candles.rows)
-        .env("DAY", candles.day.date)
+        .env("DAY", candles.date)
 }
 
 #[job(one_at_a_time)]
@@ -75,12 +80,7 @@ pub fn trading_days(date: NaiveDate, holidays: &Holidays) -> Day {
 }
 
 fn market_hours(pipeline: &mut Pipeline) {
-    pipeline.job(fetch_prices).schedule(
-        every(30.minutes())
-            .between("09:15", "15:30")
-            .by_calendar(trading_days)
-            .input(|occurrence| TradingDay { date: occurrence.date() }),
-    );
+    pipeline.job(fetch_prices).dates(trading_days).schedule(every(30.minutes()).between("09:15", "15:30"));
     pipeline.job(build_candles).after(fetch_prices).if_changed();
     pipeline.job(export_csv).after(build_candles);
 }
@@ -88,10 +88,9 @@ fn market_hours(pipeline: &mut Pipeline) {
 fn after_close(pipeline: &mut Pipeline) {
     pipeline
         .job(daily_report)
-        .schedule(
-            daily_at(["16:00"]).by_calendar(trading_days).input(|occurrence| TradingDay { date: occurrence.date() }),
-        )
-        .needs(fetch_prices.done_for(|day: &TradingDay| *day).or_wait());
+        .dates(trading_days)
+        .schedule(daily_at(["16:00"]))
+        .needs(fetch_prices.done_on_same_date().or_wait());
 }
 
 fn upkeep(pipeline: &mut Pipeline) {

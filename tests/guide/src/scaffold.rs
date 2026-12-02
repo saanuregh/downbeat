@@ -11,13 +11,19 @@ pub use downbeat_client::PrivateKey as ClientKey;
 pub use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JobData)]
-pub struct TradingDay {
-    pub date: NaiveDate,
+pub struct Account {
+    pub id: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JobData)]
+pub struct Statement {
+    pub account: Account,
+    pub month: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JobData)]
 pub struct Prices {
-    pub day: TradingDay,
+    pub date: NaiveDate,
     pub count: u32,
     pub digest: String,
     #[job_data(not_compared)]
@@ -26,13 +32,13 @@ pub struct Prices {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JobData)]
 pub struct Candles {
-    pub day: TradingDay,
+    pub date: NaiveDate,
     pub rows: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JobData)]
 pub struct Summary {
-    pub day: TradingDay,
+    pub date: NaiveDate,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JobData)]
@@ -56,7 +62,7 @@ impl Exchange {
         Exchange { asked: AtomicU32::new(0) }
     }
 
-    pub fn prices_for(&self, _day: TradingDay) -> u32 {
+    pub fn prices_for(&self, _date: NaiveDate) -> u32 {
         0
     }
 }
@@ -98,18 +104,18 @@ pub mod metrics {
 
 /// As in the market example.
 #[job]
-pub async fn fetch_prices(run: Run, day: TradingDay, exchange: &Exchange) -> JobResult<Prices> {
+pub async fn fetch_prices(run: Run, date: ForDate, exchange: &Exchange) -> JobResult<Prices> {
     run.progress("asking the exchange");
-    let count = exchange.prices_for(day);
+    let count = exchange.prices_for(*date);
     if count == 0 {
         return skip("the exchange has published nothing yet");
     }
-    Ok(Prices { day, count, digest: String::new(), fetched_at: String::new() })
+    Ok(Prices { date: *date, count, digest: String::new(), fetched_at: String::new() })
 }
 
 #[job]
 pub async fn build_candles(_run: Run, prices: Prices) -> JobResult<Candles> {
-    Ok(Candles { day: prices.day, rows: prices.count })
+    Ok(Candles { date: prices.date, rows: prices.count })
 }
 
 #[command]
@@ -128,7 +134,7 @@ pub async fn refresh_cache(_run: Run) -> JobResult<()> {
 }
 
 #[job]
-pub async fn day_digest(_run: Run, _day: TradingDay) -> JobResult<()> {
+pub async fn day_digest(_run: Run, _date: NaiveDate) -> JobResult<()> {
     Ok(())
 }
 
@@ -149,12 +155,22 @@ pub async fn page_oncall(_run: Run, ended: Ended<RefreshReport>) -> JobResult<()
 }
 
 #[job]
-pub async fn daily_report(_run: Run, _day: TradingDay) -> JobResult<()> {
+pub async fn daily_report(_run: Run, _date: ForDate) -> JobResult<()> {
     Ok(())
 }
 
 #[job]
 pub async fn refresh_token(_run: Run) -> JobResult<()> {
+    Ok(())
+}
+
+#[job]
+pub async fn sync_account(_run: Run, _account: Account) -> JobResult<()> {
+    Ok(())
+}
+
+#[job]
+pub async fn send_statement(_run: Run, _statement: Statement) -> JobResult<()> {
     Ok(())
 }
 

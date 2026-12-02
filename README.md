@@ -32,13 +32,13 @@ market hours the product fetches prices. Whenever they changed, it builds candle
 
 ```rust
 #[job(attempts = 3, backoff = 10.seconds()..=2.minutes(), keep_runs_at_most = 50)]
-async fn fetch_prices(run: Run, day: TradingDay, exchange: &Exchange) -> JobResult<Prices> {
+async fn fetch_prices(run: Run, date: ForDate, exchange: &Exchange) -> JobResult<Prices> {
     run.progress("asking the exchange");
-    let count = exchange.prices_for(day);
+    let count = exchange.prices_for(*date);
     if count == 0 {
         return skip("the exchange has published nothing yet");
     }
-    Ok(Prices { day, count, digest: format!("{:x}", u64::from(count) * 2_654_435_761), fetched_at: chrono_now() })
+    Ok(Prices { date: *date, count, digest: format!("{:x}", u64::from(count) * 2_654_435_761), fetched_at: chrono_now() })
 }
 
 #[job(queue = "heavy", timeout = 30.minutes(), max_memory = 512.mb())]
@@ -53,16 +53,11 @@ async fn build_candles(run: Run, prices: Prices) -> JobResult<Candles> {
             return Err(JobError::msg("stopped on request"));
         }
     }
-    Ok(Candles { day: prices.day, rows: built })
+    Ok(Candles { date: prices.date, rows: built })
 }
 
 fn market_hours(pipeline: &mut Pipeline) {
-    pipeline.job(fetch_prices).schedule(
-        every(30.minutes())
-            .between("09:15", "15:30")
-            .by_calendar(trading_days)
-            .input(|occurrence| TradingDay { date: occurrence.date() }),
-    );
+    pipeline.job(fetch_prices).dates(trading_days).schedule(every(30.minutes()).between("09:15", "15:30"));
     pipeline.job(build_candles).after(fetch_prices).if_changed();
     pipeline.job(export_csv).after(build_candles);
 }
