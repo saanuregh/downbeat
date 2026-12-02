@@ -249,19 +249,46 @@ impl App {
 
     /// The same, with extra environment variables for the test product.
     pub fn with_env(database: &Database, args: &[&str], environment: &str, env: &[(&str, &str)]) -> App {
+        App::spawn(database, args, environment, env, false)
+    }
+
+    /// The same as `with`, writing what it logs to a file that `wait_until_logged` reads, instead
+    /// of to the test's output.
+    pub fn logging(database: &Database, args: &[&str], environment: &str) -> App {
+        App::spawn(database, args, environment, &[], true)
+    }
+
+    fn spawn(database: &Database, args: &[&str], environment: &str, env: &[(&str, &str)], to_file: bool) -> App {
         let finished_dir = std::env::temp_dir().join(format!("finished-{}", Uuid::new_v4()));
         std::fs::create_dir_all(&finished_dir).unwrap();
-        let process = Command::new(env!("CARGO_BIN_EXE_e2e-app"))
+        let mut command = Command::new(env!("CARGO_BIN_EXE_e2e-app"));
+        command
             .args(args)
             .envs(env.iter().copied())
             .env(downbeat_e2e::FINISHED_DIR, &finished_dir)
             .env("DOWNBEAT_DATABASE_URL", &database.url)
             .env("DOWNBEAT_ENVIRONMENT", environment)
             .env("RUST_LOG", "warn,downbeat=info")
-            .stdin(Stdio::null())
-            .spawn()
-            .expect("the test app starts");
+            .stdin(Stdio::null());
+        if to_file {
+            // Beside the finished-run files, which `on_event` names by run id or audit id.
+            command.stderr(std::fs::File::create(finished_dir.join("app.log")).unwrap());
+        }
+        let process = command.spawn().expect("the test app starts");
         App { process, finished_dir }
+    }
+
+    /// Waits until a process started with `logging` has logged `text`, such as "scheduler started".
+    pub async fn wait_until_logged(&self, text: &str) {
+        let deadline = tokio::time::Instant::now() + SOON;
+        loop {
+            let log = std::fs::read_to_string(self.finished_dir.join("app.log")).unwrap_or_default();
+            if log.contains(text) {
+                return;
+            }
+            assert!(tokio::time::Instant::now() < deadline, "the app never logged {text:?}:\n{log}");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
     }
 
     pub fn pid(&self) -> u32 {

@@ -92,12 +92,10 @@ async fn two_schedulers_driving_one_backfill_start_each_date_once() {
     let database = Database::fresh().await;
     let pool = &database.pool;
     let (_first, client, _) = with_api_in(&database, "rules").await;
-    let _second = App::with(&database, &["scheduler", "worker", "--queues", "default=2"], "rules");
-    let _third = App::with(&database, &["scheduler"], "rules");
-    // A scheduler leaves no row of its own, so the wait is for the first to register its schedules
-    // and then long enough for the other two to start.
-    eventually(pool, "SELECT EXISTS (SELECT 1 FROM downbeat.schedule_state)", Duration::from_secs(20)).await;
-    tokio::time::sleep(Duration::from_secs(3)).await;
+    let second = App::logging(&database, &["scheduler", "worker", "--queues", "default=2"], "rules");
+    let third = App::logging(&database, &["scheduler"], "rules");
+    second.wait_until_logged("scheduler started").await;
+    third.wait_until_logged("scheduler started").await;
 
     // The 31sts of 2030: seven dates.
     let id = start_backfill(&client, "backfilled_day", "2030-01-01", "2030-12-31").await;
