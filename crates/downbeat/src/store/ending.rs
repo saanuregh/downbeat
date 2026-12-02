@@ -7,7 +7,7 @@ use serde_json::Value;
 use sqlx::{FromRow, PgConnection, PgPool};
 use uuid::Uuid;
 
-use super::runs::{Call, NewRun, Place, RunRow, create};
+use super::runs::{Call, NewRun, Place, create};
 use crate::pipeline::LinkKind;
 use crate::registry::{RegisteredJob, Registry};
 
@@ -151,49 +151,27 @@ pub(crate) async fn end_locked(
     fence: i64,
     ending: &Ending,
 ) -> sqlx::Result<Option<HistoryRow>> {
-    let Some(run): Option<RunRow> =
-        sqlx::query_as("DELETE FROM downbeat.run WHERE run_id = $1 AND fence = $2 RETURNING *")
-            .bind(run_id)
-            .bind(fence)
-            .fetch_optional(&mut *connection)
-            .await?
-    else {
-        return Ok(None);
-    };
+    // One statement moves the row: the run leaves `run` and enters `run_history` together, or,
+    // when the fence has moved on, neither happens.
     let call = ending.call.as_ref().map(|call| serde_json::to_value(call).unwrap_or(Value::Null));
-    let row: HistoryRow = sqlx::query_as(
-        "INSERT INTO downbeat.run_history (
+    let row: Option<HistoryRow> = sqlx::query_as(
+        "WITH gone AS (DELETE FROM downbeat.run WHERE run_id = $1 AND fence = $2 RETURNING *)
+         INSERT INTO downbeat.run_history (
             run_id, job_name, queue, priority, due_at, started_by, schedule, chain_id, parents, input, input_hash,
             turn_key, dry_run, ignore_conditions, without_children, starts, failures, interruptions,
             call_log, actor, created_at, status, skipped_because, failed_because, reason, error_chain, output,
             stderr_tail, started_at, notify_after, for_date)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18,
-                 CASE WHEN $19::jsonb IS NULL THEN $20 ELSE downbeat.append_call($20, $19::jsonb) END,
-                 $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, now(), $31)
+         SELECT run_id, job_name, queue, priority, due_at, started_by, schedule, chain_id, parents, input, input_hash,
+                turn_key, dry_run, ignore_conditions, without_children, starts, failures + $3, interruptions,
+                CASE WHEN $4::jsonb IS NULL THEN call_log ELSE downbeat.append_call(call_log, $4::jsonb) END,
+                actor, created_at, $5, $6, $7, $8, $9, $10, $11, first_started_at, now(), for_date
+           FROM gone
          RETURNING *",
     )
-    .bind(run.run_id)
-    .bind(&run.job_name)
-    .bind(&run.queue)
-    .bind(run.priority)
-    .bind(run.due_at)
-    .bind(&run.started_by)
-    .bind(&run.schedule)
-    .bind(run.chain_id)
-    .bind(&run.parents)
-    .bind(&run.input)
-    .bind(&run.input_hash)
-    .bind(&run.turn_key)
-    .bind(run.dry_run)
-    .bind(run.ignore_conditions)
-    .bind(run.without_children)
-    .bind(run.starts)
-    .bind(run.failures + i16::from(ending.failed_call))
-    .bind(run.interruptions)
+    .bind(run_id)
+    .bind(fence)
+    .bind(i16::from(ending.failed_call))
     .bind(call)
-    .bind(&run.call_log)
-    .bind(&run.actor)
-    .bind(run.created_at)
     .bind(ending.status.as_str())
     .bind(ending.skipped_because)
     .bind(ending.failed_because)
@@ -201,11 +179,12 @@ pub(crate) async fn end_locked(
     .bind(&ending.error_chain)
     .bind(&ending.output)
     .bind(&ending.stderr_tail)
-    .bind(run.first_started_at)
-    .bind(run.for_date)
-    .fetch_one(&mut *connection)
+    .fetch_optional(&mut *connection)
     .await?;
-    if !run.without_children {
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    if !row.without_children {
         create_children(connection, registry, &row).await?;
     }
     Ok(Some(row))
