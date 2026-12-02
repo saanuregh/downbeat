@@ -1,10 +1,13 @@
-//! The client's methods that no other test reaches: listing pauses, the runs
+//! The client's methods that no other test reaches: listing pauses, previewing an action, the runs
 //! list's typed filters, and the audit list paged by `cursor` as well as `before`.
 
 use crate::support;
 
+use chrono::NaiveDate;
 use downbeat_client::PauseTarget;
-use downbeat_client::types::{AuditEntry, Page, PageRequest, PauseKind, PauseRequest, RunStatus, RunsQuery};
+use downbeat_client::types::{
+    AuditEntry, BackfillRequest, Page, PageRequest, PauseKind, PauseRequest, RunStatus, RunsQuery,
+};
 use downbeat_e2e::*;
 use support::{Database, SOON, Signer, finished, with_api, with_api_at};
 
@@ -15,8 +18,8 @@ async fn the_client_lists_pauses_by_kind_and_name() {
     assert!(client.pauses(&PageRequest::new()).await.unwrap().items.is_empty());
 
     let pause = PauseRequest::new("maintenance").until_resumed();
-    client.pause(&PauseTarget::All, &pause).await.unwrap();
-    client.pause(&PauseTarget::Job("echo".into()), &pause).await.unwrap();
+    client.pause(&PauseTarget::All, &pause).send().await.unwrap();
+    client.pause(&PauseTarget::Job("echo".into()), &pause).send().await.unwrap();
     let first = client.pauses(&PageRequest::new().limit(1)).await.unwrap();
     assert_eq!((first.items[0].kind, first.items[0].name.as_str()), (PauseKind::All, "all"), "everything comes first");
     assert_eq!((first.items[0].pause.by.as_str(), first.items[0].pause.note.as_str()), ("local", "maintenance"));
@@ -24,9 +27,25 @@ async fn the_client_lists_pauses_by_kind_and_name() {
     let second = client.pauses(&PageRequest::new().limit(1).cursor(cursor)).await.unwrap();
     assert_eq!((second.items[0].kind, second.items[0].name.as_str()), (PauseKind::Job, "echo"));
 
-    client.resume(&PauseTarget::All).await.unwrap();
-    client.resume(&PauseTarget::Job("echo".into())).await.unwrap();
+    client.resume(&PauseTarget::All).send().await.unwrap();
+    client.resume(&PauseTarget::Job("echo".into())).send().await.unwrap();
     assert!(client.pauses(&PageRequest::new()).await.unwrap().items.is_empty());
+}
+
+#[tokio::test]
+async fn previewing_a_pause_and_a_backfill_changes_nothing() {
+    let database = Database::fresh().await;
+    let (_app, client) = with_api(&database).await;
+    let pause = PauseRequest::new("maintenance").until_resumed();
+    let paused = client.pause(&PauseTarget::Job("echo".into()), &pause).preview().await.unwrap();
+    assert!(!paused.effects.is_empty(), "{paused:?}");
+    let day = NaiveDate::from_ymd_opt(2030, 1, 7).unwrap();
+    let backfill = client.start_backfill(&BackfillRequest::new("dated", day, day)).preview().await.unwrap();
+    assert!(!backfill.effects.is_empty(), "{backfill:?}");
+
+    assert!(client.pauses(&PageRequest::new()).await.unwrap().items.is_empty());
+    assert!(client.backfills(None, &PageRequest::new()).await.unwrap().items.is_empty());
+    assert!(client.audit(&PageRequest::new()).await.unwrap().items.is_empty());
 }
 
 #[tokio::test]
@@ -55,8 +74,8 @@ async fn the_audit_list_pages_by_cursor_and_still_by_before() {
     let (_app, client, listen) = with_api_at(&database).await;
     let signer = Signer::local(&format!("http://{listen}"));
     let pause = PauseRequest::new("for the audit").until_resumed();
-    client.pause(&PauseTarget::All, &pause).await.unwrap();
-    client.resume(&PauseTarget::All).await.unwrap();
+    client.pause(&PauseTarget::All, &pause).send().await.unwrap();
+    client.resume(&PauseTarget::All).send().await.unwrap();
 
     let first: Page<AuditEntry> = signer.get("/v1/audit?limit=1").await;
     let next = first.next_cursor.clone().expect("a second page");

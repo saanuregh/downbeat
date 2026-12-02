@@ -45,6 +45,12 @@ major version ([decision 72](docs/decisions.md#72-the-public-api-can-grow-after-
 - The client's `retry` answers the new run's `Uuid`, `start_backfill` the backfill's
   id, and `add_override` every saved override's id, instead of `Done`. A `Done` that leaves out
   what such a method returns is `Error::Incomplete`.
+- The client's changing methods (`pause`, `resume`, `cancel_run`, `retry`, `mark_succeeded`,
+  `check_now`, `cancel_chain`, `add_override`, `remove_override`, `start_backfill`,
+  `cancel_backfill`) return an `Action`: `.send().await` makes the change and answers as before,
+  and `.preview().await` answers the `Preview` without changing anything. `preview_override` is
+  removed; use `add_override(&request).preview()`
+  ([decision 111](docs/decisions.md#111-every-client-action-can-be-previewed)).
 - `Run::started_jobs()` returns each start as `(job name, StartRequest)`, the request holding the
   input and the start options, instead of `(job name, input)`. `downbeat::StartRequest` names it.
 - `JobSpec`, `FunctionBody`, `Dependencies` and `Dependency` are no longer at the crate root;

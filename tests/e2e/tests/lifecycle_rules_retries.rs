@@ -86,7 +86,7 @@ async fn check_now_makes_a_run_backing_off_due_at_once() {
     .await;
 
     // Its backoff is a minute, so only "check now" calls it again this soon.
-    client.check_now(run).await.unwrap();
+    client.check_now(run).send().await.unwrap();
     let done = finished(&database.pool, run, SOON).await;
     assert_eq!(done.status, "failed", "{}", done.reason);
     assert_eq!(done.starts, 2, "the second attempt ran at once");

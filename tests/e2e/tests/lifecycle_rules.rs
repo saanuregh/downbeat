@@ -179,7 +179,7 @@ async fn a_backfill_starts_runs_as_backfill_and_never_joins_queued_work() {
 
     let queued = client.start("dated", &()).on_date(day).send().await.unwrap();
     let backfill = BackfillRequest::new("dated", day, day);
-    client.start_backfill(&backfill).await.unwrap();
+    client.start_backfill(&backfill).send().await.unwrap();
     eventually(&database.pool, "SELECT count(*) = 2 FROM downbeat.run WHERE job_name = 'dated'", SOON).await;
 
     let (started_by, key, same_input): (String, Option<String>, bool) = sqlx::query_as(
@@ -253,7 +253,7 @@ async fn a_queued_run_says_whether_its_queue_is_paused_unserved_or_busy() {
     assert!(view.reason.contains("no running worker serves queue nobody_serves"), "{}", view.reason);
 
     let pause = PauseRequest::new("testing").until_resumed();
-    client.pause(&PauseTarget::Queue("default".into()), &pause).await.unwrap();
+    client.pause(&PauseTarget::Queue("default".into()), &pause).send().await.unwrap();
     let view = client.run(waiting.run_id()).await.unwrap();
     assert_eq!(view.queued_because, Some(QueuedBecause::Paused), "{}", view.reason);
     assert!(view.reason.contains("testing"), "{}", view.reason);

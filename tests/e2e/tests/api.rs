@@ -81,7 +81,7 @@ async fn a_running_job_can_be_cancelled() {
         SOON,
     )
     .await;
-    client.cancel_run(started.run_id()).await.unwrap();
+    client.cancel_run(started.run_id()).send().await.unwrap();
     let done = finished(&database.pool, started.run_id(), SOON).await;
     assert_eq!(done.status, "cancelled");
     assert_eq!(done.reason, "Cancelled by local.");
@@ -93,7 +93,11 @@ async fn a_paused_job_holds_its_runs_until_resumed() {
     let (_app, client) = with_api(&database).await;
     let admin = &client;
     let until = chrono::Utc::now() + chrono::TimeDelta::hours(1);
-    admin.pause(&PauseTarget::Job("echo".into()), &PauseRequest::new("bad upstream data").until(until)).await.unwrap();
+    admin
+        .pause(&PauseTarget::Job("echo".into()), &PauseRequest::new("bad upstream data").until(until))
+        .send()
+        .await
+        .unwrap();
 
     let started = client.start("echo", &Text { text: "held".into() }).send().await.unwrap();
     tokio::time::sleep(Duration::from_secs(2)).await;
@@ -101,7 +105,7 @@ async fn a_paused_job_holds_its_runs_until_resumed() {
     assert_eq!(held.queued_because, Some(QueuedBecause::Paused));
     assert!(held.reason.contains("bad upstream data"), "{}", held.reason);
 
-    admin.resume(&PauseTarget::Job("echo".into())).await.unwrap();
+    admin.resume(&PauseTarget::Job("echo".into())).send().await.unwrap();
     assert_eq!(finished(&database.pool, started.run_id(), SOON).await.status, "succeeded");
 }
 
@@ -109,7 +113,7 @@ async fn a_paused_job_holds_its_runs_until_resumed() {
 async fn a_pause_needs_an_end_or_an_explicit_until_resumed() {
     let database = Database::fresh().await;
     let (_app, client) = with_api(&database).await;
-    let refused = client.pause(&PauseTarget::Job("echo".into()), &PauseRequest::new("why")).await.unwrap_err();
+    let refused = client.pause(&PauseTarget::Job("echo".into()), &PauseRequest::new("why")).send().await.unwrap_err();
     assert!(matches!(refused, Error::Api { status: 400, .. }), "{refused}");
 }
 
@@ -121,12 +125,12 @@ async fn a_failed_step_can_be_retried_in_its_chain_or_marked_as_succeeded() {
 
     let failed = client.start("panics", &()).send().await.unwrap();
     let failed_run = finished(&database.pool, failed.run_id(), SOON).await;
-    let retried = admin.retry(failed.run_id()).await.unwrap();
+    let retried = admin.retry(failed.run_id()).send().await.unwrap();
     let retry = finished(&database.pool, retried, SOON).await;
     assert_eq!(retry.chain_id, failed_run.chain_id);
 
     let note = MarkSucceededRequest::new("fixed by hand");
-    admin.mark_succeeded(failed.run_id(), &note).await.unwrap();
+    admin.mark_succeeded(failed.run_id(), &note).send().await.unwrap();
     let marked = client.run(failed.run_id()).await.unwrap();
     assert_eq!(marked.status, RunStatus::Succeeded);
     assert_eq!(marked.marked_by.as_deref(), Some("local"));
@@ -143,9 +147,9 @@ async fn an_override_turns_a_day_off_and_the_calendar_shows_it() {
     assert_eq!(normal.entries.iter().filter(|entry| entry.schedule == "report").count(), 2);
 
     let request = OverrideRequest::new(["report"], day, OverrideChange::Off, "exchange holiday");
-    let preview = admin.preview_override(&request).await.unwrap();
+    let preview = admin.add_override(&request).preview().await.unwrap();
     assert_eq!(preview.effects, ["report on 2030-01-07: 0 occurrence(s) instead of 2."]);
-    admin.add_override(&request).await.unwrap();
+    admin.add_override(&request).send().await.unwrap();
 
     let off = client.calendar(day).await.unwrap();
     assert!(off.entries.iter().all(|entry| entry.schedule != "report"));
@@ -161,17 +165,18 @@ async fn a_backfill_needs_a_dated_job() {
     assert!(client.job("dated").await.unwrap().dated);
     assert!(!client.job("report").await.unwrap().dated);
 
-    let unnamed = client.start_backfill(&BackfillRequest::new("report", day, day)).await.unwrap_err();
+    let unnamed = client.start_backfill(&BackfillRequest::new("report", day, day)).send().await.unwrap_err();
     assert!(
         matches!(&unnamed, Error::Api { status: 400, message, .. } if message.starts_with("report is not dated")),
         "{unnamed}"
     );
-    let named = client.start_backfill(&BackfillRequest::new("dated", day, day).schedule("report")).await.unwrap_err();
+    let named =
+        client.start_backfill(&BackfillRequest::new("dated", day, day).schedule("report")).send().await.unwrap_err();
     assert!(
         matches!(&named, Error::Api { status: 400, message, .. } if message == "report is not one of dated's schedules"),
         "{named}"
     );
-    client.start_backfill(&BackfillRequest::new("dated", day, day)).await.unwrap();
+    client.start_backfill(&BackfillRequest::new("dated", day, day)).send().await.unwrap();
 }
 
 #[tokio::test]
@@ -184,7 +189,7 @@ async fn a_backfill_runs_each_weekday_in_the_range_in_order() {
         NaiveDate::from_ymd_opt(2030, 1, 4).unwrap(),
         NaiveDate::from_ymd_opt(2030, 1, 7).unwrap(),
     );
-    client.start_backfill(&request).await.unwrap();
+    client.start_backfill(&request).send().await.unwrap();
     eventually(
         &database.pool,
         "SELECT EXISTS (SELECT 1 FROM downbeat.backfill WHERE state = 'done')",
@@ -286,7 +291,7 @@ async fn pausing_everything_holds_every_job_until_resumed() {
     let database = Database::fresh().await;
     let (_app, client) = with_api(&database).await;
     let admin = &client;
-    admin.pause(&PauseTarget::All, &PauseRequest::new("database maintenance").until_resumed()).await.unwrap();
+    admin.pause(&PauseTarget::All, &PauseRequest::new("database maintenance").until_resumed()).send().await.unwrap();
 
     let started = client.start("echo", &Text { text: "held".into() }).send().await.unwrap();
     tokio::time::sleep(Duration::from_secs(2)).await;
@@ -294,7 +299,7 @@ async fn pausing_everything_holds_every_job_until_resumed() {
     assert_eq!(held.queued_because, Some(QueuedBecause::Paused));
     assert!(held.reason.contains("database maintenance"), "{}", held.reason);
 
-    admin.resume(&PauseTarget::All).await.unwrap();
+    admin.resume(&PauseTarget::All).send().await.unwrap();
     assert_eq!(finished(&database.pool, started.run_id(), SOON).await.status, "succeeded");
 }
 

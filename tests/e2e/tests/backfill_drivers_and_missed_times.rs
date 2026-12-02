@@ -68,7 +68,7 @@ async fn missed_occurrences_under_ten_seconds_old_are_not_reported_dropped() {
 
 async fn start_backfill(client: &downbeat_client::Client, job: &str, from: &str, to: &str) -> i64 {
     let request = BackfillRequest::new(job, date(from), date(to));
-    client.start_backfill(&request).await.unwrap()
+    client.start_backfill(&request).send().await.unwrap()
 }
 
 async fn backfilled_dates(pool: &PgPool, job: &str) -> Vec<NaiveDate> {

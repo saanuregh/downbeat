@@ -89,7 +89,7 @@ async fn after_a_retry_only_children_that_have_not_run_follow() {
     assert_eq!(counted.status, "succeeded", "{counted:?}");
     let chain = chain_of(&database, parent).await;
 
-    client.retry(parent).await.unwrap();
+    client.retry(parent).send().await.unwrap();
     eventually(
         &database.pool,
         &format!(

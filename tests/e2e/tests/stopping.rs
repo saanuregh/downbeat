@@ -22,7 +22,7 @@ async fn a_cancel_asks_the_function_to_stop_before_killing_it() {
         SOON,
     )
     .await;
-    client.cancel_run(started.run_id()).await.unwrap();
+    client.cancel_run(started.run_id()).send().await.unwrap();
 
     let done = finished(&database.pool, started.run_id(), SOON).await;
     let asked = marker.exists();

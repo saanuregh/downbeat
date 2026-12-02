@@ -11,7 +11,7 @@ use support::{Database, SOON, Signer, finished, finished_job, with_api, with_api
 /// Pauses a job until it is resumed, so the runs started after stay queued.
 async fn hold(client: &Client, job: &str) {
     let pause = PauseRequest::new("held by the test").until_resumed();
-    client.pause(&PauseTarget::Job(job.into()), &pause).await.unwrap();
+    client.pause(&PauseTarget::Job(job.into()), &pause).send().await.unwrap();
 }
 
 #[tokio::test]
@@ -21,7 +21,7 @@ async fn cancelling_a_queued_run_ends_it_as_cancelled() {
     hold(&client, "echo").await;
     let started = client.start("echo", &Text { text: "never".into() }).send().await.unwrap();
 
-    client.cancel_run(started.run_id()).await.unwrap();
+    client.cancel_run(started.run_id()).send().await.unwrap();
     let done = finished(&database.pool, started.run_id(), SOON).await;
     assert_eq!(done.status, "cancelled");
     assert_eq!(done.starts, 0, "a queued run is never claimed");
@@ -35,9 +35,9 @@ async fn a_chain_is_cancelled_once() {
     let started = client.start("echo", &Text { text: "held".into() }).send().await.unwrap();
     let chain = client.run(started.run_id()).await.unwrap().chain_id;
 
-    client.cancel_chain(chain).await.unwrap();
+    client.cancel_chain(chain).send().await.unwrap();
     assert_eq!(finished(&database.pool, started.run_id(), SOON).await.status, "cancelled");
-    let again = client.cancel_chain(chain).await.unwrap_err();
+    let again = client.cancel_chain(chain).send().await.unwrap_err();
     assert!(matches!(again, Error::Api { status: 409, .. }), "{again}");
 }
 
@@ -51,8 +51,8 @@ async fn a_failed_run_in_a_cancelled_chain_cannot_be_retried() {
     assert_eq!(failed.status, "failed");
     finished_job(&database.pool, "on_failure", SOON).await;
 
-    admin.cancel_chain(failed.chain_id).await.unwrap();
-    let retry = admin.retry(failed.run_id).await.unwrap_err();
+    admin.cancel_chain(failed.chain_id).send().await.unwrap();
+    let retry = admin.retry(failed.run_id).send().await.unwrap_err();
     assert!(matches!(retry, Error::Api { status: 409, .. }), "{retry}");
 }
 
@@ -109,11 +109,11 @@ async fn a_linked_run_cancelled_before_it_ran_is_retried_with_its_parents_output
         }
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     };
-    client.cancel_run(queued).await.unwrap();
+    client.cancel_run(queued).send().await.unwrap();
     assert_eq!(finished(&database.pool, queued, SOON).await.status, "cancelled");
 
-    client.retry(queued).await.unwrap();
-    client.resume(&PauseTarget::Job("shout".into())).await.unwrap();
+    client.retry(queued).send().await.unwrap();
+    client.resume(&PauseTarget::Job("shout".into())).send().await.unwrap();
     let succeeded =
         "SELECT EXISTS (SELECT 1 FROM downbeat.run_history WHERE job_name = 'shout' AND status = 'succeeded')";
     support::eventually(&database.pool, succeeded, SOON).await;
@@ -161,7 +161,7 @@ async fn a_cancelled_chain_starts_nothing_more() {
     let started = client.start("empty", &Text { text: "held".into() }).send().await.unwrap();
     let chain = client.run(started.run_id()).await.unwrap().chain_id;
 
-    client.cancel_chain(chain).await.unwrap();
+    client.cancel_chain(chain).send().await.unwrap();
     assert_eq!(finished(&database.pool, started.run_id(), SOON).await.status, "cancelled");
     let children: i64 = sqlx::query_scalar(
         "SELECT (SELECT count(*) FROM downbeat.run WHERE chain_id = $1)
@@ -223,7 +223,7 @@ async fn an_after_any_child_follows_a_cancelled_parent_too() {
     let (_app, client) = with_api(&database).await;
     hold(&client, "empty").await;
     let started = client.start("empty", &Text { text: "held".into() }).send().await.unwrap();
-    client.cancel_run(started.run_id()).await.unwrap();
+    client.cancel_run(started.run_id()).send().await.unwrap();
 
     let told = format!(
         "SELECT EXISTS (SELECT 1 FROM downbeat.run_history WHERE job_name = 'tells_how_empty_ended'

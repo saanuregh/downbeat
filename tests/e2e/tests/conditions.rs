@@ -113,7 +113,7 @@ async fn a_backfill_run_does_not_meet_a_done_within_need() {
     let (_app, client) = with_api(&database).await;
     let day = chrono::NaiveDate::from_ymd_opt(2030, 1, 7).unwrap();
     // The need names a linked child in the backfill's chain, which takes no date and no input.
-    client.start_backfill(&BackfillRequest::new("dated", day, day)).await.unwrap();
+    client.start_backfill(&BackfillRequest::new("dated", day, day)).send().await.unwrap();
     eventually(
         &database.pool,
         "SELECT EXISTS (SELECT 1 FROM downbeat.backfill WHERE state = 'done')",

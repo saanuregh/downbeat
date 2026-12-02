@@ -183,6 +183,20 @@ impl Client {
         Client { connection: Arc::clone(&self.connection), actor: actor.to_owned(), scope }
     }
 
+    /// A client for the local development scheduler, without checking its version.
+    #[cfg(test)]
+    pub(crate) fn for_tests() -> Client {
+        let base = Url::parse("http://localhost:7400").expect("a fixed URL parses");
+        let connection = Connection {
+            http: reqwest::Client::new(),
+            base,
+            caller: "local".to_owned(),
+            audience: DEVELOPMENT_AUDIENCE.to_owned(),
+            key: development_key(),
+        };
+        Client { connection: Arc::new(connection), actor: "local".to_owned(), scope: Scope::Administer }
+    }
+
     async fn unsigned_get<T: DeserializeOwned>(&self, path: &str) -> Result<T, Error> {
         let url = self.connection.base.join(path).map_err(|error| Error::Setup(error.to_string()))?;
         decode(self.connection.http.get(url).send().await.map_err(Error::connection)?).await
@@ -234,20 +248,5 @@ impl Client {
             None => Vec::new(),
         };
         decode(self.send(Method::POST, path_and_query, bytes, idempotency_key).await?).await
-    }
-
-    /// A signed PUT of `body` to `path_and_query`, decoded as `T`.
-    pub(crate) async fn put<B: Serialize, T: DeserializeOwned>(
-        &self,
-        path_and_query: &str,
-        body: &B,
-    ) -> Result<T, Error> {
-        let bytes = serde_json::to_vec(body).map_err(|error| Error::Setup(error.to_string()))?;
-        decode(self.send(Method::PUT, path_and_query, bytes, None).await?).await
-    }
-
-    /// A signed DELETE of `path_and_query`, decoded as `T`.
-    pub(crate) async fn delete<T: DeserializeOwned>(&self, path_and_query: &str) -> Result<T, Error> {
-        decode(self.send(Method::DELETE, path_and_query, Vec::new(), None).await?).await
     }
 }

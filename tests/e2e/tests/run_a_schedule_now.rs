@@ -63,7 +63,7 @@ async fn an_idempotency_key_is_scoped_to_the_schedule() {
     let database = Database::fresh().await;
     let (_app, client, _) = with_api_in(&database, "rules").await;
     let held = PauseRequest::new("keep it queued").until_resumed();
-    client.pause(&PauseTarget::Job("on_the_clock".into()), &held).await.unwrap();
+    client.pause(&PauseTarget::Job("on_the_clock".into()), &held).send().await.unwrap();
 
     let first = client.start_schedule("never_fires").idempotency_key("2026-12-01").send().await.unwrap();
     let second = client.start_schedule("all_day_every").idempotency_key("2026-12-01").send().await.unwrap();
@@ -81,7 +81,7 @@ async fn the_preview_says_when_the_schedule_is_paused() {
     let database = Database::fresh().await;
     let (_app, client, _) = with_api_in(&database, "rules").await;
     let held = PauseRequest::new("not today").until_resumed();
-    client.pause(&PauseTarget::Schedule("fails_on_its_day".into()), &held).await.unwrap();
+    client.pause(&PauseTarget::Schedule("fails_on_its_day".into()), &held).send().await.unwrap();
 
     let preview = client.start_schedule("fails_on_its_day").preview().await.unwrap();
 
@@ -94,7 +94,7 @@ async fn a_second_run_now_joins_the_queued_one() {
     let database = Database::fresh().await;
     let (_app, client, _) = with_api_in(&database, "rules").await;
     let held = PauseRequest::new("keep it queued").until_resumed();
-    client.pause(&PauseTarget::Job("fails_on_its_day".into()), &held).await.unwrap();
+    client.pause(&PauseTarget::Job("fails_on_its_day".into()), &held).send().await.unwrap();
 
     let first = client.start_schedule("fails_on_its_day").send().await.unwrap();
     let second = client.start_schedule("fails_on_its_day").send().await.unwrap();
@@ -126,7 +126,7 @@ async fn the_preview_shows_the_date_and_a_day_off() {
     let tomorrow = today.succ_opt().unwrap();
     for date in [today, tomorrow] {
         let off = OverrideRequest::new(["fails_on_its_day"], date, OverrideChange::Off, "a holiday");
-        client.add_override(&off).await.unwrap();
+        client.add_override(&off).send().await.unwrap();
     }
 
     let preview = client.start_schedule("fails_on_its_day").preview().await.unwrap();

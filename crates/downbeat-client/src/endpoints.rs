@@ -1,17 +1,19 @@
-//! One method per endpoint of the control API, in the order of the HTTP API reference.
+//! One method per endpoint of the control API, in the order of the HTTP API reference. A method
+//! that changes something returns an [`Action`] to send or preview.
 
 use chrono::NaiveDate;
 use downbeat_api::JobName;
 use downbeat_api::types::{
     ActivePause, AuditEntry, BackfillRequest, BackfillView, CalendarDay, ChainView, Done, JobView,
-    MarkSucceededRequest, OverrideRequest, OverrideView, Page, PageRequest, PauseRequest, PipelineView, Preview,
-    QueueView, Report, RunView, RunsQuery, ScheduleView, StartRequest,
+    MarkSucceededRequest, OverrideRequest, OverrideView, Page, PageRequest, PauseRequest, PipelineView, QueueView,
+    Report, RunView, RunsQuery, ScheduleView, StartRequest,
 };
+use reqwest::Method;
 use serde::Serialize;
 use uuid::Uuid;
 
 use crate::paths_and_answers::{page_path, path};
-use crate::{Client, Error, PauseTarget, Start};
+use crate::{Action, Client, Error, PauseTarget, Start};
 
 // Every method fails when the scheduler cannot be reached or answers with an error; that is said
 // once here rather than on each.
@@ -65,8 +67,8 @@ impl Client {
     }
 
     /// Cancels everything queued or running in a chain, and creates nothing more in it.
-    pub async fn cancel_chain(&self, id: Uuid) -> Result<Done, Error> {
-        self.post(&path(&["v1", "chains", &id.to_string(), "cancel"]), None::<&()>, None).await
+    pub fn cancel_chain(&self, id: Uuid) -> Action<Done> {
+        self.action(Method::POST, path(&["v1", "chains", &id.to_string(), "cancel"]), None::<&()>, Ok)
     }
 
     /// One page of the runs the query keeps: unfinished runs, newest first, then finished ones.
@@ -80,24 +82,24 @@ impl Client {
     }
 
     /// Cancels a run: a waiting one at once, a running one at its next heartbeat.
-    pub async fn cancel_run(&self, id: Uuid) -> Result<Done, Error> {
-        self.run_action(id, "cancel").await
+    pub fn cancel_run(&self, id: Uuid) -> Action<Done> {
+        self.run_action(id, "cancel", None::<&()>, Ok)
     }
 
     /// A new run of a finished run's job with the same input, in the same chain; answers the new
     /// run's id.
-    pub async fn retry(&self, id: Uuid) -> Result<Uuid, Error> {
-        named(self.run_action(id, "retry").await?.run_id, "the new run's id")
+    pub fn retry(&self, id: Uuid) -> Action<Uuid> {
+        self.run_action(id, "retry", None::<&()>, |done| named(done.run_id, "the new run's id"))
     }
 
     /// Records a failed run as succeeded, with an output and a note.
-    pub async fn mark_succeeded(&self, id: Uuid, request: &MarkSucceededRequest) -> Result<Done, Error> {
-        self.post(&path(&["v1", "runs", &id.to_string(), "mark-succeeded"]), Some(request), None).await
+    pub fn mark_succeeded(&self, id: Uuid, request: &MarkSucceededRequest) -> Action<Done> {
+        self.run_action(id, "mark-succeeded", Some(request), Ok)
     }
 
     /// Makes a run that is not ready, waits for a need or backs off due at once.
-    pub async fn check_now(&self, id: Uuid) -> Result<Done, Error> {
-        self.run_action(id, "check-now").await
+    pub fn check_now(&self, id: Uuid) -> Action<Done> {
+        self.run_action(id, "check-now", None::<&()>, Ok)
     }
 
     /// The planned and past runs of one day.
@@ -121,13 +123,13 @@ impl Client {
     }
 
     /// Pauses one schedule, job or queue, or everything; pausing it again replaces its note and end.
-    pub async fn pause(&self, target: &PauseTarget, request: &PauseRequest) -> Result<Done, Error> {
-        self.put(&target.path(), request).await
+    pub fn pause(&self, target: &PauseTarget, request: &PauseRequest) -> Action<Done> {
+        self.action(Method::PUT, target.path(), Some(request), Ok)
     }
 
     /// Ends a pause.
-    pub async fn resume(&self, target: &PauseTarget) -> Result<Done, Error> {
-        self.delete(&target.path()).await
+    pub fn resume(&self, target: &PauseTarget) -> Action<Done> {
+        self.action(Method::DELETE, target.path(), None::<&()>, Ok)
     }
 
     /// One page of the overrides from 30 days ago on, by date and then schedule; with a `date`,
@@ -139,23 +141,19 @@ impl Client {
 
     /// Saves a dated override of one or more schedules; answers each saved override's id, in the
     /// order of the request's schedules.
-    pub async fn add_override(&self, request: &OverrideRequest) -> Result<Vec<i64>, Error> {
-        let done: Done = self.post("/v1/overrides", Some(request), None).await?;
-        if !done.ids.is_empty() {
-            return Ok(done.ids);
-        }
-        // A scheduler older than `ids` names only the last override.
-        named(done.id, "the override's id").map(|id| vec![id])
-    }
-
-    /// What an override would change, saving nothing.
-    pub async fn preview_override(&self, request: &OverrideRequest) -> Result<Preview, Error> {
-        self.post("/v1/overrides?preview=true", Some(request), None).await
+    pub fn add_override(&self, request: &OverrideRequest) -> Action<Vec<i64>> {
+        self.action(Method::POST, "/v1/overrides".to_owned(), Some(request), |done| {
+            if !done.ids.is_empty() {
+                return Ok(done.ids);
+            }
+            // A scheduler older than `ids` names only the last override.
+            named(done.id, "the override's id").map(|id| vec![id])
+        })
     }
 
     /// Removes a dated override.
-    pub async fn remove_override(&self, id: i64) -> Result<Done, Error> {
-        self.delete(&path(&["v1", "overrides", &id.to_string()])).await
+    pub fn remove_override(&self, id: i64) -> Action<Done> {
+        self.action(Method::DELETE, path(&["v1", "overrides", &id.to_string()]), None::<&()>, Ok)
     }
 
     /// One page of the backfills, newest first; with a `job`, only that job's.
@@ -165,14 +163,13 @@ impl Client {
     }
 
     /// Starts a backfill of a schedule over a range of dates; answers the backfill's id.
-    pub async fn start_backfill(&self, request: &BackfillRequest) -> Result<i64, Error> {
-        let done: Done = self.post("/v1/backfills", Some(request), None).await?;
-        named(done.id, "the backfill's id")
+    pub fn start_backfill(&self, request: &BackfillRequest) -> Action<i64> {
+        self.action(Method::POST, "/v1/backfills".to_owned(), Some(request), |done| named(done.id, "the backfill's id"))
     }
 
     /// Cancels a running backfill, and the date it is running.
-    pub async fn cancel_backfill(&self, id: i64) -> Result<Done, Error> {
-        self.post(&path(&["v1", "backfills", &id.to_string(), "cancel"]), None::<&()>, None).await
+    pub fn cancel_backfill(&self, id: i64) -> Action<Done> {
+        self.action(Method::POST, path(&["v1", "backfills", &id.to_string(), "cancel"]), None::<&()>, Ok)
     }
 
     /// One page of the audit entries, newest first.
@@ -186,8 +183,24 @@ impl Client {
         self.get(&format!("/v1/report?days={days}")).await
     }
 
-    async fn run_action(&self, id: Uuid, action: &str) -> Result<Done, Error> {
-        self.post(&path(&["v1", "runs", &id.to_string(), action]), None::<&()>, None).await
+    fn run_action<B: Serialize, T>(
+        &self,
+        id: Uuid,
+        action: &str,
+        body: Option<&B>,
+        answer: fn(Done) -> Result<T, Error>,
+    ) -> Action<T> {
+        self.action(Method::POST, path(&["v1", "runs", &id.to_string(), action]), body, answer)
+    }
+
+    fn action<B: Serialize, T>(
+        &self,
+        method: Method,
+        path: String,
+        body: Option<&B>,
+        answer: fn(Done) -> Result<T, Error>,
+    ) -> Action<T> {
+        Action::new(self, method, path, body, answer)
     }
 }
 

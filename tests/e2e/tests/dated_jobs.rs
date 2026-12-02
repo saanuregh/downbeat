@@ -220,7 +220,8 @@ async fn a_latest_date_only_job_skips_a_date_older_than_one_that_ran_and_refuses
         "{older:?}"
     );
 
-    let refused = client.start_backfill(&BackfillRequest::new("latest_only", yesterday, yesterday)).await.unwrap_err();
+    let refused =
+        client.start_backfill(&BackfillRequest::new("latest_only", yesterday, yesterday)).send().await.unwrap_err();
     assert!(matches!(&refused, Error::Api { status: 400, .. }), "{refused}");
 }
 
@@ -247,7 +248,7 @@ async fn a_backfill_of_an_undated_job_is_refused() {
     let database = Database::fresh().await;
     let (_app, client) = with_api(&database).await;
     let day = date("2030-01-03");
-    let refused = client.start_backfill(&BackfillRequest::new("echo", day, day)).await.unwrap_err();
+    let refused = client.start_backfill(&BackfillRequest::new("echo", day, day)).send().await.unwrap_err();
     assert!(
         matches!(&refused, Error::Api { status: 400, message, .. }
             if message == "echo is not dated: give its function a `date: ForDate` parameter"),
@@ -262,7 +263,7 @@ async fn a_backfill_of_a_linked_child_runs_each_valid_date_in_order_with_the_inp
     let (_app, client) = with_api(&database).await;
     let request =
         BackfillRequest::new("dated_child", date("2030-01-01"), date("2030-01-06")).input(json!({ "text": "x" }));
-    let id = client.start_backfill(&request).await.unwrap();
+    let id = client.start_backfill(&request).send().await.unwrap();
     eventually(pool, &format!("SELECT state = 'done' FROM downbeat.backfill WHERE backfill_id = {id}"), SOON).await;
 
     let runs: Vec<(Option<NaiveDate>, Value, Value)> = sqlx::query_as(

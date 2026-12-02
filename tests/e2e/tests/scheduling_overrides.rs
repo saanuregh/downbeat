@@ -47,7 +47,7 @@ async fn an_off_override_lists_the_date_as_a_day_off() {
     let normal_source = |time: &str| (time.to_owned(), CalendarSource::Normal);
     assert_eq!(times(&normal), [normal_source("09:00"), normal_source("09:30"), normal_source("10:00")]);
 
-    client.add_override(&request("replaced_window", day, "exchange holiday")).await.unwrap();
+    client.add_override(&request("replaced_window", day, "exchange holiday")).send().await.unwrap();
     let off = client.calendar(day).await.unwrap();
     assert!(times(&off).is_empty(), "{:?}", off.entries);
     let reasons: Vec<_> =
@@ -65,13 +65,13 @@ async fn an_override_is_refused_without_a_note_or_a_schedule() {
     let refused =
         [request("never_fires", day, " "), OverrideRequest::new([] as [&str; 0], day, OverrideChange::Off, "n")];
     for refused in &refused {
-        assert!(admin.add_override(refused).await.is_err(), "{refused:?}");
+        assert!(admin.add_override(refused).send().await.is_err(), "{refused:?}");
     }
     let saved: i64 =
         sqlx::query_scalar("SELECT count(*) FROM downbeat.schedule_override").fetch_one(&database.pool).await.unwrap();
     assert_eq!(saved, 0);
 
-    admin.add_override(&request("never_fires", day, "a test")).await.unwrap();
+    admin.add_override(&request("never_fires", day, "a test")).send().await.unwrap();
 }
 
 // Rule 16.
@@ -81,8 +81,8 @@ async fn a_second_override_for_the_same_schedule_and_date_replaces_the_first() {
     let (_app, client, _) = with_api_in(&database, "rules").await;
     let admin = &client;
     let day = date("2030-01-07");
-    admin.add_override(&request("never_fires", day, "first")).await.unwrap();
-    admin.add_override(&request("never_fires", day, "second")).await.unwrap();
+    admin.add_override(&request("never_fires", day, "first")).send().await.unwrap();
+    admin.add_override(&request("never_fires", day, "second")).send().await.unwrap();
 
     let overrides = admin.overrides(None, &PageRequest::new()).await.unwrap().items;
     let saved: Vec<_> = overrides.iter().filter(|row| row.schedule == "never_fires").collect();
@@ -117,13 +117,13 @@ async fn saving_or_removing_an_override_works_out_the_next_time_at_once() {
     };
     put_off().await;
 
-    let saved = client.add_override(&request("replaced_window", first, "a test")).await.unwrap();
+    let saved = client.add_override(&request("replaced_window", first, "a test")).send().await.unwrap();
     let second_time = next_31st_after(first_time).and_hms_opt(9, 0, 0).unwrap().and_utc();
     eventually(pool, &next_due_is(second_time), Duration::from_secs(5)).await;
 
     put_off().await;
     assert_eq!(saved.len(), 1, "{saved:?}");
-    client.remove_override(saved[0]).await.unwrap();
+    client.remove_override(saved[0]).send().await.unwrap();
     eventually(pool, &next_due_is(first_time), Duration::from_secs(5)).await;
 }
 
@@ -138,7 +138,7 @@ async fn a_backfill_fails_at_a_failed_date_unless_it_continues_on_failure() {
         let request = BackfillRequest::new("fails_on_its_day", date("2030-01-31"), date("2030-03-31"));
         if continue_on_failure { request.continue_on_failure() } else { request }
     };
-    client.start_backfill(&backfill(false)).await.unwrap();
+    client.start_backfill(&backfill(false)).send().await.unwrap();
     eventually(pool, "SELECT EXISTS (SELECT 1 FROM downbeat.backfill WHERE state = 'failed')", SOON).await;
     let reason: Option<String> =
         sqlx::query_scalar("SELECT reason FROM downbeat.backfill").fetch_one(pool).await.unwrap();
@@ -149,7 +149,7 @@ async fn a_backfill_fails_at_a_failed_date_unless_it_continues_on_failure() {
     assert!(reason.as_deref().is_some_and(|reason| reason.contains("Stopped at 2030-01-31")), "{reason:?}");
     assert_eq!(runs, 1, "no date after the failed one runs");
 
-    client.start_backfill(&backfill(true)).await.unwrap();
+    client.start_backfill(&backfill(true)).send().await.unwrap();
     eventually(pool, "SELECT EXISTS (SELECT 1 FROM downbeat.backfill WHERE state = 'done')", Duration::from_secs(30))
         .await;
     let days: i64 = sqlx::query_scalar("SELECT count(*) FROM downbeat.run_history WHERE job_name = 'fails_on_its_day'")
@@ -185,7 +185,7 @@ async fn overrides_of_unknown_schedules_do_not_crowd_out_the_list() {
     .execute(&database.pool)
     .await
     .unwrap();
-    admin.add_override(&request("never_fires", date("2030-01-07"), "a test")).await.unwrap();
+    admin.add_override(&request("never_fires", date("2030-01-07"), "a test")).send().await.unwrap();
 
     let overrides = admin.overrides(None, &PageRequest::new()).await.unwrap().items;
     let schedules: Vec<&str> = overrides.iter().map(|row| row.schedule.as_str()).collect();
@@ -274,7 +274,7 @@ async fn an_override_for_several_schedules_answers_every_id() {
     let both =
         OverrideRequest::new(["missed_window", "never_fires"], date("2030-01-07"), OverrideChange::Off, "two at once");
 
-    let ids = client.add_override(&both).await.unwrap();
+    let ids = client.add_override(&both).send().await.unwrap();
 
     let stored: Vec<i64> =
         sqlx::query_scalar("SELECT override_id FROM downbeat.schedule_override ORDER BY override_id")

@@ -232,8 +232,8 @@ async fn the_jobs_and_queues_lists_show_their_pauses() {
     let database = Database::fresh().await;
     let (_app, client, _) = with_api_at(&database).await;
     let held = |note: &str| downbeat_client::types::PauseRequest::new(note).until_resumed();
-    client.pause(&downbeat_client::PauseTarget::Job("echo".into()), &held("job held")).await.unwrap();
-    client.pause(&downbeat_client::PauseTarget::Queue("default".into()), &held("queue held")).await.unwrap();
+    client.pause(&downbeat_client::PauseTarget::Job("echo".into()), &held("job held")).send().await.unwrap();
+    client.pause(&downbeat_client::PauseTarget::Queue("default".into()), &held("queue held")).send().await.unwrap();
 
     let jobs = client.jobs().await.unwrap();
     let queues = client.queues().await.unwrap();

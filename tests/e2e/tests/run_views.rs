@@ -267,6 +267,7 @@ async fn a_list_says_why_each_unfinished_run_waits_and_agrees_with_the_single_ru
             &downbeat_client::PauseTarget::All,
             &downbeat_client::types::PauseRequest::new("all stop").until_resumed(),
         )
+        .send()
         .await
         .unwrap();
     let everything = "Held: paused by local until resumed (all stop).";

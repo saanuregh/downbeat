@@ -53,12 +53,12 @@ async fn a_queued_run_reports_a_pause_first_then_its_stored_reason_while_due_lat
     let later = start_later(admin, "echo", json!({ "text": "later" })).await;
     assert_eq!(queued_because(&client, later).await, "scheduled_later");
 
-    admin.pause(&PauseTarget::Job("echo".into()), &until_resumed()).await.unwrap();
+    admin.pause(&PauseTarget::Job("echo".into()), &until_resumed()).send().await.unwrap();
     assert_eq!(queued_because(&client, later).await, "paused", "a pause comes before a stored reason");
-    admin.pause(&PauseTarget::All, &until_resumed()).await.unwrap();
-    admin.resume(&PauseTarget::Job("echo".into())).await.unwrap();
+    admin.pause(&PauseTarget::All, &until_resumed()).send().await.unwrap();
+    admin.resume(&PauseTarget::Job("echo".into())).send().await.unwrap();
     assert_eq!(queued_because(&client, later).await, "paused", "a pause of everything holds it too");
-    admin.resume(&PauseTarget::All).await.unwrap();
+    admin.resume(&PauseTarget::All).send().await.unwrap();
     assert_eq!(queued_because(&client, later).await, "scheduled_later");
 
     let now = client.start("echo", &Text { text: "now".into() }).send().await.unwrap();
@@ -97,7 +97,7 @@ async fn a_run_waiting_for_its_turn_says_so_before_its_stored_reason_and_after_a
     let waiting = start_later(admin, "single", json!({ "seconds": 1 })).await;
     assert_eq!(queued_because(&client, waiting).await, "waiting_turn");
 
-    admin.pause(&PauseTarget::Job("single".into()), &until_resumed()).await.unwrap();
+    admin.pause(&PauseTarget::Job("single".into()), &until_resumed()).send().await.unwrap();
     assert_eq!(queued_because(&client, waiting).await, "paused");
 }
 
@@ -115,7 +115,7 @@ async fn check_now_calls_a_run_that_is_not_ready_again_at_once() {
     eventually(&database.pool, &waiting, SOON).await;
 
     // Its `recheck_every` is a minute, so only "check now" calls it again this soon.
-    client.check_now(run.run_id()).await.unwrap();
+    client.check_now(run.run_id()).send().await.unwrap();
     eventually(
         &database.pool,
         &format!("SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE run_id = '{}' AND starts >= 2)", run.run_id()),
@@ -139,7 +139,7 @@ async fn check_now_makes_a_run_waiting_on_a_need_due_and_refuses_any_other_run()
         waiting,
     )
     .await;
-    admin.check_now(waiting).await.unwrap();
+    admin.check_now(waiting).send().await.unwrap();
     let due: bool = sqlx::query_scalar("SELECT run_at <= now() FROM downbeat.run WHERE run_id = $1")
         .bind(waiting)
         .fetch_one(&database.pool)
@@ -148,7 +148,7 @@ async fn check_now_makes_a_run_waiting_on_a_need_due_and_refuses_any_other_run()
     assert!(due, "the run is due at once");
 
     let later = start_later(admin, "echo", json!({ "text": "later" })).await;
-    let refused = admin.check_now(later).await.unwrap_err();
+    let refused = admin.check_now(later).send().await.unwrap_err();
     assert!(matches!(refused, Error::Api { status: 409, .. }), "a run scheduled later: {refused}");
     let preview = Signer::local(&format!("http://{listen}"))
         .send("POST", &format!("/v1/runs/{later}/check-now?preview=true"), b"")
@@ -157,7 +157,7 @@ async fn check_now_makes_a_run_waiting_on_a_need_due_and_refuses_any_other_run()
 
     let done = client.start("shout", &Text { text: "done".into() }).send().await.unwrap();
     finished(&database.pool, done.run_id(), SOON).await;
-    let refused = admin.check_now(done.run_id()).await.unwrap_err();
+    let refused = admin.check_now(done.run_id()).send().await.unwrap_err();
     assert!(matches!(refused, Error::Api { status: 409, .. }), "a finished run: {refused}");
 }
 
@@ -200,9 +200,9 @@ async fn every_preview_changes_nothing() {
         .unwrap();
     let day = NaiveDate::from_ymd_opt(2030, 1, 7).unwrap();
     let off = |date| OverrideRequest::new(["report"], date, OverrideChange::Off, "holiday");
-    let override_id = admin.add_override(&off(day)).await.unwrap()[0];
+    let override_id = admin.add_override(&off(day)).send().await.unwrap()[0];
     let backfill = BackfillRequest::new("dated", day, day.succ_opt().unwrap());
-    let backfill_id = admin.start_backfill(&backfill).await.unwrap();
+    let backfill_id = admin.start_backfill(&backfill).send().await.unwrap();
     eventually(&database.pool, "SELECT EXISTS (SELECT 1 FROM downbeat.backfill WHERE current_chain IS NOT NULL)", SOON)
         .await;
     eventually(
@@ -274,17 +274,17 @@ async fn audits_every_change(database: &Database, client: &Client, actor: &str) 
 
     let later = start_later(client, "echo", json!({ "text": format!("later by {actor}") })).await;
     audited("start").await;
-    client.cancel_run(later).await.unwrap();
+    client.cancel_run(later).send().await.unwrap();
     audited("cancel_run").await;
 
     let failed = client.start("panics", &()).send().await.unwrap();
     audited("start").await;
     finished(&database.pool, failed.run_id(), SOON).await;
-    let retried = client.retry(failed.run_id()).await.unwrap();
+    let retried = client.retry(failed.run_id()).send().await.unwrap();
     audited("retry").await;
     finished(&database.pool, retried, SOON).await;
     let note = MarkSucceededRequest::new("fixed by hand");
-    client.mark_succeeded(failed.run_id(), &note).await.unwrap();
+    client.mark_succeeded(failed.run_id(), &note).send().await.unwrap();
     audited("mark_succeeded").await;
 
     let file = std::env::temp_dir().join(format!("told-{}", Uuid::new_v4()));
@@ -300,7 +300,7 @@ async fn audits_every_change(database: &Database, client: &Client, actor: &str) 
         SOON,
     )
     .await;
-    client.check_now(waiting.run_id()).await.unwrap();
+    client.check_now(waiting.run_id()).send().await.unwrap();
     audited("check_now").await;
     let _ = std::fs::remove_file(&file);
 
@@ -311,23 +311,23 @@ async fn audits_every_change(database: &Database, client: &Client, actor: &str) 
         .fetch_one(&database.pool)
         .await
         .unwrap();
-    client.cancel_chain(chain).await.unwrap();
+    client.cancel_chain(chain).send().await.unwrap();
     audited("cancel_chain").await;
 
-    client.pause(&PauseTarget::Job("shout".into()), &until_resumed()).await.unwrap();
+    client.pause(&PauseTarget::Job("shout".into()), &until_resumed()).send().await.unwrap();
     audited("pause_job").await;
-    client.resume(&PauseTarget::Job("shout".into())).await.unwrap();
+    client.resume(&PauseTarget::Job("shout".into())).send().await.unwrap();
     audited("resume_job").await;
-    client.pause(&PauseTarget::All, &until_resumed()).await.unwrap();
+    client.pause(&PauseTarget::All, &until_resumed()).send().await.unwrap();
     audited("pause_all").await;
-    client.resume(&PauseTarget::All).await.unwrap();
+    client.resume(&PauseTarget::All).send().await.unwrap();
     audited("resume_all").await;
 
     let request =
         OverrideRequest::new(["report"], NaiveDate::from_ymd_opt(2030, 1, 7).unwrap(), OverrideChange::Off, "holiday");
-    let added = client.add_override(&request).await.unwrap();
+    let added = client.add_override(&request).send().await.unwrap();
     audited("add_override").await;
-    client.remove_override(added[0]).await.unwrap();
+    client.remove_override(added[0]).send().await.unwrap();
     audited("remove_override").await;
 
     // Held, so the backfill is still running when it is cancelled.
@@ -337,9 +337,9 @@ async fn audits_every_change(database: &Database, client: &Client, actor: &str) 
         NaiveDate::from_ymd_opt(2030, 1, 7).unwrap(),
         NaiveDate::from_ymd_opt(2030, 1, 8).unwrap(),
     );
-    let started = client.start_backfill(&backfill).await.unwrap();
+    let started = client.start_backfill(&backfill).send().await.unwrap();
     audited("start_backfill").await;
-    client.cancel_backfill(started).await.unwrap();
+    client.cancel_backfill(started).send().await.unwrap();
     audited("cancel_backfill").await;
 }
 

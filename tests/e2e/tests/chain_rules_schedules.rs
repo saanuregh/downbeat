@@ -62,7 +62,7 @@ async fn start_backfill(
 ) -> i64 {
     let request = BackfillRequest::new(job, date(from), date(to)).schedule(schedule);
     let request = if continue_on_failure { request.continue_on_failure() } else { request };
-    client.start_backfill(&request).await.unwrap()
+    client.start_backfill(&request).send().await.unwrap()
 }
 
 const BACKFILLED_DAY: (&str, &str) = ("backfilled_day", "backfilled_on_the_31st");
@@ -126,7 +126,7 @@ async fn a_backfill_run_is_due_now_never_expires_and_never_joins_queued_work() {
         .unwrap();
     assert_eq!(queued_runs, 2, "the backfill's run did not join the same work already queued");
 
-    client.cancel_run(run).await.unwrap();
+    client.cancel_run(run).send().await.unwrap();
     assert_eq!(finished(pool, run, SOON).await.status, "cancelled");
     wait_for_state(pool, id, "failed").await;
     let (_, reason) = backfill_state(pool, id).await;

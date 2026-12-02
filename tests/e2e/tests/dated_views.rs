@@ -144,7 +144,7 @@ async fn a_backfill_without_a_schedule_shows_none_and_its_input() {
     let (_app, client) = without_worker(&database).await;
     let day = NaiveDate::from_ymd_opt(2030, 1, 1).unwrap();
     let request = BackfillRequest::new("dated_child", day, day).input(json!({ "text": "x" }));
-    let id = client.start_backfill(&request).await.unwrap();
+    let id = client.start_backfill(&request).send().await.unwrap();
 
     let page = client.backfills(Some("dated_child"), &PageRequest::new()).await.unwrap();
     let backfill = page.items.iter().find(|backfill| backfill.backfill_id == id).unwrap();

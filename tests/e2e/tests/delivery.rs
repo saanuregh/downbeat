@@ -156,7 +156,7 @@ async fn marking_as_succeeded_delivers_again_under_its_own_id() {
     finished(&database.pool, run, SOON).await;
     assert_eq!(delivered(&app.finished_dir.join(run.to_string()), SOON).await, "failed");
 
-    client.mark_succeeded(run, &MarkSucceededRequest::new("fixed by hand")).await.unwrap();
+    client.mark_succeeded(run, &MarkSucceededRequest::new("fixed by hand")).send().await.unwrap();
     let marked = delivered(&app.finished_dir.join(format!("{run}:marked")), SOON).await;
     assert_eq!(marked, "succeeded");
     assert_eq!(std::fs::read_to_string(app.finished_dir.join(run.to_string())).unwrap(), "failed");
@@ -177,7 +177,7 @@ async fn a_run_marked_while_its_first_delivery_runs_is_still_delivered_as_marked
         SOON,
     )
     .await;
-    client.mark_succeeded(run, &MarkSucceededRequest::new("fixed by hand")).await.unwrap();
+    client.mark_succeeded(run, &MarkSucceededRequest::new("fixed by hand")).send().await.unwrap();
 
     assert_eq!(delivered(&app.finished_dir.join(run.to_string()), SOON).await, "failed");
     let marked = delivered(&app.finished_dir.join(format!("{run}:marked")), SOON).await;

@@ -136,7 +136,7 @@ async fn marking_a_failed_run_as_succeeded_clears_why_it_failed_and_keeps_the_no
     assert_eq!(failed.failed_because.as_deref(), Some("error"));
 
     let mark = MarkSucceededRequest::new("repaired the rows by hand").output(json!({ "text": "fixed" }));
-    client.mark_succeeded(started.run_id(), &mark).await.unwrap();
+    client.mark_succeeded(started.run_id(), &mark).send().await.unwrap();
 
     let marked: (String, Option<String>, Option<String>, Option<Value>) =
         sqlx::query_as("SELECT status, failed_because, note, output FROM downbeat.run_history WHERE run_id = $1")

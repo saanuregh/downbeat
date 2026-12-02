@@ -202,10 +202,13 @@ println!("{started:?}"); // Started::New(…), Joined(…) or Repeated(…)
   | Runs | `runs(&RunsQuery::new().status(RunStatus::Failed).job("x"))`, `run(id)`, `cancel_run(id)`, `retry(id)`, `mark_succeeded(id, &request)`, `check_now(id)` |
   | Schedules and queues | `calendar(date)`, `schedules()`, `start_schedule(name)`, `queues()` |
   | Pauses | `pauses(&page)`, `pause(&PauseTarget::Job("x".into()), &request)`, `resume(&PauseTarget::All)`; a `PauseTarget` is `Schedule`, `Job` or `Queue` with a name, or `All` |
-  | Overrides and backfills | `overrides(date, &page)`, `add_override(&request)`, `preview_override(&request)`, `remove_override(id)`, `backfills(job, &page)`, `start_backfill(&request)`, `cancel_backfill(id)` |
+  | Overrides and backfills | `overrides(date, &page)`, `add_override(&request)`, `remove_override(id)`, `backfills(job, &page)`, `start_backfill(&request)`, `cancel_backfill(id)` |
   | History | `audit(&page)`, `report(days)` |
 
-  `start(…).preview()` previews a start. `start_schedule(name)` starts the schedule's job now with
+  Every method that changes something returns a builder: `.send().await` makes the change and
+  `.preview().await` answers what it would do, changing nothing, as in
+  `scheduler.pause(&PauseTarget::All, &request).preview().await?`. A start is a `Start` with its
+  own options; the other changes are an `Action`. `start_schedule(name)` starts the schedule's job now with
   the input the schedule gives a run now, and takes the same options. To start a new chain from a finished run, start its job
   with the run's `input` and `.even_if_queued()`, as the console's Restart button does. `RunsQuery` has a setter for each filter `GET /v1/runs`
   takes, plus `limit` and `cursor`. `audit`, `backfills`, `overrides` and `pauses` return one `Page`
@@ -311,4 +314,5 @@ queued run for the same work, and the answer says `joined: true` (HTTP 200 rathe
 Every action accepts `?preview=true`. It changes nothing and returns
 `Preview { effects, false_conditions }`: one sentence per effect, and for a start that ignores
 conditions, the conditions that are false right now. A preview is still a request that is not a
-GET, so it needs a fresh token and the action's scope.
+GET, so it needs a fresh token and the action's scope. From Rust, call `.preview()` instead of `.send()` on the
+method's builder.

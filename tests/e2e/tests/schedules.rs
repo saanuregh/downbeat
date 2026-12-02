@@ -50,7 +50,7 @@ async fn the_schedules_list_shows_this_environments_schedules_with_their_next_ti
     let database = Database::fresh().await;
     let (_app, client, _) = support::with_api_in(&database, "rules").await;
     let held = PauseRequest::new("not today").until_resumed();
-    client.pause(&PauseTarget::Schedule("never_fires".into()), &held).await.unwrap();
+    client.pause(&PauseTarget::Schedule("never_fires".into()), &held).send().await.unwrap();
     let state = "SELECT schedule, next_due_at FROM downbeat.schedule_state";
     let before: HashMap<String, Option<DateTime<Utc>>> =
         sqlx::query_as(state).fetch_all(&database.pool).await.unwrap().into_iter().collect();
@@ -82,7 +82,7 @@ async fn the_calendar_shows_each_occurrences_finished_run_and_whether_its_schedu
     let finished = "SELECT count(*) >= 2 FROM downbeat.run_history WHERE schedule = 'ticker' AND status = 'succeeded'";
     eventually(&database.pool, finished, support::SOON).await;
     let held = PauseRequest::new("enough").until_resumed();
-    client.pause(&PauseTarget::Schedule("ticker".into()), &held).await.unwrap();
+    client.pause(&PauseTarget::Schedule("ticker".into()), &held).send().await.unwrap();
     let runs: Vec<(Uuid, DateTime<Utc>)> =
         sqlx::query_as("SELECT run_id, due_at FROM downbeat.run_history WHERE schedule = 'ticker' ORDER BY due_at")
             .fetch_all(&database.pool)

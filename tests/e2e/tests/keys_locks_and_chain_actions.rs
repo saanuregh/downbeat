@@ -137,19 +137,19 @@ async fn cancel_retry_and_mark_as_succeeded_wait_for_the_chain_lock() {
     database.hold("echo").await;
     let queued = client.start("echo", &Text { text: "to cancel".into() }).send().await.unwrap().run_id();
     let chain = chain_of(&database, queued).await;
-    let cancel = admin.cancel_run(queued);
+    let cancel = admin.cancel_run(queued).send();
     waits_for_the_chain_lock(&database, chain, cancel).await;
     assert_eq!(finished(&database.pool, queued, SOON).await.status, "cancelled");
 
     let failed = client.start("panics", &()).send().await.unwrap().run_id();
     assert_eq!(finished(&database.pool, failed, SOON).await.status, "failed");
     let chain = chain_of(&database, failed).await;
-    let retry = admin.retry(failed);
+    let retry = admin.retry(failed).send();
     let retried = waits_for_the_chain_lock(&database, chain, retry).await;
     finished(&database.pool, retried, SOON).await;
 
     let note = MarkSucceededRequest::new("fixed by hand");
-    let mark = admin.mark_succeeded(failed, &note);
+    let mark = admin.mark_succeeded(failed, &note).send();
     waits_for_the_chain_lock(&database, chain, mark).await;
     let status: String = sqlx::query_scalar("SELECT status FROM downbeat.run_history WHERE run_id = $1")
         .bind(failed)
@@ -182,7 +182,7 @@ async fn an_after_child_is_not_created_after_a_parent_that_was_skipped_cancelled
     database.hold("may_skip").await;
     let cancelled = client.start("may_skip", &Number { n: 2 }).send().await.unwrap().run_id();
     let expired = client.start("may_skip", &Number { n: 3 }).send().await.unwrap().run_id();
-    client.cancel_run(cancelled).await.unwrap();
+    client.cancel_run(cancelled).send().await.unwrap();
     sqlx::query("UPDATE downbeat.run SET expires_at = now() - interval '1 second' WHERE run_id = $1")
         .bind(expired)
         .execute(&database.pool)
@@ -208,7 +208,7 @@ async fn a_retry_keeps_the_dry_run() {
 
     let started = admin.start("rehearses", &json!({ "text": "rehearsal" })).dry_run().send().await.unwrap();
     finished(&database.pool, started.run_id(), SOON).await;
-    let retried = admin.retry(started.run_id()).await.unwrap();
+    let retried = admin.retry(started.run_id()).send().await.unwrap();
     finished(&database.pool, retried, SOON).await;
     let dry_run: bool = sqlx::query_scalar("SELECT dry_run FROM downbeat.run_history WHERE run_id = $1")
         .bind(retried)
@@ -257,10 +257,10 @@ async fn pausing_and_resuming_a_queue_and_a_schedule_is_audited() {
     let admin = &client;
     let pause = PauseRequest::new("testing").until_resumed();
 
-    admin.pause(&PauseTarget::Queue("default".into()), &pause).await.unwrap();
-    admin.resume(&PauseTarget::Queue("default".into())).await.unwrap();
-    admin.pause(&PauseTarget::Schedule("report".into()), &pause).await.unwrap();
-    admin.resume(&PauseTarget::Schedule("report".into())).await.unwrap();
+    admin.pause(&PauseTarget::Queue("default".into()), &pause).send().await.unwrap();
+    admin.resume(&PauseTarget::Queue("default".into())).send().await.unwrap();
+    admin.pause(&PauseTarget::Schedule("report".into()), &pause).send().await.unwrap();
+    admin.resume(&PauseTarget::Schedule("report".into())).send().await.unwrap();
 
     let rows: Vec<(String, String, Option<String>)> =
         sqlx::query_as("SELECT actor, action, schedule FROM downbeat.audit WHERE action <> 'event' ORDER BY audit_id")

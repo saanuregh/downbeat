@@ -1440,3 +1440,17 @@ schedule never fires never reported overdue.
 - Rejected: copying the zone into `RunInfo` (the child has it already); keeping backfill expiry
   with a longer default (any limit can fail a long backfill on a busy queue); a separate
   `provide_value` (a second way to write a builder for a few `Ok::<_, Infallible>` lines).
+
+## 111. Every client action can be previewed
+
+The control API previews every changing endpoint, but the Rust client previewed only a start
+(`Start::preview`) and an override (a separate `preview_override`), so a pause, a backfill or a
+retry could not be previewed from Rust, and there were two ways to preview.
+
+- **Every changing method returns a builder.** A start returns `Start`, which has options and an
+  idempotency key. Every other change returns one generic `Action<T>` with `.send()`, answering
+  `T` as the method did before, and `.preview()`, answering `Preview`. The preview sends the same
+  method and body to the same path with `?preview=true`.
+- **`preview_override` is removed**, so there is one way to preview.
+- Rejected: a builder type per method, which repeats the same two calls eleven times with nothing
+  to set; a `preview_…` method beside each action, which doubles the method list.

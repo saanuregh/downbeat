@@ -18,6 +18,7 @@
 //! # Ok(()) }
 //! ```
 
+mod action;
 #[cfg(feature = "cli")]
 #[doc(hidden)]
 pub mod cli;
@@ -28,6 +29,7 @@ mod paths_and_answers;
 mod pause;
 mod start;
 
+pub use action::Action;
 pub use client::{Builder, Client};
 pub use downbeat_api::types;
 pub use downbeat_api::{JobName, PrivateKey, PublicKey, Scope, development_key, job_name};

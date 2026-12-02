@@ -197,7 +197,7 @@ async fn only_the_link_that_fits_the_parents_ending_creates_a_child() {
 
     database.hold("ends_as_told").await;
     let cancelled = client.start("ends_as_told", &Text { text: "cancel".into() }).send().await.unwrap().run_id();
-    client.cancel_run(cancelled).await.unwrap();
+    client.cancel_run(cancelled).send().await.unwrap();
     let cancelled = finished(pool, cancelled, SOON).await;
     assert_eq!(cancelled.status, "cancelled", "{}", cancelled.reason);
     assert_eq!(children(cancelled.chain_id).await, (0, 1), "a cancelled parent: only the `.after_any` child");

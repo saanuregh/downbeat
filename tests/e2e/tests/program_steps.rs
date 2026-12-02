@@ -104,7 +104,7 @@ async fn a_cancel_stops_a_step_with_sigterm_and_leaves_none_of_its_group() {
     // The shell sets its trap before it writes the file.
     let pids: Vec<u32> =
         std::fs::read_to_string(&pids_file).unwrap().split_whitespace().map(|pid| pid.parse().unwrap()).collect();
-    client.cancel_run(run).await.unwrap();
+    client.cancel_run(run).send().await.unwrap();
 
     let done = finished(&database.pool, run, SOON).await;
     assert_eq!(done.status, "cancelled", "{}", done.reason);
@@ -280,7 +280,7 @@ async fn a_step_called_after_the_run_was_asked_to_stop_starts_nothing() {
         SOON,
     )
     .await;
-    client.cancel_run(run).await.unwrap();
+    client.cancel_run(run).send().await.unwrap();
     let done = finished(&database.pool, run, SOON).await;
     let error = std::fs::read_to_string(dir.join("error")).unwrap_or_default();
     let _ = std::fs::remove_dir_all(&dir);

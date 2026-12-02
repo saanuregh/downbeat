@@ -108,7 +108,7 @@ async fn resuming_a_pause_that_has_ended_is_a_conflict() {
     .execute(&database.pool)
     .await
     .unwrap();
-    let refused = client.resume(&PauseTarget::Job("echo".into())).await.unwrap_err();
+    let refused = client.resume(&PauseTarget::Job("echo".into())).send().await.unwrap_err();
     assert!(matches!(refused, Error::Api { status: 409, .. }), "{refused}");
 }
 
@@ -121,14 +121,14 @@ async fn marking_as_succeeded_starts_children_unless_the_run_was_started_without
 
     let alone = admin.start("panics", &()).without_children().send().await.unwrap();
     assert_eq!(finished(&database.pool, alone.run_id(), SOON).await.status, "failed");
-    admin.mark_succeeded(alone.run_id(), &mark).await.unwrap();
+    admin.mark_succeeded(alone.run_id(), &mark).send().await.unwrap();
     let marked = client.run(alone.run_id()).await.unwrap();
     assert_eq!(marked.marked_by.as_deref(), Some("local"));
     assert!(marked.marked_at.is_some(), "the run says when it was marked");
 
     let linked = client.start("panics", &()).even_if_queued().send().await.unwrap();
     assert_eq!(finished(&database.pool, linked.run_id(), SOON).await.status, "failed");
-    admin.mark_succeeded(linked.run_id(), &mark).await.unwrap();
+    admin.mark_succeeded(linked.run_id(), &mark).send().await.unwrap();
 
     let child = finished_job(&database.pool, "after_panics", SOON).await;
     let parents: Vec<uuid::Uuid> =
@@ -193,7 +193,7 @@ async fn on_event_hears_of_a_run_marked_as_succeeded_long_after_it_failed() {
         .await
         .unwrap();
     let mark = MarkSucceededRequest::new("fixed by hand");
-    client.mark_succeeded(failed.run_id(), &mark).await.unwrap();
+    client.mark_succeeded(failed.run_id(), &mark).send().await.unwrap();
     read_when(format!("{}:marked", failed.run_id()), "succeeded").await;
 }
 
