@@ -130,7 +130,7 @@ pub(crate) async fn serve(
 async fn register(context: &WorkerContext, queues: &[(String, u32)]) -> sqlx::Result<()> {
     let queues: serde_json::Map<String, serde_json::Value> =
         queues.iter().map(|(name, slots)| (name.clone(), (*slots).into())).collect();
-    sqlx::query("INSERT INTO downbeat.worker (worker_id, role, queues, jobs, build) VALUES ($1, 'worker', $2, $3, $4)")
+    sqlx::query("INSERT INTO downbeat.worker (worker_id, queues, jobs, build) VALUES ($1, $2, $3, $4)")
         .bind(&context.id)
         .bind(serde_json::Value::Object(queues))
         .bind(&context.jobs)

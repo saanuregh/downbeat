@@ -17,10 +17,9 @@ fn accepts_connections(address: &str) -> bool {
     std::net::TcpStream::connect_timeout(&address.parse().unwrap(), Duration::from_millis(500)).is_ok()
 }
 
-/// Waits until the scheduler role of a process has started, by its row in the worker table.
+/// Waits until the scheduler role of a process has started, by the schedules it registers at start.
 async fn scheduler_started(database: &Database) {
-    support::eventually(&database.pool, "SELECT EXISTS (SELECT 1 FROM downbeat.worker WHERE role = 'scheduler')", SOON)
-        .await;
+    support::eventually(&database.pool, "SELECT EXISTS (SELECT 1 FROM downbeat.schedule_state)", SOON).await;
 }
 
 #[tokio::test]

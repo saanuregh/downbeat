@@ -29,8 +29,8 @@ async fn local_today(database: &Database, zone: &str) -> NaiveDate {
 /// One finished `noop` run, finished at this local time on this local date.
 async fn finished_at_local(database: &Database, zone: &str, date: NaiveDate, time: &str) {
     sqlx::query(
-        "WITH c AS (INSERT INTO downbeat.chain (chain_id, pipeline, first_job, started_by, started_at)
-                    VALUES (gen_random_uuid(), 'basics', 'noop', 'program', ($1::date + $2::time) AT TIME ZONE $3)
+        "WITH c AS (INSERT INTO downbeat.chain (chain_id, pipeline, first_job, started_at)
+                    VALUES (gen_random_uuid(), 'basics', 'noop', ($1::date + $2::time) AT TIME ZONE $3)
                     RETURNING chain_id, started_at)
          INSERT INTO downbeat.run_history (run_id, job_name, queue, priority, due_at, started_by, chain_id, created_at,
                                            status, reason, finished_at)

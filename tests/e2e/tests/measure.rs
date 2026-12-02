@@ -115,8 +115,8 @@ async fn pruning_a_month_of_history() {
     let database = Database::fresh().await;
     // 60,000 finished chains of one run each, 40 days old: past the default 30-day retention.
     sqlx::query(
-        "WITH c AS (INSERT INTO downbeat.chain (chain_id, pipeline, first_job, started_by, started_at)
-                    SELECT gen_random_uuid(), 'basics', 'noop', 'program', now() - interval '40 days' - n * interval '1 second'
+        "WITH c AS (INSERT INTO downbeat.chain (chain_id, pipeline, first_job, started_at)
+                    SELECT gen_random_uuid(), 'basics', 'noop', now() - interval '40 days' - n * interval '1 second'
                       FROM generate_series(1, 60000) AS n RETURNING chain_id, started_at)
          INSERT INTO downbeat.run_history (run_id, job_name, queue, priority, due_at, started_by, chain_id, created_at,
                                            status, reason, finished_at)
@@ -265,8 +265,8 @@ async fn seed_todays_occurrences(database: &Database, count: usize) {
               SELECT gen_random_uuid() AS chain_id, 'every_minute_' || n AS schedule, due
                 FROM generate_series(0, $1 - 1) AS n
                CROSS JOIN generate_series(date_trunc('day', now()), now() - interval '1 minute', interval '1 minute') AS due),
-              c AS (INSERT INTO downbeat.chain (chain_id, pipeline, first_job, started_by, started_at)
-                    SELECT chain_id, 'measured', 'on_many_schedules', 'schedule', due FROM o)
+              c AS (INSERT INTO downbeat.chain (chain_id, pipeline, first_job, started_at)
+                    SELECT chain_id, 'measured', 'on_many_schedules', due FROM o)
          INSERT INTO downbeat.run_history (run_id, job_name, queue, priority, due_at, started_by, schedule, chain_id,
                                            created_at, starts, status, reason, started_at, finished_at)
          SELECT gen_random_uuid(), 'on_many_schedules', 'default', 0, due, 'schedule', schedule, chain_id, due, 1,

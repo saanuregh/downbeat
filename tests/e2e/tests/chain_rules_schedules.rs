@@ -184,10 +184,10 @@ async fn an_error_starting_a_date_fails_the_backfill() {
     assert_eq!(runs, 0);
 }
 
-// Rule 19: the driver runs every two polls (the test product's poll is 200 ms), so dates start at
-// least about 400 ms apart. Timed loosely, because the processes share a busy machine.
+// Rule 19: the driver runs every poll (the test product's poll is 200 ms), so dates start at
+// least about 200 ms apart. Timed loosely, because the processes share a busy machine.
 #[tokio::test]
-async fn a_backfill_moves_on_at_most_every_two_polls() {
+async fn a_backfill_moves_on_at_most_every_poll() {
     let database = Database::fresh().await;
     let pool = &database.pool;
     let (_app, client, _) = with_api_in(&database, "rules").await;
@@ -209,7 +209,7 @@ async fn a_backfill_moves_on_at_most_every_two_polls() {
     assert_eq!(created.len(), 7);
     for pair in created.windows(2) {
         let gap = pair[1] - pair[0];
-        assert!(gap >= TimeDelta::milliseconds(350), "dates started {gap} apart: {created:?}");
+        assert!(gap >= TimeDelta::milliseconds(150), "dates started {gap} apart: {created:?}");
         assert!(gap <= TimeDelta::seconds(10), "dates started {gap} apart: {created:?}");
     }
 }

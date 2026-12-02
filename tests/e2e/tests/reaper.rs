@@ -101,7 +101,7 @@ async fn a_run_of_a_job_no_worker_has_ends_after_an_hour() {
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
     database.hold("echo").await;
     let _app = App::start(&database);
-    eventually(&database.pool, "SELECT EXISTS (SELECT 1 FROM downbeat.worker WHERE role = 'worker')", SOON).await;
+    eventually(&database.pool, "SELECT EXISTS (SELECT 1 FROM downbeat.worker)", SOON).await;
 
     let run = queued_echo(&client, "from an older build").await;
     set(
@@ -330,7 +330,7 @@ async fn the_reaper_deletes_expired_used_token_records() {
 async fn a_finished_run_delivery_for_a_run_that_finished_over_a_day_ago_is_dropped() {
     let database = Database::fresh().await;
     let chain = Uuid::new_v4();
-    sqlx::query("INSERT INTO downbeat.chain (chain_id, pipeline, first_job, started_by) VALUES ($1, 'basics', 'echo', 'person')")
+    sqlx::query("INSERT INTO downbeat.chain (chain_id, pipeline, first_job) VALUES ($1, 'basics', 'echo')")
         .bind(chain)
         .execute(&database.pool)
         .await

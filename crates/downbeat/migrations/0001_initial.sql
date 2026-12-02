@@ -6,7 +6,6 @@ CREATE TABLE downbeat.chain (
     pipeline     text NOT NULL,
     first_job    text NOT NULL,
     started_at   timestamptz NOT NULL DEFAULT now(),
-    started_by   text NOT NULL,
     backfill_id  bigint,
     cancelled_at timestamptz,
     cancelled_by text
@@ -186,7 +185,6 @@ CREATE TABLE downbeat.pause (
 
 CREATE TABLE downbeat.worker (
     worker_id    text PRIMARY KEY,
-    role         text NOT NULL,
     queues       jsonb NOT NULL DEFAULT '{}',
     jobs         text[] NOT NULL DEFAULT '{}',
     build        text NOT NULL,

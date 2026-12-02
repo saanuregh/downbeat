@@ -29,14 +29,12 @@ async fn watch(pool: &PgPool) {
 
 async fn new_chain(pool: &PgPool, job: &str) -> Uuid {
     let chain = Uuid::new_v4();
-    sqlx::query(
-        "INSERT INTO downbeat.chain (chain_id, pipeline, first_job, started_by) VALUES ($1, 'test', $2, 'person')",
-    )
-    .bind(chain)
-    .bind(job)
-    .execute(pool)
-    .await
-    .unwrap();
+    sqlx::query("INSERT INTO downbeat.chain (chain_id, pipeline, first_job) VALUES ($1, 'test', $2)")
+        .bind(chain)
+        .bind(job)
+        .execute(pool)
+        .await
+        .unwrap();
     chain
 }
 
@@ -87,8 +85,7 @@ async fn running_run(pool: &PgPool, job: &str, ago: f64) -> Uuid {
 async fn the_scheduler_watches_by_itself() {
     let database = Database::fresh().await;
     let _app = App::with(&database, &["scheduler", "worker", "--queues", "default=1"], "test");
-    support::eventually(&database.pool, "SELECT EXISTS (SELECT 1 FROM downbeat.worker WHERE role = 'scheduler')", SOON)
-        .await;
+    support::eventually(&database.pool, "SELECT EXISTS (SELECT 1 FROM downbeat.schedule_state)", SOON).await;
     // Past the pass the scheduler makes as it starts, so only a later pass can report this.
     tokio::time::sleep(Duration::from_secs(2)).await;
     finished_run(&database.pool, "expected_often", "failed", 60.0, 0.1).await;

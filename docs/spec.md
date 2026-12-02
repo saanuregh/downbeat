@@ -364,7 +364,7 @@ statement:
 
 **Backfills.**
 
-19. The scheduler must drive each `running` backfill every two polls, under a row lock. While the
+19. The scheduler must drive each `running` backfill every `poll`, under a row lock. While the
     current date's chain has an unfinished run, it waits. When that chain has a `failed`,
     `expired` or `cancelled` run and `continue_on_failure` is false, the backfill becomes
     `failed`.
@@ -431,9 +431,8 @@ sequenceDiagram
    `expires_at` (`expired`), whether or not their function has been called; queued runs past
    `give_up_after` (`gave_up`); and
    queued runs created more than an hour ago whose job is in the build of no worker seen in the
-   last hour, when at least one row of a process in the worker role exists
-   (`job_not_registered`). It must delete expired
-   used-token records. Every duty runs on every sweep, and a run that cannot be handled is logged
+   last hour, when at least one worker row exists
+   (`job_not_registered`). Every duty runs on every sweep, and a run that cannot be handled is logged
    and passed over, so a failing run holds up neither the other runs of its batch nor the other
    duties. Each duty walks its runs in `run_id` order, batch after batch while a batch comes back
    full, so runs that keep failing never fill every batch and hide the runs after them. Pruning (section 13) runs beside
@@ -537,7 +536,8 @@ Modules: `cli.rs` (`wait_for_signal`, `serve`), `worker/mod.rs`, `definition.rs`
    queue at once, as `no_free_worker`, with nothing counted.
 3. At a run's third interruption, and at each one after it, a `RunInterrupted` event must be
    recorded.
-4. The worker, and the scheduler, must each delete its own `worker` row before it exits.
+4. The worker must delete its own `worker` row before it exits. The scheduler keeps no `worker`
+   row.
 5. A definition whose `drain + kill_grace + 5 s` exceeds `stop_within` must be rejected.
 
 ## 12. Callback delivery
@@ -589,7 +589,8 @@ Modules: `pruning.rs`.
    again after the lock is held, in a statement that sees the data as it is then.
 4. Also removed: joined requests after two days; idempotency keys after seven days; overrides 30
    days after their date; delivered audit rows after a year; pauses that have ended; worker rows
-   not seen for a day.
+   not seen for a day; used-token records past their expiry; backfills that are not `running`, 30
+   days after they were created.
 
 ## 14. The control API
 
@@ -752,7 +753,7 @@ Modules: `scheduler/watch.rs`, `store/history.rs`, `api/read/mod.rs`, `api/read/
    must answer the API version and the engine's version.
 7. `<binary> health` must exit with success when a worker process on this host has refreshed its
    `worker` row within two heartbeats, and with failure otherwise. The host is the worker id's
-   host part, compared whole; scheduler rows do not count.
+   host part, compared whole; a scheduler keeps no row, so it does not count.
 8. A job whose latest `JobOverdue` or `JobRecovered` event is a `JobOverdue`, and that has
    succeeded since it, must raise `JobRecovered`, with when `JobOverdue` was raised, once
    however many schedulers watch, paused or not.

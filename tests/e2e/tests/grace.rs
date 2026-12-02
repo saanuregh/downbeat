@@ -24,7 +24,7 @@ async fn the_reaper_waits_kill_grace_and_ten_seconds_after_a_lease_expires() {
     eventually(&database.pool, &running_function(run), SOON).await;
     first.kill();
     let _second = App::start(&database);
-    eventually(&database.pool, "SELECT EXISTS (SELECT 1 FROM downbeat.worker WHERE role = 'worker')", SOON).await;
+    eventually(&database.pool, "SELECT EXISTS (SELECT 1 FROM downbeat.worker)", SOON).await;
 
     // Five seconds past the lease, held there for longer than one reaper period (five seconds),
     // is inside the margin of kill_grace (1 s) + 10 s.

@@ -96,8 +96,6 @@ pub(crate) async fn sweep_once(pool: &PgPool, registry: &Registry) -> Vec<SweepE
     sweep.note("giving up on queued runs", result);
     let result = unregistered(&mut sweep).await;
     sweep.note("ending queued runs of unregistered jobs", result);
-    let result = sqlx::query("DELETE FROM downbeat.used_token WHERE expires_at < now()").execute(pool).await;
-    sweep.note("deleting expired used tokens", result.map(drop));
     sweep.failed
 }
 
@@ -412,9 +410,9 @@ async fn unregistered(sweep: &mut Sweep<'_>) -> sqlx::Result<()> {
                 FROM names WHERE name IS NOT NULL)
          SELECT name FROM names
           WHERE name IS NOT NULL
-            AND EXISTS (SELECT 1 FROM downbeat.worker w WHERE w.role = 'worker')
+            AND EXISTS (SELECT 1 FROM downbeat.worker w)
             AND NOT EXISTS (SELECT 1 FROM downbeat.worker w
-                             WHERE w.role = 'worker' AND w.last_seen_at > now() - interval '1 hour'
+                             WHERE w.last_seen_at > now() - interval '1 hour'
                                AND names.name = ANY(w.jobs))",
     )
     .fetch_all(sweep.pool)
@@ -433,9 +431,9 @@ async fn unregistered(sweep: &mut Sweep<'_>) -> sqlx::Result<()> {
                     FROM downbeat.run WHERE state = 'queued' AND job_name = ANY($3) AND run_id > $2)
              SELECT run_id, chain_id, fence, due_at, expires_at, queued_reason, queued_because FROM theirs r
               WHERE r.created_at < now() - interval '1 hour'
-                AND EXISTS (SELECT 1 FROM downbeat.worker w WHERE w.role = 'worker')
+                AND EXISTS (SELECT 1 FROM downbeat.worker w)
                 AND NOT EXISTS (SELECT 1 FROM downbeat.worker w
-                                 WHERE w.role = 'worker' AND w.last_seen_at > now() - interval '1 hour'
+                                 WHERE w.last_seen_at > now() - interval '1 hour'
                                    AND r.job_name = ANY(w.jobs))
               ORDER BY run_id LIMIT $1",
         )

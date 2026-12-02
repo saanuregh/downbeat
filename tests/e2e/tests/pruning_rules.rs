@@ -15,8 +15,8 @@ async fn one_pass_removes_more_old_chains_than_one_batch_holds() {
     let pool = Database::fresh().await.pool;
     // Pruning deletes 500 chains per statement; 1,201 needs three statements in the same pass.
     sqlx::query(
-        "INSERT INTO downbeat.chain (chain_id, pipeline, first_job, started_at, started_by)
-         SELECT gen_random_uuid(), 'echoes', 'echo', now() - interval '10 years', 'program'
+        "INSERT INTO downbeat.chain (chain_id, pipeline, first_job, started_at)
+         SELECT gen_random_uuid(), 'echoes', 'echo', now() - interval '10 years'
            FROM generate_series(1, 1201)",
     )
     .execute(&pool)
@@ -46,9 +46,9 @@ async fn pruning_removes_expired_keys_overrides_audit_rows_pauses_and_workers() 
             ('job', 'ended', now() - interval '1 minute', 'test', 'over'),
             ('job', 'later', now() + interval '1 day', 'test', 'still on'),
             ('job', 'until_resumed', NULL, 'test', 'still on')",
-        "INSERT INTO downbeat.worker (worker_id, role, build, last_seen_at) VALUES
-            ('gone', 'worker', 'test', now() - interval '25 hours'),
-            ('seen', 'worker', 'test', now() - interval '1 hour')",
+        "INSERT INTO downbeat.worker (worker_id, build, last_seen_at) VALUES
+            ('gone', 'test', now() - interval '25 hours'),
+            ('seen', 'test', now() - interval '1 hour')",
     ] {
         sqlx::query(statement).execute(&pool).await.unwrap();
     }
@@ -70,4 +70,22 @@ async fn pruning_removes_expired_keys_overrides_audit_rows_pauses_and_workers() 
     let workers: Vec<String> =
         sqlx::query_scalar("SELECT worker_id FROM downbeat.worker").fetch_all(&pool).await.unwrap();
     assert_eq!(workers, ["seen"], "workers unseen for a day go");
+}
+
+#[tokio::test]
+async fn pruning_removes_old_finished_backfills_and_keeps_running_ones() {
+    let pool = Database::fresh().await.pool;
+    sqlx::query(
+        "INSERT INTO downbeat.backfill (job_name, from_date, to_date, next_date, state, created_by, created_at) VALUES
+            ('echo', '2026-01-01', '2026-01-02', '2026-01-03', 'done', 'test', now() - interval '31 days'),
+            ('echo', '2026-01-01', '2026-01-02', '2026-01-01', 'running', 'test', now() - interval '31 days')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    downbeat::measure::prune(&pool, definition()).await.unwrap();
+
+    let states: Vec<String> = sqlx::query_scalar("SELECT state FROM downbeat.backfill").fetch_all(&pool).await.unwrap();
+    assert_eq!(states, ["running"], "a finished backfill goes after 30 days; a running one stays");
 }

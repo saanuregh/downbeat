@@ -37,6 +37,10 @@ pub(crate) async fn prune(pool: &PgPool, registry: &Registry) -> sqlx::Result<()
         .await?;
     sqlx::query("DELETE FROM downbeat.pause WHERE until < now()").execute(pool).await?;
     sqlx::query("DELETE FROM downbeat.worker WHERE last_seen_at < now() - interval '1 day'").execute(pool).await?;
+    sqlx::query("DELETE FROM downbeat.used_token WHERE expires_at < now()").execute(pool).await?;
+    sqlx::query("DELETE FROM downbeat.backfill WHERE state <> 'running' AND created_at < now() - interval '30 days'")
+        .execute(pool)
+        .await?;
     Ok(())
 }
 

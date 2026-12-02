@@ -354,7 +354,7 @@ When preparing a run times out, is cancelled or loses its lease, the worker kill
 child is now marked spoiled when that happens, and the slot starts a new one, so the next run is
 never charged with a crash it did not cause.
 
-## 55. The scheduler removes its own process row
+## 55. The scheduler removes its own process row (superseded by 114)
 
 The worker deleted its row from `downbeat.worker` when it stopped, but the scheduler did not, so a
 stopped scheduler looked alive for up to a day. Both roles now delete their own rows.
@@ -1487,3 +1487,24 @@ and in each schedule's `.by_calendar`.
   may be a date the job does not have.
 - `.by_calendar(x)` beside `.dates(x)` still works and is now optional.
 - Rejected: `check` refusing such a schedule, which still makes users write the rule twice.
+
+## 114. Only workers keep a process row; fewer clocks and rows (supersedes 55)
+
+The scheduler wrote a `downbeat.worker` row with role `scheduler` that every reader filtered out,
+so it cost a write per heartbeat and a filter in every query for nothing. Other loops and columns
+did work nobody needed: expired used tokens were deleted every 5 s sweep, backfills moved every
+two polls for no recorded reason, `chain.started_by` copied the first run's `started_by` and was
+never read, and finished backfills were never removed.
+
+- **Only workers keep a process row.** The scheduler writes none, and the `role` column is gone.
+  `health`, `no_free_worker` reasons, the queue views and the `job_not_registered` sweep read
+  every row, as every row is a worker's.
+- **Expired used tokens go in the hourly prune**, not every sweep. A used token is refused by its
+  expiry anyway, so an hour's delay in deleting it changes no answer.
+- **Backfills are driven every `poll`**, like firing and delivery.
+- **`chain.started_by` is dropped.** `chain.backfill_id` stays: it names which backfill made the
+  chain, a fact no run row holds.
+- **Backfills that are not running are pruned 30 days after they were created**, like overrides'
+  30 days.
+- Rejected: dropping `chain.backfill_id` instead, which loses which backfill made a chain; keeping
+  the scheduler's row for `health`, which already counts only workers.

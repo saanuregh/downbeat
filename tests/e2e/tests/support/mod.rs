@@ -136,8 +136,8 @@ impl<'a> Backlog<'a> {
 /// Puts a backlog into the table, each run its own chain and input.
 pub async fn seed_backlog(database: &Database, backlog: Backlog<'_>) {
     sqlx::query(
-        "WITH c AS (INSERT INTO downbeat.chain (chain_id, pipeline, first_job, started_by)
-                    SELECT gen_random_uuid(), 'basics', $1, 'program' FROM generate_series(1, $2) RETURNING chain_id)
+        "WITH c AS (INSERT INTO downbeat.chain (chain_id, pipeline, first_job)
+                    SELECT gen_random_uuid(), 'basics', $1 FROM generate_series(1, $2) RETURNING chain_id)
          INSERT INTO downbeat.run (run_id, job_name, queue, priority, due_at, started_by, chain_id, input, input_hash, turn_key)
          SELECT gen_random_uuid(), $1, 'default', coalesce($3, (random() * 10)::int), now(), 'program', chain_id,
                 jsonb_build_object('n', (random() * 1000000)::int, 'text', chain_id::text), md5(chain_id::text),
@@ -191,7 +191,7 @@ pub async fn start_first_runs(database: &Database, count: i64) {
 
 /// A worker `serving`, seen just now, with these jobs in its build.
 pub async fn worker_serving(database: &Database, jobs: &[&str]) {
-    sqlx::query("INSERT INTO downbeat.worker (worker_id, role, jobs, build) VALUES ('serving', 'worker', $1, 'b')")
+    sqlx::query("INSERT INTO downbeat.worker (worker_id, jobs, build) VALUES ('serving', $1, 'b')")
         .bind(jobs)
         .execute(&database.pool)
         .await
@@ -204,8 +204,8 @@ pub async fn seed_history(database: &Database, jobs: &[String], days: i64, per_d
     sqlx::query(
         "WITH n AS (SELECT g, now() - g * (86400.0 / $3) * interval '1 second' AS at
                       FROM generate_series(1, $2 * $3) AS g),
-              c AS (INSERT INTO downbeat.chain (chain_id, pipeline, first_job, started_by, started_at)
-                    SELECT gen_random_uuid(), 'basics', $1[1 + g % cardinality($1)], 'program', at FROM n
+              c AS (INSERT INTO downbeat.chain (chain_id, pipeline, first_job, started_at)
+                    SELECT gen_random_uuid(), 'basics', $1[1 + g % cardinality($1)], at FROM n
                     RETURNING chain_id, first_job, started_at)
          INSERT INTO downbeat.run_history (run_id, job_name, queue, priority, due_at, started_by, chain_id, created_at,
                                            starts, status, skipped_because, failed_because, reason, started_at, finished_at)

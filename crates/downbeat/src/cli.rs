@@ -274,7 +274,7 @@ async fn health(common: &Common, definition: Definition) -> Result<ExitCode, Pro
     // The host is the worker id without its last two parts (see `worker_id`), compared whole.
     let fresh: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM downbeat.worker
-                         WHERE role = 'worker' AND regexp_replace(worker_id, '-[0-9]+-[0-9a-f]{4}$', '') = $1
+                         WHERE regexp_replace(worker_id, '-[0-9]+-[0-9a-f]{4}$', '') = $1
                            AND last_seen_at > now() - $2)",
     )
     .bind(crate::worker::host_name())

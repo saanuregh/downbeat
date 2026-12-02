@@ -42,8 +42,8 @@ async fn a_panic_a_bad_input_and_a_too_large_output_never_get_another_attempt() 
     let chain = Uuid::new_v4();
     let bad = Uuid::new_v4();
     sqlx::query(
-        "INSERT INTO downbeat.chain (chain_id, pipeline, first_job, started_by)
-         VALUES ($1, 'runtime_rules', 'bad_input_with_attempts', 'program')",
+        "INSERT INTO downbeat.chain (chain_id, pipeline, first_job)
+         VALUES ($1, 'runtime_rules', 'bad_input_with_attempts')",
     )
     .bind(chain)
     .execute(&database.pool)

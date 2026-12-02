@@ -51,7 +51,7 @@ pub(crate) async fn queues(
     names.sort();
     names.dedup();
     let workers: Vec<(String, serde_json::Value, String, DateTime<Utc>)> = sqlx::query_as(
-        "SELECT worker_id, queues, build, last_seen_at FROM downbeat.worker WHERE role = 'worker' AND last_seen_at > now() - interval '1 minute'",
+        "SELECT worker_id, queues, build, last_seen_at FROM downbeat.worker WHERE last_seen_at > now() - interval '1 minute'",
     )
     .fetch_all(&state.pool)
     .await?;

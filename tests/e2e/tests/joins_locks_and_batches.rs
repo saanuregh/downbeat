@@ -115,8 +115,8 @@ async fn pruning_deletes_at_most_five_hundred_chains_per_statement() {
         "CREATE TRIGGER count_chain_deletes AFTER DELETE ON downbeat.chain
              REFERENCING OLD TABLE AS gone FOR EACH STATEMENT EXECUTE FUNCTION public.count_chain_deletes()",
         // Chains of `echo` started ten years ago, with nothing in them: every one may go.
-        "INSERT INTO downbeat.chain (chain_id, pipeline, first_job, started_at, started_by)
-         SELECT gen_random_uuid(), 'basics', 'echo', now() - interval '10 years', 'person'
+        "INSERT INTO downbeat.chain (chain_id, pipeline, first_job, started_at)
+         SELECT gen_random_uuid(), 'basics', 'echo', now() - interval '10 years'
            FROM generate_series(1, 1201)",
     ] {
         sqlx::query(statement).execute(&database.pool).await.unwrap();

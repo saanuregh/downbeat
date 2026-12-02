@@ -99,8 +99,7 @@ async fn health_follows_the_workers_on_this_host() {
     assert!(!health(&database), "no worker has ever run");
 
     let app = App::start(&database);
-    support::eventually(&database.pool, "SELECT EXISTS (SELECT 1 FROM downbeat.worker WHERE role = 'worker')", SOON)
-        .await;
+    support::eventually(&database.pool, "SELECT EXISTS (SELECT 1 FROM downbeat.worker)", SOON).await;
     assert!(health(&database), "a worker runs");
     app.stop();
     assert!(!health(&database), "the worker stopped");
@@ -108,7 +107,7 @@ async fn health_follows_the_workers_on_this_host() {
     let host = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap().trim().to_owned();
     let worker = format!("{host}-1-abcd");
     sqlx::query(
-        "INSERT INTO downbeat.worker (worker_id, role, build, last_seen_at) VALUES ($1, 'worker', 'test', now() - interval '3 seconds')",
+        "INSERT INTO downbeat.worker (worker_id, build, last_seen_at) VALUES ($1, 'test', now() - interval '3 seconds')",
     )
     .bind(&worker)
     .execute(&database.pool)
@@ -128,31 +127,27 @@ async fn health_follows_the_workers_on_this_host() {
 async fn health_fails_with_only_a_scheduler() {
     let database = Database::fresh().await;
     let _app = App::with(&database, &["scheduler"], "test");
-    support::eventually(&database.pool, "SELECT EXISTS (SELECT 1 FROM downbeat.worker WHERE role = 'scheduler')", SOON)
-        .await;
+    support::eventually(&database.pool, "SELECT EXISTS (SELECT 1 FROM downbeat.schedule_state)", SOON).await;
     assert!(!health(&database));
 }
 
-/// 16.7: the host is matched whole and only worker rows count, so a worker on `<host>-2` or a
-/// scheduler on this host does not make this host healthy.
+/// 16.7: the host is matched whole, so a worker on `<host>-2` does not make this host healthy.
 #[tokio::test]
 async fn health_counts_only_workers_on_exactly_this_host() {
     let database = Database::fresh().await;
     let host = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap().trim().to_owned();
-    let insert = |worker_id: String, role: &'static str| {
+    let insert = |worker_id: String| {
         let pool = database.pool.clone();
         async move {
-            sqlx::query("INSERT INTO downbeat.worker (worker_id, role, build) VALUES ($1, $2, 'test')")
+            sqlx::query("INSERT INTO downbeat.worker (worker_id, build) VALUES ($1, 'test')")
                 .bind(worker_id)
-                .bind(role)
                 .execute(&pool)
                 .await
                 .unwrap();
         }
     };
-    insert(format!("{host}-2-123-abcd"), "worker").await;
-    insert(format!("{host}-124-beef"), "scheduler").await;
-    assert!(!health(&database), "a worker on another host and a scheduler on this one");
-    insert(format!("{host}-125-cafe"), "worker").await;
+    insert(format!("{host}-2-123-abcd")).await;
+    assert!(!health(&database), "a worker on another host");
+    insert(format!("{host}-125-cafe")).await;
     assert!(health(&database), "a worker on this host");
 }

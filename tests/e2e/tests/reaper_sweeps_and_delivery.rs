@@ -76,8 +76,8 @@ async fn a_worker_last_seen_over_an_hour_ago_does_not_keep_a_job_registered() {
     let pool = &database.pool;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
     sqlx::query(
-        "INSERT INTO downbeat.worker (worker_id, role, jobs, build, started_at, last_seen_at)
-         VALUES ('long-gone', 'worker', '{echo}', 'old', now() - interval '3 hours', now() - interval '61 minutes')",
+        "INSERT INTO downbeat.worker (worker_id, jobs, build, started_at, last_seen_at)
+         VALUES ('long-gone', '{echo}', 'old', now() - interval '3 hours', now() - interval '61 minutes')",
     )
     .execute(pool)
     .await
@@ -100,13 +100,11 @@ async fn dropping_a_stale_delivery_logs_an_error() {
     let database = Database::fresh().await;
     let pool = &database.pool;
     let chain = Uuid::new_v4();
-    sqlx::query(
-        "INSERT INTO downbeat.chain (chain_id, pipeline, first_job, started_by) VALUES ($1, 'basics', 'echo', 'person')",
-    )
-    .bind(chain)
-    .execute(pool)
-    .await
-    .unwrap();
+    sqlx::query("INSERT INTO downbeat.chain (chain_id, pipeline, first_job) VALUES ($1, 'basics', 'echo')")
+        .bind(chain)
+        .execute(pool)
+        .await
+        .unwrap();
     let stale = Uuid::new_v4();
     sqlx::query(
         "INSERT INTO downbeat.run_history (run_id, job_name, queue, priority, due_at, started_by, chain_id,
@@ -157,8 +155,8 @@ async fn dropping_a_stale_delivery_logs_an_error() {
 async fn chain_of(pool: &PgPool, first_job: &str, runs: &[(&str, i32)]) -> Uuid {
     let chain = Uuid::new_v4();
     sqlx::query(
-        "INSERT INTO downbeat.chain (chain_id, pipeline, first_job, started_by, started_at)
-         VALUES ($1, 'chain_rules', $2, 'person', now() - make_interval(mins => $3))",
+        "INSERT INTO downbeat.chain (chain_id, pipeline, first_job, started_at)
+         VALUES ($1, 'chain_rules', $2, now() - make_interval(mins => $3))",
     )
     .bind(chain)
     .bind(first_job)

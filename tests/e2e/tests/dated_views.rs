@@ -25,8 +25,8 @@ fn id(n: u128) -> Uuid {
 async fn seed(database: &Database, latest: NaiveDate) {
     let pool = &database.pool;
     sqlx::query(
-        "INSERT INTO downbeat.chain (chain_id, pipeline, first_job, started_by)
-         VALUES ('00000000-0000-0000-0000-000000000d00', 'rules', 'dated_child', 'program')",
+        "INSERT INTO downbeat.chain (chain_id, pipeline, first_job)
+         VALUES ('00000000-0000-0000-0000-000000000d00', 'rules', 'dated_child')",
     )
     .execute(pool)
     .await

@@ -193,7 +193,7 @@ async fn queued_reasons(
     let counted: Vec<(String, i64, DateTime<Utc>)> = sqlx::query_as(
         "SELECT queue.name,
                 (SELECT count(*) FROM downbeat.worker
-                  WHERE role = 'worker' AND queues ? queue.name AND last_seen_at > now() - interval '1 minute'),
+                  WHERE queues ? queue.name AND last_seen_at > now() - interval '1 minute'),
                 now()
            FROM (SELECT DISTINCT name FROM unnest($1::text[]) AS name) queue",
     )

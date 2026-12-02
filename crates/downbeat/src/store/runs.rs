@@ -173,12 +173,11 @@ pub(crate) async fn create(connection: &mut PgConnection, run: &NewRun) -> sqlx:
         Place::NewChain { pipeline, backfill_id } => {
             let chain_id = Uuid::now_v7();
             sqlx::query(
-                "INSERT INTO downbeat.chain (chain_id, pipeline, first_job, started_by, backfill_id) VALUES ($1, $2, $3, $4, $5)",
+                "INSERT INTO downbeat.chain (chain_id, pipeline, first_job, backfill_id) VALUES ($1, $2, $3, $4)",
             )
             .bind(chain_id)
             .bind(pipeline)
             .bind(&run.job)
-            .bind(run.started_by.as_str())
             .bind(backfill_id)
             .execute(&mut *connection)
             .await?;

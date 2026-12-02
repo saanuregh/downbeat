@@ -15,11 +15,11 @@ fn id(n: u128) -> Uuid {
 /// Queued and running runs in every state the views work out, newest first by id. Times that
 /// sweeps or due checks read are relative to now; the rest are fixed. Worker `w1` serves `default`.
 const SEED: &str = "
-INSERT INTO downbeat.chain (chain_id, pipeline, first_job, started_by)
-VALUES ('00000000-0000-0000-0000-000000000c00', 'basics', 'echo', 'program');
+INSERT INTO downbeat.chain (chain_id, pipeline, first_job)
+VALUES ('00000000-0000-0000-0000-000000000c00', 'basics', 'echo');
 
-INSERT INTO downbeat.worker (worker_id, role, queues, jobs, build)
-VALUES ('w1', 'worker', '{\"default\": 2}',
+INSERT INTO downbeat.worker (worker_id, queues, jobs, build)
+VALUES ('w1', '{\"default\": 2}',
         '{echo,noop,single,per_account,counts,flaky,waits_for_file,sleeps}', 'test');
 
 INSERT INTO downbeat.pause (kind, name, until, paused_by, note) VALUES

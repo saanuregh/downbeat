@@ -38,8 +38,8 @@ async fn pending_event(pool: &PgPool) -> i64 {
 async fn finished_chain(pool: &PgPool, pipeline: &str, job: &str, minutes_ago: &[i64], notify: bool) -> Uuid {
     let chain = Uuid::new_v4();
     sqlx::query(
-        "INSERT INTO downbeat.chain (chain_id, pipeline, first_job, started_by, started_at)
-         VALUES ($1, $2, $3, 'person', now() - make_interval(mins => $4))",
+        "INSERT INTO downbeat.chain (chain_id, pipeline, first_job, started_at)
+         VALUES ($1, $2, $3, now() - make_interval(mins => $4))",
     )
     .bind(chain)
     .bind(pipeline)
@@ -128,8 +128,7 @@ async fn no_job_not_registered_sweep_runs_while_no_worker_row_exists() {
     assert_eq!(finished(pool, unwanted, SOON).await.status, "cancelled");
     tokio::time::sleep(Duration::from_secs(6)).await;
 
-    let workers: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM downbeat.worker WHERE role = 'worker'").fetch_one(pool).await.unwrap();
+    let workers: i64 = sqlx::query_scalar("SELECT count(*) FROM downbeat.worker").fetch_one(pool).await.unwrap();
     assert_eq!(workers, 0);
     let still_queued: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE run_id = $1)")
         .bind(old)

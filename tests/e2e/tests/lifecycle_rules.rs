@@ -21,7 +21,7 @@ use uuid::Uuid;
 async fn insert_queued(database: &Database, job: &str, input: serde_json::Value) -> Uuid {
     let run_id = Uuid::new_v4();
     let chain_id = Uuid::new_v4();
-    sqlx::query("INSERT INTO downbeat.chain (chain_id, pipeline, first_job, started_by) VALUES ($1, 'runtime_rules', $2, 'program')")
+    sqlx::query("INSERT INTO downbeat.chain (chain_id, pipeline, first_job) VALUES ($1, 'runtime_rules', $2)")
         .bind(chain_id)
         .bind(job)
         .execute(&database.pool)

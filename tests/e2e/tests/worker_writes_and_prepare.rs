@@ -46,8 +46,8 @@ async fn only_a_worker_seen_in_the_last_minute_counts_as_serving_a_queue() {
     let (_app, client) = with_api(&database).await;
     execute(
         &database,
-        "INSERT INTO downbeat.worker (worker_id, role, queues, build, last_seen_at)
-         VALUES ('ghost', 'worker', '{\"nobody_serves\": 1}', 'old', now() - interval '2 minutes')",
+        "INSERT INTO downbeat.worker (worker_id, queues, build, last_seen_at)
+         VALUES ('ghost', '{\"nobody_serves\": 1}', 'old', now() - interval '2 minutes')",
     )
     .await;
 

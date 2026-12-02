@@ -24,10 +24,10 @@ flowchart LR
 
 - **The product binary** embeds the `downbeat` crate and calls `downbeat::run(definition)`. Its
   command line chooses the roles: `scheduler`, `worker`, or `scheduler worker`. Every process
-  with a role also runs the reaper. Each role keeps a row in `downbeat.worker` fresh every
-  heartbeat (role `worker` or `scheduler`) and deletes it when it stops.
+  with a role also runs the reaper. A worker keeps a row in `downbeat.worker` fresh every
+  heartbeat and deletes it when it stops; the scheduler keeps none.
 - **The scheduler's cadences**: it registers schedules every 60 s; fires due schedules and delivers
-  callbacks every `poll`; drives backfills every two polls; and watches for slow runs and overdue
+  callbacks every `poll`; drives backfills every `poll`; and watches for slow runs and overdue
   jobs every 30 s. The reaper sweeps every 5 s and prunes every hour, on two clocks that run side
   by side.
 - **Child processes** are the same binary, started by a worker with `DOWNBEAT_CHILD_FD` set.
@@ -137,17 +137,17 @@ tracked in `downbeat.migration`. All times are compared with the database's `now
 
 | Table | Holds | Written by | Read by |
 | --- | --- | --- | --- |
-| `chain` | One row per chain: pipeline, first job, who started it, backfill id, cancellation. | `store::runs::create`, `store::cancel` | Ending routine (cancelled?), chain and pipeline views, pruning |
+| `chain` | One row per chain: pipeline, first job, start time, backfill id, cancellation. | `store::runs::create`, `store::cancel` | Ending routine (cancelled?), chain and pipeline views, pruning |
 | `run` | Unfinished runs (`queued`, `running`) with their lease, fence, counters, keys, progress, checkpoint, call log. | Every start, the worker, the reaper | Claim, reaper, sweeps, API, backfill |
 | `run_history` | Finished runs with status, reasons, output, error chain, stderr tail, callback state, and who marked a run as succeeded and when. | The ending routine, mark as succeeded | Needs, `if_changed`, children's input, API, callbacks, pruning |
 | `joined_request` | Scheduled requests that joined a queued run: schedule, due time, the run joined, when. Kept two days. | Firing | Calendar, pruning |
 | `schedule_state` | Per schedule: watermark, next due time, first and last registration, times digest. | Scheduler registration and firing, override changes | Firing, job and schedule views |
 | `schedule_override` | Dated overrides. Unique per schedule and date. | API | Firing, calendar, previews |
 | `pause` | Active pauses of schedules, jobs and queues, and of everything (`kind = 'all'`). | API | Claim, firing, views, overdue check |
-| `worker` | One row per worker or scheduler process: role, queues, jobs in its build, build, last seen. | Worker and scheduler heartbeats | `job_not_registered` sweep, queue views, `no_free_worker` reasons, `health` |
-| `backfill` | Backfills of a dated job: range, the other input or the schedule it comes from, progress. | API, backfill driver | Backfill driver, API |
+| `worker` | One row per worker process: queues, jobs in its build, build, last seen. | Worker heartbeats | `job_not_registered` sweep, queue views, `no_free_worker` reasons, `health` |
+| `backfill` | Backfills of a dated job: range, the other input or the schedule it comes from, progress. Finished ones kept 30 days. | API, backfill driver | Backfill driver, API, pruning |
 | `idempotency` | Idempotency keys and the run each produced. | `starting::start` | `starting::start` |
-| `used_token` | `jti`s of changing requests, until they expire. | API authentication | API authentication |
+| `used_token` | `jti`s of changing requests, until they expire. | API authentication | API authentication, pruning |
 | `audit` | What people did, and the engine's events (`actor = 'engine'`, `action = 'event'`). | API, reaper, scheduler, worker | Audit endpoint, event delivery, overdue check |
 | `migration` | Applied migrations, with a breaking flag. | `store::migrate` | `store::migrate` |
 
