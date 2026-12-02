@@ -28,6 +28,7 @@ import { useScheduler, useSession } from "../session";
 import type {
   CalendarDay,
   CalendarEntry,
+  JobView,
   OverrideView,
   Page,
   ScheduleView,
@@ -54,6 +55,7 @@ export function CalendarScreen() {
   const schedules = useLoad<ScheduleView[]>(
     can("administer") ? api("/schedules") : null,
   );
+  const jobs = useLoad<JobView[]>(can("administer") ? api("/jobs") : null);
   const dateId = useId();
   const [find, setFind] = useQueryParam("find");
   // Another date keeps what is being looked for.
@@ -72,13 +74,13 @@ export function CalendarScreen() {
   const entries = allEntries
     .filter((entry) => entryMatches(entry, find))
     .toSorted((a, b) => Date.parse(a.at) - Date.parse(b.at));
-  const firstFuture = entries.findIndex((entry) => Date.parse(entry.at) > now);
   // Read only for administrators, the only ones who can backfill.
   const backfillable = new Set(
-    (schedules.data ?? [])
-      .filter((schedule) => schedule.backfillable)
-      .map((schedule) => schedule.name),
+    (jobs.data ?? [])
+      .filter((job) => job.dated && !job.latest_date_only)
+      .map((job) => job.name),
   );
+  const firstFuture = entries.findIndex((entry) => Date.parse(entry.at) > now);
   // The first entry still to come, or the last one when the day is over.
   const scrollToNow = () => {
     const list = timeline.current;
@@ -238,7 +240,7 @@ export function CalendarScreen() {
                   zone={zone}
                   now={now}
                   nowBefore={index === firstFuture && date === today}
-                  backfillable={backfillable.has(entry.schedule)}
+                  backfillable={backfillable.has(entry.job)}
                   jobHref={href(`/jobs/${encodeURIComponent(entry.job)}`)}
                   runHref={entry.run ? href(`/runs/${entry.run.run_id}`) : null}
                 />

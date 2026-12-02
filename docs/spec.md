@@ -47,6 +47,18 @@ Modules: `job/`, `definition.rs`, `registry.rs`, `check.rs`, `downbeat-macros`.
    path; a field sent as `null` is not refused. A field the type reads but leaves out when it
    writes itself (such as one with `skip_serializing_if`) is known. A stored value must be decoded
    leniently.
+9. A job or command whose function takes a `ForDate` is *dated* (decision 107). Every run of a
+   dated job carries the date it is for (`for_date`), fixed when the run is created: a scheduled
+   run's occurrence date, or with `.for_previous_date()` the latest valid date before it; a
+   linked child's chain's date (every dated run of a chain is for the same date: the ended
+   parent's, or any dated run's already in the chain), or the default date when the chain has
+   none; the calling
+   run's date for `run.start`, unless the call names one; a retry's and a start again's original
+   date; otherwise the date the start names, or the default date. The default date is the latest
+   valid date on or before today in the definition's zone, looking back at most 31 days (today
+   when none is). A date is valid unless the job's `.dates` rule returns `Day::Off`; without one,
+   every date is. An undated job's runs carry no date. A run of a dated job found with no date
+   (queued before its job became dated) must take the default date when a worker claims it.
 
 ## 2. Runs and statuses
 
@@ -155,11 +167,13 @@ Modules: `job/policy.rs`, `worker/mod.rs`, `reaper.rs`.
 Modules: `starting.rs`, `store/runs.rs` (`create`, `claim`, `function_started`),
 `scheduler/fire.rs`, `store/ending.rs`.
 
-Two runs are the same work when they are of the same job and their input hashes are equal.
+Two runs are the same work when they are of the same job, for the same date (dated jobs only),
+and their input hashes are equal.
 
 **Rule 1: the same work is never queued twice.**
 
-1. A run that rule 1 covers carries `same_work_key = "<job>:<input hash>"`. At most one run with a
+1. A run that rule 1 covers carries `same_work_key = "<job>:<input hash>"`, or
+   `"<job>@<date>:<input hash>"` for a dated run. At most one run with a
    given key and `starts = 0` may exist (a unique index).
 2. Creating a covered run whose key already has a run with `starts = 0` must instead *join* that
    run, in the same statement: the existing run's `priority` becomes the greater of the two, its
@@ -209,12 +223,15 @@ Modules: `worker/prepare.rs`, `preparing.rs`, `store/history.rs`, `pipeline/need
 5. A `done_for` need is met when the needed job has any `succeeded` history row whose input hash
    equals the hash of the input the need's closure returns. A `done_within(d)` need is met when the
    needed job has a `succeeded` row that finished less than `d` ago, in a chain that no backfill
-   started.
+   started. A `done_on_same_date()` need, between two dated jobs, is met when the needed job has a
+   `succeeded` row for this run's date.
 6. An unmet need must: skip the run (`need_not_met`) by default; with `.or_wait()`, requeue it as
    `need_not_met` after `recheck_every`; with `.or_fail()`, fail it (`need_not_met`).
 7. `if_changed` applies only to runs started by `schedule` or `link`. It must skip the run
-   (`input_unchanged`) when the job's latest `succeeded` row has the same input hash. With
-   `one_per`, only succeeded rows with the same turn key count.
+   (`input_unchanged`) when the job's latest `succeeded` row (for the same date, for a dated job)
+   has the same input hash. With `one_per`, only succeeded rows with the same turn key count.
+8. A run of a `latest_date_only` job must be skipped (`not_latest_date`) when the job has a
+   `succeeded` run for a newer date.
 
 ## 7. Links and chains
 
@@ -348,14 +365,15 @@ statement:
     current date's chain has an unfinished run, it waits. When that chain has a `failed`,
     `expired` or `cancelled` run and `continue_on_failure` is false, the backfill becomes
     `failed`.
-20. Otherwise it creates a run for the next date from `next_date` up to `to` that has an
-    occurrence under its plan with **no** overrides (the day rule and filters apply), with the
-    input computed from that date's first occurrence. The run is `started_by = backfill`, due now,
-    expiring at now + expiry, never joined, in a new chain marked with the backfill's id. When no
-    date is left, the backfill becomes `done`. An error makes it `failed`.
-21. A backfill must start only from a schedule the definition marks `.backfillable()`, and the
-    mark must be refused on a job that takes no input. A running backfill is driven to its end
-    whether or not its schedule is still marked.
+20. Otherwise it creates a run for the next date from `next_date` up to `to` that the job's
+    `.dates` rule does not turn off (every date, without one; overrides do not apply), for that
+    date, with the input the backfill was started with, or, when it named a schedule and no
+    input, that schedule's `.input` at the date's first occurrence. The run is
+    `started_by = backfill`, due now, expiring at now + the named schedule's expiry (none without
+    one), never joined, in a new chain marked with the backfill's id. When no date is left, the
+    backfill becomes `done`. An error makes it `failed`.
+21. A backfill must start only for a dated job that is not `latest_date_only`; a job that takes
+    an input needs an `input` or a schedule to take it from.
 
 ## 9. Leases, fencing, lost workers and the reaper
 

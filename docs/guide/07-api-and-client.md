@@ -27,10 +27,13 @@ awaited or sent:
 | `.dry_run()` | A dry run; only a job with `supports_dry_run` accepts one. |
 | `.without_children()` | Nothing linked starts when the run ends. |
 | `.even_if_queued()` | Create a run even when the same work is already queued. |
-| `.ignore_conditions()` | Run even when `only_if`, needs or `if_changed` would skip it. |
+| `.ignore_conditions()` | Run even when `only_if`, needs, `if_changed` or `latest_date_only` would skip it. |
+| `.on_date(date)` | For a [dated job](02-jobs.md#dated-jobs), the date the run is for, in place of the latest valid date (or, from `run.start`, the calling run's date). An undated job ignores it. |
 | `.timeout(duration)`, `.no_timeout()` | A timeout for this run only, in whole seconds, or none. |
 
-Any of them except `.priority(n)` makes the request deliberate, so it never joins queued work.
+Any of them except `.priority(n)` and `.on_date(date)` makes the request deliberate, so it never
+joins queued work. A date is part of what the same work is, so a start joins only a queued run
+for the same date.
 Through the control API, `.ignore_conditions()` and a timeout need the `administer` scope; code
 in your binary and job functions are trusted and need none. Every start answers a `Started`:
 `New(run_id)`, `Joined(run_id)` when the same work was already queued, or `Repeated(run_id)` when
@@ -213,7 +216,7 @@ println!("{started:?}"); // Started::New(…), Joined(…) or Repeated(…)
   saved override's id. The other actions answer `Done`, whose `message` says what happened.
 - **Requests and answers can grow.** Build a request with `new(…)` from its required fields and a
   setter for each optional one, such as `PauseRequest::new("bad upstream data").until(end)` or
-  `BackfillRequest::new("daily_report", from, to).continue_on_failure()`. Every request, answer
+  `BackfillRequest::new("summarise_day", from, to).continue_on_failure()`. Every request, answer
   and error type is `#[non_exhaustive]`, so a match needs a `_` arm and a later version can add a
   field or a variant without breaking your code.
 - **Statuses and codes are enums.** A run's `status` is a `RunStatus`, its reason codes are

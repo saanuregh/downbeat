@@ -14,6 +14,16 @@ use uuid::Uuid;
 
 pub const SOON: Duration = Duration::from_secs(20);
 
+/// The latest odd date on or before this one: the latest date of the test product's `odd_days`
+/// rule, such as `dated_child`'s default date for today (the test product's zone is UTC).
+pub fn latest_odd_on_or_before(mut day: chrono::NaiveDate) -> chrono::NaiveDate {
+    use chrono::Datelike as _;
+    while day.day().is_multiple_of(2) {
+        day = day.pred_opt().unwrap();
+    }
+    day
+}
+
 /// A free local port that no other test in this process has been given.
 ///
 /// Asking the OS for port 0 and passing the number on is racy: the port is free again the moment

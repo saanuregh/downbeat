@@ -46,18 +46,36 @@ pub(crate) fn run(definition: Definition, snapshot: Option<PathBuf>, verify: Opt
 
 /// Things that are allowed but worth a second look. They do not fail `check`.
 fn warnings(registry: &Registry) -> Vec<String> {
-    registry
-        .jobs
-        .values()
-        .filter(|job| !matches!(job.spec.policy.turn, crate::job::Turn::SameWork))
-        .map(|job| {
+    let turns = registry.jobs.values().filter(|job| !matches!(job.spec.policy.turn, crate::job::Turn::SameWork)).map(
+        |job| {
             format!(
                 "{}: it takes turns ({}); a run that returns not_ready keeps its turn while it waits, holding back the job's other runs",
                 job.spec.name,
                 job.spec.policy.describe().into_iter().find(|line| line.starts_with("one ")).unwrap_or_default()
             )
+        },
+    );
+    // A schedule's day rule, weekdays or days of the month turn occurrences off, not the job's
+    // dates: backfills, the default date and `.for_previous_date()` would still count those days.
+    let dates = registry.jobs.values().filter(|job| job.spec.dated && job.dates.is_none()).flat_map(|job| {
+        job.schedules.iter().filter_map(|name| {
+            let schedule = registry.schedules.get(name)?;
+            let limit = if schedule.calendar.is_some() {
+                "a day rule"
+            } else if schedule.weekdays.is_some() {
+                "weekdays"
+            } else if schedule.month_days.is_some() {
+                "days of the month"
+            } else {
+                return None;
+            };
+            Some(format!(
+                "{}: its schedule {name} has {limit}, but the job has no .dates(…); backfills and the default date count every date",
+                job.spec.name
+            ))
         })
-        .collect()
+    });
+    turns.chain(dates).collect()
 }
 
 /// Calls one job's function here, in the foreground.
@@ -66,6 +84,7 @@ pub(crate) async fn run_once(
     environment: Option<&str>,
     job: &str,
     input: Option<&str>,
+    date: Option<chrono::NaiveDate>,
 ) -> Result<ExitCode, ProcessError> {
     let registry = Registry::build_or_explain(definition, environment)?;
     let registry = Arc::new(registry);
@@ -76,18 +95,25 @@ pub(crate) async fn run_once(
     };
     let input = (found.spec.input_ops.normalize)(input, true)
         .map_err(|error| crate::Error::Input(format!("the input does not fit {job}: {error}")))?;
+    let date = registry
+        .start_date(found, date, chrono::Utc::now())
+        .await
+        .map_err(|error| crate::Error::Dates { job: job.to_owned(), error })?;
     match &found.spec.body {
         Body::Function(body) => {
             let outcome: Outcome<Value> =
-                body(Run::for_run_once(), input, Arc::clone(&registry.dependencies)).await.into();
+                body(Run::for_run_once(date), input, Arc::clone(&registry.dependencies)).await.into();
             println!("{outcome:?}");
             Ok(if matches!(outcome, Outcome::Failed(_)) { ExitCode::FAILURE } else { ExitCode::SUCCESS })
         }
         Body::Command { program, .. } => {
-            let spec = program(input.clone()).map_err(crate::Error::Input)?;
+            let spec = program(input.clone(), date).map_err(crate::Error::Input)?;
             println!("starting {} {:?}", spec.program, spec.args);
             let mut command = std::process::Command::new(&spec.program);
             command.args(&spec.args).envs(&spec.env);
+            if let Some(date) = date {
+                command.env(crate::job::env_names::DATE, date.to_string());
+            }
             if let Some(dir) = &spec.dir {
                 command.current_dir(dir);
             }

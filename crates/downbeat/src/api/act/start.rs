@@ -7,6 +7,7 @@ use axum::Json;
 use axum::extract::{Extension, Path, Query, State as Extract};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
+use chrono::NaiveDate;
 use downbeat_api::types::{RunStatus, StartRequest, StartResponse};
 use downbeat_api::with_defaults;
 use downbeat_api::{IDEMPOTENCY_HEADER, Scope};
@@ -40,7 +41,14 @@ pub(crate) async fn start(
 ) -> Acted {
     require_start_scopes(&caller, &request)?;
     let found = job(&state, &name)?;
-    let asked = Asked { job: found, input: request.input.clone(), strict: true, schedule: None, effects: Vec::new() };
+    let asked = Asked {
+        job: found,
+        input: request.input.clone(),
+        strict: true,
+        schedule: None,
+        for_date: request.for_date,
+        effects: Vec::new(),
+    };
     start_asked(&state, &caller, asked, &request, &query, &headers).await
 }
 
@@ -64,6 +72,11 @@ pub(crate) async fn start_schedule(
     let now = crate::store::database_now(&state.pool).await?;
     let occurrence = Occurrence::at_instant(now, schedule.zone);
     let input = schedule.input_for(&occurrence).map_err(Failure::unprocessable)?;
+    // Run now is for the date the schedule would give an occurrence now, unless the request names one.
+    let for_date = match request.for_date {
+        Some(date) => Some(date),
+        None => state.registry.occurrence_date(found, schedule, &occurrence).await.map_err(Failure::unprocessable)?,
+    };
     let mut effects = vec![format!("Would take the input {input} from schedule {name}.")];
     if query.preview {
         if plan::schedule_paused(&state.pool, &name).await? {
@@ -78,7 +91,7 @@ pub(crate) async fn start_schedule(
             Err(error) => effects.push(format!("Today's plan for this schedule could not be read: {error}.")),
         }
     }
-    let asked = Asked { job: found, input, strict: false, schedule: Some(name), effects };
+    let asked = Asked { job: found, input, strict: false, schedule: Some(name), for_date, effects };
     start_asked(&state, &caller, asked, &request, &query, &headers).await
 }
 
@@ -99,6 +112,8 @@ struct Asked<'a> {
     strict: bool,
     /// The schedule that supplied the input, for a schedule run now.
     schedule: Option<String>,
+    /// The date asked for, by the request or a schedule run now.
+    for_date: Option<NaiveDate>,
     /// What a preview says before the start's own effects.
     effects: Vec<String>,
 }
@@ -111,7 +126,7 @@ async fn start_asked(
     query: &PreviewQuery,
     headers: &HeaderMap,
 ) -> Acted {
-    let Asked { job: found, input, strict, schedule, effects } = asked;
+    let Asked { job: found, input, strict, schedule, for_date, effects } = asked;
     let name = found.spec.name;
     let KeyedInput { input, hash: input_hash, turn_value } =
         found.spec.input_ops.keyed(name, input, strict).map_err(|error| {
@@ -122,7 +137,9 @@ async fn start_asked(
     }
     let options = StartOptions::from_request(request);
     if query.preview {
-        return preview_start(state, found, &input, &input_hash, &options, effects).await;
+        let date =
+            state.registry.start_date(found, for_date, chrono::Utc::now()).await.map_err(Failure::unprocessable)?;
+        return preview_start(state, found, &input, &input_hash, &options, date, effects).await;
     }
     let key = headers.get(IDEMPOTENCY_HEADER).and_then(|value| value.to_str().ok()).map(str::to_owned);
     let request = StartJob {
@@ -139,6 +156,7 @@ async fn start_asked(
             (format!("{}/{}", caller.name, caller.actor), key)
         }),
         schedule,
+        for_date,
     };
     let started = starting::start(&state.pool, &state.registry, request).await.map_err(|error| match error {
         Error::Database(DatabaseError(error)) => Failure::from(error),
@@ -154,20 +172,25 @@ async fn start_asked(
     Ok((status, Json(response)).into_response())
 }
 
+/// `for_date` is the run's date, from `Registry::start_date`.
 async fn preview_start(
     state: &State,
     found: &RegisteredJob,
     input: &Value,
     input_hash: &str,
     options: &StartOptions,
+    for_date: Option<NaiveDate>,
     mut effects: Vec<String>,
 ) -> Acted {
     let name = found.spec.name;
     let queued: Option<Uuid> =
         sqlx::query_scalar("SELECT run_id FROM downbeat.run WHERE same_work_key = $1 AND starts = 0")
-            .bind(runs::same_work_key(name, Some(input_hash)))
+            .bind(runs::same_work_key(name, for_date, Some(input_hash)))
             .fetch_optional(&state.pool)
             .await?;
+    if let Some(date) = for_date {
+        effects.push(format!("Would run {name} for {date}."));
+    }
     match queued {
         Some(run_id) if !options.deliberate() => {
             effects
@@ -182,13 +205,18 @@ async fn preview_start(
         effects.push(format!("When it ends, it can start: {}.", children.join(", ")));
     }
     let false_conditions =
-        if options.ignore_conditions { false_conditions(state, found, input).await? } else { Vec::new() };
+        if options.ignore_conditions { false_conditions(state, found, input, for_date).await? } else { Vec::new() };
     preview(effects, false_conditions)
 }
 
 /// The conditions of a job that are false right now, for a start that would ignore them. Unlike
 /// preparing a run, every condition is evaluated, and one that panics or errs counts as false.
-async fn false_conditions(state: &State, found: &RegisteredJob, input: &Value) -> Result<Vec<String>, Failure> {
+async fn false_conditions(
+    state: &State,
+    found: &RegisteredJob,
+    input: &Value,
+    for_date: Option<NaiveDate>,
+) -> Result<Vec<String>, Failure> {
     let mut false_now = Vec::new();
     for condition in &found.conditions {
         if !preparing::holds(found, condition, input).unwrap_or(false) {
@@ -200,6 +228,10 @@ async fn false_conditions(state: &State, found: &RegisteredJob, input: &Value) -
             (NeedTest::DoneWithin(within), _) => history::succeeded_within(&state.pool, need.job, *within).await?,
             (NeedTest::DoneFor(_), Ok(Some(hash))) => history::succeeded_for(&state.pool, need.job, &hash).await?,
             (NeedTest::DoneFor(_), _) => false,
+            (NeedTest::DoneOnSameDate, _) => match for_date {
+                Some(date) => history::succeeded_on_date(&state.pool, need.job, date).await?,
+                None => false,
+            },
         };
         if !met {
             false_now.push(format!("needs {}", need.job));

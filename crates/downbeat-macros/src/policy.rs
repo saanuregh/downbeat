@@ -16,9 +16,11 @@ pub(crate) struct Arguments {
     pub(crate) preset: Option<Expr>,
     /// For `serves = path`: the `job_name!` declaration whose name and input must match the job.
     pub(crate) serves: Option<syn::Path>,
+    /// `latest_date_only`, with where it was written, for an error on an undated function.
+    pub(crate) latest_date_only: Option<syn::Path>,
 }
 
-const FLAGS: &[&str] = &["one_at_a_time", "supports_dry_run"];
+const FLAGS: &[&str] = &["latest_date_only", "one_at_a_time", "supports_dry_run"];
 const VALUES: &[&str] = &[
     "name",
     "preset",
@@ -40,7 +42,14 @@ const VALUES: &[&str] = &[
 
 pub(crate) fn parse(attribute: TokenStream) -> syn::Result<Arguments> {
     let metas = syn::parse::Parser::parse2(Punctuated::<Meta, Token![,]>::parse_terminated, attribute)?;
-    let mut arguments = Arguments { name: None, one_per: None, settings: Vec::new(), preset: None, serves: None };
+    let mut arguments = Arguments {
+        name: None,
+        one_per: None,
+        settings: Vec::new(),
+        preset: None,
+        serves: None,
+        latest_date_only: None,
+    };
     let mut seen = Vec::new();
     for meta in metas {
         let key = meta.path().get_ident().map_or_default(ToString::to_string);
@@ -50,6 +59,10 @@ pub(crate) fn parse(attribute: TokenStream) -> syn::Result<Arguments> {
         seen.push(key.clone());
         match meta {
             Meta::Path(path) => {
+                if key == "latest_date_only" {
+                    arguments.latest_date_only = Some(path);
+                    continue;
+                }
                 let setting = match key.as_str() {
                     "supports_dry_run" => quote!(policy.supports_dry_run = true;),
                     "one_at_a_time" => quote!(policy.turn = ::downbeat::Turn::OneAtATime;),

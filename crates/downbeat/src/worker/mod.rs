@@ -176,16 +176,42 @@ async fn serve_slot(context: Arc<WorkerContext>, queue: String) {
 }
 
 /// Executes one claimed run and records how its turn ended.
-async fn execute(context: &WorkerContext, spare: &mut Spare, run: RunRow) {
+async fn execute(context: &WorkerContext, spare: &mut Spare, mut run: RunRow) {
     let held = Held { run_id: run.run_id, fence: run.fence, worker: &context.id };
     let settings = &context.registry.settings;
     let mut lease = Lease::keep(&context.leases, held, settings.heartbeat, settings.lease);
     let decision = match context.registry.job(&run.job_name) {
-        Some(job) => drive(context, spare, &run, job, &mut lease).await,
+        Some(job) => match date_a_dateless_run(context, &mut run, job).await {
+            Ok(()) => drive(context, spare, &run, job, &mut lease).await,
+            Err(decision) => decision,
+        },
         None => Decision::child_failed("this worker's build does not have the job"),
     };
     lease.release();
     record(context, &run, decision).await;
+}
+
+/// A run of a job that became dated after the run was queued has no date: it takes the job's
+/// default date, as a start without one does, so a deploy that dates a job keeps its queued runs.
+#[allow(clippy::result_large_err)] // Once per run, as `prepare`; boxing the decision would only add noise.
+async fn date_a_dateless_run(context: &WorkerContext, run: &mut RunRow, job: &RegisteredJob) -> Result<(), Decision> {
+    if !job.spec.dated || run.for_date.is_some() {
+        return Ok(());
+    }
+    let date = context
+        .registry
+        .default_date(job, Utc::now())
+        .await
+        .map_err(|error| Decision::End(Ending::failed("bad_input", reasons::bad_input(&error))))?;
+    sqlx::query("UPDATE downbeat.run SET for_date = $3 WHERE run_id = $1 AND fence = $2")
+        .bind(run.run_id)
+        .bind(run.fence)
+        .bind(date)
+        .execute(&context.pool)
+        .await
+        .map_err(Decision::database)?;
+    run.for_date = Some(date);
+    Ok(())
 }
 
 /// Prepares the run if it has not begun, takes its turn, calls the function and decides. A
@@ -550,6 +576,7 @@ async fn start_from_job(context: &WorkerContext, run: &RunRow, start: ChildStart
         actor: Some(format!("run {}", reasons::short(run.run_id))),
         idempotency: Some((format!("run:{}", run.run_id), start.position.to_string())),
         schedule: None,
+        for_date: start.request.for_date,
     };
     starting::start(&context.pool, &context.registry, request).await.map_err(|error| error.to_string())
 }

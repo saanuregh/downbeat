@@ -225,6 +225,7 @@ pub(crate) fn backfill_view(row: BackfillRow) -> BackfillView {
         backfill_id: row.backfill_id,
         job: row.job_name,
         schedule: row.schedule,
+        input: row.input,
         from: row.from_date,
         to: row.to_date,
         reached: row.next_date,

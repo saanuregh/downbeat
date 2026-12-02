@@ -3,28 +3,64 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use sqlx::PgPool;
 use uuid::Uuid;
 
 use super::ending::HistoryRow;
 use super::interval;
 
-/// The job's latest success: its input hash and when it finished. With a turn key, only runs that
-/// held that turn count (for `one_per`, "the same value").
+/// The job's latest success for this date (none for an undated job): its input hash and when it
+/// finished. With a turn key, only runs that held that turn count (for `one_per`, "the same value").
 pub(crate) async fn last_success(
     pool: &PgPool,
     job: &str,
+    for_date: Option<NaiveDate>,
     turn_key: Option<&str>,
 ) -> sqlx::Result<Option<(Option<String>, DateTime<Utc>)>> {
-    sqlx::query_as(
+    // Two statements rather than `IS NOT DISTINCT FROM`, so a dated job's is served by the
+    // `run_history_dated` index and an undated job's reads as it always did.
+    let statement = if for_date.is_some() {
         "SELECT input_hash, finished_at FROM downbeat.run_history
-          WHERE job_name = $1 AND status = 'succeeded' AND ($2::text IS NULL OR turn_key = $2)
-          ORDER BY finished_at DESC LIMIT 1",
+          WHERE job_name = $1 AND status = 'succeeded' AND ($2::text IS NULL OR turn_key = $2) AND for_date = $3
+          ORDER BY finished_at DESC LIMIT 1"
+    } else {
+        "SELECT input_hash, finished_at FROM downbeat.run_history
+          WHERE job_name = $1 AND status = 'succeeded' AND ($2::text IS NULL OR turn_key = $2) AND for_date IS NULL
+          ORDER BY finished_at DESC LIMIT 1"
+    };
+    let query = sqlx::query_as(statement).bind(job).bind(turn_key);
+    let query = match for_date {
+        Some(date) => query.bind(date),
+        None => query,
+    };
+    query.fetch_optional(pool).await
+}
+
+/// Whether the job has succeeded for this date.
+pub(crate) async fn succeeded_on_date(pool: &PgPool, job: &str, for_date: NaiveDate) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM downbeat.run_history
+                         WHERE job_name = $1 AND for_date = $2 AND status = 'succeeded')",
     )
     .bind(job)
-    .bind(turn_key)
-    .fetch_optional(pool)
+    .bind(for_date)
+    .fetch_one(pool)
+    .await
+}
+
+/// The newest date after `for_date` the job has succeeded for, if any.
+pub(crate) async fn newest_success_after(
+    pool: &PgPool,
+    job: &str,
+    for_date: NaiveDate,
+) -> sqlx::Result<Option<NaiveDate>> {
+    sqlx::query_scalar(
+        "SELECT max(for_date) FROM downbeat.run_history WHERE job_name = $1 AND for_date > $2 AND status = 'succeeded'",
+    )
+    .bind(job)
+    .bind(for_date)
+    .fetch_one(pool)
     .await
 }
 

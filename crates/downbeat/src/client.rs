@@ -113,6 +113,7 @@ impl<'a> IntoFuture for InAppStart<'a> {
                 idempotency: self.key.map(|key| (actor.clone(), key)),
                 actor: Some(actor),
                 schedule: None,
+                for_date: request.for_date,
             };
             starting::start(&self.client.pool, &self.client.registry, request).await
         })

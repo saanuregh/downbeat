@@ -62,6 +62,9 @@ function filtersFrom(query: URLSearchParams): Filters {
     const value = query.get(name);
     if (value) filters[name] = value;
   }
+  // The API reads a date only with a job, since each job has its own dates.
+  const date = query.get("for_date");
+  if (date && filters.job) filters.for_date = date;
   return filters;
 }
 
@@ -142,6 +145,7 @@ function FilterForm({
   const [text, setText] = useState<Filters>(() =>
     Object.fromEntries(textFilters.map(([key]) => [key, applied[key] ?? ""])),
   );
+  const [forDate, setForDate] = useState(applied.for_date ?? "");
   const zone = useZone();
   const [times, setTimes] = useState<Filters>(() =>
     Object.fromEntries(
@@ -164,11 +168,15 @@ function FilterForm({
     codes: useId(),
     text: useId(),
     time: useId(),
+    date: useId(),
+    dateHint: useId(),
   };
+  const hasJob = (text.job ?? "").trim() !== "";
 
   function submit(event: FormEvent) {
     event.preventDefault();
     const filters: Filters = { ...text, status };
+    if (hasJob) filters.for_date = forDate;
     if (reasonCode.trim()) filters[reasonKind] = reasonCode.trim();
     for (const [key] of timeFilters) {
       const instant = times[key] ? wallTimeToUtc(times[key], zone) : null;
@@ -274,6 +282,22 @@ function FilterForm({
           />
         </div>
       ))}
+      <div className="filter">
+        <label htmlFor={ids.date}>For date</label>
+        <input
+          id={ids.date}
+          type="date"
+          value={forDate}
+          disabled={!hasJob}
+          aria-describedby={hasJob ? undefined : ids.dateHint}
+          onChange={(event) => setForDate(event.target.value)}
+        />
+        {!hasJob && (
+          <p className="hint" id={ids.dateHint}>
+            Choose a job first: each job has its own dates.
+          </p>
+        )}
+      </div>
       <div className="filter filter-actions">
         <button type="submit" className="button button-primary">
           Apply

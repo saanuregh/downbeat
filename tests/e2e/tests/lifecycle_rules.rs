@@ -177,7 +177,7 @@ async fn a_backfill_starts_runs_as_backfill_and_never_joins_queued_work() {
     database.hold("dated").await;
     let day = NaiveDate::from_ymd_opt(2030, 1, 7).unwrap();
 
-    let queued = client.start("dated", &day).send().await.unwrap();
+    let queued = client.start("dated", &()).on_date(day).send().await.unwrap();
     let backfill = BackfillRequest::new("dated", day, day);
     client.start_backfill(&backfill).await.unwrap();
     eventually(&database.pool, "SELECT count(*) = 2 FROM downbeat.run WHERE job_name = 'dated'", SOON).await;

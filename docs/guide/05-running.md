@@ -305,7 +305,8 @@ environment, prints every pipeline, and fails, naming the job and the fix, on:
 - a dependency a job or a day rule takes that the definition does not provide;
 - a link to a job no pipeline names, a parent listed twice, a cycle, or a join whose parents share
   no first job;
-- `.if_changed()` or `.backfillable()` on a job with no input, `done_for` on a needed job with no
+- `.if_changed()` on a job with no input, `.dates(…)` or `.for_previous_date()` on a job that is
+  not dated, `done_on_same_date()` unless both jobs are dated, `done_for` on a needed job with no
   input, a job that needs itself;
 - a missing or unknown zone, an environment the definition does not list, an empty environment
   list, a time that does not parse, an interval under one second or over one day, a day of the
@@ -314,7 +315,9 @@ environment, prints every pipeline, and fails, naming the job and the fix, on:
 - settings whose shutdown steps do not fit in `stop_within`, or a lease (for all queues or one)
   shorter than two heartbeats.
 
-It warns, without failing, about each job that takes turns with `one_at_a_time` or `one_per`.
+It warns, without failing, about each job that takes turns with `one_at_a_time` or `one_per`,
+and about each dated job without `.dates` whose schedule has a day rule, weekdays or days of the
+month.
 
 Commit a snapshot of your schedules and fail CI when it is stale:
 
@@ -323,8 +326,8 @@ Commit a snapshot of your schedules and fail CI when it is stale:
 <binary> check --verify-snapshot schedules.snapshot   # fail when it differs
 ```
 
-A pull request that moves a time, changes a policy, renames a job, adds a link or marks a
-schedule `.backfillable()` then shows it as a readable diff. The market example's snapshot is
+A pull request that moves a time, changes a policy, renames a job, adds a link or changes which
+dates a job is for then shows it as a readable diff. The market example's snapshot is
 [`examples/market/schedules.snapshot`](../../examples/market/schedules.snapshot).
 
 ## Known limits

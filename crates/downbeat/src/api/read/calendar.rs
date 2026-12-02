@@ -192,7 +192,6 @@ pub(crate) async fn schedules(
                 next_occurrence: next.get(&schedule.name).copied().flatten(),
                 paused: pauses.remove(&schedule.name),
                 input_now: input_now(&state, schedule, now),
-                backfillable: schedule.backfillable,
             })
         })
         .collect();

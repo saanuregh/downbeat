@@ -27,7 +27,7 @@ requests is in [the API chapter](../guide/07-api-and-client.md#signed-requests-f
 | `GET /readyz` | none | | `Health`; 503 `ApiError` (`database`) when the database cannot be reached | |
 | `GET /version` | none | | `Version` | |
 | `GET /v1/jobs` | R | | `JobView[]` | |
-| `GET /v1/jobs/{name}` | R | | `JobView` | |
+| `GET /v1/jobs/{name}` | R | | `JobView` with `recent_dates` | |
 | `POST /v1/jobs/{name}/runs` | O; A with `ignore_conditions` or `timeout_seconds` | `StartRequest`, optional `Idempotency-Key` header | `StartResponse` | ✓ |
 | `GET /v1/pipelines` | R | | `PipelineView[]` (without recent chains) | |
 | `GET /v1/pipelines/{name}` | R | | `PipelineView` with up to 20 recent chains | |
@@ -69,7 +69,8 @@ does not take.
   (only for a request that is not deliberate; see
   [the same-work rules](../spec.md#5-the-same-work-rules)). 200 with `repeated: true` when the
   `Idempotency-Key` was used before by the same caller and actor for this job. `status` in the
-  answer is always `queued`.
+  answer is always `queued`. `for_date` names the date a dated job's run is for (default: the
+  job's default date); an undated job ignores it.
 - **Pause.** `PUT` pauses and `DELETE` resumes. `note` must not be empty; give a future `until`,
   or `until_resumed: true`. Pausing again replaces the earlier pause. Resuming something not
   paused, or whose pause has already ended, is 409. An unknown `kind` is refused (400), and
@@ -92,11 +93,22 @@ does not take.
   day rule, dated overrides and a pause of the schedule do not hold it back; the preview says when
   today is off or the schedule is paused. The run and its audit row record the schedule's name,
   and an `Idempotency-Key` is scoped to the schedule as well as the job. `GET /v1/schedules` shows the same input as
-  each schedule's `input_now`, null when it gives none or its input function fails, and
-  `backfillable`, whether the definition marks it `.backfillable()`.
-- **Backfills.** `schedule` defaults to the job's first backfillable schedule, and must be one of
-  its schedules and marked `.backfillable()`; a job with no such schedule, or an unmarked
-  schedule, is 400. `from` must not be after `to`. Cancelling a backfill that is not running is
+  each schedule's `input_now`, null when it gives none or its input function fails.
+- **Jobs.** `dated` says each run is for a date, `latest_date_only` that only the latest date
+  runs, and `dates` names the job's `.dates` rule (null without one). The single-job view adds
+  `recent_dates`: for a dated job, its 30 dates ending at its default date, oldest first, each a
+  `DateStatus` with `date`, `state` and `run_id`. `state` is `off` when the `.dates` rule turns
+  the date off; otherwise the latest run for the date: `queued` or `running` for an unfinished
+  one, else `succeeded`, `failed` or `skipped` for the last to finish that way, with its `run_id`;
+  `missing` when there is none (a date whose runs were only cancelled or expired is `missing`). At
+  most 200 unfinished runs of the job are read. Empty for an undated job, in the list of jobs,
+  and when the `.dates` rule fails (logged).
+- **Backfills.** Only a dated job can be backfilled: an undated job, or one that runs for its
+  latest date only, is 400. `input` is the job's input for every date; without it, `schedule`
+  gives each date's input, from its `.input` at the date's first occurrence. A job that takes an
+  input needs one of them (400), and a `schedule` must be one of the job's (400). An `input` that
+  does not fit the job's input type is 422. `from` must not be after `to`. `BackfillView` shows
+  `schedule` and `input` as given, null when not. Cancelling a backfill that is not running is
   409.
 - **Audit.** `limit` defaults to 50, at most 200. Pass `next_cursor` as `cursor` (or, as older
   callers do, `before`) for the next page.
@@ -128,6 +140,7 @@ first). Unknown query parameters are refused (400).
 | `queue` | Only this queue. |
 | `from`, `to` | Created (unfinished) or finished (finished) at or after `from` and before `to`. RFC 3339. |
 | `input` | `field=value`: only runs whose input's top-level `field` equals `value` as text, such as `date=2026-11-08`. |
+| `for_date` | `YYYY-MM-DD`: only a dated job's runs for this date (`RunView.for_date`). Needs `job` (400 without it). |
 | `limit` | Default 50, at most 200. |
 | `cursor` | The previous page's `next_cursor`. |
 
@@ -144,7 +157,7 @@ A word from a closed set is an enum in Rust, written in JSON as the same text: `
 (`status` in `RunView`, `RunSummary`, `StartResponse` and the values of `ChainSummary.statuses`),
 `QueuedBecause`, `SkippedBecause`, `FailedBecause`, `StartedBy` (`RunView.started_by`), `CallEnded`
 (`CallView.ended`), `JobKind`
-(`JobView.kind`), `BackfillState` (`BackfillView.state`), `CalendarSource` (`CalendarEntry.source`)
+(`JobView.kind`), `DateState` (`DateStatus.state`), `BackfillState` (`BackfillView.state`), `CalendarSource` (`CalendarEntry.source`)
 and `ErrorCode` (`ApiError.error`). Each has an `Unknown` variant, which a word from a newer
 scheduler reads as; it is never sent. `OverrideChange` (`OverrideRequest.change`) is a request's
 word, and `PauseKind` (`schedule`, `job`, `queue` or `all`; `ActivePause.kind` and the pause
@@ -170,7 +183,7 @@ example `DELETE /v1/jobs`:
 
 | Status | `error` | When |
 | --- | --- | --- |
-| 400 | `bad_request` | A rule about the request is broken: a pause with no note or no end, an override with no note or no schedule, a bad cursor or filter, a backfill of a schedule not marked `.backfillable()`, a backfill range that ends before it begins. |
+| 400 | `bad_request` | A rule about the request is broken: a pause with no note or no end, an override with no note or no schedule, a bad cursor or filter (`for_date` without `job`), a backfill of an undated or latest-date-only job, of a schedule that is not the job's, or of a job that takes an input with neither `input` nor `schedule`, a backfill range that ends before it begins. |
 | 401 | `unauthorized` | No token, or one that is malformed, unsigned by a trusted caller's key, for another audience, expired, made for another request, or already used. |
 | 403 | `forbidden` | A valid token that does not cover the request: the scope, or a caller acting for someone it may not. |
 | 404 | `not_found` | No such job, pipeline, chain, run, schedule, queue, override, backfill or endpoint. |

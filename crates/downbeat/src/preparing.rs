@@ -20,7 +20,7 @@ pub(crate) struct Prepared {
     /// The first `only_if` condition that was false.
     pub(crate) failed_condition: Option<String>,
     /// For each need, in order: the hash of the input the needed job must have succeeded for, or
-    /// nothing for a `done_within` need.
+    /// nothing for a `done_within` or `done_on_same_date` need.
     pub(crate) need_hashes: Vec<Option<String>>,
 }
 
@@ -73,14 +73,14 @@ pub(crate) fn holds(job: &RegisteredJob, condition: &Condition, input: &Value) -
 }
 
 /// For a `done_for` need, the hash of the input the needed job must have succeeded for; nothing
-/// for a `done_within` need.
+/// for a `done_within` or `done_on_same_date` need.
 pub(crate) fn need_hash(need: &NeedSpec, input: &Value) -> Result<Option<String>, Unprepared> {
     match &need.test {
         NeedTest::DoneFor(hash_of) => {
             let what = format!("the input a need on {} looks for", need.job);
             guarded(&what, || hash_of(input))?.map(Some).map_err(Unprepared::BadInput)
         }
-        NeedTest::DoneWithin(_) => Ok(None),
+        NeedTest::DoneWithin(_) | NeedTest::DoneOnSameDate => Ok(None),
     }
 }
 

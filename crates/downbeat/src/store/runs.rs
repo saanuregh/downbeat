@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::postgres::types::PgInterval;
@@ -31,6 +31,7 @@ pub(crate) struct RunRow {
     pub(crate) parents: Vec<Uuid>,
     pub(crate) input: Option<Value>,
     pub(crate) input_hash: Option<String>,
+    pub(crate) for_date: Option<NaiveDate>,
     pub(crate) turn_key: Option<String>,
     pub(crate) dry_run: bool,
     pub(crate) ignore_conditions: bool,
@@ -103,6 +104,8 @@ pub(crate) struct NewRun {
     pub(crate) priority: i16,
     pub(crate) input: Option<Value>,
     pub(crate) input_hash: Option<String>,
+    /// The date a dated job's run is for.
+    pub(crate) for_date: Option<NaiveDate>,
     pub(crate) turn_key: Option<String>,
     /// Whether rule 1 applies: a request for work that is queued and has not begun joins it.
     pub(crate) joins_queued_work: bool,
@@ -129,6 +132,7 @@ impl NewRun {
             priority: policy.priority,
             input: None,
             input_hash: None,
+            for_date: None,
             turn_key: None,
             joins_queued_work: false,
             due_at: None,
@@ -182,7 +186,7 @@ pub(crate) async fn create(connection: &mut PgConnection, run: &NewRun) -> sqlx:
         }
         Place::Chain { chain_id, parents } => (*chain_id, parents.clone(), false),
     };
-    let same_work_key = run.joins_queued_work.then(|| same_work_key(&run.job, run.input_hash.as_deref()));
+    let same_work_key = run.joins_queued_work.then(|| same_work_key(&run.job, run.for_date, run.input_hash.as_deref()));
     let queued_because = run.not_before.map(|_| "scheduled_later");
     let timeout = run.timeout_override.map(Timeout::as_interval);
 
@@ -190,9 +194,9 @@ pub(crate) async fn create(connection: &mut PgConnection, run: &NewRun) -> sqlx:
         "INSERT INTO downbeat.run AS r (
             run_id, job_name, queue, priority, run_at, due_at, expires_at, started_by, schedule, chain_id,
             parents, input, input_hash, same_work_key, turn_key, dry_run, ignore_conditions, without_children,
-            timeout_override, actor, queued_because, queued_reason)
+            timeout_override, actor, queued_because, queued_reason, for_date)
          VALUES ($1, $2, $3, $4, COALESCE($5, now()), COALESCE($6, $5, now()), $7, $8, $9, $10,
-                 $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22)
+                 $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23)
          ON CONFLICT (same_work_key) WHERE starts = 0 AND same_work_key IS NOT NULL
          DO UPDATE SET priority = GREATEST(r.priority, EXCLUDED.priority),
                        due_at = GREATEST(r.due_at, EXCLUDED.due_at),
@@ -222,6 +226,7 @@ pub(crate) async fn create(connection: &mut PgConnection, run: &NewRun) -> sqlx:
     .bind(&run.actor)
     .bind(queued_because)
     .bind(&run.queued_reason)
+    .bind(run.for_date)
     .fetch_one(&mut *connection)
     .await?;
 
@@ -238,9 +243,14 @@ pub(crate) async fn create(connection: &mut PgConnection, run: &NewRun) -> sqlx:
     }
 }
 
-/// The key of "the same work": the job and the hash of its input.
-pub(crate) fn same_work_key(job: &str, input_hash: Option<&str>) -> String {
-    format!("{job}:{}", input_hash.unwrap_or(""))
+/// The key of "the same work": the job, for a dated job its run's date, and the hash of its input.
+/// An undated job's key has no date, so its format is the one it always had.
+pub(crate) fn same_work_key(job: &str, for_date: Option<NaiveDate>, input_hash: Option<&str>) -> String {
+    let hash = input_hash.unwrap_or("");
+    match for_date {
+        Some(date) => format!("{job}@{date}:{hash}"),
+        None => format!("{job}:{hash}"),
+    }
 }
 
 /// Claims the most urgent due run in a queue that this worker can run, or nothing.

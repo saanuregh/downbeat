@@ -15,6 +15,8 @@ pub(crate) enum Kind {
 
 /// The parts of the function's signature the engine cares about.
 struct Signature {
+    /// It takes `date: ForDate`: the job is dated.
+    dated: bool,
     input: Option<Type>,
     dependencies: Vec<Type>,
     output: Type,
@@ -29,6 +31,14 @@ pub(crate) fn expand(attribute: TokenStream, item: TokenStream, kind: Kind) -> s
     };
     if !function.sig.generics.params.is_empty() {
         return Err(syn::Error::new_spanned(&function.sig.generics, "a job function cannot be generic"));
+    }
+    if let Some(path) = &arguments.latest_date_only
+        && !signature.dated
+    {
+        return Err(syn::Error::new_spanned(
+            path,
+            "latest_date_only needs a dated job: give the function a `date: ForDate` parameter",
+        ));
     }
 
     let handle = &function.sig.ident;
@@ -48,9 +58,13 @@ pub(crate) fn expand(attribute: TokenStream, item: TokenStream, kind: Kind) -> s
     call.attrs.retain(|attribute| !is(&attribute, &["doc", "cfg", "deprecated"]));
     call.attrs.push(syn::parse_quote!(#[allow(unknown_lints, clippy::unused_async, clippy::unused_async_trait_impl)]));
 
+    let dated = signature.dated.then(|| {
+        let latest_date_only = arguments.latest_date_only.is_some();
+        quote!(.dated(#latest_date_only))
+    });
     let erased = match kind {
-        Kind::Function => function_parts(&function, &signature, &input_type, output_type, &turn_value),
-        Kind::Command => command_parts(&function, &signature, &input_type, output_type, &turn_value),
+        Kind::Function => function_parts(&function, &signature, &input_type, output_type, &turn_value, dated.as_ref()),
+        Kind::Command => command_parts(&function, &signature, &input_type, output_type, &turn_value, dated.as_ref()),
     };
 
     let serves =
@@ -127,7 +141,12 @@ fn serves_checks(
     }
 }
 
-/// `async fn name(run: Run, input: In, dep: &Dep, …) -> JobResult<Out>`
+/// Where a dated job's `date: ForDate` goes, said wherever another place is used.
+const JOB_DATE_PLACE: &str = "a dated job takes `date: ForDate` right after `run: Run`, by value";
+const COMMAND_DATE_PLACE: &str = "a dated #[command] takes `date: ForDate` first, by value, then its input";
+
+/// `async fn name(run: Run, date: ForDate, input: In, dep: &Dep, …) -> JobResult<Out>`, with the
+/// date and the input optional.
 fn function_signature(function: &ItemFn) -> syn::Result<Signature> {
     if function.sig.asyncness.is_none() {
         return Err(syn::Error::new_spanned(
@@ -135,7 +154,7 @@ fn function_signature(function: &ItemFn) -> syn::Result<Signature> {
             "a #[job] function is async; a #[command] function is not",
         ));
     }
-    let mut parameters = function.sig.inputs.iter();
+    let mut parameters = function.sig.inputs.iter().peekable();
     match parameters.next() {
         Some(FnArg::Typed(first)) if last_segment(&first.ty).is_some_and(|segment| segment == "Run") => {}
         _ => {
@@ -145,12 +164,13 @@ fn function_signature(function: &ItemFn) -> syn::Result<Signature> {
             ));
         }
     }
-    let (input, dependencies) = inputs_and_dependencies(parameters)?;
+    let dated = parameters.next_if(|parameter| is_date_by_value(parameter)).is_some();
+    let (input, dependencies) = inputs_and_dependencies(parameters, JOB_DATE_PLACE)?;
     let output = result_output(&function.sig.output, "JobResult")?;
-    Ok(Signature { input, dependencies, output })
+    Ok(Signature { dated, input, dependencies, output })
 }
 
-/// `fn name(input: In) -> Program<Out>`
+/// `fn name(date: ForDate, input: In) -> Program<Out>`, with the date and the input optional.
 fn command_signature(function: &ItemFn) -> syn::Result<Signature> {
     if function.sig.asyncness.is_some() {
         return Err(syn::Error::new_spanned(
@@ -158,7 +178,9 @@ fn command_signature(function: &ItemFn) -> syn::Result<Signature> {
             "a #[command] function only describes the program, so it is not async",
         ));
     }
-    let (input, dependencies) = inputs_and_dependencies(function.sig.inputs.iter())?;
+    let mut parameters = function.sig.inputs.iter().peekable();
+    let dated = parameters.next_if(|parameter| is_date_by_value(parameter)).is_some();
+    let (input, dependencies) = inputs_and_dependencies(parameters, COMMAND_DATE_PLACE)?;
     if let Some(dependency) = dependencies.first() {
         return Err(syn::Error::new_spanned(
             dependency,
@@ -166,16 +188,36 @@ fn command_signature(function: &ItemFn) -> syn::Result<Signature> {
         ));
     }
     let output = result_output(&function.sig.output, "Program")?;
-    Ok(Signature { input, dependencies, output })
+    Ok(Signature { dated, input, dependencies, output })
 }
 
-fn inputs_and_dependencies<'a>(parameters: impl Iterator<Item = &'a FnArg>) -> syn::Result<(Option<Type>, Vec<Type>)> {
+/// A parameter of type `ForDate`, by value: the job is dated.
+fn is_date_by_value(parameter: &FnArg) -> bool {
+    matches!(parameter, FnArg::Typed(typed) if is_date(&typed.ty))
+}
+
+/// `ForDate`, recognised by its last path segment, as `Run` is.
+fn is_date(ty: &Type) -> bool {
+    last_segment(ty).is_some_and(|segment| segment == "ForDate")
+}
+
+fn inputs_and_dependencies<'a>(
+    parameters: impl Iterator<Item = &'a FnArg>,
+    date_place: &str,
+) -> syn::Result<(Option<Type>, Vec<Type>)> {
     let mut input = None;
     let mut dependencies = Vec::new();
     for parameter in parameters {
         let FnArg::Typed(typed) = parameter else {
             return Err(syn::Error::new_spanned(parameter, "a job is a free function, not a method"));
         };
+        let date_elsewhere = match &*typed.ty {
+            Type::Reference(reference) => is_date(&reference.elem),
+            ty => is_date(ty),
+        };
+        if date_elsewhere {
+            return Err(syn::Error::new_spanned(&typed.ty, date_place));
+        }
         match &*typed.ty {
             Type::Reference(reference) => {
                 if reference.mutability.is_some() {
@@ -246,6 +288,7 @@ fn function_parts(
     input_type: &Type,
     output_type: &Type,
     turn_value: &TokenStream,
+    dated: Option<&TokenStream>,
 ) -> TokenStream {
     let handle = &function.sig.ident;
     let description = description(function);
@@ -263,17 +306,33 @@ fn function_parts(
         (quote!(let _ = __input;), quote!(), quote!())
     };
     let test_input = if signature.input.is_some() { quote!(input,) } else { quote!() };
+    let (test_date, run_date, date_argument) = if signature.dated {
+        (
+            quote!(let __date = ::downbeat::__private::test_date(&run);),
+            quote!(let __date = ::downbeat::__private::run_date(&run)?;),
+            quote!(__date,),
+        )
+    } else {
+        (quote!(), quote!(), quote!())
+    };
+    let test_documentation = if signature.dated {
+        "Calls the function directly, in this process, for a test. Give the run its date with \
+         `Run::for_test().on_date(…)`."
+    } else {
+        "Calls the function directly, in this process, for a test."
+    };
 
     quote! {
         impl #handle {
-            /// Calls the function directly, in this process, for a test.
+            #[doc = #test_documentation]
             #visibility async fn test(
                 self,
                 run: ::downbeat::Run,
                 #input_parameter
                 #(#dependency_names: &#dependency_types),*
             ) -> ::downbeat::Outcome<#output_type> {
-                ::downbeat::Outcome::from(Self::call(run, #test_input #(#dependency_names),*).await)
+                #test_date
+                ::downbeat::Outcome::from(Self::call(run, #date_argument #test_input #(#dependency_names),*).await)
             }
 
             fn __execute(
@@ -282,9 +341,10 @@ fn function_parts(
                 __dependencies: ::downbeat::__private::Arc<::downbeat::__private::Dependencies>,
             ) -> ::downbeat::__private::BoxFuture<'static, ::downbeat::JobResult<::downbeat::__private::Value>> {
                 ::std::boxed::Box::pin(async move {
+                    #run_date
                     #decode
                     #(let #dependency_names = __dependencies.get::<#dependency_types>().await?;)*
-                    let output = Self::call(run, #input_argument #(&*#dependency_names),*).await?;
+                    let output = Self::call(run, #date_argument #input_argument #(&*#dependency_names),*).await?;
                     ::downbeat::__private::encode_output(&output)
                 })
             }
@@ -297,6 +357,7 @@ fn function_parts(
                     #turn_value,
                     Self::__execute,
                 )
+                #dated
             }
         }
     }
@@ -308,6 +369,7 @@ fn command_parts(
     input_type: &Type,
     output_type: &Type,
     turn_value: &TokenStream,
+    dated: Option<&TokenStream>,
 ) -> TokenStream {
     let handle = &function.sig.ident;
     let description = description(function);
@@ -321,21 +383,42 @@ fn command_parts(
     } else {
         (quote!(let _ = input;), quote!(), quote!())
     };
+    let (test_date_parameter, test_date, run_date, date_argument) = if signature.dated {
+        (
+            quote!(date: ::downbeat::__private::NaiveDate,),
+            quote!(let __date = ::downbeat::__private::test_command_date(date);),
+            quote!(let __date = ::downbeat::__private::command_date(__date)?;),
+            quote!(__date,),
+        )
+    } else {
+        (quote!(), quote!(), quote!(let _ = __date;), quote!())
+    };
+    let test_documentation = if signature.dated {
+        "The program this command would start for a date and an input, for a test."
+    } else {
+        "The program this command would start for an input, for a test."
+    };
     quote! {
         impl #handle {
-            /// The program this command would start for an input, for a test.
-            #visibility fn test(self, #parameter) -> ::downbeat::ProgramSpec {
-                Self::call(#argument).into_spec()
+            #[doc = #test_documentation]
+            #visibility fn test(self, #test_date_parameter #parameter) -> ::downbeat::ProgramSpec {
+                #test_date
+                Self::call(#date_argument #argument).into_spec()
             }
 
-            fn __program(input: ::downbeat::__private::Value) -> ::core::result::Result<::downbeat::ProgramSpec, ::std::string::String> {
+            fn __program(
+                input: ::downbeat::__private::Value,
+                __date: ::core::option::Option<::downbeat::__private::NaiveDate>,
+            ) -> ::core::result::Result<::downbeat::ProgramSpec, ::std::string::String> {
+                #run_date
                 #decode
-                let program: ::downbeat::Program<#output_type> = Self::call(#argument);
+                let program: ::downbeat::Program<#output_type> = Self::call(#date_argument #argument);
                 ::core::result::Result::Ok(program.into_spec())
             }
 
             fn __spec() -> ::downbeat::__private::JobSpec {
                 ::downbeat::__private::JobSpec::command::<Self>(#description, Self::__policy(), #turn_value, Self::__program)
+                #dated
             }
         }
     }

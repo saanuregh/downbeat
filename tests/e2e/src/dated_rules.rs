@@ -1,0 +1,139 @@
+//! Jobs for tests of dated jobs: the date a run is for, how children and `run.start` inherit it,
+//! which dates a job has, and the rules that read it. The schedules here run only in `firing`,
+//! which tests use one engine step at a time, and `rules`, where they never fire.
+
+use downbeat::prelude::*;
+
+use crate::Text;
+use crate::scheduling_rules::DayRules;
+
+/// A date is valid on odd days of the month only.
+pub fn odd_days(date: NaiveDate, _rules: &DayRules) -> Day {
+    if chrono::Datelike::day(&date).is_multiple_of(2) { Day::Off("even days are off".into()) } else { Day::Normal }
+}
+
+fn always_normal(_date: NaiveDate, _rules: &DayRules) -> Day {
+    Day::Normal
+}
+
+/// Started by two schedules: one for its occurrence's date, one for the valid date before it.
+#[job]
+pub async fn dated_clock(_run: Run, date: ForDate) -> JobResult<NaiveDate> {
+    Ok(*date)
+}
+
+/// The root of a dated chain, started by hand; says which date it ran for.
+#[job]
+pub async fn dated_parent(_run: Run, date: ForDate, input: Text) -> JobResult<Text> {
+    Ok(Text { text: format!("{} on {date}", input.text) })
+}
+
+/// Follows `dated_parent`; only odd dates are valid for it.
+#[job]
+pub async fn dated_child(_run: Run, date: ForDate, input: Text) -> JobResult<Text> {
+    Ok(Text { text: format!("{} then {date}", input.text) })
+}
+
+/// Follows `dated_parent`, skipped when its input is the one it last succeeded on for the date.
+#[job]
+pub async fn dated_if_changed(_run: Run, date: ForDate, input: Text) -> JobResult<Text> {
+    let _ = date;
+    Ok(input)
+}
+
+/// Undated; its dated child takes the default date.
+#[job]
+pub async fn undated_parent(_run: Run) -> JobResult<()> {
+    Ok(())
+}
+
+/// Follows `undated_parent`.
+#[job]
+pub async fn dated_after_undated(_run: Run, date: ForDate) -> JobResult<NaiveDate> {
+    Ok(*date)
+}
+
+/// Undated, between two dated jobs: follows `dated_parent`.
+#[job]
+pub async fn undated_middle(_run: Run, input: Text) -> JobResult<Text> {
+    Ok(input)
+}
+
+/// Follows `undated_middle`, so its date comes from the chain, not its parent.
+#[job]
+pub async fn dated_after_middle(_run: Run, date: ForDate, input: Text) -> JobResult<Text> {
+    Ok(Text { text: format!("{} at last on {date}", input.text) })
+}
+
+/// Dated, no input: what `dated_starter` starts.
+#[job]
+pub async fn dated_target(_run: Run, date: ForDate) -> JobResult<NaiveDate> {
+    Ok(*date)
+}
+
+/// Starts `dated_target` for its own date and for the day before, and `echo`, which is undated;
+/// returns the three run ids, comma-separated.
+#[job]
+pub async fn dated_starter(run: Run, date: ForDate) -> JobResult<Text> {
+    let same = run.start(dated_target, ()).await?;
+    let before = date.pred_opt().unwrap_or(*date);
+    let earlier = run.start(dated_target, ()).on_date(before).await?;
+    let undated = run.start(crate::echo, Text { text: "undated".into() }).await?;
+    Ok(Text { text: format!("{},{},{}", same.run_id(), earlier.run_id(), undated.run_id()) })
+}
+
+/// Needs `dated_parent` to have succeeded for the same date.
+#[job]
+pub async fn needs_same_date(_run: Run, date: ForDate) -> JobResult<NaiveDate> {
+    Ok(*date)
+}
+
+/// Runs only for the latest date.
+#[job(latest_date_only)]
+pub async fn latest_only(_run: Run, date: ForDate) -> JobResult<NaiveDate> {
+    Ok(*date)
+}
+
+/// A dated command: its function and its program both see the date.
+#[command]
+pub fn dated_command(date: ForDate) -> Program<Text> {
+    crate::shell("printf '{\"text\":\"%s %s\"}' \"$JOB_DATE\" \"$FROM_FUNCTION\" > \"$JOB_OUTPUT_FILE\"")
+        .env("FROM_FUNCTION", date)
+}
+
+/// Dated, with schedules whose day rule or weekdays turn dates off but no `.dates` of its own:
+/// `check` warns about each.
+#[job]
+pub async fn dated_by_its_schedule_only(_run: Run, date: ForDate) -> JobResult<NaiveDate> {
+    Ok(*date)
+}
+
+pub(crate) fn dated_rules_jobs(pipeline: &mut Pipeline) {
+    pipeline
+        .job(dated_clock)
+        .dates(odd_days)
+        .schedule(every(10.minutes()).in_environments(["firing"]).named("dated_today"))
+        .schedule(every(10.minutes()).for_previous_date().in_environments(["firing"]).named("dated_previous"));
+    pipeline.job(dated_parent);
+    pipeline.job(dated_child).after(dated_parent).dates(odd_days);
+    pipeline.job(dated_if_changed).after(dated_parent).if_changed();
+    pipeline.job(undated_parent);
+    pipeline.job(dated_after_undated).after(undated_parent);
+    pipeline.job(undated_middle).after(dated_parent);
+    pipeline.job(dated_after_middle).after(undated_middle);
+    pipeline.job(dated_target);
+    pipeline.job(dated_starter);
+    pipeline.job(needs_same_date).needs(dated_parent.done_on_same_date());
+    pipeline.job(latest_only);
+    pipeline.job(dated_command);
+    pipeline
+        .job(dated_by_its_schedule_only)
+        .schedule(
+            daily_at(["03:00"])
+                .on_weekdays([])
+                .by_calendar(always_normal)
+                .in_environments(["rules"])
+                .named("ruled_dates"),
+        )
+        .schedule(daily_at(["04:00"]).on_weekdays([]).in_environments(["rules"]).named("weekday_dates"));
+}

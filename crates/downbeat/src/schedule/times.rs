@@ -29,8 +29,8 @@ pub(crate) struct CompiledSchedule {
     /// The environments it is limited to, as written; `None` for every environment.
     pub(crate) environments: Option<Vec<String>>,
     pub(crate) expire_after: Option<Duration>,
-    /// `.backfillable()`: a backfill may take its input from this schedule.
-    pub(crate) backfillable: bool,
+    /// `.for_previous_date()`: a dated job's run is for the valid date before the occurrence's.
+    pub(crate) for_previous_date: bool,
 }
 
 /// What happens on one date, after dated overrides and the day rule.
@@ -167,7 +167,7 @@ mod tests {
             input: None,
             environments: None,
             expire_after: None,
-            backfillable: false,
+            for_previous_date: false,
         }
     }
 

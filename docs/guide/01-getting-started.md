@@ -45,20 +45,21 @@ pub struct Report {
 }
 
 #[job(attempts = 3)]
-async fn nightly_report(run: Run, date: NaiveDate) -> JobResult<Report> {
+async fn nightly_report(run: Run, date: ForDate) -> JobResult<Report> {
     run.progress("counting");
     let lines = 42; // your work here
     if lines == 0 {
         return skip("nothing happened that day");
     }
-    Ok(Report { date, lines })
+    Ok(Report { date: date.date(), lines })
 }
 ```
 
 - `#[job]` turns the function into a *handle* with the same name. Everything else refers to the
   job through that handle, never through a string.
-- The first argument is always `run: Run`. The input comes next, if the job takes one. Values
-  your product provides, such as a connection pool, come after that, taken by reference.
+- The first argument is always `run: Run`. A job that does a day's work takes `date: ForDate`
+  next: the date this run is for. The input comes next, if the job takes one. Values your
+  product provides, such as a connection pool, come after that, taken by reference.
 - Inputs and outputs are `JobData` types. A struct derives `Serialize`, `Deserialize` and
   `JobData`. Plain types such as `NaiveDate`, `String` or `u32` already are `JobData`.
 - `skip(…)` ends the run as skipped, with that reason.
@@ -69,11 +70,7 @@ async fn nightly_report(run: Run, date: NaiveDate) -> JobResult<Report> {
 fn reports(pipeline: &mut Pipeline) {
     pipeline
         .job(nightly_report)
-        .schedule(
-            daily_at(["02:30"])
-                .input(|occurrence| occurrence.date().pred_opt().unwrap())
-                .backfillable(),
-        );
+        .schedule(daily_at(["02:30"]).for_previous_date());
 }
 
 fn definition() -> Definition {
@@ -90,8 +87,8 @@ fn main() -> std::process::ExitCode {
 ```
 
 - A pipeline names each job once, and says what starts it. Here a schedule starts it every day
-  at 02:30 London time, with the previous day's date as input. `.backfillable()` lets an
-  operator run it again for a range of past dates, because its input comes from the date.
+  at 02:30 London time, for the day before. Because the job is dated, an operator can also
+  backfill it: run it once for each date in a range.
 - The definition must set a zone. There is no implicit UTC.
 - The engine calls `definition()` in every process it starts, including each child process. Keep
   it free of side effects, and let `main` do nothing but call `downbeat::run`.

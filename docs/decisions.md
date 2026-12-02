@@ -1262,3 +1262,53 @@ A design review found two deadlines that did not hold for the runs products wrot
   counting giving up from the first `run_at` (it moves with every backoff); a configurable
   callback limit (no product asked).
 
+## 107. Dated jobs
+
+downbeat did not know which date a run is for, so products put the date in their inputs and
+rebuilt the same machinery: schedule input functions that turn an occurrence into a date, date
+fields in input types, `.map` adapters to carry the date to children, the `.backfillable()` mark
+of decision 105, custom "only today" skips, and schedules split into evening and next-morning
+parts. A linked child could not be backfilled, and a backfill of an after-midnight schedule was a
+day off. The prototypes of Axon's and platform's jobs showed all of it.
+
+- **A job is dated by taking `date: ForDate`** right after `run` (a command: first). The
+  declaration is its use, and the compiler checks it. `Day` was taken by the day-rule enum.
+  `#[job(latest_date_only)]` needs it.
+- **The date is a run fact, `for_date`,** on `run` and `run_history`, set when the run is created
+  and never changed. It is not a field of the input: children inherit it without `.map`, and a
+  hand start or a backfill of a child does not need the parent's facts. The column earns its
+  place because nothing else stores the date once it leaves the input.
+- **Identity.** A dated run's same-work key is `<job>@<date>:<input hash>`, so two dates are never
+  joined; undated keys keep their format, so runs queued across a deploy still match. The
+  SameWork turn follows the key; `one_at_a_time` and `one_per` stay across dates. `if_changed`
+  compares within a date. A date never makes a start deliberate: it is already in the key.
+- **Which date.** A schedule's run is for its occurrence's date, or with `.for_previous_date()`
+  the latest valid date before it; `.dates(rule)` reuses day rules to say which dates exist
+  (`Off` is not a date); children, `run.start`, retries and start again keep the date; any other
+  start names one or takes the latest valid date up to today, looking back 31 days.
+- **Backfills** work on any dated job that is not `latest_date_only`, over its valid dates, one
+  date at a time, in order, stopping at the first failure unless `continue_on_failure`. The job's
+  other input is given once (`input`), or taken from a named schedule as before.
+  `.backfillable()` and `ScheduleView.backfillable` are removed; this supersedes decision 105.
+- **`latest_date_only` means "no newer date has run":** a run is skipped when the job has
+  succeeded for a newer date. Comparing with today's default date instead skipped the job's own
+  runs from a `.for_previous_date()` schedule, from a schedule in a zone behind the
+  definition's, and runs that waited past midnight.
+- **Needs** gain `done_on_same_date()`, between two dated jobs.
+- **A chain has one date.** A linked child takes the date of the run that ended, or of any dated
+  run already in its chain, so an undated parent of a join or an undated job between two dated
+  ones does not lose it; the default date only when the chain has none.
+- **Making a job dated is only a deploy:** a run queued before it has no date and takes the
+  default date when a worker claims it.
+- **Seen:** `RunView.for_date`; for a dated job, its last 30 dates' states through one new partial
+  index, `run_history_dated (job_name, for_date, finished_at DESC) WHERE for_date IS NOT NULL`,
+  which also serves `if_changed` and `done_on_same_date` for a date and the Runs filter by date
+  (allowed only with a job, so the index serves it).
+- **Accepted:** dates are calendar days (intraday work stays undated); a task that takes a whole
+  range runs once per date in a backfill; pruning may delete an old date's only success after
+  `keep_runs_for`; `ignore_conditions` passes `latest_date_only` like every other condition.
+- Rejected: `run.date()` with `#[job(dated)]` (the attribute and the call could disagree); a
+  marked date field in the input (no inheritance, and children's inputs mix parameters with
+  their parent's facts); a general `.for_date(fn)` (only the previous-date mapping has a caller);
+  batching dates into one run (it loses per-date status and stop-at-failure).
+

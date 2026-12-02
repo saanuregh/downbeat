@@ -1,17 +1,30 @@
 //! Running a schedule now (`POST /v1/schedules/{name}/runs`, decision 96): the job starts with
-//! the input the schedule gives an occurrence now, the run names the schedule, and the start
-//! follows the same rules as any other.
+//! the input the schedule gives an occurrence now, for a dated job for the date it gives one, the
+//! run names the schedule, and the start follows the same rules as any other.
 
 use crate::support;
 
-use chrono::Utc;
+use chrono::{NaiveDate, Utc};
 use downbeat_client::types::{OverrideChange, OverrideRequest, PageRequest, PauseRequest, RunsQuery, Started};
 use downbeat_client::{Error, PauseTarget};
 use serde_json::json;
 use support::{Database, Signer, with_api_in};
 
+/// The date a run is for, read from the tables (the run may already have ended) until the run's
+/// view shows it.
+async fn for_date(database: &Database, run: uuid::Uuid) -> Option<NaiveDate> {
+    sqlx::query_scalar(
+        "SELECT for_date FROM downbeat.run WHERE run_id = $1
+         UNION ALL SELECT for_date FROM downbeat.run_history WHERE run_id = $1 LIMIT 1",
+    )
+    .bind(run)
+    .fetch_one(&database.pool)
+    .await
+    .unwrap()
+}
+
 #[tokio::test]
-async fn a_schedule_runs_now_with_its_input_for_today() {
+async fn a_schedule_runs_now_for_today() {
     let database = Database::fresh().await;
     let (_app, client, _) = with_api_in(&database, "rules").await;
 
@@ -22,15 +35,16 @@ async fn a_schedule_runs_now_with_its_input_for_today() {
     let view = client.run(run).await.unwrap();
     assert_eq!(view.job, "fails_on_its_day");
     // Today's date, which may have changed during the call at midnight.
-    assert!([json!(before), json!(after)].contains(view.input.as_ref().unwrap()), "{:?}", view.input);
+    let date = for_date(&database, run).await;
+    assert!([Some(before), Some(after)].contains(&date), "{date:?}");
     assert_eq!(view.schedule.as_deref(), Some("fails_on_its_day"));
     assert_eq!(view.started_by.as_str(), "program");
     let audit = client.audit(&PageRequest::new()).await.unwrap();
     let entry = audit.items.iter().find(|entry| entry.run_id == Some(run)).expect("the start is audited");
     assert_eq!(entry.schedule.as_deref(), Some("fails_on_its_day"));
 
-    let other_day = chrono::NaiveDate::from_ymd_opt(2030, 1, 31).unwrap();
-    let typed = client.start("fails_on_its_day", &other_day).send().await.unwrap().run_id();
+    let other_day = NaiveDate::from_ymd_opt(2030, 1, 31).unwrap();
+    let typed = client.start("fails_on_its_day", &()).on_date(other_day).send().await.unwrap().run_id();
     assert_eq!(client.run(typed).await.unwrap().schedule, None, "a job start names no schedule");
 }
 
@@ -104,7 +118,7 @@ async fn an_input_or_an_unknown_schedule_is_refused() {
 }
 
 #[tokio::test]
-async fn the_preview_shows_the_input_and_a_day_off() {
+async fn the_preview_shows_the_date_and_a_day_off() {
     let database = Database::fresh().await;
     let (_app, client, _) = with_api_in(&database, "rules").await;
     // Tomorrow too, in case midnight passes before the preview reads the date.
@@ -118,8 +132,8 @@ async fn the_preview_shows_the_input_and_a_day_off() {
     let preview = client.start_schedule("fails_on_its_day").preview().await.unwrap();
 
     let effects = preview.effects.join("\n");
-    let input = |date| format!("Would take the input \"{date}\" from schedule fails_on_its_day.");
-    assert!(effects.contains(&input(today)) || effects.contains(&input(tomorrow)), "{effects}");
+    let date = |date| format!("Would run fails_on_its_day for {date}.");
+    assert!(effects.contains(&date(today)) || effects.contains(&date(tomorrow)), "{effects}");
     assert!(effects.contains("Today is off for this schedule: a holiday"), "{effects}");
     let runs = client.runs(&RunsQuery::default().job("fails_on_its_day")).await.unwrap();
     assert!(runs.items.is_empty(), "a preview starts nothing");
@@ -148,8 +162,9 @@ async fn a_schedule_shows_the_input_run_now_would_take() {
     let after = Utc::now().date_naive();
     let input_now = |name: &str| schedules.iter().find(|schedule| schedule.name == name).unwrap().input_now.clone();
 
-    let today = input_now("fails_on_its_day").expect("a dated schedule has an input now");
+    let today = input_now("on_a_date").expect("a schedule whose input is its date has one now");
     assert!([json!(before), json!(after)].contains(&today), "{today:?}");
+    assert_eq!(input_now("fails_on_its_day"), None, "a dated job's schedule gives a date, not an input");
     assert_eq!(input_now("reads_bse"), Some(json!({ "market": "bse", "compare_with": null, "holidays_of": ["nse"] })));
     assert_eq!(input_now("all_day_every"), None, "a schedule without an input");
     assert_eq!(input_now("backfill_input_panics"), None, "an input function that panics");

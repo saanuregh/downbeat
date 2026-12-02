@@ -16,7 +16,7 @@ mod queries;
 mod requests;
 
 pub use codes::{
-    BackfillState, CalendarSource, CallEnded, ErrorCode, FailedBecause, JobKind, QueuedBecause, RunStatus,
+    BackfillState, CalendarSource, CallEnded, DateState, ErrorCode, FailedBecause, JobKind, QueuedBecause, RunStatus,
     SkippedBecause, StartedBy,
 };
 pub use queries::{PageRequest, RunsQuery};
@@ -104,6 +104,9 @@ pub struct RunView {
     #[serde(default)]
     pub marked_at: Option<DateTime<Utc>>,
     pub note: Option<String>,
+    /// The date a dated job's run is for; null for an undated job.
+    #[serde(default)]
+    pub for_date: Option<NaiveDate>,
     /// Only in the detail view.
     /// Absent otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -154,6 +157,8 @@ pub struct CallView {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "typescript", derive(ts_rs::TS))]
 #[non_exhaustive]
+// Independent yes-or-no facts about the job, read by the console as they are.
+#[allow(clippy::struct_excessive_bools)]
 pub struct JobView {
     pub name: String,
     /// The job function's doc comment, as written: lines joined with newlines.
@@ -184,6 +189,30 @@ pub struct JobView {
     pub expected_seconds: Option<i64>,
     pub paused: Option<PauseView>,
     pub overdue: bool,
+    /// Whether each run is for a date (the function takes a `ForDate`).
+    #[serde(default)]
+    pub dated: bool,
+    /// Whether only the latest date runs (`latest_date_only`).
+    #[serde(default)]
+    pub latest_date_only: bool,
+    /// The name of the job's `.dates` rule; null when every date is one of its dates (no rule).
+    #[serde(default)]
+    pub dates: Option<String>,
+    /// Only in the single-job view, and only for a dated job: its 30 dates ending at its default
+    /// date, oldest first. Empty otherwise.
+    #[serde(default)]
+    pub recent_dates: Vec<DateStatus>,
+}
+
+/// One date of a dated job and where it stands.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "typescript", derive(ts_rs::TS))]
+#[non_exhaustive]
+pub struct DateStatus {
+    pub date: NaiveDate,
+    pub state: DateState,
+    /// The latest run for the date: the unfinished one, or the last to finish.
+    pub run_id: Option<Uuid>,
 }
 
 /// A run in a few fields, for lists inside other views.
@@ -295,9 +324,6 @@ pub struct ScheduleView {
     /// job with. Null when it gives no input or its input function fails.
     #[cfg_attr(feature = "typescript", ts(type = "Json | null"))]
     pub input_now: Option<Value>,
-    /// Whether a backfill can take its input from this schedule (`.backfillable()`).
-    #[serde(default)]
-    pub backfillable: bool,
 }
 
 /// Every occurrence of every schedule on one date.
@@ -366,7 +392,13 @@ pub struct WorkerView {
 pub struct BackfillView {
     pub backfill_id: i64,
     pub job: String,
-    pub schedule: String,
+    /// The schedule each date's input comes from, when the request named one.
+    #[serde(default)]
+    pub schedule: Option<String>,
+    /// The job's input for every date, when the request gave one.
+    #[serde(default)]
+    #[cfg_attr(feature = "typescript", ts(type = "Json | null"))]
+    pub input: Option<Value>,
     pub from: NaiveDate,
     pub to: NaiveDate,
     /// The next date to run, or the one running now.

@@ -5,7 +5,7 @@ use std::future::{Future, IntoFuture};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
@@ -22,6 +22,8 @@ pub struct Run {
     pub(crate) id: Uuid,
     pub(crate) attempt: u32,
     pub(crate) due_at: DateTime<Utc>,
+    /// The date a dated job's run is for; `None` for an undated job.
+    pub(crate) for_date: Option<NaiveDate>,
     pub(crate) dry_run: bool,
     pub(crate) cancelled: CancellationToken,
     pub(crate) last_checkpoint: Option<Value>,
@@ -34,6 +36,7 @@ impl fmt::Debug for Run {
             .field("id", &self.id)
             .field("attempt", &self.attempt)
             .field("due_at", &self.due_at)
+            .field("for_date", &self.for_date)
             .field("dry_run", &self.dry_run)
             .finish_non_exhaustive()
     }
@@ -101,7 +104,8 @@ impl Run {
     }
 
     /// Start another job. Calling it again on a later attempt of this run does not start a second
-    /// run: the engine keys the request on this run and the position of the call.
+    /// run: the engine keys the request on this run and the position of the call. A dated job is
+    /// started for this run's date, unless `.on_date(…)` names another.
     #[allow(clippy::needless_pass_by_value)] // The input is the request's: passing it is handing it over.
     pub fn start<J: Job>(&self, job: J, input: J::Input) -> Start<'_> {
         let _ = job;
@@ -109,9 +113,10 @@ impl Run {
             run: self,
             request: serde_json::to_value(&input)
                 .map_err(|error| JobError::msg(format!("the input to {} could not be encoded: {error}", J::NAME)))
-                .map(|input| StartRequest {
-                    job: J::NAME.to_owned(),
-                    request: downbeat_api::types::StartRequest::new(input),
+                .map(|input| {
+                    let mut request = downbeat_api::types::StartRequest::new(input);
+                    request.for_date = self.for_date;
+                    StartRequest { job: J::NAME.to_owned(), request }
                 }),
         }
     }
@@ -143,6 +148,7 @@ impl Run {
             id: Uuid::nil(),
             attempt: 1,
             due_at: Utc::now(),
+            for_date: None,
             dry_run: false,
             cancelled: CancellationToken::new(),
             last_checkpoint: None,
@@ -150,10 +156,10 @@ impl Run {
         }
     }
 
-    /// A run for `run-once`: like [`Run::for_test`], but `run.start` fails, because `run-once`
-    /// has no database to start another job in.
-    pub(crate) fn for_run_once() -> Self {
-        Run { link: Arc::new(RunOnceLink), ..Run::for_test() }
+    /// A run for `run-once`, for this date: like [`Run::for_test`], but `run.start` fails, because
+    /// `run-once` has no database to start another job in.
+    pub(crate) fn for_run_once(for_date: Option<NaiveDate>) -> Self {
+        Run { link: Arc::new(RunOnceLink), for_date, ..Run::for_test() }
     }
 
     /// The same as [`Run::for_test`], continuing from a checkpoint.
@@ -167,6 +173,13 @@ impl Run {
     #[must_use]
     pub fn due(mut self, at: DateTime<Utc>) -> Self {
         self.due_at = at;
+        self
+    }
+
+    /// The same as [`Run::for_test`], for this date: what a dated job's test needs.
+    #[must_use]
+    pub fn on_date(mut self, date: NaiveDate) -> Self {
+        self.for_date = Some(date);
         self
     }
 

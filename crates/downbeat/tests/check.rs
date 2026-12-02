@@ -51,7 +51,7 @@ fn holidays(_date: NaiveDate, _calendar: &Calendar) -> Day {
 }
 
 fn broken(pipeline: &mut Pipeline) {
-    pipeline.job(first).schedule(daily_at(["25:00"]).backfillable()).if_changed();
+    pipeline.job(first).schedule(daily_at(["25:00"])).if_changed();
     pipeline.job(second).schedule(every(1.hours()).in_environments(["prodution"]).by_calendar(holidays));
     pipeline.job(needs_both).after((first, second));
     pipeline.job(loop_a).after(loop_b);
@@ -73,7 +73,6 @@ fn check_names_each_problem_and_its_fix() {
     let expect = [
         "definition: no zone is set",
         "first: .if_changed() needs a job that takes an input",
-        "first: .backfillable() needs a job that takes an input",
         "first: '25:00' is not a time",
         "second: environment 'prodution' is not one the definition lists",
         "second: its day rule holidays takes &check::Calendar but the definition does not provide one",
@@ -103,4 +102,51 @@ fn check_refuses_shutdown_timings_that_cannot_fit_in_the_stop_window() {
         problems.iter().any(|problem| problem.starts_with("settings:") && problem.contains("stop_within")),
         "{problems:#?}"
     );
+}
+
+#[job]
+async fn undated(_run: Run) -> JobResult<()> {
+    Ok(())
+}
+
+#[job]
+async fn dated(_run: Run, date: ForDate) -> JobResult<()> {
+    let _ = date;
+    Ok(())
+}
+
+#[job]
+async fn dated_needs_undated(_run: Run, date: ForDate) -> JobResult<()> {
+    let _ = date;
+    Ok(())
+}
+
+#[job]
+async fn undated_needs_dated(_run: Run) -> JobResult<()> {
+    Ok(())
+}
+
+fn misdated(pipeline: &mut Pipeline) {
+    pipeline.job(undated).dates(holidays).schedule(daily_at(["07:00"]).for_previous_date());
+    pipeline.job(dated);
+    pipeline.job(dated_needs_undated).needs(undated.done_on_same_date());
+    pipeline.job(undated_needs_dated).needs(dated.done_on_same_date());
+}
+
+#[test]
+fn check_names_each_misuse_of_dates() {
+    let mut definition = Definition::new();
+    definition.zone("UTC");
+    definition.provide(|| async { Ok::<_, std::convert::Infallible>(Calendar) });
+    definition.pipeline("misdated", misdated);
+    let problems = downbeat::check_problems(definition);
+    let expect = [
+        "undated: .dates(…) needs a dated job: give its function a `date: ForDate` parameter",
+        "undated: its schedule undated has .for_previous_date(), which needs a dated job: give its function a `date: ForDate` parameter",
+        "dated_needs_undated: done_on_same_date() needs both jobs dated, and undated is not",
+        "undated_needs_dated: done_on_same_date() needs both jobs dated, and undated_needs_dated is not",
+    ];
+    for expected in expect {
+        assert!(problems.contains(&expected.to_owned()), "missing {expected:?} in {problems:#?}");
+    }
 }

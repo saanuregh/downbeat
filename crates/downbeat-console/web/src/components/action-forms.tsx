@@ -1,11 +1,13 @@
 // Actions that need a few answers first: pause, backfill, mark as succeeded, a dated override.
 // Each builds its request body from a small form and hands it to the preview-and-confirm dialog.
-import { useId, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { schedulerPath } from "../api";
+import { formatDay, validDatesIn } from "../dates";
 import { wallTimeToUtc } from "../format";
 import { useScheduler, useZone } from "../session";
-import type { Json, PauseKind, ScheduleView } from "../types";
+import type { JobView, Json, PauseKind, ScheduleView } from "../types";
 import { ActionDialog } from "./action";
+import { useInputForm } from "./input-form";
 
 function useOpen(): [boolean, () => void, () => void] {
   const [open, setOpen] = useState(false);
@@ -141,100 +143,157 @@ export function ResumeButton(props: {
 }
 
 export function BackfillButton(props: {
-  job: string;
+  job: JobView;
   schedules: ScheduleView[];
   onDone: () => void;
 }) {
-  const { scheduler } = useScheduler();
   const [open, show, hide] = useOpen();
-  const [schedule, setSchedule] = useState(props.schedules[0]?.name ?? "");
-  const [from, setFrom] = useState("");
-  const [to, setTo] = useState("");
-  const [continueOnFailure, setContinueOnFailure] = useState(false);
-  const ids = { schedule: useId(), from: useId(), to: useId() };
-  const invalid =
-    !from || !to
-      ? "Choose the first and last date."
-      : from > to
-        ? "The first date must not be after the last."
-        : null;
   return (
     <>
       <button type="button" className="button" onClick={show}>
         Backfill
       </button>
-      {open && (
-        <ActionDialog
-          spec={{
-            title: `Backfill ${props.job}`,
-            confirm: "Start backfill",
-            path: schedulerPath(scheduler.name, "/backfills"),
-            body: {
-              job: props.job,
-              schedule: schedule || null,
-              from,
-              to,
-              continue_on_failure: continueOnFailure,
-            },
-            invalid,
-          }}
-          onClose={hide}
-          onDone={props.onDone}
-        >
-          <p className="muted">
-            Runs the job once for each date, one date at a time, oldest first.
-            {props.schedules.length === 1 &&
-              ` Each date's input comes from the schedule ${props.schedules[0]?.name}.`}
-          </p>
-          {props.schedules.length > 1 && (
-            <>
-              <label htmlFor={ids.schedule}>
-                Schedule that supplies the input
-              </label>
-              <select
-                id={ids.schedule}
-                value={schedule}
-                onChange={(event) => setSchedule(event.target.value)}
-              >
-                {props.schedules.map((item) => (
-                  <option key={item.name} value={item.name}>
-                    {item.name}
-                  </option>
-                ))}
-              </select>
-            </>
-          )}
-          <div className="form-row">
-            <div>
-              <label htmlFor={ids.from}>First date</label>
-              <input
-                id={ids.from}
-                type="date"
-                value={from}
-                onChange={(event) => setFrom(event.target.value)}
-              />
-            </div>
-            <div>
-              <label htmlFor={ids.to}>Last date</label>
-              <input
-                id={ids.to}
-                type="date"
-                value={to}
-                onChange={(event) => setTo(event.target.value)}
-              />
-            </div>
-          </div>
-          <label className="check">
-            <input
-              type="checkbox"
-              checked={continueOnFailure}
-              onChange={(event) => setContinueOnFailure(event.target.checked)}
-            />
-            Continue past a failed date
-          </label>
-        </ActionDialog>
-      )}
+      {open && <BackfillDialog {...props} onClose={hide} />}
     </>
+  );
+}
+
+/** Runs a dated job once for each of its dates in a range, with one input for every date. */
+export function BackfillDialog(props: {
+  job: JobView;
+  schedules: ScheduleView[];
+  /** The first and last date to prefill, such as a gap picked on the dates strip. */
+  from?: string;
+  to?: string;
+  onClose: () => void;
+  onDone: () => void;
+}) {
+  const { scheduler } = useScheduler();
+  const { job } = props;
+  const [from, setFrom] = useState(props.from ?? "");
+  const [to, setTo] = useState(props.to ?? "");
+  const [continueOnFailure, setContinueOnFailure] = useState(false);
+  const form = useInputForm(job.input, "to start the backfill");
+  const ids = { from: useId(), to: useId() };
+  // A scheduler older than `input_now` leaves it out.
+  const withInput = props.schedules.filter(
+    (schedule) => schedule.input_now != null,
+  );
+  const first = withInput[0];
+  useEffect(() => {
+    if (first && !form.touched)
+      form.fill(first.input_now, `schedule ${first.name}`);
+    // Prefill once, from the first schedule, and never over the person's own typing.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [first?.name]);
+  const count = validDatesIn(job.recent_dates, from, to);
+  const invalid =
+    !from || !to
+      ? "Choose the first and last date."
+      : from > to
+        ? "The first date must not be after the last."
+        : count === 0
+          ? "None of these dates is one of the job's dates."
+          : form.invalid;
+  const chosen = (source: string | null) =>
+    form.filledFrom === source
+      ? "button button-small button-chosen"
+      : "button button-small";
+  return (
+    <ActionDialog
+      spec={{
+        title: `Backfill ${job.name}`,
+        confirm:
+          count === null
+            ? "Start backfill"
+            : `Start backfill (${count} ${count === 1 ? "date" : "dates"})`,
+        path: schedulerPath(scheduler.name, "/backfills"),
+        body: {
+          job: job.name,
+          from,
+          to,
+          continue_on_failure: continueOnFailure,
+          input: form.input,
+        },
+        invalid,
+      }}
+      onClose={props.onClose}
+      onDone={props.onDone}
+    >
+      <p className="muted">
+        Runs the job once for each date, one date at a time, oldest first,
+        stopping at the first failure.
+        {job.dates && ` Dates ${job.dates} turns off are passed over.`}
+        {count !== null &&
+          ` ${formatDay(from)} to ${formatDay(to)} is ${count} ${count === 1 ? "date" : "dates"}.`}
+      </p>
+      <div className="form-row">
+        <div>
+          <label htmlFor={ids.from}>First date</label>
+          <input
+            id={ids.from}
+            type="date"
+            value={from}
+            onChange={(event) => setFrom(event.target.value)}
+          />
+        </div>
+        <div>
+          <label htmlFor={ids.to}>Last date</label>
+          <input
+            id={ids.to}
+            type="date"
+            value={to}
+            onChange={(event) => setTo(event.target.value)}
+          />
+        </div>
+      </div>
+      {form.takesInput && (
+        <fieldset>
+          <legend>Input, the same for every date</legend>
+          {withInput.length > 0 && (
+            <div className="fill-from">
+              {withInput.map((schedule) => (
+                <button
+                  key={schedule.name}
+                  type="button"
+                  className={chosen(`schedule ${schedule.name}`)}
+                  onClick={() => {
+                    form.setTouched(true);
+                    form.fill(schedule.input_now, `schedule ${schedule.name}`);
+                  }}
+                >
+                  Same as {schedule.name}
+                </button>
+              ))}
+              <button
+                type="button"
+                className={chosen(null)}
+                onClick={() => {
+                  form.setTouched(true);
+                  form.fill(null, null);
+                }}
+              >
+                Write my own
+              </button>
+            </div>
+          )}
+          {form.filledFrom && (
+            <p className="muted">
+              Filled in with the input {form.filledFrom} gives a run now.
+            </p>
+          )}
+          {form.editors}
+        </fieldset>
+      )}
+      <label className="check">
+        <input
+          type="checkbox"
+          checked={continueOnFailure}
+          onChange={(event) => setContinueOnFailure(event.target.checked)}
+        />
+        Continue past a failed date
+      </label>
+    </ActionDialog>
   );
 }
 

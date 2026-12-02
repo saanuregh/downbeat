@@ -90,6 +90,7 @@ pub fn definition_without_callbacks() -> Definition {
     definition.pipeline("condition_rules", condition_rules::condition_rules_jobs);
     definition.pipeline("runtime_rules", runtime_rules::runtime_rules_jobs);
     definition.pipeline("chain_rules", chain_rules::chain_rules_jobs);
+    definition.pipeline("dated_rules", dated_rules::dated_rules_jobs);
     definition.pipeline("process_rules", process_rules::process_rules_jobs);
     definition.pipeline("measured", measured::measured_jobs);
     definition.provide(|| async { Err::<Warehouse, _>("the warehouse is closed") });

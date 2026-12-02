@@ -163,12 +163,14 @@ pub(crate) async fn create_run(
     let job = registry.job(schedule.job).ok_or_else(|| format!("there is no job named {}", schedule.job))?;
     let input = schedule.input_for(occurrence)?;
     let KeyedInput { input, hash: input_hash, turn_value } = job.spec.input_ops.keyed(schedule.job, input, false)?;
+    let for_date = registry.occurrence_date(job, schedule, occurrence).await?;
     let policy = &job.spec.policy;
     let expires_at = plan::expires_at(schedule, occurrence.at);
     let run = NewRun {
-        turn_key: Some(turn_key(schedule.job, policy, &input_hash, turn_value.as_deref())),
+        turn_key: Some(turn_key(schedule.job, policy, for_date, &input_hash, turn_value.as_deref())),
         input: Some(input),
         input_hash: Some(input_hash),
+        for_date,
         joins_queued_work: true,
         due_at: Some(occurrence.at),
         expires_at,

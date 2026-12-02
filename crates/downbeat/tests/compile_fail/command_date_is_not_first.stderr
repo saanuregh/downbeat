@@ -1,0 +1,5 @@
+error: a dated #[command] takes `date: ForDate` first, by value, then its input
+ --> tests/compile_fail/command_date_is_not_first.rs:4:30
+  |
+4 | fn exports(input: u32, date: ForDate) -> Program<()> {
+  |                              ^^^^^^^

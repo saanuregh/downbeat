@@ -38,6 +38,10 @@ pub struct StartRequest {
     /// A timeout for this run only, in seconds; 0 for none. Needs `administer`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_seconds: Option<u64>,
+    /// For a dated job, the date the run is for; default the job's latest valid date. An undated
+    /// job ignores it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub for_date: Option<NaiveDate>,
 }
 
 impl StartRequest {
@@ -177,13 +181,15 @@ impl PauseKind {
     }
 }
 
-/// `POST /backfills`. Unknown fields are refused.
+/// `POST /backfills`: a dated job, run for each of its dates in a range. Unknown fields are
+/// refused.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
 pub struct BackfillRequest {
     pub job: String,
-    /// Which of the job's schedules supplies the input; default the job's own.
+    /// One of the job's schedules: each date's input comes from it, when `input` is not given,
+    /// and each run's expiry.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub schedule: Option<String>,
     pub from: NaiveDate,
@@ -191,19 +197,32 @@ pub struct BackfillRequest {
     /// Default `false`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub continue_on_failure: bool,
+    /// The job's input, the same for every date. Leave it out when the job takes none, or when
+    /// `schedule` supplies it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input: Option<Value>,
 }
 
 impl BackfillRequest {
-    /// A backfill of the job's own schedule over `from` to `to`, both included, that stops at the
-    /// first failure.
+    /// A backfill of a dated job over `from` to `to`, both included, that stops at the first
+    /// failure. A job that takes an input needs [`BackfillRequest::input`] or
+    /// [`BackfillRequest::schedule`].
     pub fn new(job: impl Into<String>, from: NaiveDate, to: NaiveDate) -> Self {
-        BackfillRequest { job: job.into(), schedule: None, from, to, continue_on_failure: false }
+        BackfillRequest { job: job.into(), schedule: None, from, to, continue_on_failure: false, input: None }
     }
 
-    /// Which of the job's schedules supplies the input.
+    /// Which of the job's schedules supplies the input, when [`BackfillRequest::input`] is not
+    /// given, and each run's expiry.
     #[must_use]
     pub fn schedule(mut self, schedule: impl Into<String>) -> Self {
         self.schedule = Some(schedule.into());
+        self
+    }
+
+    /// The job's input, the same for every date.
+    #[must_use]
+    pub fn input(mut self, input: Value) -> Self {
+        self.input = Some(input);
         self
     }
 
@@ -243,6 +262,11 @@ mod tests {
         assert_eq!(
             sent(&BackfillRequest::new("dated", date, date).continue_on_failure()),
             json!({ "job": "dated", "from": "2030-01-07", "to": "2030-01-07", "continue_on_failure": true })
+        );
+        assert_eq!(sent(&StartRequest::new(json!(1)).on_date(date)), json!({ "input": 1, "for_date": "2030-01-07" }));
+        assert_eq!(
+            sent(&BackfillRequest::new("dated", date, date).input(json!({ "broker": 7 }))),
+            json!({ "job": "dated", "from": "2030-01-07", "to": "2030-01-07", "input": { "broker": 7 } })
         );
     }
 

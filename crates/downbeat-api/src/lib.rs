@@ -140,6 +140,17 @@ macro_rules! start_setters {
             }
             self
         }
+
+        /// For a dated job: the date the run is for, in place of the default (the latest valid
+        /// date, or the date of the run that starts it). An undated job ignores it.
+        #[must_use]
+        pub fn on_date(mut self, date: ::chrono::NaiveDate) -> Self {
+            let $this = &mut self;
+            if let Some(request) = $request {
+                request.for_date = Some(date);
+            }
+            self
+        }
     };
 }
 

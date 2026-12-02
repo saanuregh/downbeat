@@ -207,10 +207,10 @@ confirmed. When the console connects to several schedulers, one is in view at a 
 | --- | --- |
 | Overview | Is anything failing, stuck, slow, overdue or held right now? |
 | Report | How each job did over the last 7, 14 or 30 days: runs and failures per day (a day's failures link to that day's failed runs), failure rate, typical and longest time, and yesterday's failed runs, counted from the runs the history still holds. It shows the jobs that ran in those days unless you ask for every job, and finds a job by name. |
-| Calendar | What runs on a date, after day rules, overrides and pauses, found by schedule or job; on today, **Now** scrolls to the next entry still to come. An administrator sees which entries come from a schedule marked `.backfillable()`. A dated override turning a date off is added here. |
+| Calendar | What runs on a date, after day rules, overrides and pauses, found by schedule or job; on today, **Now** scrolls to the next entry still to come. A dated override turning a date off is added here. |
 | Pipelines and Pipeline | Each pipeline's jobs and links, coloured by its recent chains. |
 | Chain | One chain job by job, with reasons, "retry this step", and cancel. |
-| Jobs and Job | What exists, each job with its summary, found by name, pipeline or description; for one job, its description, what starts it, its policies, its runs; start, pause, backfill (when a schedule is marked `.backfillable()`), and run one of its schedules now. |
+| Jobs and Job | What exists, each job with its summary, found by name, pipeline or description; for one job, its description, what starts it, its policies, its runs; start, pause, backfill (a [dated job](02-jobs.md#dated-jobs) that is not `latest_date_only`), and run one of its schedules now; for a dated job, its last 30 dates, each succeeded, failed, skipped, missing, off, queued or running, a missing or failed one opening Backfill from that date. |
 | Runs | One list of runs, filtered by status, reason, job, pipeline, queue (with the names suggested), a time window (From and To, in your zone) or an input field. |
 | Run | The reason first, then the job's description, timing, every call, progress, input, output, error and logs; cancel, check now, retry, restart (a new start with the run's input), mark as succeeded. |
 | Queues | Queued and running per queue, why the queued ones wait, the workers serving each; pause. |

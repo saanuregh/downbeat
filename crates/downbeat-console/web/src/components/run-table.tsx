@@ -1,4 +1,5 @@
 // Runs in a table, the reason sentence first in each row.
+import { formatDay } from "../dates";
 import { formatDuration, secondsBetween, shortId } from "../format";
 import { Link } from "../router";
 import { useScheduler } from "../session";
@@ -13,6 +14,7 @@ export function RunTable({
   showJob?: boolean;
 }) {
   const { href } = useScheduler();
+  const showDate = runs.some((run) => run.for_date);
   return (
     <div className="table-scroll">
       <table className="table">
@@ -21,6 +23,7 @@ export function RunTable({
             <th scope="col">Reason</th>
             <th scope="col">Status</th>
             {showJob && <th scope="col">Job</th>}
+            {showDate && <th scope="col">For date</th>}
             <th scope="col">Created</th>
             <th scope="col">Took</th>
             <th scope="col">Run</th>
@@ -44,6 +47,11 @@ export function RunTable({
                   </Link>
                 </td>
               )}
+              {showDate && (
+                <td className="nowrap">
+                  {run.for_date ? <ForDate date={run.for_date} /> : "–"}
+                </td>
+              )}
               <td className="nowrap">
                 <Time at={run.created_at} />
               </td>
@@ -64,5 +72,14 @@ export function RunTable({
         </tbody>
       </table>
     </div>
+  );
+}
+
+/** The date a run is for, as "Wed 18 Nov", with the full date on hover. */
+export function ForDate({ date }: { date: string }) {
+  return (
+    <time dateTime={date} title={date}>
+      {formatDay(date)}
+    </time>
   );
 }

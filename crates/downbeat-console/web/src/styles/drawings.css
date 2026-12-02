@@ -154,3 +154,86 @@
   display: grid;
   gap: var(--space-1);
 }
+
+/* A dated job's recent dates: one cell per date, oldest on the left. */
+
+.date-strip {
+  margin: 0 0 var(--space-5);
+  display: grid;
+  gap: var(--space-2);
+}
+
+.date-cells {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: 3px;
+}
+
+.date-cell,
+.date-key {
+  display: block;
+  box-sizing: border-box;
+  border-radius: 4px;
+  border: 1px solid transparent;
+  background: var(--tone);
+}
+
+.date-cell {
+  width: 100%;
+  height: 30px;
+  padding: 0;
+  cursor: pointer;
+}
+
+.date-cell:hover {
+  opacity: 0.8;
+}
+
+.date-key {
+  display: inline-block;
+  width: 11px;
+  height: 11px;
+  margin-right: 6px;
+  vertical-align: -1px;
+}
+
+/* Words a newer scheduler adds, and dates turned off, are pale rather than solid. */
+.date-cell.tone-neutral,
+.date-key.tone-neutral,
+.date-cell.tone-skip,
+.date-key.tone-skip {
+  background: var(--tone-bg);
+  border-color: var(--border);
+}
+
+/* Nothing ran for the date: an outline where a run would be. */
+.date-cell.state-missing,
+.date-key.state-missing {
+  background: var(--surface);
+  border: 2px dashed var(--tone);
+}
+
+.date-axis {
+  display: flex;
+  justify-content: space-between;
+  font-size: 0.8rem;
+}
+
+.date-legend {
+  display: grid;
+  gap: var(--space-1);
+  font-size: 0.86rem;
+}
+
+.date-legend ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-4);
+}

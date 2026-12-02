@@ -1,14 +1,16 @@
-//! Driving backfills: a scheduled job run for each date in a range, one date at a time, in order,
-//! each date its own chain.
+//! Driving backfills: a dated job run for each of its dates in a range, one date at a time, in
+//! order, each date its own chain.
 
-use chrono::{NaiveDate, Utc};
+use chrono::{NaiveDate, NaiveTime, TimeZone as _, Utc};
 use downbeat_api::types::StartedBy;
+use serde_json::Value;
 use sqlx::PgPool;
 use uuid::Uuid;
 
 use super::plan;
 use crate::job::KeyedInput;
 use crate::registry::Registry;
+use crate::schedule::{CompiledSchedule, DayPlan, Occurrence};
 use crate::starting::turn_key;
 use crate::store::runs::{self, Created, NewRun, Place};
 
@@ -16,7 +18,10 @@ use crate::store::runs::{self, Created, NewRun, Place};
 pub(crate) struct BackfillRow {
     pub(crate) backfill_id: i64,
     pub(crate) job_name: String,
-    pub(crate) schedule: String,
+    /// The schedule each date's input (unless `input` is given) and expiry come from.
+    pub(crate) schedule: Option<String>,
+    /// The job's input for every date.
+    pub(crate) input: Option<Value>,
     pub(crate) from_date: NaiveDate,
     pub(crate) to_date: NaiveDate,
     pub(crate) next_date: NaiveDate,
@@ -97,38 +102,43 @@ async fn finish(connection: &mut sqlx::PgConnection, backfill_id: i64, state: &s
     Ok(())
 }
 
-/// Creates the run for the next date that the schedule does not turn off. `None` once past the end.
+/// Creates the run for the next of the job's dates. `None` once past the end.
 async fn start_next_date(
     connection: &mut sqlx::PgConnection,
     registry: &Registry,
     backfill: &BackfillRow,
 ) -> Result<Option<(Uuid, NaiveDate)>, String> {
-    let schedule = registry
-        .schedules
-        .get(&backfill.schedule)
-        .ok_or_else(|| format!("schedule {} is not in this build", backfill.schedule))?;
-    let job = registry.job(schedule.job).ok_or_else(|| format!("job {} is not in this build", schedule.job))?;
-    let overrides = Vec::new();
+    let name = &backfill.job_name;
+    let job = registry.job(name).ok_or_else(|| format!("job {name} is not in this build"))?;
+    let schedule = match &backfill.schedule {
+        Some(schedule) => {
+            Some(registry.schedules.get(schedule).ok_or_else(|| format!("schedule {schedule} is not in this build"))?)
+        }
+        None => None,
+    };
     let mut date = backfill.next_date;
     while date <= backfill.to_date {
-        let (day_plan, _) = plan::plan_for(registry, schedule, &overrides, date).await?;
-        // A date the day rule turns off is passed over; dated overrides do not apply to the past.
-        if let Some(first) = schedule.occurrences_on(date, &day_plan).into_iter().next() {
-            let input = schedule.input_for(&first)?;
-            let KeyedInput { input, hash: input_hash, turn_value } =
-                job.spec.input_ops.keyed(schedule.job, input, false)?;
+        // A date the job's `.dates` rule turns off is passed over; dated overrides of its schedules
+        // do not apply to the past.
+        if registry.has_date(job, date).await? {
+            let input = match (&backfill.input, schedule) {
+                (Some(input), _) => input.clone(),
+                (None, Some(schedule)) => schedule.input_for(&first_occurrence(schedule, date))?,
+                (None, None) => Value::Null,
+            };
+            let KeyedInput { input, hash: input_hash, turn_value } = job.spec.input_ops.keyed(name, input, false)?;
             let policy = &job.spec.policy;
             let now = crate::store::database_now(&mut *connection).await.map_err(|error| error.to_string())?;
-            let expires_at = plan::expires_at(schedule, now);
             let run = NewRun {
-                turn_key: Some(turn_key(schedule.job, policy, &input_hash, turn_value.as_deref())),
+                turn_key: Some(turn_key(name, policy, Some(date), &input_hash, turn_value.as_deref())),
                 input: Some(input),
                 input_hash: Some(input_hash),
-                expires_at,
-                schedule: Some(schedule.name.clone()),
+                for_date: Some(date),
+                expires_at: schedule.and_then(|schedule| plan::expires_at(schedule, now)),
+                schedule: backfill.schedule.clone(),
                 actor: Some(backfill.created_by.clone()),
                 ..NewRun::new(
-                    schedule.job,
+                    name,
                     policy,
                     StartedBy::Backfill,
                     Place::NewChain { pipeline: job.pipeline.clone(), backfill_id: Some(backfill.backfill_id) },
@@ -144,4 +154,19 @@ async fn start_next_date(
         }
     }
     Ok(None)
+}
+
+/// The occurrence a schedule's input is computed from for a backfilled date: the date's first at
+/// its usual times, or its local midnight when the schedule has none that day (its weekdays or
+/// days of the month leave it out).
+fn first_occurrence(schedule: &CompiledSchedule, date: NaiveDate) -> Occurrence {
+    schedule.occurrences_on(date, &DayPlan::Normal).into_iter().next().unwrap_or_else(|| {
+        let midnight = date.and_time(NaiveTime::MIN);
+        let at = schedule
+            .zone
+            .from_local_datetime(&midnight)
+            .earliest()
+            .map_or_else(|| midnight.and_utc(), |at| at.to_utc());
+        Occurrence::at_instant(at, schedule.zone)
+    })
 }

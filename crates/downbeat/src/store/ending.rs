@@ -1,7 +1,7 @@
 //! Ending a run: the one routine every ending goes through. In one transaction it moves the run to
 //! the history and creates the children that its ending starts.
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use downbeat_api::types::StartedBy;
 use serde_json::Value;
 use sqlx::{FromRow, PgConnection, PgPool};
@@ -9,7 +9,7 @@ use uuid::Uuid;
 
 use super::runs::{Call, NewRun, Place, RunRow, create};
 use crate::pipeline::LinkKind;
-use crate::registry::Registry;
+use crate::registry::{RegisteredJob, Registry};
 
 /// How a run ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -92,6 +92,7 @@ pub(crate) struct HistoryRow {
     pub(crate) parents: Vec<Uuid>,
     pub(crate) input: Option<Value>,
     pub(crate) input_hash: Option<String>,
+    pub(crate) for_date: Option<NaiveDate>,
     pub(crate) turn_key: Option<String>,
     pub(crate) dry_run: bool,
     pub(crate) without_children: bool,
@@ -165,10 +166,10 @@ pub(crate) async fn end_locked(
             run_id, job_name, queue, priority, due_at, started_by, schedule, chain_id, parents, input, input_hash,
             turn_key, dry_run, ignore_conditions, without_children, starts, failures, interruptions,
             call_log, actor, created_at, status, skipped_because, failed_because, reason, error_chain, output,
-            stderr_tail, started_at, notify_after)
+            stderr_tail, started_at, notify_after, for_date)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18,
                  CASE WHEN $19::jsonb IS NULL THEN $20 ELSE downbeat.append_call($20, $19::jsonb) END,
-                 $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, now())
+                 $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, now(), $31)
          RETURNING *",
     )
     .bind(run.run_id)
@@ -201,6 +202,7 @@ pub(crate) async fn end_locked(
     .bind(&ending.output)
     .bind(&ending.stderr_tail)
     .bind(run.first_started_at)
+    .bind(run.for_date)
     .fetch_one(&mut *connection)
     .await?;
     if !run.without_children {
@@ -244,11 +246,46 @@ pub(crate) async fn create_children(
         let policy = &child.spec.policy;
         let run = NewRun {
             dry_run: ended.dry_run,
+            for_date: child_date(connection, registry, child, ended).await?,
             ..NewRun::new(child_name, policy, StartedBy::Link, Place::Chain { chain_id: ended.chain_id, parents })
         };
         create(connection, &run).await?;
     }
     Ok(())
+}
+
+/// The date a linked child is for: `None` when it is undated, otherwise its chain's date. Every
+/// dated run of a chain is for the same date, so that is the ended run's date, or, when it is
+/// undated (an undated parent of a join, or an undated job between two dated ones), the date of
+/// any dated run already in the chain; the child's default date only when the chain has none. A
+/// `.dates` rule that fails here cannot stop the parent's ending, so the child is then for today,
+/// and the failure is logged.
+async fn child_date(
+    connection: &mut PgConnection,
+    registry: &Registry,
+    child: &RegisteredJob,
+    ended: &HistoryRow,
+) -> sqlx::Result<Option<NaiveDate>> {
+    if !child.spec.dated {
+        return Ok(None);
+    }
+    if ended.for_date.is_some() {
+        return Ok(ended.for_date);
+    }
+    let in_chain: Option<NaiveDate> = sqlx::query_scalar(
+        "SELECT for_date FROM downbeat.run_history WHERE chain_id = $1 AND for_date IS NOT NULL LIMIT 1",
+    )
+    .bind(ended.chain_id)
+    .fetch_optional(&mut *connection)
+    .await?;
+    if in_chain.is_some() {
+        return Ok(in_chain);
+    }
+    let now = Utc::now();
+    Ok(Some(registry.default_date(child, now).await.unwrap_or_else(|error| {
+        tracing::warn!(job = child.spec.name, %error, "the default date could not be chosen; the run is for today");
+        now.with_timezone(&registry.zone).date_naive()
+    })))
 }
 
 fn satisfies(kind: LinkKind, status: &str) -> bool {

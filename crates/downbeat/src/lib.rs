@@ -10,6 +10,7 @@ mod check;
 mod child;
 mod cli;
 mod client;
+mod dates;
 mod definition;
 mod dependencies;
 mod describe;
@@ -40,12 +41,12 @@ pub use definition::{Definition, Migrations, Settings};
 pub use error::{DatabaseError, Error};
 pub use events::{Event, EventDelivery};
 pub use job::{
-    Backoff, EXIT_NOT_READY, FieldShape, Job, JobData, JobError, JobResult, MAX_VALUE_BYTES, Outcome, Policy, Program,
-    ProgramSpec, RetryOn, RetryOnSet, Run, Shape, Start, Started, Turn, not_ready, skip,
+    Backoff, EXIT_NOT_READY, FieldShape, ForDate, Job, JobData, JobError, JobResult, MAX_VALUE_BYTES, Outcome, Policy,
+    Program, ProgramSpec, RetryOn, RetryOnSet, Run, Shape, Start, Started, Turn, not_ready, skip,
 };
 pub use pipeline::{
-    DoneFor, DoneWithin, Ended, Failure, HasParents, JobBuilder, LinkKind, MapExt, Mapped, Need, NoParents, Parents,
-    Pipeline, WhenUnmet,
+    DoneFor, DoneOnSameDate, DoneWithin, Ended, Failure, HasParents, JobBuilder, LinkKind, MapExt, Mapped, Need,
+    NoParents, Parents, Pipeline, WhenUnmet,
 };
 pub use schedule::{Day, Occurrence, Schedule, daily_at, every};
 pub use units::{Bytes, BytesExt, DurationExt};
@@ -109,9 +110,9 @@ pub fn check_problems(definition: Definition) -> Vec<String> {
 /// Everything a product's job and pipeline code uses, in one import.
 pub mod prelude {
     pub use crate::{
-        BytesExt, Day, Definition, DoneFor, DoneWithin, DurationExt, Ended, FailedBecause, Failure, Job, JobData,
-        JobError, JobResult, MapExt, Occurrence, Outcome, Pipeline, Program, RetryOn, Run, RunStatus, Started, command,
-        daily_at, every, job, not_ready, skip,
+        BytesExt, Day, Definition, DoneFor, DoneOnSameDate, DoneWithin, DurationExt, Ended, FailedBecause, Failure,
+        ForDate, Job, JobData, JobError, JobResult, MapExt, Occurrence, Outcome, Pipeline, Program, RetryOn, Run,
+        RunStatus, Started, command, daily_at, every, job, not_ready, skip,
     };
     pub use chrono::{NaiveDate, Weekday};
 }
@@ -121,9 +122,11 @@ pub mod prelude {
 pub mod __private {
     pub use crate::dependencies::{Dependencies, Dependency};
     pub use crate::job::{
-        Choices, ProgramFn, TurnValueFn, choices, decode_input, decode_value, encode_output, field_text, without_fields,
+        Choices, ProgramFn, TurnValueFn, choices, command_date, decode_input, decode_value, encode_output, field_text,
+        run_date, test_command_date, test_date, without_fields,
     };
     pub use crate::job::{FunctionBody, JobSpec, Registered};
+    pub use chrono::NaiveDate;
     pub use downbeat_api::JobName;
     pub use futures::future::BoxFuture;
     pub use inventory;

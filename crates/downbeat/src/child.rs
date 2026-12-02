@@ -170,6 +170,7 @@ fn go(
         id: run_id,
         attempt: info.attempt,
         due_at: info.due_at,
+        for_date: info.for_date,
         dry_run: info.dry_run,
         cancelled,
         last_checkpoint: checkpoint,

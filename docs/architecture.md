@@ -72,9 +72,11 @@ message broker; [Scale](scale.md) measures how far that goes.
 | `job/policy.rs` | `Policy`, its defaults, backoff and retry rules. |
 | `job/program.rs` | `Program`, `ProgramSpec`, the command environment names. |
 | `job/run.rs` | `Run`, `run.start`, the test recorder. |
-| `pipeline/mod.rs` | `Pipeline` and `JobBuilder`: schedules, `only_if`, `if_changed`, needs, links. |
+| `job/for_date.rs` | `ForDate`, the date a dated job's run is for. |
+| `pipeline/mod.rs` | `Pipeline` and `JobBuilder`: schedules, `.dates`, `only_if`, `if_changed`, needs, links. |
+| `dates.rs` | A dated job's valid dates, its default date, the previous valid date, and the date of a start. |
 | `pipeline/link.rs` | `.after` parents, tuples, `.map`, `Failure`, `Ended`. |
-| `pipeline/need.rs` | `done_for`, `done_within`, `or_wait`, `or_fail`. |
+| `pipeline/need.rs` | `done_for`, `done_within`, `done_on_same_date`, `or_wait`, `or_fail`. |
 | `schedule/mod.rs` | `daily_at`, `every`, the schedule builder, `Occurrence`, `Day`. |
 | `schedule/times.rs` | Turning a schedule and a date into occurrences; zone resolution. Pure. |
 | `dependencies.rs` | Lazily built, per-process values jobs take by reference. |
@@ -140,7 +142,7 @@ tracked in `downbeat.migration`. All times are compared with the database's `now
 | `schedule_override` | Dated overrides. Unique per schedule and date. | API | Firing, calendar, previews |
 | `pause` | Active pauses of schedules, jobs and queues, and of everything (`kind = 'all'`). | API | Claim, firing, views, overdue check |
 | `worker` | One row per worker or scheduler process: role, queues, jobs in its build, build, last seen. | Worker and scheduler heartbeats | `job_not_registered` sweep, queue views, `no_free_worker` reasons, `health` |
-| `backfill` | Backfills and their progress. | API, backfill driver | Backfill driver, API |
+| `backfill` | Backfills of a dated job: range, the other input or the schedule it comes from, progress. | API, backfill driver | Backfill driver, API |
 | `idempotency` | Idempotency keys and the run each produced. | `starting::start` | `starting::start` |
 | `used_token` | `jti`s of changing requests, until they expire. | API authentication | API authentication |
 | `audit` | What people did, and the engine's events (`actor = 'engine'`, `action = 'event'`). | API, reaper, scheduler, worker | Audit endpoint, event delivery, overdue check |
@@ -164,6 +166,7 @@ Indexes and what uses them:
 | `run_history_chain` on `(chain_id)` | Reading a chain; parents' endings; pruning |
 | `run_history_failed` on `(finished_at DESC) WHERE status = 'failed'` | Failure lists |
 | `run_history_schedule` on `(schedule, due_at) WHERE schedule IS NOT NULL` | The calendar |
+| `run_history_dated` on `(job_name, for_date, finished_at DESC) WHERE for_date IS NOT NULL` | A dated job's last 30 dates; `if_changed` and `done_on_same_date` for a date; the Runs filter by date ([decision 107](decisions.md#107-dated-jobs)) |
 | `run_history_notify` on `(notify_after) WHERE notify_after IS NOT NULL` | Finished-run delivery |
 | `joined_request` primary key `(schedule, due_at)` | The calendar |
 | `audit_at` on `audit (at DESC)` | The audit list |

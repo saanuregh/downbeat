@@ -176,6 +176,62 @@ scope. That is the only way a run's policy differs from the function's.
 function that calls it twice starts two runs, and a later attempt that reaches the same calls
 gets the same two runs back. The started runs begin chains of their own.
 
+## Dated jobs
+
+A job that does a given day's work (a day's prices, a session's bhav copy, a night's invoices)
+says so by taking `date: ForDate` right after `run`. Every run of it is then *for* a date, and
+downbeat carries that date for you.
+
+```rust
+/// The day's summary, from that day's candles.
+#[job]
+async fn summarise_day(run: Run, date: ForDate) -> JobResult<u32> {
+    run.progress(format!("summarising {date}"));
+    Ok(0)
+}
+
+/// Publishes what `summarise_day` made, for the same day.
+#[job]
+async fn publish_summary(run: Run, date: ForDate, rows: u32) -> JobResult<()> {
+    run.progress(format!("publishing {rows} rows for {}", date.date()));
+    Ok(())
+}
+
+fn summaries(pipeline: &mut Pipeline) {
+    pipeline
+        .job(summarise_day)
+        .dates(trading_days)
+        .schedule(daily_at(["18:00"]))
+        .schedule(daily_at(["07:30"]).named("summarise_day_next_morning").for_previous_date());
+    pipeline.job(publish_summary).after(summarise_day);
+}
+```
+
+- `ForDate` reads as the `NaiveDate` it holds (`date.year()`, `*date`, `date.date()`).
+- **Which dates exist:** `.dates(rule)` takes a [day rule](04-schedules.md#a-day-rule-in-code);
+  a date it turns off is not a date of the job. Without it, every date is.
+- **Which date a run is for:**
+  - a scheduled run: its occurrence's date, or with `.for_previous_date()` the latest valid
+    date before it (a morning run that redoes the last session);
+  - a linked child, such as `publish_summary` here: its chain's date, even through an undated job
+    in between;
+  - `run.start(job, input)`: the calling run's date, unless `.on_date(date)` names another;
+  - a retry or a start again: the original run's date;
+  - any other start: the date it names, or the job's latest valid date up to today.
+- Two runs for different dates are never the same work, and `.if_changed()` compares only
+  within a date.
+- Any dated job can be [backfilled](08-operations.md#backfills), including one that only follows
+  another. The console shows the job's last 30 dates.
+- `#[job(latest_date_only)]` is for work that only makes sense for the newest date, such as
+  filling a live cache: a run for a date older than one the job has already succeeded for is
+  skipped as `not_latest_date`, so older results never overwrite newer ones, and the job cannot
+  be backfilled. A morning run for the last session still runs, as long as nothing newer has.
+- A command takes `date: ForDate` as its first parameter, and its program also gets the date as
+  `JOB_DATE` (`YYYY-MM-DD`).
+- Making a job dated needs no other step: a run of it queued before the deploy takes the default
+  date when a worker picks it up. `check` warns about a dated job without `.dates` whose schedule
+  has a day rule, weekdays or days of the month, because those turn off occurrences, not dates.
+
 ## Commands: a job done by a program
 
 A command is a job whose work is done by a program: code that is not Rust, or not ported yet. It
@@ -263,8 +319,9 @@ async fn skips_when_nothing_is_published() {
   `Failed(error)`.
 - `Run::for_test()` is attempt 1, due now, never cancelled. Builders change that:
   `.due(instant)` sets the clock the job sees, `.on_attempt(n)` the attempt, `.cancelled_already()`
-  asks it to stop, `.with_checkpoint(&state)` continues from a checkpoint, and `.dry()` makes it a
-  dry run.
+  asks it to stop, `.with_checkpoint(&state)` continues from a checkpoint, `.dry()` makes it a
+  dry run, and `.on_date(date)` sets the date a dated job's run is for; testing a dated job
+  without it panics.
 - `run.started_jobs()` lists what the function started with `run.start`, as the job's name and
   a `StartRequest` holding the input and every [start option](07-api-and-client.md#start-options)
   the function set, such as `not_before`.
@@ -274,7 +331,7 @@ async fn skips_when_nothing_is_published() {
   callback receives inside `Event::Finished`; set any other field on the value. Both have nil ids, as `Run::for_test()`
   does.
 - For a command, `.test(input)` returns the `ProgramSpec` it would start, with `program`, `args`
-  and `env`, so a test can check the arguments.
+  and `env`, so a test can check the arguments; a dated command's is `.test(date, input)`.
 - `downbeat::check_problems(definition())` returns what `check` would report. An empty list means
   the definition is sound, which makes a good unit test. A test binary holds only the jobs it
   compiles, so a job outside every pipeline is reported there too.

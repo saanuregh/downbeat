@@ -112,7 +112,7 @@ async fn a_backfill_run_does_not_meet_a_done_within_need() {
     let database = Database::fresh().await;
     let (_app, client) = with_api(&database).await;
     let day = chrono::NaiveDate::from_ymd_opt(2030, 1, 7).unwrap();
-    // A job with no input cannot be backfilled, so the need names a linked child in the chain.
+    // The need names a linked child in the backfill's chain, which takes no date and no input.
     client.start_backfill(&BackfillRequest::new("dated", day, day)).await.unwrap();
     eventually(
         &database.pool,

@@ -9,12 +9,14 @@ use std::sync::Arc;
 
 use serde_json::Value;
 
+use chrono::NaiveDate;
+
 use crate::job::{Job, JobSpec, decode};
-use crate::schedule::{Schedule, ScheduleSpec};
+use crate::schedule::{CalendarRule, Day, Schedule, ScheduleSpec};
 
 pub(crate) use link::LinkSpec;
 pub use link::{Ended, Failure, LinkKind, MapExt, Mapped, Parents};
-pub use need::{DoneFor, DoneWithin, Need, WhenUnmet};
+pub use need::{DoneFor, DoneOnSameDate, DoneWithin, Need, WhenUnmet};
 pub(crate) use need::{NeedSpec, NeedTest};
 
 /// A named group of jobs that belong to one flow. Its function names each job once and says what
@@ -39,6 +41,8 @@ pub(crate) struct Entry {
     pub(crate) if_changed: bool,
     pub(crate) needs: Vec<NeedSpec>,
     pub(crate) conditions: Vec<Condition>,
+    /// `.dates(…)`: which dates a dated job has.
+    pub(crate) dates: Option<CalendarRule>,
 }
 
 /// An `.only_if` condition with its types erased.
@@ -64,6 +68,7 @@ impl Pipeline {
             if_changed: false,
             needs: Vec::new(),
             conditions: Vec::new(),
+            dates: None,
         });
         let entry = self.entries.last_mut().expect("just pushed");
         JobBuilder { entry, state: PhantomData }
@@ -107,6 +112,18 @@ impl<J: Job, P> JobBuilder<'_, J, P> {
     /// Only run if another job has done its part.
     pub fn needs(self, need: Need<J::Input>) -> Self {
         self.entry.needs.push(need.spec);
+        self
+    }
+
+    /// For a dated job: which dates it has, by a day rule (a date it turns `Off` is not one; a
+    /// shifted one is). Backfills pass over the others, and a start without a date is for the
+    /// latest one. Without it, every date is one of the job's.
+    pub fn dates<C, R>(self, rule: R) -> Self
+    where
+        C: Send + Sync + 'static,
+        R: Fn(NaiveDate, &C) -> Day + Copy + Send + Sync + 'static,
+    {
+        self.entry.dates = Some(CalendarRule::of(rule));
         self
     }
 

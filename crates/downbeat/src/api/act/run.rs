@@ -95,6 +95,7 @@ pub(crate) async fn retry(
         turn_key: row.turn_key.clone(),
         input: row.input.clone(),
         input_hash: row.input_hash.clone(),
+        for_date: row.for_date,
         dry_run: row.dry_run,
         actor: Some(by.clone()),
         ..NewRun::new(

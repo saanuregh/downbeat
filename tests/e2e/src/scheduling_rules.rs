@@ -41,16 +41,21 @@ pub async fn on_the_clock(_run: Run) -> JobResult<()> {
     Ok(())
 }
 
-/// Takes the date of its occurrence; its schedule's input panics.
+/// Takes the date of its occurrence as its input; one schedule's input panics.
 #[job]
 pub async fn takes_a_day(_run: Run, day: NaiveDate) -> JobResult<NaiveDate> {
     Ok(day)
 }
 
-/// Always fails, so a backfill of it stops at its first date.
+/// Always fails, so a backfill of it stops at its first date. Its dates are the 31sts.
 #[job]
-pub async fn fails_on_its_day(_run: Run, day: NaiveDate) -> JobResult<NaiveDate> {
-    Err(JobError::msg(format!("{day} fails on purpose")))
+pub async fn fails_on_its_day(_run: Run, date: ForDate) -> JobResult<NaiveDate> {
+    Err(JobError::msg(format!("{date} fails on purpose")))
+}
+
+/// A date is valid on the 31st only, so a backfill over a range has few dates.
+pub fn only_the_31st(date: NaiveDate, _rules: &DayRules) -> Day {
+    if chrono::Datelike::day(&date) == 31 { Day::Normal } else { Day::Off("only the 31st".into()) }
 }
 
 pub(crate) fn scheduling_rules_jobs(pipeline: &mut Pipeline) {
@@ -86,11 +91,18 @@ pub(crate) fn scheduling_rules_jobs(pipeline: &mut Pipeline) {
     clock.schedule(never().by_calendar(panics_on_purpose).named("day_rule_panics")).schedule(
         daily_at(["03:00"]).by_calendar(reads_broken_calendar).in_environments(RULES).named("day_rule_fails"),
     );
-    pipeline.job(takes_a_day).schedule(
-        all_day().named("input_panics").input(|_: &Occurrence| -> NaiveDate { panic!("the input panics on purpose") }),
-    );
+    pipeline
+        .job(takes_a_day)
+        .schedule(
+            all_day()
+                .named("input_panics")
+                .input(|_: &Occurrence| -> NaiveDate { panic!("the input panics on purpose") }),
+        )
+        // Never fires; its input now is today's date.
+        .schedule(never().input(Occurrence::date).named("on_a_date"));
     // Fires on the 31st only, so a backfill over a range has few dates.
-    pipeline.job(fails_on_its_day).schedule(
-        daily_at(["00:00"]).on_days_of_month([31]).input(Occurrence::date).in_environments(RULES).backfillable(),
-    );
+    pipeline
+        .job(fails_on_its_day)
+        .dates(only_the_31st)
+        .schedule(daily_at(["00:00"]).on_days_of_month([31]).in_environments(RULES));
 }

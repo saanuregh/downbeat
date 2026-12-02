@@ -92,8 +92,8 @@ async fn the_calendar_defaults_to_today_in_the_definitions_zone() {
 async fn run_now_takes_the_date_in_the_schedules_zone() {
     let zone = zone_off_utcs_date();
     let database = Database::fresh().await;
-    // `fails_on_its_day` takes its occurrence's date and has no zone of its own, so it is in the
-    // definition's; it fires only in `rules`, and without a worker the run stays queued.
+    // `fails_on_its_day` is dated, for its occurrence's date, and has no zone of its own, so it is
+    // in the definition's; it fires only in `rules`, and without a worker the run stays queued.
     let (_app, client, _) = in_zone(&database, "rules", zone).await;
     for _ in 0..2 {
         let today = local_today(&database, zone).await;
@@ -101,7 +101,12 @@ async fn run_now_takes_the_date_in_the_schedules_zone() {
         if local_today(&database, zone).await != today {
             continue;
         }
-        assert_eq!(client.run(run).await.unwrap().input, Some(serde_json::json!(today)));
+        let for_date: Option<NaiveDate> = sqlx::query_scalar("SELECT for_date FROM downbeat.run WHERE run_id = $1")
+            .bind(run)
+            .fetch_one(&database.pool)
+            .await
+            .unwrap();
+        assert_eq!(for_date, Some(today));
         return;
     }
     panic!("the local date changed during both tries");

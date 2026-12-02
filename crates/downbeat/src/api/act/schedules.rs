@@ -129,7 +129,7 @@ pub(crate) async fn remove_override(
     done("The override is removed.", None, Some(id))
 }
 
-/// `POST /backfills`: a scheduled job, a date range.
+/// `POST /backfills`: a dated job, a date range.
 pub(crate) async fn start_backfill(
     Extract(state): Extract<State>,
     Extension(caller): Extension<Caller>,
@@ -138,29 +138,46 @@ pub(crate) async fn start_backfill(
 ) -> Acted {
     caller.require(Scope::Administer)?;
     let found = job(&state, &request.job)?;
-    let backfillable = |name: &str| state.registry.schedules.get(name).is_some_and(|schedule| schedule.backfillable);
-    let schedule = request
-        .schedule
-        .clone()
-        .or_else(|| found.schedules.iter().find(|name| backfillable(name)).cloned())
-        .ok_or_else(|| Failure::bad_request(format!("{} has no backfillable schedule", request.job)))?;
-    if !found.schedules.contains(&schedule) {
-        return Err(Failure::bad_request(format!("{schedule} is not one of {}'s schedules", request.job)));
-    }
-    if !backfillable(&schedule) {
+    let name = &request.job;
+    if !found.spec.dated {
         return Err(Failure::bad_request(format!(
-            "{schedule} is not backfillable: mark it with .backfillable() in the definition"
+            "{name} is not dated: give its function a `date: ForDate` parameter"
         )));
     }
+    if found.spec.latest_date_only {
+        return Err(Failure::bad_request(format!("{name} runs for its latest date only, so it cannot be backfilled")));
+    }
+    if let Some(schedule) = &request.schedule
+        && !found.schedules.contains(schedule)
+    {
+        return Err(Failure::bad_request(format!("{schedule} is not one of {name}'s schedules")));
+    }
+    let input = match &request.input {
+        Some(input) => Some(
+            found
+                .spec
+                .input_ops
+                .keyed(name, input.clone(), true)
+                .map_err(|error| {
+                    Failure::unprocessable(format!("the input does not match {name}'s input type: {error}"))
+                })?
+                .input,
+        ),
+        None if found.spec.takes_input && request.schedule.is_none() => {
+            return Err(Failure::bad_request(format!(
+                "{name} takes an input: give `input`, or a `schedule` to take it from"
+            )));
+        }
+        None => None,
+    };
     if request.from > request.to {
         return Err(Failure::bad_request("the range ends before it begins"));
     }
-    let days = (request.to - request.from).num_days() + 1;
     if query.preview {
         return preview(
             vec![format!(
-                "Would run {} for each of {days} date(s) from {} to {}, one date at a time; days its schedule turns off are passed over.",
-                request.job, request.from, request.to
+                "Would run {name} for each of its dates from {} to {}, one date at a time.",
+                request.from, request.to
             )],
             Vec::new(),
         );
@@ -168,11 +185,12 @@ pub(crate) async fn start_backfill(
     let by = caller.audit_name();
     let mut transaction = state.pool.begin().await?;
     let id: i64 = sqlx::query_scalar(
-        "INSERT INTO downbeat.backfill (job_name, schedule, from_date, to_date, next_date, continue_on_failure, created_by)
-         VALUES ($1, $2, $3, $4, $3, $5, $6) RETURNING backfill_id",
+        "INSERT INTO downbeat.backfill (job_name, schedule, input, from_date, to_date, next_date, continue_on_failure, created_by)
+         VALUES ($1, $2, $3, $4, $5, $4, $6, $7) RETURNING backfill_id",
     )
-    .bind(&request.job)
-    .bind(&schedule)
+    .bind(name)
+    .bind(&request.schedule)
+    .bind(&input)
     .bind(request.from)
     .bind(request.to)
     .bind(request.continue_on_failure)
@@ -183,14 +201,14 @@ pub(crate) async fn start_backfill(
         &mut transaction,
         &by,
         "start_backfill",
-        Some(&request.job),
+        Some(name),
         None,
-        Some(&schedule),
+        request.schedule.as_deref(),
         json!({ "from": request.from, "to": request.to }),
     )
     .await?;
     transaction.commit().await?;
-    done(format!("Backfilling {days} date(s)."), None, Some(id))
+    done(format!("Backfilling {name} from {} to {}.", request.from, request.to), None, Some(id))
 }
 
 /// `POST /backfills/{id}/cancel`.

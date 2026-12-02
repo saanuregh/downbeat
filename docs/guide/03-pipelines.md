@@ -38,7 +38,8 @@ pipeline.job(build_candles).after(fetch_prices);
 ```
 
 The child's input is the parent's output, and the compiler checks that the types match. A job
-has one link. A second `.after` does not compile.
+has one link. A second `.after` does not compile. A [dated](02-jobs.md#dated-jobs) child is for its
+parent's date.
 
 | Link | The child starts when the parent | The child's input |
 | --- | --- | --- |
@@ -171,6 +172,7 @@ pipeline.job(sync_accounts).needs(refresh_token.done_within(18.hours()));
 | Form | For a needed job that | Met when |
 | --- | --- | --- |
 | `job.done_for(\|input\| …)` | takes an input | It has ever succeeded for exactly the input the closure returns, given this run's input. The compiler checks the types. |
+| `job.done_on_same_date()` | is [dated](02-jobs.md#dated-jobs), as is this job | It has succeeded for this run's date, for any input. |
 | `job.done_within(duration)` | takes no input | It has succeeded within that time, outside a backfill. A backfill redoes past dates, so a run in a backfill's chain, such as a linked child of a backfilled job, does not count. |
 
 If the need is not met:

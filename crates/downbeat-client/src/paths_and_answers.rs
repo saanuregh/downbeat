@@ -104,10 +104,11 @@ mod tests {
             .started_by(StartedBy::Person)
             .from(chrono::Utc.with_ymd_and_hms(2026, 11, 8, 9, 15, 0).unwrap())
             .input("text", "a&b c=d")
+            .for_date(chrono::NaiveDate::from_ymd_opt(2026, 11, 6).unwrap())
             .limit(5);
         assert_eq!(
             page_path(&["v1", "runs"], query.filters(), &query.page),
-            "/v1/runs?job=echo&status=failed&started_by=person&from=2026-11-08T09%3A15%3A00Z&input=text%3Da%26b+c%3Dd&limit=5"
+            "/v1/runs?job=echo&status=failed&started_by=person&from=2026-11-08T09%3A15%3A00Z&input=text%3Da%26b+c%3Dd&for_date=2026-11-06&limit=5"
         );
         assert_eq!(page_path(&["v1", "runs"], RunsQuery::new().filters(), &PageRequest::new()), "/v1/runs");
     }

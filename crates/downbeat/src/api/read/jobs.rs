@@ -4,10 +4,11 @@ use std::collections::{HashMap, VecDeque};
 
 use axum::Json;
 use axum::extract::{Extension, Path, State as Extract};
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Days, NaiveDate, Utc};
 use downbeat_api::Scope;
 use downbeat_api::types::{
-    ChainNode, ChainSummary, ChainView, JobKind, JobView, PipelineNode, PipelineView, RunStatus, RunSummary,
+    ChainNode, ChainSummary, ChainView, DateState, DateStatus, JobKind, JobView, PipelineNode, PipelineView, RunStatus,
+    RunSummary,
 };
 use downbeat_api::with_defaults;
 use uuid::Uuid;
@@ -46,8 +47,79 @@ pub(crate) async fn job(
 ) -> Answer<JobView> {
     caller.require(Scope::Read)?;
     let job = state.registry.job(&name).ok_or_else(|| Failure::not_found(format!("there is no job named {name}")))?;
-    let mut views = job_views(&state, &[job]).await?;
-    Ok(Json(views.remove(0)))
+    let mut view = job_views(&state, &[job]).await?.remove(0);
+    view.recent_dates = recent_dates(&state, job).await?;
+    Ok(Json(view))
+}
+
+/// How many dates the single-job view shows, ending at the job's default date.
+const RECENT_DATES: u64 = 30;
+
+/// At most this many of the job's unfinished runs are read for its recent dates.
+const RECENT_UNFINISHED: i64 = 200;
+
+/// A dated job's recent dates, oldest first, each off by its `.dates` rule or with its latest run:
+/// an unfinished one, else the last succeeded, failed or skipped one in the history (a cancelled
+/// or expired run leaves the date missing). One query. Empty for an undated job, and when its `.dates` rule fails, which is
+/// logged, so the job's page still shows.
+async fn recent_dates(state: &State, job: &RegisteredJob) -> Result<Vec<DateStatus>, Failure> {
+    if !job.spec.dated {
+        return Ok(Vec::new());
+    }
+    let name = job.spec.name;
+    let valid = async {
+        let last = state.registry.default_date(job, Utc::now()).await?;
+        let first = last.checked_sub_days(Days::new(RECENT_DATES - 1)).unwrap_or(last);
+        let mut dates = Vec::new();
+        for date in first.iter_days().take_while(|date| *date <= last) {
+            dates.push((date, state.registry.has_date(job, date).await?));
+        }
+        Ok::<_, String>(dates)
+    };
+    let dates = match valid.await {
+        Ok(dates) => dates,
+        Err(error) => {
+            tracing::warn!(job = name, %error, "a dated job's dates rule failed; its view shows no dates");
+            return Ok(Vec::new());
+        }
+    };
+    let (Some((first, _)), Some((last, _))) = (dates.first(), dates.last()) else {
+        return Ok(Vec::new());
+    };
+    // Unfinished runs come before finished ones for the same date, and newer before older.
+    let rows: Vec<(NaiveDate, String, Uuid)> = sqlx::query_as(
+        "SELECT for_date, state, run_id FROM (
+            (SELECT for_date, state, run_id, 0 AS finished, created_at AS at FROM downbeat.run
+              WHERE job_name = $1 AND for_date BETWEEN $2 AND $3
+              ORDER BY created_at DESC LIMIT $4)
+            UNION ALL
+            (SELECT DISTINCT ON (for_date) for_date, status, run_id, 1, finished_at FROM downbeat.run_history
+              WHERE job_name = $1 AND for_date BETWEEN $2 AND $3 AND status IN ('succeeded', 'failed', 'skipped')
+              ORDER BY for_date, finished_at DESC)
+         ) dated
+         ORDER BY for_date, finished, at DESC",
+    )
+    .bind(name)
+    .bind(first)
+    .bind(last)
+    .bind(RECENT_UNFINISHED)
+    .fetch_all(&state.pool)
+    .await?;
+    let mut latest: HashMap<NaiveDate, (String, Uuid)> = HashMap::new();
+    for (date, status, run_id) in rows {
+        latest.entry(date).or_insert((status, run_id));
+    }
+    Ok(dates
+        .into_iter()
+        .map(|(date, valid)| {
+            let (state, run_id) = match latest.remove(&date) {
+                _ if !valid => (DateState::Off, None),
+                Some((status, run_id)) => (DateState::from(status.as_str()), Some(run_id)),
+                None => (DateState::Missing, None),
+            };
+            with_defaults!(DateStatus { date, state, run_id })
+        })
+        .collect())
 }
 
 /// The views of these jobs, in their order. Each fact is read for every job at once, except
@@ -100,6 +172,9 @@ async fn job_views(state: &State, jobs: &[&RegisteredJob]) -> Result<Vec<JobView
             expected_seconds: expected.get(name).map(|(median, _)| i64::try_from(median.as_secs()).unwrap_or(i64::MAX)),
             paused: paused_jobs.remove(name),
             overdue,
+            dated: job.spec.dated,
+            latest_date_only: job.spec.latest_date_only,
+            dates: job.dates.as_ref().map(|rule| rule.name.clone()),
         }));
     }
     Ok(views)

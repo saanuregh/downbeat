@@ -1,6 +1,6 @@
 //! What a list asks for: which page, and for `GET /v1/runs`, which runs.
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 
 use super::{FailedBecause, QueuedBecause, RunStatus, SkippedBecause, StartedBy};
 
@@ -61,6 +61,8 @@ pub struct RunsQuery {
     pub to: Option<DateTime<Utc>>,
     /// A top-level field of the input and the value it must equal, as text.
     pub input: Option<(String, String)>,
+    /// Only runs for this date, of a dated job; needs `job`.
+    pub for_date: Option<NaiveDate>,
     /// Which page of the runs the filters keep.
     pub page: PageRequest,
 }
@@ -150,6 +152,13 @@ impl RunsQuery {
         self
     }
 
+    /// Only runs for this date. The scheduler refuses it unless `job` is set too.
+    #[must_use]
+    pub fn for_date(mut self, date: NaiveDate) -> Self {
+        self.for_date = Some(date);
+        self
+    }
+
     /// At most this many runs on the page.
     #[must_use]
     pub fn limit(mut self, limit: u32) -> Self {
@@ -185,6 +194,7 @@ impl RunsQuery {
                 }),
             )
             .chain(self.input.iter().map(|(field, value)| ("input", format!("{field}={value}"))))
+            .chain(self.for_date.map(|date| ("for_date", date.to_string())))
             .collect()
     }
 }

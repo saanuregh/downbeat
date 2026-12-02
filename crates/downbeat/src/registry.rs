@@ -12,7 +12,7 @@ use crate::events::EventDelivery;
 use crate::job::JobSpec;
 use crate::pipeline::{Condition, Entry, LinkSpec, NeedSpec, NeedTest, Pipeline};
 use crate::schedule::times::parse_time;
-use crate::schedule::{CompiledSchedule, ScheduleForm, ScheduleSpec, Times};
+use crate::schedule::{CalendarRule, CompiledSchedule, ScheduleForm, ScheduleSpec, Times};
 
 /// A job with everything the pipelines say about it.
 pub(crate) struct RegisteredJob {
@@ -24,6 +24,8 @@ pub(crate) struct RegisteredJob {
     pub(crate) conditions: Vec<Condition>,
     /// The names of its schedules in this environment.
     pub(crate) schedules: Vec<String>,
+    /// `.dates(…)`: which dates a dated job has; every date without it.
+    pub(crate) dates: Option<CalendarRule>,
 }
 
 /// Everything an engine process needs from the definition, checked.
@@ -223,10 +225,10 @@ fn register(
         if index > 0 && schedule.name.is_none() {
             problems.add(job_name, "a job's second schedule needs a name: add .named(\"…\")");
         }
-        if schedule.backfillable && !entry.job.takes_input {
+        if schedule.for_previous_date && !entry.job.dated {
             problems.add(
                 job_name,
-                ".backfillable() needs a job that takes an input; with none, every date's run is the same",
+                format!("its schedule {name} has .for_previous_date(), which needs a dated job: {DATED_HOW}"),
             );
         }
         if let Some(environments) = &schedule.environments {
@@ -253,6 +255,9 @@ fn register(
     if entry.needs.iter().any(|need| need.job == job_name) {
         problems.add(job_name, "a job cannot need itself");
     }
+    if entry.dates.is_some() && !entry.job.dated {
+        problems.add(job_name, format!(".dates(…) needs a dated job: {DATED_HOW}"));
+    }
     RegisteredJob {
         spec: entry.job,
         pipeline: pipeline.to_owned(),
@@ -261,8 +266,12 @@ fn register(
         needs: entry.needs,
         conditions: entry.conditions,
         schedules: names,
+        dates: entry.dates,
     }
 }
+
+/// How a job becomes dated, for the problems that need one.
+const DATED_HOW: &str = "give its function a `date: ForDate` parameter";
 
 fn compile_schedule(
     name: &str,
@@ -334,7 +343,7 @@ fn compile_schedule(
         input: spec.input,
         environments: spec.environments,
         expire_after: spec.expire_after,
-        backfillable: spec.backfillable,
+        for_previous_date: spec.for_previous_date,
     })
 }
 
@@ -367,6 +376,10 @@ fn check_graph(
             } else if matches!(need.test, NeedTest::DoneFor(_)) && !jobs[need.job].spec.takes_input {
                 problems
                     .add(*name, format!("'{}' takes no input; use done_within(…) instead of done_for(…)", need.job));
+            } else if matches!(need.test, NeedTest::DoneOnSameDate)
+                && let Some(undated) = [*name, need.job].into_iter().find(|job| !jobs[job].spec.dated)
+            {
+                problems.add(*name, format!("done_on_same_date() needs both jobs dated, and {undated} is not"));
             }
         }
     }
@@ -438,6 +451,17 @@ fn check_dependencies(
     problems: &mut Problems,
 ) {
     for (name, job) in jobs {
+        if let Some(rule) = &job.dates
+            && !dependencies.provides(rule.dependency)
+        {
+            problems.add(
+                *name,
+                format!(
+                    "its dates rule {} takes &{} but the definition does not provide one",
+                    rule.name, rule.dependency.type_name
+                ),
+            );
+        }
         for dependency in &job.spec.dependencies {
             if !dependencies.provides(*dependency) {
                 problems.add(

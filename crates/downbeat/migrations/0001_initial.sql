@@ -35,6 +35,8 @@ CREATE TABLE downbeat.run (
     parents             uuid[] NOT NULL DEFAULT '{}',
     input               jsonb,
     input_hash          text,
+    -- The date a dated job's run is for; null for an undated job.
+    for_date            date,
     same_work_key       text,
     turn_key            text,
     dry_run             boolean NOT NULL DEFAULT false,
@@ -95,6 +97,7 @@ CREATE TABLE downbeat.run_history (
     parents          uuid[] NOT NULL DEFAULT '{}',
     input            jsonb,
     input_hash       text,
+    for_date         date,
     turn_key         text,
     dry_run          boolean NOT NULL DEFAULT false,
     ignore_conditions boolean NOT NULL DEFAULT false,
@@ -133,6 +136,8 @@ CREATE INDEX run_history_chain ON downbeat.run_history (chain_id);
 CREATE INDEX run_history_failed ON downbeat.run_history (finished_at DESC) WHERE status = 'failed';
 -- The calendar: what each occurrence of a schedule became.
 CREATE INDEX run_history_schedule ON downbeat.run_history (schedule, due_at) WHERE schedule IS NOT NULL;
+-- A dated job's runs by date: if_changed and done_on_same_date ask about one date.
+CREATE INDEX run_history_dated ON downbeat.run_history (job_name, for_date, finished_at DESC) WHERE for_date IS NOT NULL;
 -- Delivering finished runs to on_event.
 CREATE INDEX run_history_notify ON downbeat.run_history (notify_after) WHERE notify_after IS NOT NULL;
 
@@ -190,7 +195,10 @@ CREATE TABLE downbeat.worker (
 CREATE TABLE downbeat.backfill (
     backfill_id         bigserial PRIMARY KEY,
     job_name            text NOT NULL,
-    schedule            text NOT NULL,
+    -- The schedule each date's input and expiry come from; null when the request named none.
+    schedule            text,
+    -- The job's input for every date; null when it takes none or the schedule gives it.
+    input               jsonb,
     from_date           date NOT NULL,
     to_date             date NOT NULL,
     next_date           date NOT NULL,

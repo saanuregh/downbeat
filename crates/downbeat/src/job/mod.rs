@@ -8,6 +8,7 @@
 
 mod choices;
 mod data;
+mod for_date;
 mod outcome;
 mod policy;
 mod program;
@@ -23,6 +24,9 @@ pub use choices::{Choices, choices};
 pub use data::{FieldShape, JobData, Shape, without_fields};
 pub(crate) use data::{decode_strict, identity_hash};
 pub use downbeat_api::types::Started;
+pub use for_date::ForDate;
+#[doc(hidden)]
+pub use for_date::{command_date, run_date, test_command_date, test_date};
 pub(crate) use outcome::Stop;
 pub use outcome::{JobError, JobResult, Outcome, not_ready, skip};
 pub use policy::{Backoff, Policy, RetryOn, RetryOnSet, Turn};
@@ -76,6 +80,11 @@ pub struct JobSpec {
     pub(crate) input: Shape,
     pub(crate) output: Shape,
     pub(crate) takes_input: bool,
+    /// Its function takes `date: ForDate`: each run is for a date.
+    pub(crate) dated: bool,
+    /// `latest_date_only`: a run for an older date than the latest is skipped, and it is never
+    /// backfilled.
+    pub(crate) latest_date_only: bool,
     pub(crate) dependencies: Vec<Dependency>,
     pub(crate) body: Body,
     pub(crate) input_ops: InputOps,
@@ -101,8 +110,9 @@ pub(crate) enum Body {
 /// again.
 pub(crate) type OutputFn = fn(Value) -> std::result::Result<Value, String>;
 
-/// A command's function with its types erased: from the input, the program to start.
-pub type ProgramFn = fn(Value) -> std::result::Result<ProgramSpec, String>;
+/// A command's function with its types erased: from the input and, for a dated command, the
+/// run's date, the program to start.
+pub type ProgramFn = fn(Value, Option<chrono::NaiveDate>) -> std::result::Result<ProgramSpec, String>;
 
 /// For `one_per = field`: the field's value in an input, as text.
 pub type TurnValueFn = fn(&Value) -> std::result::Result<String, String>;
@@ -184,11 +194,22 @@ impl JobSpec {
             input: J::Input::shape(),
             output: J::Output::shape(),
             takes_input: TypeId::of::<J::Input>() != TypeId::of::<()>(),
+            dated: false,
+            latest_date_only: false,
             dependencies,
             body,
             input_ops: InputOps { normalize: normalize::<J::Input>, hash: hash::<J::Input>, turn_value },
             normalize_output: normalize::<J::Output>,
         }
+    }
+
+    /// The same job, dated: its function takes `date: ForDate`. Used by `#[job]` and `#[command]`.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn dated(mut self, latest_date_only: bool) -> Self {
+        self.dated = true;
+        self.latest_date_only = latest_date_only;
+        self
     }
 
     pub(crate) fn is_command(&self) -> bool {

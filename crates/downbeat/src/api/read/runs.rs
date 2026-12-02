@@ -4,7 +4,7 @@ use super::MAX_PAGE;
 
 use axum::Json;
 use axum::extract::{Extension, Path, Query, State as Extract};
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use downbeat_api::Scope;
 use downbeat_api::types::{Page, QueuedBecause, RunView};
 use downbeat_api::with_defaults;
@@ -37,6 +37,8 @@ pub(crate) struct RunsQuery {
     to: Option<DateTime<Utc>>,
     /// A field of the input: `day=2026-11-08`.
     input: Option<String>,
+    /// A dated job's runs for this date; only with `job`, so `run_history_dated` serves it.
+    for_date: Option<NaiveDate>,
     limit: Option<i64>,
     cursor: Option<String>,
 }
@@ -80,6 +82,9 @@ pub(crate) async fn runs(
     caller.require(Scope::Read)?;
     let limit = query.limit.unwrap_or(50).clamp(1, MAX_PAGE);
     let cursor = query.cursor.as_deref().map(Cursor::parse).transpose()?;
+    if query.for_date.is_some() && query.job.is_none() {
+        return Err(Failure::bad_request("filter by for_date only together with job"));
+    }
     let jobs = jobs_filter(&state, &query)?;
     let input = query
         .input
@@ -197,6 +202,9 @@ fn common_filters(
     }
     if let Some(to) = query.to {
         sql.push(format!(" AND {time} < ")).push_bind(to);
+    }
+    if let Some(date) = query.for_date {
+        sql.push(" AND for_date = ").push_bind(date);
     }
     if let Some((field, value)) = input {
         sql.push(" AND input ->> ").push_bind(field.clone()).push(" = ").push_bind(value.clone());

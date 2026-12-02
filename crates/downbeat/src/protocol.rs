@@ -20,6 +20,7 @@ pub(crate) struct RunInfo {
     pub(crate) job: String,
     pub(crate) attempt: u32,
     pub(crate) due_at: chrono::DateTime<chrono::Utc>,
+    pub(crate) for_date: Option<chrono::NaiveDate>,
     pub(crate) dry_run: bool,
 }
 

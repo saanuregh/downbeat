@@ -26,6 +26,7 @@ import {
   formatActor,
 } from "../format";
 import { Description } from "../components/description";
+import { ForDate } from "../components/run-table";
 import { knownDescription, rememberDescriptions } from "../job-descriptions";
 import { useLoad } from "../load";
 import { Link } from "../router";
@@ -79,6 +80,11 @@ export function RunScreen({ params }: { params: Record<string, string> }) {
             <span className="muted code-inline">
               run {shortId(view.run_id)}
             </span>
+            {view.for_date && (
+              <Tag>
+                for <ForDate date={view.for_date} />
+              </Tag>
+            )}
           </>
         }
         subtitle={
@@ -132,7 +138,11 @@ export function RunScreen({ params }: { params: Record<string, string> }) {
                   title: `Restart a new chain from ${view.job}`,
                   confirm: "Restart",
                   path: api(`/jobs/${encodeURIComponent(view.job)}/runs`),
-                  body: { input: view.input, even_if_queued: true },
+                  body: {
+                    input: view.input,
+                    even_if_queued: true,
+                    for_date: view.for_date,
+                  },
                 }}
                 onDone={run.reload}
               />

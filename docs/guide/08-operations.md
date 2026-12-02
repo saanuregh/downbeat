@@ -70,7 +70,8 @@ were stored when the run was queued, and apply while its next check time is in t
 | `job_skipped` | The function returned `skip("…")`, or a command wrote `{"skip": "…"}`. |
 | `condition_false` | An `only_if` condition was false; the reason names it. |
 | `need_not_met` | A need was not met, and the need does not wait. |
-| `input_unchanged` | `.if_changed()`: the input equals the input of the job's last success. |
+| `input_unchanged` | `.if_changed()`: the input equals the input of the job's last success (for the same date, for a dated job). |
+| `not_latest_date` | A `latest_date_only` job's run is for a date older than one it has already succeeded for. |
 
 ### `failed_because`
 
@@ -87,7 +88,7 @@ were stored when the run was queued, and apply while its next check time is in t
 | `output_too_large` | The output was over 64 KiB. | Never |
 | `need_not_met` | A need written with `.or_fail()` was not met. | Never |
 | `gave_up` | Still queued `give_up_after` after it was created and after it was due (a start's `not_before`). The reason ends with the last reason it was queued for. | Never |
-| `job_not_registered` | No running worker has had this job in its build for an hour. Usually a job that was removed or renamed. | Never |
+| `job_not_registered` | No running worker has had this job in its build for an hour. Usually a job that was removed or renamed. The hour counts from when the run was created, even for a start with a later `not_before`. | Never |
 
 "Attempt 2 of 3" always counts failed calls, a lost worker's call among them. A wait or an
 interrupted deploy is not an attempt. A run also reports how many times its function was called in
@@ -126,34 +127,33 @@ loses. An override for the same schedule and date replaces the earlier one.
 
 ## Backfills
 
-A backfill runs a scheduled job for each date in a range, as if its schedule had fired on each.
+A backfill runs a [dated job](02-jobs.md#dated-jobs) once for each date in a range: a scheduled
+one, or one that only follows another, such as an upsert after an archive.
 
-- Only a schedule marked `.backfillable()` can be backfilled, because a backfill is useful only
-  when the schedule turns the date into the job's input; a job with no input, or an input that
-  ignores the date, would repeat the same run once per date. `check` refuses the mark on a job
-  with no input, the API refuses a backfill of an unmarked schedule, and the console offers
-  Backfill only for marked schedules. A backfill already running when a deploy removes the mark
-  keeps running until it ends or is cancelled.
-- The input comes from the schedule's `.input`, called with that date's first occurrence. A date
-  the schedule's weekdays, days of the month or day rule turn off is passed over. Dated
-  overrides do not apply.
-- One date at a time, in order. Each date is its own chain. The next date starts when nothing in
-  the current chain is queued or running.
+- Only a dated job can be backfilled, because only its runs do a given date's work. A
+  `latest_date_only` job cannot be. The console offers Backfill on every other dated job.
+- The dates are the job's valid dates: a date its `.dates` rule turns off is passed over.
+  Dated overrides do not apply.
+- The job's other input (a market, a broker) is given once and is the same for every date. The
+  console fills it in from one of the job's schedules; through the API, send `input`, or name a
+  `schedule` to take each date's input from its `.input`, as that schedule would have on the
+  date.
+- One date at a time, in order. Each date is its own chain, and the runs that follow in it are
+  for the same date. The next date starts when nothing in the current chain is queued or
+  running.
 - If any run in a date's chain failed, expired or was cancelled, the backfill stops there as
   `failed`, unless it was started with `continue_on_failure`.
 - Backfill runs never join other work, and `if_changed` does not apply to them. Each is due when
-  it is created, so expiry and `give_up_after` count from then.
+  it is created; a backfill that names a schedule takes that schedule's expiry.
 - Its progress is stored, so it survives restarts. `GET /v1/backfills` shows the date it has
   reached. Cancelling it cancels the date that is running.
-- With several marked schedules, name the one to take the input from; the default is the job's
-  first marked schedule.
 
 ## Retry, start again, or mark as succeeded
 
 | Action | What it does | Use it when |
 | --- | --- | --- |
 | **Retry this step** (`/retry`) | A new run of the same job with the same input, in the **same** chain. When it ends, children that have not run yet in this chain start, so the pipeline continues from where it broke. Children that already ran are left alone. Refused in a cancelled chain. | A step failed for a passing reason. |
-| **Restart from here** (a start of the job with the run's `input` and `even_if_queued: true`) | A new chain from this job with the same input, so it and everything after it run again. The console's button sends this start; it is not offered for a linked run that ended before it was prepared, which has no input. | You fixed something upstream and want everything downstream recomputed. |
+| **Restart from here** (a start of the job with the run's `input`, its date for a dated job, and `even_if_queued: true`) | A new chain from this job with the same input, so it and everything after it run again. The console's button sends this start; it is not offered for a linked run that ended before it was prepared, which has no input. | You fixed something upstream and want everything downstream recomputed. |
 | **Run a schedule now** (`POST /v1/schedules/{name}/runs`) | A start of the schedule's job with the input the schedule gives a run now, such as one broker's read for today; it joins that work when it is already queued, and that run then [shows under no occurrence](03-pipelines.md#the-same-work-is-done-once) on the calendar. The preview shows the input, and says when today is off or the schedule is paused, neither of which holds it back. The console's Run now button on a schedule card sends it. | A scheduled run failed or ran too early, and you want it again today without typing its input. |
 | **Mark as succeeded** (`/mark-succeeded`) | Records a failed run as succeeded, with an output you supply (checked against the job's output type) and a required note. Its children start. The run says for ever who recorded the outcome. Needs `administer`. | You fixed the data by hand. |
 | **Check now** (`/check-now`) | Makes a run that is `not_ready`, `need_not_met` or `backing_off` due at once. | You know what it waits for is there. |

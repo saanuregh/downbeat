@@ -56,9 +56,7 @@ pub(crate) async fn plan_for(
         return Ok((DayPlan::Off(row.note.clone()), PlanSource::Override));
     }
     if let Some(rule) = &schedule.calendar {
-        let what = format!("day rule {}", rule.name);
-        let day = crate::guard::guarded_async(&what, (rule.call)(date, std::sync::Arc::clone(&registry.dependencies)))
-            .await?;
+        let day = rule.day(date, &registry.dependencies).await?;
         let plan = match day {
             Day::Normal => DayPlan::Normal,
             Day::Off(reason) => DayPlan::Off(reason),

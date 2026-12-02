@@ -1,12 +1,14 @@
 // One job: what starts it, its conditions and policies in words, its runs, and its actions.
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { ActionButton } from "../components/action";
 import {
   BackfillButton,
+  BackfillDialog,
   PauseButton,
   ResumeButton,
 } from "../components/action-forms";
 import { queryString } from "../api";
+import { DateStrip } from "../components/date-strip";
 import { Description } from "../components/description";
 import { RunTable } from "../components/run-table";
 import { RunNowButton, StartButton } from "../components/start-dialog";
@@ -50,6 +52,8 @@ export function JobScreen({ params }: { params: Record<string, string> }) {
   }, [job.data, scheduler.name]);
   const runs = useLoad<Page<RunView>>(api("/runs", { job: name, limit: 20 }));
   const schedules = useLoad<ScheduleView[]>(api("/schedules"));
+  // The date picked on the dates strip, whose Backfill dialog is open.
+  const [backfillDate, setBackfillDate] = useState<string | null>(null);
   const backfills = useLoad<Page<BackfillView>>(
     api("/backfills", { job: name, cursor: backfillsCursor }),
   );
@@ -66,10 +70,9 @@ export function JobScreen({ params }: { params: Record<string, string> }) {
   const ownSchedules = (schedules.data ?? []).filter(
     (schedule) => schedule.job === name,
   );
-  // Only a schedule the definition marks with .backfillable() can be backfilled.
-  const backfillable = ownSchedules.filter((schedule) => schedule.backfillable);
   const ownBackfills = backfills.data?.items ?? [];
   const jobHref = href(`/jobs/${encodeURIComponent(name)}`);
+  const canBackfill = can("administer") && view.dated && !view.latest_date_only;
 
   return (
     <>
@@ -82,6 +85,19 @@ export function JobScreen({ params }: { params: Record<string, string> }) {
               {view.pipeline}
             </Link>
             , on queue {view.queue}
+            {view.dated && (
+              <>
+                {" "}
+                · <Tag>dated</Tag>
+                {view.dates && (
+                  <>
+                    {" "}
+                    · dates: <span className="code-inline">{view.dates}</span>
+                  </>
+                )}
+                {view.latest_date_only && " · only the latest date runs"}
+              </>
+            )}
           </>
         }
         actions={
@@ -93,10 +109,10 @@ export function JobScreen({ params }: { params: Record<string, string> }) {
               ) : (
                 <PauseButton kind="job" name={view.name} onDone={reload} />
               ))}
-            {can("administer") && backfillable.length > 0 && (
+            {canBackfill && (
               <BackfillButton
-                job={view.name}
-                schedules={backfillable}
+                job={view}
+                schedules={ownSchedules}
                 onDone={reload}
               />
             )}
@@ -105,6 +121,24 @@ export function JobScreen({ params }: { params: Record<string, string> }) {
       />
       {view.description && (
         <Description text={view.description} className="lede" />
+      )}
+      {view.dated && (
+        <DateStrip
+          job={view.name}
+          rule={view.dates}
+          days={view.recent_dates}
+          onBackfill={canBackfill ? setBackfillDate : undefined}
+        />
+      )}
+      {backfillDate && (
+        <BackfillDialog
+          job={view}
+          schedules={ownSchedules}
+          from={backfillDate}
+          to={backfillDate}
+          onClose={() => setBackfillDate(null)}
+          onDone={reload}
+        />
       )}
       {view.paused && <PauseNote pause={view.paused} what="This job is" />}
       {view.overdue && (

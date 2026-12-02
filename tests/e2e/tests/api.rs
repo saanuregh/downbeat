@@ -153,24 +153,22 @@ async fn an_override_turns_a_day_off_and_the_calendar_shows_it() {
 }
 
 #[tokio::test]
-async fn a_backfill_needs_a_schedule_marked_backfillable() {
+async fn a_backfill_needs_a_dated_job() {
     let database = Database::fresh().await;
     let (_app, client) = with_api(&database).await;
     let day = NaiveDate::from_ymd_opt(2030, 1, 7).unwrap();
 
-    let schedules = client.schedules().await.unwrap();
-    let backfillable = |name: &str| schedules.iter().find(|schedule| schedule.name == name).unwrap().backfillable;
-    assert!(backfillable("dated"), "{schedules:?}");
-    assert!(!backfillable("report"), "{schedules:?}");
+    assert!(client.job("dated").await.unwrap().dated);
+    assert!(!client.job("report").await.unwrap().dated);
 
     let unnamed = client.start_backfill(&BackfillRequest::new("report", day, day)).await.unwrap_err();
     assert!(
-        matches!(&unnamed, Error::Api { status: 400, message, .. } if message == "report has no backfillable schedule"),
+        matches!(&unnamed, Error::Api { status: 400, message, .. } if message.starts_with("report is not dated")),
         "{unnamed}"
     );
-    let named = client.start_backfill(&BackfillRequest::new("report", day, day).schedule("report")).await.unwrap_err();
+    let named = client.start_backfill(&BackfillRequest::new("dated", day, day).schedule("report")).await.unwrap_err();
     assert!(
-        matches!(&named, Error::Api { status: 400, message, .. } if message.starts_with("report is not backfillable")),
+        matches!(&named, Error::Api { status: 400, message, .. } if message == "report is not one of dated's schedules"),
         "{named}"
     );
     client.start_backfill(&BackfillRequest::new("dated", day, day)).await.unwrap();
@@ -180,7 +178,7 @@ async fn a_backfill_needs_a_schedule_marked_backfillable() {
 async fn a_backfill_runs_each_weekday_in_the_range_in_order() {
     let database = Database::fresh().await;
     let (_app, client) = with_api(&database).await;
-    // 2030-01-04 is a Friday; the 5th and 6th are a weekend the schedule skips.
+    // 2030-01-04 is a Friday; the 5th and 6th are a weekend, which are not dates of the job.
     let request = BackfillRequest::new(
         "dated",
         NaiveDate::from_ymd_opt(2030, 1, 4).unwrap(),

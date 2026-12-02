@@ -137,8 +137,33 @@ fn end_of_day(pipeline: &mut Pipeline) {
     pipeline.job(snapshot_tomorrow);
 }
 
+/// A dated job: it works for one date, and takes a broker as its other input.
+#[job]
+async fn broker_statement(_run: Run, date: ForDate, broker_id: u32) -> JobResult<String> {
+    Ok(format!("broker {broker_id} on {date}"))
+}
+
+/// A dated command, run for the latest date only.
+#[command(latest_date_only)]
+fn export_statement(date: ForDate, broker_id: u32) -> Program<()> {
+    Program::new("/bin/export").arg(broker_id).arg(date)
+}
+
 fn pre_market(pipeline: &mut Pipeline) {
     pipeline.job(token_refresh).schedule(daily_at(["07:33"]).expire_after(1.hours()));
+    pipeline
+        .job(broker_statement)
+        .dates(nse_days)
+        .schedule(daily_at(["07:00"]).for_previous_date().input(|_| 7))
+        .needs(broker_dates.done_on_same_date());
+    pipeline.job(export_statement).after(broker_statement.map(|_: String| 7));
+    pipeline.job(broker_dates);
+}
+
+#[job]
+async fn broker_dates(_run: Run, date: ForDate) -> JobResult<()> {
+    let _ = date;
+    Ok(())
 }
 
 fn definition() -> Definition {
@@ -379,4 +404,24 @@ fn the_schema_lists_the_values_and_descriptions() {
 fn the_shape_leaves_out_empty_values_and_descriptions() {
     let published = serde_json::to_value(Fetch::shape()).unwrap();
     assert_eq!(published["fields"][2], json!({ "name": "day", "type_name": "NaiveDate", "compared": true }));
+}
+
+#[tokio::test]
+async fn a_dated_job_is_tested_on_a_date() {
+    let day = NaiveDate::from_ymd_opt(2026, 11, 20).unwrap();
+    let outcome = broker_statement.test(Run::for_test().on_date(day), 7).await;
+    assert_eq!(outcome, Outcome::Succeeded("broker 7 on 2026-11-20".into()));
+}
+
+#[tokio::test]
+#[should_panic(expected = "a dated job's test needs Run::for_test().on_date(date)")]
+async fn a_dated_job_s_test_without_a_date_panics() {
+    let _ = broker_statement.test(Run::for_test(), 7).await;
+}
+
+#[test]
+fn a_dated_command_describes_its_program_for_a_date() {
+    let day = NaiveDate::from_ymd_opt(2026, 11, 20).unwrap();
+    let program = export_statement.test(day, 7);
+    assert_eq!(program.args, ["7", "2026-11-20"]);
 }

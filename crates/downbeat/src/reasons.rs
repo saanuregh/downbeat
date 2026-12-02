@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use chrono_tz::Tz;
 use uuid::Uuid;
 
@@ -35,6 +35,10 @@ pub(crate) fn condition_false(name: &str) -> String {
 
 pub(crate) fn input_unchanged(since: DateTime<Utc>, zone: Tz) -> String {
     format!("Skipped: input unchanged since the run at {}.", clock(since, zone))
+}
+
+pub(crate) fn not_latest_date(date: NaiveDate, newer: NaiveDate) -> String {
+    format!("Skipped: only the latest date runs; {date} is older than {newer}, which has run.")
 }
 
 pub(crate) fn need_unmet(job: &str, what: &str) -> String {

@@ -140,11 +140,18 @@ major version ([decision 72](docs/decisions.md#72-the-public-api-can-grow-after-
 - Day rules (`Day::Normal`, `Off`, `Shifted`) and dated overrides at runtime, which turn a date
   off ([decision 82](docs/decisions.md#82-after_failure-merges-into-after_any-overrides-only-turn-a-date-off)).
 - Missed-occurrence handling, clock-change resolution, and predictable behaviour across deploys.
-- Backfills over a date range, of a schedule marked `.backfillable()`: `check` refuses the mark on
-  a job with no input, and the API refuses a backfill of an unmarked schedule
-  ([decision 105](docs/decisions.md#105-a-schedule-opts-in-to-backfills)). `check`, the schedule
-  snapshot and a job's "what starts it" end a marked schedule's line with `backfillable`, and the
-  console's Calendar tags its entries for administrators.
+- Dated jobs: a job or command that takes `date: ForDate` does a given day's work, and every run
+  of it carries the date it is for. `.dates(day_rule)` says which dates the job has; a schedule's
+  run is for its occurrence's date, or with `.for_previous_date()` the latest valid date before
+  it; linked children and `run.start` inherit the date (`.on_date(d)` names another); a start
+  without one is for the latest valid date. Two dates are never the same work, and `if_changed`
+  compares within a date. `#[job(latest_date_only)]` skips a date older than one that has run (`not_latest_date`), and
+  the need `done_on_same_date()` waits for another dated job's run for this date
+  ([decision 107](docs/decisions.md#107-dated-jobs)).
+- Backfills over a date range of any dated job, scheduled or only linked, one date at a time,
+  passing over the dates its `.dates` rule turns off, with the job's other input given once.
+  `check` and the schedule snapshot show each dated job's dates. This replaces the
+  `.backfillable()` schedule mark of decision 105.
 - `check` refuses an `every` interval over one day, which would fire once a day; a weekly or
   monthly job is `daily_at` with `.on_weekdays` or `.on_days_of_month`
   ([decision 93](docs/decisions.md#93-every-is-at-most-one-day)).
@@ -221,8 +228,9 @@ major version ([decision 72](docs/decisions.md#72-the-public-api-can-grow-after-
   every action, including pausing everything for an outage.
 - `JobView.description`, each input field's `values`, `list` and `description`, and
   `ScheduleView.input_now`, the input Run now would take
-  ([decision 103](docs/decisions.md#103-a-schedules-input-now-is-part-of-the-schedule)), and
-  `ScheduleView.backfillable`.
+  ([decision 103](docs/decisions.md#103-a-schedules-input-now-is-part-of-the-schedule)).
+  `RunView.for_date`, `StartRequest.for_date`, and for a dated job `JobView.recent_dates`;
+  `BackfillRequest.input`.
 - Pauses are one resource: `PUT` and `DELETE /v1/pauses/{schedule|job|queue}/{name}` and
   `/v1/pauses/all`, and `GET /v1/pauses`, paged. A new chain from a run is a start of its job with
   the run's input and `even_if_queued`

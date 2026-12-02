@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 pub mod chain_rules;
 pub mod condition_rules;
+pub mod dated_rules;
 mod definition;
 pub mod measured;
 pub mod process_rules;
@@ -258,9 +259,16 @@ pub async fn files_dated(_run: Run, day: NaiveDate) -> JobResult<NaiveDate> {
     Ok(day)
 }
 
+/// Weekdays are the dates `dated` has.
+fn weekdays(date: NaiveDate, _rules: &scheduling_rules::DayRules) -> Day {
+    use chrono::Datelike as _;
+    if matches!(date.weekday(), Weekday::Sat | Weekday::Sun) { Day::Off("the weekend".into()) } else { Day::Normal }
+}
+
+/// A dated job, backfilled by date; its dates and its schedule's days are the weekdays.
 #[job]
-pub async fn dated(_run: Run, day: NaiveDate) -> JobResult<NaiveDate> {
-    Ok(day)
+pub async fn dated(_run: Run, date: ForDate) -> JobResult<NaiveDate> {
+    Ok(*date)
 }
 
 /// Follows `dated` and takes no input, so a backfill's chain has a linked run that a
@@ -532,10 +540,11 @@ fn clock(pipeline: &mut Pipeline) {
     pipeline.job(files_dated).after(dated);
     pipeline.job(notes_dated).after(dated.map(|_: NaiveDate| ()));
     pipeline.job(needs_recent_note).needs(notes_dated.done_within(60.seconds()).or_fail());
-    pipeline.job(dated).schedule(
-        daily_at(["06:00"])
-            .on_weekdays([Weekday::Mon, Weekday::Tue, Weekday::Wed, Weekday::Thu, Weekday::Fri])
-            .input(Occurrence::date)
-            .backfillable(),
-    );
+    pipeline.job(dated).dates(weekdays).schedule(daily_at(["06:00"]).on_weekdays([
+        Weekday::Mon,
+        Weekday::Tue,
+        Weekday::Wed,
+        Weekday::Thu,
+        Weekday::Fri,
+    ]));
 }

@@ -52,11 +52,20 @@ async fn a_shifted_day_moves_the_window_and_an_every_run_expires_after_one_inter
     assert_eq!(expires_at, Some(due_at + TimeDelta::hours(1)), "one interval after the occurrence");
 }
 
-async fn start_backfill(client: &Client, job: &str, from: &str, to: &str, continue_on_failure: bool) -> i64 {
-    let request = BackfillRequest::new(job, date(from), date(to));
+/// A backfill of `job` that takes each date's input and expiry from `schedule`.
+async fn start_backfill(
+    client: &Client,
+    (job, schedule): (&str, &str),
+    from: &str,
+    to: &str,
+    continue_on_failure: bool,
+) -> i64 {
+    let request = BackfillRequest::new(job, date(from), date(to)).schedule(schedule);
     let request = if continue_on_failure { request.continue_on_failure() } else { request };
     client.start_backfill(&request).await.unwrap()
 }
+
+const BACKFILLED_DAY: (&str, &str) = ("backfilled_day", "backfilled_on_the_31st");
 
 /// The id of the backfill's run, once it has created one.
 async fn backfill_run(pool: &PgPool) -> Uuid {
@@ -85,19 +94,19 @@ async fn a_backfill_run_is_due_now_expires_by_its_schedule_and_never_joins_queue
     let pool = &database.pool;
     database.hold("backfilled_day").await;
     let (_app, client, _) = with_api_in(&database, "rules").await;
-    let queued = client.start("backfilled_day", &"2030-01-31").send().await.unwrap();
+    let queued = client.start("backfilled_day", &()).on_date(date("2030-01-31")).send().await.unwrap();
     assert!(matches!(queued, downbeat_client::types::Started::New(_)), "{queued:?}");
 
-    let id = start_backfill(&client, "backfilled_day", "2030-01-31", "2030-03-31", false).await;
+    let id = start_backfill(&client, BACKFILLED_DAY, "2030-01-31", "2030-03-31", false).await;
     let run = backfill_run(pool).await;
-    let (input, same_work_key, due_in, expires_in, backfill_id): (
-        serde_json::Value,
+    let (for_date, same_work_key, due_in, expires_in, backfill_id): (
+        Option<NaiveDate>,
         Option<String>,
         f64,
         f64,
         Option<i64>,
     ) = sqlx::query_as(
-        "SELECT r.input, r.same_work_key, extract(epoch FROM r.due_at - r.created_at)::float8,
+        "SELECT r.for_date, r.same_work_key, extract(epoch FROM r.due_at - r.created_at)::float8,
                 extract(epoch FROM r.expires_at - r.created_at)::float8, c.backfill_id
            FROM downbeat.run r JOIN downbeat.chain c USING (chain_id) WHERE r.run_id = $1",
     )
@@ -105,7 +114,7 @@ async fn a_backfill_run_is_due_now_expires_by_its_schedule_and_never_joins_queue
     .fetch_one(pool)
     .await
     .unwrap();
-    assert_eq!(input, serde_json::json!("2030-01-31"));
+    assert_eq!(for_date, Some(date("2030-01-31")));
     assert!(due_in.abs() < 1.0, "due when it was created, not at the occurrence: {due_in}");
     assert!((expires_in - 3600.0).abs() < 1.0, "the schedule's hour from now: {expires_in}");
     assert_eq!(backfill_id, Some(id));
@@ -131,7 +140,7 @@ async fn a_backfill_stops_when_a_date_s_run_expires() {
     let pool = &database.pool;
     database.hold("backfilled_day").await;
     let (_app, client, _) = with_api_in(&database, "rules").await;
-    let id = start_backfill(&client, "backfilled_day", "2030-01-31", "2030-03-31", false).await;
+    let id = start_backfill(&client, BACKFILLED_DAY, "2030-01-31", "2030-03-31", false).await;
     let run = backfill_run(pool).await;
     sqlx::query("UPDATE downbeat.run SET expires_at = now() - interval '1 minute' WHERE run_id = $1")
         .bind(run)
@@ -157,7 +166,9 @@ async fn an_error_starting_a_date_fails_the_backfill() {
     let database = Database::fresh().await;
     let pool = &database.pool;
     let (_app, client, _) = with_api_in(&database, "rules").await;
-    let id = start_backfill(&client, "backfill_cannot_start", "2030-01-01", "2030-12-31", true).await;
+    let id =
+        start_backfill(&client, ("backfill_cannot_start", "backfill_input_panics"), "2030-01-01", "2030-12-31", true)
+            .await;
 
     wait_for_state(pool, id, "failed").await;
     let (_, reason) = backfill_state(pool, id).await;
@@ -180,7 +191,7 @@ async fn a_backfill_moves_on_at_most_every_two_polls() {
     let pool = &database.pool;
     let (_app, client, _) = with_api_in(&database, "rules").await;
     // The 31sts of 2030: seven dates.
-    let id = start_backfill(&client, "backfilled_day", "2030-01-01", "2030-12-31", false).await;
+    let id = start_backfill(&client, BACKFILLED_DAY, "2030-01-01", "2030-12-31", false).await;
     eventually(
         pool,
         &format!("SELECT state = 'done' FROM downbeat.backfill WHERE backfill_id = {id}"),

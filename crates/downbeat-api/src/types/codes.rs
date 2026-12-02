@@ -115,6 +115,8 @@ words! {
         ConditionFalse => "condition_false",
         NeedNotMet => "need_not_met",
         InputUnchanged => "input_unchanged",
+        /// A `latest_date_only` job's run for a date older than the latest.
+        NotLatestDate => "not_latest_date",
     }
 }
 
@@ -164,6 +166,23 @@ words! {
         Function => "function",
         /// A program, `#[command]`.
         Command => "command",
+    }
+}
+
+words! {
+    /// Where one date of a dated job stands: its latest run's outcome, or why it has none.
+    DateState {
+        Succeeded => "succeeded",
+        Failed => "failed",
+        /// Its latest run was skipped (a condition, `if_changed`, or the job itself said so).
+        Skipped => "skipped",
+        /// A date of the job with no run that did or decided its work (a cancelled or expired one
+        /// counts as none).
+        Missing => "missing",
+        /// Not one of the job's dates: its `.dates` rule turns it off.
+        Off => "off",
+        Running => "running",
+        Queued => "queued",
     }
 }
 

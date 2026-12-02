@@ -95,6 +95,31 @@ pub(crate) struct CalendarRule {
     pub(crate) call: CalendarCall,
 }
 
+impl CalendarRule {
+    /// A day rule written as a function of the date and a value the definition provides.
+    pub(crate) fn of<C, R>(rule: R) -> CalendarRule
+    where
+        C: Send + Sync + 'static,
+        R: Fn(NaiveDate, &C) -> Day + Copy + Send + Sync + 'static,
+    {
+        let name = rule_name(std::any::type_name::<R>());
+        let call: CalendarCall = Arc::new(move |date, dependencies: Arc<Dependencies>| {
+            Box::pin(async move {
+                let calendar = dependencies.get::<C>().await.map_err(|error| format!("{error:?}"))?;
+                Ok(rule(date, &calendar))
+            })
+        });
+        CalendarRule { name, dependency: Dependency::of::<C>(), call }
+    }
+
+    /// What the rule says about a date, guarded: a panic or a value that fails to load is an
+    /// error naming the rule.
+    pub(crate) async fn day(&self, date: NaiveDate, dependencies: &Arc<Dependencies>) -> Result<Day, String> {
+        let what = format!("day rule {}", self.name);
+        crate::guard::guarded_async(&what, (self.call)(date, Arc::clone(dependencies))).await
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ScheduleForm {
     DailyAt(Vec<String>),
@@ -116,7 +141,7 @@ pub(crate) struct ScheduleSpec {
     pub(crate) zone: Option<String>,
     pub(crate) environments: Option<Vec<String>>,
     pub(crate) expire_after: Option<Duration>,
-    pub(crate) backfillable: bool,
+    pub(crate) for_previous_date: bool,
 }
 
 impl Schedule<()> {
@@ -133,7 +158,7 @@ impl Schedule<()> {
                 zone: None,
                 environments: None,
                 expire_after: None,
-                backfillable: false,
+                for_previous_date: false,
             },
             input: PhantomData,
         }
@@ -184,14 +209,7 @@ impl<I> Schedule<I> {
         C: Send + Sync + 'static,
         R: Fn(NaiveDate, &C) -> Day + Copy + Send + Sync + 'static,
     {
-        let name = rule_name(std::any::type_name::<R>());
-        let call: CalendarCall = Arc::new(move |date, dependencies: Arc<Dependencies>| {
-            Box::pin(async move {
-                let calendar = dependencies.get::<C>().await.map_err(|error| format!("{error:?}"))?;
-                Ok(rule(date, &calendar))
-            })
-        });
-        self.spec.calendar = Some(CalendarRule { name, dependency: Dependency::of::<C>(), call });
+        self.spec.calendar = Some(CalendarRule::of(rule));
         self
     }
 
@@ -217,11 +235,12 @@ impl<I> Schedule<I> {
         self
     }
 
-    /// Offer backfills of this schedule: each date's run takes its input from that date's first
-    /// occurrence. Needs a job that takes an input; without the mark, a backfill is refused.
+    /// For a dated job: each occurrence's run is for the latest of the job's dates before the
+    /// occurrence's own date, such as a next-morning run for the previous trading day. Without
+    /// it, a run is for the occurrence's date.
     #[must_use]
-    pub fn backfillable(mut self) -> Self {
-        self.spec.backfillable = true;
+    pub fn for_previous_date(mut self) -> Self {
+        self.spec.for_previous_date = true;
         self
     }
 

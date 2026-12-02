@@ -21,13 +21,16 @@ pub enum WhenUnmet {
     Fail,
 }
 
-/// When a need is met.
+/// When a need is met. Each variant is named after the method that makes it.
 #[derive(Clone)]
+#[allow(clippy::enum_variant_names)]
 pub(crate) enum NeedTest {
     /// The needed job succeeded for exactly this input (its hash), computed from the child's input.
     DoneFor(NeededInput),
     /// The needed job, which takes no input, succeeded within this long.
     DoneWithin(Duration),
+    /// The needed job, which is dated, succeeded for this run's date.
+    DoneOnSameDate,
 }
 
 /// From the needing job's input, the hash of the input the needed job must have succeeded for.
@@ -101,3 +104,16 @@ pub trait DoneWithin: Job<Input = ()> {
 }
 
 impl<J: Job<Input = ()>> DoneWithin for J {}
+
+/// `job.done_on_same_date()`: a need on another dated job, for a dated job.
+pub trait DoneOnSameDate: Job {
+    /// Met when this job has succeeded for the needing run's date. Both jobs must be dated.
+    fn done_on_same_date<In>(self) -> Need<In> {
+        Need {
+            spec: NeedSpec { job: Self::NAME, test: NeedTest::DoneOnSameDate, when_unmet: WhenUnmet::Skip },
+            input: PhantomData,
+        }
+    }
+}
+
+impl<J: Job> DoneOnSameDate for J {}

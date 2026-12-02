@@ -77,7 +77,7 @@ pub(crate) async fn prepare(
     };
 
     let policy = &job.spec.policy;
-    let turn = turn_key(&run.job_name, policy, &prepared.input_hash, prepared.turn_value.as_deref());
+    let turn = turn_key(&run.job_name, policy, run.for_date, &prepared.input_hash, prepared.turn_value.as_deref());
     let held = Held { run_id: run.run_id, fence: run.fence, worker: &context.id };
     match runs::prepared(&context.pool, held, &prepared.input, &prepared.input_hash, &turn).await {
         Ok(true) => {}
@@ -127,6 +127,16 @@ async fn check_conditions(
     if let Some(name) = &prepared.failed_condition {
         return Err(Decision::End(Ending::skipped("condition_false", reasons::condition_false(name))));
     }
+    // "Latest" means no newer date has run: older results must never overwrite newer ones. Not
+    // "older than today", which would skip a previous-date schedule's runs and runs that waited
+    // past midnight.
+    if job.spec.latest_date_only
+        && let Some(date) = run.for_date
+        && let Some(newer) =
+            history::newest_success_after(&context.pool, &run.job_name, date).await.map_err(Decision::database)?
+    {
+        return Err(Decision::End(Ending::skipped("not_latest_date", reasons::not_latest_date(date, newer))));
+    }
     let pool = &context.pool;
     for (need, hash) in job.needs.iter().zip(&prepared.need_hashes) {
         let (met, what) = match (&need.test, hash) {
@@ -139,6 +149,19 @@ async fn check_conditions(
                 format!("within {}", crate::units::format_duration(*within)),
             ),
             (NeedTest::DoneFor(_), None) => (false, "for the input this run needs".to_owned()),
+            (NeedTest::DoneOnSameDate, _) => {
+                let met = match run.for_date {
+                    Some(date) => history::succeeded_on_date(pool, need.job, date).await.map_err(Decision::database)?,
+                    None => false,
+                };
+                (
+                    met,
+                    format!(
+                        "for {}",
+                        run.for_date.map_or_else(|| "this run's date".to_owned(), |date| date.to_string())
+                    ),
+                )
+            }
         };
         if met {
             continue;
@@ -164,7 +187,7 @@ async fn check_conditions(
     if job.if_changed && compared {
         let per_value = matches!(job.spec.policy.turn, crate::job::Turn::OnePer(_)).then_some(turn);
         if let Some((Some(last_hash), at)) =
-            history::last_success(pool, &run.job_name, per_value).await.map_err(Decision::database)?
+            history::last_success(pool, &run.job_name, run.for_date, per_value).await.map_err(Decision::database)?
             && last_hash == prepared.input_hash
         {
             return Err(Decision::End(Ending::skipped(

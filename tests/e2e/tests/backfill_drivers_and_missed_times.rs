@@ -1,5 +1,6 @@
 //! Schedule rules (spec section 8): missed occurrences under ten seconds old, and backfills
-//! driven by two schedulers at once, ignoring overrides and passing over days a rule turns off.
+//! driven by two schedulers at once, ignoring overrides and passing over dates the job's rule turns
+//! off.
 
 use crate::support;
 
@@ -70,9 +71,9 @@ async fn start_backfill(client: &downbeat_client::Client, job: &str, from: &str,
     client.start_backfill(&request).await.unwrap()
 }
 
-async fn backfilled_inputs(pool: &PgPool, job: &str) -> Vec<Value> {
+async fn backfilled_dates(pool: &PgPool, job: &str) -> Vec<NaiveDate> {
     sqlx::query_scalar(
-        "SELECT input FROM downbeat.run_history WHERE job_name = $1 AND started_by = 'backfill' ORDER BY created_at",
+        "SELECT for_date FROM downbeat.run_history WHERE job_name = $1 AND started_by = 'backfill' ORDER BY created_at",
     )
     .bind(job)
     .fetch_all(pool)
@@ -100,17 +101,15 @@ async fn two_schedulers_driving_one_backfill_start_each_date_once() {
     let id = start_backfill(&client, "backfilled_day", "2030-01-01", "2030-12-31").await;
     wait_done(pool, id).await;
 
-    let inputs = backfilled_inputs(pool, "backfilled_day").await;
-    let expected: Vec<Value> = ["01", "03", "05", "07", "08", "10", "12"]
-        .iter()
-        .map(|month| Value::from(format!("2030-{month}-31")))
-        .collect();
-    assert_eq!(inputs, expected, "each date started once, in order");
+    let dates = backfilled_dates(pool, "backfilled_day").await;
+    let expected: Vec<NaiveDate> =
+        ["01", "03", "05", "07", "08", "10", "12"].iter().map(|month| date(&format!("2030-{month}-31"))).collect();
+    assert_eq!(dates, expected, "each date started once, in order");
 }
 
-// 8.20: a backfill uses no dated overrides, and passes over a date its day rule turns off.
+// 8.20: a backfill uses no dated overrides, and passes over a date the job's rule turns off.
 #[tokio::test]
-async fn a_backfill_ignores_overrides_and_passes_over_a_date_its_day_rule_turns_off() {
+async fn a_backfill_ignores_overrides_and_passes_over_a_date_the_job_s_rule_turns_off() {
     let database = Database::fresh().await;
     let pool = &database.pool;
     let schedule = "early_days_but_the_second";
@@ -128,6 +127,6 @@ async fn a_backfill_ignores_overrides_and_passes_over_a_date_its_day_rule_turns_
     let id = start_backfill(&client, "backfilled_early_day", "2030-01-01", "2030-01-06").await;
     wait_done(pool, id).await;
 
-    let inputs = backfilled_inputs(pool, "backfilled_early_day").await;
-    assert_eq!(inputs, [Value::from("2030-01-01"), Value::from("2030-01-03")]);
+    let dates = backfilled_dates(pool, "backfilled_early_day").await;
+    assert_eq!(dates, [date("2030-01-01"), date("2030-01-03")]);
 }

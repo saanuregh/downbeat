@@ -254,9 +254,11 @@ pub(crate) async fn command(
     lease: &mut Lease,
 ) -> CallOutcome {
     let limits = Limits::of(run, job);
-    let given = input.clone();
+    let (given, for_date) = (input.clone(), run.for_date);
     let what = format!("the command function of {}", run.job_name);
-    let named = in_worker(&what, lease, limits.deadline, Some(&context.shutdown.stop_running), move || program(given));
+    let named = in_worker(&what, lease, limits.deadline, Some(&context.shutdown.stop_running), move || {
+        program(given, for_date)
+    });
     let spec = match named.await {
         Ok(Ok(spec)) => spec,
         Ok(Err(error)) => return CallOutcome::Ended(ChildEnding::BadInput(error)),
@@ -307,6 +309,9 @@ async fn run_program(
         .env(env_names::ATTEMPT, (run.failures + 1).to_string())
         .env(env_names::DRY_RUN, if run.dry_run { "1" } else { "0" })
         .env(env_names::OUTPUT_FILE, output_file);
+    if let Some(date) = run.for_date {
+        command.env(env_names::DATE, date.to_string());
+    }
     if let Some(dir) = &spec.dir {
         command.current_dir(dir);
     }
@@ -475,6 +480,7 @@ fn run_info(run: &RunRow) -> RunInfo {
         job: run.job_name.clone(),
         attempt: u32::try_from(run.failures).unwrap_or(0) + 1,
         due_at: run.due_at,
+        for_date: run.for_date,
         dry_run: run.dry_run,
     }
 }

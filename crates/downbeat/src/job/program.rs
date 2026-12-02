@@ -129,4 +129,6 @@ pub(crate) mod env_names {
     pub(crate) const ATTEMPT: &str = "JOB_ATTEMPT";
     pub(crate) const DRY_RUN: &str = "JOB_DRY_RUN";
     pub(crate) const OUTPUT_FILE: &str = "JOB_OUTPUT_FILE";
+    /// A dated command's date, `YYYY-MM-DD`.
+    pub(crate) const DATE: &str = "JOB_DATE";
 }

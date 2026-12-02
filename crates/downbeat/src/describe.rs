@@ -56,8 +56,8 @@ pub(crate) fn triggers_and_conditions(registry: &Registry, job: &RegisteredJob) 
     for name in &job.schedules {
         if let Some(compiled) = registry.schedules.get(name) {
             let label = if name == job.spec.name { String::new() } else { format!(" ({name})") };
-            let backfillable = if compiled.backfillable { ", backfillable" } else { "" };
-            lines.push(format!("schedule{label}: {}{backfillable}", schedule(compiled)));
+            let previous = if compiled.for_previous_date { ", for the previous date" } else { "" };
+            lines.push(format!("schedule{label}: {}{previous}", schedule(compiled)));
         }
     }
     if let Some(link) = &job.link {
@@ -75,6 +75,7 @@ pub(crate) fn triggers_and_conditions(registry: &Registry, job: &RegisteredJob) 
         let what = match need.test {
             NeedTest::DoneFor(_) => "for the input this run needs".to_owned(),
             NeedTest::DoneWithin(within) => format!("within {}", format_duration(within)),
+            NeedTest::DoneOnSameDate => "for the same date".to_owned(),
         };
         let unmet = match need.when_unmet {
             WhenUnmet::Skip => "",
@@ -88,6 +89,13 @@ pub(crate) fn triggers_and_conditions(registry: &Registry, job: &RegisteredJob) 
     }
     if lines.is_empty() {
         lines.push("started only by people and programs".to_owned());
+    }
+    // What dates it runs for is not a trigger, so it comes after.
+    if job.spec.dated {
+        let dates =
+            job.dates.as_ref().map_or_else(|| "every date".to_owned(), |rule| format!("dates by {}", rule.name));
+        let latest = if job.spec.latest_date_only { ", the latest only" } else { "" };
+        lines.push(format!("for {dates}{latest}"));
     }
     lines
 }
@@ -131,7 +139,7 @@ mod tests {
             input: None,
             environments,
             expire_after: None,
-            backfillable: false,
+            for_previous_date: false,
         }
     }
 
