@@ -87,6 +87,14 @@ pub(crate) enum ChildEnding {
     OutputTooLarge(usize),
     /// The input did not decode into the job's type.
     BadInput(String),
+    /// A program step was stopped because the run was asked to stop.
+    Stopped(String),
+    /// A program step exited with a failure status, and the end of its standard error.
+    ProgramFailed {
+        code: Option<i32>,
+        signal: Option<i32>,
+        stderr_tail: String,
+    },
 }
 
 pub(crate) async fn write<W: AsyncWrite + Unpin, M: Serialize>(writer: &mut W, message: &M) -> std::io::Result<()> {

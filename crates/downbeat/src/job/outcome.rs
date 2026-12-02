@@ -18,7 +18,13 @@ impl JobError {
     /// What it says, as a run's reason would put it: the error, or why the run skips or waits.
     pub fn message(&self) -> &str {
         match &self.0 {
-            Stop::Skip(text) | Stop::NotReady(text) | Stop::Error(text) | Stop::BadInput(text) => text,
+            Stop::Skip(text)
+            | Stop::NotReady(text)
+            | Stop::Error(text)
+            | Stop::BadInput(text)
+            | Stop::Stopped(text)
+            | Stop::ProgramFailed { message: text, .. }
+            | Stop::OutputTooLarge { message: text, .. } => text,
         }
     }
 }
@@ -30,6 +36,20 @@ pub(crate) enum Stop {
     Error(String),
     /// The input did not decode into the job's type.
     BadInput(String),
+    /// A program step (`run.run_program`) was stopped because the run was asked to stop.
+    Stopped(String),
+    /// A program step exited with a failure status: stored as a command's failure is.
+    ProgramFailed {
+        message: String,
+        code: Option<i32>,
+        signal: Option<i32>,
+        stderr_tail: String,
+    },
+    /// A program step's output was over the stored value limit, in bytes: fails as a command's does.
+    OutputTooLarge {
+        message: String,
+        bytes: usize,
+    },
 }
 
 impl<E: Display + Debug + Send + Sync + 'static> From<E> for JobError {
@@ -73,7 +93,13 @@ impl<T> From<JobResult<T>> for Outcome<T> {
             Ok(output) => Outcome::Succeeded(output),
             Err(JobError(Stop::Skip(reason))) => Outcome::Skipped(reason),
             Err(JobError(Stop::NotReady(reason))) => Outcome::NotReady(reason),
-            Err(JobError(Stop::Error(error) | Stop::BadInput(error))) => Outcome::Failed(error),
+            Err(JobError(
+                Stop::Error(error)
+                | Stop::BadInput(error)
+                | Stop::Stopped(error)
+                | Stop::ProgramFailed { message: error, .. }
+                | Stop::OutputTooLarge { message: error, .. },
+            )) => Outcome::Failed(error),
         }
     }
 }

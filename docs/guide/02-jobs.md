@@ -168,6 +168,7 @@ scope. That is the only way a run's policy differs from the function's.
 | `run.checkpoint(&state)?` | State a later call of the same run reads to continue. At most 64 KiB. Saved with the next heartbeat. |
 | `run.checkpoint_now(&state).await?` | The same, stored before it returns. |
 | `run.last_checkpoint::<S>()` | What an earlier call of this run last saved, if anything. |
+| `run.run_program(program).await?` | Run a program as one step of this job, and read its output. See [a program as one step](#a-program-as-one-step-of-a-job). |
 | `run.start(job, input).await?` | Start another job. Calling it again on a later attempt answers `Started::Repeated` with the same run. Set any [start option](07-api-and-client.md#start-options) before awaiting, such as `.priority(n)` or `.not_before(at)`. |
 | `run.is_dry_run()` | True when a dry run was asked for. |
 | `run.due_at()`, `run.attempt()`, `run.id()` | When the run was due; which attempt this is (1 for the first, counting failed calls); its id. |
@@ -262,7 +263,7 @@ program to start, and the worker calls it in its own process, so it must be quic
 | Rule | Detail |
 | --- | --- |
 | Fixed words and values | `.args([…])` takes the command's own fixed words and options. `.arg(value)` takes exactly one value, whatever it contains. There is no shell. A value that begins with `-` fails the run (`bad_input`), unless the command calls `.values_may_be_options()`. |
-| Environment | The program gets only the variables named in `.pass_env([…])` (copied from the worker when set there) and `.env(name, value)`, plus `JOB_RUN_ID`, `JOB_ATTEMPT`, `JOB_DRY_RUN` (`1` or `0`) and `JOB_OUTPUT_FILE`, an empty file readable only by the worker's user, made before the program starts. |
+| Environment | The program gets only the variables named in `.pass_env([…])` (copied from the worker when set there) and `.env(name, value)`, plus `JOB_RUN_ID`, `JOB_ATTEMPT`, `JOB_DRY_RUN` (`1` or `0`), `JOB_DATE` for a dated run, and `JOB_OUTPUT_FILE`, an empty file readable only by the worker's user, made before the program starts. A program that names neither starts with an empty environment, with no `PATH`; `check` warns about such a command when it takes no input. |
 | Input | The whole input is also written as JSON to its standard input. |
 | Ending | Exit status 0 is success. Status 75 (`EXIT_NOT_READY`) means "not ready"; the last line of standard error becomes the reason. Anything else fails the run as `exit_code`, or `signal` when a signal killed it. A program that cannot be started at all fails as `error`, with the reason naming why. Each of these is retried like an `Error`. |
 | Output | `Program<T>` declares the output type. JSON the program writes to `JOB_OUTPUT_FILE` becomes the output. An empty file is `null`, which fits `Program<()>`. `{"skip": "reason"}` ends the run as skipped. Output that is not JSON, or does not fit `T`, fails as `bad_input`. Output over 64 KiB fails as `output_too_large`. |
@@ -272,6 +273,43 @@ program to start, and the worker calls it in its own process, so it must be quic
 
 When the program's work is ported later, `#[command]` becomes `#[job]` on a function of the same
 name. Its history and its place in every pipeline carry over.
+
+### A program as one step of a job
+
+When a job does some of its work in Rust and one step in a program, it runs that step with
+`run.run_program(program)`, which takes the same `Program` a command returns:
+
+```rust
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JobData)]
+pub struct Scrips { pub rows: u64 }
+
+#[job]
+async fn read_scripmaster(run: Run, date: ForDate) -> JobResult<u64> {
+    let scrips: Scrips = run
+        .run_program(Program::new("/opt/scrips/fetch").args(["--date"]).arg(*date).pass_env(["PATH", "HOME"]))
+        .await?;
+    run.progress(format!("{} scrips", scrips.rows));
+    Ok(scrips.rows)
+}
+```
+
+- The program runs as a command's does, with the same rules for fixed words and values, the
+  environment (`JOB_*` describe this run), the output file and standard error. Its standard input
+  is empty.
+- It returns what the program wrote, decoded into the `Program`'s type. Exit status 75 returns
+  `not_ready` with the last line of standard error, `{"skip": "reason"}` returns `skip`, and any
+  other failure returns an error. Returned with `?`, each ends the run as a command's would: a
+  failure fails the run as `exit_code` or `signal`, with the end of standard error stored after
+  `redact`. Output over 64 KiB, returned with `?`, fails the run as `output_too_large`. The
+  function can also handle them itself.
+- The program runs in the run's own process group, so the job's `timeout` and `max_memory` cover
+  it, and when the run is asked to stop it gets SIGTERM, then SIGKILL after the grace period.
+  A step called after the run was asked to stop starts nothing and returns an error. Anything it
+  leaves running ends with the run, and its output file is removed even when the step's future
+  is dropped, as under a `timeout` or `select!`.
+- `run-once` runs it for real. A test run does not: give each step's output with
+  `Run::for_test().with_program_output(&output)`, in order, and read what the job asked to run
+  with `run.programs()`. A step with no output given fails.
 
 ## Dependencies
 
@@ -335,6 +373,9 @@ async fn skips_when_nothing_is_published() {
   does.
 - For a command, `.test(input)` returns the `ProgramSpec` it would start, with `program`, `args`
   and `env`, so a test can check the arguments; a dated command's is `.test(date, input)`.
+- A test run starts no program: `run.run_program(…)` returns the outputs given with
+  `.with_program_output(&output)`, one per step in order, and fails when none is left.
+  `run.programs()` lists the `ProgramSpec` of each step the job asked to run.
 - `downbeat::check_problems(definition())` returns what `check` would report. An empty list means
   the definition is sound, which makes a good unit test. A test binary holds only the jobs it
   compiles, so a job outside every pipeline is reported there too.

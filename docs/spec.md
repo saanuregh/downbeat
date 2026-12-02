@@ -140,7 +140,7 @@ Modules: `worker/mod.rs`, `worker/prepare.rs`, `preparing.rs`, `worker/call.rs`,
 
 ## 4. Attempts and waiting
 
-Modules: `job/policy.rs`, `worker/mod.rs`, `reaper.rs`.
+Modules: `job/policy.rs`, `worker/mod.rs`, `worker/decide.rs`, `reaper.rs`.
 
 1. A run's attempt number is `failures + 1`, where `failures` counts calls that ended in a
    failure. A call whose worker was lost is such a call (section 9). Waits and interruptions must
@@ -442,7 +442,8 @@ sequenceDiagram
 
 ## 10. Child processes and limits
 
-Modules: `worker/process.rs`, `worker/child.rs`, `worker/call.rs`, `child.rs`, `protocol.rs`.
+Modules: `worker/process.rs`, `worker/child.rs`, `worker/call.rs`, `child.rs`, `protocol.rs`,
+`programs.rs`.
 
 1. Job functions must never run in the worker process: they run in a child, the product's own
    binary started with `DOWNBEAT_CHILD_FD`. Other product code runs outside a child, each call
@@ -481,12 +482,13 @@ Modules: `worker/process.rs`, `worker/child.rs`, `worker/call.rs`, `child.rs`, `
    uses no child and leaves the spare alone. A slot's spare is killed when the slot stops.
 5. The timeout clock starts when the call starts. The timeout is the run's override when a person
    set one (`0` meaning none), else the job's `timeout`.
-6. With `max_memory`, the resident memory of the child (or the command's program) must be sampled
-   every two seconds from `/proc`, and the process group killed above the limit.
+6. With `max_memory`, the resident memory of the child's (or the command's program's) whole process
+   group, summed over its processes, must be sampled every two seconds from `/proc`, and the
+   process group killed above the limit.
 7. A command's program must get a cleared environment plus its `pass_env` and `env` variables,
-   `JOB_RUN_ID`, `JOB_ATTEMPT`, `JOB_DRY_RUN` and `JOB_OUTPUT_FILE`, a file the worker creates
-   empty first, readable only by its user (a program that cannot have it fails as not started);
-   its input as JSON on standard
+   `JOB_RUN_ID`, `JOB_ATTEMPT`, `JOB_DRY_RUN`, `JOB_DATE` for a dated run, and `JOB_OUTPUT_FILE`,
+   a file the worker creates empty first, readable only by its user (a program that cannot have
+   it fails as not started); its input as JSON on standard
    input; and arguments passed directly, without a shell. An argument from `.arg(…)` that begins
    with `-` must fail the run as `bad_input` unless the command allows options. When the program
    exits, its process group must be killed. At a stop, the group gets SIGTERM, then SIGKILL after
@@ -496,8 +498,25 @@ Modules: `worker/process.rs`, `worker/child.rs`, `worker/call.rs`, `child.rs`, `
    file that is not JSON (including one that is not UTF-8) or does not fit the output type fails as
    `bad_input`. Status 75 means not
    ready. Any other ending fails as `exit_code` or `signal`, with the last 16 KiB of standard error
-   stored after the definition's `redact` hook. A program that cannot be started fails as `error`,
+   stored after the definition's `redact` hook; when a process the program left running holds
+   standard error open, the tail is what was read within two seconds of the exit. A program that cannot be started fails as `error`,
    with the reason naming why.
+9. A job's program step (`run.run_program`) is started by the run's child (or `run-once`), from
+   one thread, with rule 2's parent-death signal and `oom_score_adj`, but in the child's process
+   group, so rules 4, 5 and 6 cover it. It must get rule 7's environment, output file and refusal
+   of a value that looks like an option (which returns `bad_input`), and empty standard input. The
+   child's socket to the worker must be close-on-exec, so a program never inherits it, and the
+   output file must be removed however the step ends, even when its future is dropped. It ends as
+   rule 8 says, returned to the function rather than ending the run: exit 0 returns the output
+   decoded into the step's type (or `skip`; output over 64 KiB ends the run as
+   `output_too_large` when returned), 75 `not_ready`, and any other status an error
+   that, when the function returns it, fails the run as `exit_code` or `signal` with the standard
+   error tail stored as rule 8 says. When the run is asked to stop, the child must catch SIGTERM,
+   send it to its process group, and SIGKILL the program after `kill_grace`; the step then returns
+   an error that leaves the stop to decide the ending, so a step stopped by a shutdown counts as
+   interrupted (11.2). A step whose program exits once the run has been asked to stop returns
+   that same error, and a step called after it starts nothing. The program's leftovers end with the run's group. A test run
+   (`Run::for_test()`) starts nothing: it records the program and returns the output the test gave.
 
 ## 11. Shutdown
 

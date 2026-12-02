@@ -88,13 +88,15 @@ message broker; [Scale](scale.md) measures how far that goes.
 | `error.rs` | `Error`, what `migrate` and `InAppClient` fail with. |
 | `process_error.rs` | `ProcessError` (crate-private), why a role, a command or a child stopped; printed before the process exits. |
 | `protocol.rs` | The messages between a worker and its child, and their framing. |
+| `programs.rs` | Running a program: a command's in the worker, and a job's program step (`run.run_program`) in its run's child; its environment, output file, standard error tail and ending. |
 | `child.rs` | The child process: calling one run's job function. |
-| `worker/mod.rs` | The worker role: slots, claiming, driving a run, deciding how a call ended, recording it, shutdown. |
+| `worker/mod.rs` | The worker role: slots, claiming, driving a run, recording how a call ended, shutdown. |
+| `worker/decide.rs` | Deciding how a call ended against the job's policy (`decide`, `Verdict`): an ending or a re-queue. |
 | `worker/prepare.rs` | Preparing a run: running `preparing` on a blocking thread, storing the input, checking needs and `if_changed`. |
 | `worker/call.rs` | Calling a function in its child, or a command in the worker, under its timeout, memory limit, lease and shutdown; product code on blocking threads (`in_worker`). |
 | `worker/lease.rs` | Heartbeats, and noticing when a run must stop. |
 | `worker/child.rs` | The worker's handle on a child process, and each slot's spare. |
-| `worker/process.rs` | Spawning processes from one thread: process groups, parent-death signal, OOM score, `/proc` memory. The only `unsafe` code. |
+| `worker/process.rs` | Spawning processes from one thread: process groups (a program step joins its run's), parent-death signal, OOM score, a process group's memory from `/proc`. The only `unsafe` code. |
 | `scheduler/mod.rs` | The scheduler role's periodic tasks. |
 | `scheduler/fire.rs` | Registering and firing schedules; creating scheduled runs. |
 | `scheduler/plan.rs` | A date's plan: override, day rule or normal times; next occurrence. |
@@ -314,7 +316,7 @@ sequenceDiagram
 1. [`examples/market/src/lib.rs`](../examples/market/src/lib.rs): what a product writes.
 2. [`crates/downbeat/src/lib.rs`](../crates/downbeat/src/lib.rs) and `cli.rs`: how it starts.
 3. `registry.rs`: what a definition becomes.
-4. `worker/mod.rs`, `drive` and `decide`: the life of a run.
+4. `worker/mod.rs` (`drive`) and `worker/decide.rs` (`decide`): the life of a run.
 5. `store/runs.rs` and `store/ending.rs`: every statement that moves a run.
 6. `scheduler/fire.rs`: how schedules become runs.
 7. `api/auth.rs`, then `api/act/`: the control API.

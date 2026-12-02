@@ -1,5 +1,6 @@
 //! `Run`: what a job function knows about the run it is doing, and how it talks back.
 
+use std::collections::VecDeque;
 use std::fmt;
 use std::future::{Future, IntoFuture};
 use std::pin::Pin;
@@ -11,7 +12,7 @@ use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use super::{Job, JobData, JobError, JobResult, Started};
+use super::{Job, JobData, JobError, JobResult, Program, ProgramSpec, Started, Stop};
 
 /// The run a job function is doing.
 ///
@@ -49,6 +50,14 @@ pub(crate) trait RunLink: Send + Sync {
     fn checkpoint_now(&self, state: Value) -> Pin<Box<dyn Future<Output = JobResult<()>> + Send + '_>>;
     fn start(&self, request: StartRequest) -> Pin<Box<dyn Future<Output = JobResult<Started>> + Send + '_>>;
 
+    /// Runs a program step of `run` and returns what it wrote to its output file. A test run
+    /// records it instead.
+    fn run_program<'a>(
+        &'a self,
+        run: &'a Run,
+        program: ProgramSpec,
+    ) -> Pin<Box<dyn Future<Output = JobResult<Value>> + Send + 'a>>;
+
     /// What a test run started; empty for a real run.
     fn recorded_starts(&self) -> Vec<(String, downbeat_api::types::StartRequest)> {
         Vec::new()
@@ -58,6 +67,14 @@ pub(crate) trait RunLink: Send + Sync {
     fn recorded_reports(&self) -> Vec<String> {
         Vec::new()
     }
+
+    /// The programs a test run was asked to run; empty for a real run.
+    fn recorded_programs(&self) -> Vec<ProgramSpec> {
+        Vec::new()
+    }
+
+    /// In a test run, the output its next program step returns; a real run ignores it.
+    fn give_program_output(&self, _output: Value) {}
 }
 
 /// A `run.start(…)` request: the job, and the input and options the control API's start takes.
@@ -119,6 +136,33 @@ impl Run {
                     StartRequest { job: J::NAME.to_owned(), request }
                 }),
         }
+    }
+
+    /// Runs a program as one step of this job and reads the JSON it writes to `JOB_OUTPUT_FILE` as
+    /// `Out`, as a `#[command]` runs its program: a cleared environment with its `pass_env` and
+    /// `env` variables and the run's `JOB_*` variables, no shell, a value that looks like an option
+    /// refused, and its standard error passed through. Its standard input is empty.
+    ///
+    /// Exit status 75 makes this return `not_ready` with the last line of standard error, and
+    /// `{"skip": "reason"}` as output `skip`; returned with `?`, they end the run that way. Another
+    /// failure status returns an error that, returned with `?`, fails the run as `exit_code` or
+    /// `signal` with the end of standard error stored, as a command's failure is. When the run is
+    /// asked to stop, the program gets SIGTERM and, after the grace period, SIGKILL.
+    ///
+    /// The program runs in the run's process, and in its process group, so the job's `max_memory`
+    /// and timeout cover it. A test run ([`Run::for_test`]) starts nothing: it records the program,
+    /// which [`Run::programs`] lists, and returns the output given with
+    /// [`Run::with_program_output`].
+    pub async fn run_program<Out: DeserializeOwned>(&self, program: Program<Out>) -> JobResult<Out> {
+        let spec = program.into_spec();
+        if let Some(refused) = crate::programs::refused_argument(&spec) {
+            return Err(JobError(Stop::BadInput(refused)));
+        }
+        let name = spec.program.clone();
+        let output = self.link.run_program(self, spec).await?;
+        serde_json::from_value(output).map_err(|error| {
+            JobError(Stop::BadInput(format!("the output of {name} does not fit the step's output type: {error}")))
+        })
     }
 
     /// True when a dry run was asked for. Only a job marked `supports_dry_run` is ever asked.
@@ -202,6 +246,24 @@ impl Run {
     pub fn dry(mut self) -> Self {
         self.dry_run = true;
         self
+    }
+
+    /// The same as [`Run::for_test`], with the output the next program step returns. Call it once
+    /// for each step, in order. A step with no output left fails.
+    ///
+    /// # Panics
+    ///
+    /// When the output cannot be encoded as JSON.
+    #[must_use]
+    pub fn with_program_output<Out: Serialize>(self, output: &Out) -> Self {
+        self.link.give_program_output(serde_json::to_value(output).expect("a program output encodes as JSON"));
+        self
+    }
+
+    /// In a test: the programs this run was asked to run with [`Run::run_program`], in order, as
+    /// a command's `.test(…)` returns them.
+    pub fn programs(&self) -> Vec<ProgramSpec> {
+        self.link.recorded_programs()
     }
 
     /// In a test: the jobs this run started, as `(job name, request)`. The request holds the
@@ -320,13 +382,24 @@ impl RunLink for RunOnceLink {
             format!("run-once cannot start other jobs: {}; start it from the console or the API", request.job);
         Box::pin(async move { Err(JobError::msg(message)) })
     }
+
+    fn run_program<'a>(
+        &'a self,
+        run: &'a Run,
+        program: ProgramSpec,
+    ) -> Pin<Box<dyn Future<Output = JobResult<Value>> + Send + 'a>> {
+        // Nothing stops a run-once run, so the grace period is never used.
+        Box::pin(crate::programs::run_step(run, program, String::new(), crate::Settings::default().kill_grace))
+    }
 }
 
-/// Records what a test run reports.
+/// Records what a test run reports, and answers its program steps with the outputs the test gave.
 #[derive(Default)]
 struct TestLink {
     starts: Mutex<Vec<(String, downbeat_api::types::StartRequest)>>,
     reports: Mutex<Vec<String>>,
+    programs: Mutex<Vec<ProgramSpec>>,
+    program_outputs: Mutex<VecDeque<Value>>,
 }
 
 impl RunLink for TestLink {
@@ -354,5 +427,28 @@ impl RunLink for TestLink {
 
     fn recorded_reports(&self) -> Vec<String> {
         self.reports.lock().expect("test recorder").clone()
+    }
+
+    fn run_program<'a>(
+        &'a self,
+        _run: &'a Run,
+        program: ProgramSpec,
+    ) -> Pin<Box<dyn Future<Output = JobResult<Value>> + Send + 'a>> {
+        let output = self.program_outputs.lock().expect("test recorder").pop_front().ok_or_else(|| {
+            JobError::msg(format!(
+                "a test run does not start programs; give the output of {} with Run::with_program_output",
+                program.program
+            ))
+        });
+        self.programs.lock().expect("test recorder").push(program);
+        Box::pin(async move { output })
+    }
+
+    fn recorded_programs(&self) -> Vec<ProgramSpec> {
+        self.programs.lock().expect("test recorder").clone()
+    }
+
+    fn give_program_output(&self, output: Value) {
+        self.program_outputs.lock().expect("test recorder").push_back(output);
     }
 }

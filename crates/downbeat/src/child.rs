@@ -20,7 +20,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::Instrument;
 
 use crate::definition::Definition;
-use crate::job::{Body, JobError, KeyedInput, MAX_VALUE_BYTES, Run, RunLink, StartRequest, Started, Stop};
+use crate::job::{Body, JobError, KeyedInput, MAX_VALUE_BYTES, ProgramSpec, Run, RunLink, StartRequest, Started, Stop};
 use crate::protocol::{self, ChildEnding, ChildStart, FromChild, RunInfo, ToChild};
 use crate::registry::Registry;
 
@@ -80,8 +80,15 @@ async fn wait_for_run(definition: fn() -> Definition, descriptor: &str) -> Resul
     // which nothing else in the process owns.
     #[allow(unsafe_code)]
     let owned = unsafe { OwnedFd::from_raw_fd(descriptor) };
-    let socket = std::os::unix::net::UnixStream::from(owned);
     let socket_error = |source| ProcessError::io("the socket to the worker", source);
+    // The worker clears close-on-exec to hand the socket over; set it again, so no program this
+    // child starts (a job's program step) inherits the socket and can write to the worker.
+    // SAFETY: fcntl only sets a flag on a descriptor this process owns.
+    #[allow(unsafe_code)]
+    if unsafe { libc::fcntl(descriptor, libc::F_SETFD, libc::FD_CLOEXEC) } == -1 {
+        return Err(socket_error(std::io::Error::last_os_error()));
+    }
+    let socket = std::os::unix::net::UnixStream::from(owned);
     socket.set_nonblocking(true).map_err(socket_error)?;
     let mut stream = UnixStream::from_std(socket).map_err(socket_error)?;
     protocol::write(&mut stream, &FromChild::Ready).await.map_err(|_| ProcessError::WorkerGone)?;
@@ -199,6 +206,11 @@ fn ending_of(result: Result<Value, JobError>) -> ChildEnding {
         Err(JobError(Stop::NotReady(reason))) => ChildEnding::NotReady(cap_text(reason)),
         Err(JobError(Stop::BadInput(error))) => ChildEnding::BadInput(cap_text(error)),
         Err(JobError(Stop::Error(error))) => ChildEnding::Error(cap_text(error)),
+        Err(JobError(Stop::Stopped(reason))) => ChildEnding::Stopped(cap_text(reason)),
+        Err(JobError(Stop::OutputTooLarge { bytes, .. })) => ChildEnding::OutputTooLarge(bytes),
+        Err(JobError(Stop::ProgramFailed { code, signal, stderr_tail, .. })) => {
+            ChildEnding::ProgramFailed { code, signal, stderr_tail }
+        }
     }
 }
 
@@ -293,5 +305,12 @@ impl RunLink for ChildLink {
                 Err(_) => Err(JobError::msg("the worker went away before the job was started")),
             }
         })
+    }
+    fn run_program<'a>(
+        &'a self,
+        run: &'a Run,
+        program: ProgramSpec,
+    ) -> Pin<Box<dyn Future<Output = crate::job::JobResult<Value>> + Send + 'a>> {
+        Box::pin(crate::programs::run_step(run, program, String::new(), self.registry.settings.kill_grace))
     }
 }

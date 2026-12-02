@@ -67,17 +67,20 @@ Calls one job's function in this process, in the foreground: no supervisor, no h
 limits, no database. It prints the `Outcome` and fails when the outcome is `Failed`. A
 `run.start(…)` in the function fails the run, naming the job, because there is no database to
 start it in: start such a job from the console or the API. For a
-command, it starts the program and fails when it exits with a failure status.
+command, it starts the program and prints the `Outcome` the same way.
 
 | Argument | Environment | Meaning |
 | --- | --- | --- |
 | `<job>` (positional) | | The job's name. |
 | `--input <json>` | | The input as JSON, checked strictly against the job's type. Default `null`, which fits a job with no input. |
 | `--environment <name>` | `DOWNBEAT_ENVIRONMENT` | Which of the definition's environments this is. Optional. |
+| `--date <YYYY-MM-DD>` | | For a [dated job](../guide/02-jobs.md#dated-jobs), the date the run is for. Default: the job's latest valid date up to today. Ignored for an undated job. |
 
-`run-once` starts a command's program with the worker's full environment, without its input on
-standard input and without the `JOB_*` variables. Use it to check that a program starts, not to
-test the program's contract.
+`run-once` starts a command's program as a worker does: a cleared environment with its
+`pass_env` and `env` variables, the `JOB_*` variables (`JOB_RUN_ID` is the nil id, `JOB_ATTEMPT`
+is 1), its input as JSON on standard input, and its output file read into the command's output
+type. Exit status 75 prints `NotReady`. It has no timeout or memory limit. A program step
+(`run.run_program`) in a job function runs the same way.
 
 ### `migrate`
 

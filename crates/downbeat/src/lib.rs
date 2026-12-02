@@ -23,6 +23,7 @@ pub mod measure;
 mod pipeline;
 mod preparing;
 mod process_error;
+mod programs;
 mod protocol;
 mod pruning;
 mod reaper;

@@ -11,7 +11,7 @@ use tokio::net::unix::OwnedWriteHalf;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
-use super::process::{Launch, Process, Spawner};
+use super::process::{Group, Launch, Process, Spawner};
 use crate::child::{CHILD_FD, ENVIRONMENT};
 use crate::protocol::{self, FromChild, ToChild};
 
@@ -35,7 +35,7 @@ impl ChildHandle {
             Some(environment) => command.env(ENVIRONMENT, environment),
             None => command.env_remove(ENVIRONMENT),
         };
-        let process = spawner.spawn(Launch { command, socket: Some(OwnedFd::from(theirs)) }).await?;
+        let process = spawner.spawn(Launch { command, socket: Some(OwnedFd::from(theirs)), group: Group::Own }).await?;
 
         ours.set_nonblocking(true)?;
         let (mut reader, writer) = UnixStream::from_std(ours)?.into_split();

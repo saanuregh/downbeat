@@ -56,6 +56,7 @@ mod process_rules;
 mod process_rules_children;
 mod process_rules_commands;
 mod process_shutdown_and_memory;
+mod program_steps;
 mod pruning;
 mod pruning_rules;
 mod reaper;

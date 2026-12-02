@@ -63,12 +63,12 @@ There are three layers, and none needs any privilege:
 | Layer | What it does | Active |
 | --- | --- | --- |
 | 1. Protect the worker | Each child is marked as the kernel's preferred victim (`oom_score_adj` 1000), so when the machine or container runs out of memory, the kernel kills a job and not the worker. | Always |
-| 2. Sampling | Every two seconds the worker reads the resident memory of each child (or command program) from `/proc`, and kills it above `max_memory`. The run fails as `out_of_memory`. | When the job sets `max_memory` |
+| 2. Sampling | Every two seconds the worker adds up, from `/proc`, the resident memory of every process in each run's process group: the child (or command program) and everything it started, including a job's program steps. Above `max_memory` it kills the group, and the run fails as `out_of_memory`. | When the job sets `max_memory` |
 | 3. One slot per container | The container's own memory limit is the job's limit, and its CPU is the job's CPU. | When you deploy a queue that way: `--queues heavy=1` in a container sized for the job |
 
-Sampling has gaps. A process that allocates fast can pass its limit between samples, and only
-the sampled process is measured, not processes it starts. Use layer 3 when a job needs an exact
-limit. downbeat has no CPU limit; a job that needs one runs on a one-slot worker.
+Sampling has gaps. A process that allocates fast can pass its limit between samples, a process
+that leaves its group (with `setsid`, as a daemon does) is not counted, and memory that processes
+share counts once for each. Use layer 3 when a job needs an exact limit. downbeat has no CPU limit; a job that needs one runs on a one-slot worker.
 
 ## Shutdown and deploy timing
 
@@ -315,9 +315,13 @@ environment, prints every pipeline, and fails, naming the job and the fix, on:
 - settings whose shutdown steps do not fit in `stop_within`, or a lease (for all queues or one)
   shorter than two heartbeats.
 
-It warns, without failing, about each job that takes turns with `one_at_a_time` or `one_per`,
-and about each dated job without `.dates` whose schedule has a day rule, weekdays or days of the
-month.
+It warns, without failing, about:
+
+- each job that takes turns with `one_at_a_time` or `one_per`;
+- each dated job without `.dates` whose schedule has a day rule, weekdays or days of the month;
+- each command whose program names no `.pass_env(…)` and no `.env(…)`, so it starts with an
+  empty environment. `check` calls the command's function to see its program, so it can only look
+  at a command that takes no input.
 
 Commit a snapshot of your schedules and fail CI when it is stale:
 

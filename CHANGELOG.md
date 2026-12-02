@@ -117,6 +117,13 @@ major version ([decision 72](docs/decisions.md#72-the-public-api-can-grow-after-
   `ScheduleLookup`, which tells an unknown name from a schedule limited to another environment.
 - `run.started(job)` in a job test: that job's starts, each a `StartedRun` with the decoded input
   and the start options.
+- `run.run_program(program)` runs a program as one step of a job, as a command runs its program
+  (environment, `JOB_*` variables, the option check, exit 75 as `not_ready`, the output file read
+  into the step's type), in the run's process group, so its timeout, `max_memory` and stop cover
+  it; a failure returned with `?` fails the run as `exit_code` or `signal` with the standard error
+  tail stored. A test run records the program (`run.programs()`) and returns the output given with
+  `Run::with_program_output`
+  ([decision 109](docs/decisions.md#109-a-job-runs-a-program-as-one-step)).
 - Each job's input published as a JSON Schema.
 - An input field that is an enum of unit variants, including one from another crate, lists its
   values on its shape and in the schema, read from its serde code
@@ -188,7 +195,7 @@ major version ([decision 72](docs/decisions.md#72-the-public-api-can-grow-after-
   ([decision 98](docs/decisions.md#98-the-reapers-sweeps-read-only-the-runs-they-may-act-on)).
 - Scheduler and worker roles in the product's binary; any number of each, with no leader.
 - Child processes with process groups, a parent-death signal and out-of-memory protection;
-  memory sampling; timeouts; leases, heartbeats and fencing, with one heartbeat and lease for every queue
+  memory sampling over each run's whole process group, so a program's helpers count; timeouts; leases, heartbeats and fencing, with one heartbeat and lease for every queue
   ([decision 84](docs/decisions.md#84-one-heartbeat-and-lease-for-every-queue-supersedes-33)); a reaper for lost
   workers and expired, given-up and unregistered runs. Each function run has a child of its own,
   started ahead as the slot's spare and killed with its process group when the run ends
@@ -225,7 +232,10 @@ major version ([decision 72](docs/decisions.md#72-the-public-api-can-grow-after-
   ([decision 92](docs/decisions.md#92-limits-found-at-scale-schedules-spare-children-and-connections)).
 - A command's program has no size limit of its own: one that Linux cannot start, such as one with
   arguments that are too long, fails as not started (`error`).
-- The `check`, `run-once` and `health` commands, and schedule snapshots for CI.
+- The `check`, `run-once` and `health` commands, and schedule snapshots for CI. `check` warns
+  about a command with no input whose program names no `pass_env` and no `env`. `run-once`
+  starts a command's program as a worker does (cleared environment, `JOB_*` variables, input on
+  standard input, output read) and prints its `Outcome`.
 - `InAppClient` for starting jobs from inside the product. It and `migrate` return a typed
   `downbeat::Error`.
 - Linux only.

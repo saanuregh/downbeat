@@ -1343,3 +1343,61 @@ only in the Audit list.
 - **Accepted:** a registration after ten minutes without a scheduler, or a change of the
   schedule's times, clears `failing` until the next failure a minute later.
 - Rejected: a `failing_since` column on `schedule_state`, a copy of what the audit rows say.
+
+## 109. A job runs a program as one step
+
+A design review found a product that ran a program inside a job by calling the hidden
+`Program::into_spec` and spawning it by hand, losing the stop with SIGTERM, the standard error
+tail, `max_memory`, the `JOB_*` variables and the option check; its `pass_env` lists were written
+and never passed, which shows only at run time; and `max_memory` measured one process, not the
+helpers a program starts.
+
+- **`run.run_program(program) -> JobResult<Out>`** runs the program in the process the job runs
+  in: the run's child, or `run-once`. The worker and the child share one module (`programs.rs`)
+  for the environment, the output file, the standard error tail and reading how a program ended;
+  only stopping differs. The step's standard input is empty, since the step has no input of its
+  own.
+- **The program joins the child's process group**, which is its run's (decision 91), rather than
+  leading its own. The worker's memory sampling, timeout and final kill of the run then cover it
+  and anything it starts, with no new message between worker and child. It is started from a
+  thread of the child's that lives as long as the child, with the parent-death signal and
+  `oom_score_adj` every started process gets.
+- **Stopping:** when the run is asked to stop, the child catches SIGTERM (a caught signal is
+  reset in the programs it starts), sends SIGTERM to its whole group, and SIGKILLs the program
+  after `kill_grace`; the worker kills the group when the run ends. The step returns an error the
+  worker treats as "stopped": a shutdown then counts the run as interrupted, as for a command,
+  rather than as failed. A program that exits 0 after SIGTERM still returns that error, and so
+  does any program that exits once the run is stopped, because another step of the run may have
+  sent it SIGTERM. A step called after the stop starts nothing.
+- **The child's socket is close-on-exec** again once the child has it, so a program step cannot
+  write to the worker or hold the socket open after the child dies.
+- **The standard error tail is shared with the thread that reads it**, so when a process the
+  program left running holds standard error open, the tail read so far is kept after the
+  two-second wait instead of lost; this applies to commands too.
+- **Oversized step output ends the run as `output_too_large`** when returned, through a
+  `Stop::OutputTooLarge` the child sends as the existing `OutputTooLarge` ending.
+- **A failure keeps its exit status and standard error tail** on its way back: `JobError` carries
+  them, the child sends them in a new `ProgramFailed` ending, and the worker records it as a
+  command's failure (`exit_code` or `signal`, the tail after `redact`). A function that handles
+  the error itself decides the ending, as with any error. A program that cannot be started
+  returns a plain error.
+- **A test run starts nothing.** `Run::for_test()` records each step's `ProgramSpec`
+  (`run.programs()`) and returns the outputs given with `.with_program_output(&output)`, in
+  order; a step with none left fails with an error that names the builder. Running the program
+  for real would make a job's unit test depend on the machine's programs, and failing every step
+  would leave the code after it untested.
+- **`check` warns about a command whose program names no `pass_env` and no `env`.** It sees the
+  program by calling the command's function, as a run would (for today, when dated), guarded, so
+  only a command with no input can be checked; a command with an input is not, because no
+  reliable input exists at check time. The panic hook is silenced around the call, so a function
+  that panics prints nothing and gets no warning. A program step inside a job is not checked either: it is
+  built in the function's body.
+- **`max_memory` sums the resident memory of every process in the run's group**, read from each
+  `/proc/<pid>/stat` on a blocking thread, at the same two-second interval. Pages processes
+  share count for each, and a process that leaves the group (`setsid`) is not counted.
+- **`run-once` starts a command's program through the same code**, with the run's `JOB_*`
+  variables (a nil run id, attempt 1), its input and its output read, instead of the worker's
+  whole environment.
+- Rejected: the program leading its own group with the child telling the worker its group id,
+  which needs a new message and a second group for the worker to measure and kill; scanning a
+  command's syntax in the macro for `.pass_env`, which misses programs built in helper functions.

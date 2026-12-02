@@ -8,7 +8,7 @@ use std::sync::Arc;
 use serde_json::Value;
 
 use crate::definition::Definition;
-use crate::job::{Body, Outcome, Run};
+use crate::job::{Body, JobError, Outcome, Run, Stop};
 use crate::registry::Registry;
 
 /// Builds the definition with every schedule, prints it, and writes or verifies the snapshot.
@@ -75,7 +75,33 @@ fn warnings(registry: &Registry) -> Vec<String> {
             ))
         })
     });
-    turns.chain(dates).collect()
+    turns.chain(dates).chain(registry.jobs.values().filter_map(passes_no_environment)).collect()
+}
+
+/// A command whose program names no `pass_env` and no `env` starts with an empty environment, so a
+/// missing `PATH` or credential shows only when it runs. Only a command with no input can be
+/// looked at here: its function is called as a run would call it (for today, when it is dated),
+/// guarded, and a command whose function fails or panics is not warned about.
+fn passes_no_environment(job: &crate::registry::RegisteredJob) -> Option<String> {
+    let Body::Command { program, .. } = &job.spec.body else { return None };
+    if job.spec.takes_input {
+        return None;
+    }
+    let date = job.spec.dated.then(|| chrono::Utc::now().date_naive());
+    // A panic only means no warning here, so its default message is not printed; `check` runs
+    // nothing else that could panic meanwhile.
+    let printing = std::panic::take_hook();
+    std::panic::set_hook(Box::new(|_| {}));
+    let spec =
+        crate::guard::guarded(&format!("the command function of {}", job.spec.name), || program(Value::Null, date));
+    std::panic::set_hook(printing);
+    let spec = spec.ok()?;
+    (spec.pass_env.is_empty() && spec.env.is_empty()).then(|| {
+        format!(
+            "{}: its program gets no .pass_env(…) and no .env(…), so it starts with an empty environment (no PATH, no credentials)",
+            job.spec.name
+        )
+    })
 }
 
 /// Calls one job's function here, in the foreground.
@@ -99,27 +125,32 @@ pub(crate) async fn run_once(
         .start_date(found, date, chrono::Utc::now())
         .await
         .map_err(|error| crate::Error::Dates { job: job.to_owned(), error })?;
-    match &found.spec.body {
-        Body::Function(body) => {
-            let outcome: Outcome<Value> =
-                body(Run::for_run_once(date), input, Arc::clone(&registry.dependencies)).await.into();
-            println!("{outcome:?}");
-            Ok(if matches!(outcome, Outcome::Failed(_)) { ExitCode::FAILURE } else { ExitCode::SUCCESS })
-        }
-        Body::Command { program, .. } => {
+    let result = match &found.spec.body {
+        Body::Function(body) => body(Run::for_run_once(date), input, Arc::clone(&registry.dependencies)).await,
+        Body::Command { program, output } => {
             let spec = program(input.clone(), date).map_err(crate::Error::Input)?;
             println!("starting {} {:?}", spec.program, spec.args);
-            let mut command = std::process::Command::new(&spec.program);
-            command.args(&spec.args).envs(&spec.env);
-            if let Some(date) = date {
-                command.env(crate::job::env_names::DATE, date.to_string());
+            // The program starts as a worker would start it, with this process's grace period.
+            match crate::programs::refused_argument(&spec) {
+                Some(refused) => Err(JobError(Stop::BadInput(refused))),
+                None => crate::programs::run_step(
+                    &Run::for_run_once(date),
+                    spec,
+                    input.to_string(),
+                    registry.settings.kill_grace,
+                )
+                .await
+                .and_then(|written| {
+                    crate::guard::guarded(&format!("the output type of {job}"), || output(written)).map_err(|error| {
+                        JobError(Stop::BadInput(format!(
+                            "the program's output does not fit the command's output type: {error}"
+                        )))
+                    })
+                }),
             }
-            if let Some(dir) = &spec.dir {
-                command.current_dir(dir);
-            }
-            let status =
-                command.status().map_err(|source| ProcessError::io(format!("starting {}", spec.program), source))?;
-            Ok(if status.success() { ExitCode::SUCCESS } else { ExitCode::FAILURE })
         }
-    }
+    };
+    let outcome: Outcome<Value> = result.into();
+    println!("{outcome:?}");
+    Ok(if matches!(outcome, Outcome::Failed(_)) { ExitCode::FAILURE } else { ExitCode::SUCCESS })
 }

@@ -92,6 +92,7 @@ pub fn definition_without_callbacks() -> Definition {
     definition.pipeline("chain_rules", chain_rules::chain_rules_jobs);
     definition.pipeline("dated_rules", dated_rules::dated_rules_jobs);
     definition.pipeline("process_rules", process_rules::process_rules_jobs);
+    definition.pipeline("program_steps", program_steps::program_steps_jobs);
     definition.pipeline("measured", measured::measured_jobs);
     definition.provide(|| async { Err::<Warehouse, _>("the warehouse is closed") });
     // The values the scheduling rules' day rules read; the calendar never loads.
