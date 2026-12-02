@@ -43,8 +43,8 @@ pub(crate) struct NeedSpec {
     pub(crate) when_unmet: WhenUnmet,
 }
 
-/// A need on another job, for a job whose input is `In`. Made by `job.done_for(…)` or
-/// `job.done_within(…)`.
+/// A need on another job, for a job whose input is `In`. Made by `job.done_for(…)`,
+/// `job.done_within(…)` or `job.done_on_same_date()`.
 pub struct Need<In> {
     pub(crate) spec: NeedSpec,
     input: PhantomData<fn(&In)>,
@@ -72,8 +72,9 @@ impl<In> Need<In> {
     }
 }
 
-/// `job.done_for(|input| …)`: a need on a job that takes an input.
-pub trait DoneFor: Job {
+/// The needs another job can have on a job: `job.done_for(…)`, `job.done_within(…)` and
+/// `job.done_on_same_date()`.
+pub trait NeedOn: Job {
     /// Met when this job has succeeded for exactly the input the function returns, given the
     /// needing job's own input.
     fn done_for<In, F>(self, needed_input: F) -> Need<In>
@@ -87,25 +88,18 @@ pub trait DoneFor: Job {
         }));
         Need { spec: NeedSpec { job: Self::NAME, test, when_unmet: WhenUnmet::Skip }, input: PhantomData }
     }
-}
 
-impl<J: Job> DoneFor for J {}
-
-/// `job.done_within(duration)`: a need on a job that takes no input.
-pub trait DoneWithin: Job<Input = ()> {
-    /// Met when this job has succeeded within this long.
-    fn done_within<In>(self, within: Duration) -> Need<In> {
+    /// Met when this job has succeeded within this long. Only for a job that takes no input.
+    fn done_within<In>(self, within: Duration) -> Need<In>
+    where
+        Self: Job<Input = ()>,
+    {
         Need {
             spec: NeedSpec { job: Self::NAME, test: NeedTest::DoneWithin(within), when_unmet: WhenUnmet::Skip },
             input: PhantomData,
         }
     }
-}
 
-impl<J: Job<Input = ()>> DoneWithin for J {}
-
-/// `job.done_on_same_date()`: a need on another dated job, for a dated job.
-pub trait DoneOnSameDate: Job {
     /// Met when this job has succeeded for the needing run's date. Both jobs must be dated.
     fn done_on_same_date<In>(self) -> Need<In> {
         Need {
@@ -115,4 +109,4 @@ pub trait DoneOnSameDate: Job {
     }
 }
 
-impl<J: Job> DoneOnSameDate for J {}
+impl<J: Job> NeedOn for J {}

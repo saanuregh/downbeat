@@ -47,8 +47,7 @@ pub use job::{
     Program, ProgramSpec, RetryOn, RetryOnSet, Run, Shape, Start, Started, StartedRun, Turn, not_ready, skip,
 };
 pub use pipeline::{
-    DoneFor, DoneOnSameDate, DoneWithin, Ended, Failure, HasParents, JobBuilder, MapExt, Mapped, Need, NoParents,
-    Parents, Pipeline,
+    Ended, Failure, HasParents, JobBuilder, MapExt, Mapped, Need, NeedOn, NoParents, Parents, Pipeline,
 };
 pub use schedule::{Day, Occurrence, Schedule, daily_at, every};
 pub use units::{Bytes, BytesExt, DurationExt};
@@ -112,9 +111,9 @@ pub fn check_problems(definition: Definition) -> Vec<String> {
 /// Everything a product's job and pipeline code uses, in one import.
 pub mod prelude {
     pub use crate::{
-        BytesExt, Day, Definition, DoneFor, DoneOnSameDate, DoneWithin, DurationExt, Ended, FailedBecause, Failure,
-        ForDate, Job, JobData, JobError, JobResult, MapExt, Occurrence, Outcome, Pipeline, Program, RetryOn, Run,
-        RunStatus, Started, command, daily_at, every, job, not_ready, skip,
+        BytesExt, Day, Definition, DurationExt, Ended, FailedBecause, Failure, ForDate, Job, JobData, JobError,
+        JobResult, MapExt, NeedOn, Occurrence, Outcome, Pipeline, Program, RetryOn, Run, RunStatus, Started, command,
+        daily_at, every, job, not_ready, skip,
     };
     pub use chrono::{NaiveDate, Weekday};
 }

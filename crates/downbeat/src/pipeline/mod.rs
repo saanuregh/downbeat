@@ -18,7 +18,7 @@ pub(crate) use link::LinkKind;
 pub(crate) use link::LinkSpec;
 pub use link::{Ended, Failure, MapExt, Mapped, Parents};
 pub(crate) use need::WhenUnmet;
-pub use need::{DoneFor, DoneOnSameDate, DoneWithin, Need};
+pub use need::{Need, NeedOn};
 pub(crate) use need::{NeedSpec, NeedTest};
 
 /// A named group of jobs that belong to one flow. Its function names each job once and says what

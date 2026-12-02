@@ -55,6 +55,8 @@ major version ([decision 72](docs/decisions.md#72-the-public-api-can-grow-after-
   input and the start options, instead of `(job name, input)`. `downbeat::StartRequest` names it.
 - `JobSpec`, `FunctionBody`, `Dependencies` and `Dependency` are no longer at the crate root;
   only the macros' generated code uses them. `policy_of(&spec)` is removed.
+- `DoneFor`, `DoneWithin` and `DoneOnSameDate` are one trait, `NeedOn`, in the prelude. Calls
+  such as `job.done_within(6.hours())` do not change; only a named import does.
 - `Definition::zone`, `environments` and `settings` take `&mut self`, like every other
   `Definition` method, instead of consuming and returning the definition.
 - `downbeat_client::Builder::key` sets the one signing key. It used to keep a list "for
