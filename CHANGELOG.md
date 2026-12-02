@@ -111,7 +111,8 @@ major version ([decision 72](docs/decisions.md#72-the-public-api-can-grow-after-
 - Dependencies built lazily per run's child process with `Definition::provide`.
 - `.test(…)` on every job handle, and `Run::for_test()` with `.due(…)`, `.on_attempt(…)` and
   `.cancelled_already()`.
-- `downbeat::testing::Schedules`: a definition's schedules on any date or instant, with no database.
+- `downbeat::testing::Schedules`: a definition's schedules on any date or instant, with no database;
+  `date_for` says which date an occurrence's run is for.
 - Each job's input published as a JSON Schema.
 - An input field that is an enum of unit variants, including one from another crate, lists its
   values on its shape and in the schema, read from its serde code

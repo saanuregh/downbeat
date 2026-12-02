@@ -350,6 +350,7 @@ instant, with no database and no waiting: the test chooses the clock.
 | `.next_after(schedule, instant).await` | The first occurrence after an instant. |
 | `.between(schedule, after, until).await` | What a scheduler that was down in between would find missed. |
 | `.input_for(schedule, &occurrence)` | The input a run for that occurrence receives, as JSON. |
+| `.date_for(schedule, &occurrence).await` | The date a run for that occurrence is for: `None` for an undated job, the occurrence's date, or with `.for_previous_date()` the job's latest valid date before it. |
 
 The [market example's tests](../../examples/market/tests/market.rs) use it: fetches every half
 hour of a trading day, none at the weekend, the next fetch after a Friday evening, and two missed

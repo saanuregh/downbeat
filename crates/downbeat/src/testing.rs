@@ -64,6 +64,15 @@ impl Schedules {
         }
     }
 
+    /// The date a run created for this occurrence would be for: `None` for an undated job; for a
+    /// dated one the occurrence's date, or with `.for_previous_date()` the job's latest valid date
+    /// before it.
+    pub async fn date_for(&self, schedule: &str, occurrence: &Occurrence) -> Result<Option<NaiveDate>, String> {
+        let compiled = self.schedule(schedule)?;
+        let job = self.registry.job(compiled.job).ok_or_else(|| format!("there is no job named {}", compiled.job))?;
+        self.registry.occurrence_date(job, compiled, occurrence).await
+    }
+
     fn schedule(&self, name: &str) -> Result<&crate::schedule::CompiledSchedule, String> {
         self.registry.schedules.get(name).ok_or_else(|| format!("there is no schedule named {name}"))
     }
