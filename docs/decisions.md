@@ -1436,7 +1436,11 @@ and in each schedule's `.by_calendar`.
   a session (`by_calendar(mornings_after_a_session)`) for the job's date before, and that morning
   may be a date the job does not have.
 - `.by_calendar(x)` beside `.dates(x)` still works and is now optional.
-- Rejected: `check` refusing such a schedule, which still makes users write the rule twice.
+- **Running a schedule now on a date the job does not have** is for the job's latest date, as any
+  start that names no date is, and the preview says so. It still runs, as run now ignores the day
+  rule.
+- Rejected: `check` refusing such a schedule, which still makes users write the rule twice;
+  refusing run now on such a date, which would block an operator for no gain.
 
 ## 114. Only workers keep a process row; fewer clocks and rows (supersedes 55)
 

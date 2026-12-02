@@ -49,6 +49,23 @@ async fn a_schedule_runs_now_for_today() {
 }
 
 #[tokio::test]
+async fn a_dated_job_s_schedule_run_now_on_a_date_it_does_not_have_is_for_its_latest_date() {
+    let database = Database::fresh().await;
+    let (_app, client, _) = with_api_in(&database, "rules").await;
+
+    let preview = client.start_schedule("yesterday_at_most").preview().await.unwrap();
+    let yesterday = Utc::now().date_naive().pred_opt().unwrap();
+    let run = client.start_schedule("yesterday_at_most").send().await.unwrap().run_id();
+
+    assert_eq!(for_date(&database, run).await, Some(yesterday), "today is not one of the job's dates");
+    assert!(
+        preview.effects.iter().any(|effect| effect.contains(&yesterday.to_string())),
+        "the preview names the date: {:?}",
+        preview.effects
+    );
+}
+
+#[tokio::test]
 async fn an_input_the_schedule_builds_is_read_as_firing_reads_it() {
     let database = Database::fresh().await;
     let (_app, client, _) = with_api_in(&database, "rules").await;

@@ -72,12 +72,25 @@ pub(crate) async fn start_schedule(
     let now = crate::store::database_now(&state.pool).await?;
     let occurrence = Occurrence::at_instant(now, schedule.zone);
     let input = schedule.input_for(&occurrence).map_err(Failure::unprocessable)?;
-    // Run now is for the date the schedule would give an occurrence now, unless the request names one.
+    // Run now is for the date the schedule would give an occurrence now, unless the request names
+    // one. On a date the job does not have, it is for the job's latest date, as any start is.
+    let mut effects = vec![format!("Would take the input {input} from schedule {name}.")];
     let for_date = match request.for_date {
         Some(date) => Some(date),
-        None => state.registry.occurrence_date(found, schedule, &occurrence).await.map_err(Failure::unprocessable)?,
+        None => {
+            match state.registry.occurrence_date(found, schedule, &occurrence).await.map_err(Failure::unprocessable)? {
+                Some(date) if !state.registry.has_date(found, date).await.map_err(Failure::unprocessable)? => {
+                    let latest = state.registry.default_date(found, now).await.map_err(Failure::unprocessable)?;
+                    effects.push(format!(
+                        "{date} is not one of {}'s dates; the run is for {latest}, its latest.",
+                        found.spec.name
+                    ));
+                    Some(latest)
+                }
+                date => date,
+            }
+        }
     };
-    let mut effects = vec![format!("Would take the input {input} from schedule {name}.")];
     if query.preview {
         if plan::schedule_paused(&state.pool, &name).await? {
             effects.push("This schedule is paused; running it now does not resume it.".to_owned());

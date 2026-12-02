@@ -108,6 +108,17 @@ pub async fn dated_by_its_schedule_only(_run: Run, date: ForDate) -> JobResult<N
     Ok(*date)
 }
 
+/// Every date before today is valid, so today never is.
+fn before_today(date: NaiveDate, _rules: &DayRules) -> Day {
+    if date < chrono::Utc::now().date_naive() { Day::Normal } else { Day::Off("not before today".into()) }
+}
+
+/// Dated, with no date of today: running its schedule now is for its latest date, yesterday.
+#[job]
+pub async fn yesterday_at_most(_run: Run, date: ForDate) -> JobResult<NaiveDate> {
+    Ok(*date)
+}
+
 pub(crate) fn dated_rules_jobs(pipeline: &mut Pipeline) {
     pipeline
         .job(dated_clock)
@@ -136,4 +147,8 @@ pub(crate) fn dated_rules_jobs(pipeline: &mut Pipeline) {
                 .named("ruled_dates"),
         )
         .schedule(daily_at(["04:00"]).on_weekdays([]).in_environments(["rules"]).named("weekday_dates"));
+    pipeline
+        .job(yesterday_at_most)
+        .dates(before_today)
+        .schedule(daily_at(["03:00"]).in_environments(["rules"]).named("yesterday_at_most"));
 }

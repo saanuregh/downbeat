@@ -652,7 +652,8 @@ Modules: `api/mod.rs`, `api/auth.rs`, `api/act/`, `api/read/`, `downbeat-api/src
     must take its input from the schedule's input for an occurrence at the database's now in the
     schedule's zone, decoded as firing decodes it; refuse an `input` in the request (422); answer
     404 for a schedule not registered here; ignore the day rule, dated overrides and a pause of the
-    schedule; record the schedule on the run and its audit row; and claim an `Idempotency-Key` for
+    schedule; for a dated job, take the date an occurrence now would have, or the default date when
+    the job does not have that date (decision 113); record the schedule on the run and its audit row; and claim an `Idempotency-Key` for
     the schedule as well as the job ([decision 96](decisions.md#96-a-schedule-can-run-now)).
 16. With an `Idempotency-Key` header, the key must be claimed for `(<caller>/<actor>, job, key)`
     in the same transaction as the run. A repeated key must return the first run with
