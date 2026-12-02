@@ -35,6 +35,8 @@ pub(crate) struct Registry {
     pub(crate) jobs: BTreeMap<&'static str, RegisteredJob>,
     /// Schedules active in this environment, by name.
     pub(crate) schedules: BTreeMap<String, CompiledSchedule>,
+    /// Schedules limited to other environments, by name: the test kit tells them from a typo.
+    pub(crate) schedules_elsewhere: BTreeSet<String>,
     /// For each job, the jobs linked after it.
     pub(crate) children: HashMap<&'static str, Vec<&'static str>>,
     /// Each pipeline's jobs, in the order its function names them.
@@ -98,6 +100,7 @@ impl Registry {
         let mut jobs: BTreeMap<&'static str, RegisteredJob> = BTreeMap::new();
         let mut pipelines = BTreeMap::new();
         let mut schedules = BTreeMap::new();
+        let mut schedules_elsewhere = BTreeSet::new();
         for (name, describe) in &definition.pipelines {
             let mut pipeline = Pipeline::new(name);
             describe(&mut pipeline);
@@ -118,7 +121,15 @@ impl Registry {
                     );
                     continue;
                 }
-                let registered = register(entry, name, zone, &definition, environment, &mut schedules, &mut problems);
+                let registered = register(
+                    entry,
+                    name,
+                    zone,
+                    &definition,
+                    environment,
+                    (&mut schedules, &mut schedules_elsewhere),
+                    &mut problems,
+                );
                 jobs.insert(job_name, registered);
             }
             pipelines.insert(name.clone(), names);
@@ -155,6 +166,7 @@ impl Registry {
             environment: environment.map(str::to_owned),
             jobs,
             schedules,
+            schedules_elsewhere,
             children,
             pipelines,
             dependencies: Arc::new(definition.dependencies),
@@ -212,7 +224,7 @@ fn register(
     zone: Tz,
     definition: &Definition,
     environment: Option<&str>,
-    schedules: &mut BTreeMap<String, CompiledSchedule>,
+    (schedules, schedules_elsewhere): (&mut BTreeMap<String, CompiledSchedule>, &mut BTreeSet<String>),
     problems: &mut Problems,
 ) -> RegisteredJob {
     let job_name = entry.job.name;
@@ -242,6 +254,7 @@ fn register(
                 problems.add(&name, format!("environment '{unknown}' is not one the definition lists"));
             }
             if environment.is_some_and(|current| !environments.iter().any(|e| e == current)) {
+                schedules_elsewhere.insert(name);
                 continue;
             }
         }

@@ -42,7 +42,7 @@ pub use error::{DatabaseError, Error};
 pub use events::{Event, EventDelivery};
 pub use job::{
     Backoff, EXIT_NOT_READY, FieldShape, ForDate, Job, JobData, JobError, JobResult, MAX_VALUE_BYTES, Outcome, Policy,
-    Program, ProgramSpec, RetryOn, RetryOnSet, Run, Shape, Start, Started, Turn, not_ready, skip,
+    Program, ProgramSpec, RetryOn, RetryOnSet, Run, Shape, Start, Started, StartedRun, Turn, not_ready, skip,
 };
 pub use pipeline::{
     DoneFor, DoneOnSameDate, DoneWithin, Ended, Failure, HasParents, JobBuilder, LinkKind, MapExt, Mapped, Need,

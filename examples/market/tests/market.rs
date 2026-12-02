@@ -4,7 +4,7 @@
 use std::sync::atomic::AtomicU32;
 
 use chrono::{NaiveDate, NaiveTime, TimeZone, Utc};
-use downbeat::testing::Schedules;
+use downbeat::testing::{Firing, Schedules};
 use downbeat::{Outcome, Run};
 use market::{Exchange, TradingDay, definition, fetch_prices};
 
@@ -21,11 +21,28 @@ async fn prices_are_fetched_every_half_hour_of_a_trading_day() {
     assert_eq!(times.last(), Some(&NaiveTime::from_hms_opt(15, 15, 0).unwrap()));
     assert_eq!(times.len(), 13);
 
-    let saturday = schedules.on("fetch_prices", date(2026, 11, 21)).await.unwrap();
-    assert!(saturday.is_empty(), "no fetching at the weekend");
-
     let input = schedules.input_for("fetch_prices", &monday[0]).unwrap();
     assert_eq!(input, serde_json::json!({ "date": "2026-11-23" }));
+}
+
+#[tokio::test]
+async fn a_trading_day_and_a_saturday_at_a_glance() {
+    let schedules = Schedules::of(definition(), Some("production")).unwrap();
+    let summary = |firings: Vec<Firing>| -> Vec<String> {
+        let fetches = firings.iter().filter(|firing| firing.interval).count();
+        let mut lines = vec![format!("fetch_prices x{fetches}")];
+        let daily = firings.iter().filter(|firing| !firing.interval);
+        lines.extend(daily.map(|firing| format!("{} {}", firing.occurrence.local().time(), firing.schedule)));
+        lines
+    };
+    let monday = schedules.day(date(2026, 11, 23)).await.unwrap();
+    assert_eq!(summary(monday), ["fetch_prices x13", "02:00:00 housekeeping", "16:00:00 daily_report"]);
+    let saturday = schedules.day(date(2026, 11, 21)).await.unwrap();
+    assert_eq!(
+        summary(saturday),
+        ["fetch_prices x0", "02:00:00 housekeeping", "16:00:00 daily_report"],
+        "no fetching at the weekend"
+    );
 }
 
 #[tokio::test]

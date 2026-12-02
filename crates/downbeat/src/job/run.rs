@@ -210,10 +210,55 @@ impl Run {
         self.link.recorded_starts()
     }
 
+    /// In a test: the starts this run made of one job, in order, each input decoded through the
+    /// job's input type. [`Run::started_jobs`] keeps the order across jobs.
+    ///
+    /// # Panics
+    ///
+    /// When a recorded input does not decode, which a start through `run.start` cannot record.
+    pub fn started<J: Job>(&self, job: J) -> Vec<StartedRun<J::Input>> {
+        let _ = job;
+        self.link
+            .recorded_starts()
+            .into_iter()
+            .filter(|(name, _)| name == J::NAME)
+            .map(|(_, request)| StartedRun {
+                input: decode(request.input)
+                    .unwrap_or_else(|error| panic!("a start of {} did not decode: {error}", J::NAME)),
+                priority: request.priority,
+                not_before: request.not_before,
+                dry_run: request.dry_run,
+                without_children: request.without_children,
+                even_if_queued: request.even_if_queued,
+                ignore_conditions: request.ignore_conditions,
+                timeout_seconds: request.timeout_seconds,
+                for_date: request.for_date,
+            })
+            .collect()
+    }
+
     /// In a test: the progress lines and checkpoints this run reported, in order.
     pub fn reported(&self) -> Vec<String> {
         self.link.recorded_reports()
     }
+}
+
+/// In a test: one start a run made, as [`Run::started`] reads it: the job's input and every start
+/// option, as the control API's [`StartRequest`](downbeat_api::types::StartRequest) names them.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+#[allow(clippy::struct_excessive_bools)] // The start options, as the control API's start request has them.
+pub struct StartedRun<I> {
+    pub input: I,
+    pub priority: Option<i16>,
+    pub not_before: Option<DateTime<Utc>>,
+    pub dry_run: bool,
+    pub without_children: bool,
+    pub even_if_queued: bool,
+    pub ignore_conditions: bool,
+    /// A timeout for this run only, in seconds; 0 for none.
+    pub timeout_seconds: Option<u64>,
+    pub for_date: Option<NaiveDate>,
 }
 
 /// A pending `run.start(…)`. Await it, optionally after setting the start's options, such as

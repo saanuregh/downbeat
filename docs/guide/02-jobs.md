@@ -324,7 +324,10 @@ async fn skips_when_nothing_is_published() {
   without it panics.
 - `run.started_jobs()` lists what the function started with `run.start`, as the job's name and
   a `StartRequest` holding the input and every [start option](07-api-and-client.md#start-options)
-  the function set, such as `not_before`.
+  the function set, such as `not_before`. `run.started(job)` lists the starts of one job, typed:
+  each `StartedRun` has the `input`, decoded through the job's input type, and each start option
+  as a field, such as `priority` or `for_date`. Use `started_jobs()` to check the order across
+  jobs.
   `run.reported()` lists its progress lines and checkpoints, in order.
 - `Failure::for_test(job, FailedBecause::Timeout, reason)` is what an `.after_any(…)` child
   receives in `Ended::Failed`, and `RunView::for_test(job, RunStatus::Failed)` is what an `on_event`
@@ -346,6 +349,8 @@ instant, with no database and no waiting: the test chooses the clock.
 | Method | Answers |
 | --- | --- |
 | `Schedules::of(definition(), Some("production"))` | Builds the definition as a role in that environment would, or returns `check`'s problems. |
+| `.names()` | The schedules this environment has, sorted. |
+| `.day(date).await` | Every occurrence of every schedule on a local date, sorted by instant and then schedule name. Each `Firing` has the `schedule`, `job`, `occurrence`, `input` and `for_date`, as the methods below give them, and `interval`, true for an `every(…)` schedule, so a test can summarise frequent ones. |
 | `.on(schedule, date).await` | The occurrences on a local date, after the day rule. Dated overrides live in the database and are not applied. |
 | `.next_after(schedule, instant).await` | The first occurrence after an instant. |
 | `.between(schedule, after, until).await` | What a scheduler that was down in between would find missed. |
@@ -353,5 +358,10 @@ instant, with no database and no waiting: the test chooses the clock.
 | `.date_for(schedule, &occurrence).await` | The date a run for that occurrence is for: `None` for an undated job, the occurrence's date, or with `.for_previous_date()` the job's latest valid date before it. |
 
 The [market example's tests](../../examples/market/tests/market.rs) use it: fetches every half
-hour of a trading day, none at the weekend, the next fetch after a Friday evening, and two missed
-during an hour's outage.
+hour of a trading day, a trading day and a Saturday at a glance, the next fetch after a Friday
+evening, and two missed during an hour's outage.
+
+The methods that name a schedule fail with `ScheduleLookup`: `Unknown` for a name no schedule has,
+`NotInEnvironment` for a schedule limited to other environments, and `Failed` when its day rule,
+input function or dates fail. A typo in a test therefore fails instead of looking like a schedule
+that is off in this environment.

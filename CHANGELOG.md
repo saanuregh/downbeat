@@ -112,7 +112,11 @@ major version ([decision 72](docs/decisions.md#72-the-public-api-can-grow-after-
 - `.test(…)` on every job handle, and `Run::for_test()` with `.due(…)`, `.on_attempt(…)` and
   `.cancelled_already()`.
 - `downbeat::testing::Schedules`: a definition's schedules on any date or instant, with no database;
-  `date_for` says which date an occurrence's run is for.
+  `date_for` says which date an occurrence's run is for; `day(date)` lists every schedule's
+  firings on a date and `names()` the environment's schedules; a lookup fails with
+  `ScheduleLookup`, which tells an unknown name from a schedule limited to another environment.
+- `run.started(job)` in a job test: that job's starts, each a `StartedRun` with the decoded input
+  and the start options.
 - Each job's input published as a JSON Schema.
 - An input field that is an enum of unit variants, including one from another crate, lists its
   values on its shape and in the schema, read from its serde code
