@@ -16,7 +16,8 @@ statements are counted.
 Measured on 2026-12-01 in one setup, on one laptop (16 cores, 61 GB, NVMe disk), with Postgres on
 the same machine over TCP; the API rows come from a second run that afternoon, after the calls
 were spaced under the rate limit, and the sweep and watch rows from two later runs, after the
-changes they measure. A production database adds a network round trip to every statement
+changes they measure. The sweep row was measured again on 2026-12-02, after used tokens moved to
+the hourly prune and the queued-cancel duty went (decisions 114 and 117). A production database adds a network round trip to every statement
 (multiply it by the statements column) and is usually on slower storage than a laptop's NVMe, so
 writes cost more there; the shape of the results is what carries over.
 
@@ -38,7 +39,7 @@ calls are spaced 60 ms apart to stay under the API's rate limit, outside the tim
 | 2,000 queued no-op runs on one worker with 8 slots, a child each | 5.85 s, 342 runs a second | | 1 | |
 | One run alone, from the request to its end, on its own child | 227 ms | 206 / 417 / 417 ms | 20 | |
 | One pruning pass over 60,000 chains past their retention | 31.0 s | | 1 | |
-| A reaper sweep, 300,000 runs queued two hours ago and 64 running | 1.94 ms | 1.80 / 2.88 / 7.67 ms | 50 | 8 |
+| A reaper sweep, 300,000 runs queued two hours ago and 64 running | 1.27 ms | 1.14 / 1.80 / 3.04 ms | 50 | 6 |
 | A watch pass, the same runs | 1.79 ms | 1.63 / 2.33 / 5.82 ms | 50 | 3 |
 | `GET /runs`, a page of 100 queued runs | 2.88 ms | 2.74 / 4.23 / 5.39 ms | 200 | 5 |
 | `GET /runs`, the 100 newest finished runs | 2.23 ms | 2.06 / 3.40 / 6.86 ms | 200 | 3 |
