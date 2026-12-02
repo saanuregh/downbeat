@@ -144,7 +144,7 @@ product does not use must be removed from that product's build, or named in a pi
 committed and CI fails when it is stale. `mise run demo` runs it with the console on this machine
 against a throwaway Postgres.
 
-## 27. A console token carries exactly the scope a request needs (superseded by 115)
+## 27. A console token carries exactly the scope a request needs
 
 Superseded by [decision 115](#115-the-console-signs-once-pre-release-shims-go-supersedes-27-and-part-of-77); the earlier text is in the git history.
 
@@ -1459,20 +1459,14 @@ never read, and finished backfills were never removed.
 - Rejected: dropping `chain.backfill_id` instead, which loses which backfill made a chain; keeping
   the scheduler's row for `health`, which already counts only workers.
 
-## 115. The console signs once; pre-release shims go (supersedes 27 and part of 77)
+## 115. Pre-release shims go (supersedes part of 77)
 
-The console signed a change with `operate` and, when the scheduler refused it, again with
-`administer`, so every administrator's action cost two signed requests and two `used_token` rows.
-Decision 27 chose the narrowest scope so a token was limited to the pipelines of the grants that
-reached it; decision 87 removed those limits, so the narrow scope no longer protects anything.
-Some answers and parameters were also kept only for clients of a version that was never released.
+Some answers and parameters were kept only for clients of a version that was never released.
 
-- **A change is signed once, with the person's highest scope** on that scheduler (a read with
-  `read`). The token is bound to one method, path and body and used once, so a wider scope than
-  the action needs grants nothing more.
-- **Pre-release shims go**: `GET /v1/audit` takes only `cursor`, not `before`; `Done` from
-  `POST /v1/overrides` carries `ids` only, not `id` as the last of them; the Rust client's
-  fallback for a scheduler that answers `id` only is gone. 0.1 is unreleased, so no released client
-  reads them.
-- Rejected: keeping the narrow scope, which costs a refused request per administrator action for
-  no protection.
+- `GET /v1/audit` takes only `cursor`, not `before`; `Done` from `POST /v1/overrides` carries
+  `ids` only, not `id` as the last of them; the Rust client's fallback for a scheduler that answers
+  `id` only is gone. 0.1 is unreleased, so no released client reads them.
+- The console still signs a change with `operate` first and with `administer` only after a 403
+  (decision 27). Signing once with the person's highest scope was tried and rejected: a scheduler
+  may cap the console's caller below `administer` (`max_scope`), which the console cannot see, and
+  then every change an administrator made, even one needing only `operate`, would be refused.

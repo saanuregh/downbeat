@@ -396,7 +396,7 @@ instant, with no database and no waiting: the test chooses the clock.
 | `Schedules::of(definition(), Some("production"))` | Builds the definition as a role in that environment would, or returns `check`'s problems. |
 | `.names()` | The schedules this environment has, sorted. |
 | `.day(date).await` | Every occurrence of every schedule on a local date, sorted by instant and then schedule name. Each `Firing` has the `schedule`, `job`, `occurrence`, `input` and `for_date`, as the methods below give them, and `interval`, true for an `every(…)` schedule, so a test can summarise frequent ones. |
-| `.on(schedule, date).await` | The occurrences on a local date, after the day rule. Dated overrides live in the database and are not applied. |
+| `.on(schedule, date).await` | The occurrences on a local date, after the job's dates and the day rule. Dated overrides live in the database and are not applied. |
 | `.next_after(schedule, instant).await` | The first occurrence after an instant. |
 | `.between(schedule, after, until).await` | What a scheduler that was down in between would find missed. |
 | `.input_for(schedule, &occurrence)` | The input a run for that occurrence receives, as JSON. |

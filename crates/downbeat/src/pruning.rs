@@ -17,6 +17,11 @@ const BATCH: i64 = 500;
 const PASS_BUDGET: Duration = Duration::from_secs(300);
 
 pub(crate) async fn prune(pool: &PgPool, registry: &Registry) -> sqlx::Result<()> {
+    // First, so a history prune that keeps failing never leaves used tokens to pile up.
+    sqlx::query("DELETE FROM downbeat.used_token WHERE expires_at < now()").execute(pool).await?;
+    sqlx::query("DELETE FROM downbeat.backfill WHERE state <> 'running' AND created_at < now() - interval '30 days'")
+        .execute(pool)
+        .await?;
     let started = std::time::Instant::now();
     for (name, job) in &registry.jobs {
         let policy = &job.spec.policy;
@@ -37,10 +42,6 @@ pub(crate) async fn prune(pool: &PgPool, registry: &Registry) -> sqlx::Result<()
         .await?;
     sqlx::query("DELETE FROM downbeat.pause WHERE until < now()").execute(pool).await?;
     sqlx::query("DELETE FROM downbeat.worker WHERE last_seen_at < now() - interval '1 day'").execute(pool).await?;
-    sqlx::query("DELETE FROM downbeat.used_token WHERE expires_at < now()").execute(pool).await?;
-    sqlx::query("DELETE FROM downbeat.backfill WHERE state <> 'running' AND created_at < now() - interval '30 days'")
-        .execute(pool)
-        .await?;
     Ok(())
 }
 

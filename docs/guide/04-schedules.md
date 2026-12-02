@@ -123,8 +123,9 @@ For a day nobody put in the calendar, a person with the `administer` scope adds 
 through the API or the console. It names one or more schedules, a local date in each schedule's
 zone, the change `off` and a note. That date has no occurrences of those schedules.
 
-For a given schedule and date, the first that exists wins: **a dated override, then the day
-rule, then the normal times**.
+For a given schedule and date, the first that exists wins: **a dated override, then the job's
+`.dates` rule turning the date off (for a dated job, unless the schedule is for the date before),
+then the schedule's day rule, then the normal times**.
 
 - An override only turns a date off. To run a job at another time, start it by hand or from a
   program with `not_before`.

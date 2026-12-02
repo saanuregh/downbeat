@@ -14,7 +14,7 @@ use axum::response::{IntoResponse, Response};
 use downbeat_api::{Claims, IDEMPOTENCY_HEADER, RequestBinding, Scope, sign};
 
 use crate::State;
-use crate::access::{highest, holds};
+use crate::access::holds;
 use crate::config::Scheduler;
 use crate::error::Failure;
 use crate::session::Session;
@@ -36,29 +36,31 @@ pub(crate) async fn forward(
     let target =
         target_path(&uri, &name).ok_or_else(|| Failure::not_found("only the scheduler's /v1 API is forwarded"))?;
 
-    // A read is signed with `read`; a change with the person's highest scope. The token is bound to
-    // this one request and used once, so a wider scope than the action needs grants nothing more.
-    let scope = if method == Method::GET {
-        holds(&state.config, &session.person, &name, Scope::Read).then_some(Scope::Read)
-    } else {
-        highest(&state.config, &session.person, &name).filter(|scope| *scope >= Scope::Operate)
-    };
-    let response = match scope {
-        Some(scope) => Some(
-            send(
-                &state,
-                scheduler,
-                &session.person.email,
-                scope,
-                method.clone(),
-                &target,
-                &body,
-                headers.get(IDEMPOTENCY_HEADER),
-            )
-            .await?,
-        ),
-        None => None,
-    };
+    // A read is signed with `read`; a change first with `operate`, then, if the scheduler says the
+    // action needs more, with `administer`.
+    let scopes: &[Scope] = if method == Method::GET { &[Scope::Read] } else { &[Scope::Operate, Scope::Administer] };
+    let mut response = None;
+    for scope in scopes {
+        if !holds(&state.config, &session.person, &name, *scope) {
+            continue;
+        }
+        let answer = send(
+            &state,
+            scheduler,
+            &session.person.email,
+            *scope,
+            method.clone(),
+            &target,
+            &body,
+            headers.get(IDEMPOTENCY_HEADER),
+        )
+        .await?;
+        let refused = answer.status() == StatusCode::FORBIDDEN;
+        response = Some(answer);
+        if !refused {
+            break;
+        }
+    }
     let refused = response.as_ref().is_none_or(|answer| answer.status() == StatusCode::FORBIDDEN);
     if refused {
         tracing::warn!(
