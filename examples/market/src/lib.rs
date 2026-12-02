@@ -1,8 +1,8 @@
 //! An example product: a small market-data system.
 //!
 //! Every half hour during market hours it fetches the day's prices; whenever they changed it builds
-//! candles; after the close it writes a report, once the candles for that day are in. A command job
-//! stands in for code not yet ported to Rust. Run it with `mise run demo` and open the console.
+//! candles; after the close it writes a report, once that day's prices are in. A command job stands
+//! in for code not yet ported to Rust. Run it with `mise run demo` and open the console.
 //! `tests/market.rs` shows how a product tests its jobs and schedules. This file holds everything
 //! that uses downbeat; `exchange.rs` holds the product code it schedules.
 
