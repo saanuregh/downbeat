@@ -100,8 +100,9 @@ Building the multi-thread runtime when the run arrives adds no measurable time.
 
 ## What the numbers say
 
-- **The database is not the limit for running runs.** A no-op run costs 9 statements and about
-  0.7 ms of statement time. One durable Postgres on a laptop claims and ends about 6,000 runs a
+- **The database is not the limit for running runs.** A no-op run costs 8 statements and about
+  0.7 ms of statement time (9 statements before a run's ending became one statement; re-measured
+  on 2026-12-02 with `workers_running_short_runs`, the statement time unchanged). One durable Postgres on a laptop claims and ends about 6,000 runs a
   second (12,700 without `fsync`) while sharing its cores with the clients. Workers running real
   children ran out of CPU at 4–8 workers on this machine while Postgres used 2–3 cores, so worker
   machines, not the database, bound short runs.
@@ -126,7 +127,7 @@ Building the multi-thread runtime when the run arrives adds no measurable time.
 
 - **Several machines over a network.** Workers, children and Postgres shared one laptop, so short
   runs hit its CPU at 4–8 workers. Separate worker machines move that limit. At 1 ms per round
-  trip, a run's 9 statements would add about 9 ms each; the database's capacity is unchanged.
+  trip, a run's 8 statements would add about 8 ms each; the database's capacity is unchanged.
 - **Several schedulers at once.** They share due schedules through row locks that skip each
   other's rows; the schedule ladder used one scheduler.
 - **Several queues.** Every ladder used one queue.
