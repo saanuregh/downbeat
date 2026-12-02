@@ -26,7 +26,7 @@ use crate::registry::{RegisteredJob, Registry};
 use crate::starting::{self, StartJob, StartOptions};
 use crate::store::audit;
 use crate::store::ending::{self, Ending, Status};
-use crate::store::runs::{self, FunctionStart, Held, Requeue, RunRow};
+use crate::store::runs::{self, Counts, FunctionStart, Held, Requeue, RunRow};
 use child::{ChildHandle, Spare};
 use decide::{Verdict, decide, unreachable};
 use lease::Lease;
@@ -67,8 +67,7 @@ impl Decision {
             delay: Duration::from_secs(10),
             because: "no_free_worker",
             reason: format!("Re-queued: {reason}."),
-            failed: false,
-            interrupted: false,
+            counts: Counts::Neither,
             call: None,
         })
     }
@@ -188,7 +187,7 @@ async fn execute(context: &WorkerContext, spare: &mut Spare, mut run: RunRow) {
         },
         None => Decision::child_failed("this worker's build does not have the job"),
     };
-    lease.release();
+    drop(lease);
     record(context, &run, decision).await;
 }
 
@@ -303,8 +302,7 @@ async fn waiting_turn(context: &WorkerContext, run: &RunRow, job: &RegisteredJob
         delay: Duration::ZERO,
         because: "waiting_turn",
         reason: reasons::waiting_turn(holder, job.spec.policy.turn),
-        failed: false,
-        interrupted: false,
+        counts: Counts::Neither,
         call: None,
     })
 }
@@ -354,7 +352,7 @@ async fn record(context: &WorkerContext, run: &RunRow, mut decision: Decision) {
         }
     }
     if requeued
-        && let Decision::Requeue(Requeue { interrupted: true, .. }) = decision
+        && let Decision::Requeue(Requeue { counts: Counts::Interruption, .. }) = decision
         && run.interruptions + 1 >= 3
         && let Ok(mut connection) = context.pool.acquire().await
     {

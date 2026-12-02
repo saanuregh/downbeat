@@ -65,7 +65,6 @@ struct HandedOver {
     socket: std::os::unix::net::UnixStream,
     /// The `Go` that ended the wait.
     first: ToChild,
-    cancelled: CancellationToken,
 }
 
 /// Builds the definition, says it is ready, and waits for the run. `None` when the worker closes
@@ -93,24 +92,21 @@ async fn wait_for_run(definition: fn() -> Definition, descriptor: &str) -> Resul
     let mut stream = UnixStream::from_std(socket).map_err(socket_error)?;
     protocol::write(&mut stream, &FromChild::Ready).await.map_err(|_| ProcessError::WorkerGone)?;
 
-    let cancelled = CancellationToken::new();
-    loop {
-        match protocol::read::<_, ToChild>(&mut stream).await.map_err(socket_error)? {
-            None => return Ok(None),
-            Some(ToChild::Cancel) => cancelled.cancel(),
-            // No function is running, so nothing waits for an answer.
-            Some(ToChild::Answer { .. }) => {}
-            Some(first @ ToChild::Go { .. }) => {
-                // Messages are read whole, so nothing of the next one is held back here.
-                let socket = stream.into_std().map_err(socket_error)?;
-                return Ok(Some(HandedOver { registry, socket, first, cancelled }));
-            }
+    match protocol::read::<_, ToChild>(&mut stream).await.map_err(socket_error)? {
+        None => Ok(None),
+        Some(first @ ToChild::Go { .. }) => {
+            // Messages are read whole, so nothing of the next one is held back here.
+            let socket = stream.into_std().map_err(socket_error)?;
+            Ok(Some(HandedOver { registry, socket, first }))
         }
+        // The worker sends `Go` first; anything else is a broken protocol.
+        Some(other) => Err(socket_error(std::io::Error::other(format!("expected Go first, got {other:?}")))),
     }
 }
 
 async fn serve(handed_over: HandedOver) -> Result<(), ProcessError> {
-    let HandedOver { registry, socket, first, cancelled } = handed_over;
+    let HandedOver { registry, socket, first } = handed_over;
+    let cancelled = CancellationToken::new();
     let socket_error = |source| ProcessError::io("the socket to the worker", source);
     let (mut reader, writer) = UnixStream::from_std(socket).map_err(socket_error)?.into_split();
 
@@ -189,7 +185,6 @@ fn go(
     let outgoing = outgoing.clone();
     let span = tracing::info_span!("run", run_id = %run_id, job = %info.job);
     tokio::spawn(async move {
-        let _ = outgoing.send(FromChild::Started);
         let ending = match tokio::spawn(future.instrument(span)).await {
             Ok(result) => ending_of(result),
             Err(join) => ChildEnding::Panic(cap_text(panic_message(join))),

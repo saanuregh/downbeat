@@ -28,10 +28,8 @@ pub struct ProgramSpec {
     pub pass_env: Vec<String>,
     pub dir: Option<PathBuf>,
     /// Positions in `args` of the arguments that came from values, through `.arg(…)`.
-    #[serde(default)]
     pub from_values: Vec<usize>,
     /// Whether an argument that came from a value may begin with `-`.
-    #[serde(default)]
     pub options_allowed: bool,
 }
 

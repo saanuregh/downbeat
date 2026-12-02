@@ -15,7 +15,7 @@ use crate::reasons;
 use crate::registry::RegisteredJob;
 use crate::store::audit;
 use crate::store::ending::{Ending, Status};
-use crate::store::runs::{self, Call, Requeue, RunRow};
+use crate::store::runs::{self, Call, Counts, Requeue, RunRow};
 
 /// Turns how a call ended into what to record.
 pub(super) fn decide(
@@ -43,8 +43,7 @@ pub(super) fn decide(
                 delay: policy.recheck_every,
                 because: "not_ready",
                 reason: reasons::not_ready(&reason, next, context.registry.zone),
-                failed: false,
-                interrupted: false,
+                counts: Counts::Neither,
                 call: Some(verdict.call("not ready")),
             })
         }
@@ -102,8 +101,7 @@ pub(super) fn decide(
             delay: Duration::ZERO,
             because: "no_free_worker",
             reason: reasons::interrupted(verdict.ran_for(), run.checkpoint.is_some()),
-            failed: false,
-            interrupted: true,
+            counts: Counts::Interruption,
             call: Some(verdict.call("interrupted")),
         }),
     }
@@ -168,8 +166,7 @@ impl<'a> Verdict<'a> {
             delay,
             because: "backing_off",
             reason: reasons::another_attempt(self.attempt, policy.attempts, &detail, next, self.context.registry.zone),
-            failed: true,
-            interrupted: false,
+            counts: Counts::Failure,
             call: Some(self.call(because)),
         })
     }

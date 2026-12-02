@@ -42,8 +42,6 @@ pub(crate) enum ToChild {
 pub(crate) enum FromChild {
     /// The child has built the definition and is ready for its run.
     Ready,
-    /// The function has been called.
-    Started,
     Progress {
         text: String,
     },

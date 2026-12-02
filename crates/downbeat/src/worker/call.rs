@@ -214,7 +214,8 @@ async fn answer(context: &WorkerContext, child: &mut ChildHandle, run: &RunRow, 
             };
             let _ = child.send(&ToChild::Answer { request, result }).await;
         }
-        _ => {}
+        // `Ready` comes before the run and `Ended` is handled by the caller.
+        FromChild::Ready | FromChild::Ended { .. } => {}
     }
 }
 

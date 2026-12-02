@@ -69,10 +69,6 @@ impl Lease {
     pub(crate) fn stopped(&self) -> Option<StopReason> {
         self.stop.borrow().clone()
     }
-
-    pub(crate) fn release(self) {
-        self.task.abort();
-    }
 }
 
 impl Drop for Lease {

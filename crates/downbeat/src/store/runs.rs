@@ -398,11 +398,19 @@ pub(crate) struct Requeue {
     pub(crate) delay: Duration,
     pub(crate) because: &'static str,
     pub(crate) reason: String,
-    /// A failed call: counts toward the job's attempts.
-    pub(crate) failed: bool,
-    /// Released on shutdown.
-    pub(crate) interrupted: bool,
+    pub(crate) counts: Counts,
     pub(crate) call: Option<Call>,
+}
+
+/// Which of a run's counters a requeue adds one to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Counts {
+    /// A failed call: counts toward the job's attempts.
+    Failure,
+    /// Released on shutdown.
+    Interruption,
+    /// Neither, such as a run put back before its function started.
+    Neither,
 }
 
 /// What sending a run back to the queue did.
@@ -433,8 +441,8 @@ pub(crate) async fn requeue(pool: &PgPool, held: Held<'_>, requeue: &Requeue) ->
     .bind(interval(requeue.delay))
     .bind(requeue.because)
     .bind(&requeue.reason)
-    .bind(requeue.failed)
-    .bind(requeue.interrupted)
+    .bind(requeue.counts == Counts::Failure)
+    .bind(requeue.counts == Counts::Interruption)
     .bind(call)
     .execute(pool)
     .await?;

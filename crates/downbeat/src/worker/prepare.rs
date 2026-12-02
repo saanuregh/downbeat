@@ -18,7 +18,7 @@ use crate::registry::RegisteredJob;
 use crate::starting::turn_key;
 use crate::store::ending::{Ending, HistoryRow, Status};
 use crate::store::history;
-use crate::store::runs::{self, Held, Requeue, RunRow};
+use crate::store::runs::{self, Counts, Held, Requeue, RunRow};
 
 /// Prepares the run. `Ok` carries the input to call the function with; `Err` what to do instead.
 #[allow(clippy::result_large_err)] // Once per run; boxing the decision would only add noise.
@@ -70,8 +70,7 @@ pub(crate) async fn prepare(
             delay: std::time::Duration::ZERO,
             because: "no_free_worker",
             reason: "Re-queued: the worker shut down while the run was being prepared.".to_owned(),
-            failed: false,
-            interrupted: false,
+            counts: Counts::Neither,
             call: None,
         })),
     };
@@ -177,8 +176,7 @@ async fn check_conditions(
                     "Waiting: {unmet}; checking again every {}.",
                     crate::units::format_duration(job.spec.policy.recheck_every)
                 ),
-                failed: false,
-                interrupted: false,
+                counts: Counts::Neither,
                 call: None,
             }),
         });
