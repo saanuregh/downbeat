@@ -541,6 +541,10 @@ Modules: `scheduler/callbacks.rs`, `events.rs`, `store/audit.rs`.
    Ten seconds keeps a batch of 20 inside the five minutes its rows are pushed ahead.
 9. A finished run is delivered as `Event::Finished(RunView)`, the list view `GET /v1/runs`
    returns, without `detail`.
+10. `Event::needs_attention` must be true for a finished run that failed and is not a dry run,
+    and for `JobOverdue`, `OccurrencesDropped`, `ScheduleFailed`, `WorkerLost` and
+    `DatabaseUnreachable`; false for every other event. `Event::summary` must be one plain
+    sentence naming the job, schedule or worker; for a finished run it ends with the run's reason.
 
 ## 13. Pruning and retention
 
@@ -698,7 +702,8 @@ console keeps no state of its own ([decision 88](decisions.md#88-the-console-kee
 
 ## 16. Watching and health
 
-Modules: `scheduler/watch.rs`, `store/history.rs`, `api/read/mod.rs`, `cli.rs` (`health`).
+Modules: `scheduler/watch.rs`, `store/history.rs`, `api/read/mod.rs`, `api/read/calendar.rs`
+(`failing`), `cli.rs` (`health`).
 
 1. Every process with the scheduler role must check, every 30 seconds, for slow runs and overdue
    jobs, by the database's clock.
@@ -722,4 +727,11 @@ Modules: `scheduler/watch.rs`, `store/history.rs`, `api/read/mod.rs`, `cli.rs` (
 7. `<binary> health` must exit with success when a worker process on this host has refreshed its
    `worker` row within two heartbeats, and with failure otherwise. The host is the worker id's
    host part, compared whole; scheduler rows do not count.
+8. A job whose latest `JobOverdue` or `JobRecovered` event is a `JobOverdue`, and that has
+   succeeded since it, must raise `JobRecovered`, with when `JobOverdue` was raised, once
+   however many schedulers watch, paused or not.
+9. `ScheduleView.failing` must be set while a schedule has `ScheduleFailed` events after its
+   watermark, which only a fire that succeeds (rule 8.9) or a registration (rules 8.14 and 8.15)
+   moves: `since` is the first of those events, `error` the latest one's error. It is read in the
+   same statement as the schedules' state.
 

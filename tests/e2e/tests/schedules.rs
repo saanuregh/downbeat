@@ -9,7 +9,7 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use downbeat_client::PauseTarget;
 use downbeat_client::types::{PauseRequest, RunStatus};
-use support::{App, Database, eventually};
+use support::{App, Database, SOON, eventually};
 use uuid::Uuid;
 
 #[tokio::test]
@@ -110,4 +110,50 @@ async fn the_calendar_shows_each_occurrences_finished_run_and_whether_its_schedu
         elsewhere.filter_map(|entry| entry.run.as_ref()).all(|run| !ids.contains(&run.run_id)),
         "another schedule's occurrences do not show ticker's runs"
     );
+}
+
+/// 16.9: the schedules list says which schedules cannot fire, with the latest error and since when, from
+/// the failures recorded after the schedule last fired; a fire that succeeds clears it.
+#[tokio::test]
+async fn the_schedules_list_shows_a_schedule_that_cannot_fire_until_it_fires_again() {
+    let database = Database::fresh().await;
+    let (_app, client, _) = support::with_api_in(&database, "rules").await;
+    eventually(
+        &database.pool,
+        "SELECT EXISTS (SELECT 1 FROM downbeat.schedule_state WHERE schedule = 'day_rule_fails')",
+        SOON,
+    )
+    .await;
+    sqlx::query(
+        "UPDATE downbeat.schedule_state SET next_due_at = now(), watermark = now() - interval '1 hour'
+          WHERE schedule = 'day_rule_fails'",
+    )
+    .execute(&database.pool)
+    .await
+    .unwrap();
+    let failed = "SELECT EXISTS (SELECT 1 FROM downbeat.audit WHERE detail->>'event' = 'schedule_failed'
+                                  AND schedule = 'day_rule_fails')";
+    eventually(&database.pool, failed, SOON).await;
+    let first_failure: DateTime<Utc> = sqlx::query_scalar(
+        "SELECT min(at) FROM downbeat.audit WHERE detail->>'event' = 'schedule_failed' AND schedule = 'day_rule_fails'",
+    )
+    .fetch_one(&database.pool)
+    .await
+    .unwrap();
+
+    let schedules = client.schedules().await.unwrap();
+    let view = |name: &str| schedules.iter().find(|schedule| schedule.name == name).unwrap().clone();
+    let failing = view("day_rule_fails").failing.expect("it cannot fire");
+    assert_eq!(failing.since, first_failure);
+    assert!(failing.error.contains("did not load"), "{failing:?}");
+    assert_eq!(view("crowd_00").failing, None);
+
+    // What a fire that succeeds does to the schedule's state.
+    sqlx::query("UPDATE downbeat.schedule_state SET watermark = now() WHERE schedule = 'day_rule_fails'")
+        .execute(&database.pool)
+        .await
+        .unwrap();
+    let schedules = client.schedules().await.unwrap();
+    let after = schedules.iter().find(|schedule| schedule.name == "day_rule_fails").unwrap();
+    assert_eq!(after.failing, None);
 }

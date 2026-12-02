@@ -1312,3 +1312,34 @@ day off. The prototypes of Axon's and platform's jobs showed all of it.
   their parent's facts); a general `.for_date(fn)` (only the previous-date mapping has a caller);
   batching dates into one run (it loses per-date status and stop-at-failure).
 
+## 108. Events say when they need attention, and failing schedules show
+
+A design review found that products paged on `Finished` alone and dropped the other events, that
+the guide's "What to alert on" table was prose a product had to copy into a match, that an overdue
+job had no "recovered" event to resolve its alert, and that a schedule failing every minute showed
+only in the Audit list.
+
+- **`Event::needs_attention()` is the alert rule, in one place.** True for a failed run that is
+  not a dry run, `JobOverdue`, `OccurrencesDropped`, `ScheduleFailed`, `WorkerLost` and
+  `DatabaseUnreachable`: each means work did not or will not happen. False for `RunSlow` and
+  `RunInterrupted` (warnings; a real failure follows as `Finished`), `RequestRefused` (a caller's
+  problem, often noisy) and `JobRecovered`. The guide's table marks the same rows and says the
+  method is its source. `Event::summary()` is one sentence for the page; a finished run's ends with
+  its `reason`, so the two never disagree.
+- **`JobRecovered { job, overdue_since }`** is raised by the watch when a job's latest lapse
+  event is `JobOverdue` and the job has succeeded since; `overdue_since` is when `JobOverdue` was
+  raised. The audit rows already carry the lapse, so no column is added. It takes the same
+  per-job lock as `JobOverdue`, so it is raised once, and is raised while paused, because it only
+  resolves.
+- **A schedule is failing while it has `ScheduleFailed` events after its watermark.** Only a fire
+  that succeeds, or a registration that restarts the schedule, moves the watermark, so no new
+  column or state is needed. `since` is the first such event and `error` the latest. The view
+  reads both in the schedules list's existing statement, so the list costs no extra round trip.
+- **One partial index, `audit_lapses (job_name, schedule, at)`,** over the few `job_overdue`,
+  `job_recovered` and `schedule_failed` events serves the schedules list (two one-entry reads per
+  schedule), the watch's recovery check (one per watched job every 30 seconds) and the existing
+  overdue check. Without it each read scanned the whole audit; the index is written only when one
+  of those rare events is recorded.
+- **Accepted:** a registration after ten minutes without a scheduler, or a change of the
+  schedule's times, clears `failing` until the next failure a minute later.
+- Rejected: a `failing_since` column on `schedule_state`, a copy of what the audit rows say.

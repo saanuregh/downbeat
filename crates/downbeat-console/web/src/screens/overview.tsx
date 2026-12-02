@@ -35,6 +35,9 @@ export function OverviewScreen() {
   const failing = (jobs.data ?? []).filter(
     (job) => job.last_run?.status === "failed",
   );
+  const cannotFire = (schedules.data ?? []).filter(
+    (schedule) => schedule.failing,
+  );
   const overdue = (jobs.data ?? []).filter((job) => job.overdue);
   const slow = (running.data?.items ?? []).filter((run) => run.slow);
   const queuedBecause = new Map<string, number>();
@@ -131,6 +134,33 @@ export function OverviewScreen() {
                           Open run
                         </Link>
                       )}
+                    </p>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </Section>
+          <Section title="Schedules that cannot fire">
+            {cannotFire.length === 0 ? (
+              <Empty>Every schedule fires.</Empty>
+            ) : (
+              <ul className="cards">
+                {cannotFire.map((schedule) => (
+                  <li key={schedule.name} className="card">
+                    <p className="reason">{schedule.failing?.error}</p>
+                    <p className="card-meta">
+                      <StatusBadge status="failed" />
+                      <span>
+                        Schedule {schedule.name} of{" "}
+                        <Link
+                          to={href(`/jobs/${encodeURIComponent(schedule.job)}`)}
+                        >
+                          {schedule.job}
+                        </Link>
+                      </span>
+                      <span>
+                        Failing since <Time at={schedule.failing?.since} />
+                      </span>
                     </p>
                   </li>
                 ))}

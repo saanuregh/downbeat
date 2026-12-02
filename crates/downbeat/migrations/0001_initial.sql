@@ -240,3 +240,7 @@ CREATE TABLE downbeat.audit (
 
 CREATE INDEX audit_at ON downbeat.audit (at DESC);
 CREATE INDEX audit_notify ON downbeat.audit (notify_after) WHERE notify_after IS NOT NULL;
+-- The few events that open or close a lapse: the watch's overdue and recovered checks (schedule is
+-- null) and the schedules list's failing schedules read one entry each (decision 108).
+CREATE INDEX audit_lapses ON downbeat.audit (job_name, schedule, at)
+    WHERE action = 'event' AND detail->>'event' IN ('job_overdue', 'job_recovered', 'schedule_failed');

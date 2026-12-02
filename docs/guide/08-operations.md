@@ -170,12 +170,10 @@ product do that its own way:
 
 ```rust
 definition.on_event(|delivery: EventDelivery| async move {
-    match &delivery.event {
-        Event::Finished(run) if run.status == RunStatus::Failed && !run.dry_run => {
-            alerts::page(&run.job, &run.reason, run.run_id).await?;
-        }
-        event => metrics::record(event),
+    if delivery.event.needs_attention() {
+        alerts::page(&delivery.id, &delivery.event.summary()).await?;
     }
+    metrics::record(&delivery.event);
     Ok::<_, anyhow::Error>(())
 });
 
@@ -190,6 +188,9 @@ definition.redact(|stderr| stderr.replace(&secret_prefix(), "***"));
   status, reasons and starter are enums (`RunStatus`, `SkippedBecause`, `FailedBecause`,
   `StartedBy`), with an `Unknown` variant for a word a newer engine adds. A run marked as
   succeeded is delivered again, with the id `<run id>:marked`, so it can resolve an alert.
+- `event.needs_attention()` says whether to tell someone now ([What to alert on](#what-to-alert-on)),
+  and `event.summary()` is one plain sentence for the page: the job, schedule or worker and what
+  happened, ending with the run's reason for a finished run.
 - It is also called for each of these events:
 
   | Event | When |
@@ -198,6 +199,7 @@ definition.redact(|stderr| stderr.replace(&secret_prefix(), "***"));
   | `RunInterrupted` | A run has been interrupted by shutdowns three or more times. |
   | `RunSlow` | A running function has gone past 1.5 times the 90th percentile of the job's last 20 successful durations (once at least five exist). Once per run. |
   | `JobOverdue` | A job with `expect_success_every` has not succeeded for that long. Once per lapse, and not while the job, its queue or everything is paused. |
+  | `JobRecovered` | A job told `JobOverdue` has succeeded again, with when it was told overdue. Once per lapse; use it to resolve the overdue alert. |
   | `OccurrencesDropped` | A schedule's missed occurrences were dropped, with the count and the first and last. |
   | `ScheduleFailed` | Creating a schedule's run returned an error (for example a day rule's dependency could not be built, or the input does not fit the job). It is tried again a minute later; other schedules are not affected. |
   | `DatabaseUnreachable` | A worker could not renew a lease for a whole lease length and stopped its function. Sent once the database is back. |
@@ -228,16 +230,20 @@ volume: at 50,000 runs a day, about 0.4 s for 7 days and 1.6 s for 30
 
 ## What to alert on
 
-| Signal | Source | Suggested action |
-| --- | --- | --- |
-| A run failed | `on_event` `Finished` with `status == RunStatus::Failed` | Page for important jobs; read the reason. |
-| A job is overdue | `on_event` `JobOverdue` | Set `expect_success_every` on every job whose absence matters. This catches schedules that stopped, schedule pauses left on, and chains that skip. |
-| Occurrences dropped | `on_event` `OccurrencesDropped` | No scheduler was running; check scheduler deployments. |
-| A schedule cannot fire | `on_event` `ScheduleFailed` | A bug in the schedule's input or day rule. |
-| A worker was lost | `on_event` `WorkerLost` | Look for crashes or kills of worker machines. |
-| The database was unreachable | `on_event` `DatabaseUnreachable` | Look at the database and the network. |
-| A run is slow | `on_event` `RunSlow` | Warn; it may be about to time out. |
-| A run keeps being interrupted | `on_event` `RunInterrupted` | Add checkpoints, or deploy that worker less often. |
-| Bursts of refused requests | `on_event` `RequestRefused` | A misconfigured caller, a wrong clock, or someone probing. |
-| Runs waiting with `no_free_worker` for long | `GET /v1/queues` (`longest_wait_seconds`) | Add capacity. |
-| `job_not_registered` failures | `on_event` `Finished` | A job was removed while runs of it waited. |
+`Event::needs_attention()` is true for the rows marked **yes**; the rest are for a dashboard or a
+morning look.
+
+| Signal | Source | `needs_attention` | Suggested action |
+| --- | --- | --- | --- |
+| A run failed | `on_event` `Finished` with `status == RunStatus::Failed`, not a dry run | yes | Page for important jobs; read the reason. |
+| A job is overdue | `on_event` `JobOverdue` | yes | Set `expect_success_every` on every job whose absence matters. This catches schedules that stopped, schedule pauses left on, and chains that skip. `JobRecovered` resolves it. |
+| Occurrences dropped | `on_event` `OccurrencesDropped` | yes | No scheduler was running; check scheduler deployments. |
+| A schedule cannot fire | `on_event` `ScheduleFailed`; `ScheduleView.failing` and the console's Overview while it lasts | yes | A bug in the schedule's input or day rule. |
+| A worker was lost | `on_event` `WorkerLost` | yes | Look for crashes or kills of worker machines. |
+| The database was unreachable | `on_event` `DatabaseUnreachable` | yes | Look at the database and the network. |
+| A run is slow | `on_event` `RunSlow` | no | Warn; it may be about to time out. |
+| A run keeps being interrupted | `on_event` `RunInterrupted` | no | Add checkpoints, or deploy that worker less often. |
+| Bursts of refused requests | `on_event` `RequestRefused` | no | A misconfigured caller, a wrong clock, or someone probing. |
+| An overdue job succeeded again | `on_event` `JobRecovered` | no | Resolve the overdue alert. |
+| Runs waiting with `no_free_worker` for long | `GET /v1/queues` (`longest_wait_seconds`) | | Add capacity. |
+| `job_not_registered` failures | `on_event` `Finished` | yes | A job was removed while runs of it waited. |

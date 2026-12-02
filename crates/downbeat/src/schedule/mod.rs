@@ -105,7 +105,7 @@ impl CalendarRule {
         let name = rule_name(std::any::type_name::<R>());
         let call: CalendarCall = Arc::new(move |date, dependencies: Arc<Dependencies>| {
             Box::pin(async move {
-                let calendar = dependencies.get::<C>().await.map_err(|error| format!("{error:?}"))?;
+                let calendar = dependencies.get::<C>().await.map_err(|error| error.message().to_owned())?;
                 Ok(rule(date, &calendar))
             })
         });

@@ -87,7 +87,7 @@ pub fn definition() -> Definition {
 }
 
 pub mod alerts {
-    pub async fn page(_job: &str, _reason: &str, _run: uuid::Uuid) -> anyhow::Result<()> {
+    pub async fn page(_key: &str, _summary: &str) -> anyhow::Result<()> {
         Ok(())
     }
 }

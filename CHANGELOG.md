@@ -200,7 +200,10 @@ major version ([decision 72](docs/decisions.md#72-the-public-api-can-grow-after-
   because they would register every schedule, production-only ones included
   ([decision 94](docs/decisions.md#94-a-scheduler-or-worker-needs-an-environment)).
 - One `on_event` callback, delivered at least once from the database, for finished runs and
-  other events; `log_link` and `redact`.
+  other events; `log_link` and `redact`. `Event::needs_attention()` says which events to page on
+  and `Event::summary()` gives one sentence for the page; `Event::JobRecovered` says an overdue
+  job succeeded again
+  ([decision 108](docs/decisions.md#108-events-say-when-they-need-attention-and-failing-schedules-show)).
 - History pruning by chain, batch after batch within a budget, on a clock of its own beside the
   sweeps; a run a sweep cannot handle is logged and passed over, and each sweep walks its runs
   batch after batch in `run_id` order, so runs that keep failing never hide the rest.
@@ -235,7 +238,8 @@ major version ([decision 72](docs/decisions.md#72-the-public-api-can-grow-after-
   `ScheduleView.input_now`, the input Run now would take
   ([decision 103](docs/decisions.md#103-a-schedules-input-now-is-part-of-the-schedule)).
   `RunView.for_date`, `StartRequest.for_date`, and for a dated job `JobView.recent_dates`;
-  `BackfillRequest.input`.
+  `BackfillRequest.input`. `ScheduleView.failing`, since when and why a schedule cannot fire
+  ([decision 108](docs/decisions.md#108-events-say-when-they-need-attention-and-failing-schedules-show)).
 - Pauses are one resource: `PUT` and `DELETE /v1/pauses/{schedule|job|queue}/{name}` and
   `/v1/pauses/all`, and `GET /v1/pauses`, paged. A new chain from a run is a start of its job with
   the run's input and `even_if_queued`
@@ -294,6 +298,7 @@ major version ([decision 72](docs/decisions.md#72-the-public-api-can-grow-after-
 - Signed forwarding of the screens' requests to any number of schedulers.
 - Screens built with Bun and embedded in the binary.
 - A Report screen: each job's last 7, 14 or 30 days, and yesterday's failed runs.
+- The Overview lists schedules that cannot fire, with the latest error and since when.
 - `--local` mode, `keygen`, and `keygen --cookie-key` for the cookie key.
 - The scheduler picker and a notice on every screen say when a scheduler speaks an API version
   the console does not support.

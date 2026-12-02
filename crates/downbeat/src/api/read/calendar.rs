@@ -8,7 +8,8 @@ use axum::extract::{Extension, Query, State as Extract};
 use chrono::{DateTime, NaiveDate, Utc};
 use downbeat_api::Scope;
 use downbeat_api::types::{
-    CalendarDay, CalendarEntry, CalendarSource, DayOff, OverrideView, Page, RunStatus, RunSummary, ScheduleView,
+    CalendarDay, CalendarEntry, CalendarSource, DayOff, OverrideView, Page, RunStatus, RunSummary, ScheduleFailing,
+    ScheduleView,
 };
 use downbeat_api::with_defaults;
 use serde::Deserialize;
@@ -158,27 +159,49 @@ fn became(run: Option<&HistoryRow>, joined: Option<&(Uuid, DateTime<Utc>)>) -> O
     run.into_iter().chain(join).max_by_key(|summary| summary.at)
 }
 
-/// The database's now, then a schedule and its next due time, both null when no schedule has state.
-type NowAndNextDue = (DateTime<Utc>, Option<String>, Option<DateTime<Utc>>);
+/// The database's now, then a schedule, its next due time, and, while it cannot fire, its first
+/// failure and latest error; all but now are null when no schedule has state.
+type ScheduleStateRow = (DateTime<Utc>, Option<String>, Option<DateTime<Utc>>, Option<DateTime<Utc>>, Option<String>);
 
 pub(crate) async fn schedules(
     Extract(state): Extract<State>,
     Extension(caller): Extension<Caller>,
 ) -> Answer<Vec<ScheduleView>> {
     caller.require(Scope::Read)?;
-    let names: Vec<&str> = state.registry.schedules.keys().map(String::as_str).collect();
-    // One row at least, so the database's now comes back with no schedule state too.
-    let rows: Vec<NowAndNextDue> = sqlx::query_as(
-        "SELECT now(), state.schedule, state.next_due_at
+    let (names, jobs): (Vec<&str>, Vec<&str>) =
+        state.registry.schedules.values().map(|schedule| (schedule.name.as_str(), schedule.job)).unzip();
+    // One row at least, so the database's now comes back with no schedule state too. A schedule
+    // cannot fire while it has `schedule_failed` events after its watermark, which only a fire
+    // that succeeds moves (decision 108); each lookup reads one entry of the `audit_lapses` index.
+    let rows: Vec<ScheduleStateRow> = sqlx::query_as(
+        "SELECT now(), state.schedule, state.next_due_at, first_failure.at, latest_failure.detail->>'error'
            FROM (SELECT 1) AS one
-           LEFT JOIN downbeat.schedule_state AS state ON state.schedule = ANY($1)",
+           LEFT JOIN (downbeat.schedule_state AS state
+                      JOIN unnest($1::text[], $2::text[]) AS registered(schedule, job)
+                        ON registered.schedule = state.schedule) ON true
+           LEFT JOIN LATERAL (
+                SELECT at FROM downbeat.audit
+                 WHERE action = 'event' AND detail->>'event' = 'schedule_failed'
+                   AND job_name = registered.job AND schedule = state.schedule AND at > state.watermark
+                 ORDER BY at LIMIT 1) AS first_failure ON true
+           LEFT JOIN LATERAL (
+                SELECT detail FROM downbeat.audit
+                 WHERE action = 'event' AND detail->>'event' = 'schedule_failed'
+                   AND job_name = registered.job AND schedule = state.schedule AND at > state.watermark
+                 ORDER BY at DESC LIMIT 1) AS latest_failure ON true",
     )
     .bind(&names)
+    .bind(&jobs)
     .fetch_all(&state.pool)
     .await?;
-    let now = rows.first().map_or_else(Utc::now, |(now, _, _)| *now);
-    let next: HashMap<String, Option<DateTime<Utc>>> =
-        rows.into_iter().filter_map(|(_, schedule, next_due_at)| Some((schedule?, next_due_at))).collect();
+    let now = rows.first().map_or_else(Utc::now, |row| row.0);
+    let mut stored: HashMap<String, (Option<DateTime<Utc>>, Option<ScheduleFailing>)> = rows
+        .into_iter()
+        .filter_map(|(_, schedule, next_due_at, since, error)| {
+            let failing = since.zip(error).map(|(since, error)| with_defaults!(ScheduleFailing { since, error }));
+            Some((schedule?, (next_due_at, failing)))
+        })
+        .collect();
     let mut pauses = views::active_pauses_of_kind(&state.pool, "schedule", names).await?;
     let views = state
         .registry
@@ -189,9 +212,10 @@ pub(crate) async fn schedules(
                 name: schedule.name.clone(),
                 job: schedule.job.to_owned(),
                 times: crate::describe::schedule(schedule),
-                next_occurrence: next.get(&schedule.name).copied().flatten(),
+                next_occurrence: stored.get(&schedule.name).and_then(|(next_due_at, _)| *next_due_at),
                 paused: pauses.remove(&schedule.name),
                 input_now: input_now(&state, schedule, now),
+                failing: stored.remove(&schedule.name).and_then(|(_, failing)| failing),
             })
         })
         .collect();

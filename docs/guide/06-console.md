@@ -205,7 +205,7 @@ confirmed. When the console connects to several schedulers, one is in view at a 
 
 | Screen | Answers |
 | --- | --- |
-| Overview | Is anything failing, stuck, slow, overdue or held right now? |
+| Overview | Is anything failing, stuck, slow, overdue or held right now? Schedules that cannot fire are listed with their latest error and since when, linking to the schedule's job. |
 | Report | How each job did over the last 7, 14 or 30 days: runs and failures per day (a day's failures link to that day's failed runs), failure rate, typical and longest time, and yesterday's failed runs, counted from the runs the history still holds. It shows the jobs that ran in those days unless you ask for every job, and finds a job by name. |
 | Calendar | What runs on a date, after day rules, overrides and pauses, found by schedule or job; on today, **Now** scrolls to the next entry still to come. A dated override turning a date off is added here. |
 | Pipelines and Pipeline | Each pipeline's jobs and links, coloured by its recent chains. |

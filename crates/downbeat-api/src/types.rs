@@ -324,6 +324,18 @@ pub struct ScheduleView {
     /// job with. Null when it gives no input or its input function fails.
     #[cfg_attr(feature = "typescript", ts(type = "Json | null"))]
     pub input_now: Option<Value>,
+    /// Set while the schedule cannot fire: its run could not be created since it last fired.
+    #[serde(default)]
+    pub failing: Option<ScheduleFailing>,
+}
+
+/// A schedule that cannot fire: since its first failure after it last fired, with the latest error.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "typescript", derive(ts_rs::TS))]
+#[non_exhaustive]
+pub struct ScheduleFailing {
+    pub since: DateTime<Utc>,
+    pub error: String,
 }
 
 /// Every occurrence of every schedule on one date.

@@ -1,5 +1,5 @@
-//! Watching (spec 16.1–16.5): slow runs and overdue jobs are told once. The health endpoints and
-//! command are in `health.rs`.
+//! Watching (spec 16.1–16.5 and 16.8): slow runs, overdue jobs and their recovery are told once.
+//! The health endpoints and command are in `health.rs`.
 
 use crate::support;
 
@@ -366,4 +366,39 @@ async fn schedulers_watching_at_once_tell_a_lapse_once() {
 async fn queued_run(database: &Database) -> Uuid {
     let client = downbeat::InAppClient::connect(downbeat_e2e::definition, &database.url).await.unwrap();
     client.start(downbeat_e2e::runtime_rules::expected_often, ()).await.unwrap().run_id()
+}
+
+/// 16.8: a job told overdue that succeeds again is told recovered once, with when it was told
+/// overdue. A job that was never overdue is never told recovered.
+#[tokio::test]
+async fn an_overdue_job_that_succeeds_again_is_told_recovered_once() {
+    let database = Database::fresh().await;
+    finished_run(&database.pool, "expected_often", "succeeded", 1.0, 0.1).await;
+    watch(&database.pool).await;
+    assert!(events(&database.pool, "job_recovered", "expected_often").await.is_empty(), "never overdue");
+
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    watch(&database.pool).await;
+    let overdue = events(&database.pool, "job_overdue", "expected_often").await;
+    assert_eq!(overdue.len(), 1, "{overdue:?}");
+    assert!(events(&database.pool, "job_recovered", "expected_often").await.is_empty(), "still overdue");
+    let told_at: chrono::DateTime<chrono::Utc> =
+        sqlx::query_scalar("SELECT at FROM downbeat.audit WHERE action = 'event' AND detail->>'event' = 'job_overdue'")
+            .fetch_one(&database.pool)
+            .await
+            .unwrap();
+
+    finished_run(&database.pool, "expected_often", "succeeded", 0.0, 0.0).await;
+    watch(&database.pool).await;
+    watch(&database.pool).await;
+    let recovered = events(&database.pool, "job_recovered", "expected_often").await;
+    assert_eq!(recovered.len(), 1, "{recovered:?}");
+    assert_eq!(recovered[0]["job"], "expected_often");
+    let since: chrono::DateTime<chrono::Utc> = serde_json::from_value(recovered[0]["overdue_since"].clone()).unwrap();
+    assert_eq!(since, told_at);
+
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    watch(&database.pool).await;
+    assert_eq!(events(&database.pool, "job_overdue", "expected_often").await.len(), 2, "a new lapse");
+    assert_eq!(events(&database.pool, "job_recovered", "expected_often").await.len(), 1, "not yet recovered");
 }

@@ -8,8 +8,8 @@ use downbeat_api::types::{
     ActivePause, AuditEntry, BackfillState, BackfillView, CalendarDay, CalendarEntry, CalendarSource, CallEnded,
     CallView, ChainNode, ChainSummary, ChainView, DateState, DateStatus, DayOff, DayReport, Done, FailedBecause,
     FailedRun, JobKind, JobReport, JobView, OverrideView, Page, PauseKind, PauseView, PipelineNode, PipelineView,
-    Preview, QueueView, QueuedBecause, Report, RunDetail, RunStatus, RunSummary, RunView, ScheduleView, SkippedBecause,
-    StartResponse, StartedBy, WorkerView,
+    Preview, QueueView, QueuedBecause, Report, RunDetail, RunStatus, RunSummary, RunView, ScheduleFailing,
+    ScheduleView, SkippedBecause, StartResponse, StartedBy, WorkerView,
 };
 use ts_rs::{Config, TS};
 
@@ -60,6 +60,7 @@ fn write_types() {
         declaration::<ChainView>(&config),
         declaration::<ChainNode>(&config),
         declaration::<ScheduleView>(&config),
+        declaration::<ScheduleFailing>(&config),
         declaration::<CalendarDay>(&config),
         declaration::<CalendarEntry>(&config),
         declaration::<DayOff>(&config),

@@ -94,6 +94,11 @@ does not take.
   today is off or the schedule is paused. The run and its audit row record the schedule's name,
   and an `Idempotency-Key` is scoped to the schedule as well as the job. `GET /v1/schedules` shows the same input as
   each schedule's `input_now`, null when it gives none or its input function fails.
+- **Schedules that cannot fire.** `ScheduleView.failing` is `{ since, error }` while the
+  schedule's run could not be created since it last fired: `since` is the first failure since
+  then, `error` the latest `ScheduleFailed` error. It is null once a fire succeeds (or a
+  registration restarts the schedule), and absent from an older scheduler, which reads as null
+  ([decision 108](../decisions.md#108-events-say-when-they-need-attention-and-failing-schedules-show)).
 - **Jobs.** `dated` says each run is for a date, `latest_date_only` that only the latest date
   runs, and `dates` names the job's `.dates` rule (null without one). The single-job view adds
   `recent_dates`: for a dated job, its 30 dates ending at its default date, oldest first, each a
