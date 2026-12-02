@@ -211,6 +211,14 @@ async fn every_preview_changes_nothing() {
         SOON,
     )
     .await;
+    // A resume's preview, like the resume, needs something paused.
+    sqlx::query(
+        "INSERT INTO downbeat.pause (kind, name, paused_by, note)
+         VALUES ('queue', 'default', 'test', 'held'), ('schedule', 'report', 'test', 'held'), ('all', 'all', 'test', 'held')",
+    )
+    .execute(&database.pool)
+    .await
+    .unwrap();
 
     let before = snapshot(&database).await;
     let mut previews: Vec<(String, reqwest::Response)> = Vec::new();
@@ -396,4 +404,28 @@ async fn a_name_with_a_space_or_a_slash_is_signed_and_sent_as_one_path_segment()
             other => panic!("{name}: {other:?}"),
         }
     }
+}
+
+#[tokio::test]
+async fn a_preview_refuses_what_the_action_would_refuse() {
+    let database = Database::fresh().await;
+    let (_app, client, listen) = with_api_at(&database).await;
+    let signer = Signer::local(&format!("http://{listen}"));
+
+    let done = client.start("shout", &Text { text: "done".into() }).send().await.unwrap();
+    finished(&database.pool, done.run_id(), SOON).await;
+    sql(
+        &database,
+        "UPDATE downbeat.chain SET cancelled_at = now(), cancelled_by = 'test'
+          WHERE chain_id = (SELECT chain_id FROM downbeat.run_history WHERE run_id = $1)",
+        done.run_id(),
+    )
+    .await;
+    let retry = format!("/v1/runs/{}/retry", done.run_id());
+    assert_eq!(signer.send("POST", &retry, b"").await.status(), 409, "a cancelled chain is not retried");
+    assert_eq!(signer.send("POST", &format!("{retry}?preview=true"), b"").await.status(), 409, "nor previewed");
+
+    let resume = "/v1/pauses/queue/default";
+    assert_eq!(signer.send("DELETE", resume, b"").await.status(), 409, "nothing paused is not resumed");
+    assert_eq!(signer.send("DELETE", &format!("{resume}?preview=true"), b"").await.status(), 409, "nor previewed");
 }

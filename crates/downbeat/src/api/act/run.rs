@@ -74,6 +74,9 @@ pub(crate) async fn retry(
     };
     let found = job(&state, &row.job_name)?;
     if query.preview {
+        if chain_cancelled(&state.pool, row.chain_id).await? {
+            return Err(chain_cancelled_failure());
+        }
         return preview(
             vec![format!(
                 "Would run {} again with the same input in the same chain; children that have not run yet would then start.",
@@ -107,12 +110,8 @@ pub(crate) async fn retry(
     };
     let mut transaction = state.pool.begin().await?;
     lock_chain(&mut transaction, row.chain_id).await?;
-    let cancelled: bool = sqlx::query_scalar("SELECT cancelled_at IS NOT NULL FROM downbeat.chain WHERE chain_id = $1")
-        .bind(row.chain_id)
-        .fetch_one(&mut *transaction)
-        .await?;
-    if cancelled {
-        return Err(Failure::conflict("the chain was cancelled; start the job again to begin a new chain"));
+    if chain_cancelled(&mut *transaction, row.chain_id).await? {
+        return Err(chain_cancelled_failure());
     }
     let created = runs::create(&mut transaction, &run).await?;
     audit::record(
@@ -263,4 +262,15 @@ pub(crate) async fn cancel_chain(
     audit::record(&mut transaction, &by, "cancel_chain", None, None, None, json!({ "chain_id": id })).await?;
     transaction.commit().await?;
     done("The chain is cancelled.", None, None)
+}
+
+async fn chain_cancelled(executor: impl sqlx::PgExecutor<'_>, chain_id: Uuid) -> sqlx::Result<bool> {
+    sqlx::query_scalar("SELECT cancelled_at IS NOT NULL FROM downbeat.chain WHERE chain_id = $1")
+        .bind(chain_id)
+        .fetch_one(executor)
+        .await
+}
+
+fn chain_cancelled_failure() -> Failure {
+    Failure::conflict("the chain was cancelled; start the job again to begin a new chain")
 }

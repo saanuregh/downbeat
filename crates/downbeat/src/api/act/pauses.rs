@@ -113,6 +113,16 @@ async fn resume(state: &State, caller: &Caller, kind: PauseKind, name: &str, pre
     caller.require(Scope::Administer)?;
     let kind_word = kind.as_str();
     if preview_only {
+        let paused: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM downbeat.pause WHERE kind = $1 AND name = $2 AND (until IS NULL OR until > now()))",
+        )
+        .bind(kind_word)
+        .bind(name)
+        .fetch_one(&state.pool)
+        .await?;
+        if !paused {
+            return Err(not_paused(kind_word, name));
+        }
         return preview(
             vec![format!(
                 "Would resume {kind_word} {name}; runs it held are claimed as usual, and scheduled runs whose occurrence has expired end as expired."
@@ -130,7 +140,7 @@ async fn resume(state: &State, caller: &Caller, kind: PauseKind, name: &str, pre
             .execute(&mut *transaction)
             .await?;
     if removed.rows_affected() == 0 {
-        return Err(Failure::conflict(format!("{kind_word} {name} is not paused")));
+        return Err(not_paused(kind_word, name));
     }
     audit::record(
         &mut transaction,
@@ -144,6 +154,10 @@ async fn resume(state: &State, caller: &Caller, kind: PauseKind, name: &str, pre
     .await?;
     transaction.commit().await?;
     done("Resumed.", None, None)
+}
+
+fn not_paused(kind_word: &str, name: &str) -> Failure {
+    Failure::conflict(format!("{kind_word} {name} is not paused"))
 }
 
 /// `PUT /pauses/{kind}/{name}`.

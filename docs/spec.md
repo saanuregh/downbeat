@@ -660,7 +660,9 @@ Modules: `api/mod.rs`, `api/auth.rs`, `api/act/`, `api/read/`, `downbeat-api/src
     `run.start`, `InAppClient` and the Rust client must accept every option `StartRequest` has,
     under the same names; only the control API checks scopes for them.
 17. Every changing endpoint must accept `?preview=true`, which must change nothing, after the
-    same scope and input checks, and answer `Preview { effects, false_conditions }`.
+    same scope and input checks and the same refusals of the run's, chain's or pause's state (a
+    retry in a cancelled chain, a resume with nothing paused), and answer
+    `Preview { effects, false_conditions }`.
     `false_conditions` is filled only for a start with `ignore_conditions`.
 18. Every real change must write an audit row naming the actor, as `<actor> (via <caller>)` when
     they differ.
