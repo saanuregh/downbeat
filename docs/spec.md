@@ -414,7 +414,8 @@ sequenceDiagram
    Product code the worker runs itself (preparing a run, naming a command's program, or checking a
    command's output) cannot be stopped: the worker stops waiting for it, and its thread runs on
    until the code returns, its result dropped.
-5. The reaper runs every five seconds in every process with a role. A `running` run whose lease
+5. The reaper runs every five seconds in every process with a role; a sweep that fails or panics
+   is logged and runs again on the next tick, as a scheduler task does. A `running` run whose lease
    expired more than `kill_grace + 10 s` ago must be handled, skipping locked rows:
 
    | State | Action |

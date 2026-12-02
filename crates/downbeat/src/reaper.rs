@@ -14,6 +14,7 @@ use uuid::Uuid;
 
 use crate::events::Event;
 use crate::job::{Policy, RetryOn};
+use crate::periodic::every;
 use crate::reasons;
 use crate::registry::Registry;
 use crate::store::ending::{self, Ending, Status};
@@ -36,40 +37,39 @@ fn next_batch<T>(rows: &[T], run_id: impl Fn(&T) -> Uuid) -> Option<Uuid> {
 
 pub(crate) async fn serve(pool: PgPool, registry: Arc<Registry>, stop: CancellationToken) {
     let sweep = || async {
-        for error in sweep_once(&pool, &registry).await {
+        for error in Box::pin(sweep_once(&pool, &registry)).await {
             tracing::warn!(%error, "part of a sweep failed");
         }
     };
-    let prune = || async {
-        if let Err(error) = crate::pruning::prune(&pool, &registry).await {
-            tracing::warn!(%error, "pruning failed");
-        }
-    };
+    // Boxed, as the sweep is: both futures are large, and the reaper would otherwise hold them inline.
+    let prune = || Box::pin(crate::pruning::prune(&pool, &registry));
     on_two_clocks(sweep, prune, stop).await;
 }
 
 /// Calls `sweep` every five seconds and `prune` every hour, each first at once, until stopped. The
 /// two run side by side, so a long prune never holds up recovery.
-async fn on_two_clocks<S, P>(sweep: impl FnMut() -> S, prune: impl FnMut() -> P, stop: CancellationToken)
+async fn on_two_clocks<S, P>(mut sweep: impl FnMut() -> S, prune: impl FnMut() -> P, stop: CancellationToken)
 where
     S: Future<Output = ()>,
-    P: Future<Output = ()>,
+    P: Future<Output = sqlx::Result<()>>,
 {
+    let sweep = || {
+        let sweep = sweep();
+        async {
+            sweep.await;
+            Ok::<(), std::convert::Infallible>(())
+        }
+    };
+    // Unlike a scheduler task, a sweep or a prune still running ends at once on stop.
+    let clocks = async {
+        tokio::join!(
+            every(SWEEP_EVERY, stop.clone(), "a sweep", sweep),
+            every(PRUNE_EVERY, stop.clone(), "pruning", prune)
+        )
+    };
     tokio::select! {
         () = stop.cancelled() => {}
-        () = every(SWEEP_EVERY, sweep) => {}
-        () = every(PRUNE_EVERY, prune) => {}
-    }
-}
-
-/// Calls `work` every `period`, first at once. A call that overruns pushes the next one back
-/// rather than making up for the ticks it missed.
-async fn every<F: Future<Output = ()>>(period: Duration, mut work: impl FnMut() -> F) {
-    let mut ticks = tokio::time::interval(period);
-    ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    loop {
-        ticks.tick().await;
-        work().await;
+        _ = clocks => {}
     }
 }
 
@@ -469,6 +469,7 @@ mod tests {
             },
             || async {
                 prunes.fetch_add(1, Ordering::SeqCst);
+                Ok(())
             },
             stop.clone(),
         );
@@ -479,6 +480,26 @@ mod tests {
         tokio::join!(clocks, two_hours);
         assert_eq!(prunes.load(Ordering::SeqCst), 3, "at start, after one hour and after two");
         assert_eq!(sweeps.load(Ordering::SeqCst), 2 * 3600 / 5 + 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_sweep_that_panics_runs_again() {
+        let sweeps = AtomicU32::new(0);
+        let stop = CancellationToken::new();
+        let clocks = on_two_clocks(
+            || async {
+                let n = sweeps.fetch_add(1, Ordering::SeqCst);
+                assert!(n != 0, "the first sweep panics");
+            },
+            || async { Ok(()) },
+            stop.clone(),
+        );
+        let observe = async {
+            tokio::time::sleep(Duration::from_secs(11)).await;
+            stop.cancel();
+        };
+        tokio::join!(clocks, observe);
+        assert_eq!(sweeps.load(Ordering::SeqCst), 3, "at 0 s (panicked), 5 s and 10 s");
     }
 
     #[tokio::test(start_paused = true)]
@@ -495,6 +516,7 @@ mod tests {
             || async {
                 prunes.fetch_add(1, Ordering::SeqCst);
                 tokio::time::sleep(Duration::from_mins(5)).await;
+                Ok(())
             },
             stop.clone(),
         );

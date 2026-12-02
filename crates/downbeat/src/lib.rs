@@ -20,6 +20,7 @@ mod guard;
 mod job;
 #[doc(hidden)]
 pub mod measure;
+mod periodic;
 mod pipeline;
 mod preparing;
 mod process_error;

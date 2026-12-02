@@ -97,6 +97,7 @@ message broker; [Scale](scale.md) measures how far that goes.
 | `worker/lease.rs` | Heartbeats, and noticing when a run must stop. |
 | `worker/child.rs` | The worker's handle on a child process, and each slot's spare. |
 | `worker/process.rs` | Spawning processes from one thread: process groups (a program step joins its run's), parent-death signal, OOM score, a process group's memory from `/proc`. The only `unsafe` code. |
+| `periodic.rs` | Running a task on an interval, with a failure or panic logged and the task run again: the scheduler's tasks and the reaper's two clocks. |
 | `scheduler/mod.rs` | The scheduler role's periodic tasks. |
 | `scheduler/fire.rs` | Registering and firing schedules; creating scheduled runs. |
 | `scheduler/plan.rs` | A date's plan: override, day rule or normal times; next occurrence. |

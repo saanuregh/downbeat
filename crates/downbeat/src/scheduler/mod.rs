@@ -7,7 +7,6 @@ pub(crate) mod fire;
 pub(crate) mod plan;
 pub(crate) mod watch;
 
-use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -15,6 +14,7 @@ use futures::future::BoxFuture;
 use sqlx::PgPool;
 use tokio_util::sync::CancellationToken;
 
+use crate::periodic::every;
 use crate::registry::Registry;
 
 /// How often schedules are registered again, which keeps them from being treated as gone.
@@ -38,7 +38,7 @@ pub(crate) async fn serve(pool: PgPool, registry: Arc<Registry>, stop: Cancellat
     let mut tasks = tokio::task::JoinSet::new();
     for (period, step) in steps {
         let context = Arc::clone(&context);
-        tasks.spawn(every(period, stop.clone(), move || step(Arc::clone(&context))));
+        tasks.spawn(every(period, stop.clone(), "a scheduler task", move || step(Arc::clone(&context))));
     }
     while tasks.join_next().await.is_some() {}
     // As the worker does: a stopped process leaves no row that looks alive.
@@ -65,26 +65,4 @@ async fn heartbeat(pool: &PgPool, id: &str) -> sqlx::Result<()> {
     .execute(pool)
     .await
     .map(|_| ())
-}
-
-/// Runs a task on an interval until stopped. A failure is logged and the task runs again next time.
-async fn every<F, Fut>(period: Duration, stop: CancellationToken, mut task: F)
-where
-    F: FnMut() -> Fut,
-    Fut: Future<Output = sqlx::Result<()>>,
-{
-    let mut tick = tokio::time::interval(period);
-    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    loop {
-        tokio::select! {
-            () = stop.cancelled() => return,
-            _ = tick.tick() => {
-                // A scheduler task never dies: a panic anywhere in it is logged and the task runs again.
-                let ran = crate::guard::guarded_async("a scheduler task", async { task().await.map_err(|error| format!("{error:#}")) }).await;
-                if let Err(error) = ran {
-                    tracing::warn!(%error, "a scheduler task failed; it will run again");
-                }
-            }
-        }
-    }
 }
