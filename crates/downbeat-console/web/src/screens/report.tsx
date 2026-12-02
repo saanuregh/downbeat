@@ -10,7 +10,7 @@ import {
   Time,
 } from "../components/ui";
 import { addDays, formatDuration, shortId, wallTimeToUtc } from "../format";
-import { useLoad } from "../load";
+import { reloadAll, useLoad } from "../load";
 import { ranInDays } from "../screen-filters";
 import { Link, useLocation, useQueryParam, withQueryParam } from "../router";
 import { useScheduler } from "../session";
@@ -37,7 +37,7 @@ export function ReportScreen() {
             : `How each job did on ${scheduler.label}.`
         }
         actions={
-          <button type="button" className="button" onClick={report.reload}>
+          <button type="button" className="button" onClick={reloadAll}>
             Refresh
           </button>
         }
@@ -69,7 +69,7 @@ export function ReportScreen() {
 }
 
 function ReportBody({ report }: { report: Report }) {
-  const { href } = useScheduler();
+  const { jobHref, runHref } = useScheduler();
   const yesterday = report.days.length - 2;
   const [find, setFind] = useQueryParam("find");
   const [every, setEvery] = useQueryParam("all");
@@ -173,18 +173,13 @@ function ReportBody({ report }: { report: Report }) {
                   <tr key={run.run_id}>
                     <td className="cell-reason">{run.reason}</td>
                     <td>
-                      <Link to={href(`/jobs/${encodeURIComponent(run.job)}`)}>
-                        {run.job}
-                      </Link>
+                      <Link to={jobHref(run.job)}>{run.job}</Link>
                     </td>
                     <td className="nowrap">
                       <Time at={run.finished_at} />
                     </td>
                     <td className="nowrap">
-                      <Link
-                        className="code-inline"
-                        to={href(`/runs/${run.run_id}`)}
-                      >
+                      <Link className="code-inline" to={runHref(run.run_id)}>
                         {shortId(run.run_id)}
                       </Link>
                       {run.log_link && (
@@ -220,7 +215,7 @@ function JobRow({
   yesterday: number;
   zone: string;
 }) {
-  const { href } = useScheduler();
+  const { href, jobHref } = useScheduler();
   const failed = job.days.reduce((sum, day) => sum + day.failed, 0);
   const decided = job.days.reduce(
     (sum, day) => sum + day.succeeded + day.failed,
@@ -239,7 +234,7 @@ function JobRow({
   return (
     <tr>
       <td>
-        <Link to={href(`/jobs/${encodeURIComponent(job.job)}`)}>{job.job}</Link>
+        <Link to={jobHref(job.job)}>{job.job}</Link>
       </td>
       <td className="nowrap">
         {decided === 0 ? (

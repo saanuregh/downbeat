@@ -1,5 +1,6 @@
 // Pure formatting helpers: durations, times in a zone, status tones. No React here, so they can be
 // tested on their own.
+import type { QueueView } from "./types";
 
 /** "45 s", "12 min", "1 h 5 min", "2 d 3 h". Negative or unknown durations are shown as "–". */
 export function formatDuration(seconds: number | null | undefined): string {
@@ -161,6 +162,21 @@ export function statusTone(status: string): Tone {
     default:
       return "neutral";
   }
+}
+
+/** Whether a run with this status may still change: it is queued or running. */
+export function isUnfinished(status: string): boolean {
+  return status === "queued" || status === "running";
+}
+
+/** Whether any of these runs is queued or running. */
+export function anyUnfinished(runs: { status: string }[]): boolean {
+  return runs.some((run) => isUnfinished(run.status));
+}
+
+/** Whether a queue has runs waiting or running. */
+export function hasWork(queue: QueueView): boolean {
+  return queue.queued + queue.running > 0;
 }
 
 /** "no_free_worker" → "no free worker". */

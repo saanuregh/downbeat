@@ -327,6 +327,9 @@ major version ([decision 72](docs/decisions.md#72-the-public-api-can-grow-after-
 - Screens built with Bun and embedded in the binary.
 - A Report screen: each job's last 7, 14 or 30 days, and yesterday's failed runs.
 - The Overview lists schedules that cannot fire, with the latest error and since when.
+- After any action, every screen reads its data again, and a screen showing queued or running
+  work reads it every 5 seconds while its tab is shown
+  ([decision 112](docs/decisions.md#112-the-screens-follow-unfinished-work)).
 - `--local` mode, `keygen`, and `keygen --cookie-key` for the cookie key.
 - The scheduler picker and a notice on every screen say when a scheduler speaks an API version
   the console does not support.

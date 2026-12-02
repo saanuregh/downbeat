@@ -220,6 +220,14 @@ confirmed. When the console connects to several schedulers, one is in view at a 
 The text of a find box, and the Report's "every job", are kept in the address, so a reload, the
 back button or a shared link keeps them.
 
+The screens keep up with the scheduler:
+
+- After any action, everything on the screen is read again.
+- While a screen shows queued or running work, it reads that work every 5 seconds, so a run's
+  status, a job's runs and dates, the queue counts and the Overview move on by themselves. It
+  stops when nothing shown is unfinished, and while the browser tab is hidden.
+- **Refresh**, where a screen has it, reads everything at once.
+
 ### Starting a job by hand
 
 The Job screen's **Start…** opens a form built from the job's input type, filled in from its last

@@ -1,6 +1,7 @@
 // Small building blocks shared by every screen. Everything is rendered as text.
 import type { ReactNode } from "react";
 import { formatDateTime, formatUtc, statusTone } from "../format";
+import type { Loaded } from "../load";
 import { Link } from "../router";
 import { useZone } from "../session";
 import type { Json, PauseView } from "../types";
@@ -72,6 +73,31 @@ export function ErrorNote({
 
 export function Empty({ children }: { children: ReactNode }) {
   return <p className="empty">{children}</p>;
+}
+
+/**
+ * What a load has to show: its error, then a loading note until data arrives, then `empty`'s text
+ * when it gives one, or `children`. Data already shown stays under an error from a later reload.
+ */
+export function LoadState<T>(props: {
+  load: Loaded<T>;
+  empty?: (data: T) => string | null;
+  children: (data: T) => ReactNode;
+}) {
+  const { load } = props;
+  const emptyText = load.data === undefined ? null : props.empty?.(load.data);
+  return (
+    <>
+      {load.error && <ErrorNote error={load.error} onRetry={load.reload} />}
+      {load.data === undefined ? (
+        !load.error && <Loading />
+      ) : emptyText ? (
+        <Empty>{emptyText}</Empty>
+      ) : (
+        props.children(load.data)
+      )}
+    </>
+  );
 }
 
 /** A quiet line of text, or nothing when there is none. */

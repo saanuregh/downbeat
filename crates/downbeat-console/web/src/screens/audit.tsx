@@ -9,7 +9,7 @@ import {
   Pager,
   Time,
 } from "../components/ui";
-import { formatActor, shortId } from "../format";
+import { formatActor, humanize, shortId } from "../format";
 import { useLoad } from "../load";
 import { Link, useLocation } from "../router";
 import { useScheduler } from "../session";
@@ -40,21 +40,17 @@ export function AuditScreen() {
 
 /** What a scheduler audit entry was done to: a job, a schedule, a run. */
 function Target({ entry }: { entry: AuditEntry }) {
-  const { href } = useScheduler();
+  const { jobHref, runHref } = useScheduler();
   return (
     <>
-      {entry.job && (
-        <Link to={href(`/jobs/${encodeURIComponent(entry.job)}`)}>
-          {entry.job}
-        </Link>
-      )}
+      {entry.job && <Link to={jobHref(entry.job)}>{entry.job}</Link>}
       {entry.schedule && (
         <span className="muted"> schedule {entry.schedule}</span>
       )}
       {entry.run_id && (
         <>
           {" "}
-          <Link className="code-inline" to={href(`/runs/${entry.run_id}`)}>
+          <Link className="code-inline" to={runHref(entry.run_id)}>
             run {shortId(entry.run_id)}
           </Link>
         </>
@@ -98,7 +94,7 @@ function AuditTable(props: {
                     <Time at={entry.at} />
                   </td>
                   <td>{formatActor(entry.actor)}</td>
-                  <td>{entry.action.replaceAll("_", " ")}</td>
+                  <td>{humanize(entry.action)}</td>
                   <td>
                     <Target entry={entry} />
                   </td>
@@ -131,7 +127,7 @@ function DetailText({ detail }: { detail: Json }) {
     <span className="detail">
       {pairs.map(([key, value]) => (
         <span key={key}>
-          <span className="muted">{key.replaceAll("_", " ")}:</span>{" "}
+          <span className="muted">{humanize(key)}:</span>{" "}
           {typeof value === "string" ? value : JSON.stringify(value)}
         </span>
       ))}

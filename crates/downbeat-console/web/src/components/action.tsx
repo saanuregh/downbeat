@@ -2,8 +2,9 @@
 // do (`?preview=true`), shows it, and only then offers the button that does it.
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { messageOf, previewPath, request } from "../api";
+import { reloadAll } from "../load";
 import type { Preview } from "../types";
-import { Dialog } from "./dialog";
+import { Dialog, DialogButton } from "./dialog";
 
 export interface ActionSpec {
   /** The dialog's title, e.g. "Cancel run 7f3a12bc". */
@@ -33,8 +34,9 @@ type PreviewState =
 export function ActionDialog(props: {
   spec: ActionSpec;
   onClose: () => void;
-  /** Called with the API's answer after the action is done. */
-  onDone: (result: unknown) => void;
+  /** Called with the API's answer after the action is done and every load in view has been
+   * asked to read again, for what the action does besides, such as opening a started run. */
+  onDone?: (result: unknown) => void;
   /** Form fields, shown above the preview. */
   children?: ReactNode;
 }) {
@@ -106,7 +108,8 @@ export function ActionDialog(props: {
           ? String((result as { message: unknown }).message)
           : "Done.";
       setDoneMessage(message);
-      props.onDone(result);
+      reloadAll();
+      props.onDone?.(result);
     } catch (error) {
       setFailure(messageOf(error));
     } finally {
@@ -233,26 +236,14 @@ function Effects({
 export function ActionButton(props: {
   label: string;
   spec: ActionSpec;
-  onDone: (result: unknown) => void;
   small?: boolean;
 }) {
-  const [open, setOpen] = useState(false);
   return (
-    <>
-      <button
-        type="button"
-        className={`button${props.spec.danger ? " button-danger-quiet" : ""}${props.small ? " button-small" : ""}`}
-        onClick={() => setOpen(true)}
-      >
-        {props.label}
-      </button>
-      {open && (
-        <ActionDialog
-          spec={props.spec}
-          onClose={() => setOpen(false)}
-          onDone={props.onDone}
-        />
-      )}
-    </>
+    <DialogButton
+      label={props.label}
+      className={`button${props.spec.danger ? " button-danger-quiet" : ""}${props.small ? " button-small" : ""}`}
+    >
+      {(close) => <ActionDialog spec={props.spec} onClose={close} />}
+    </DialogButton>
   );
 }

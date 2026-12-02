@@ -37,16 +37,10 @@ const schedulerRoutes: [pattern: string, screen: Screen, section: string][] = [
   ["/audit", AuditScreen, "Audit"],
 ];
 
-const navigation: [path: string, section: string][] = [
-  ["", "Overview"],
-  ["/report", "Report"],
-  ["/calendar", "Calendar"],
-  ["/pipelines", "Pipelines"],
-  ["/jobs", "Jobs"],
-  ["/runs", "Runs"],
-  ["/queues", "Queues"],
-  ["/audit", "Audit"],
-];
+/** The sidebar: each screen of a scheduler that is not one thing of it. */
+const navigation: [path: string, section: string][] = schedulerRoutes
+  .filter(([pattern]) => !pattern.includes(":"))
+  .map(([pattern, , section]) => [pattern, section]);
 
 const lastSchedulerKey = "downbeat.scheduler";
 

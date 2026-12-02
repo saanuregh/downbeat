@@ -1454,3 +1454,20 @@ retry could not be previewed from Rust, and there were two ways to preview.
 - **`preview_override` is removed**, so there is one way to preview.
 - Rejected: a builder type per method, which repeats the same two calls eleven times with nothing
   to set; a `preview_…` method beside each action, which doubles the method list.
+
+## 112. The screens follow unfinished work
+
+A screen changed only when someone pressed Refresh, and after an action only what that screen
+had wired to reload, so a running run looked stuck and a screen could show data an action had
+just changed.
+
+- **Every action reloads everything in view.** The preview-and-confirm dialog asks every load
+  on the page to read again once an action is done, so no screen has to list its loads.
+- **A screen refreshes only while it shows unfinished work**: a queued or running run, a running
+  backfill, or a queue with queued or running runs. It reads every 5 seconds, timed from the last
+  answer so a slow answer is never cut off, and not while the tab is hidden; the read missed then
+  happens when the tab is shown. Every request is already bounded and paged, so the added load
+  is one bounded read per open screen of unfinished work every 5 seconds.
+- Rejected: a data-fetching library such as TanStack Query, whose caching and request merging
+  no screen needs yet; refreshing every screen always, which loads the scheduler with nothing to
+  show; a fixed interval that aborts a slow read when the next one is due.

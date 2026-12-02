@@ -13,7 +13,7 @@ export function RunTable({
   runs: RunView[];
   showJob?: boolean;
 }) {
-  const { href } = useScheduler();
+  const { jobHref, runHref } = useScheduler();
   const showDate = runs.some((run) => run.for_date);
   return (
     <div className="table-scroll">
@@ -42,9 +42,7 @@ export function RunTable({
               </td>
               {showJob && (
                 <td>
-                  <Link to={href(`/jobs/${encodeURIComponent(run.job)}`)}>
-                    {run.job}
-                  </Link>
+                  <Link to={jobHref(run.job)}>{run.job}</Link>
                 </td>
               )}
               {showDate && (
@@ -63,7 +61,7 @@ export function RunTable({
                   : "–"}
               </td>
               <td>
-                <Link className="code-inline" to={href(`/runs/${run.run_id}`)}>
+                <Link className="code-inline" to={runHref(run.run_id)}>
                   {shortId(run.run_id)}
                 </Link>
               </td>

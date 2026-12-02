@@ -84,11 +84,21 @@ interface SchedulerInView {
   href: (path: string) => string;
   /** An endpoint of this scheduler's control API: api("/runs") is ".../v1/runs". */
   api: (path: string, query?: Query) => string;
+  /** The screens of one job, run, pipeline or chain of this scheduler. */
+  jobHref: (name: string) => string;
+  runHref: (id: string) => string;
+  pipelineHref: (name: string) => string;
+  chainHref: (id: string) => string;
 }
 
 /** The path of a screen of a scheduler. */
 export function screenPath(scheduler: string, path = ""): string {
   return `/s/${encodeURIComponent(scheduler)}${path}`;
+}
+
+/** The screen of one thing of a scheduler: one("prod", "jobs", "a b") is "/s/prod/jobs/a%20b". */
+function one(scheduler: string, kind: string, key: string): string {
+  return screenPath(scheduler, `/${kind}/${encodeURIComponent(key)}`);
 }
 
 const SchedulerContext = createContext<SchedulerInView | null>(null);
@@ -103,6 +113,10 @@ export function SchedulerProvider(props: {
       can: (need) => allows(props.scheduler.scope, need),
       href: (path) => screenPath(props.scheduler.name, path),
       api: (path, query) => schedulerPath(props.scheduler.name, path, query),
+      jobHref: (name) => one(props.scheduler.name, "jobs", name),
+      runHref: (id) => one(props.scheduler.name, "runs", id),
+      pipelineHref: (name) => one(props.scheduler.name, "pipelines", name),
+      chainHref: (id) => one(props.scheduler.name, "chains", id),
     }),
     [props.scheduler],
   );

@@ -39,7 +39,7 @@ const sourceLabel: Record<string, string> = {
 };
 
 export function CalendarScreen() {
-  const { api, href, can } = useScheduler();
+  const { api, href, can, jobHref, runHref } = useScheduler();
   const { zone } = useSession();
   const { query } = useLocation();
   const now = useNow();
@@ -63,10 +63,6 @@ export function CalendarScreen() {
     navigate(
       href(`/calendar${queryString({ date: next, find: find || null })}`),
     );
-  const reload = () => {
-    day.reload();
-    overrides.reload();
-  };
   const todaysOverrides = overrides.data?.items ?? [];
   const dateHref = href(`/calendar${queryString({ date })}`);
   const timeline = useRef<HTMLOListElement>(null);
@@ -96,11 +92,7 @@ export function CalendarScreen() {
         actions={
           can("administer") &&
           schedules.data && (
-            <OverrideButton
-              date={date}
-              schedules={schedules.data}
-              onDone={reload}
-            />
+            <OverrideButton date={date} schedules={schedules.data} />
           )
         }
       />
@@ -193,7 +185,6 @@ export function CalendarScreen() {
                         path: api(`/overrides/${item.override_id}`),
                         danger: true,
                       }}
-                      onDone={reload}
                     />
                   )}
                 </p>
@@ -241,8 +232,8 @@ export function CalendarScreen() {
                   now={now}
                   nowBefore={index === firstFuture && date === today}
                   backfillable={backfillable.has(entry.job)}
-                  jobHref={href(`/jobs/${encodeURIComponent(entry.job)}`)}
-                  runHref={entry.run ? href(`/runs/${entry.run.run_id}`) : null}
+                  jobHref={jobHref(entry.job)}
+                  runHref={entry.run ? runHref(entry.run.run_id) : null}
                 />
               ))}
             </ol>

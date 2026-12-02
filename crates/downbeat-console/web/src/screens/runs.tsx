@@ -3,8 +3,13 @@
 import { useEffect, useId, useState, type FormEvent } from "react";
 import { queryString } from "../api";
 import { RunTable } from "../components/run-table";
-import { Empty, ErrorNote, Loading, PageHeader } from "../components/ui";
-import { humanize, utcToWallTime, wallTimeToUtc } from "../format";
+import { LoadState, PageHeader } from "../components/ui";
+import {
+  anyUnfinished,
+  humanize,
+  utcToWallTime,
+  wallTimeToUtc,
+} from "../format";
 import { rememberDescriptions } from "../job-descriptions";
 import { useLoad } from "../load";
 import { Link, navigate, useLocation } from "../router";
@@ -75,6 +80,7 @@ export function RunsScreen() {
   const cursor = query.get("cursor");
   const runs = useLoad<Page<RunView>>(
     api("/runs", { ...applied, cursor, limit: 50 }),
+    { refreshWhile: (page) => anyUnfinished(page.items) },
   );
   const appliedKey = JSON.stringify(applied);
   // The names to suggest, read once a name filter is first focused. Kept here, because applying
@@ -95,14 +101,14 @@ export function RunsScreen() {
         onNamesWanted={() => setWantNames(true)}
         onApply={(filters) => navigate(href("/runs") + queryString(filters))}
       />
-      {runs.error && <ErrorNote error={runs.error} onRetry={runs.reload} />}
-      {!runs.data && !runs.error && <Loading />}
-      {runs.data && runs.data.items.length === 0 && (
-        <Empty>No runs match these filters.</Empty>
-      )}
-      {runs.data && runs.data.items.length > 0 && (
-        <RunTable runs={runs.data.items} />
-      )}
+      <LoadState
+        load={runs}
+        empty={(page) =>
+          page.items.length === 0 ? "No runs match these filters." : null
+        }
+      >
+        {(page) => <RunTable runs={page.items} />}
+      </LoadState>
       <nav className="pager" aria-label="Pages">
         {cursor && (
           <Link className="button" to={href("/runs") + queryString(applied)}>

@@ -25,7 +25,7 @@ export function DateStrip(props: {
   /** Opens Backfill for one date; absent when the person cannot backfill this job. */
   onBackfill?: (date: string) => void;
 }) {
-  const { href } = useScheduler();
+  const { href, runHref } = useScheduler();
   const { days, onBackfill } = props;
   const first = days[0];
   const last = days.at(-1);
@@ -55,7 +55,7 @@ export function DateStrip(props: {
                   title={label}
                   to={
                     day.run_id
-                      ? href(`/runs/${day.run_id}`)
+                      ? runHref(day.run_id)
                       : href("/runs") +
                         queryString({ job: props.job, for_date: day.date })
                   }

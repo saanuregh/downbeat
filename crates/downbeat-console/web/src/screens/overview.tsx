@@ -10,8 +10,8 @@ import {
   StatusBadge,
   Time,
 } from "../components/ui";
-import { humanize, reasonsCoverage } from "../format";
-import { useLoad } from "../load";
+import { hasWork, humanize, reasonsCoverage } from "../format";
+import { reloadAll, useLoad } from "../load";
 import { Link } from "../router";
 import { useScheduler } from "../session";
 import type {
@@ -24,13 +24,20 @@ import type {
 } from "../types";
 
 export function OverviewScreen() {
-  const { scheduler, api, href } = useScheduler();
-  const jobs = useLoad<JobView[]>(api("/jobs"));
-  const queues = useLoad<QueueView[]>(api("/queues"));
-  const schedules = useLoad<ScheduleView[]>(api("/schedules"));
+  const { scheduler, api, href, jobHref, runHref } = useScheduler();
+  const queues = useLoad<QueueView[]>(api("/queues"), {
+    refreshWhile: (all) => all.some(hasWork),
+  });
+  // What is running, slow, failed or overdue changes as the queued and running work finishes.
+  const working = queues.data?.some(hasWork) === true;
   const running = useLoad<Page<RunView>>(
     api("/runs", { status: "running", limit: 200 }),
+    { refreshWhile: () => working },
   );
+  const jobs = useLoad<JobView[]>(api("/jobs"), {
+    refreshWhile: () => working,
+  });
+  const schedules = useLoad<ScheduleView[]>(api("/schedules"));
 
   const failing = (jobs.data ?? []).filter(
     (job) => job.last_run?.status === "failed",
@@ -58,7 +65,7 @@ export function OverviewScreen() {
             {
               kind: "Job",
               name: job.name,
-              to: href(`/jobs/${encodeURIComponent(job.name)}`),
+              to: jobHref(job.name),
               pause: job.paused,
             },
           ]
@@ -82,7 +89,7 @@ export function OverviewScreen() {
             {
               kind: "Schedule",
               name: schedule.name,
-              to: href(`/jobs/${encodeURIComponent(schedule.job)}`),
+              to: jobHref(schedule.job),
               pause: schedule.paused,
             },
           ]
@@ -93,12 +100,6 @@ export function OverviewScreen() {
   const error = jobs.error ?? queues.error ?? schedules.error ?? running.error;
   const loading =
     !jobs.data || !queues.data || !schedules.data || !running.data;
-  const reload = () => {
-    jobs.reload();
-    queues.reload();
-    schedules.reload();
-    running.reload();
-  };
 
   return (
     <>
@@ -106,12 +107,12 @@ export function OverviewScreen() {
         title="Overview"
         subtitle={`What needs attention on ${scheduler.label} right now.`}
         actions={
-          <button type="button" className="button" onClick={reload}>
+          <button type="button" className="button" onClick={reloadAll}>
             Refresh
           </button>
         }
       />
-      {error && <ErrorNote error={error} onRetry={reload} />}
+      {error && <ErrorNote error={error} onRetry={reloadAll} />}
       {loading && !error && <Loading />}
       {!loading && (
         <>
@@ -125,14 +126,10 @@ export function OverviewScreen() {
                     <p className="reason">{job.last_run?.reason}</p>
                     <p className="card-meta">
                       <StatusBadge status="failed" />
-                      <Link to={href(`/jobs/${encodeURIComponent(job.name)}`)}>
-                        {job.name}
-                      </Link>
+                      <Link to={jobHref(job.name)}>{job.name}</Link>
                       <Time at={job.last_run?.at} />
                       {job.last_run && (
-                        <Link to={href(`/runs/${job.last_run.run_id}`)}>
-                          Open run
-                        </Link>
+                        <Link to={runHref(job.last_run.run_id)}>Open run</Link>
                       )}
                     </p>
                   </li>
@@ -152,11 +149,7 @@ export function OverviewScreen() {
                       <StatusBadge status="failed" />
                       <span>
                         Schedule {schedule.name} of{" "}
-                        <Link
-                          to={href(`/jobs/${encodeURIComponent(schedule.job)}`)}
-                        >
-                          {schedule.job}
-                        </Link>
+                        <Link to={jobHref(schedule.job)}>{schedule.job}</Link>
                       </span>
                       <span>
                         Failing since <Time at={schedule.failing?.since} />
@@ -219,9 +212,7 @@ export function OverviewScreen() {
                         : " It has never run."}
                     </p>
                     <p className="card-meta">
-                      <Link to={href(`/jobs/${encodeURIComponent(job.name)}`)}>
-                        {job.name}
-                      </Link>
+                      <Link to={jobHref(job.name)}>{job.name}</Link>
                     </p>
                   </li>
                 ))}

@@ -20,7 +20,7 @@ import type { PipelineView } from "../types";
 
 export function PipelineScreen({ params }: { params: Record<string, string> }) {
   const name = params.name ?? "";
-  const { api, href } = useScheduler();
+  const { api, jobHref, chainHref } = useScheduler();
   const pipeline = useLoad<PipelineView>(
     api(`/pipelines/${encodeURIComponent(name)}`),
   );
@@ -53,7 +53,7 @@ export function PipelineScreen({ params }: { params: Record<string, string> }) {
         <PipelineGraph
           nodes={view.jobs}
           statuses={statuses}
-          hrefOf={(job) => href(`/jobs/${encodeURIComponent(job)}`)}
+          hrefOf={jobHref}
           label={`Pipeline ${view.name}`}
         />
       </Section>
@@ -91,7 +91,7 @@ export function PipelineScreen({ params }: { params: Record<string, string> }) {
                     <td>
                       <Link
                         className="code-inline"
-                        to={href(`/chains/${chain.chain_id}`)}
+                        to={chainHref(chain.chain_id)}
                       >
                         {shortId(chain.chain_id)}
                       </Link>

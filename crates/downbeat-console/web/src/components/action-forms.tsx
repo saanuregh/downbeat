@@ -1,18 +1,19 @@
 // Actions that need a few answers first: pause, backfill, mark as succeeded, a dated override.
 // Each builds its request body from a small form and hands it to the preview-and-confirm dialog.
 import { useEffect, useId, useState } from "react";
-import { schedulerPath } from "../api";
 import { formatDay, validDatesIn } from "../dates";
 import { wallTimeToUtc } from "../format";
 import { useScheduler, useZone } from "../session";
-import type { JobView, Json, PauseKind, ScheduleView } from "../types";
+import type {
+  JobView,
+  Json,
+  PauseKind,
+  PauseView,
+  ScheduleView,
+} from "../types";
 import { ActionDialog } from "./action";
-import { useInputForm } from "./input-form";
-
-function useOpen(): [boolean, () => void, () => void] {
-  const [open, setOpen] = useState(false);
-  return [open, () => setOpen(true), () => setOpen(false)];
-}
+import { DialogButton } from "./dialog";
+import { ScheduleFills, useInputForm } from "./input-form";
 
 /** The API path of a pause: PUT pauses, DELETE resumes. */
 function pausePath(kind: PauseKind, name: string): string {
@@ -26,14 +27,22 @@ function pauseTitle(kind: PauseKind, name: string): string {
   return kind === "all" ? "everything" : `${kind} ${name}`;
 }
 
-export function PauseButton(props: {
+/** Pause, or Resume while it is paused. */
+export function PauseToggle(props: {
   kind: PauseKind;
   name: string;
-  onDone: () => void;
+  paused: PauseView | null;
 }) {
-  const { scheduler } = useScheduler();
+  return props.paused ? (
+    <ResumeButton kind={props.kind} name={props.name} />
+  ) : (
+    <PauseButton kind={props.kind} name={props.name} />
+  );
+}
+
+function PauseButton(props: { kind: PauseKind; name: string }) {
+  const { api } = useScheduler();
   const zone = useZone();
-  const [open, show, hide] = useOpen();
   const [note, setNote] = useState("");
   const [untilResumed, setUntilResumed] = useState(false);
   const [until, setUntil] = useState("");
@@ -56,25 +65,18 @@ export function PauseButton(props: {
         ? `every run on queue ${props.name}`
         : `every run of ${props.kind} ${props.name}`;
   return (
-    <>
-      <button type="button" className="button" onClick={show}>
-        {props.kind === "all" ? "Pause everything" : "Pause"}
-      </button>
-      {open && (
+    <DialogButton label={props.kind === "all" ? "Pause everything" : "Pause"}>
+      {(close) => (
         <ActionDialog
           spec={{
             title: `Pause ${pauseTitle(props.kind, props.name)}`,
             confirm: "Pause",
             method: "PUT",
-            path: schedulerPath(
-              scheduler.name,
-              pausePath(props.kind, props.name),
-            ),
+            path: api(pausePath(props.kind, props.name)),
             body,
             invalid,
           }}
-          onClose={hide}
-          onDone={props.onDone}
+          onClose={close}
         >
           <p className="muted">
             Holds {holds} until it is resumed or the pause ends.
@@ -107,54 +109,37 @@ export function PauseButton(props: {
           )}
         </ActionDialog>
       )}
-    </>
+    </DialogButton>
   );
 }
 
-export function ResumeButton(props: {
-  kind: PauseKind;
-  name: string;
-  onDone: () => void;
-}) {
-  const { scheduler } = useScheduler();
-  const [open, show, hide] = useOpen();
+function ResumeButton(props: { kind: PauseKind; name: string }) {
+  const { api } = useScheduler();
   return (
-    <>
-      <button type="button" className="button" onClick={show}>
-        Resume
-      </button>
-      {open && (
+    <DialogButton label="Resume">
+      {(close) => (
         <ActionDialog
           spec={{
             title: `Resume ${pauseTitle(props.kind, props.name)}`,
             confirm: "Resume",
             method: "DELETE",
-            path: schedulerPath(
-              scheduler.name,
-              pausePath(props.kind, props.name),
-            ),
+            path: api(pausePath(props.kind, props.name)),
           }}
-          onClose={hide}
-          onDone={props.onDone}
+          onClose={close}
         />
       )}
-    </>
+    </DialogButton>
   );
 }
 
 export function BackfillButton(props: {
   job: JobView;
   schedules: ScheduleView[];
-  onDone: () => void;
 }) {
-  const [open, show, hide] = useOpen();
   return (
-    <>
-      <button type="button" className="button" onClick={show}>
-        Backfill
-      </button>
-      {open && <BackfillDialog {...props} onClose={hide} />}
-    </>
+    <DialogButton label="Backfill">
+      {(close) => <BackfillDialog {...props} onClose={close} />}
+    </DialogButton>
   );
 }
 
@@ -166,9 +151,8 @@ export function BackfillDialog(props: {
   from?: string;
   to?: string;
   onClose: () => void;
-  onDone: () => void;
 }) {
-  const { scheduler } = useScheduler();
+  const { api } = useScheduler();
   const { job } = props;
   const [from, setFrom] = useState(props.from ?? "");
   const [to, setTo] = useState(props.to ?? "");
@@ -176,14 +160,10 @@ export function BackfillDialog(props: {
   const form = useInputForm(job.input, "to start the backfill");
   const ids = { from: useId(), to: useId() };
   // A scheduler older than `input_now` leaves it out.
-  const withInput = props.schedules.filter(
-    (schedule) => schedule.input_now != null,
-  );
-  const first = withInput[0];
+  const first = props.schedules.find((schedule) => schedule.input_now != null);
   useEffect(() => {
-    if (first && !form.touched)
-      form.fill(first.input_now, `schedule ${first.name}`);
-    // Prefill once, from the first schedule, and never over the person's own typing.
+    if (first) form.prefill(first.input_now, `schedule ${first.name}`);
+    // Prefill from the first schedule; prefill never writes over the person's own input.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [first?.name]);
   const count = validDatesIn(job.recent_dates, from, to);
@@ -195,10 +175,6 @@ export function BackfillDialog(props: {
         : count === 0
           ? "None of these dates is one of the job's dates."
           : form.invalid;
-  const chosen = (source: string | null) =>
-    form.filledFrom === source
-      ? "button button-small button-chosen"
-      : "button button-small";
   return (
     <ActionDialog
       spec={{
@@ -207,7 +183,7 @@ export function BackfillDialog(props: {
           count === null
             ? "Start backfill"
             : `Start backfill (${count} ${count === 1 ? "date" : "dates"})`,
-        path: schedulerPath(scheduler.name, "/backfills"),
+        path: api("/backfills"),
         body: {
           job: job.name,
           from,
@@ -218,7 +194,6 @@ export function BackfillDialog(props: {
         invalid,
       }}
       onClose={props.onClose}
-      onDone={props.onDone}
     >
       <p className="muted">
         Runs the job once for each date, one date at a time, oldest first,
@@ -250,33 +225,7 @@ export function BackfillDialog(props: {
       {form.takesInput && (
         <fieldset>
           <legend>Input, the same for every date</legend>
-          {withInput.length > 0 && (
-            <div className="fill-from">
-              {withInput.map((schedule) => (
-                <button
-                  key={schedule.name}
-                  type="button"
-                  className={chosen(`schedule ${schedule.name}`)}
-                  onClick={() => {
-                    form.setTouched(true);
-                    form.fill(schedule.input_now, `schedule ${schedule.name}`);
-                  }}
-                >
-                  Same as {schedule.name}
-                </button>
-              ))}
-              <button
-                type="button"
-                className={chosen(null)}
-                onClick={() => {
-                  form.setTouched(true);
-                  form.fill(null, null);
-                }}
-              >
-                Write my own
-              </button>
-            </div>
-          )}
+          <ScheduleFills form={form} schedules={props.schedules} writeOwn />
           {form.filledFrom && (
             <p className="muted">
               Filled in with the input {form.filledFrom} gives a run now.
@@ -300,10 +249,8 @@ export function BackfillDialog(props: {
 export function MarkSucceededButton(props: {
   runId: string;
   output: Json | null;
-  onDone: () => void;
 }) {
-  const { scheduler } = useScheduler();
-  const [open, show, hide] = useOpen();
+  const { api } = useScheduler();
   const [note, setNote] = useState("");
   const [outputText, setOutputText] = useState(
     props.output === null ? "null" : JSON.stringify(props.output, null, 2),
@@ -323,24 +270,19 @@ export function MarkSucceededButton(props: {
         ? "Write a note saying why."
         : null;
   return (
-    <>
-      <button type="button" className="button" onClick={show}>
-        Mark as succeeded
-      </button>
-      {open && (
+    <DialogButton label="Mark as succeeded">
+      {(close) => (
         <ActionDialog
           spec={{
             title: "Mark the run as succeeded",
             confirm: "Mark as succeeded",
-            path: schedulerPath(
-              scheduler.name,
+            path: api(
               `/runs/${encodeURIComponent(props.runId)}/mark-succeeded`,
             ),
             body: { output: output ?? null, note },
             invalid,
           }}
-          onClose={hide}
-          onDone={props.onDone}
+          onClose={close}
         >
           <p className="muted">
             Records the run as succeeded with this output; what follows it then
@@ -365,17 +307,15 @@ export function MarkSucceededButton(props: {
           />
         </ActionDialog>
       )}
-    </>
+    </DialogButton>
   );
 }
 
 export function OverrideButton(props: {
   date: string;
   schedules: ScheduleView[];
-  onDone: () => void;
 }) {
-  const { scheduler } = useScheduler();
-  const [open, show, hide] = useOpen();
+  const { api } = useScheduler();
   const [chosen, setChosen] = useState<string[]>([]);
   const [date, setDate] = useState(props.date);
   const [note, setNote] = useState("");
@@ -394,21 +334,17 @@ export function OverrideButton(props: {
     );
   }
   return (
-    <>
-      <button type="button" className="button" onClick={show}>
-        Add override
-      </button>
-      {open && (
+    <DialogButton label="Add override">
+      {(close) => (
         <ActionDialog
           spec={{
             title: "Turn a date off",
             confirm: "Add override",
-            path: schedulerPath(scheduler.name, "/overrides"),
+            path: api("/overrides"),
             body: { schedules: chosen, date, change: "off", note },
             invalid,
           }}
-          onClose={hide}
-          onDone={props.onDone}
+          onClose={close}
         >
           <fieldset>
             <legend>Schedules</legend>
@@ -444,6 +380,6 @@ export function OverrideButton(props: {
           />
         </ActionDialog>
       )}
-    </>
+    </DialogButton>
   );
 }

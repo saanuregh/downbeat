@@ -11,7 +11,7 @@ import {
   valuesFromInput,
   type FormField,
 } from "../shape-form";
-import type { Json } from "../types";
+import type { Json, ScheduleView } from "../types";
 import { Description } from "./description";
 
 /** The form's state, what it builds, and its fields; `action` ends the sentence saying what is
@@ -31,11 +31,22 @@ export function useInputForm(input: Json, action: string) {
   const [filledFrom, setFilledFrom] = useState<string | null>(null);
   const jsonId = useId();
 
-  function fill(value: Json | null, from: string | null) {
+  function replace(value: Json | null, from: string | null) {
     if (fields.length > 0) setValues(valuesFromInput(fields, value));
     else setJsonText(value === null ? "" : JSON.stringify(value, null, 2));
     setChanged(new Set());
     setFilledFrom(from);
+  }
+
+  /** Fills the form as the person chose, such as with a schedule's input; null empties it. */
+  function fill(value: Json | null, from: string | null) {
+    setTouched(true);
+    replace(value, from);
+  }
+
+  /** Fills the form with a suggestion, unless the person has already filled or typed in it. */
+  function prefill(value: Json | null, from: string) {
+    if (!touched) replace(value, from);
   }
 
   const built = !takesInput
@@ -108,12 +119,58 @@ export function useInputForm(input: Json, action: string) {
     input: built.ok ? built.input : null,
     invalid,
     fill,
+    prefill,
     filledFrom,
-    touched,
-    setTouched,
     takesInput,
     editors,
   };
+}
+
+export type InputForm = ReturnType<typeof useInputForm>;
+
+/** Buttons that fill the form with the input each schedule gives a run now, and with `writeOwn`
+ * one that empties it. */
+export function ScheduleFills(props: {
+  form: InputForm;
+  schedules: ScheduleView[];
+  writeOwn?: boolean;
+}) {
+  const { form } = props;
+  // A scheduler older than `input_now` leaves it out.
+  const withInput = props.schedules.filter(
+    (schedule) => schedule.input_now != null,
+  );
+  if (withInput.length === 0) return null;
+  const chosen = (source: string | null) =>
+    form.filledFrom === source
+      ? "button button-small button-chosen"
+      : "button button-small";
+  return (
+    <div className="fill-from">
+      <span className="muted">Same input as a schedule:</span>
+      {withInput.map((schedule) => (
+        <button
+          key={schedule.name}
+          type="button"
+          className={chosen(`schedule ${schedule.name}`)}
+          onClick={() =>
+            form.fill(schedule.input_now, `schedule ${schedule.name}`)
+          }
+        >
+          {schedule.name}
+        </button>
+      ))}
+      {props.writeOwn && (
+        <button
+          type="button"
+          className={chosen(null)}
+          onClick={() => form.fill(null, null)}
+        >
+          Write my own
+        </button>
+      )}
+    </div>
+  );
 }
 
 function InputField(props: {

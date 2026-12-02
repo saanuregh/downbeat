@@ -10,7 +10,7 @@ import {
   StatusBadge,
   Time,
 } from "../components/ui";
-import { shortId } from "../format";
+import { anyUnfinished, shortId } from "../format";
 import { layers } from "../graph";
 import { useLoad } from "../load";
 import { Link } from "../router";
@@ -19,8 +19,10 @@ import type { ChainView } from "../types";
 
 export function ChainScreen({ params }: { params: Record<string, string> }) {
   const id = params.id ?? "";
-  const { api, href, can } = useScheduler();
-  const chain = useLoad<ChainView>(api(`/chains/${encodeURIComponent(id)}`));
+  const { api, can, jobHref, runHref, pipelineHref } = useScheduler();
+  const chain = useLoad<ChainView>(api(`/chains/${encodeURIComponent(id)}`), {
+    refreshWhile: moving,
+  });
   const statuses = useMemo(
     () =>
       new Map(
@@ -52,20 +54,14 @@ export function ChainScreen({ params }: { params: Record<string, string> }) {
         subtitle={
           <>
             Pipeline{" "}
-            <Link to={href(`/pipelines/${encodeURIComponent(view.pipeline)}`)}>
-              {view.pipeline}
-            </Link>
-            , began with {view.first_job} at <Time at={view.started_at} />
+            <Link to={pipelineHref(view.pipeline)}>{view.pipeline}</Link>, began
+            with {view.first_job} at <Time at={view.started_at} />
           </>
         }
         actions={
           can("operate") &&
           !view.cancelled_at &&
-          view.nodes.some((node) =>
-            node.runs.some(
-              (run) => run.status === "queued" || run.status === "running",
-            ),
-          ) && (
+          moving(view) && (
             <ActionButton
               label="Cancel chain"
               spec={{
@@ -76,7 +72,6 @@ export function ChainScreen({ params }: { params: Record<string, string> }) {
                 ),
                 danger: true,
               }}
-              onDone={chain.reload}
             />
           )
         }
@@ -91,7 +86,7 @@ export function ChainScreen({ params }: { params: Record<string, string> }) {
         <PipelineGraph
           nodes={view.nodes}
           statuses={statuses}
-          hrefOf={(job) => href(`/jobs/${encodeURIComponent(job)}`)}
+          hrefOf={jobHref}
           label={`Chain ${shortId(view.chain_id)}`}
         />
       </Section>
@@ -103,9 +98,7 @@ export function ChainScreen({ params }: { params: Record<string, string> }) {
               <li key={node.job} className="step">
                 <div className="step-header">
                   <h3>
-                    <Link to={href(`/jobs/${encodeURIComponent(node.job)}`)}>
-                      {node.job}
-                    </Link>
+                    <Link to={jobHref(node.job)}>{node.job}</Link>
                   </h3>
                   {node.parents.length > 0 && (
                     <span className="muted">
@@ -125,7 +118,6 @@ export function ChainScreen({ params }: { params: Record<string, string> }) {
                             `/runs/${encodeURIComponent(newest.run_id)}/retry`,
                           ),
                         }}
-                        onDone={chain.reload}
                       />
                     )}
                 </div>
@@ -141,7 +133,7 @@ export function ChainScreen({ params }: { params: Record<string, string> }) {
                           <Time at={run.at} />
                           <Link
                             className="code-inline"
-                            to={href(`/runs/${run.run_id}`)}
+                            to={runHref(run.run_id)}
                           >
                             run {shortId(run.run_id)}
                           </Link>
@@ -157,4 +149,9 @@ export function ChainScreen({ params }: { params: Record<string, string> }) {
       </Section>
     </>
   );
+}
+
+/** Whether any job in the chain has a queued or running run. */
+function moving(view: ChainView): boolean {
+  return view.nodes.some((node) => anyUnfinished(node.runs));
 }

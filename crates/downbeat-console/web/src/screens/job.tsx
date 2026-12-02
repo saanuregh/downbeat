@@ -4,8 +4,7 @@ import { ActionButton } from "../components/action";
 import {
   BackfillButton,
   BackfillDialog,
-  PauseButton,
-  ResumeButton,
+  PauseToggle,
 } from "../components/action-forms";
 import { queryString } from "../api";
 import { DateStrip } from "../components/date-strip";
@@ -18,6 +17,7 @@ import {
   Fact,
   Facts,
   Loading,
+  LoadState,
   PageHeader,
   Pager,
   PauseNote,
@@ -26,7 +26,7 @@ import {
   Tag,
   Time,
 } from "../components/ui";
-import { formatDuration, secondsBetween } from "../format";
+import { anyUnfinished, formatDuration, secondsBetween } from "../format";
 import { rememberDescriptions } from "../job-descriptions";
 import { useLoad } from "../load";
 import { Link, useLocation } from "../router";
@@ -43,27 +43,30 @@ import type {
 
 export function JobScreen({ params }: { params: Record<string, string> }) {
   const name = params.name ?? "";
-  const { scheduler, api, href, can } = useScheduler();
+  const { scheduler, api, href, can, jobHref, runHref, pipelineHref } =
+    useScheduler();
   const { query } = useLocation();
   const backfillsCursor = query.get("backfills");
-  const job = useLoad<JobView>(api(`/jobs/${encodeURIComponent(name)}`));
+  const runs = useLoad<Page<RunView>>(api("/runs", { job: name, limit: 20 }), {
+    refreshWhile: (page) => anyUnfinished(page.items),
+  });
+  const backfills = useLoad<Page<BackfillView>>(
+    api("/backfills", { job: name, cursor: backfillsCursor }),
+    { refreshWhile: backfilling },
+  );
+  // The job's last run and dates change as its runs and backfills move on.
+  const moving =
+    (runs.data !== undefined && anyUnfinished(runs.data.items)) ||
+    (backfills.data !== undefined && backfilling(backfills.data));
+  const job = useLoad<JobView>(api(`/jobs/${encodeURIComponent(name)}`), {
+    refreshWhile: () => moving,
+  });
   useEffect(() => {
     if (job.data) rememberDescriptions(scheduler.name, [job.data]);
   }, [job.data, scheduler.name]);
-  const runs = useLoad<Page<RunView>>(api("/runs", { job: name, limit: 20 }));
   const schedules = useLoad<ScheduleView[]>(api("/schedules"));
   // The date picked on the dates strip, whose Backfill dialog is open.
   const [backfillDate, setBackfillDate] = useState<string | null>(null);
-  const backfills = useLoad<Page<BackfillView>>(
-    api("/backfills", { job: name, cursor: backfillsCursor }),
-  );
-  const reload = () => {
-    job.reload();
-    runs.reload();
-    schedules.reload();
-    backfills.reload();
-  };
-
   if (job.error) return <ErrorNote error={job.error} onRetry={job.reload} />;
   if (!job.data) return <Loading />;
   const view = job.data;
@@ -71,7 +74,7 @@ export function JobScreen({ params }: { params: Record<string, string> }) {
     (schedule) => schedule.job === name,
   );
   const ownBackfills = backfills.data?.items ?? [];
-  const jobHref = href(`/jobs/${encodeURIComponent(name)}`);
+  const ownHref = jobHref(name);
   const canBackfill = can("administer") && view.dated && !view.latest_date_only;
 
   return (
@@ -81,10 +84,8 @@ export function JobScreen({ params }: { params: Record<string, string> }) {
         subtitle={
           <>
             {view.kind === "command" ? "Command" : "Function"} job in pipeline{" "}
-            <Link to={href(`/pipelines/${encodeURIComponent(view.pipeline)}`)}>
-              {view.pipeline}
-            </Link>
-            , on queue {view.queue}
+            <Link to={pipelineHref(view.pipeline)}>{view.pipeline}</Link>, on
+            queue {view.queue}
             {view.dated && (
               <>
                 {" "}
@@ -103,18 +104,11 @@ export function JobScreen({ params }: { params: Record<string, string> }) {
         actions={
           <>
             {can("operate") && <StartButton job={view} />}
-            {can("administer") &&
-              (view.paused ? (
-                <ResumeButton kind="job" name={view.name} onDone={reload} />
-              ) : (
-                <PauseButton kind="job" name={view.name} onDone={reload} />
-              ))}
+            {can("administer") && (
+              <PauseToggle kind="job" name={view.name} paused={view.paused} />
+            )}
             {canBackfill && (
-              <BackfillButton
-                job={view}
-                schedules={ownSchedules}
-                onDone={reload}
-              />
+              <BackfillButton job={view} schedules={ownSchedules} />
             )}
           </>
         }
@@ -137,7 +131,6 @@ export function JobScreen({ params }: { params: Record<string, string> }) {
           from={backfillDate}
           to={backfillDate}
           onClose={() => setBackfillDate(null)}
-          onDone={reload}
         />
       )}
       {view.paused && <PauseNote pause={view.paused} what="This job is" />}
@@ -153,7 +146,7 @@ export function JobScreen({ params }: { params: Record<string, string> }) {
           {view.last_run ? (
             <span className="inline-status">
               <StatusBadge status={view.last_run.status} />
-              <Link to={href(`/runs/${view.last_run.run_id}`)}>
+              <Link to={runHref(view.last_run.run_id)}>
                 <Time at={view.last_run.at} />
               </Link>
             </span>
@@ -211,19 +204,20 @@ export function JobScreen({ params }: { params: Record<string, string> }) {
           </Link>
         }
       >
-        {runs.error && <ErrorNote error={runs.error} onRetry={runs.reload} />}
-        {runs.data && runs.data.items.length === 0 && (
-          <Empty>No runs yet.</Empty>
-        )}
-        {runs.data && runs.data.items.length > 0 && (
-          <>
-            <DurationBars
-              runs={runs.data.items}
-              expected={view.expected_seconds}
-            />
-            <RunTable runs={runs.data.items} showJob={false} />
-          </>
-        )}
+        <LoadState
+          load={runs}
+          empty={(page) => (page.items.length === 0 ? "No runs yet." : null)}
+        >
+          {(page) => (
+            <>
+              <DurationBars
+                runs={page.items}
+                expected={view.expected_seconds}
+              />
+              <RunTable runs={page.items} showJob={false} />
+            </>
+          )}
+        </LoadState>
       </Section>
 
       <Section title="Schedules">
@@ -247,20 +241,13 @@ export function JobScreen({ params }: { params: Record<string, string> }) {
                   {can("operate") && (
                     <RunNowButton job={view} schedule={schedule.name} />
                   )}
-                  {can("administer") &&
-                    (schedule.paused ? (
-                      <ResumeButton
-                        kind="schedule"
-                        name={schedule.name}
-                        onDone={reload}
-                      />
-                    ) : (
-                      <PauseButton
-                        kind="schedule"
-                        name={schedule.name}
-                        onDone={reload}
-                      />
-                    ))}
+                  {can("administer") && (
+                    <PauseToggle
+                      kind="schedule"
+                      name={schedule.name}
+                      paused={schedule.paused}
+                    />
+                  )}
                 </p>
                 {schedule.input_now != null && (
                   <p className="card-meta">
@@ -304,7 +291,6 @@ export function JobScreen({ params }: { params: Record<string, string> }) {
                         path: api(`/backfills/${backfill.backfill_id}/cancel`),
                         danger: true,
                       }}
-                      onDone={reload}
                     />
                   )}
                 </p>
@@ -313,10 +299,10 @@ export function JobScreen({ params }: { params: Record<string, string> }) {
           </ul>
           <Pager
             label="Pages of backfills"
-            firstHref={backfillsCursor ? jobHref : null}
+            firstHref={backfillsCursor ? ownHref : null}
             nextHref={
               backfills.data?.next_cursor
-                ? jobHref +
+                ? ownHref +
                   queryString({ backfills: backfills.data.next_cursor })
                 : null
             }
@@ -438,4 +424,8 @@ function DurationBars({
       </figcaption>
     </figure>
   );
+}
+
+function backfilling(page: Page<BackfillView>): boolean {
+  return page.items.some((backfill) => backfill.state === "running");
 }

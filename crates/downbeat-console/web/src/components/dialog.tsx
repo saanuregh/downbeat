@@ -5,6 +5,7 @@ import {
   useEffectEvent,
   useId,
   useRef,
+  useState,
   type ReactNode,
 } from "react";
 
@@ -59,5 +60,27 @@ export function Dialog(props: {
       <div className="dialog-body">{props.children}</div>
       {props.footer && <div className="dialog-footer">{props.footer}</div>}
     </dialog>
+  );
+}
+
+/** A button that opens a dialog: `children` renders the dialog, given the function that closes it.
+ * State the dialog's form keeps belongs to the caller, so it survives closing and reopening. */
+export function DialogButton(props: {
+  label: ReactNode;
+  className?: string;
+  children: (close: () => void) => ReactNode;
+}) {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <button
+        type="button"
+        className={props.className ?? "button"}
+        onClick={() => setOpen(true)}
+      >
+        {props.label}
+      </button>
+      {open && props.children(() => setOpen(false))}
+    </>
   );
 }

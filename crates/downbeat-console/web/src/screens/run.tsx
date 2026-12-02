@@ -19,6 +19,7 @@ import {
 import {
   formatDuration,
   humanize,
+  isUnfinished,
   secondsBetween,
   shortId,
   timingAgainstExpected,
@@ -35,8 +36,11 @@ import type { JobView, RunView } from "../types";
 
 export function RunScreen({ params }: { params: Record<string, string> }) {
   const id = params.id ?? "";
-  const { scheduler, api, href, can } = useScheduler();
-  const run = useLoad<RunView>(api(`/runs/${encodeURIComponent(id)}`));
+  const { scheduler, api, can, jobHref, pipelineHref, chainHref } =
+    useScheduler();
+  const run = useLoad<RunView>(api(`/runs/${encodeURIComponent(id)}`), {
+    refreshWhile: (view) => isUnfinished(view.status),
+  });
   // The job's description, read once the run names its job, unless another screen already did.
   const known = run.data
     ? knownDescription(scheduler.name, run.data.job)
@@ -55,7 +59,7 @@ export function RunScreen({ params }: { params: Record<string, string> }) {
   if (!run.data) return <Loading />;
   const view = run.data;
   const detail = view.detail;
-  const unfinished = view.status === "queued" || view.status === "running";
+  const unfinished = isUnfinished(view.status);
   const waitingOnCheck =
     view.status === "queued" &&
     (view.queued_because === "not_ready" ||
@@ -74,9 +78,7 @@ export function RunScreen({ params }: { params: Record<string, string> }) {
       <PageHeader
         title={
           <>
-            <Link to={href(`/jobs/${encodeURIComponent(view.job)}`)}>
-              {view.job}
-            </Link>{" "}
+            <Link to={jobHref(view.job)}>{view.job}</Link>{" "}
             <span className="muted code-inline">
               run {shortId(view.run_id)}
             </span>
@@ -106,7 +108,6 @@ export function RunScreen({ params }: { params: Record<string, string> }) {
                   path: runPath("cancel"),
                   danger: true,
                 }}
-                onDone={run.reload}
               />
             )}
             {can("operate") && waitingOnCheck && (
@@ -117,7 +118,6 @@ export function RunScreen({ params }: { params: Record<string, string> }) {
                   confirm: "Check now",
                   path: runPath("check-now"),
                 }}
-                onDone={run.reload}
               />
             )}
             {can("operate") && view.status === "failed" && (
@@ -128,7 +128,6 @@ export function RunScreen({ params }: { params: Record<string, string> }) {
                   confirm: "Retry",
                   path: runPath("retry"),
                 }}
-                onDone={run.reload}
               />
             )}
             {can("operate") && !unfinished && !unprepared && (
@@ -144,15 +143,10 @@ export function RunScreen({ params }: { params: Record<string, string> }) {
                     for_date: view.for_date,
                   },
                 }}
-                onDone={run.reload}
               />
             )}
             {can("administer") && view.status === "failed" && (
-              <MarkSucceededButton
-                runId={view.run_id}
-                output={view.output}
-                onDone={run.reload}
-              />
+              <MarkSucceededButton runId={view.run_id} output={view.output} />
             )}
           </>
         }
@@ -200,15 +194,11 @@ export function RunScreen({ params }: { params: Record<string, string> }) {
           {`${view.queue}, priority ${view.priority}`}
         </Fact>
         <Fact label="Chain">
-          <Link to={href(`/chains/${view.chain_id}`)}>
-            {shortId(view.chain_id)}
-          </Link>
+          <Link to={chainHref(view.chain_id)}>{shortId(view.chain_id)}</Link>
         </Fact>
         <Fact label="Pipeline">
           {view.pipeline ? (
-            <Link to={href(`/pipelines/${encodeURIComponent(view.pipeline)}`)}>
-              {view.pipeline}
-            </Link>
+            <Link to={pipelineHref(view.pipeline)}>{view.pipeline}</Link>
           ) : (
             "–"
           )}
@@ -312,13 +302,13 @@ export function RunScreen({ params }: { params: Record<string, string> }) {
 }
 
 function RunLinks({ ids, empty }: { ids: string[]; empty: string }) {
-  const { href } = useScheduler();
+  const { runHref } = useScheduler();
   if (ids.length === 0) return <p className="muted">{empty}</p>;
   return (
     <ul className="plain-list">
       {ids.map((id) => (
         <li key={id}>
-          <Link className="code-inline" to={href(`/runs/${id}`)}>
+          <Link className="code-inline" to={runHref(id)}>
             run {shortId(id)}
           </Link>
         </li>
