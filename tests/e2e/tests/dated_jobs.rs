@@ -66,8 +66,13 @@ async fn a_scheduled_run_is_for_its_occurrence_s_date_or_the_valid_date_before_i
     .await
     .unwrap();
     let previous = latest_odd_on_or_before(today().pred_opt().unwrap());
-    assert_eq!(runs.len(), 2, "the same input on two dates is not joined: {runs:?}");
     assert_eq!((runs[0].0.as_str(), runs[0].1), ("dated_previous", Some(previous)), "{runs:?}");
+    // Today fires for itself only when it is one of the job's dates (odd days).
+    if latest_odd_on_or_before(today()) != today() {
+        assert_eq!(runs.len(), 1, "an even day is not a date of the job: {runs:?}");
+        return;
+    }
+    assert_eq!(runs.len(), 2, "the same input on two dates is not joined: {runs:?}");
     assert_eq!((runs[1].0.as_str(), runs[1].1), ("dated_today", Some(today())), "{runs:?}");
     assert_ne!(runs[0].2, runs[1].2, "{runs:?}");
     assert!(runs[1].2.as_deref().is_some_and(|key| key.starts_with(&format!("dated_clock@{}:", today()))), "{runs:?}");

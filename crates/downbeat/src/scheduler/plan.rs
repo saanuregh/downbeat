@@ -55,6 +55,15 @@ pub(crate) async fn plan_for(
     if let Some(row) = overrides.iter().find(|row| row.on_date == date && row.schedule == schedule.name) {
         return Ok((DayPlan::Off(row.note.clone()), PlanSource::Override));
     }
+    // A date the job does not have has no run of its own; a schedule for the date before still
+    // fires on it.
+    if !schedule.for_previous_date
+        && let Some(job) = registry.job(schedule.job)
+        && let Some(rule) = job.dates.as_ref().filter(|_| job.spec.dated)
+        && let Day::Off(reason) = rule.day(date, &registry.dependencies).await?
+    {
+        return Ok((DayPlan::Off(reason), PlanSource::Rule(rule.name.clone())));
+    }
     if let Some(rule) = &schedule.calendar {
         let day = rule.day(date, &registry.dependencies).await?;
         let plan = match day {

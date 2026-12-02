@@ -1471,3 +1471,19 @@ just changed.
 - Rejected: a data-fetching library such as TanStack Query, whose caching and request merging
   no screen needs yet; refreshing every screen always, which loads the scheduler with nothing to
   show; a fixed interval that aborts a slow read when the next one is due.
+
+## 113. A dated job's schedules fire only on its dates
+
+A dated job's `.dates(rule)` said which dates the job has, but its schedules did not read it, so a
+job with `.dates(trading_days)` and a daily 18:00 schedule made a run for every Saturday, a date the
+guide said the job does not have. Products avoided it by writing the same rule twice, in `.dates`
+and in each schedule's `.by_calendar`.
+
+- **The day plan reads the job's dates.** For a schedule without `.for_previous_date()`, a date the
+  job's `.dates` rule turns off is off, after a dated override and before the schedule's own day
+  rule. The calendar, previews, the test kit and firing share the one plan, so they agree.
+- **A schedule for the date before is left alone**: Axon's morning schedules fire on mornings after
+  a session (`by_calendar(mornings_after_a_session)`) for the job's date before, and that morning
+  may be a date the job does not have.
+- `.by_calendar(x)` beside `.dates(x)` still works and is now optional.
+- Rejected: `check` refusing such a schedule, which still makes users write the rule twice.

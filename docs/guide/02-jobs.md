@@ -211,7 +211,9 @@ fn summaries(pipeline: &mut Pipeline) {
 
 - `ForDate` reads as the `NaiveDate` it holds (`date.year()`, `*date`, `date.date()`).
 - **Which dates exist:** `.dates(rule)` takes a [day rule](04-schedules.md#a-day-rule-in-code);
-  a date it turns off is not a date of the job. Without it, every date is.
+  a date it turns off is not a date of the job. Without it, every date is. The job's schedules do
+  not fire on a date it does not have, so `summarise_day` makes no Saturday run; a schedule with
+  `.for_previous_date()` still fires on any day its own rule allows, for the job's date before.
 - **Which date a run is for:**
   - a scheduled run: its occurrence's date, or with `.for_previous_date()` the latest valid
     date before it (a morning run that redoes the last session);

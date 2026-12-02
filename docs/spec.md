@@ -306,8 +306,9 @@ Modules: `schedule/`, `scheduler/fire.rs`, `scheduler/plan.rs`, `scheduler/backf
 **Occurrences of a date.**
 
 1. A date's plan is, in order of precedence: the dated override for that schedule and date
-   (`off`); else the day rule's answer (`Off`, `Shifted(delta)` or
-   `Normal`); else the normal times.
+   (`off`); else, for a schedule of a dated job with `.dates` and without
+   `.for_previous_date()`, `Off` when the job's `.dates` rule turns the date off (decision 113);
+   else the day rule's answer (`Off`, `Shifted(delta)` or `Normal`); else the normal times.
 2. Weekday and day-of-month filters must apply only to normal and shifted plans. A date that fails
    a filter has no occurrences, even when the day rule calls it normal, so `check` must warn about
    a schedule that has a filter and a day rule.

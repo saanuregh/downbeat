@@ -170,6 +170,9 @@ major version ([decision 72](docs/decisions.md#72-the-public-api-can-grow-after-
   compares within a date. `#[job(latest_date_only)]` skips a date older than one that has run (`not_latest_date`), and
   the need `done_on_same_date()` waits for another dated job's run for this date
   ([decision 107](docs/decisions.md#107-dated-jobs)).
+- A dated job's schedules fire only on the job's dates (its `.dates` rule); a schedule with
+  `.for_previous_date()` fires as its own rule says
+  ([decision 113](docs/decisions.md#113-a-dated-jobs-schedules-fire-only-on-its-dates)).
 - Backfills over a date range of any dated job, scheduled or only linked, one date at a time,
   passing over the dates its `.dates` rule turns off, with the job's other input given once.
   `check` and the schedule snapshot show each dated job's dates. This replaces the
