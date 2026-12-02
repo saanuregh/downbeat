@@ -29,7 +29,7 @@ async fn one_pass_removes_more_old_chains_than_one_batch_holds() {
 }
 
 #[tokio::test]
-async fn pruning_removes_expired_keys_overrides_audit_rows_pauses_and_workers() {
+async fn pruning_removes_expired_keys_tokens_overrides_audit_rows_pauses_and_workers() {
     let pool = Database::fresh().await.pool;
     for statement in [
         "INSERT INTO downbeat.idempotency (actor, job_name, key, run_id, created_at) VALUES
@@ -49,6 +49,9 @@ async fn pruning_removes_expired_keys_overrides_audit_rows_pauses_and_workers() 
         "INSERT INTO downbeat.worker (worker_id, build, last_seen_at) VALUES
             ('gone', 'test', now() - interval '25 hours'),
             ('seen', 'test', now() - interval '1 hour')",
+        "INSERT INTO downbeat.used_token (caller, jti, expires_at) VALUES
+            ('console', 'expired', now() - interval '1 second'),
+            ('console', 'live', now() + interval '1 minute')",
     ] {
         sqlx::query(statement).execute(&pool).await.unwrap();
     }
@@ -70,6 +73,8 @@ async fn pruning_removes_expired_keys_overrides_audit_rows_pauses_and_workers() 
     let workers: Vec<String> =
         sqlx::query_scalar("SELECT worker_id FROM downbeat.worker").fetch_all(&pool).await.unwrap();
     assert_eq!(workers, ["seen"], "workers unseen for a day go");
+    let tokens: Vec<String> = sqlx::query_scalar("SELECT jti FROM downbeat.used_token").fetch_all(&pool).await.unwrap();
+    assert_eq!(tokens, ["live"], "used tokens go once they expire");
 }
 
 #[tokio::test]
