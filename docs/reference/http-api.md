@@ -58,9 +58,8 @@ requests is in [the API chapter](../guide/07-api-and-client.md#signed-requests-f
 | `GET /v1/report?days=` | R | `days` 1 to 30, default 7 | `Report` | |
 
 Every list that returns a `Page` takes `limit` (default 50, at most 200), and the previous page's
-`next_cursor` as `cursor`. The audit list also takes it as `before`, its first name, but not both
-at once (400). A cursor this API did not return is refused (400), as is a query parameter a list
-does not take.
+`next_cursor` as `cursor`. A cursor this API did not return is refused (400), as is a query
+parameter a list does not take.
 
 ### Endpoint notes
 
@@ -115,8 +114,8 @@ does not take.
   does not fit the job's input type is 422. `from` must not be after `to`. `BackfillView` shows
   `schedule` and `input` as given, null when not. Cancelling a backfill that is not running is
   409.
-- **Audit.** `limit` defaults to 50, at most 200. Pass `next_cursor` as `cursor` (or, as older
-  callers do, `before`) for the next page.
+- **Audit.** `limit` defaults to 50, at most 200. Pass `next_cursor` as `cursor` for the next
+  page.
 
 ### `GET /v1/report`
 

@@ -1,5 +1,5 @@
-//! The console's access rules: the return path after sign-in, a change the scheduler refuses at
-//! every scope tried, and grants, which live in the configuration file and apply on every request.
+//! The console's access rules: the return path after sign-in, a change signed with the person's
+//! highest scope, and grants, which live in the configuration file and apply on every request.
 
 use crate::fake_provider;
 use crate::support;
@@ -54,6 +54,27 @@ async fn a_change_refused_at_every_scope_tried_is_answered_403_and_logged() {
     assert!(refused[0].contains("path=\"/v1/jobs/echo/runs\"") && refused[0].contains("WARN"), "{}", refused[0]);
     let runs: i64 = sqlx::query_scalar("SELECT count(*) FROM downbeat.run").fetch_one(&database.pool).await.unwrap();
     assert_eq!(runs, 0);
+}
+
+#[tokio::test]
+async fn an_administrators_change_is_signed_once_with_their_highest_scope() {
+    let database = Database::fresh().await;
+    let grants = "[[grant]]\nscheduler = \"test\"\nto = \"asha@example.com\"\nscope = \"administer\"\n";
+    let (_app, provider, _console, base, requests) = setup_counting(&database, BY_DOMAIN, grants).await;
+    let asha = signed_in(&provider, &base, "asha@example.com").await;
+
+    // Ignoring conditions needs administer.
+    let start = reqwest::Client::new()
+        .post(format!("{base}/api/schedulers/test/v1/jobs/echo/runs"))
+        .header("cookie", &asha.0)
+        .header("x-csrf-token", &asha.1)
+        .json(&json!({ "input": { "text": "hers" }, "ignore_conditions": true }))
+        .send()
+        .await
+        .unwrap();
+    assert!(start.status().is_success(), "{}", start.status());
+    let tried = requests.lock().unwrap().iter().filter(|(line, _)| line == "POST /v1/jobs/echo/runs").count();
+    assert_eq!(tried, 1, "one signed request, not one refused for operate and another for administer");
 }
 
 #[tokio::test]

@@ -242,8 +242,6 @@ pub(crate) struct AuditQuery {
     limit: Option<i64>,
     /// The previous page's `next_cursor`, as every list takes it.
     cursor: Option<String>,
-    /// The same, under the name this list first used; the console's Audit screen still sends it.
-    before: Option<i64>,
 }
 
 pub(crate) async fn audit(
@@ -253,10 +251,7 @@ pub(crate) async fn audit(
 ) -> Answer<Page<AuditEntry>> {
     caller.require(Scope::Read)?;
     let size = page_size(query.limit);
-    let before = match (query.cursor.as_deref().map(id_cursor).transpose()?, query.before) {
-        (Some(_), Some(_)) => return Err(Failure::bad_request("give cursor or before, not both")),
-        (cursor, before) => cursor.or(before),
-    };
+    let before = query.cursor.as_deref().map(id_cursor).transpose()?;
     let rows: Vec<AuditRow> = sqlx::query_as(
         "SELECT audit_id, at, actor, action, job_name, run_id, schedule, detail FROM downbeat.audit
           WHERE ($1::bigint IS NULL OR audit_id < $1)

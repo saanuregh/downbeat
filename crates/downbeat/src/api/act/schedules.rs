@@ -84,7 +84,7 @@ pub(crate) async fn add_override(
         .await?;
     }
     transaction.commit().await?;
-    let answer = with_defaults!(Done { message: effects.join(" "), id: ids.last().copied(), ids });
+    let answer = with_defaults!(Done { message: effects.join(" "), ids });
     Ok(Json(answer).into_response())
 }
 

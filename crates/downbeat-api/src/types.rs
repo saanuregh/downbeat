@@ -528,7 +528,7 @@ pub struct Done {
     // Never sent as null.
     #[cfg_attr(feature = "typescript", ts(optional))]
     pub id: Option<i64>,
-    /// Every id an action made, when it made several: one override per schedule. `id` is the last.
+    /// Every id an action made, when it made several: one override per schedule.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ids: Vec<i64>,
 }

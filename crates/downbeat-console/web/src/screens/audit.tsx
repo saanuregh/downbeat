@@ -17,8 +17,8 @@ import type { AuditEntry, Json, Page } from "../types";
 
 export function AuditScreen() {
   const { api, href } = useScheduler();
-  const before = useLocation().query.get("before");
-  const page = useLoad<Page<AuditEntry>>(api("/audit", { before, limit: 50 }));
+  const cursor = useLocation().query.get("cursor");
+  const page = useLoad<Page<AuditEntry>>(api("/audit", { cursor, limit: 50 }));
   return (
     <>
       <PageHeader
@@ -27,10 +27,10 @@ export function AuditScreen() {
       />
       <AuditTable
         page={page}
-        firstHref={before ? href("/audit") : null}
+        firstHref={cursor ? href("/audit") : null}
         nextHref={
           page.data?.next_cursor
-            ? href("/audit") + queryString({ before: page.data.next_cursor })
+            ? href("/audit") + queryString({ cursor: page.data.next_cursor })
             : null
         }
       />

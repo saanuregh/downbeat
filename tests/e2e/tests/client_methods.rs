@@ -69,7 +69,7 @@ async fn runs_filters_by_status_and_an_input_with_special_characters() {
 }
 
 #[tokio::test]
-async fn the_audit_list_pages_by_cursor_and_still_by_before() {
+async fn the_audit_list_pages_by_cursor() {
     let database = Database::fresh().await;
     let (_app, client, listen) = with_api_at(&database).await;
     let signer = Signer::local(&format!("http://{listen}"));
@@ -80,12 +80,7 @@ async fn the_audit_list_pages_by_cursor_and_still_by_before() {
     let first: Page<AuditEntry> = signer.get("/v1/audit?limit=1").await;
     let next = first.next_cursor.clone().expect("a second page");
     let by_cursor: Page<AuditEntry> = signer.get(&format!("/v1/audit?limit=1&cursor={next}")).await;
-    let by_before: Page<AuditEntry> = signer.get(&format!("/v1/audit?limit=1&before={next}")).await;
     assert_ne!(by_cursor.items[0].audit_id, first.items[0].audit_id);
-    assert_eq!(by_cursor.items[0].audit_id, by_before.items[0].audit_id);
     let through_client = client.audit(&PageRequest::new().limit(1).cursor(next.clone())).await.unwrap();
     assert_eq!(through_client.items[0].audit_id, by_cursor.items[0].audit_id);
-
-    let refused = signer.send("GET", &format!("/v1/audit?cursor={next}&before={next}"), b"").await;
-    assert_eq!(refused.status(), 400, "cursor and before together");
 }

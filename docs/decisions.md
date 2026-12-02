@@ -156,7 +156,7 @@ product does not use must be removed from that product's build, or named in a pi
 committed and CI fails when it is stale. `mise run demo` runs it with the console on this machine
 against a throwaway Postgres.
 
-## 27. A console token carries exactly the scope a request needs
+## 27. A console token carries exactly the scope a request needs (superseded by 115)
 
 From the console review. A read is signed with `read`; a change first with `operate`, and again
 with `administer` only when the scheduler refuses the first. Each token is limited to the pipelines
@@ -662,7 +662,7 @@ job or changing its input still compiled, and the service got a 404 or a 422 at 
   CI; and services depending on the product's crate for the real handles, which compiles the
   product's jobs and their dependencies into every service.
 
-## 77. Paging names and answers that say what was made
+## 77. Paging names and answers that say what was made (partly superseded by 115)
 
 - **Every list pages by `cursor`.** `GET /v1/audit` paged by `before` alone. It now takes
   `cursor` like every other list and keeps `before`, because the console's Audit screen and older
@@ -1508,3 +1508,21 @@ never read, and finished backfills were never removed.
   30 days.
 - Rejected: dropping `chain.backfill_id` instead, which loses which backfill made a chain; keeping
   the scheduler's row for `health`, which already counts only workers.
+
+## 115. The console signs once; pre-release shims go (supersedes 27 and part of 77)
+
+The console signed a change with `operate` and, when the scheduler refused it, again with
+`administer`, so every administrator's action cost two signed requests and two `used_token` rows.
+Decision 27 chose the narrowest scope so a token was limited to the pipelines of the grants that
+reached it; decision 87 removed those limits, so the narrow scope no longer protects anything.
+Some answers and parameters were also kept only for clients of a version that was never released.
+
+- **A change is signed once, with the person's highest scope** on that scheduler (a read with
+  `read`). The token is bound to one method, path and body and used once, so a wider scope than
+  the action needs grants nothing more.
+- **Pre-release shims go**: `GET /v1/audit` takes only `cursor`, not `before`; `Done` from
+  `POST /v1/overrides` carries `ids` only, not `id` as the last of them; the Rust client's
+  fallback for a scheduler that answers `id` only is gone. 0.1 is unreleased, so no released client
+  reads them.
+- Rejected: keeping the narrow scope, which costs a refused request per administrator action for
+  no protection.

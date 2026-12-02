@@ -142,13 +142,7 @@ impl Client {
     /// Saves a dated override of one or more schedules; answers each saved override's id, in the
     /// order of the request's schedules.
     pub fn add_override(&self, request: &OverrideRequest) -> Action<Vec<i64>> {
-        self.action(Method::POST, "/v1/overrides".to_owned(), Some(request), |done| {
-            if !done.ids.is_empty() {
-                return Ok(done.ids);
-            }
-            // A scheduler older than `ids` names only the last override.
-            named(done.id, "the override's id").map(|id| vec![id])
-        })
+        self.action(Method::POST, "/v1/overrides".to_owned(), Some(request), |done| Ok(done.ids))
     }
 
     /// Removes a dated override.
