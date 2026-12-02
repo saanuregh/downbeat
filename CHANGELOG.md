@@ -197,6 +197,8 @@ major version ([decision 72](docs/decisions.md#72-the-public-api-can-grow-after-
   ([decision 106](docs/decisions.md#106-deadlines-count-from-when-work-may-start)).
 - `run-once` fails a run that calls `run.start(…)`, naming the job, instead of reporting success
   while starting nothing.
+- `run-once --dry-run` asks a job that supports dry runs for one, so a deploy check can call it
+  without its effects.
 - Migrating on start can be turned off: `definition.migrations(Migrations::Manual)` leaves it to
   `<binary> migrate`, a new command, or `downbeat::migrate`, and a process whose schema is behind
   refuses to start with `Error::OlderSchema`. Automatic stays the default

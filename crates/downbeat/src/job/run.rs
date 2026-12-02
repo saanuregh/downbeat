@@ -223,8 +223,8 @@ impl Run {
 
     /// A run for `run-once`, for this date: like [`Run::for_test`], but `run.start` fails, because
     /// `run-once` has no database to start another job in.
-    pub(crate) fn for_run_once(for_date: Option<NaiveDate>, zone: Tz) -> Self {
-        Run { link: Arc::new(RunOnceLink), for_date, zone, ..Run::for_test() }
+    pub(crate) fn for_run_once(for_date: Option<NaiveDate>, zone: Tz, dry_run: bool) -> Self {
+        Run { link: Arc::new(RunOnceLink), for_date, zone, dry_run, ..Run::for_test() }
     }
 
     /// The same as [`Run::for_test`], continuing from a checkpoint.

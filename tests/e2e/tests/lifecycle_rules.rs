@@ -116,6 +116,17 @@ fn run_once_decodes_strictly_and_names_the_unknown_field() {
 }
 
 #[test]
+fn run_once_runs_a_dry_run_only_of_a_job_that_supports_one() {
+    let (ok, printed) = support::e2e_app(&["run-once", "says_if_dry", "--dry-run"]);
+    assert!(ok, "{printed}");
+    assert!(printed.contains("Succeeded(Bool(true))"), "the job was told it is a dry run: {printed}");
+
+    let (ok, printed) = support::e2e_app(&["run-once", "echo", "--input", r#"{"text":"a"}"#, "--dry-run"]);
+    assert!(!ok, "{printed}");
+    assert!(printed.contains("echo does not support dry runs"), "{printed}");
+}
+
+#[test]
 fn run_once_refuses_to_start_other_jobs() {
     // `starts_then_fails` starts `echo` first; run-once has no database to start it in.
     let output = Command::new(env!("CARGO_BIN_EXE_e2e-app"))

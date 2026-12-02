@@ -142,10 +142,14 @@ pub(crate) async fn run_once(
     job: &str,
     input: Option<&str>,
     date: Option<chrono::NaiveDate>,
+    dry_run: bool,
 ) -> Result<ExitCode, ProcessError> {
     let registry = Registry::build_or_explain(definition, environment)?;
     let registry = Arc::new(registry);
     let found = registry.job(job).ok_or_else(|| crate::Error::UnknownJob(job.to_owned()))?;
+    if dry_run && !found.spec.policy.supports_dry_run {
+        return Err(crate::Error::NoDryRun(job.to_owned()).into());
+    }
     let input: Value = match input {
         Some(text) => serde_json::from_str(text)?,
         None => Value::Null,
@@ -158,7 +162,7 @@ pub(crate) async fn run_once(
         .map_err(|error| crate::Error::Dates { job: job.to_owned(), error })?;
     let result = match &found.spec.body {
         Body::Function(body) => {
-            body(Run::for_run_once(date, registry.zone), input, Arc::clone(&registry.dependencies)).await
+            body(Run::for_run_once(date, registry.zone, dry_run), input, Arc::clone(&registry.dependencies)).await
         }
         Body::Command { program, output } => {
             let spec = program(input.clone(), date).map_err(crate::Error::Input)?;
@@ -167,7 +171,7 @@ pub(crate) async fn run_once(
             match crate::programs::refused_argument(&spec) {
                 Some(refused) => Err(JobError(Stop::BadInput(refused))),
                 None => crate::programs::run_step(
-                    &Run::for_run_once(date, registry.zone),
+                    &Run::for_run_once(date, registry.zone, dry_run),
                     spec,
                     input.to_string(),
                     registry.settings.kill_grace,

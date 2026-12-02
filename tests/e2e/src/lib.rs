@@ -244,6 +244,12 @@ pub async fn after_rehearses(_run: Run, input: Text) -> JobResult<Text> {
     Ok(input)
 }
 
+/// Says whether it was asked for a dry run, for `run-once --dry-run`.
+#[job(supports_dry_run)]
+pub async fn says_if_dry(run: Run) -> JobResult<bool> {
+    Ok(run.is_dry_run())
+}
+
 #[job(timeout = 1.minutes(), keep_runs_at_most = 20)]
 pub async fn ticker(_run: Run) -> JobResult<()> {
     Ok(())
@@ -494,6 +500,7 @@ fn basics(pipeline: &mut Pipeline) {
     pipeline.job(child_and_parent);
     pipeline.job(leaves_a_task);
     pipeline.job(leaves_a_thread);
+    pipeline.job(says_if_dry);
     pipeline.job(rehearses);
     pipeline.job(after_rehearses).after(rehearses);
 }

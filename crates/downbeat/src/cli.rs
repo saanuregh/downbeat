@@ -67,6 +67,9 @@ enum Command {
         /// For a dated job, the date to run it for (YYYY-MM-DD); default its latest date.
         #[arg(long)]
         date: Option<chrono::NaiveDate>,
+        /// Ask for a dry run; only a job marked `supports_dry_run` accepts one.
+        #[arg(long)]
+        dry_run: bool,
         #[arg(long, env = "DOWNBEAT_ENVIRONMENT")]
         environment: Option<String>,
     },
@@ -177,8 +180,8 @@ pub(crate) fn init_logging() {
 async fn dispatch(command: Command, definition: fn() -> Definition) -> Result<ExitCode, ProcessError> {
     match command {
         Command::Check { snapshot, verify_snapshot } => Ok(crate::check::run(definition(), snapshot, verify_snapshot)),
-        Command::RunOnce { job, input, date, environment } => {
-            crate::check::run_once(definition(), environment.as_deref(), &job, input.as_deref(), date).await
+        Command::RunOnce { job, input, date, dry_run, environment } => {
+            crate::check::run_once(definition(), environment.as_deref(), &job, input.as_deref(), date, dry_run).await
         }
         Command::Migrate { database_url } => {
             crate::migrate(&database_url).await?;

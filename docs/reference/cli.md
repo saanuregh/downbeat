@@ -75,6 +75,7 @@ command, it starts the program and prints the `Outcome` the same way.
 | `--input <json>` | | The input as JSON, checked strictly against the job's type. Default `null`, which fits a job with no input. |
 | `--environment <name>` | `DOWNBEAT_ENVIRONMENT` | Which of the definition's environments this is. Optional. |
 | `--date <YYYY-MM-DD>` | | For a [dated job](../guide/02-jobs.md#dated-jobs), the date the run is for. Default: the job's latest valid date up to today. Ignored for an undated job. |
+| `--dry-run` | | A dry run: `run.is_dry_run()` is true and a command's program gets `JOB_DRY_RUN=1`. Refused for a job not marked `supports_dry_run`. |
 
 `run-once` starts a command's program as a worker does: a cleared environment with its
 `pass_env` and `env` variables, the `JOB_*` variables (`JOB_RUN_ID` is the nil id, `JOB_ATTEMPT`
