@@ -2,7 +2,7 @@
 //! order, each date its own chain.
 
 use chrono::{NaiveDate, NaiveTime, TimeZone as _};
-use downbeat_api::types::StartedBy;
+use downbeat_api::types::{BackfillState, StartedBy};
 use serde_json::Value;
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -30,7 +30,7 @@ pub(crate) async fn drive(pool: &PgPool, registry: &Registry) -> sqlx::Result<()
             {
                 let reason =
                     reasons::backfill_stopped_at(backfill.reached.pred_opt().unwrap_or(backfill.reached), &failed);
-                backfills::finish(&mut transaction, backfill.backfill_id, "failed", &reason).await?;
+                backfills::finish(&mut transaction, backfill.backfill_id, BackfillState::Failed, &reason).await?;
                 continue;
             }
         }
@@ -46,12 +46,23 @@ pub(crate) async fn drive(pool: &PgPool, registry: &Registry) -> sqlx::Result<()
             }
             Ok(None) => {
                 savepoint.commit().await?;
-                backfills::finish(&mut transaction, backfill.backfill_id, "done", &reasons::backfill_done()).await?;
+                backfills::finish(
+                    &mut transaction,
+                    backfill.backfill_id,
+                    BackfillState::Done,
+                    &reasons::backfill_done(),
+                )
+                .await?;
             }
             Err(error) => {
                 savepoint.rollback().await?;
-                backfills::finish(&mut transaction, backfill.backfill_id, "failed", &reasons::backfill_failed(&error))
-                    .await?;
+                backfills::finish(
+                    &mut transaction,
+                    backfill.backfill_id,
+                    BackfillState::Failed,
+                    &reasons::backfill_failed(&error),
+                )
+                .await?;
             }
         }
     }

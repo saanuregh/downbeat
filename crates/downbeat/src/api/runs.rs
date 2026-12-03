@@ -3,11 +3,10 @@
 
 use axum::Json;
 use axum::extract::{Extension, Path, Query, State as Extract};
-use chrono::{DateTime, NaiveDate, Utc};
+use chrono::{DateTime, Utc};
 use downbeat_api::Scope;
-use downbeat_api::types::{MarkSucceededRequest, Page, QueuedBecause, RunView, StartedBy};
+use downbeat_api::types::{AuditAction, MarkSucceededRequest, Page, RunStatus, RunView, RunsQuery, StartedBy};
 use downbeat_api::with_defaults;
-use serde::Deserialize;
 use serde_json::json;
 use uuid::Uuid;
 
@@ -22,30 +21,6 @@ use crate::store::run_lists::{self, RunFilters};
 use crate::store::runs::{self, NewRun, Place, RunRow};
 use crate::store::{audit, chains, history};
 use crate::views;
-
-/// `GET /runs` filters.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct RunsQuery {
-    job: Option<String>,
-    pipeline: Option<String>,
-    status: Option<String>,
-    queued_because: Option<String>,
-    skipped_because: Option<String>,
-    failed_because: Option<String>,
-    started_by: Option<String>,
-    queue: Option<String>,
-    /// Runs created at or after this time.
-    from: Option<DateTime<Utc>>,
-    /// Runs created before this time.
-    to: Option<DateTime<Utc>>,
-    /// A field of the input: `day=2026-11-08`.
-    input: Option<String>,
-    /// A dated job's runs for this date; only with `job`, so `run_history_dated` serves it.
-    for_date: Option<NaiveDate>,
-    limit: Option<i64>,
-    cursor: Option<String>,
-}
 
 /// Where a page of runs continues: in the unfinished runs, or in the history.
 enum Cursor {
@@ -77,46 +52,36 @@ impl Cursor {
     }
 }
 
-/// One list of runs: unfinished ones first, newest first, then finished ones, newest first.
+/// One list of runs: unfinished ones first, newest first, then finished ones, newest first. The
+/// query's words are read strictly ([`RunsQuery`]), so a misspelt one is refused, not matched.
 pub(crate) async fn runs(
     Extract(state): Extract<State>,
     Extension(caller): Extension<Caller>,
     Query(query): Query<RunsQuery>,
 ) -> Answer<Page<RunView>> {
     caller.require(Scope::Read)?;
-    let limit = page_size(query.limit);
-    let cursor = query.cursor.as_deref().map(Cursor::parse).transpose()?;
+    let limit = page_size(query.page.limit.map(i64::from));
+    let cursor = query.page.cursor.as_deref().map(Cursor::parse).transpose()?;
     if query.for_date.is_some() && query.job.is_none() {
         return Err(ApiFailure::bad_request("filter by for_date only together with job"));
     }
     let jobs = jobs_filter(&state, &query)?;
-    let input = query
-        .input
-        .as_deref()
-        .map(|filter| {
-            filter
-                .split_once('=')
-                .map(|(field, value)| (field.to_owned(), value.to_owned()))
-                .ok_or_else(|| ApiFailure::bad_request("filter by input as field=value"))
-        })
-        .transpose()?;
     let filters = RunFilters {
         jobs: jobs.as_ref(),
-        started_by: query.started_by.as_ref(),
+        started_by: query.started_by,
         queue: query.queue.as_ref(),
         from: query.from,
         to: query.to,
         for_date: query.for_date,
-        input: input.as_ref(),
-        status: query.status.as_ref(),
-        skipped_because: query.skipped_because.as_ref(),
-        failed_because: query.failed_because.as_ref(),
+        input: query.input.as_ref(),
+        status: query.status,
+        skipped_because: query.skipped_because,
+        failed_because: query.failed_because,
     };
-    let wants_unfinished = query.status.as_deref().is_none_or(|status| status == "queued" || status == "running")
-        && query.skipped_because.is_none()
-        && query.failed_because.is_none();
-    let wants_finished = query.status.as_deref().is_none_or(|status| status != "queued" && status != "running")
-        && query.queued_because.is_none();
+    let unfinished_status = |status: RunStatus| matches!(status, RunStatus::Queued | RunStatus::Running);
+    let wants_unfinished =
+        query.status.is_none_or(unfinished_status) && query.skipped_because.is_none() && query.failed_because.is_none();
+    let wants_finished = query.status.is_none_or(|status| !unfinished_status(status)) && query.queued_because.is_none();
 
     let mut items = Vec::new();
     let mut next = None;
@@ -134,11 +99,7 @@ pub(crate) async fn runs(
         }
         let rows: Vec<RunRow> = rows.into_iter().take(examined).collect();
         for view in views::unfinished(&state.pool, &state.registry, rows).await? {
-            if query
-                .queued_because
-                .as_deref()
-                .is_none_or(|because| view.queued_because.map(QueuedBecause::as_str) == Some(because))
-            {
+            if query.queued_because.is_none_or(|because| view.queued_because == Some(because)) {
                 items.push(view);
             }
         }
@@ -242,7 +203,16 @@ pub(crate) async fn cancel_run(
     lock_chain(&mut transaction, run.chain_id).await?;
     let cancelled =
         cancel::cancel_run(&mut transaction, &state.registry, run.run_id, &reasons::cancelled(&by), &by).await?;
-    audit::record(&mut transaction, &by, "cancel_run", Some(&run.job_name), Some(run.run_id), None, json!({})).await?;
+    audit::record(
+        &mut transaction,
+        &by,
+        AuditAction::CancelRun,
+        Some(&run.job_name),
+        Some(run.run_id),
+        None,
+        json!({}),
+    )
+    .await?;
     transaction.commit().await?;
     match cancelled {
         Cancelled::Ended => done("Cancelled.", Some(run.run_id), None),
@@ -281,11 +251,8 @@ pub(crate) async fn retry(
     let policy = &found.spec.policy;
     // A linked run that ended before it was prepared has no input of its own; as a link run
     // again, it builds its input from what its parents handed over.
-    let run_started_by = if row.input.is_none() && StartedBy::from(row.started_by.as_str()) == StartedBy::Link {
-        StartedBy::Link
-    } else {
-        started_by(&caller)
-    };
+    let run_started_by =
+        if row.input.is_none() && row.started_by == StartedBy::Link { StartedBy::Link } else { started_by(&caller) };
     let run = NewRun {
         turn_key: row.turn_key.clone(),
         input: row.input.clone(),
@@ -309,7 +276,7 @@ pub(crate) async fn retry(
     audit::record(
         &mut transaction,
         &by,
-        "retry",
+        AuditAction::Retry,
         Some(&row.job_name),
         Some(created.run_id()),
         None,
@@ -335,7 +302,7 @@ pub(crate) async fn mark_succeeded(
     let Found::Finished(row) = find_run(&state, id).await? else {
         return Err(ApiFailure::conflict("only a failed run can be marked as succeeded"));
     };
-    if row.status != "failed" {
+    if row.status != RunStatus::Failed {
         return Err(ApiFailure::conflict(format!(
             "the run {}; only a failed run can be marked as succeeded",
             row.status
@@ -370,7 +337,7 @@ pub(crate) async fn mark_succeeded(
     audit::record(
         &mut transaction,
         &by,
-        "mark_succeeded",
+        AuditAction::MarkSucceeded,
         Some(&row.job_name),
         Some(id),
         None,
@@ -405,8 +372,16 @@ pub(crate) async fn check_now(
         return Err(not_waiting());
     }
     let mut connection = state.pool.acquire().await?;
-    audit::record(&mut connection, &caller.audit_name(), "check_now", Some(&run.job_name), Some(id), None, json!({}))
-        .await?;
+    audit::record(
+        &mut connection,
+        &caller.audit_name(),
+        AuditAction::CheckNow,
+        Some(&run.job_name),
+        Some(id),
+        None,
+        json!({}),
+    )
+    .await?;
     done("The run is due now.", Some(id), None)
 }
 

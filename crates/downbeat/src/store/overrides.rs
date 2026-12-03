@@ -2,6 +2,7 @@
 //! write in `schedule_override`.
 
 use chrono::{DateTime, NaiveDate, Utc};
+use downbeat_api::types::OverrideChange;
 use sqlx::PgConnection;
 
 /// A dated override, as stored.
@@ -10,7 +11,7 @@ pub(crate) struct OverrideRow {
     pub(crate) override_id: i64,
     pub(crate) schedule: String,
     pub(crate) date: NaiveDate,
-    pub(crate) change: String,
+    pub(crate) change: OverrideChange,
     pub(crate) note: String,
     pub(crate) created_by: String,
 }
@@ -91,7 +92,7 @@ pub(crate) async fn save(
     connection: &mut PgConnection,
     schedule: &str,
     date: NaiveDate,
-    change: &str,
+    change: OverrideChange,
     note: &str,
     by: &str,
 ) -> sqlx::Result<i64> {

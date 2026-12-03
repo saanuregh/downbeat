@@ -5,5 +5,10 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 cargo test -q -p downbeat-console --features typescript --bin downbeat-console write_types -- --ignored >/dev/null
-cd crates/downbeat-console/web
-bun fmt --no-script src/types.ts >/dev/null
+(
+  cd crates/downbeat-console/web
+  bun fmt --no-script src/types.ts >/dev/null
+)
+# The formatted file still declares every word of each Rust word set (decision 128).
+cargo test -q -p downbeat-console --features typescript --bin downbeat-console typescript:: -- --include-ignored \
+  --skip write_types >/dev/null

@@ -2,6 +2,7 @@
 //! audit list, and the watch's checks of a job's lapse events.
 
 use chrono::{DateTime, Utc};
+use downbeat_api::types::AuditAction;
 use serde_json::Value;
 use sqlx::PgConnection;
 use uuid::Uuid;
@@ -13,7 +14,7 @@ use crate::events::Event;
 pub(crate) async fn record(
     connection: &mut PgConnection,
     actor: &str,
-    action: &str,
+    action: AuditAction,
     job: Option<&str>,
     run_id: Option<Uuid>,
     schedule: Option<&str>,
@@ -111,7 +112,7 @@ pub(crate) struct AuditRow {
     pub(crate) audit_id: i64,
     pub(crate) at: DateTime<Utc>,
     pub(crate) actor: String,
-    pub(crate) action: String,
+    pub(crate) action: AuditAction,
     pub(crate) job_name: Option<String>,
     pub(crate) run_id: Option<Uuid>,
     pub(crate) schedule: Option<String>,

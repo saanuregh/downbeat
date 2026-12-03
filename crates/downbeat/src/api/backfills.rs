@@ -3,7 +3,7 @@
 use axum::Json;
 use axum::extract::{Extension, Path, Query, State as Extract};
 use downbeat_api::Scope;
-use downbeat_api::types::{BackfillRequest, BackfillState, BackfillView, Page};
+use downbeat_api::types::{AuditAction, BackfillRequest, BackfillView, Page};
 use downbeat_api::with_defaults;
 use serde::Deserialize;
 use serde_json::json;
@@ -56,7 +56,7 @@ fn backfill_view(row: BackfillRow) -> BackfillView {
         } else {
             row.from_date
         },
-        state: BackfillState::from(row.state.as_str()),
+        state: row.state,
         reason: row.reason,
         continue_on_failure: row.continue_on_failure,
         created_by: row.created_by,
@@ -134,7 +134,7 @@ pub(crate) async fn start_backfill(
     audit::record(
         &mut transaction,
         &by,
-        "start_backfill",
+        AuditAction::StartBackfill,
         Some(name),
         None,
         request.schedule.as_deref(),
@@ -168,8 +168,16 @@ pub(crate) async fn cancel_backfill(
         cancel::cancel_chain(&mut transaction, &state.registry, chain, &reasons::cancelled_with_backfill(&by), &by)
             .await?;
     }
-    audit::record(&mut transaction, &by, "cancel_backfill", Some(&job), None, None, json!({ "backfill_id": id }))
-        .await?;
+    audit::record(
+        &mut transaction,
+        &by,
+        AuditAction::CancelBackfill,
+        Some(&job),
+        None,
+        None,
+        json!({ "backfill_id": id }),
+    )
+    .await?;
     transaction.commit().await?;
     done("The backfill is cancelled.", None, Some(id))
 }

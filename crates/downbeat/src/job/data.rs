@@ -109,7 +109,8 @@ impl FieldShape {
     }
 }
 
-/// The JSON Schema of a Rust type, written as `type_name` gives it.
+/// The JSON Schema of a Rust type, written as `type_name` gives it. The console's start form takes
+/// each field's kind from it (decision 128).
 fn schema_of(type_name: &str) -> Value {
     use serde_json::json;
     let name = type_name.replace(' ', "");
@@ -124,8 +125,10 @@ fn schema_of(type_name: &str) -> Value {
     match last {
         "()" => json!({ "type": "null" }),
         "bool" => json!({ "type": "boolean" }),
-        "String" | "str" => json!({ "type": "string" }),
-        "i8" | "i16" | "i32" | "i64" | "u8" | "u16" | "u32" | "u64" | "usize" | "isize" => json!({ "type": "integer" }),
+        "String" | "str" | "&str" => json!({ "type": "string" }),
+        "char" => json!({ "type": "string", "minLength": 1, "maxLength": 1 }),
+        "i8" | "i16" | "i32" | "i64" | "i128" | "isize" => json!({ "type": "integer" }),
+        "u8" | "u16" | "u32" | "u64" | "u128" | "usize" => json!({ "type": "integer", "minimum": 0 }),
         "f32" | "f64" => json!({ "type": "number" }),
         "NaiveDate" => json!({ "type": "string", "format": "date" }),
         "NaiveTime" => json!({ "type": "string", "format": "time" }),
@@ -338,12 +341,31 @@ mod tests {
                 "properties": {
                     "day": { "type": "string", "format": "date" },
                     "note": { "anyOf": [{ "type": "string" }, { "type": "null" }] },
-                    "ids": { "type": "array", "items": { "type": "integer" } },
+                    "ids": { "type": "array", "items": { "type": "integer", "minimum": 0 } },
                 },
                 "required": ["day", "ids"],
             })
         );
         assert_eq!(Shape::named("()").json_schema(), json!({ "title": "()", "type": "null" }));
+    }
+
+    #[test]
+    fn every_number_and_text_type_has_its_kind() {
+        for signed in ["i8", "i16", "i32", "i64", "i128", "isize"] {
+            assert_eq!(schema_of(signed), json!({ "type": "integer" }), "{signed}");
+        }
+        for unsigned in ["u8", "u16", "u32", "u64", "u128", "usize"] {
+            assert_eq!(schema_of(unsigned), json!({ "type": "integer", "minimum": 0 }), "{unsigned}");
+        }
+        assert_eq!(schema_of("char"), json!({ "type": "string", "minLength": 1, "maxLength": 1 }));
+        for text in ["String", "str", "& str", "std::string::String"] {
+            assert_eq!(schema_of(text), json!({ "type": "string" }), "{text}");
+        }
+        assert_eq!(
+            schema_of("Option < u128 >"),
+            json!({ "anyOf": [{ "type": "integer", "minimum": 0 }, { "type": "null" }] })
+        );
+        assert_eq!(schema_of("Lopsided"), json!({}), "a type it does not know takes any value");
     }
 
     #[derive(Debug, serde::Deserialize)]

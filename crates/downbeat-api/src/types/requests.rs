@@ -10,6 +10,8 @@ use chrono::{DateTime, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::OverrideChange;
+
 /// `POST /jobs/{name}/runs`. Unknown fields are refused.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -121,6 +123,8 @@ impl MarkSucceededRequest {
 pub struct OverrideRequest {
     pub schedules: Vec<String>,
     pub date: NaiveDate,
+    /// A word this version does not know is refused.
+    #[serde(deserialize_with = "super::codes::strict")]
     pub change: OverrideChange,
     pub note: String,
 }
@@ -133,24 +137,6 @@ impl OverrideRequest {
         S: Into<String>,
     {
         OverrideRequest { schedules: schedules.into_iter().map(Into::into).collect(), date, change, note: note.into() }
-    }
-}
-
-/// What an override does to its date. A word this version does not know is refused.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-#[non_exhaustive]
-pub enum OverrideChange {
-    /// No occurrences that day.
-    Off,
-}
-
-impl OverrideChange {
-    /// The word, as the API and the database write it.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            OverrideChange::Off => "off",
-        }
     }
 }
 
@@ -276,5 +262,14 @@ mod tests {
         assert_eq!(serde_json::from_value::<StartRequest>(sent(&request)).unwrap(), request);
         let pause = PauseRequest::new("hold");
         assert_eq!(serde_json::from_value::<PauseRequest>(sent(&pause)).unwrap(), pause);
+    }
+
+    #[test]
+    fn an_override_refuses_a_change_it_does_not_know() {
+        let request = json!({ "schedules": ["report"], "date": "2030-01-07", "change": "on", "note": "" });
+        let refused = serde_json::from_value::<OverrideRequest>(request).unwrap_err();
+        assert_eq!(refused.to_string(), "unknown variant `on`, expected `off`");
+        let request = json!({ "schedules": ["report"], "date": "2030-01-07", "change": "unknown", "note": "" });
+        assert!(serde_json::from_value::<OverrideRequest>(request).is_err());
     }
 }

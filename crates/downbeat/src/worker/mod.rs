@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::Utc;
-use downbeat_api::types::StartedBy;
+use downbeat_api::types::{FailedBecause, QueuedBecause, RunStatus, StartedBy};
 use sqlx::PgPool;
 use tokio_util::sync::CancellationToken;
 
@@ -25,11 +25,11 @@ use crate::reasons;
 use crate::registry::{RegisteredJob, Registry};
 use crate::starting::{self, CheckedStart, StartOptions};
 use crate::store::claim::{self, Counts, FunctionStart, Held, Requeue};
-use crate::store::ending::{self, Ending, Status};
+use crate::store::ending::{self, Ending};
 use crate::store::runs::RunRow;
 use crate::store::{audit, workers};
 use child_process::{ChildHandle, Spare};
-use decide::{Verdict, decide, unreachable};
+use decide::{CallFailure, Verdict, decide, unreachable};
 use lease::Lease;
 
 /// The two phases of stopping: first no new claims, then stop what is running.
@@ -65,7 +65,7 @@ impl Decision {
     fn child_failed(reason: &str) -> Decision {
         Decision::Requeue(Requeue {
             delay: Duration::from_secs(10),
-            because: "no_free_worker",
+            because: QueuedBecause::NoFreeWorker,
             reason: reasons::requeued(reason),
             counts: Counts::Neither,
             call: None,
@@ -192,7 +192,7 @@ async fn date_a_dateless_run(context: &WorkerContext, run: &mut RunRow, job: &Re
         .registry
         .default_date(job, Utc::now())
         .await
-        .map_err(|error| Decision::End(Ending::failed("bad_input", reasons::bad_input(&error))))?;
+        .map_err(|error| Decision::End(Ending::failed(FailedBecause::BadInput, reasons::bad_input(&error))))?;
     claim::set_date(&context.pool, run.run_id, run.fence, date).await.map_err(Decision::database)?;
     run.for_date = Some(date);
     Ok(())
@@ -279,7 +279,7 @@ async fn waiting_turn(context: &WorkerContext, run: &RunRow, job: &RegisteredJob
     let holder = claim::turn_holder(&context.pool, run.run_id).await.ok().flatten();
     Decision::Requeue(Requeue {
         delay: Duration::ZERO,
-        because: "waiting_turn",
+        because: QueuedBecause::WaitingTurn,
         reason: reasons::waiting_turn(holder, job.spec.policy.turn),
         counts: Counts::Neither,
         call: None,
@@ -306,7 +306,7 @@ async fn record(context: &WorkerContext, run: &RunRow, mut decision: Decision) {
                 claim::requeue(&context.pool, held, requeue).await.map(|answer| match answer {
                     // Someone asked for a cancel while the function ran: the run ends instead.
                     claim::Requeued::CancelRequested(by) => {
-                        Some(Ending::new(Status::Cancelled, reasons::cancelled(&by)).with_call(requeue.call.clone()))
+                        Some(Ending::new(RunStatus::Cancelled, reasons::cancelled(&by)).with_call(requeue.call.clone()))
                     }
                     claim::Requeued::Queued => {
                         requeued = true;

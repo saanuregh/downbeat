@@ -5,17 +5,11 @@ import { queryString } from "../api";
 import { dateTone, dayLabel, formatDay, wantsBackfill } from "../dates";
 import { Link } from "../router";
 import { useScheduler } from "../session";
-import type { DateStatus } from "../types";
+import { DATE_STATE_WORDS, type DateStatus } from "../types";
 
-const legend = [
-  ["succeeded", "ok"],
-  ["failed", "bad"],
-  ["missing", "bad"],
-  ["skipped", "skip"],
-  ["running", "run"],
-  ["queued", "wait"],
-  ["off", "neutral"],
-] as const;
+const legend = DATE_STATE_WORDS.map(
+  (state) => [state, dateTone(state)] as const,
+);
 
 export function DateStrip(props: {
   job: string;

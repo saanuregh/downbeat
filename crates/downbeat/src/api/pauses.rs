@@ -4,7 +4,7 @@ use axum::Json;
 use axum::extract::{Extension, Path, Query, State as Extract};
 use chrono::{DateTime, Utc};
 use downbeat_api::Scope;
-use downbeat_api::types::{ActivePause, Page, PauseKind, PauseRequest};
+use downbeat_api::types::{ActivePause, AuditAction, Page, PauseKind, PauseRequest};
 use downbeat_api::with_defaults;
 use serde::Deserialize;
 use serde_json::json;
@@ -73,7 +73,7 @@ async fn pause(
     audit::record(
         &mut transaction,
         &by,
-        &format!("pause_{}", kind.as_str()),
+        AuditAction::pause(kind),
         job,
         None,
         schedule,
@@ -126,7 +126,7 @@ async fn resume(state: &State, caller: &Caller, kind: PauseKind, name: &str, pre
     audit::record(
         &mut transaction,
         &by,
-        &format!("resume_{kind_word}"),
+        AuditAction::resume(kind),
         (kind == PauseKind::Job).then_some(name),
         None,
         (kind == PauseKind::Schedule).then_some(name),

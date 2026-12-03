@@ -4,7 +4,7 @@
 
 use crate::support;
 
-use downbeat_client::types::RunView;
+use downbeat_client::types::{QueuedBecause, RunView};
 use support::{Database, without_worker};
 use uuid::Uuid;
 
@@ -259,8 +259,8 @@ async fn a_list_says_why_each_unfinished_run_waits_and_agrees_with_the_single_ru
 
     let queues = client.queues().await.unwrap();
     let counts = |name: &str| queues.iter().find(|queue| queue.name == name).unwrap().queued_because.clone();
-    assert_eq!(counts("quick"), [("paused".to_owned(), 1)].into());
-    assert_eq!(counts("nobody_serves"), [("no_free_worker".to_owned(), 1)].into());
+    assert_eq!(counts("quick"), [(QueuedBecause::Paused, 1)].into());
+    assert_eq!(counts("nobody_serves"), [(QueuedBecause::NoFreeWorker, 1)].into());
 
     client
         .pause(
@@ -343,9 +343,8 @@ async fn the_jobs_and_queues_lists_show_each_ones_history_schedules_and_queued_r
             .filter(|run| run.queue == queue.name && run.status == downbeat_client::types::RunStatus::Queued)
             .collect();
         let mut because = std::collections::BTreeMap::new();
-        for run in &waiting {
-            *because.entry(run.queued_because.map_or_else(String::new, |because| because.to_string())).or_insert(0) +=
-                1;
+        for because_of in waiting.iter().filter_map(|run| run.queued_because) {
+            *because.entry(because_of).or_insert(0) += 1;
         }
         assert_eq!(queue.queued, i64::try_from(waiting.len()).unwrap(), "{}", queue.name);
         assert_eq!(queue.queued_because, because, "{}", queue.name);

@@ -3,10 +3,7 @@
 use std::collections::HashMap;
 
 use chrono::{DateTime, Utc};
-use downbeat_api::types::{
-    CallView, FailedBecause, PauseKind, PauseView, QueuedBecause, RunDetail, RunStatus, RunSummary, RunView,
-    SkippedBecause, StartedBy,
-};
+use downbeat_api::types::{CallView, PauseKind, PauseView, QueuedBecause, RunDetail, RunStatus, RunSummary, RunView};
 use downbeat_api::with_defaults;
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -22,19 +19,19 @@ pub(crate) fn finished(registry: &Registry, row: HistoryRow, detail: Option<RunD
     let attempts = registry.job(&row.job_name).map_or(1, |job| i32::from(job.spec.policy.attempts));
     // Failures count failed calls; a run that ended any other way was on the attempt after them. A
     // run marked as succeeded failed first, so its failures already count its last call.
-    let attempt = i32::from(row.failures) + i32::from(row.status != "failed" && row.marked_by.is_none());
+    let attempt = i32::from(row.failures) + i32::from(row.status != RunStatus::Failed && row.marked_by.is_none());
     with_defaults!(RunView {
         pipeline: registry.job(&row.job_name).map(|job| job.pipeline.clone()),
         log_link: registry.log_link_for(row.run_id),
         run_id: row.run_id,
         job: row.job_name,
         chain_id: row.chain_id,
-        status: RunStatus::from(row.status.as_str()),
+        status: row.status,
         queued_because: None,
-        skipped_because: row.skipped_because.as_deref().map(SkippedBecause::from),
-        failed_because: row.failed_because.as_deref().map(FailedBecause::from),
+        skipped_because: row.skipped_because,
+        failed_because: row.failed_because,
         reason: row.reason,
-        started_by: StartedBy::from(row.started_by.as_str()),
+        started_by: row.started_by,
         actor: row.actor,
         schedule: row.schedule,
         queue: row.queue,
@@ -72,7 +69,7 @@ pub(crate) async fn unfinished(pool: &PgPool, registry: &Registry, rows: Vec<Run
     let mut views = Vec::with_capacity(rows.len());
     for (row, queued) in rows.into_iter().zip(reasons) {
         let (status, queued_because, reason) = if let Some((because, reason)) = queued {
-            (RunStatus::Queued, Some(QueuedBecause::from(because.as_str())), reason)
+            (RunStatus::Queued, Some(because), reason)
         } else {
             let running_for = row.function_started_at.map(running_since);
             (RunStatus::Running, None, reasons::running(row.lease_owner.as_deref(), running_for))
@@ -91,7 +88,7 @@ pub(crate) async fn unfinished(pool: &PgPool, registry: &Registry, rows: Vec<Run
             skipped_because: None,
             failed_because: None,
             reason,
-            started_by: StartedBy::from(row.started_by.as_str()),
+            started_by: row.started_by,
             actor: row.actor,
             schedule: row.schedule,
             queue: row.queue,
@@ -127,9 +124,9 @@ async fn queued_reasons(
     pool: &PgPool,
     registry: &Registry,
     rows: &[RunRow],
-) -> sqlx::Result<Vec<Option<(String, String)>>> {
-    let waiting = |row: &RunRow| row.state != "running";
-    let mut reasons: Vec<Option<(String, String)>> = vec![None; rows.len()];
+) -> sqlx::Result<Vec<Option<(QueuedBecause, String)>>> {
+    let waiting = |row: &RunRow| row.state != RunStatus::Running;
+    let mut reasons: Vec<Option<(QueuedBecause, String)>> = vec![None; rows.len()];
     if !rows.iter().any(waiting) {
         return Ok(reasons);
     }
@@ -146,7 +143,7 @@ async fn queued_reasons(
             .or(pause_of(PauseKind::Job, &row.job_name))
             .or(pause_of(PauseKind::Queue, &row.queue));
         *reason = pause
-            .map(|pause| ("paused".to_owned(), reasons::held_by_pause(&pause.paused_by, pause.until, &pause.note)));
+            .map(|pause| (QueuedBecause::Paused, reasons::held_by_pause(&pause.paused_by, pause.until, &pause.note)));
     }
 
     let turns: Vec<&str> = rows
@@ -161,7 +158,7 @@ async fn queued_reasons(
             let holder = row.turn_key.as_ref().and_then(|turn| holders.get(turn)).filter(|id| **id != row.run_id);
             if let Some(holder) = holder {
                 let rule = registry.job(&row.job_name).map_or(crate::job::Turn::SameWork, |job| job.spec.policy.turn);
-                *reason = Some(("waiting_turn".to_owned(), reasons::waiting_turn(Some(*holder), rule)));
+                *reason = Some((QueuedBecause::WaitingTurn, reasons::waiting_turn(Some(*holder), rule)));
             }
         }
     }
@@ -188,14 +185,15 @@ async fn queued_reasons(
 
 /// A queued run that is neither paused nor waiting its turn: its stored reason while it is due
 /// later, otherwise whether any worker serves its queue.
-fn stored_or_no_free_worker(row: &RunRow, serving: i64, due_later: bool) -> (String, String) {
-    let stored =
-        row.queued_because.as_deref().filter(|because| *because != "no_free_worker" && *because != "waiting_turn");
+fn stored_or_no_free_worker(row: &RunRow, serving: i64, due_later: bool) -> (QueuedBecause, String) {
+    let stored = row
+        .queued_because
+        .filter(|because| !matches!(because, QueuedBecause::NoFreeWorker | QueuedBecause::WaitingTurn));
     if let (Some(because), true) = (stored, due_later) {
-        return (because.to_owned(), row.queued_reason.clone().unwrap_or_else(|| reasons::queued_until(row.run_at)));
+        return (because, row.queued_reason.clone().unwrap_or_else(|| reasons::queued_until(row.run_at)));
     }
     let waited = running_since(row.run_at.min(Utc::now()));
-    ("no_free_worker".to_owned(), reasons::no_free_worker(waited, &row.queue, serving > 0))
+    (QueuedBecause::NoFreeWorker, reasons::no_free_worker(waited, &row.queue, serving > 0))
 }
 
 /// The pauses in force among these kinds and names, in one query.
@@ -240,7 +238,7 @@ pub(crate) async fn detail(
 pub(crate) fn summary(row: &HistoryRow) -> RunSummary {
     with_defaults!(RunSummary {
         run_id: row.run_id,
-        status: RunStatus::from(row.status.as_str()),
+        status: row.status,
         reason: row.reason.clone(),
         at: row.finished_at
     })

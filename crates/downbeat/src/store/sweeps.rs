@@ -3,6 +3,7 @@
 //! [`super::ending`].
 
 use chrono::{DateTime, Utc};
+use downbeat_api::types::QueuedBecause;
 use sqlx::PgConnection;
 use uuid::Uuid;
 
@@ -32,7 +33,7 @@ pub(crate) struct QueuedRow {
     pub(crate) due_at: DateTime<Utc>,
     pub(crate) expires_at: Option<DateTime<Utc>>,
     pub(crate) queued_reason: Option<String>,
-    pub(crate) queued_because: Option<String>,
+    pub(crate) queued_because: Option<QueuedBecause>,
 }
 
 /// Locks up to `limit` running runs after `after` whose lease expired longer ago than `margin`,

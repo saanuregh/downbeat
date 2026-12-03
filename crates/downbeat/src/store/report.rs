@@ -1,6 +1,7 @@
 //! What the daily report reads from the history.
 
 use chrono::{DateTime, NaiveDate, Utc};
+use downbeat_api::types::FailedBecause;
 use uuid::Uuid;
 
 /// One job's runs on one day, as the query returns them.
@@ -23,7 +24,7 @@ pub(crate) struct DayRow {
 pub(crate) struct FailedRow {
     pub(crate) run_id: Uuid,
     pub(crate) job_name: String,
-    pub(crate) failed_because: Option<String>,
+    pub(crate) failed_because: Option<FailedBecause>,
     pub(crate) reason: String,
     pub(crate) finished_at: DateTime<Utc>,
 }

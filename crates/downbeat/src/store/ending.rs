@@ -2,7 +2,7 @@
 //! the history and creates the children that its ending starts.
 
 use chrono::{DateTime, NaiveDate, Utc};
-use downbeat_api::types::StartedBy;
+use downbeat_api::types::{FailedBecause, RunStatus, SkippedBecause, StartedBy};
 use serde_json::Value;
 use sqlx::{FromRow, PgConnection, PgPool};
 use uuid::Uuid;
@@ -10,34 +10,13 @@ use uuid::Uuid;
 use super::runs::{Call, NewRun, Place, create};
 use crate::registry::{RegisteredJob, Registry};
 
-/// How a run ended.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Status {
-    Succeeded,
-    Skipped,
-    Failed,
-    Cancelled,
-    Expired,
-}
-
-impl Status {
-    pub(crate) fn as_str(self) -> &'static str {
-        match self {
-            Status::Succeeded => "succeeded",
-            Status::Skipped => "skipped",
-            Status::Failed => "failed",
-            Status::Cancelled => "cancelled",
-            Status::Expired => "expired",
-        }
-    }
-}
-
 /// Everything recorded about a run's ending.
 #[derive(Debug, Clone)]
 pub(crate) struct Ending {
-    pub(crate) status: Status,
-    pub(crate) skipped_because: Option<&'static str>,
-    pub(crate) failed_because: Option<&'static str>,
+    /// How it ended: never `Queued` or `Running`.
+    pub(crate) status: RunStatus,
+    pub(crate) skipped_because: Option<SkippedBecause>,
+    pub(crate) failed_because: Option<FailedBecause>,
     pub(crate) reason: String,
     pub(crate) error_chain: Option<Vec<String>>,
     pub(crate) output: Option<Value>,
@@ -48,7 +27,7 @@ pub(crate) struct Ending {
 }
 
 impl Ending {
-    pub(crate) fn new(status: Status, reason: impl Into<String>) -> Self {
+    pub(crate) fn new(status: RunStatus, reason: impl Into<String>) -> Self {
         Ending {
             status,
             skipped_because: None,
@@ -62,12 +41,12 @@ impl Ending {
         }
     }
 
-    pub(crate) fn skipped(because: &'static str, reason: impl Into<String>) -> Self {
-        Ending { skipped_because: Some(because), ..Ending::new(Status::Skipped, reason) }
+    pub(crate) fn skipped(because: SkippedBecause, reason: impl Into<String>) -> Self {
+        Ending { skipped_because: Some(because), ..Ending::new(RunStatus::Skipped, reason) }
     }
 
-    pub(crate) fn failed(because: &'static str, reason: impl Into<String>) -> Self {
-        Ending { failed_because: Some(because), ..Ending::new(Status::Failed, reason) }
+    pub(crate) fn failed(because: FailedBecause, reason: impl Into<String>) -> Self {
+        Ending { failed_because: Some(because), ..Ending::new(RunStatus::Failed, reason) }
     }
 
     #[must_use]
@@ -85,7 +64,7 @@ pub(crate) struct HistoryRow {
     pub(crate) queue: String,
     pub(crate) priority: i16,
     pub(crate) due_at: DateTime<Utc>,
-    pub(crate) started_by: String,
+    pub(crate) started_by: StartedBy,
     pub(crate) schedule: Option<String>,
     pub(crate) chain_id: Uuid,
     pub(crate) parents: Vec<Uuid>,
@@ -101,9 +80,9 @@ pub(crate) struct HistoryRow {
     pub(crate) call_log: Value,
     pub(crate) actor: Option<String>,
     pub(crate) created_at: DateTime<Utc>,
-    pub(crate) status: String,
-    pub(crate) skipped_because: Option<String>,
-    pub(crate) failed_because: Option<String>,
+    pub(crate) status: RunStatus,
+    pub(crate) skipped_because: Option<SkippedBecause>,
+    pub(crate) failed_because: Option<FailedBecause>,
     pub(crate) reason: String,
     pub(crate) error_chain: Option<Vec<String>>,
     pub(crate) output: Option<Value>,
@@ -171,7 +150,7 @@ pub(crate) async fn end_locked(
     .bind(fence)
     .bind(i16::from(ending.failed_call))
     .bind(call)
-    .bind(ending.status.as_str())
+    .bind(ending.status)
     .bind(ending.skipped_because)
     .bind(ending.failed_because)
     .bind(&ending.reason)
@@ -239,7 +218,7 @@ pub(crate) async fn create_children(
         let mut parents = Vec::new();
         for parent in &link.parents {
             match latest_ending(connection, parent, ended.chain_id).await? {
-                Some((run_id, status)) if link.kind.accepts(&status) => parents.push(run_id),
+                Some((run_id, status)) if link.kind.accepts(status) => parents.push(run_id),
                 _ => break,
             }
         }
@@ -307,7 +286,7 @@ async fn latest_ending(
     connection: &mut PgConnection,
     job: &str,
     chain_id: Uuid,
-) -> sqlx::Result<Option<(Uuid, String)>> {
+) -> sqlx::Result<Option<(Uuid, RunStatus)>> {
     let unfinished: bool =
         sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE job_name = $1 AND chain_id = $2)")
             .bind(job)

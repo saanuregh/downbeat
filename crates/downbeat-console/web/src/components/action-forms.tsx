@@ -162,7 +162,7 @@ export function BackfillDialog(props: {
   const [from, setFrom] = useState(props.from ?? "");
   const [to, setTo] = useState(props.to ?? "");
   const [continueOnFailure, setContinueOnFailure] = useState(false);
-  const form = useInputForm(job.input, "to start the backfill");
+  const form = useInputForm(job, "to start the backfill");
   const ids = { from: useId(), to: useId() };
   // A scheduler older than `input_now` leaves it out.
   const first = props.schedules.find((schedule) => schedule.input_now != null);

@@ -36,7 +36,7 @@ mise run check
 | `mise run test-web` | The screens' unit tests. |
 | `mise run test-rust [args]` | Every Rust test against a throwaway Postgres; arguments go to `cargo test`. |
 | `mise run web` | Install, type-check and build the console's screens. |
-| `mise run types` | Write the screens' `web/src/types.ts` from the Rust types ([decision 80](docs/decisions.md)). It is git-ignored; `check`, `test-web` and `web` run it first. |
+| `mise run types` | Write the screens' `web/src/types.ts` from the Rust types ([decision 80](docs/decisions.md)) and check that it declares every word of each Rust word set. It is git-ignored; `check`, `test-web` and `web` run it first. |
 | `mise run demo` | Run the example product and the console locally, with a throwaway database. |
 | `mise run measure` | Measure the engine's hot paths in a release build, against Postgres with its data on disk and `fsync=on` ([docs/performance.md](docs/performance.md)). |
 | `mise run measure-scale` | Measure the engine at increasing scale, in a release build ([docs/scale.md](docs/scale.md)). |

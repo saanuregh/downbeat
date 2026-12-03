@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
-use super::codes::{DateState, JobKind, RunStatus};
+use super::codes::{DateState, JobKind, LinkKind, RunStatus};
 use super::operations::PauseView;
 use super::runs::RunSummary;
 
@@ -91,8 +91,8 @@ pub struct PipelineView {
 #[non_exhaustive]
 pub struct PipelineNode {
     pub job: String,
-    /// `after` or `after_any`, when the job is linked.
-    pub link: Option<String>,
+    /// How the job is linked to its parents, when it is.
+    pub link: Option<LinkKind>,
     pub parents: Vec<String>,
     pub schedules: Vec<String>,
 }

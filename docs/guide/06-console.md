@@ -231,7 +231,8 @@ The screens keep up with the scheduler:
 ### Starting a job by hand
 
 The Job screen's **Start…** opens a form built from the job's input type, filled in from its last
-run:
+run. Its fields come from the job's input shape (`JobView.input`), and each field's editor from
+the job's JSON Schema (`JobView.input_schema`):
 
 - Each field says its type in plain words (the Rust type is its tooltip) and shows its doc
   comment. An enum field is a select, and a list of an enum is a set of checkboxes.

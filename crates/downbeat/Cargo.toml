@@ -12,7 +12,7 @@ categories = ["asynchronous", "date-and-time"]
 
 [dependencies]
 downbeat-macros.workspace = true
-downbeat-api.workspace = true
+downbeat-api = { workspace = true, features = ["postgres"] }
 axum.workspace = true
 chrono.workspace = true
 chrono-tz.workspace = true

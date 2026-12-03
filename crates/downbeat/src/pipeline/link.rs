@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
-use downbeat_api::types::FailedBecause;
+use downbeat_api::types::{FailedBecause, RunStatus};
 
 use crate::job::{Job, JobData, Shape, decode};
 
@@ -27,9 +27,9 @@ pub(crate) enum LinkKind {
 
 impl LinkKind {
     /// Whether a parent that ended with this status lets the child start.
-    pub(crate) fn accepts(self, status: &str) -> bool {
+    pub(crate) fn accepts(self, status: RunStatus) -> bool {
         match self {
-            LinkKind::After => status == "succeeded",
+            LinkKind::After => status == RunStatus::Succeeded,
             LinkKind::AfterAny => true,
         }
     }

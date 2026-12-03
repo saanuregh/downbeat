@@ -652,7 +652,10 @@ Modules: `api/` (one file per resource), `api/auth.rs`, `downbeat-api/src/token.
     of a job without `supports_dry_run` is 422. An unknown job is 404. A request body with a
     field its request type does not have must be refused with 422, naming the field. A
     `for_date` for an undated job must be refused with 400, naming the field; only `run.start`
-    and `InAppClient` ignore it. The Rust
+    and `InAppClient` ignore it. A list's query parameter it does not take, and a word outside
+    its set in a filter of `GET /v1/runs` (`unknown` included), must be refused with 400 naming
+    the words it takes; a stored word outside its set (written by a newer scheduler) reads as `unknown`
+    ([decision 128](decisions.md#128-closed-sets-of-words-are-enums-end-to-end)). The Rust
     client must leave out every optional request field that is not set. Running a schedule now
     must take its input from the schedule's input for an occurrence at the database's now in the
     schedule's zone, decoded as firing decodes it; refuse an `input` in the request (422); answer

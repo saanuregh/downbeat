@@ -6,7 +6,7 @@ use axum::Json;
 use axum::extract::{Extension, State as Extract};
 use chrono::{DateTime, Utc};
 use downbeat_api::Scope;
-use downbeat_api::types::{PauseKind, QueueView, WorkerView};
+use downbeat_api::types::{PauseKind, QueueView, QueuedBecause, WorkerView};
 use downbeat_api::with_defaults;
 
 use crate::api::State;
@@ -40,10 +40,12 @@ pub(crate) async fn queues(
     }
     let queued: Vec<RunRow> = sample.into_iter().map(|row| row.run).collect();
     let run_queues: Vec<String> = queued.iter().map(|run| run.queue.clone()).collect();
-    let mut because: HashMap<String, BTreeMap<String, i64>> = HashMap::new();
+    let mut because: HashMap<String, BTreeMap<QueuedBecause, i64>> = HashMap::new();
+    // Every row is queued, so every view has a reason.
     for (queue, view) in run_queues.into_iter().zip(views::unfinished(&state.pool, &state.registry, queued).await?) {
-        let reason = view.queued_because.map_or_else(String::new, |because| because.to_string());
-        *because.entry(queue).or_default().entry(reason).or_default() += 1;
+        if let Some(reason) = view.queued_because {
+            *because.entry(queue).or_default().entry(reason).or_default() += 1;
+        }
     }
     let mut views = Vec::new();
     for name in names {

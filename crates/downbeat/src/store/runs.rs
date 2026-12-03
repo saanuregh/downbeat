@@ -10,7 +10,7 @@ use sqlx::postgres::types::PgInterval;
 use sqlx::{FromRow, PgConnection, PgPool};
 use uuid::Uuid;
 
-use downbeat_api::types::StartedBy;
+use downbeat_api::types::{CallEnded, QueuedBecause, RunStatus, StartedBy};
 
 use super::interval;
 use crate::job::Policy;
@@ -23,10 +23,11 @@ pub(crate) struct RunRow {
     pub(crate) job_name: String,
     pub(crate) queue: String,
     pub(crate) priority: i16,
-    pub(crate) state: String,
+    /// `Queued` or `Running`.
+    pub(crate) state: RunStatus,
     pub(crate) run_at: DateTime<Utc>,
     pub(crate) due_at: DateTime<Utc>,
-    pub(crate) started_by: String,
+    pub(crate) started_by: StartedBy,
     pub(crate) schedule: Option<String>,
     pub(crate) chain_id: Uuid,
     pub(crate) parents: Vec<Uuid>,
@@ -43,7 +44,7 @@ pub(crate) struct RunRow {
     pub(crate) lease_owner: Option<String>,
     pub(crate) function_started_at: Option<DateTime<Utc>>,
     pub(crate) started_at: Option<DateTime<Utc>>,
-    pub(crate) queued_because: Option<String>,
+    pub(crate) queued_because: Option<QueuedBecause>,
     pub(crate) queued_reason: Option<String>,
     pub(crate) progress: Option<String>,
     pub(crate) checkpoint: Option<Value>,
@@ -185,7 +186,7 @@ pub(crate) async fn create(connection: &mut PgConnection, run: &NewRun) -> sqlx:
         Place::Chain { chain_id, parents } => (*chain_id, parents.clone(), false),
     };
     let same_work_key = run.joins_queued_work.then(|| same_work_key(&run.job, run.for_date, run.input_hash.as_deref()));
-    let queued_because = run.not_before.map(|_| "scheduled_later");
+    let queued_because = run.not_before.map(|_| QueuedBecause::ScheduledLater);
     let timeout = run.timeout_override.map(Timeout::as_interval);
 
     let (returned_id, created, returned_chain): (Uuid, bool, Uuid) = sqlx::query_as(
@@ -209,7 +210,7 @@ pub(crate) async fn create(connection: &mut PgConnection, run: &NewRun) -> sqlx:
     .bind(run.not_before)
     .bind(run.due_at)
     .bind(run.expires_at)
-    .bind(run.started_by.as_str())
+    .bind(run.started_by)
     .bind(&run.schedule)
     .bind(chain_id)
     .bind(&parents)
@@ -258,8 +259,7 @@ pub(crate) struct Call {
     pub(crate) build: String,
     pub(crate) started_at: DateTime<Utc>,
     pub(crate) ended_at: DateTime<Utc>,
-    /// How it ended, in a few words: `succeeded`, `error`, `not_ready`, `interrupted` and so on.
-    pub(crate) ended: String,
+    pub(crate) ended: CallEnded,
 }
 
 /// Puts a lost run whose function never started back in the queue with its fence raised, so its
@@ -320,12 +320,9 @@ pub(crate) async fn request_cancel(connection: &mut PgConnection, run_id: Uuid, 
     Ok(done.rows_affected() == 1)
 }
 
-/// Why a queued run may be waiting on a check that "check now" can bring forward.
-const CHECKABLE: [&str; 3] = ["not_ready", "need_not_met", "backing_off"];
-
 /// Whether "check now" applies to this run: it is queued, waiting on a check.
 pub(crate) fn waits_on_a_check(run: &RunRow) -> bool {
-    run.state == "queued" && run.queued_because.as_deref().is_some_and(|because| CHECKABLE.contains(&because))
+    run.state == RunStatus::Queued && run.queued_because.is_some_and(QueuedBecause::waits_on_a_check)
 }
 
 /// Makes a waiting run due now ("check now"), if it still waits on a check.
@@ -335,7 +332,7 @@ pub(crate) async fn check_now(pool: &PgPool, run_id: Uuid) -> sqlx::Result<bool>
           WHERE run_id = $1 AND state = 'queued' AND queued_because = ANY($2)",
     )
     .bind(run_id)
-    .bind(&CHECKABLE[..])
+    .bind(QueuedBecause::WAITING_ON_A_CHECK)
     .execute(pool)
     .await?;
     Ok(done.rows_affected() == 1)

@@ -136,14 +136,16 @@ yesterday's failed runs. Unknown query parameters are refused (400), as is `days
 ### `GET /v1/runs`
 
 One list of unfinished runs (newest created first) followed by finished runs (newest finished
-first). Unknown query parameters are refused (400).
+first). Unknown query parameters are refused (400), and so is a word outside its set in `status`,
+the reason codes or `started_by` (`?status=faild`, or `unknown`): the message names the words it
+takes.
 
 | Parameter | Meaning |
 | --- | --- |
 | `job` | Only this job. |
 | `pipeline` | Only jobs in this pipeline (404 for an unknown pipeline). |
 | `status` | `queued`, `running`, `succeeded`, `skipped`, `failed`, `cancelled` or `expired`. |
-| `queued_because`, `skipped_because`, `failed_because` | Only runs with this reason code. With `queued_because`, a page can hold fewer than `limit` runs, even none, and still carry `next_cursor`: keep paging while it is present. |
+| `queued_because`, `skipped_because`, `failed_because` | Only runs with this reason code (`QueuedBecause`, `SkippedBecause`, `FailedBecause`). With `queued_because`, a page can hold fewer than `limit` runs, even none, and still carry `next_cursor`: keep paging while it is present. |
 | `started_by` | `schedule`, `link`, `person`, `program`, `backfill` or `job`. |
 | `queue` | Only this queue. |
 | `from`, `to` | Created (unfinished) or finished (finished) at or after `from` and before `to`. RFC 3339. |
@@ -165,11 +167,14 @@ A word from a closed set is an enum in Rust, written in JSON as the same text: `
 (`status` in `RunView`, `RunSummary`, `StartResponse` and the values of `ChainSummary.statuses`),
 `QueuedBecause`, `SkippedBecause`, `FailedBecause`, `StartedBy` (`RunView.started_by`), `CallEnded`
 (`CallView.ended`), `JobKind`
-(`JobView.kind`), `DateState` (`DateStatus.state`), `BackfillState` (`BackfillView.state`), `CalendarSource` (`CalendarEntry.source`)
-and `ErrorCode` (`ApiError.error`). Each has an `Unknown` variant, which a word from a newer
-scheduler reads as; it is never sent. `OverrideChange` (`OverrideRequest.change`) is a request's
-word, and `PauseKind` (`schedule`, `job`, `queue` or `all`; `ActivePause.kind` and the pause
-paths) is a path's word, so neither has an `Unknown`: a word the scheduler does not know is refused.
+(`JobView.kind`), `DateState` (`DateStatus.state`), `BackfillState` (`BackfillView.state`), `CalendarSource` (`CalendarEntry.source`),
+`LinkKind` (`PipelineNode.link`), `AuditAction` (`AuditEntry.action`), `OverrideChange`
+(`OverrideView.change` and `OverrideRequest.change`) and `ErrorCode` (`ApiError.error`). Each has
+an `Unknown` variant, which a word from a newer scheduler reads as; it is never sent. Each reads
+from text strictly with `str::parse`, as the scheduler reads its query parameters and stored rows.
+A request refuses a word it does not know: `OverrideRequest.change` names the words it takes.
+`PauseKind` (`schedule`, `job`, `queue` or `all`; `ActivePause.kind` and the pause paths) is a
+path's word, so it has no `Unknown`.
 
 Each field is documented on its type: see [`downbeat_api::types` on docs.rs](https://docs.rs/downbeat-api/latest/downbeat_api/types/),
 or run `cargo doc -p downbeat-api --open` for an unreleased build.

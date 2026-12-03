@@ -1,26 +1,23 @@
 // The dates of a dated job: how each date's state is shown, and what the strip and the forms
 // can tell from the job's recent dates. Pure, so they are tested without a browser.
-import type { Tone } from "./status";
+import { isWordOf, type Tone } from "./status";
+import { DATE_STATE_WORDS, type DateState } from "./types";
 
 type Dated = { date: string; state: string };
 
+const dateTones: Record<DateState, Tone> = {
+  succeeded: "ok",
+  failed: "bad",
+  missing: "bad",
+  skipped: "skip",
+  running: "run",
+  queued: "wait",
+  off: "neutral",
+};
+
 /** The colour family of a date's state; the words are always shown with it. */
 export function dateTone(state: string): Tone {
-  switch (state) {
-    case "succeeded":
-      return "ok";
-    case "failed":
-    case "missing":
-      return "bad";
-    case "skipped":
-      return "skip";
-    case "running":
-      return "run";
-    case "queued":
-      return "wait";
-    default:
-      return "neutral";
-  }
+  return isWordOf(DATE_STATE_WORDS, state) ? dateTones[state] : "neutral";
 }
 
 /** Whether a date is one to fill in: nothing ran for it, or its latest run failed. */

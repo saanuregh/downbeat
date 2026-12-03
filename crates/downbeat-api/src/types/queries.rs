@@ -1,8 +1,9 @@
 //! What a list asks for: which page, and for `GET /v1/runs`, which runs.
 
 use chrono::{DateTime, NaiveDate, Utc};
+use serde::Deserialize;
 
-use super::{FailedBecause, QueuedBecause, RunStatus, SkippedBecause, StartedBy};
+use super::codes::{FailedBecause, QueuedBecause, RunStatus, SkippedBecause, StartedBy, strict_option};
 
 /// Which page of a list to ask for: the first, or the one after a page's `next_cursor`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -36,7 +37,11 @@ impl PageRequest {
 }
 
 /// Which runs `GET /v1/runs` lists: each filter that is set must hold, and `page` says which page.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+///
+/// It reads from the query parameters [`RunsQuery::filters`] writes, with `limit` and `cursor`.
+/// A parameter it does not take, a word outside its set and an `input` without `=` are refused.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "RunsParameters")]
 #[non_exhaustive]
 pub struct RunsQuery {
     /// Only this job's runs.
@@ -196,5 +201,100 @@ impl RunsQuery {
             .chain(self.input.iter().map(|(field, value)| ("input", format!("{field}={value}"))))
             .chain(self.for_date.map(|date| ("for_date", date.to_string())))
             .collect()
+    }
+}
+
+/// `GET /v1/runs`'s query parameters, as they are written.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RunsParameters {
+    job: Option<String>,
+    pipeline: Option<String>,
+    #[serde(default, deserialize_with = "strict_option")]
+    status: Option<RunStatus>,
+    #[serde(default, deserialize_with = "strict_option")]
+    queued_because: Option<QueuedBecause>,
+    #[serde(default, deserialize_with = "strict_option")]
+    skipped_because: Option<SkippedBecause>,
+    #[serde(default, deserialize_with = "strict_option")]
+    failed_because: Option<FailedBecause>,
+    #[serde(default, deserialize_with = "strict_option")]
+    started_by: Option<StartedBy>,
+    queue: Option<String>,
+    from: Option<DateTime<Utc>>,
+    to: Option<DateTime<Utc>>,
+    /// `field=value`.
+    input: Option<String>,
+    for_date: Option<NaiveDate>,
+    /// Any whole number; the scheduler keeps the page between 1 and 200.
+    limit: Option<i64>,
+    cursor: Option<String>,
+}
+
+impl TryFrom<RunsParameters> for RunsQuery {
+    type Error = &'static str;
+
+    fn try_from(parameters: RunsParameters) -> Result<Self, Self::Error> {
+        let input = parameters
+            .input
+            .map(|filter| {
+                filter
+                    .split_once('=')
+                    .map(|(field, value)| (field.to_owned(), value.to_owned()))
+                    .ok_or("filter by input as field=value")
+            })
+            .transpose()?;
+        Ok(RunsQuery {
+            job: parameters.job,
+            pipeline: parameters.pipeline,
+            status: parameters.status,
+            queued_because: parameters.queued_because,
+            skipped_because: parameters.skipped_because,
+            failed_because: parameters.failed_because,
+            started_by: parameters.started_by,
+            queue: parameters.queue,
+            from: parameters.from,
+            to: parameters.to,
+            input,
+            for_date: parameters.for_date,
+            page: PageRequest {
+                limit: parameters.limit.map(|limit| u32::try_from(limit.max(0)).unwrap_or(u32::MAX)),
+                cursor: parameters.cursor,
+            },
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    fn read(parameters: serde_json::Value) -> Result<RunsQuery, String> {
+        serde_json::from_value(parameters).map_err(|error| error.to_string())
+    }
+
+    #[test]
+    fn the_parameters_read_into_typed_filters() {
+        let query = read(json!({ "status": "failed", "started_by": "person", "input": "day=2026-11-08", "limit": 7 }));
+        assert_eq!(
+            query,
+            Ok(RunsQuery::new()
+                .status(RunStatus::Failed)
+                .started_by(StartedBy::Person)
+                .input("day", "2026-11-08")
+                .limit(7))
+        );
+        assert_eq!(read(json!({ "limit": -3 })).unwrap().page.limit, Some(0), "the scheduler raises it to 1");
+    }
+
+    #[test]
+    fn a_word_outside_its_set_or_a_parameter_it_does_not_take_is_refused() {
+        let refused = read(json!({ "status": "faild" })).unwrap_err();
+        assert!(refused.starts_with("unknown variant `faild`, expected one of `queued`, `running`"), "{refused}");
+        assert!(read(json!({ "queued_because": "unknown" })).is_err());
+        assert!(read(json!({ "stauts": "failed" })).is_err());
+        assert_eq!(read(json!({ "input": "day" })).unwrap_err(), "filter by input as field=value");
     }
 }

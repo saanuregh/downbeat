@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
-use super::codes::BackfillState;
+use super::codes::{AuditAction, BackfillState, QueuedBecause};
 use super::requests::PauseKind;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -40,7 +40,9 @@ pub struct QueueView {
     pub queued: i64,
     pub running: i64,
     /// How many queued runs wait for each reason code, among the 500 that have waited longest.
-    pub queued_because: BTreeMap<String, i64>,
+    // Keyed by any string in TypeScript: a mapped type over the words would require every one.
+    #[cfg_attr(feature = "typescript", ts(type = "{ [key in string]: number }"))]
+    pub queued_because: BTreeMap<QueuedBecause, i64>,
     pub longest_wait_seconds: Option<i64>,
     /// Workers seen in the last minute.
     pub workers: Vec<WorkerView>,
@@ -89,7 +91,7 @@ pub struct AuditEntry {
     pub audit_id: i64,
     pub at: DateTime<Utc>,
     pub actor: String,
-    pub action: String,
+    pub action: AuditAction,
     pub job: Option<String>,
     pub run_id: Option<Uuid>,
     pub schedule: Option<String>,

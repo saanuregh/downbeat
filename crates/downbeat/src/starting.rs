@@ -2,7 +2,7 @@
 //! `run.start`, or from code in the app. One path, so every request follows the same rules.
 
 use chrono::{DateTime, NaiveDate, Utc};
-use downbeat_api::types::StartedBy;
+use downbeat_api::types::{AuditAction, StartedBy};
 use serde_json::Value;
 use sqlx::PgPool;
 
@@ -179,7 +179,8 @@ async fn create_started(
         idempotency::produced(&mut transaction, actor, &request.job, key, created.run_id()).await?;
     }
     if matches!(request.started_by, StartedBy::Person | StartedBy::Program) {
-        let action = if matches!(created, Created::Joined { .. }) { "start_joined" } else { "start" };
+        let action =
+            if matches!(created, Created::Joined { .. }) { AuditAction::StartJoined } else { AuditAction::Start };
         crate::store::audit::record(
             &mut transaction,
             request.actor.as_deref().unwrap_or("unknown"),

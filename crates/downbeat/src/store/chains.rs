@@ -3,6 +3,7 @@
 //! one is in [`super::cancel`].
 
 use chrono::{DateTime, Utc};
+use downbeat_api::types::RunStatus;
 use uuid::Uuid;
 
 /// A chain, as stored.
@@ -54,7 +55,7 @@ pub(crate) async fn newest_of_pipelines(
 pub(crate) async fn latest_statuses(
     executor: impl sqlx::PgExecutor<'_>,
     chain_ids: &[Uuid],
-) -> sqlx::Result<Vec<(Uuid, String, String)>> {
+) -> sqlx::Result<Vec<(Uuid, String, RunStatus)>> {
     sqlx::query_as(
         "SELECT DISTINCT ON (chain_id, job_name) chain_id, job_name, status FROM (
             SELECT chain_id, job_name, state AS status, created_at AS at FROM downbeat.run WHERE chain_id = ANY($1)

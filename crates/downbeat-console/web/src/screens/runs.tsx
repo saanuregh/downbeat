@@ -12,31 +12,19 @@ import { useLoad } from "../load";
 import { Link, navigate, useLocation } from "../router";
 import { useScheduler, useZone } from "../session";
 import { nameSuggestions } from "../screen-filters";
-import type { JobView, Page, RunView } from "../types";
+import {
+  QUEUED_BECAUSE_WORDS,
+  RUN_STATUS_WORDS,
+  type JobView,
+  type Page,
+  type RunView,
+} from "../types";
 
-const statuses = [
-  "queued",
-  "running",
-  "succeeded",
-  "skipped",
-  "failed",
-  "cancelled",
-  "expired",
-];
 const reasonKinds = [
   "queued_because",
   "skipped_because",
   "failed_because",
 ] as const;
-const queuedCodes = [
-  "no_free_worker",
-  "waiting_turn",
-  "paused",
-  "need_not_met",
-  "not_ready",
-  "backing_off",
-  "scheduled_later",
-];
 /** A time window, as instants in the URL and the API: created (unfinished) or finished runs. */
 const timeFilters = [
   ["from", "From"],
@@ -203,7 +191,7 @@ function FilterForm({
           onChange={(event) => setStatus(event.target.value)}
         >
           <option value="">Any</option>
-          {statuses.map((item) => (
+          {RUN_STATUS_WORDS.map((item) => (
             <option key={item} value={item}>
               {item}
             </option>
@@ -231,7 +219,7 @@ function FilterForm({
             onChange={(event) => setReasonCode(event.target.value)}
           />
           <datalist id={ids.codes}>
-            {queuedCodes.map((code) => (
+            {QUEUED_BECAUSE_WORDS.map((code) => (
               <option key={code} value={code}>
                 {humanize(code)}
               </option>

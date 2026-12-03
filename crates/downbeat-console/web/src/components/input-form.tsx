@@ -11,16 +11,23 @@ import {
   valuesFromInput,
   type FormField,
 } from "../shape-form";
-import type { Json, ScheduleView } from "../types";
+import type { Json, JobView, ScheduleView } from "../types";
 import { Description } from "./description";
 
-/** The form's state, what it builds, and its fields; `action` ends the sentence saying what is
- * missing, such as "to start". */
-export function useInputForm(input: Json, action: string) {
+/** The form's state, what it builds, and its fields, from the job's input shape and schema;
+ * `action` ends the sentence saying what is missing, such as "to start". */
+export function useInputForm(
+  job: Pick<JobView, "input" | "input_schema">,
+  action: string,
+) {
+  const { input, input_schema: inputSchema } = job;
   const shape = useMemo(() => asShape(input), [input]);
   // A job whose input type is `()` takes none: there is nothing to fill in, and it sends null.
   const takesInput = shape?.type_name !== "()";
-  const fields = useMemo(() => formFields(shape), [shape]);
+  const fields = useMemo(
+    () => formFields(shape, inputSchema),
+    [shape, inputSchema],
+  );
   const [values, setValues] = useState<Record<string, string>>(() =>
     valuesFromInput(fields, null),
   );
@@ -126,7 +133,7 @@ export function useInputForm(input: Json, action: string) {
   };
 }
 
-export type InputForm = ReturnType<typeof useInputForm>;
+type InputForm = ReturnType<typeof useInputForm>;
 
 /** Buttons that fill the form with the input each schedule gives a run now, and with `writeOwn`
  * one that empties it. */
@@ -304,7 +311,7 @@ function InputField(props: {
         className="code-input"
         rows={3}
         spellCheck={false}
-        placeholder={field.typeName.includes("Vec<") ? "[ … ]" : undefined}
+        placeholder={field.detail === "list" ? "[ … ]" : undefined}
         onChange={(event) => props.onChange(event.target.value)}
       />
     );

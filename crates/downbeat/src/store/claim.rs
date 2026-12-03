@@ -4,6 +4,7 @@
 use std::time::Duration;
 
 use chrono::NaiveDate;
+use downbeat_api::types::QueuedBecause;
 use serde_json::Value;
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -151,7 +152,7 @@ pub(crate) async fn heartbeat(
 #[derive(Debug, Clone)]
 pub(crate) struct Requeue {
     pub(crate) delay: Duration,
-    pub(crate) because: &'static str,
+    pub(crate) because: QueuedBecause,
     pub(crate) reason: String,
     pub(crate) counts: Counts,
     pub(crate) call: Option<Call>,

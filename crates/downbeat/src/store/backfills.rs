@@ -1,6 +1,7 @@
 //! Backfills: every statement that reads or writes `backfill`, for the driver and the API.
 
 use chrono::{NaiveDate, Utc};
+use downbeat_api::types::BackfillState;
 use serde_json::Value;
 use sqlx::PgConnection;
 use uuid::Uuid;
@@ -18,7 +19,7 @@ pub(crate) struct BackfillRow {
     pub(crate) reached: NaiveDate,
     pub(crate) current_chain_id: Option<Uuid>,
     pub(crate) continue_on_failure: bool,
-    pub(crate) state: String,
+    pub(crate) state: BackfillState,
     pub(crate) reason: Option<String>,
     pub(crate) created_by: String,
     pub(crate) created_at: chrono::DateTime<Utc>,
@@ -74,7 +75,7 @@ pub(crate) async fn started_date(
 pub(crate) async fn finish(
     connection: &mut PgConnection,
     backfill_id: i64,
-    state: &str,
+    state: BackfillState,
     reason: &str,
 ) -> sqlx::Result<()> {
     sqlx::query("UPDATE downbeat.backfill SET state = $2, reason = $3, current_chain_id = NULL WHERE backfill_id = $1")

@@ -33,7 +33,7 @@ export function StartButton({ job }: { job: JobView }) {
 
 function StartDialog({ job, onClose }: { job: JobView; onClose: () => void }) {
   const { api, runHref } = useScheduler();
-  const form = useInputForm(job.input, "to start");
+  const form = useInputForm(job, "to start");
   const date = useStartDate(job);
   const options = useStartOptions(job.supports_dry_run);
 

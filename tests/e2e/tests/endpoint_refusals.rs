@@ -132,3 +132,50 @@ async fn a_misspelt_preview_parameter_is_refused_instead_of_acting() {
             .unwrap();
     assert!(!paused, "nothing was paused");
 }
+
+// A list's filter word outside its set is refused, so `status=faild` never reads as "no failures".
+#[tokio::test]
+async fn the_runs_list_refuses_a_filter_word_outside_its_set() {
+    let database = Database::fresh().await;
+    let (_app, _client, listen) = with_api_at(&database).await;
+    let local = Signer::local(&format!("http://{listen}"));
+    for parameter in [
+        "status=faild",
+        "status=unknown",
+        "queued_because=no_worker",
+        "skipped_because=nope",
+        "failed_because=melted",
+        "started_by=robot",
+    ] {
+        let answer = local.send("GET", &format!("/v1/runs?{parameter}"), b"").await;
+        assert_eq!(answer.status(), 400, "GET /v1/runs?{parameter}");
+        let error: Value = answer.json().await.unwrap();
+        assert_eq!(error["error"], "bad_request", "{parameter}");
+    }
+    let answer = local.send("GET", "/v1/runs?status=faild", b"").await;
+    let error: Value = answer.json().await.unwrap();
+    assert!(error["message"].as_str().unwrap().contains("`succeeded`"), "names the words it takes: {error}");
+    assert_eq!(local.send("GET", "/v1/runs?status=failed&started_by=person", b"").await.status(), 200);
+}
+
+// A stored word the engine does not know is an error, not a run shown with an "unknown" reason.
+#[tokio::test]
+async fn a_stored_word_outside_its_set_reads_as_unknown() {
+    let database = Database::fresh().await;
+    let (_app, _client, listen) = with_api_at(&database).await;
+    let local = Signer::local(&format!("http://{listen}"));
+    let started: StartResponse = local.post("/v1/jobs/panics/runs", &json!({ "input": null })).await;
+    assert_eq!(finished(&database.pool, started.run_id, SOON).await.status, "failed");
+    let path = format!("/v1/runs/{}", started.run_id);
+    assert_eq!(local.send("GET", &path, b"").await.status(), 200);
+    sqlx::query("UPDATE downbeat.run_history SET failed_because = 'melted' WHERE run_id = $1")
+        .bind(started.run_id)
+        .execute(&database.pool)
+        .await
+        .unwrap();
+    // A newer scheduler may have written a word this one does not know: the run still reads.
+    let answer = local.send("GET", &path, b"").await;
+    assert_eq!(answer.status(), 200, "GET {path}");
+    let view: Value = answer.json().await.unwrap();
+    assert_eq!(view["failed_because"], "unknown");
+}

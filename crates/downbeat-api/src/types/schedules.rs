@@ -4,7 +4,7 @@ use chrono::{DateTime, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::codes::CalendarSource;
+use super::codes::{CalendarSource, OverrideChange};
 use super::operations::PauseView;
 use super::runs::RunSummary;
 
@@ -80,7 +80,7 @@ pub struct OverrideView {
     pub override_id: i64,
     pub schedule: String,
     pub date: NaiveDate,
-    pub change: String,
+    pub change: OverrideChange,
     pub note: String,
     pub created_by: String,
 }

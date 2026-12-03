@@ -74,7 +74,7 @@ async fn recent_dates(state: &State, job: &RegisteredJob) -> Result<Vec<DateStat
     };
     // Unfinished runs come before finished ones for the same date, and newer before older.
     let rows = history::latest_by_date(&state.pool, name, (*first, *last), RECENT_UNFINISHED).await?;
-    let mut latest: HashMap<NaiveDate, (String, Uuid)> = HashMap::new();
+    let mut latest: HashMap<NaiveDate, (DateState, Uuid)> = HashMap::new();
     for (date, status, run_id) in rows {
         latest.entry(date).or_insert((status, run_id));
     }
@@ -83,7 +83,7 @@ async fn recent_dates(state: &State, job: &RegisteredJob) -> Result<Vec<DateStat
         .map(|(date, valid)| {
             let (state, run_id) = match latest.remove(&date) {
                 _ if !valid => (DateState::Off, None),
-                Some((status, run_id)) => (DateState::from(status.as_str()), Some(run_id)),
+                Some((state, run_id)) => (state, Some(run_id)),
                 None => (DateState::Missing, None),
             };
             with_defaults!(DateStatus { date, state, run_id })

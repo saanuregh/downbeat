@@ -1,13 +1,16 @@
 import { describe, expect, test } from "bun:test";
 import {
   asShape,
-  fieldFor,
   formFields,
   inputFromJsonText,
   inputFromValues,
   typeWords,
   valuesFromInput,
 } from "./shape-form";
+import type { Json } from "./types";
+
+// Each schema below is what the engine's `schema_of` writes for the shape beside it, as
+// `JobView.input_schema` carries it.
 
 const shape = {
   type_name: "CandleInput",
@@ -25,10 +28,34 @@ const shape = {
     { name: "ratio", type_name: "f64", compared: true },
   ],
 };
+const schema: Json = {
+  title: "CandleInput",
+  type: "object",
+  properties: {
+    day: { type: "string", format: "date" },
+    exchange: { type: "string" },
+    limit: { anyOf: [{ type: "integer", minimum: 0 }, { type: "null" }] },
+    force: { type: "boolean" },
+    symbols: { type: "array", items: { type: "string" } },
+    since: { type: "string", format: "date-time" },
+    ratio: { type: "number" },
+  },
+  required: ["day", "exchange", "force", "symbols", "since", "ratio"],
+};
 
-describe("fieldFor", () => {
-  test("chooses an editor from the Rust type", () => {
-    const kinds = formFields(asShape(shape)).map((field) => [
+/** A struct of one field, `x`, of this type and schema. */
+const one = (type_name: string, fieldSchema: Json, values?: string[]) =>
+  formFields(
+    asShape({
+      type_name: "One",
+      fields: [{ name: "x", type_name, compared: true, values }],
+    }),
+    { type: "object", properties: { x: fieldSchema } },
+  );
+
+describe("formFields", () => {
+  test("chooses an editor from the input's JSON Schema", () => {
+    const kinds = formFields(asShape(shape), schema).map((field) => [
       field.name,
       field.kind,
       field.optional,
@@ -44,17 +71,61 @@ describe("fieldFor", () => {
     ]);
   });
 
-  test("handles paths and spaces in type names", () => {
+  test("reads an optional field from its schema, whatever the type is written as", () => {
     expect(
-      fieldFor({
-        name: "d",
-        type_name: "Option < chrono::NaiveDate >",
-        compared: true,
-      }),
-    ).toMatchObject({
-      kind: "date",
-      optional: true,
+      one("Option < chrono::NaiveDate >", {
+        anyOf: [{ type: "string", format: "date" }, { type: "null" }],
+      })[0],
+    ).toMatchObject({ kind: "date", optional: true });
+  });
+
+  test("gives the integer, character and text types the engine knows their editors", () => {
+    expect(one("i128", { type: "integer" })[0]?.kind).toBe("integer");
+    expect(one("u128", { type: "integer", minimum: 0 })[0]?.kind).toBe(
+      "integer",
+    );
+    expect(
+      one("char", { type: "string", minLength: 1, maxLength: 1 })[0]?.kind,
+    ).toBe("text");
+    expect(one("& str", { type: "string" })[0]?.kind).toBe("text");
+  });
+
+  test("edits a nested struct, a type it does not know, or a missing schema as JSON", () => {
+    expect(one("Lopsided", {})[0]).toMatchObject({
+      kind: "json",
+      optional: false,
     });
+    expect(
+      one("Option<Lopsided>", { anyOf: [{}, { type: "null" }] })[0],
+    ).toMatchObject({ kind: "json", optional: true });
+    const unschemed = formFields(asShape(shape), null);
+    expect(unschemed.map((field) => field.kind)).toEqual(Array(7).fill("json"));
+  });
+
+  test("keeps the shape's order and descriptions", () => {
+    const fields = formFields(
+      asShape({
+        type_name: "Pair",
+        fields: [
+          { name: "zeta", type_name: "bool", compared: true },
+          {
+            name: "alpha",
+            type_name: "i32",
+            compared: true,
+            description: "The first.",
+          },
+        ],
+      }),
+      {
+        type: "object",
+        properties: { alpha: { type: "integer" }, zeta: { type: "boolean" } },
+      },
+    );
+    expect(fields.map((field) => [field.name, field.kind])).toEqual([
+      ["zeta", "boolean"],
+      ["alpha", "integer"],
+    ]);
+    expect(fields[1]?.description).toBe("The first.");
   });
 });
 
@@ -66,12 +137,16 @@ describe("asShape", () => {
     });
     expect(asShape(null)).toBeNull();
     expect(asShape({ fields: [] })).toBeNull();
-    expect(formFields(asShape({ type_name: "serde_json::Value" }))).toEqual([]);
+    expect(
+      formFields(asShape({ type_name: "serde_json::Value" }), {
+        title: "serde_json::Value",
+      }),
+    ).toEqual([]);
   });
 });
 
 describe("a form from a shape", () => {
-  const fields = formFields(asShape(shape));
+  const fields = formFields(asShape(shape), schema);
   const lastInput = {
     day: "2026-11-08",
     exchange: "XNYS",
@@ -153,6 +228,20 @@ describe("a field with values, a time and a description", () => {
         { name: "at", type_name: "chrono::NaiveTime", compared: true },
       ],
     }),
+    {
+      type: "object",
+      properties: {
+        market: {
+          type: "string",
+          enum: ["nse", "bse"],
+          description: "The market whose files to read.",
+        },
+        compare_with: {
+          anyOf: [{ type: "string", enum: ["nse", "bse"] }, { type: "null" }],
+        },
+        at: { type: "string", format: "time" },
+      },
+    },
   );
 
   test("is a choice, or a time, with its description", () => {
@@ -197,24 +286,40 @@ describe("a field with values, a time and a description", () => {
   });
 });
 
-const words = (type_name: string, values?: string[]) =>
-  typeWords(fieldFor({ name: "x", type_name, compared: true, values }));
+const words = (type_name: string, fieldSchema: Json, values?: string[]) => {
+  const [field] = one(type_name, fieldSchema, values);
+  return field && typeWords(field);
+};
 
 describe("typeWords", () => {
   test("says each type in plain words", () => {
-    expect(words("bool")).toBe("yes or no");
-    expect(words("u32")).toBe("whole number, 0 or more");
-    expect(words("i64")).toBe("whole number");
-    expect(words("f64")).toBe("number");
-    expect(words("String")).toBe("text");
-    expect(words("chrono::NaiveDate")).toBe("date");
-    expect(words("NaiveTime")).toBe("time");
-    expect(words("DateTime<Utc>")).toBe("date and time");
-    expect(words("uuid::Uuid")).toBe("ID");
-    expect(words("Market", ["nse", "bse"])).toBe("one of 2");
-    expect(words("Option<NaiveDate>")).toBe("date, optional");
-    expect(words("Vec<String>")).toBe("JSON list");
-    expect(words("Lopsided")).toBe("JSON");
+    expect(words("bool", { type: "boolean" })).toBe("yes or no");
+    expect(words("u32", { type: "integer", minimum: 0 })).toBe(
+      "whole number, 0 or more",
+    );
+    expect(words("i64", { type: "integer" })).toBe("whole number");
+    expect(words("f64", { type: "number" })).toBe("number");
+    expect(words("String", { type: "string" })).toBe("text");
+    expect(words("chrono::NaiveDate", { type: "string", format: "date" })).toBe(
+      "date",
+    );
+    expect(words("NaiveTime", { type: "string", format: "time" })).toBe("time");
+    expect(
+      words("DateTime<Utc>", { type: "string", format: "date-time" }),
+    ).toBe("date and time");
+    expect(words("uuid::Uuid", { type: "string", format: "uuid" })).toBe("ID");
+    expect(
+      words("Market", { type: "string", enum: ["nse", "bse"] }, ["nse", "bse"]),
+    ).toBe("one of 2");
+    expect(
+      words("Option<NaiveDate>", {
+        anyOf: [{ type: "string", format: "date" }, { type: "null" }],
+      }),
+    ).toBe("date, optional");
+    expect(
+      words("Vec<String>", { type: "array", items: { type: "string" } }),
+    ).toBe("JSON list");
+    expect(words("Lopsided", {})).toBe("JSON");
   });
 });
 
@@ -239,6 +344,24 @@ describe("a list of values", () => {
         },
       ],
     }),
+    {
+      type: "object",
+      properties: {
+        segments: {
+          type: "array",
+          items: { type: "string", enum: ["Equity", "Currency"] },
+        },
+        also: {
+          anyOf: [
+            {
+              type: "array",
+              items: { type: "string", enum: ["Equity", "Currency"] },
+            },
+            { type: "null" },
+          ],
+        },
+      },
+    },
   );
 
   test("is checkboxes, any of its values", () => {

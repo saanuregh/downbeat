@@ -4,13 +4,14 @@
 
 use std::time::Duration;
 
+use downbeat_api::types::RunStatus;
 use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::definition::Definition;
 use crate::registry::Registry;
 use crate::store::claim::{self, Held};
-use crate::store::ending::{self, Ending, Status};
+use crate::store::ending::{self, Ending};
 use crate::store::runs;
 
 /// Claims one run from a queue, as a worker slot does; returns its id and fence.
@@ -53,7 +54,7 @@ impl Engine {
         let Some(chain_id) = runs::chain_of(pool, run_id).await? else {
             return Ok(false);
         };
-        let ending = Ending::new(Status::Succeeded, "Succeeded.");
+        let ending = Ending::new(RunStatus::Succeeded, "Succeeded.");
         Ok(ending::end(pool, &self.registry, run_id, chain_id, fence, ending).await?.is_some())
     }
 

@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use axum::Json;
 use axum::extract::{Extension, Path, State as Extract};
 use downbeat_api::Scope;
-use downbeat_api::types::{ChainSummary, PipelineNode, PipelineView, RunStatus};
+use downbeat_api::types::{ChainSummary, PipelineNode, PipelineView};
 use downbeat_api::with_defaults;
 use uuid::Uuid;
 
@@ -64,7 +64,7 @@ async fn recent_chains(
         let statuses = statuses
             .iter()
             .filter(|(id, _, _)| *id == chain_id)
-            .map(|(_, job, status)| (job.clone(), RunStatus::from(status.as_str())))
+            .map(|(_, job, status)| (job.clone(), *status))
             .collect();
         by_pipeline.entry(pipeline).or_default().push(with_defaults!(ChainSummary {
             chain_id,
@@ -85,7 +85,7 @@ fn pipeline_view(state: &State, name: &str) -> PipelineView {
         .map(|job| {
             with_defaults!(PipelineNode {
                 job: job.spec.name.to_owned(),
-                link: job.link.as_ref().map(|link| link_name(link.kind).to_owned()),
+                link: job.link.as_ref().map(|link| wire_link(link.kind)),
                 parents: job.link.as_ref().map_or_default(|link| link
                     .parents
                     .iter()
@@ -98,9 +98,10 @@ fn pipeline_view(state: &State, name: &str) -> PipelineView {
     with_defaults!(PipelineView { name: name.to_owned(), jobs: nodes, recent_chains: Vec::new() })
 }
 
-fn link_name(kind: LinkKind) -> &'static str {
+/// The engine's link kind as the API writes it.
+fn wire_link(kind: LinkKind) -> downbeat_api::types::LinkKind {
     match kind {
-        LinkKind::After => "after",
-        LinkKind::AfterAny => "after_any",
+        LinkKind::After => downbeat_api::types::LinkKind::After,
+        LinkKind::AfterAny => downbeat_api::types::LinkKind::AfterAny,
     }
 }

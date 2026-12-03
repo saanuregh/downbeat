@@ -5,7 +5,7 @@ use axum::extract::{Extension, Path, Query, State as Extract};
 use axum::response::IntoResponse;
 use chrono::NaiveDate;
 use downbeat_api::Scope;
-use downbeat_api::types::{Done, OverrideRequest, OverrideView, Page};
+use downbeat_api::types::{AuditAction, Done, OverrideRequest, OverrideView, Page};
 use downbeat_api::with_defaults;
 use serde::Deserialize;
 use serde_json::json;
@@ -95,15 +95,14 @@ pub(crate) async fn add_override(
     let mut transaction = state.pool.begin().await?;
     let mut ids = Vec::new();
     for name in &request.schedules {
-        let id =
-            overrides::save(&mut transaction, name, request.date, request.change.as_str(), &request.note, &by).await?;
+        let id = overrides::save(&mut transaction, name, request.date, request.change, &request.note, &by).await?;
         ids.push(id);
         // Saving an override marks the schedule due, so its next time is worked out again.
         schedules::due_now(&mut transaction, name).await?;
         audit::record(
             &mut transaction,
             &by,
-            "add_override",
+            AuditAction::AddOverride,
             None,
             None,
             Some(name),
@@ -138,7 +137,7 @@ pub(crate) async fn remove_override(
     audit::record(
         &mut transaction,
         &by,
-        "remove_override",
+        AuditAction::RemoveOverride,
         None,
         None,
         Some(&row.schedule),

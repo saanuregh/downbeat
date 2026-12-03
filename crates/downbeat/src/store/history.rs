@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use chrono::{DateTime, NaiveDate, Utc};
+use downbeat_api::types::DateState;
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -236,7 +237,7 @@ pub(crate) async fn latest_by_date(
     job: &str,
     (first, last): (NaiveDate, NaiveDate),
     unfinished: i64,
-) -> sqlx::Result<Vec<(NaiveDate, String, Uuid)>> {
+) -> sqlx::Result<Vec<(NaiveDate, DateState, Uuid)>> {
     sqlx::query_as(
         "SELECT for_date, state, run_id FROM (
             (SELECT for_date, state, run_id, 0 AS finished, created_at AS at FROM downbeat.run

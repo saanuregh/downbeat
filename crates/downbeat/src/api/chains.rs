@@ -6,7 +6,7 @@ use std::collections::VecDeque;
 use axum::Json;
 use axum::extract::{Extension, Path, Query, State as Extract};
 use downbeat_api::Scope;
-use downbeat_api::types::{ChainNode, ChainView, RunStatus, RunSummary};
+use downbeat_api::types::{AuditAction, ChainNode, ChainView, RunSummary};
 use downbeat_api::with_defaults;
 use serde_json::json;
 use uuid::Uuid;
@@ -55,7 +55,7 @@ pub(crate) async fn chain(
             .map(|run| {
                 with_defaults!(RunSummary {
                     run_id: run.run_id,
-                    status: RunStatus::from(run.state.as_str()),
+                    status: run.state,
                     reason: run.queued_reason.clone().unwrap_or_default(),
                     at: run.created_at,
                 })
@@ -101,8 +101,8 @@ fn why_not(
         }
         match ended.iter().find(|row| &row.job_name == parent) {
             None => return reasons::not_in_chain(NotInChain::ParentNotRun(parent)),
-            Some(row) if !kind.accepts(&row.status) => {
-                return reasons::not_in_chain(NotInChain::ParentEnded(parent, &row.status));
+            Some(row) if !kind.accepts(row.status) => {
+                return reasons::not_in_chain(NotInChain::ParentEnded(parent, row.status));
             }
             Some(_) => {}
         }
@@ -139,7 +139,7 @@ pub(crate) async fn cancel_chain(
     if !cancel::cancel_chain(&mut transaction, &state.registry, id, &reasons::cancelled_with_chain(&by), &by).await? {
         return Err(ApiFailure::conflict("the chain was already cancelled"));
     }
-    audit::record(&mut transaction, &by, "cancel_chain", None, None, None, json!({ "chain_id": id })).await?;
+    audit::record(&mut transaction, &by, AuditAction::CancelChain, None, None, None, json!({ "chain_id": id })).await?;
     transaction.commit().await?;
     done("The chain is cancelled.", None, None)
 }

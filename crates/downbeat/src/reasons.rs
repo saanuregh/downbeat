@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, NaiveDate, Utc};
 use chrono_tz::Tz;
+use downbeat_api::types::{QueuedBecause, RunStatus};
 use uuid::Uuid;
 
 use crate::job::Turn;
@@ -219,7 +220,7 @@ pub(crate) enum NotInChain<'a> {
     ParentUnfinished(&'a str),
     ParentNotRun(&'a str),
     /// A parent ended in a way the link does not accept: its name and status.
-    ParentEnded(&'a str, &'a str),
+    ParentEnded(&'a str, RunStatus),
     Otherwise,
 }
 
@@ -250,13 +251,13 @@ pub(crate) fn expired(
     due_at: DateTime<Utc>,
     expires_at: DateTime<Utc>,
     zone: Tz,
-    queued_because: Option<&str>,
+    queued_because: Option<QueuedBecause>,
 ) -> String {
     let why = match queued_because {
-        Some("paused") => "it was paused",
-        Some("waiting_turn") => "it was waiting its turn",
-        Some("backing_off") => "it was waiting to try again",
-        Some("not_ready" | "need_not_met") => "it was waiting for its condition",
+        Some(QueuedBecause::Paused) => "it was paused",
+        Some(QueuedBecause::WaitingTurn) => "it was waiting its turn",
+        Some(QueuedBecause::BackingOff) => "it was waiting to try again",
+        Some(QueuedBecause::NotReady | QueuedBecause::NeedNotMet) => "it was waiting for its condition",
         _ => "no worker started it in time",
     };
     format!("Expired: due at {}, not started by {} ({why}).", clock(due_at, zone), clock(expires_at, zone))

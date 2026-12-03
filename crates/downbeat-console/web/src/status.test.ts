@@ -11,6 +11,10 @@ describe("statusTone", () => {
     expect(statusTone("cancelled")).toBe("neutral");
     expect(statusTone("expired")).toBe("neutral");
   });
+
+  test("shows a status from a newer scheduler as neutral", () => {
+    expect(statusTone("paused_forever")).toBe("neutral");
+  });
 });
 
 describe("waitsOnCheck", () => {

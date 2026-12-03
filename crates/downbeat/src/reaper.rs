@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
+use downbeat_api::types::{CallEnded, FailedBecause, RunStatus};
 use sqlx::{Acquire, PgConnection, PgPool};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -18,7 +19,7 @@ use crate::periodic::every;
 use crate::reasons;
 use crate::registry::Registry;
 use crate::store::audit;
-use crate::store::ending::{self, Ending, Status};
+use crate::store::ending::{self, Ending};
 use crate::store::runs::{self, Call};
 use crate::store::sweeps::{self, LostRow};
 
@@ -145,7 +146,7 @@ async fn take_back_lost_batch(sweep: &mut Sweep<'_>, after: Uuid) -> sqlx::Resul
         let worker = row.lease_owner.clone().unwrap_or_else(|| "unknown".to_owned());
         // Someone asked for a cancel: the run is not requeued (spec 3.7), it ends as cancelled.
         if let Some(by) = &row.cancel_requested_by {
-            let ending = Ending::new(Status::Cancelled, reasons::cancelled(by));
+            let ending = Ending::new(RunStatus::Cancelled, reasons::cancelled(by));
             to_end.push((row, ending, None));
             continue;
         }
@@ -213,7 +214,7 @@ impl LostCall {
             build: String::new(),
             started_at: started,
             ended_at: now,
-            ended: "worker_lost".to_owned(),
+            ended: CallEnded::WorkerLost,
         };
         LostCall {
             attempt,
@@ -227,7 +228,7 @@ impl LostCall {
     /// The run's ending when no attempt is left.
     fn ending(self) -> Ending {
         let reason = reasons::failed(&self.detail, self.attempt, self.attempts);
-        let mut ending = Ending::failed("crash", reason).with_call(Some(self.call));
+        let mut ending = Ending::failed(FailedBecause::Crash, reason).with_call(Some(self.call));
         ending.failed_call = true;
         ending.error_chain = Some(vec![self.detail]);
         ending
@@ -269,8 +270,8 @@ async fn expire(sweep: &mut Sweep<'_>) -> sqlx::Result<()> {
         after = next_batch(&rows, |row| row.run_id);
         for row in rows {
             let expires_at = row.expires_at.unwrap_or(row.due_at);
-            let reason = reasons::expired(row.due_at, expires_at, sweep.registry.zone, row.queued_because.as_deref());
-            let ending = Ending::new(Status::Expired, reason);
+            let reason = reasons::expired(row.due_at, expires_at, sweep.registry.zone, row.queued_because);
+            let ending = Ending::new(RunStatus::Expired, reason);
             sweep.end(row.run_id, row.chain_id, row.fence, ending).await;
         }
     }
@@ -289,7 +290,8 @@ async fn give_up(sweep: &mut Sweep<'_>) -> sqlx::Result<()> {
             let rows = sweeps::waited_too_long(sweep.pool, &jobs, limit, BATCH, from).await?;
             after = next_batch(&rows, |row| row.run_id);
             for row in rows {
-                let ending = Ending::failed("gave_up", reasons::gave_up(limit, row.queued_reason.as_deref()));
+                let ending =
+                    Ending::failed(FailedBecause::GaveUp, reasons::gave_up(limit, row.queued_reason.as_deref()));
                 sweep.end(row.run_id, row.chain_id, row.fence, ending).await;
             }
         }
@@ -309,7 +311,7 @@ async fn unregistered(sweep: &mut Sweep<'_>) -> sqlx::Result<()> {
         let rows = sweeps::unserved_runs(sweep.pool, &unserved, BATCH, from).await?;
         after = next_batch(&rows, |row| row.run_id);
         for row in rows {
-            let ending = Ending::failed("job_not_registered", reasons::not_registered());
+            let ending = Ending::failed(FailedBecause::JobNotRegistered, reasons::not_registered());
             sweep.end(row.run_id, row.chain_id, row.fence, ending).await;
         }
     }

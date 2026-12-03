@@ -204,7 +204,8 @@ market example became a library with a binary, so its tests can use its definiti
 
 `JobView.input_schema` is the input as a JSON Schema (draft 2020-12), built from the shape the
 `JobData` derive records. A type it does not recognise accepts any value there; the scheduler still
-checks every input against the real type.
+checks every input against the real type. (Amended by 128: the console's start form takes each
+field's editor from it.)
 
 ## 37. Typed starts through declared job names (supersedes 18)
 
@@ -546,6 +547,8 @@ a status or an error is a minor version, not a major one.
   reads as, so adding a status does not break an older client's reads; strict decoding would.
   The scheduler reads its stored text into them in one place (`From<&str>`); the console's
   screens keep these fields as strings, because they must show a word from a newer scheduler.
+  (Amended by 128: the scheduler reads its query parameters and stored text strictly, and
+  `From<&str>` is gone.)
   The client's `pause` and `resume` take a `PauseKind` instead of a string.
 - **Every list is paged in the database.** The scheduler's backfills and overrides and the
   console's grants and people follow the audit list: `limit` (default 50, at most 200), one row
@@ -687,6 +690,8 @@ screens' type-check and build, locally (`mise run check`, `test-web`, `web`) and
 - **Closed sets of words are `string`.** Decision 72 lets a newer scheduler send a word this
   console does not know; the screens must still show it, so `RunStatus` and the other word sets
   are declared as `string`, not as unions. `Scope` is the console's own and stays a union.
+  (Amended by 128: each set is a union with a list of its words, and an answer's field is
+  `OrNewer<…>`, still any string.)
 - **`i64` is `number`**, because it travels as a JSON number; times, dates and UUIDs are strings.
 - This supersedes the rule that `types.ts` mirrors `types.rs` by hand. Decision 66 still applies:
   ts-rs is at its newest version.
@@ -706,6 +711,8 @@ One way to do each thing, before 0.1 fixes the API.
 - **`PauseKind`** (`schedule`, `job`, `queue`, `all`) is a path's word, so like `OverrideChange`
   it has no `Unknown` and is a union in `types.ts`. The client takes a `PauseTarget`, which
   carries the name except for `All`, so it cannot send a name the pause of everything ignores.
+  (Amended by 128: `OverrideChange` is now a word set with `Unknown`, shared with
+  `OverrideView.change`; a request still refuses a word it does not know.)
 - **Restart is a start.** `POST /v1/runs/{id}/restart` started the run's job with its input and
   `even_if_queued` in a new chain, which `POST /v1/jobs/{name}/runs` already does. The console's
   Restart button sends that start, previewed like any start, and is not offered for a linked run
@@ -1618,3 +1625,42 @@ rows need no migration.
 | `testing::Firing.interval` | `Firing.repeats` | It is a flag, true for an `every(…)` schedule, not a duration. |
 | `kb()`, `mb()`, `gb()` | `kib()`, `mib()`, `gib()` | They are powers of 1024, so they take the binary unit names. |
 | `CallEnded` words `"not ready"`, `"worker lost"` | `"not_ready"`, `"worker_lost"` | Every other code is snake_case, as `QueuedBecause::NotReady` is already `not_ready`. |
+
+## 128. Closed sets of words are enums end to end
+
+The engine compared statuses, reasons, `started_by` and audit actions as text: 45 literals and
+its own copy of `GET /runs`'s query with `String` filters, so `?status=faild` answered an empty
+page, and a misspelt word in the code compiled. The console hand-copied the same sets, and its
+start form mapped Rust type names to editors a second time beside `schema_of`.
+
+- **One enum per set, in `downbeat-api`, used through the engine.** `RunStatus`, `QueuedBecause`,
+  `SkippedBecause`, `FailedBecause`, `StartedBy`, `CallEnded`, `BackfillState`, `DateState`, and
+  the new `LinkKind` (`PipelineNode.link`), `AuditAction` (`AuditEntry.action`; `pause_job` is
+  `AuditAction::pause(PauseKind::Job)`) and `OverrideChange`, now one enum for the request and
+  `OverrideView.change`. The engine's rows, endings, re-queues, call logs and list filters hold
+  them; its own copy of a run's finished status is gone. The JSON and the stored text are the same
+  words as before.
+- **Read strictly from text, leniently from the database.** `str::parse` refuses a word outside
+  the set, `unknown` included. Behind the `postgres` feature each set is a Postgres text type
+  through sqlx: written with its word (writing `Unknown` is an error), and a stored word this
+  build does not know reads as `Unknown`. During a rolling deploy an older node reads rows a
+  newer one wrote; one new reason word must not fail a whole list. JSON answers read a newer
+  word as `Unknown` the same way (decision 72).
+- **`GET /runs` reads `downbeat_api::types::RunsQuery`.** An unknown word in a filter is 400 and
+  the message names the words it takes; `limit` keeps its meaning (the scheduler keeps it between
+  1 and 200).
+- **`types.ts` declares each set as a union and a list.** `export type RunStatus = "queued" | …`
+  and `RUN_STATUS_WORDS`, and `WAITING_ON_A_CHECK` from `QueuedBecause::WAITING_ON_A_CHECK`, the
+  engine's "check now" rule. The screens import them instead of copying the words. A field of an
+  answer stays any string, `OrNewer<RunStatus>`, because the console and a scheduler are released
+  separately and decision 72 lets a newer scheduler send a new word; tables keyed by a set
+  (`Record<RunStatus, Tone>`) are checked to cover every word. `mise-tasks/types` checks the
+  written file against the Rust sets.
+- **The start form reads `input_schema`.** Each field's editor comes from its JSON Schema; the
+  fields, their order and their descriptions still come from `input`. `schema_of` gained `i128`,
+  `u128`, `char` and `&str`, and an unsigned integer's schema says `minimum: 0`, which the form
+  shows as "whole number, 0 or more".
+- Rejected: `RunStatus = "queued" | … | (string & {})` as the one TypeScript type, which keeps
+  newer words readable but no longer checks that a table covers every word; and removing
+  `PipelineNode.link`, which no screen reads yet, since typing it keeps the answer as it was.
+

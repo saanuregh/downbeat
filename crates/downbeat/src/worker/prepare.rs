@@ -4,12 +4,12 @@
 
 use std::sync::Arc;
 
-use downbeat_api::types::StartedBy;
+use downbeat_api::types::{FailedBecause, QueuedBecause, RunStatus, SkippedBecause, StartedBy};
 use serde_json::{Value, json};
 
 use super::call::{Limits, Unfinished, in_worker};
 use super::lease::{Lease, StopReason};
-use super::{Decision, WorkerContext};
+use super::{CallFailure, Decision, WorkerContext};
 use crate::evaluate::{self, Evaluated, NotEvaluated};
 use crate::job::RetryOn;
 use crate::pipeline::{LinkKind, NeedTest, WhenUnmet};
@@ -17,7 +17,7 @@ use crate::reasons;
 use crate::registry::RegisteredJob;
 use crate::starting::turn_key;
 use crate::store::claim::{self, Counts, Held, Requeue};
-use crate::store::ending::{Ending, HistoryRow, Status};
+use crate::store::ending::{Ending, HistoryRow};
 use crate::store::history;
 use crate::store::runs::RunRow;
 
@@ -29,7 +29,7 @@ pub(crate) async fn prepare(
     job: &RegisteredJob,
     lease: &mut Lease,
 ) -> Result<Value, Decision> {
-    let parents = match (&job.link, StartedBy::from(run.started_by.as_str())) {
+    let parents = match (&job.link, run.started_by) {
         (Some(link), StartedBy::Link) => Some(handed_over(context, run, link.kind).await?),
         _ => None,
     };
@@ -50,21 +50,21 @@ pub(crate) async fn prepare(
     let prepared = match prepared {
         Ok(Ok(prepared)) => prepared,
         Ok(Err(NotEvaluated::BadInput(error))) => {
-            return Err(Decision::End(Ending::failed("bad_input", reasons::bad_input(&error))));
+            return Err(Decision::End(Ending::failed(FailedBecause::BadInput, reasons::bad_input(&error))));
         }
         Ok(Err(NotEvaluated::Panic(message))) | Err(Unfinished::Panicked(message)) => {
-            return Err(verdict.fail("panic", reasons::code_panicked(&message), Some(message)));
+            return Err(verdict.fail(CallFailure::Panic, reasons::code_panicked(&message), Some(message)));
         }
         Err(Unfinished::TimedOut) => {
             return Err(verdict.fail_or_retry(
                 RetryOn::Timeout,
-                "timeout",
+                CallFailure::Timeout,
                 reasons::preparing_timed_out(),
                 reasons::preparing_timed_out_detail(),
             ));
         }
         Err(Unfinished::Stopped(StopReason::CancelRequested(by))) => {
-            return Err(Decision::End(Ending::new(Status::Cancelled, reasons::cancelled(&by))));
+            return Err(Decision::End(Ending::new(RunStatus::Cancelled, reasons::cancelled(&by))));
         }
         Err(Unfinished::Stopped(StopReason::Unreachable)) => return Err(super::unreachable(context, run)),
         Err(Unfinished::Stopped(_)) => return Err(Decision::Nothing),
@@ -72,7 +72,7 @@ pub(crate) async fn prepare(
         Err(Unfinished::Shutdown) => {
             return Err(Decision::Requeue(Requeue {
                 delay: std::time::Duration::ZERO,
-                because: "no_free_worker",
+                because: QueuedBecause::NoFreeWorker,
                 reason: reasons::shut_down_while_preparing(),
                 counts: Counts::Neither,
                 call: None,
@@ -106,15 +106,17 @@ fn view(parent: &HistoryRow, kind: LinkKind) -> Value {
         json!({
             "job": parent.job_name,
             "run_id": parent.run_id,
-            "kind": parent.failed_because.clone().unwrap_or_default(),
+            "kind": parent.failed_because.map_or("", FailedBecause::as_str),
             "reason": parent.reason,
         })
     };
     match kind {
         LinkKind::After => parent.output.clone().unwrap_or(Value::Null),
-        LinkKind::AfterAny => match parent.status.as_str() {
-            "succeeded" => json!({ "ended": "succeeded", "value": parent.output.clone().unwrap_or(Value::Null) }),
-            "failed" => json!({ "ended": "failed", "value": failure() }),
+        LinkKind::AfterAny => match parent.status {
+            RunStatus::Succeeded => {
+                json!({ "ended": "succeeded", "value": parent.output.clone().unwrap_or(Value::Null) })
+            }
+            RunStatus::Failed => json!({ "ended": "failed", "value": failure() }),
             status => json!({ "ended": status, "value": parent.reason }),
         },
     }
@@ -129,7 +131,7 @@ async fn check_conditions(
     turn: &str,
 ) -> Result<(), Decision> {
     if let Some(name) = &prepared.failed_condition {
-        return Err(Decision::End(Ending::skipped("condition_false", reasons::condition_false(name))));
+        return Err(Decision::End(Ending::skipped(SkippedBecause::ConditionFalse, reasons::condition_false(name))));
     }
     // "Latest" means no newer date has run: older results must never overwrite newer ones. Not
     // "older than today", which would skip a previous-date schedule's runs and runs that waited
@@ -139,7 +141,10 @@ async fn check_conditions(
         && let Some(newer) =
             history::newest_success_after(&context.pool, &run.job_name, date).await.map_err(Decision::database)?
     {
-        return Err(Decision::End(Ending::skipped("not_latest_date", reasons::not_latest_date(date, newer))));
+        return Err(Decision::End(Ending::skipped(
+            SkippedBecause::NotLatestDate,
+            reasons::not_latest_date(date, newer),
+        )));
     }
     let pool = &context.pool;
     for (need, hash) in job.needs.iter().zip(&prepared.need_hashes) {
@@ -172,18 +177,20 @@ async fn check_conditions(
         }
         let unmet = reasons::need_unmet(need.job, &what);
         return Err(match need.when_unmet {
-            WhenUnmet::Skip => Decision::End(Ending::skipped("need_not_met", reasons::skipped_need(&unmet))),
-            WhenUnmet::Fail => Decision::End(Ending::failed("need_not_met", reasons::failed_need(&unmet))),
+            WhenUnmet::Skip => {
+                Decision::End(Ending::skipped(SkippedBecause::NeedNotMet, reasons::skipped_need(&unmet)))
+            }
+            WhenUnmet::Fail => Decision::End(Ending::failed(FailedBecause::NeedNotMet, reasons::failed_need(&unmet))),
             WhenUnmet::Wait => Decision::Requeue(Requeue {
                 delay: job.spec.policy.recheck_every,
-                because: "need_not_met",
+                because: QueuedBecause::NeedNotMet,
                 reason: reasons::waiting_need(&unmet, job.spec.policy.recheck_every),
                 counts: Counts::Neither,
                 call: None,
             }),
         });
     }
-    let compared = matches!(StartedBy::from(run.started_by.as_str()), StartedBy::Schedule | StartedBy::Link);
+    let compared = matches!(run.started_by, StartedBy::Schedule | StartedBy::Link);
     if job.if_changed && compared {
         let per_value = matches!(job.spec.policy.turn, crate::job::Turn::OnePer(_)).then_some(turn);
         if let Some((Some(last_hash), at)) =
@@ -191,7 +198,7 @@ async fn check_conditions(
             && last_hash == prepared.input_hash
         {
             return Err(Decision::End(Ending::skipped(
-                "input_unchanged",
+                SkippedBecause::InputUnchanged,
                 reasons::input_unchanged(at, context.registry.zone),
             )));
         }

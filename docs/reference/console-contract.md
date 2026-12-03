@@ -29,3 +29,9 @@ signed-in person. Method, query and JSON body pass through; the response is the 
 request and response types are in `crates/downbeat-api/src/types.rs`; the endpoints are in
 `crates/downbeat/src/api/mod.rs` (`router`). Every action accepts `?preview=true` and then returns
 `Preview { effects: string[], false_conditions: string[] }` without changing anything.
+
+In `types.ts`, each closed set of words is a union with the list of its words, such as
+`RunStatus` and `RUN_STATUS_WORDS`, and `WAITING_ON_A_CHECK` lists the reasons "check now" applies
+to. A field of an answer holding one is `OrNewer<RunStatus>`, any string, because the console and
+a scheduler are released separately and a newer scheduler may send a word this console does not
+know ([decision 128](../decisions.md#128-closed-sets-of-words-are-enums-end-to-end)).

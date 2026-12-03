@@ -1,10 +1,11 @@
 //! Cancelling, in one place: every cancel reads the runs under the chain's lock, so it never acts
 //! on a state that has already changed.
 
+use downbeat_api::types::RunStatus;
 use sqlx::PgConnection;
 use uuid::Uuid;
 
-use super::ending::{Ending, Status, end_locked};
+use super::ending::{Ending, end_locked};
 use super::runs::{RunRow, request_cancel};
 use crate::registry::Registry;
 
@@ -32,8 +33,8 @@ pub(crate) async fn cancel_run(
         .fetch_optional(&mut *connection)
         .await?;
     let Some(row) = row else { return Ok(Cancelled::Gone) };
-    if row.state == "queued" {
-        let ending = Ending::new(Status::Cancelled, reason);
+    if row.state == RunStatus::Queued {
+        let ending = Ending::new(RunStatus::Cancelled, reason);
         if end_locked(connection, registry, row.run_id, row.fence, &ending).await?.is_some() {
             return Ok(Cancelled::Ended);
         }
