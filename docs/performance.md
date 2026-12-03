@@ -46,7 +46,7 @@ calls are spaced 60 ms apart to stay under the API's rate limit, outside the tim
 | One pruning pass over 60,000 chains past their retention | 2.3 to 2.9 s | | 2 | |
 | A pruning pass with almost nothing to remove, over the 1,500,000 runs of 184 jobs | 417 ms | 406 / 474 / 474 ms | 5 | 24 |
 | Delivering a finished run to `on_event`: statement time, and 250 to 450 bytes of WAL | 0.04 ms | | 2,000 | 1.1 |
-| Clearing a finished run's delivery without `on_event`: 56 bytes of WAL | under 0.01 ms | | 2,000 | |
+| A finished run without `on_event` adds no delivery row, so delivery writes nothing | 0 ms | | 2,000 | 0 |
 | A reaper sweep, 300,000 runs queued two hours ago and 64 running | 1.49 ms | 1.45 / 2.17 / 2.43 ms | 50 | 6 |
 | A watch pass, the same runs | 2.25 ms | 2.08 / 3.82 / 4.97 ms | 50 | 3 |
 | `POST /runs/{id}/cancel`, a queued run | 11.2 ms | 11.2 / 14.8 / 16.9 ms | 100 | 8 |

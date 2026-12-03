@@ -214,7 +214,8 @@ definition.redact(|stderr| stderr.replace(&secret_prefix(), "***"));
   later; after a day of failures the delivery is dropped with a log line. Hand slow work to a
   task of your own rather than waiting for it in the callback. Use `EventDelivery.id` (the run id for a finished run) as a
   de-duplication key in anything that pages someone.
-- If the definition sets no `on_event`, pending deliveries are discarded.
+- If the definition sets no `on_event`, finished runs wait for no delivery, and pending deliveries
+  that an earlier build left are discarded.
 - `log_link` adds a link to your log system to every run the API returns and `on_event` receives.
   Every log line a function writes through `tracing` carries its `run_id`.
 - `redact` runs over a failed command's standard error before its tail is stored.

@@ -9,5 +9,9 @@ fn main() -> std::process::ExitCode {
     if let Some(count) = std::env::var("E2E_MEASURED_SCHEDULES").ok().and_then(|count| count.parse().ok()) {
         downbeat_e2e::measured::MEASURED_SCHEDULES.store(count, std::sync::atomic::Ordering::Relaxed);
     }
+    // For the tests and measurements of a product with no `on_event`.
+    if std::env::var_os(downbeat_e2e::WITHOUT_ON_EVENT).is_some() {
+        return downbeat::run(downbeat_e2e::definition_without_callbacks);
+    }
     downbeat::run(downbeat_e2e::definition)
 }

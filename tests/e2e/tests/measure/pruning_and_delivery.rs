@@ -81,7 +81,8 @@ async fn deliver_finished_runs(callback: bool) {
     for n in 0..RUNS {
         client.start(noop, Number { n }).await.unwrap();
     }
-    let app = worker_after_its_first_prune(&database).await;
+    let env: &[(&str, &str)] = if callback { &[] } else { &[(downbeat_e2e::WITHOUT_ON_EVENT, "1")] };
+    let app = worker_after_its_first_prune(&database, env).await;
     let before = spent(&database).await;
     database.release().await;
     let done = format!("SELECT count(*) = {RUNS} FROM downbeat.run_history WHERE job_name = 'noop'");

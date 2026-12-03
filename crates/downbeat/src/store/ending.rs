@@ -140,7 +140,7 @@ pub(crate) async fn end_locked(
     ending: &Ending,
     chain: LockedChain,
 ) -> sqlx::Result<Option<HistoryRow>> {
-    let Some(row) = move_to_history(&mut *connection, run_id, fence, ending).await? else {
+    let Some(row) = move_to_history(&mut *connection, run_id, fence, ending, registry.on_event.is_some()).await? else {
         return Ok(None);
     };
     if !row.without_children {
@@ -150,12 +150,14 @@ pub(crate) async fn end_locked(
 }
 
 /// One statement moves the row: the run leaves `run` and enters `run_history` together, or, when
-/// the fence has moved on, neither happens.
+/// the fence has moved on, neither happens. With `delivered`, the product has an `on_event`, and the
+/// run waits for it in `run_delivery`.
 async fn move_to_history(
     executor: impl sqlx::PgExecutor<'_>,
     run_id: Uuid,
     fence: i64,
     ending: &Ending,
+    delivered: bool,
 ) -> sqlx::Result<Option<HistoryRow>> {
     let call = ending.call.as_ref().map(|call| serde_json::to_value(call).unwrap_or(Value::Null));
     sqlx::query_as(
@@ -172,7 +174,7 @@ async fn move_to_history(
                        actor, created_at, $5, $6, $7, $8, $9, $10, $11, started_at, for_date
                   FROM gone
                 RETURNING *),
-              waiting AS (INSERT INTO downbeat.run_delivery (run_id) SELECT run_id FROM ended)
+              waiting AS (INSERT INTO downbeat.run_delivery (run_id) SELECT run_id FROM ended WHERE $12)
          SELECT * FROM ended",
     )
     .bind(run_id)
@@ -186,12 +188,14 @@ async fn move_to_history(
     .bind(&ending.error_chain)
     .bind(&ending.output)
     .bind(&ending.stderr_tail)
+    .bind(delivered)
     .fetch_optional(executor)
     .await
 }
 
 /// Records a failed run as succeeded, marked by a person after fixing its data by hand, with the
-/// output they gave; it is delivered to `on_event` again. `None` when the run is no longer failed.
+/// output they gave; with `delivered` (the product has an `on_event`), it is delivered again. `None`
+/// when the run is no longer failed.
 /// The caller holds the run's chain lock, and creates the children its new ending starts.
 pub(crate) async fn mark_succeeded(
     connection: &mut PgConnection,
@@ -200,6 +204,7 @@ pub(crate) async fn mark_succeeded(
     reason: &str,
     by: &str,
     note: &str,
+    delivered: bool,
 ) -> sqlx::Result<Option<HistoryRow>> {
     sqlx::query_as(
         "WITH marked AS (
@@ -207,7 +212,7 @@ pub(crate) async fn mark_succeeded(
                     marked_by = $4, note = $5, marked_at = now()
               WHERE run_id = $1 AND status = 'failed' RETURNING *),
               waiting AS (
-                INSERT INTO downbeat.run_delivery (run_id) SELECT run_id FROM marked
+                INSERT INTO downbeat.run_delivery (run_id) SELECT run_id FROM marked WHERE $6
                     ON CONFLICT (run_id) DO UPDATE SET deliver_after = now())
          SELECT * FROM marked",
     )
@@ -216,6 +221,7 @@ pub(crate) async fn mark_succeeded(
     .bind(reason)
     .bind(by)
     .bind(note)
+    .bind(delivered)
     .fetch_optional(connection)
     .await
 }

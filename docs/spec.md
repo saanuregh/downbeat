@@ -257,8 +257,8 @@ transaction:
    chain takes, and the order is always the chain's row, then a run's row.
 2. Delete the run from `downbeat.run` where its id and fence match. When no row matches, the run
    changed hands: write nothing.
-3. Insert the history row with status, reasons and output, and its `run_delivery` row, due now,
-   in the same statement.
+3. Insert the history row with status, reasons and output, and, when the definition has an
+   `on_event`, its `run_delivery` row, due now, in the same statement.
 4. Unless the ended run has `without_children`, create the children whose link is now satisfied.
 
 **Child creation.** For each job linked after the ended run's job, a child must be created when
@@ -305,7 +305,7 @@ is applied last. A value that does not fit must fail the child as `bad_input`.
 3. *Mark as succeeded* must apply only to a `failed` row: under the chain lock it sets the status
    to `succeeded`, clears `failed_because`, stores the supplied output (checked strictly against
    the output type), the note, `marked_by` and `marked_at = now()`, makes its `run_delivery` row due
-   now (adding it again if it was delivered),
+   now (adding it again if it was delivered) when the definition has an `on_event`,
    writes an audit row, and creates children as in step 4 of the ending routine.
 4. *Cancel a chain* must mark the chain cancelled (once; 409 after), then cancel each unfinished
    run of it as below.
@@ -587,7 +587,7 @@ Modules: `cli.rs` (`wait_for_signal`, `serve`), `worker/mod.rs`, `definition.rs`
 Modules: `scheduler/delivery.rs`, `store/deliveries.rs`, `events.rs`, `store/audit.rs`.
 
 What waits for delivery is a narrow row of its own: `run_delivery` for a finished run, added by
-the ending, and `event_delivery` for an event, added with its audit row. History and audit rows
+the ending when the definition has an `on_event`, and `event_delivery` for an event, added with its audit row. History and audit rows
 are not rewritten by delivery.
 
 1. Only processes with the scheduler role deliver callbacks, every `poll`, 20 rows at a time per
@@ -602,7 +602,7 @@ are not rewritten by delivery.
    error log line instead of being called.
 5. Finished runs (history rows) and events (audit rows) are delivered to the one `on_event`
    callback, a finished run as `Event::Finished`. When the definition has no `on_event`, every
-   pending row of both kinds must be marked delivered.
+   pending row of both kinds must be marked delivered: rows an earlier build left, and events.
 6. An event row that does not decode into a known `Event` must be marked delivered and skipped.
 7. Delivery is at least once. `EventDelivery.id` is a stable key for de-duplication: the run id
    for a finished run, `<run id>:marked` for its delivery after being marked as succeeded, the

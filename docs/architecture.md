@@ -155,7 +155,7 @@ tracked in `downbeat.migration`. All times are compared with the database's `now
 | `chain` | One row per chain: pipeline, first job, start time, backfill id, cancellation. | `store::runs::create`, `store::cancel` | Ending routine (cancelled?), chain and pipeline views, pruning |
 | `run` | Unfinished runs (`queued`, `running`) with their lease, fence, counters, keys, progress, checkpoint, call log. | Every start, the worker, the reaper | Claim, reaper, sweeps, API, backfill |
 | `run_history` | Finished runs with status, reasons, output, error chain, stderr tail, and who marked a run as succeeded and when. | The ending routine, mark as succeeded | Needs, `if_changed`, children's input, API, callbacks, pruning |
-| `run_delivery` | The finished runs waiting for `on_event`, and when each is next due. | The ending routine, mark as succeeded | Callback delivery, which deletes a row once delivered; pruning |
+| `run_delivery` | The finished runs waiting for `on_event`, and when each is next due. | The ending routine and mark as succeeded, when there is an `on_event` | Callback delivery, which deletes a row once delivered; pruning |
 | `joined_request` | Scheduled requests that joined a queued run: schedule, due time, the run joined, when. Kept two days. | Firing | Calendar, pruning |
 | `schedule_state` | Per schedule: watermark, next due time, first and last registration, times hash. | Scheduler registration and firing, override changes | Firing, job and schedule views |
 | `schedule_override` | Dated overrides. Unique per schedule and date. | API | Firing, calendar, previews |
@@ -255,7 +255,8 @@ sequenceDiagram
 7. **Decide and record.** `worker::decide` maps the ending to a `Decision`: `End`, `Requeue`, or
    `Nothing` when the worker no longer holds the run.
    `worker::record` writes it: `store::ending::end` for an ending, `claim::requeue` otherwise.
-8. **Deliver.** The ending also added the run's `run_delivery` row. The scheduler's
+8. **Deliver.** When the product has an `on_event`, the ending also added the run's
+   `run_delivery` row. The scheduler's
    `delivery::deliver` claims it, calls `on_event` with `Event::Finished`, and deletes it.
 
 ### A linked child

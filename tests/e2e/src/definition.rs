@@ -9,6 +9,9 @@ use super::*;
 /// The environment variable naming the directory `on_event` writes to.
 pub const FINISHED_DIR: &str = "E2E_FINISHED_DIR";
 
+/// When set, the test product runs with no `on_event`.
+pub const WITHOUT_ON_EVENT: &str = "E2E_WITHOUT_ON_EVENT";
+
 /// When set, the test product runs with the engine's default settings instead of the fast test ones.
 pub const DEFAULT_SETTINGS: &str = "E2E_DEFAULT_SETTINGS";
 

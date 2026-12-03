@@ -48,3 +48,20 @@ async fn without_on_event_pending_rows_are_marked_delivered() {
     assert!(!history_pending, "the history row is marked delivered");
     assert!(!event_pending, "the event is marked delivered");
 }
+
+#[tokio::test]
+async fn without_on_event_an_ending_leaves_nothing_waiting() {
+    let database = Database::fresh().await;
+    let client = InAppClient::connect(definition_without_callbacks, &database.url).await.unwrap();
+    let app = App::with_env(&database, &["worker", "--queues", "default=1"], "test", &[(WITHOUT_ON_EVENT, "1")]);
+    let run = client.start(echo, Text { text: "nobody listens".into() }).await.unwrap().run_id();
+    finished(&database.pool, run, SOON).await;
+    app.stop();
+
+    let waiting: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM downbeat.run_delivery WHERE run_id = $1)")
+        .bind(run)
+        .fetch_one(&database.pool)
+        .await
+        .unwrap();
+    assert!(!waiting, "a run that no callback will hear of waits for none");
+}

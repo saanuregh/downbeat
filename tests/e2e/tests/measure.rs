@@ -396,8 +396,8 @@ fn per_unit(
 }
 
 /// A worker with one slot, once it has finished the pruning pass that every role process runs at
-/// start, so that pass is not counted with the runs.
-async fn worker_after_its_first_prune(database: &Database) -> App {
+/// start, so that pass is not counted with the runs; with `env` for the test product.
+async fn worker_after_its_first_prune(database: &Database, env: &[(&str, &str)]) -> App {
     let passes = async || -> i64 {
         sqlx::query_scalar(
             "SELECT coalesce(sum(calls), 0)::int8 FROM pg_stat_statements
@@ -409,7 +409,7 @@ async fn worker_after_its_first_prune(database: &Database) -> App {
         .unwrap()
     };
     let before = passes().await;
-    let app = App::with(database, &["worker", "--queues", "default=1"], "test");
+    let app = App::with_env(database, &["worker", "--queues", "default=1"], "test", env);
     let deadline = Instant::now() + Duration::from_secs(60);
     while passes().await == before {
         assert!(Instant::now() < deadline, "the worker's first pruning pass did not end");
@@ -432,7 +432,7 @@ async fn statements_of_runs_and_chain_actions() {
     for n in 0..RUNS {
         client.start(noop, Number { n }).await.unwrap();
     }
-    let app = worker_after_its_first_prune(&database).await;
+    let app = worker_after_its_first_prune(&database, &[]).await;
     let before = statement_counts(&database).await;
     database.release().await;
     let done = format!("SELECT count(*) = {RUNS} FROM downbeat.run_history WHERE job_name = 'noop'");
@@ -445,7 +445,7 @@ async fn statements_of_runs_and_chain_actions() {
     for n in 0..CHAINS {
         client.start(echo, Text { text: format!("line {n}") }).await.unwrap();
     }
-    let app = worker_after_its_first_prune(&database).await;
+    let app = worker_after_its_first_prune(&database, &[]).await;
     let before = statement_counts(&database).await;
     database.release().await;
     let done = format!("SELECT count(*) = {CHAINS} FROM downbeat.run_history WHERE job_name = 'both'");

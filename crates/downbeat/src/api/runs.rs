@@ -336,7 +336,16 @@ pub(crate) async fn mark_succeeded(
     let chain = lock_chain(&mut transaction, row.chain_id).await?;
     let chain = chain.ok_or_else(|| ApiFailure::not_found(format!("there is no run {id}")))?;
     let reason = reasons::marked_succeeded(&by, &request.note);
-    let updated = ending::mark_succeeded(&mut transaction, id, &output, &reason, &by, &request.note).await?;
+    let updated = ending::mark_succeeded(
+        &mut transaction,
+        id,
+        &output,
+        &reason,
+        &by,
+        &request.note,
+        state.registry.on_event.is_some(),
+    )
+    .await?;
     let updated = updated.ok_or_else(|| ApiFailure::conflict("the run is no longer failed"))?;
     if !updated.without_children {
         ending::create_children(&mut transaction, &state.registry, &updated, chain).await?;

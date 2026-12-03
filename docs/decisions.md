@@ -1951,3 +1951,20 @@ Wednesday, after Wednesday's 00:15. Taking the first occurrence of the first dat
 now the earliest over the first date with one and the two dates after it. `.shifted(…)` is less
 than a day; a day rule that moves a date's times two days or more can still be missed, which is
 accepted.
+
+## 142. Without `on_event`, a finished run waits for no delivery
+
+[Decision 140](#140-deliveries-wait-in-narrow-tables-of-their-own) added a `run_delivery` row to
+every ending, which delivery then deleted at once when the definition had no `on_event`. The
+ending and marking as succeeded now add the row only when the definition has an `on_event`.
+Measured on 2026-12-03 (`measure::pruning_and_delivery::delivering_two_thousand_finished_runs`,
+2,000 no-op runs, two runs each, its worker now also without `on_event`): a run without
+`on_event` wrote 3,009 and 3,035 bytes of WAL plus 56 to clear its row, and now 2,813 and 2,798
+with nothing to clear, about 9% less. With `on_event` nothing changes.
+
+- Runs that end on a build without `on_event` are not delivered by a later build that adds one.
+  A product that adds `on_event` hears only of runs that end after it, which is accepted.
+- During a rolling deploy that adds or removes `on_event`, each process decides from its own
+  build; delivery still discards leftover rows when its build has no `on_event`.
+- Events keep their `event_delivery` rows: they are few, and recorded where the definition is not
+  at hand.
