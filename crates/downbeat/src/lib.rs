@@ -45,7 +45,7 @@ pub use events::{Event, EventDelivery};
 pub use in_app_client::{InAppClient, InAppStart};
 pub use job::{
     Backoff, EXIT_NOT_READY, FieldShape, ForDate, Job, JobData, JobError, JobResult, MAX_VALUE_BYTES, Outcome, Policy,
-    Program, ProgramSpec, RetryOn, RetryOnSet, Run, Shape, Start, Started, StartedRun, Turn, not_ready, skip,
+    Program, ProgramSpec, RetryOn, RetryOnSet, Run, Shape, Start, Started, Turn, not_ready, skip,
 };
 pub use pipeline::{
     Ended, Failure, HasParents, JobBuilder, MapExt, Mapped, Need, NeedOn, NoParents, Parents, Pipeline,
@@ -101,14 +101,6 @@ pub async fn migrate(database_url: &str) -> std::result::Result<(), Error> {
     store::Store::connect(database_url, 1, Migrations::Automatic).await.map(|_| ())
 }
 
-/// The problems `check` would report for a definition, as lines of text. Empty when it is sound.
-pub fn check_problems(definition: Definition) -> Vec<String> {
-    match registry::Registry::build(definition, None) {
-        Ok(_) => Vec::new(),
-        Err(problems) => problems.iter().map(ToString::to_string).collect(),
-    }
-}
-
 /// Everything a product's job and pipeline code uses, in one import.
 pub mod prelude {
     pub use crate::{
@@ -125,7 +117,7 @@ pub mod __private {
     pub use crate::dependencies::{Dependencies, Dependency};
     pub use crate::job::{
         Choices, ProgramFn, TurnValueFn, choices, command_date, decode_input, decode_value, encode_output, field_text,
-        program_spec, run_date, test_command_date, test_date, without_fields,
+        program_spec, run_date, test_date, without_fields,
     };
     pub use crate::job::{FunctionBody, JobSpec, Registered};
     pub use chrono::NaiveDate;
@@ -134,6 +126,11 @@ pub mod __private {
     pub use inventory;
     pub use serde_json::{Value, to_value};
     pub use std::sync::Arc;
+
+    /// The run a job's generated `.test(…)` calls its function with.
+    pub fn test_run(run: &crate::testing::TestRun) -> crate::Run {
+        run.to_run()
+    }
 
     /// Whether two names are the same, at compile time, for `serves`.
     pub const fn same_text(left: &str, right: &str) -> bool {

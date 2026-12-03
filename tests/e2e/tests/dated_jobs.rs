@@ -100,7 +100,7 @@ async fn a_start_without_a_date_is_for_the_default_date_and_joins_the_same_work_
 }
 
 #[tokio::test]
-async fn a_linked_child_and_run_start_inherit_the_date_and_on_date_overrides_it() {
+async fn a_linked_child_and_run_start_inherit_the_date_and_for_date_overrides_it() {
     let database = Database::fresh().await;
     let pool = &database.pool;
     let (_app, client) = with_api(&database).await;
@@ -125,7 +125,7 @@ async fn a_linked_child_and_run_start_inherit_the_date_and_on_date_overrides_it(
     let ids: Vec<Uuid> =
         ended.output.unwrap()["text"].as_str().unwrap().split(',').map(|id| id.parse().unwrap()).collect();
     assert_eq!(for_date(pool, ids[0]).await, Some(day), "run.start passes the caller's date");
-    assert_eq!(for_date(pool, ids[1]).await, Some(date("2030-01-02")), ".on_date overrides it");
+    assert_eq!(for_date(pool, ids[1]).await, Some(date("2030-01-02")), ".for_date overrides it");
     assert_eq!(for_date(pool, ids[2]).await, None, "an undated job ignores it");
 }
 

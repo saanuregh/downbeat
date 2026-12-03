@@ -2,6 +2,7 @@
 //! job functions can be tested directly, and the derive publishes what a form needs of each field.
 
 use downbeat::prelude::*;
+use downbeat::testing::TestRun;
 use downbeat::{FieldShape, Shape};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -182,26 +183,26 @@ fn definition() -> Definition {
 
 #[test]
 fn the_definition_is_described_without_problems() {
-    let problems = downbeat::check_problems(definition());
+    let problems = downbeat::testing::check_problems(definition());
     assert!(problems.is_empty(), "{problems:#?}");
 }
 
 #[tokio::test]
 async fn a_job_function_can_be_called_directly() {
     let day = TradingDay(NaiveDate::from_ymd_opt(2026, 11, 20).unwrap());
-    let run = Run::for_test();
-    let outcome = bhav_archive.test(run.clone(), day, &Exchange { files: vec![] }).await;
+    let run = TestRun::new();
+    let outcome = bhav_archive.test(&run, day, &Exchange { files: vec![] }).await;
     assert_eq!(outcome, Outcome::Skipped("the exchange has not published yet".into()));
-    assert_eq!(run.reported(), vec!["progress: downloading".to_owned()]);
+    assert_eq!(run.progress_lines(), ["downloading"]);
 }
 
 #[tokio::test]
 async fn a_failure_child_can_be_called_with_a_made_up_failure() {
     let failure = Failure::for_test("bhav_archive", FailedBecause::Timeout, "took longer than 10m");
     assert_eq!((failure.job.as_str(), failure.kind), ("bhav_archive", FailedBecause::Timeout));
-    assert_eq!(page_oncall.test(Run::for_test(), Ended::Failed(failure)).await, Outcome::Succeeded(()));
+    assert_eq!(page_oncall.test(&TestRun::new(), Ended::Failed(failure)).await, Outcome::Succeeded(()));
     let cancelled = Ended::Cancelled("cancelled by hand".into());
-    assert_eq!(page_oncall.test(Run::for_test(), cancelled).await, Outcome::Skipped("the archive did not fail".into()));
+    assert_eq!(page_oncall.test(&TestRun::new(), cancelled).await, Outcome::Skipped("the archive did not fail".into()));
 }
 
 #[test]
@@ -227,7 +228,8 @@ fn policies_come_from_the_attribute() {
 
 #[test]
 fn a_command_describes_its_program() {
-    let program = eod_ohlc.test(OhlcInput { date: NaiveDate::from_ymd_opt(2026, 11, 20).unwrap(), broker_id: 7 });
+    let program = eod_ohlc
+        .test(&TestRun::new(), OhlcInput { date: NaiveDate::from_ymd_opt(2026, 11, 20).unwrap(), broker_id: 7 });
     assert_eq!(program.program(), "./compute");
     assert_eq!(program.args(), ["eod-ohlc", "--date", "2026-11-20"]);
     assert_eq!(program.env()["BROKER_ID"], "7");
@@ -245,16 +247,17 @@ fn not_compared_fields_do_not_change_identity() {
 
 #[tokio::test]
 async fn a_test_sees_the_options_a_job_started_with() {
-    let run = Run::for_test();
+    let due = chrono::TimeZone::with_ymd_and_hms(&chrono::Utc, 2026, 11, 20, 12, 0, 0).unwrap();
+    let run = TestRun::new().due(due);
     let day = TradingDay(NaiveDate::from_ymd_opt(2026, 11, 20).unwrap());
-    assert_eq!(snapshot_tomorrow.test(run.clone(), day).await, Outcome::Succeeded(()));
+    assert_eq!(snapshot_tomorrow.test(&run, day).await, Outcome::Succeeded(()));
 
-    let started = run.started_jobs();
-    let (job, request) = &started[0];
-    assert_eq!(job, "snapshot_candles");
-    assert_eq!(request.input, serde_json::json!("2026-11-21"));
-    assert_eq!(request.not_before, Some(run.due_at() + chrono::TimeDelta::days(1)));
-    assert!(request.without_children && !request.even_if_queued);
+    let started = run.started_all();
+    let start = &started[0];
+    assert_eq!(start.job, "snapshot_candles");
+    assert_eq!(start.input, serde_json::json!("2026-11-21"));
+    assert_eq!(start.not_before, Some(due + chrono::TimeDelta::days(1)));
+    assert!(start.without_children && !start.even_if_queued);
 }
 
 // ---- What the derive publishes about each field: values to pick from and descriptions.
@@ -456,20 +459,20 @@ fn a_not_compared_field_of_a_renamed_struct_does_not_change_identity() {
 #[tokio::test]
 async fn a_dated_job_is_tested_on_a_date() {
     let day = NaiveDate::from_ymd_opt(2026, 11, 20).unwrap();
-    let outcome = broker_statement.test(Run::for_test().on_date(day), 7).await;
+    let outcome = broker_statement.test(&TestRun::new().for_date(day), 7).await;
     assert_eq!(outcome, Outcome::Succeeded("broker 7 on 2026-11-20".into()));
 }
 
 #[tokio::test]
-#[should_panic(expected = "a dated job's test needs Run::for_test().on_date(date)")]
+#[should_panic(expected = "a dated job's test needs TestRun::new().for_date(date)")]
 async fn a_dated_job_s_test_without_a_date_panics() {
-    let _ = broker_statement.test(Run::for_test(), 7).await;
+    let _ = broker_statement.test(&TestRun::new(), 7).await;
 }
 
 #[test]
 fn a_dated_command_describes_its_program_for_a_date() {
     let day = NaiveDate::from_ymd_opt(2026, 11, 20).unwrap();
-    let program = export_statement.test(day, 7);
+    let program = export_statement.test(&TestRun::new().for_date(day), 7);
     assert_eq!(program.args(), ["7", "2026-11-20"]);
 }
 

@@ -1720,3 +1720,30 @@ product start a program by hand, without the engine's stop, memory limit and arg
 - Rejected: inheriting only when a follower has one parent, which leaves joins repeating the
   rule; and warning instead of failing on a join with different rules, which leaves its backfill
   on dates one parent does not have.
+
+## 131. A test run is its own type in `downbeat::testing` (amends 35, 109, 110)
+
+Decisions 35, 109 and 110 put a job's test setup and records on `Run`: `Run::for_test()` with
+builders such as `.on_date`, `.due`, `.at` and `.with_program_output`, and readers such as
+`started_jobs()`, `programs()` and `reported()`. A job body saw all of them, and the readers
+returned nothing in production; the builders shared names with production items of other
+meaning (`Run::on_date` and `Start::for_date`, `Run::dry()` and `.dry_run()`); and `reported()`
+returned strings such as `"checkpoint: {json}"`. A job's test took its run by value, so every test
+cloned it to read the records, and a dated command's test took its date as a separate argument.
+
+- **`downbeat::testing::TestRun` holds a test's setup and records.** Builders: `.for_date(date)`,
+  `.due(instant)`, `.at(instant)`, `.in_zone(zone)`, `.attempt(n)`, `.cancelled()`, `.dry_run()`,
+  `.checkpoint(&state)` and `.program_output(&output)`. `.due` and `.at` stay separate, as
+  decision 110 set them: the due time and the clock are different facts. Readers: `.started(job)`
+  (typed), `.started_all()` (every job, in order), `.progress_lines()`, `.checkpoints::<S>()` and
+  `.programs()`. A start is a `RecordedStart`, which names its job.
+- **`job.test(&run, input, dependencies…)` and `command.test(&run, input)`** take the `TestRun`
+  by reference, so the test reads its records afterwards without a clone. A dated command takes
+  its date from the `TestRun`, as a dated job does.
+- **`Run` keeps only what a job body uses**, so a body cannot read test records. `run-once` builds
+  its run with an internal constructor.
+- **`check_problems` moves to `downbeat::testing`**, beside the other test helpers.
+- The builders for checkpoints, cancellation and dry runs, which no test used, are kept because
+  the guide documents them, and each has a test.
+- Rejected: keeping the builders on `Run` behind a feature flag, which still shows them to a job
+  body in the product's own tests.

@@ -26,13 +26,13 @@ pub(crate) use data::{decode_strict, identity_hash};
 pub use downbeat_api::types::Started;
 pub use for_date::ForDate;
 #[doc(hidden)]
-pub use for_date::{command_date, run_date, test_command_date, test_date};
+pub use for_date::{command_date, run_date, test_date};
 pub(crate) use outcome::JobEnding;
 pub use outcome::{JobError, JobResult, Outcome, not_ready, skip};
 pub use policy::{Backoff, Policy, RetryOn, RetryOnSet, Turn};
 pub(crate) use program::env_names;
 pub use program::{EXIT_NOT_READY, Program, ProgramSpec, program_spec};
-pub use run::{MAX_VALUE_BYTES, Run, Start, StartedRun};
+pub use run::{MAX_VALUE_BYTES, Run, Start};
 pub(crate) use run::{RunLink, RunStartRequest, decode};
 
 use crate::dependencies::{Dependencies, Dependency};

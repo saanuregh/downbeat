@@ -4,8 +4,8 @@
 use std::sync::atomic::AtomicU32;
 
 use chrono::{NaiveDate, NaiveTime, TimeZone, Utc};
-use downbeat::testing::{Firing, Schedules};
-use downbeat::{Outcome, Run};
+use downbeat::Outcome;
+use downbeat::testing::{Firing, Schedules, TestRun};
 use market::{Exchange, definition, fetch_prices};
 
 fn date(year: i32, month: u32, day: u32) -> NaiveDate {
@@ -65,13 +65,13 @@ async fn a_scheduler_down_for_an_hour_finds_two_missed_fetches() {
 async fn fetching_skips_until_the_exchange_has_published() {
     let exchange = Exchange { asked: AtomicU32::new(0) };
     let monday = date(2026, 11, 23);
-    let run = Run::for_test().due(Utc.with_ymd_and_hms(2026, 11, 23, 3, 45, 0).unwrap()).on_date(monday);
-    let first = fetch_prices.test(run.clone(), &exchange).await;
+    let run = TestRun::new().due(Utc.with_ymd_and_hms(2026, 11, 23, 3, 45, 0).unwrap()).for_date(monday);
+    let first = fetch_prices.test(&run, &exchange).await;
     assert_eq!(first, Outcome::Skipped("the exchange has published nothing yet".into()));
-    assert_eq!(run.reported(), ["progress: asking the exchange"]);
+    assert_eq!(run.progress_lines(), ["asking the exchange"]);
 
-    let _ = fetch_prices.test(Run::for_test().on_date(monday), &exchange).await;
-    let third = fetch_prices.test(Run::for_test().on_attempt(2).on_date(monday), &exchange).await;
+    let _ = fetch_prices.test(&TestRun::new().for_date(monday), &exchange).await;
+    let third = fetch_prices.test(&TestRun::new().attempt(2).for_date(monday), &exchange).await;
     let Outcome::Succeeded(prices) = third else { panic!("the third fetch succeeds: {third:?}") };
     assert_eq!(prices.count, 50);
     assert!(chrono::DateTime::parse_from_rfc3339(&prices.fetched_at).is_ok(), "{}", prices.fetched_at);

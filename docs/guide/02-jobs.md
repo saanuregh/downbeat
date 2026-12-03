@@ -323,7 +323,7 @@ async fn read_scripmaster(run: Run, date: ForDate) -> JobResult<u64> {
   leaves running ends with the run, and its output file is removed even when the step's future
   is dropped, as under a `timeout` or `select!`.
 - `run-once` runs it for real. A test run does not: give each step's output with
-  `Run::for_test().with_program_output(&output)`, in order, and read what the job asked to run
+  `TestRun::new().program_output(&output)`, in order, and read what the job asked to run
   with `run.programs()`. A step with no output given fails.
 
 ## Dependencies
@@ -354,48 +354,63 @@ definition.provide(|| async { Ok::<_, std::convert::Infallible>(Exchange::new())
 ## Testing a job
 
 `#[job]` adds a `.test(…)` method to the handle. It calls the function directly, in the test's
-process, with the dependencies passed as ordinary arguments. In the market example's module:
+process, with a `downbeat::testing::TestRun` and the dependencies passed as ordinary arguments.
+Afterwards the same `TestRun` says what the function did. In the market example's module:
 
 ```rust
+use downbeat::testing::TestRun;
+
 #[tokio::test]
 async fn skips_when_nothing_is_published() {
-    let run = Run::for_test().on_date(NaiveDate::from_ymd_opt(2026, 11, 20).unwrap());
+    let run = TestRun::new().for_date(NaiveDate::from_ymd_opt(2026, 11, 20).unwrap());
     let exchange = Exchange { asked: AtomicU32::new(0) };
-    let outcome = fetch_prices.test(run.clone(), &exchange).await;
+    let outcome = fetch_prices.test(&run, &exchange).await;
     assert_eq!(outcome, Outcome::Skipped("the exchange has published nothing yet".into()));
-    assert_eq!(run.reported(), ["progress: asking the exchange"]);
+    assert_eq!(run.progress_lines(), ["asking the exchange"]);
 }
 ```
 
-- `.test` returns `Outcome::Succeeded(output)`, `Skipped(reason)`, `NotReady(reason)` or
-  `Failed(error)`.
-- `Run::for_test()` is attempt 1, due now, never cancelled. Builders change that:
-  `.due(instant)` sets when it was due, `.at(instant)` stops the clock `run.now()` and
-  `run.today()` read (it does not change the due time), `.in_zone("Asia/Kolkata")` sets the zone
-  `run.today()` uses (UTC otherwise), `.on_attempt(n)` the attempt, `.cancelled_already()`
-  asks it to stop, `.with_checkpoint(&state)` continues from a checkpoint, `.dry()` makes it a
-  dry run, and `.on_date(date)` sets the date a dated job's run is for; testing a dated job
-  without it panics.
-- `run.started_jobs()` lists what the function started with `run.start`, as the job's name and
-  a `StartRequest` holding the input and every [start option](07-api-and-client.md#start-options)
-  the function set, such as `not_before`. `run.started(job)` lists the starts of one job, typed:
-  each `StartedRun` has the `input`, decoded through the job's input type, and each start option
-  as a field, such as `priority` or `for_date`. Use `started_jobs()` to check the order across
-  jobs.
-  `run.reported()` lists its progress lines and checkpoints, in order.
+- `.test(&run, input, dependencies…)` returns `Outcome::Succeeded(output)`, `Skipped(reason)`,
+  `NotReady(reason)` or `Failed(error)`.
+- `TestRun::new()` is attempt 1, due now, on the real clock in UTC, never cancelled. Builders
+  change that:
+
+  | Builder | What the function sees |
+  | --- | --- |
+  | `.for_date(date)` | The date a dated job's run is for. Testing a dated job or command without it panics. |
+  | `.due(instant)` | `run.due_at()`. It does not move the clock. |
+  | `.at(instant)` | `run.now()` and `run.today()` read this instant. It does not change the due time. |
+  | `.in_zone("Asia/Kolkata")` | The zone `run.today()` uses (UTC otherwise). |
+  | `.attempt(n)` | `run.attempt()`. |
+  | `.cancelled()` | A run already asked to stop. |
+  | `.dry_run()` | `run.is_dry_run()` is true. |
+  | `.checkpoint(&state)` | `run.last_checkpoint()` returns this state. |
+  | `.program_output(&output)` | The output of the next program step; one per step, in order. |
+
+- The `TestRun` records what the function did; each `.test` with the same `TestRun` adds to it:
+
+  | Reader | Returns |
+  | --- | --- |
+  | `run.started(job)` | The starts of one job, in order, as `RecordedStart`s: the `input`, decoded through the job's input type, and each [start option](07-api-and-client.md#start-options) as a field, such as `priority`, `not_before` or `for_date`. |
+  | `run.started_all()` | Every start, of any job, in order, with the job's name in `job` and the input as JSON. |
+  | `run.progress_lines()` | The progress lines, in order. |
+  | `run.checkpoints::<S>()` | The checkpoints saved, in order, decoded as `S`. |
+  | `run.programs()` | The `ProgramSpec` of each step the function asked to run. |
+
+  A job function receives a `Run`, which has none of these, so only the test reads them.
 - `Failure::for_test(job, FailedBecause::Timeout, reason)` is what an `.after_any(…)` child
-  receives in `Ended::Failed`, and `RunView::for_test(job, RunStatus::Failed)` is what an `on_event`
-  callback receives inside `Event::Finished`; set any other field on the value. Both have nil ids, as `Run::for_test()`
-  does.
-- For a command, `.test(input)` returns the `ProgramSpec` it would start, read through
-  `program()`, `args()`, `env()`, `pass_env()` and `dir()`, so a test can check the arguments; a
-  dated command's is `.test(date, input)`. Only the engine starts a `ProgramSpec`.
+  receives in `Ended::Failed`, and `RunView::for_test(job, RunStatus::Failed)` is what an
+  `on_event` callback receives inside `Event::Finished`; set any other field on the value. Both
+  have nil ids, as a test run does.
+- For a command, `.test(&run, input)` returns the `ProgramSpec` it would start, read through
+  `program()`, `args()`, `env()`, `pass_env()` and `dir()`, so a test can check the arguments. A
+  dated command takes its date from the `TestRun`, as a dated job does. Only the engine starts a
+  `ProgramSpec`.
 - A test run starts no program: `run.run_program(…)` returns the outputs given with
-  `.with_program_output(&output)`, one per step in order, and fails when none is left.
-  `run.programs()` lists the `ProgramSpec` of each step the job asked to run.
-- `downbeat::check_problems(definition())` returns what `check` would report. An empty list means
-  the definition is sound, which makes a good unit test. A test binary holds only the jobs it
-  compiles, so a job outside every pipeline is reported there too.
+  `.program_output(&output)`, one per step in order, and fails when none is left.
+- `downbeat::testing::check_problems(definition())` returns what `check` would report. An empty
+  list means the definition is sound, which makes a good unit test. A test binary holds only the
+  jobs it compiles, so a job outside every pipeline is reported there too.
 
 The [authoring tests](../../crates/downbeat/tests/authoring.rs) show these in use.
 

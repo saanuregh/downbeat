@@ -106,8 +106,8 @@ pub fn definition() -> Definition {
     definition.pipeline("market_hours", market_hours);
     definition.pipeline("after_close", after_close);
     definition.pipeline("upkeep", upkeep);
-    definition.on_event(|delivery: downbeat::EventDelivery| async move {
-        if let downbeat::Event::Finished(run) = delivery.event
+    definition.on_event(|delivery: EventDelivery| async move {
+        if let Event::Finished(run) = delivery.event
             && run.status == RunStatus::Failed
         {
             eprintln!("[alert] {} failed: {}", run.job, run.reason);

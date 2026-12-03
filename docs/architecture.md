@@ -56,12 +56,12 @@ message broker; [Scale](scale.md) measures how far that goes.
 
 | Module | Owns |
 | --- | --- |
-| `lib.rs` | The public API: re-exports, `run`, `run_as`, `child_process`, `migrate`, `check_problems`, the prelude. |
+| `lib.rs` | The public API: re-exports, `run`, `run_as`, `child_process`, `migrate`, the prelude. |
 | `definition.rs` | `Definition` (zone, environments, dependencies, pipelines, callbacks) and `Settings` (timings), with the shutdown-fit check. |
 | `cli.rs` | The product binary's command line; starting roles; signal handling; the `health` command. |
 | `guard.rs` | Calls into product code outside a child process (schedule inputs, day rules, callbacks, `redact`, evaluating a run, a command's function and output check), with a panic turned into an error that costs only that call. |
 | `evaluate.rs` | Building a run's input, keying it, and evaluating its `only_if` conditions and `done_for` hashes, guarded; used by the worker and by a start preview. |
-| `testing.rs` | `downbeat::testing::Schedules`: a definition's schedules on any date or instant, with no database. |
+| `testing.rs` | The test kit: `TestRun`, the run a job's `.test(…)` takes and the record of what the function did; `check_problems`; `Schedules`, a definition's schedules on any date or instant, with no database. |
 | `measure.rs` | Hidden entry points that run one engine step (claim, prune, deliver, fire, sweep, watch) for the measurements and tests; not part of the API. |
 | `check.rs` | `check` (print, snapshot, verify, warnings) and `run-once`. |
 | `registry.rs` | Running the pipeline functions and checking the result: the `Registry` every process uses. All `check` problems are found here. |

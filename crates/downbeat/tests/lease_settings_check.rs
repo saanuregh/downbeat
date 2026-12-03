@@ -27,7 +27,7 @@ fn definition(settings: Settings) -> Definition {
 fn a_lease_shorter_than_two_heartbeats_is_reported() {
     let settings =
         Settings { heartbeat: Duration::from_secs(10), lease: Duration::from_secs(15), ..Settings::default() };
-    let problems = downbeat::check_problems(definition(settings));
+    let problems = downbeat::testing::check_problems(definition(settings));
     assert_eq!(problems.len(), 1, "{problems:#?}");
     assert!(problems[0].contains("two heartbeats"), "{problems:#?}");
 }
@@ -36,14 +36,15 @@ fn a_lease_shorter_than_two_heartbeats_is_reported() {
 fn a_lease_of_exactly_two_heartbeats_is_sound() {
     let settings =
         Settings { heartbeat: Duration::from_secs(10), lease: Duration::from_secs(20), ..Settings::default() };
-    assert_eq!(downbeat::check_problems(definition(settings)), Vec::<String>::new());
+    assert_eq!(downbeat::testing::check_problems(definition(settings)), Vec::<String>::new());
 }
 
 #[test]
 fn a_zero_poll_or_heartbeat_is_reported() {
-    let problems = downbeat::check_problems(definition(Settings { poll: Duration::ZERO, ..Settings::default() }));
+    let problems =
+        downbeat::testing::check_problems(definition(Settings { poll: Duration::ZERO, ..Settings::default() }));
     assert!(problems.iter().any(|problem| problem.contains("poll must be more than zero")), "{problems:#?}");
     let zero = Settings { heartbeat: Duration::ZERO, ..Settings::default() };
-    let problems = downbeat::check_problems(definition(zero));
+    let problems = downbeat::testing::check_problems(definition(zero));
     assert!(problems.iter().any(|problem| problem.contains("heartbeat must be more than zero")), "{problems:#?}");
 }

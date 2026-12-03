@@ -61,8 +61,9 @@ pub struct RunView {
 }
 
 impl RunView {
-    /// A finished run for testing an `on_event` callback, as `Run::for_test` is a run for testing
-    /// a job: nil ids, started by a program, finished now, and every other field empty or zero.
+    /// A finished run for testing an `on_event` callback, as `downbeat::testing::TestRun` is a run
+    /// for testing a job: nil ids, started by a program, finished now, and every other field empty
+    /// or zero.
     /// Set any other field on the value it returns.
     pub fn for_test(job: impl Into<String>, status: RunStatus) -> Self {
         RunView {

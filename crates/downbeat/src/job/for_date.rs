@@ -6,13 +6,14 @@ use std::ops::Deref;
 use chrono::NaiveDate;
 
 use super::{JobEnding, JobError, JobResult, Run};
+use crate::testing::TestRun;
 
 /// The calendar date a run of a dated job is for. A job function that takes `date: ForDate` right
 /// after `run` is dated (a `#[command]` takes it first); the engine gives each of its runs a date,
 /// from its schedule, its parent, the run that started it, or the start request.
 ///
 /// Only the engine makes one. In a test, give the run a date with
-/// [`Run::for_test().on_date(…)`](Run::on_date).
+/// [`TestRun::new().for_date(…)`](crate::testing::TestRun::for_date).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ForDate(NaiveDate);
 
@@ -46,24 +47,19 @@ pub fn run_date(run: &Run) -> JobResult<ForDate> {
         .ok_or_else(|| JobError(JobEnding::BadInput("the run of a dated job has no date".to_owned())))
 }
 
-/// The date of a dated job's run in a test, for the code `#[job]` generates.
+/// The date of a dated job's or command's run in a test, for the code `#[job]` and `#[command]`
+/// generate.
 ///
 /// # Panics
 ///
-/// When the test's run has no date.
+/// When the test run has no date.
 #[doc(hidden)]
-pub fn test_date(run: &Run) -> ForDate {
-    ForDate(run.for_date.expect("a dated job's test needs Run::for_test().on_date(date)"))
+pub fn test_date(run: &TestRun) -> ForDate {
+    ForDate(run.date().expect("a dated job's test needs TestRun::new().for_date(date)"))
 }
 
 /// The date of a dated command's run, for the code `#[command]` generates.
 #[doc(hidden)]
 pub fn command_date(date: Option<NaiveDate>) -> Result<ForDate, String> {
     date.map(ForDate).ok_or_else(|| "the run of a dated command has no date".to_owned())
-}
-
-/// A date given to a dated command's test, for the code `#[command]` generates.
-#[doc(hidden)]
-pub fn test_command_date(date: NaiveDate) -> ForDate {
-    ForDate(date)
 }

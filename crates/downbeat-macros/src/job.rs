@@ -310,7 +310,7 @@ fn function_parts(
     let test_input = if signature.input.is_some() { quote!(input,) } else { quote!() };
     let (test_date, run_date, date_argument) = if signature.dated {
         (
-            quote!(let __date = ::downbeat::__private::test_date(&run);),
+            quote!(let __date = ::downbeat::__private::test_date(run);),
             quote!(let __date = ::downbeat::__private::run_date(&run)?;),
             quote!(__date,),
         )
@@ -318,10 +318,12 @@ fn function_parts(
         (quote!(), quote!(), quote!())
     };
     let test_documentation = if signature.dated {
-        "Calls the function directly, in this process, for a test. Give the run its date with \
-         `Run::for_test().on_date(…)`."
+        "Calls the function directly, in this process, for a test, with the settings of `run`, \
+         and returns how it ended. Read what the function did from `run` afterwards. Give the run \
+         its date with `TestRun::new().for_date(…)`; without one this panics."
     } else {
-        "Calls the function directly, in this process, for a test."
+        "Calls the function directly, in this process, for a test, with the settings of `run`, \
+         and returns how it ended. Read what the function did from `run` afterwards."
     };
 
     quote! {
@@ -329,11 +331,12 @@ fn function_parts(
             #[doc = #test_documentation]
             #visibility async fn test(
                 self,
-                run: ::downbeat::Run,
+                run: &::downbeat::testing::TestRun,
                 #input_parameter
                 #(#test_dependency_names: &#dependency_types),*
             ) -> ::downbeat::Outcome<#output_type> {
                 #test_date
+                let run = ::downbeat::__private::test_run(run);
                 ::downbeat::Outcome::from(Self::call(run, #date_argument #test_input #(#test_dependency_names),*).await)
             }
 
@@ -424,25 +427,25 @@ fn command_parts(
     } else {
         (quote!(let _ = input;), quote!(), quote!())
     };
-    let (test_date_parameter, test_date, run_date, date_argument) = if signature.dated {
+    let (test_date, run_date, date_argument) = if signature.dated {
         (
-            quote!(date: ::downbeat::__private::NaiveDate,),
-            quote!(let __date = ::downbeat::__private::test_command_date(date);),
+            quote!(let __date = ::downbeat::__private::test_date(run);),
             quote!(let __date = ::downbeat::__private::command_date(__date)?;),
             quote!(__date,),
         )
     } else {
-        (quote!(), quote!(), quote!(let _ = __date;), quote!())
+        (quote!(let _ = run;), quote!(let _ = __date;), quote!())
     };
     let test_documentation = if signature.dated {
-        "The program this command would start for a date and an input, for a test."
+        "The program this command would start for an input on the date of `run`, for a test. Give \
+         the run its date with `TestRun::new().for_date(…)`; without one this panics."
     } else {
         "The program this command would start for an input, for a test."
     };
     quote! {
         impl #handle {
             #[doc = #test_documentation]
-            #visibility fn test(self, #test_date_parameter #parameter) -> ::downbeat::ProgramSpec {
+            #visibility fn test(self, run: &::downbeat::testing::TestRun, #parameter) -> ::downbeat::ProgramSpec {
                 #test_date
                 ::downbeat::__private::program_spec(Self::call(#date_argument #argument))
             }

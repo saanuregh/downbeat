@@ -7,7 +7,8 @@ use crate::support;
 use std::time::Duration;
 
 use chrono::NaiveDate;
-use downbeat::{InAppClient, Outcome, Run};
+use downbeat::testing::TestRun;
+use downbeat::{InAppClient, Outcome};
 use downbeat_e2e::program_steps::*;
 use downbeat_e2e::{Text, definition};
 use serde_json::json;
@@ -139,16 +140,16 @@ async fn a_step_whose_child_eats_memory_fails_the_run_as_out_of_memory() {
 
 #[tokio::test]
 async fn a_test_run_records_the_step_and_returns_the_output_the_test_gave() {
-    let run = Run::for_test().with_program_output(&Text { text: "given".into() });
-    let outcome = runs_a_step.test(run.clone(), Text { text: "candles".into() }).await;
+    let run = TestRun::new().program_output(&Text { text: "given".into() });
+    let outcome = runs_a_step.test(&run, Text { text: "candles".into() }).await;
     assert_eq!(outcome, Outcome::Succeeded(Text { text: "given (used)".into() }));
     let programs = run.programs();
     assert_eq!(programs.len(), 1);
     assert_eq!(programs[0].env().get("TEXT").map(String::as_str), Some("candles"));
 
-    let outcome = runs_a_step.test(Run::for_test(), Text { text: "candles".into() }).await;
+    let outcome = runs_a_step.test(&TestRun::new(), Text { text: "candles".into() }).await;
     let Outcome::Failed(error) = outcome else { panic!("a step with no output given fails: {outcome:?}") };
-    assert!(error.contains("Run::with_program_output"), "{error}");
+    assert!(error.contains("TestRun::program_output"), "{error}");
 }
 
 #[test]

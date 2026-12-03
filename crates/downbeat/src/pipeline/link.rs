@@ -146,7 +146,7 @@ pub struct Failure {
 
 impl Failure {
     /// A failure for testing an `.after_any(…)` child, with a nil run id, as
-    /// [`Run::for_test`](crate::Run::for_test) is a run for testing a job.
+    /// [`TestRun`](crate::testing::TestRun) is a run for testing a job.
     pub fn for_test(job: impl Into<String>, kind: FailedBecause, reason: impl Into<String>) -> Self {
         Failure { job: job.into(), run_id: Uuid::nil(), kind, reason: reason.into() }
     }

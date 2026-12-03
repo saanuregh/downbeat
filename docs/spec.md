@@ -526,7 +526,7 @@ Modules: `process.rs`, `worker/child_process.rs`, `worker/call.rs`, `child_proce
    an error that leaves the stop to decide the ending, so a step stopped by a shutdown counts as
    interrupted (11.2). A step whose program exits once the run has been asked to stop returns
    that same error, and a step called after it starts nothing. The program's leftovers end with the run's group. A test run
-   (`Run::for_test()`) starts nothing: it records the program and returns the output the test gave.
+   (`downbeat::testing::TestRun`) starts nothing: it records the program and returns the output the test gave.
 
 ## 11. Shutdown
 

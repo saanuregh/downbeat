@@ -1,0 +1,5 @@
+error[E0599]: no method named `started_all` found for struct `downbeat::Run` in the current scope
+ --> tests/compile_fail/a_job_body_cannot_read_test_records.rs:5:17
+  |
+5 |     let _ = run.started_all();
+  |                 ^^^^^^^^^^^ method not found in `downbeat::Run`

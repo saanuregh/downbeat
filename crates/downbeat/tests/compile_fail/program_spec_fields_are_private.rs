@@ -6,6 +6,6 @@ fn export(day: u32) -> Program<()> {
 }
 
 fn main() {
-    let spec = export.test(7);
+    let spec = export.test(&downbeat::testing::TestRun::new(), 7);
     let _ = spec.program;
 }

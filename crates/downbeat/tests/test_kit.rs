@@ -1,11 +1,11 @@
 //! The test kit's whole-day view and typed answers: every schedule's firings on a date, the
 //! schedules an environment has, a lookup error that tells a typo from another environment's
-//! schedule, and the starts a job made, decoded through the started job's input.
+//! schedule, and a test run: its settings as a job function reads them, and what the function did,
+//! such as the starts it made, decoded through the started job's input.
 
-use chrono::{NaiveTime, TimeZone, Utc};
-use downbeat::StartedRun;
+use chrono::{DateTime, NaiveTime, TimeZone, Utc};
 use downbeat::prelude::*;
-use downbeat::testing::{Firing, ScheduleLookup, Schedules};
+use downbeat::testing::{Firing, RecordedStart, ScheduleLookup, Schedules, TestRun};
 use serde_json::json;
 
 #[job]
@@ -40,6 +40,33 @@ async fn fan_out(run: Run) -> JobResult<()> {
     Ok(())
 }
 
+/// What a job function reads of its run's time: now, today and when it was due.
+#[job]
+async fn read_clock(run: Run) -> JobResult<(DateTime<Utc>, NaiveDate, DateTime<Utc>)> {
+    Ok((run.now(), run.today(), run.due_at()))
+}
+
+/// Counts up from its last checkpoint, saving each step, until asked to stop.
+#[job]
+async fn count_up(run: Run, steps: u32) -> JobResult<u32> {
+    let mut count = run.last_checkpoint::<u32>().unwrap_or(0);
+    for _ in 0..steps {
+        if run.is_cancelled() {
+            return not_ready("asked to stop");
+        }
+        count += 1;
+        run.checkpoint(&count)?;
+        run.progress(format!("at {count}"));
+    }
+    Ok(count)
+}
+
+/// Writes nothing on a dry run.
+#[job(supports_dry_run)]
+async fn write_report(run: Run) -> JobResult<String> {
+    Ok(if run.is_dry_run() { "would write".into() } else { "written".into() })
+}
+
 fn brokers(pipeline: &mut Pipeline) {
     pipeline.job(statement).schedule(daily_at(["07:00"]).named("statement_morning").input(|_| 7));
     pipeline
@@ -48,6 +75,9 @@ fn brokers(pipeline: &mut Pipeline) {
     pipeline.job(ping).schedule(every(1.hours()).between("09:00", "11:00").named("hourly_ping"));
     pipeline.job(seed).schedule(daily_at(["06:00"]).named("seed_dev").in_environments(["dev"]));
     pipeline.job(fan_out);
+    pipeline.job(read_clock);
+    pipeline.job(count_up);
+    pipeline.job(write_report);
 }
 
 fn definition() -> Definition {
@@ -119,10 +149,10 @@ async fn a_lookup_tells_a_typo_from_another_environments_schedule() {
 
 #[tokio::test]
 async fn a_test_reads_a_jobs_starts_through_its_input_type() {
-    let run = Run::for_test().on_date(monday());
-    assert_eq!(fan_out.test(run.clone()).await, Outcome::Succeeded(()));
+    let run = TestRun::new().for_date(monday());
+    assert_eq!(fan_out.test(&run).await, Outcome::Succeeded(()));
 
-    let started: Vec<StartedRun<u32>> = run.started(fetch);
+    let started: Vec<RecordedStart<u32>> = run.started(fetch);
     assert_eq!(started.iter().map(|start| start.input).collect::<Vec<_>>(), [1, 2]);
     assert_eq!(started[0].priority, None);
     let second = &started[1];
@@ -132,23 +162,49 @@ async fn a_test_reads_a_jobs_starts_through_its_input_type() {
     assert_eq!(second.for_date, Some(monday()));
 
     assert_eq!(run.started(ping).len(), 1);
-    assert_eq!(run.started_jobs().len(), 3, "started_jobs keeps every start, in order");
+    let order: Vec<String> = run.started_all().into_iter().map(|start| start.job).collect();
+    assert_eq!(order, ["fetch", "fetch", "ping"], "started_all keeps every start, in order");
 }
 
-#[test]
-fn a_test_run_reads_the_time_and_date_it_is_given() {
+#[tokio::test]
+async fn a_test_run_reads_the_time_and_date_it_is_given() {
     // 20:00 UTC on Monday is 01:30 on Tuesday in Kolkata.
     let instant = Utc.with_ymd_and_hms(2026, 11, 23, 20, 0, 0).unwrap();
     let due = Utc.with_ymd_and_hms(2026, 11, 23, 3, 45, 0).unwrap();
-    let run = Run::for_test().due(due).at(instant).in_zone("Asia/Kolkata");
-    assert_eq!((run.now(), run.today()), (instant, NaiveDate::from_ymd_opt(2026, 11, 24).unwrap()));
-    assert_eq!(run.due_at(), due, "the clock does not move the due time");
-    assert_eq!(Run::for_test().at(instant).today(), monday(), "a test run's zone is UTC unless given");
+    let run = TestRun::new().due(due).at(instant).in_zone("Asia/Kolkata");
+    let Outcome::Succeeded((now, today, due_at)) = read_clock.test(&run).await else { panic!("the clock reads") };
+    assert_eq!((now, today), (instant, NaiveDate::from_ymd_opt(2026, 11, 24).unwrap()));
+    assert_eq!(due_at, due, "the clock does not move the due time");
+    let Outcome::Succeeded((_, today, _)) = read_clock.test(&TestRun::new().at(instant)).await else {
+        panic!("the clock reads")
+    };
+    assert_eq!(today, monday(), "a test run's zone is UTC unless given");
 }
 
-#[test]
-fn a_test_run_without_a_time_reads_the_real_clock() {
+#[tokio::test]
+async fn a_test_run_without_a_time_reads_the_real_clock() {
     let before = Utc::now();
-    let now = Run::for_test().now();
+    let Outcome::Succeeded((now, _, _)) = read_clock.test(&TestRun::new()).await else { panic!("the clock reads") };
     assert!(before <= now && now <= Utc::now());
+}
+
+#[tokio::test]
+async fn a_test_run_continues_from_a_checkpoint_and_records_the_ones_saved() {
+    let run = TestRun::new().checkpoint(&40_u32);
+    assert_eq!(count_up.test(&run, 2).await, Outcome::Succeeded(42));
+    assert_eq!(run.checkpoints::<u32>(), [41, 42]);
+    assert_eq!(run.progress_lines(), ["at 41", "at 42"]);
+}
+
+#[tokio::test]
+async fn a_cancelled_test_run_is_asked_to_stop() {
+    let run = TestRun::new().cancelled();
+    assert_eq!(count_up.test(&run, 2).await, Outcome::NotReady("asked to stop".into()));
+    assert!(run.checkpoints::<u32>().is_empty());
+}
+
+#[tokio::test]
+async fn a_dry_test_run_is_a_dry_run() {
+    assert_eq!(write_report.test(&TestRun::new().dry_run()).await, Outcome::Succeeded("would write".into()));
+    assert_eq!(write_report.test(&TestRun::new()).await, Outcome::Succeeded("written".into()));
 }
