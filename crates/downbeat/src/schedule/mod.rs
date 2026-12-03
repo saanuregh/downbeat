@@ -1,9 +1,11 @@
 //! Schedules: values that say when a job starts, built from [`daily_at`] or [`every`] and passed
 //! to `.schedule(…)` in a pipeline.
 
+pub(crate) mod compile;
 pub(crate) mod plan;
 pub(crate) mod times;
 
+use std::fmt::Display;
 use std::marker::PhantomData;
 use std::sync::Arc;
 use std::time::Duration;
@@ -15,7 +17,7 @@ use serde_json::Value;
 use crate::dependencies::{Dependencies, Dependency};
 use crate::job::JobData;
 
-pub(crate) use times::{CompiledSchedule, DayPlan, Times};
+pub(crate) use times::{CompiledSchedule, DayPlan, Times, Varied};
 
 /// Fire every day at these wall-clock times, such as `daily_at(["07:33", "08:01"])`. Any list of
 /// strings works, so computed times need no conversion.
@@ -156,6 +158,25 @@ pub(crate) struct ScheduleSpec {
     pub(crate) environments: Option<Vec<String>>,
     pub(crate) expire_after: Option<Duration>,
     pub(crate) for_previous_date: bool,
+    /// `.shifted(…)`: how much later the daily times are.
+    pub(crate) shift: Duration,
+    /// `.stretched(…)`: what the interval is multiplied by.
+    pub(crate) stretch: u32,
+    /// `.varies_in(…)`, in the order written.
+    pub(crate) variants: Vec<Variant>,
+    /// From `.for_each_input(…)`: the input's text, made fit for a name, ending the schedule's name.
+    pub(crate) name_suffix: Option<String>,
+}
+
+/// One `.varies_in(…)`: the environments it names and the schedule as its change left it. Only the
+/// fields that say when the schedule fires are used; the name, input, environments and
+/// `.for_previous_date()` stay the schedule's own.
+#[derive(Clone)]
+pub(crate) struct Variant {
+    pub(crate) environments: Vec<String>,
+    pub(crate) spec: ScheduleSpec,
+    /// What the change altered that a variant must leave alone, for `check` to name.
+    pub(crate) refused_changes: Vec<&'static str>,
 }
 
 impl Schedule<()> {
@@ -173,9 +194,28 @@ impl Schedule<()> {
                 environments: None,
                 expire_after: None,
                 for_previous_date: false,
+                shift: Duration::ZERO,
+                stretch: 1,
+                variants: Vec::new(),
+                name_suffix: None,
             },
             input: PhantomData,
         }
+    }
+
+    /// One schedule per value, each giving its runs that value as input and named after it:
+    /// `<name>_<value>`, where the name is the schedule's (default: the job's) and the value is its
+    /// `Display` text in lower case, with each run of other characters than letters and digits made
+    /// one `_`. Pass the list to `.schedules(…)`. Two values with one text are a `check` problem.
+    pub fn for_each_input<T: JobData + Display + Clone>(self, inputs: impl IntoIterator<Item = T>) -> Vec<Schedule<T>> {
+        inputs
+            .into_iter()
+            .map(|value| {
+                let mut spec = self.spec.clone();
+                spec.name_suffix = Some(name_suffix(&value.to_string()));
+                Schedule::<()> { spec, input: PhantomData }.input(move |_| value.clone())
+            })
+            .collect()
     }
 
     /// The input of each run, computed from the occurrence. Required when the job takes an input.
@@ -264,6 +304,69 @@ impl<I> Schedule<I> {
         self.spec.name = Some(name.to_owned());
         self
     }
+
+    /// For `daily_at`: every time this much later, such as one environment's runs a minute after
+    /// another's. A time moved past midnight fires early the next day and still belongs to the date
+    /// it was moved from, as a window that crosses midnight does. Less than a day; calls add up.
+    #[must_use]
+    pub fn shifted(mut self, by: Duration) -> Self {
+        self.spec.shift = self.spec.shift.saturating_add(by);
+        self
+    }
+
+    /// For `every`: the interval multiplied by `factor`, such as three times slower outside
+    /// production. Calls multiply.
+    #[must_use]
+    pub fn stretched(mut self, factor: u32) -> Self {
+        self.spec.stretch = self.spec.stretch.saturating_mul(factor);
+        self
+    }
+
+    /// In these environments, the schedule as `change` leaves it: the same schedule, with the same
+    /// name and input, firing at other times there. `change` may alter only when it fires (times,
+    /// interval, window, weekdays, days of the month, day rule, zone, expiry), such as
+    /// `|s| s.shifted(15.minutes())` or `|s| s.stretched(3)`. Each environment must be one the
+    /// schedule exists in, and at most one variant may name it.
+    #[must_use]
+    pub fn varies_in<const N: usize>(mut self, environments: [&str; N], change: impl FnOnce(Self) -> Self) -> Self {
+        let mut before = self.spec.clone();
+        before.variants = Vec::new();
+        let after = change(Schedule { spec: before.clone(), input: PhantomData }).spec;
+        let same_input = match (&before.input, &after.input) {
+            (None, None) => true,
+            (Some(before), Some(after)) => Arc::ptr_eq(before, after),
+            _ => false,
+        };
+        let refused_changes = [
+            (after.name != before.name, "name"),
+            (after.environments != before.environments, "environments"),
+            (!same_input, "input"),
+            (after.for_previous_date != before.for_previous_date, ".for_previous_date()"),
+        ]
+        .into_iter()
+        .filter_map(|(changed, what)| changed.then_some(what))
+        .collect();
+        self.spec.variants.push(Variant {
+            environments: environments.iter().map(|name| (*name).to_owned()).collect(),
+            spec: after,
+            refused_changes,
+        });
+        self
+    }
+}
+
+/// A value's text as the end of a schedule name: lower case, each run of characters other than
+/// ASCII letters and digits made one `_`, with none at either end.
+fn name_suffix(text: &str) -> String {
+    let mut suffix = String::new();
+    for character in text.chars() {
+        if character.is_ascii_alphanumeric() {
+            suffix.push(character.to_ascii_lowercase());
+        } else if !suffix.is_empty() && !suffix.ends_with('_') {
+            suffix.push('_');
+        }
+    }
+    suffix.trim_end_matches('_').to_owned()
 }
 
 /// A function's own name, from the path `type_name` gives for its type.

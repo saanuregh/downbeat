@@ -35,6 +35,9 @@ which days trade: the job's schedules fire only on its dates.
 | `.expire_after(1.hours())` | An occurrence is only worth running within this long of its time; see [late and missed occurrences](#late-and-missed-occurrences). At least one minute: firing comes at least a poll after the time. | `every`: one interval. `daily_at`: no limit. |
 | `.named("morning")` | The schedule's name. A job's second schedule needs one. | The job's name |
 | `.for_previous_date()` | For a [dated job](02-jobs.md#dated-jobs): each run is for the latest valid date before the occurrence's date, such as a morning run that redoes last evening's session. | The occurrence's date |
+| `.shifted(15.minutes())` | For `daily_at`: every time this much later, by less than a day. A time moved past midnight fires early the next day and still belongs to the date it was moved from. Mostly used in a variant. | No shift |
+| `.stretched(3)` | For `every`: the interval multiplied by this factor (1 or more). Mostly used in a variant. | 1 |
+| `.varies_in(["uat1"], \|s\| …)` | Other times in these environments; see [one schedule, other times per environment](#one-schedule-other-times-per-environment). | The same times everywhere |
 
 `Occurrence` gives `date()` (the local date, or the window's start date), `local()` (the local
 date and time) and `at()` (the instant in UTC). When the input is the date itself,
@@ -58,6 +61,43 @@ pipeline.job(sync_account).schedules(
     [1, 2, 3].map(|id| daily_at(["08:00"]).named(&format!("sync_account_{id}")).input(move |_| Account { id })),
 );
 ```
+
+### One schedule per input
+
+When the inputs have a readable text, `.for_each_input(values)` builds that list: one schedule per
+value, whose runs get the value as their input, named `<name>_<value>`. The name is the
+schedule's own, or the job's; the value is its `Display` text in lower case, with each run of
+other characters than letters and digits made one `_`. `check` fails when two values give one
+name, or a value's text has no letter or digit.
+
+```rust
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JobData)]
+enum Broker {
+    Zerodha,
+    AngelBroking,
+}
+
+impl std::fmt::Display for Broker {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Debug::fmt(self, f)
+    }
+}
+
+#[job]
+async fn expire_tokens(_run: Run, broker: Broker) -> JobResult<()> {
+    Ok(())
+}
+
+fn tokens(pipeline: &mut Pipeline) {
+    // Schedules expire_tokens_zerodha and expire_tokens_angelbroking.
+    pipeline.job(expire_tokens).schedules(
+        daily_at(["04:19", "06:19"]).day_rule(trading_days).for_each_input([Broker::Zerodha, Broker::AngelBroking]),
+    );
+}
+```
+
+Each schedule is an ordinary one: paused, overridden and run now by its own name. Everything
+written before `.for_each_input(…)`, variants included, applies to each.
 
 ### Say why, not when
 
@@ -185,8 +225,42 @@ one it is with `DOWNBEAT_ENVIRONMENT` (or `--environment`).
 - When the definition lists environments, a process started with another name refuses to start,
   and so does a scheduler or worker started with none, which would otherwise register every
   schedule ([decision 94](../decisions.md#94-a-scheduler-or-worker-needs-an-environment)).
-- A different schedule for another environment is another `.schedule(…)`, with its own name and
-  `.in_environments`.
+- The same schedule at other times in some environments is a variant; see below. A schedule that
+  differs in more than when it fires, such as its input, is another `.schedule(…)` with its own
+  name and `.in_environments`.
+
+### One schedule, other times per environment
+
+`.varies_in(environments, |s| …)` gives the schedule other times in the environments it names.
+The closure gets the schedule as written so far and returns it changed. Elsewhere the schedule
+fires as written. It stays one schedule, with one name and one input, so a pause, an override or a
+runbook names it the same way everywhere.
+
+```rust
+// Shared API keys: each test environment calls a minute after the one before.
+pipeline.job(refresh_token).schedule(
+    daily_at(["07:33"])
+        .expire_after(1.hours())
+        .varies_in(["uat1"], |s| s.shifted(1.minutes()))
+        .varies_in(["uat2"], |s| s.shifted(2.minutes())),
+);
+// Three times slower outside production.
+pipeline
+    .job(refresh_cache)
+    .schedule(every(5.minutes()).varies_in(["staging", "development"], |s| s.stretched(3)));
+```
+
+- A variant may change only when the schedule fires: its times or interval, window, weekdays, days
+  of the month, day rule, zone and expiry. `check` fails on a variant that changes the name, the
+  environments, the input or `.for_previous_date()`, or that has variants of its own.
+- Each environment a variant names must be one the schedule exists in (its `.in_environments`, or
+  the definition's list), and at most one variant may name it.
+- `.varies_in(…)` copies the schedule as it is at that point, so write it after everything every
+  environment shares. `.input(…)` may come before or after it.
+- `check`, the schedule snapshot and the API print the schedule as written and then each variant's
+  times and what else it changes, such as
+  `Asia/Kolkata daily at 07:33, expires after 1h (uat1: daily at 07:34; uat2: daily at 07:35)`.
+  The next occurrence the API and console show is this environment's.
 
 ## Across deploys
 
@@ -197,7 +271,7 @@ it is next due. That makes deploys predictable:
 | --- | --- |
 | A schedule appears for the first time | It starts from now. Nothing in the past fires. |
 | A schedule that no scheduler has registered for ten minutes comes back | It starts from now. |
-| Its times, weekdays, days of the month or zone change | It starts again from a few seconds before now, so a new time earlier today does not fire. |
+| Its times, weekdays, days of the month or zone change, in this environment's variant if it has one | It starts again from a few seconds before now, so a new time earlier today does not fire. |
 | It is removed | Runs it already created still run. |
 | A job is removed | Its waiting runs fail after an hour as `job_not_registered`. |
 | A rolling deploy adds a job | Old workers do not claim its runs; new workers pick them up. |

@@ -1747,3 +1747,39 @@ cloned it to read the records, and a dated command's test took its date as a sep
   the guide documents them, and each has a test.
 - Rejected: keeping the builders on `Run` behind a feature flag, which still shows them to a job
   body in the product's own tests.
+
+## 132. One schedule varies by environment and expands per input
+
+A design review of the product prototypes (items 10 and 11) found two kinds of helper code
+around schedules. Axon staggers its test environments' broker calls a minute or more after
+production's, and platform runs its frequent refreshers three times slower outside production;
+each did it with a second schedule per environment under another name, so a pause, an override or
+a runbook named the schedule differently in each environment. Platform also ran one schedule per
+broker or market, with a helper for the input and another for the name. This answers both items.
+
+- **`.varies_in(environments, |s| …)`** gives one schedule other times in the environments it
+  names. The closure runs at once, on a copy of the schedule as written so far; of its result
+  only the fields that say when the schedule fires are used (times or interval, window, weekdays,
+  days of the month, day rule, zone, expiry). The name, input, environments and
+  `.for_previous_date()` stay the schedule's own, and `check` fails on a variant that changes
+  them, so `.input(…)` may come before or after it. A registry built for an environment a variant
+  names compiles the variant; `check`, which covers every environment, compiles the schedule as
+  written and checks every variant.
+- **`.shifted(by)`** moves every `daily_at` time later, by less than a day, and **`.stretched(n)`**
+  multiplies an `every` interval. `check` fails on either applied to the other form. A time moved
+  past midnight fires the next day and keeps the date it was moved from, as a window that crosses
+  midnight does, so a staggered evening run is still that evening's run. The shift is kept beside
+  the times rather than folded into them for that reason.
+- **The times hash** (spec 8.15) is of the schedule as it fires in the environment, with the
+  shift appended only when there is one, so a schedule without one keeps its hash and a deploy of
+  this version starts no schedule again.
+- **`.for_each_input(values)`** makes one schedule per value, named after the value's `Display`
+  text, made fit for a name. `check` fails when two values give one name, with a message that
+  points at the text, not at the generic "two schedules have this name".
+- **Descriptions** print the schedule as written and each variant in parentheses, with only the
+  parts that differ beyond its times, in every environment, so the console of one environment
+  also shows that the schedule fires elsewhere at other times.
+- Rejected: a variant replacing the whole schedule, which would let it change the input or name
+  and bring back the per-environment names; folding the shift into the times, which would make a
+  shifted 23:50 run fire at 00:20 of its own date; and naming the per-input schedules from
+  `Debug`, which a product cannot shape and which is not stable across versions of a derive.

@@ -122,9 +122,11 @@ pub(crate) async fn next_occurrences<'a>(
     found
 }
 
-/// A hash of a schedule's times, so a changed schedule starts again from now.
+/// A hash of a schedule's times in this environment, so a changed schedule starts again from now.
+/// A schedule without a shift hashes as it did before `.shifted(…)` existed.
 pub(crate) fn times_hash(schedule: &CompiledSchedule) -> String {
-    format!("{:?}|{:?}|{:?}|{}", schedule.times, schedule.weekdays, schedule.month_days, schedule.zone)
+    let hash = format!("{:?}|{:?}|{:?}|{}", schedule.times, schedule.weekdays, schedule.month_days, schedule.zone);
+    if schedule.shift.is_zero() { hash } else { format!("{hash}|shifted {}s", schedule.shift.num_seconds()) }
 }
 
 /// When an occurrence of this schedule that counts from `from` stops being worth running. An

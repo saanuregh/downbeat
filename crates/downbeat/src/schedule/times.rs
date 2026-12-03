@@ -1,6 +1,7 @@
 //! Turning a schedule and a date into occurrences. Pure functions of their arguments, so every
 //! scheduler computes the same times.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, Datelike, LocalResult, NaiveDate, NaiveDateTime, NaiveTime, TimeDelta, TimeZone, Utc, Weekday};
@@ -31,6 +32,18 @@ pub(crate) struct CompiledSchedule {
     pub(crate) expire_after: Option<Duration>,
     /// `.for_previous_date()`: a dated job's run is for the valid date before the occurrence's.
     pub(crate) for_previous_date: bool,
+    /// `.shifted(…)`: how much later each daily time fires; zero for `every`.
+    pub(crate) shift: TimeDelta,
+    /// For a schedule with `.varies_in(…)`: how it was written and each variant, to describe it.
+    /// The fields above are this environment's.
+    pub(crate) varied: Option<Arc<Varied>>,
+}
+
+/// A schedule with variants, as written: its own times and each variant's, with the environments
+/// the variant names.
+pub(crate) struct Varied {
+    pub(crate) base: CompiledSchedule,
+    pub(crate) variants: Vec<(Vec<String>, CompiledSchedule)>,
 }
 
 /// What happens on one date, after dated overrides and the day rule.
@@ -69,9 +82,10 @@ impl CompiledSchedule {
         };
         let instants: Vec<DateTime<Utc>> = match &self.times {
             // A day rule's shift too large to apply skips the date rather than part of it.
-            Times::DailyAt(times) => {
-                times.iter().map(|time| self.instant(date, *time, shift)).collect::<Option<_>>().unwrap_or_default()
-            }
+            Times::DailyAt(times) => shift
+                .checked_add(&self.shift)
+                .and_then(|shift| times.iter().map(|time| self.instant(date, *time, shift)).collect::<Option<_>>())
+                .unwrap_or_default(),
             Times::Every { interval, window: Some((start, end)) } => self.window(date, *interval, *start, *end, shift),
             Times::Every { interval, window: None } => self.all_day(date, *interval),
         };
@@ -168,6 +182,8 @@ mod tests {
             environments: None,
             expire_after: None,
             for_previous_date: false,
+            shift: TimeDelta::zero(),
+            varied: None,
         }
     }
 
@@ -383,5 +399,17 @@ mod tests {
                 assert_ne!(a, b);
             }
         }
+    }
+
+    // A schedule without a shift hashes as before `.shifted(…)` existed, so a deploy of this version
+    // starts no schedule again; a shift changes the hash.
+    #[test]
+    fn the_times_hash_is_unchanged_without_a_shift_and_changes_with_one() {
+        use crate::schedule::plan::times_hash;
+        let base = schedule(Times::DailyAt(vec![parse_time("09:00").unwrap()]), chrono_tz::UTC);
+        assert_eq!(times_hash(&base), "DailyAt([09:00:00])|None|None|UTC");
+        let mut shifted = base.clone();
+        shifted.shift = TimeDelta::minutes(15);
+        assert_eq!(times_hash(&shifted), "DailyAt([09:00:00])|None|None|UTC|shifted 900s");
     }
 }

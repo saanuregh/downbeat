@@ -64,21 +64,22 @@ message broker; [Scale](scale.md) measures how far that goes.
 | `testing.rs` | The test kit: `TestRun`, the run a job's `.test(…)` takes and the record of what the function did; `check_problems`; `Schedules`, a definition's schedules on any date or instant, with no database. |
 | `measure.rs` | Hidden entry points that run one engine step (claim, prune, deliver, fire, sweep, watch) for the measurements and tests; not part of the API. |
 | `check.rs` | `check` (print, snapshot, verify, warnings) and `run-once`. |
-| `registry.rs` | Running the pipeline functions and checking the result: the `Registry` every process uses. All `check` problems are found here. |
+| `registry.rs` | Running the pipeline functions and checking the result: the `Registry` every process uses. Every `check` problem is found here or in `schedule/compile.rs`, which it calls. |
 | `describe.rs` | Jobs and schedules in words, for `check`, the snapshot and the API. |
 | `job/mod.rs` | The `Job` trait and `JobSpec`, a job with its types erased; input normalising and hashing. |
 | `job/data.rs` | `JobData`, shapes, the canonical identity hash. |
 | `job/outcome.rs` | `JobResult`, `JobError`, `skip`, `not_ready`, `Outcome`. |
 | `job/policy.rs` | `Policy`, its defaults, backoff and retry rules. |
 | `job/program.rs` | `Program`, `ProgramSpec`, the command environment names. |
-| `job/run.rs` | `Run`, `run.start`, the test recorder. |
+| `job/run.rs` | `Run` and `run.start`. |
 | `job/for_date.rs` | `ForDate`, the date a dated job's run is for. |
 | `job/choices.rs` | The values a person can pick for a field: an enum's unit variants, read from its serde code. |
 | `pipeline/mod.rs` | `Pipeline` and `JobBuilder`: schedules, `.dates`, `only_if`, `if_changed`, needs, links. |
 | `dates.rs` | A dated job's valid dates (its `.dates` rule, or the one a follower takes from its parents), its default date, the previous valid date, and the date of a start. |
 | `pipeline/link.rs` | `.after` parents, tuples, `.map`, `Failure`, `Ended`. |
 | `pipeline/need.rs` | `done_for`, `done_within`, `done_on_same_date`, `or_wait`, `or_fail`. |
-| `schedule/mod.rs` | `daily_at`, `every`, the schedule builder, `Occurrence`, `Day`. |
+| `schedule/mod.rs` | `daily_at`, `every`, the schedule builder (`varies_in`, `shifted`, `stretched`, `for_each_input`), `Occurrence`, `Day`. |
+| `schedule/compile.rs` | A schedule as one environment runs it: its name, its variant for the environment, and the problems of its variants. |
 | `schedule/times.rs` | Turning a schedule and a date into occurrences; zone resolution. Pure. |
 | `schedule/plan.rs` | A date's plan: override, day rule or normal times; occurrences between two instants; next occurrence; the times hash and an occurrence's expiry. No database: the caller reads the overrides. |
 | `dependencies.rs` | Lazily built, per-process values jobs take by reference. |

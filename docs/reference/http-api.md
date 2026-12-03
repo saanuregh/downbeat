@@ -102,6 +102,10 @@ parameter a list does not take.
   then, `error` the latest `ScheduleFailed` error. It is null once a fire succeeds (or a
   registration restarts the schedule)
   ([decision 108](../decisions.md#108-events-say-when-they-need-attention-and-failing-schedules-show)).
+- **A schedule with variants** (`.varies_in`) is one `ScheduleView`. Its `times`, and its line
+  in `JobView.triggers`, describe it as written and then each variant in parentheses, such as
+  `Asia/Kolkata daily at 07:33 (uat1: daily at 07:34)`; `next_occurrence` is this environment's
+  ([decision 132](../decisions.md#132-one-schedule-varies-by-environment-and-expands-per-input)).
 - **Jobs.** `dated` says each run is for a date, `latest_date_only` that only the latest date
   runs, and `dates` names the rule the job's dates follow: its `.dates` rule, or the one it takes
   from its dated parents (null without one). The single-job view adds

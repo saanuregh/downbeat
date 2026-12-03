@@ -202,3 +202,13 @@ fn check_warns_when_a_schedule_has_both_day_filters_and_a_day_rule() {
         "a day rule alone is not warned about: {printed}"
     );
 }
+
+#[test]
+fn check_prints_a_schedule_s_variants_after_its_own_times() {
+    let (ok, printed) = support::e2e_app(&["check"]);
+    assert!(ok, "{printed}");
+    assert!(
+        printed.contains("schedule (varied_times): UTC daily at 05:00, in check_only (check_only: daily at 05:15)"),
+        "{printed}"
+    );
+}

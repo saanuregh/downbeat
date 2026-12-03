@@ -16,8 +16,9 @@ The first version. The [guide](docs/guide/01-getting-started.md) describes every
   ([jobs](docs/guide/02-jobs.md)).
 - **Pipelines:** links between jobs, joins, conditions, needs, and the same-work rule
   ([pipelines](docs/guide/03-pipelines.md)).
-- **Schedules:** daily times and intervals in a time zone, day rules, calendars, overrides
-  and environments ([schedules](docs/guide/04-schedules.md)).
+- **Schedules:** daily times and intervals in a time zone, day rules, calendars, overrides,
+  environments with per-environment variants, and one schedule per input
+  ([schedules](docs/guide/04-schedules.md)).
 - **Runtime:** scheduler and worker roles in the product's binary, with no leader; a child
   process per function run, leases, heartbeats and a reaper; migrations on start or as a step
   ([running](docs/guide/05-running.md)).

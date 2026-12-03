@@ -319,7 +319,8 @@ Modules: `schedule/` (with `schedule/plan.rs`), `scheduler/fire.rs`, `scheduler/
 2. Weekday and day-of-month filters must apply only to normal and shifted plans. A date that fails
    a filter has no occurrences, even when the day rule calls it normal, so `check` must warn about
    a schedule that has a filter and a day rule.
-3. `daily_at`: each listed time on the date (shifted by `delta` if shifted).
+3. `daily_at`: each listed time on the date, moved by the schedule's `.shifted(…)` offset and by
+   `delta` if shifted. A time moved past midnight belongs to the date it was moved from.
 4. `every(i)` with a window `start..end`: from `start` on the date, every `i` of elapsed time,
    while at or before `end` (on the next date when `end < start`). Shifted plans move the window.
    Every occurrence belongs to the window's start date.
@@ -358,8 +359,10 @@ statement:
 13. A schedule with no state row starts with `watermark = now`, `next_due_at = now`.
 14. A schedule whose state was last registered more than ten minutes ago gets
     `watermark = max(watermark, now)`.
-15. A schedule whose hash of times, weekdays, days of the month and zone changed gets
-    `watermark = max(watermark, now − 5 s)` and `next_due_at = now`.
+15. A schedule whose hash of times, weekdays, days of the month, zone and `.shifted(…)` offset
+    changed gets `watermark = max(watermark, now − 5 s)` and `next_due_at = now`. The hash is of
+    the schedule as it fires in the scheduler's environment (rule 22). A schedule with no offset
+    hashes as one written before `.shifted(…)` existed.
 
 **Overrides.**
 
@@ -384,6 +387,29 @@ statement:
     backfill becomes `done`. An error makes it `failed`.
 21. A backfill must start only for a dated job that is not `latest_date_only`; a job that takes
     an input needs an `input` or a schedule to take it from.
+
+**Variants and per-input schedules** (decision 132).
+
+22. A schedule with `.varies_in(environments, change)` must fire, register and hash, in an
+    environment a variant names, with the variant's times, interval, window, weekdays, days of
+    the month, day rule, zone, expiry, `.shifted(…)` and `.stretched(…)`, and with the
+    schedule's own name, input, environments and `.for_previous_date()`. In any other
+    environment, and in `check`, it is the schedule as written.
+23. Building the registry must fail when a variant names no environment, an environment the
+    schedule does not exist in (outside its `.in_environments`, or the definition's list), or
+    an environment another variant names; when it changes the name, the environments, the input
+    or `.for_previous_date()`, or has variants of its own; on `.shifted(…)` of `every`, by a day
+    or more; and on `.stretched(…)` of `daily_at`, or by 0. It checks every variant in every
+    environment.
+24. `.for_each_input(values)` must make one schedule per value with that value as its input,
+    named `<name>_<text>`, where the name is the schedule's or the job's and the text is the
+    value's `Display`, lower-cased, each run of other characters than ASCII letters and digits
+    one `_`, trimmed of `_`. Building the registry must fail when two values give one name or a
+    text is empty.
+25. `check`, the snapshot and the API's schedule and job descriptions must print a schedule with
+    variants as written, then, in parentheses, each variant's environments and times, with the
+    zone and each later part (weekdays, days of the month, day rule, expiry) only where it
+    differs.
 
 ## 9. Leases, fencing, lost workers and the reaper
 

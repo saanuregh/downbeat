@@ -10,8 +10,8 @@ use crate::definition::{Definition, Migrations, OnEvent, Redact, Settings};
 use crate::dependencies::Dependencies;
 use crate::job::{JobSpec, Policy};
 use crate::pipeline::{Condition, Entry, LinkSpec, NeedSpec, NeedTest, Pipeline};
-use crate::schedule::times::parse_time;
-use crate::schedule::{CompiledSchedule, DayRule, ScheduleForm, ScheduleSpec, Times};
+use crate::schedule::compile;
+use crate::schedule::{CompiledSchedule, DayRule};
 
 /// A job with everything the pipelines say about it.
 pub(crate) struct RegisteredJob {
@@ -212,7 +212,7 @@ impl Problems {
     }
 }
 
-fn parse_zone(zone: &str, subject: &str, problems: &mut Problems) -> Tz {
+pub(crate) fn parse_zone(zone: &str, subject: &str, problems: &mut Problems) -> Tz {
     if zone.is_empty() {
         problems.add(subject, "no zone is set; call .zone(\"Area/City\") (there is no implicit UTC)");
         return chrono_tz::UTC;
@@ -238,8 +238,8 @@ fn register(
     }
     let mut names = Vec::new();
     for (index, schedule) in entry.schedules.into_iter().enumerate() {
-        let name = schedule.name.clone().unwrap_or_else(|| job_name.to_owned());
-        if index > 0 && schedule.name.is_none() {
+        let name = compile::name_of(&schedule, job_name, problems);
+        if index > 0 && schedule.name.is_none() && schedule.name_suffix.is_none() {
             problems.add(job_name, "a job's second schedule needs a name: add .named(\"…\")");
         }
         if schedule.for_previous_date && !entry.job.dated {
@@ -248,6 +248,7 @@ fn register(
                 format!("its schedule {name} has .for_previous_date(), which needs a dated job: {DATED_HOW}"),
             );
         }
+        compile::check_variants(&name, &schedule, &definition.environments, problems);
         if let Some(environments) = &schedule.environments {
             if environments.is_empty() {
                 problems.add(
@@ -263,9 +264,17 @@ fn register(
                 continue;
             }
         }
-        if let Some(compiled) = compile_schedule(&name, job_name, schedule, zone, problems) {
+        let from_inputs = schedule.name_suffix.is_some();
+        if let Some(compiled) = compile::compile(&name, job_name, schedule, zone, environment, problems) {
             if schedules.insert(name.clone(), compiled).is_some() {
-                problems.add(&name, "two schedules have this name");
+                problems.add(
+                    &name,
+                    if from_inputs {
+                        "for_each_input gave two inputs this name; each input's text must differ"
+                    } else {
+                        "two schedules have this name"
+                    },
+                );
             }
             names.push(name);
         }
@@ -307,102 +316,7 @@ fn register(
 const DATED_HOW: &str = "give its function a `date: ForDate` parameter";
 
 /// Why a day rule must be a named function: its name is shown wherever the day is.
-const NAMED_RULE: &str = "write it as a named function, so check, the calendar and the console can name it";
-
-/// The shortest `expire_after`: firing comes at least a poll after the occurrence, so a shorter
-/// limit can drop every occurrence.
-const SHORTEST_EXPIRY: std::time::Duration = std::time::Duration::from_mins(1);
-
-fn compile_schedule(
-    name: &str,
-    job: &'static str,
-    spec: ScheduleSpec,
-    zone: Tz,
-    problems: &mut Problems,
-) -> Option<CompiledSchedule> {
-    let zone = match &spec.zone {
-        Some(own) => parse_zone(own, name, problems),
-        None => zone,
-    };
-    let window = match &spec.window {
-        Some((start, end)) => match (parse_time(start), parse_time(end)) {
-            (Ok(start), Ok(end)) => Some((start, end)),
-            (Err(error), _) | (_, Err(error)) => {
-                problems.add(name, error);
-                return None;
-            }
-        },
-        None => None,
-    };
-    let times = match spec.form {
-        ScheduleForm::DailyAt(texts) => {
-            if window.is_some() {
-                problems.add(name, ".between(…) is for every(…); daily_at already lists its times");
-            }
-            if texts.is_empty() {
-                problems.add(name, "daily_at needs at least one time");
-            }
-            let mut times = Vec::new();
-            for text in texts {
-                match parse_time(&text) {
-                    Ok(time) => times.push(time),
-                    Err(error) => problems.add(name, error),
-                }
-            }
-            times.sort();
-            Times::DailyAt(times)
-        }
-        ScheduleForm::Every(interval) => {
-            if interval.as_secs() < 1 {
-                problems.add(name, "the shortest interval is one second");
-            }
-            // `every` counts from each local midnight, so a longer interval would fire once a day.
-            if interval > std::time::Duration::from_hours(24) {
-                problems.add(
-                    name,
-                    "the longest interval is one day; for a weekly or monthly job use daily_at(…) with \
-                     .on_weekdays(…) or .on_days_of_month(…)",
-                );
-            }
-            Times::Every { interval, window }
-        }
-    };
-    if let Some(days) = &spec.month_days
-        && days.iter().any(|day| !(1..=31).contains(day))
-    {
-        problems.add(name, "days of the month run from 1 to 31");
-    }
-    // As with an empty environment list, so a slip cannot silently turn a schedule off.
-    if spec.weekdays.as_ref().is_some_and(Vec::is_empty) {
-        problems.add(name, "its weekday list is empty, so it never fires: name weekdays or remove the schedule");
-    }
-    if spec.month_days.as_ref().is_some_and(Vec::is_empty) {
-        problems
-            .add(name, "its list of days of the month is empty, so it never fires: name days or remove the schedule");
-    }
-    if spec.expire_after.is_some_and(|limit| limit < SHORTEST_EXPIRY) {
-        problems.add(
-            name,
-            "expire_after is under one minute, so an occurrence can expire before the scheduler fires it; give it a minute or more",
-        );
-    }
-    if spec.day_rule.as_ref().is_some_and(DayRule::is_closure) {
-        problems.add(name, format!("its day rule is a closure; {NAMED_RULE}"));
-    }
-    Some(CompiledSchedule {
-        name: name.to_owned(),
-        job,
-        times,
-        zone,
-        weekdays: spec.weekdays,
-        month_days: spec.month_days,
-        day_rule: spec.day_rule,
-        input: spec.input,
-        environments: spec.environments,
-        expire_after: spec.expire_after,
-        for_previous_date: spec.for_previous_date,
-    })
-}
+pub(crate) const NAMED_RULE: &str = "write it as a named function, so check, the calendar and the console can name it";
 
 /// Checks links and needs, and returns each job's children.
 fn check_graph(
