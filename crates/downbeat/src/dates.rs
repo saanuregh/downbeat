@@ -1,12 +1,74 @@
-//! Dated jobs' dates: which dates a job has (its `.dates` rule), and which date a run is for when
-//! nobody names one (the default date), or when a schedule asks for the date before.
+//! Dated jobs' dates: which dates a job has (its `.dates` rule, or the one a follower takes from
+//! its parents), and which date a run is for when nobody names one (the default date), or when a
+//! schedule asks for the date before.
 
+use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 
 use chrono::{DateTime, NaiveDate, Utc};
 
-use crate::registry::{RegisteredJob, Registry};
-use crate::schedule::{CompiledSchedule, Day, Occurrence};
+use crate::registry::{Problems, RegisteredJob, Registry};
+use crate::schedule::{CompiledSchedule, Day, DayRule, Occurrence};
+
+/// A dated follower without `.dates` takes its dated parents' rule, so a backfill of it alone
+/// passes over the dates its parents do not have (decision 130). Resolved once every pipeline is
+/// read, since a parent may be named after its child; a follower's follower takes it too.
+pub(crate) fn inherit_dates(jobs: &mut BTreeMap<&'static str, RegisteredJob>, problems: &mut Problems) {
+    let mut inherited = HashMap::new();
+    let names: Vec<&'static str> = jobs.keys().copied().collect();
+    for name in names {
+        rule_of(name, jobs, &mut inherited, &mut Vec::new(), problems);
+    }
+    for (name, found) in inherited {
+        if let (Some((rule, parent)), Some(job)) = (found, jobs.get_mut(name)) {
+            job.dates = Some(rule);
+            job.dates_from = Some(parent);
+        }
+    }
+}
+
+/// The rule a job's dates follow, which its children take: its own `.dates`, or for a dated
+/// follower without one, the one rule its dated parents follow, with the parent it is from.
+/// Parents with no rule have every date, so they do not count; two different rules are a problem.
+fn rule_of(
+    name: &'static str,
+    jobs: &BTreeMap<&'static str, RegisteredJob>,
+    inherited: &mut HashMap<&'static str, Option<(DayRule, &'static str)>>,
+    path: &mut Vec<&'static str>,
+    problems: &mut Problems,
+) -> Option<DayRule> {
+    let job = jobs.get(name).filter(|job| job.spec.dated)?;
+    if let Some(own) = &job.dates {
+        return Some(own.clone());
+    }
+    if let Some(found) = inherited.get(name) {
+        return found.as_ref().map(|(rule, _)| rule.clone());
+    }
+    // A cycle is reported by `check_graph`.
+    if path.contains(&name) {
+        return None;
+    }
+    let link = job.link.as_ref()?;
+    path.push(name);
+    let mut rules: Vec<(DayRule, &'static str)> = Vec::new();
+    for parent in &link.parents {
+        if let Some(rule) = rule_of(parent, jobs, inherited, path, problems)
+            && !rules.iter().any(|(seen, _)| seen.is_same_rule(&rule))
+        {
+            rules.push((rule, parent));
+        }
+    }
+    path.pop();
+    if rules.len() > 1 {
+        let list: Vec<String> = rules.iter().map(|(rule, parent)| format!("{} from {parent}", rule.name)).collect();
+        problems
+            .add(name, format!("follows parents with different dates rules ({}); give it .dates(…)", list.join(", ")));
+        rules.clear();
+    }
+    let found = rules.pop();
+    inherited.insert(name, found.clone());
+    found.map(|(rule, _)| rule)
+}
 
 /// How many days before a date the latest of a job's dates is looked for.
 const LOOK_BACK_DAYS: usize = 31;

@@ -276,6 +276,49 @@ fn a_day_rule_written_as_a_closure_is_reported() {
     assert!(!problems.iter().any(|problem| problem.contains("closure")), "named rules are fine: {problems:#?}");
 }
 
+fn other_rule(_date: NaiveDate, _holidays: &Holidays) -> Day {
+    Day::Normal
+}
+
+#[job]
+async fn dated_other(_run: Run, date: ForDate) -> JobResult<NaiveDate> {
+    Ok(*date)
+}
+
+#[job]
+async fn dated_join(_run: Run, date: ForDate, (a, b): (NaiveDate, NaiveDate)) -> JobResult<NaiveDate> {
+    let _ = b;
+    Ok(a.max(*date))
+}
+
+fn join_of_two_rules(pipeline: &mut Pipeline) {
+    pipeline.job(dated_plain).dates(named_rule);
+    pipeline.job(dated_other).dates(other_rule);
+    pipeline.job(dated_join).after((dated_plain, dated_other));
+}
+
+fn join_of_two_rules_with_its_own(pipeline: &mut Pipeline) {
+    pipeline.job(dated_plain).dates(named_rule);
+    pipeline.job(dated_other).dates(other_rule);
+    pipeline.job(dated_join).after((dated_plain, dated_other)).dates(named_rule);
+}
+
+fn join_of_one_rule(pipeline: &mut Pipeline) {
+    pipeline.job(dated_plain).dates(named_rule);
+    pipeline.job(dated_other);
+    pipeline.job(dated_join).after((dated_plain, dated_other));
+}
+
+#[test]
+fn a_join_whose_parents_have_different_dates_rules_is_reported_until_it_names_its_own() {
+    let problems = problems_of(&[("p", join_of_two_rules)]);
+    assert_reported(&problems, "dated_join: follows parents with different dates rules");
+    for fine in [join_of_two_rules_with_its_own, join_of_one_rule] {
+        let problems = problems_of(&[("p", fine)]);
+        assert!(!problems.iter().any(|problem| problem.contains("dates rules")), "{problems:#?}");
+    }
+}
+
 #[job(retry_on = [Error, Timeout])]
 async fn retries_without_attempts(_run: Run) -> JobResult<()> {
     Ok(())

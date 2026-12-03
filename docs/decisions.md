@@ -1693,3 +1693,30 @@ does not exist.
   the console's `typescript` package (`bun check` does not use it).
 - **Bun's version is written once**, in `.bun-version`, which mise and CI's `setup-bun` both read,
   as `rust-toolchain.toml` does for Rust.
+
+## 130. A follower takes its parent's dates rule; a `ProgramSpec` is read, not built (amends 107, 109, 113)
+
+Decision 107 gave a linked dated child its parent's date but not its parent's dates rule, so every
+follower repeated `.dates(rule)`; nine of the prototypes' 23 `.dates` calls did only that, and a
+follower that forgot one backfilled holidays without a word. Decision 109 added
+`run.run_program`, but the hidden `Program::into_spec` and public `ProgramSpec` fields still let a
+product start a program by hand, without the engine's stop, memory limit and argument check.
+
+- **A dated follower without `.dates` takes its dated parents' rule.** A job linked with `.after`
+  or `.after_any` takes the rule its dated parents follow, own or taken, so a chain of followers
+  shares the first job's rule. The registry resolves it once every pipeline is read, since a
+  parent may be named after its child. Everything that reads a job's dates uses it: backfills,
+  the default date, `.for_previous_date()` and the day plan of decision 113. An own `.dates` wins.
+  `check`, the snapshot and `JobView.triggers` say `for dates by <rule> (from <parent>)`;
+  `JobView.dates` names the rule.
+- **A join whose dated parents follow different rules is a `check` problem** until it names its
+  own `.dates`: no rule is right for every parent. A dated parent without a rule has every date,
+  so it does not count, and the join takes the other parents' rule. Two rules are the same when
+  they are the same function. An undated job between two dated ones passes no rule on.
+- **`ProgramSpec` is read through `program()`, `args()`, `env()`, `pass_env()` and `dir()`.** Its
+  fields are private, and a product can no longer build one or turn a `Program` into one; the
+  macros' code does that through a hidden function. Its flag for `.values_may_be_options()` now
+  has that method's name.
+- Rejected: inheriting only when a follower has one parent, which leaves joins repeating the
+  rule; and warning instead of failing on a join with different rules, which leaves its backfill
+  on dates one parent does not have.

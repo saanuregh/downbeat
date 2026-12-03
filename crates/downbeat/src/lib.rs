@@ -112,9 +112,9 @@ pub fn check_problems(definition: Definition) -> Vec<String> {
 /// Everything a product's job and pipeline code uses, in one import.
 pub mod prelude {
     pub use crate::{
-        BytesExt, Day, Definition, DurationExt, Ended, FailedBecause, Failure, ForDate, Job, JobData, JobError,
-        JobResult, MapExt, NeedOn, Occurrence, Outcome, Pipeline, Program, RetryOn, Run, RunStatus, Started, command,
-        daily_at, every, job, not_ready, skip,
+        BytesExt, Day, Definition, DurationExt, Ended, Event, EventDelivery, FailedBecause, Failure, ForDate, Job,
+        JobData, JobError, JobResult, MapExt, NeedOn, Occurrence, Outcome, Pipeline, Program, RetryOn, Run, RunStatus,
+        Schedule, Started, command, daily_at, every, job, not_ready, skip,
     };
     pub use chrono::{NaiveDate, Weekday};
 }
@@ -125,7 +125,7 @@ pub mod __private {
     pub use crate::dependencies::{Dependencies, Dependency};
     pub use crate::job::{
         Choices, ProgramFn, TurnValueFn, choices, command_date, decode_input, decode_value, encode_output, field_text,
-        run_date, test_command_date, test_date, without_fields,
+        program_spec, run_date, test_command_date, test_date, without_fields,
     };
     pub use crate::job::{FunctionBody, JobSpec, Registered};
     pub use chrono::NaiveDate;

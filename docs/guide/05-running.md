@@ -305,6 +305,7 @@ environment, prints every pipeline, and fails, naming the job and the fix, on:
 - a dependency a job or a day rule takes that the definition does not provide;
 - a link to a job no pipeline names, a parent listed twice, a cycle, or a join whose parents share
   no first job;
+- a dated join without `.dates` whose dated parents follow different dates rules;
 - `.if_changed()` on a job with no input, `.dates(…)` or `.for_previous_date()` on a job that is
   not dated, `done_on_same_date()` unless both jobs are dated, `done_for` on a needed job with no
   input, a job that needs itself;
@@ -322,7 +323,8 @@ It warns, without failing, about:
 
 - each job that takes turns with `one_at_a_time` or `one_per`;
 - each job whose `.needs` is written before an `.only_if`, which is always tested first;
-- each dated job without `.dates` whose schedule has a day rule, weekdays or days of the month;
+- each dated job without a dates rule, its own or one from its parents, whose schedule has a day
+  rule, weekdays or days of the month;
 - each command whose program names no `.pass_env(…)` and no `.env(…)`, so it starts with an
   empty environment. `check` calls the command's function to see its program, so it can only look
   at a command that takes no input.

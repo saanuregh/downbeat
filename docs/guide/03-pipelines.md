@@ -24,7 +24,7 @@ Rules that keep it one way:
 
 | What starts the job, or holds it back | Written as |
 | --- | --- |
-| A schedule | `.schedule(daily_at([…]))` or `.schedule(every(…))`; see [schedules](04-schedules.md) |
+| A schedule | `.schedule(daily_at([…]))` or `.schedule(every(…))`, or a list with `.schedules(…)`; see [schedules](04-schedules.md) |
 | Another job succeeding | `.after(parent)` |
 | Another job ending in any way, such as failing | `.after_any(parent)` |
 | Another job having done its part | `.needs(job.done_for(…))`, `.needs(job.done_within(…))` |

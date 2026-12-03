@@ -108,6 +108,13 @@ impl<J: Job, P> JobBuilder<'_, J, P> {
         self
     }
 
+    /// Start the job at each of these schedules' times, as [`JobBuilder::schedule`] does for one,
+    /// such as one schedule per broker. Every schedule after a job's first needs a name.
+    pub fn schedules(self, schedules: impl IntoIterator<Item = Schedule<J::Input>>) -> Self {
+        self.entry.schedules.extend(schedules.into_iter().map(|schedule| schedule.spec));
+        self
+    }
+
     /// Skip a run whose input is the same as the one this job last succeeded on.
     pub fn if_changed(self) -> Self {
         self.entry.if_changed = true;
@@ -122,7 +129,8 @@ impl<J: Job, P> JobBuilder<'_, J, P> {
 
     /// For a dated job: which dates it has, by a day rule (a date it turns `Off` is not one; a
     /// shifted one is). Backfills pass over the others, and a start without a date is for the
-    /// latest one. Without it, every date is one of the job's.
+    /// latest one. Without it, a job linked with `.after` or `.after_any` has its dated parents'
+    /// dates, and any other job has every date.
     pub fn dates<C, R>(self, rule: R) -> Self
     where
         C: Send + Sync + 'static,

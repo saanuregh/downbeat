@@ -103,7 +103,8 @@ parameter a list does not take.
   registration restarts the schedule)
   ([decision 108](../decisions.md#108-events-say-when-they-need-attention-and-failing-schedules-show)).
 - **Jobs.** `dated` says each run is for a date, `latest_date_only` that only the latest date
-  runs, and `dates` names the job's `.dates` rule (null without one). The single-job view adds
+  runs, and `dates` names the rule the job's dates follow: its `.dates` rule, or the one it takes
+  from its dated parents (null without one). The single-job view adds
   `recent_dates`: for a dated job, its 30 dates ending at its default date, oldest first, each a
   `DateStatus` with `date`, `state` and `run_id`. `state` is `off` when the `.dates` rule turns
   the date off; otherwise the latest run for the date: `queued` or `running` for an unfinished

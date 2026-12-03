@@ -51,6 +51,13 @@ pipeline
 ```
 
 Each schedule has its own name, so it can be paused, overridden or run now on its own.
+`.schedules(list)` adds each schedule of a list, such as one per account:
+
+```rust
+pipeline.job(sync_account).schedules(
+    [1, 2, 3].map(|id| daily_at(["08:00"]).named(&format!("sync_account_{id}")).input(move |_| Account { id })),
+);
+```
 
 ### Say why, not when
 

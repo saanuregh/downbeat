@@ -1,0 +1,10 @@
+error[E0616]: field `program` of struct `ProgramSpec` is private
+  --> tests/compile_fail/program_spec_fields_are_private.rs:10:18
+   |
+10 |     let _ = spec.program;
+   |                  ^^^^^^^ private field
+   |
+help: a method `program` also exists, call it with parentheses
+   |
+10 |     let _ = spec.program();
+   |                         ++

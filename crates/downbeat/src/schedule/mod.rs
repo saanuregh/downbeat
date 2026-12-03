@@ -93,6 +93,8 @@ pub(crate) type DayRuleCall =
 #[derive(Clone)]
 pub(crate) struct DayRule {
     pub(crate) name: String,
+    /// The rule function's type, which tells two rules with one name apart.
+    function: std::any::TypeId,
     pub(crate) dependency: Dependency,
     pub(crate) call: DayRuleCall,
 }
@@ -111,7 +113,12 @@ impl DayRule {
                 Ok(rule(date, &calendar))
             })
         });
-        DayRule { name, dependency: Dependency::of::<C>(), call }
+        DayRule { name, function: std::any::TypeId::of::<R>(), dependency: Dependency::of::<C>(), call }
+    }
+
+    /// Whether both are the same function.
+    pub(crate) fn is_same_rule(&self, other: &DayRule) -> bool {
+        self.function == other.function
     }
 
     /// Whether the rule is a closure, whose type has no name to show: `check` refuses one.

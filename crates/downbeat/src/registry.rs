@@ -23,8 +23,11 @@ pub(crate) struct RegisteredJob {
     pub(crate) conditions: Vec<Condition>,
     /// The names of its schedules in this environment.
     pub(crate) schedules: Vec<String>,
-    /// `.dates(…)`: which dates a dated job has; every date without it.
+    /// Which dates a dated job has: its `.dates(…)`, or the rule it takes from `dates_from`;
+    /// every date without either.
     pub(crate) dates: Option<DayRule>,
+    /// The parent whose rule `dates` is, for a dated follower without a `.dates` of its own.
+    pub(crate) dates_from: Option<&'static str>,
     /// A `.needs` was written before an `.only_if`, which is tested first: `check` warns.
     pub(crate) needs_before_only_if: bool,
 }
@@ -149,6 +152,7 @@ impl Registry {
             }
         }
         let children = check_graph(&jobs, &mut problems);
+        crate::dates::inherit_dates(&mut jobs, &mut problems);
         check_dependencies(&jobs, &schedules, &definition.dependencies, &mut problems);
         if let Some(problem) = definition.settings.shutdown_problem() {
             problems.add("settings", problem);
@@ -200,10 +204,10 @@ impl Registry {
 }
 
 #[derive(Default)]
-struct Problems(BTreeSet<Problem>);
+pub(crate) struct Problems(BTreeSet<Problem>);
 
 impl Problems {
-    fn add(&mut self, subject: impl Into<String>, message: impl Into<String>) {
+    pub(crate) fn add(&mut self, subject: impl Into<String>, message: impl Into<String>) {
         self.0.insert(Problem { subject: subject.into(), message: message.into() });
     }
 }
@@ -294,6 +298,7 @@ fn register(
         conditions: entry.conditions,
         schedules: names,
         dates: entry.dates,
+        dates_from: None,
         needs_before_only_if: entry.needs_before_only_if,
     }
 }
@@ -496,6 +501,15 @@ fn ancestors_and_self<'a>(name: &'a str, parents_of: &impl Fn(&str) -> Vec<&'sta
     seen
 }
 
+/// For a job with no input, whose first missing dependency may be the input written by
+/// reference: the macro cannot tell an input from a dependency.
+fn if_an_input(job: &RegisteredJob, dependency: &crate::dependencies::Dependency) -> String {
+    if job.spec.takes_input || job.spec.dependencies.first() != Some(dependency) {
+        return String::new();
+    }
+    format!(", or if it is the job's input, take it by value: `{0}`, not `&{0}`", dependency.type_name)
+}
+
 fn check_dependencies(
     jobs: &BTreeMap<&'static str, RegisteredJob>,
     schedules: &BTreeMap<String, CompiledSchedule>,
@@ -504,6 +518,7 @@ fn check_dependencies(
 ) {
     for (name, job) in jobs {
         if let Some(rule) = &job.dates
+            && job.dates_from.is_none()
             && !dependencies.provides(rule.dependency)
         {
             problems.add(
@@ -519,8 +534,9 @@ fn check_dependencies(
                 problems.add(
                     *name,
                     format!(
-                        "it takes &{} but the definition does not provide one; add definition.provide(…)",
-                        dependency.type_name
+                        "it takes &{} but the definition does not provide one; add definition.provide(…){}",
+                        dependency.type_name,
+                        if_an_input(job, dependency)
                     ),
                 );
             }

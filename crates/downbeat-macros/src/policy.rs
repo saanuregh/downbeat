@@ -143,10 +143,17 @@ fn retry_on(value: &Expr) -> syn::Result<TokenStream> {
     Ok(quote!(policy.retry_on = ::downbeat::RetryOnSet::of(&[#(#kinds),*]);))
 }
 
+/// The attribute's arguments that say what the job is rather than how it runs.
+const NOT_POLICIES: &[&str] = &["latest_date_only", "name", "preset", "serves"];
+
 fn unknown(path: &syn::Path, key: &str) -> syn::Error {
-    let mut known: Vec<&str> = FLAGS.iter().chain(VALUES).copied().collect();
-    known.sort_unstable();
-    syn::Error::new_spanned(path, format!("`{key}` is not a policy; the policies are: {}", known.join(", ")))
+    let mut policies: Vec<&str> =
+        FLAGS.iter().chain(VALUES).copied().filter(|known| !NOT_POLICIES.contains(known)).collect();
+    policies.sort_unstable();
+    syn::Error::new_spanned(
+        path,
+        format!("`{key}` is not a job option; policies: {}; also: {}", policies.join(", "), NOT_POLICIES.join(", ")),
+    )
 }
 
 /// The function that builds the job's policy.

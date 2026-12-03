@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::fmt::Display;
 use std::marker::PhantomData;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -17,29 +17,55 @@ pub struct Program<Out> {
     output: PhantomData<fn() -> Out>,
 }
 
-/// The program, its arguments and environment, as the worker receives it.
+/// The program, its arguments and environment, as the worker receives it. A test reads what a
+/// command would start through it; only the engine starts it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProgramSpec {
-    pub program: String,
-    pub args: Vec<String>,
+    pub(crate) program: String,
+    pub(crate) args: Vec<String>,
     /// Variables set to these values.
-    pub env: BTreeMap<String, String>,
+    pub(crate) env: BTreeMap<String, String>,
     /// Variables copied from the worker's environment, when set there.
-    pub pass_env: Vec<String>,
-    pub dir: Option<PathBuf>,
+    pub(crate) pass_env: Vec<String>,
+    pub(crate) dir: Option<PathBuf>,
     /// Positions in `args` of the arguments that came from values, through `.arg(…)`.
-    pub from_values: Vec<usize>,
-    /// Whether an argument that came from a value may begin with `-`.
-    pub options_allowed: bool,
+    value_positions: Vec<usize>,
+    /// `.values_may_be_options()`: an argument that came from a value may begin with `-`.
+    values_may_be_options: bool,
 }
 
 impl ProgramSpec {
+    /// The program: a path, or a name looked up on the worker's `PATH`.
+    pub fn program(&self) -> &str {
+        &self.program
+    }
+
+    /// Its arguments, fixed and from values, in order.
+    pub fn args(&self) -> &[String] {
+        &self.args
+    }
+
+    /// The variables set to values with `.env(…)`.
+    pub fn env(&self) -> &BTreeMap<String, String> {
+        &self.env
+    }
+
+    /// The variables copied from the worker's environment with `.pass_env(…)`.
+    pub fn pass_env(&self) -> &[String] {
+        &self.pass_env
+    }
+
+    /// The working directory, when `.dir(…)` sets one.
+    pub fn dir(&self) -> Option<&Path> {
+        self.dir.as_deref()
+    }
+
     /// An argument that came from a value but looks like an option, when options are not allowed.
     pub(crate) fn smuggled_option(&self) -> Option<&str> {
-        if self.options_allowed {
+        if self.values_may_be_options {
             return None;
         }
-        self.from_values.iter().map(|index| self.args[*index].as_str()).find(|arg| arg.starts_with('-'))
+        self.value_positions.iter().map(|index| self.args[*index].as_str()).find(|arg| arg.starts_with('-'))
     }
 }
 
@@ -53,8 +79,8 @@ impl<Out> Program<Out> {
                 env: BTreeMap::new(),
                 pass_env: Vec::new(),
                 dir: None,
-                from_values: Vec::new(),
-                options_allowed: false,
+                value_positions: Vec::new(),
+                values_may_be_options: false,
             },
             output: PhantomData,
         }
@@ -74,7 +100,7 @@ impl<Out> Program<Out> {
     /// One argument, from a value. It stays one argument whatever it contains.
     #[must_use]
     pub fn arg(mut self, value: impl Display) -> Self {
-        self.spec.from_values.push(self.spec.args.len());
+        self.spec.value_positions.push(self.spec.args.len());
         self.spec.args.push(value.to_string());
         self
     }
@@ -108,14 +134,20 @@ impl<Out> Program<Out> {
     /// smuggle in an option.
     #[must_use]
     pub fn values_may_be_options(mut self) -> Self {
-        self.spec.options_allowed = true;
+        self.spec.values_may_be_options = true;
         self
     }
 
-    #[doc(hidden)]
-    pub fn into_spec(self) -> ProgramSpec {
+    pub(crate) fn into_spec(self) -> ProgramSpec {
         self.spec
     }
+}
+
+/// What a command's generated code turns its function's `Program` into. Not public, so a product
+/// runs a program only through the engine (a command, or `run.run_program`), which stops it,
+/// limits its memory and checks its arguments.
+pub fn program_spec<Out>(program: Program<Out>) -> ProgramSpec {
+    program.into_spec()
 }
 
 /// The exit status a program uses to say "not ready", like `not_ready(…)`.

@@ -78,7 +78,7 @@ fn check_names_each_problem_and_its_fix() {
         "second: its day rule holidays takes &check::Calendar but the definition does not provide one",
         "needs_both: its parents can never end in the same chain",
         "loop_a: its links form a cycle",
-        "uses_pool: it takes &check::Pool but the definition does not provide one",
+        "uses_pool: it takes &check::Pool but the definition does not provide one; add definition.provide(…), or if it is the job's input, take it by value: `check::Pool`, not `&check::Pool`",
         "forgotten: no pipeline names this job",
         "waits_on_itself: a job cannot need itself",
     ];

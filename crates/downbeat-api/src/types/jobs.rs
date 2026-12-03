@@ -52,7 +52,8 @@ pub struct JobView {
     pub dated: bool,
     /// Whether only the latest date runs (`latest_date_only`).
     pub latest_date_only: bool,
-    /// The name of the job's `.dates` rule; null when every date is one of its dates (no rule).
+    /// The name of the rule the job's dates follow: its `.dates` rule, or the one it takes from its
+    /// dated parents; null when every date is one of its dates (no rule).
     pub dates: Option<String>,
     /// Only in the single-job view, and only for a dated job: its 30 dates ending at its default
     /// date, oldest first. Empty otherwise.

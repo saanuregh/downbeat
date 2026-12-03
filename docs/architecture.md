@@ -75,7 +75,7 @@ message broker; [Scale](scale.md) measures how far that goes.
 | `job/for_date.rs` | `ForDate`, the date a dated job's run is for. |
 | `job/choices.rs` | The values a person can pick for a field: an enum's unit variants, read from its serde code. |
 | `pipeline/mod.rs` | `Pipeline` and `JobBuilder`: schedules, `.dates`, `only_if`, `if_changed`, needs, links. |
-| `dates.rs` | A dated job's valid dates, its default date, the previous valid date, and the date of a start. |
+| `dates.rs` | A dated job's valid dates (its `.dates` rule, or the one a follower takes from its parents), its default date, the previous valid date, and the date of a start. |
 | `pipeline/link.rs` | `.after` parents, tuples, `.map`, `Failure`, `Ended`. |
 | `pipeline/need.rs` | `done_for`, `done_within`, `done_on_same_date`, `or_wait`, `or_fail`. |
 | `schedule/mod.rs` | `daily_at`, `every`, the schedule builder, `Occurrence`, `Day`. |

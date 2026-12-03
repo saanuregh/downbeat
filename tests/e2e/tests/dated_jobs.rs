@@ -281,6 +281,41 @@ async fn a_backfill_of_a_linked_child_runs_each_valid_date_in_order_with_the_inp
 }
 
 #[tokio::test]
+async fn a_follower_without_dates_backfills_only_its_dated_parent_s_dates() {
+    let database = Database::fresh().await;
+    let pool = &database.pool;
+    let (_app, client) = with_api(&database).await;
+    let request = BackfillRequest::new("odd_last", date("2030-01-01"), date("2030-01-06"));
+    let id = client.start_backfill(&request).send().await.unwrap();
+    eventually(pool, &format!("SELECT state = 'done' FROM downbeat.backfill WHERE backfill_id = {id}"), SOON).await;
+
+    let dates: Vec<Option<NaiveDate>> = sqlx::query_scalar(
+        "SELECT for_date FROM downbeat.run_history
+          WHERE job_name = 'odd_last' AND started_by = 'backfill' ORDER BY created_at",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        dates,
+        ["2030-01-01", "2030-01-03", "2030-01-05"].map(|day| Some(date(day))),
+        "odd_root's rule, through odd_follower"
+    );
+}
+
+#[test]
+fn a_follower_without_dates_shows_its_parent_s_rule_and_takes_its_default_date() {
+    let (ok, printed) = e2e_app(&["check"]);
+    assert!(ok, "{printed}");
+    assert!(printed.contains("for dates by odd_days (from odd_root)"), "{printed}");
+    assert!(printed.contains("for dates by odd_days (from odd_follower)"), "{printed}");
+
+    let (ok, printed) = e2e_app(&["run-once", "odd_last"]);
+    assert!(ok, "{printed}");
+    assert!(printed.contains(&latest_odd_on_or_before(today()).to_string()), "{printed}");
+}
+
+#[tokio::test]
 async fn a_dated_command_gets_its_date_in_its_function_and_its_environment() {
     let database = Database::fresh().await;
     let pool = &database.pool;

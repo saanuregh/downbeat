@@ -144,7 +144,7 @@ async fn a_test_run_records_the_step_and_returns_the_output_the_test_gave() {
     assert_eq!(outcome, Outcome::Succeeded(Text { text: "given (used)".into() }));
     let programs = run.programs();
     assert_eq!(programs.len(), 1);
-    assert_eq!(programs[0].env.get("TEXT").map(String::as_str), Some("candles"));
+    assert_eq!(programs[0].env().get("TEXT").map(String::as_str), Some("candles"));
 
     let outcome = runs_a_step.test(Run::for_test(), Text { text: "candles".into() }).await;
     let Outcome::Failed(error) = outcome else { panic!("a step with no output given fails: {outcome:?}") };

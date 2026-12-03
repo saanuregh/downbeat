@@ -122,7 +122,9 @@ impl Run {
         self.link.checkpoint_now(encode_small(state, "checkpoint")?).await
     }
 
-    /// What an earlier call of this run last saved, if anything.
+    /// What an earlier call of this run last saved, if anything. A checkpoint that no longer
+    /// decodes as `S`, such as one an older build saved in another shape, reads as none, so the run
+    /// starts over.
     pub fn last_checkpoint<S: DeserializeOwned>(&self) -> Option<S> {
         self.last_checkpoint.clone().and_then(|state| serde_json::from_value(state).ok())
     }

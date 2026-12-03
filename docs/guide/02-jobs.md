@@ -172,7 +172,7 @@ scope. That is the only way a run's policy differs from the function's.
 | `run.progress("41 of 200")` | A line for people, shown with the run. Each call replaces the last. Text over 64 KiB is cut. Saved with the next heartbeat. |
 | `run.checkpoint(&state)?` | State a later call of the same run reads to continue. At most 64 KiB. Saved with the next heartbeat. |
 | `run.checkpoint_now(&state).await?` | The same, stored before it returns. |
-| `run.last_checkpoint::<S>()` | What an earlier call of this run last saved, if anything. |
+| `run.last_checkpoint::<S>()` | What an earlier call of this run last saved, if anything. A checkpoint that no longer decodes as `S` (saved by an older build in another shape) reads as none, so the run starts over. |
 | `run.run_program(program).await?` | Run a program as one step of this job, and read its output. See [a program as one step](#a-program-as-one-step-of-a-job). |
 | `run.start(job, input).await?` | Start another job. Calling it again on a later attempt answers `Started::Repeated` with the same run. Set any [start option](07-api-and-client.md#start-options) before awaiting, such as `.priority(n)` or `.not_before(at)`. |
 | `run.is_dry_run()` | True when a dry run was asked for. |
@@ -219,6 +219,13 @@ fn summaries(pipeline: &mut Pipeline) {
   a date it turns off is not a date of the job. Without it, every date is. The job's schedules do
   not fire on a date it does not have, so `summarise_day` makes no Saturday run; a schedule with
   `.for_previous_date()` still fires on any day its own rule allows, for the job's date before.
+- **A follower has its parent's dates:** a dated job linked with `.after` or `.after_any` and no
+  `.dates` of its own, such as `publish_summary` here, takes its dated parent's rule, and a
+  follower of it takes it in turn. So a backfill of `publish_summary` alone, its default date and
+  its own schedules pass over the days `trading_days` turns off. `check` shows the rule as
+  `for dates by trading_days (from summarise_day)`. A job's own `.dates` wins. A join whose dated
+  parents follow different rules is a `check` problem until it names its own; a dated parent
+  without a rule has every date, so it does not count.
 - **Which date a run is for:**
   - a scheduled run: its occurrence's date, or with `.for_previous_date()` the latest valid
     date before it (a morning run that redoes the last session);
@@ -380,8 +387,9 @@ async fn skips_when_nothing_is_published() {
   receives in `Ended::Failed`, and `RunView::for_test(job, RunStatus::Failed)` is what an `on_event`
   callback receives inside `Event::Finished`; set any other field on the value. Both have nil ids, as `Run::for_test()`
   does.
-- For a command, `.test(input)` returns the `ProgramSpec` it would start, with `program`, `args`
-  and `env`, so a test can check the arguments; a dated command's is `.test(date, input)`.
+- For a command, `.test(input)` returns the `ProgramSpec` it would start, read through
+  `program()`, `args()`, `env()`, `pass_env()` and `dir()`, so a test can check the arguments; a
+  dated command's is `.test(date, input)`. Only the engine starts a `ProgramSpec`.
 - A test run starts no program: `run.run_program(…)` returns the outputs given with
   `.with_program_output(&output)`, one per step in order, and fails when none is left.
   `run.programs()` lists the `ProgramSpec` of each step the job asked to run.

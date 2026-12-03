@@ -228,8 +228,11 @@ fn policies_come_from_the_attribute() {
 #[test]
 fn a_command_describes_its_program() {
     let program = eod_ohlc.test(OhlcInput { date: NaiveDate::from_ymd_opt(2026, 11, 20).unwrap(), broker_id: 7 });
-    assert_eq!(program.args, ["eod-ohlc", "--date", "2026-11-20"]);
-    assert_eq!(program.env["BROKER_ID"], "7");
+    assert_eq!(program.program(), "./compute");
+    assert_eq!(program.args(), ["eod-ohlc", "--date", "2026-11-20"]);
+    assert_eq!(program.env()["BROKER_ID"], "7");
+    assert_eq!(program.pass_env(), ["DATABASE_URL"]);
+    assert_eq!(program.dir(), None);
 }
 
 #[test]
@@ -467,7 +470,7 @@ async fn a_dated_job_s_test_without_a_date_panics() {
 fn a_dated_command_describes_its_program_for_a_date() {
     let day = NaiveDate::from_ymd_opt(2026, 11, 20).unwrap();
     let program = export_statement.test(day, 7);
-    assert_eq!(program.args, ["7", "2026-11-20"]);
+    assert_eq!(program.args(), ["7", "2026-11-20"]);
 }
 
 #[tokio::test]

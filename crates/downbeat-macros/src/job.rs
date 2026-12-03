@@ -160,7 +160,8 @@ fn function_signature(function: &ItemFn) -> syn::Result<Signature> {
         _ => {
             return Err(syn::Error::new_spanned(
                 &function.sig,
-                "a job function takes `run: Run` first, then its input (if any), then dependencies by reference",
+                "a job function takes `run: Run` first, then `date: ForDate` if it is dated, then its input (if any), \
+                 then dependencies by reference",
             ));
         }
     }
@@ -296,6 +297,7 @@ fn function_parts(
     let dependency_names: Vec<_> =
         (0..signature.dependencies.len()).map(|index| format_ident!("__dependency_{index}")).collect();
     let dependency_types = &signature.dependencies;
+    let test_dependency_names = test_parameter_names(dependency_types);
     let (decode, input_argument, input_parameter) = if signature.input.is_some() {
         (
             quote!(let __input: #input_type = ::downbeat::__private::decode_input(__input)?;),
@@ -329,10 +331,10 @@ fn function_parts(
                 self,
                 run: ::downbeat::Run,
                 #input_parameter
-                #(#dependency_names: &#dependency_types),*
+                #(#test_dependency_names: &#dependency_types),*
             ) -> ::downbeat::Outcome<#output_type> {
                 #test_date
-                ::downbeat::Outcome::from(Self::call(run, #date_argument #test_input #(#dependency_names),*).await)
+                ::downbeat::Outcome::from(Self::call(run, #date_argument #test_input #(#test_dependency_names),*).await)
             }
 
             fn __execute(
@@ -361,6 +363,45 @@ fn function_parts(
             }
         }
     }
+}
+
+/// The generated `.test(…)`'s dependency parameters, named after their types as a reader would
+/// name them (`&Exchange` is `exchange`), so editor hints and docs read as the function does. A
+/// type without a plain name, a repeated name, or one that is taken or a keyword is named by its
+/// position instead.
+fn test_parameter_names(types: &[Type]) -> Vec<syn::Ident> {
+    let mut taken = vec!["self".to_owned(), "run".to_owned(), "input".to_owned()];
+    types
+        .iter()
+        .enumerate()
+        .map(|(index, ty)| {
+            let name = last_segment(ty).map(|segment| snake_case(&segment));
+            match name.filter(|name| !taken.contains(name)).and_then(|name| syn::parse_str::<syn::Ident>(&name).ok()) {
+                Some(ident) => {
+                    taken.push(ident.to_string());
+                    ident
+                }
+                None => format_ident!("dependency_{index}"),
+            }
+        })
+        .collect()
+}
+
+/// `HttpClient` as `http_client`, `HTTPClient` too.
+fn snake_case(name: &str) -> String {
+    let characters: Vec<char> = name.chars().collect();
+    let mut text = String::new();
+    for (at, character) in characters.iter().enumerate() {
+        if character.is_uppercase() && at > 0 {
+            let after_lower = !characters[at - 1].is_uppercase() && characters[at - 1] != '_';
+            let before_lower = characters.get(at + 1).is_some_and(|next| next.is_lowercase());
+            if after_lower || (characters[at - 1].is_uppercase() && before_lower) {
+                text.push('_');
+            }
+        }
+        text.extend(character.to_lowercase());
+    }
+    text
 }
 
 fn command_parts(
@@ -403,7 +444,7 @@ fn command_parts(
             #[doc = #test_documentation]
             #visibility fn test(self, #test_date_parameter #parameter) -> ::downbeat::ProgramSpec {
                 #test_date
-                Self::call(#date_argument #argument).into_spec()
+                ::downbeat::__private::program_spec(Self::call(#date_argument #argument))
             }
 
             fn __program(
@@ -413,7 +454,7 @@ fn command_parts(
                 #run_date
                 #decode
                 let program: ::downbeat::Program<#output_type> = Self::call(#date_argument #argument);
-                ::core::result::Result::Ok(program.into_spec())
+                ::core::result::Result::Ok(::downbeat::__private::program_spec(program))
             }
 
             fn __spec() -> ::downbeat::__private::JobSpec {
@@ -421,5 +462,29 @@ fn command_parts(
                 #dated
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_test_parameter_is_named_after_its_dependency_type() {
+        let types: Vec<Type> = vec![
+            syn::parse_quote!(Exchange),
+            syn::parse_quote!(crate::HttpClient),
+            syn::parse_quote!(Pool),
+            syn::parse_quote!(Pool),
+            syn::parse_quote!([u8]),
+            syn::parse_quote!(Input),
+            syn::parse_quote!(Type),
+        ];
+        let names: Vec<String> = test_parameter_names(&types).iter().map(ToString::to_string).collect();
+        assert_eq!(
+            names,
+            ["exchange", "http_client", "pool", "dependency_3", "dependency_4", "dependency_5", "dependency_6"],
+            "a repeated type, a type without a name, and a name taken or reserved fall back to the position"
+        );
     }
 }

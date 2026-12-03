@@ -92,8 +92,9 @@ pub(crate) fn triggers_and_conditions(registry: &Registry, job: &RegisteredJob) 
     }
     // What dates it runs for is not a trigger, so it comes after.
     if job.spec.dated {
+        let from = job.dates_from.map_or_default(|parent| format!(" (from {parent})"));
         let dates =
-            job.dates.as_ref().map_or_else(|| "every date".to_owned(), |rule| format!("dates by {}", rule.name));
+            job.dates.as_ref().map_or_else(|| "every date".to_owned(), |rule| format!("dates by {}{from}", rule.name));
         let latest = if job.spec.latest_date_only { ", the latest only" } else { "" };
         lines.push(format!("for {dates}{latest}"));
     }

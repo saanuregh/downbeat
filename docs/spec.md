@@ -21,8 +21,8 @@ Modules: `job/`, `definition.rs`, `registry.rs`, `check.rs`, `downbeat-macros`.
 
 1. A job's name is its function's name, or the `name` given in its attribute. Names must be unique
    across the definition.
-2. A job function must be `async`, non-generic, take `Run` first, then at most one input by value,
-   then any number of dependencies by shared reference, and return `JobResult<T>` with `T: JobData`.
+2. A job function must be `async`, non-generic, take `Run` first, then `date: ForDate` if it is
+   dated, then at most one input by value, then any number of dependencies by shared reference, and return `JobResult<T>` with `T: JobData`.
    A command function must not be `async`, must take at most its input, and must return
    `Program<T>`. The macros reject anything else at compile time.
 3. Every job compiled into the binary must be named in exactly one pipeline. Building the registry
@@ -56,8 +56,12 @@ Modules: `job/`, `definition.rs`, `registry.rs`, `check.rs`, `downbeat-macros`.
    run's date for `run.start`, unless the call names one; a retry's and a start again's original
    date; otherwise the date the start names, or the default date. The default date is the latest
    valid date on or before today in the definition's zone, looking back at most 31 days (today
-   when none is). A date is valid unless the job's `.dates` rule returns `Day::Off`; without one,
-   every date is. An undated job's runs carry no date. A run of a dated job found with no date
+   when none is). A date is valid unless the job's dates rule returns `Day::Off`; without one,
+   every date is. A job's dates rule is its `.dates` rule; a dated job linked with `.after` or
+   `.after_any` and without `.dates` must take the rule of its dated parents, through any chain of
+   such followers, and every rule below that names `.dates` reads that rule (decision 130).
+   Building the registry must fail when such a job's dated parents follow different rules; a
+   dated parent without a rule does not count. An undated job's runs carry no date. A run of a dated job found with no date
    (queued before its job became dated) must take the default date when a worker claims it.
 
 ## 2. Runs and statuses

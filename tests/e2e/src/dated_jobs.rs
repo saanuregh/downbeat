@@ -130,6 +130,26 @@ pub async fn yesterday_at_most(_run: Run, date: ForDate) -> JobResult<NaiveDate>
     Ok(*date)
 }
 
+/// The root of a chain whose followers name no `.dates`: only odd dates are its.
+#[job]
+pub async fn odd_root(_run: Run, date: ForDate) -> JobResult<()> {
+    let _ = date;
+    Ok(())
+}
+
+/// Follows `odd_root` with no `.dates`, so it has the root's odd dates.
+#[job]
+pub async fn odd_follower(_run: Run, date: ForDate) -> JobResult<()> {
+    let _ = date;
+    Ok(())
+}
+
+/// Follows `odd_follower`, with no `.dates` either: it too has the root's odd dates.
+#[job]
+pub async fn odd_last(_run: Run, date: ForDate) -> JobResult<NaiveDate> {
+    Ok(*date)
+}
+
 pub(crate) fn dated_rules_jobs(pipeline: &mut Pipeline) {
     pipeline
         .job(dated_clock)
@@ -138,6 +158,9 @@ pub(crate) fn dated_rules_jobs(pipeline: &mut Pipeline) {
         .schedule(every(10.minutes()).for_previous_date().in_environments(["firing"]).named("dated_previous"));
     pipeline.job(dated_parent);
     pipeline.job(dated_child).after(dated_parent).dates(odd_days);
+    pipeline.job(odd_root).dates(odd_days);
+    pipeline.job(odd_follower).after(odd_root);
+    pipeline.job(odd_last).after(odd_follower);
     pipeline.job(dated_if_changed).after(dated_parent).if_changed();
     pipeline.job(undated_parent);
     pipeline.job(dated_after_undated).after(undated_parent);

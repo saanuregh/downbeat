@@ -49,6 +49,11 @@ pub(crate) struct LinkSpec {
 }
 
 /// What `.after(…)` accepts for a child whose input is `In`.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` does not hand over what this job takes (`{In}`)",
+    label = "its output is not this job's input",
+    note = "adapt it with `.after(parent.map(|output| …))`, or list several parents as a tuple: `.after((first, second))`"
+)]
 pub trait Parents<In>: Sized {
     #[doc(hidden)]
     fn into_link(self) -> (Vec<&'static str>, Adapter, bool);
