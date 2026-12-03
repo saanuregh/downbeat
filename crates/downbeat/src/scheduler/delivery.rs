@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use sqlx::PgPool;
 
-use crate::definition::Callback;
+use crate::definition::OnEvent;
 use crate::events::{Event, EventDelivery};
 use crate::registry::Registry;
 use crate::store::deliveries::{self, ClaimedRun, EventRow, Events, FinishedRuns, Source};
@@ -18,7 +18,7 @@ const BATCH: i64 = 20;
 const CALL_LIMIT: Duration = Duration::from_secs(10);
 
 /// Calls `on_event`, catching a panic and giving up after `CALL_LIMIT`.
-async fn call_bounded(on_event: &Callback<EventDelivery>, delivery: EventDelivery) -> Result<(), String> {
+async fn call_bounded(on_event: &OnEvent, delivery: EventDelivery) -> Result<(), String> {
     tokio::time::timeout(CALL_LIMIT, crate::guard::guarded_async("on_event", on_event(delivery)))
         .await
         .unwrap_or_else(|_| Err(format!("on_event took longer than {} s", CALL_LIMIT.as_secs())))
@@ -32,7 +32,7 @@ pub(crate) async fn deliver(pool: &PgPool, registry: &Registry) -> sqlx::Result<
 /// How a waiting row is delivered to `on_event`.
 trait Deliver: Source {
     /// Calls the callback for a row, or gives it up; true when the row needs no further delivery.
-    async fn call(on_event: &Callback<EventDelivery>, registry: &Registry, row: Self::Row) -> bool;
+    async fn call(on_event: &OnEvent, registry: &Registry, row: Self::Row) -> bool;
 }
 
 async fn deliver_from<S: Deliver>(pool: &PgPool, registry: &Registry) -> sqlx::Result<()> {
@@ -50,11 +50,7 @@ async fn deliver_from<S: Deliver>(pool: &PgPool, registry: &Registry) -> sqlx::R
 }
 
 impl Deliver for FinishedRuns {
-    async fn call(
-        on_event: &Callback<EventDelivery>,
-        registry: &Registry,
-        ClaimedRun { row, stale }: ClaimedRun,
-    ) -> bool {
+    async fn call(on_event: &OnEvent, registry: &Registry, ClaimedRun { row, stale }: ClaimedRun) -> bool {
         let run_id = row.run_id;
         if stale {
             tracing::error!(%run_id, "on_event failed for a day; this run's notification is dropped");
@@ -76,7 +72,7 @@ impl Deliver for FinishedRuns {
 }
 
 impl Deliver for Events {
-    async fn call(on_event: &Callback<EventDelivery>, _registry: &Registry, row: EventRow) -> bool {
+    async fn call(on_event: &OnEvent, _registry: &Registry, row: EventRow) -> bool {
         match serde_json::from_value::<Event>(row.detail) {
             Err(error) => {
                 tracing::warn!(audit_id = row.audit_id, %error, "an event this build does not know is skipped");

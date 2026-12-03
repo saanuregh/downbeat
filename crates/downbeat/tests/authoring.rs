@@ -218,7 +218,8 @@ fn a_finished_run_can_be_made_up_for_a_callback_test() {
 
 #[test]
 fn policies_come_from_the_attribute() {
-    let policy = bhav_candles.policy();
+    // The attribute writes the policy into a hidden function on the job's handle.
+    let policy = bhav_candles::__policy();
     assert_eq!(policy.queue, "heavy");
     assert_eq!(policy.timeout, 3.hours());
     assert_eq!(policy.max_memory, Some(8.gib()));

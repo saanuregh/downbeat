@@ -154,9 +154,7 @@ async fn start_asked(
         found.spec.input_ops.keyed(name, input, strict).map_err(|error| {
             ApiFailure::unprocessable(format!("the input does not match {name}'s input type: {error}"))
         })?;
-    if request.dry_run && !found.spec.policy.supports_dry_run {
-        return Err(ApiFailure::unprocessable(format!("{name} does not support dry runs")));
-    }
+    starting::refuse_dry_run(found, request.dry_run).map_err(|error| ApiFailure::unprocessable(error.to_string()))?;
     let options = StartOptions::from_request(request);
     if query.preview {
         let date =

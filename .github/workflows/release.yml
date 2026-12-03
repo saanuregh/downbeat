@@ -30,9 +30,10 @@ jobs:
       # Reads the version and components from rust-toolchain.toml.
       - uses: actions-rust-lang/setup-rust-toolchain@v2
 
+      # Reads the version from .bun-version, which mise also reads.
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: 1.4.5
+          bun-version-file: .bun-version
 
       - name: Generate the screens' types
         run: mise-tasks/types

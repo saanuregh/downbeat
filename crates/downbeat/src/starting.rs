@@ -119,13 +119,16 @@ pub(crate) fn turn_key(
     }
 }
 
+/// Refuses a dry run of a job not marked `supports_dry_run` with [`Error::NoDryRun`].
+pub(crate) fn refuse_dry_run(job: &RegisteredJob, dry_run: bool) -> Result<(), Error> {
+    if dry_run && !job.spec.policy.supports_dry_run { Err(Error::NoDryRun(job.spec.name.to_owned())) } else { Ok(()) }
+}
+
 /// Starts a run, or refuses with [`Error::UnknownJob`], [`Error::NoDryRun`], [`Error::Dates`] or
 /// [`Error::Database`].
 pub(crate) async fn start(pool: &PgPool, registry: &Registry, request: CheckedStart) -> Result<Started, Error> {
     let job = registry.job(&request.job).ok_or_else(|| Error::UnknownJob(request.job.clone()))?;
-    if request.options.dry_run && !job.spec.policy.supports_dry_run {
-        return Err(Error::NoDryRun(request.job));
-    }
+    refuse_dry_run(job, request.options.dry_run)?;
     let date = registry
         .start_date(job, request.for_date, Utc::now())
         .await

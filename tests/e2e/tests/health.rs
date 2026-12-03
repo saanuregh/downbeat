@@ -19,7 +19,6 @@ async fn health_and_version_answer_without_a_token() {
     assert_eq!(health.status(), 200);
     let health: Value = health.json().await.unwrap();
     assert_eq!(health["ok"], true);
-    assert_eq!(health["api"], downbeat_api::API_VERSION);
 
     let version = reqwest::get(format!("http://{listen}/version")).await.unwrap();
     assert_eq!(version.status(), 200);
@@ -43,7 +42,6 @@ async fn ready_only_while_the_database_answers() {
     }
     let answer: Value = reqwest::get(&ready).await.unwrap().json().await.unwrap();
     assert_eq!(answer["ok"], true);
-    assert_eq!(answer["api"], downbeat_api::API_VERSION);
 
     let name: String = sqlx::query_scalar("SELECT current_database()").fetch_one(&database.pool).await.unwrap();
     let admin = PgPool::connect(&std::env::var("DOWNBEAT_TEST_DATABASE_URL").unwrap()).await.unwrap();

@@ -35,12 +35,15 @@ mise-tasks/types
 Then, in this directory:
 
 ```sh
-bun run check   # types (strict)
+bun run check   # types (strict), with Bun's own checker
 bun run lint    # oxlint
 bun run test    # unit tests of the pure helpers
 bun run fmt     # format; `bun fmt --check` fails on unformatted files
 bun run build   # release bundle in dist/, entry page dist/index.html
 ```
+
+The `typescript` package is not installed: no check runs `tsc`, so an editor uses its own
+TypeScript.
 
 ## Layout
 

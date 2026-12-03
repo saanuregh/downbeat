@@ -279,20 +279,21 @@ async fn a_child_inherits_a_dry_run_but_not_ignore_conditions_or_without_childre
     let (_app, _client, listen) = with_api_at(&database).await;
     let local = Signer::local(&format!("http://{listen}"));
 
-    let start = json!({ "input": { "text": "rehearsal" }, "dry_run": true, "ignore_conditions": true });
+    let start = json!({ "input": { "text": "skip the child" }, "dry_run": true, "ignore_conditions": true });
     let parent: StartResponse = local.post("/v1/jobs/rehearses/runs", &start).await;
     let parent = finished(&database.pool, parent.run_id, SOON).await;
     assert_eq!(parent.status, "succeeded", "{}", parent.reason);
     let child = finished_job(&database.pool, "after_rehearses", SOON).await;
     assert_eq!(child.chain_id, parent.chain_id);
-    let flags: (bool, bool, bool) = sqlx::query_as(
-        "SELECT dry_run, ignore_conditions, without_children FROM downbeat.run_history WHERE run_id = $1",
-    )
-    .bind(child.run_id)
-    .fetch_one(&database.pool)
-    .await
-    .unwrap();
-    assert_eq!(flags, (true, false, false), "(dry_run, ignore_conditions, without_children) of the child");
+    // The child's false `only_if` was checked, so it did not inherit `ignore_conditions`.
+    assert_eq!(child.skipped_because.as_deref(), Some("condition_false"), "{}", child.reason);
+    let flags: (bool, bool) =
+        sqlx::query_as("SELECT dry_run, without_children FROM downbeat.run_history WHERE run_id = $1")
+            .bind(child.run_id)
+            .fetch_one(&database.pool)
+            .await
+            .unwrap();
+    assert_eq!(flags, (true, false), "(dry_run, without_children) of the child");
 
     // A parent with without_children starts no child at all, so the flag never reaches one.
     let alone = json!({ "input": { "text": "alone" }, "without_children": true });

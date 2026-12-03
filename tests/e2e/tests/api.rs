@@ -38,7 +38,6 @@ async fn requests_without_a_valid_token_are_refused() {
 
     let health = reqwest::get(format!("{base}/healthz")).await.unwrap();
     assert_eq!(health.status(), 200);
-    assert_eq!(health.headers()["downbeat-api-version"], "1");
 }
 
 #[tokio::test]

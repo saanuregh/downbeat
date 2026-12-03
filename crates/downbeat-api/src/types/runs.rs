@@ -50,11 +50,9 @@ pub struct RunView {
     /// Set when a person, not the job, recorded the outcome.
     pub marked_by: Option<String>,
     /// When they did.
-    #[serde(default)]
     pub marked_at: Option<DateTime<Utc>>,
     pub note: Option<String>,
     /// The date a dated job's run is for; null for an undated job.
-    #[serde(default)]
     pub for_date: Option<NaiveDate>,
     /// Only in the detail view.
     /// Absent otherwise.
@@ -121,10 +119,8 @@ pub struct StartResponse {
     pub run_id: Uuid,
     pub status: RunStatus,
     /// The same work was already queued; this is its run.
-    #[serde(default)]
     pub joined: bool,
     /// The idempotency key was used before; this is the run it produced.
-    #[serde(default)]
     pub repeated: bool,
 }
 

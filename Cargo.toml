@@ -44,7 +44,6 @@ thiserror = "2"
 toml = "1"
 tokio = { version = "1", features = ["full"] }
 tokio-util = "0.7"
-tower = "0.5"
 tower-http = { version = "0.7", features = ["trace", "limit", "compression-full", "set-header"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }

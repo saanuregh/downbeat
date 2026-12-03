@@ -5,9 +5,7 @@ import {
   formatClock,
   formatDateTime,
   formatDuration,
-  formatRelative,
   formatUtc,
-  minuteOfDay,
   secondsBetween,
   utcToWallTime,
   wallTimeToUtc,
@@ -66,11 +64,10 @@ describe("times in a zone", () => {
     expect(formatUtc(at)).toBe("2026-11-20 08:35:00 UTC");
   });
 
-  test("knows the date and minute in the zone", () => {
+  test("knows the date in the zone", () => {
     expect(dateInZone(new Date("2026-11-20T20:00:00Z"), "Asia/Tokyo")).toBe(
       "2026-11-21",
     );
-    expect(minuteOfDay(at, "Asia/Kolkata")).toBe(14 * 60 + 5);
   });
 
   test("adds days across month ends", () => {
@@ -101,14 +98,5 @@ describe("utcToWallTime", () => {
       "2026-07-01T09:00",
     );
     expect(utcToWallTime("not a time", "UTC")).toBe("");
-  });
-});
-
-describe("formatRelative", () => {
-  const now = Date.parse("2026-11-20T08:00:00Z");
-  test("says how far away", () => {
-    expect(formatRelative("2026-11-20T08:05:00Z", now)).toBe("in 5 min");
-    expect(formatRelative("2026-11-20T07:48:00Z", now)).toBe("12 min ago");
-    expect(formatRelative("2026-11-20T08:00:10Z", now)).toBe("just now");
   });
 });

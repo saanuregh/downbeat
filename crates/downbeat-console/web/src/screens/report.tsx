@@ -10,6 +10,7 @@ import {
   Time,
 } from "../components/ui";
 import { shortId } from "../format";
+import { formatDay } from "../dates";
 import { addDays, formatDuration, wallTimeToUtc } from "../time";
 import { reloadAll, useLoad } from "../load";
 import { ranInDays } from "../screen-filters";
@@ -136,7 +137,7 @@ function ReportBody({ report }: { report: Report }) {
                   {newestFirst(report.days).map((date, index) => (
                     <th key={date} scope="col" className="report-day">
                       {(["Today", "Yesterday"] as const)[index] ??
-                        shortDayLabel(date)}
+                        formatDay(date, { month: false })}
                     </th>
                   ))}
                 </tr>
@@ -320,14 +321,4 @@ function describe(day: DayReport): string {
 function percent(rate: number): string {
   if (rate > 0 && rate < 0.01) return "<1%";
   return `${Math.round(rate * 100)}%`;
-}
-
-/** "Thu 19" for "2026-11-19". */
-function shortDayLabel(date: string): string {
-  const instant = new Date(`${date}T00:00:00Z`);
-  const weekday = instant.toLocaleDateString("en", {
-    weekday: "short",
-    timeZone: "UTC",
-  });
-  return `${weekday} ${instant.getUTCDate()}`;
 }

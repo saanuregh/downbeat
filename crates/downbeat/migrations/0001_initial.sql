@@ -100,7 +100,6 @@ CREATE TABLE downbeat.run_history (
     for_date         date,
     turn_key         text,
     dry_run          boolean NOT NULL DEFAULT false,
-    ignore_conditions boolean NOT NULL DEFAULT false,
     without_children boolean NOT NULL DEFAULT false,
     calls            integer NOT NULL DEFAULT 0,
     failures         smallint NOT NULL DEFAULT 0,
@@ -169,7 +168,6 @@ CREATE TABLE downbeat.schedule_override (
     change       text NOT NULL CHECK (change = 'off'),
     note         text NOT NULL,
     created_by   text NOT NULL,
-    created_at   timestamptz NOT NULL DEFAULT now(),
     UNIQUE (schedule, date)
 );
 
@@ -189,7 +187,6 @@ CREATE TABLE downbeat.worker (
     queues       jsonb NOT NULL DEFAULT '{}',
     jobs         text[] NOT NULL DEFAULT '{}',
     build        text NOT NULL,
-    started_at   timestamptz NOT NULL DEFAULT now(),
     last_seen_at timestamptz NOT NULL DEFAULT now()
 );
 
@@ -239,6 +236,8 @@ CREATE TABLE downbeat.audit (
     deliver_after timestamptz
 );
 
+-- Pruning's hourly delete of entries older than a year; without it each pass reads the whole
+-- table. The audit list orders by audit_id and does not use it.
 CREATE INDEX audit_at ON downbeat.audit (at DESC);
 CREATE INDEX audit_delivery ON downbeat.audit (deliver_after) WHERE deliver_after IS NOT NULL;
 -- The few events that open or close a lapse: the watch's overdue and recovered checks (schedule is

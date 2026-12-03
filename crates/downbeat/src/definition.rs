@@ -11,7 +11,7 @@ use crate::dependencies::Dependencies;
 use crate::events::EventDelivery;
 use crate::pipeline::Pipeline;
 
-pub(crate) type Callback<T> = Arc<dyn Fn(T) -> BoxFuture<'static, Result<(), String>> + Send + Sync>;
+pub(crate) type OnEvent = Arc<dyn Fn(EventDelivery) -> BoxFuture<'static, Result<(), String>> + Send + Sync>;
 pub(crate) type PipelineFn = fn(&mut Pipeline);
 pub(crate) type Redact = Arc<dyn Fn(&str) -> String + Send + Sync>;
 
@@ -25,7 +25,7 @@ pub struct Definition {
     pub(crate) environments: Vec<String>,
     pub(crate) dependencies: Dependencies,
     pub(crate) pipelines: Vec<(String, PipelineFn)>,
-    pub(crate) on_event: Option<Callback<EventDelivery>>,
+    pub(crate) on_event: Option<OnEvent>,
     pub(crate) log_link: Option<String>,
     pub(crate) redact: Option<Redact>,
     pub(crate) settings: Settings,
@@ -105,7 +105,10 @@ impl Definition {
         Fut: Future + Send + 'static,
         Fut::Output: CallbackResult,
     {
-        self.on_event = Some(callback_of(callback));
+        self.on_event = Some(Arc::new(move |delivery| {
+            let called = callback(delivery);
+            Box::pin(async move { called.await.into_result() })
+        }));
     }
 
     /// A link to the product's log system for each run, with `{run_id}` replaced.
@@ -145,19 +148,6 @@ impl<E: Display> CallbackResult for Result<(), E> {
     fn into_result(self) -> Result<(), String> {
         self.map_err(|error| error.to_string())
     }
-}
-
-fn callback_of<T, F, Fut>(callback: F) -> Callback<T>
-where
-    T: Send + 'static,
-    F: Fn(T) -> Fut + Send + Sync + 'static,
-    Fut: Future + Send + 'static,
-    Fut::Output: CallbackResult,
-{
-    Arc::new(move |value| {
-        let called = callback(value);
-        Box::pin(async move { called.await.into_result() })
-    })
 }
 
 /// Whether processes bring the `downbeat` schema up to date when they connect.

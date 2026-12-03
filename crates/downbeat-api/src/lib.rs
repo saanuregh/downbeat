@@ -158,8 +158,5 @@ macro_rules! start_setters {
 /// The version of the control API this crate speaks. A console supports this one and the one before.
 pub const API_VERSION: u32 = 1;
 
-/// The header in which a scheduler reports the API version it speaks.
-pub const VERSION_HEADER: &str = "downbeat-api-version";
-
 /// The header an idempotent start request carries its key in.
 pub const IDEMPOTENCY_HEADER: &str = "idempotency-key";

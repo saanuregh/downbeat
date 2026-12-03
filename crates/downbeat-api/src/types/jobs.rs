@@ -49,17 +49,13 @@ pub struct JobView {
     pub paused: Option<PauseView>,
     pub overdue: bool,
     /// Whether each run is for a date (the function takes a `ForDate`).
-    #[serde(default)]
     pub dated: bool,
     /// Whether only the latest date runs (`latest_date_only`).
-    #[serde(default)]
     pub latest_date_only: bool,
     /// The name of the job's `.dates` rule; null when every date is one of its dates (no rule).
-    #[serde(default)]
     pub dates: Option<String>,
     /// Only in the single-job view, and only for a dated job: its 30 dates ending at its default
     /// date, oldest first. Empty otherwise.
-    #[serde(default)]
     pub recent_dates: Vec<DateStatus>,
 }
 
@@ -82,7 +78,6 @@ pub struct PipelineView {
     pub name: String,
     pub jobs: Vec<PipelineNode>,
     /// The newest chains, newest first: 20 for one pipeline, 5 each in the list.
-    #[serde(default)]
     pub recent_chains: Vec<ChainSummary>,
 }
 

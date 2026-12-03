@@ -26,7 +26,6 @@ pub struct ScheduleView {
     #[cfg_attr(feature = "typescript", ts(type = "Json | null"))]
     pub input_now: Option<Value>,
     /// Set while the schedule cannot fire: its run could not be created since it last fired.
-    #[serde(default)]
     pub failing: Option<ScheduleFailing>,
 }
 

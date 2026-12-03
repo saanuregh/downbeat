@@ -269,7 +269,8 @@ async fn expire(sweep: &mut Sweep<'_>) -> sqlx::Result<()> {
         let rows = sweeps::expired(sweep.pool, BATCH, from).await?;
         after = next_batch(&rows, |row| row.run_id);
         for row in rows {
-            let expires_at = row.expires_at.unwrap_or(row.due_at);
+            // The query selects only rows whose expiry has passed.
+            let Some(expires_at) = row.expires_at else { continue };
             let reason = reasons::expired(row.due_at, expires_at, sweep.registry.zone, row.queued_because);
             let ending = Ending::new(RunStatus::Expired, reason);
             sweep.end(row.run_id, row.chain_id, row.fence, ending).await;

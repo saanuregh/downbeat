@@ -685,8 +685,6 @@ Modules: `api/` (one file per resource), `api/auth.rs`, `downbeat-api/src/token.
 20. Errors must be JSON `{ "error": "<code>", "message": "<sentence>" }`, including an unknown
     path, a wrong method and a body that does not parse. A day rule or `.dates` rule that fails
     while a request is answered is the product's failure, not the request's: 500 `rule_failed`.
-    Every response must carry
-    the `downbeat-api-version` header.
 21. The report must count each job's runs by the calendar day, in the definition's zone, on which
     they finished, from the runs the history still holds, leaving out dry runs.
     A pruned run (section 13) is no longer counted. Its days must run from `days − 1` days ago to today by the
@@ -759,7 +757,7 @@ Modules: `scheduler/watch.rs`, `store/history.rs`, `api/health.rs`, `api/schedul
 5. An overdue job must raise `JobOverdue`, with its latest success if any, once per lapse, however
    many schedulers watch: not again until it succeeds, and not while the job is paused as a run
    would be (rule 2.5: by its job, its queue or everything).
-6. `GET /healthz` must answer `Health` with the API version and needs no token. `GET /readyz` must
+6. `GET /healthz` must answer `Health` and needs no token. `GET /readyz` must
    answer the same only when the database answers, and 503 (`database`) otherwise. `GET /version`
    must answer the API version and the engine's version.
 7. `<binary> health` must exit with success when a worker process on this host has refreshed its

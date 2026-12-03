@@ -76,8 +76,8 @@ async fn a_worker_last_seen_over_an_hour_ago_does_not_keep_a_job_registered() {
     let pool = &database.pool;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
     sqlx::query(
-        "INSERT INTO downbeat.worker (worker_id, jobs, build, started_at, last_seen_at)
-         VALUES ('long-gone', '{echo}', 'old', now() - interval '3 hours', now() - interval '61 minutes')",
+        "INSERT INTO downbeat.worker (worker_id, jobs, build, last_seen_at)
+         VALUES ('long-gone', '{echo}', 'old', now() - interval '61 minutes')",
     )
     .execute(pool)
     .await

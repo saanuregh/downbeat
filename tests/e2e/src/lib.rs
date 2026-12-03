@@ -502,7 +502,11 @@ fn basics(pipeline: &mut Pipeline) {
     pipeline.job(leaves_a_thread);
     pipeline.job(says_if_dry);
     pipeline.job(rehearses);
-    pipeline.job(after_rehearses).after(rehearses);
+    // False only for the start that checks a child does not inherit `ignore_conditions`.
+    pipeline
+        .job(after_rehearses)
+        .after(rehearses)
+        .only_if("not told to skip", |input: &Text| input.text != "skip the child");
 }
 
 fn failures(pipeline: &mut Pipeline) {

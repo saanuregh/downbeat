@@ -66,10 +66,8 @@ pub struct BackfillView {
     pub backfill_id: i64,
     pub job: String,
     /// The schedule each date's input comes from, when the request named one.
-    #[serde(default)]
     pub schedule: Option<String>,
     /// The job's input for every date, when the request gave one.
-    #[serde(default)]
     #[cfg_attr(feature = "typescript", ts(type = "Json | null"))]
     pub input: Option<Value>,
     pub from: NaiveDate,

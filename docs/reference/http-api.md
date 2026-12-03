@@ -13,7 +13,7 @@ requests is in [the API chapter](../guide/07-api-and-client.md#signed-requests-f
 - Bodies are JSON. Send `Content-Type: application/json` with a body; the body is limited to
   256 KiB.
 - Times are RFC 3339 in UTC. Dates are `YYYY-MM-DD`. Ids of runs and chains are UUIDs.
-- Every response carries `downbeat-api-version: 1` (the version this scheduler speaks).
+- `GET /version` answers the API version this scheduler speaks; no response carries it otherwise.
 - **Scopes**: R = `read`, O = `operate`, A = `administer`. Scope is the only check: every token
   covers every job.
 - **Preview**: every endpoint marked with ✓ accepts `?preview=true`. It runs the same scope and
@@ -100,7 +100,7 @@ parameter a list does not take.
 - **Schedules that cannot fire.** `ScheduleView.failing` is `{ since, error }` while the
   schedule's run could not be created since it last fired: `since` is the first failure since
   then, `error` the latest `ScheduleFailed` error. It is null once a fire succeeds (or a
-  registration restarts the schedule), and absent from an older scheduler, which reads as null
+  registration restarts the schedule)
   ([decision 108](../decisions.md#108-events-say-when-they-need-attention-and-failing-schedules-show)).
 - **Jobs.** `dated` says each run is for a date, `latest_date_only` that only the latest date
   runs, and `dates` names the job's `.dates` rule (null without one). The single-job view adds

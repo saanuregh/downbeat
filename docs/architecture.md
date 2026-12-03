@@ -185,7 +185,7 @@ Indexes and what uses them:
 | `run_history_dated` on `(job_name, for_date, finished_at DESC) WHERE for_date IS NOT NULL` | A dated job's last 30 dates; `if_changed` and `done_on_same_date` for a date; the Runs filter by date ([decision 107](decisions.md#107-dated-jobs)) |
 | `run_history_delivery` on `(deliver_after) WHERE deliver_after IS NOT NULL` | Finished-run delivery |
 | `joined_request` primary key `(schedule, due_at)` | The calendar |
-| `audit_at` on `audit (at DESC)` | The audit list |
+| `audit_at` on `audit (at DESC)` | Pruning's delete of entries older than a year |
 | `audit_delivery` on `audit (deliver_after) WHERE deliver_after IS NOT NULL` | `on_event` delivery |
 | `audit_lapses` on `audit (job_name, schedule, at)` for the `job_overdue`, `job_recovered` and `schedule_failed` events | The watch's overdue and recovered checks; the schedules list's failing schedules ([decision 108](decisions.md#108-events-say-when-they-need-attention-and-failing-schedules-show)) |
 

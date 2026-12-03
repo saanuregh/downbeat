@@ -11,8 +11,9 @@ You need:
 - Linux. The worker uses process groups, the parent-death signal and `/proc`, and the tests run
   real worker processes.
 - [mise](https://mise.jdx.dev), which installs the tools pinned in [`mise.toml`](mise.toml)
-  and locked in [`mise.lock`](mise.lock): Bun for the console's screens, and actionlint and
-  shellcheck. The Rust toolchain is pinned in [`rust-toolchain.toml`](rust-toolchain.toml) and
+  and [`.bun-version`](.bun-version) and locked in [`mise.lock`](mise.lock): Bun for the
+  console's screens, and actionlint and shellcheck. CI reads Bun's version from `.bun-version`
+  too. The Rust toolchain is pinned in [`rust-toolchain.toml`](rust-toolchain.toml) and
   installed by rustup.
 - [Podman](https://podman.io), which runs the tests' throwaway Postgres in a container. The tests
   need no running database and no credentials.

@@ -10,12 +10,12 @@ use crate::api::State;
 use crate::api::error::ApiFailure;
 
 pub(crate) async fn healthz() -> Json<Health> {
-    Json(with_defaults!(Health { ok: true, api: API_VERSION }))
+    Json(with_defaults!(Health { ok: true }))
 }
 
 pub(crate) async fn readyz(Extract(state): Extract<State>) -> Result<Json<Health>, ApiFailure> {
     crate::store::ping(&state.pool).await?;
-    Ok(Json(with_defaults!(Health { ok: true, api: API_VERSION })))
+    Ok(Json(with_defaults!(Health { ok: true })))
 }
 
 pub(crate) async fn version() -> Json<Version> {

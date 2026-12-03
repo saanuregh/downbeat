@@ -6,9 +6,8 @@ use std::sync::Arc;
 
 use chrono_tz::Tz;
 
-use crate::definition::{Callback, Definition, Migrations, Redact, Settings};
+use crate::definition::{Definition, Migrations, OnEvent, Redact, Settings};
 use crate::dependencies::Dependencies;
-use crate::events::EventDelivery;
 use crate::job::{JobSpec, Policy};
 use crate::pipeline::{Condition, Entry, LinkSpec, NeedSpec, NeedTest, Pipeline};
 use crate::schedule::times::parse_time;
@@ -44,7 +43,7 @@ pub(crate) struct Registry {
     /// Each pipeline's jobs, in the order its function names them.
     pub(crate) pipelines: BTreeMap<String, Vec<&'static str>>,
     pub(crate) dependencies: Arc<Dependencies>,
-    pub(crate) on_event: Option<Callback<EventDelivery>>,
+    pub(crate) on_event: Option<OnEvent>,
     pub(crate) log_link: Option<String>,
     pub(crate) redact: Option<Redact>,
     pub(crate) settings: Settings,

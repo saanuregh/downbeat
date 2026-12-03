@@ -1664,3 +1664,32 @@ start form mapped Rust type names to editors a second time beside `schema_of`.
   newer words readable but no longer checks that a table covers every word; and removing
   `PipelineNode.link`, which no screen reads yet, since typing it keeps the answer as it was.
 
+
+## 129. Code, columns and dependencies nothing used are removed
+
+The complete audit found code, stored columns and dependencies that nothing read, and a few
+rules written twice. 0.1 is unreleased, so each goes rather than being kept for a reader that
+does not exist.
+
+- **Answers carry no `#[serde(default)]`.** Thirteen answer fields had it so a client could read
+  an older scheduler that lacked them; there is no older scheduler, and other answer fields had
+  none. An answer field is now always sent. Request types keep their defaults, because a client
+  leaves out what it does not set. A field skipped when empty keeps the `default` that reads it
+  back.
+- **The API version is published once, by `GET /version`.** The `downbeat-api-version` header on
+  every response and `Health.api` were read only by tests; the Rust client and the console read
+  `/version`. `Health` keeps `ok`.
+- **Columns:** `worker.started_at`, `run_history.ignore_conditions` and
+  `schedule_override.created_at` were written and never read (the override's time is its audit
+  entry's `at`). `audit_at` stays: pruning's yearly delete needs it, not the audit list, which
+  orders by `audit_id`.
+- **Code:** `Job::policy()` (one test called it), the generic parameter of the event callback's
+  type (one use), the console's `minuteOfDay` and `formatRelative` (no screen), a second
+  status-to-colour table for dates, the report's own day formatter, a branch of `cancel_run` that
+  cannot run, and the reaper's fallback for an expiry that cannot be null. The dry-run refusal is
+  one function the API, `run-once` and `start` share, so the API's message is now the engine's.
+- **Dependencies:** `tower` (engine), `thiserror` (console), `serde_json` (market example),
+  `serde_json` and `uuid` (guide samples), the engine's duplicate dev-dependency on `serde`, and
+  the console's `typescript` package (`bun check` does not use it).
+- **Bun's version is written once**, in `.bun-version`, which mise and CI's `setup-bun` both read,
+  as `rust-toolchain.toml` does for Rust.

@@ -227,7 +227,6 @@ pub(crate) fn router(state: State) -> Router {
         .route("/version", get(health::version))
         .fallback(|| async { error::ApiFailure::not_found("there is no such endpoint; see the HTTP API reference") })
         .layer(axum::middleware::from_fn(error::as_json))
-        .layer(axum::middleware::from_fn(auth::version_header))
         .with_state(state)
 }
 

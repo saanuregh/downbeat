@@ -70,7 +70,6 @@ pub struct Preview {
     /// One sentence per effect.
     pub effects: Vec<String>,
     /// Conditions that are false right now, for a start that ignores conditions.
-    #[serde(default)]
     pub false_conditions: Vec<String>,
 }
 
@@ -100,5 +99,4 @@ pub struct Done {
 #[non_exhaustive]
 pub struct Health {
     pub ok: bool,
-    pub api: u32,
 }

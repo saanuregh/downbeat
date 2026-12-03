@@ -8,11 +8,11 @@ use std::time::{Duration, Instant};
 
 use axum::body::{Body, Bytes};
 use axum::extract::{Request, State as Extract};
-use axum::http::{HeaderValue, Method, StatusCode};
+use axum::http::{Method, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use downbeat_api::types::ErrorCode;
-use downbeat_api::{API_VERSION, RequestBinding, Scope, VERSION_HEADER, verify as verify_token};
+use downbeat_api::{RequestBinding, Scope, verify as verify_token};
 
 use super::State;
 use super::error::ApiFailure;
@@ -49,13 +49,6 @@ impl Caller {
     pub(crate) fn audit_name(&self) -> String {
         if self.actor == self.name { self.actor.clone() } else { format!("{} (via {})", self.actor, self.name) }
     }
-}
-
-/// Every response says which API version the scheduler speaks.
-pub(crate) async fn version_header(request: Request, next: Next) -> Response {
-    let mut response = next.run(request).await;
-    response.headers_mut().insert(VERSION_HEADER, HeaderValue::from(API_VERSION));
-    response
 }
 
 pub(crate) async fn verify(Extract(state): Extract<State>, request: Request, next: Next) -> Response {

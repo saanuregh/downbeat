@@ -116,31 +116,11 @@ export function dateInZone(now: Date, zone: string): string {
   return `${p.year}-${p.month}-${p.day}`;
 }
 
-/** Minutes since midnight of the instant's own date in the zone (0 to 1439). */
-export function minuteOfDay(iso: string, zone: string): number {
-  const p = zonedParts(new Date(iso), zone);
-  return Number(p.hour) * 60 + Number(p.minute);
-}
-
 /** The date `days` after a "YYYY-MM-DD" date. */
 export function addDays(date: string, days: number): string {
   const instant = new Date(`${date}T00:00:00Z`);
   instant.setUTCDate(instant.getUTCDate() + days);
   return instant.toISOString().slice(0, 10);
-}
-
-/** "in 5 min", "12 min ago", "just now". */
-export function formatRelative(
-  iso: string | null | undefined,
-  now: number = Date.now(),
-): string {
-  if (!iso) return "–";
-  const at = Date.parse(iso);
-  if (Number.isNaN(at)) return iso;
-  const seconds = (at - now) / 1000;
-  if (Math.abs(seconds) < 30) return "just now";
-  const span = formatDuration(Math.abs(seconds));
-  return seconds > 0 ? `in ${span}` : `${span} ago`;
 }
 
 /** Every time zone the browser knows, with UTC first; a short fallback on old engines. */

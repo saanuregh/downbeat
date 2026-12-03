@@ -99,7 +99,7 @@ pub(crate) async fn save(
     sqlx::query_scalar(
         "INSERT INTO downbeat.schedule_override (schedule, date, change, note, created_by) VALUES ($1, $2, $3, $4, $5)
              ON CONFLICT (schedule, date) DO UPDATE SET change = EXCLUDED.change, note = EXCLUDED.note,
-                    created_by = EXCLUDED.created_by, created_at = now()
+                    created_by = EXCLUDED.created_by
              RETURNING override_id",
     )
     .bind(schedule)

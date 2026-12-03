@@ -1,6 +1,5 @@
 //! The control API's endpoint rules: which scope each action needs, what a token limited to
-//! jobs may pause, what a pause must say, the pauses resource and the pauses the lists show, and the
-//! version header on every answer.
+//! jobs may pause, what a pause must say, the pauses resource and the pauses the lists show.
 
 use crate::support;
 
@@ -10,7 +9,6 @@ use downbeat_client::types::{
 };
 use serde_json::{Value, json};
 use support::{Database, SOON, Signer, finished, with_api_at, with_callers};
-use uuid::Uuid;
 
 async fn status_of(signer: &Signer, method: &str, path: &str, body: &Value) -> u16 {
     let body = if body.is_null() { Vec::new() } else { serde_json::to_vec(body).unwrap() };
@@ -188,43 +186,6 @@ async fn pauses_are_one_resource() {
     let after_resuming: Page<Value> = admin.get("/v1/pauses").await;
     assert!(after_resuming.items.is_empty(), "every pause was lifted: {after_resuming:?}");
     assert_eq!(status_of(&admin, "PUT", "/v1/pauses/everything/echo", &pause).await, 400, "an unknown kind");
-}
-
-fn version_of(response: &reqwest::Response) -> Option<String> {
-    response.headers().get("downbeat-api-version").map(|value| value.to_str().unwrap().to_owned())
-}
-
-#[tokio::test]
-async fn every_answer_under_v1_and_every_error_carries_the_api_version() {
-    let database = Database::fresh().await;
-    let (_app, _client, listen) = with_api_at(&database).await;
-    let base = format!("http://{listen}");
-    let local = Signer::local(&base);
-    let expected = downbeat_api::API_VERSION.to_string();
-
-    let mut answers = vec![
-        ("read", local.send("GET", "/v1/jobs", b"").await),
-        ("start", local.send("POST", "/v1/jobs/echo/runs", br#"{"input":{"text":"x"}}"#).await),
-        ("unknown /v1 path", local.send("GET", "/v1/nothing-here", b"").await),
-        ("unknown run", local.send("GET", &format!("/v1/runs/{}", Uuid::new_v4()), b"").await),
-        ("wrong method", local.send("DELETE", "/v1/jobs", b"").await),
-        ("bad input", local.send("POST", "/v1/jobs/echo/runs", br#"{"input":{"typo":1}}"#).await),
-        ("body that does not parse", local.send("POST", "/v1/jobs/echo/runs", b"{not json").await),
-        ("scope", Signer { scope: Scope::Read, ..Signer::local(&base) }.send("DELETE", "/v1/pauses/all", b"").await),
-        ("conflict", local.send("DELETE", "/v1/pauses/all", b"").await),
-    ];
-    let http = reqwest::Client::new();
-    answers.push(("no token", http.get(format!("{base}/v1/jobs")).send().await.unwrap()));
-    answers.push(("unknown path outside /v1", http.get(format!("{base}/nothing-here")).send().await.unwrap()));
-    let impostor = Signer { key: PrivateKey::generate(), ..Signer::local(&base) };
-    answers.push(("bad signature", impostor.send("GET", "/v1/jobs", b"").await));
-
-    let mut statuses = Vec::new();
-    for (what, response) in &answers {
-        statuses.push(response.status().as_u16());
-        assert_eq!(version_of(response).as_deref(), Some(expected.as_str()), "{what} ({})", response.status());
-    }
-    assert!(statuses.iter().filter(|status| **status >= 400).count() >= 9, "{statuses:?}");
 }
 
 #[tokio::test]

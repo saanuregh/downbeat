@@ -136,11 +136,11 @@ pub(crate) async fn end_locked(
         "WITH gone AS (DELETE FROM downbeat.run WHERE run_id = $1 AND fence = $2 RETURNING *)
          INSERT INTO downbeat.run_history (
             run_id, job_name, queue, priority, due_at, started_by, schedule, chain_id, parents, input, input_hash,
-            turn_key, dry_run, ignore_conditions, without_children, calls, failures, interruptions,
+            turn_key, dry_run, without_children, calls, failures, interruptions,
             call_log, actor, created_at, status, skipped_because, failed_because, reason, error_chain, output,
             stderr_tail, started_at, deliver_after, for_date)
          SELECT run_id, job_name, queue, priority, due_at, started_by, schedule, chain_id, parents, input, input_hash,
-                turn_key, dry_run, ignore_conditions, without_children, calls, failures + $3, interruptions,
+                turn_key, dry_run, without_children, calls, failures + $3, interruptions,
                 CASE WHEN $4::jsonb IS NULL THEN call_log ELSE downbeat.append_call(call_log, $4::jsonb) END,
                 actor, created_at, $5, $6, $7, $8, $9, $10, $11, started_at, now(), for_date
            FROM gone
