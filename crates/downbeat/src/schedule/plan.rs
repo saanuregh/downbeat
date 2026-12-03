@@ -86,7 +86,9 @@ pub(crate) async fn count_between(
     Ok(count)
 }
 
-/// The first occurrence after `after`, looking ahead at most a year and a few days.
+/// The first occurrence after `after`, looking ahead at most a year and a few days. A date's times
+/// can be moved past the next date's first, so the two dates after the first date with an
+/// occurrence are checked too; a move of two days or more is not looked for.
 pub(crate) async fn next_after(
     registry: &Registry,
     schedule: &CompiledSchedule,
@@ -94,13 +96,19 @@ pub(crate) async fn next_after(
     after: DateTime<Utc>,
 ) -> Result<Option<DateTime<Utc>>, String> {
     let first = after.with_timezone(&schedule.zone).date_naive().pred_opt().unwrap_or(NaiveDate::MIN);
+    let mut earliest: Option<(NaiveDate, DateTime<Utc>)> = None;
     for date in first.iter_days().take(370) {
+        if earliest.is_some_and(|(found_on, _)| date > found_on + chrono::Days::new(2)) {
+            break;
+        }
         let (plan, _) = plan_for(registry, schedule, overrides, date).await?;
-        if let Some(occurrence) = schedule.occurrences_after(date, &plan, Some(after)).next() {
-            return Ok(Some(occurrence.at));
+        if let Some(occurrence) = schedule.occurrences_after(date, &plan, Some(after)).next()
+            && earliest.is_none_or(|(_, at)| occurrence.at < at)
+        {
+            earliest = Some((earliest.map_or(date, |(found_on, _)| found_on), occurrence.at));
         }
     }
-    Ok(None)
+    Ok(earliest.map(|(_, at)| at))
 }
 
 /// The next occurrence of each of these schedules after `after`, for the lists, from the overrides

@@ -1849,6 +1849,12 @@ of an undated run counts as one value, over runs that have not begun and that a 
 `NULLS NOT DISTINCT` needs Postgres 15 or newer; downbeat is tested on 18. The text of the same
 work stays the default policy's turn key.
 
+The date and the hash of a queued run can still change: a worker dates a run whose job became
+dated after it was queued, and stores the hash that preparing produced. When another covered run
+with `calls = 0` already holds that work, the run stops being covered and both run, rather than
+the write breaking the index and leaving the run to the reaper. Two such writes racing each other
+can still collide; the run then waits for its lease to lapse, which is accepted.
+
 ## 137. The drain time follows from `stop_within`
 
 `drain` and `stop_within` described one fact, the time a platform allows between SIGTERM and
@@ -1935,3 +1941,13 @@ to 35% of a delivered run's WAL (the run itself wrote about 2,700), and 975 byte
   for its callback" (13.3) and the audit's "delivered" (13.4) read the new tables.
 - Rejected: dropping the `deliver_after` indexes to let the updates be HOT, which needs free room
   on a history page that inserts fill, and leaves the claim to scan the history.
+
+## 141. A schedule's next occurrence looks two dates past the first date with one
+
+A day rule's shift and `.shifted(…)` can move a date's times past the next date's first time: a
+schedule at 00:15 and 23:30 whose Tuesday is three hours late fires Tuesday's 23:30 at 02:30 on
+Wednesday, after Wednesday's 00:15. Taking the first occurrence of the first date with one gave
+02:30, so firing stored the wrong `next_due_at` and dropped the 00:15 run. The next occurrence is
+now the earliest over the first date with one and the two dates after it. `.shifted(…)` is less
+than a day; a day rule that moves a date's times two days or more can still be missed, which is
+accepted.

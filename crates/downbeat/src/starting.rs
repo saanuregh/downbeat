@@ -104,7 +104,8 @@ impl StartOptions {
 }
 
 /// The key a run takes turns on (rule 2), given its job's policy. Only the same work is per date:
-/// `one_at_a_time` and `one_per` take turns across a dated job's dates.
+/// `one_at_a_time` and `one_per` take turns across a dated job's dates. An undated job's same-work
+/// key has no date, so its format is the one it always had.
 pub(crate) fn turn_key(
     job: &str,
     policy: &Policy,
@@ -113,7 +114,10 @@ pub(crate) fn turn_key(
     turn_value: Option<&str>,
 ) -> String {
     match policy.turn {
-        Turn::SameWork => runs::same_work_key(job, for_date, Some(input_hash)),
+        Turn::SameWork => match for_date {
+            Some(date) => format!("{job}@{date}:{input_hash}"),
+            None => format!("{job}:{input_hash}"),
+        },
         Turn::OneAtATime => format!("{job}:*"),
         Turn::OnePer(field) => format!("{job}:{field}={}", turn_value.unwrap_or("")),
     }
@@ -206,7 +210,6 @@ async fn create_started(
 mod tests {
     use super::turn_key;
     use crate::job::{Policy, Turn};
-    use crate::store::runs::same_work_key;
     use chrono::NaiveDate;
 
     #[test]
@@ -239,15 +242,14 @@ mod tests {
     }
 
     #[test]
-    fn only_the_same_work_key_and_its_turn_are_per_date() {
+    fn only_the_same_work_turn_is_per_date() {
         let policy = |turn| Policy { turn, ..Policy::DEFAULT };
         let (monday, tuesday) = (NaiveDate::from_ymd_opt(2030, 1, 7), NaiveDate::from_ymd_opt(2030, 1, 8));
-        assert_eq!(same_work_key("job", None, Some("abc")), "job:abc", "an undated key keeps its format");
-        assert_eq!(same_work_key("job", monday, Some("abc")), "job@2030-01-07:abc");
-        assert_ne!(same_work_key("job", monday, Some("abc")), same_work_key("job", tuesday, Some("abc")));
-        assert_ne!(same_work_key("job", monday, Some("abc")), same_work_key("job", None, Some("abc")));
         let same_work = |date| turn_key("job", &policy(Turn::SameWork), date, "abc", None);
-        assert_eq!(same_work(monday), same_work_key("job", monday, Some("abc")));
+        assert_eq!(same_work(None), "job:abc", "an undated key keeps its format");
+        assert_eq!(same_work(monday), "job@2030-01-07:abc");
+        assert_ne!(same_work(monday), same_work(tuesday));
+        assert_ne!(same_work(monday), same_work(None));
         for turn in [Turn::OneAtATime, Turn::OnePer("account")] {
             let across = |date| turn_key("job", &policy(turn), date, "abc", Some("7"));
             assert_eq!(across(monday), across(tuesday), "{turn:?} takes turns across dates");

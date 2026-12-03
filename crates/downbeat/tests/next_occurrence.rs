@@ -35,7 +35,7 @@ async fn summary(_run: Run, date: ForDate) -> JobResult<()> {
 }
 
 /// Every schedule's name, as the reference needs them.
-const NAMES: [&str; 16] = [
+const NAMES: [&str; 17] = [
     "every_second",
     "every_seven_seconds",
     "every_ninety_minutes",
@@ -48,6 +48,7 @@ const NAMES: [&str; 16] = [
     "mondays_and_thursdays",
     "first_and_last_of_the_month",
     "evening_on_sessions",
+    "late_past_the_next_morning",
     "stretched_in_uat",
     "shifted_in_uat",
     "summary_evening",
@@ -69,6 +70,7 @@ fn all(pipeline: &mut Pipeline) {
         .schedule(daily_at(["09:00"]).on_weekdays([Weekday::Mon, Weekday::Thu]).named("mondays_and_thursdays"))
         .schedule(daily_at(["06:00"]).on_days_of_month([1, 31]).named("first_and_last_of_the_month"))
         .schedule(daily_at(["18:00", "23:30"]).day_rule(sessions).named("evening_on_sessions"))
+        .schedule(daily_at(["00:15", "23:30"]).day_rule(sessions).named("late_past_the_next_morning"))
         .schedule(every(1.hours()).named("stretched_in_uat").varies_in(["uat"], |s| s.stretched(3)))
         .schedule(daily_at(["08:00"]).named("shifted_in_uat").varies_in(["uat"], |s| s.shifted(15.minutes())));
     pipeline
@@ -109,16 +111,22 @@ impl<'a> Plainly<'a> {
     }
 
     /// Each local date from the one before the instant's, the first of its occurrences after the
-    /// instant; at most a year and a few days ahead.
+    /// instant, and the earliest of those on the first date with one and the two after it; at most
+    /// a year and a few days ahead.
     async fn next(&mut self, after: DateTime<Utc>) -> Option<DateTime<Utc>> {
         let first = after.with_timezone(&New_York).date_naive().pred_opt().unwrap();
-        for date in first.iter_days().take(370) {
-            let day = self.day(date).await;
-            if let Some(occurrence) = day.iter().find(|occurrence| occurrence.at() > after) {
-                return Some(occurrence.at());
+        let mut dates = first.iter_days().take(370);
+        let mut found = Vec::new();
+        for date in dates.by_ref() {
+            if let Some(occurrence) = self.day(date).await.iter().find(|occurrence| occurrence.at() > after) {
+                found.push(occurrence.at());
+                break;
             }
         }
-        None
+        for date in dates.take(2) {
+            found.extend(self.day(date).await.iter().find(|occurrence| occurrence.at() > after).map(Occurrence::at));
+        }
+        found.into_iter().min()
     }
 
     /// Every occurrence of the local dates from the one before `after`'s to `until`'s, in the span.
@@ -184,4 +192,13 @@ async fn the_missed_occurrences_are_every_occurrence_in_the_span() {
             }
         }
     }
+}
+
+/// The 20th's 23:30 moves three hours late, past the 21st's 00:15, which comes first.
+#[tokio::test]
+async fn a_time_moved_past_the_next_dates_first_time_does_not_hide_it() {
+    let schedules = schedules("production");
+    let local = |day, hour, minute| New_York.with_ymd_and_hms(2026, 10, day, hour, minute, 0).unwrap().to_utc();
+    let next = schedules.next_after("late_past_the_next_morning", local(20, 23, 45)).await.unwrap();
+    assert_eq!(next, Some(local(21, 0, 15)));
 }

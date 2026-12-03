@@ -244,6 +244,28 @@ async fn a_run_queued_before_its_job_was_dated_takes_the_default_date() {
 }
 
 #[tokio::test]
+async fn a_run_dated_late_runs_beside_a_queued_run_of_the_same_work() {
+    let database = Database::fresh().await;
+    let pool = &database.pool;
+    database.hold("dated_target").await;
+    let (_app, client) = with_api(&database).await;
+
+    let undated = client.start("dated_target", &()).send().await.unwrap().run_id();
+    sqlx::query("UPDATE downbeat.run SET for_date = NULL WHERE run_id = $1").bind(undated).execute(pool).await.unwrap();
+    // The same work for the default date: it does not join the undated run, so both are queued.
+    let dated = client.start("dated_target", &()).send().await.unwrap().run_id();
+    assert_ne!(undated, dated);
+    database.release().await;
+
+    // Within the 3 s lease: dating the run must not fail and leave it to the reaper.
+    for run_id in [undated, dated] {
+        let done = finished(pool, run_id, std::time::Duration::from_secs(2)).await;
+        assert_eq!(done.status, "succeeded", "{}", done.reason);
+        assert_eq!(for_date(pool, run_id).await, Some(today()));
+    }
+}
+
+#[tokio::test]
 async fn a_backfill_of_an_undated_job_is_refused() {
     let database = Database::fresh().await;
     let (_app, client) = with_api(&database).await;

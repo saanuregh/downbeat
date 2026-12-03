@@ -235,16 +235,6 @@ pub(crate) async fn create(connection: &mut PgConnection, run: &NewRun) -> sqlx:
     })
 }
 
-/// The turn key of the same work (rule 2's default): the job, for a dated job its run's date, and
-/// the hash of its input. An undated job's key has no date, so its format is the one it always had.
-pub(crate) fn same_work_key(job: &str, for_date: Option<NaiveDate>, input_hash: Option<&str>) -> String {
-    let hash = input_hash.unwrap_or("");
-    match for_date {
-        Some(date) => format!("{job}@{date}:{hash}"),
-        None => format!("{job}:{hash}"),
-    }
-}
-
 /// One call of a run's function, kept in the run's call log.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Call {

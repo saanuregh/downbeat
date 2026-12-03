@@ -181,7 +181,9 @@ and their input hashes are equal.
 
 1. A run that rule 1 covers is marked so (`joins_queued_work`). At most one covered run with
    `calls = 0` may exist for a given job, date and input hash, where the null date of an undated
-   run counts as one value (a unique index, `NULLS NOT DISTINCT`).
+   run counts as one value (a unique index, `NULLS NOT DISTINCT`). A worker that dates a queued
+   run or stores its prepared hash must clear the mark when another covered run with `calls = 0`
+   is already that work, so both run.
 2. Creating a covered run of the same work as a covered run with `calls = 0` must instead *join*
    that run, in the one statement that creates a run and, for a run that begins a chain, its
    chain: the existing run's `priority` becomes the greater of the two, its `due_at` the later,
