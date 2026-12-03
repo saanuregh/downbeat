@@ -29,11 +29,15 @@ pub(crate) async fn chain(
     Path(id): Path<Uuid>,
 ) -> Answer<ChainView> {
     caller.require(Scope::Read)?;
-    let chain = chains::get(&state.pool, id).await?;
+    // One snapshot, so a run that ends between reads, and the links its ending creates, are
+    // never missing from both lists.
+    let mut snapshot = state.pool.begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY").await?;
+    let chain = chains::get(&mut *snapshot, id).await?;
     let ChainRow { pipeline, first_job, started_at, cancelled_at, cancelled_by, .. } =
         chain.ok_or_else(|| ApiFailure::not_found(format!("there is no chain {id}")))?;
-    let ended = history::in_chain(&state.pool, id).await?;
-    let unfinished = runs::in_chain(&state.pool, id).await?;
+    let ended = history::in_chain(&mut *snapshot, id).await?;
+    let unfinished = runs::in_chain(&mut *snapshot, id).await?;
+    snapshot.commit().await?;
 
     // Every job the chain could reach, in order from its first job.
     let mut order = Vec::new();

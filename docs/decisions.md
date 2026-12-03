@@ -1968,3 +1968,66 @@ with nothing to clear, about 9% less. With `on_event` nothing changes.
   build; delivery still discards leftover rows when its build has no `on_event`.
 - Events keep their `event_delivery` rows: they are few, and recorded where the definition is not
   at hand.
+
+## 143. Secret variables are hidden by the engine, line by line, before the cut
+
+A product that passed secrets to a program could only hide them with `redact`, which runs over the
+stored tail after the 16 KiB cut (a secret split by the cut kept its end) and never reaches what
+the worker passes through to its own log. `.pass_secret_env([…])`, on a program or on the
+definition, passes the variables as `.pass_env` does, and downbeat replaces their values with
+`[redacted]` in each line of standard error before the line goes to the worker's log or the tail.
+Found porting platform's MRQ jobs, which hid tickerconnect's and Python's secrets in a `redact`
+rule of their own.
+
+- Values under 4 bytes are not hidden: a secret `1` would blank every digit.
+- A value spanning lines, such as a PEM key, is hidden line by line, each line on its own, since
+  standard error is read a line at a time; a line under 4 bytes is not hidden.
+- A line is read as at most 64 KiB; a secret across that boundary is missed, which is accepted.
+- A program with secrets passes its standard error on line by line, so a partial line (a progress
+  bar) waits for its newline; a program without passes it on as it is read, as before.
+- `redact` stays, for secrets that are not variables.
+
+## 144. The definition names variables every program gets
+
+`definition.pass_env([…])` and `definition.pass_secret_env([…])` add names to every program,
+commands and steps alike, before each program's own. A product's programs mostly share the
+platform's names (the task role, `HOME`, `TZ`), which platform repeated in each list. Passing the
+worker's whole environment (`inherit_env`) was rejected: it is a second way to do the same thing
+and hands every program secrets it does not need, the engine's database URL included. `check`'s
+"starts with an empty environment" warning counts the definition's names.
+
+## 145. A job can set its own kill grace
+
+`#[job(kill_grace = …)]` replaces the definition's `kill_grace` for that job's timeout, cancel and
+lost lease, and for its program steps. Platform's `RunVtCleanup` needed 600 s to stop cleanly where
+the definition's grace is 60 s. At a worker's shutdown the job gets at most the definition's
+grace, because the shutdown has to fit in `stop_within`; `check` warns when a job's grace is
+longer than `stop_within`. The reaper's margin is the longest grace of any job plus ten seconds, so
+a lost worker's copy is killed before the run is taken back; one long grace delays every lost
+run's recovery by that much, which is accepted.
+
+## 146. `downbeat start --wait` starts a job from the command line and waits for its chain
+
+Testing a job without downbeat stays `run-once`, with `check` and the snapshot test (decision 147)
+confirming the configuration. Starting a job in a deployed environment, or in dev through downbeat,
+is the client's `downbeat start <job>`, over the control API (signed caller, audited); `--wait`
+polls the run's chain until nothing in it is queued or running, prints each job's last status, and
+exits 0 when none failed. A poll that fails in a way retrying could help is read again at the next
+poll, so a scheduler restarting mid-wait does not fail the wait. Rejected: following links inside
+`run-once`, which needs a second copy of how a child's input and date are built from its parents'
+rows; and a command that runs its own worker for one chain, since dev either avoids downbeat or runs
+it as deployed.
+
+## 147. `testing::verify_snapshot` checks the committed snapshot in a test
+
+Platform committed `schedules.snapshot` but no CI step ran `check --verify-snapshot`, so the file
+could go stale silently. `downbeat::testing::verify_snapshot(definition(), path)` makes the same
+comparison as `check --verify-snapshot`, through the same code, so `cargo test` catches it;
+`testing::snapshot(definition())` returns the text.
+
+## 148. A delivery names the scheduler's environment
+
+`EventDelivery.environment` is the delivering scheduler's environment, so a callback can route
+staging's alerts apart from production's without reading `DOWNBEAT_ENVIRONMENT` itself. It is
+`None` when the scheduler runs without an environment, which only a definition that lists no
+environments allows.

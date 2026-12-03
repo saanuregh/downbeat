@@ -12,6 +12,11 @@ pub const FINISHED_DIR: &str = "E2E_FINISHED_DIR";
 /// When set, the test product runs with no `on_event`.
 pub const WITHOUT_ON_EVENT: &str = "E2E_WITHOUT_ON_EVENT";
 
+/// When set, every program of the test product also gets `E2E_SHARED` and the secret
+/// `E2E_DEFINITION_SECRET`, through the definition. Off by default, so `check` still sees a
+/// command that passes nothing.
+pub const DEFINITION_ENV: &str = "E2E_DEFINITION_ENV";
+
 /// When set, the test product runs with the engine's default settings instead of the fast test ones.
 pub const DEFAULT_SETTINGS: &str = "E2E_DEFAULT_SETTINGS";
 
@@ -19,7 +24,8 @@ pub const DEFAULT_SETTINGS: &str = "E2E_DEFAULT_SETTINGS";
 pub fn definition() -> Definition {
     let mut definition = definition_without_callbacks();
     // Each finished run is written to a file named by its id in this directory, when it is set,
-    // holding its status, and to `<id>.json`, holding the delivered view; each other event to
+    // holding its status, to `<id>.json`, holding the delivered view, and to `<id>.environment`,
+    // holding the delivery's environment; each other event to
     // `event-<id>`, holding its name. A test can make a finished run's delivery slow (a `slow`
     // file: wait three seconds first) or fail (a `refuse` file) to see how the scheduler handles a
     // callback that is running or returns an error. A `hang` file makes every call wait a minute
@@ -39,6 +45,8 @@ pub fn definition() -> Definition {
             if dir.join("refuse").exists() {
                 return Err(std::io::Error::other("the test refuses this delivery"));
             }
+            let environment = delivery.environment.as_deref().unwrap_or("none");
+            std::fs::write(dir.join(format!("{}.environment", delivery.id)), environment)?;
             let view = serde_json::to_vec(finished).map_err(std::io::Error::other)?;
             std::fs::write(dir.join(format!("{}.json", delivery.id)), view)?;
             return std::fs::write(dir.join(&delivery.id), finished.status.as_str());
@@ -101,6 +109,10 @@ pub fn definition_without_callbacks() -> Definition {
     // The values the scheduling rules' day rules read; the calendar never loads.
     definition.provide(|| async { Ok::<_, std::convert::Infallible>(scheduling_jobs::DayRules) });
     definition.provide(|| async { Err::<scheduling_jobs::BrokenCalendar, _>("the calendar did not load") });
+    if std::env::var_os(DEFINITION_ENV).is_some() {
+        definition.pass_env(["E2E_SHARED"]);
+        definition.pass_secret_env(["E2E_DEFINITION_SECRET"]);
+    }
     // Standard error kept from a failed command passes through this first.
     // It panics on a marker, so a test can see that a broken hook costs nothing but the tail.
     definition.redact(|text| {

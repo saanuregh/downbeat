@@ -101,7 +101,7 @@ definition.settings(downbeat::Settings {
 | --- | --- | --- |
 | `heartbeat` | 15 s | How often a worker renews the leases of its runs. |
 | `lease` | 3 min | How long a run stays owned without a renewal. |
-| `kill_grace` | 10 s | How long a function has to stop after it is asked to, before it is killed. |
+| `kill_grace` | 10 s | How long a function has to stop after it is asked to, before it is killed. A job can set its own with `#[job(kill_grace = …)]`; a shutdown still gives it at most this one. |
 | `stop_within` | 30 s | The time allowed between SIGTERM and SIGKILL. A worker waits for running functions for what is left after `kill_grace` and 5 s: 15 s by default. |
 | `poll` | 1 s | How often schedulers and worker slots look for work. |
 The heartbeat and lease apply to every queue. `check` refuses a lease shorter than two heartbeats.
@@ -112,10 +112,10 @@ continues from `run.last_checkpoint()`. An interruption restarts the run's timeo
 it. `on_event` receives `RunInterrupted` at a run's third interruption and at each one after it,
 so a job that never gets to finish is noticed. You can also deploy heavy workers less often than the rest.
 
-If a worker is killed without a clean shutdown, its runs wait for the lease to expire, plus
-`kill_grace` and ten seconds, before the reaper takes them back. A run whose function had started
-counts the lost call as a crash: it gets another attempt only when `retry_on` lists `Crash` and
-attempts remain, and otherwise fails as `crash`. With the default policy (`attempts = 1`), the
+If a worker is killed without a clean shutdown, its runs wait for the lease to expire, plus the
+longest `kill_grace` of any job and ten seconds, before the reaper takes them back. A run whose
+function had started counts the lost call as a crash: it gets another attempt only when
+`retry_on` lists `Crash` and attempts remain, and otherwise fails as `crash`. With the default policy (`attempts = 1`), the
 first lost worker fails the run.
 
 ## Health checks
@@ -327,9 +327,10 @@ It warns, without failing, about:
 - each job whose `.needs` is written before an `.only_if`, which is always tested first;
 - each dated job without a dates rule, its own or one from its parents, whose schedule has a day
   rule, weekdays or days of the month;
-- each command whose program names no `.pass_env(…)` and no `.env(…)`, so it starts with an
-  empty environment. `check` calls the command's function to see its program, so it can only look
-  at a command that takes no input.
+- each job whose own `kill_grace` is longer than `stop_within`, which a deploy cannot give it;
+- each command whose program gets no passed variable (its own or the definition's) and no
+  `.env(…)`, so it starts with an empty environment. `check` calls the command's function to see
+  its program, so it can only look at a command that takes no input.
 
 Commit a snapshot of your schedules and fail CI when it is stale:
 
@@ -337,6 +338,9 @@ Commit a snapshot of your schedules and fail CI when it is stale:
 <binary> check --snapshot schedules.snapshot          # write it
 <binary> check --verify-snapshot schedules.snapshot   # fail when it differs
 ```
+
+In a test, `downbeat::testing::verify_snapshot(definition(), "schedules.snapshot")` makes the
+same comparison, so `cargo test` fails on a stale snapshot.
 
 A pull request that moves a time, changes a policy, renames a job, adds a link or changes which
 dates a job is for then shows it as a readable diff. The market example's snapshot is

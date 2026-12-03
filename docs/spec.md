@@ -437,7 +437,7 @@ sequenceDiagram
     end
     Note over A,P: A loses the database
     A->>A: no heartbeat for a whole lease: stop the call, record nothing
-    R->>P: lease expired over kill_grace + 10 s ago: back to the queue,<br/>or ended if no attempt is left (fence 6)
+    R->>P: lease expired over the longest kill_grace + 10 s ago: back to the queue,<br/>or ended if no attempt is left (fence 6)
     B->>P: claim the run (fence 7)
     A-xP: a late write fenced on 5 changes no row: A records nothing more
 ```
@@ -451,13 +451,16 @@ sequenceDiagram
 3. When no heartbeat has succeeded for a whole `lease`, timed by the worker's own monotonic clock
    from when the last successful heartbeat was *sent*, the worker must stop the call (reason
    *unreachable*), record nothing, and later record a `DatabaseUnreachable` event.
-4. Stopping a call means: ask the function to stop, wait `kill_grace`, then kill the process group.
+4. Stopping a call means: ask the function to stop, wait the job's `kill_grace` (its own, or the
+   definition's when it sets none; at a worker's shutdown no longer than the definition's), then
+   kill the process group. A program step gets the job's `kill_grace` too.
    Product code the worker runs itself (preparing a run, naming a command's program, or checking a
    command's output) cannot be stopped: the worker stops waiting for it, and its thread runs on
    until the code returns, its result dropped.
 5. The reaper runs every five seconds in every process with a role; a sweep that fails or panics
    is logged and runs again on the next tick, as a scheduler task does. A `running` run whose lease
-   expired more than `kill_grace + 10 s` ago must be handled, skipping locked rows:
+   expired more than the longest `kill_grace` of any job (and the definition's) `+ 10 s` ago must
+   be handled, skipping locked rows:
 
    | State | Action |
    | --- | --- |
@@ -529,14 +532,17 @@ Modules: `process.rs`, `worker/child_process.rs`, `worker/call.rs`, `child_proce
 6. With `max_memory`, the resident memory of the child's (or the command's program's) whole process
    group, summed over its processes, must be sampled every two seconds from `/proc`, and the
    process group killed above the limit.
-7. A command's program must get a cleared environment plus its `pass_env` and `env` variables,
+7. A command's program must get a cleared environment plus the definition's and its own
+   `pass_env` and `pass_secret_env` variables, its `env` variables,
    `JOB_RUN_ID`, `JOB_ATTEMPT`, `JOB_DRY_RUN`, `JOB_DATE` for a dated run, and `JOB_OUTPUT_FILE`,
    a file the worker creates empty first, readable only by its user (a program that cannot have
    it fails as not started); its input as JSON on standard
    input; and arguments passed directly, without a shell. An argument from `.arg(…)` that begins
    with `-` must fail the run as `bad_input` unless the command allows options. When the program
    exits, its process group must be killed. At a stop, the group gets SIGTERM, then SIGKILL after
-   `kill_grace`.
+   `kill_grace`. The value (4 bytes or longer) of every `pass_secret_env` variable must be replaced
+   with `[redacted]` in each line of standard error before the line reaches the worker's standard
+   error or the kept tail, and before the tail is cut to 16 KiB; a line is read as at most 64 KiB.
 8. A command's exit status 0 means success: an empty output file is `null`, a JSON object with a
    string `skip` ends the run as skipped, a file over 64 KiB fails as `output_too_large`, and a
    file that is not JSON (including one that is not UTF-8) or does not fit the output type fails as
@@ -606,7 +612,8 @@ are not rewritten by delivery.
 6. An event row that does not decode into a known `Event` must be marked delivered and skipped.
 7. Delivery is at least once. `EventDelivery.id` is a stable key for de-duplication: the run id
    for a finished run, `<run id>:marked` for its delivery after being marked as succeeded, the
-   audit id for any other event.
+   audit id for any other event. `EventDelivery.environment` is the delivering scheduler's
+   environment.
 8. Each call must be bounded at 10 seconds; a call that takes longer counts as an error (rule 3).
    Ten seconds keeps a batch of 20 inside the five minutes its rows are pushed ahead.
 9. A finished run is delivered as `Event::Finished(RunView)`, the list view `GET /v1/runs`

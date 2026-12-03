@@ -60,7 +60,9 @@ impl Deliver for FinishedRuns {
         // de-duplicates on the id keeps both deliveries.
         let id = if row.marked_at.is_some() { format!("{run_id}:marked") } else { run_id.to_string() };
         let at = row.finished_at;
-        let delivery = EventDelivery { id, at, event: Event::Finished(crate::views::finished(registry, row, None)) };
+        let environment = registry.environment.clone();
+        let delivery =
+            EventDelivery { id, at, environment, event: Event::Finished(crate::views::finished(registry, row, None)) };
         match call_bounded(on_event, delivery).await {
             Ok(()) => true,
             Err(error) => {
@@ -72,7 +74,7 @@ impl Deliver for FinishedRuns {
 }
 
 impl Deliver for Events {
-    async fn call(on_event: &OnEvent, _registry: &Registry, row: EventRow) -> bool {
+    async fn call(on_event: &OnEvent, registry: &Registry, row: EventRow) -> bool {
         match serde_json::from_value::<Event>(row.detail) {
             Err(error) => {
                 tracing::warn!(audit_id = row.audit_id, %error, "an event this build does not know is skipped");
@@ -83,7 +85,17 @@ impl Deliver for Events {
                 true
             }
             Ok(event) => {
-                match call_bounded(on_event, EventDelivery { id: row.audit_id.to_string(), at: row.at, event }).await {
+                match call_bounded(
+                    on_event,
+                    EventDelivery {
+                        id: row.audit_id.to_string(),
+                        at: row.at,
+                        environment: registry.environment.clone(),
+                        event,
+                    },
+                )
+                .await
+                {
                     Ok(()) => true,
                     Err(error) => {
                         tracing::warn!(audit_id = row.audit_id, %error, "on_event failed; it will be tried again in five minutes");

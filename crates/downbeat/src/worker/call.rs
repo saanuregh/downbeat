@@ -14,7 +14,7 @@ use crate::job::{OutputFn, ProgramFn, ProgramSpec};
 use crate::process::{Group, Process, describe_exit};
 use crate::program_runner::{self, ProgramEnding, RunVariables, Running, Unreadable, Written};
 use crate::protocol::{ChildEnding, FromChild, RunInfo, ToChild};
-use crate::registry::RegisteredJob;
+use crate::registry::{RegisteredJob, Registry};
 use crate::store::runs::{RunRow, Timeout};
 
 /// How often a process group's memory is sampled.
@@ -107,10 +107,11 @@ pub(crate) enum CallEnding {
 pub(crate) struct Limits {
     pub(crate) deadline: Option<Instant>,
     max_memory: Option<u64>,
+    kill_grace: Duration,
 }
 
 impl Limits {
-    pub(crate) fn of(run: &RunRow, job: &RegisteredJob) -> Limits {
+    pub(crate) fn of(run: &RunRow, job: &RegisteredJob, registry: &Registry) -> Limits {
         let timeout = match run.timeout_override() {
             Some(Timeout::Never) => None,
             Some(Timeout::After(timeout)) => Some(timeout),
@@ -119,6 +120,17 @@ impl Limits {
         Limits {
             deadline: timeout.map(|timeout| Instant::now() + timeout),
             max_memory: job.spec.policy.max_memory.map(|bytes| bytes.0),
+            kill_grace: registry.kill_grace(job),
+        }
+    }
+
+    /// The grace a stopped call gets: the job's, but at a shutdown no longer than the
+    /// definition's, which has to fit inside `stop_within`.
+    fn grace(&self, stop: &CallEnding, registry: &Registry) -> Duration {
+        if matches!(stop, CallEnding::Interrupted) {
+            self.kill_grace.min(registry.settings.kill_grace)
+        } else {
+            self.kill_grace
         }
     }
 
@@ -145,7 +157,7 @@ pub(crate) async fn function(
     input: Value,
     lease: &mut Lease,
 ) -> CallEnding {
-    let limits = Limits::of(run, job);
+    let limits = Limits::of(run, job, &context.registry);
     let go = ToChild::Go { run: run_info(run), input, checkpoint: run.checkpoint.clone() };
     if child.send(&go).await.is_err() {
         return crashed(child).await;
@@ -170,7 +182,7 @@ pub(crate) async fn function(
     };
     // Ask the function to stop, give it the grace period, then kill its process group.
     let _ = child.send(&ToChild::Cancel).await;
-    let grace = Instant::now() + context.registry.settings.kill_grace;
+    let grace = Instant::now() + limits.grace(&stop, &context.registry);
     loop {
         tokio::select! {
             message = child.next() => match message {
@@ -251,7 +263,7 @@ pub(crate) async fn command(
     input: Value,
     lease: &mut Lease,
 ) -> CallEnding {
-    let limits = Limits::of(run, job);
+    let limits = Limits::of(run, job, &context.registry);
     let (given, for_date) = (input.clone(), run.for_date);
     let what = format!("the command function of {}", run.job_name);
     let named = in_worker(&what, lease, limits.deadline, Some(&context.shutdown.stop_running), move || {
@@ -293,11 +305,14 @@ async fn run_program(
         dry_run: run.dry_run,
         for_date: run.for_date,
     };
-    let command = program_runner::command(spec, &variables, output_file);
-    let mut running = match program_runner::start(&context.spawner, command, Group::Own, input.to_string()).await {
-        Ok(running) => running,
-        Err(error) => return CallEnding::ProgramNotStarted(format!("{}: {error}", spec.program)),
-    };
+    let env = &context.registry.program_env;
+    let command = program_runner::command(spec, env, &variables, output_file);
+    let secrets = program_runner::Secrets::of(spec, env);
+    let mut running =
+        match program_runner::start(&context.spawner, command, secrets, Group::Own, input.to_string()).await {
+            Ok(running) => running,
+            Err(error) => return CallEnding::ProgramNotStarted(format!("{}: {error}", spec.program)),
+        };
 
     let mut memory = tokio::time::interval(MEMORY_SAMPLE);
     memory.set_missed_tick_behavior(MissedTickBehavior::Skip);
@@ -314,7 +329,7 @@ async fn run_program(
         }
     };
     running.process.signal_group(libc::SIGTERM);
-    match tokio::time::timeout(context.registry.settings.kill_grace, running.process.wait()).await {
+    match tokio::time::timeout(limits.grace(&stop, &context.registry), running.process.wait()).await {
         // Work that finished during a shutdown is kept, as for a function (spec 11.2). A program
         // that failed because it was asked to stop was interrupted, not failed.
         Ok(status) if matches!(stop, CallEnding::Interrupted) => {

@@ -34,6 +34,30 @@ pub fn check_problems(definition: Definition) -> Vec<String> {
     }
 }
 
+/// The text `check --snapshot` writes for a definition, or `check`'s problems.
+///
+/// # Errors
+///
+/// The definition's problems, as lines of text.
+pub fn snapshot(definition: Definition) -> Result<String, Vec<String>> {
+    match Registry::build(definition, None) {
+        Ok(registry) => Ok(crate::describe::snapshot(&registry)),
+        Err(problems) => Err(problems.iter().map(ToString::to_string).collect()),
+    }
+}
+
+/// Whether the snapshot committed at `path` still matches the definition, as
+/// `check --verify-snapshot` decides, so a test fails on a stale file.
+///
+/// # Errors
+///
+/// Why not: the definition's problems, or a stale or missing file with the command that refreshes
+/// it.
+pub fn verify_snapshot(definition: Definition, path: impl AsRef<std::path::Path>) -> Result<(), String> {
+    let text = snapshot(definition).map_err(|problems| problems.join("\n"))?;
+    crate::check::compare_snapshot(&text, path.as_ref())
+}
+
 /// A run for a job's test: give it to the job's generated `.test(&run, …)`, then read what the
 /// function did through it. Attempt 1, due now, on the real clock in UTC, never cancelled, with
 /// no date. Each `.test` call with the same `TestRun` adds to the same records.

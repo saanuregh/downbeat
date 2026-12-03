@@ -138,7 +138,7 @@ async fn take_back_lost(sweep: &mut Sweep<'_>) -> sqlx::Result<()> {
 /// One batch of [`take_back_lost`], in its own transaction, from the run after `after`.
 async fn take_back_lost_batch(sweep: &mut Sweep<'_>, after: Uuid) -> sqlx::Result<Option<Uuid>> {
     let mut transaction = sweep.pool.begin().await?;
-    let rows = sweeps::lost(&mut transaction, sweep.registry.settings.reaper_margin(), BATCH, after).await?;
+    let rows = sweeps::lost(&mut transaction, sweep.registry.reaper_margin(), BATCH, after).await?;
     let next = next_batch(&rows, |row| row.run_id);
     let mut to_end = Vec::new();
     for row in rows {

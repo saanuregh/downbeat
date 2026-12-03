@@ -10,6 +10,7 @@ use crate::definition::{Definition, Migrations, OnEvent, Redact, Settings};
 use crate::dependencies::Dependencies;
 use crate::job::{JobSpec, Policy};
 use crate::pipeline::{Condition, Entry, LinkSpec, NeedSpec, NeedTest, Pipeline};
+use crate::program_runner::ProgramEnv;
 use crate::schedule::compile;
 use crate::schedule::{CompiledSchedule, DayRule};
 
@@ -49,6 +50,7 @@ pub(crate) struct Registry {
     pub(crate) on_event: Option<OnEvent>,
     pub(crate) log_link: Option<String>,
     pub(crate) redact: Option<Redact>,
+    pub(crate) program_env: ProgramEnv,
     pub(crate) settings: Settings,
     pub(crate) migrations: Migrations,
 }
@@ -178,9 +180,22 @@ impl Registry {
             on_event: definition.on_event,
             log_link: definition.log_link,
             redact: definition.redact,
+            program_env: definition.program_env,
             settings: definition.settings,
             migrations: definition.migrations,
         })
+    }
+
+    /// How long a job's call has to stop once asked: its own `kill_grace`, or the definition's.
+    pub(crate) fn kill_grace(&self, job: &RegisteredJob) -> std::time::Duration {
+        job.spec.policy.kill_grace.unwrap_or(self.settings.kill_grace)
+    }
+
+    /// The reaper takes a run back only after its lease has been expired this long: the longest
+    /// grace of any job and ten seconds, so the old worker has killed its copy by then.
+    pub(crate) fn reaper_margin(&self) -> std::time::Duration {
+        let longest = self.jobs.values().map(|job| self.kill_grace(job)).fold(self.settings.kill_grace, std::cmp::max);
+        longest + std::time::Duration::from_secs(10)
     }
 
     /// Shutdown keeps this long to release runs back to the queue.

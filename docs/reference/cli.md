@@ -78,8 +78,9 @@ command, it starts the program and prints the `Outcome` the same way.
 | `--date <YYYY-MM-DD>` | | For a [dated job](../guide/02-jobs.md#dated-jobs), the date the run is for. Default: the job's latest valid date up to today. Refused for an undated job. |
 | `--dry-run` | | A dry run: `run.is_dry_run()` is true and a command's program gets `JOB_DRY_RUN=1`. Refused for a job not marked `supports_dry_run`. |
 
-`run-once` starts a command's program as a worker does: a cleared environment with its
-`pass_env` and `env` variables, the `JOB_*` variables (`JOB_RUN_ID` is the nil id, `JOB_ATTEMPT`
+`run-once` starts a command's program as a worker does: a cleared environment with the
+definition's and its own passed variables (secret values hidden in its standard error) and its
+`env` variables, the `JOB_*` variables (`JOB_RUN_ID` is the nil id, `JOB_ATTEMPT`
 is 1), its input as JSON on standard input, and its output file read into the command's output
 type. Exit status 75 prints `NotReady`. It has no timeout or memory limit. A program step
 (`run.run_program`) in a job function runs the same way.
@@ -165,6 +166,8 @@ Prints a key for the console's cookies: 64 random bytes in base64, for the varia
 downbeat call [--local] [--scheduler <url>] [--caller <name>] [--audience <name>]
               [--key <pem file>] [--scope read|operate|administer]
               [--body <file>|-] [--idempotency-key <key>] <METHOD> <PATH_AND_QUERY>
+downbeat start [connection options] [--input <json>] [--date <YYYY-MM-DD>] [--dry-run]
+               [--wait] [--wait-timeout <duration>] <JOB>
 ```
 
 Install it with:
@@ -199,3 +202,25 @@ other answer prints `error: <status> <code>: <message>` on standard error, such 
 `0` for a 2xx answer (or `--help` and `--version`); `2` for a command line that does not parse;
 `1` for any other answer, a setup error such as an unreadable key, or a scheduler that cannot be
 reached.
+
+### `downbeat start`
+
+`start` starts a job through `POST /v1/jobs/{name}/runs` with the `operate` scope, retrying with
+one idempotency key the way `downbeat-client` does, so a retry never starts a second run. It
+prints `run <id> new`, `run <id> joined` (the same work was already queued) or
+`run <id> repeated`. It takes the connection options `call` takes: `--local`, `--scheduler`,
+`--caller`, `--audience`, `--key` and their variables.
+
+| Argument | Default | Meaning |
+| --- | --- | --- |
+| `--input <json>` | No input | The run's input, as JSON. |
+| `--date <YYYY-MM-DD>` | The job's latest valid date | For a dated job, the date the run is for. |
+| `--dry-run` | Off | A dry run, for a job that supports one. |
+| `--wait` | Off | Wait for the run's chain: read it every 5 seconds until no run in it is queued or running, reading again at the next poll when a read fails in a way retrying could help (`Error::is_transient`), then print one line per job that ran, `<job>: <status>: <reason>`, from its newest run. |
+| `--wait-timeout <duration>` | No limit | With `--wait`, stop waiting after this long: a whole number with `s`, `m` or `h`, such as `90s`, `10m` or `2h`; a bare number is seconds. |
+| `<JOB>` | Required | The job's name. |
+
+Exit status: `0` when the start succeeds and, with `--wait`, every job's newest run succeeded or
+was skipped; `1` when one failed, expired, was cancelled or has a status this client does not
+know, or the request failed; `2` for a command line that does not parse; `3` when
+`--wait-timeout` passed before the chain finished.

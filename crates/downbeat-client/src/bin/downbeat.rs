@@ -1,4 +1,4 @@
-//! `downbeat call`: signs one control-API request, sends it and prints the answer.
+//! `downbeat`: signed control-API requests and job starts from a shell.
 
 #[tokio::main]
 async fn main() -> std::process::ExitCode {

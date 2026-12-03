@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use downbeat::InAppClient;
 use downbeat_e2e::process_jobs::*;
-use downbeat_e2e::{ExitPlan, Text, definition, exits};
+use downbeat_e2e::{DEFINITION_ENV, ExitPlan, Text, definition, exits};
 use support::{App, Database, SOON, eventually, finished};
 
 #[tokio::test]
@@ -106,6 +106,49 @@ async fn only_the_last_16_kib_of_standard_error_are_kept() {
         "the tail is the last part: {:?}",
         &tail[tail.len() - 20..]
     );
+}
+
+#[tokio::test]
+async fn secret_variables_are_hidden_in_the_worker_log_and_the_kept_tail_even_across_the_cut_and_lines() {
+    const SECRET: &str = "s3cr3t-value-0123456789";
+    // Two lines, as a PEM key would be; each line is hidden.
+    const DEFINITION_SECRET: &str = "definition-wide-secret\r\nits-second-line";
+    let database = Database::fresh().await;
+    let client = InAppClient::connect(definition, &database.url).await.unwrap();
+    let app = App::logging_with_env(
+        &database,
+        &["scheduler", "worker", "--queues", "default=2"],
+        "test",
+        &[(DEFINITION_ENV, "1"), ("E2E_SECRET", SECRET), ("E2E_DEFINITION_SECRET", DEFINITION_SECRET)],
+    );
+
+    let run = client.start(tells_secrets, ()).await.unwrap().run_id();
+    let done = finished(&database.pool, run, SOON).await;
+    let tail = done.stderr_tail.unwrap_or_default();
+    // Unredacted, the cut would keep the secret's last 12 bytes.
+    assert!(!tail.contains("456789"), "no part of the secret is kept: {:?}", &tail[..40.min(tail.len())]);
+    let log = std::fs::read_to_string(app.finished_dir.join("app.log")).unwrap();
+    app.stop();
+    for hidden in [SECRET, "definition-wide-secret", "its-second-line"] {
+        assert!(!log.contains(hidden), "the worker's log hides {hidden}");
+    }
+    assert!(log.contains("the definition's secret is [redacted]"), "the line itself still passes through");
+}
+
+#[tokio::test]
+async fn a_definition_wide_variable_reaches_every_program() {
+    let database = Database::fresh().await;
+    let client = InAppClient::connect(definition, &database.url).await.unwrap();
+    let app = App::with_env(
+        &database,
+        &["scheduler", "worker", "--queues", "default=2"],
+        "test",
+        &[(DEFINITION_ENV, "1"), ("E2E_SHARED", "shared")],
+    );
+    let run = client.start(tells_shared, ()).await.unwrap().run_id();
+    let done = finished(&database.pool, run, SOON).await;
+    app.stop();
+    assert_eq!(done.output, Some(serde_json::json!({"text": "shared"})), "{}", done.reason);
 }
 
 #[tokio::test]

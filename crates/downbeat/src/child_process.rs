@@ -11,6 +11,7 @@ use std::os::fd::{FromRawFd, OwnedFd};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use serde_json::Value;
 use tokio::net::UnixStream;
@@ -168,6 +169,7 @@ fn go(
         outgoing: outgoing.clone(),
         pending: Arc::clone(pending),
         registry: Arc::clone(registry),
+        kill_grace: registry.job(&info.job).map_or(registry.settings.kill_grace, |job| registry.kill_grace(job)),
         next: AtomicU64::new(0),
         starts: AtomicU64::new(0),
     });
@@ -242,6 +244,8 @@ struct ChildLink {
     outgoing: mpsc::UnboundedSender<FromChild>,
     pending: Pending,
     registry: Arc<Registry>,
+    /// The job's grace, for its program steps.
+    kill_grace: Duration,
     /// Request numbers for answers the function waits for.
     next: AtomicU64,
     /// How many `run.start` calls this call of the function has made: a start's position.
@@ -310,6 +314,12 @@ impl RunLink for ChildLink {
         run: &'a Run,
         program: ProgramSpec,
     ) -> Pin<Box<dyn Future<Output = crate::job::JobResult<Value>> + Send + 'a>> {
-        Box::pin(crate::program_runner::run_step(run, program, String::new(), self.registry.settings.kill_grace))
+        Box::pin(crate::program_runner::run_step(
+            run,
+            program,
+            &self.registry.program_env,
+            String::new(),
+            self.kill_grace,
+        ))
     }
 }

@@ -1,11 +1,13 @@
-//! Grace periods: the reaper waits `kill_grace + 10 s` past an expired lease, and a call that ends
-//! by itself while being stopped is recorded as it ended.
+//! Grace periods: the reaper waits the longest `kill_grace` + 10 s past an expired lease, a call
+//! that ends by itself while being stopped is recorded as it ended, and a job's own `kill_grace`
+//! replaces the definition's.
 
 use crate::support;
 
 use std::time::Duration;
 
 use downbeat::InAppClient;
+use downbeat_e2e::process_jobs::{cleans_up_slowly, program_cleans_up_slowly};
 use downbeat_e2e::*;
 use support::{App, Database, SOON, eventually, finished};
 use uuid::Uuid;
@@ -94,4 +96,38 @@ async fn a_command_that_fails_because_it_was_asked_to_stop_counts_as_stopped() {
     assert_eq!(state, "queued");
     assert_eq!(because.as_deref(), Some("no_free_worker"));
     assert_eq!((failures, interruptions), (0, 1), "a stop, not a failure");
+}
+
+#[tokio::test]
+async fn a_jobs_own_kill_grace_lets_a_timed_out_function_and_program_finish_cleaning_up() {
+    let database = Database::fresh().await;
+    let client = InAppClient::connect(definition, &database.url).await.unwrap();
+    let app = App::start(&database);
+    let function_file = app.finished_dir.join("function-cleaned-up");
+    let program_file = app.finished_dir.join("program-cleaned-up");
+
+    let function =
+        client.start(cleans_up_slowly, Text { text: function_file.display().to_string() }).await.unwrap().run_id();
+    let program = client
+        .start(program_cleans_up_slowly, Text { text: program_file.display().to_string() })
+        .await
+        .unwrap()
+        .run_id();
+    for (run, file) in [(function, &function_file), (program, &program_file)] {
+        let done = finished(&database.pool, run, SOON).await;
+        assert_eq!(done.failed_because.as_deref(), Some("timeout"), "{}", done.reason);
+        assert!(file.exists(), "{} finished cleaning up inside its own grace", file.display());
+    }
+    app.stop();
+}
+
+#[test]
+fn check_warns_about_a_kill_grace_longer_than_stop_within() {
+    let (ok, printed) = support::e2e_app(&["check"]);
+    assert!(ok, "{printed}");
+    assert!(
+        printed.contains("warning: program_cleans_up_slowly: its kill_grace (8s) is longer than stop_within (7s)"),
+        "{printed}"
+    );
+    assert!(!printed.contains("warning: cleans_up_slowly:"), "a grace inside stop_within is fine: {printed}");
 }

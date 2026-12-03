@@ -1,5 +1,7 @@
 //! The `downbeat` program: `downbeat call` signs one request with the client's key, sends it once
-//! and prints the answer.
+//! and prints the answer; `downbeat start` starts a job and can wait for its chain.
+
+mod start;
 
 use std::ffi::OsString;
 use std::io::{Read, Write};
@@ -11,7 +13,7 @@ use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use reqwest::Method;
 
 use crate::paths_and_answers::decode;
-use crate::{Client, Error, Scope};
+use crate::{Builder, Client, Error, Scope};
 
 const LOCAL_SCHEDULER: &str = "http://127.0.0.1:7400";
 
@@ -26,10 +28,13 @@ struct Program {
 enum Command {
     /// Signs one request, sends it and prints the answer's JSON.
     Call(Call),
+    /// Starts a job and prints its run; with `--wait`, waits for the run's chain to finish.
+    Start(start::StartJob),
 }
 
+/// Where the scheduler is and who is calling it, the same for every command.
 #[derive(clap::Args)]
-struct Call {
+struct Connection {
     /// For a scheduler started with `--local`: the development key and the `local` caller and
     /// audience, at http://127.0.0.1:7400 unless `--scheduler` says otherwise. The caller,
     /// audience and key, and the `DOWNBEAT_SCHEDULER` variable, are then ignored.
@@ -47,6 +52,12 @@ struct Call {
     /// The caller's private key, a PEM file.
     #[arg(long, env = "DOWNBEAT_KEY_FILE", required_unless_present = "local")]
     key: Option<PathBuf>,
+}
+
+#[derive(clap::Args)]
+struct Call {
+    #[command(flatten)]
+    connection: Connection,
     /// The token's scope [default: read for GET, operate otherwise].
     #[arg(long)]
     scope: Option<Scope>,
@@ -69,12 +80,13 @@ pub async fn run(args: Vec<OsString>, out: &mut impl Write, err: &mut impl Write
 }
 
 /// [`run`], returning the exit status as a number: 0 for a 2xx answer or `--help`, 2 for a command
-/// line that does not parse, as for the product's binary, and 1 otherwise.
+/// line that does not parse, as for the product's binary, and 1 otherwise. `start --wait` adds its
+/// own: 1 when a job in the chain did not end well, 3 when the wait timed out.
 pub async fn call(args: Vec<OsString>, out: &mut impl Write, err: &mut impl Write) -> u8 {
     let parsed = Program::command().try_get_matches_from(args).and_then(|matches| {
         let scheduler_typed = matches
-            .subcommand_matches("call")
-            .is_some_and(|call| call.value_source("scheduler") == Some(ValueSource::CommandLine));
+            .subcommand()
+            .is_some_and(|(_, command)| command.value_source("scheduler") == Some(ValueSource::CommandLine));
         Program::from_arg_matches(&matches).map(|program| (program, scheduler_typed))
     });
     let (program, scheduler_typed) = match parsed {
@@ -90,9 +102,12 @@ pub async fn call(args: Vec<OsString>, out: &mut impl Write, err: &mut impl Writ
             };
         }
     };
-    let Command::Call(call) = program.command;
-    match send(call, scheduler_typed).await.and_then(|answer| print(&answer, out)) {
-        Ok(()) => 0,
+    let result = match program.command {
+        Command::Call(call) => send(call, scheduler_typed).await.and_then(|answer| print(&answer, out)).map(|()| 0),
+        Command::Start(start) => start::run(start, scheduler_typed, out, err).await,
+    };
+    match result {
+        Ok(code) => code,
         Err(Failure::Client(Error::Api { status, code, message })) => {
             let _ = writeln!(err, "error: {status} {}: {message}", code.as_str());
             1
@@ -117,26 +132,32 @@ fn parse_method(text: &str) -> Result<Method, String> {
     text.to_ascii_uppercase().parse().map_err(|_| format!("{text} is not an HTTP method"))
 }
 
-/// Sends the call. With `--local`, only a `--scheduler` typed on the command line moves it off
-/// this machine, so `DOWNBEAT_*` variables set for another scheduler cannot redirect or sign it.
-async fn send(call: Call, scheduler_typed: bool) -> Result<Vec<u8>, Failure> {
-    let default_scope = if call.method == Method::GET { Scope::Read } else { Scope::Operate };
-    let builder = if call.local {
-        let scheduler = if scheduler_typed { call.scheduler.as_deref() } else { None };
-        Client::builder(scheduler.unwrap_or(LOCAL_SCHEDULER)).local()
-    } else {
-        let mut builder = Client::builder(call.scheduler.as_deref().unwrap_or(LOCAL_SCHEDULER));
-        if let Some(caller) = &call.caller {
+impl Connection {
+    /// The client's builder. With `--local`, only a `--scheduler` typed on the command line moves
+    /// it off this machine, so `DOWNBEAT_*` variables set for another scheduler cannot redirect or
+    /// sign it.
+    fn builder(&self, scheduler_typed: bool) -> Result<Builder, Error> {
+        if self.local {
+            let scheduler = if scheduler_typed { self.scheduler.as_deref() } else { None };
+            return Ok(Client::builder(scheduler.unwrap_or(LOCAL_SCHEDULER)).local());
+        }
+        let mut builder = Client::builder(self.scheduler.as_deref().unwrap_or(LOCAL_SCHEDULER));
+        if let Some(caller) = &self.caller {
             builder = builder.caller(caller);
         }
-        if let Some(audience) = &call.audience {
+        if let Some(audience) = &self.audience {
             builder = builder.audience(audience);
         }
-        if let Some(key) = &call.key {
+        if let Some(key) = &self.key {
             builder = builder.key_from_file(key)?;
         }
-        builder
-    };
+        Ok(builder)
+    }
+}
+
+async fn send(call: Call, scheduler_typed: bool) -> Result<Vec<u8>, Failure> {
+    let default_scope = if call.method == Method::GET { Scope::Read } else { Scope::Operate };
+    let builder = call.connection.builder(scheduler_typed)?;
     let body = match &call.body {
         None => Vec::new(),
         Some(path) => read_body(path)?,
@@ -168,5 +189,9 @@ fn print(answer: &[u8], out: &mut impl Write) -> Result<(), Failure> {
         Ok(json) => serde_json::to_string_pretty(&json).expect("a JSON value prints"),
         Err(_) => String::from_utf8_lossy(answer).into_owned(),
     };
-    writeln!(out, "{text}").map_err(|error| Failure::Io(format!("the answer could not be written: {error}")))
+    write_line(out, &text)
+}
+
+fn write_line(out: &mut impl Write, line: &str) -> Result<(), Failure> {
+    writeln!(out, "{line}").map_err(|error| Failure::Io(format!("the answer could not be written: {error}")))
 }

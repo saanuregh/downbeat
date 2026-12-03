@@ -18,7 +18,7 @@ pub mod runtime_jobs;
 pub mod scheduling_jobs;
 
 pub use definition::{
-    DEFAULT_SETTINGS, FINISHED_DIR, WITHOUT_ON_EVENT, definition, definition_with_manual_migrations,
+    DEFAULT_SETTINGS, DEFINITION_ENV, FINISHED_DIR, WITHOUT_ON_EVENT, definition, definition_with_manual_migrations,
     definition_without_callbacks,
 };
 pub use misc_jobs::*;

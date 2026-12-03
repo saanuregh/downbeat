@@ -13,6 +13,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::{Job, JobData, JobEnding, JobError, JobResult, Program, ProgramSpec, Started};
+use crate::program_runner::ProgramEnv;
 
 /// The run a job function is doing.
 ///
@@ -191,7 +192,7 @@ impl Run {
 
     /// A run for `run-once`, for this date: attempt 1, due now, and `run.start` fails, because
     /// `run-once` has no database to start another job in.
-    pub(crate) fn for_run_once(for_date: Option<NaiveDate>, zone: Tz, dry_run: bool) -> Self {
+    pub(crate) fn for_run_once(for_date: Option<NaiveDate>, zone: Tz, dry_run: bool, program_env: ProgramEnv) -> Self {
         Run {
             id: Uuid::nil(),
             attempt: 1,
@@ -202,7 +203,7 @@ impl Run {
             clock: None,
             cancelled: CancellationToken::new(),
             last_checkpoint: None,
-            link: Arc::new(RunOnceLink),
+            link: Arc::new(RunOnceLink { program_env }),
         }
     }
 }
@@ -249,8 +250,11 @@ pub(crate) fn decode<T: JobData>(value: Value) -> std::result::Result<T, String>
     serde_json::from_value(value).map_err(|error| error.to_string())
 }
 
-/// The link of a `run-once` run: progress and checkpoints go nowhere, and a start fails.
-struct RunOnceLink;
+/// The link of a `run-once` run: progress and checkpoints go nowhere, and a start fails. Its
+/// program steps get the definition's variables.
+struct RunOnceLink {
+    program_env: ProgramEnv,
+}
 
 impl RunLink for RunOnceLink {
     fn progress(&self, _text: String) {}
@@ -273,6 +277,12 @@ impl RunLink for RunOnceLink {
         program: ProgramSpec,
     ) -> Pin<Box<dyn Future<Output = JobResult<Value>> + Send + 'a>> {
         // Nothing stops a run-once run, so the grace period is never used.
-        Box::pin(crate::program_runner::run_step(run, program, String::new(), crate::Settings::default().kill_grace))
+        Box::pin(crate::program_runner::run_step(
+            run,
+            program,
+            &self.program_env,
+            String::new(),
+            crate::Settings::default().kill_grace,
+        ))
     }
 }

@@ -27,6 +27,9 @@ pub struct ProgramSpec {
     pub(crate) env: BTreeMap<String, String>,
     /// Variables copied from the worker's environment, when set there.
     pub(crate) pass_env: Vec<String>,
+    /// The same, for variables whose values downbeat hides in the program's standard error.
+    #[serde(default)]
+    pub(crate) pass_secret_env: Vec<String>,
     pub(crate) dir: Option<PathBuf>,
     /// Positions in `args` of the arguments that came from values, through `.arg(…)`.
     value_positions: Vec<usize>,
@@ -55,6 +58,11 @@ impl ProgramSpec {
         &self.pass_env
     }
 
+    /// The secret variables copied from the worker's environment with `.pass_secret_env(…)`.
+    pub fn pass_secret_env(&self) -> &[String] {
+        &self.pass_secret_env
+    }
+
     /// The working directory, when `.dir(…)` sets one.
     pub fn dir(&self) -> Option<&Path> {
         self.dir.as_deref()
@@ -78,6 +86,7 @@ impl<Out> Program<Out> {
                 args: Vec::new(),
                 env: BTreeMap::new(),
                 pass_env: Vec::new(),
+                pass_secret_env: Vec::new(),
                 dir: None,
                 value_positions: Vec::new(),
                 values_may_be_options: false,
@@ -120,6 +129,18 @@ impl<Out> Program<Out> {
         S: Into<String>,
     {
         self.spec.pass_env.extend(names.into_iter().map(Into::into));
+        self
+    }
+
+    /// Copy these variables from the worker's environment, and hide their values wherever the
+    /// program's standard error goes: the worker's log and the tail kept with a failed run.
+    #[must_use]
+    pub fn pass_secret_env<I, S>(mut self, names: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.spec.pass_secret_env.extend(names.into_iter().map(Into::into));
         self
     }
 

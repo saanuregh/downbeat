@@ -10,6 +10,7 @@ use futures::future::BoxFuture;
 use crate::dependencies::Dependencies;
 use crate::events::EventDelivery;
 use crate::pipeline::Pipeline;
+use crate::program_runner::ProgramEnv;
 
 pub(crate) type OnEvent = Arc<dyn Fn(EventDelivery) -> BoxFuture<'static, Result<(), String>> + Send + Sync>;
 pub(crate) type PipelineFn = fn(&mut Pipeline);
@@ -28,6 +29,7 @@ pub struct Definition {
     pub(crate) on_event: Option<OnEvent>,
     pub(crate) log_link: Option<String>,
     pub(crate) redact: Option<Redact>,
+    pub(crate) program_env: ProgramEnv,
     pub(crate) settings: Settings,
     pub(crate) migrations: Migrations,
 }
@@ -54,6 +56,7 @@ impl Definition {
             on_event: None,
             log_link: None,
             redact: None,
+            program_env: ProgramEnv::default(),
             settings: Settings::default(),
             migrations: Migrations::default(),
         }
@@ -114,6 +117,26 @@ impl Definition {
     /// A link to the product's log system for each run, with `{run_id}` replaced.
     pub fn log_link(&mut self, template: &str) {
         self.log_link = Some(template.to_owned());
+    }
+
+    /// Copy these variables from the worker's environment into every program, commands and steps
+    /// alike, beside the names each program passes itself.
+    pub fn pass_env<I, S>(&mut self, names: I)
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.program_env.pass.extend(names.into_iter().map(Into::into));
+    }
+
+    /// The same as [`Definition::pass_env`], for variables whose values downbeat hides wherever a
+    /// program's standard error goes, as `Program::pass_secret_env` does.
+    pub fn pass_secret_env<I, S>(&mut self, names: I)
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.program_env.secret.extend(names.into_iter().map(Into::into));
     }
 
     /// Runs over a failed command's standard error before its tail is stored.
@@ -196,12 +219,6 @@ impl Default for Settings {
 impl Settings {
     /// Shutdown keeps this long to release runs back to the queue.
     pub(crate) const RELEASE_TIME: Duration = Duration::from_secs(5);
-
-    /// The reaper takes a run back only after its lease has been expired this long, so the old
-    /// worker has killed its copy by then.
-    pub(crate) fn reaper_margin(&self) -> Duration {
-        self.kill_grace + Duration::from_secs(10)
-    }
 
     /// Why a lease could not be kept, or a loop could not tick, with these settings, if not.
     pub(crate) fn timing_problems(&self) -> Vec<String> {

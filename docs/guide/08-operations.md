@@ -207,6 +207,10 @@ definition.redact(|stderr| stderr.replace(&secret_prefix(), "***"));
   | `DatabaseUnreachable` | A worker could not renew a lease for a whole lease length and stopped its function. Sent once the database is back. |
   | `RequestRefused` | The control API refused a request, for example with 401, 403, 413 or 429. |
 
+- `delivery.environment` names the scheduler's environment (`DOWNBEAT_ENVIRONMENT`), so a
+  callback can send staging's alerts somewhere other than production's without reading the
+  variable itself. It is `None` when the scheduler runs without an environment, which only a
+  definition that lists no environments allows.
 - The callback returns nothing when it cannot fail, or a `Result` whose error is any `Display`
   type.
 - Every delivery comes from the scheduler role, from the database, **at least once**. A callback
@@ -219,6 +223,9 @@ definition.redact(|stderr| stderr.replace(&secret_prefix(), "***"));
 - `log_link` adds a link to your log system to every run the API returns and `on_event` receives.
   Every log line a function writes through `tracing` carries its `run_id`.
 - `redact` runs over a failed command's standard error before its tail is stored.
+  For secrets that live in environment variables, prefer `pass_secret_env` (on a program or the
+  definition): downbeat then hides their values itself, in the worker's log too, which `redact`
+  does not reach.
 
 ## A daily look
 

@@ -109,6 +109,10 @@ pub struct EventDelivery {
     /// its delivery after being marked as succeeded), the event's record number otherwise.
     pub id: String,
     pub at: DateTime<Utc>,
+    /// The environment of the scheduler that delivers it, so a callback can choose where to send
+    /// it; `None` when the scheduler runs without one, which only a definition that lists no
+    /// environments allows.
+    pub environment: Option<String>,
     pub event: Event,
 }
 

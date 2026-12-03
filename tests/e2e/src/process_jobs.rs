@@ -116,6 +116,41 @@ pub fn long_stderr() -> Program<()> {
     shell("head -c 40000 /dev/zero | tr '\\0' a >&2; echo >&2; echo 'the end' >&2; exit 1")
 }
 
+/// Prints its secret and the definition's secret to standard error, the first so that the
+/// 16 KiB cut falls inside it, and fails.
+#[command]
+pub fn tells_secrets() -> Program<()> {
+    shell(
+        "echo \"the definition's secret is $E2E_DEFINITION_SECRET\" >&2; echo \"$E2E_SECRET\" >&2; \
+         head -c 16372 /dev/zero | tr '\\0' b >&2; echo >&2; exit 1",
+    )
+    .pass_secret_env(["E2E_SECRET"])
+}
+
+/// Times out after a second, then takes two seconds to clean up, writing the file it is given: its
+/// own grace of three seconds lets it finish, where the definition's one second would not.
+#[job(timeout = 1.seconds(), kill_grace = 3.seconds())]
+pub async fn cleans_up_slowly(run: Run, input: Text) -> JobResult<()> {
+    run.cancelled().await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    std::fs::write(&input.text, "cleaned up").map_err(|error| JobError::msg(error.to_string()))?;
+    Ok(())
+}
+
+/// The same as `cleans_up_slowly`, for a command's program. Its grace is longer than the test
+/// product's `stop_within`, so `check` warns about it.
+#[command(timeout = 1.seconds(), kill_grace = 8.seconds())]
+pub fn program_cleans_up_slowly(input: Text) -> Program<()> {
+    shell("trap 'sleep 2; echo cleaned up > \"$CLEANUP_FILE\"; exit 0' TERM; sleep 60 & wait")
+        .env("CLEANUP_FILE", input.text)
+}
+
+/// Writes the definition-wide variable `E2E_SHARED` to its output.
+#[command]
+pub fn tells_shared() -> Program<Text> {
+    shell("echo \"{\\\"text\\\":\\\"$E2E_SHARED\\\"}\" > \"$JOB_OUTPUT_FILE\"")
+}
+
 /// Says it is not ready (exit 75) as soon as it is asked to stop.
 #[command]
 pub fn not_ready_when_asked_to_stop() -> Program<()> {
@@ -232,6 +267,10 @@ pub(crate) fn process_rules_jobs(pipeline: &mut Pipeline) {
     pipeline.job(leaves_a_helper);
     pipeline.job(killed_by_a_signal);
     pipeline.job(long_stderr);
+    pipeline.job(tells_secrets);
+    pipeline.job(tells_shared);
+    pipeline.job(cleans_up_slowly);
+    pipeline.job(program_cleans_up_slowly);
     pipeline.job(not_ready_when_asked_to_stop);
     pipeline.job(sleeps_a_minute);
     pipeline.job(function_times_out_with_a_helper);

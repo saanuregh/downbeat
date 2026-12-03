@@ -36,6 +36,11 @@ impl App {
         App::spawn(database, args, environment, &[], true)
     }
 
+    /// `logging`, with extra variables in the process's environment.
+    pub fn logging_with_env(database: &Database, args: &[&str], environment: &str, env: &[(&str, &str)]) -> App {
+        App::spawn(database, args, environment, env, true)
+    }
+
     fn spawn(database: &Database, args: &[&str], environment: &str, env: &[(&str, &str)], to_file: bool) -> App {
         let finished_dir = std::env::temp_dir().join(format!("finished-{}", Uuid::new_v4()));
         std::fs::create_dir_all(&finished_dir).unwrap();

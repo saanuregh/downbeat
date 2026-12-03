@@ -119,6 +119,7 @@ async fn rebuild_history(run: Run, date: ForDate) -> JobResult<()> { Ok(()) }
 | `queue = "heavy"` | The queue the run waits in. A worker serves the queues it is told to. | `"default"` |
 | `priority = 10` | Higher is claimed first within a queue (an `i16`). | `0` |
 | `timeout = 2.hours()` | The function is asked to stop, then killed, after this long. The clock starts when the function is called. | 5 minutes |
+| `kill_grace = 10.minutes()` | How long the function or program has to stop once asked (a timeout, a cancel, a lost lease), and how long its program steps get, before they are killed. At a worker's shutdown it gets at most the definition's `kill_grace`, which must fit in `stop_within`; `check` warns when it is longer than `stop_within`. | The definition's `kill_grace` |
 | `attempts = 3` | How many failed calls a run may have before it fails for good. | 1 |
 | `backoff = 1.minutes()..=10.minutes()` | The delay before the next attempt. It doubles from the first value up to the second. A single duration is a constant delay. | 30 seconds up to 10 minutes |
 | `retry_on = [Error, Timeout]` | Which failures get another attempt: `Error`, `Timeout`, `Crash`, `Memory`. A panic never does. | `[Error]` |
@@ -278,11 +279,11 @@ program to start, and the worker calls it in its own process, so it must be quic
 | Rule | Detail |
 | --- | --- |
 | Fixed words and values | `.args([…])` takes the command's own fixed words and options. `.arg(value)` takes exactly one value, whatever it contains. There is no shell. A value that begins with `-` fails the run (`bad_input`), unless the command calls `.values_may_be_options()`. |
-| Environment | The program gets only the variables named in `.pass_env([…])` (copied from the worker when set there) and `.env(name, value)`, plus `JOB_RUN_ID`, `JOB_ATTEMPT`, `JOB_DRY_RUN` (`1` or `0`), `JOB_DATE` for a dated run, and `JOB_OUTPUT_FILE`, an empty file readable only by the worker's user, made before the program starts. A program that names neither starts with an empty environment, with no `PATH`; `check` warns about such a command when it takes no input. |
+| Environment | The program gets only the variables named in `.pass_env([…])` or `.pass_secret_env([…])` (copied from the worker when set there), those the definition names for every program with `definition.pass_env([…])` or `definition.pass_secret_env([…])`, and `.env(name, value)`, plus `JOB_RUN_ID`, `JOB_ATTEMPT`, `JOB_DRY_RUN` (`1` or `0`), `JOB_DATE` for a dated run, and `JOB_OUTPUT_FILE`, an empty file readable only by the worker's user, made before the program starts. A program that gets none of these starts with an empty environment, with no `PATH`; `check` warns about such a command when it takes no input. |
 | Input | The whole input is also written as JSON to its standard input. |
 | Ending | Exit status 0 is success. Status 75 (`EXIT_NOT_READY`) means "not ready"; the last line of standard error becomes the reason. Anything else fails the run as `exit_code`, or `signal` when a signal killed it. A program that cannot be started at all fails as `error`, with the reason naming why. Each of these is retried like an `Error`. |
 | Output | `Program<T>` declares the output type. JSON the program writes to `JOB_OUTPUT_FILE` becomes the output. An empty file is `null`, which fits `Program<()>`. `{"skip": "reason"}` ends the run as skipped. Output that is not JSON, or does not fit `T`, fails as `bad_input`. Output over 64 KiB fails as `output_too_large`. |
-| Standard streams | Standard output passes through to the worker's and is never stored. Standard error passes through too, and the last 16 KiB is stored with a failed run after the definition's `redact` hook has run over it. |
+| Standard streams | Standard output passes through to the worker's and is never stored. Standard error passes through too, and the last 16 KiB is stored with a failed run after the definition's `redact` hook has run over it. The value of every secret variable (`pass_secret_env`, the program's or the definition's) is replaced with `[redacted]` in each line before it reaches the worker's log or the kept tail, so the 16 KiB cut cannot split one. Values under 4 bytes are not hidden; a line over 64 KiB is redacted in 64 KiB pieces. A program with secrets passes its standard error on line by line; one without passes it on as it is read. |
 | Stopping | At a timeout or a cancel, the program's process group gets SIGTERM, then SIGKILL after the grace period. When the program exits, anything it left running in its process group is killed. |
 | Not available | Progress, checkpoints and `run.start`. Another attempt starts the program again. |
 
@@ -411,6 +412,10 @@ async fn skips_when_nothing_is_published() {
 - `downbeat::testing::check_problems(definition())` returns what `check` would report. An empty
   list means the definition is sound, which makes a good unit test. A test binary holds only the
   jobs it compiles, so a job outside every pipeline is reported there too.
+- `downbeat::testing::verify_snapshot(definition(), "schedules.snapshot")` fails as
+  `check --verify-snapshot` does when the committed snapshot is stale or missing, so `cargo test`
+  catches it without a CI step of its own. `downbeat::testing::snapshot(definition())` returns
+  the text.
 
 The [authoring tests](../../crates/downbeat/tests/authoring.rs) show these in use.
 

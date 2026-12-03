@@ -21,6 +21,7 @@ mod children;
 mod claims;
 mod cli_call;
 mod cli_rules;
+mod cli_start;
 mod client_methods;
 mod commands;
 mod conditions;

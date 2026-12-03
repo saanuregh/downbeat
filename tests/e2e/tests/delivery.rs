@@ -23,6 +23,17 @@ async fn delivered(path: &Path, within: Duration) -> String {
 }
 
 #[tokio::test]
+async fn a_delivery_names_the_environment_the_scheduler_runs_in() {
+    let database = Database::fresh().await;
+    let client = InAppClient::connect(definition, &database.url).await.unwrap();
+    let app = App::start(&database);
+    let run = client.start(echo, Text { text: "where".into() }).await.unwrap().run_id();
+    let environment = delivered(&app.finished_dir.join(format!("{run}.environment")), SOON).await;
+    app.stop();
+    assert_eq!(environment, "test");
+}
+
+#[tokio::test]
 async fn a_row_is_pushed_five_minutes_ahead_while_its_callback_runs() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();

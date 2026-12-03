@@ -34,7 +34,7 @@ pub(crate) async fn prepare(
         _ => None,
     };
     // Building the input and testing conditions run product code; they get the run's timeout.
-    let deadline = Limits::of(run, job).deadline;
+    let deadline = Limits::of(run, job, &context.registry).deadline;
     let registry = Arc::clone(&context.registry);
     let (name, input, ignore_conditions) = (run.job_name.clone(), run.input.clone(), run.ignore_conditions);
     let what = format!("preparing a run of {name}");

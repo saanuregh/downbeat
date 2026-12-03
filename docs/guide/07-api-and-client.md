@@ -256,7 +256,18 @@ echo '{"input":{"user_id":42}}' | downbeat call --scheduler https://jobs.interna
 ```
 
 The token's scope is `read` for a GET and `operate` otherwise; `--scope` changes it. A refused
-request prints `error: <status> <code>: <message>` and exits 1. See the
+request prints `error: <status> <code>: <message>` and exits 1.
+
+`downbeat start` starts a job, with a safe retry, and prints its run. `--wait` waits for the
+whole chain and prints each job's status and reason, so a script or a deploy step can check a run
+in staging:
+
+```sh
+downbeat start --local --input '{"user_id":42}' --wait --wait-timeout 10m send_report
+```
+
+It exits 0 when no job in the chain failed, expired or was cancelled, 1 otherwise, and 3 when the
+timeout passes first. See the
 [command line reference](../reference/cli.md#downbeat-from-downbeat-client) for every flag.
 
 ## `InAppClient`

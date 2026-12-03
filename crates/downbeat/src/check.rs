@@ -34,14 +34,23 @@ pub(crate) fn run(definition: Definition, snapshot: Option<PathBuf>, verify: Opt
         eprintln!("could not write {}: {error}", path.display());
         return ExitCode::FAILURE;
     }
-    if let Some(path) = verify {
-        let committed = std::fs::read_to_string(&path).unwrap_or_default();
-        if committed != text {
-            eprintln!("{} is stale: run `check --snapshot {}` and commit the result", path.display(), path.display());
-            return ExitCode::FAILURE;
-        }
+    if let Some(path) = verify
+        && let Err(stale) = compare_snapshot(&text, &path)
+    {
+        eprintln!("{stale}");
+        return ExitCode::FAILURE;
     }
     ExitCode::SUCCESS
+}
+
+/// Whether the snapshot committed at `path` is `text`; otherwise why not, with the command that
+/// refreshes it.
+pub(crate) fn compare_snapshot(text: &str, path: &std::path::Path) -> Result<(), String> {
+    let committed = std::fs::read_to_string(path).unwrap_or_default();
+    if committed == text {
+        return Ok(());
+    }
+    Err(format!("{} is stale: run `check --snapshot {}` and commit the result", path.display(), path.display()))
 }
 
 /// Things that are allowed but worth a second look. They do not fail `check`.
@@ -101,19 +110,37 @@ fn warnings(registry: &Registry) -> Vec<String> {
             job.spec.name
         )
     });
+    // A shutdown cannot wait longer than the platform allows, so such a job is cut short there.
+    let grace = registry.jobs.values().filter_map(|job| {
+        let grace = job.spec.policy.kill_grace?;
+        (grace > registry.settings.stop_within).then(|| {
+            format!(
+                "{}: its kill_grace ({}) is longer than stop_within ({}), so a deploy can never give it all of it; a worker's shutdown gives every job at most the definition's kill_grace ({})",
+                job.spec.name,
+                crate::units::format_duration(grace),
+                crate::units::format_duration(registry.settings.stop_within),
+                crate::units::format_duration(registry.settings.kill_grace)
+            )
+        })
+    });
     turns
         .chain(dates)
+        .chain(grace)
         .chain(filtered)
-        .chain(registry.jobs.values().filter_map(passes_no_environment))
+        .chain(registry.jobs.values().filter_map(|job| passes_no_environment(job, &registry.program_env)))
         .chain(order)
         .collect()
 }
 
-/// A command whose program names no `pass_env` and no `env` starts with an empty environment, so a
+/// A command whose program gets no passed variable (its own or the definition's) and no `env`
+/// starts with an empty environment, so a
 /// missing `PATH` or credential shows only when it runs. Only a command with no input can be
 /// looked at here: its function is called as a run would call it (for today, when it is dated),
 /// guarded, and a command whose function fails or panics is not warned about.
-fn passes_no_environment(job: &crate::registry::RegisteredJob) -> Option<String> {
+fn passes_no_environment(
+    job: &crate::registry::RegisteredJob,
+    env: &crate::program_runner::ProgramEnv,
+) -> Option<String> {
     let Body::Command { program, .. } = &job.spec.body else { return None };
     if job.spec.takes_input {
         return None;
@@ -127,7 +154,12 @@ fn passes_no_environment(job: &crate::registry::RegisteredJob) -> Option<String>
         crate::guard::guarded(&format!("the command function of {}", job.spec.name), || program(Value::Null, date));
     std::panic::set_hook(printing);
     let spec = spec.ok()?;
-    (spec.pass_env.is_empty() && spec.env.is_empty()).then(|| {
+    let passes_nothing = env.pass.is_empty()
+        && env.secret.is_empty()
+        && spec.pass_env.is_empty()
+        && spec.pass_secret_env.is_empty()
+        && spec.env.is_empty();
+    passes_nothing.then(|| {
         format!(
             "{}: its program gets no .pass_env(…) and no .env(…), so it starts with an empty environment (no PATH, no credentials)",
             job.spec.name
@@ -163,7 +195,12 @@ pub(crate) async fn run_once(
         .map_err(|error| crate::Error::Dates { job: job.to_owned(), error })?;
     let result = match &found.spec.body {
         Body::Function(body) => {
-            body(Run::for_run_once(date, registry.zone, dry_run), input, Arc::clone(&registry.dependencies)).await
+            body(
+                Run::for_run_once(date, registry.zone, dry_run, registry.program_env.clone()),
+                input,
+                Arc::clone(&registry.dependencies),
+            )
+            .await
         }
         Body::Command { program, output } => {
             let spec = program(input.clone(), date).map_err(crate::Error::Input)?;
@@ -172,8 +209,9 @@ pub(crate) async fn run_once(
             match crate::program_runner::refused_argument(&spec) {
                 Some(refused) => Err(JobError(JobEnding::BadInput(refused))),
                 None => crate::program_runner::run_step(
-                    &Run::for_run_once(date, registry.zone, dry_run),
+                    &Run::for_run_once(date, registry.zone, dry_run, registry.program_env.clone()),
                     spec,
+                    &registry.program_env,
                     input.to_string(),
                     registry.settings.kill_grace,
                 )

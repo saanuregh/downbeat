@@ -61,7 +61,7 @@ message broker; [Scale](scale.md) measures how far that goes.
 | `cli.rs` | The product binary's command line; starting roles; signal handling; the `health` command. |
 | `guard.rs` | Calls into product code outside a child process (schedule inputs, day rules, callbacks, `redact`, evaluating a run, a command's function and output check), with a panic turned into an error that costs only that call. |
 | `evaluate.rs` | Building a run's input, keying it, and evaluating its `only_if` conditions and `done_for` hashes, guarded; used by the worker and by a start preview. |
-| `testing.rs` | The test kit: `TestRun`, the run a job's `.test(…)` takes and the record of what the function did; `check_problems`; `Schedules`, a definition's schedules on any date or instant, with no database. |
+| `testing.rs` | The test kit: `TestRun`, the run a job's `.test(…)` takes and the record of what the function did; `check_problems`, `snapshot` and `verify_snapshot`; `Schedules`, a definition's schedules on any date or instant, with no database. |
 | `measure.rs` | Hidden entry points that run one engine step (claim, prune, deliver, fire, sweep, watch) for the measurements and tests; not part of the API. |
 | `check.rs` | `check` (print, snapshot, verify, warnings) and `run-once`. |
 | `registry.rs` | Running the pipeline functions and checking the result: the `Registry` every process uses. Every `check` problem is found here or in `schedule/compile.rs`, which it calls. |
@@ -141,7 +141,7 @@ message broker; [Scale](scale.md) measures how far that goes.
 | --- | --- |
 | `downbeat-macros` | `job.rs` (`#[job]`, `#[command]`: signature checks, the handle, `.test`), `policy.rs` (attribute parsing), `data.rs` (`#[derive(JobData)]`). |
 | `downbeat-api` | `token.rs` (claims, signing, verifying, scopes), `keys.rs` (Ed25519 keys, the development key), `types.rs` (every request and response type, re-exported from `types/`: `runs.rs`, `jobs.rs`, `schedules.rs`, `operations.rs`, `report.rs`, `requests.rs`, `queries.rs` and `codes.rs`), `lib.rs` (API version and header names). |
-| `downbeat-client` | `client.rs` (builder, signed requests), `endpoints.rs` (one method per endpoint), `start.rs` (a start's options and its retries), `action.rs` (a change that is sent or previewed), `pause.rs` (what a pause holds), `paths_and_answers.rs` (encoded paths, reading answers), `error.rs`, and behind the `cli` feature `cli.rs` and `bin/downbeat.rs` (`downbeat call`). |
+| `downbeat-client` | `client.rs` (builder, signed requests), `endpoints.rs` (one method per endpoint), `start.rs` (a start's options and its retries), `action.rs` (a change that is sent or previewed), `pause.rs` (what a pause holds), `paths_and_answers.rs` (encoded paths, reading answers), `error.rs`, and behind the `cli` feature `cli.rs`, `cli/start.rs` and `bin/downbeat.rs` (`downbeat call` and `downbeat start`). |
 | `downbeat-console` | `main.rs` (CLI, router, the `--local` host guard, `keygen`), `config.rs`, `sign_in.rs` (OpenID Connect sign-in), `session.rs` (cookie sessions, CSRF), `access.rs` (the configuration's grants to scopes), `proxy.rs` (forwarding signed requests), `me.rs` (`/api/me`), `assets.rs` (embedded screens), `typescript.rs` (writes `web/src/types.ts` from the API types), `error.rs`, and `web/` (the screens). |
 
 ## Data model
@@ -304,8 +304,8 @@ sequenceDiagram
   reaper's take-back, so the old holder's later writes change nothing. The ending routine deletes
   the run by fence, so a run ends exactly once.
 - **Self-stop before take-back.** A worker stops a call when it has not *sent* a successful
-  heartbeat for a whole lease. The reaper waits for the lease plus `kill_grace + 10 s`. So by the
-  time another worker can claim the run, the old copy has been killed.
+  heartbeat for a whole lease. The reaper waits for the lease plus the longest `kill_grace` of any
+  job `+ 10 s`. So by the time another worker can claim the run, the old copy has been killed.
 - **A lost worker is a crash.** A run taken back after its function started counts a failed call
   of kind `Crash`: the job's `retry_on` and `attempts` decide between another attempt and
   `failed`, as for a crashed child process.

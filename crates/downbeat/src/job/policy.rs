@@ -17,6 +17,10 @@ pub struct Policy {
     pub priority: i16,
     /// The function is cancelled, then killed, after this long.
     pub timeout: Duration,
+    /// How long the function or program has to stop once asked (a timeout, a cancel, a lost
+    /// lease), before it is killed. `None` takes the definition's `Settings::kill_grace`. A
+    /// worker's shutdown never waits longer than the definition's, which `stop_within` bounds.
+    pub kill_grace: Option<Duration>,
     /// How many failed calls a run may have before it fails for good.
     pub attempts: u16,
     /// The delay before the next attempt.
@@ -47,6 +51,7 @@ impl Policy {
         queue: "default",
         priority: 0,
         timeout: Duration::from_mins(5),
+        kill_grace: None,
         attempts: 1,
         backoff: Backoff { first: Duration::from_secs(30), max: Duration::from_mins(10) },
         retry_on: RetryOnSet::ERROR,
@@ -90,6 +95,9 @@ impl Policy {
         }
         if self.timeout != default.timeout {
             lines.push(format!("timeout {}", format_duration(self.timeout)));
+        }
+        if let Some(grace) = self.kill_grace {
+            lines.push(format!("kill grace {}", format_duration(grace)));
         }
         if self.attempts != default.attempts || self.backoff != default.backoff {
             lines.push(format!(
