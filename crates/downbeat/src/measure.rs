@@ -112,7 +112,7 @@ pub async fn prune_old_chains_with_a_pause<F: Future<Output = ()>>(
     let registry = registry(definition, None)?;
     let keep_for = registry.job(job).map_or(Duration::from_secs(0), |found| found.spec.policy.keep_runs_for);
     let mut transaction = pool.begin().await?;
-    let locked = crate::store::pruning::lock_older_than(&mut transaction, job, keep_for).await?;
+    let locked = crate::store::pruning::lock_older_than(&mut transaction, &[(job, keep_for)]).await?;
     between().await;
     crate::store::pruning::remove_locked(transaction, &locked).await
 }

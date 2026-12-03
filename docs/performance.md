@@ -18,7 +18,9 @@ the same machine over TCP, after the run lifecycle changes of decisions 133 to 1
 comes from a later run that day, after a fix to the give-up read, and the 2,000-run row from runs
 interleaved with the code before those changes. The watch pass, `/jobs` and `/schedules` rows come
 from a run later that day, after
-[decision 138](decisions.md#138-a-schedules-next-occurrence-is-found-without-making-its-whole-day). A production database adds a network round trip
+[decision 138](decisions.md#138-a-schedules-next-occurrence-is-found-without-making-its-whole-day). The pruning and delivery rows come from runs later that day, after
+[decisions 139](decisions.md#139-pruning-reads-every-jobs-age-rule-in-one-statement) and
+[140](decisions.md#140-deliveries-wait-in-narrow-tables-of-their-own). A production database adds a network round trip
 to every statement (multiply it by the statements column) and is usually on slower storage than a
 laptop's NVMe, so writes cost more there; the shape of the results is what carries over.
 
@@ -41,7 +43,10 @@ calls are spaced 60 ms apart to stay under the API's rate limit, outside the tim
 | A chain of four runs (`echo`, two children, and a join of those two): statement time | 2.7 ms | | 100 | 38 |
 | 2,000 queued no-op runs on one worker with 8 slots, a child each | 3.44 to 5.04 s, 397 to 582 runs a second | | 2 | |
 | One run alone, from the request to its end, on its own child | 220 ms | 208 / 408 / 408 ms | 20 | |
-| One pruning pass over 60,000 chains past their retention | 35.7 s | | 1 | |
+| One pruning pass over 60,000 chains past their retention | 2.3 to 2.9 s | | 2 | |
+| A pruning pass with almost nothing to remove, over the 1,500,000 runs of 184 jobs | 417 ms | 406 / 474 / 474 ms | 5 | 24 |
+| Delivering a finished run to `on_event`: statement time, and 250 to 450 bytes of WAL | 0.04 ms | | 2,000 | 1.1 |
+| Clearing a finished run's delivery without `on_event`: 56 bytes of WAL | under 0.01 ms | | 2,000 | |
 | A reaper sweep, 300,000 runs queued two hours ago and 64 running | 1.49 ms | 1.45 / 2.17 / 2.43 ms | 50 | 6 |
 | A watch pass, the same runs | 2.25 ms | 2.08 / 3.82 / 4.97 ms | 50 | 3 |
 | `POST /runs/{id}/cancel`, a queued run | 11.2 ms | 11.2 / 14.8 / 16.9 ms | 100 | 8 |
@@ -93,9 +98,19 @@ The raw output is kept with the plans that made this table.
   build with data in memory. A product with a heavy start-up
   (large dependencies, connections made eagerly) pays it on every run; measure its own binary for
   frequent short jobs ([decision 91](decisions.md#91-one-child-per-run)).
-- **Pruning keeps up, with room.** On disk it removed about 1,700 chains a second (60,000 in 36 s,
-  against 2.4 s with data in memory). At the sizing target of 50,000 runs a day that is under half
-  a minute a day; a pass may run for five minutes an hour.
+- **Pruning keeps up, with room.** On disk it removed 60,000 chains in 2.3 to 2.9 s, about 20,000
+  a second; a pass may run for five minutes an hour. A pass with nothing to remove reads the
+  chains once for every job's age rule: 0.42 s over 1,500,000 runs of 184 jobs, against 15.3 s
+  and 756 statements when each job had its own statement
+  ([decision 139](decisions.md#139-pruning-reads-every-jobs-age-rule-in-one-statement)). Most
+  of the old 36 s for 60,000 chains was Postgres compiling each batch's plan (`jit`), which
+  pruning now turns off.
+- **Delivery writes little.** A finished run waits for `on_event` in a narrow row of its own,
+  added by the ending and deleted once delivered, so the history row is written once. Delivering
+  a run wrote 1,190 to 1,430 bytes of WAL when it rewrote the history row twice, 30 to 35% of a
+  delivered run's WAL; now 250 to 450, and a delivered run's whole WAL is about 21% less
+  ([decision 140](decisions.md#140-deliveries-wait-in-narrow-tables-of-their-own)). Statement
+  time per run stayed about 0.6 ms: the ending's added row costs about what delivery saved.
 - **Lists read a page, whatever the history.** `/runs` stays at a few milliseconds over 1,500,000
   runs. `/schedules` is three statements whatever the count. Showing each schedule's real next
   occurrence ([decision 121](decisions.md#121-the-lists-show-a-schedules-real-next-occurrence))
@@ -126,7 +141,8 @@ The raw output is kept with the plans that made this table.
   show: claims, heartbeats and 2,000 runs on 8 slots (550 a second) measured the same with and
   without them, within a run-to-run spread of 1 to 4 ms per durable commit on this laptop.
 - **An index on chains by first job and start time did not help pruning** (12.7 s with it against
-  9 s without, measured 2026-11-23), so it was not added.
+  9 s without, measured 2026-11-23), so it was not added. Pruning now reads the chains in one scan
+  per batch for every job.
 
 Earlier changes cut the statements of the lists, measured as they were made: `/runs` from 601 to 5
 for a page of 100, `/schedules` from 2,008 to 2 for 1,000 schedules, `/calendar` from 414 to 4 for

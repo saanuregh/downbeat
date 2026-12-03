@@ -218,7 +218,7 @@ async fn no_transaction_is_open_while_on_event_runs_for_a_finished_run() {
     let run = client.start(echo, Text { text: "delivered".into() }).await.unwrap().run_id();
     finished(&database.pool, run, SOON).await;
     app.stop();
-    sqlx::query("UPDATE downbeat.run_history SET deliver_after = now() WHERE run_id = $1")
+    sqlx::query("INSERT INTO downbeat.run_delivery (run_id) VALUES ($1) ON CONFLICT (run_id) DO UPDATE SET deliver_after = now()")
         .bind(run)
         .execute(&database.pool)
         .await
@@ -239,7 +239,7 @@ async fn no_transaction_is_open_while_on_event_runs_for_a_finished_run() {
             let (open, pushed): (i64, bool) = sqlx::query_as(
                 "SELECT (SELECT count(*) FROM pg_stat_activity
                           WHERE datname = current_database() AND state LIKE 'idle in transaction%'),
-                        (SELECT deliver_after > now() + interval '4 minutes' FROM downbeat.run_history WHERE run_id = $1)",
+                        (SELECT deliver_after > now() + interval '4 minutes' FROM downbeat.run_delivery WHERE run_id = $1)",
             )
             .bind(finished.run_id)
             .fetch_one(&mut connection)

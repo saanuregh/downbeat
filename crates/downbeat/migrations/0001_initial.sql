@@ -126,8 +126,7 @@ CREATE TABLE downbeat.run_history (
     -- delivered.
     marked_by        text,
     marked_at        timestamptz,
-    note             text,
-    deliver_after    timestamptz
+    note             text
 );
 
 -- A job's runs; "last success" for needs, if_changed and expect_success_every.
@@ -142,8 +141,14 @@ CREATE INDEX run_history_failed ON downbeat.run_history (finished_at DESC) WHERE
 CREATE INDEX run_history_schedule ON downbeat.run_history (schedule, due_at) WHERE schedule IS NOT NULL;
 -- A dated job's runs by date: if_changed and done_on_same_date ask about one date.
 CREATE INDEX run_history_dated ON downbeat.run_history (job_name, for_date, finished_at DESC) WHERE for_date IS NOT NULL;
--- Delivering finished runs to on_event.
-CREATE INDEX run_history_delivery ON downbeat.run_history (deliver_after) WHERE deliver_after IS NOT NULL;
+-- Finished runs waiting for on_event: the ending adds one, and marking a run as succeeded adds it
+-- again; delivery claims it by pushing deliver_after ahead and deletes it once delivered. A narrow
+-- row of its own, so delivering never rewrites the history row and its indexes. No index on
+-- deliver_after: the table holds only what waits, and its claim stays a HOT update.
+CREATE TABLE downbeat.run_delivery (
+    run_id        uuid PRIMARY KEY REFERENCES downbeat.run_history ON DELETE CASCADE,
+    deliver_after timestamptz NOT NULL DEFAULT now()
+);
 
 -- Scheduled requests that joined a queued run, kept two days for the calendar.
 CREATE TABLE downbeat.joined_request (
@@ -237,15 +242,19 @@ CREATE TABLE downbeat.audit (
     job_name     text,
     run_id       uuid,
     schedule     text,
-    detail       jsonb NOT NULL DEFAULT '{}',
-    deliver_after timestamptz
+    detail       jsonb NOT NULL DEFAULT '{}'
 );
 
 -- Pruning's hourly delete of entries older than a year; without it each pass reads the whole
 -- table. The audit list orders by audit_id and does not use it.
 CREATE INDEX audit_at ON downbeat.audit (at DESC);
-CREATE INDEX audit_delivery ON downbeat.audit (deliver_after) WHERE deliver_after IS NOT NULL;
 -- The few events that open or close a lapse: the watch's overdue and recovered checks (schedule is
 -- null) and the schedules list's failing schedules read one entry each (decision 108).
 CREATE INDEX audit_lapses ON downbeat.audit (job_name, schedule, at)
     WHERE action = 'event' AND detail->>'event' IN ('job_overdue', 'job_recovered', 'schedule_failed');
+
+-- The engine's events waiting for on_event, as `run_delivery` holds finished runs.
+CREATE TABLE downbeat.event_delivery (
+    audit_id      bigint PRIMARY KEY REFERENCES downbeat.audit ON DELETE CASCADE,
+    deliver_after timestamptz NOT NULL DEFAULT now()
+);

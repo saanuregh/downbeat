@@ -159,18 +159,21 @@ async fn move_to_history(
 ) -> sqlx::Result<Option<HistoryRow>> {
     let call = ending.call.as_ref().map(|call| serde_json::to_value(call).unwrap_or(Value::Null));
     sqlx::query_as(
-        "WITH gone AS (DELETE FROM downbeat.run WHERE run_id = $1 AND fence = $2 RETURNING *)
-         INSERT INTO downbeat.run_history (
-            run_id, job_name, queue, priority, due_at, started_by, schedule, chain_id, parents, input, input_hash,
-            turn_key, dry_run, without_children, calls, failures, interruptions,
-            call_log, actor, created_at, status, skipped_because, failed_because, reason, error_chain, output,
-            stderr_tail, started_at, deliver_after, for_date)
-         SELECT run_id, job_name, queue, priority, due_at, started_by, schedule, chain_id, parents, input, input_hash,
-                turn_key, dry_run, without_children, calls, failures + $3, interruptions,
-                CASE WHEN $4::jsonb IS NULL THEN call_log ELSE downbeat.append_call(call_log, $4::jsonb) END,
-                actor, created_at, $5, $6, $7, $8, $9, $10, $11, started_at, now(), for_date
-           FROM gone
-         RETURNING *",
+        "WITH gone AS (DELETE FROM downbeat.run WHERE run_id = $1 AND fence = $2 RETURNING *),
+              ended AS (
+                INSERT INTO downbeat.run_history (
+                    run_id, job_name, queue, priority, due_at, started_by, schedule, chain_id, parents, input,
+                    input_hash, turn_key, dry_run, without_children, calls, failures, interruptions,
+                    call_log, actor, created_at, status, skipped_because, failed_because, reason, error_chain, output,
+                    stderr_tail, started_at, for_date)
+                SELECT run_id, job_name, queue, priority, due_at, started_by, schedule, chain_id, parents, input,
+                       input_hash, turn_key, dry_run, without_children, calls, failures + $3, interruptions,
+                       CASE WHEN $4::jsonb IS NULL THEN call_log ELSE downbeat.append_call(call_log, $4::jsonb) END,
+                       actor, created_at, $5, $6, $7, $8, $9, $10, $11, started_at, for_date
+                  FROM gone
+                RETURNING *),
+              waiting AS (INSERT INTO downbeat.run_delivery (run_id) SELECT run_id FROM ended)
+         SELECT * FROM ended",
     )
     .bind(run_id)
     .bind(fence)
@@ -199,9 +202,14 @@ pub(crate) async fn mark_succeeded(
     note: &str,
 ) -> sqlx::Result<Option<HistoryRow>> {
     sqlx::query_as(
-        "UPDATE downbeat.run_history SET status = 'succeeded', failed_because = NULL, output = $2, reason = $3, marked_by = $4,
-                note = $5, marked_at = now(), deliver_after = now()
-          WHERE run_id = $1 AND status = 'failed' RETURNING *",
+        "WITH marked AS (
+             UPDATE downbeat.run_history SET status = 'succeeded', failed_because = NULL, output = $2, reason = $3,
+                    marked_by = $4, note = $5, marked_at = now()
+              WHERE run_id = $1 AND status = 'failed' RETURNING *),
+              waiting AS (
+                INSERT INTO downbeat.run_delivery (run_id) SELECT run_id FROM marked
+                    ON CONFLICT (run_id) DO UPDATE SET deliver_after = now())
+         SELECT * FROM marked",
     )
     .bind(run_id)
     .bind(output)

@@ -74,17 +74,18 @@ async fn a_callback_that_panics_costs_only_that_delivery() {
     finished(&database.pool, run, SOON).await;
     app.stop();
     let event: i64 = sqlx::query_scalar(
-        "INSERT INTO downbeat.audit (at, actor, action, detail, deliver_after)
-         VALUES (now(), 'test', 'event', '{\"event\": \"database_unreachable\", \"worker\": \"w\"}', now())
-         RETURNING audit_id",
+        "WITH a AS (INSERT INTO downbeat.audit (at, actor, action, detail)
+         VALUES (now(), 'test', 'event', '{\"event\": \"database_unreachable\", \"worker\": \"w\"}') RETURNING audit_id),
+         d AS (INSERT INTO downbeat.event_delivery (audit_id) SELECT audit_id FROM a)
+         SELECT audit_id FROM a",
     )
     .fetch_one(&database.pool)
     .await
     .unwrap();
     let pending = async || -> (f64, f64) {
         sqlx::query_as(
-            "SELECT extract(epoch FROM (SELECT deliver_after FROM downbeat.run_history WHERE run_id = $1) - now())::float8,
-                    extract(epoch FROM (SELECT deliver_after FROM downbeat.audit WHERE audit_id = $2) - now())::float8",
+            "SELECT extract(epoch FROM (SELECT deliver_after FROM downbeat.run_delivery WHERE run_id = $1) - now())::float8,
+                    extract(epoch FROM (SELECT deliver_after FROM downbeat.event_delivery WHERE audit_id = $2) - now())::float8",
         )
         .bind(run)
         .bind(event)

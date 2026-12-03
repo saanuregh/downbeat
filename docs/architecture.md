@@ -154,7 +154,8 @@ tracked in `downbeat.migration`. All times are compared with the database's `now
 | --- | --- | --- | --- |
 | `chain` | One row per chain: pipeline, first job, start time, backfill id, cancellation. | `store::runs::create`, `store::cancel` | Ending routine (cancelled?), chain and pipeline views, pruning |
 | `run` | Unfinished runs (`queued`, `running`) with their lease, fence, counters, keys, progress, checkpoint, call log. | Every start, the worker, the reaper | Claim, reaper, sweeps, API, backfill |
-| `run_history` | Finished runs with status, reasons, output, error chain, stderr tail, callback state, and who marked a run as succeeded and when. | The ending routine, mark as succeeded | Needs, `if_changed`, children's input, API, callbacks, pruning |
+| `run_history` | Finished runs with status, reasons, output, error chain, stderr tail, and who marked a run as succeeded and when. | The ending routine, mark as succeeded | Needs, `if_changed`, children's input, API, callbacks, pruning |
+| `run_delivery` | The finished runs waiting for `on_event`, and when each is next due. | The ending routine, mark as succeeded | Callback delivery, which deletes a row once delivered; pruning |
 | `joined_request` | Scheduled requests that joined a queued run: schedule, due time, the run joined, when. Kept two days. | Firing | Calendar, pruning |
 | `schedule_state` | Per schedule: watermark, next due time, first and last registration, times hash. | Scheduler registration and firing, override changes | Firing, job and schedule views |
 | `schedule_override` | Dated overrides. Unique per schedule and date. | API | Firing, calendar, previews |
@@ -164,6 +165,7 @@ tracked in `downbeat.migration`. All times are compared with the database's `now
 | `idempotency` | Idempotency keys and the run each produced. | `starting::start` | `starting::start` |
 | `used_token` | `jti`s of changing requests, until they expire. | API authentication | API authentication, pruning |
 | `audit` | What people did, and the engine's events (`actor = 'engine'`, `action = 'event'`). | API, reaper, scheduler, worker | Audit endpoint, event delivery, overdue check |
+| `event_delivery` | The engine's events waiting for `on_event`, and when each is next due. | `store::audit::event`, with its audit row | Callback delivery, which deletes a row once delivered; pruning |
 | `migration` | Applied migrations, with a breaking flag. | `store::migrate` | `store::migrate` |
 
 Indexes and what uses them:
@@ -184,10 +186,8 @@ Indexes and what uses them:
 | `run_history_failed` on `(finished_at DESC) WHERE status = 'failed'` | Failure lists |
 | `run_history_schedule` on `(schedule, due_at) WHERE schedule IS NOT NULL` | The calendar |
 | `run_history_dated` on `(job_name, for_date, finished_at DESC) WHERE for_date IS NOT NULL` | A dated job's last 30 dates; `if_changed` and `done_on_same_date` for a date; the Runs filter by date ([decision 107](decisions.md#107-dated-jobs)) |
-| `run_history_delivery` on `(deliver_after) WHERE deliver_after IS NOT NULL` | Finished-run delivery |
 | `joined_request` primary key `(schedule, due_at)` | The calendar |
 | `audit_at` on `audit (at DESC)` | Pruning's delete of entries older than a year |
-| `audit_delivery` on `audit (deliver_after) WHERE deliver_after IS NOT NULL` | `on_event` delivery |
 | `audit_lapses` on `audit (job_name, schedule, at)` for the `job_overdue`, `job_recovered` and `schedule_failed` events | The watch's overdue and recovered checks; the schedules list's failing schedules ([decision 108](decisions.md#108-events-say-when-they-need-attention-and-failing-schedules-show)) |
 
 There is deliberately no index on `lease_expires_at`, `progress` or `checkpoint`, so a heartbeat
@@ -255,8 +255,8 @@ sequenceDiagram
 7. **Decide and record.** `worker::decide` maps the ending to a `Decision`: `End`, `Requeue`, or
    `Nothing` when the worker no longer holds the run.
    `worker::record` writes it: `store::ending::end` for an ending, `claim::requeue` otherwise.
-8. **Deliver.** The scheduler's `delivery::deliver` picks up the new history row and calls
-   `on_event` with `Event::Finished`.
+8. **Deliver.** The ending also added the run's `run_delivery` row. The scheduler's
+   `delivery::deliver` claims it, calls `on_event` with `Event::Finished`, and deletes it.
 
 ### A linked child
 
@@ -328,8 +328,10 @@ sequenceDiagram
   functions and output checks, `redact`) or in the scheduler (schedule inputs, day rules,
   callbacks): a panic costs that call, but a hang holds a thread and an abort stops the process.
   Children never write to the engine's tables.
-- **Callbacks.** Rows are pushed five minutes ahead and committed before the callback runs, so a
-  crash or a failing callback means another delivery, never a lost one.
+- **Callbacks.** Waiting rows are pushed five minutes ahead and committed before the callback
+  runs, so a crash or a failing callback means another delivery, never a lost one. They live in
+  narrow tables of their own (`run_delivery`, `event_delivery`), so delivering rewrites no history
+  or audit row.
 - **Migrations.** Serialised by an advisory lock; additive; a newer breaking schema stops an
   older engine. With `Migrations::Manual` a process only checks, and a schema that is behind
   stops it.

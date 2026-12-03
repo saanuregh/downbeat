@@ -1882,3 +1882,56 @@ twice per schedule.
   schedule again, so "Same input as a schedule" is the input as of the screen's load.
 - Rejected: storing the next occurrence, which a saved override or a day rule's answer would make
   stale; `next_due_at` is when the scheduler looks again, not the same fact (decision 121).
+
+## 139. Pruning reads every job's age rule in one statement
+
+A pruning pass ran one `keep_runs_for` statement per registered job, each a sequential scan of
+`chain`. Measured on 2026-12-03 (`mise run measure`, release build, Postgres on disk), over
+1,500,000 runs of the test product's 184 jobs with almost nothing to remove, a pass took 15.3 s
+and 14.6 s of statement time in 756 statements, in every process with a role, every hour.
+
+- **One statement finds the old chains of every job**, by joining `chain` to the registered jobs
+  and their retentions (`unnest`), with the same `PRUNABLE` test, the same locks and the same
+  batches of 500, batch after batch while one comes back full. `keep_runs_at_most` stays one
+  statement per job that sets it.
+- The old chains are found first, in a `MATERIALIZED` step: joined under the `LIMIT`, the
+  planner looped over every job for each chain (37 s for one batch). The shortest retention lets the scan skip
+  recent chains before the join. The transaction turns `jit` off: the plan's estimated cost
+  passes the threshold for compiling it, and compiling took longer than running it.
+- After: the same pass takes 0.41 s, 0.39 s of statement time in 24 statements. Removing 60,000
+  chains past their retention took 2.3 to 2.9 s, against 36 s before; most of the old time was
+  compiling each batch's plan (the old statement took 292 ms with `jit` and 12 ms without, on
+  the same 60,000 chains).
+- The bar for changing it: a saving of more than 20% of the pass's time. It saves 97%.
+- Rules 13.1 to 13.3 and decisions 38, 44 and 47 are unchanged: the same test, locks, batch and
+  budget. A pass's budget is now shared by every job's chains rather than spent job by job.
+
+## 140. Deliveries wait in narrow tables of their own
+
+`run_history` and `audit` held each row's `deliver_after`, an indexed column, so delivering a
+finished run rewrote its history row twice (claim, clear) with new entries in the table's
+indexes, and without `on_event` once more to clear it. Measured on 2026-12-03 (`mise run
+measure`, `measure::pruning_and_delivery::delivering_two_thousand_finished_runs`, 2,000 no-op
+runs, three runs each): delivery wrote 1,190 to 1,430 bytes of WAL per run with `on_event`, 30
+to 35% of a delivered run's WAL (the run itself wrote about 2,700), and 975 bytes without
+`on_event`.
+
+- **`run_delivery` and `event_delivery`** hold one narrow row per waiting run or event: its key
+  and `deliver_after`. The ending and the event's insert add it in the same statement; marking
+  a run as succeeded makes it due again, or adds it; delivery claims, calls and deletes. History
+  and audit rows are written once. The tables reference their rows with `ON DELETE CASCADE`.
+  They have no index on `deliver_after`: they hold only what waits, and the claim's push stays a
+  HOT update.
+- After: delivery writes 252 to 449 bytes of WAL per run with `on_event` and 56 without, and
+  takes 0.04 ms of statement time per run against 0.07 to 0.09 ms. The ending writes 140 to 260
+  bytes more and its statement time rose by about 0.04 ms, the added row and its key check. A
+  delivered run's whole WAL (run, delivery and a vacuum after) fell by about 21%, from about
+  4,090 to 3,220 bytes, and by 22% without `on_event`; its statement time stayed about the same
+  (0.61 ms).
+- The bar for changing it: delivery's rewrites costing more than 20% of a delivered run's WAL or
+  statement time. They were 30 to 35% of the WAL, and the change saves about 21% of it.
+- Rules 12.1 to 12.10 keep their meaning: the same claim, push, call and delete loop, at least
+  once; a row another transaction holds is skipped by the waiting row's lock. Pruning's "waiting
+  for its callback" (13.3) and the audit's "delivered" (13.4) read the new tables.
+- Rejected: dropping the `deliver_after` indexes to let the updates be HOT, which needs free room
+  on a history page that inserts fill, and leaves the claim to scan the history.

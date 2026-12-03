@@ -24,9 +24,10 @@ async fn set(pool: &PgPool, sql: &'static str, run_id: Uuid) {
 /// Records a pending event; returns its id.
 async fn pending_event(pool: &PgPool) -> i64 {
     sqlx::query_scalar(
-        "INSERT INTO downbeat.audit (actor, action, detail, deliver_after)
-         VALUES ('test', 'event', '{\"event\": \"database_unreachable\", \"worker\": \"w-1\"}', now())
-         RETURNING audit_id",
+        "WITH a AS (INSERT INTO downbeat.audit (actor, action, detail)
+         VALUES ('test', 'event', '{\"event\": \"database_unreachable\", \"worker\": \"w-1\"}') RETURNING audit_id),
+         d AS (INSERT INTO downbeat.event_delivery (audit_id) SELECT audit_id FROM a)
+         SELECT audit_id FROM a",
     )
     .fetch_one(pool)
     .await
@@ -50,10 +51,13 @@ async fn finished_chain(pool: &PgPool, pipeline: &str, job: &str, minutes_ago: &
     .unwrap();
     for minutes in minutes_ago {
         sqlx::query(
-            "INSERT INTO downbeat.run_history (run_id, job_name, queue, priority, due_at, started_by, chain_id,
-                    created_at, status, reason, finished_at, deliver_after)
-             VALUES ($1, $2, 'default', 0, now(), 'person', $3, now() - make_interval(mins => $4), 'succeeded',
-                     'Succeeded.', now() - make_interval(mins => $4), CASE WHEN $5 THEN now() + interval '1 day' END)",
+            "WITH h AS (
+                INSERT INTO downbeat.run_history (run_id, job_name, queue, priority, due_at, started_by, chain_id,
+                        created_at, status, reason, finished_at)
+                VALUES ($1, $2, 'default', 0, now(), 'person', $3, now() - make_interval(mins => $4), 'succeeded',
+                        'Succeeded.', now() - make_interval(mins => $4))
+                RETURNING run_id)
+             INSERT INTO downbeat.run_delivery (run_id, deliver_after) SELECT run_id, now() + interval '1 day' FROM h WHERE $5",
         )
         .bind(Uuid::new_v4())
         .bind(job)
@@ -149,9 +153,10 @@ async fn one_delivery_pass_handles_at_most_twenty_events() {
     downbeat::measure::deliver_callbacks(pool, definition()).await.unwrap();
 
     let (handled, untouched): (i64, i64) = sqlx::query_as(
-        "SELECT count(*) FILTER (WHERE deliver_after IS NULL OR deliver_after > now()),
-                count(*) FILTER (WHERE deliver_after <= now())
-           FROM downbeat.audit WHERE action = 'event'",
+        "SELECT count(*) FILTER (WHERE d.deliver_after IS NULL OR d.deliver_after > now()),
+                count(*) FILTER (WHERE d.deliver_after <= now())
+           FROM downbeat.audit a LEFT JOIN downbeat.event_delivery d ON d.audit_id = a.audit_id
+          WHERE a.action = 'event'",
     )
     .fetch_one(pool)
     .await
@@ -165,7 +170,7 @@ async fn delivery_skips_rows_another_transaction_holds() {
     let database = Database::fresh().await;
     let pool = &database.pool;
     finished_chain(pool, "basics", "echo", &[2, 1], false).await;
-    sqlx::query("UPDATE downbeat.run_history SET deliver_after = now()").execute(pool).await.unwrap();
+    sqlx::query("INSERT INTO downbeat.run_delivery (run_id) SELECT run_id FROM downbeat.run_history ON CONFLICT (run_id) DO UPDATE SET deliver_after = now()").execute(pool).await.unwrap();
     let runs: Vec<Uuid> = sqlx::query_scalar("SELECT run_id FROM downbeat.run_history ORDER BY finished_at")
         .fetch_all(pool)
         .await
@@ -173,12 +178,12 @@ async fn delivery_skips_rows_another_transaction_holds() {
     let events = [pending_event(pool).await, pending_event(pool).await];
 
     let mut holder = pool.begin().await.unwrap();
-    sqlx::query("SELECT 1 FROM downbeat.run_history WHERE run_id = $1 FOR UPDATE")
+    sqlx::query("SELECT 1 FROM downbeat.run_delivery WHERE run_id = $1 FOR UPDATE")
         .bind(runs[0])
         .execute(&mut *holder)
         .await
         .unwrap();
-    sqlx::query("SELECT 1 FROM downbeat.audit WHERE audit_id = $1 FOR UPDATE")
+    sqlx::query("SELECT 1 FROM downbeat.event_delivery WHERE audit_id = $1 FOR UPDATE")
         .bind(events[0])
         .execute(&mut *holder)
         .await
@@ -190,14 +195,14 @@ async fn delivery_skips_rows_another_transaction_holds() {
     holder.rollback().await.unwrap();
 
     let run_pending = |run: Uuid| async move {
-        sqlx::query_scalar::<_, bool>("SELECT deliver_after IS NOT NULL FROM downbeat.run_history WHERE run_id = $1")
+        sqlx::query_scalar::<_, bool>("SELECT EXISTS (SELECT 1 FROM downbeat.run_delivery WHERE run_id = $1)")
             .bind(run)
             .fetch_one(pool)
             .await
             .unwrap()
     };
     let event_pending = |event: i64| async move {
-        sqlx::query_scalar::<_, bool>("SELECT deliver_after IS NOT NULL FROM downbeat.audit WHERE audit_id = $1")
+        sqlx::query_scalar::<_, bool>("SELECT EXISTS (SELECT 1 FROM downbeat.event_delivery WHERE audit_id = $1)")
             .bind(event)
             .fetch_one(pool)
             .await
@@ -223,8 +228,8 @@ async fn an_app_with_only_the_worker_role_delivers_no_callbacks() {
     tokio::time::sleep(Duration::from_secs(3)).await;
 
     let (run_pending, event_pending): (bool, bool) = sqlx::query_as(
-        "SELECT (SELECT deliver_after IS NOT NULL FROM downbeat.run_history WHERE run_id = $1),
-                (SELECT deliver_after IS NOT NULL FROM downbeat.audit WHERE audit_id = $2)",
+        "SELECT (SELECT EXISTS (SELECT 1 FROM downbeat.run_delivery WHERE run_id = $1)),
+                (SELECT EXISTS (SELECT 1 FROM downbeat.event_delivery WHERE audit_id = $2))",
     )
     .bind(run)
     .bind(event)

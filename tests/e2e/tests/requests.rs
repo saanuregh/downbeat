@@ -161,12 +161,7 @@ async fn on_event_hears_of_every_finished_run() {
         }
         assert_eq!(std::fs::read_to_string(file).unwrap(), status);
     }
-    support::eventually(
-        &database.pool,
-        "SELECT NOT EXISTS (SELECT 1 FROM downbeat.run_history WHERE deliver_after IS NOT NULL)",
-        SOON,
-    )
-    .await;
+    support::eventually(&database.pool, "SELECT NOT EXISTS (SELECT 1 FROM downbeat.run_delivery)", SOON).await;
 }
 
 #[tokio::test]

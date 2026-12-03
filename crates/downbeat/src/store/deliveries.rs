@@ -1,6 +1,7 @@
-//! The rows waiting for `on_event`, marked by their `deliver_after`: finished runs in `run_history`
-//! and the engine's events in `audit`. Claiming a batch pushes it five minutes ahead, so a crash or
-//! a failed callback means the row comes round again.
+//! The rows waiting for `on_event`, each a narrow row with its `deliver_after`: finished runs in
+//! `run_delivery` and the engine's events in `event_delivery`. Claiming a batch pushes it five
+//! minutes ahead, so a crash or a failed callback means the row comes round again; a delivered row
+//! is deleted. The history and audit rows themselves are never rewritten.
 
 use sqlx::postgres::PgRow;
 use sqlx::{FromRow, PgPool, Postgres};
@@ -8,21 +9,21 @@ use uuid::Uuid;
 
 use super::ending::HistoryRow;
 
-/// A table whose rows wait for `on_event`, marked by their `deliver_after`.
+/// A table of rows waiting for `on_event`, and the table it reads them from.
 pub(crate) trait Source {
     type Row: for<'r> FromRow<'r, PgRow> + Send + Unpin;
     type Key: for<'q> sqlx::Encode<'q, Postgres> + sqlx::Type<Postgres> + Send + Copy;
-    /// Clears every row's `deliver_after`, for when the app set no callback.
+    /// Deletes every waiting row, for when the app set no callback.
     const CLEAR_ALL: &'static str;
     /// Pushes a batch of due rows five minutes ahead and returns them.
     const CLAIM: &'static str;
-    /// Clears one row's `deliver_after`, by its key.
+    /// Deletes one waiting row, by its key.
     const CLEAR: &'static str;
 
     fn key(row: &Self::Row) -> Self::Key;
 }
 
-/// Clears every row's `deliver_after`, for when the app set no callback.
+/// Deletes every waiting row, for when the app set no callback.
 pub(crate) async fn clear_all<S: Source>(pool: &PgPool) -> sqlx::Result<()> {
     sqlx::query(S::CLEAR_ALL).execute(pool).await?;
     Ok(())
@@ -33,7 +34,7 @@ pub(crate) async fn claim<S: Source>(pool: &PgPool, limit: i64) -> sqlx::Result<
     sqlx::query_as(S::CLAIM).bind(limit).fetch_all(pool).await
 }
 
-/// Clears one row's `deliver_after`, by its key: it needs no further delivery.
+/// Deletes one waiting row, by its key: it needs no further delivery.
 pub(crate) async fn clear<S: Source>(pool: &PgPool, key: S::Key) -> sqlx::Result<()> {
     sqlx::query(S::CLEAR).bind(key).execute(pool).await?;
     Ok(())
@@ -44,19 +45,20 @@ pub(crate) struct FinishedRuns;
 impl Source for FinishedRuns {
     type Row = ClaimedRun;
     type Key = Uuid;
-    const CLEAR_ALL: &'static str =
-        "UPDATE downbeat.run_history SET deliver_after = NULL WHERE deliver_after IS NOT NULL";
+    const CLEAR_ALL: &'static str = "DELETE FROM downbeat.run_delivery";
     // A row is stale a day after the run last changed (its end, or its marking as succeeded), by
     // the database's clock, which every process shares.
-    const CLAIM: &'static str = "UPDATE downbeat.run_history SET deliver_after = now() + interval '5 minutes'
-          WHERE run_id IN (SELECT run_id FROM downbeat.run_history WHERE deliver_after <= now()
-                            ORDER BY deliver_after LIMIT $1 FOR UPDATE SKIP LOCKED)
-        RETURNING *, greatest(finished_at, marked_at) < now() - interval '1 day' AS stale";
+    const CLAIM: &'static str = "WITH due AS (
+            UPDATE downbeat.run_delivery SET deliver_after = now() + interval '5 minutes'
+             WHERE run_id IN (SELECT run_id FROM downbeat.run_delivery WHERE deliver_after <= now()
+                               ORDER BY deliver_after LIMIT $1 FOR UPDATE SKIP LOCKED)
+            RETURNING run_id)
+        SELECT h.*, greatest(h.finished_at, h.marked_at) < now() - interval '1 day' AS stale
+          FROM downbeat.run_history h JOIN due ON due.run_id = h.run_id";
     // Not when the run was marked as succeeded while its call ran: marking made it due again, and
     // that delivery is still to come. A call ends well inside the five minutes the claim pushed
     // the row ahead, so a row still ahead is one nothing has touched since.
-    const CLEAR: &'static str =
-        "UPDATE downbeat.run_history SET deliver_after = NULL WHERE run_id = $1 AND deliver_after > now()";
+    const CLEAR: &'static str = "DELETE FROM downbeat.run_delivery WHERE run_id = $1 AND deliver_after > now()";
 
     fn key(row: &ClaimedRun) -> Uuid {
         row.row.run_id
@@ -85,12 +87,15 @@ pub(crate) struct Events;
 impl Source for Events {
     type Row = EventRow;
     type Key = i64;
-    const CLEAR_ALL: &'static str = "UPDATE downbeat.audit SET deliver_after = NULL WHERE deliver_after IS NOT NULL";
-    const CLAIM: &'static str = "UPDATE downbeat.audit SET deliver_after = now() + interval '5 minutes'
-          WHERE audit_id IN (SELECT audit_id FROM downbeat.audit WHERE deliver_after <= now()
-                              ORDER BY deliver_after LIMIT $1 FOR UPDATE SKIP LOCKED)
-        RETURNING audit_id, at, detail, at < now() - interval '1 day' AS stale";
-    const CLEAR: &'static str = "UPDATE downbeat.audit SET deliver_after = NULL WHERE audit_id = $1";
+    const CLEAR_ALL: &'static str = "DELETE FROM downbeat.event_delivery";
+    const CLAIM: &'static str = "WITH due AS (
+            UPDATE downbeat.event_delivery SET deliver_after = now() + interval '5 minutes'
+             WHERE audit_id IN (SELECT audit_id FROM downbeat.event_delivery WHERE deliver_after <= now()
+                                 ORDER BY deliver_after LIMIT $1 FOR UPDATE SKIP LOCKED)
+            RETURNING audit_id)
+        SELECT a.audit_id, a.at, a.detail, a.at < now() - interval '1 day' AS stale
+          FROM downbeat.audit a JOIN due ON due.audit_id = a.audit_id";
+    const CLEAR: &'static str = "DELETE FROM downbeat.event_delivery WHERE audit_id = $1";
 
     fn key(row: &EventRow) -> i64 {
         row.audit_id

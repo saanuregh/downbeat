@@ -38,10 +38,13 @@ async fn pruning_removes_expired_keys_tokens_overrides_audit_rows_pauses_and_wor
         "INSERT INTO downbeat.schedule_override (schedule, date, change, note, created_by) VALUES
             ('old', (now() - interval '40 days')::date, 'off', 'gone', 'test'),
             ('recent', (now() - interval '10 days')::date, 'off', 'kept', 'test')",
-        "INSERT INTO downbeat.audit (at, actor, action, deliver_after) VALUES
-            (now() - interval '13 months', 'old delivered', 'test', NULL),
-            (now() - interval '13 months', 'old undelivered', 'test', now()),
-            (now() - interval '11 months', 'recent delivered', 'test', NULL)",
+        "WITH a AS (
+             INSERT INTO downbeat.audit (at, actor, action) VALUES
+                (now() - interval '13 months', 'old delivered', 'test'),
+                (now() - interval '13 months', 'old undelivered', 'test'),
+                (now() - interval '11 months', 'recent delivered', 'test')
+             RETURNING audit_id, actor)
+         INSERT INTO downbeat.event_delivery (audit_id) SELECT audit_id FROM a WHERE actor = 'old undelivered'",
         "INSERT INTO downbeat.pause (kind, name, until, paused_by, note) VALUES
             ('job', 'ended', now() - interval '1 minute', 'test', 'over'),
             ('job', 'later', now() + interval '1 day', 'test', 'still on'),

@@ -3,6 +3,7 @@
 
 use std::time::Duration;
 
+use sqlx::postgres::types::PgInterval;
 use sqlx::{AssertSqlSafe, PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
@@ -24,10 +25,11 @@ pub(crate) async fn prune(pool: &PgPool, registry: &Registry) -> sqlx::Result<()
         .execute(pool)
         .await?;
     let started = std::time::Instant::now();
+    let retention: Vec<(&str, Duration)> =
+        registry.jobs.iter().map(|(name, job)| (*name, job.spec.policy.keep_runs_for)).collect();
+    while prune_older_than(pool, &retention).await? == BATCH && started.elapsed() < PASS_BUDGET {}
     for (name, job) in &registry.jobs {
-        let policy = &job.spec.policy;
-        while prune_older_than(pool, name, policy.keep_runs_for).await? == BATCH && started.elapsed() < PASS_BUDGET {}
-        if let Some(count) = policy.keep_runs_at_most {
+        if let Some(count) = job.spec.policy.keep_runs_at_most {
             while prune_beyond_count(pool, name, i64::from(count)).await? == BATCH && started.elapsed() < PASS_BUDGET {}
         }
     }
@@ -38,9 +40,12 @@ pub(crate) async fn prune(pool: &PgPool, registry: &Registry) -> sqlx::Result<()
     sqlx::query("DELETE FROM downbeat.schedule_override WHERE date < (now() - interval '30 days')::date")
         .execute(pool)
         .await?;
-    sqlx::query("DELETE FROM downbeat.audit WHERE at < now() - interval '1 year' AND deliver_after IS NULL")
-        .execute(pool)
-        .await?;
+    sqlx::query(
+        "DELETE FROM downbeat.audit a WHERE a.at < now() - interval '1 year'
+            AND NOT EXISTS (SELECT 1 FROM downbeat.event_delivery d WHERE d.audit_id = a.audit_id)",
+    )
+    .execute(pool)
+    .await?;
     sqlx::query("DELETE FROM downbeat.pause WHERE until < now()").execute(pool).await?;
     sqlx::query(concat!("DELETE FROM downbeat.worker WHERE last_seen_at < now() - ", seen_gone!()))
         .execute(pool)
@@ -55,7 +60,8 @@ pub(crate) async fn prune(pool: &PgPool, registry: &Registry) -> sqlx::Result<()
 /// pays for the second, which has no index.
 const PRUNABLE: &str = "
     NOT EXISTS (SELECT 1 FROM downbeat.run r WHERE r.chain_id = c.chain_id)
-    AND NOT EXISTS (SELECT 1 FROM downbeat.run_history h WHERE h.chain_id = c.chain_id AND h.deliver_after IS NOT NULL)
+    AND NOT EXISTS (SELECT 1 FROM downbeat.run_history h JOIN downbeat.run_delivery d ON d.run_id = h.run_id
+                     WHERE h.chain_id = c.chain_id)
     AND NOT EXISTS (
         SELECT 1 FROM downbeat.run_history h
          WHERE h.chain_id = c.chain_id AND h.status = 'succeeded' AND NOT h.dry_run
@@ -87,28 +93,41 @@ pub(crate) async fn remove_locked(mut transaction: Transaction<'_, Postgres>, lo
     Ok(removed)
 }
 
-/// Removes one batch of a job's chains older than its retention; returns how many went.
-async fn prune_older_than(pool: &PgPool, job: &str, keep_for: Duration) -> sqlx::Result<i64> {
+/// Removes one batch of chains older than the retention of their first job; returns how many went.
+async fn prune_older_than(pool: &PgPool, retention: &[(&str, Duration)]) -> sqlx::Result<i64> {
     let mut transaction = pool.begin().await?;
-    let locked = lock_older_than(&mut transaction, job, keep_for).await?;
+    let locked = lock_older_than(&mut transaction, retention).await?;
     remove_locked(transaction, &locked).await
 }
 
-/// The first step of [`prune_older_than`]: locks one batch of a job's chains older than its
-/// retention that may go, and returns them.
+/// The first step of [`prune_older_than`]: locks one batch of chains older than the retention of
+/// their first job, of the jobs in `retention`, that may go, and returns them. One statement serves
+/// every job, so a pass reads the chains once rather than once per job.
 pub(crate) async fn lock_older_than(
     transaction: &mut Transaction<'_, Postgres>,
-    job: &str,
-    keep_for: Duration,
+    retention: &[(&str, Duration)],
 ) -> sqlx::Result<Vec<Uuid>> {
+    let (jobs, keep_for): (Vec<&str>, Vec<PgInterval>) =
+        retention.iter().map(|(job, keep_for)| (*job, interval(*keep_for))).unzip();
+    // The old chains are found first, apart: left to join them with the jobs under the `LIMIT`,
+    // the planner chose a loop over every job for each chain (37 s over 1,500,000 chains, against
+    // 0.15 s). The shortest retention lets the scan pass over recent chains before the join.
+    // The plan's estimated cost passes the threshold for compiling it, and compiling took longer
+    // than running it.
+    sqlx::query("SET LOCAL jit = off").execute(&mut **transaction).await?;
     let candidates = format!(
-        "SELECT c.chain_id FROM downbeat.chain c
-          WHERE c.first_job = $1 AND c.started_at < now() - $2 AND {PRUNABLE}
+        "WITH old AS MATERIALIZED (
+             SELECT c.chain_id FROM downbeat.chain c
+               JOIN unnest($1::text[], $2::interval[]) AS kept(job, keep_for) ON kept.job = c.first_job
+              WHERE c.started_at < now() - kept.keep_for
+                AND c.started_at < now() - (SELECT min(keep_for) FROM unnest($2::interval[]) AS keep_for))
+         SELECT c.chain_id FROM old JOIN downbeat.chain c ON c.chain_id = old.chain_id
+          WHERE {PRUNABLE}
           LIMIT $3 {LOCKING}"
     );
     sqlx::query_scalar(AssertSqlSafe(candidates))
-        .bind(job)
-        .bind(interval(keep_for))
+        .bind(jobs)
+        .bind(keep_for)
         .bind(BATCH)
         .fetch_all(&mut **transaction)
         .await

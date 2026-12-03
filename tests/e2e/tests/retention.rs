@@ -8,7 +8,7 @@ use downbeat_e2e::*;
 use support::{App, Database, SOON, eventually, finished};
 use uuid::Uuid;
 
-const ALL_DELIVERED: &str = "SELECT NOT EXISTS (SELECT 1 FROM downbeat.run_history WHERE deliver_after IS NOT NULL)";
+const ALL_DELIVERED: &str = "SELECT NOT EXISTS (SELECT 1 FROM downbeat.run_delivery)";
 
 async fn chains_of(database: &Database, status: &str) -> i64 {
     sqlx::query_scalar(
@@ -116,13 +116,13 @@ async fn one_delivery_pass_handles_at_most_twenty_rows() {
     eventually(&database.pool, ALL_DELIVERED, SOON).await;
     app.stop();
 
-    sqlx::query("UPDATE downbeat.run_history SET deliver_after = now()").execute(&database.pool).await.unwrap();
+    sqlx::query("INSERT INTO downbeat.run_delivery (run_id) SELECT run_id FROM downbeat.run_history ON CONFLICT (run_id) DO UPDATE SET deliver_after = now()").execute(&database.pool).await.unwrap();
     downbeat::measure::deliver_callbacks(&database.pool, definition()).await.unwrap();
 
     let (handled, untouched): (i64, i64) = sqlx::query_as(
-        "SELECT count(*) FILTER (WHERE deliver_after IS NULL OR deliver_after > now()),
-                count(*) FILTER (WHERE deliver_after <= now())
-           FROM downbeat.run_history",
+        "SELECT count(*) FILTER (WHERE d.deliver_after IS NULL OR d.deliver_after > now()),
+                count(*) FILTER (WHERE d.deliver_after <= now())
+           FROM downbeat.run_history h LEFT JOIN downbeat.run_delivery d ON d.run_id = h.run_id",
     )
     .fetch_one(&database.pool)
     .await
@@ -158,7 +158,7 @@ async fn a_change_committed_between_pruning_s_two_steps_keeps_the_chain() {
     let owe_a_delivery = || {
         let pool = database.pool.clone();
         async move {
-            sqlx::query("UPDATE downbeat.run_history SET deliver_after = now() WHERE run_id = $1")
+            sqlx::query("INSERT INTO downbeat.run_delivery (run_id) VALUES ($1) ON CONFLICT (run_id) DO UPDATE SET deliver_after = now()")
                 .bind(runs[0])
                 .execute(&pool)
                 .await
@@ -180,7 +180,7 @@ async fn a_change_committed_between_pruning_s_two_steps_keeps_the_chain() {
     assert!(exists().await);
 
     // Without that change the same chain goes, so it was a candidate all along.
-    sqlx::query("UPDATE downbeat.run_history SET deliver_after = NULL").execute(&database.pool).await.unwrap();
+    sqlx::query("DELETE FROM downbeat.run_delivery").execute(&database.pool).await.unwrap();
     let removed = downbeat::measure::prune_old_chains_with_a_pause(&database.pool, definition(), "noop", || async {})
         .await
         .unwrap();

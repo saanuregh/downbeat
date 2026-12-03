@@ -225,8 +225,10 @@ async fn events_reach_on_event_and_one_that_does_not_decode_is_skipped() {
         let pool = database.pool.clone();
         async move {
             sqlx::query_scalar::<_, i64>(
-                "INSERT INTO downbeat.audit (actor, action, detail, deliver_after)
-                 VALUES ('engine', 'event', $1, now()) RETURNING audit_id",
+                "WITH a AS (INSERT INTO downbeat.audit (actor, action, detail)
+                 VALUES ('engine', 'event', $1) RETURNING audit_id),
+                 d AS (INSERT INTO downbeat.event_delivery (audit_id) SELECT audit_id FROM a)
+                 SELECT audit_id FROM a",
             )
             .bind(detail)
             .fetch_one(&pool)
@@ -237,9 +239,8 @@ async fn events_reach_on_event_and_one_that_does_not_decode_is_skipped() {
     let known = insert(serde_json::json!({ "event": "database_unreachable", "worker": "w-1" })).await;
     let unknown = insert(serde_json::json!({ "event": "something_from_a_newer_build" })).await;
 
-    let delivered = |id: i64| {
-        format!("SELECT EXISTS (SELECT 1 FROM downbeat.audit WHERE audit_id = {id} AND deliver_after IS NULL)")
-    };
+    let delivered =
+        |id: i64| format!("SELECT NOT EXISTS (SELECT 1 FROM downbeat.event_delivery WHERE audit_id = {id})");
     eventually(&database.pool, &delivered(known), SOON).await;
     eventually(&database.pool, &delivered(unknown), SOON).await;
     assert_eq!(
@@ -342,10 +343,11 @@ async fn a_finished_run_delivery_for_a_run_that_finished_over_a_day_ago_is_dropp
     let (stale, recent) = (Uuid::new_v4(), Uuid::new_v4());
     for (run, finished_ago) in [(stale, "25 hours"), (recent, "1 minute")] {
         sqlx::query(
-            "INSERT INTO downbeat.run_history (run_id, job_name, queue, priority, due_at, started_by, chain_id,
-                    created_at, status, reason, finished_at, deliver_after)
+            "WITH h AS (INSERT INTO downbeat.run_history (run_id, job_name, queue, priority, due_at, started_by, chain_id,
+                    created_at, status, reason, finished_at)
              VALUES ($1, 'echo', 'default', 0, now(), 'person', $2, now() - $3::interval, 'succeeded', 'Succeeded.',
-                     now() - $3::interval, now())",
+                     now() - $3::interval) RETURNING run_id)
+             INSERT INTO downbeat.run_delivery (run_id) SELECT run_id FROM h",
         )
         .bind(run)
         .bind(chain)
@@ -357,9 +359,7 @@ async fn a_finished_run_delivery_for_a_run_that_finished_over_a_day_ago_is_dropp
     let app = App::start(&database);
 
     for run in [stale, recent] {
-        let delivered = format!(
-            "SELECT EXISTS (SELECT 1 FROM downbeat.run_history WHERE run_id = '{run}' AND deliver_after IS NULL)"
-        );
+        let delivered = format!("SELECT NOT EXISTS (SELECT 1 FROM downbeat.run_delivery WHERE run_id = '{run}')");
         eventually(&database.pool, &delivered, SOON).await;
     }
     assert!(app.finished_dir.join(recent.to_string()).exists(), "a recent run is delivered");

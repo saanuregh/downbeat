@@ -26,12 +26,7 @@ async fn old_chains_go_unless_they_are_unfinished_awaiting_a_callback_or_a_lates
         SOON,
     )
     .await;
-    eventually(
-        &database.pool,
-        "SELECT NOT EXISTS (SELECT 1 FROM downbeat.run_history WHERE deliver_after IS NOT NULL)",
-        SOON,
-    )
-    .await;
+    eventually(&database.pool, "SELECT NOT EXISTS (SELECT 1 FROM downbeat.run_delivery)", SOON).await;
     app.stop();
 
     let [first, second, latest, unfinished] = [
@@ -46,11 +41,14 @@ async fn old_chains_go_unless_they_are_unfinished_awaiting_a_callback_or_a_lates
         .execute(&database.pool)
         .await
         .unwrap();
-    sqlx::query("UPDATE downbeat.run_history SET deliver_after = now() + interval '1 day' WHERE run_id = $1")
-        .bind(echoes[1])
-        .execute(&database.pool)
-        .await
-        .unwrap();
+    sqlx::query(
+        "INSERT INTO downbeat.run_delivery (run_id, deliver_after) VALUES ($1, now() + interval '1 day')
+         ON CONFLICT (run_id) DO UPDATE SET deliver_after = excluded.deliver_after",
+    )
+    .bind(echoes[1])
+    .execute(&database.pool)
+    .await
+    .unwrap();
 
     downbeat::measure::prune(&database.pool, definition()).await.unwrap();
 
@@ -133,12 +131,7 @@ async fn successes_in_their_own_chains(database: &Database, count: i64) -> Vec<U
         finished(&database.pool, run, SOON).await;
         runs.push(run);
     }
-    eventually(
-        &database.pool,
-        "SELECT NOT EXISTS (SELECT 1 FROM downbeat.run_history WHERE deliver_after IS NOT NULL)",
-        SOON,
-    )
-    .await;
+    eventually(&database.pool, "SELECT NOT EXISTS (SELECT 1 FROM downbeat.run_delivery)", SOON).await;
     app.stop();
     runs
 }
@@ -167,12 +160,7 @@ async fn keep_runs_at_most_keeps_that_many_of_the_newest_chains() {
         finished(&database.pool, run.run_id(), SOON).await;
         runs.push(run.run_id());
     }
-    eventually(
-        &database.pool,
-        "SELECT NOT EXISTS (SELECT 1 FROM downbeat.run_history WHERE deliver_after IS NOT NULL)",
-        SOON,
-    )
-    .await;
+    eventually(&database.pool, "SELECT NOT EXISTS (SELECT 1 FROM downbeat.run_delivery)", SOON).await;
 
     downbeat::measure::prune(&database.pool, definition()).await.unwrap();
 
@@ -197,12 +185,7 @@ async fn pruning_passes_over_a_chain_whose_lock_is_held() {
         finished(&database.pool, run, SOON).await;
         runs.push(run);
     }
-    eventually(
-        &database.pool,
-        "SELECT NOT EXISTS (SELECT 1 FROM downbeat.run_history WHERE deliver_after IS NOT NULL)",
-        SOON,
-    )
-    .await;
+    eventually(&database.pool, "SELECT NOT EXISTS (SELECT 1 FROM downbeat.run_delivery)", SOON).await;
     app.stop();
     let old = chain_of(&database, runs[0]).await;
     sqlx::query("UPDATE downbeat.chain SET started_at = now() - interval '10 years'")

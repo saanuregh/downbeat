@@ -34,7 +34,7 @@ async fn a_row_is_pushed_five_minutes_ahead_while_its_callback_runs() {
     eventually(
         &database.pool,
         &format!(
-            "SELECT deliver_after > now() + interval '4 minutes' FROM downbeat.run_history WHERE run_id = '{run}'"
+            "SELECT deliver_after > now() + interval '4 minutes' FROM downbeat.run_delivery WHERE run_id = '{run}'"
         ),
         SOON,
     )
@@ -44,7 +44,7 @@ async fn a_row_is_pushed_five_minutes_ahead_while_its_callback_runs() {
 
     eventually(
         &database.pool,
-        &format!("SELECT deliver_after IS NULL FROM downbeat.run_history WHERE run_id = '{run}'"),
+        &format!("SELECT NOT EXISTS (SELECT 1 FROM downbeat.run_delivery WHERE run_id = '{run}')"),
         SOON,
     )
     .await;
@@ -64,7 +64,7 @@ async fn a_refused_delivery_comes_round_again_after_five_minutes() {
         &database.pool,
         &format!(
             "SELECT deliver_after BETWEEN now() + interval '4 minutes' AND now() + interval '6 minutes'
-             FROM downbeat.run_history WHERE run_id = '{run}'"
+             FROM downbeat.run_delivery WHERE run_id = '{run}'"
         ),
         SOON,
     )
@@ -72,7 +72,7 @@ async fn a_refused_delivery_comes_round_again_after_five_minutes() {
     tokio::time::sleep(std::time::Duration::from_secs(1)).await;
     let still_ahead: bool = sqlx::query_scalar(
         "SELECT deliver_after BETWEEN now() + interval '4 minutes' AND now() + interval '6 minutes'
-         FROM downbeat.run_history WHERE run_id = $1",
+         FROM downbeat.run_delivery WHERE run_id = $1",
     )
     .bind(run)
     .fetch_one(&database.pool)
@@ -87,10 +87,11 @@ async fn an_event_recorded_more_than_a_day_ago_is_dropped_without_a_call() {
     let database = Database::fresh().await;
     let app = App::start(&database);
     let event: i64 = sqlx::query_scalar(
-        "INSERT INTO downbeat.audit (at, actor, action, detail, deliver_after)
+        "WITH a AS (INSERT INTO downbeat.audit (at, actor, action, detail)
          VALUES (now() - interval '2 days', 'test', 'event',
-                 '{\"event\": \"database_unreachable\", \"worker\": \"w\"}', now())
-         RETURNING audit_id",
+                 '{\"event\": \"database_unreachable\", \"worker\": \"w\"}') RETURNING audit_id),
+         d AS (INSERT INTO downbeat.event_delivery (audit_id) SELECT audit_id FROM a)
+         SELECT audit_id FROM a",
     )
     .fetch_one(&database.pool)
     .await
@@ -98,7 +99,7 @@ async fn an_event_recorded_more_than_a_day_ago_is_dropped_without_a_call() {
 
     eventually(
         &database.pool,
-        &format!("SELECT deliver_after IS NULL FROM downbeat.audit WHERE audit_id = {event}"),
+        &format!("SELECT NOT EXISTS (SELECT 1 FROM downbeat.event_delivery WHERE audit_id = {event})"),
         SOON,
     )
     .await;
@@ -125,7 +126,7 @@ async fn a_hung_on_event_is_given_up_after_ten_seconds_and_later_rows_still_arri
     assert_eq!(text, "succeeded");
     assert!(!app.finished_dir.join(hung.to_string()).exists(), "the hung call was given up");
     let still_ahead: bool = sqlx::query_scalar(
-        "SELECT deliver_after > now() + interval '4 minutes' FROM downbeat.run_history WHERE run_id = $1",
+        "SELECT deliver_after > now() + interval '4 minutes' FROM downbeat.run_delivery WHERE run_id = $1",
     )
     .bind(hung)
     .fetch_one(&database.pool)
@@ -176,7 +177,7 @@ async fn a_run_marked_while_its_first_delivery_runs_is_still_delivered_as_marked
     eventually(
         &database.pool,
         &format!(
-            "SELECT deliver_after > now() + interval '4 minutes' FROM downbeat.run_history WHERE run_id = '{run}'"
+            "SELECT deliver_after > now() + interval '4 minutes' FROM downbeat.run_delivery WHERE run_id = '{run}'"
         ),
         SOON,
     )

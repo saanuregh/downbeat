@@ -255,7 +255,8 @@ transaction:
    chain takes, and the order is always the chain's row, then a run's row.
 2. Delete the run from `downbeat.run` where its id and fence match. When no row matches, the run
    changed hands: write nothing.
-3. Insert the history row with status, reasons, output and `deliver_after = now()`.
+3. Insert the history row with status, reasons and output, and its `run_delivery` row, due now,
+   in the same statement.
 4. Unless the ended run has `without_children`, create the children whose link is now satisfied.
 
 **Child creation.** For each job linked after the ended run's job, a child must be created when
@@ -301,7 +302,8 @@ is applied last. A value that does not fit must fail the child as `bad_input`.
    which makes a new chain and is a deliberate request; there is no endpoint of its own.
 3. *Mark as succeeded* must apply only to a `failed` row: under the chain lock it sets the status
    to `succeeded`, clears `failed_because`, stores the supplied output (checked strictly against
-   the output type), the note, `marked_by` and `marked_at = now()`, sets `deliver_after = now()`,
+   the output type), the note, `marked_by` and `marked_at = now()`, makes its `run_delivery` row due
+   now (adding it again if it was delivered),
    writes an audit row, and creates children as in step 4 of the ending routine.
 4. *Cancel a chain* must mark the chain cancelled (once; 409 after), then cancel each unfinished
    run of it as below.
@@ -580,14 +582,19 @@ Modules: `cli.rs` (`wait_for_signal`, `serve`), `worker/mod.rs`, `definition.rs`
 
 ## 12. Callback delivery
 
-Modules: `scheduler/delivery.rs`, `events.rs`, `store/audit.rs`.
+Modules: `scheduler/delivery.rs`, `store/deliveries.rs`, `events.rs`, `store/audit.rs`.
+
+What waits for delivery is a narrow row of its own: `run_delivery` for a finished run, added by
+the ending, and `event_delivery` for an event, added with its audit row. History and audit rows
+are not rewritten by delivery.
 
 1. Only processes with the scheduler role deliver callbacks, every `poll`, 20 rows at a time per
    kind, skipping locked rows.
-2. Before calling, a row's `deliver_after` must be pushed five minutes ahead and committed. No
-   transaction may be open while the callback runs.
-3. When the callback returns `Ok`, `deliver_after` must be set to null. When it returns an error,
-   the row comes round again after five minutes.
+2. Before calling, a waiting row's `deliver_after` must be pushed five minutes ahead and
+   committed. No transaction may be open while the callback runs.
+3. When the callback returns `Ok`, the waiting row must be deleted, unless it was made due again
+   meanwhile (a run marked as succeeded while its call ran). When it returns an error, the row
+   comes round again after five minutes.
 4. A history row that finished, or was marked as succeeded, more than a day ago (the later of
    the two), or an event recorded more than a day ago, must be dropped (marked delivered) with an
    error log line instead of being called.

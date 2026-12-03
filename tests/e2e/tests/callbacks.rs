@@ -16,15 +16,16 @@ async fn without_on_event_pending_rows_are_marked_delivered() {
     finished(&database.pool, run, SOON).await;
     app.stop();
 
-    sqlx::query("UPDATE downbeat.run_history SET deliver_after = now() WHERE run_id = $1")
+    sqlx::query("INSERT INTO downbeat.run_delivery (run_id) VALUES ($1) ON CONFLICT (run_id) DO UPDATE SET deliver_after = now()")
         .bind(run)
         .execute(&database.pool)
         .await
         .unwrap();
     let event: i64 = sqlx::query_scalar(
-        "INSERT INTO downbeat.audit (actor, action, detail, deliver_after)
-         VALUES ('test', 'event', '{\"event\": \"database_unreachable\", \"worker\": \"w-1\"}', now())
-         RETURNING audit_id",
+        "WITH a AS (INSERT INTO downbeat.audit (actor, action, detail)
+         VALUES ('test', 'event', '{\"event\": \"database_unreachable\", \"worker\": \"w-1\"}') RETURNING audit_id),
+         d AS (INSERT INTO downbeat.event_delivery (audit_id) SELECT audit_id FROM a)
+         SELECT audit_id FROM a",
     )
     .fetch_one(&database.pool)
     .await
@@ -33,13 +34,13 @@ async fn without_on_event_pending_rows_are_marked_delivered() {
     downbeat::measure::deliver_callbacks(&database.pool, definition_without_callbacks()).await.unwrap();
 
     let history_pending: bool =
-        sqlx::query_scalar("SELECT deliver_after IS NOT NULL FROM downbeat.run_history WHERE run_id = $1")
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM downbeat.run_delivery WHERE run_id = $1)")
             .bind(run)
             .fetch_one(&database.pool)
             .await
             .unwrap();
     let event_pending: bool =
-        sqlx::query_scalar("SELECT deliver_after IS NOT NULL FROM downbeat.audit WHERE audit_id = $1")
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM downbeat.event_delivery WHERE audit_id = $1)")
             .bind(event)
             .fetch_one(&database.pool)
             .await
