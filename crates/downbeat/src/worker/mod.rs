@@ -4,7 +4,7 @@
 //! command's function and its output check.
 
 mod call;
-mod child;
+mod child_process;
 mod decide;
 mod lease;
 mod prepare;
@@ -23,12 +23,12 @@ use crate::process::Spawner;
 use crate::protocol::ChildStart;
 use crate::reasons;
 use crate::registry::{RegisteredJob, Registry};
-use crate::starting::{self, StartJob, StartOptions};
+use crate::starting::{self, CheckedStart, StartOptions};
 use crate::store::claim::{self, Counts, FunctionStart, Held, Requeue};
 use crate::store::ending::{self, Ending, Status};
 use crate::store::runs::RunRow;
 use crate::store::{audit, workers};
-use child::{ChildHandle, Spare};
+use child_process::{ChildHandle, Spare};
 use decide::{Verdict, decide, unreachable};
 use lease::Lease;
 
@@ -347,7 +347,7 @@ async fn record(context: &WorkerContext, run: &RunRow, mut decision: Decision) {
 /// `run.start(…)` from a function: a new chain, keyed on the calling run and the call's position.
 async fn start_from_job(context: &WorkerContext, run: &RunRow, start: ChildStart) -> Result<Started, String> {
     let options = StartOptions::from_request(&start.request);
-    let request = StartJob {
+    let request = CheckedStart {
         job: start.job,
         input: start.request.input,
         input_hash: start.input_hash,

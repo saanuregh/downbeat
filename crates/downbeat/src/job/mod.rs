@@ -27,13 +27,13 @@ pub use downbeat_api::types::Started;
 pub use for_date::ForDate;
 #[doc(hidden)]
 pub use for_date::{command_date, run_date, test_command_date, test_date};
-pub(crate) use outcome::Stop;
+pub(crate) use outcome::JobEnding;
 pub use outcome::{JobError, JobResult, Outcome, not_ready, skip};
 pub use policy::{Backoff, Policy, RetryOn, RetryOnSet, Turn};
 pub(crate) use program::env_names;
 pub use program::{EXIT_NOT_READY, Program, ProgramSpec};
 pub use run::{MAX_VALUE_BYTES, Run, Start, StartedRun};
-pub(crate) use run::{RunLink, StartRequest, decode};
+pub(crate) use run::{RunLink, RunStartRequest, decode};
 
 use crate::dependencies::{Dependencies, Dependency};
 
@@ -245,7 +245,7 @@ pub fn encode_output<T: JobData>(output: &T) -> JobResult<Value> {
 /// Decode a job's input, for the code `#[job]` generates.
 #[doc(hidden)]
 pub fn decode_input<T: JobData>(input: Value) -> JobResult<T> {
-    decode(input).map_err(|error| JobError(Stop::BadInput(format!("the input does not decode: {error}"))))
+    decode(input).map_err(|error| JobError(JobEnding::BadInput(format!("the input does not decode: {error}"))))
 }
 
 /// Decode a value into its type, with the error as text; used by the code `#[job]` generates.

@@ -381,7 +381,14 @@ pub(crate) fn runtime_rules_jobs(pipeline: &mut Pipeline) {
     pipeline.job(reports_progress);
     pipeline
         .job(ticks_unless_unchanged)
-        .schedule(every(1.seconds()).in_environments(["rules"]).input(|_| Text { text: "same".into() }))
+        // A minute's expiry, not the interval's second: under a loaded test run a worker may take
+        // longer than a second to claim the run, which would expire it instead of skipping it.
+        .schedule(
+            every(1.seconds())
+                .in_environments(["rules"])
+                .expire_after(1.minutes())
+                .input(|_| Text { text: "same".into() }),
+        )
         .if_changed();
     pipeline.job(naps_on_the_quick_queue);
     pipeline.job(exits_by_itself);

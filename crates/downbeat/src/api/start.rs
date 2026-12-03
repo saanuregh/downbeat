@@ -13,15 +13,15 @@ use serde_json::Value;
 use super::{Acted, PreviewQuery, job, known_schedule, preview, started_by};
 use crate::api::State;
 use crate::api::auth::Caller;
-use crate::api::error::Failure;
+use crate::api::error::ApiFailure;
+use crate::evaluate;
 use crate::job::KeyedInput;
 use crate::job::Started;
 use crate::pipeline::NeedTest;
-use crate::preparing;
 use crate::reasons;
 use crate::registry::RegisteredJob;
 use crate::schedule::{DayPlan, Occurrence, plan};
-use crate::starting::{self, StartJob, StartOptions};
+use crate::starting::{self, CheckedStart, StartOptions};
 use crate::store::{history, overrides, pauses, runs};
 use crate::{DatabaseError, Error};
 
@@ -62,22 +62,22 @@ pub(crate) async fn start_schedule(
     require_start_scopes(&caller, &request)?;
     let schedule = known_schedule(&state, &name)?;
     if !request.input.is_null() {
-        return Err(Failure::unprocessable(format!("schedule {name} supplies the input; leave `input` out")));
+        return Err(ApiFailure::unprocessable(format!("schedule {name} supplies the input; leave `input` out")));
     }
     let found = job(&state, schedule.job)?;
     refuse_date_of_undated(found, &request)?;
     let now = crate::store::database_now(&state.pool).await?;
     let occurrence = Occurrence::at_instant(now, schedule.zone);
-    let input = schedule.input_for(&occurrence).map_err(Failure::unprocessable)?;
+    let input = schedule.input_for(&occurrence).map_err(ApiFailure::unprocessable)?;
     // Run now is for the date the schedule would give an occurrence now, unless the request names
     // one. On a date the job does not have, it is for the job's latest date, as any start is.
     let mut effects = vec![format!("Would take the input {input} from schedule {name}.")];
     let for_date = match request.for_date {
         Some(date) => Some(date),
         None => {
-            match state.registry.occurrence_date(found, schedule, &occurrence).await.map_err(Failure::rule_failed)? {
-                Some(date) if !state.registry.has_date(found, date).await.map_err(Failure::rule_failed)? => {
-                    let latest = state.registry.default_date(found, now).await.map_err(Failure::rule_failed)?;
+            match state.registry.occurrence_date(found, schedule, &occurrence).await.map_err(ApiFailure::rule_failed)? {
+                Some(date) if !state.registry.has_date(found, date).await.map_err(ApiFailure::rule_failed)? => {
+                    let latest = state.registry.default_date(found, now).await.map_err(ApiFailure::rule_failed)?;
                     effects.push(format!(
                         "{date} is not one of {}'s dates; the run is for {latest}, its latest.",
                         found.spec.name
@@ -107,9 +107,9 @@ pub(crate) async fn start_schedule(
 
 /// A request field is never silently dropped: an undated job's run has no date, so a start that
 /// names one is refused. `run.start` still ignores it, since a dated run's children may be undated.
-fn refuse_date_of_undated(found: &RegisteredJob, request: &StartRequest) -> Result<(), Failure> {
+fn refuse_date_of_undated(found: &RegisteredJob, request: &StartRequest) -> Result<(), ApiFailure> {
     if request.for_date.is_some() && !found.spec.dated {
-        return Err(Failure::bad_request(format!(
+        return Err(ApiFailure::bad_request(format!(
             "{} is not dated, so it takes no `for_date`; leave it out",
             found.spec.name
         )));
@@ -117,7 +117,7 @@ fn refuse_date_of_undated(found: &RegisteredJob, request: &StartRequest) -> Resu
     Ok(())
 }
 
-fn require_start_scopes(caller: &Caller, request: &StartRequest) -> Result<(), Failure> {
+fn require_start_scopes(caller: &Caller, request: &StartRequest) -> Result<(), ApiFailure> {
     caller.require(Scope::Operate)?;
     if request.ignore_conditions || request.timeout_seconds.is_some() {
         caller.require(Scope::Administer)?;
@@ -152,24 +152,24 @@ async fn start_asked(
     let name = found.spec.name;
     let KeyedInput { input, hash: input_hash, turn_value } =
         found.spec.input_ops.keyed(name, input, strict).map_err(|error| {
-            Failure::unprocessable(format!("the input does not match {name}'s input type: {error}"))
+            ApiFailure::unprocessable(format!("the input does not match {name}'s input type: {error}"))
         })?;
     if request.dry_run && !found.spec.policy.supports_dry_run {
-        return Err(Failure::unprocessable(format!("{name} does not support dry runs")));
+        return Err(ApiFailure::unprocessable(format!("{name} does not support dry runs")));
     }
     let options = StartOptions::from_request(request);
     if query.preview {
         let date =
-            state.registry.start_date(found, for_date, chrono::Utc::now()).await.map_err(Failure::rule_failed)?;
+            state.registry.start_date(found, for_date, chrono::Utc::now()).await.map_err(ApiFailure::rule_failed)?;
         if let Some(asked) = for_date
-            && !state.registry.has_date(found, asked).await.map_err(Failure::rule_failed)?
+            && !state.registry.has_date(found, asked).await.map_err(ApiFailure::rule_failed)?
         {
             effects.push(format!("{asked} is not one of {name}'s dates; it would run anyway."));
         }
         return preview_start(state, found, &input, &input_hash, &options, date, effects).await;
     }
     let key = headers.get(IDEMPOTENCY_HEADER).and_then(|value| value.to_str().ok()).map(str::to_owned);
-    let request = StartJob {
+    let request = CheckedStart {
         job: name.to_owned(),
         input,
         input_hash,
@@ -186,9 +186,9 @@ async fn start_asked(
         for_date,
     };
     let started = starting::start(&state.pool, &state.registry, request).await.map_err(|error| match error {
-        Error::Database(DatabaseError(error)) => Failure::from(error),
-        dates @ Error::Dates { .. } => Failure::rule_failed(dates),
-        other => Failure::unprocessable(other.to_string()),
+        Error::Database(DatabaseError(error)) => ApiFailure::from(error),
+        dates @ Error::Dates { .. } => ApiFailure::rule_failed(dates),
+        other => ApiFailure::unprocessable(other.to_string()),
     })?;
     let (status, joined, repeated) = match started {
         Started::Joined(_) => (StatusCode::OK, true, false),
@@ -241,15 +241,15 @@ async fn false_conditions(
     found: &RegisteredJob,
     input: &Value,
     for_date: Option<NaiveDate>,
-) -> Result<Vec<String>, Failure> {
+) -> Result<Vec<String>, ApiFailure> {
     let mut false_now = Vec::new();
     for condition in &found.conditions {
-        if !preparing::holds(found, condition, input).unwrap_or(false) {
+        if !evaluate::holds(found, condition, input).unwrap_or(false) {
             false_now.push(format!("only if '{}'", condition.name));
         }
     }
     for need in &found.needs {
-        let met = match (&need.test, preparing::need_hash(need, input)) {
+        let met = match (&need.test, evaluate::need_hash(need, input)) {
             (NeedTest::DoneWithin(within), _) => history::succeeded_within(&state.pool, need.job, *within).await?,
             (NeedTest::DoneFor(_), Ok(Some(hash))) => history::succeeded_for(&state.pool, need.job, &hash).await?,
             (NeedTest::DoneFor(_), _) => false,

@@ -7,7 +7,7 @@ use chrono::{DateTime, Utc};
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
-/// Records that a scheduler has these schedules, with each one's times digest. A new one starts
+/// Records that a scheduler has these schedules, with each one's times hash. A new one starts
 /// from now, and so does one whose times changed or that no scheduler has registered for ten
 /// minutes. One statement for every schedule: thousands of schedules register in one round trip.
 pub(crate) async fn register(pool: &PgPool, names: &[&str], hashes: &[String]) -> sqlx::Result<()> {
@@ -15,7 +15,7 @@ pub(crate) async fn register(pool: &PgPool, names: &[&str], hashes: &[String]) -
         "INSERT INTO downbeat.schedule_state (schedule, watermark, next_due_at, times_hash)
          SELECT name, now(), now(), hash FROM unnest($1::text[], $2::text[]) AS s(name, hash)
          ON CONFLICT (schedule) DO UPDATE SET
-            watermark = CASE WHEN schedule_state.seen_at < now() - interval '10 minutes'
+            watermark = CASE WHEN schedule_state.last_registered_at < now() - interval '10 minutes'
                              THEN GREATEST(schedule_state.watermark, now())
                              -- Changed times start from now, less a few seconds, so builds that
                              -- alternate during a rolling deploy never skip an occurrence just due.
@@ -24,7 +24,7 @@ pub(crate) async fn register(pool: &PgPool, names: &[&str], hashes: &[String]) -
                              ELSE schedule_state.watermark END,
             next_due_at = CASE WHEN schedule_state.times_hash <> excluded.times_hash THEN now() ELSE schedule_state.next_due_at END,
             times_hash = excluded.times_hash,
-            seen_at = now()",
+            last_registered_at = now()",
     )
     .bind(names)
     .bind(hashes)
@@ -141,8 +141,8 @@ pub(crate) async fn record_joined(
     joined: Uuid,
 ) -> sqlx::Result<()> {
     sqlx::query(
-        "INSERT INTO downbeat.joined_request (schedule, due_at, joined_run) VALUES ($1, $2, $3)
-         ON CONFLICT (schedule, due_at) DO UPDATE SET joined_run = EXCLUDED.joined_run, joined_at = now()",
+        "INSERT INTO downbeat.joined_request (schedule, due_at, joined_run_id) VALUES ($1, $2, $3)
+         ON CONFLICT (schedule, due_at) DO UPDATE SET joined_run_id = EXCLUDED.joined_run_id, joined_at = now()",
     )
     .bind(schedule)
     .bind(due_at)
@@ -161,7 +161,7 @@ pub(crate) async fn joined_between(
     lasts: &[DateTime<Utc>],
 ) -> sqlx::Result<Vec<(String, DateTime<Utc>, Uuid, DateTime<Utc>)>> {
     sqlx::query_as(
-        "SELECT j.schedule, j.due_at, j.joined_run, j.joined_at
+        "SELECT j.schedule, j.due_at, j.joined_run_id, j.joined_at
            FROM unnest($1::text[], $2::timestamptz[], $3::timestamptz[]) AS w(schedule, first_at, last_at)
            JOIN downbeat.joined_request j ON j.schedule = w.schedule AND j.due_at BETWEEN w.first_at AND w.last_at",
     )

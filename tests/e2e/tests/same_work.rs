@@ -144,12 +144,15 @@ async fn a_joined_scheduled_request_shows_only_in_the_calendar_and_goes_after_tw
             .await
             .unwrap();
     let requests: Vec<(DateTime<Utc>, Uuid)> = sqlx::query_as(
-        "SELECT due_at, joined_run FROM downbeat.joined_request WHERE schedule = 'ticker' ORDER BY due_at",
+        "SELECT due_at, joined_run_id FROM downbeat.joined_request WHERE schedule = 'ticker' ORDER BY due_at",
     )
     .fetch_all(&database.pool)
     .await
     .unwrap();
-    assert!(requests.iter().all(|(_, joined_run)| *joined_run == held), "each names the run it joined: {requests:?}");
+    assert!(
+        requests.iter().all(|(_, joined_run_id)| *joined_run_id == held),
+        "each names the run it joined: {requests:?}"
+    );
     let in_history: i64 =
         sqlx::query_scalar("SELECT count(*) FROM downbeat.run_history WHERE skipped_because = 'joined'")
             .fetch_one(&database.pool)

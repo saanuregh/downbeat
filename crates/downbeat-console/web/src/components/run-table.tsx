@@ -48,7 +48,7 @@ export function RunTable({
               )}
               {showDate && (
                 <td className="nowrap">
-                  {run.for_date ? <ForDate date={run.for_date} /> : "–"}
+                  {run.for_date ? <ForDateTag date={run.for_date} /> : "–"}
                 </td>
               )}
               <td className="nowrap">
@@ -75,7 +75,7 @@ export function RunTable({
 }
 
 /** The date a run is for, as "Wed 18 Nov", with the full date on hover. */
-export function ForDate({ date }: { date: string }) {
+export function ForDateTag({ date }: { date: string }) {
   return (
     <time dateTime={date} title={date}>
       {formatDay(date)}

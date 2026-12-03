@@ -24,7 +24,7 @@ async fn cancelling_a_queued_run_ends_it_as_cancelled() {
     client.cancel_run(started.run_id()).send().await.unwrap();
     let done = finished(&database.pool, started.run_id(), SOON).await;
     assert_eq!(done.status, "cancelled");
-    assert_eq!(done.starts, 0, "a queued run is never claimed");
+    assert_eq!(done.calls, 0, "a queued run is never claimed");
 }
 
 #[tokio::test]

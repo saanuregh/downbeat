@@ -10,9 +10,9 @@ use crate::job::KeyedInput;
 use crate::pipeline::{Condition, NeedSpec, NeedTest};
 use crate::registry::RegisteredJob;
 
-/// What preparing a run found.
+/// What evaluating a run found.
 #[derive(Debug)]
-pub(crate) struct Prepared {
+pub(crate) struct Evaluated {
     pub(crate) input: Value,
     pub(crate) input_hash: String,
     /// For `one_per`: the field's value.
@@ -24,9 +24,9 @@ pub(crate) struct Prepared {
     pub(crate) need_hashes: Vec<Option<String>>,
 }
 
-/// Why a run could not be prepared.
+/// Why a run could not be evaluated.
 #[derive(Debug, PartialEq)]
-pub(crate) enum Unprepared {
+pub(crate) enum NotEvaluated {
     /// The input, or what the parents handed over, does not fit: an error the product's code gave.
     BadInput(String),
     /// The product's code panicked.
@@ -37,22 +37,24 @@ pub(crate) enum Unprepared {
 /// order, otherwise the stored input), keys it, and, unless the run ignores conditions, evaluates
 /// its `only_if` conditions in order and its needs' hashes. The first false condition decides
 /// (spec 6.3), so nothing after it is called.
-pub(crate) fn prepare(
+pub(crate) fn evaluate(
     job: &RegisteredJob,
     input: Option<Value>,
     parents: Option<Vec<Value>>,
     ignore_conditions: bool,
-) -> Result<Prepared, Unprepared> {
+) -> Result<Evaluated, NotEvaluated> {
     let name = job.spec.name;
     let input = match (parents, &job.link) {
-        (Some(handed_over), Some(link)) => guarded(&format!("the link to {name}"), || (link.adapt)(handed_over))?
-            .map_err(|error| Unprepared::BadInput(format!("the link's data does not fit: {error}")))?,
+        (Some(handed_over), Some(link)) => {
+            caught_as_not_evaluated(&format!("the link to {name}"), || (link.adapt)(handed_over))?
+                .map_err(|error| NotEvaluated::BadInput(format!("the link's data does not fit: {error}")))?
+        }
         _ => input.unwrap_or(Value::Null),
     };
     let KeyedInput { input, hash: input_hash, turn_value } =
-        guarded(&format!("the input type of {name}"), || job.spec.input_ops.key(input, false))?
-            .map_err(Unprepared::BadInput)?;
-    let mut prepared = Prepared { input, input_hash, turn_value, failed_condition: None, need_hashes: Vec::new() };
+        caught_as_not_evaluated(&format!("the input type of {name}"), || job.spec.input_ops.key(input, false))?
+            .map_err(NotEvaluated::BadInput)?;
+    let mut prepared = Evaluated { input, input_hash, turn_value, failed_condition: None, need_hashes: Vec::new() };
     if ignore_conditions {
         return Ok(prepared);
     }
@@ -67,23 +69,23 @@ pub(crate) fn prepare(
 }
 
 /// Whether one `only_if` condition holds for this input.
-pub(crate) fn holds(job: &RegisteredJob, condition: &Condition, input: &Value) -> Result<bool, Unprepared> {
+pub(crate) fn holds(job: &RegisteredJob, condition: &Condition, input: &Value) -> Result<bool, NotEvaluated> {
     let what = format!("the condition '{}' of {}", condition.name, job.spec.name);
-    guarded(&what, || (condition.test)(input))?.map_err(Unprepared::BadInput)
+    caught_as_not_evaluated(&what, || (condition.test)(input))?.map_err(NotEvaluated::BadInput)
 }
 
 /// For a `done_for` need, the hash of the input the needed job must have succeeded for; nothing
 /// for a `done_within` or `done_on_same_date` need.
-pub(crate) fn need_hash(need: &NeedSpec, input: &Value) -> Result<Option<String>, Unprepared> {
+pub(crate) fn need_hash(need: &NeedSpec, input: &Value) -> Result<Option<String>, NotEvaluated> {
     match &need.test {
         NeedTest::DoneFor(hash_of) => {
             let what = format!("the input a need on {} looks for", need.job);
-            guarded(&what, || hash_of(input))?.map(Some).map_err(Unprepared::BadInput)
+            caught_as_not_evaluated(&what, || hash_of(input))?.map(Some).map_err(NotEvaluated::BadInput)
         }
         NeedTest::DoneWithin(_) | NeedTest::DoneOnSameDate => Ok(None),
     }
 }
 
-fn guarded<T>(what: &str, call: impl FnOnce() -> T) -> Result<T, Unprepared> {
-    caught(what, call).map_err(Unprepared::Panic)
+fn caught_as_not_evaluated<T>(what: &str, call: impl FnOnce() -> T) -> Result<T, NotEvaluated> {
+    caught(what, call).map_err(NotEvaluated::Panic)
 }

@@ -221,7 +221,7 @@ async fn a_command_killed_by_a_signal_fails_as_signal_after_its_attempts() {
     let done = finished(&database.pool, run.run_id(), SOON).await;
     assert_eq!(done.status, "failed", "{}", done.reason);
     assert_eq!(done.failed_because.as_deref(), Some("signal"), "{}", done.reason);
-    assert_eq!(done.starts, 2, "a signal is a command failure of kind Error, so it was tried again");
+    assert_eq!(done.calls, 2, "a signal is a command failure of kind Error, so it was tried again");
 }
 
 /// The test product with the `--local` API and one worker slot on `default`.
@@ -249,7 +249,7 @@ async fn a_queued_run_says_whether_its_queue_is_paused_unserved_or_busy() {
     let busy = client.start("naps", &Number { n: 15_000 }).send().await.unwrap();
     eventually(
         &database.pool,
-        &format!("SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE run_id = '{}' AND starts > 0)", busy.run_id()),
+        &format!("SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE run_id = '{}' AND calls > 0)", busy.run_id()),
         SOON,
     )
     .await;
@@ -382,7 +382,7 @@ async fn a_decision_that_cannot_be_written_is_tried_three_times_a_second_apart_t
         "the reaper took the run back after the worker gave up, with no attempt left: {}",
         done.reason
     );
-    assert_eq!(done.starts, 1, "the run was not called again");
+    assert_eq!(done.calls, 1, "the run was not called again");
     let last: i64 = sqlx::query_scalar("SELECT last_value FROM public.history_insert_tries")
         .fetch_one(&database.pool)
         .await

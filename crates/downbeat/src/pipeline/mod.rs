@@ -12,7 +12,7 @@ use serde_json::Value;
 use chrono::NaiveDate;
 
 use crate::job::{Job, JobSpec, decode};
-use crate::schedule::{CalendarRule, Day, Schedule, ScheduleSpec};
+use crate::schedule::{Day, DayRule, Schedule, ScheduleSpec};
 
 pub(crate) use link::LinkKind;
 pub(crate) use link::LinkSpec;
@@ -44,7 +44,7 @@ pub(crate) struct Entry {
     pub(crate) needs: Vec<NeedSpec>,
     pub(crate) conditions: Vec<Condition>,
     /// `.dates(…)`: which dates a dated job has.
-    pub(crate) dates: Option<CalendarRule>,
+    pub(crate) dates: Option<DayRule>,
     /// A `.needs` was written before an `.only_if`, which is tested first: `check` warns.
     pub(crate) needs_before_only_if: bool,
 }
@@ -128,7 +128,7 @@ impl<J: Job, P> JobBuilder<'_, J, P> {
         C: Send + Sync + 'static,
         R: Fn(NaiveDate, &C) -> Day + Copy + Send + Sync + 'static,
     {
-        self.entry.dates = Some(CalendarRule::of(rule));
+        self.entry.dates = Some(DayRule::of(rule));
         self
     }
 

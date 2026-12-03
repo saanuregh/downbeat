@@ -136,7 +136,7 @@ function ReportBody({ report }: { report: Report }) {
                   {newestFirst(report.days).map((date, index) => (
                     <th key={date} scope="col" className="report-day">
                       {(["Today", "Yesterday"] as const)[index] ??
-                        dayLabel(date)}
+                        shortDayLabel(date)}
                     </th>
                   ))}
                 </tr>
@@ -323,7 +323,7 @@ function percent(rate: number): string {
 }
 
 /** "Thu 19" for "2026-11-19". */
-function dayLabel(date: string): string {
+function shortDayLabel(date: string): string {
   const instant = new Date(`${date}T00:00:00Z`);
   const weekday = instant.toLocaleDateString("en", {
     weekday: "short",

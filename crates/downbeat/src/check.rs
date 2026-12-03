@@ -8,7 +8,7 @@ use std::sync::Arc;
 use serde_json::Value;
 
 use crate::definition::Definition;
-use crate::job::{Body, JobError, Outcome, Run, Stop};
+use crate::job::{Body, JobEnding, JobError, Outcome, Run};
 use crate::registry::Registry;
 
 /// Builds the definition with every schedule, prints it, and writes or verifies the snapshot.
@@ -60,7 +60,7 @@ fn warnings(registry: &Registry) -> Vec<String> {
     let dates = registry.jobs.values().filter(|job| job.spec.dated && job.dates.is_none()).flat_map(|job| {
         job.schedules.iter().filter_map(|name| {
             let schedule = registry.schedules.get(name)?;
-            let limit = if schedule.calendar.is_some() {
+            let limit = if schedule.day_rule.is_some() {
                 "a day rule"
             } else if schedule.weekdays.is_some() {
                 "weekdays"
@@ -80,7 +80,7 @@ fn warnings(registry: &Registry) -> Vec<String> {
     let filtered = registry.jobs.values().flat_map(|job| {
         job.schedules.iter().filter_map(|name| {
             let schedule = registry.schedules.get(name)?;
-            schedule.calendar.as_ref()?;
+            schedule.day_rule.as_ref()?;
             let filter = if schedule.weekdays.is_some() {
                 "weekdays"
             } else if schedule.month_days.is_some() {
@@ -171,9 +171,9 @@ pub(crate) async fn run_once(
             let spec = program(input.clone(), date).map_err(crate::Error::Input)?;
             println!("starting {} {:?}", spec.program, spec.args);
             // The program starts as a worker would start it, with this process's grace period.
-            match crate::programs::refused_argument(&spec) {
-                Some(refused) => Err(JobError(Stop::BadInput(refused))),
-                None => crate::programs::run_step(
+            match crate::program_runner::refused_argument(&spec) {
+                Some(refused) => Err(JobError(JobEnding::BadInput(refused))),
+                None => crate::program_runner::run_step(
                     &Run::for_run_once(date, registry.zone, dry_run),
                     spec,
                     input.to_string(),
@@ -182,7 +182,7 @@ pub(crate) async fn run_once(
                 .await
                 .and_then(|written| {
                     crate::guard::guarded(&format!("the output type of {job}"), || output(written))
-                        .map_err(|error| JobError(Stop::BadInput(crate::reasons::output_does_not_fit(&error))))
+                        .map_err(|error| JobError(JobEnding::BadInput(crate::reasons::output_does_not_fit(&error))))
                 }),
             }
         }

@@ -162,7 +162,7 @@ async fn take_back_lost_batch(sweep: &mut Sweep<'_>, after: Uuid) -> sqlx::Resul
         };
         // A savepoint per run, so one that fails leaves the others to be taken back.
         let mut savepoint = transaction.begin().await?;
-        match requeue(&mut savepoint, &row, worker, take_back, sweep.registry).await {
+        match take_back_one(&mut savepoint, &row, worker, take_back, sweep.registry).await {
             Ok(()) => savepoint.commit().await?,
             Err(source) => {
                 savepoint.rollback().await?;
@@ -236,7 +236,7 @@ impl LostCall {
 
 /// Puts a lost run back in the queue with its fence raised. One whose function had started logs
 /// the call, counts a failed attempt and records a `WorkerLost` event.
-async fn requeue(
+async fn take_back_one(
     connection: &mut PgConnection,
     row: &LostRow,
     worker: String,

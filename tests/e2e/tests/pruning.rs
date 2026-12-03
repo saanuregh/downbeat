@@ -22,13 +22,13 @@ async fn old_chains_go_unless_they_are_unfinished_awaiting_a_callback_or_a_lates
     let waiting = client.start(waits_for_file, Text { text: "/nonexistent/downbeat-test".into() }).await.unwrap();
     eventually(
         &database.pool,
-        &format!("SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE run_id = '{}' AND starts > 0)", waiting.run_id()),
+        &format!("SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE run_id = '{}' AND calls > 0)", waiting.run_id()),
         SOON,
     )
     .await;
     eventually(
         &database.pool,
-        "SELECT NOT EXISTS (SELECT 1 FROM downbeat.run_history WHERE notify_after IS NOT NULL)",
+        "SELECT NOT EXISTS (SELECT 1 FROM downbeat.run_history WHERE deliver_after IS NOT NULL)",
         SOON,
     )
     .await;
@@ -46,7 +46,7 @@ async fn old_chains_go_unless_they_are_unfinished_awaiting_a_callback_or_a_lates
         .execute(&database.pool)
         .await
         .unwrap();
-    sqlx::query("UPDATE downbeat.run_history SET notify_after = now() + interval '1 day' WHERE run_id = $1")
+    sqlx::query("UPDATE downbeat.run_history SET deliver_after = now() + interval '1 day' WHERE run_id = $1")
         .bind(echoes[1])
         .execute(&database.pool)
         .await
@@ -135,7 +135,7 @@ async fn successes_in_their_own_chains(database: &Database, count: i64) -> Vec<U
     }
     eventually(
         &database.pool,
-        "SELECT NOT EXISTS (SELECT 1 FROM downbeat.run_history WHERE notify_after IS NOT NULL)",
+        "SELECT NOT EXISTS (SELECT 1 FROM downbeat.run_history WHERE deliver_after IS NOT NULL)",
         SOON,
     )
     .await;
@@ -169,7 +169,7 @@ async fn keep_runs_at_most_keeps_that_many_of_the_newest_chains() {
     }
     eventually(
         &database.pool,
-        "SELECT NOT EXISTS (SELECT 1 FROM downbeat.run_history WHERE notify_after IS NOT NULL)",
+        "SELECT NOT EXISTS (SELECT 1 FROM downbeat.run_history WHERE deliver_after IS NOT NULL)",
         SOON,
     )
     .await;
@@ -199,7 +199,7 @@ async fn pruning_passes_over_a_chain_whose_lock_is_held() {
     }
     eventually(
         &database.pool,
-        "SELECT NOT EXISTS (SELECT 1 FROM downbeat.run_history WHERE notify_after IS NOT NULL)",
+        "SELECT NOT EXISTS (SELECT 1 FROM downbeat.run_history WHERE deliver_after IS NOT NULL)",
         SOON,
     )
     .await;

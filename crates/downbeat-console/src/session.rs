@@ -18,7 +18,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::State;
-use crate::error::Failure;
+use crate::error::ApiFailure;
 
 const SESSION: &str = "downbeat_session";
 /// How old, in seconds, a session's `last_used_at` may get before a request sends the cookie again.
@@ -123,7 +123,7 @@ pub(crate) async fn logout(Extract(state): Extract<State>, headers: HeaderMap) -
     if let Some(session) = opened::<SessionCookie>(&state.cookie_key, &headers, SESSION) {
         let csrf = headers.get("x-csrf-token").and_then(|value| value.to_str().ok());
         if csrf != Some(session.csrf_token.as_str()) {
-            return Failure::forbidden("signing out needs this session's CSRF token").into_response();
+            return ApiFailure::forbidden("signing out needs this session's CSRF token").into_response();
         }
         tracing::info!(actor = session.email, action = "sign_out", "signed out");
     }
@@ -143,7 +143,7 @@ pub(crate) async fn require(Extract(state): Extract<State>, mut request: Request
     if request.method() != Method::GET {
         let sent = request.headers().get("x-csrf-token").and_then(|value| value.to_str().ok());
         if sent != Some(session.csrf_token.as_str()) {
-            return Failure::forbidden("the request is missing this session's CSRF token").into_response();
+            return ApiFailure::forbidden("the request is missing this session's CSRF token").into_response();
         }
     }
     request.extensions_mut().insert(Arc::new(session));
@@ -154,7 +154,7 @@ pub(crate) async fn require(Extract(state): Extract<State>, mut request: Request
     response
 }
 
-fn authenticate(state: &State, headers: &HeaderMap) -> Result<(Session, Option<HeaderValue>), Failure> {
+fn authenticate(state: &State, headers: &HeaderMap) -> Result<(Session, Option<HeaderValue>), ApiFailure> {
     if state.config.local {
         let person = Person { email: "local@localhost".to_owned(), name: "Local".to_owned(), groups: Vec::new() };
         return Ok((Session { person, csrf_token: state.local_csrf.clone() }, None));
@@ -165,7 +165,7 @@ fn authenticate(state: &State, headers: &HeaderMap) -> Result<(Session, Option<H
         .filter_map(|value| value.to_str().ok())
         .any(|value| Cookie::split_parse(value).flatten().any(|cookie| cookie.name() == SESSION));
     if !sent {
-        return Err(Failure::unauthorized("sign in first"));
+        return Err(ApiFailure::unauthorized("sign in first"));
     }
     let now = now();
     let mut session = opened::<SessionCookie>(&state.cookie_key, headers, SESSION)
@@ -173,7 +173,7 @@ fn authenticate(state: &State, headers: &HeaderMap) -> Result<(Session, Option<H
             now - session.issued_at < seconds(state.config.session_absolute)
                 && now - session.last_used_at < seconds(state.config.session_idle)
         })
-        .ok_or_else(|| Failure::unauthorized("the session has ended; sign in again"))?;
+        .ok_or_else(|| ApiFailure::unauthorized("the session has ended; sign in again"))?;
     let renewed = (now - session.last_used_at >= RENEW_AFTER).then(|| {
         session.last_used_at = now;
         session_cookie(state, &session)

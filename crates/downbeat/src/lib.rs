@@ -7,25 +7,25 @@
 
 mod api;
 mod check;
-mod child;
+mod child_process;
 mod cli;
-mod client;
 mod dates;
 mod definition;
 mod dependencies;
 mod describe;
 mod error;
+mod evaluate;
 mod events;
 mod guard;
+mod in_app_client;
 mod job;
 #[doc(hidden)]
 pub mod measure;
 mod periodic;
 mod pipeline;
-mod preparing;
 mod process;
 mod process_error;
-mod programs;
+mod program_runner;
 mod protocol;
 mod reaper;
 mod reasons;
@@ -39,10 +39,10 @@ mod units;
 mod views;
 mod worker;
 
-pub use client::{InAppClient, InAppStart};
 pub use definition::{CallbackResult, Definition, Migrations, Settings};
 pub use error::{DatabaseError, Error};
 pub use events::{Event, EventDelivery};
+pub use in_app_client::{InAppClient, InAppStart};
 pub use job::{
     Backoff, EXIT_NOT_READY, FieldShape, ForDate, Job, JobData, JobError, JobResult, MAX_VALUE_BYTES, Outcome, Policy,
     Program, ProgramSpec, RetryOn, RetryOnSet, Run, Shape, Start, Started, StartedRun, Turn, not_ready, skip,
@@ -87,7 +87,7 @@ where
 /// When this process is a child a worker started to run job functions, runs it and returns its exit
 /// code. Otherwise returns `None`. [`run`] calls this itself.
 pub fn child_process(definition: fn() -> Definition) -> Option<std::process::ExitCode> {
-    std::env::var(child::CHILD_FD).ok().map(|descriptor| child::main(definition, &descriptor))
+    std::env::var(child_process::CHILD_FD).ok().map(|descriptor| child_process::main(definition, &descriptor))
 }
 
 /// Brings the engine's tables in the `downbeat` schema up to date, whatever the definition's

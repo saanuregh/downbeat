@@ -16,7 +16,7 @@ use downbeat_api::{Claims, IDEMPOTENCY_HEADER, RequestBinding, Scope, sign};
 use crate::State;
 use crate::access::holds;
 use crate::config::Scheduler;
-use crate::error::Failure;
+use crate::error::ApiFailure;
 use crate::session::Session;
 
 /// `ANY /api/schedulers/{name}/v1/{*rest}`.
@@ -28,13 +28,13 @@ pub(crate) async fn forward(
     OriginalUri(uri): OriginalUri,
     headers: HeaderMap,
     body: Bytes,
-) -> Result<Response, Failure> {
+) -> Result<Response, ApiFailure> {
     let scheduler = state
         .config
         .scheduler(&name)
-        .ok_or_else(|| Failure::not_found(format!("there is no scheduler named {name}")))?;
+        .ok_or_else(|| ApiFailure::not_found(format!("there is no scheduler named {name}")))?;
     let target =
-        target_path(&uri, &name).ok_or_else(|| Failure::not_found("only the scheduler's /v1 API is forwarded"))?;
+        target_path(&uri, &name).ok_or_else(|| ApiFailure::not_found("only the scheduler's /v1 API is forwarded"))?;
 
     // A read is signed with `read`; a change first with `operate`, then, if the scheduler says the
     // action needs more, with `administer`.
@@ -73,7 +73,7 @@ pub(crate) async fn forward(
         );
     }
     response
-        .ok_or_else(|| Failure::forbidden(format!("you have no grant that lets you do this on {}", scheduler.label)))
+        .ok_or_else(|| ApiFailure::forbidden(format!("you have no grant that lets you do this on {}", scheduler.label)))
 }
 
 /// The scheduler path and query a console path forwards to: exactly as the browser sent it, after
@@ -104,7 +104,7 @@ async fn send(
     path_and_query: &str,
     body: &[u8],
     idempotency_key: Option<&header::HeaderValue>,
-) -> Result<Response, Failure> {
+) -> Result<Response, ApiFailure> {
     let binding = RequestBinding { method: method.as_str(), path_and_query, body };
     let claims = Claims::for_request(
         &scheduler.caller,
@@ -125,9 +125,9 @@ async fn send(
     let answer = request
         .send()
         .await
-        .map_err(|error| Failure::unavailable(format!("{} could not be reached: {error}", scheduler.label)))?;
+        .map_err(|error| ApiFailure::unavailable(format!("{} could not be reached: {error}", scheduler.label)))?;
     let status = StatusCode::from_u16(answer.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
-    let bytes = answer.bytes().await.map_err(|error| Failure::unavailable(error.to_string()))?;
+    let bytes = answer.bytes().await.map_err(|error| ApiFailure::unavailable(error.to_string()))?;
     Ok((status, [(header::CONTENT_TYPE, "application/json")], bytes).into_response())
 }
 

@@ -26,7 +26,7 @@ import {
 import { isUnfinished, waitsOnCheck } from "../status";
 import { formatDuration, secondsBetween } from "../time";
 import { Description } from "../components/description";
-import { ForDate } from "../components/run-table";
+import { ForDateTag } from "../components/run-table";
 import { knownDescription, rememberDescriptions } from "../job-descriptions";
 import { useLoad } from "../load";
 import { Link } from "../router";
@@ -80,7 +80,7 @@ export function RunScreen({ params }: { params: Record<string, string> }) {
             </span>
             {view.for_date && (
               <Tag>
-                for <ForDate date={view.for_date} />
+                for <ForDateTag date={view.for_date} />
               </Tag>
             )}
           </>

@@ -116,7 +116,7 @@ async fn a_scheduled_request_that_joins_lowers_neither_priority_nor_due_time_nor
     fire().await.unwrap();
     let (runs, joins): (i64, i64) = sqlx::query_as(
         "SELECT (SELECT count(*) FROM downbeat.run WHERE job_name = 'ticker'),
-                (SELECT count(*) FROM downbeat.joined_request WHERE schedule = 'ticker' AND joined_run = $1)",
+                (SELECT count(*) FROM downbeat.joined_request WHERE schedule = 'ticker' AND joined_run_id = $1)",
     )
     .bind(first)
     .fetch_one(&database.pool)
@@ -218,7 +218,7 @@ async fn no_transaction_is_open_while_on_event_runs_for_a_finished_run() {
     let run = client.start(echo, Text { text: "delivered".into() }).await.unwrap().run_id();
     finished(&database.pool, run, SOON).await;
     app.stop();
-    sqlx::query("UPDATE downbeat.run_history SET notify_after = now() WHERE run_id = $1")
+    sqlx::query("UPDATE downbeat.run_history SET deliver_after = now() WHERE run_id = $1")
         .bind(run)
         .execute(&database.pool)
         .await
@@ -239,7 +239,7 @@ async fn no_transaction_is_open_while_on_event_runs_for_a_finished_run() {
             let (open, pushed): (i64, bool) = sqlx::query_as(
                 "SELECT (SELECT count(*) FROM pg_stat_activity
                           WHERE datname = current_database() AND state LIKE 'idle in transaction%'),
-                        (SELECT notify_after > now() + interval '4 minutes' FROM downbeat.run_history WHERE run_id = $1)",
+                        (SELECT deliver_after > now() + interval '4 minutes' FROM downbeat.run_history WHERE run_id = $1)",
             )
             .bind(finished.run_id)
             .fetch_one(&mut connection)

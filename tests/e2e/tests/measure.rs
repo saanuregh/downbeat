@@ -268,7 +268,7 @@ async fn seed_todays_occurrences(database: &Database, count: usize) {
               c AS (INSERT INTO downbeat.chain (chain_id, pipeline, first_job, started_at)
                     SELECT chain_id, 'measured', 'on_many_schedules', due FROM o)
          INSERT INTO downbeat.run_history (run_id, job_name, queue, priority, due_at, started_by, schedule, chain_id,
-                                           created_at, starts, status, reason, started_at, finished_at)
+                                           created_at, calls, status, reason, started_at, finished_at)
          SELECT gen_random_uuid(), 'on_many_schedules', 'default', 0, due, 'schedule', schedule, chain_id, due, 1,
                 'succeeded', 'Succeeded.', due, due + interval '1 second'
            FROM o",

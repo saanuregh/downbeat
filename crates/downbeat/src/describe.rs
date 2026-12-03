@@ -38,7 +38,7 @@ pub(crate) fn schedule(schedule: &CompiledSchedule) -> String {
         let days: Vec<String> = days.iter().map(ToString::to_string).collect();
         write!(text, " on day {} of the month", days.join(", ")).ok();
     }
-    if let Some(rule) = &schedule.calendar {
+    if let Some(rule) = &schedule.day_rule {
         write!(text, ", by calendar {}", rule.name).ok();
     }
     if let Some(expire) = schedule.expire_after {
@@ -135,7 +135,7 @@ mod tests {
             zone: chrono_tz::Asia::Kolkata,
             weekdays: None,
             month_days: None,
-            calendar: None,
+            day_rule: None,
             input: None,
             environments,
             expire_after: None,

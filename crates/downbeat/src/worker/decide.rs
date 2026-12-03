@@ -5,7 +5,7 @@ use std::time::Duration;
 use chrono::Utc;
 use sqlx::PgPool;
 
-use super::call::CallOutcome;
+use super::call::CallEnding;
 use super::lease::StopReason;
 use super::{Decision, WorkerContext};
 use crate::events::Event;
@@ -23,22 +23,22 @@ pub(super) fn decide(
     context: &WorkerContext,
     run: &RunRow,
     job: &RegisteredJob,
-    outcome: CallOutcome,
+    outcome: CallEnding,
     started_at: chrono::DateTime<Utc>,
 ) -> Decision {
     let verdict = Verdict::new(context, job, run, started_at);
     let policy = &job.spec.policy;
     match outcome {
-        CallOutcome::Ended(ChildEnding::Output(output)) => {
+        CallEnding::Ended(ChildEnding::Output(output)) => {
             let mut ending =
                 Ending::new(Status::Succeeded, reasons::succeeded()).with_call(Some(verdict.call("succeeded")));
             ending.output = Some(output);
             Decision::End(ending)
         }
-        CallOutcome::Ended(ChildEnding::Skip(reason)) => Decision::End(
+        CallEnding::Ended(ChildEnding::Skip(reason)) => Decision::End(
             Ending::skipped("job_skipped", reasons::job_skipped(&reason)).with_call(Some(verdict.call("skipped"))),
         ),
-        CallOutcome::Ended(ChildEnding::NotReady(reason)) => {
+        CallEnding::Ended(ChildEnding::NotReady(reason)) => {
             let next = Utc::now() + chrono::TimeDelta::from_std(policy.recheck_every).unwrap_or_default();
             Decision::Requeue(Requeue {
                 delay: policy.recheck_every,
@@ -50,27 +50,27 @@ pub(super) fn decide(
         }
         // A program step is stopped only after the worker asked the run to stop, which then decides
         // how the call ends; a function that returns that error before then failed with it.
-        CallOutcome::Ended(ChildEnding::Error(error) | ChildEnding::Stopped(error)) => {
+        CallEnding::Ended(ChildEnding::Error(error) | ChildEnding::StepCancelled(error)) => {
             let reason = reasons::failed(&error, verdict.attempt, policy.attempts);
             verdict.fail_or_retry(RetryOn::Error, "error", reason, error)
         }
-        CallOutcome::Ended(ChildEnding::Panic(message)) => {
+        CallEnding::Ended(ChildEnding::Panic(message)) => {
             verdict.fail("panic", reasons::panicked(&message), Some(message))
         }
-        CallOutcome::Ended(ChildEnding::OutputTooLarge(bytes)) => {
+        CallEnding::Ended(ChildEnding::OutputTooLarge(bytes)) => {
             verdict.fail("output_too_large", reasons::output_too_large(bytes), None)
         }
-        CallOutcome::Ended(ChildEnding::BadInput(error)) => {
+        CallEnding::Ended(ChildEnding::BadInput(error)) => {
             verdict.fail("bad_input", reasons::bad_input(&error), Some(error))
         }
-        CallOutcome::Ended(ChildEnding::ProgramFailed { code, signal, stderr_tail }) => {
+        CallEnding::Ended(ChildEnding::ProgramFailed { code, signal, stderr_tail }) => {
             verdict.program_failed(code, signal, &stderr_tail)
         }
-        CallOutcome::Crashed { code, signal } => {
+        CallEnding::Crashed { code, signal } => {
             let reason = reasons::crashed(code, signal, verdict.ran_for());
             verdict.fail_or_retry(RetryOn::Crash, "crash", reason.clone(), reason)
         }
-        CallOutcome::TimedOut => {
+        CallEnding::TimedOut => {
             let timeout = match run.timeout_override() {
                 Some(runs::Timeout::After(timeout)) => timeout,
                 _ => policy.timeout,
@@ -83,22 +83,22 @@ pub(super) fn decide(
                 format!("timed out after {}", crate::units::format_duration(timeout)),
             )
         }
-        CallOutcome::OutOfMemory { limit_mib } => {
+        CallEnding::OutOfMemory { limit_mib } => {
             let reason = reasons::out_of_memory(limit_mib);
             verdict.fail_or_retry(RetryOn::Memory, "out_of_memory", reason.clone(), reason)
         }
-        CallOutcome::Panicked(message) => verdict.fail("panic", reasons::code_panicked(&message), Some(message)),
-        CallOutcome::ProgramNotStarted(error) => {
+        CallEnding::Panicked(message) => verdict.fail("panic", reasons::code_panicked(&message), Some(message)),
+        CallEnding::ProgramNotStarted(error) => {
             let reason = reasons::program_not_started(&error);
             verdict.fail_or_retry(RetryOn::Error, "error", reason, error)
         }
-        CallOutcome::ProgramFailed { code, signal, stderr_tail } => verdict.program_failed(code, signal, &stderr_tail),
-        CallOutcome::Stopped(StopReason::CancelRequested(by)) => Decision::End(
+        CallEnding::ProgramFailed { code, signal, stderr_tail } => verdict.program_failed(code, signal, &stderr_tail),
+        CallEnding::Stopped(StopReason::CancelRequested(by)) => Decision::End(
             Ending::new(Status::Cancelled, reasons::cancelled(&by)).with_call(Some(verdict.call("cancelled"))),
         ),
-        CallOutcome::Stopped(StopReason::Lost) => Decision::Nothing,
-        CallOutcome::Stopped(StopReason::Unreachable) => unreachable(context, run),
-        CallOutcome::Interrupted => Decision::Requeue(Requeue {
+        CallEnding::Stopped(StopReason::Lost) => Decision::Nothing,
+        CallEnding::Stopped(StopReason::Unreachable) => unreachable(context, run),
+        CallEnding::Interrupted => Decision::Requeue(Requeue {
             delay: Duration::ZERO,
             because: "no_free_worker",
             reason: reasons::interrupted(verdict.ran_for(), run.checkpoint.is_some()),

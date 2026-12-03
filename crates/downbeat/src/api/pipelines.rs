@@ -11,7 +11,7 @@ use uuid::Uuid;
 
 use crate::api::State;
 use crate::api::auth::Caller;
-use crate::api::error::{Answer, Failure};
+use crate::api::error::{Answer, ApiFailure};
 use crate::pipeline::LinkKind;
 use crate::store::chains::{self, ChainRow};
 
@@ -37,7 +37,7 @@ pub(crate) async fn pipeline(
 ) -> Answer<PipelineView> {
     caller.require(Scope::Read)?;
     if !state.registry.pipelines.contains_key(&name) {
-        return Err(Failure::not_found(format!("there is no pipeline named {name}")));
+        return Err(ApiFailure::not_found(format!("there is no pipeline named {name}")));
     }
     let mut view = pipeline_view(&state, &name);
     let names = [name];
@@ -55,7 +55,7 @@ async fn recent_chains(
     state: &State,
     pipelines: &[String],
     per_pipeline: i64,
-) -> Result<HashMap<String, Vec<ChainSummary>>, Failure> {
+) -> Result<HashMap<String, Vec<ChainSummary>>, ApiFailure> {
     let chains = chains::newest_of_pipelines(&state.pool, pipelines, per_pipeline).await?;
     let chain_ids: Vec<Uuid> = chains.iter().map(|chain| chain.chain_id).collect();
     let statuses = chains::latest_statuses(&state.pool, &chain_ids).await?;

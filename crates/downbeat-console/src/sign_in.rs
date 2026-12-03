@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::State;
 use crate::access::granted_groups;
-use crate::error::Failure;
+use crate::error::ApiFailure;
 use crate::session::{SessionCookie, now, opened, random_token, removal, sealed, session_cookie};
 
 const SIGN_IN: &str = "downbeat_sign_in";
@@ -109,11 +109,11 @@ pub(crate) struct LoginQuery {
 pub(crate) async fn login(
     Extract(state): Extract<State>,
     Query(query): Query<LoginQuery>,
-) -> Result<Response, Failure> {
+) -> Result<Response, ApiFailure> {
     let return_to = safe_return(query.return_to.as_deref());
     let Some(provider) = &state.provider else { return Ok(Redirect::to(&return_to).into_response()) };
     let redirect = RedirectUrl::new(format!("{}/auth/callback", state.config.public_url))
-        .map_err(|error| Failure::internal(error.to_string()))?;
+        .map_err(|error| ApiFailure::internal(error.to_string()))?;
     let client = CoreClient::from_provider_metadata(
         provider.metadata.clone(),
         ClientId::new(provider.client_id.clone()),
@@ -174,16 +174,16 @@ pub(crate) async fn callback(
     response
 }
 
-async fn sign_in(state: &State, query: CallbackQuery, headers: &HeaderMap) -> Result<Response, Failure> {
-    let provider = state.provider.as_ref().ok_or_else(|| Failure::not_found("sign-in is not configured"))?;
+async fn sign_in(state: &State, query: CallbackQuery, headers: &HeaderMap) -> Result<Response, ApiFailure> {
+    let provider = state.provider.as_ref().ok_or_else(|| ApiFailure::not_found("sign-in is not configured"))?;
     let Some(pending) = opened::<SignInCookie>(&state.cookie_key, headers, SIGN_IN)
         .filter(|pending| pending.state == query.state && now() - pending.created_at <= SIGN_IN_LIFETIME)
     else {
         refused(None, "the sign-in cookie is missing, expired or for another sign-in");
-        return Err(Failure::unauthorized("this sign-in has expired or was not started here; try again"));
+        return Err(ApiFailure::unauthorized("this sign-in has expired or was not started here; try again"));
     };
     let redirect = RedirectUrl::new(format!("{}/auth/callback", state.config.public_url))
-        .map_err(|error| Failure::internal(error.to_string()))?;
+        .map_err(|error| ApiFailure::internal(error.to_string()))?;
     let client = CoreClient::from_provider_metadata(
         provider.metadata.clone(),
         ClientId::new(provider.client_id.clone()),
@@ -192,33 +192,33 @@ async fn sign_in(state: &State, query: CallbackQuery, headers: &HeaderMap) -> Re
     .set_redirect_uri(redirect);
     let tokens = client
         .exchange_code(AuthorizationCode::new(query.code))
-        .map_err(|error| Failure::internal(error.to_string()))?
+        .map_err(|error| ApiFailure::internal(error.to_string()))?
         .set_pkce_verifier(PkceCodeVerifier::new(pending.pkce_verifier))
         .request_async(&provider.http)
         .await
         .map_err(|error| {
             refused(None, "the identity provider refused the code");
-            Failure::unauthorized(format!("the identity provider refused the sign-in: {error}"))
+            ApiFailure::unauthorized(format!("the identity provider refused the sign-in: {error}"))
         })?;
     let id_token = tokens.id_token().ok_or_else(|| {
         refused(None, "no identity token");
-        Failure::unauthorized("the identity provider returned no identity token")
+        ApiFailure::unauthorized("the identity provider returned no identity token")
     })?;
     // Checks the signature, issuer, audience, expiry and nonce.
     let claims = id_token
         .claims(&client.id_token_verifier().set_allowed_algs(provider.algorithms.clone()), &Nonce::new(pending.nonce))
         .map_err(|error| {
             refused(None, "the identity token is not valid");
-            Failure::unauthorized(format!("the identity token is not valid: {error}"))
+            ApiFailure::unauthorized(format!("the identity token is not valid: {error}"))
         })?;
     let email = claims.email().map(|email| email.as_str().to_owned()).ok_or_else(|| {
         refused(None, "the identity token has no email address");
-        Failure::unauthorized("the identity provider did not share an email address")
+        ApiFailure::unauthorized("the identity provider did not share an email address")
     })?;
     // An email the provider has not verified could be anyone's, and grants follow emails.
     if claims.email_verified() != Some(true) {
         refused(Some(&email), "the email address is not verified");
-        return Err(Failure::forbidden("the identity provider has not verified this email address"));
+        return Err(ApiFailure::forbidden("the identity provider has not verified this email address"));
     }
     let name =
         claims.name().and_then(|names| names.get(None)).map_or_else(|| email.clone(), |name| name.as_str().to_owned());
@@ -231,7 +231,7 @@ async fn sign_in(state: &State, query: CallbackQuery, headers: &HeaderMap) -> Re
     let group_ok = groups.iter().any(|group| sign_in.allowed_groups.contains(group));
     if !domain_ok && !group_ok {
         refused(Some(&email), "not in an allowed domain or group");
-        return Err(Failure::forbidden("you may not sign in to this console; ask its administrators"));
+        return Err(ApiFailure::forbidden("you may not sign in to this console; ask its administrators"));
     }
     let started = now();
     let session = SessionCookie {
@@ -246,7 +246,7 @@ async fn sign_in(state: &State, query: CallbackQuery, headers: &HeaderMap) -> Re
     // A browser silently drops a larger cookie, which would send the person round sign-in forever.
     if cookie.len() > MAX_COOKIE_BYTES {
         refused(Some(&session.email), "the session does not fit in a cookie");
-        return Err(Failure::forbidden(
+        return Err(ApiFailure::forbidden(
             "your name and groups are too long to keep in this console's session; ask its administrators",
         ));
     }

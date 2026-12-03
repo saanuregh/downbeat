@@ -111,7 +111,7 @@ async fn the_report_counts_only_kept_history() {
     eventually(
         &database.pool,
         "SELECT NOT EXISTS (SELECT 1 FROM downbeat.run)
-            AND NOT EXISTS (SELECT 1 FROM downbeat.run_history WHERE notify_after IS NOT NULL)",
+            AND NOT EXISTS (SELECT 1 FROM downbeat.run_history WHERE deliver_after IS NOT NULL)",
         SOON,
     )
     .await;

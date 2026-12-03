@@ -20,7 +20,9 @@ use tokio_util::sync::CancellationToken;
 use tracing::Instrument;
 
 use crate::definition::Definition;
-use crate::job::{Body, JobError, KeyedInput, MAX_VALUE_BYTES, ProgramSpec, Run, RunLink, StartRequest, Started, Stop};
+use crate::job::{
+    Body, JobEnding, JobError, KeyedInput, MAX_VALUE_BYTES, ProgramSpec, Run, RunLink, RunStartRequest, Started,
+};
 use crate::protocol::{self, ChildEnding, ChildStart, FromChild, RunInfo, ToChild};
 use crate::registry::Registry;
 
@@ -199,13 +201,13 @@ fn ending_of(result: Result<Value, JobError>) -> ChildEnding {
             let size = output.to_string().len();
             if size > MAX_VALUE_BYTES { ChildEnding::OutputTooLarge(size) } else { ChildEnding::Output(output) }
         }
-        Err(JobError(Stop::Skip(reason))) => ChildEnding::Skip(cap_text(reason)),
-        Err(JobError(Stop::NotReady(reason))) => ChildEnding::NotReady(cap_text(reason)),
-        Err(JobError(Stop::BadInput(error))) => ChildEnding::BadInput(cap_text(error)),
-        Err(JobError(Stop::Error(error))) => ChildEnding::Error(cap_text(error)),
-        Err(JobError(Stop::Stopped(reason))) => ChildEnding::Stopped(cap_text(reason)),
-        Err(JobError(Stop::OutputTooLarge { bytes, .. })) => ChildEnding::OutputTooLarge(bytes),
-        Err(JobError(Stop::ProgramFailed { code, signal, stderr_tail, .. })) => {
+        Err(JobError(JobEnding::Skip(reason))) => ChildEnding::Skip(cap_text(reason)),
+        Err(JobError(JobEnding::NotReady(reason))) => ChildEnding::NotReady(cap_text(reason)),
+        Err(JobError(JobEnding::BadInput(error))) => ChildEnding::BadInput(cap_text(error)),
+        Err(JobError(JobEnding::Error(error))) => ChildEnding::Error(cap_text(error)),
+        Err(JobError(JobEnding::StepCancelled(reason))) => ChildEnding::StepCancelled(cap_text(reason)),
+        Err(JobError(JobEnding::OutputTooLarge { bytes, .. })) => ChildEnding::OutputTooLarge(bytes),
+        Err(JobError(JobEnding::ProgramFailed { code, signal, stderr_tail, .. })) => {
             ChildEnding::ProgramFailed { code, signal, stderr_tail }
         }
     }
@@ -278,7 +280,7 @@ impl RunLink for ChildLink {
 
     fn start(
         &self,
-        request: StartRequest,
+        request: RunStartRequest,
     ) -> Pin<Box<dyn Future<Output = crate::job::JobResult<Started>> + Send + '_>> {
         Box::pin(async move {
             let job = self
@@ -308,6 +310,6 @@ impl RunLink for ChildLink {
         run: &'a Run,
         program: ProgramSpec,
     ) -> Pin<Box<dyn Future<Output = crate::job::JobResult<Value>> + Send + 'a>> {
-        Box::pin(crate::programs::run_step(run, program, String::new(), self.registry.settings.kill_grace))
+        Box::pin(crate::program_runner::run_step(run, program, String::new(), self.registry.settings.kill_grace))
     }
 }

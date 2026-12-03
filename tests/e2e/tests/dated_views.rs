@@ -34,7 +34,7 @@ async fn seed(database: &Database, latest: NaiveDate) {
     for (n, state, days_before) in [(1, "queued", 0), (2, "running", 2)] {
         sqlx::query(
             "INSERT INTO downbeat.run (run_id, job_name, queue, state, run_at, due_at, started_by, chain_id,
-                                       input, for_date, starts, lease_owner, lease_expires_at)
+                                       input, for_date, calls, lease_owner, lease_expires_at)
              VALUES ($1, 'dated_child', 'default', $2, '2999-01-01 00:00:00+00', now(), 'program',
                      '00000000-0000-0000-0000-000000000d00', '{\"text\": \"x\"}', $3,
                      CASE WHEN $2 = 'running' THEN 1 ELSE 0 END,

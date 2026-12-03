@@ -24,7 +24,7 @@ async fn set(pool: &PgPool, sql: &'static str, run_id: Uuid) {
 /// Records a pending event; returns its id.
 async fn pending_event(pool: &PgPool) -> i64 {
     sqlx::query_scalar(
-        "INSERT INTO downbeat.audit (actor, action, detail, notify_after)
+        "INSERT INTO downbeat.audit (actor, action, detail, deliver_after)
          VALUES ('test', 'event', '{\"event\": \"database_unreachable\", \"worker\": \"w-1\"}', now())
          RETURNING audit_id",
     )
@@ -51,7 +51,7 @@ async fn finished_chain(pool: &PgPool, pipeline: &str, job: &str, minutes_ago: &
     for minutes in minutes_ago {
         sqlx::query(
             "INSERT INTO downbeat.run_history (run_id, job_name, queue, priority, due_at, started_by, chain_id,
-                    created_at, status, reason, finished_at, notify_after)
+                    created_at, status, reason, finished_at, deliver_after)
              VALUES ($1, $2, 'default', 0, now(), 'person', $3, now() - make_interval(mins => $4), 'succeeded',
                      'Succeeded.', now() - make_interval(mins => $4), CASE WHEN $5 THEN now() + interval '1 day' END)",
         )
@@ -81,7 +81,7 @@ async fn the_reaper_raises_the_fence_and_logs_a_worker_lost_call() {
     // As if worker gone-1 had claimed it and started its function, then vanished.
     set(
         pool,
-        "UPDATE downbeat.run SET state = 'running', fence = fence + 1, lease_owner = 'gone-1', starts = 1,
+        "UPDATE downbeat.run SET state = 'running', fence = fence + 1, lease_owner = 'gone-1', calls = 1,
                 lease_expires_at = now() - interval '1 hour', function_started_at = now() - interval '1 hour'
           WHERE run_id = $1",
         run,
@@ -149,8 +149,8 @@ async fn one_delivery_pass_handles_at_most_twenty_events() {
     downbeat::measure::deliver_callbacks(pool, definition()).await.unwrap();
 
     let (handled, untouched): (i64, i64) = sqlx::query_as(
-        "SELECT count(*) FILTER (WHERE notify_after IS NULL OR notify_after > now()),
-                count(*) FILTER (WHERE notify_after <= now())
+        "SELECT count(*) FILTER (WHERE deliver_after IS NULL OR deliver_after > now()),
+                count(*) FILTER (WHERE deliver_after <= now())
            FROM downbeat.audit WHERE action = 'event'",
     )
     .fetch_one(pool)
@@ -165,7 +165,7 @@ async fn delivery_skips_rows_another_transaction_holds() {
     let database = Database::fresh().await;
     let pool = &database.pool;
     finished_chain(pool, "basics", "echo", &[2, 1], false).await;
-    sqlx::query("UPDATE downbeat.run_history SET notify_after = now()").execute(pool).await.unwrap();
+    sqlx::query("UPDATE downbeat.run_history SET deliver_after = now()").execute(pool).await.unwrap();
     let runs: Vec<Uuid> = sqlx::query_scalar("SELECT run_id FROM downbeat.run_history ORDER BY finished_at")
         .fetch_all(pool)
         .await
@@ -190,14 +190,14 @@ async fn delivery_skips_rows_another_transaction_holds() {
     holder.rollback().await.unwrap();
 
     let run_pending = |run: Uuid| async move {
-        sqlx::query_scalar::<_, bool>("SELECT notify_after IS NOT NULL FROM downbeat.run_history WHERE run_id = $1")
+        sqlx::query_scalar::<_, bool>("SELECT deliver_after IS NOT NULL FROM downbeat.run_history WHERE run_id = $1")
             .bind(run)
             .fetch_one(pool)
             .await
             .unwrap()
     };
     let event_pending = |event: i64| async move {
-        sqlx::query_scalar::<_, bool>("SELECT notify_after IS NOT NULL FROM downbeat.audit WHERE audit_id = $1")
+        sqlx::query_scalar::<_, bool>("SELECT deliver_after IS NOT NULL FROM downbeat.audit WHERE audit_id = $1")
             .bind(event)
             .fetch_one(pool)
             .await
@@ -223,8 +223,8 @@ async fn an_app_with_only_the_worker_role_delivers_no_callbacks() {
     tokio::time::sleep(Duration::from_secs(3)).await;
 
     let (run_pending, event_pending): (bool, bool) = sqlx::query_as(
-        "SELECT (SELECT notify_after IS NOT NULL FROM downbeat.run_history WHERE run_id = $1),
-                (SELECT notify_after IS NOT NULL FROM downbeat.audit WHERE audit_id = $2)",
+        "SELECT (SELECT deliver_after IS NOT NULL FROM downbeat.run_history WHERE run_id = $1),
+                (SELECT deliver_after IS NOT NULL FROM downbeat.audit WHERE audit_id = $2)",
     )
     .bind(run)
     .bind(event)

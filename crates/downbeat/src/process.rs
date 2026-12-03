@@ -1,4 +1,4 @@
-//! Starting and stopping processes: job children, command programs and a job's program steps.
+//! Starting and stopping processes: child processes, command programs and a job's program steps.
 //!
 //! Every process the worker starts is put in its own process group, is marked as the kernel's
 //! preferred victim when memory runs out, and gets a parent-death signal, so the operating system

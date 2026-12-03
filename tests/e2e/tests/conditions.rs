@@ -28,7 +28,7 @@ async fn an_unmet_need_with_or_wait_requeues_the_run_until_the_need_is_met() {
     let run = client.start(waits_for_need, input.clone()).await.unwrap().run_id();
     let waiting = format!(
         "SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE run_id = '{run}' AND state = 'queued'
-           AND queued_because = 'need_not_met' AND failures = 0 AND starts = 0)"
+           AND queued_because = 'need_not_met' AND failures = 0 AND calls = 0)"
     );
     eventually(&database.pool, &waiting, SOON).await;
     let first_due: chrono::DateTime<chrono::Utc> =
@@ -42,7 +42,7 @@ async fn an_unmet_need_with_or_wait_requeues_the_run_until_the_need_is_met() {
         &database.pool,
         &format!(
             "SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE run_id = '{run}' AND queued_because = 'need_not_met'
-               AND failures = 0 AND starts = 0 AND run_at > '{}')",
+               AND failures = 0 AND calls = 0 AND run_at > '{}')",
             first_due.to_rfc3339()
         ),
         SOON,
@@ -52,7 +52,7 @@ async fn an_unmet_need_with_or_wait_requeues_the_run_until_the_need_is_met() {
     client.start(needed_for, input).await.unwrap();
     let done = finished(&database.pool, run, SOON).await;
     assert_eq!(done.status, "succeeded", "{}", done.reason);
-    assert_eq!((done.failures, done.starts), (0, 1), "waiting counted nothing");
+    assert_eq!((done.failures, done.calls), (0, 1), "waiting counted nothing");
 }
 
 #[tokio::test]
@@ -65,7 +65,7 @@ async fn an_unmet_need_with_or_fail_fails_the_run_as_need_not_met() {
     let done = finished(&database.pool, run, SOON).await;
     assert_eq!(done.status, "failed", "{}", done.reason);
     assert_eq!(done.failed_because.as_deref(), Some("need_not_met"));
-    assert_eq!(done.starts, 0, "the function was never called");
+    assert_eq!(done.calls, 0, "the function was never called");
 
     let met = Text { text: "done before".into() };
     let needed = client.start(needed_for, met.clone()).await.unwrap().run_id();

@@ -15,7 +15,7 @@ use downbeat_api::types::ErrorCode;
 use downbeat_api::{API_VERSION, RequestBinding, Scope, VERSION_HEADER, verify as verify_token};
 
 use super::State;
-use super::error::Failure;
+use super::error::ApiFailure;
 use crate::events::Event;
 use crate::store::{audit, tokens};
 
@@ -37,11 +37,11 @@ pub(crate) struct Caller {
 
 impl Caller {
     /// Refuses unless the token's scope covers this.
-    pub(crate) fn require(&self, scope: Scope) -> Result<(), Failure> {
+    pub(crate) fn require(&self, scope: Scope) -> Result<(), ApiFailure> {
         if self.scope >= scope {
             Ok(())
         } else {
-            Err(Failure::forbidden(format!("this needs the {scope} scope; the token has {}", self.scope)))
+            Err(ApiFailure::forbidden(format!("this needs the {scope} scope; the token has {}", self.scope)))
         }
     }
 
@@ -59,7 +59,7 @@ pub(crate) async fn version_header(request: Request, next: Next) -> Response {
 }
 
 pub(crate) async fn verify(Extract(state): Extract<State>, request: Request, next: Next) -> Response {
-    match check(&state, request).await {
+    match verified(&state, request).await {
         Ok(request) => next.run(request).await,
         Err((failure, caller)) => {
             // A database that cannot be reached or fails is not a refused request (spec 14.12).
@@ -71,9 +71,9 @@ pub(crate) async fn verify(Extract(state): Extract<State>, request: Request, nex
     }
 }
 
-async fn check(state: &State, request: Request) -> Result<Request, (Failure, Option<String>)> {
+async fn verified(state: &State, request: Request) -> Result<Request, (ApiFailure, Option<String>)> {
     let unauthorized =
-        |message: String| (Failure::new(StatusCode::UNAUTHORIZED, ErrorCode::Unauthorized, message), None);
+        |message: String| (ApiFailure::new(StatusCode::UNAUTHORIZED, ErrorCode::Unauthorized, message), None);
     let (parts, body) = request.into_parts();
     let token = parts
         .headers
@@ -85,7 +85,7 @@ async fn check(state: &State, request: Request) -> Result<Request, (Failure, Opt
         })?
         .to_owned();
     let body: Bytes = axum::body::to_bytes(body, MAX_BODY).await.map_err(|_| {
-        (Failure::new(StatusCode::PAYLOAD_TOO_LARGE, ErrorCode::TooLarge, "the request body is over 256 KiB"), None)
+        (ApiFailure::new(StatusCode::PAYLOAD_TOO_LARGE, ErrorCode::TooLarge, "the request body is over 256 KiB"), None)
     })?;
     // Nested under /v1, the router sees the path without its prefix; the token binds the full one.
     let path_and_query = parts.extensions.get::<axum::extract::OriginalUri>().map_or_else(
@@ -104,7 +104,7 @@ async fn check(state: &State, request: Request) -> Result<Request, (Failure, Opt
     )
     .map_err(|error| unauthorized(error.to_string()))?;
     let trusted = &config.callers[&claims.iss];
-    let refuse = |message: String| (Failure::forbidden(message), Some(claims.iss.clone()));
+    let refuse = |message: String| (ApiFailure::forbidden(message), Some(claims.iss.clone()));
     if claims.sub != claims.iss && !trusted.acts_for_people {
         return Err(refuse(format!(
             "caller {} may only act as itself; its tokens must name it as the actor",
@@ -119,7 +119,7 @@ async fn check(state: &State, request: Request) -> Result<Request, (Failure, Opt
     }
     if !state.rate_limits.allow(&format!("{}/{}", claims.iss, claims.sub)) {
         return Err((
-            Failure::new(
+            ApiFailure::new(
                 StatusCode::TOO_MANY_REQUESTS,
                 ErrorCode::RateLimited,
                 "too many requests from this actor; slow down",
@@ -131,12 +131,12 @@ async fn check(state: &State, request: Request) -> Result<Request, (Failure, Opt
         let first_use =
             tokens::first_use(&state.pool, &claims.iss, &claims.jti, claims.exp, downbeat_api::LEEWAY_SECONDS)
                 .await
-                .map_err(|error| (Failure::from(error), None))?;
+                .map_err(|error| (ApiFailure::from(error), None))?;
         if !first_use {
             // The token verified, so its caller is known and is named in the report.
             let message = "this token has been used already; sign a new one for each request";
             return Err((
-                Failure::new(StatusCode::UNAUTHORIZED, ErrorCode::Unauthorized, message),
+                ApiFailure::new(StatusCode::UNAUTHORIZED, ErrorCode::Unauthorized, message),
                 Some(claims.iss.clone()),
             ));
         }
@@ -156,7 +156,7 @@ pub(crate) const REPORT_REFUSALS_EVERY: Duration = Duration::from_secs(60);
 /// there were, so a flood of bad requests cannot flood the database. The first is reported at once;
 /// those counted after it are reported by [`report_due`] once the minute is up, even when no other
 /// refusal follows.
-async fn refused(state: &State, caller: Option<String>, failure: &Failure) {
+async fn refused(state: &State, caller: Option<String>, failure: &ApiFailure) {
     tracing::warn!(?caller, ?failure, "a control API request was refused");
     let status = failure.status().as_u16();
     let Some(count) = state.refusals.count((caller.clone(), status), failure.message(), Instant::now()) else {

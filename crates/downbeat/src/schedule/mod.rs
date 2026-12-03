@@ -86,32 +86,32 @@ pub enum Day {
     Shifted(TimeDelta),
 }
 
-pub(crate) type CalendarCall =
+pub(crate) type DayRuleCall =
     Arc<dyn Fn(NaiveDate, Arc<Dependencies>) -> BoxFuture<'static, Result<Day, String>> + Send + Sync>;
 
 /// A day rule with its types erased.
 #[derive(Clone)]
-pub(crate) struct CalendarRule {
+pub(crate) struct DayRule {
     pub(crate) name: String,
     pub(crate) dependency: Dependency,
-    pub(crate) call: CalendarCall,
+    pub(crate) call: DayRuleCall,
 }
 
-impl CalendarRule {
+impl DayRule {
     /// A day rule written as a function of the date and a value the definition provides.
-    pub(crate) fn of<C, R>(rule: R) -> CalendarRule
+    pub(crate) fn of<C, R>(rule: R) -> DayRule
     where
         C: Send + Sync + 'static,
         R: Fn(NaiveDate, &C) -> Day + Copy + Send + Sync + 'static,
     {
         let name = rule_name(std::any::type_name::<R>());
-        let call: CalendarCall = Arc::new(move |date, dependencies: Arc<Dependencies>| {
+        let call: DayRuleCall = Arc::new(move |date, dependencies: Arc<Dependencies>| {
             Box::pin(async move {
                 let calendar = dependencies.get::<C>().await.map_err(|error| error.message().to_owned())?;
                 Ok(rule(date, &calendar))
             })
         });
-        CalendarRule { name, dependency: Dependency::of::<C>(), call }
+        DayRule { name, dependency: Dependency::of::<C>(), call }
     }
 
     /// Whether the rule is a closure, whose type has no name to show: `check` refuses one.
@@ -143,7 +143,7 @@ pub(crate) struct ScheduleSpec {
     pub(crate) window: Option<(String, String)>,
     pub(crate) weekdays: Option<Vec<Weekday>>,
     pub(crate) month_days: Option<Vec<u32>>,
-    pub(crate) calendar: Option<CalendarRule>,
+    pub(crate) day_rule: Option<DayRule>,
     pub(crate) input: Option<InputFn>,
     pub(crate) zone: Option<String>,
     pub(crate) environments: Option<Vec<String>>,
@@ -160,7 +160,7 @@ impl Schedule<()> {
                 window: None,
                 weekdays: None,
                 month_days: None,
-                calendar: None,
+                day_rule: None,
                 input: None,
                 zone: None,
                 environments: None,
@@ -216,7 +216,7 @@ impl<I> Schedule<I> {
         C: Send + Sync + 'static,
         R: Fn(NaiveDate, &C) -> Day + Copy + Send + Sync + 'static,
     {
-        self.spec.calendar = Some(CalendarRule::of(rule));
+        self.spec.day_rule = Some(DayRule::of(rule));
         self
     }
 

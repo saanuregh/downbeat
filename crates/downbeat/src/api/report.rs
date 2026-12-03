@@ -12,7 +12,7 @@ use serde::Deserialize;
 
 use crate::api::State;
 use crate::api::auth::Caller;
-use crate::api::error::{Answer, Failure};
+use crate::api::error::{Answer, ApiFailure};
 use crate::store::report::{self, DayRow};
 
 /// The most days one report covers: the default history kept.
@@ -34,7 +34,7 @@ pub(crate) async fn report(
     caller.require(Scope::Read)?;
     let days = query.days.unwrap_or(7);
     if !(1..=MAX_DAYS).contains(&days) {
-        return Err(Failure::bad_request(format!("days must be from 1 to {MAX_DAYS}")));
+        return Err(ApiFailure::bad_request(format!("days must be from 1 to {MAX_DAYS}")));
     }
     let zone = state.registry.zone.name();
     // Today by the database's clock, like every other time rule.

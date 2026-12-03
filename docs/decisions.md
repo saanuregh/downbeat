@@ -1584,3 +1584,22 @@ without keeping them and stops past 10,000, saying "more than 10,000".
 A burst of refused requests reported only its first until another refusal came after the minute.
 The API now checks the counts every minute and reports any whose minute is up. A report that
 cannot be recorded is logged with its count, not dropped silently.
+
+## 126. Columns take the names of the facts they hold
+
+Some columns named one fact differently from the other table a run moves to, or from the API
+field that shows it. Each fact now has one name across `run`, `run_history` and the wire. 0.1 is
+unreleased, so `0001_initial.sql` changed in place; the wire names did not change.
+
+| Table | Was | Now | Why |
+| --- | --- | --- | --- |
+| `run`, `run_history` | `starts` | `calls` | It counts function calls, as `RunView.calls` and the spec's "call" do; "start" means `run.start`. |
+| `run` | `first_started_at` | `started_at` | The ending copies it into `run_history.started_at`, and the API shows it as `started_at`. |
+| `run_history`, `audit` | `notify_after` | `deliver_after` | The mechanism is delivery (`scheduler/delivery.rs`); indexes `*_notify` became `*_delivery`. |
+| `schedule_state` | `seen_at` | `last_registered_at` | It is the last registration, beside `registered_at`; `worker.last_seen_at` is another fact. |
+| `backfill` | `next_date` | `reached` | It holds `BackfillView.reached` (decision 122). |
+| `backfill` | `current_chain` | `current_chain_id` | A key column ends in `_id`, as `chain_id` does. |
+| `joined_request` | `joined_run` | `joined_run_id` | The same. |
+| `schedule_override` | `on_date` | `date` | It holds `OverrideView.date`. |
+
+`backfill.from_date` and `to_date` keep their names: `from` and `to` are SQL keywords.

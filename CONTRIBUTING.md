@@ -100,7 +100,7 @@ The code follows these rules; review applies them.
 - **Every module starts with a `//!` doc** saying what it owns. Public items have `///` docs.
 - **Formatting and lints.** `rustfmt` with [`rustfmt.toml`](rustfmt.toml) (120 columns), and
   Clippy's pedantic set with warnings as errors. `unsafe` is denied except where a process is
-  spawned (`process.rs`, `child.rs`), and each `unsafe` block has a `SAFETY` comment.
+  spawned (`process.rs`, `child_process.rs`), and each `unsafe` block has a `SAFETY` comment.
 - **One place for each rule.** Reason sentences live in `reasons.rs`; every way a run ends goes
   through `store::ending`; every cancel through `store::cancel`; starting through `starting.rs`.
 - **Errors keep their source.** Add context; never swallow or replace an error.

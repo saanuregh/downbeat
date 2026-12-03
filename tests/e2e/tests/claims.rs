@@ -73,10 +73,10 @@ async fn a_run_past_its_expiry_is_never_claimed() {
     let past = queued_echo(&client, &database, "past its expiry", 3).await;
     let retry = queued_echo(&client, &database, "a retry past its expiry", 2).await;
     let open = queued_echo(&client, &database, "no expiry", 1).await;
-    for (run_id, starts) in [(past, 0), (retry, 1)] {
-        sqlx::query("UPDATE downbeat.run SET expires_at = now() - interval '1 second', starts = $2 WHERE run_id = $1")
+    for (run_id, calls) in [(past, 0), (retry, 1)] {
+        sqlx::query("UPDATE downbeat.run SET expires_at = now() - interval '1 second', calls = $2 WHERE run_id = $1")
             .bind(run_id)
-            .bind(starts)
+            .bind(calls)
             .execute(&database.pool)
             .await
             .unwrap();
@@ -129,7 +129,7 @@ async fn a_run_whose_function_started_is_never_prepared_again() {
     let tested = std::fs::read_to_string(&conditions).unwrap_or_default();
     let _ = std::fs::remove_file(&conditions);
     assert_eq!(ended.status, "succeeded", "{ended:?}");
-    assert_eq!((ended.starts, ended.failures), (2, 1), "the function was called again after the loss: {ended:?}");
+    assert_eq!((ended.calls, ended.failures), (2, 1), "the function was called again after the loss: {ended:?}");
     assert_eq!(tested.lines().count(), 1, "the condition was tested once: {tested:?}");
 }
 
@@ -140,7 +140,7 @@ async fn an_input_that_no_longer_decodes_fails_the_run_as_bad_input() {
     database.hold("echo").await;
     let _app = App::start(&database);
     let run_id = client.start(echo, Text { text: "soon broken".into() }).await.unwrap().run_id();
-    sqlx::query(r#"UPDATE downbeat.run SET input = '{"nope": 1}' WHERE run_id = $1 AND starts = 0"#)
+    sqlx::query(r#"UPDATE downbeat.run SET input = '{"nope": 1}' WHERE run_id = $1 AND calls = 0"#)
         .bind(run_id)
         .execute(&database.pool)
         .await

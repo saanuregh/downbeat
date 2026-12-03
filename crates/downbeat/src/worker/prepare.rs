@@ -10,9 +10,9 @@ use serde_json::{Value, json};
 use super::call::{Limits, Unfinished, in_worker};
 use super::lease::{Lease, StopReason};
 use super::{Decision, WorkerContext};
+use crate::evaluate::{self, Evaluated, NotEvaluated};
 use crate::job::RetryOn;
 use crate::pipeline::{LinkKind, NeedTest, WhenUnmet};
-use crate::preparing::{self, Prepared, Unprepared};
 use crate::reasons;
 use crate::registry::RegisteredJob;
 use crate::starting::turn_key;
@@ -39,8 +39,8 @@ pub(crate) async fn prepare(
     let (name, input, ignore_conditions) = (run.job_name.clone(), run.input.clone(), run.ignore_conditions);
     let what = format!("preparing a run of {name}");
     let work = move || match registry.job(&name) {
-        Some(job) => preparing::prepare(job, input, parents, ignore_conditions),
-        None => Err(Unprepared::BadInput(format!("this build has no job named {name}"))),
+        Some(job) => evaluate::evaluate(job, input, parents, ignore_conditions),
+        None => Err(NotEvaluated::BadInput(format!("this build has no job named {name}"))),
     };
     let started_at = chrono::Utc::now();
     let prepared = in_worker(&what, lease, deadline, Some(&context.shutdown.stop_running), work).await;
@@ -49,10 +49,10 @@ pub(crate) async fn prepare(
     let verdict = super::Verdict::new(context, job, run, started_at);
     let prepared = match prepared {
         Ok(Ok(prepared)) => prepared,
-        Ok(Err(Unprepared::BadInput(error))) => {
+        Ok(Err(NotEvaluated::BadInput(error))) => {
             return Err(Decision::End(Ending::failed("bad_input", reasons::bad_input(&error))));
         }
-        Ok(Err(Unprepared::Panic(message))) | Err(Unfinished::Panicked(message)) => {
+        Ok(Err(NotEvaluated::Panic(message))) | Err(Unfinished::Panicked(message)) => {
             return Err(verdict.fail("panic", reasons::code_panicked(&message), Some(message)));
         }
         Err(Unfinished::TimedOut) => {
@@ -125,7 +125,7 @@ async fn check_conditions(
     context: &WorkerContext,
     run: &RunRow,
     job: &RegisteredJob,
-    prepared: &Prepared,
+    prepared: &Evaluated,
     turn: &str,
 ) -> Result<(), Decision> {
     if let Some(name) = &prepared.failed_condition {

@@ -163,7 +163,7 @@ async fn on_event_hears_of_every_finished_run() {
     }
     support::eventually(
         &database.pool,
-        "SELECT NOT EXISTS (SELECT 1 FROM downbeat.run_history WHERE notify_after IS NOT NULL)",
+        "SELECT NOT EXISTS (SELECT 1 FROM downbeat.run_history WHERE deliver_after IS NOT NULL)",
         SOON,
     )
     .await;

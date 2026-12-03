@@ -94,7 +94,7 @@ pub async fn seed_backlog(database: &Database, backlog: Backlog<'_>) {
 /// Marks one queued run of a turn as running, so the turn's other runs wait for it.
 pub async fn start_one_of_turn(database: &Database, turn_key: &str) {
     sqlx::query(
-        "UPDATE downbeat.run SET state = 'running', starts = 1
+        "UPDATE downbeat.run SET state = 'running', calls = 1
           WHERE run_id = (SELECT run_id FROM downbeat.run WHERE turn_key = $1 LIMIT 1)",
     )
     .bind(turn_key)
@@ -116,7 +116,7 @@ pub async fn queued_two_hours_ago(database: &Database, job: &str) {
 /// `worker_serving` adds.
 pub async fn start_first_runs(database: &Database, count: i64) {
     sqlx::query(
-        "UPDATE downbeat.run SET state = 'running', starts = 1, lease_owner = 'serving',
+        "UPDATE downbeat.run SET state = 'running', calls = 1, lease_owner = 'serving',
                 lease_expires_at = now() + interval '3 minutes', function_started_at = now()
           WHERE run_id IN (SELECT run_id FROM downbeat.run ORDER BY run_id LIMIT $1)",
     )
@@ -145,7 +145,7 @@ pub async fn seed_history(database: &Database, jobs: &[String], days: i64, per_d
                     SELECT gen_random_uuid(), 'basics', $1[1 + g % cardinality($1)], at FROM n
                     RETURNING chain_id, first_job, started_at)
          INSERT INTO downbeat.run_history (run_id, job_name, queue, priority, due_at, started_by, chain_id, created_at,
-                                           starts, status, skipped_because, failed_because, reason, started_at, finished_at)
+                                           calls, status, skipped_because, failed_because, reason, started_at, finished_at)
          SELECT gen_random_uuid(), first_job, 'default', 0, started_at, 'program', chain_id, started_at, 1,
                 o.status, o.skipped_because, o.failed_because, o.reason,
                 started_at, started_at + (1 + (hashtext(chain_id::text) & 2147483647) % 20) * interval '1 second'

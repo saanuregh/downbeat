@@ -2,7 +2,7 @@
 //! overdue jobs, and serves the control API.
 
 pub(crate) mod backfill;
-pub(crate) mod callbacks;
+pub(crate) mod delivery;
 pub(crate) mod fire;
 pub(crate) mod watch;
 
@@ -27,9 +27,9 @@ pub(crate) async fn serve(pool: PgPool, registry: Arc<Registry>, stop: Cancellat
     let steps: [(Duration, Step); 5] = [
         (REGISTER_EVERY, |task| Box::pin(async move { fire::register(&task.pool, &task.registry).await })),
         (tick, |task| Box::pin(async move { fire::fire_due(&task.pool, &task.registry).await })),
-        (tick, |task| Box::pin(async move { callbacks::deliver(&task.pool, &task.registry).await })),
+        (tick, |task| Box::pin(async move { delivery::deliver(&task.pool, &task.registry).await })),
         (tick, |task| Box::pin(async move { backfill::drive(&task.pool, &task.registry).await })),
-        (Duration::from_secs(30), |task| Box::pin(async move { watch::check(&task.pool, &task.registry).await })),
+        (Duration::from_secs(30), |task| Box::pin(async move { watch::watch_once(&task.pool, &task.registry).await })),
     ];
     let context = Arc::new(TaskContext { pool: pool.clone(), registry: Arc::clone(&registry) });
     let mut tasks = tokio::task::JoinSet::new();

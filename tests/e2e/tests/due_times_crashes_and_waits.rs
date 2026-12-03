@@ -47,7 +47,7 @@ async fn a_child_that_exits_by_itself_fails_the_run_as_a_crash() {
     let run = client.start(exits_by_itself, ()).await.unwrap().run_id();
     let done = finished(&database.pool, run, SOON).await;
     assert_eq!((done.status.as_str(), done.failed_because.as_deref()), ("failed", Some("crash")), "{}", done.reason);
-    assert_eq!(done.starts, 1);
+    assert_eq!(done.calls, 1);
 }
 
 // 4.2: a program that cannot start is a failure of kind `Error`, retried while attempts remain.
@@ -62,7 +62,7 @@ async fn a_program_that_cannot_start_is_an_error_and_is_tried_again() {
     // A program that never started fails as an `error`, the kind the default `retry_on` lists, so
     // a second attempt is made; the reason says why it could not start.
     assert_eq!((done.status.as_str(), done.failed_because.as_deref()), ("failed", Some("error")), "{}", done.reason);
-    assert_eq!((done.starts, done.failures), (2, 2), "both attempts were made: {}", done.reason);
+    assert_eq!((done.calls, done.failures), (2, 2), "both attempts were made: {}", done.reason);
     assert!(done.reason.starts_with("Failed: the program could not be started"), "{}", done.reason);
 }
 
@@ -130,7 +130,7 @@ async fn a_heartbeat_moves_the_lease_forward_and_saves_the_pending_checkpoint() 
          END $$",
         "CREATE TRIGGER record_renewal AFTER UPDATE ON downbeat.run FOR EACH ROW
              WHEN (OLD.state = 'running' AND NEW.state = 'running' AND OLD.fence = NEW.fence
-                   AND OLD.starts = NEW.starts AND NEW.starts > 0)
+                   AND OLD.calls = NEW.calls AND NEW.calls > 0)
              EXECUTE FUNCTION public.record_renewal()",
     ] {
         execute(&database, statement).await;

@@ -183,7 +183,7 @@ async fn overrides_of_unknown_schedules_do_not_crowd_out_the_list() {
     let (_app, client, _) = with_api_in(&database, "rules").await;
     let admin = &client;
     sqlx::query(
-        "INSERT INTO downbeat.schedule_override (schedule, on_date, change, note, created_by)
+        "INSERT INTO downbeat.schedule_override (schedule, date, change, note, created_by)
          SELECT 'removed_schedule', current_date + day, 'off', 'old', 'test' FROM generate_series(0, 499) AS day",
     )
     .execute(&database.pool)
@@ -201,7 +201,7 @@ async fn a_job_filter_finds_its_backfills_behind_many_others() {
     let database = Database::fresh().await;
     let (_app, client, _) = with_api_in(&database, "rules").await;
     sqlx::query(
-        "INSERT INTO downbeat.backfill (job_name, schedule, from_date, to_date, next_date, state, created_by, created_at)
+        "INSERT INTO downbeat.backfill (job_name, schedule, from_date, to_date, reached, state, created_by, created_at)
          SELECT job, 'never_fires', current_date, current_date, current_date, 'done', 'test', now() - make_interval(secs => n)
            FROM (SELECT 'on_the_clock' AS job, 1000 AS n
                  UNION ALL SELECT 'someone_else', n FROM generate_series(0, 199) AS n) AS rows",
@@ -222,7 +222,7 @@ async fn backfills_and_overrides_come_a_page_at_a_time() {
     let (_app, client, _) = with_api_in(&database, "rules").await;
     let admin = &client;
     sqlx::query(
-        "INSERT INTO downbeat.schedule_override (schedule, on_date, change, note, created_by) VALUES
+        "INSERT INTO downbeat.schedule_override (schedule, date, change, note, created_by) VALUES
            ('never_fires', '2030-01-09', 'off', 'n', 't'), ('never_fires', '2030-01-08', 'off', 'n', 't'),
            ('missed_window', '2030-01-08', 'off', 'n', 't'), ('never_fires', '2030-01-07', 'off', 'n', 't')",
     )
@@ -230,7 +230,7 @@ async fn backfills_and_overrides_come_a_page_at_a_time() {
     .await
     .unwrap();
     sqlx::query(
-        "INSERT INTO downbeat.backfill (job_name, schedule, from_date, to_date, next_date, state, created_by)
+        "INSERT INTO downbeat.backfill (job_name, schedule, from_date, to_date, reached, state, created_by)
          SELECT CASE WHEN n % 2 = 0 THEN 'on_the_clock' ELSE 'someone_else' END, 'never_fires',
                 current_date, current_date, current_date, 'done', 'test'
            FROM generate_series(1, 5) AS n ORDER BY n",

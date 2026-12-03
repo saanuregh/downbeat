@@ -65,7 +65,7 @@ impl Engine {
 
     /// One pass of the watch for slow runs and overdue jobs, as the scheduler runs it every 30 s.
     pub async fn watch(&self, pool: &PgPool) -> sqlx::Result<()> {
-        crate::scheduler::watch::check(pool, &self.registry).await
+        crate::scheduler::watch::watch_once(pool, &self.registry).await
     }
 }
 
@@ -84,7 +84,7 @@ pub async fn prune(pool: &PgPool, definition: Definition) -> sqlx::Result<()> {
 /// One pass of callback delivery, as the scheduler runs it every `poll`.
 pub async fn deliver_callbacks(pool: &PgPool, definition: Definition) -> sqlx::Result<()> {
     let registry = registry(definition, None)?;
-    crate::scheduler::callbacks::deliver(pool, &registry).await
+    crate::scheduler::delivery::deliver(pool, &registry).await
 }
 
 /// Prunes one batch of a job's old chains with `between` awaited between pruning's two steps (taking

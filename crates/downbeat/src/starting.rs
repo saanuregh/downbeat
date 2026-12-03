@@ -14,7 +14,7 @@ use crate::store::runs::{self, Created, NewRun, Place, Timeout};
 
 /// A request to start a job, with its input already checked and hashed.
 #[derive(Debug, Clone)]
-pub(crate) struct StartJob {
+pub(crate) struct CheckedStart {
     pub(crate) job: String,
     pub(crate) input: Value,
     pub(crate) input_hash: String,
@@ -121,7 +121,7 @@ pub(crate) fn turn_key(
 
 /// Starts a run, or refuses with [`Error::UnknownJob`], [`Error::NoDryRun`], [`Error::Dates`] or
 /// [`Error::Database`].
-pub(crate) async fn start(pool: &PgPool, registry: &Registry, request: StartJob) -> Result<Started, Error> {
+pub(crate) async fn start(pool: &PgPool, registry: &Registry, request: CheckedStart) -> Result<Started, Error> {
     let job = registry.job(&request.job).ok_or_else(|| Error::UnknownJob(request.job.clone()))?;
     if request.options.dry_run && !job.spec.policy.supports_dry_run {
         return Err(Error::NoDryRun(request.job));
@@ -138,7 +138,7 @@ pub(crate) async fn start(pool: &PgPool, registry: &Registry, request: StartJob)
 async fn create_started(
     pool: &PgPool,
     job: &RegisteredJob,
-    request: &StartJob,
+    request: &CheckedStart,
     for_date: Option<NaiveDate>,
 ) -> sqlx::Result<Started> {
     let mut transaction = pool.begin().await?;

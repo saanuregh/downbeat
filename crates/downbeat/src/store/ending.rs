@@ -95,7 +95,7 @@ pub(crate) struct HistoryRow {
     pub(crate) turn_key: Option<String>,
     pub(crate) dry_run: bool,
     pub(crate) without_children: bool,
-    pub(crate) starts: i32,
+    pub(crate) calls: i32,
     pub(crate) failures: i16,
     pub(crate) interruptions: i16,
     pub(crate) call_log: Value,
@@ -157,13 +157,13 @@ pub(crate) async fn end_locked(
         "WITH gone AS (DELETE FROM downbeat.run WHERE run_id = $1 AND fence = $2 RETURNING *)
          INSERT INTO downbeat.run_history (
             run_id, job_name, queue, priority, due_at, started_by, schedule, chain_id, parents, input, input_hash,
-            turn_key, dry_run, ignore_conditions, without_children, starts, failures, interruptions,
+            turn_key, dry_run, ignore_conditions, without_children, calls, failures, interruptions,
             call_log, actor, created_at, status, skipped_because, failed_because, reason, error_chain, output,
-            stderr_tail, started_at, notify_after, for_date)
+            stderr_tail, started_at, deliver_after, for_date)
          SELECT run_id, job_name, queue, priority, due_at, started_by, schedule, chain_id, parents, input, input_hash,
-                turn_key, dry_run, ignore_conditions, without_children, starts, failures + $3, interruptions,
+                turn_key, dry_run, ignore_conditions, without_children, calls, failures + $3, interruptions,
                 CASE WHEN $4::jsonb IS NULL THEN call_log ELSE downbeat.append_call(call_log, $4::jsonb) END,
-                actor, created_at, $5, $6, $7, $8, $9, $10, $11, first_started_at, now(), for_date
+                actor, created_at, $5, $6, $7, $8, $9, $10, $11, started_at, now(), for_date
            FROM gone
          RETURNING *",
     )
@@ -202,7 +202,7 @@ pub(crate) async fn mark_succeeded(
 ) -> sqlx::Result<Option<HistoryRow>> {
     sqlx::query_as(
         "UPDATE downbeat.run_history SET status = 'succeeded', failed_because = NULL, output = $2, reason = $3, marked_by = $4,
-                note = $5, marked_at = now(), notify_after = now()
+                note = $5, marked_at = now(), deliver_after = now()
           WHERE run_id = $1 AND status = 'failed' RETURNING *",
     )
     .bind(run_id)

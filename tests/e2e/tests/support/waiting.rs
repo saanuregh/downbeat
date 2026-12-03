@@ -19,7 +19,7 @@ pub struct Finished {
     pub output: Option<Value>,
     pub failures: i16,
     pub interruptions: i16,
-    pub starts: i32,
+    pub calls: i32,
     pub started_by: String,
     pub stderr_tail: Option<String>,
 }

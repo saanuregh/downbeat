@@ -24,7 +24,7 @@ pub(crate) async fn plan_for(
     overrides: &[OverrideRow],
     date: NaiveDate,
 ) -> Result<(DayPlan, PlanSource), String> {
-    if let Some(row) = overrides.iter().find(|row| row.on_date == date && row.schedule == schedule.name) {
+    if let Some(row) = overrides.iter().find(|row| row.date == date && row.schedule == schedule.name) {
         return Ok((DayPlan::Off(row.note.clone()), PlanSource::Override));
     }
     // A date the job does not have has no run of its own; a schedule for the date before still
@@ -36,7 +36,7 @@ pub(crate) async fn plan_for(
     {
         return Ok((DayPlan::Off(reason), PlanSource::Rule(rule.name.clone())));
     }
-    if let Some(rule) = &schedule.calendar {
+    if let Some(rule) = &schedule.day_rule {
         let day = rule.day(date, &registry.dependencies).await?;
         let plan = match day {
             Day::Normal => DayPlan::Normal,
@@ -122,7 +122,7 @@ pub(crate) async fn next_occurrences<'a>(
     found
 }
 
-/// A digest of a schedule's times, so a changed schedule starts again from now.
+/// A hash of a schedule's times, so a changed schedule starts again from now.
 pub(crate) fn times_hash(schedule: &CompiledSchedule) -> String {
     format!("{:?}|{:?}|{:?}|{}", schedule.times, schedule.weekdays, schedule.month_days, schedule.zone)
 }

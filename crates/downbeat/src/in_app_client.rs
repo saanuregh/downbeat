@@ -13,7 +13,7 @@ use crate::Error;
 use crate::definition::Definition;
 use crate::job::{Job, KeyedInput, Started};
 use crate::registry::Registry;
-use crate::starting::{self, StartJob, StartOptions};
+use crate::starting::{self, CheckedStart, StartOptions};
 use crate::store::Store;
 
 /// Starts jobs from inside the product's binary.
@@ -37,7 +37,7 @@ impl InAppClient {
     /// When the definition has problems `check` would report, the URL is not a Postgres URL, the
     /// database cannot be reached, or its `downbeat` schema cannot be brought up to date.
     pub async fn connect(definition: fn() -> Definition, database_url: &str) -> Result<InAppClient, Error> {
-        let environment = std::env::var(crate::child::ENVIRONMENT).ok();
+        let environment = std::env::var(crate::child_process::ENVIRONMENT).ok();
         let registry = Registry::build_or_explain(definition(), environment.as_deref())?;
         let store = Store::connect(database_url, 4, registry.migrations).await?;
         Ok(InAppClient { pool: store.pool, registry: Arc::new(registry) })
@@ -103,7 +103,7 @@ impl<'a> IntoFuture for InAppStart<'a> {
             let KeyedInput { input, hash: input_hash, turn_value } =
                 job.spec.input_ops.keyed(self.job, request.input, true).map_err(Error::Input)?;
             let actor = self.actor.unwrap_or_else(|| "app".to_owned());
-            let request = StartJob {
+            let request = CheckedStart {
                 job: self.job.to_owned(),
                 input,
                 input_hash,

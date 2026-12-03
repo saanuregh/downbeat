@@ -27,12 +27,12 @@ async fn a_child_that_is_not_ready_within_a_minute_is_given_up_on() {
     );
     // The slot's first child takes a minute to be given up on, and the run's own another.
     eventually(&database.pool, &given_up, Duration::from_secs(150)).await;
-    let (starts, failures): (i32, i16) = sqlx::query_as("SELECT starts, failures FROM downbeat.run WHERE run_id = $1")
+    let (calls, failures): (i32, i16) = sqlx::query_as("SELECT calls, failures FROM downbeat.run WHERE run_id = $1")
         .bind(run)
         .fetch_one(&database.pool)
         .await
         .unwrap();
-    assert_eq!((starts, failures), (0, 0), "the function was never called, and nothing was counted");
+    assert_eq!((calls, failures), (0, 0), "the function was never called, and nothing was counted");
 }
 
 /// The threads of a running process.

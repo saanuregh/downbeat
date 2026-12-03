@@ -30,7 +30,7 @@ use clap::{Parser, Subcommand};
 use tower_http::set_header::SetResponseHeaderLayer;
 
 use config::Config;
-use error::Failure;
+use error::ApiFailure;
 use sign_in::Provider;
 
 /// What every handler shares.
@@ -168,7 +168,7 @@ async fn local_host_only(Extract(state): Extract<State>, request: Request, next:
         let host = request.headers().get(header::HOST).and_then(|value| value.to_str().ok()).unwrap_or_default();
         let ours = [format!("127.0.0.1:{port}"), format!("localhost:{port}"), format!("[::1]:{port}")];
         if !ours.iter().any(|name| name == host) {
-            return Failure::forbidden("in --local mode the console answers only to 127.0.0.1, localhost or [::1]")
+            return ApiFailure::forbidden("in --local mode the console answers only to 127.0.0.1, localhost or [::1]")
                 .into_response();
         }
     }

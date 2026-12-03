@@ -12,7 +12,7 @@ flowchart LR
     console -- "signed HTTP" --> scheduler
     subgraph binary [Product binary]
         scheduler["Scheduler role<br/>· fires schedules<br/>· drives backfills<br/>· delivers callbacks<br/>· control API (/v1)<br/>· reaper"]
-        worker["Worker role<br/>· claims runs<br/>· keeps leases<br/>· supervises children<br/>· reaper"]
+        worker["Worker role<br/>· claims runs<br/>· keeps leases<br/>· supervises child processes<br/>· reaper"]
         children["Child processes<br/>same binary, DOWNBEAT_CHILD_FD=3<br/>· run job functions<br/>· never touch the engine's tables"]
         programs["Command programs<br/>started by the worker"]
     end
@@ -31,16 +31,16 @@ flowchart LR
   jobs every 30 s. The reaper sweeps every 5 s and prunes every hour, on two clocks that run side
   by side.
 - **Child processes** are the same binary, started by a worker with `DOWNBEAT_CHILD_FD` set.
-  `downbeat::run` sees the variable and runs `child::main` instead of the command line. A child
-  talks to its worker over a Unix socket on descriptor 3. A child runs one job function's run and
-  is killed when it ends. Each worker slot keeps one spare child started ahead, takes it for its
+  `downbeat::run` sees the variable and runs `child_process::main` instead of the command line. A child process
+  talks to its worker over a Unix socket on descriptor 3. It runs one job function's run and
+  is killed when it ends. Each worker slot keeps one spare child process started ahead, takes it for its
   next function run, and starts the next spare when that run ends
   ([decision 91](decisions.md#91-one-child-per-run)).
 - **Product code in the worker.** Preparing a run (link adapters, the input type, conditions) and
   a command's function and output check run in the worker, on blocking threads, guarded and
   bounded by the run's timeout ([decision 89](decisions.md#89-preparing-and-commands-run-in-the-worker)).
 - **Command programs** are started by the worker itself, from what the command's function
-  returned. A command run uses no child.
+  returned. A command run uses no child process.
 - **The console** is a separate binary with no database: grants come from its configuration file,
   sessions and sign-ins in progress live in encrypted cookies, and its audit is its log
   ([decision 88](decisions.md#88-the-console-keeps-no-state)). It reaches schedulers only through
@@ -59,8 +59,8 @@ message broker; [Scale](scale.md) measures how far that goes.
 | `lib.rs` | The public API: re-exports, `run`, `run_as`, `child_process`, `migrate`, `check_problems`, the prelude. |
 | `definition.rs` | `Definition` (zone, environments, dependencies, pipelines, callbacks) and `Settings` (timings), with the shutdown-fit check. |
 | `cli.rs` | The product binary's command line; starting roles; signal handling; the `health` command. |
-| `guard.rs` | Calls into product code outside a child (schedule inputs, day rules, callbacks, `redact`, preparing, a command's function and output check), with a panic turned into an error that costs only that call. |
-| `preparing.rs` | Building a run's input, keying it, and evaluating its `only_if` conditions and `done_for` hashes, guarded; used by the worker and by a start preview. |
+| `guard.rs` | Calls into product code outside a child process (schedule inputs, day rules, callbacks, `redact`, evaluating a run, a command's function and output check), with a panic turned into an error that costs only that call. |
+| `evaluate.rs` | Building a run's input, keying it, and evaluating its `only_if` conditions and `done_for` hashes, guarded; used by the worker and by a start preview. |
 | `testing.rs` | `downbeat::testing::Schedules`: a definition's schedules on any date or instant, with no database. |
 | `measure.rs` | Hidden entry points that run one engine step (claim, prune, deliver, fire, sweep, watch) for the measurements and tests; not part of the API. |
 | `check.rs` | `check` (print, snapshot, verify, warnings) and `run-once`. |
@@ -80,31 +80,31 @@ message broker; [Scale](scale.md) measures how far that goes.
 | `pipeline/need.rs` | `done_for`, `done_within`, `done_on_same_date`, `or_wait`, `or_fail`. |
 | `schedule/mod.rs` | `daily_at`, `every`, the schedule builder, `Occurrence`, `Day`. |
 | `schedule/times.rs` | Turning a schedule and a date into occurrences; zone resolution. Pure. |
-| `schedule/plan.rs` | A date's plan: override, day rule or normal times; occurrences between two instants; next occurrence; the times digest and an occurrence's expiry. No database: the caller reads the overrides. |
+| `schedule/plan.rs` | A date's plan: override, day rule or normal times; occurrences between two instants; next occurrence; the times hash and an occurrence's expiry. No database: the caller reads the overrides. |
 | `dependencies.rs` | Lazily built, per-process values jobs take by reference. |
 | `units.rs` | `30.minutes()`, `8.gb()`, and compact duration text. |
 | `reasons.rs` | Every reason sentence, in one place. |
 | `views.rs` | Rows into API views, with reasons for unstored states; the API and callback delivery use it. |
 | `events.rs` | `Event`, `EventDelivery`. |
 | `starting.rs` | Starting a job on request (API, `run.start`, `InAppClient`): idempotency, rule 1, audit. |
-| `client.rs` | `InAppClient`. |
+| `in_app_client.rs` | `InAppClient`. |
 | `error.rs` | `Error`, what `migrate` and `InAppClient` fail with. |
-| `process_error.rs` | `ProcessError` (crate-private), why a role, a command or a child stopped; printed before the process exits. |
-| `protocol.rs` | The messages between a worker and its child, and their framing. |
-| `process.rs` | Spawning processes from one thread: process groups (a program step joins its run's), parent-death signal, OOM score, a process group's memory from `/proc`. Used by the worker and by a child's program steps. Most of the `unsafe` code; the rest is `child.rs` taking its descriptor. |
-| `programs.rs` | Running a program: a command's in the worker, and a job's program step (`run.run_program`) in its run's child; its environment, output file, standard error tail and ending. |
-| `child.rs` | The child process: calling one run's job function. |
+| `process_error.rs` | `ProcessError` (crate-private), why a role, a command or a child process stopped; printed before the process exits. |
+| `protocol.rs` | The messages between a worker and its child process, and their framing. |
+| `process.rs` | Spawning processes from one thread: process groups (a program step joins its run's), parent-death signal, OOM score, a process group's memory from `/proc`. Used by the worker and by a child process's program steps. Most of the `unsafe` code; the rest is `child_process.rs` taking its descriptor. |
+| `program_runner.rs` | Running a program: a command's in the worker, and a job's program step (`run.run_program`) in its run's child process; its environment, output file, standard error tail and ending. |
+| `child_process.rs` | The child process: calling one run's job function. |
 | `worker/mod.rs` | The worker role: slots, claiming, driving a run, recording how a call ended, shutdown. |
 | `worker/decide.rs` | Deciding how a call ended against the job's policy (`decide`, `Verdict`): an ending or a re-queue. |
-| `worker/prepare.rs` | Preparing a run: running `preparing` on a blocking thread, storing the input, checking needs and `if_changed`. |
-| `worker/call.rs` | Calling a function in its child, or a command in the worker, under its timeout, memory limit, lease and shutdown; product code on blocking threads (`in_worker`). |
+| `worker/prepare.rs` | Preparing a run: running `evaluate` on a blocking thread, storing the input, checking needs and `if_changed`. |
+| `worker/call.rs` | Calling a function in its child process, or a command in the worker, under its timeout, memory limit, lease and shutdown; product code on blocking threads (`in_worker`). |
 | `worker/lease.rs` | Heartbeats, and noticing when a run must stop. |
-| `worker/child.rs` | The worker's handle on a child process, and each slot's spare. |
+| `worker/child_process.rs` | The worker's handle on a child process, and each slot's spare. |
 | `periodic.rs` | Running a task on an interval, with a failure or panic logged and the task run again: the scheduler's tasks and the reaper's two clocks. |
 | `scheduler/mod.rs` | The scheduler role's periodic tasks. |
 | `scheduler/fire.rs` | Registering and firing schedules; creating scheduled runs. |
 | `scheduler/backfill.rs` | Driving backfills. |
-| `scheduler/callbacks.rs` | Delivering finished runs and events to `on_event`. |
+| `scheduler/delivery.rs` | Delivering finished runs and events to `on_event`. |
 | `scheduler/watch.rs` | Slow runs and overdue jobs. |
 | `reaper.rs` | Taking back lost runs; ending expired, cancelled, given-up and unregistered runs. |
 | `store/mod.rs` | The connection pool; intervals; the database clock. `store/` holds every statement the engine runs, filed by table or concern; the rest of the engine decides what should happen and calls it. |
@@ -119,7 +119,7 @@ message broker; [Scale](scale.md) measures how far that goes.
 | `store/queues.rs` | Each queue's longest-waiting runs and running counts. |
 | `store/pauses.rs` | Pauses, and the one rule for when a pause is in force (`pause_active!`), which every statement that reads pauses uses. |
 | `store/overrides.rs` | Dated overrides of schedules. |
-| `store/schedules.rs` | Schedules' state (watermark, next due time, times digest) and the requests that joined a run. |
+| `store/schedules.rs` | Schedules' state (watermark, next due time, times hash) and the requests that joined a run. |
 | `store/backfills.rs` | Backfills, for the driver and the API. |
 | `store/workers.rs` | Workers' rows, and the windows in which a worker counts as seen: running (a minute), serving its jobs (an hour), gone (a day). |
 | `store/sweeps.rs` | What the reaper's sweeps read: lost, expired, given-up and unserved runs. |
@@ -155,7 +155,7 @@ tracked in `downbeat.migration`. All times are compared with the database's `now
 | `run` | Unfinished runs (`queued`, `running`) with their lease, fence, counters, keys, progress, checkpoint, call log. | Every start, the worker, the reaper | Claim, reaper, sweeps, API, backfill |
 | `run_history` | Finished runs with status, reasons, output, error chain, stderr tail, callback state, and who marked a run as succeeded and when. | The ending routine, mark as succeeded | Needs, `if_changed`, children's input, API, callbacks, pruning |
 | `joined_request` | Scheduled requests that joined a queued run: schedule, due time, the run joined, when. Kept two days. | Firing | Calendar, pruning |
-| `schedule_state` | Per schedule: watermark, next due time, first and last registration, times digest. | Scheduler registration and firing, override changes | Firing, job and schedule views |
+| `schedule_state` | Per schedule: watermark, next due time, first and last registration, times hash. | Scheduler registration and firing, override changes | Firing, job and schedule views |
 | `schedule_override` | Dated overrides. Unique per schedule and date. | API | Firing, calendar, previews |
 | `pause` | Active pauses of schedules, jobs and queues, and of everything (`kind = 'all'`). | API | Claim, firing, views, overdue check |
 | `worker` | One row per worker process: queues, jobs in its build, build, last seen. | Worker heartbeats | `job_not_registered` sweep, queue views, `no_free_worker` reasons, `health` |
@@ -173,8 +173,8 @@ Indexes and what uses them:
 | `run_running` on `run (run_id) WHERE state = 'running'` | The reaper's lost leases; the watch's slow runs ([decision 98](decisions.md#98-the-reapers-sweeps-read-only-the-runs-they-may-act-on)) |
 | `run_expiring` on `run (expires_at) WHERE state = 'queued' AND expires_at IS NOT NULL` | The reaper's expiry ([decision 106](decisions.md#106-deadlines-count-from-when-work-may-start)) |
 | `run_waiting` on `run (created_at) WHERE state = 'queued'` | The reaper's give-up duty; the list of unfinished runs by age |
-| `run_same_work` unique on `run (same_work_key) WHERE starts = 0 AND same_work_key IS NOT NULL` | Rule 1 (the insert's `ON CONFLICT`) |
-| `run_turn` unique on `run (turn_key) WHERE starts > 0` | Rule 2 (the function-start write fails on it) |
+| `run_same_work` unique on `run (same_work_key) WHERE calls = 0 AND same_work_key IS NOT NULL` | Rule 1 (the insert's `ON CONFLICT`) |
+| `run_turn` unique on `run (turn_key) WHERE calls > 0` | Rule 2 (the function-start write fails on it) |
 | `run_job_chain` on `run (job_name, chain_id)` | "Is this child already in the chain?"; the names of queued jobs for the unregistered duty |
 | `run_chain` on `run (chain_id)` | Reading and cancelling a chain; backfill progress |
 | `run_history_job` on `(job_name, finished_at DESC)` | A job's runs; last success for needs, `if_changed`, overdue |
@@ -183,10 +183,10 @@ Indexes and what uses them:
 | `run_history_failed` on `(finished_at DESC) WHERE status = 'failed'` | Failure lists |
 | `run_history_schedule` on `(schedule, due_at) WHERE schedule IS NOT NULL` | The calendar |
 | `run_history_dated` on `(job_name, for_date, finished_at DESC) WHERE for_date IS NOT NULL` | A dated job's last 30 dates; `if_changed` and `done_on_same_date` for a date; the Runs filter by date ([decision 107](decisions.md#107-dated-jobs)) |
-| `run_history_notify` on `(notify_after) WHERE notify_after IS NOT NULL` | Finished-run delivery |
+| `run_history_delivery` on `(deliver_after) WHERE deliver_after IS NOT NULL` | Finished-run delivery |
 | `joined_request` primary key `(schedule, due_at)` | The calendar |
 | `audit_at` on `audit (at DESC)` | The audit list |
-| `audit_notify` on `audit (notify_after) WHERE notify_after IS NOT NULL` | `on_event` delivery |
+| `audit_delivery` on `audit (deliver_after) WHERE deliver_after IS NOT NULL` | `on_event` delivery |
 | `audit_lapses` on `audit (job_name, schedule, at)` for the `job_overdue`, `job_recovered` and `schedule_failed` events | The watch's overdue and recovered checks; the schedules list's failing schedules ([decision 108](decisions.md#108-events-say-when-they-need-attention-and-failing-schedules-show)) |
 
 There is deliberately no index on `lease_expires_at`, `progress` or `checkpoint`, so a heartbeat
@@ -213,7 +213,7 @@ sequenceDiagram
     W->>P: claim the most urgent run (fence raised, lease set)
     W->>W: prepare: input, turn key, conditions
     W->>P: store the input, record the function start (takes the turn)
-    W->>C: Go (the slot's spare child, which sent Ready when it started)
+    W->>C: Go (the slot's spare child process, which sent Ready when it started)
     par the call
         C-->>W: Progress, Checkpoint, Start
     and the lease
@@ -237,22 +237,22 @@ sequenceDiagram
    are updated in the same transaction.
 3. **Claim.** A worker slot's `store::claim::claim` takes the most urgent claimable run, raising
    its fence.
-4. **Prepare.** `worker::prepare` runs `preparing::prepare` on a blocking thread, which builds the
+4. **Prepare.** `worker::prepare` runs `evaluate::evaluate` on a blocking thread, which builds the
    input, hash, turn value, condition result and need hashes. The worker stores them
    (`claim::prepared`) and checks needs and `if_changed` against `run_history`.
-5. **Start.** `claim::function_started` raises `starts`, which takes the turn (or fails on
+5. **Start.** `claim::function_started` raises `calls`, which takes the turn (or fails on
    `run_turn`, and the run is requeued as `waiting_turn`).
-6. **Call.** The slot takes its spare child (`worker::child::Spare`), and
-   `worker::call::function` sends `Go` to the child, which sent `Ready` when it started; the child spawns the
-   function and sends `Progress`, `Checkpoint` and `Start` messages, and finally `Ended`. Meanwhile
-   `worker::lease` heartbeats, and `call` watches the timeout, memory, lease and shutdown. The
-   child is then killed with its process group, and the slot starts its next spare. A
+6. **Call.** The slot takes its spare child process (`worker::child_process::Spare`), and
+   `worker::call::function` sends it `Go`; it sent `Ready` when it started. The child process
+   calls the function and sends `Progress`, `Checkpoint` and `Start` messages, and finally
+   `Ended`. Meanwhile `worker::lease` heartbeats, and `call` watches the timeout, memory, lease
+   and shutdown. The child process is then killed with its process group, and the slot starts its next spare. A
    command instead goes through `worker::call::command`: the worker calls its function, starts
-   the program and checks its output file, with no child.
+   the program and checks its output file, with no child process.
 7. **Decide and record.** `worker::decide` maps the ending to a `Decision`: `End`, `Requeue`, or
    `Nothing` when the worker no longer holds the run.
    `worker::record` writes it: `store::ending::end` for an ending, `claim::requeue` otherwise.
-8. **Deliver.** The scheduler's `callbacks::deliver` picks up the new history row and calls
+8. **Deliver.** The scheduler's `delivery::deliver` picks up the new history row and calls
    `on_event` with `Event::Finished`.
 
 ### A linked child
@@ -263,7 +263,7 @@ sequenceDiagram
    parent's latest ending in the chain fits the link. If so it inserts the child with
    `started_by = link`, its parents' run ids, no input and no turn key.
 2. When a worker claims the child, `worker::prepare::handed_over` reads the parents' history rows
-   and shapes each per link kind. `preparing::prepare` applies the link's adapter (`.map`), and the
+   and shapes each per link kind. `evaluate::evaluate` applies the link's adapter (`.map`), and the
    rest is the same as any run. The child's turn key is set when it is prepared.
 
 ### A request through the console to a scheduler
@@ -287,7 +287,7 @@ sequenceDiagram
 1. `cli::wait_for_signal` cancels `stop_claiming` and `stop_scheduler` on SIGTERM or Ctrl-C. The
    scheduler tasks, the reaper and the API's listener stop.
 2. `worker::serve` waits up to `drain` for its slots. If some are still busy, it cancels
-   `stop_running`. Each busy `call` sends `Cancel` to its child (or SIGTERM to its program), waits
+   `stop_running`. Each busy `call` sends `Cancel` to its child process (or SIGTERM to its program), waits
    `kill_grace`, and kills it; the run is requeued with `interruptions + 1`.
 3. The worker waits up to `kill_grace + 5 s` for the slots, deletes its `worker` row, and the
    process exits. Each slot's idle spare is killed when the slot stops.
@@ -302,7 +302,7 @@ sequenceDiagram
   time another worker can claim the run, the old copy has been killed.
 - **A lost worker is a crash.** A run taken back after its function started counts a failed call
   of kind `Crash`: the job's `retry_on` and `attempts` decide between another attempt and
-  `failed`, as for a crashed child.
+  `failed`, as for a crashed child process.
 - **One lock per chain.** Ending a run, cancelling, retrying and marking as succeeded all take
   `pg_advisory_xact_lock` on the chain first. Two parents ending together cannot both miss the
   join, and a cancel cannot race a child's creation.
@@ -310,12 +310,12 @@ sequenceDiagram
   concurrent schedulers, workers and API calls cannot break them.
 - **Database clock.** Leases, due times, delays and expiry use `now()`. A process's own clock is
   used only to time its own heartbeats.
-- **Bounded waits.** Every wait on a child, and on product code the worker runs on a blocking
+- **Bounded waits.** Every wait on a child process, and on product code the worker runs on a blocking
   thread, is bounded by the run's timeout and its lease, and (except a command's output check,
   which finishes during a shutdown) by shutdown. A wait that ends leaves that thread running.
   Database calls made for a running function have deadlines, and every connection has a 60-second
   statement timeout.
-- **Isolation.** Job functions run in children, one per run, so a crash, a memory kill or a hang
+- **Isolation.** Job functions run in child processes, one per run, so a crash, a memory kill or a hang
   costs only that run, and nothing a function leaves behind reaches the next. Shorter app code runs guarded in the worker (conditions, adapters, the input type, command
   functions and output checks, `redact`) or in the scheduler (schedule inputs, day rules,
   callbacks): a panic costs that call, but a hang holds a thread and an abort stops the process.

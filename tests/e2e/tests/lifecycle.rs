@@ -55,7 +55,7 @@ async fn a_run_whose_turn_is_taken_waits_uncounted_and_never_overlaps() {
 
     let done = finished(&database.pool, waiting, SOON).await;
     assert_eq!(done.status, "succeeded", "{}", done.reason);
-    assert_eq!((done.failures, done.starts, done.interruptions), (0, 1, 0), "nothing was counted");
+    assert_eq!((done.failures, done.calls, done.interruptions), (0, 1, 0), "nothing was counted");
     eventually(
         &database.pool,
         "SELECT count(*) = 2 FROM downbeat.run_history WHERE job_name = 'in_turn' AND status = 'succeeded'",
@@ -98,7 +98,7 @@ async fn a_failed_write_of_a_decision_is_tried_again() {
     let run = client.start(echo, Text { text: "written at last".into() }).await.unwrap();
     let done = finished(&database.pool, run.run_id(), SOON).await;
     assert_eq!(done.status, "succeeded", "{}", done.reason);
-    assert_eq!((done.starts, done.failures), (1, 0), "the worker wrote the ending itself, not the reaper");
+    assert_eq!((done.calls, done.failures), (1, 0), "the worker wrote the ending itself, not the reaper");
     let tries: i64 = sqlx::query_scalar("SELECT last_value FROM public.history_insert_tries")
         .fetch_one(&database.pool)
         .await

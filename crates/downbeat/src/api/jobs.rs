@@ -12,7 +12,7 @@ use uuid::Uuid;
 
 use crate::api::State;
 use crate::api::auth::Caller;
-use crate::api::error::{Answer, Failure};
+use crate::api::error::{Answer, ApiFailure};
 use crate::registry::RegisteredJob;
 use crate::schedule::{CompiledSchedule, plan};
 use crate::store::ending::HistoryRow;
@@ -31,7 +31,8 @@ pub(crate) async fn job(
     Path(name): Path<String>,
 ) -> Answer<JobView> {
     caller.require(Scope::Read)?;
-    let job = state.registry.job(&name).ok_or_else(|| Failure::not_found(format!("there is no job named {name}")))?;
+    let job =
+        state.registry.job(&name).ok_or_else(|| ApiFailure::not_found(format!("there is no job named {name}")))?;
     let mut view = job_views(&state, &[job]).await?.remove(0);
     view.recent_dates = recent_dates(&state, job).await?;
     Ok(Json(view))
@@ -47,7 +48,7 @@ const RECENT_UNFINISHED: i64 = 200;
 /// an unfinished one, else the last succeeded, failed or skipped one in the history (a cancelled
 /// or expired run leaves the date missing). One query. Empty for an undated job, and when its `.dates` rule fails, which is
 /// logged, so the job's page still shows.
-async fn recent_dates(state: &State, job: &RegisteredJob) -> Result<Vec<DateStatus>, Failure> {
+async fn recent_dates(state: &State, job: &RegisteredJob) -> Result<Vec<DateStatus>, ApiFailure> {
     if !job.spec.dated {
         return Ok(Vec::new());
     }
@@ -92,7 +93,7 @@ async fn recent_dates(state: &State, job: &RegisteredJob) -> Result<Vec<DateStat
 
 /// The views of these jobs, in their order. Each fact is read for every job at once, except
 /// `expect_success_every`'s wait, which only jobs that set it read, one at a time.
-async fn job_views(state: &State, jobs: &[&RegisteredJob]) -> Result<Vec<JobView>, Failure> {
+async fn job_views(state: &State, jobs: &[&RegisteredJob]) -> Result<Vec<JobView>, ApiFailure> {
     let names: Vec<String> = jobs.iter().map(|job| job.spec.name.to_owned()).collect();
     let last_runs = history::latest_of_jobs(&state.pool, &names).await?;
     let mut last_runs: HashMap<String, HistoryRow> =

@@ -13,7 +13,7 @@ use uuid::Uuid;
 
 use crate::api::State;
 use crate::api::auth::Caller;
-use crate::api::error::{Answer, Failure};
+use crate::api::error::{Answer, ApiFailure};
 use crate::reasons;
 use crate::schedule::plan::{self, PlanSource};
 use crate::schedule::{CompiledSchedule, DayPlan, Occurrence};
@@ -104,7 +104,7 @@ type OccurrenceKey = (String, DateTime<Utc>);
 async fn what_occurrences_became(
     state: &State,
     planned: &[(&CompiledSchedule, PlanSource, Vec<Occurrence>)],
-) -> Result<(HashMap<OccurrenceKey, HistoryRow>, HashMap<OccurrenceKey, (Uuid, DateTime<Utc>)>), Failure> {
+) -> Result<(HashMap<OccurrenceKey, HistoryRow>, HashMap<OccurrenceKey, (Uuid, DateTime<Utc>)>), ApiFailure> {
     let schedules: Vec<&str> = planned.iter().map(|(schedule, ..)| schedule.name.as_str()).collect();
     let firsts: Vec<DateTime<Utc>> =
         planned.iter().filter_map(|(.., occurrences)| occurrences.first()).map(|o| o.at).collect();
@@ -115,7 +115,7 @@ async fn what_occurrences_became(
     let runs = runs.into_iter().filter_map(|run| Some(((run.schedule.clone()?, run.due_at), run))).collect();
     let joined = joined
         .into_iter()
-        .map(|(schedule, due_at, joined_run, joined_at)| ((schedule, due_at), (joined_run, joined_at)))
+        .map(|(schedule, due_at, joined_run_id, joined_at)| ((schedule, due_at), (joined_run_id, joined_at)))
         .collect();
     Ok((runs, joined))
 }
@@ -123,11 +123,11 @@ async fn what_occurrences_became(
 /// What an occurrence became: its latest run, or the run it joined, whichever came later.
 fn became(run: Option<&HistoryRow>, joined: Option<&(Uuid, DateTime<Utc>)>) -> Option<RunSummary> {
     let run = run.map(views::summary);
-    let join = joined.map(|(joined_run, joined_at)| {
+    let join = joined.map(|(joined_run_id, joined_at)| {
         with_defaults!(RunSummary {
-            run_id: *joined_run,
+            run_id: *joined_run_id,
             status: RunStatus::Skipped,
-            reason: reasons::joined(*joined_run),
+            reason: reasons::joined(*joined_run_id),
             at: *joined_at
         })
     });

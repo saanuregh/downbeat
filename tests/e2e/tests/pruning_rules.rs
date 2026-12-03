@@ -35,10 +35,10 @@ async fn pruning_removes_expired_keys_tokens_overrides_audit_rows_pauses_and_wor
         "INSERT INTO downbeat.idempotency (actor, job_name, key, run_id, created_at) VALUES
             ('local/local', 'echo', 'old', gen_random_uuid(), now() - interval '8 days'),
             ('local/local', 'echo', 'recent', gen_random_uuid(), now() - interval '6 days')",
-        "INSERT INTO downbeat.schedule_override (schedule, on_date, change, note, created_by) VALUES
+        "INSERT INTO downbeat.schedule_override (schedule, date, change, note, created_by) VALUES
             ('old', (now() - interval '40 days')::date, 'off', 'gone', 'test'),
             ('recent', (now() - interval '10 days')::date, 'off', 'kept', 'test')",
-        "INSERT INTO downbeat.audit (at, actor, action, notify_after) VALUES
+        "INSERT INTO downbeat.audit (at, actor, action, deliver_after) VALUES
             (now() - interval '13 months', 'old delivered', 'test', NULL),
             (now() - interval '13 months', 'old undelivered', 'test', now()),
             (now() - interval '11 months', 'recent delivered', 'test', NULL)",
@@ -81,7 +81,7 @@ async fn pruning_removes_expired_keys_tokens_overrides_audit_rows_pauses_and_wor
 async fn pruning_removes_old_finished_backfills_and_keeps_running_ones() {
     let pool = Database::fresh().await.pool;
     sqlx::query(
-        "INSERT INTO downbeat.backfill (job_name, from_date, to_date, next_date, state, created_by, created_at) VALUES
+        "INSERT INTO downbeat.backfill (job_name, from_date, to_date, reached, state, created_by, created_at) VALUES
             ('echo', '2026-01-01', '2026-01-02', '2026-01-03', 'done', 'test', now() - interval '31 days'),
             ('echo', '2026-01-01', '2026-01-02', '2026-01-01', 'running', 'test', now() - interval '31 days')",
     )

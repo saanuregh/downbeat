@@ -69,12 +69,8 @@ async fn ran_after(pool: &sqlx::PgPool, first: &Finished, second: &Finished) {
 }
 
 async fn wait_started(pool: &sqlx::PgPool, run: Uuid) {
-    eventually(
-        pool,
-        &format!("SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE run_id = '{run}' AND starts > 0)"),
-        SOON,
-    )
-    .await;
+    eventually(pool, &format!("SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE run_id = '{run}' AND calls > 0)"), SOON)
+        .await;
 }
 
 #[tokio::test]
@@ -90,7 +86,7 @@ async fn a_run_keeps_its_turn_while_it_waits_as_not_ready() {
     eventually(
         &database.pool,
         &format!(
-            "SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE run_id = '{}' AND starts > 0 AND queued_because = 'not_ready')",
+            "SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE run_id = '{}' AND calls > 0 AND queued_because = 'not_ready')",
             first.run_id()
         ),
         SOON,
@@ -98,12 +94,12 @@ async fn a_run_keeps_its_turn_while_it_waits_as_not_ready() {
     .await;
     let second = client.start(waits_its_turn_for_file, Text { text: present.display().to_string() }).await.unwrap();
     tokio::time::sleep(Duration::from_secs(4)).await;
-    let starts: i32 = sqlx::query_scalar("SELECT starts FROM downbeat.run WHERE run_id = $1")
+    let calls: i32 = sqlx::query_scalar("SELECT calls FROM downbeat.run WHERE run_id = $1")
         .bind(second.run_id())
         .fetch_one(&database.pool)
         .await
         .unwrap();
-    assert_eq!(starts, 0, "the second run started while the first waited");
+    assert_eq!(calls, 0, "the second run started while the first waited");
 
     std::fs::write(&missing, "here").unwrap();
     let first = finished(&database.pool, first.run_id(), SOON).await;

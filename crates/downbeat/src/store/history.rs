@@ -164,7 +164,7 @@ pub(crate) async fn wait_for_success(
                        SELECT min(began) FROM (
                          SELECT created_at AS began FROM downbeat.run_history WHERE job_name = $1
                          UNION ALL
-                         SELECT CASE WHEN starts = 0 THEN run_at ELSE created_at END FROM downbeat.run WHERE job_name = $1
+                         SELECT CASE WHEN calls = 0 THEN run_at ELSE created_at END FROM downbeat.run WHERE job_name = $1
                          UNION ALL
                          SELECT registered_at FROM downbeat.schedule_state WHERE schedule = ANY($3)
                        ) runs)) AS since)

@@ -108,7 +108,7 @@ async fn dropping_a_stale_delivery_logs_an_error() {
     let stale = Uuid::new_v4();
     sqlx::query(
         "INSERT INTO downbeat.run_history (run_id, job_name, queue, priority, due_at, started_by, chain_id,
-                created_at, status, reason, finished_at, notify_after)
+                created_at, status, reason, finished_at, deliver_after)
          VALUES ($1, 'echo', 'default', 0, now(), 'person', $2, now() - interval '25 hours', 'succeeded',
                  'Succeeded.', now() - interval '25 hours', now())",
     )
@@ -133,8 +133,9 @@ async fn dropping_a_stale_delivery_logs_an_error() {
         .stderr(std::fs::File::create(&log).unwrap())
         .spawn()
         .unwrap();
-    let delivered =
-        format!("SELECT EXISTS (SELECT 1 FROM downbeat.run_history WHERE run_id = '{stale}' AND notify_after IS NULL)");
+    let delivered = format!(
+        "SELECT EXISTS (SELECT 1 FROM downbeat.run_history WHERE run_id = '{stale}' AND deliver_after IS NULL)"
+    );
     eventually(pool, &delivered, SOON).await;
     let _ = process.kill();
     let _ = process.wait();

@@ -15,7 +15,7 @@ use chrono::NaiveDate;
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::job::{EXIT_NOT_READY, JobError, JobResult, MAX_VALUE_BYTES, ProgramSpec, Run, Stop, env_names};
+use crate::job::{EXIT_NOT_READY, JobEnding, JobError, JobResult, MAX_VALUE_BYTES, ProgramSpec, Run, env_names};
 use crate::process::{self, Group, Launch, Process, Spawner};
 
 /// How much of a failed program's standard error is kept.
@@ -121,7 +121,7 @@ pub(crate) async fn start(
 }
 
 /// How a program ended.
-pub(crate) enum ProgramEnd {
+pub(crate) enum ProgramEnding {
     Succeeded,
     /// Exit status 75, with the last line of standard error.
     NotReady(String),
@@ -136,7 +136,7 @@ impl Running {
     /// How the program ended, from its exit status and the end of its standard error. Waits up to
     /// two seconds for the error stream to close, which a process the program left running can
     /// hold open; the tail is then what was read by that time.
-    pub(crate) async fn ended(self, status: std::io::Result<ExitStatus>) -> ProgramEnd {
+    pub(crate) async fn ended(self, status: std::io::Result<ExitStatus>) -> ProgramEnding {
         let stderr_tail = match self.tail {
             Some((reader, tail)) => {
                 let _ =
@@ -148,15 +148,15 @@ impl Running {
             None => String::new(),
         };
         match status {
-            Ok(status) if status.success() => ProgramEnd::Succeeded,
-            Ok(status) if status.code() == Some(EXIT_NOT_READY) => {
-                ProgramEnd::NotReady(last_line(&stderr_tail).unwrap_or("the program said it is not ready").to_owned())
-            }
+            Ok(status) if status.success() => ProgramEnding::Succeeded,
+            Ok(status) if status.code() == Some(EXIT_NOT_READY) => ProgramEnding::NotReady(
+                last_line(&stderr_tail).unwrap_or("the program said it is not ready").to_owned(),
+            ),
             Ok(status) => {
                 let (code, signal) = process::describe_exit(status);
-                ProgramEnd::Failed { code, signal, stderr_tail }
+                ProgramEnding::Failed { code, signal, stderr_tail }
             }
-            Err(error) => ProgramEnd::Failed { code: None, signal: None, stderr_tail: error.to_string() },
+            Err(error) => ProgramEnding::Failed { code: None, signal: None, stderr_tail: error.to_string() },
         }
     }
 }
@@ -233,17 +233,20 @@ fn step_spawner() -> &'static Spawner {
 /// after `kill_grace`. A step called once the run has been asked to stop starts nothing.
 pub(crate) async fn run_step(run: &Run, spec: ProgramSpec, input: String, kill_grace: Duration) -> JobResult<Value> {
     if run.is_cancelled() {
-        return Err(JobError(Stop::Stopped(format!("{} was not started: the run was asked to stop", spec.program))));
+        return Err(JobError(JobEnding::StepCancelled(format!(
+            "{} was not started: the run was asked to stop",
+            spec.program
+        ))));
     }
     let output_file = OutputFile(step_output_file(run.id));
     if let Err(error) = create_output_file(&spec, &output_file.0) {
         return Err(not_started(&error));
     }
     match run_started_step(run, &spec, input, &output_file.0, kill_grace).await? {
-        ProgramEnd::Succeeded => match read_output(&output_file.0) {
+        ProgramEnding::Succeeded => match read_output(&output_file.0) {
             Ok(Written::Output(output)) => Ok(output),
-            Ok(Written::Skip(reason)) => Err(JobError(Stop::Skip(reason))),
-            Err(Unreadable::TooLarge(bytes)) => Err(JobError(Stop::OutputTooLarge {
+            Ok(Written::Skip(reason)) => Err(JobError(JobEnding::Skip(reason))),
+            Err(Unreadable::TooLarge(bytes)) => Err(JobError(JobEnding::OutputTooLarge {
                 message: format!(
                     "the output of {} is {bytes} bytes; the limit is {} KiB",
                     spec.program,
@@ -251,16 +254,16 @@ pub(crate) async fn run_step(run: &Run, spec: ProgramSpec, input: String, kill_g
                 ),
                 bytes,
             })),
-            Err(Unreadable::Refused(error)) => Err(JobError(Stop::BadInput(error))),
+            Err(Unreadable::Refused(error)) => Err(JobError(JobEnding::BadInput(error))),
         },
-        ProgramEnd::NotReady(reason) => Err(JobError(Stop::NotReady(reason))),
-        ProgramEnd::Failed { code, signal, stderr_tail } => {
+        ProgramEnding::NotReady(reason) => Err(JobError(JobEnding::NotReady(reason))),
+        ProgramEnding::Failed { code, signal, stderr_tail } => {
             let message = match (code, signal) {
                 (_, Some(signal)) => format!("{} was killed by signal {signal}", spec.program),
                 (Some(code), None) => format!("{} exited with status {code}", spec.program),
                 (None, None) => format!("{} ended unexpectedly", spec.program),
             };
-            Err(JobError(Stop::ProgramFailed { message, code, signal, stderr_tail }))
+            Err(JobError(JobEnding::ProgramFailed { message, code, signal, stderr_tail }))
         }
     }
 }
@@ -280,14 +283,15 @@ async fn run_started_step(
     input: String,
     output_file: &Path,
     kill_grace: Duration,
-) -> Result<ProgramEnd, JobError> {
+) -> Result<ProgramEnding, JobError> {
     let variables = RunVariables { run_id: run.id, attempt: run.attempt, dry_run: run.dry_run, for_date: run.for_date };
     let command = command(spec, &variables, output_file);
     let mut running = match start(step_spawner(), command, Group::Starters, input).await {
         Ok(running) => running,
         Err(error) => return Err(not_started(&format!("{}: {error}", spec.program))),
     };
-    let stopped = || JobError(Stop::Stopped(format!("{} was stopped: the run was asked to stop", spec.program)));
+    let stopped =
+        || JobError(JobEnding::StepCancelled(format!("{} was stopped: the run was asked to stop", spec.program)));
     // The stop is looked at first: another step of the same run may have sent this program SIGTERM
     // already, and its exit must not read as a failure of its own.
     tokio::select! {

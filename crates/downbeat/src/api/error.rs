@@ -10,42 +10,42 @@ use downbeat_api::with_defaults;
 use sqlx::postgres::{PgDatabaseError, PgSeverity};
 
 #[derive(Debug)]
-pub(crate) struct Failure {
+pub(crate) struct ApiFailure {
     status: StatusCode,
     code: ErrorCode,
     message: String,
 }
 
-impl Failure {
-    pub(crate) fn new(status: StatusCode, code: ErrorCode, message: impl Into<String>) -> Failure {
-        Failure { status, code, message: message.into() }
+impl ApiFailure {
+    pub(crate) fn new(status: StatusCode, code: ErrorCode, message: impl Into<String>) -> ApiFailure {
+        ApiFailure { status, code, message: message.into() }
     }
 
-    pub(crate) fn not_found(what: impl Into<String>) -> Failure {
-        Failure::new(StatusCode::NOT_FOUND, ErrorCode::NotFound, what)
+    pub(crate) fn not_found(what: impl Into<String>) -> ApiFailure {
+        ApiFailure::new(StatusCode::NOT_FOUND, ErrorCode::NotFound, what)
     }
 
-    pub(crate) fn bad_request(message: impl Into<String>) -> Failure {
-        Failure::new(StatusCode::BAD_REQUEST, ErrorCode::BadRequest, message)
+    pub(crate) fn bad_request(message: impl Into<String>) -> ApiFailure {
+        ApiFailure::new(StatusCode::BAD_REQUEST, ErrorCode::BadRequest, message)
     }
 
-    pub(crate) fn conflict(message: impl Into<String>) -> Failure {
-        Failure::new(StatusCode::CONFLICT, ErrorCode::Conflict, message)
+    pub(crate) fn conflict(message: impl Into<String>) -> ApiFailure {
+        ApiFailure::new(StatusCode::CONFLICT, ErrorCode::Conflict, message)
     }
 
-    pub(crate) fn forbidden(message: impl Into<String>) -> Failure {
-        Failure::new(StatusCode::FORBIDDEN, ErrorCode::Forbidden, message)
+    pub(crate) fn forbidden(message: impl Into<String>) -> ApiFailure {
+        ApiFailure::new(StatusCode::FORBIDDEN, ErrorCode::Forbidden, message)
     }
 
-    pub(crate) fn unprocessable(message: impl Into<String>) -> Failure {
-        Failure::new(StatusCode::UNPROCESSABLE_ENTITY, ErrorCode::BadInput, message)
+    pub(crate) fn unprocessable(message: impl Into<String>) -> ApiFailure {
+        ApiFailure::new(StatusCode::UNPROCESSABLE_ENTITY, ErrorCode::BadInput, message)
     }
 
     /// A day rule or `.dates` rule of the product failed while the request was answered: the
     /// product's code failed, not the caller's request. `error` names the rule.
-    pub(crate) fn rule_failed(error: impl std::fmt::Display) -> Failure {
+    pub(crate) fn rule_failed(error: impl std::fmt::Display) -> ApiFailure {
         tracing::error!(%error, "a rule of the product failed in the control API");
-        Failure::new(
+        ApiFailure::new(
             StatusCode::INTERNAL_SERVER_ERROR,
             ErrorCode::RuleFailed,
             format!("a rule of the product failed, not the request: {error}"),
@@ -53,7 +53,7 @@ impl Failure {
     }
 }
 
-impl Failure {
+impl ApiFailure {
     pub(crate) fn status(&self) -> StatusCode {
         self.status
     }
@@ -63,17 +63,17 @@ impl Failure {
     }
 }
 
-impl From<sqlx::Error> for Failure {
-    fn from(error: sqlx::Error) -> Failure {
+impl From<sqlx::Error> for ApiFailure {
+    fn from(error: sqlx::Error) -> ApiFailure {
         tracing::error!(%error, "a database error in the control API");
         if is_passing(&error) {
-            Failure::new(
+            ApiFailure::new(
                 StatusCode::SERVICE_UNAVAILABLE,
                 ErrorCode::Database,
                 "the scheduler's database could not answer just now; try again",
             )
         } else {
-            Failure::new(
+            ApiFailure::new(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 ErrorCode::Internal,
                 "the scheduler failed to answer this request",
@@ -107,13 +107,13 @@ fn is_passing(error: &sqlx::Error) -> bool {
     }
 }
 
-impl IntoResponse for Failure {
+impl IntoResponse for ApiFailure {
     fn into_response(self) -> Response {
         (self.status, Json(with_defaults!(ApiError { error: self.code, message: self.message }))).into_response()
     }
 }
 
-pub(crate) type Answer<T> = Result<Json<T>, Failure>;
+pub(crate) type Answer<T> = Result<Json<T>, ApiFailure>;
 
 /// Turns an error axum answers by itself (an unknown path, a wrong method, a body that does not
 /// parse) into the same JSON shape as every other error, keeping its status and its sentence.
@@ -143,7 +143,7 @@ pub(crate) async fn as_json(request: Request, next: Next) -> Response {
         _ if status.is_server_error() => ErrorCode::Internal,
         _ => ErrorCode::Refused,
     };
-    Failure::new(status, code, message).into_response()
+    ApiFailure::new(status, code, message).into_response()
 }
 
 #[cfg(test)]
@@ -159,10 +159,10 @@ mod tests {
             sqlx::Error::Io(io),
             sqlx::Error::Protocol("cut".into()),
         ] {
-            assert_eq!(Failure::from(error).status(), StatusCode::SERVICE_UNAVAILABLE);
+            assert_eq!(ApiFailure::from(error).status(), StatusCode::SERVICE_UNAVAILABLE);
         }
         for error in [sqlx::Error::RowNotFound, sqlx::Error::ColumnNotFound("missing".into())] {
-            assert_eq!(Failure::from(error).status(), StatusCode::INTERNAL_SERVER_ERROR);
+            assert_eq!(ApiFailure::from(error).status(), StatusCode::INTERNAL_SERVER_ERROR);
         }
     }
 }

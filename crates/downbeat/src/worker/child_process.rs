@@ -11,7 +11,7 @@ use tokio::net::unix::OwnedWriteHalf;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
-use crate::child::{CHILD_FD, ENVIRONMENT};
+use crate::child_process::{CHILD_FD, ENVIRONMENT};
 use crate::process::{Group, Launch, Process, Spawner};
 use crate::protocol::{self, FromChild, ToChild};
 

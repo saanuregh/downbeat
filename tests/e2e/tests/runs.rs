@@ -208,7 +208,7 @@ async fn a_run_that_is_not_ready_waits_without_spending_an_attempt() {
     let done = finished(&database.pool, run.run_id(), SOON).await;
     assert_eq!(done.status, "succeeded");
     assert_eq!(done.failures, 0);
-    assert!(done.starts >= 2);
+    assert!(done.calls >= 2);
     let _ = std::fs::remove_file(path);
 }
 
@@ -278,7 +278,7 @@ async fn a_condition_that_panics_fails_the_run_as_a_panic_with_no_other_attempt(
     let _ = std::fs::remove_file(&marker);
     assert_eq!((done.status.as_str(), done.failed_because.as_deref()), ("failed", Some("panic")), "{}", done.reason);
     assert!(done.reason.contains("the condition 'panics' of panics_while_prepared panicked"), "{}", done.reason);
-    assert_eq!((done.failures, done.starts), (1, 0), "one failed call, and the function never started");
+    assert_eq!((done.failures, done.calls), (1, 0), "one failed call, and the function never started");
     assert_eq!(tested.lines().count(), 1, "the run was prepared once");
 }
 

@@ -41,7 +41,7 @@ pub(crate) async fn event(
 ) -> sqlx::Result<()> {
     let detail = serde_json::to_value(event).unwrap_or(Value::Null);
     sqlx::query(
-        "INSERT INTO downbeat.audit (actor, action, job_name, run_id, schedule, detail, notify_after)
+        "INSERT INTO downbeat.audit (actor, action, job_name, run_id, schedule, detail, deliver_after)
          VALUES ('engine', 'event', $1, $2, $3, $4, now())",
     )
     .bind(job)

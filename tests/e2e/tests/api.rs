@@ -77,7 +77,7 @@ async fn a_running_job_can_be_cancelled() {
     let started = client.start("counts", &Seconds { seconds: 30 }).send().await.unwrap();
     eventually(
         &database.pool,
-        &format!("SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE run_id = '{}' AND starts > 0)", started.run_id()),
+        &format!("SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE run_id = '{}' AND calls > 0)", started.run_id()),
         SOON,
     )
     .await;

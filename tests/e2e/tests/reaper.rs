@@ -32,7 +32,7 @@ async fn a_queued_run_past_its_expiry_expires_even_after_a_start() {
         .await;
     set(
         &database,
-        "UPDATE downbeat.run SET expires_at = now() - interval '1 minute', starts = 1, queued_because = 'backing_off'
+        "UPDATE downbeat.run SET expires_at = now() - interval '1 minute', calls = 1, queued_because = 'backing_off'
           WHERE run_id = $1",
         started_once,
     )
@@ -120,7 +120,7 @@ async fn a_run_of_a_job_no_worker_has_ends_after_an_hour() {
 async fn lost_an_hour_ago(database: &Database, run_id: Uuid) {
     set(
         database,
-        "UPDATE downbeat.run SET state = 'running', fence = fence + 1, lease_owner = 'gone-1', starts = 1,
+        "UPDATE downbeat.run SET state = 'running', fence = fence + 1, lease_owner = 'gone-1', calls = 1,
                 lease_expires_at = now() - interval '1 hour', function_started_at = now() - interval '1 hour'
           WHERE run_id = $1",
         run_id,
@@ -143,15 +143,15 @@ async fn a_lost_worker_is_a_crash_retried_while_attempts_remain_and_failed_after
         "SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE run_id = '{retried}' AND queued_because = 'backing_off')"
     );
     eventually(&database.pool, &backing_off, SOON).await;
-    let (state, failures, starts, reason, last_call): (String, i16, i32, String, serde_json::Value) = sqlx::query_as(
-        "SELECT state, failures, starts, queued_reason, call_log -> (jsonb_array_length(call_log) - 1)
+    let (state, failures, calls, reason, last_call): (String, i16, i32, String, serde_json::Value) = sqlx::query_as(
+        "SELECT state, failures, calls, queued_reason, call_log -> (jsonb_array_length(call_log) - 1)
            FROM downbeat.run WHERE run_id = $1",
     )
     .bind(retried)
     .fetch_one(&database.pool)
     .await
     .unwrap();
-    assert_eq!((state.as_str(), failures, starts), ("queued", 1, 1), "a failed attempt; the run keeps its turn");
+    assert_eq!((state.as_str(), failures, calls), ("queued", 1, 1), "a failed attempt; the run keeps its turn");
     assert!(reason.starts_with("Attempt 1 of 3 failed (") && reason.contains("gone-1 was lost"), "{reason}");
     assert_eq!((&last_call["ended"], &last_call["worker"]), (&"worker lost".into(), &"gone-1".into()), "{last_call}");
 
@@ -225,7 +225,7 @@ async fn events_reach_on_event_and_one_that_does_not_decode_is_skipped() {
         let pool = database.pool.clone();
         async move {
             sqlx::query_scalar::<_, i64>(
-                "INSERT INTO downbeat.audit (actor, action, detail, notify_after)
+                "INSERT INTO downbeat.audit (actor, action, detail, deliver_after)
                  VALUES ('engine', 'event', $1, now()) RETURNING audit_id",
             )
             .bind(detail)
@@ -238,7 +238,7 @@ async fn events_reach_on_event_and_one_that_does_not_decode_is_skipped() {
     let unknown = insert(serde_json::json!({ "event": "something_from_a_newer_build" })).await;
 
     let delivered = |id: i64| {
-        format!("SELECT EXISTS (SELECT 1 FROM downbeat.audit WHERE audit_id = {id} AND notify_after IS NULL)")
+        format!("SELECT EXISTS (SELECT 1 FROM downbeat.audit WHERE audit_id = {id} AND deliver_after IS NULL)")
     };
     eventually(&database.pool, &delivered(known), SOON).await;
     eventually(&database.pool, &delivered(unknown), SOON).await;
@@ -270,7 +270,7 @@ async fn a_run_whose_worker_died_before_its_function_started_is_queued_again_wit
     let _app = App::start(&database);
     let done = finished(&database.pool, run, SOON).await;
     assert_eq!(done.status, "succeeded", "{}", done.reason);
-    assert_eq!((done.failures, done.starts), (0, 1));
+    assert_eq!((done.failures, done.calls), (0, 1));
     let reported: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM downbeat.audit WHERE detail->>'event' = 'worker_lost' AND run_id = $1)",
     )
@@ -343,7 +343,7 @@ async fn a_finished_run_delivery_for_a_run_that_finished_over_a_day_ago_is_dropp
     for (run, finished_ago) in [(stale, "25 hours"), (recent, "1 minute")] {
         sqlx::query(
             "INSERT INTO downbeat.run_history (run_id, job_name, queue, priority, due_at, started_by, chain_id,
-                    created_at, status, reason, finished_at, notify_after)
+                    created_at, status, reason, finished_at, deliver_after)
              VALUES ($1, 'echo', 'default', 0, now(), 'person', $2, now() - $3::interval, 'succeeded', 'Succeeded.',
                      now() - $3::interval, now())",
         )
@@ -358,7 +358,7 @@ async fn a_finished_run_delivery_for_a_run_that_finished_over_a_day_ago_is_dropp
 
     for run in [stale, recent] {
         let delivered = format!(
-            "SELECT EXISTS (SELECT 1 FROM downbeat.run_history WHERE run_id = '{run}' AND notify_after IS NULL)"
+            "SELECT EXISTS (SELECT 1 FROM downbeat.run_history WHERE run_id = '{run}' AND deliver_after IS NULL)"
         );
         eventually(&database.pool, &delivered, SOON).await;
     }

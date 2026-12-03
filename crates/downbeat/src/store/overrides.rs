@@ -9,7 +9,7 @@ use sqlx::PgConnection;
 pub(crate) struct OverrideRow {
     pub(crate) override_id: i64,
     pub(crate) schedule: String,
-    pub(crate) on_date: NaiveDate,
+    pub(crate) date: NaiveDate,
     pub(crate) change: String,
     pub(crate) note: String,
     pub(crate) created_by: String,
@@ -17,7 +17,7 @@ pub(crate) struct OverrideRow {
 
 /// Every override of one schedule, by date.
 pub(crate) async fn of_schedule(executor: impl sqlx::PgExecutor<'_>, schedule: &str) -> sqlx::Result<Vec<OverrideRow>> {
-    sqlx::query_as("SELECT * FROM downbeat.schedule_override WHERE schedule = $1 ORDER BY on_date")
+    sqlx::query_as("SELECT * FROM downbeat.schedule_override WHERE schedule = $1 ORDER BY date")
         .bind(schedule)
         .fetch_all(executor)
         .await
@@ -33,7 +33,7 @@ pub(crate) async fn in_year_ahead(
     // A day either side of the look-ahead covers every zone's local dates.
     sqlx::query_as(
         "SELECT * FROM downbeat.schedule_override
-          WHERE schedule = ANY($1) AND on_date BETWEEN $2::date - 2 AND $2::date + 372",
+          WHERE schedule = ANY($1) AND date BETWEEN $2::date - 2 AND $2::date + 372",
     )
     .bind(schedules)
     .bind(after.date_naive())
@@ -47,7 +47,7 @@ pub(crate) async fn on_date(
     schedules: &[&str],
     date: NaiveDate,
 ) -> sqlx::Result<Vec<OverrideRow>> {
-    sqlx::query_as("SELECT * FROM downbeat.schedule_override WHERE schedule = ANY($1) AND on_date = $2")
+    sqlx::query_as("SELECT * FROM downbeat.schedule_override WHERE schedule = ANY($1) AND date = $2")
         .bind(schedules)
         .bind(date)
         .fetch_all(executor)
@@ -65,9 +65,9 @@ pub(crate) async fn page(
 ) -> sqlx::Result<Vec<OverrideRow>> {
     sqlx::query_as(
         "SELECT * FROM downbeat.schedule_override
-          WHERE on_date >= (now() - interval '30 days')::date AND schedule = ANY($1)
-            AND ($2::date IS NULL OR on_date = $2) AND ($3::date IS NULL OR (on_date, schedule) > ($3, $4::text))
-          ORDER BY on_date, schedule LIMIT $5",
+          WHERE date >= (now() - interval '30 days')::date AND schedule = ANY($1)
+            AND ($2::date IS NULL OR date = $2) AND ($3::date IS NULL OR (date, schedule) > ($3, $4::text))
+          ORDER BY date, schedule LIMIT $5",
     )
     .bind(schedules)
     .bind(date)
@@ -96,8 +96,8 @@ pub(crate) async fn save(
     by: &str,
 ) -> sqlx::Result<i64> {
     sqlx::query_scalar(
-        "INSERT INTO downbeat.schedule_override (schedule, on_date, change, note, created_by) VALUES ($1, $2, $3, $4, $5)
-             ON CONFLICT (schedule, on_date) DO UPDATE SET change = EXCLUDED.change, note = EXCLUDED.note,
+        "INSERT INTO downbeat.schedule_override (schedule, date, change, note, created_by) VALUES ($1, $2, $3, $4, $5)
+             ON CONFLICT (schedule, date) DO UPDATE SET change = EXCLUDED.change, note = EXCLUDED.note,
                     created_by = EXCLUDED.created_by, created_at = now()
              RETURNING override_id",
     )

@@ -12,7 +12,7 @@ use serde_json::json;
 use super::{Acted, PreviewQuery, done, job, known_schedule, page_of, page_size, preview};
 use crate::api::State;
 use crate::api::auth::Caller;
-use crate::api::error::{Answer, Failure};
+use crate::api::error::{Answer, ApiFailure};
 use crate::reasons;
 use crate::schedule::plan;
 use crate::store::{audit, overrides, pauses};
@@ -28,17 +28,17 @@ async fn pause(
     known_target(state, kind, name)?;
     caller.require(Scope::Administer)?;
     if request.note.trim().is_empty() {
-        return Err(Failure::bad_request("a pause needs a note saying why"));
+        return Err(ApiFailure::bad_request("a pause needs a note saying why"));
     }
     if request.until.is_none() && !request.until_resumed {
-        return Err(Failure::bad_request(
+        return Err(ApiFailure::bad_request(
             "give the pause an end time with `until`, or set `until_resumed`: a forgotten pause is a silent outage",
         ));
     }
     if let Some(until) = request.until
         && !crate::store::in_future(&state.pool, until).await?
     {
-        return Err(Failure::bad_request("the pause would end in the past"));
+        return Err(ApiFailure::bad_request("the pause would end in the past"));
     }
     let until_text = reasons::pause_until(request.until);
     if preview_only {
@@ -90,17 +90,17 @@ const PREVIEW_COUNT_CAP: usize = 10_000;
 
 /// How many occurrences of a schedule fall between now and a pause's end (a day ahead if none);
 /// any count over [`PREVIEW_COUNT_CAP`] means more than it.
-async fn occurrences_until(state: &State, name: &str, until: Option<DateTime<Utc>>) -> Result<usize, Failure> {
+async fn occurrences_until(state: &State, name: &str, until: Option<DateTime<Utc>>) -> Result<usize, ApiFailure> {
     let schedule = state
         .registry
         .schedules
         .get(name)
-        .ok_or_else(|| Failure::not_found(format!("there is no schedule named {name}")))?;
+        .ok_or_else(|| ApiFailure::not_found(format!("there is no schedule named {name}")))?;
     let overrides = overrides::of_schedule(&state.pool, name).await?;
     let until = until.unwrap_or_else(|| Utc::now() + chrono::TimeDelta::days(1));
     plan::count_between(&state.registry, schedule, &overrides, (Utc::now(), until), PREVIEW_COUNT_CAP)
         .await
-        .map_err(Failure::rule_failed)
+        .map_err(ApiFailure::rule_failed)
 }
 
 async fn resume(state: &State, caller: &Caller, kind: PauseKind, name: &str, preview_only: bool) -> Acted {
@@ -137,8 +137,8 @@ async fn resume(state: &State, caller: &Caller, kind: PauseKind, name: &str, pre
     done("Resumed.", None, None)
 }
 
-fn not_paused(kind_word: &str, name: &str) -> Failure {
-    Failure::conflict(format!("{kind_word} {name} is not paused"))
+fn not_paused(kind_word: &str, name: &str) -> ApiFailure {
+    ApiFailure::conflict(format!("{kind_word} {name} is not paused"))
 }
 
 /// `PUT /pauses/{kind}/{name}`.
@@ -184,24 +184,24 @@ pub(crate) async fn delete_pause_of_all(
 }
 
 /// The pause of everything has a path of its own, so `/pauses/all/{name}` names nothing.
-fn named_kind(kind: PauseKind) -> Result<(), Failure> {
+fn named_kind(kind: PauseKind) -> Result<(), ApiFailure> {
     if kind == PauseKind::All {
-        return Err(Failure::not_found("the pause of everything is at /v1/pauses/all"));
+        return Err(ApiFailure::not_found("the pause of everything is at /v1/pauses/all"));
     }
     Ok(())
 }
 
 /// Refuses a target this build does not have.
-fn known_target(state: &State, kind: PauseKind, name: &str) -> Result<(), Failure> {
+fn known_target(state: &State, kind: PauseKind, name: &str) -> Result<(), ApiFailure> {
     match kind {
         PauseKind::Schedule => known_schedule(state, name).map(|_| ()),
         PauseKind::Job => job(state, name).map(|_| ()),
         PauseKind::Queue => {
             let known = state.registry.jobs.values().any(|job| job.spec.policy.queue == name);
-            if known { Ok(()) } else { Err(Failure::not_found(format!("no job in this build uses queue {name}"))) }
+            if known { Ok(()) } else { Err(ApiFailure::not_found(format!("no job in this build uses queue {name}"))) }
         }
         PauseKind::All => Ok(()),
-        _ => Err(Failure::not_found(format!("there is nothing to pause of kind {}", kind.as_str()))),
+        _ => Err(ApiFailure::not_found(format!("there is nothing to pause of kind {}", kind.as_str()))),
     }
 }
 
@@ -224,7 +224,9 @@ pub(crate) async fn pauses(
     let after = query
         .cursor
         .as_deref()
-        .map(|text| text.split_once('/').ok_or_else(|| Failure::bad_request("the cursor is not one this API returned")))
+        .map(|text| {
+            text.split_once('/').ok_or_else(|| ApiFailure::bad_request("the cursor is not one this API returned"))
+        })
         .transpose()?;
     let rows = pauses::active_page(&state.pool, after, size + 1).await?;
     let items = rows

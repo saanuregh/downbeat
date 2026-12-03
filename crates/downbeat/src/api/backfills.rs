@@ -11,7 +11,7 @@ use serde_json::json;
 use super::{Acted, PreviewQuery, done, id_cursor, job, page_of, page_size, preview};
 use crate::api::State;
 use crate::api::auth::Caller;
-use crate::api::error::{Answer, Failure};
+use crate::api::error::{Answer, ApiFailure};
 use crate::reasons;
 use crate::store::backfills::{self, BackfillRow, NewBackfill};
 use crate::store::ending::lock_chain;
@@ -49,10 +49,10 @@ fn backfill_view(row: BackfillRow) -> BackfillView {
         input: row.input,
         from: row.from_date,
         to: row.to_date,
-        // `next_date` is the day after the latest date started, so that date is the one before;
+        // `reached` is the day after the latest date started, so that date is the one before;
         // before any has started, it is the first date.
-        reached: if row.next_date > row.from_date {
-            row.next_date.pred_opt().unwrap_or(row.next_date)
+        reached: if row.reached > row.from_date {
+            row.reached.pred_opt().unwrap_or(row.reached)
         } else {
             row.from_date
         },
@@ -75,17 +75,19 @@ pub(crate) async fn start_backfill(
     let found = job(&state, &request.job)?;
     let name = &request.job;
     if !found.spec.dated {
-        return Err(Failure::bad_request(format!(
+        return Err(ApiFailure::bad_request(format!(
             "{name} is not dated: give its function a `date: ForDate` parameter"
         )));
     }
     if found.spec.latest_date_only {
-        return Err(Failure::bad_request(format!("{name} runs for its latest date only, so it cannot be backfilled")));
+        return Err(ApiFailure::bad_request(format!(
+            "{name} runs for its latest date only, so it cannot be backfilled"
+        )));
     }
     if let Some(schedule) = &request.schedule
         && !found.schedules.contains(schedule)
     {
-        return Err(Failure::bad_request(format!("{schedule} is not one of {name}'s schedules")));
+        return Err(ApiFailure::bad_request(format!("{schedule} is not one of {name}'s schedules")));
     }
     let input = match &request.input {
         Some(input) => Some(
@@ -94,19 +96,19 @@ pub(crate) async fn start_backfill(
                 .input_ops
                 .keyed(name, input.clone(), true)
                 .map_err(|error| {
-                    Failure::unprocessable(format!("the input does not match {name}'s input type: {error}"))
+                    ApiFailure::unprocessable(format!("the input does not match {name}'s input type: {error}"))
                 })?
                 .input,
         ),
         None if found.spec.takes_input && request.schedule.is_none() => {
-            return Err(Failure::bad_request(format!(
+            return Err(ApiFailure::bad_request(format!(
                 "{name} takes an input: give `input`, or a `schedule` to take it from"
             )));
         }
         None => None,
     };
     if request.from > request.to {
-        return Err(Failure::bad_request("the range ends before it begins"));
+        return Err(ApiFailure::bad_request("the range ends before it begins"));
     }
     if query.preview {
         return preview(
@@ -153,14 +155,14 @@ pub(crate) async fn cancel_backfill(
     caller.require(Scope::Administer)?;
     let job = backfills::job_of(&state.pool, id)
         .await?
-        .ok_or_else(|| Failure::not_found(format!("there is no backfill {id}")))?;
+        .ok_or_else(|| ApiFailure::not_found(format!("there is no backfill {id}")))?;
     if query.preview {
         return preview(vec!["Would stop the backfill and cancel the date it is running now.".to_owned()], Vec::new());
     }
     let by = caller.audit_name();
     let mut transaction = state.pool.begin().await?;
     let chain = backfills::cancel(&mut transaction, id, &reasons::cancelled(&by)).await?;
-    let Some(chain) = chain else { return Err(Failure::conflict("the backfill is not running")) };
+    let Some(chain) = chain else { return Err(ApiFailure::conflict("the backfill is not running")) };
     if let Some(chain) = chain {
         lock_chain(&mut transaction, chain).await?;
         cancel::cancel_chain(&mut transaction, &state.registry, chain, &reasons::cancelled_with_backfill(&by), &by)

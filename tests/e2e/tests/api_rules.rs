@@ -90,7 +90,7 @@ async fn a_run_waiting_for_its_turn_says_so_before_its_stored_reason_and_after_a
     let holder = client.start("single", &Seconds { seconds: 30 }).send().await.unwrap();
     eventually(
         &database.pool,
-        &format!("SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE run_id = '{}' AND starts > 0)", holder.run_id()),
+        &format!("SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE run_id = '{}' AND calls > 0)", holder.run_id()),
         SOON,
     )
     .await;
@@ -118,7 +118,7 @@ async fn check_now_calls_a_run_that_is_not_ready_again_at_once() {
     client.check_now(run.run_id()).send().await.unwrap();
     eventually(
         &database.pool,
-        &format!("SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE run_id = '{}' AND starts >= 2)", run.run_id()),
+        &format!("SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE run_id = '{}' AND calls >= 2)", run.run_id()),
         SOON,
     )
     .await;
@@ -164,12 +164,12 @@ async fn check_now_makes_a_run_waiting_on_a_need_due_and_refuses_any_other_run()
 /// What a preview must not change: each table's rows, by the columns an action would change.
 async fn snapshot(database: &Database) -> Vec<String> {
     let queries = [
-        "SELECT count(*) || ':' || coalesce(md5(string_agg(run_id || state || run_at || coalesce(queued_because, '') || starts, ',' ORDER BY run_id)), '') FROM downbeat.run",
+        "SELECT count(*) || ':' || coalesce(md5(string_agg(run_id || state || run_at || coalesce(queued_because, '') || calls, ',' ORDER BY run_id)), '') FROM downbeat.run",
         "SELECT count(*) || ':' || coalesce(md5(string_agg(run_id || status, ',' ORDER BY run_id)), '') FROM downbeat.run_history",
         "SELECT count(*) || ':' || coalesce(md5(string_agg(chain_id || coalesce(cancelled_at::text, ''), ',' ORDER BY chain_id)), '') FROM downbeat.chain",
         "SELECT count(*) || ':' || coalesce(md5(string_agg(kind || name || coalesce(until::text, '') || paused_by, ',' ORDER BY kind, name)), '') FROM downbeat.pause",
-        "SELECT count(*) || ':' || coalesce(md5(string_agg(override_id || change || on_date, ',' ORDER BY override_id)), '') FROM downbeat.schedule_override",
-        "SELECT count(*) || ':' || coalesce(md5(string_agg(backfill_id || state || next_date || coalesce(current_chain::text, ''), ',' ORDER BY backfill_id)), '') FROM downbeat.backfill",
+        "SELECT count(*) || ':' || coalesce(md5(string_agg(override_id || change || date, ',' ORDER BY override_id)), '') FROM downbeat.schedule_override",
+        "SELECT count(*) || ':' || coalesce(md5(string_agg(backfill_id || state || reached || coalesce(current_chain_id::text, ''), ',' ORDER BY backfill_id)), '') FROM downbeat.backfill",
         "SELECT count(*)::text FROM downbeat.audit WHERE action <> 'event'",
     ];
     let mut rows = Vec::new();
@@ -203,8 +203,12 @@ async fn every_preview_changes_nothing() {
     let override_id = admin.add_override(&off(day)).send().await.unwrap()[0];
     let backfill = BackfillRequest::new("dated", day, day.succ_opt().unwrap());
     let backfill_id = admin.start_backfill(&backfill).send().await.unwrap();
-    eventually(&database.pool, "SELECT EXISTS (SELECT 1 FROM downbeat.backfill WHERE current_chain IS NOT NULL)", SOON)
-        .await;
+    eventually(
+        &database.pool,
+        "SELECT EXISTS (SELECT 1 FROM downbeat.backfill WHERE current_chain_id IS NOT NULL)",
+        SOON,
+    )
+    .await;
     eventually(
         &database.pool,
         "SELECT NOT EXISTS (SELECT 1 FROM downbeat.run WHERE job_name NOT IN ('echo', 'dated'))",

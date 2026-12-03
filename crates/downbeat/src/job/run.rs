@@ -13,7 +13,7 @@ use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use super::{Job, JobData, JobError, JobResult, Program, ProgramSpec, Started, Stop};
+use super::{Job, JobData, JobEnding, JobError, JobResult, Program, ProgramSpec, Started};
 
 /// The run a job function is doing.
 ///
@@ -55,7 +55,7 @@ pub(crate) trait RunLink: Send + Sync {
     fn progress(&self, text: String);
     fn checkpoint(&self, state: Value);
     fn checkpoint_now(&self, state: Value) -> Pin<Box<dyn Future<Output = JobResult<()>> + Send + '_>>;
-    fn start(&self, request: StartRequest) -> Pin<Box<dyn Future<Output = JobResult<Started>> + Send + '_>>;
+    fn start(&self, request: RunStartRequest) -> Pin<Box<dyn Future<Output = JobResult<Started>> + Send + '_>>;
 
     /// Runs a program step of `run` and returns what it wrote to its output file. A test run
     /// records it instead.
@@ -86,7 +86,7 @@ pub(crate) trait RunLink: Send + Sync {
 
 /// A `run.start(…)` request: the job, and the input and options the control API's start takes.
 #[derive(Debug, Clone)]
-pub(crate) struct StartRequest {
+pub(crate) struct RunStartRequest {
     pub(crate) job: String,
     pub(crate) request: downbeat_api::types::StartRequest,
 }
@@ -140,7 +140,7 @@ impl Run {
                 .map(|input| {
                     let mut request = downbeat_api::types::StartRequest::new(input);
                     request.for_date = self.for_date;
-                    StartRequest { job: J::NAME.to_owned(), request }
+                    RunStartRequest { job: J::NAME.to_owned(), request }
                 }),
         }
     }
@@ -162,13 +162,13 @@ impl Run {
     /// [`Run::with_program_output`].
     pub async fn run_program<Out: DeserializeOwned>(&self, program: Program<Out>) -> JobResult<Out> {
         let spec = program.into_spec();
-        if let Some(refused) = crate::programs::refused_argument(&spec) {
-            return Err(JobError(Stop::BadInput(refused)));
+        if let Some(refused) = crate::program_runner::refused_argument(&spec) {
+            return Err(JobError(JobEnding::BadInput(refused)));
         }
         let name = spec.program.clone();
         let output = self.link.run_program(self, spec).await?;
         serde_json::from_value(output).map_err(|error| {
-            JobError(Stop::BadInput(format!("the output of {name} does not fit the step's output type: {error}")))
+            JobError(JobEnding::BadInput(format!("the output of {name} does not fit the step's output type: {error}")))
         })
     }
 
@@ -370,7 +370,7 @@ pub struct StartedRun<I> {
 #[must_use = "a start request does nothing until it is awaited"]
 pub struct Start<'a> {
     run: &'a Run,
-    request: JobResult<StartRequest>,
+    request: JobResult<RunStartRequest>,
 }
 
 impl fmt::Debug for Start<'_> {
@@ -419,7 +419,7 @@ impl RunLink for RunOnceLink {
         Box::pin(async { Ok(()) })
     }
 
-    fn start(&self, request: StartRequest) -> Pin<Box<dyn Future<Output = JobResult<Started>> + Send + '_>> {
+    fn start(&self, request: RunStartRequest) -> Pin<Box<dyn Future<Output = JobResult<Started>> + Send + '_>> {
         let message =
             format!("run-once cannot start other jobs: {}; start it from the console or the API", request.job);
         Box::pin(async move { Err(JobError::msg(message)) })
@@ -431,7 +431,7 @@ impl RunLink for RunOnceLink {
         program: ProgramSpec,
     ) -> Pin<Box<dyn Future<Output = JobResult<Value>> + Send + 'a>> {
         // Nothing stops a run-once run, so the grace period is never used.
-        Box::pin(crate::programs::run_step(run, program, String::new(), crate::Settings::default().kill_grace))
+        Box::pin(crate::program_runner::run_step(run, program, String::new(), crate::Settings::default().kill_grace))
     }
 }
 
@@ -458,7 +458,7 @@ impl RunLink for TestLink {
         Box::pin(async { Ok(()) })
     }
 
-    fn start(&self, request: StartRequest) -> Pin<Box<dyn Future<Output = JobResult<Started>> + Send + '_>> {
+    fn start(&self, request: RunStartRequest) -> Pin<Box<dyn Future<Output = JobResult<Started>> + Send + '_>> {
         self.starts.lock().expect("test recorder").push((request.job, request.request));
         Box::pin(async { Ok(Started::New(Uuid::new_v4())) })
     }

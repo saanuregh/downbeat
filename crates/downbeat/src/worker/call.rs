@@ -7,12 +7,12 @@ use serde_json::Value;
 use tokio::time::{Instant, MissedTickBehavior, sleep_until};
 use tokio_util::sync::CancellationToken;
 
-use super::child::ChildHandle;
+use super::child_process::ChildHandle;
 use super::lease::{Lease, StopReason};
 use super::{WorkerContext, start_from_job};
 use crate::job::{OutputFn, ProgramFn, ProgramSpec};
 use crate::process::{Group, Process, describe_exit};
-use crate::programs::{self, ProgramEnd, RunVariables, Running, Unreadable, Written};
+use crate::program_runner::{self, ProgramEnding, RunVariables, Running, Unreadable, Written};
 use crate::protocol::{ChildEnding, FromChild, RunInfo, ToChild};
 use crate::registry::RegisteredJob;
 use crate::store::runs::{RunRow, Timeout};
@@ -29,13 +29,13 @@ pub(crate) enum Unfinished {
     Shutdown,
 }
 
-impl From<Unfinished> for CallOutcome {
-    fn from(unfinished: Unfinished) -> CallOutcome {
+impl From<Unfinished> for CallEnding {
+    fn from(unfinished: Unfinished) -> CallEnding {
         match unfinished {
-            Unfinished::Panicked(message) => CallOutcome::Panicked(message),
-            Unfinished::TimedOut => CallOutcome::TimedOut,
-            Unfinished::Stopped(reason) => CallOutcome::Stopped(reason),
-            Unfinished::Shutdown => CallOutcome::Interrupted,
+            Unfinished::Panicked(message) => CallEnding::Panicked(message),
+            Unfinished::TimedOut => CallEnding::TimedOut,
+            Unfinished::Stopped(reason) => CallEnding::Stopped(reason),
+            Unfinished::Shutdown => CallEnding::Interrupted,
         }
     }
 }
@@ -74,7 +74,7 @@ const ANSWER_WITHIN: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// How one call ended.
 #[derive(Debug)]
-pub(crate) enum CallOutcome {
+pub(crate) enum CallEnding {
     /// The function (or program) ended by itself.
     Ended(ChildEnding),
     /// The process died without the worker killing it.
@@ -144,7 +144,7 @@ pub(crate) async fn function(
     job: &RegisteredJob,
     input: Value,
     lease: &mut Lease,
-) -> CallOutcome {
+) -> CallEnding {
     let limits = Limits::of(run, job);
     let go = ToChild::Go { run: run_info(run), input, checkpoint: run.checkpoint.clone() };
     if child.send(&go).await.is_err() {
@@ -156,15 +156,15 @@ pub(crate) async fn function(
         tokio::select! {
             message = child.next() => match message {
                 None => return crashed(child).await,
-                Some(FromChild::Ended { ending, .. }) => return CallOutcome::Ended(ending),
+                Some(FromChild::Ended { ending, .. }) => return CallEnding::Ended(ending),
                 Some(message) => answer(context, child, run, lease, message).await,
             },
-            () = deadline(limits.deadline) => break CallOutcome::TimedOut,
-            _ = lease.stop.changed() => break CallOutcome::Stopped(lease.stopped().unwrap_or(StopReason::Lost)),
-            () = context.shutdown.stop_running.cancelled() => break CallOutcome::Interrupted,
+            () = deadline(limits.deadline) => break CallEnding::TimedOut,
+            _ = lease.stop.changed() => break CallEnding::Stopped(lease.stopped().unwrap_or(StopReason::Lost)),
+            () = context.shutdown.stop_running.cancelled() => break CallEnding::Interrupted,
             _ = memory.tick() => if let Some(limit_mib) = limits.over_memory(&child.process).await {
                 child.process.kill();
-                return CallOutcome::OutOfMemory { limit_mib };
+                return CallEnding::OutOfMemory { limit_mib };
             },
         }
     };
@@ -177,8 +177,8 @@ pub(crate) async fn function(
                 Some(FromChild::Ended { ending, .. }) => {
                     // Work that finished during a shutdown is kept; a timeout or a cancel stands, and
                     // so does a shutdown that stopped a program step.
-                    let kept = matches!(stop, CallOutcome::Interrupted) && !matches!(ending, ChildEnding::Stopped(_));
-                    return if kept { CallOutcome::Ended(ending) } else { stop };
+                    let kept = matches!(stop, CallEnding::Interrupted) && !matches!(ending, ChildEnding::StepCancelled(_));
+                    return if kept { CallEnding::Ended(ending) } else { stop };
                 }
                 Some(message) => answer(context, child, run, lease, message).await,
                 None => return stop,
@@ -224,7 +224,7 @@ const EXIT_WITHIN: Duration = Duration::from_secs(1);
 
 /// How a child whose messages stopped ended. The pipe also stops when a message cannot be read,
 /// with the child still alive: it is then killed, so the wait ends.
-async fn crashed(child: &mut ChildHandle) -> CallOutcome {
+async fn crashed(child: &mut ChildHandle) -> CallEnding {
     let status = if let Ok(status) = tokio::time::timeout(EXIT_WITHIN, child.process.wait()).await {
         status
     } else {
@@ -234,9 +234,9 @@ async fn crashed(child: &mut ChildHandle) -> CallOutcome {
     match status {
         Ok(status) => {
             let (code, signal) = describe_exit(status);
-            CallOutcome::Crashed { code, signal }
+            CallEnding::Crashed { code, signal }
         }
-        Err(_) => CallOutcome::Crashed { code: None, signal: None },
+        Err(_) => CallEnding::Crashed { code: None, signal: None },
     }
 }
 
@@ -250,7 +250,7 @@ pub(crate) async fn command(
     check: OutputFn,
     input: Value,
     lease: &mut Lease,
-) -> CallOutcome {
+) -> CallEnding {
     let limits = Limits::of(run, job);
     let (given, for_date) = (input.clone(), run.for_date);
     let what = format!("the command function of {}", run.job_name);
@@ -259,19 +259,19 @@ pub(crate) async fn command(
     });
     let spec = match named.await {
         Ok(Ok(spec)) => spec,
-        Ok(Err(error)) => return CallOutcome::Ended(ChildEnding::BadInput(error)),
+        Ok(Err(error)) => return CallEnding::Ended(ChildEnding::BadInput(error)),
         Err(unfinished) => return unfinished.into(),
     };
-    if let Some(refused) = programs::refused_argument(&spec) {
-        return CallOutcome::Ended(ChildEnding::BadInput(refused));
+    if let Some(refused) = program_runner::refused_argument(&spec) {
+        return CallEnding::Ended(ChildEnding::BadInput(refused));
     }
-    let output_file = std::env::temp_dir().join(format!("downbeat-{}-{}.json", run.run_id, run.starts));
-    if let Err(error) = programs::create_output_file(&spec, &output_file) {
-        return CallOutcome::ProgramNotStarted(error);
+    let output_file = std::env::temp_dir().join(format!("downbeat-{}-{}.json", run.run_id, run.calls));
+    if let Err(error) = program_runner::create_output_file(&spec, &output_file) {
+        return CallEnding::ProgramNotStarted(error);
     }
     let outcome = run_program(context, run, &spec, &input, &output_file, &limits, lease).await;
     let outcome = match outcome {
-        CallOutcome::Ended(ChildEnding::Output(_)) => read_output(run, check, &output_file, &limits, lease).await,
+        CallEnding::Ended(ChildEnding::Output(_)) => read_output(run, check, &output_file, &limits, lease).await,
         other => other,
     };
     let _ = std::fs::remove_file(&output_file);
@@ -286,17 +286,17 @@ async fn run_program(
     output_file: &std::path::Path,
     limits: &Limits,
     lease: &mut Lease,
-) -> CallOutcome {
+) -> CallEnding {
     let variables = RunVariables {
         run_id: run.run_id,
         attempt: u32::try_from(run.failures).unwrap_or(0) + 1,
         dry_run: run.dry_run,
         for_date: run.for_date,
     };
-    let command = programs::command(spec, &variables, output_file);
-    let mut running = match programs::start(&context.spawner, command, Group::Own, input.to_string()).await {
+    let command = program_runner::command(spec, &variables, output_file);
+    let mut running = match program_runner::start(&context.spawner, command, Group::Own, input.to_string()).await {
         Ok(running) => running,
-        Err(error) => return CallOutcome::ProgramNotStarted(format!("{}: {error}", spec.program)),
+        Err(error) => return CallEnding::ProgramNotStarted(format!("{}: {error}", spec.program)),
     };
 
     let mut memory = tokio::time::interval(MEMORY_SAMPLE);
@@ -304,12 +304,12 @@ async fn run_program(
     let stop = loop {
         tokio::select! {
             status = running.process.wait() => return program_ended(running, status).await,
-            () = deadline(limits.deadline) => break CallOutcome::TimedOut,
-            _ = lease.stop.changed() => break CallOutcome::Stopped(lease.stopped().unwrap_or(StopReason::Lost)),
-            () = context.shutdown.stop_running.cancelled() => break CallOutcome::Interrupted,
+            () = deadline(limits.deadline) => break CallEnding::TimedOut,
+            _ = lease.stop.changed() => break CallEnding::Stopped(lease.stopped().unwrap_or(StopReason::Lost)),
+            () = context.shutdown.stop_running.cancelled() => break CallEnding::Interrupted,
             _ = memory.tick() => if let Some(limit_mib) = limits.over_memory(&running.process).await {
                 running.process.kill();
-                return CallOutcome::OutOfMemory { limit_mib };
+                return CallEnding::OutOfMemory { limit_mib };
             },
         }
     };
@@ -317,9 +317,9 @@ async fn run_program(
     match tokio::time::timeout(context.registry.settings.kill_grace, running.process.wait()).await {
         // Work that finished during a shutdown is kept, as for a function (spec 11.2). A program
         // that failed because it was asked to stop was interrupted, not failed.
-        Ok(status) if matches!(stop, CallOutcome::Interrupted) => {
+        Ok(status) if matches!(stop, CallEnding::Interrupted) => {
             let ended = program_ended(running, status).await;
-            if matches!(ended, CallOutcome::Ended(_)) { ended } else { stop }
+            if matches!(ended, CallEnding::Ended(_)) { ended } else { stop }
         }
         // The program ended, but what it started in the background may still run: the group goes.
         Ok(_) => {
@@ -334,14 +334,14 @@ async fn run_program(
 }
 
 /// How a command's program ended, from its exit status and the tail of its standard error.
-async fn program_ended(running: Running, status: std::io::Result<std::process::ExitStatus>) -> CallOutcome {
+async fn program_ended(running: Running, status: std::io::Result<std::process::ExitStatus>) -> CallEnding {
     // Anything the program left running in the background goes with it, and its standard error
     // closes, so the tail can be read without waiting forever.
     running.process.kill_group();
     match running.ended(status).await {
-        ProgramEnd::Succeeded => CallOutcome::Ended(ChildEnding::Output(Value::Null)),
-        ProgramEnd::NotReady(reason) => CallOutcome::Ended(ChildEnding::NotReady(reason)),
-        ProgramEnd::Failed { code, signal, stderr_tail } => CallOutcome::ProgramFailed { code, signal, stderr_tail },
+        ProgramEnding::Succeeded => CallEnding::Ended(ChildEnding::Output(Value::Null)),
+        ProgramEnding::NotReady(reason) => CallEnding::Ended(ChildEnding::NotReady(reason)),
+        ProgramEnding::Failed { code, signal, stderr_tail } => CallEnding::ProgramFailed { code, signal, stderr_tail },
     }
 }
 
@@ -354,17 +354,17 @@ async fn read_output(
     output_file: &std::path::Path,
     limits: &Limits,
     lease: &mut Lease,
-) -> CallOutcome {
-    let written = match programs::read_output(output_file) {
+) -> CallEnding {
+    let written = match program_runner::read_output(output_file) {
         Ok(Written::Output(written)) => written,
-        Ok(Written::Skip(reason)) => return CallOutcome::Ended(ChildEnding::Skip(reason)),
-        Err(Unreadable::TooLarge(bytes)) => return CallOutcome::Ended(ChildEnding::OutputTooLarge(bytes)),
-        Err(Unreadable::Refused(error)) => return CallOutcome::Ended(ChildEnding::BadInput(error)),
+        Ok(Written::Skip(reason)) => return CallEnding::Ended(ChildEnding::Skip(reason)),
+        Err(Unreadable::TooLarge(bytes)) => return CallEnding::Ended(ChildEnding::OutputTooLarge(bytes)),
+        Err(Unreadable::Refused(error)) => return CallEnding::Ended(ChildEnding::BadInput(error)),
     };
     let what = format!("the output type of {}", run.job_name);
     match in_worker(&what, lease, limits.deadline, None, move || check(written)).await {
-        Ok(Ok(output)) => CallOutcome::Ended(ChildEnding::Output(output)),
-        Ok(Err(error)) => CallOutcome::Ended(ChildEnding::BadInput(crate::reasons::output_does_not_fit(&error))),
+        Ok(Ok(output)) => CallEnding::Ended(ChildEnding::Output(output)),
+        Ok(Err(error)) => CallEnding::Ended(ChildEnding::BadInput(crate::reasons::output_does_not_fit(&error))),
         Err(unfinished) => unfinished.into(),
     }
 }

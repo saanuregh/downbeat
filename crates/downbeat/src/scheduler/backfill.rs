@@ -20,7 +20,7 @@ pub(crate) async fn drive(pool: &PgPool, registry: &Registry) -> sqlx::Result<()
     let mut transaction = pool.begin().await?;
     let backfills = backfills::lock_running(&mut transaction).await?;
     for backfill in backfills {
-        if let Some(chain) = backfill.current_chain {
+        if let Some(chain) = backfill.current_chain_id {
             if runs::chain_unfinished(&mut *transaction, chain).await? {
                 continue;
             }
@@ -29,7 +29,7 @@ pub(crate) async fn drive(pool: &PgPool, registry: &Registry) -> sqlx::Result<()
                 && !backfill.continue_on_failure
             {
                 let reason =
-                    reasons::backfill_stopped_at(backfill.next_date.pred_opt().unwrap_or(backfill.next_date), &failed);
+                    reasons::backfill_stopped_at(backfill.reached.pred_opt().unwrap_or(backfill.reached), &failed);
                 backfills::finish(&mut transaction, backfill.backfill_id, "failed", &reason).await?;
                 continue;
             }
@@ -72,7 +72,7 @@ async fn start_next_date(
         }
         None => None,
     };
-    let mut date = backfill.next_date;
+    let mut date = backfill.reached;
     while date <= backfill.to_date {
         // A date the job's `.dates` rule turns off is passed over; dated overrides of its schedules
         // do not apply to the past.

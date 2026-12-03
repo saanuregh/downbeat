@@ -67,7 +67,7 @@ async fn latest_mark() -> DateTime<Utc> {
 async fn turn_off(pool: &PgPool, schedule: &str, dates: &[NaiveDate]) {
     for date in dates {
         sqlx::query(
-            "INSERT INTO downbeat.schedule_override (schedule, on_date, change, note, created_by)
+            "INSERT INTO downbeat.schedule_override (schedule, date, change, note, created_by)
              VALUES ($1, $2, 'off', 'test', 'test') ON CONFLICT DO NOTHING",
         )
         .bind(schedule)
@@ -251,7 +251,7 @@ async fn the_watermark_never_moves_backwards() {
     assert_eq!(state(pool, "never_fires").await.0, ahead, "firing");
 
     sqlx::query(
-        "UPDATE downbeat.schedule_state SET times_hash = 'an older digest', seen_at = now() - interval '1 hour'
+        "UPDATE downbeat.schedule_state SET times_hash = 'an older hash', last_registered_at = now() - interval '1 hour'
           WHERE schedule = 'never_fires'",
     )
     .execute(pool)
@@ -335,7 +335,7 @@ async fn a_schedule_registered_more_than_ten_minutes_ago_starts_again_from_now()
     let watermark = ago(60);
     for (schedule, seen) in [("never_fires", "11 minutes"), ("all_day_every", "9 minutes")] {
         sqlx::query(
-            "UPDATE downbeat.schedule_state SET watermark = $2, next_due_at = NULL, seen_at = now() - $3::interval
+            "UPDATE downbeat.schedule_state SET watermark = $2, next_due_at = NULL, last_registered_at = now() - $3::interval
               WHERE schedule = $1",
         )
         .bind(schedule)
@@ -362,7 +362,7 @@ async fn a_schedule_whose_times_changed_starts_five_seconds_before_now_and_is_du
         .execute(pool)
         .await
         .unwrap();
-    sqlx::query("UPDATE downbeat.schedule_state SET times_hash = 'an older digest' WHERE schedule = 'never_fires'")
+    sqlx::query("UPDATE downbeat.schedule_state SET times_hash = 'an older hash' WHERE schedule = 'never_fires'")
         .execute(pool)
         .await
         .unwrap();

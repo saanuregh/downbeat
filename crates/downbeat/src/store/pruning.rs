@@ -35,10 +35,10 @@ pub(crate) async fn prune(pool: &PgPool, registry: &Registry) -> sqlx::Result<()
         .execute(pool)
         .await?;
     sqlx::query("DELETE FROM downbeat.idempotency WHERE created_at < now() - interval '7 days'").execute(pool).await?;
-    sqlx::query("DELETE FROM downbeat.schedule_override WHERE on_date < (now() - interval '30 days')::date")
+    sqlx::query("DELETE FROM downbeat.schedule_override WHERE date < (now() - interval '30 days')::date")
         .execute(pool)
         .await?;
-    sqlx::query("DELETE FROM downbeat.audit WHERE at < now() - interval '1 year' AND notify_after IS NULL")
+    sqlx::query("DELETE FROM downbeat.audit WHERE at < now() - interval '1 year' AND deliver_after IS NULL")
         .execute(pool)
         .await?;
     sqlx::query("DELETE FROM downbeat.pause WHERE until < now()").execute(pool).await?;
@@ -55,7 +55,7 @@ pub(crate) async fn prune(pool: &PgPool, registry: &Registry) -> sqlx::Result<()
 /// pays for the second, which has no index.
 const PRUNABLE: &str = "
     NOT EXISTS (SELECT 1 FROM downbeat.run r WHERE r.chain_id = c.chain_id)
-    AND NOT EXISTS (SELECT 1 FROM downbeat.run_history h WHERE h.chain_id = c.chain_id AND h.notify_after IS NOT NULL)
+    AND NOT EXISTS (SELECT 1 FROM downbeat.run_history h WHERE h.chain_id = c.chain_id AND h.deliver_after IS NOT NULL)
     AND NOT EXISTS (
         SELECT 1 FROM downbeat.run_history h
          WHERE h.chain_id = c.chain_id AND h.status = 'succeeded' AND NOT h.dry_run

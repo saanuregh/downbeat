@@ -5,7 +5,7 @@ use std::ops::Deref;
 
 use chrono::NaiveDate;
 
-use super::{JobError, JobResult, Run, Stop};
+use super::{JobEnding, JobError, JobResult, Run};
 
 /// The calendar date a run of a dated job is for. A job function that takes `date: ForDate` right
 /// after `run` is dated (a `#[command]` takes it first); the engine gives each of its runs a date,
@@ -41,7 +41,9 @@ impl fmt::Display for ForDate {
 /// its job became dated, or written by hand) fails as a bad input rather than a panic.
 #[doc(hidden)]
 pub fn run_date(run: &Run) -> JobResult<ForDate> {
-    run.for_date.map(ForDate).ok_or_else(|| JobError(Stop::BadInput("the run of a dated job has no date".to_owned())))
+    run.for_date
+        .map(ForDate)
+        .ok_or_else(|| JobError(JobEnding::BadInput("the run of a dated job has no date".to_owned())))
 }
 
 /// The date of a dated job's run in a test, for the code `#[job]` generates.

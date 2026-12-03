@@ -8,7 +8,7 @@ use crate::events::Event;
 use crate::registry::Registry;
 use crate::store::{audit, history, runs};
 
-pub(crate) async fn check(pool: &PgPool, registry: &Registry) -> sqlx::Result<()> {
+pub(crate) async fn watch_once(pool: &PgPool, registry: &Registry) -> sqlx::Result<()> {
     slow_runs(pool).await?;
     overdue_jobs(pool, registry).await
 }

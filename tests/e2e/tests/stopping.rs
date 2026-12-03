@@ -18,7 +18,7 @@ async fn a_cancel_asks_the_function_to_stop_before_killing_it() {
     let started = client.start("stops_when_asked", &Text { text: marker.display().to_string() }).send().await.unwrap();
     eventually(
         &database.pool,
-        &format!("SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE run_id = '{}' AND starts > 0)", started.run_id()),
+        &format!("SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE run_id = '{}' AND calls > 0)", started.run_id()),
         SOON,
     )
     .await;
@@ -48,9 +48,9 @@ async fn a_run_being_prepared_at_shutdown_goes_back_to_the_queue_uncounted() {
     tokio::time::sleep(Duration::from_secs(1)).await;
     app.stop();
 
-    let (state, because, due_now, starts, failures, interruptions): (String, Option<String>, bool, i32, i16, i16) =
+    let (state, because, due_now, calls, failures, interruptions): (String, Option<String>, bool, i32, i16, i16) =
         sqlx::query_as(
-            "SELECT state, queued_because, run_at <= now(), starts, failures, interruptions
+            "SELECT state, queued_because, run_at <= now(), calls, failures, interruptions
                FROM downbeat.run WHERE run_id = $1",
         )
         .bind(run)
@@ -60,5 +60,5 @@ async fn a_run_being_prepared_at_shutdown_goes_back_to_the_queue_uncounted() {
     assert_eq!(state, "queued", "the run went back to the queue");
     assert_eq!(because.as_deref(), Some("no_free_worker"), "it was stopped while being prepared");
     assert!(due_now, "the next worker may take it at once");
-    assert_eq!((starts, failures, interruptions), (0, 0, 0), "nothing was counted");
+    assert_eq!((calls, failures, interruptions), (0, 0, 0), "nothing was counted");
 }

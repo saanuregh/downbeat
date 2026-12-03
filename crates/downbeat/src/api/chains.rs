@@ -14,7 +14,7 @@ use uuid::Uuid;
 use super::{Acted, PreviewQuery, done, preview};
 use crate::api::State;
 use crate::api::auth::Caller;
-use crate::api::error::{Answer, Failure};
+use crate::api::error::{Answer, ApiFailure};
 use crate::pipeline::LinkKind;
 use crate::reasons::{self, NotInChain};
 use crate::store::chains::{self, ChainRow};
@@ -31,7 +31,7 @@ pub(crate) async fn chain(
     caller.require(Scope::Read)?;
     let chain = chains::get(&state.pool, id).await?;
     let ChainRow { pipeline, first_job, started_at, cancelled_at, cancelled_by, .. } =
-        chain.ok_or_else(|| Failure::not_found(format!("there is no chain {id}")))?;
+        chain.ok_or_else(|| ApiFailure::not_found(format!("there is no chain {id}")))?;
     let ended = history::in_chain(&state.pool, id).await?;
     let unfinished = runs::in_chain(&state.pool, id).await?;
 
@@ -123,7 +123,7 @@ pub(crate) async fn cancel_chain(
     lock_chain(&mut transaction, id).await?;
     let jobs = cancel::jobs_in_chain(&mut transaction, id).await?;
     if jobs.is_empty() {
-        return Err(Failure::not_found(format!("there is no chain {id}")));
+        return Err(ApiFailure::not_found(format!("there is no chain {id}")));
     }
     if query.preview {
         let unfinished = runs::jobs_unfinished_in_chain(&mut *transaction, id).await?;
@@ -137,7 +137,7 @@ pub(crate) async fn cancel_chain(
         );
     }
     if !cancel::cancel_chain(&mut transaction, &state.registry, id, &reasons::cancelled_with_chain(&by), &by).await? {
-        return Err(Failure::conflict("the chain was already cancelled"));
+        return Err(ApiFailure::conflict("the chain was already cancelled"));
     }
     audit::record(&mut transaction, &by, "cancel_chain", None, None, None, json!({ "chain_id": id })).await?;
     transaction.commit().await?;

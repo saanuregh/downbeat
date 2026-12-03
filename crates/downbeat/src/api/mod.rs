@@ -47,7 +47,7 @@ use crate::store::ending::HistoryRow;
 use crate::store::history;
 use crate::store::runs::RunRow;
 use auth::{Caller, RateLimits};
-use error::Failure;
+use error::ApiFailure;
 
 /// The address `--local` listens on when no other is given.
 const LOCAL_LISTEN: &str = "127.0.0.1:7400";
@@ -218,14 +218,14 @@ pub(crate) fn router(state: State) -> Router {
         .route("/report", get(report::report))
         // Unknown paths under /v1 go through the token check too, so a request without one is
         // answered 401 and counted, like any other (spec 14.3).
-        .fallback(|| async { error::Failure::not_found("there is no such endpoint; see the HTTP API reference") })
+        .fallback(|| async { error::ApiFailure::not_found("there is no such endpoint; see the HTTP API reference") })
         .layer(axum::middleware::from_fn_with_state(Arc::clone(&state), auth::verify));
     Router::new()
         .nest("/v1", api)
         .route("/healthz", get(health::healthz))
         .route("/readyz", get(health::readyz))
         .route("/version", get(health::version))
-        .fallback(|| async { error::Failure::not_found("there is no such endpoint; see the HTTP API reference") })
+        .fallback(|| async { error::ApiFailure::not_found("there is no such endpoint; see the HTTP API reference") })
         .layer(axum::middleware::from_fn(error::as_json))
         .layer(axum::middleware::from_fn(auth::version_header))
         .with_state(state)
@@ -250,8 +250,8 @@ fn page_of<T>(mut items: Vec<T>, size: i64, cursor: impl Fn(&T) -> String) -> Pa
 }
 
 /// The id a list's cursor holds, for a list ordered by its id.
-fn id_cursor(text: &str) -> Result<i64, Failure> {
-    text.parse().map_err(|_| Failure::bad_request("the cursor is not one this API returned"))
+fn id_cursor(text: &str) -> Result<i64, ApiFailure> {
+    text.parse().map_err(|_| ApiFailure::bad_request("the cursor is not one this API returned"))
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -261,7 +261,7 @@ pub(crate) struct PreviewQuery {
     preview: bool,
 }
 
-type Acted = Result<Response, Failure>;
+type Acted = Result<Response, ApiFailure>;
 
 #[allow(clippy::unnecessary_wraps)] // Each handler ends with one of these; returning `Acted` keeps them uniform.
 fn preview(effects: Vec<String>, false_conditions: Vec<String>) -> Acted {
@@ -278,12 +278,16 @@ fn started_by(caller: &Caller) -> StartedBy {
     if caller.actor == caller.name { StartedBy::Program } else { StartedBy::Person }
 }
 
-fn job<'a>(state: &'a State, name: &str) -> Result<&'a RegisteredJob, Failure> {
-    state.registry.job(name).ok_or_else(|| Failure::not_found(format!("there is no job named {name}")))
+fn job<'a>(state: &'a State, name: &str) -> Result<&'a RegisteredJob, ApiFailure> {
+    state.registry.job(name).ok_or_else(|| ApiFailure::not_found(format!("there is no job named {name}")))
 }
 
-fn known_schedule<'a>(state: &'a State, name: &str) -> Result<&'a CompiledSchedule, Failure> {
-    state.registry.schedules.get(name).ok_or_else(|| Failure::not_found(format!("there is no schedule named {name}")))
+fn known_schedule<'a>(state: &'a State, name: &str) -> Result<&'a CompiledSchedule, ApiFailure> {
+    state
+        .registry
+        .schedules
+        .get(name)
+        .ok_or_else(|| ApiFailure::not_found(format!("there is no schedule named {name}")))
 }
 
 /// The run, unfinished or finished.
@@ -292,12 +296,13 @@ enum Found {
     Finished(HistoryRow),
 }
 
-async fn find_run(state: &State, id: Uuid) -> Result<Found, Failure> {
+async fn find_run(state: &State, id: Uuid) -> Result<Found, ApiFailure> {
     let mut connection = state.pool.acquire().await?;
     if let Some(row) = crate::store::runs::get(&mut connection, id).await? {
         return Ok(Found::Unfinished(row));
     }
-    let row =
-        history::get(&mut *connection, id).await?.ok_or_else(|| Failure::not_found(format!("there is no run {id}")))?;
+    let row = history::get(&mut *connection, id)
+        .await?
+        .ok_or_else(|| ApiFailure::not_found(format!("there is no run {id}")))?;
     Ok(Found::Finished(row))
 }

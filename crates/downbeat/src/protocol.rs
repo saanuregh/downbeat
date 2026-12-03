@@ -86,7 +86,7 @@ pub(crate) enum ChildEnding {
     /// The input did not decode into the job's type.
     BadInput(String),
     /// A program step was stopped because the run was asked to stop.
-    Stopped(String),
+    StepCancelled(String),
     /// A program step exited with a failure status, and the end of its standard error.
     ProgramFailed {
         code: Option<i32>,

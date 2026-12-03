@@ -31,7 +31,7 @@ async fn the_api_shows_a_queued_run_as_queued_and_a_running_run_as_running() {
     database.release().await;
     eventually(
         &database.pool,
-        &format!("SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE run_id = '{run}' AND starts > 0)"),
+        &format!("SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE run_id = '{run}' AND calls > 0)"),
         SOON,
     )
     .await;
@@ -76,7 +76,7 @@ async fn preparing_is_bounded_by_the_timeout_a_person_set() {
     let done = finished(&database.pool, started.run_id(), SOON).await;
     assert_eq!(done.failed_because.as_deref(), Some("timeout"), "{}", done.reason);
     assert!(done.reason.contains("preparing"), "{}", done.reason);
-    assert_eq!(done.starts, 0, "the function was never called");
+    assert_eq!(done.calls, 0, "the function was never called");
 }
 
 #[tokio::test]
@@ -102,15 +102,15 @@ async fn nothing_is_written_for_a_run_whose_fence_was_raised_while_it_was_prepar
     .unwrap();
     tokio::time::sleep(Duration::from_secs(7)).await;
 
-    let (input_hash, turn_key, starts): (Option<String>, Option<String>, i32) =
-        sqlx::query_as("SELECT input_hash, turn_key, starts FROM downbeat.run WHERE run_id = $1")
+    let (input_hash, turn_key, calls): (Option<String>, Option<String>, i32) =
+        sqlx::query_as("SELECT input_hash, turn_key, calls FROM downbeat.run WHERE run_id = $1")
             .bind(run)
             .fetch_one(&database.pool)
             .await
             .unwrap();
     assert_eq!(input_hash.as_deref(), Some("untouched"));
     assert_eq!(turn_key.as_deref(), Some("untouched"));
-    assert_eq!(starts, 0, "the function was not started");
+    assert_eq!(calls, 0, "the function was not started");
     let ended: i64 = sqlx::query_scalar("SELECT count(*) FROM downbeat.run_history WHERE run_id = $1")
         .bind(run)
         .fetch_one(&database.pool)
@@ -165,7 +165,7 @@ async fn the_function_start_write_renews_the_lease() {
              RETURN NEW;
          END $$",
         "CREATE TRIGGER record_function_start BEFORE UPDATE ON downbeat.run
-             FOR EACH ROW WHEN (NEW.starts > OLD.starts) EXECUTE FUNCTION public.record_function_start()",
+             FOR EACH ROW WHEN (NEW.calls > OLD.calls) EXECUTE FUNCTION public.record_function_start()",
     ] {
         execute(&database, statement).await;
     }
@@ -228,7 +228,7 @@ async fn the_ending_matches_on_id_and_fence_only() {
              RETURN NEW;
          END $$",
         "CREATE TRIGGER change_hands_quietly BEFORE UPDATE ON downbeat.run
-             FOR EACH ROW WHEN (NEW.starts > OLD.starts) EXECUTE FUNCTION public.change_hands_quietly()",
+             FOR EACH ROW WHEN (NEW.calls > OLD.calls) EXECUTE FUNCTION public.change_hands_quietly()",
     ] {
         execute(&database, statement).await;
     }
@@ -239,7 +239,7 @@ async fn the_ending_matches_on_id_and_fence_only() {
         let run = client.start(echo, Text { text: changed.into() }).await.unwrap().run_id();
         let done = finished(&database.pool, run, SOON).await;
         assert_eq!(done.status, "succeeded", "{changed}: {}", done.reason);
-        assert_eq!((done.starts, done.failures), (1, 0), "{changed}: the worker's own ending was written");
+        assert_eq!((done.calls, done.failures), (1, 0), "{changed}: the worker's own ending was written");
     }
 }
 
@@ -263,7 +263,7 @@ async fn the_backoff_the_worker_applies_doubles_from_one_attempt_to_the_next() {
 
     let run = client.start(doubles_its_wait, ()).await.unwrap().run_id();
     let done = finished(&database.pool, run, SOON).await;
-    assert_eq!((done.status.as_str(), done.starts), ("failed", 3), "{}", done.reason);
+    assert_eq!((done.status.as_str(), done.calls), ("failed", 3), "{}", done.reason);
     let delays: Vec<f64> = sqlx::query_scalar("SELECT delay FROM public.backoffs ORDER BY failures")
         .fetch_all(&database.pool)
         .await

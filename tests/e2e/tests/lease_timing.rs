@@ -53,7 +53,7 @@ async fn a_slow_heartbeat_reply_does_not_stretch_the_lease() {
     eventually(
         &database.pool,
         &format!(
-            "SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE run_id = '{run}' AND state = 'running' AND starts = 1)"
+            "SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE run_id = '{run}' AND state = 'running' AND calls = 1)"
         ),
         SOON,
     )

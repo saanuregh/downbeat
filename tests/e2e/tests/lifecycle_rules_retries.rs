@@ -19,7 +19,7 @@ async fn running_out_of_memory_gets_another_attempt_when_retry_on_lists_memory()
     let run = client.start(eats_memory, ()).await.unwrap();
     let done = finished(&database.pool, run.run_id(), SOON).await;
     assert_eq!(done.failed_because.as_deref(), Some("out_of_memory"), "{}", done.reason);
-    assert_eq!(done.starts, 2, "the first out-of-memory failure was tried again");
+    assert_eq!(done.calls, 2, "the first out-of-memory failure was tried again");
 }
 
 #[tokio::test]
@@ -31,7 +31,7 @@ async fn a_command_that_exits_with_a_failure_is_tried_again_as_an_error() {
     let run = client.start(exits_with_three, ()).await.unwrap();
     let done = finished(&database.pool, run.run_id(), SOON).await;
     assert_eq!(done.failed_because.as_deref(), Some("exit_code"), "{}", done.reason);
-    assert_eq!(done.starts, 2);
+    assert_eq!(done.calls, 2);
 }
 
 #[tokio::test]
@@ -65,7 +65,7 @@ async fn a_panic_a_bad_input_and_a_too_large_output_never_get_another_attempt() 
     for (run, kind) in [(panicked, "panic"), (bad, "bad_input"), (oversized, "output_too_large")] {
         let done = finished(&database.pool, run, SOON).await;
         assert_eq!(done.failed_because.as_deref(), Some(kind), "{}", done.reason);
-        assert!(done.starts <= 1, "{kind} was called {} times", done.starts);
+        assert!(done.calls <= 1, "{kind} was called {} times", done.calls);
         assert!(done.failures <= 1, "{kind} counted {} failures", done.failures);
     }
 }
@@ -89,5 +89,5 @@ async fn check_now_makes_a_run_backing_off_due_at_once() {
     client.check_now(run).send().await.unwrap();
     let done = finished(&database.pool, run, SOON).await;
     assert_eq!(done.status, "failed", "{}", done.reason);
-    assert_eq!(done.starts, 2, "the second attempt ran at once");
+    assert_eq!(done.calls, 2, "the second attempt ran at once");
 }

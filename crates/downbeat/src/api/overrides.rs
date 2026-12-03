@@ -13,7 +13,7 @@ use serde_json::json;
 use super::{Acted, PreviewQuery, done, known_schedule, page_of, page_size, preview};
 use crate::api::State;
 use crate::api::auth::Caller;
-use crate::api::error::{Answer, Failure};
+use crate::api::error::{Answer, ApiFailure};
 use crate::schedule::{DayPlan, plan};
 use crate::store::overrides::{self, OverrideRow};
 use crate::store::{audit, schedules};
@@ -45,8 +45,8 @@ pub(crate) async fn overrides(
 }
 
 /// The date and schedule an overrides cursor holds, written `2030-01-07/report`.
-fn override_cursor(text: &str) -> Result<(NaiveDate, String), Failure> {
-    let bad = || Failure::bad_request("the cursor is not one this API returned");
+fn override_cursor(text: &str) -> Result<(NaiveDate, String), ApiFailure> {
+    let bad = || ApiFailure::bad_request("the cursor is not one this API returned");
     let (date, schedule) = text.split_once('/').ok_or_else(bad)?;
     Ok((date.parse().map_err(|_| bad())?, schedule.to_owned()))
 }
@@ -55,7 +55,7 @@ fn override_view(row: OverrideRow) -> OverrideView {
     with_defaults!(OverrideView {
         override_id: row.override_id,
         schedule: row.schedule,
-        date: row.on_date,
+        date: row.date,
         change: row.change,
         note: row.note,
         created_by: row.created_by,
@@ -71,18 +71,19 @@ pub(crate) async fn add_override(
 ) -> Acted {
     caller.require(Scope::Administer)?;
     if request.note.trim().is_empty() {
-        return Err(Failure::bad_request("an override needs a note saying why"));
+        return Err(ApiFailure::bad_request("an override needs a note saying why"));
     }
     if request.schedules.is_empty() {
-        return Err(Failure::bad_request("name at least one schedule"));
+        return Err(ApiFailure::bad_request("name at least one schedule"));
     }
     let mut effects = Vec::new();
     for name in &request.schedules {
         known_schedule(&state, name)?;
         let schedule = &state.registry.schedules[name];
         let overrides = overrides::of_schedule(&state.pool, name).await?;
-        let (before, _) =
-            plan::plan_for(&state.registry, schedule, &overrides, request.date).await.map_err(Failure::rule_failed)?;
+        let (before, _) = plan::plan_for(&state.registry, schedule, &overrides, request.date)
+            .await
+            .map_err(ApiFailure::rule_failed)?;
         let before = schedule.occurrences_on(request.date, &before);
         let after = schedule.occurrences_on(request.date, &DayPlan::Off(request.note.clone()));
         effects.push(format!("{name} on {}: {} occurrence(s) instead of {}.", request.date, after.len(), before.len()));
@@ -125,10 +126,10 @@ pub(crate) async fn remove_override(
     caller.require(Scope::Administer)?;
     let row = overrides::get(&state.pool, id)
         .await?
-        .ok_or_else(|| Failure::not_found(format!("there is no override {id}")))?;
+        .ok_or_else(|| ApiFailure::not_found(format!("there is no override {id}")))?;
     known_schedule(&state, &row.schedule)?;
     if query.preview {
-        return preview(vec![format!("Would restore {}'s usual times on {}.", row.schedule, row.on_date)], Vec::new());
+        return preview(vec![format!("Would restore {}'s usual times on {}.", row.schedule, row.date)], Vec::new());
     }
     let by = caller.audit_name();
     let mut transaction = state.pool.begin().await?;
@@ -141,7 +142,7 @@ pub(crate) async fn remove_override(
         None,
         None,
         Some(&row.schedule),
-        json!({ "date": row.on_date }),
+        json!({ "date": row.date }),
     )
     .await?;
     transaction.commit().await?;

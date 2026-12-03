@@ -6,7 +6,7 @@ use std::time::Duration;
 use chrono::{DateTime, Datelike, LocalResult, NaiveDate, NaiveDateTime, NaiveTime, TimeDelta, TimeZone, Utc, Weekday};
 use chrono_tz::Tz;
 
-use super::{CalendarRule, InputFn, Occurrence};
+use super::{DayRule, InputFn, Occurrence};
 
 /// A schedule's times, checked.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -24,7 +24,7 @@ pub(crate) struct CompiledSchedule {
     pub(crate) zone: Tz,
     pub(crate) weekdays: Option<Vec<Weekday>>,
     pub(crate) month_days: Option<Vec<u32>>,
-    pub(crate) calendar: Option<CalendarRule>,
+    pub(crate) day_rule: Option<DayRule>,
     pub(crate) input: Option<InputFn>,
     /// The environments it is limited to, as written; `None` for every environment.
     pub(crate) environments: Option<Vec<String>>,
@@ -163,7 +163,7 @@ mod tests {
             zone,
             weekdays: None,
             month_days: None,
-            calendar: None,
+            day_rule: None,
             input: None,
             environments: None,
             expire_after: None,
@@ -363,9 +363,9 @@ mod tests {
         assert_eq!(expires_at(&every, from), Some(from + TimeDelta::minutes(30)), "every expires after one interval");
     }
 
-    // Spec 8.15: the digest covers the weekdays, the days of the month and the zone.
+    // Spec 8.15: the hash covers the weekdays, the days of the month and the zone.
     #[test]
-    fn the_times_digest_changes_with_weekdays_days_of_month_and_zone() {
+    fn the_times_hash_changes_with_weekdays_days_of_month_and_zone() {
         use crate::schedule::plan::times_hash;
         let base = schedule(Times::DailyAt(vec![parse_time("09:00").unwrap()]), chrono_tz::UTC);
         assert_eq!(times_hash(&base), times_hash(&base.clone()));
@@ -377,9 +377,9 @@ mod tests {
         zone.zone = chrono_tz::Asia::Kolkata;
         let mut other_weekday = weekdays.clone();
         other_weekday.weekdays = Some(vec![Weekday::Tue]);
-        let digests = [&base, &weekdays, &month_days, &zone, &other_weekday].map(times_hash);
-        for (i, a) in digests.iter().enumerate() {
-            for b in &digests[i + 1..] {
+        let hashes = [&base, &weekdays, &month_days, &zone, &other_weekday].map(times_hash);
+        for (i, a) in hashes.iter().enumerate() {
+            for b in &hashes[i + 1..] {
                 assert_ne!(a, b);
             }
         }

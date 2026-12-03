@@ -15,8 +15,8 @@ pub(crate) struct BackfillRow {
     pub(crate) input: Option<Value>,
     pub(crate) from_date: NaiveDate,
     pub(crate) to_date: NaiveDate,
-    pub(crate) next_date: NaiveDate,
-    pub(crate) current_chain: Option<Uuid>,
+    pub(crate) reached: NaiveDate,
+    pub(crate) current_chain_id: Option<Uuid>,
     pub(crate) continue_on_failure: bool,
     pub(crate) state: String,
     pub(crate) reason: Option<String>,
@@ -59,12 +59,12 @@ pub(crate) async fn started_date(
     connection: &mut PgConnection,
     backfill_id: i64,
     chain_id: Uuid,
-    next_date: NaiveDate,
+    reached: NaiveDate,
 ) -> sqlx::Result<()> {
-    sqlx::query("UPDATE downbeat.backfill SET current_chain = $2, next_date = $3 WHERE backfill_id = $1")
+    sqlx::query("UPDATE downbeat.backfill SET current_chain_id = $2, reached = $3 WHERE backfill_id = $1")
         .bind(backfill_id)
         .bind(chain_id)
-        .bind(next_date)
+        .bind(reached)
         .execute(connection)
         .await?;
     Ok(())
@@ -77,7 +77,7 @@ pub(crate) async fn finish(
     state: &str,
     reason: &str,
 ) -> sqlx::Result<()> {
-    sqlx::query("UPDATE downbeat.backfill SET state = $2, reason = $3, current_chain = NULL WHERE backfill_id = $1")
+    sqlx::query("UPDATE downbeat.backfill SET state = $2, reason = $3, current_chain_id = NULL WHERE backfill_id = $1")
         .bind(backfill_id)
         .bind(state)
         .bind(reason)
@@ -89,7 +89,7 @@ pub(crate) async fn finish(
 /// Creates a backfill, starting at its first date; returns its id.
 pub(crate) async fn create(connection: &mut PgConnection, backfill: &NewBackfill<'_>) -> sqlx::Result<i64> {
     sqlx::query_scalar(
-        "INSERT INTO downbeat.backfill (job_name, schedule, input, from_date, to_date, next_date, continue_on_failure, created_by)
+        "INSERT INTO downbeat.backfill (job_name, schedule, input, from_date, to_date, reached, continue_on_failure, created_by)
          VALUES ($1, $2, $3, $4, $5, $4, $6, $7) RETURNING backfill_id",
     )
     .bind(backfill.job)
@@ -119,7 +119,7 @@ pub(crate) async fn cancel(
     reason: &str,
 ) -> sqlx::Result<Option<Option<Uuid>>> {
     sqlx::query_scalar(
-        "UPDATE downbeat.backfill SET state = 'cancelled', reason = $2 WHERE backfill_id = $1 AND state = 'running' RETURNING current_chain",
+        "UPDATE downbeat.backfill SET state = 'cancelled', reason = $2 WHERE backfill_id = $1 AND state = 'running' RETURNING current_chain_id",
     )
     .bind(backfill_id)
     .bind(reason)

@@ -36,13 +36,13 @@ pub(crate) struct RunRow {
     pub(crate) dry_run: bool,
     pub(crate) ignore_conditions: bool,
     pub(crate) timeout_override: Option<PgInterval>,
-    pub(crate) starts: i32,
+    pub(crate) calls: i32,
     pub(crate) failures: i16,
     pub(crate) interruptions: i16,
     pub(crate) fence: i64,
     pub(crate) lease_owner: Option<String>,
     pub(crate) function_started_at: Option<DateTime<Utc>>,
-    pub(crate) first_started_at: Option<DateTime<Utc>>,
+    pub(crate) started_at: Option<DateTime<Utc>>,
     pub(crate) queued_because: Option<String>,
     pub(crate) queued_reason: Option<String>,
     pub(crate) progress: Option<String>,
@@ -56,7 +56,7 @@ pub(crate) struct RunRow {
 impl RunRow {
     /// Whether the function has been called at least once: the run has begun its work.
     pub(crate) fn has_begun(&self) -> bool {
-        self.starts > 0
+        self.calls > 0
     }
 
     /// The timeout a person gave this run, if they gave one.
@@ -195,7 +195,7 @@ pub(crate) async fn create(connection: &mut PgConnection, run: &NewRun) -> sqlx:
             timeout_override, actor, queued_because, queued_reason, for_date)
          VALUES ($1, $2, $3, $4, COALESCE($5, now()), COALESCE($6, $5, now()), $7, $8, $9, $10,
                  $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23)
-         ON CONFLICT (same_work_key) WHERE starts = 0 AND same_work_key IS NOT NULL
+         ON CONFLICT (same_work_key) WHERE calls = 0 AND same_work_key IS NOT NULL
          DO UPDATE SET priority = GREATEST(r.priority, EXCLUDED.priority),
                        due_at = GREATEST(r.due_at, EXCLUDED.due_at),
                        expires_at = CASE WHEN r.expires_at IS NULL OR EXCLUDED.expires_at IS NULL THEN NULL
@@ -359,7 +359,7 @@ pub(crate) async fn queued_for_same_work(
     executor: impl sqlx::PgExecutor<'_>,
     same_work_key: &str,
 ) -> sqlx::Result<Option<Uuid>> {
-    sqlx::query_scalar("SELECT run_id FROM downbeat.run WHERE same_work_key = $1 AND starts = 0")
+    sqlx::query_scalar("SELECT run_id FROM downbeat.run WHERE same_work_key = $1 AND calls = 0")
         .bind(same_work_key)
         .fetch_optional(executor)
         .await
@@ -370,7 +370,7 @@ pub(crate) async fn turn_holders(
     executor: impl sqlx::PgExecutor<'_>,
     turns: &[&str],
 ) -> sqlx::Result<HashMap<String, Uuid>> {
-    Ok(sqlx::query_as("SELECT turn_key, run_id FROM downbeat.run WHERE turn_key = ANY($1) AND starts > 0")
+    Ok(sqlx::query_as("SELECT turn_key, run_id FROM downbeat.run WHERE turn_key = ANY($1) AND calls > 0")
         .bind(turns)
         .fetch_all(executor)
         .await?

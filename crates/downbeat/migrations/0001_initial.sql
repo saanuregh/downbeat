@@ -43,14 +43,14 @@ CREATE TABLE downbeat.run (
     without_children    boolean NOT NULL DEFAULT false,
     -- A person's longer timeout for this run; zero means no timeout.
     timeout_override    interval,
-    starts              integer NOT NULL DEFAULT 0,
+    calls               integer NOT NULL DEFAULT 0,
     failures            smallint NOT NULL DEFAULT 0,
     interruptions       smallint NOT NULL DEFAULT 0,
     fence               bigint NOT NULL DEFAULT 0,
     lease_owner         text,
     lease_expires_at    timestamptz,
     function_started_at timestamptz,
-    first_started_at    timestamptz,
+    started_at          timestamptz,
     queued_because      text,
     queued_reason       text,
     progress            text,
@@ -77,9 +77,9 @@ CREATE INDEX run_expiring ON downbeat.run (expires_at) WHERE state = 'queued' AN
 -- queued runs by how long they have waited (giving up; the list of unfinished runs by age).
 CREATE INDEX run_waiting ON downbeat.run (created_at) WHERE state = 'queued';
 -- Rule 1: the same work has at most one run that has not begun.
-CREATE UNIQUE INDEX run_same_work ON downbeat.run (same_work_key) WHERE starts = 0 AND same_work_key IS NOT NULL;
+CREATE UNIQUE INDEX run_same_work ON downbeat.run (same_work_key) WHERE calls = 0 AND same_work_key IS NOT NULL;
 -- Rule 2: one run at a time holds a turn, from its first call until it ends.
-CREATE UNIQUE INDEX run_turn ON downbeat.run (turn_key) WHERE starts > 0;
+CREATE UNIQUE INDEX run_turn ON downbeat.run (turn_key) WHERE calls > 0;
 -- "Has this child already been created in this chain?"
 CREATE INDEX run_job_chain ON downbeat.run (job_name, chain_id);
 -- Reading and cancelling a chain.
@@ -102,7 +102,7 @@ CREATE TABLE downbeat.run_history (
     dry_run          boolean NOT NULL DEFAULT false,
     ignore_conditions boolean NOT NULL DEFAULT false,
     without_children boolean NOT NULL DEFAULT false,
-    starts           integer NOT NULL DEFAULT 0,
+    calls            integer NOT NULL DEFAULT 0,
     failures         smallint NOT NULL DEFAULT 0,
     interruptions    smallint NOT NULL DEFAULT 0,
     call_log         jsonb NOT NULL DEFAULT '[]',
@@ -123,7 +123,7 @@ CREATE TABLE downbeat.run_history (
     marked_by        text,
     marked_at        timestamptz,
     note             text,
-    notify_after     timestamptz
+    deliver_after    timestamptz
 );
 
 -- A job's runs; "last success" for needs, if_changed and expect_success_every.
@@ -139,38 +139,38 @@ CREATE INDEX run_history_schedule ON downbeat.run_history (schedule, due_at) WHE
 -- A dated job's runs by date: if_changed and done_on_same_date ask about one date.
 CREATE INDEX run_history_dated ON downbeat.run_history (job_name, for_date, finished_at DESC) WHERE for_date IS NOT NULL;
 -- Delivering finished runs to on_event.
-CREATE INDEX run_history_notify ON downbeat.run_history (notify_after) WHERE notify_after IS NOT NULL;
+CREATE INDEX run_history_delivery ON downbeat.run_history (deliver_after) WHERE deliver_after IS NOT NULL;
 
 -- Scheduled requests that joined a queued run, kept two days for the calendar.
 CREATE TABLE downbeat.joined_request (
-    schedule   text NOT NULL,
-    due_at     timestamptz NOT NULL,
-    joined_run uuid NOT NULL,
-    joined_at  timestamptz NOT NULL DEFAULT now(),
+    schedule      text NOT NULL,
+    due_at        timestamptz NOT NULL,
+    joined_run_id uuid NOT NULL,
+    joined_at     timestamptz NOT NULL DEFAULT now(),
     -- The calendar: what each occurrence of a schedule became.
     PRIMARY KEY (schedule, due_at)
 );
 
 CREATE TABLE downbeat.schedule_state (
-    schedule    text PRIMARY KEY,
-    watermark   timestamptz NOT NULL,
-    next_due_at timestamptz,
-    seen_at     timestamptz NOT NULL DEFAULT now(),
-    -- A digest of the schedule's times as last registered; a change starts it again from now.
-    times_hash  text NOT NULL DEFAULT '',
+    schedule           text PRIMARY KEY,
+    watermark          timestamptz NOT NULL,
+    next_due_at        timestamptz,
+    last_registered_at timestamptz NOT NULL DEFAULT now(),
+    -- A hash of the schedule's times as last registered; a change starts it again from now.
+    times_hash         text NOT NULL DEFAULT '',
     -- When a scheduler first registered the schedule: a job that has never run is overdue from here.
-    registered_at timestamptz NOT NULL DEFAULT now()
+    registered_at      timestamptz NOT NULL DEFAULT now()
 );
 
 CREATE TABLE downbeat.schedule_override (
     override_id  bigserial PRIMARY KEY,
     schedule     text NOT NULL,
-    on_date      date NOT NULL,
+    date         date NOT NULL,
     change       text NOT NULL CHECK (change = 'off'),
     note         text NOT NULL,
     created_by   text NOT NULL,
     created_at   timestamptz NOT NULL DEFAULT now(),
-    UNIQUE (schedule, on_date)
+    UNIQUE (schedule, date)
 );
 
 CREATE TABLE downbeat.pause (
@@ -202,8 +202,8 @@ CREATE TABLE downbeat.backfill (
     input               jsonb,
     from_date           date NOT NULL,
     to_date             date NOT NULL,
-    next_date           date NOT NULL,
-    current_chain       uuid,
+    reached             date NOT NULL,
+    current_chain_id    uuid,
     continue_on_failure boolean NOT NULL DEFAULT false,
     state               text NOT NULL DEFAULT 'running' CHECK (state IN ('running', 'done', 'failed', 'cancelled')),
     reason              text,
@@ -236,11 +236,11 @@ CREATE TABLE downbeat.audit (
     run_id       uuid,
     schedule     text,
     detail       jsonb NOT NULL DEFAULT '{}',
-    notify_after timestamptz
+    deliver_after timestamptz
 );
 
 CREATE INDEX audit_at ON downbeat.audit (at DESC);
-CREATE INDEX audit_notify ON downbeat.audit (notify_after) WHERE notify_after IS NOT NULL;
+CREATE INDEX audit_delivery ON downbeat.audit (deliver_after) WHERE deliver_after IS NOT NULL;
 -- The few events that open or close a lapse: the watch's overdue and recovered checks (schedule is
 -- null) and the schedules list's failing schedules read one entry each (decision 108).
 CREATE INDEX audit_lapses ON downbeat.audit (job_name, schedule, at)

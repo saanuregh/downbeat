@@ -46,7 +46,7 @@ pub(crate) async fn claim(
         ")))
                    AND (c.turn_key IS NULL OR NOT EXISTS (
                           SELECT 1 FROM downbeat.run x
-                           WHERE x.turn_key = c.turn_key AND x.starts > 0 AND x.run_id <> c.run_id))
+                           WHERE x.turn_key = c.turn_key AND x.calls > 0 AND x.run_id <> c.run_id))
                  ORDER BY c.priority DESC, c.run_at
                  LIMIT 1 FOR UPDATE SKIP LOCKED)
         RETURNING r.*"
@@ -104,8 +104,8 @@ pub(crate) enum FunctionStart {
 pub(crate) async fn function_started(pool: &PgPool, held: Held<'_>, lease: Duration) -> sqlx::Result<FunctionStart> {
     let result = sqlx::query(
         "UPDATE downbeat.run
-            SET function_started_at = now(), starts = starts + 1, lease_expires_at = now() + $4,
-                first_started_at = COALESCE(first_started_at, now())
+            SET function_started_at = now(), calls = calls + 1, lease_expires_at = now() + $4,
+                started_at = COALESCE(started_at, now())
           WHERE run_id = $1 AND fence = $2 AND lease_owner = $3 AND state = 'running'",
     )
     .bind(held.run_id)
@@ -232,7 +232,7 @@ pub(crate) async fn set_date(pool: &PgPool, run_id: Uuid, fence: i64, date: Naiv
 
 /// The run that holds this run's turn, if one does.
 pub(crate) async fn turn_holder(pool: &PgPool, run_id: Uuid) -> sqlx::Result<Option<Uuid>> {
-    sqlx::query_scalar("SELECT run_id FROM downbeat.run WHERE turn_key = (SELECT turn_key FROM downbeat.run WHERE run_id = $1) AND starts > 0")
+    sqlx::query_scalar("SELECT run_id FROM downbeat.run WHERE turn_key = (SELECT turn_key FROM downbeat.run WHERE run_id = $1) AND calls > 0")
         .bind(run_id)
         .fetch_optional(pool)
         .await

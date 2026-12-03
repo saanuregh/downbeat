@@ -12,32 +12,32 @@ pub type JobResult<T> = std::result::Result<T, JobError>;
 /// printable errors `?` converts, and that conversion would clash with the standard library's
 /// `From<T> for T` (`anyhow::Error` makes the same trade-off).
 #[derive(Debug)]
-pub struct JobError(pub(crate) Stop);
+pub struct JobError(pub(crate) JobEnding);
 
 impl JobError {
     /// What it says, as a run's reason would put it: the error, or why the run skips or waits.
     pub fn message(&self) -> &str {
         match &self.0 {
-            Stop::Skip(text)
-            | Stop::NotReady(text)
-            | Stop::Error(text)
-            | Stop::BadInput(text)
-            | Stop::Stopped(text)
-            | Stop::ProgramFailed { message: text, .. }
-            | Stop::OutputTooLarge { message: text, .. } => text,
+            JobEnding::Skip(text)
+            | JobEnding::NotReady(text)
+            | JobEnding::Error(text)
+            | JobEnding::BadInput(text)
+            | JobEnding::StepCancelled(text)
+            | JobEnding::ProgramFailed { message: text, .. }
+            | JobEnding::OutputTooLarge { message: text, .. } => text,
         }
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Stop {
+pub(crate) enum JobEnding {
     Skip(String),
     NotReady(String),
     Error(String),
     /// The input did not decode into the job's type.
     BadInput(String),
     /// A program step (`run.run_program`) was stopped because the run was asked to stop.
-    Stopped(String),
+    StepCancelled(String),
     /// A program step exited with a failure status: stored as a command's failure is.
     ProgramFailed {
         message: String,
@@ -55,26 +55,26 @@ pub(crate) enum Stop {
 impl<E: Display + Debug + Send + Sync + 'static> From<E> for JobError {
     fn from(error: E) -> Self {
         // `{:#}` prints the whole chain for error types that support it, such as anyhow's.
-        JobError(Stop::Error(format!("{error:#}")))
+        JobError(JobEnding::Error(format!("{error:#}")))
     }
 }
 
 impl JobError {
     /// An error with this message, for when there is no error value to convert.
     pub fn msg(message: impl Into<String>) -> Self {
-        JobError(Stop::Error(message.into()))
+        JobError(JobEnding::Error(message.into()))
     }
 }
 
 /// End the run as skipped: there is nothing to do. Nothing that follows success runs.
 pub fn skip<T>(reason: impl Into<String>) -> JobResult<T> {
-    Err(JobError(Stop::Skip(reason.into())))
+    Err(JobError(JobEnding::Skip(reason.into())))
 }
 
 /// Send the run back to the queue: what it needs is not there yet. It is called again after the
 /// job's `recheck_every`, without spending an attempt.
 pub fn not_ready<T>(reason: impl Into<String>) -> JobResult<T> {
-    Err(JobError(Stop::NotReady(reason.into())))
+    Err(JobError(JobEnding::NotReady(reason.into())))
 }
 
 /// What a call of a job function produced, as seen by a test.
@@ -91,14 +91,14 @@ impl<T> From<JobResult<T>> for Outcome<T> {
     fn from(result: JobResult<T>) -> Self {
         match result {
             Ok(output) => Outcome::Succeeded(output),
-            Err(JobError(Stop::Skip(reason))) => Outcome::Skipped(reason),
-            Err(JobError(Stop::NotReady(reason))) => Outcome::NotReady(reason),
+            Err(JobError(JobEnding::Skip(reason))) => Outcome::Skipped(reason),
+            Err(JobError(JobEnding::NotReady(reason))) => Outcome::NotReady(reason),
             Err(JobError(
-                Stop::Error(error)
-                | Stop::BadInput(error)
-                | Stop::Stopped(error)
-                | Stop::ProgramFailed { message: error, .. }
-                | Stop::OutputTooLarge { message: error, .. },
+                JobEnding::Error(error)
+                | JobEnding::BadInput(error)
+                | JobEnding::StepCancelled(error)
+                | JobEnding::ProgramFailed { message: error, .. }
+                | JobEnding::OutputTooLarge { message: error, .. },
             )) => Outcome::Failed(error),
         }
     }

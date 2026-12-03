@@ -12,7 +12,7 @@ use crate::events::EventDelivery;
 use crate::job::{JobSpec, Policy};
 use crate::pipeline::{Condition, Entry, LinkSpec, NeedSpec, NeedTest, Pipeline};
 use crate::schedule::times::parse_time;
-use crate::schedule::{CalendarRule, CompiledSchedule, ScheduleForm, ScheduleSpec, Times};
+use crate::schedule::{CompiledSchedule, DayRule, ScheduleForm, ScheduleSpec, Times};
 
 /// A job with everything the pipelines say about it.
 pub(crate) struct RegisteredJob {
@@ -25,7 +25,7 @@ pub(crate) struct RegisteredJob {
     /// The names of its schedules in this environment.
     pub(crate) schedules: Vec<String>,
     /// `.dates(…)`: which dates a dated job has; every date without it.
-    pub(crate) dates: Option<CalendarRule>,
+    pub(crate) dates: Option<DayRule>,
     /// A `.needs` was written before an `.only_if`, which is tested first: `check` warns.
     pub(crate) needs_before_only_if: bool,
 }
@@ -273,7 +273,7 @@ fn register(
     if entry.dates.is_some() && !entry.job.dated {
         problems.add(job_name, format!(".dates(…) needs a dated job: {DATED_HOW}"));
     }
-    if entry.dates.as_ref().is_some_and(CalendarRule::is_closure) {
+    if entry.dates.as_ref().is_some_and(DayRule::is_closure) {
         problems.add(job_name, format!("its dates rule is a closure; {NAMED_RULE}"));
     }
     // Only a second attempt waits a backoff or reads `retry_on`, so with one they do nothing.
@@ -382,7 +382,7 @@ fn compile_schedule(
             "expire_after is under one minute, so an occurrence can expire before the scheduler fires it; give it a minute or more",
         );
     }
-    if spec.calendar.as_ref().is_some_and(CalendarRule::is_closure) {
+    if spec.day_rule.as_ref().is_some_and(DayRule::is_closure) {
         problems.add(name, format!("its day rule is a closure; {NAMED_RULE}"));
     }
     Some(CompiledSchedule {
@@ -392,7 +392,7 @@ fn compile_schedule(
         zone,
         weekdays: spec.weekdays,
         month_days: spec.month_days,
-        calendar: spec.calendar,
+        day_rule: spec.day_rule,
         input: spec.input,
         environments: spec.environments,
         expire_after: spec.expire_after,
@@ -528,7 +528,7 @@ fn check_dependencies(
         }
     }
     for (name, schedule) in schedules {
-        if let Some(rule) = &schedule.calendar
+        if let Some(rule) = &schedule.day_rule
             && !dependencies.provides(rule.dependency)
         {
             problems.add(

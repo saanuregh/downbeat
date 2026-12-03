@@ -14,7 +14,7 @@ use uuid::Uuid;
 use super::{Acted, Found, PreviewQuery, done, find_run, job, page_size, preview, started_by};
 use crate::api::State;
 use crate::api::auth::Caller;
-use crate::api::error::{Answer, Failure};
+use crate::api::error::{Answer, ApiFailure};
 use crate::reasons;
 use crate::store::cancel::{self, Cancelled};
 use crate::store::ending::{self, lock_chain};
@@ -54,8 +54,8 @@ enum Cursor {
 }
 
 impl Cursor {
-    fn parse(text: &str) -> Result<Cursor, Failure> {
-        let bad = || Failure::bad_request("the cursor is not one this API returned");
+    fn parse(text: &str) -> Result<Cursor, ApiFailure> {
+        let bad = || ApiFailure::bad_request("the cursor is not one this API returned");
         let mut parts = text.splitn(3, '_');
         let (Some(kind), Some(micros), Some(id)) = (parts.next(), parts.next(), parts.next()) else {
             return Err(bad());
@@ -87,7 +87,7 @@ pub(crate) async fn runs(
     let limit = page_size(query.limit);
     let cursor = query.cursor.as_deref().map(Cursor::parse).transpose()?;
     if query.for_date.is_some() && query.job.is_none() {
-        return Err(Failure::bad_request("filter by for_date only together with job"));
+        return Err(ApiFailure::bad_request("filter by for_date only together with job"));
     }
     let jobs = jobs_filter(&state, &query)?;
     let input = query
@@ -97,7 +97,7 @@ pub(crate) async fn runs(
             filter
                 .split_once('=')
                 .map(|(field, value)| (field.to_owned(), value.to_owned()))
-                .ok_or_else(|| Failure::bad_request("filter by input as field=value"))
+                .ok_or_else(|| ApiFailure::bad_request("filter by input as field=value"))
         })
         .transpose()?;
     let filters = RunFilters {
@@ -162,14 +162,14 @@ pub(crate) async fn runs(
 }
 
 /// The jobs a list shows: every job, narrowed by `job` and `pipeline`.
-fn jobs_filter(state: &State, query: &RunsQuery) -> Result<Option<Vec<String>>, Failure> {
+fn jobs_filter(state: &State, query: &RunsQuery) -> Result<Option<Vec<String>>, ApiFailure> {
     let mut jobs: Option<Vec<String>> = query.job.clone().map(|job| vec![job]);
     if let Some(pipeline) = &query.pipeline {
         let in_pipeline: Vec<String> = state
             .registry
             .pipelines
             .get(pipeline)
-            .ok_or_else(|| Failure::not_found(format!("there is no pipeline named {pipeline}")))?
+            .ok_or_else(|| ApiFailure::not_found(format!("there is no pipeline named {pipeline}")))?
             .iter()
             .map(|job| (*job).to_owned())
             .collect();
@@ -196,8 +196,9 @@ pub(crate) async fn run(
         view.detail = Some(detail);
         return Ok(Json(view));
     }
-    let row =
-        history::get(&mut *connection, id).await?.ok_or_else(|| Failure::not_found(format!("there is no run {id}")))?;
+    let row = history::get(&mut *connection, id)
+        .await?
+        .ok_or_else(|| ApiFailure::not_found(format!("there is no run {id}")))?;
     let detail = views::detail(
         &state.pool,
         (id, row.chain_id),
@@ -219,7 +220,7 @@ pub(crate) async fn cancel_run(
 ) -> Acted {
     caller.require(Scope::Operate)?;
     let Found::Unfinished(run) = find_run(&state, id).await? else {
-        return Err(Failure::conflict("the run has already finished"));
+        return Err(ApiFailure::conflict("the run has already finished"));
     };
     if query.preview {
         let effect = match run.function_started_at {
@@ -248,7 +249,7 @@ pub(crate) async fn cancel_run(
         Cancelled::Asked => {
             done("Asked the worker to stop the run; it will within a heartbeat.", Some(run.run_id), None)
         }
-        Cancelled::Gone => Err(Failure::conflict("the run finished before it could be cancelled")),
+        Cancelled::Gone => Err(ApiFailure::conflict("the run finished before it could be cancelled")),
     }
 }
 
@@ -261,7 +262,7 @@ pub(crate) async fn retry(
 ) -> Acted {
     caller.require(Scope::Operate)?;
     let Found::Finished(row) = find_run(&state, id).await? else {
-        return Err(Failure::conflict("the run has not finished; cancel it first or wait"));
+        return Err(ApiFailure::conflict("the run has not finished; cancel it first or wait"));
     };
     let found = job(&state, &row.job_name)?;
     if query.preview {
@@ -329,19 +330,22 @@ pub(crate) async fn mark_succeeded(
 ) -> Acted {
     caller.require(Scope::Administer)?;
     if request.note.trim().is_empty() {
-        return Err(Failure::bad_request("marking a run as succeeded needs a note saying why"));
+        return Err(ApiFailure::bad_request("marking a run as succeeded needs a note saying why"));
     }
     let Found::Finished(row) = find_run(&state, id).await? else {
-        return Err(Failure::conflict("only a failed run can be marked as succeeded"));
+        return Err(ApiFailure::conflict("only a failed run can be marked as succeeded"));
     };
     if row.status != "failed" {
-        return Err(Failure::conflict(format!("the run {}; only a failed run can be marked as succeeded", row.status)));
+        return Err(ApiFailure::conflict(format!(
+            "the run {}; only a failed run can be marked as succeeded",
+            row.status
+        )));
     }
     let found = job(&state, &row.job_name)?;
     let what = format!("the output type of {}", row.job_name);
     let output =
         crate::guard::guarded(&what, || (found.spec.normalize_output)(request.output, true)).map_err(|error| {
-            Failure::unprocessable(format!("the output does not match {}'s output type: {error}", row.job_name))
+            ApiFailure::unprocessable(format!("the output does not match {}'s output type: {error}", row.job_name))
         })?;
     if query.preview {
         let children = state.registry.children.get(row.job_name.as_str()).cloned().unwrap_or_default();
@@ -359,7 +363,7 @@ pub(crate) async fn mark_succeeded(
     lock_chain(&mut transaction, row.chain_id).await?;
     let reason = reasons::marked_succeeded(&by, &request.note);
     let updated = ending::mark_succeeded(&mut transaction, id, &output, &reason, &by, &request.note).await?;
-    let updated = updated.ok_or_else(|| Failure::conflict("the run is no longer failed"))?;
+    let updated = updated.ok_or_else(|| ApiFailure::conflict("the run is no longer failed"))?;
     if !updated.without_children {
         ending::create_children(&mut transaction, &state.registry, &updated).await?;
     }
@@ -386,10 +390,10 @@ pub(crate) async fn check_now(
 ) -> Acted {
     caller.require(Scope::Operate)?;
     let Found::Unfinished(run) = find_run(&state, id).await? else {
-        return Err(Failure::conflict("the run has already finished"));
+        return Err(ApiFailure::conflict("the run has already finished"));
     };
     let not_waiting =
-        || Failure::conflict("the run is not waiting on a check: it is running, or queued for another reason");
+        || ApiFailure::conflict("the run is not waiting on a check: it is running, or queued for another reason");
     // The preview refuses what the call would refuse.
     if !runs::waits_on_a_check(&run) {
         return Err(not_waiting());
@@ -406,6 +410,6 @@ pub(crate) async fn check_now(
     done("The run is due now.", Some(id), None)
 }
 
-fn chain_cancelled_failure() -> Failure {
-    Failure::conflict("the chain was cancelled; start the job again to begin a new chain")
+fn chain_cancelled_failure() -> ApiFailure {
+    ApiFailure::conflict("the chain was cancelled; start the job again to begin a new chain")
 }

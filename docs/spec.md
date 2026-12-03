@@ -77,7 +77,7 @@ Modules: `store/runs.rs`, `store/ending.rs`, `views.rs`.
    `need_not_met`, `gave_up` or `job_not_registered`.
 5. A queued run must report one `queued_because`, decided in this order when it is read:
    1. `paused`, when an active pause covers everything, its job or its queue;
-   2. `waiting_turn`, when another run with `starts > 0` holds its turn key;
+   2. `waiting_turn`, when another run with `calls > 0` holds its turn key;
    3. the stored value (`not_ready`, `need_not_met`, `backing_off`, `scheduled_later`), when the
       run's next claim time is still in the future;
    4. otherwise `no_free_worker`, with a reason saying whether any worker seen in the last minute
@@ -85,26 +85,26 @@ Modules: `store/runs.rs`, `store/ending.rs`, `views.rs`.
 
 ## 3. The run lifecycle
 
-Modules: `worker/mod.rs`, `worker/prepare.rs`, `preparing.rs`, `worker/call.rs`, `store/runs.rs`.
+Modules: `worker/mod.rs`, `worker/prepare.rs`, `evaluate.rs`, `worker/call.rs`, `store/runs.rs`.
 
 1. **Claim.** One statement must mark the most urgent claimable run `running`, raise its fence,
    set its lease owner and `lease_expires_at = now() + lease`, and clear `function_started_at`.
    A run is claimable when it is `queued`, on the worker's queue, its `run_at` has passed, its
    job is in the worker's build, no active pause covers everything, its job or queue, and no other
-   run with `starts > 0` holds its turn key (a null turn key never blocks). A queued run never has
+   run with `calls > 0` holds its turn key (a null turn key never blocks). A queued run never has
    a cancel requested: the database refuses that state (rule 7.5).
    The most urgent is the highest `priority`, then the earliest `run_at`. Concurrent claims must
    skip locked rows.
-2. **Prepare.** While `starts = 0`, the worker must prepare the run before calling it: it builds
+2. **Prepare.** While `calls = 0`, the worker must prepare the run before calling it: it builds
    the input (for a `link` run, from its parents' history rows, through the link's adapter),
    computes the input hash and the turn key, and evaluates conditions (section 6), on a blocking
    thread of its own process (rule 10.1). It stores the input, hash and turn key, fenced.
    Preparing is bounded by the run's timeout (rule 10.5), its lease and shutdown. A timeout while
    preparing is a failed call: it gets another attempt when `retry_on` lists it and attempts
    remain (section 4). A panic while preparing fails the run as `panic`, with no other attempt.
-   An input that does not fit fails it as `bad_input`. A run with `starts > 0` must never be
+   An input that does not fit fails it as `bad_input`. A run with `calls > 0` must never be
    prepared again.
-3. **Function start.** The worker must record `starts = starts + 1`,
+3. **Function start.** The worker must record `calls = calls + 1`,
    `function_started_at = now()` and a renewed lease, fenced. On the run's first call this write
    takes the run's turn (section 5). If another run holds the turn, the write must fail, and the
    run must go back to the queue as `waiting_turn` with no delay and nothing counted; it is then
@@ -175,8 +175,8 @@ and their input hashes are equal.
 
 1. A run that rule 1 covers carries `same_work_key = "<job>:<input hash>"`, or
    `"<job>@<date>:<input hash>"` for a dated run. At most one run with a
-   given key and `starts = 0` may exist (a unique index).
-2. Creating a covered run whose key already has a run with `starts = 0` must instead *join* that
+   given key and `calls = 0` may exist (a unique index).
+2. Creating a covered run whose key already has a run with `calls = 0` must instead *join* that
    run, in the same statement: the existing run's `priority` becomes the greater of the two, its
    `due_at` the later, and its `expires_at` the later, or null when either is null. No run and no
    chain is created. The calendar matches runs to occurrences by `due_at`, so the occurrence the
@@ -203,8 +203,8 @@ and their input hashes are equal.
    | `one_at_a_time` | `<job>:*` |
    | `one_per = field` | `<job>:<field>=<the field's value as JSON>` |
 
-8. At most one run with a given turn key and `starts > 0` may exist (a unique index). Because
-   `starts` never decreases, a run holds its turn from its first call until it leaves
+8. At most one run with a given turn key and `calls > 0` may exist (a unique index). Because
+   `calls` never decreases, a run holds its turn from its first call until it leaves
    `downbeat.run`, through every requeue, wait, lost worker and interruption.
 9. Rule 2 has no exceptions. A linked run's turn key is null until it is prepared, so it never
    blocks or is blocked before then.
@@ -212,9 +212,9 @@ and their input hashes are equal.
 
 ## 6. Conditions
 
-Modules: `worker/prepare.rs`, `preparing.rs`, `store/history.rs`, `pipeline/need.rs`.
+Modules: `worker/prepare.rs`, `evaluate.rs`, `store/history.rs`, `pipeline/need.rs`.
 
-1. Conditions must be evaluated only while the run has not begun (`starts = 0`), and must be
+1. Conditions must be evaluated only while the run has not begun (`calls = 0`), and must be
    skipped entirely when the run was started with `ignore_conditions`.
 2. With `ignore_conditions`, the worker must not call any `only_if` test or `done_for` closure,
    so one that fails cannot fail the run.
@@ -246,7 +246,7 @@ transaction:
    retry, mark as succeeded) must take this lock first.
 2. Delete the run from `downbeat.run` where its id and fence match. When no row matches, the run
    changed hands: write nothing.
-3. Insert the history row with status, reasons, output and `notify_after = now()`.
+3. Insert the history row with status, reasons, output and `deliver_after = now()`.
 4. Unless the ended run has `without_children`, create the children whose link is now satisfied.
 
 **Child creation.** For each job linked after the ended run's job, a child must be created when
@@ -292,7 +292,7 @@ is applied last. A value that does not fit must fail the child as `bad_input`.
    which makes a new chain and is a deliberate request; there is no endpoint of its own.
 3. *Mark as succeeded* must apply only to a `failed` row: under the chain lock it sets the status
    to `succeeded`, clears `failed_because`, stores the supplied output (checked strictly against
-   the output type), the note, `marked_by` and `marked_at = now()`, sets `notify_after = now()`,
+   the output type), the note, `marked_by` and `marked_at = now()`, sets `deliver_after = now()`,
    writes an audit row, and creates children as in step 4 of the ending routine.
 4. *Cancel a chain* must mark the chain cancelled (once; 409 after), then cancel each unfinished
    run of it as below.
@@ -353,7 +353,7 @@ statement:
 13. A schedule with no state row starts with `watermark = now`, `next_due_at = now`.
 14. A schedule whose state was last registered more than ten minutes ago gets
     `watermark = max(watermark, now)`.
-15. A schedule whose digest of times, weekdays, days of the month and zone changed gets
+15. A schedule whose hash of times, weekdays, days of the month and zone changed gets
     `watermark = max(watermark, now − 5 s)` and `next_due_at = now`.
 
 **Overrides.**
@@ -370,7 +370,7 @@ statement:
     current date's chain has an unfinished run, it waits. When that chain has a `failed`,
     `expired` or `cancelled` run and `continue_on_failure` is false, the backfill becomes
     `failed`.
-20. Otherwise it creates a run for the next date from `next_date` up to `to` that the job's
+20. Otherwise it creates a run for the next date from `reached` up to `to` that the job's
     `.dates` rule does not turn off (every date, without one; overrides do not apply), for that
     date, with the input the backfill was started with, or, when it named a schedule and no
     input, that schedule's `.input` at the date's first occurrence. The run is
@@ -447,8 +447,8 @@ sequenceDiagram
 
 ## 10. Child processes and limits
 
-Modules: `process.rs`, `worker/child.rs`, `worker/call.rs`, `child.rs`, `protocol.rs`,
-`programs.rs`.
+Modules: `process.rs`, `worker/child_process.rs`, `worker/call.rs`, `child_process.rs`, `protocol.rs`,
+`program_runner.rs`.
 
 1. Job functions must never run in the worker process: they run in a child, the product's own
    binary started with `DOWNBEAT_CHILD_FD`. Other product code runs outside a child, each call
@@ -544,13 +544,13 @@ Modules: `cli.rs` (`wait_for_signal`, `serve`), `worker/mod.rs`, `definition.rs`
 
 ## 12. Callback delivery
 
-Modules: `scheduler/callbacks.rs`, `events.rs`, `store/audit.rs`.
+Modules: `scheduler/delivery.rs`, `events.rs`, `store/audit.rs`.
 
 1. Only processes with the scheduler role deliver callbacks, every `poll`, 20 rows at a time per
    kind, skipping locked rows.
-2. Before calling, a row's `notify_after` must be pushed five minutes ahead and committed. No
+2. Before calling, a row's `deliver_after` must be pushed five minutes ahead and committed. No
    transaction may be open while the callback runs.
-3. When the callback returns `Ok`, `notify_after` must be set to null. When it returns an error,
+3. When the callback returns `Ok`, `deliver_after` must be set to null. When it returns an error,
    the row comes round again after five minutes.
 4. A history row that finished, or was marked as succeeded, more than a day ago (the later of
    the two), or an event recorded more than a day ago, must be dropped (marked delivered) with an

@@ -74,7 +74,7 @@ async fn a_callback_that_panics_costs_only_that_delivery() {
     finished(&database.pool, run, SOON).await;
     app.stop();
     let event: i64 = sqlx::query_scalar(
-        "INSERT INTO downbeat.audit (at, actor, action, detail, notify_after)
+        "INSERT INTO downbeat.audit (at, actor, action, detail, deliver_after)
          VALUES (now(), 'test', 'event', '{\"event\": \"database_unreachable\", \"worker\": \"w\"}', now())
          RETURNING audit_id",
     )
@@ -83,8 +83,8 @@ async fn a_callback_that_panics_costs_only_that_delivery() {
     .unwrap();
     let pending = async || -> (f64, f64) {
         sqlx::query_as(
-            "SELECT extract(epoch FROM (SELECT notify_after FROM downbeat.run_history WHERE run_id = $1) - now())::float8,
-                    extract(epoch FROM (SELECT notify_after FROM downbeat.audit WHERE audit_id = $2) - now())::float8",
+            "SELECT extract(epoch FROM (SELECT deliver_after FROM downbeat.run_history WHERE run_id = $1) - now())::float8,
+                    extract(epoch FROM (SELECT deliver_after FROM downbeat.audit WHERE audit_id = $2) - now())::float8",
         )
         .bind(run)
         .bind(event)
@@ -162,7 +162,7 @@ async fn a_child_holds_no_database_connection_while_its_function_runs() {
     let run = client.start(naps, Number { n: 4000 }).await.unwrap().run_id();
     eventually(
         &database.pool,
-        &format!("SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE run_id = '{run}' AND starts > 0)"),
+        &format!("SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE run_id = '{run}' AND calls > 0)"),
         SOON,
     )
     .await;
