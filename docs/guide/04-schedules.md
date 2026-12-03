@@ -28,11 +28,11 @@ which days trade: the job's schedules fire only on its dates.
 | `.between("18:45", "22:30")` | For `every`: a window. It fires at the first time, then every interval, up to and including the second time. A window may cross midnight; it then belongs to the date it started on. | All day |
 | `.on_weekdays([Mon, Tue, …])` | Only on these weekdays (`chrono::Weekday`, in the prelude). | Every day |
 | `.on_days_of_month([1, 15])` | Only on these days of the month (1 to 31). | Every day |
-| `.by_calendar(rule)` | A day rule that can turn a day off or move its times; see [special days](#special-days). Weekday and day-of-month filters still apply after it and remove days it calls normal, such as a special Saturday session, so `check` warns when a schedule has both; let the rule choose the days. | None |
+| `.by_calendar(rule)` | A day rule that can turn a day off or move its times; see [special days](#special-days). Weekday and day-of-month filters still apply after it and remove days it calls normal, such as a special Saturday session, so `check` warns when a schedule has both; let the rule choose the days. Write the rule as a named function: its name is shown wherever the day is. | None |
 | `.input(\|occurrence\| …)` | The input of each run, computed from the `&Occurrence`. Required when the job takes an input: without it, the code does not compile. A fixed value is `\|_\| value`. | None |
 | `.in_zone("UTC")` | A zone for this schedule only. | The definition's zone |
 | `.in_environments(["production"])` | The schedule exists only in these environments. | Every environment |
-| `.expire_after(1.hours())` | An occurrence is only worth running within this long of its time; see [late and missed occurrences](#late-and-missed-occurrences). | `every`: one interval. `daily_at`: no limit. |
+| `.expire_after(1.hours())` | An occurrence is only worth running within this long of its time; see [late and missed occurrences](#late-and-missed-occurrences). At least one minute: firing comes at least a poll after the time. | `every`: one interval. `daily_at`: no limit. |
 | `.named("morning")` | The schedule's name. A job's second schedule needs one. | The job's name |
 | `.for_previous_date()` | For a [dated job](02-jobs.md#dated-jobs): each run is for the latest valid date before the occurrence's date, such as a morning run that redoes last evening's session. | The occurrence's date |
 
@@ -134,7 +134,8 @@ then the schedule's day rule, then the normal times**.
 - Saving or removing an override makes the scheduler work out the schedule's next time again
   at once.
 - Overrides are deleted 30 days after their date. Their audit rows remain.
-- Backfills ignore overrides; they follow the day rule.
+- Backfills ignore overrides. They follow the job's `.dates` rule; a schedule's day rule does not
+  apply.
 
 ## Late and missed occurrences
 

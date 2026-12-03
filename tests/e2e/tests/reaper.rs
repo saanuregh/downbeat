@@ -40,6 +40,7 @@ async fn a_queued_run_past_its_expiry_expires_even_after_a_start() {
 
     let done = finished(&database.pool, never_started, SOON).await;
     assert_eq!(done.status, "expired", "{}", done.reason);
+    assert!(done.reason.contains("(it was paused)"), "the reason says the pause held it: {}", done.reason);
     let done = finished(&database.pool, started_once, SOON).await;
     assert_eq!(done.status, "expired", "a retry past the deadline is not started: {}", done.reason);
     assert!(done.reason.contains("waiting to try again"), "the reason says what it was waiting for: {}", done.reason);

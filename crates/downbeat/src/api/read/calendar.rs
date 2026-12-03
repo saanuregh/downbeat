@@ -25,6 +25,7 @@ use crate::scheduler::plan::{self, PlanSource};
 use crate::store::ending::HistoryRow;
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct CalendarQuery {
     date: Option<NaiveDate>,
 }
@@ -159,9 +160,9 @@ fn became(run: Option<&HistoryRow>, joined: Option<&(Uuid, DateTime<Utc>)>) -> O
     run.into_iter().chain(join).max_by_key(|summary| summary.at)
 }
 
-/// The database's now, then a schedule, its next due time, and, while it cannot fire, its first
-/// failure and latest error; all but now are null when no schedule has state.
-type ScheduleStateRow = (DateTime<Utc>, Option<String>, Option<DateTime<Utc>>, Option<DateTime<Utc>>, Option<String>);
+/// The database's now, then a schedule and, while it cannot fire, its first failure and latest
+/// error; all but now are null when no schedule has state.
+type ScheduleStateRow = (DateTime<Utc>, Option<String>, Option<DateTime<Utc>>, Option<String>);
 
 pub(crate) async fn schedules(
     Extract(state): Extract<State>,
@@ -174,7 +175,7 @@ pub(crate) async fn schedules(
     // cannot fire while it has `schedule_failed` events after its watermark, which only a fire
     // that succeeds moves (decision 108); each lookup reads one entry of the `audit_lapses` index.
     let rows: Vec<ScheduleStateRow> = sqlx::query_as(
-        "SELECT now(), state.schedule, state.next_due_at, first_failure.at, latest_failure.detail->>'error'
+        "SELECT now(), state.schedule, first_failure.at, latest_failure.detail->>'error'
            FROM (SELECT 1) AS one
            LEFT JOIN (downbeat.schedule_state AS state
                       JOIN unnest($1::text[], $2::text[]) AS registered(schedule, job)
@@ -195,13 +196,13 @@ pub(crate) async fn schedules(
     .fetch_all(&state.pool)
     .await?;
     let now = rows.first().map_or_else(Utc::now, |row| row.0);
-    let mut stored: HashMap<String, (Option<DateTime<Utc>>, Option<ScheduleFailing>)> = rows
+    let mut failing: HashMap<String, ScheduleFailing> = rows
         .into_iter()
-        .filter_map(|(_, schedule, next_due_at, since, error)| {
-            let failing = since.zip(error).map(|(since, error)| with_defaults!(ScheduleFailing { since, error }));
-            Some((schedule?, (next_due_at, failing)))
+        .filter_map(|(_, schedule, since, error)| {
+            Some((schedule?, with_defaults!(ScheduleFailing { since: since?, error: error? })))
         })
         .collect();
+    let next = plan::next_occurrences(&state.pool, &state.registry, state.registry.schedules.values(), now).await?;
     let mut pauses = views::active_pauses_of_kind(&state.pool, "schedule", names).await?;
     let views = state
         .registry
@@ -212,10 +213,10 @@ pub(crate) async fn schedules(
                 name: schedule.name.clone(),
                 job: schedule.job.to_owned(),
                 times: crate::describe::schedule(schedule),
-                next_occurrence: stored.get(&schedule.name).and_then(|(next_due_at, _)| *next_due_at),
+                next_occurrence: next.get(&schedule.name).copied(),
                 paused: pauses.remove(&schedule.name),
                 input_now: input_now(&state, schedule, now),
-                failing: stored.remove(&schedule.name).and_then(|(_, failing)| failing),
+                failing: failing.remove(&schedule.name),
             })
         })
         .collect();

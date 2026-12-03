@@ -143,11 +143,24 @@ pub(crate) async fn serve(
         .await
         .map_err(|source| ProcessError::io(format!("listening on {listen}"), source))?;
     tracing::info!(%listen, "control API listening");
-    axum::serve(listener, router(state))
+    let reporting = tokio::spawn(crate::periodic::every(
+        auth::REPORT_REFUSALS_EVERY,
+        stop.clone(),
+        "reporting refused requests",
+        {
+            let state = Arc::clone(&state);
+            move || {
+                let state = Arc::clone(&state);
+                async move { auth::report_due(&state).await }
+            }
+        },
+    ));
+    let served = axum::serve(listener, router(state))
         .with_graceful_shutdown(async move { stop.cancelled().await })
         .await
-        .map_err(|source| ProcessError::io(format!("serving on {listen}"), source))?;
-    Ok(())
+        .map_err(|source| ProcessError::io(format!("serving on {listen}"), source));
+    reporting.abort();
+    served
 }
 
 pub(crate) fn router(state: State) -> Router {

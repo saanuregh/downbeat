@@ -135,7 +135,7 @@ Then open <http://127.0.0.1:7401>. See [the console](06-console.md).
 To call one job's function in the foreground, with no supervisor, history or limits:
 
 ```sh
-cargo run -- run-once nightly_report --input '"2026-11-19"'
+cargo run -- run-once nightly_report --date 2026-11-19
 ```
 
 ## Next

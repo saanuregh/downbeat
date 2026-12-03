@@ -51,7 +51,7 @@ impl Client {
         self.start(J::NAME, input)
     }
 
-    /// Every pipeline, without their recent chains.
+    /// Every pipeline, with up to 5 recent chains each.
     pub async fn pipelines(&self) -> Result<Vec<PipelineView>, Error> {
         self.get("/v1/pipelines").await
     }
@@ -156,7 +156,7 @@ impl Client {
         self.get(&page_path(&["v1", "backfills"], filters, page)).await
     }
 
-    /// Starts a backfill of a schedule over a range of dates; answers the backfill's id.
+    /// Starts a backfill of a dated job over a range of dates; answers the backfill's id.
     pub fn start_backfill(&self, request: &BackfillRequest) -> Action<i64> {
         self.action(Method::POST, "/v1/backfills".to_owned(), Some(request), |done| named(done.id, "the backfill's id"))
     }
@@ -171,8 +171,7 @@ impl Client {
         self.get(&page_path(&["v1", "audit"], Vec::new(), page)).await
     }
 
-    /// Each job's last `days` days (1 to 30, ending today), and yesterday's failures, as this actor
-    /// sees them.
+    /// Each job's last `days` days (1 to 30, ending today), and yesterday's failures.
     pub async fn report(&self, days: u32) -> Result<Report, Error> {
         self.get(&format!("/v1/report?days={days}")).await
     }

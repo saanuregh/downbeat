@@ -40,6 +40,17 @@ impl Failure {
     pub(crate) fn unprocessable(message: impl Into<String>) -> Failure {
         Failure::new(StatusCode::UNPROCESSABLE_ENTITY, ErrorCode::BadInput, message)
     }
+
+    /// A day rule or `.dates` rule of the product failed while the request was answered: the
+    /// product's code failed, not the caller's request. `error` names the rule.
+    pub(crate) fn rule_failed(error: impl std::fmt::Display) -> Failure {
+        tracing::error!(%error, "a rule of the product failed in the control API");
+        Failure::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            ErrorCode::RuleFailed,
+            format!("a rule of the product failed, not the request: {error}"),
+        )
+    }
 }
 
 impl Failure {

@@ -50,7 +50,8 @@ impl Registry {
     }
 
     /// The date a start of this job is for: `None` for an undated job, which ignores a date it is
-    /// given; otherwise the date asked for, or the default date.
+    /// given here (the control API and `run-once` refuse one first); otherwise the date asked for,
+    /// or the default date.
     pub(crate) async fn start_date(
         &self,
         job: &RegisteredJob,

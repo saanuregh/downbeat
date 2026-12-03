@@ -17,7 +17,8 @@ requests is in [the API chapter](../guide/07-api-and-client.md#signed-requests-f
 - **Scopes**: R = `read`, O = `operate`, A = `administer`. Scope is the only check: every token
   covers every job.
 - **Preview**: every endpoint marked with ✓ accepts `?preview=true`. It runs the same scope and
-  input checks, changes nothing, and answers 200 with `Preview`.
+  input checks, changes nothing, and answers 200 with `Preview`. Any other query parameter on
+  these endpoints is refused (400), so a misspelt `preview` never acts for real.
 
 ## Endpoints
 
@@ -29,9 +30,9 @@ requests is in [the API chapter](../guide/07-api-and-client.md#signed-requests-f
 | `GET /v1/jobs` | R | | `JobView[]` | |
 | `GET /v1/jobs/{name}` | R | | `JobView` with `recent_dates` | |
 | `POST /v1/jobs/{name}/runs` | O; A with `ignore_conditions` or `timeout_seconds` | `StartRequest`, optional `Idempotency-Key` header | `StartResponse` | ✓ |
-| `GET /v1/pipelines` | R | | `PipelineView[]` (without recent chains) | |
+| `GET /v1/pipelines` | R | | `PipelineView[]` (with up to 5 recent chains each) | |
 | `GET /v1/pipelines/{name}` | R | | `PipelineView` with up to 20 recent chains | |
-| `GET /v1/chains/{id}` | R (the chain's first job) | | `ChainView` | |
+| `GET /v1/chains/{id}` | R | | `ChainView` | |
 | `POST /v1/chains/{id}/cancel` | O | | `Done` | ✓ |
 | `GET /v1/runs` | R | query, see below | `Page<RunView>` | |
 | `GET /v1/runs/{id}` | R | | `RunView` with `detail` | |
@@ -49,7 +50,7 @@ requests is in [the API chapter](../guide/07-api-and-client.md#signed-requests-f
 | `PUT /v1/pauses/all` | A | `PauseRequest` | `Done`: holds every run of every job | ✓ |
 | `DELETE /v1/pauses/all` | A | | `Done` | ✓ |
 | `GET /v1/overrides?date=&limit=&cursor=` | R | | `Page<OverrideView>`, from 30 days ago on, by date and then schedule; `date` keeps one date | |
-| `POST /v1/overrides` | A | `OverrideRequest` | `Done` with every saved override's id in `ids`, in the order of `schedules`, and the last in `id` | ✓ |
+| `POST /v1/overrides` | A | `OverrideRequest` | `Done` with every saved override's id in `ids`, in the order of `schedules` | ✓ |
 | `DELETE /v1/overrides/{id}` | A | | `Done` | ✓ |
 | `GET /v1/backfills?job=&limit=&cursor=` | R | | `Page<BackfillView>`, newest first; `job` keeps one job | |
 | `POST /v1/backfills` | A | `BackfillRequest` | `Done` with the backfill's `id` | ✓ |
@@ -69,11 +70,14 @@ parameter a list does not take.
   [the same-work rules](../spec.md#5-the-same-work-rules)). 200 with `repeated: true` when the
   `Idempotency-Key` was used before by the same caller and actor for this job. `status` in the
   answer is always `queued`. `for_date` names the date a dated job's run is for (default: the
-  job's default date); an undated job ignores it.
+  job's default date); an undated job refuses it (400). A preview says when the date asked for is
+  not one of the job's dates.
 - **Pause.** `PUT` pauses and `DELETE` resumes. `note` must not be empty; give a future `until`,
   or `until_resumed: true`. Pausing again replaces the earlier pause. Resuming something not
   paused, or whose pause has already ended, is 409. An unknown `kind` is refused (400), and
-  `/v1/pauses/all/{name}` is 404: the pause of everything is at `/v1/pauses/all`.
+  `/v1/pauses/all/{name}` is 404: the pause of everything is at `/v1/pauses/all`. A schedule
+  pause's preview counts the occurrences it would stop up to 10,000, and says "more than 10,000"
+  past that.
 - **Cancel a run.** 409 when the run has finished. A running run is asked to stop at its next
   heartbeat; the answer says so.
 - **Retry** needs a finished run (409 otherwise, and 409 in a cancelled chain). To start a new
@@ -122,7 +126,7 @@ parameter a list does not take.
 Each job's last `days` calendar days in the definition's zone, the last being today so far, and
 yesterday's failed runs. Unknown query parameters are refused (400), as is `days` outside 1 to 30.
 
-- Jobs listed: every registered job the token covers, and any other covered job that ran in the
+- Jobs listed: every registered job, and any other job that ran in the
   window (a removed job's failures still show). Jobs that failed yesterday come first, most
   failures first, then the rest by name.
 - Counted by the day a run finished. Dry runs are not counted.
@@ -187,7 +191,7 @@ example `DELETE /v1/jobs`:
 
 | Status | `error` | When |
 | --- | --- | --- |
-| 400 | `bad_request` | A rule about the request is broken: a pause with no note or no end, an override with no note or no schedule, a bad cursor or filter (`for_date` without `job`), a backfill of an undated or latest-date-only job, of a schedule that is not the job's, or of a job that takes an input with neither `input` nor `schedule`, a backfill range that ends before it begins. |
+| 400 | `bad_request` | A rule about the request is broken: a pause with no note or no end, an override with no note or no schedule, a bad cursor or filter (`for_date` without `job`), a `for_date` in a start of an undated job, a backfill of an undated or latest-date-only job, of a schedule that is not the job's, or of a job that takes an input with neither `input` nor `schedule`, a backfill range that ends before it begins. |
 | 401 | `unauthorized` | No token, or one that is malformed, unsigned by a trusted caller's key, for another audience, expired, made for another request, or already used. |
 | 403 | `forbidden` | A valid token that does not cover the request: the scope, or a caller acting for someone it may not. |
 | 404 | `not_found` | No such job, pipeline, chain, run, schedule, queue, override, backfill or endpoint. |
@@ -196,6 +200,7 @@ example `DELETE /v1/jobs`:
 | 413 | `too_large` | The body is over 256 KiB. |
 | 422 | `bad_input` | The input or output does not fit the job's type, or a dry run of a job that does not support it. |
 | 429 | `rate_limited` | Over 20 requests a second on average (bursts of 100) for this caller and actor. |
+| 500 | `rule_failed` | A day rule or `.dates` rule of the product failed while the request was answered (a value it reads did not load, or it panicked): a start or run now, an override's or a schedule pause's preview. The product's code failed, not the request; the message names the rule. |
 | 500 | `internal` | The scheduler failed to answer the request for another reason; its log has the error. |
 | 503 | `database` | The scheduler's database could not answer just now: unreachable, a deadlock or serialisation failure, a statement or lock timeout, or a read-only server. Try again. |
 

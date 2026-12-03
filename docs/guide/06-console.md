@@ -195,7 +195,7 @@ job.
 - The Access screen shows each signed-in person their own scope on every scheduler.
 
 The [specification](../spec.md#15-the-consoles-access-model) has the exact rules, and the
-[console contract](../console-contract.md) the console's own HTTP API.
+[console contract](../reference/console-contract.md) the console's own HTTP API.
 
 ## The screens
 

@@ -148,6 +148,8 @@ async fn a_backfill_fails_at_a_failed_date_unless_it_continues_on_failure() {
         .unwrap();
     assert!(reason.as_deref().is_some_and(|reason| reason.contains("Stopped at 2030-01-31")), "{reason:?}");
     assert_eq!(runs, 1, "no date after the failed one runs");
+    let failed = &client.backfills(None, &PageRequest::new()).await.unwrap().items[0];
+    assert_eq!(failed.reached, date("2030-01-31"), "the date it stopped at");
 
     client.start_backfill(&backfill(true)).send().await.unwrap();
     eventually(pool, "SELECT EXISTS (SELECT 1 FROM downbeat.backfill WHERE state = 'done')", Duration::from_secs(30))
@@ -157,6 +159,8 @@ async fn a_backfill_fails_at_a_failed_date_unless_it_continues_on_failure() {
         .await
         .unwrap();
     assert_eq!(days, 3, "one failed run before, then both dates");
+    let done = &client.backfills(None, &PageRequest::new()).await.unwrap().items[0];
+    assert_eq!(done.reached, date("2030-03-31"), "the last date it ran");
 }
 
 #[tokio::test]

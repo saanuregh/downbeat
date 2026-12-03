@@ -82,3 +82,53 @@ async fn mark_as_succeeded_needs_a_failed_run_and_an_output_of_the_jobs_type() {
         .unwrap();
     assert_eq!(still_failed, "failed");
 }
+
+// A list refuses a parameter it does not take, so a misspelt or retired one is never ignored.
+#[tokio::test]
+async fn the_audit_and_the_calendar_refuse_a_parameter_they_do_not_take() {
+    let database = Database::fresh().await;
+    let (_app, _client, listen) = with_api_at(&database).await;
+    let local = Signer::local(&format!("http://{listen}"));
+    for path in ["/v1/audit?before=5", "/v1/calendar?data=2030-01-07"] {
+        let answer = local.send("GET", path, b"").await;
+        assert_eq!(answer.status(), 400, "GET {path}");
+    }
+    assert_eq!(local.send("GET", "/v1/calendar?date=2030-01-07", b"").await.status(), 200);
+}
+
+// A start names a date only for a dated job; an undated job's start refuses one rather than
+// silently dropping it, through the job and through its schedule.
+#[tokio::test]
+async fn a_date_for_an_undated_job_is_refused() {
+    let database = Database::fresh().await;
+    let (_app, _client, listen) = with_api_at(&database).await;
+    let local = Signer::local(&format!("http://{listen}"));
+    let dated = json!({ "input": { "text": "x" }, "for_date": "2030-01-07" });
+    for path in ["/v1/jobs/echo/runs", "/v1/jobs/echo/runs?preview=true"] {
+        let answer = local.send("POST", path, &serde_json::to_vec(&dated).unwrap()).await;
+        assert_eq!(answer.status(), 400, "POST {path}");
+        let error: Value = answer.json().await.unwrap();
+        assert_eq!(error["error"], "bad_request");
+        assert!(error["message"].as_str().unwrap().contains("for_date"), "{error}");
+    }
+    let schedule = json!({ "for_date": "2030-01-07" });
+    assert_eq!(status_of(&local, "/v1/schedules/report/runs", &schedule).await, 400, "a schedule of an undated job");
+    let runs: i64 = sqlx::query_scalar("SELECT count(*) FROM downbeat.run").fetch_one(&database.pool).await.unwrap();
+    assert_eq!(runs, 0, "nothing was started");
+}
+
+#[tokio::test]
+async fn a_misspelt_preview_parameter_is_refused_instead_of_acting() {
+    let database = Database::fresh().await;
+    let (_app, _client, listen) = with_api_at(&database).await;
+    let admin = Signer::local(&format!("http://{listen}"));
+    let pause = serde_json::to_vec(&json!({ "note": "maintenance", "until_resumed": true })).unwrap();
+    let misspelt = admin.send("PUT", "/v1/pauses/job/echo?preveiw=true", &pause).await;
+    assert_eq!(misspelt.status(), 400, "a misspelt preview must not pause for real");
+    let paused: bool =
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM downbeat.pause WHERE kind = 'job' AND name = 'echo')")
+            .fetch_one(&database.pool)
+            .await
+            .unwrap();
+    assert!(!paused, "nothing was paused");
+}

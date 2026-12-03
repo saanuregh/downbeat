@@ -207,3 +207,103 @@ fn an_unknown_zone_is_reported_for_a_schedule_and_for_the_definition() {
     definition.pipeline("p", only_plain);
     assert_reported(&downbeat::check_problems(definition), "definition: 'Mars/Olympus_Mons' is not a time zone");
 }
+
+fn no_weekdays(pipeline: &mut Pipeline) {
+    pipeline.job(plain).schedule(daily_at(["07:00"]).on_weekdays([]));
+}
+
+fn no_days_of_month(pipeline: &mut Pipeline) {
+    pipeline.job(plain).schedule(daily_at(["07:00"]).on_days_of_month([]));
+}
+
+#[test]
+fn an_empty_weekday_or_day_of_month_list_is_reported() {
+    let problems = problems_of(&[("p", no_weekdays)]);
+    assert_reported(&problems, "plain: its weekday list is empty, so it never fires");
+    let problems = problems_of(&[("p", no_days_of_month)]);
+    assert_reported(&problems, "plain: its list of days of the month is empty, so it never fires");
+}
+
+fn expires_in_seconds(pipeline: &mut Pipeline) {
+    pipeline.job(plain).schedule(every(10.minutes()).expire_after(30.seconds()));
+}
+
+fn expires_in_a_minute(pipeline: &mut Pipeline) {
+    pipeline.job(plain).schedule(every(10.minutes()).expire_after(1.minutes()));
+}
+
+#[test]
+fn an_expiry_under_one_minute_is_reported() {
+    let problems = problems_of(&[("p", expires_in_seconds)]);
+    assert_reported(&problems, "plain: expire_after is under one minute");
+
+    let problems = problems_of(&[("p", expires_in_a_minute)]);
+    assert!(!problems.iter().any(|problem| problem.contains("expire_after")), "one minute is allowed: {problems:#?}");
+}
+
+#[derive(Debug)]
+struct Holidays;
+
+fn named_rule(_date: NaiveDate, _holidays: &Holidays) -> Day {
+    Day::Normal
+}
+
+#[job]
+async fn dated_plain(_run: Run, date: ForDate) -> JobResult<NaiveDate> {
+    Ok(*date)
+}
+
+fn closure_day_rule(pipeline: &mut Pipeline) {
+    pipeline.job(plain).schedule(daily_at(["07:00"]).by_calendar(|_: NaiveDate, _: &Holidays| Day::Normal));
+}
+
+fn closure_dates_rule(pipeline: &mut Pipeline) {
+    pipeline.job(dated_plain).dates(|_: NaiveDate, _: &Holidays| Day::Normal);
+}
+
+fn named_rules(pipeline: &mut Pipeline) {
+    pipeline.job(dated_plain).dates(named_rule).schedule(daily_at(["07:00"]).by_calendar(named_rule));
+}
+
+#[test]
+fn a_day_rule_written_as_a_closure_is_reported() {
+    let problems = problems_of(&[("p", closure_day_rule)]);
+    assert_reported(&problems, "plain: its day rule is a closure; write it as a named function");
+    let problems = problems_of(&[("p", closure_dates_rule)]);
+    assert_reported(&problems, "dated_plain: its dates rule is a closure; write it as a named function");
+
+    let problems = problems_of(&[("p", named_rules)]);
+    assert!(!problems.iter().any(|problem| problem.contains("closure")), "named rules are fine: {problems:#?}");
+}
+
+#[job(retry_on = [Error, Timeout])]
+async fn retries_without_attempts(_run: Run) -> JobResult<()> {
+    Ok(())
+}
+
+#[job(backoff = 1.minutes())]
+async fn backs_off_without_attempts(_run: Run) -> JobResult<()> {
+    Ok(())
+}
+
+#[job(attempts = 2, retry_on = [Error, Timeout], backoff = 1.minutes())]
+async fn retries_with_attempts(_run: Run) -> JobResult<()> {
+    Ok(())
+}
+
+fn retry_policies(pipeline: &mut Pipeline) {
+    pipeline.job(retries_without_attempts);
+    pipeline.job(backs_off_without_attempts);
+    pipeline.job(retries_with_attempts);
+}
+
+#[test]
+fn a_retry_policy_with_one_attempt_is_reported() {
+    let problems = problems_of(&[("p", retry_policies)]);
+    assert_reported(&problems, "retries_without_attempts: retry_on has no effect with one attempt; set attempts");
+    assert_reported(&problems, "backs_off_without_attempts: backoff has no effect with one attempt; set attempts");
+    assert!(
+        !problems.iter().any(|problem| problem.starts_with("retries_with_attempts")),
+        "with attempts, retry_on and backoff are fine: {problems:#?}"
+    );
+}

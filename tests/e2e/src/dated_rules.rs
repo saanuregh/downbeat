@@ -1,11 +1,15 @@
 //! Jobs for tests of dated jobs: the date a run is for, how children and `run.start` inherit it,
 //! which dates a job has, and the rules that read it. The schedules here run only in `firing`,
-//! which tests use one engine step at a time, and `rules`, where they never fire.
+//! which tests use one engine step at a time, `rules`, where they never fire, and `check_only`,
+//! which no test starts.
 
 use downbeat::prelude::*;
 
 use crate::Text;
 use crate::scheduling_rules::DayRules;
+
+/// The environment of schedules that only `check` sees: no test starts it, so they never fire.
+pub const CHECK_ONLY: &str = "check_only";
 
 /// A date is valid on odd days of the month only.
 pub fn odd_days(date: NaiveDate, _rules: &DayRules) -> Day {
@@ -146,14 +150,8 @@ pub(crate) fn dated_rules_jobs(pipeline: &mut Pipeline) {
     pipeline.job(dated_command);
     pipeline
         .job(dated_by_its_schedule_only)
-        .schedule(
-            daily_at(["03:00"])
-                .on_weekdays([])
-                .by_calendar(always_normal)
-                .in_environments(["rules"])
-                .named("ruled_dates"),
-        )
-        .schedule(daily_at(["04:00"]).on_weekdays([]).in_environments(["rules"]).named("weekday_dates"));
+        .schedule(daily_at(["03:00"]).by_calendar(always_normal).in_environments([CHECK_ONLY]).named("ruled_dates"))
+        .schedule(daily_at(["04:00"]).on_weekdays([Weekday::Sat]).in_environments([CHECK_ONLY]).named("weekday_dates"));
     pipeline
         .job(yesterday_at_most)
         .dates(before_today)

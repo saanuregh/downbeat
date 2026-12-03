@@ -156,6 +156,9 @@ pub(crate) async fn run_once(
     };
     let input = (found.spec.input_ops.normalize)(input, true)
         .map_err(|error| crate::Error::Input(format!("the input does not fit {job}: {error}")))?;
+    if date.is_some() && !found.spec.dated {
+        return Err(ProcessError::Refused(format!("{job} is not dated, so it takes no --date; leave it out")));
+    }
     let date = registry
         .start_date(found, date, chrono::Utc::now())
         .await

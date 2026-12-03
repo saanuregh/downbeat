@@ -38,8 +38,8 @@ pub struct StartRequest {
     /// A timeout for this run only, in seconds; 0 for none. Needs `administer`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_seconds: Option<u64>,
-    /// For a dated job, the date the run is for; default the job's latest valid date. An undated
-    /// job ignores it.
+    /// For a dated job, the date the run is for; default the job's latest valid date. The control
+    /// API refuses it for an undated job (400).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub for_date: Option<NaiveDate>,
 }
@@ -188,8 +188,8 @@ impl PauseKind {
 #[non_exhaustive]
 pub struct BackfillRequest {
     pub job: String,
-    /// One of the job's schedules: each date's input comes from it, when `input` is not given,
-    /// and each run's expiry.
+    /// One of the job's schedules: each date's input comes from it, when `input` is not given.
+    /// Backfill runs have no expiry.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub schedule: Option<String>,
     pub from: NaiveDate,
@@ -212,7 +212,7 @@ impl BackfillRequest {
     }
 
     /// Which of the job's schedules supplies the input, when [`BackfillRequest::input`] is not
-    /// given, and each run's expiry.
+    /// given. Backfill runs have no expiry.
     #[must_use]
     pub fn schedule(mut self, schedule: impl Into<String>) -> Self {
         self.schedule = Some(schedule.into());

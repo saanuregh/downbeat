@@ -8,13 +8,14 @@ function: what it does, what it needs, and how it runs. What starts it is writte
 
 ```rust
 #[job(…policies…)]
-async fn name(run: Run, input: Input, dependency: &Dependency, …) -> JobResult<Output>
+async fn name(run: Run, date: ForDate /* if dated */, input: Input, dependency: &Dependency, …) -> JobResult<Output>
 ```
 
 | Part | Rule |
 | --- | --- |
 | Name | The function's name is the job's name, stored with every run. Renaming the function renames the job. `#[job(name = "…")]` pins the name. |
 | `run: Run` | Always first. See [the `Run` value](#the-run-value). |
+| `date: ForDate` | Only for a dated job, right after `run`. See [dated jobs](#dated-jobs). |
 | Input | At most one argument, taken by value. Leave it out for a job with no input. A job with several parents takes one tuple. |
 | Dependencies | Any further arguments, taken by shared reference (`&T`). The product provides them; see [dependencies](#dependencies). |
 | Output | `JobResult<T>`, where `T` is a `JobData` type or `()`. `JobResult<T>` is `Result<T, JobError>`. |
@@ -43,7 +44,11 @@ pub struct Prices {
 - Derive `Serialize` and `Deserialize` next to `JobData`. A derive macro cannot add other derives
   ([decision 3](../decisions.md#3-jobdata-types-also-derive-serialize-and-deserialize)).
 - `#[job_data(not_compared)]` leaves a field out of the comparison: a timestamp, a duration, a
-  host name. It follows the field's `#[serde(rename = "…")]`, but not a container's `rename_all`.
+  host name.
+- The derive names each field as serde does: the field's `#[serde(rename = "…")]`, else the
+  struct's `rename_all`. A field serde never reads (`skip`, `skip_deserializing`) is left out of
+  the shape the console's form is built from. `#[serde(flatten)]` does not compile: write the
+  fields in the struct.
 - Already `JobData`: `()`, `bool`, `i8` to `i64`, `u8` to `u64`, `usize`, `f64`, `String`,
   `NaiveDate`, `NaiveTime`, `DateTime<Utc>`, `Uuid`, `serde_json::Value`, `Option<T>`, `Vec<T>`,
   and tuples of two to four `JobData` values.

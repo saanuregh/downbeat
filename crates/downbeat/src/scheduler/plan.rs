@@ -1,5 +1,7 @@
 //! What a schedule does on a date: its dated override, else its day rule, else its normal times.
 
+use std::collections::HashMap;
+
 use chrono::{DateTime, NaiveDate, TimeDelta, Utc};
 
 use crate::registry::Registry;
@@ -94,6 +96,26 @@ pub(crate) async fn occurrences_between(
     Ok(found)
 }
 
+/// How many occurrences fall after `after` and at or before `until`, counted a day at a time
+/// without keeping them, and stopping once the count is past `cap`.
+pub(crate) async fn count_between(
+    registry: &Registry,
+    schedule: &CompiledSchedule,
+    overrides: &[OverrideRow],
+    (after, until): (DateTime<Utc>, DateTime<Utc>),
+    cap: usize,
+) -> Result<usize, String> {
+    let mut count = 0;
+    for date in dates_covering(schedule.zone, after, until) {
+        let (plan, _) = plan_for(registry, schedule, overrides, date).await?;
+        count += schedule.occurrences_on(date, &plan).iter().filter(|o| o.at > after && o.at <= until).count();
+        if count > cap {
+            break;
+        }
+    }
+    Ok(count)
+}
+
 /// The first occurrence after `after`, looking ahead at most a year and a few days.
 pub(crate) async fn next_after(
     registry: &Registry,
@@ -109,6 +131,36 @@ pub(crate) async fn next_after(
         }
     }
     Ok(None)
+}
+
+/// The next occurrence of each of these schedules after `after`, for the lists: one statement reads
+/// the overrides of all of them in the year ahead. A schedule with no occurrence in that year, or
+/// whose day rule fails, has none.
+pub(crate) async fn next_occurrences<'a>(
+    executor: impl sqlx::PgExecutor<'_>,
+    registry: &Registry,
+    schedules: impl IntoIterator<Item = &'a CompiledSchedule>,
+    after: DateTime<Utc>,
+) -> sqlx::Result<HashMap<String, DateTime<Utc>>> {
+    let schedules: Vec<&CompiledSchedule> = schedules.into_iter().collect();
+    let names: Vec<&str> = schedules.iter().map(|schedule| schedule.name.as_str()).collect();
+    // A day either side of the look-ahead covers every zone's local dates.
+    let overrides: Vec<OverrideRow> = sqlx::query_as(
+        "SELECT * FROM downbeat.schedule_override
+          WHERE schedule = ANY($1) AND on_date BETWEEN $2::date - 2 AND $2::date + 372",
+    )
+    .bind(&names)
+    .bind(after.date_naive())
+    .fetch_all(executor)
+    .await?;
+    let mut found = HashMap::new();
+    for schedule in schedules {
+        // `plan_for` keeps only the rows of the schedule it plans.
+        if let Ok(Some(next)) = next_after(registry, schedule, &overrides, after).await {
+            found.insert(schedule.name.clone(), next);
+        }
+    }
+    Ok(found)
 }
 
 /// A digest of a schedule's times, so a changed schedule starts again from now.

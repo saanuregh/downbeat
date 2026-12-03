@@ -309,3 +309,43 @@ async fn a_child_inherits_a_dry_run_but_not_ignore_conditions_or_without_childre
     .unwrap();
     assert_eq!(children, 0);
 }
+
+// A run's children are the runs its ending started, all in its own chain; the single-run view
+// lists them whether they are still waiting or finished, and only them.
+#[tokio::test]
+async fn the_single_run_view_lists_the_children_in_the_runs_chain() {
+    let database = Database::fresh().await;
+    let (_app, client) = with_api(&database).await;
+    let parent = client.start("echo", &Text { text: "with children".into() }).send().await.unwrap().run_id();
+    let parent_chain = finished(&database.pool, parent, SOON).await.chain_id;
+    let shouted = finished_job(&database.pool, "shout", SOON).await;
+    // A run in another chain that names the parent is not one of its children: children are only
+    // ever created in their parent's chain.
+    sqlx::query(
+        "WITH c AS (INSERT INTO downbeat.chain (chain_id, pipeline, first_job) VALUES (gen_random_uuid(), 'basics', 'shout')
+                    RETURNING chain_id)
+         INSERT INTO downbeat.run (run_id, job_name, queue, priority, due_at, started_by, chain_id, parents, run_at)
+         SELECT gen_random_uuid(), 'shout', 'default', 0, now(), 'program', chain_id, ARRAY[$1::uuid], '2999-01-01'
+           FROM c",
+    )
+    .bind(parent)
+    .execute(&database.pool)
+    .await
+    .unwrap();
+    let expected: Vec<uuid::Uuid> = sqlx::query_scalar(
+        "SELECT run_id FROM (SELECT run_id, parents, chain_id FROM downbeat.run
+                             UNION ALL SELECT run_id, parents, chain_id FROM downbeat.run_history) r
+          WHERE $1 = ANY(parents) AND chain_id = $2 ORDER BY run_id",
+    )
+    .bind(parent)
+    .bind(parent_chain)
+    .fetch_all(&database.pool)
+    .await
+    .unwrap();
+    assert!(expected.contains(&shouted.run_id), "{expected:?}");
+
+    let detail = client.run(parent).await.unwrap().detail.expect("the single-run view has its detail");
+    let mut children = detail.children;
+    children.sort();
+    assert_eq!(children, expected);
+}

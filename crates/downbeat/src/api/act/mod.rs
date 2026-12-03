@@ -26,6 +26,7 @@ use crate::store::ending::HistoryRow;
 use crate::store::runs::{self, RunRow};
 
 #[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct PreviewQuery {
     #[serde(default)]
     preview: bool,

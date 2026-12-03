@@ -38,7 +38,3 @@ impl Exchange {
 /// The exchange's holidays: a calendar the app loads once.
 #[derive(Debug)]
 pub struct Holidays(pub Vec<NaiveDate>);
-
-pub(crate) fn now_rfc3339() -> String {
-    chrono::Utc::now().to_rfc3339()
-}

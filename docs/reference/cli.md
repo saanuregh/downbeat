@@ -15,7 +15,8 @@ flag wins.
                    [--connections <n>] --database-url <url> [--environment <name>]
 <binary> worker [--queues <q>] [--connections <n>] --database-url <url> [--environment <name>]
 <binary> check [--snapshot <file>] [--verify-snapshot <file>]
-<binary> run-once <job> [--input <json>] [--environment <name>]
+<binary> run-once <job> [--input <json>] [--date <YYYY-MM-DD>] [--dry-run] [--environment <name>]
+<binary> migrate --database-url <url>
 <binary> health --database-url <url> [--environment <name>]
 ```
 
@@ -74,7 +75,7 @@ command, it starts the program and prints the `Outcome` the same way.
 | `<job>` (positional) | | The job's name. |
 | `--input <json>` | | The input as JSON, checked strictly against the job's type. Default `null`, which fits a job with no input. |
 | `--environment <name>` | `DOWNBEAT_ENVIRONMENT` | Which of the definition's environments this is. Optional. |
-| `--date <YYYY-MM-DD>` | | For a [dated job](../guide/02-jobs.md#dated-jobs), the date the run is for. Default: the job's latest valid date up to today. Ignored for an undated job. |
+| `--date <YYYY-MM-DD>` | | For a [dated job](../guide/02-jobs.md#dated-jobs), the date the run is for. Default: the job's latest valid date up to today. Refused for an undated job. |
 | `--dry-run` | | A dry run: `run.is_dry_run()` is true and a command's program gets `JOB_DRY_RUN=1`. Refused for a job not marked `supports_dry_run`. |
 
 `run-once` starts a command's program as a worker does: a cleared environment with its

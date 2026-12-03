@@ -52,7 +52,7 @@ async fn bhav_candles(_run: Run, archive: Archive) -> JobResult<Candles> {
     Ok(Candles { day: archive.day, rows: archive.count as u64 * 100 })
 }
 
-#[job(one_per = broker_id, retry_on = [Error, Timeout], serves = shared::eod_report)]
+#[job(one_per = broker_id, attempts = 3, retry_on = [Error, Timeout], serves = shared::eod_report)]
 async fn eod_report(_run: Run, input: OhlcInput) -> JobResult<()> {
     let _ = input;
     Ok(())
@@ -408,6 +408,45 @@ fn the_schema_lists_the_values_and_descriptions() {
 fn the_shape_leaves_out_empty_values_and_descriptions() {
     let published = serde_json::to_value(Fetch::shape()).unwrap();
     assert_eq!(published["fields"][2], json!({ "name": "day", "type_name": "NaiveDate", "compared": true }));
+}
+
+/// Named as serde names them: camelCase for the struct, with one field's own name, and fields
+/// serde skips one way or both.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JobData)]
+#[serde(rename_all = "camelCase")]
+struct OrderRequest {
+    account_id: u32,
+    #[job_data(not_compared)]
+    request_id: String,
+    #[serde(rename = "Kind")]
+    order_kind: String,
+    #[serde(skip)]
+    cache: Option<u32>,
+    #[serde(skip_deserializing)]
+    computed: u32,
+    #[serde(skip_serializing)]
+    written_never: u32,
+}
+
+#[test]
+fn the_shape_names_fields_as_serde_reads_them_and_leaves_out_what_it_never_reads() {
+    let names: Vec<String> = OrderRequest::shape().fields.into_iter().map(|field| field.name).collect();
+    assert_eq!(names, ["accountId", "requestId", "Kind", "writtenNever"]);
+}
+
+#[test]
+fn a_not_compared_field_of_a_renamed_struct_does_not_change_identity() {
+    let a = OrderRequest {
+        account_id: 7,
+        request_id: "first".into(),
+        order_kind: "buy".into(),
+        cache: None,
+        computed: 0,
+        written_never: 0,
+    };
+    let b = OrderRequest { request_id: "second".into(), ..a.clone() };
+    assert_eq!(a.identity(), b.identity());
+    assert_ne!(a.identity(), OrderRequest { account_id: 8, ..a.clone() }.identity());
 }
 
 #[tokio::test]

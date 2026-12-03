@@ -103,10 +103,10 @@ path resumes it; `GET /v1/pauses` lists the active ones.
 
 | Pause | Holds | Needs |
 | --- | --- | --- |
-| A schedule (`/v1/pauses/schedule/{name}`) | The schedule creates no runs. Its position still moves forward, so resuming releases no backlog. The job can still be started by hand. | `administer` on the schedule's job |
-| A job (`/v1/pauses/job/{name}`) | No worker claims any run of the job, however it was started. New runs are still created and wait, and same-work requests join them. | `administer` on the job |
-| A queue (`/v1/pauses/queue/{name}`) | No worker claims any run on the queue. | `administer`, with a token covering every job |
-| Everything (`/v1/pauses/all`, "Pause everything" on the Queues screen) | No worker claims any run of any job, for an outage or maintenance. Schedules still create runs, which wait. | `administer`, with a token covering every job |
+| A schedule (`/v1/pauses/schedule/{name}`) | The schedule creates no runs. Its position still moves forward, so resuming releases no backlog. The job can still be started by hand. | `administer` |
+| A job (`/v1/pauses/job/{name}`) | No worker claims any run of the job, however it was started. New runs are still created and wait, and same-work requests join them. | `administer` |
+| A queue (`/v1/pauses/queue/{name}`) | No worker claims any run on the queue. | `administer` |
+| Everything (`/v1/pauses/all`, "Pause everything" on the Queues screen) | No worker claims any run of any job, for an outage or maintenance. Schedules still create runs, which wait. | `administer` |
 
 - A pause needs a note, and either an end time (`until`) or an explicit `until_resumed: true`.
   An end in the past is refused.
@@ -147,7 +147,8 @@ one, or one that only follows another, such as an upsert after an archive.
   it is created and has no expiry, even when the backfill names a schedule: a person asked for
   it. `give_up_after` still applies.
 - Its progress is stored, so it survives restarts. `GET /v1/backfills` shows the date it has
-  reached. Cancelling it cancels the date that is running.
+  reached: the one running, or once it has ended, the last it ran. Cancelling it cancels the date
+  that is running.
 
 ## Retry, start again, or mark as succeeded
 

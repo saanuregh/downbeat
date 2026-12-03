@@ -308,12 +308,15 @@ environment, prints every pipeline, and fails, naming the job and the fix, on:
 - `.if_changed()` on a job with no input, `.dates(…)` or `.for_previous_date()` on a job that is
   not dated, `done_on_same_date()` unless both jobs are dated, `done_for` on a needed job with no
   input, a job that needs itself;
-- a missing or unknown zone, an environment the definition does not list, an empty environment
-  list, a time that does not parse, an interval under one second or over one day, a day of the
-  month outside 1 to 31, a second schedule with no name, `daily_at` with no times, `.between` on
-  `daily_at`;
-- settings whose shutdown steps do not fit in `stop_within`, or a lease (for all queues or one)
-  shorter than two heartbeats.
+- `retry_on` or `backoff` on a job with one attempt, where they do nothing;
+- a missing or unknown zone, an environment the definition does not list, an empty environment,
+  weekday or day-of-month list, a time that does not parse, an interval under one second or over
+  one day, a day of the month outside 1 to 31, an `expire_after` under one minute, a second
+  schedule with no name, `daily_at` with no times, `.between` on `daily_at`;
+- a day rule or `.dates` rule written as a closure: write it as a named function, so `check`,
+  the calendar and the console can name it;
+- settings whose shutdown steps do not fit in `stop_within`, a lease (for all queues or one)
+  shorter than two heartbeats, or a zero `poll` or `heartbeat`.
 
 It warns, without failing, about:
 

@@ -5,6 +5,7 @@ use std::time::Duration;
 use downbeat::prelude::*;
 use serde::{Deserialize, Serialize};
 
+use crate::scheduling_rules::never_on;
 use crate::{Number, Text, shell};
 
 /// Writes `written_only` but never reads it back, so a value it writes itself has a field its
@@ -329,17 +330,17 @@ pub async fn expected_but_never_fires(_run: Run) -> JobResult<()> {
 }
 
 pub(crate) fn runtime_rules_jobs(pipeline: &mut Pipeline) {
-    pipeline.job(expected_but_never_fires).schedule(daily_at(["03:00"]).on_weekdays([]));
+    pipeline.job(expected_but_never_fires).schedule(daily_at(["03:00"]).by_calendar(never_on));
     // Never fires; run now builds its input, which has a field the decoder does not read back.
     pipeline.job(takes_lopsided).schedule(
         daily_at(["03:00"])
-            .on_weekdays([])
+            .by_calendar(never_on)
             .in_environments(["rules"])
             .input(|_| Wrapped { inner: Lopsided { kept: "a".into(), written_only: "b".into() } }),
     );
     // Never fires; its input shows in the console's start form.
     pipeline.job(reads_a_market).schedule(
-        daily_at(["03:00"]).on_weekdays([]).in_environments(["rules"]).named("reads_bse").input(|_| MarketDay {
+        daily_at(["03:00"]).by_calendar(never_on).in_environments(["rules"]).named("reads_bse").input(|_| MarketDay {
             market: Market::Bse,
             compare_with: None,
             holidays_of: vec![Market::Nse],

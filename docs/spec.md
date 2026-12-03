@@ -89,9 +89,10 @@ Modules: `worker/mod.rs`, `worker/prepare.rs`, `preparing.rs`, `worker/call.rs`,
 
 1. **Claim.** One statement must mark the most urgent claimable run `running`, raise its fence,
    set its lease owner and `lease_expires_at = now() + lease`, and clear `function_started_at`.
-   A run is claimable when it is `queued`, on the worker's queue, its `run_at` has passed, no
-   cancel was requested, its job is in the worker's build, no active pause covers everything, its job or
-   queue, and no other run with `starts > 0` holds its turn key (a null turn key never blocks).
+   A run is claimable when it is `queued`, on the worker's queue, its `run_at` has passed, its
+   job is in the worker's build, no active pause covers everything, its job or queue, and no other
+   run with `starts > 0` holds its turn key (a null turn key never blocks). A queued run never has
+   a cancel requested: the database refuses that state (rule 7.5).
    The most urgent is the highest `priority`, then the earliest `run_at`. Concurrent claims must
    skip locked rows.
 2. **Prepare.** While `starts = 0`, the worker must prepare the run before calling it: it builds
@@ -629,7 +630,8 @@ Modules: `api/mod.rs`, `api/auth.rs`, `api/act/`, `api/read/`, `downbeat-api/src
     token already recorded must be answered 401.
 12. Every request the authentication layer refuses (rules 3–11) must be logged. A
     `RequestRefused` event, carrying the count since the last one, is recorded at most once a
-    minute per caller and status. A token that does not verify names no trusted caller, so its
+    minute per caller and status; refusals counted after one must be reported once the minute is
+    up, even when no refusal follows them. A token that does not verify names no trusted caller, so its
     refusals are reported with no caller. Refusals by an endpoint (403 for scope, 404, 409, 422) are
     answers, not attacks, and are not counted; nor is a 5xx because the database cannot be reached
     or failed.
@@ -648,7 +650,9 @@ Modules: `api/mod.rs`, `api/auth.rs`, `api/act/`, `api/read/`, `downbeat-api/src
 
 15. A start's input must be decoded strictly into the job's input type; failure is 422. A dry run
     of a job without `supports_dry_run` is 422. An unknown job is 404. A request body with a
-    field its request type does not have must be refused with 422, naming the field. The Rust
+    field its request type does not have must be refused with 422, naming the field. A
+    `for_date` for an undated job must be refused with 400, naming the field; only `run.start`
+    and `InAppClient` ignore it. The Rust
     client must leave out every optional request field that is not set. Running a schedule now
     must take its input from the schedule's input for an occurrence at the database's now in the
     schedule's zone, decoded as firing decodes it; refuse an `input` in the request (422); answer
@@ -676,7 +680,9 @@ Modules: `api/mod.rs`, `api/auth.rs`, `api/act/`, `api/read/`, `downbeat-api/src
     non-empty note and either a future `until` or `until_resumed = true`. A resume of something
     not paused, or whose pause has already ended, is 409.
 20. Errors must be JSON `{ "error": "<code>", "message": "<sentence>" }`, including an unknown
-    path, a wrong method and a body that does not parse. Every response must carry
+    path, a wrong method and a body that does not parse. A day rule or `.dates` rule that fails
+    while a request is answered is the product's failure, not the request's: 500 `rule_failed`.
+    Every response must carry
     the `downbeat-api-version` header.
 21. The report must count each job's runs by the calendar day, in the definition's zone, on which
     they finished, from the runs the history still holds, leaving out dry runs.

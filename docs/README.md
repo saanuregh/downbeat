@@ -23,7 +23,7 @@ rule, and the architecture when you change the engine.
 | [Command line](reference/cli.md) | Every command, flag and environment variable of a product binary and of `downbeat-console`. |
 | [Configuration](reference/configuration.md) | The callers file and the console's configuration file, field by field. |
 | [HTTP API](reference/http-api.md) | Every control API endpoint, with its scope, types, preview support and errors. |
-| [Console contract](console-contract.md) | The HTTP API the console server gives its screens. |
+| [Console contract](reference/console-contract.md) | The HTTP API the console server gives its screens. |
 
 ## For contributors
 

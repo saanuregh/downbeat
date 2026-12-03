@@ -314,11 +314,22 @@ struct QueuedRow {
 }
 
 /// Queued runs past their expiry, whether or not their function was called before.
+///
+/// Nothing stores `paused` as the reason a run waits: a paused run is not looked at. So a run with
+/// no more particular wait recorded (none, a free worker, or a later start time) is read as
+/// `paused` when a pause holds it now.
 async fn expire(sweep: &mut Sweep<'_>) -> sqlx::Result<()> {
     let mut after = Some(Uuid::nil());
     while let Some(from) = after {
         let rows: Vec<QueuedRow> = sqlx::query_as(
-            "SELECT run_id, chain_id, fence, due_at, expires_at, queued_reason, queued_because FROM downbeat.run
+            "SELECT run_id, chain_id, fence, due_at, expires_at, queued_reason,
+                    CASE WHEN (queued_because IS NULL OR queued_because IN ('no_free_worker', 'scheduled_later'))
+                              AND EXISTS (SELECT 1 FROM downbeat.pause p
+                                           WHERE ((p.kind = 'job' AND p.name = r.job_name)
+                                                  OR (p.kind = 'queue' AND p.name = r.queue) OR p.kind = 'all')
+                                             AND (p.until IS NULL OR p.until > now()))
+                         THEN 'paused' ELSE queued_because END AS queued_because
+               FROM downbeat.run r
               WHERE state = 'queued' AND expires_at < now() AND run_id > $2
               ORDER BY run_id LIMIT $1",
         )
@@ -329,7 +340,7 @@ async fn expire(sweep: &mut Sweep<'_>) -> sqlx::Result<()> {
         after = next_batch(&rows, |row| row.run_id);
         for row in rows {
             let why = match row.queued_because.as_deref() {
-                Some("paused") => "its job or queue was paused",
+                Some("paused") => "it was paused",
                 Some("waiting_turn") => "it was waiting its turn",
                 Some("backing_off") => "it was waiting to try again",
                 Some("not_ready" | "need_not_met") => "it was waiting for its condition",

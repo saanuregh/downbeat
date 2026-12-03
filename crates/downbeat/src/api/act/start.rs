@@ -41,6 +41,7 @@ pub(crate) async fn start(
 ) -> Acted {
     require_start_scopes(&caller, &request)?;
     let found = job(&state, &name)?;
+    refuse_date_of_undated(found, &request)?;
     let asked = Asked {
         job: found,
         input: request.input.clone(),
@@ -69,6 +70,7 @@ pub(crate) async fn start_schedule(
         return Err(Failure::unprocessable(format!("schedule {name} supplies the input; leave `input` out")));
     }
     let found = job(&state, schedule.job)?;
+    refuse_date_of_undated(found, &request)?;
     let now = crate::store::database_now(&state.pool).await?;
     let occurrence = Occurrence::at_instant(now, schedule.zone);
     let input = schedule.input_for(&occurrence).map_err(Failure::unprocessable)?;
@@ -78,9 +80,9 @@ pub(crate) async fn start_schedule(
     let for_date = match request.for_date {
         Some(date) => Some(date),
         None => {
-            match state.registry.occurrence_date(found, schedule, &occurrence).await.map_err(Failure::unprocessable)? {
-                Some(date) if !state.registry.has_date(found, date).await.map_err(Failure::unprocessable)? => {
-                    let latest = state.registry.default_date(found, now).await.map_err(Failure::unprocessable)?;
+            match state.registry.occurrence_date(found, schedule, &occurrence).await.map_err(Failure::rule_failed)? {
+                Some(date) if !state.registry.has_date(found, date).await.map_err(Failure::rule_failed)? => {
+                    let latest = state.registry.default_date(found, now).await.map_err(Failure::rule_failed)?;
                     effects.push(format!(
                         "{date} is not one of {}'s dates; the run is for {latest}, its latest.",
                         found.spec.name
@@ -106,6 +108,18 @@ pub(crate) async fn start_schedule(
     }
     let asked = Asked { job: found, input, strict: false, schedule: Some(name), for_date, effects };
     start_asked(&state, &caller, asked, &request, &query, &headers).await
+}
+
+/// A request field is never silently dropped: an undated job's run has no date, so a start that
+/// names one is refused. `run.start` still ignores it, since a dated run's children may be undated.
+fn refuse_date_of_undated(found: &RegisteredJob, request: &StartRequest) -> Result<(), Failure> {
+    if request.for_date.is_some() && !found.spec.dated {
+        return Err(Failure::bad_request(format!(
+            "{} is not dated, so it takes no `for_date`; leave it out",
+            found.spec.name
+        )));
+    }
+    Ok(())
 }
 
 fn require_start_scopes(caller: &Caller, request: &StartRequest) -> Result<(), Failure> {
@@ -139,7 +153,7 @@ async fn start_asked(
     query: &PreviewQuery,
     headers: &HeaderMap,
 ) -> Acted {
-    let Asked { job: found, input, strict, schedule, for_date, effects } = asked;
+    let Asked { job: found, input, strict, schedule, for_date, mut effects } = asked;
     let name = found.spec.name;
     let KeyedInput { input, hash: input_hash, turn_value } =
         found.spec.input_ops.keyed(name, input, strict).map_err(|error| {
@@ -151,7 +165,12 @@ async fn start_asked(
     let options = StartOptions::from_request(request);
     if query.preview {
         let date =
-            state.registry.start_date(found, for_date, chrono::Utc::now()).await.map_err(Failure::unprocessable)?;
+            state.registry.start_date(found, for_date, chrono::Utc::now()).await.map_err(Failure::rule_failed)?;
+        if let Some(asked) = for_date
+            && !state.registry.has_date(found, asked).await.map_err(Failure::rule_failed)?
+        {
+            effects.push(format!("{asked} is not one of {name}'s dates; it would run anyway."));
+        }
         return preview_start(state, found, &input, &input_hash, &options, date, effects).await;
     }
     let key = headers.get(IDEMPOTENCY_HEADER).and_then(|value| value.to_str().ok()).map(str::to_owned);
@@ -173,6 +192,7 @@ async fn start_asked(
     };
     let started = starting::start(&state.pool, &state.registry, request).await.map_err(|error| match error {
         Error::Database(DatabaseError(error)) => Failure::from(error),
+        dates @ Error::Dates { .. } => Failure::rule_failed(dates),
         other => Failure::unprocessable(other.to_string()),
     })?;
     let (status, joined, repeated) = match started {

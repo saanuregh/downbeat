@@ -59,7 +59,7 @@ says so, which is what a person reading the run needs.
 
 `schedule_state.times_hash` lets a scheduler see that a schedule's times changed in a deploy, so
 the schedule starts again from now and a new time earlier today does not fire (chapter 3,
-"Across deploys"). It is the one column the data model gained.
+"Across deploys"). It was the one column the data model gained when this was written.
 
 ## 12. A cancel request records who asked
 
@@ -118,8 +118,9 @@ Superseded by [decision 87](#87-scope-is-the-only-access-check-supersedes-21-and
 ## 22. Cancels read under the chain's lock, in one routine
 
 `store::cancel` is the one place that cancels a run or a chain. A run that goes back to the queue
-after someone asked for a cancel is ended as cancelled instead, and the claim never takes such a
-run.
+after someone asked for a cancel is ended as cancelled instead. Since
+[decision 117](#117-only-a-running-run-can-be-asked-to-stop) the database refuses a queued run with
+a cancel request, so the claim no longer tests for one.
 
 ## 23. Every wait on a child is bounded
 
@@ -146,7 +147,9 @@ against a throwaway Postgres.
 
 ## 27. A console token carries exactly the scope a request needs
 
-Superseded by [decision 115](#115-the-console-signs-once-pre-release-shims-go-supersedes-27-and-part-of-77); the earlier text is in the git history.
+From the console review. A read is signed with `read`; a change first with `operate`, and again
+with `administer` only when the scheduler refuses the first with a 403. A scope the person does not
+hold is skipped. Decision 115 kept this rule.
 
 ## 28. Only someone who administers a whole scheduler manages its grants (superseded by 88)
 
@@ -186,8 +189,8 @@ Superseded by [decision 84](#84-one-heartbeat-and-lease-for-every-queue-supersed
 ## 34. A pause of everything
 
 `POST /v1/pause` and `POST /v1/resume` hold and release every run of every job, from the design's
-list of things to add during the build. The pause is a row of kind `all`, added by migration 2,
-which older engines ignore.
+list of things to add during the build. The pause is a row of kind `all`. 0.1 ships one migration,
+`0001_initial.sql`, which holds it.
 
 ## 35. A test kit with the test's own clock
 
@@ -252,8 +255,9 @@ A preview of a start with `ignore_conditions` lists the conditions that are fals
 calling the job's `only_if` tests and `done_for` closures, which are product code, in the
 scheduler process instead of a child. Starting a child per preview would cost a process for a
 read, and the tests are meant to be cheap and pure. Each call is guarded, so a panic counts as
-false and costs only that call. This is the one exception to "job code never runs in the worker
-or scheduler process" (spec 10.1).
+false and costs only that call. [Decision 89](#89-preparing-and-commands-run-in-the-worker) supersedes the part that concerns the
+child: the worker now also runs preparing code, command functions and output checks, each guarded
+(spec 10.1).
 
 ## 44. Pruning takes the chain lock without waiting
 
@@ -301,8 +305,8 @@ the run goes back to the queue as interrupted.
 `on_finish` drops a delivery that is more than a day old, so a callback that always fails cannot
 be retried forever. That rule counted from `finished_at`, so a failure marked as succeeded two
 days later was never delivered. Changing `finished_at` would distort how long the run took, so
-migration 3 adds `marked_at` beside `marked_by`, set in the same statement, and delivery counts
-its day from the later of the two. The column is nullable, so an older engine ignores it.
+`marked_at` sits beside `marked_by`, set in the same statement, and delivery counts its day from
+the later of the two. The column is nullable because it is null until a run is marked.
 
 ## 51. CI runs the real sign-in test (supersedes part of 41)
 
@@ -1229,7 +1233,7 @@ day off. The prototypes of Axon's and platform's jobs showed all of it.
   hand start or a backfill of a child does not need the parent's facts. The column earns its
   place because nothing else stores the date once it leaves the input.
 - **Identity.** A dated run's same-work key is `<job>@<date>:<input hash>`, so two dates are never
-  joined; undated keys keep their format, so runs queued across a deploy still match. The
+  joined; undated keys keep their format. The
   SameWork turn follows the key; `one_at_a_time` and `one_per` stay across dates. `if_changed`
   compares within a date. A date never makes a start deliberate: it is already in the key.
 - **Which date.** A schedule's run is for its occurrence's date, or with `.for_previous_date()`
@@ -1456,11 +1460,11 @@ never read, and finished backfills were never removed.
 - **Expired used tokens go in the hourly prune**, not every sweep. A used token is refused by its
   expiry anyway, so an hour's delay in deleting it changes no answer.
 - **Backfills are driven every `poll`**, like firing and delivery.
-- **`chain.started_by` is dropped.** `chain.backfill_id` stays: it names which backfill made the
-  chain, a fact no run row holds.
+- **`chain.started_by` is dropped.** `chain.backfill_id` stays: it marks the chains a backfill
+  made, which `done_within` leaves out, a fact no run row holds.
 - **Backfills that are not running are pruned 30 days after they were created**, like overrides'
   30 days.
-- Rejected: dropping `chain.backfill_id` instead, which loses which backfill made a chain; keeping
+- Rejected: dropping `chain.backfill_id` instead, which loses which chains a backfill made; keeping
   the scheduler's row for `health`, which already counts only workers.
 
 ## 115. Pre-release shims go (supersedes part of 77)
@@ -1471,7 +1475,7 @@ Some answers and parameters were kept only for clients of a version that was nev
   `ids` only, not `id` as the last of them; the Rust client's fallback for a scheduler that answers
   `id` only is gone. 0.1 is unreleased, so no released client reads them.
 - The console still signs a change with `operate` first and with `administer` only after a 403
-  (decision 27). Signing once with the person's highest scope was tried and rejected: a scheduler
+  ([decision 27](#27-a-console-token-carries-exactly-the-scope-a-request-needs)). Signing once with the person's highest scope was tried and rejected: a scheduler
   may cap the console's caller below `administer` (`max_scope`), which the console cannot see, and
   then every change an administrator made, even one needing only `operate`, would be refused.
 
@@ -1506,3 +1510,77 @@ the claim filtered it out.
   constraint in place.
 - Rejected: keeping the sweep as a safety net, which repairs silently a state that would mean a
   bug.
+
+## 118. A failing day rule or `.dates` rule answers 500 `rule_failed`
+
+A day rule or `.dates` rule that fails while the API answers (its value did not load, or it
+panicked) used to answer 422 `bad_input` on a start and 400 `bad_request` on an override or a
+pause preview, which blamed the caller.
+
+- **500 `rule_failed`**, a code of its own in `ErrorCode`, with the rule's error as the message:
+  the product's code failed, not the request.
+- 500, not 503: the client retries 503, but a panicking rule fails the same way every time, and a
+  value that did not load is retried by the product's provider, not by each caller.
+- Rejected: 500 `internal`, which would hide the cause among database and engine failures.
+
+## 119. A date for an undated job is refused through the API and `run-once`
+
+The API's rule is that a request field is never silently dropped, yet `for_date` on an undated job
+was ignored, so a hand-made backfill on the wrong job ran without a date.
+
+- **The control API answers 400 `bad_request`** naming `for_date`, as it refuses a backfill of an
+  undated job; `run-once --date` is refused too. `bad_input` (422) stays for an input or output
+  that does not fit its type.
+- `run.start` and `InAppClient` still ignore it: a dated run's children may be undated.
+- A start preview says when the date asked for is not one of a dated job's dates.
+
+## 120. `check` refuses settings and schedules that silently do nothing (supersedes part of 3)
+
+- An empty `on_weekdays([])` or `on_days_of_month([])`, as an empty environment list already is.
+- An explicit `expire_after` under one minute: firing comes at least a poll after the occurrence,
+  and missed occurrences over ten seconds old are reported, so a shorter limit drops every
+  occurrence and pages. An `every` schedule's default expiry, one interval, is not checked.
+- A day rule or `.dates` rule written as a closure, whose name would show as `{{closure}}`.
+- `retry_on` or `backoff` on a job with one attempt, seen on the built `Policy`, so presets count.
+- A zero `poll` or `heartbeat`: a zero interval panics, and a zero sleep spins.
+- `#[derive(JobData)]` now names fields as serde does, a field's `rename` (either way) and else
+  the struct's `rename_all`, for the shape and the `not_compared` keys; leaves fields serde never
+  reads out of the shape; and refuses `#[serde(flatten)]` at compile time, since one shape box
+  cannot describe it.
+
+## 121. The lists show a schedule's real next occurrence
+
+`next_occurrence` in `ScheduleView` and `JobView` was the stored `next_due_at`, which is when the
+scheduler next looks at the schedule: a minute away after a failed fire, and now just after an
+override is saved.
+
+- **It is worked out from the schedule's plan** (`plan::next_after`), with one statement reading
+  the overrides of every listed schedule in the year ahead. None when there is none in a year, or
+  the day rule fails; a pause does not move it.
+- Rejected: renaming the field `next_check_at`, which keeps a time people do not want.
+
+## 122. A backfill's `reached` is the latest date started
+
+`reached` was `next_date`, the day after the latest date started, so a running backfill showed
+the day after the one running and a finished one the day after its last. It is now that date
+itself (its first date before any has started), with no new column.
+
+## 123. An expired run that a pause held says so
+
+Nothing stores `paused` as the reason a run waits, since paused runs are not looked at, so the
+reaper's `paused` arm never matched. At expiry, a run with no more particular wait recorded (none,
+`no_free_worker` or `scheduled_later`) is read as paused when an active pause of its job, its
+queue or everything holds it, and its reason says "it was paused". A recorded wait such as
+`backing_off` still wins.
+
+## 124. A pause preview counts up to 10,000 occurrences
+
+A schedule pause's preview collected every occurrence up to `until`, which has no upper bound: a
+year of `every(1s)` was about 31.5 million values from one request. It now counts a day at a time
+without keeping them and stops past 10,000, saying "more than 10,000".
+
+## 125. Refusals are reported when their minute is up
+
+A burst of refused requests reported only its first until another refusal came after the minute.
+The API now checks the counts every minute and reports any whose minute is up. A report that
+cannot be recorded is logged with its count, not dropped silently.

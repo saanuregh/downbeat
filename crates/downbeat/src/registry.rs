@@ -9,7 +9,7 @@ use chrono_tz::Tz;
 use crate::definition::{Callback, Definition, Migrations, Redact, Settings};
 use crate::dependencies::Dependencies;
 use crate::events::EventDelivery;
-use crate::job::JobSpec;
+use crate::job::{JobSpec, Policy};
 use crate::pipeline::{Condition, Entry, LinkSpec, NeedSpec, NeedTest, Pipeline};
 use crate::schedule::times::parse_time;
 use crate::schedule::{CalendarRule, CompiledSchedule, ScheduleForm, ScheduleSpec, Times};
@@ -273,6 +273,19 @@ fn register(
     if entry.dates.is_some() && !entry.job.dated {
         problems.add(job_name, format!(".dates(…) needs a dated job: {DATED_HOW}"));
     }
+    if entry.dates.as_ref().is_some_and(CalendarRule::is_closure) {
+        problems.add(job_name, format!("its dates rule is a closure; {NAMED_RULE}"));
+    }
+    // Only a second attempt waits a backoff or reads `retry_on`, so with one they do nothing.
+    let policy = &entry.job.policy;
+    if policy.attempts <= 1 {
+        if policy.retry_on != Policy::DEFAULT.retry_on {
+            problems.add(job_name, "retry_on has no effect with one attempt; set attempts to 2 or more");
+        }
+        if policy.backoff != Policy::DEFAULT.backoff {
+            problems.add(job_name, "backoff has no effect with one attempt; set attempts to 2 or more");
+        }
+    }
     RegisteredJob {
         spec: entry.job,
         pipeline: pipeline.to_owned(),
@@ -288,6 +301,13 @@ fn register(
 
 /// How a job becomes dated, for the problems that need one.
 const DATED_HOW: &str = "give its function a `date: ForDate` parameter";
+
+/// Why a day rule must be a named function: its name is shown wherever the day is.
+const NAMED_RULE: &str = "write it as a named function, so check, the calendar and the console can name it";
+
+/// The shortest `expire_after`: firing comes at least a poll after the occurrence, so a shorter
+/// limit can drop every occurrence.
+const SHORTEST_EXPIRY: std::time::Duration = std::time::Duration::from_mins(1);
 
 fn compile_schedule(
     name: &str,
@@ -347,6 +367,23 @@ fn compile_schedule(
         && days.iter().any(|day| !(1..=31).contains(day))
     {
         problems.add(name, "days of the month run from 1 to 31");
+    }
+    // As with an empty environment list, so a slip cannot silently turn a schedule off.
+    if spec.weekdays.as_ref().is_some_and(Vec::is_empty) {
+        problems.add(name, "its weekday list is empty, so it never fires: name weekdays or remove the schedule");
+    }
+    if spec.month_days.as_ref().is_some_and(Vec::is_empty) {
+        problems
+            .add(name, "its list of days of the month is empty, so it never fires: name days or remove the schedule");
+    }
+    if spec.expire_after.is_some_and(|limit| limit < SHORTEST_EXPIRY) {
+        problems.add(
+            name,
+            "expire_after is under one minute, so an occurrence can expire before the scheduler fires it; give it a minute or more",
+        );
+    }
+    if spec.calendar.as_ref().is_some_and(CalendarRule::is_closure) {
+        problems.add(name, format!("its day rule is a closure; {NAMED_RULE}"));
     }
     Some(CompiledSchedule {
         name: name.to_owned(),

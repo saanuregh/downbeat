@@ -113,6 +113,11 @@ impl CalendarRule {
         CalendarRule { name, dependency: Dependency::of::<C>(), call }
     }
 
+    /// Whether the rule is a closure, whose type has no name to show: `check` refuses one.
+    pub(crate) fn is_closure(&self) -> bool {
+        self.name == "{{closure}}"
+    }
+
     /// What the rule says about a date, guarded: a panic or a value that fails to load is an
     /// error naming the rule.
     pub(crate) async fn day(&self, date: NaiveDate, dependencies: &Arc<Dependencies>) -> Result<Day, String> {

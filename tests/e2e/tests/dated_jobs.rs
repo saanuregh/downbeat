@@ -95,8 +95,8 @@ async fn a_start_without_a_date_is_for_the_default_date_and_joins_the_same_work_
     assert!(matches!(earlier, Started::New(_)), "{earlier:?}");
     assert_eq!(for_date(pool, earlier.run_id()).await, Some(yesterday));
 
-    let undated = client.start("echo", &text("a")).on_date(yesterday).send().await.unwrap();
-    assert_eq!(for_date(pool, undated.run_id()).await, None, "an undated job ignores a date");
+    let undated = client.start("echo", &text("a")).on_date(yesterday).send().await.unwrap_err();
+    assert!(matches!(undated, Error::Api { status: 400, .. }), "an undated job refuses a date: {undated}");
 }
 
 #[tokio::test]
@@ -304,6 +304,13 @@ fn run_once_calls_a_dated_job_for_the_date_given_or_the_default_date() {
     let (ok, printed) = e2e_app(&["run-once", "dated_starter"]);
     assert!(!ok, "run-once refuses run.start: {printed}");
     assert!(printed.contains("run-once cannot start other jobs"), "{printed}");
+}
+
+#[test]
+fn run_once_refuses_a_date_for_an_undated_job() {
+    let (ok, printed) = e2e_app(&["run-once", "echo", "--input", r#"{"text":"a"}"#, "--date", "2030-01-03"]);
+    assert!(!ok, "{printed}");
+    assert!(printed.contains("echo is not dated, so it takes no --date"), "{printed}");
 }
 
 #[test]

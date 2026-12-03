@@ -13,7 +13,6 @@ use std::sync::atomic::AtomicU32;
 use chrono::Datelike;
 
 use downbeat::prelude::*;
-use exchange::now_rfc3339;
 pub use exchange::{Candles, Exchange, Holidays, Prices};
 
 #[job(attempts = 3, backoff = 10.seconds()..=2.minutes(), keep_runs_at_most = 50)]
@@ -27,7 +26,7 @@ pub async fn fetch_prices(run: Run, date: ForDate, exchange: &Exchange) -> JobRe
         date: *date,
         count,
         digest: format!("{:x}", u64::from(count) * 2_654_435_761),
-        fetched_at: now_rfc3339(),
+        fetched_at: run.now().to_rfc3339(),
     })
 }
 

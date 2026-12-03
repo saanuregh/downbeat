@@ -46,9 +46,12 @@ async fn pause(
     if preview_only {
         let effect = match kind {
             PauseKind::Schedule => {
-                let removed = occurrences_until(state, name, request.until).await?;
+                let removed = match occurrences_until(state, name, request.until).await? {
+                    count if count > PREVIEW_COUNT_CAP => "more than 10,000 occurrences".to_owned(),
+                    count => format!("{count} occurrence(s)"),
+                };
                 format!(
-                    "Would stop schedule {name} creating runs {until_text}; {removed} occurrence(s) would not run. The job can still be started by hand."
+                    "Would stop schedule {name} creating runs {until_text}; {removed} would not run. The job can still be started by hand."
                 )
             }
             PauseKind::Job => {
@@ -93,7 +96,12 @@ async fn pause(
     done(format!("Paused {until_text}."), None, None)
 }
 
-/// How many occurrences of a schedule fall between now and a pause's end (a day ahead if none).
+/// A pause's preview counts the occurrences it stops up to this many, so a long pause of a frequent
+/// schedule costs the scheduler no more than a short one.
+const PREVIEW_COUNT_CAP: usize = 10_000;
+
+/// How many occurrences of a schedule fall between now and a pause's end (a day ahead if none);
+/// any count over [`PREVIEW_COUNT_CAP`] means more than it.
 async fn occurrences_until(state: &State, name: &str, until: Option<DateTime<Utc>>) -> Result<usize, Failure> {
     let schedule = state
         .registry
@@ -102,10 +110,9 @@ async fn occurrences_until(state: &State, name: &str, until: Option<DateTime<Utc
         .ok_or_else(|| Failure::not_found(format!("there is no schedule named {name}")))?;
     let overrides = plan::overrides_for(&state.pool, name).await?;
     let until = until.unwrap_or_else(|| Utc::now() + chrono::TimeDelta::days(1));
-    let found = plan::occurrences_between(&state.registry, schedule, &overrides, Utc::now(), until)
+    plan::count_between(&state.registry, schedule, &overrides, (Utc::now(), until), PREVIEW_COUNT_CAP)
         .await
-        .map_err(Failure::bad_request)?;
-    Ok(found.len())
+        .map_err(Failure::rule_failed)
 }
 
 async fn resume(state: &State, caller: &Caller, kind: PauseKind, name: &str, preview_only: bool) -> Acted {

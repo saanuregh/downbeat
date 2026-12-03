@@ -249,8 +249,8 @@ Requests with different inputs do not affect each other.
 | Job | What happens |
 | --- | --- |
 | A refresh every 30 seconds, no input, whose run is slow | Runs never overlap or pile up. One run waits behind the slow one. |
-| A daily job whose input is the date | Each date is its own work. Yesterday's run, still waiting, does not affect today's. |
-| A daily job with no input, still waiting when the next day's occurrence arrives | Today's run waits until yesterday's ends. Give the job the date as input to treat days separately. |
+| A dated daily job (`date: ForDate`) | Each date is its own work. Yesterday's run, still waiting, does not affect today's. |
+| A daily job with no input, still waiting when the next day's occurrence arrives | Today's run waits until yesterday's ends. Make the job dated (`date: ForDate`) to treat days separately: each date is its own work. |
 | The same report requested twice by mistake | One run if the first has not begun; otherwise one more run after it. Use an idempotency key for an exact guarantee. |
 
 **Rule 1 does not apply** to a deliberate run: a linked child, a backfill run, a retry

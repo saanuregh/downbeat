@@ -2,7 +2,7 @@
 
 The web screens of the downbeat console: React and TypeScript, built with Bun. The console server
 serves the built files and the HTTP API they use; the API is described in
-[docs/console-contract.md](../../../docs/console-contract.md), and the screens' rules in the console
+[docs/reference/console-contract.md](../../../docs/reference/console-contract.md), and the screens' rules in the console
 design chapter.
 
 ## Run it locally

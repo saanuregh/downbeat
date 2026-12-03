@@ -211,6 +211,9 @@ words! {
         /// Refused for a reason with no code of its own.
         Refused => "refused",
         Internal => "internal",
+        /// A day rule or `.dates` rule of the product failed: its value did not load, or it
+        /// panicked. The product's code failed, not the request.
+        RuleFailed => "rule_failed",
         /// The database could not answer just now; try again.
         Database => "database",
         /// A console could not reach the scheduler.

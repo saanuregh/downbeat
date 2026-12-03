@@ -73,6 +73,7 @@ message broker; [Scale](scale.md) measures how far that goes.
 | `job/program.rs` | `Program`, `ProgramSpec`, the command environment names. |
 | `job/run.rs` | `Run`, `run.start`, the test recorder. |
 | `job/for_date.rs` | `ForDate`, the date a dated job's run is for. |
+| `job/choices.rs` | The values a person can pick for a field: an enum's unit variants, read from its serde code. |
 | `pipeline/mod.rs` | `Pipeline` and `JobBuilder`: schedules, `.dates`, `only_if`, `if_changed`, needs, links. |
 | `dates.rs` | A dated job's valid dates, its default date, the previous valid date, and the date of a start. |
 | `pipeline/link.rs` | `.after` parents, tuples, `.map`, `Failure`, `Ended`. |
@@ -96,7 +97,7 @@ message broker; [Scale](scale.md) measures how far that goes.
 | `worker/call.rs` | Calling a function in its child, or a command in the worker, under its timeout, memory limit, lease and shutdown; product code on blocking threads (`in_worker`). |
 | `worker/lease.rs` | Heartbeats, and noticing when a run must stop. |
 | `worker/child.rs` | The worker's handle on a child process, and each slot's spare. |
-| `worker/process.rs` | Spawning processes from one thread: process groups (a program step joins its run's), parent-death signal, OOM score, a process group's memory from `/proc`. The only `unsafe` code. |
+| `worker/process.rs` | Spawning processes from one thread: process groups (a program step joins its run's), parent-death signal, OOM score, a process group's memory from `/proc`. Most of the `unsafe` code; the rest is `child.rs` taking its descriptor. |
 | `periodic.rs` | Running a task on an interval, with a failure or panic logged and the task run again: the scheduler's tasks and the reaper's two clocks. |
 | `scheduler/mod.rs` | The scheduler role's periodic tasks. |
 | `scheduler/fire.rs` | Registering and firing schedules; creating scheduled runs. |
@@ -126,8 +127,8 @@ message broker; [Scale](scale.md) measures how far that goes.
 | --- | --- |
 | `downbeat-macros` | `job.rs` (`#[job]`, `#[command]`: signature checks, the handle, `.test`), `policy.rs` (attribute parsing), `data.rs` (`#[derive(JobData)]`). |
 | `downbeat-api` | `token.rs` (claims, signing, verifying, scopes), `keys.rs` (Ed25519 keys, the development key), `types.rs` (every request and response type, with `requests.rs`, `queries.rs` and `codes.rs` beside it), `lib.rs` (API version and header names). |
-| `downbeat-client` | `client.rs` (builder, signed requests), `endpoints.rs` (one method per endpoint), `start.rs` (a start's options and its retries), `paths_and_answers.rs` (encoded paths, reading answers), `error.rs`, and behind the `cli` feature `cli.rs` and `bin/downbeat.rs` (`downbeat call`). |
-| `downbeat-console` | `main.rs` (CLI, router, `keygen`), `config.rs`, `session.rs` (OpenID Connect, cookie sessions, CSRF), `access.rs` (the configuration's grants to scopes), `proxy.rs` (forwarding signed requests), `api.rs` (`/api/me`), `assets.rs` (embedded screens), `error.rs`, and `web/` (the screens). |
+| `downbeat-client` | `client.rs` (builder, signed requests), `endpoints.rs` (one method per endpoint), `start.rs` (a start's options and its retries), `action.rs` (a change that is sent or previewed), `pause.rs` (what a pause holds), `paths_and_answers.rs` (encoded paths, reading answers), `error.rs`, and behind the `cli` feature `cli.rs` and `bin/downbeat.rs` (`downbeat call`). |
+| `downbeat-console` | `main.rs` (CLI, router, `keygen`), `config.rs`, `session.rs` (OpenID Connect, cookie sessions, CSRF), `access.rs` (the configuration's grants to scopes), `proxy.rs` (forwarding signed requests), `api.rs` (`/api/me`), `assets.rs` (embedded screens), `typescript.rs` (writes `web/src/types.ts` from the API types), `error.rs`, and `web/` (the screens). |
 
 ## Data model
 
@@ -199,9 +200,9 @@ sequenceDiagram
     W->>P: claim the most urgent run (fence raised, lease set)
     W->>W: prepare: input, turn key, conditions
     W->>P: store the input, record the function start (takes the turn)
-    W->>C: Go (the slot's spare child)
+    W->>C: Go (the slot's spare child, which sent Ready when it started)
     par the call
-        C-->>W: Started, Progress, Checkpoint, Start
+        C-->>W: Progress, Checkpoint, Start
     and the lease
         W->>P: heartbeat every 15 s (its own pool)
     end
@@ -229,8 +230,8 @@ sequenceDiagram
 5. **Start.** `runs::function_started` raises `starts`, which takes the turn (or fails on
    `run_turn`, and the run is requeued as `waiting_turn`).
 6. **Call.** The slot takes its spare child (`worker::child::Spare`), and
-   `worker::call::function` sends `Go`; the child spawns the function and answers
-   `Started`, then `Progress`, `Checkpoint` and `Start` messages, and finally `Ended`. Meanwhile
+   `worker::call::function` sends `Go` to the child, which sent `Ready` when it started; the child spawns the
+   function and sends `Progress`, `Checkpoint` and `Start` messages, and finally `Ended`. Meanwhile
    `worker::lease` heartbeats, and `call` watches the timeout, memory, lease and shutdown. The
    child is then killed with its process group, and the slot starts its next spare. A
    command instead goes through `worker::call::command`: the worker calls its function, starts
@@ -265,7 +266,7 @@ sequenceDiagram
    name, `sub` = the person's email, the scope, and the method, path and body hash. It
    sends the request, with any `Idempotency-Key`, and relays the answer.
 5. The scheduler's `api::auth::verify` checks the token, the caller's limits (actor and scope),
-   the rate limit and the `jti`, then `api::act::retry` checks `operate`, takes the chain lock,
+   the rate limit and the `jti`, then `api::act::run::retry` checks `operate`, takes the chain lock,
    creates the run, and writes an audit row naming `<email> (via console)`.
 
 ### Shutdown

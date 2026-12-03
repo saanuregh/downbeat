@@ -219,7 +219,8 @@ pub(crate) async fn run(
     caller.require(Scope::Read)?;
     let mut connection = state.pool.acquire().await?;
     if let Some(row) = crate::store::runs::get(&mut connection, id).await? {
-        let detail = views::detail(&state.pool, id, row.parents.clone(), &row.call_log, None, None).await?;
+        let detail =
+            views::detail(&state.pool, (id, row.chain_id), row.parents.clone(), &row.call_log, None, None).await?;
         let views = views::unfinished(&state.pool, &state.registry, vec![row]).await?;
         let mut view = views.into_iter().next().expect("one view for one row");
         view.detail = Some(detail);
@@ -232,7 +233,7 @@ pub(crate) async fn run(
         .ok_or_else(|| Failure::not_found(format!("there is no run {id}")))?;
     let detail = views::detail(
         &state.pool,
-        id,
+        (id, row.chain_id),
         row.parents.clone(),
         &row.call_log,
         row.error_chain.clone(),

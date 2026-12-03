@@ -2,6 +2,7 @@
 
 use proc_macro2::TokenStream;
 use quote::quote;
+use syn::spanned::Spanned as _;
 use syn::{Data, DeriveInput, Fields};
 
 pub(crate) fn expand(item: TokenStream) -> syn::Result<TokenStream> {
@@ -11,8 +12,9 @@ pub(crate) fn expand(item: TokenStream) -> syn::Result<TokenStream> {
     let type_name = name.to_string();
 
     let generic_types: Vec<&syn::Ident> = input.generics.type_params().map(|param| &param.ident).collect();
+    let container = serde_options(&input.attrs);
     // Converted through another type, the struct's fields need not implement serde.
-    let converted = serde_options(&input.attrs).has_any(&["from", "try_from", "into"]);
+    let converted = container.has_any(&["from", "try_from", "into"]);
     let mut fields = Vec::new();
     let mut not_compared = Vec::new();
     if let Data::Struct(data) = &input.data
@@ -21,11 +23,29 @@ pub(crate) fn expand(item: TokenStream) -> syn::Result<TokenStream> {
         for field in &named.named {
             let ident = field.ident.as_ref().expect("named field");
             let options = serde_options(&field.attrs);
-            let serialized =
-                options.rename.clone().unwrap_or_else(|| ident.to_string().trim_start_matches("r#").to_owned());
+            if let Some(flatten) = options.flatten {
+                return Err(syn::Error::new(
+                    flatten,
+                    "JobData cannot describe a flattened field; write its fields in this struct",
+                ));
+            }
+            let rust_name = ident.to_string().trim_start_matches("r#").to_owned();
+            // The names serde writes and reads: the field's own rename, else the struct's rule.
+            let name = |own: &Option<String>, rule: &Option<String>| {
+                own.clone().unwrap_or_else(|| {
+                    rule.as_deref().map_or_else(|| rust_name.clone(), |rule| renamed(rule, &rust_name))
+                })
+            };
+            let written = name(&options.rename.serialize, &container.rename_all.serialize);
+            let read = name(&options.rename.deserialize, &container.rename_all.deserialize);
             let compared = !has_not_compared(field)?;
-            if !compared {
-                not_compared.push(serialized.clone());
+            // A field serde never writes is in no identity, so there is nothing to leave out.
+            if !compared && !options.has_any(&["skip", "skip_serializing"]) {
+                not_compared.push(written);
+            }
+            // A field serde never reads cannot be sent, so a form must not offer it.
+            if options.has_any(&["skip", "skip_deserializing"]) {
+                continue;
             }
             let ty = &field.ty;
             let ty_text = quote!(#ty).to_string().replace(' ', "");
@@ -51,7 +71,7 @@ pub(crate) fn expand(item: TokenStream) -> syn::Result<TokenStream> {
             fields.push(quote! {{
                 let choices = #choices;
                 ::downbeat::FieldShape {
-                    name: #serialized.to_owned(),
+                    name: #read.to_owned(),
                     type_name: #ty_text.to_owned(),
                     compared: #compared,
                     values: choices.values,
@@ -83,10 +103,20 @@ pub(crate) fn expand(item: TokenStream) -> syn::Result<TokenStream> {
     })
 }
 
-/// The `#[serde(…)]` options of a field or container: the name of each, and `rename = "…"`.
+/// A name serde gives one way when written and maybe another when read.
+#[derive(Default)]
+struct BothWays {
+    serialize: Option<String>,
+    deserialize: Option<String>,
+}
+
+/// The `#[serde(…)]` options of a field or container: the name of each, `rename` and `rename_all`
+/// either way, and where `flatten` is written.
 struct SerdeOptions {
     names: Vec<String>,
-    rename: Option<String>,
+    rename: BothWays,
+    rename_all: BothWays,
+    flatten: Option<proc_macro2::Span>,
 }
 
 impl SerdeOptions {
@@ -96,29 +126,83 @@ impl SerdeOptions {
 }
 
 fn serde_options(attributes: &[syn::Attribute]) -> SerdeOptions {
-    let mut options = SerdeOptions { names: Vec::new(), rename: None };
+    let mut options =
+        SerdeOptions { names: Vec::new(), rename: BothWays::default(), rename_all: BothWays::default(), flatten: None };
     for attribute in attributes.iter().filter(|a| a.path().is_ident("serde")) {
         // Serde checks its own options; each is read past whatever its form, so one written as a
         // list, such as `rename(deserialize = "…")`, does not hide the ones after it.
         let _ = attribute.parse_nested_meta(|meta| {
-            let is_rename = meta.path.is_ident("rename");
-            if let Some(name) = meta.path.get_ident() {
-                options.names.push(name.to_string());
+            let Some(name) = meta.path.get_ident().map(ToString::to_string) else { return Ok(()) };
+            if name == "flatten" {
+                options.flatten = Some(meta.path.span());
             }
+            let both = match name.as_str() {
+                "rename" => Some(&mut options.rename),
+                "rename_all" => Some(&mut options.rename_all),
+                _ => None,
+            };
+            options.names.push(name);
             if meta.input.peek(syn::Token![=]) {
                 let value: syn::Expr = meta.value()?.parse()?;
-                if is_rename && let syn::Expr::Lit(syn::ExprLit { lit: syn::Lit::Str(text), .. }) = value {
-                    options.rename = Some(text.value());
+                if let (Some(both), syn::Expr::Lit(syn::ExprLit { lit: syn::Lit::Str(text), .. })) = (both, value) {
+                    both.serialize = Some(text.value());
+                    both.deserialize = Some(text.value());
                 }
             } else if meta.input.peek(syn::token::Paren) {
-                let content;
-                syn::parenthesized!(content in meta.input);
-                let _: TokenStream = content.parse()?;
+                // `rename(serialize = "…", deserialize = "…")`, either one or both.
+                if let Some(both) = both {
+                    meta.parse_nested_meta(|way| {
+                        let text: syn::LitStr = way.value()?.parse()?;
+                        if way.path.is_ident("serialize") {
+                            both.serialize = Some(text.value());
+                        } else if way.path.is_ident("deserialize") {
+                            both.deserialize = Some(text.value());
+                        }
+                        Ok(())
+                    })?;
+                } else {
+                    let content;
+                    syn::parenthesized!(content in meta.input);
+                    let _: TokenStream = content.parse()?;
+                }
             }
             Ok(())
         });
     }
     options
+}
+
+/// A field's name under a container's `rename_all` rule, as serde applies it; an unknown rule,
+/// which serde refuses by itself, leaves the name as it is.
+fn renamed(rule: &str, field: &str) -> String {
+    let pascal = || {
+        let mut pascal = String::new();
+        let mut capitalize = true;
+        for ch in field.chars() {
+            if ch == '_' {
+                capitalize = true;
+            } else if capitalize {
+                pascal.push(ch.to_ascii_uppercase());
+                capitalize = false;
+            } else {
+                pascal.push(ch);
+            }
+        }
+        pascal
+    };
+    match rule {
+        "UPPERCASE" | "SCREAMING_SNAKE_CASE" => field.to_ascii_uppercase(),
+        "PascalCase" => pascal(),
+        "camelCase" => {
+            let pascal = pascal();
+            let mut chars = pascal.chars();
+            chars.next().map_or_default(|first| first.to_ascii_lowercase().to_string() + chars.as_str())
+        }
+        "kebab-case" => field.replace('_', "-"),
+        "SCREAMING-KEBAB-CASE" => field.to_ascii_uppercase().replace('_', "-"),
+        // "lowercase", "snake_case" and any unknown rule.
+        _ => field.to_owned(),
+    }
 }
 
 /// Whether the type names one of these generic parameters anywhere in it.
@@ -146,4 +230,27 @@ fn has_not_compared(field: &syn::Field) -> syn::Result<bool> {
         })?;
     }
     Ok(found)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::renamed;
+
+    #[test]
+    fn each_rename_all_rule_names_a_field_as_serde_does() {
+        let cases = [
+            ("lowercase", "request_id"),
+            ("UPPERCASE", "REQUEST_ID"),
+            ("PascalCase", "RequestId"),
+            ("camelCase", "requestId"),
+            ("snake_case", "request_id"),
+            ("SCREAMING_SNAKE_CASE", "REQUEST_ID"),
+            ("kebab-case", "request-id"),
+            ("SCREAMING-KEBAB-CASE", "REQUEST-ID"),
+        ];
+        for (rule, expected) in cases {
+            assert_eq!(renamed(rule, "request_id"), expected, "{rule}");
+        }
+        assert_eq!(renamed("camelCase", "id"), "id");
+    }
 }

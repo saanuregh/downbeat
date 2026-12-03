@@ -276,19 +276,22 @@ pub(crate) async fn active_pauses_of_kind(
     Ok(active_pauses(pool, &asked).await?.into_iter().map(|((_, name), pause)| (name, pause)).collect())
 }
 
-/// The detail only the single-run view returns.
+/// The detail only the single-run view returns. Children are only ever created in their parent's
+/// chain, so they are looked for there, through the chain indexes.
 pub(crate) async fn detail(
     pool: &PgPool,
-    run_id: Uuid,
+    (run_id, chain_id): (Uuid, Uuid),
     parents: Vec<Uuid>,
     call_log: &serde_json::Value,
     error_chain: Option<Vec<String>>,
     stderr_tail: Option<String>,
 ) -> sqlx::Result<RunDetail> {
     let children: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT run_id FROM downbeat.run WHERE $1 = ANY(parents) UNION ALL SELECT run_id FROM downbeat.run_history WHERE $1 = ANY(parents)",
+        "SELECT run_id FROM downbeat.run WHERE chain_id = $2 AND $1 = ANY(parents)
+         UNION ALL SELECT run_id FROM downbeat.run_history WHERE chain_id = $2 AND $1 = ANY(parents)",
     )
     .bind(run_id)
+    .bind(chain_id)
     .fetch_all(pool)
     .await?;
     let call_log: Vec<CallView> = serde_json::from_value(call_log.clone()).unwrap_or_default();

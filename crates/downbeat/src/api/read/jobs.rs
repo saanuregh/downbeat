@@ -19,6 +19,7 @@ use crate::api::error::{Answer, Failure};
 use crate::api::views;
 use crate::pipeline::LinkKind;
 use crate::registry::RegisteredJob;
+use crate::scheduler::plan;
 use crate::store::ending::HistoryRow;
 use crate::store::history;
 use crate::store::runs::RunRow;
@@ -136,16 +137,8 @@ async fn job_views(state: &State, jobs: &[&RegisteredJob]) -> Result<Vec<JobView
     .await?;
     let mut last_runs: HashMap<String, HistoryRow> =
         last_runs.into_iter().map(|row| (row.job_name.clone(), row)).collect();
-    let schedules: Vec<&String> = jobs.iter().flat_map(|job| &job.schedules).collect();
-    let next_due: HashMap<String, DateTime<Utc>> = sqlx::query_as::<_, (String, Option<DateTime<Utc>>)>(
-        "SELECT schedule, next_due_at FROM downbeat.schedule_state WHERE schedule = ANY($1)",
-    )
-    .bind(&schedules)
-    .fetch_all(&state.pool)
-    .await?
-    .into_iter()
-    .filter_map(|(schedule, next)| Some((schedule, next?)))
-    .collect();
+    let schedules = jobs.iter().flat_map(|job| &job.schedules).filter_map(|name| state.registry.schedules.get(name));
+    let next = plan::next_occurrences(&state.pool, &state.registry, schedules, Utc::now()).await?;
     let expected = history::expected_durations(&state.pool, &names).await?;
     let mut paused_jobs = views::active_pauses_of_kind(&state.pool, "job", &names).await?;
     let mut views = Vec::with_capacity(jobs.len());
@@ -170,7 +163,7 @@ async fn job_views(state: &State, jobs: &[&RegisteredJob]) -> Result<Vec<JobView
             output: serde_json::to_value(&job.spec.output).unwrap_or_default(),
             supports_dry_run: job.spec.policy.supports_dry_run,
             last_run: last_runs.remove(name).as_ref().map(views::summary),
-            next_occurrence: job.schedules.iter().filter_map(|schedule| next_due.get(schedule)).min().copied(),
+            next_occurrence: job.schedules.iter().filter_map(|schedule| next.get(schedule)).min().copied(),
             expected_seconds: expected.get(name).map(|(median, _)| i64::try_from(median.as_secs()).unwrap_or(i64::MAX)),
             paused: paused_jobs.remove(name),
             overdue,

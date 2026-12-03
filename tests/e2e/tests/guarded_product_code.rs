@@ -179,3 +179,27 @@ async fn a_child_holds_no_database_connection_while_its_function_runs() {
     }
     assert_eq!(finished(&database.pool, run, SOON).await.status, "succeeded");
 }
+
+// 10.1: a day rule or `.dates` rule of the product that fails is the product's failure, not the
+// request's: 500 `rule_failed`, wherever the rule is read.
+#[tokio::test]
+async fn a_failing_day_rule_or_dates_rule_answers_rule_failed() {
+    let database = Database::fresh().await;
+    let (_app, _client, listen) = support::with_api_in(&database, "rules").await;
+    let local = Signer::local(&format!("http://{listen}"));
+    let until = (chrono::Utc::now() + chrono::TimeDelta::days(2)).to_rfc3339();
+    let override_body = json!({ "schedules": ["day_rule_fails"], "date": "2030-01-07", "change": "off", "note": "n" });
+    let requests = [
+        ("POST", "/v1/jobs/dated_on_a_broken_calendar/runs", json!({})),
+        ("POST", "/v1/jobs/dated_on_a_broken_calendar/runs?preview=true", json!({})),
+        ("POST", "/v1/overrides?preview=true", override_body),
+        ("PUT", "/v1/pauses/schedule/day_rule_fails?preview=true", json!({ "note": "n", "until": until })),
+    ];
+    for (method, path, body) in requests {
+        let answer = local.send(method, path, &serde_json::to_vec(&body).unwrap()).await;
+        let status = answer.status();
+        let error: serde_json::Value = answer.json().await.unwrap();
+        assert_eq!((status.as_u16(), error["error"].as_str()), (500, Some("rule_failed")), "{method} {path}: {error}");
+        assert!(error["message"].as_str().unwrap().contains("did not load"), "{method} {path}: {error}");
+    }
+}

@@ -190,13 +190,13 @@ async fn an_expired_latest_occurrence_creates_no_run_and_is_reported_with_the_dr
     let database = registered().await;
     let pool = &database.pool;
     let latest = latest_mark().await;
+    // Its expiry is a minute, the shortest `check` allows, so the latest occurrence must be older.
+    let late = (Utc::now() - latest).to_std().unwrap();
+    tokio::time::sleep(std::time::Duration::from_secs(65).saturating_sub(late)).await;
     due_only(pool, &["missed_and_expired"], latest - TimeDelta::minutes(55)).await;
     fire(pool).await;
 
-    assert!(
-        runs(pool, "missed_and_expired").await.is_empty(),
-        "at least five seconds late is past its two-second expiry"
-    );
+    assert!(runs(pool, "missed_and_expired").await.is_empty(), "over a minute late is past its one-minute expiry");
     let dropped = events(pool, "missed_and_expired", "occurrences_dropped").await;
     assert_eq!(dropped.len(), 1, "{dropped:?}");
     assert_eq!(dropped[0]["count"], 6);

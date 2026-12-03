@@ -228,7 +228,13 @@ pub(crate) fn backfill_view(row: BackfillRow) -> BackfillView {
         input: row.input,
         from: row.from_date,
         to: row.to_date,
-        reached: row.next_date,
+        // `next_date` is the day after the latest date started, so that date is the one before;
+        // before any has started, it is the first date.
+        reached: if row.next_date > row.from_date {
+            row.next_date.pred_opt().unwrap_or(row.next_date)
+        } else {
+            row.from_date
+        },
         state: BackfillState::from(row.state.as_str()),
         reason: row.reason,
         continue_on_failure: row.continue_on_failure,
@@ -238,6 +244,7 @@ pub(crate) fn backfill_view(row: BackfillRow) -> BackfillView {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct AuditQuery {
     limit: Option<i64>,
     /// The previous page's `next_cursor`, as every list takes it.

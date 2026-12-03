@@ -1,4 +1,5 @@
-//! `check` reports a lease shorter than two heartbeats.
+//! `check` reports settings a lease or a loop cannot work with: a lease shorter than two heartbeats,
+//! and a zero poll or heartbeat.
 
 use std::time::Duration;
 
@@ -36,4 +37,13 @@ fn a_lease_of_exactly_two_heartbeats_is_sound() {
     let settings =
         Settings { heartbeat: Duration::from_secs(10), lease: Duration::from_secs(20), ..Settings::default() };
     assert_eq!(downbeat::check_problems(definition(settings)), Vec::<String>::new());
+}
+
+#[test]
+fn a_zero_poll_or_heartbeat_is_reported() {
+    let problems = downbeat::check_problems(definition(Settings { poll: Duration::ZERO, ..Settings::default() }));
+    assert!(problems.iter().any(|problem| problem.contains("poll must be more than zero")), "{problems:#?}");
+    let zero = Settings { heartbeat: Duration::ZERO, ..Settings::default() };
+    let problems = downbeat::check_problems(definition(zero));
+    assert!(problems.iter().any(|problem| problem.contains("heartbeat must be more than zero")), "{problems:#?}");
 }

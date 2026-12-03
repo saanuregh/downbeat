@@ -185,6 +185,7 @@ pub struct JobView {
     pub input_schema: Value,
     pub supports_dry_run: bool,
     pub last_run: Option<RunSummary>,
+    /// The soonest next occurrence of the job's schedules in this environment, within a year.
     pub next_occurrence: Option<DateTime<Utc>>,
     pub expected_seconds: Option<i64>,
     pub paused: Option<PauseView>,
@@ -318,6 +319,8 @@ pub struct ScheduleView {
     pub job: String,
     /// In words.
     pub times: String,
+    /// The schedule's next occurrence after now, from its times, day rule and dated overrides,
+    /// within a year; none when it has none, or its day rule fails. A pause does not move it.
     pub next_occurrence: Option<DateTime<Utc>>,
     pub paused: Option<PauseView>,
     /// The input the schedule gives an occurrence now, in its zone: what Run now would start the
@@ -413,7 +416,8 @@ pub struct BackfillView {
     pub input: Option<Value>,
     pub from: NaiveDate,
     pub to: NaiveDate,
-    /// The next date to run, or the one running now.
+    /// The latest date started: the one running now, or once the backfill has ended, the last one
+    /// it ran. Its first date before any has started.
     pub reached: NaiveDate,
     pub state: BackfillState,
     pub reason: Option<String>,

@@ -3,10 +3,9 @@
 
 use crate::support;
 
-use std::collections::HashMap;
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Datelike as _, Utc};
 use downbeat_client::PauseTarget;
 use downbeat_client::types::{PauseRequest, RunStatus};
 use support::{App, Database, SOON, eventually};
@@ -51,14 +50,9 @@ async fn the_schedules_list_shows_this_environments_schedules_with_their_next_ti
     let (_app, client, _) = support::with_api_in(&database, "rules").await;
     let held = PauseRequest::new("not today").until_resumed();
     client.pause(&PauseTarget::Schedule("never_fires".into()), &held).send().await.unwrap();
-    let state = "SELECT schedule, next_due_at FROM downbeat.schedule_state";
-    let before: HashMap<String, Option<DateTime<Utc>>> =
-        sqlx::query_as(state).fetch_all(&database.pool).await.unwrap().into_iter().collect();
 
     let schedules = client.schedules().await.unwrap();
 
-    let after: HashMap<String, Option<DateTime<Utc>>> =
-        sqlx::query_as(state).fetch_all(&database.pool).await.unwrap().into_iter().collect();
     let names: Vec<&str> = schedules.iter().map(|schedule| schedule.name.as_str()).collect();
     assert!(names.is_sorted(), "by name: {names:?}");
     assert!(names.contains(&"crowd_00"), "{names:?}");
@@ -67,12 +61,47 @@ async fn the_schedules_list_shows_this_environments_schedules_with_their_next_ti
     assert_eq!(view("never_fires").paused.as_ref().map(|pause| pause.note.as_str()), Some("not today"));
     assert_eq!(view("crowd_00").paused, None);
     assert_eq!(view("crowd_00").job, "on_the_clock");
-    for schedule in &schedules {
-        // A schedule that fired meanwhile has moved on; the rest must show the stored next time.
-        if before.get(&schedule.name) == after.get(&schedule.name) {
-            assert_eq!(schedule.next_occurrence, after.get(&schedule.name).copied().flatten(), "{}", schedule.name);
-        }
-    }
+    assert_eq!(view("never_fires").next_occurrence, None, "a schedule that never fires has no next time");
+}
+
+/// The first time of `replaced_window` after `after`: every half hour from 09:00 to 10:00 UTC on a
+/// 31st.
+fn next_replaced_window_time(after: DateTime<Utc>) -> DateTime<Utc> {
+    after
+        .date_naive()
+        .iter_days()
+        .filter(|day| day.day() == 31)
+        .flat_map(|day| [(9, 0), (9, 30), (10, 0)].map(|(hour, minute)| day.and_hms_opt(hour, minute, 0).unwrap()))
+        .map(|time| time.and_utc())
+        .find(|time| *time > after)
+        .unwrap()
+}
+
+/// The next occurrence the lists show is the schedule's own next time, from its times, day rule
+/// and overrides, not when the scheduler next looks at it: after a failed fire that is a minute
+/// away, whatever the schedule's times.
+#[tokio::test]
+async fn the_next_occurrence_is_the_schedules_next_time_even_after_a_failed_fire() {
+    let database = Database::fresh().await;
+    let (_app, client, _) = support::with_api_in(&database, "rules").await;
+    let registered = "SELECT EXISTS (SELECT 1 FROM downbeat.schedule_state WHERE schedule = 'replaced_window')";
+    eventually(&database.pool, registered, SOON).await;
+    // What a failed fire leaves behind: the scheduler tries again in a minute.
+    sqlx::query(
+        "UPDATE downbeat.schedule_state SET next_due_at = now() + interval '1 minute' WHERE schedule = 'replaced_window'",
+    )
+    .execute(&database.pool)
+    .await
+    .unwrap();
+    let expected = next_replaced_window_time(Utc::now());
+
+    let schedules = client.schedules().await.unwrap();
+    let job = client.job("on_the_clock").await.unwrap();
+
+    let view = |name: &str| schedules.iter().find(|schedule| schedule.name == name).unwrap();
+    assert_eq!(view("replaced_window").next_occurrence, Some(expected));
+    assert_eq!(view("day_rule_fails").next_occurrence, None, "a schedule whose day rule fails has none");
+    assert_eq!(job.next_occurrence, Some(expected), "the soonest of the job's schedules");
 }
 
 #[tokio::test]

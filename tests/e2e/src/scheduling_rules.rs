@@ -1,8 +1,9 @@
 //! Jobs for tests of schedules: registration, firing, overrides and backfills. Schedules here
 //! run only in the `rules` and `firing` environments, so they fire in no other test.
 //!
-//! Most schedules here have no weekday (`on_weekdays([])`), so they never fire. The ones that fire
-//! all day are only in `firing`, which tests use one engine step at a time with no app running.
+//! Most schedules here have the day rule `never_on`, which turns every day off, so they never fire.
+//! The ones that fire all day are only in `firing`, which tests use one engine step at a time with
+//! no app running.
 //!
 //! The day rules here read `DayRules` and `BrokenCalendar`, which the definition in `lib.rs`
 //! provides; the calendar's provider always fails.
@@ -31,8 +32,20 @@ fn always_normal(_date: NaiveDate, _rules: &DayRules) -> Day {
     Day::Normal
 }
 
+/// Every day is off, so a schedule with this rule never fires.
+pub fn never_on(_date: NaiveDate, _rules: &DayRules) -> Day {
+    Day::Off("this schedule never fires".into())
+}
+
 fn reads_broken_calendar(_date: NaiveDate, _calendar: &BrokenCalendar) -> Day {
     Day::Normal
+}
+
+/// Dated, with a `.dates` rule that reads the calendar that never loads, so its dates cannot be
+/// read.
+#[job]
+pub async fn dated_on_a_broken_calendar(_run: Run, date: ForDate) -> JobResult<NaiveDate> {
+    Ok(*date)
 }
 
 /// Started by most schedules here.
@@ -59,7 +72,7 @@ pub fn only_the_31st(date: NaiveDate, _rules: &DayRules) -> Day {
 }
 
 pub(crate) fn scheduling_rules_jobs(pipeline: &mut Pipeline) {
-    let never = || daily_at(["03:00"]).on_weekdays([]).in_environments(RULES);
+    let never = || daily_at(["03:00"]).by_calendar(never_on).in_environments(RULES);
     let all_day = || every(10.minutes()).in_environments(["firing"]);
     let mut clock = pipeline
         .job(on_the_clock)
@@ -67,16 +80,16 @@ pub(crate) fn scheduling_rules_jobs(pipeline: &mut Pipeline) {
         .schedule(
             every(10.minutes())
                 .between("03:00", "03:01")
-                .on_weekdays([])
+                .by_calendar(never_on)
                 .expire_after(1.hours())
                 .in_environments(RULES)
                 .named("missed_window"),
         )
         .schedule(all_day().expire_after(1.hours()).named("every_ten_minutes"))
-        .schedule(all_day().expire_after(2.seconds()).named("missed_and_expired"))
+        .schedule(all_day().expire_after(1.minutes()).named("missed_and_expired"))
         .schedule(all_day().by_calendar(always_normal).named("ruled_normal"))
         .schedule(every(1.seconds()).expire_after(1.hours()).in_environments(["firing"]).named("every_second"))
-        .schedule(every(1.hours()).on_weekdays([]).in_environments(RULES).named("all_day_every"))
+        .schedule(every(1.hours()).by_calendar(never_on).in_environments(RULES).named("all_day_every"))
         // Fires on the 31st only, so the calendar of 2030-01-31 shows its normal window.
         .schedule(
             every(30.minutes())
@@ -100,6 +113,7 @@ pub(crate) fn scheduling_rules_jobs(pipeline: &mut Pipeline) {
         )
         // Never fires; its input now is today's date.
         .schedule(never().input(Occurrence::date).named("on_a_date"));
+    pipeline.job(dated_on_a_broken_calendar).dates(reads_broken_calendar);
     // Fires on the 31st only, so a backfill over a range has few dates.
     pipeline
         .job(fails_on_its_day)

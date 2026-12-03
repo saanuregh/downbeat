@@ -252,3 +252,19 @@ async fn the_jobs_and_queues_lists_show_their_pauses() {
     assert_eq!(queue_note("default").as_deref(), Some("queue held"));
     assert!(queues.iter().filter(|queue| queue.name != "default").all(|queue| queue.paused.is_none()), "{queues:?}");
 }
+
+// A pause's preview counts the occurrences it stops without listing them, and stops counting past
+// ten thousand, so a long pause of a frequent schedule cannot exhaust the scheduler's memory.
+#[tokio::test]
+async fn a_year_long_pause_of_an_every_second_schedule_previews_a_capped_count() {
+    let database = Database::fresh().await;
+    let (_app, _client, listen) = support::with_api_in(&database, "schedules").await;
+    let admin = Signer::local(&format!("http://{listen}"));
+    let until = chrono::Utc::now() + chrono::TimeDelta::days(365);
+    let pause = json!({ "note": "a long break", "until": until });
+
+    let preview: Value = admin.put("/v1/pauses/schedule/ticker?preview=true", &pause).await;
+
+    let effect = preview["effects"][0].as_str().unwrap();
+    assert!(effect.contains("more than 10,000 occurrences would not run"), "{effect}");
+}

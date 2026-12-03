@@ -150,3 +150,25 @@ async fn a_backfill_without_a_schedule_shows_none_and_its_input() {
     let backfill = page.items.iter().find(|backfill| backfill.backfill_id == id).unwrap();
     assert_eq!((backfill.schedule.as_deref(), backfill.input.clone()), (None, Some(json!({ "text": "x" }))));
 }
+
+// A start preview says when the date asked for is not one of the job's dates.
+#[tokio::test]
+async fn a_start_preview_says_when_the_date_is_not_one_of_the_jobs_dates() {
+    let database = Database::fresh().await;
+    let (_app, client) = without_worker(&database).await;
+    let start = |day: &str| {
+        let day = NaiveDate::parse_from_str(day, "%Y-%m-%d").unwrap();
+        client.start("dated_child", &json!({ "text": "x" })).on_date(day)
+    };
+
+    let even = start("2030-01-08").preview().await.unwrap();
+    assert!(
+        even.effects
+            .iter()
+            .any(|effect| effect == "2030-01-08 is not one of dated_child's dates; it would run anyway."),
+        "{:?}",
+        even.effects
+    );
+    let odd = start("2030-01-07").preview().await.unwrap();
+    assert!(!odd.effects.iter().any(|effect| effect.contains("not one of")), "{:?}", odd.effects);
+}

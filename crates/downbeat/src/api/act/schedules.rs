@@ -41,7 +41,7 @@ pub(crate) async fn add_override(
         let schedule = &state.registry.schedules[name];
         let overrides = plan::overrides_for(&state.pool, name).await?;
         let (before, _) =
-            plan::plan_for(&state.registry, schedule, &overrides, request.date).await.map_err(Failure::bad_request)?;
+            plan::plan_for(&state.registry, schedule, &overrides, request.date).await.map_err(Failure::rule_failed)?;
         let before = schedule.occurrences_on(request.date, &before);
         let after = schedule.occurrences_on(request.date, &DayPlan::Off(request.note.clone()));
         effects.push(format!("{name} on {}: {} occurrence(s) instead of {}.", request.date, after.len(), before.len()));

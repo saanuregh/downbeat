@@ -214,12 +214,16 @@ impl Settings {
         self.kill_grace + Duration::from_secs(10)
     }
 
-    /// Why a lease could not be kept with these settings, if it could not.
+    /// Why a lease could not be kept, or a loop could not tick, with these settings, if not.
     pub(crate) fn timing_problems(&self) -> Vec<String> {
-        (self.lease < self.heartbeat * 2)
-            .then(|| format!("the lease ({:?}) must be at least two heartbeats ({:?})", self.lease, self.heartbeat))
+        let lease = (self.lease < self.heartbeat * 2)
+            .then(|| format!("the lease ({:?}) must be at least two heartbeats ({:?})", self.lease, self.heartbeat));
+        // Both pace a loop: a zero interval cannot tick, and a zero sleep spins.
+        let zero = [("heartbeat", self.heartbeat), ("poll", self.poll)]
             .into_iter()
-            .collect()
+            .filter(|(_, every)| every.is_zero())
+            .map(|(name, _)| format!("the {name} must be more than zero"));
+        lease.into_iter().chain(zero).collect()
     }
 
     /// Why a worker cannot start with these settings, if it cannot.
