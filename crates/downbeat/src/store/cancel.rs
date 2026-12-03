@@ -5,7 +5,7 @@ use downbeat_api::types::RunStatus;
 use sqlx::PgConnection;
 use uuid::Uuid;
 
-use super::ending::{Ending, end_locked};
+use super::ending::{Ending, LockedChain, end_locked};
 use super::runs::{RunRow, request_cancel};
 use crate::registry::Registry;
 
@@ -27,6 +27,7 @@ pub(crate) async fn cancel_run(
     run_id: Uuid,
     reason: &str,
     by: &str,
+    chain: LockedChain,
 ) -> sqlx::Result<Cancelled> {
     let row: Option<RunRow> = sqlx::query_as("SELECT * FROM downbeat.run WHERE run_id = $1 FOR UPDATE")
         .bind(run_id)
@@ -36,7 +37,7 @@ pub(crate) async fn cancel_run(
     if row.state == RunStatus::Queued {
         let ending = Ending::new(RunStatus::Cancelled, reason);
         // The row is locked and its fence was just read, so ending it cannot miss.
-        end_locked(connection, registry, row.run_id, row.fence, &ending).await?;
+        end_locked(connection, registry, row.run_id, row.fence, &ending, chain).await?;
         return Ok(Cancelled::Ended);
     }
     request_cancel(connection, run_id, by).await?;
@@ -65,18 +66,7 @@ pub(crate) async fn cancel_chain(
         .fetch_all(&mut *connection)
         .await?;
     for run_id in unfinished {
-        cancel_run(connection, registry, run_id, reason, by).await?;
+        cancel_run(connection, registry, run_id, reason, by, LockedChain { cancelled: true }).await?;
     }
     Ok(true)
-}
-
-/// Every job with a run in a chain, finished or not.
-pub(crate) async fn jobs_in_chain(connection: &mut PgConnection, chain_id: Uuid) -> sqlx::Result<Vec<String>> {
-    sqlx::query_scalar(
-        "SELECT job_name FROM downbeat.run WHERE chain_id = $1
-         UNION SELECT job_name FROM downbeat.run_history WHERE chain_id = $1",
-    )
-    .bind(chain_id)
-    .fetch_all(connection)
-    .await
 }

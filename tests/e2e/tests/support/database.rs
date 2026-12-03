@@ -94,7 +94,7 @@ pub async fn seed_backlog(database: &Database, backlog: Backlog<'_>) {
 /// Marks one queued run of a turn as running, so the turn's other runs wait for it.
 pub async fn start_one_of_turn(database: &Database, turn_key: &str) {
     sqlx::query(
-        "UPDATE downbeat.run SET state = 'running', calls = 1
+        "UPDATE downbeat.run SET state = 'running', calls = 1, lease_owner = 'serving'
           WHERE run_id = (SELECT run_id FROM downbeat.run WHERE turn_key = $1 LIMIT 1)",
     )
     .bind(turn_key)

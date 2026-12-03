@@ -209,8 +209,7 @@ async fn preview_start(
     mut effects: Vec<String>,
 ) -> Acted {
     let name = found.spec.name;
-    let queued =
-        runs::queued_for_same_work(&state.pool, &runs::same_work_key(name, for_date, Some(input_hash))).await?;
+    let queued = runs::queued_for_same_work(&state.pool, name, for_date, input_hash).await?;
     if let Some(date) = for_date {
         effects.push(format!("Would run {name} for {date}."));
     }

@@ -200,9 +200,14 @@ pub(crate) async fn cancel_run(
     }
     let by = caller.audit_name();
     let mut transaction = state.pool.begin().await?;
-    lock_chain(&mut transaction, run.chain_id).await?;
-    let cancelled =
-        cancel::cancel_run(&mut transaction, &state.registry, run.run_id, &reasons::cancelled(&by), &by).await?;
+    // The run keeps its chain while it is unfinished, so a chain that is gone means the run is too.
+    let cancelled = match lock_chain(&mut transaction, run.chain_id).await? {
+        Some(chain) => {
+            cancel::cancel_run(&mut transaction, &state.registry, run.run_id, &reasons::cancelled(&by), &by, chain)
+                .await?
+        }
+        None => Cancelled::Gone,
+    };
     audit::record(
         &mut transaction,
         &by,
@@ -268,8 +273,9 @@ pub(crate) async fn retry(
         )
     };
     let mut transaction = state.pool.begin().await?;
-    lock_chain(&mut transaction, row.chain_id).await?;
-    if chains::cancelled(&mut *transaction, row.chain_id).await? {
+    let chain = lock_chain(&mut transaction, row.chain_id).await?;
+    let chain = chain.ok_or_else(|| ApiFailure::not_found(format!("there is no run {id}")))?;
+    if chain.cancelled {
         return Err(chain_cancelled_failure());
     }
     let created = runs::create(&mut transaction, &run).await?;
@@ -327,12 +333,13 @@ pub(crate) async fn mark_succeeded(
     }
     let by = caller.audit_name();
     let mut transaction = state.pool.begin().await?;
-    lock_chain(&mut transaction, row.chain_id).await?;
+    let chain = lock_chain(&mut transaction, row.chain_id).await?;
+    let chain = chain.ok_or_else(|| ApiFailure::not_found(format!("there is no run {id}")))?;
     let reason = reasons::marked_succeeded(&by, &request.note);
     let updated = ending::mark_succeeded(&mut transaction, id, &output, &reason, &by, &request.note).await?;
     let updated = updated.ok_or_else(|| ApiFailure::conflict("the run is no longer failed"))?;
     if !updated.without_children {
-        ending::create_children(&mut transaction, &state.registry, &updated).await?;
+        ending::create_children(&mut transaction, &state.registry, &updated, chain).await?;
     }
     audit::record(
         &mut transaction,

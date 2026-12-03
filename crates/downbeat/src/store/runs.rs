@@ -32,6 +32,7 @@ pub(crate) struct RunRow {
     pub(crate) chain_id: Uuid,
     pub(crate) parents: Vec<Uuid>,
     pub(crate) input: Option<Value>,
+    pub(crate) input_hash: Option<String>,
     pub(crate) for_date: Option<NaiveDate>,
     pub(crate) turn_key: Option<String>,
     pub(crate) dry_run: bool,
@@ -166,42 +167,37 @@ impl Created {
     }
 }
 
-/// Creates a run, applying rule 1 of "the same work is done once" in the same statement.
+/// Creates a run, applying rule 1 of "the same work is done once" in the same statement. A run
+/// that begins a new chain creates the chain in that statement too, only when the run is created:
+/// a run that joins queued work leaves no chain behind. The run's reference to its chain is checked
+/// at the end of the statement, when the chain row exists.
 pub(crate) async fn create(connection: &mut PgConnection, run: &NewRun) -> sqlx::Result<Created> {
     let run_id = Uuid::now_v7();
     let (chain_id, parents, new_chain) = match &run.place {
-        Place::NewChain { pipeline, backfill_id } => {
-            let chain_id = Uuid::now_v7();
-            sqlx::query(
-                "INSERT INTO downbeat.chain (chain_id, pipeline, first_job, backfill_id) VALUES ($1, $2, $3, $4)",
-            )
-            .bind(chain_id)
-            .bind(pipeline)
-            .bind(&run.job)
-            .bind(backfill_id)
-            .execute(&mut *connection)
-            .await?;
-            (chain_id, Vec::new(), true)
-        }
-        Place::Chain { chain_id, parents } => (*chain_id, parents.clone(), false),
+        Place::NewChain { pipeline, backfill_id } => (Uuid::now_v7(), Vec::new(), Some((pipeline, *backfill_id))),
+        Place::Chain { chain_id, parents } => (*chain_id, parents.clone(), None),
     };
-    let same_work_key = run.joins_queued_work.then(|| same_work_key(&run.job, run.for_date, run.input_hash.as_deref()));
     let queued_because = run.not_before.map(|_| QueuedBecause::ScheduledLater);
     let timeout = run.timeout_override.map(Timeout::as_interval);
 
     let (returned_id, created, returned_chain): (Uuid, bool, Uuid) = sqlx::query_as(
-        "INSERT INTO downbeat.run AS r (
-            run_id, job_name, queue, priority, run_at, due_at, expires_at, started_by, schedule, chain_id,
-            parents, input, input_hash, same_work_key, turn_key, dry_run, ignore_conditions, without_children,
-            timeout_override, actor, queued_because, queued_reason, for_date)
-         VALUES ($1, $2, $3, $4, COALESCE($5, now()), COALESCE($6, $5, now()), $7, $8, $9, $10,
-                 $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23)
-         ON CONFLICT (same_work_key) WHERE calls = 0 AND same_work_key IS NOT NULL
-         DO UPDATE SET priority = GREATEST(r.priority, EXCLUDED.priority),
-                       due_at = GREATEST(r.due_at, EXCLUDED.due_at),
-                       expires_at = CASE WHEN r.expires_at IS NULL OR EXCLUDED.expires_at IS NULL THEN NULL
-                                         ELSE GREATEST(r.expires_at, EXCLUDED.expires_at) END
-         RETURNING r.run_id, (xmax = 0), r.chain_id",
+        "WITH r AS (
+            INSERT INTO downbeat.run AS r (
+                run_id, job_name, queue, priority, run_at, due_at, expires_at, started_by, schedule, chain_id,
+                parents, input, input_hash, joins_queued_work, turn_key, dry_run, ignore_conditions, without_children,
+                timeout_override, actor, queued_because, queued_reason, for_date)
+            VALUES ($1, $2, $3, $4, COALESCE($5, now()), COALESCE($6, $5, now()), $7, $8, $9, $10,
+                    $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23)
+            ON CONFLICT (job_name, for_date, input_hash) WHERE calls = 0 AND joins_queued_work
+            DO UPDATE SET priority = GREATEST(r.priority, EXCLUDED.priority),
+                          due_at = GREATEST(r.due_at, EXCLUDED.due_at),
+                          expires_at = CASE WHEN r.expires_at IS NULL OR EXCLUDED.expires_at IS NULL THEN NULL
+                                            ELSE GREATEST(r.expires_at, EXCLUDED.expires_at) END
+            RETURNING r.run_id, (xmax = 0) AS created, r.chain_id),
+         c AS (
+            INSERT INTO downbeat.chain (chain_id, pipeline, first_job, backfill_id)
+            SELECT r.chain_id, $24, $2, $25 FROM r WHERE r.created AND $26)
+         SELECT run_id, created, chain_id FROM r",
     )
     .bind(run_id)
     .bind(&run.job)
@@ -216,7 +212,7 @@ pub(crate) async fn create(connection: &mut PgConnection, run: &NewRun) -> sqlx:
     .bind(&parents)
     .bind(&run.input)
     .bind(&run.input_hash)
-    .bind(&same_work_key)
+    .bind(run.joins_queued_work)
     .bind(&run.turn_key)
     .bind(run.dry_run)
     .bind(run.ignore_conditions)
@@ -226,24 +222,21 @@ pub(crate) async fn create(connection: &mut PgConnection, run: &NewRun) -> sqlx:
     .bind(queued_because)
     .bind(&run.queued_reason)
     .bind(run.for_date)
+    .bind(new_chain.map(|(pipeline, _)| pipeline))
+    .bind(new_chain.and_then(|(_, backfill_id)| backfill_id))
+    .bind(new_chain.is_some())
     .fetch_one(&mut *connection)
     .await?;
 
-    if created {
-        Ok(Created::New { run_id: returned_id, chain_id: returned_chain })
+    Ok(if created {
+        Created::New { run_id: returned_id, chain_id: returned_chain }
     } else {
-        if new_chain {
-            sqlx::query("DELETE FROM downbeat.chain WHERE chain_id = $1")
-                .bind(chain_id)
-                .execute(&mut *connection)
-                .await?;
-        }
-        Ok(Created::Joined { run_id: returned_id, chain_id: returned_chain })
-    }
+        Created::Joined { run_id: returned_id, chain_id: returned_chain }
+    })
 }
 
-/// The key of "the same work": the job, for a dated job its run's date, and the hash of its input.
-/// An undated job's key has no date, so its format is the one it always had.
+/// The turn key of the same work (rule 2's default): the job, for a dated job its run's date, and
+/// the hash of its input. An undated job's key has no date, so its format is the one it always had.
 pub(crate) fn same_work_key(job: &str, for_date: Option<NaiveDate>, input_hash: Option<&str>) -> String {
     let hash = input_hash.unwrap_or("");
     match for_date {
@@ -351,15 +344,22 @@ pub(crate) async fn chain_of(executor: impl sqlx::PgExecutor<'_>, run_id: Uuid) 
         .await
 }
 
-/// The queued run that a start with this same-work key would join, if one has not begun.
+/// The queued run that a start of this same work would join, if one has not begun (rule 1).
 pub(crate) async fn queued_for_same_work(
     executor: impl sqlx::PgExecutor<'_>,
-    same_work_key: &str,
+    job: &str,
+    for_date: Option<NaiveDate>,
+    input_hash: &str,
 ) -> sqlx::Result<Option<Uuid>> {
-    sqlx::query_scalar("SELECT run_id FROM downbeat.run WHERE same_work_key = $1 AND calls = 0")
-        .bind(same_work_key)
-        .fetch_optional(executor)
-        .await
+    sqlx::query_scalar(
+        "SELECT run_id FROM downbeat.run
+          WHERE job_name = $1 AND for_date IS NOT DISTINCT FROM $2 AND input_hash = $3 AND calls = 0 AND joins_queued_work",
+    )
+    .bind(job)
+    .bind(for_date)
+    .bind(input_hash)
+    .fetch_optional(executor)
+    .await
 }
 
 /// The runs that hold these turns, by turn. The `run_turn` index lets at most one run hold a turn.

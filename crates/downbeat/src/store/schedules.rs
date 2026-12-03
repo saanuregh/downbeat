@@ -34,15 +34,15 @@ pub(crate) async fn register(pool: &PgPool, names: &[&str], hashes: &[String]) -
 }
 
 /// Locks up to `limit` of these schedules due by `due_by`, soonest first, passing over those
-/// another scheduler holds: each one's name and watermark.
+/// another scheduler holds: each one's name and watermark, and the database's time of the lock.
 pub(crate) async fn lock_due(
     connection: &mut PgConnection,
     names: &[String],
     limit: i64,
     due_by: DateTime<Utc>,
-) -> sqlx::Result<Vec<(String, DateTime<Utc>)>> {
+) -> sqlx::Result<Vec<(String, DateTime<Utc>, DateTime<Utc>)>> {
     sqlx::query_as(
-        "SELECT schedule, watermark FROM downbeat.schedule_state
+        "SELECT schedule, watermark, now() FROM downbeat.schedule_state
           WHERE schedule = ANY($1) AND next_due_at <= $3
           ORDER BY next_due_at LIMIT $2 FOR UPDATE SKIP LOCKED",
     )

@@ -119,6 +119,20 @@ pub(crate) async fn schedule_paused(executor: impl sqlx::PgExecutor<'_>, schedul
     .await
 }
 
+/// Which of these schedules a pause holds now: one statement for all.
+pub(crate) async fn schedules_paused(
+    executor: impl sqlx::PgExecutor<'_>,
+    schedules: &[&str],
+) -> sqlx::Result<Vec<String>> {
+    sqlx::query_scalar(concat!(
+        "SELECT name FROM downbeat.pause WHERE kind = 'schedule' AND name = ANY($1) AND ",
+        pause_active!(""),
+    ))
+    .bind(schedules)
+    .fetch_all(executor)
+    .await
+}
+
 /// Whether this pause is in force now.
 pub(crate) async fn is_active(executor: impl sqlx::PgExecutor<'_>, kind: PauseKind, name: &str) -> sqlx::Result<bool> {
     sqlx::query_scalar(concat!(

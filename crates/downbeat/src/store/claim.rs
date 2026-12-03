@@ -62,27 +62,24 @@ pub(crate) async fn claim(
 
 /// The ownership a worker's writes must still hold.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct Held<'a> {
+pub(crate) struct Held {
     pub(crate) run_id: Uuid,
     pub(crate) fence: i64,
-    pub(crate) worker: &'a str,
 }
 
 /// Stores what preparing a run produced: its input, input hash and turn.
 pub(crate) async fn prepared(
     pool: &PgPool,
-    held: Held<'_>,
+    held: Held,
     input: &Value,
     input_hash: &str,
     turn_key: &str,
 ) -> sqlx::Result<bool> {
     let done = sqlx::query(
-        "UPDATE downbeat.run SET input = $4, input_hash = $5, turn_key = $6
-          WHERE run_id = $1 AND fence = $2 AND lease_owner = $3 AND state = 'running'",
+        "UPDATE downbeat.run SET input = $3, input_hash = $4, turn_key = $5 WHERE run_id = $1 AND fence = $2",
     )
     .bind(held.run_id)
     .bind(held.fence)
-    .bind(held.worker)
     .bind(input)
     .bind(input_hash)
     .bind(turn_key)
@@ -102,16 +99,15 @@ pub(crate) enum FunctionStart {
 }
 
 /// Records that the function is being called. On a run's first call this takes its turn.
-pub(crate) async fn function_started(pool: &PgPool, held: Held<'_>, lease: Duration) -> sqlx::Result<FunctionStart> {
+pub(crate) async fn function_started(pool: &PgPool, held: Held, lease: Duration) -> sqlx::Result<FunctionStart> {
     let result = sqlx::query(
         "UPDATE downbeat.run
-            SET function_started_at = now(), calls = calls + 1, lease_expires_at = now() + $4,
+            SET function_started_at = now(), calls = calls + 1, lease_expires_at = now() + $3,
                 started_at = COALESCE(started_at, now())
-          WHERE run_id = $1 AND fence = $2 AND lease_owner = $3 AND state = 'running'",
+          WHERE run_id = $1 AND fence = $2",
     )
     .bind(held.run_id)
     .bind(held.fence)
-    .bind(held.worker)
     .bind(interval(lease))
     .execute(pool)
     .await;
@@ -127,20 +123,19 @@ pub(crate) async fn function_started(pool: &PgPool, held: Held<'_>, lease: Durat
 /// `None` means the worker no longer holds the run.
 pub(crate) async fn heartbeat(
     pool: &PgPool,
-    held: Held<'_>,
+    held: Held,
     lease: Duration,
     progress: Option<&str>,
     checkpoint: Option<&Value>,
 ) -> sqlx::Result<Option<Option<String>>> {
     sqlx::query_scalar(
         "UPDATE downbeat.run
-            SET lease_expires_at = now() + $4, progress = COALESCE($5, progress), checkpoint = COALESCE($6, checkpoint)
-          WHERE run_id = $1 AND fence = $2 AND lease_owner = $3 AND state = 'running'
+            SET lease_expires_at = now() + $3, progress = COALESCE($4, progress), checkpoint = COALESCE($5, checkpoint)
+          WHERE run_id = $1 AND fence = $2
         RETURNING cancel_requested_by",
     )
     .bind(held.run_id)
     .bind(held.fence)
-    .bind(held.worker)
     .bind(interval(lease))
     .bind(progress)
     .bind(checkpoint)
@@ -179,21 +174,22 @@ pub(crate) enum Requeued {
     Lost,
 }
 
-/// Sends a run back to the queue, unless someone asked for it to be cancelled.
-pub(crate) async fn requeue(pool: &PgPool, held: Held<'_>, requeue: &Requeue) -> sqlx::Result<Requeued> {
+/// Sends a run back to the queue with its fence raised, unless someone asked for it to be
+/// cancelled. The raised fence makes every later write of this hold, such as a heartbeat in
+/// flight, change nothing.
+pub(crate) async fn requeue(pool: &PgPool, held: Held, requeue: &Requeue) -> sqlx::Result<Requeued> {
     let call = requeue.call.as_ref().map(|call| serde_json::to_value(call).unwrap_or(Value::Null));
     let done = sqlx::query(
         "UPDATE downbeat.run
-            SET state = 'queued', run_at = now() + $4, lease_owner = NULL, lease_expires_at = NULL,
-                function_started_at = NULL, queued_because = $5, queued_reason = $6,
-                failures = failures + CASE WHEN $7 THEN 1 ELSE 0 END,
-                interruptions = interruptions + CASE WHEN $8 THEN 1 ELSE 0 END,
-                call_log = CASE WHEN $9::jsonb IS NULL THEN call_log ELSE downbeat.append_call(call_log, $9::jsonb) END
-          WHERE run_id = $1 AND fence = $2 AND lease_owner = $3 AND state = 'running' AND cancel_requested_by IS NULL",
+            SET state = 'queued', fence = fence + 1, run_at = now() + $3, lease_owner = NULL, lease_expires_at = NULL,
+                function_started_at = NULL, queued_because = $4, queued_reason = $5,
+                failures = failures + CASE WHEN $6 THEN 1 ELSE 0 END,
+                interruptions = interruptions + CASE WHEN $7 THEN 1 ELSE 0 END,
+                call_log = CASE WHEN $8::jsonb IS NULL THEN call_log ELSE downbeat.append_call(call_log, $8::jsonb) END
+          WHERE run_id = $1 AND fence = $2 AND cancel_requested_by IS NULL",
     )
     .bind(held.run_id)
     .bind(held.fence)
-    .bind(held.worker)
     .bind(interval(requeue.delay))
     .bind(requeue.because)
     .bind(&requeue.reason)
@@ -205,14 +201,12 @@ pub(crate) async fn requeue(pool: &PgPool, held: Held<'_>, requeue: &Requeue) ->
     if done.rows_affected() == 1 {
         return Ok(Requeued::Queued);
     }
-    let cancel: Option<Option<String>> = sqlx::query_scalar(
-        "SELECT cancel_requested_by FROM downbeat.run WHERE run_id = $1 AND fence = $2 AND lease_owner = $3 AND state = 'running'",
-    )
-    .bind(held.run_id)
-    .bind(held.fence)
-    .bind(held.worker)
-    .fetch_optional(pool)
-    .await?;
+    let cancel: Option<Option<String>> =
+        sqlx::query_scalar("SELECT cancel_requested_by FROM downbeat.run WHERE run_id = $1 AND fence = $2")
+            .bind(held.run_id)
+            .bind(held.fence)
+            .fetch_optional(pool)
+            .await?;
     Ok(match cancel {
         Some(Some(by)) => Requeued::CancelRequested(by),
         _ => Requeued::Lost,
@@ -229,12 +223,4 @@ pub(crate) async fn set_date(pool: &PgPool, run_id: Uuid, fence: i64, date: Naiv
         .execute(pool)
         .await?;
     Ok(())
-}
-
-/// The run that holds this run's turn, if one does.
-pub(crate) async fn turn_holder(pool: &PgPool, run_id: Uuid) -> sqlx::Result<Option<Uuid>> {
-    sqlx::query_scalar("SELECT run_id FROM downbeat.run WHERE turn_key = (SELECT turn_key FROM downbeat.run WHERE run_id = $1) AND calls > 0")
-        .bind(run_id)
-        .fetch_optional(pool)
-        .await
 }

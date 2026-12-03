@@ -186,29 +186,22 @@ async fn the_function_start_write_renews_the_lease() {
 }
 
 #[tokio::test]
-async fn a_worker_write_fails_when_the_lease_owner_or_the_state_changed() {
+async fn a_worker_write_fails_once_the_fence_changed() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
     client.start(echo, Text { text: "held".into() }).await.unwrap();
     let jobs = vec!["echo".to_owned()];
     let (run, fence) = downbeat::measure::claim(&database.pool, "default", &jobs).await.unwrap().unwrap();
-    let set = async |assignment: &str| {
-        sqlx::query(sqlx::AssertSqlSafe(format!("UPDATE downbeat.run SET {assignment} WHERE run_id = $1")))
-            .bind(run)
-            .execute(&database.pool)
-            .await
-            .unwrap();
-    };
     let beats = || downbeat::measure::heartbeat(&database.pool, run, fence);
 
     assert!(beats().await.unwrap(), "the worker holds the run");
-    set("lease_owner = 'someone else'").await;
-    assert!(!beats().await.unwrap(), "a heartbeat after the lease owner changed");
-    set("lease_owner = 'measure'").await;
-    set("state = 'queued'").await;
-    assert!(!beats().await.unwrap(), "a heartbeat after the state changed");
-    set("state = 'running'").await;
-    assert!(beats().await.unwrap(), "with both back, the worker holds the run again");
+    // As every change of hands does: a claim, a requeue or the reaper's take-back.
+    sqlx::query("UPDATE downbeat.run SET fence = fence + 1 WHERE run_id = $1")
+        .bind(run)
+        .execute(&database.pool)
+        .await
+        .unwrap();
+    assert!(!beats().await.unwrap(), "a heartbeat after the fence changed");
 }
 
 #[tokio::test]
@@ -223,6 +216,7 @@ async fn the_ending_matches_on_id_and_fence_only() {
                  NEW.lease_owner := 'someone else';
              ELSIF NEW.input->>'text' = 'state' THEN
                  NEW.state := 'queued';
+                 NEW.lease_owner := NULL;
                  NEW.run_at := now() + interval '1 hour';
              END IF;
              RETURN NEW;

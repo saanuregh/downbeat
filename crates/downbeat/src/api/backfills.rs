@@ -163,8 +163,10 @@ pub(crate) async fn cancel_backfill(
     let mut transaction = state.pool.begin().await?;
     let chain = backfills::cancel(&mut transaction, id, &reasons::cancelled(&by)).await?;
     let Some(chain) = chain else { return Err(ApiFailure::conflict("the backfill is not running")) };
-    if let Some(chain) = chain {
-        lock_chain(&mut transaction, chain).await?;
+    // A chain that pruning removed has nothing left to cancel.
+    if let Some(chain) = chain
+        && lock_chain(&mut transaction, chain).await?.is_some()
+    {
         cancel::cancel_chain(&mut transaction, &state.registry, chain, &reasons::cancelled_with_backfill(&by), &by)
             .await?;
     }

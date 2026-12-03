@@ -112,7 +112,7 @@ pub(crate) async fn serve(
     shutdown.stop_claiming.cancelled().await;
     let settings = &context.registry.settings;
     tracing::info!(worker = %context.id, "stopping: no new claims; waiting for running functions");
-    let drained = tokio::time::timeout(settings.drain, async { while slots.join_next().await.is_some() {} }).await;
+    let drained = tokio::time::timeout(settings.drain(), async { while slots.join_next().await.is_some() {} }).await;
     if drained.is_err() {
         shutdown.stop_running.cancel();
         let _ = tokio::time::timeout(settings.kill_grace + Registry::release_time(), async {
@@ -167,7 +167,7 @@ async fn serve_slot(context: Arc<WorkerContext>, queue: String) {
 
 /// Executes one claimed run and records how its turn ended.
 async fn execute(context: &WorkerContext, spare: &mut Spare, mut run: RunRow) {
-    let held = Held { run_id: run.run_id, fence: run.fence, worker: &context.id };
+    let held = Held { run_id: run.run_id, fence: run.fence };
     let settings = &context.registry.settings;
     let mut lease = Lease::keep(&context.leases, held, settings.heartbeat, settings.lease);
     let decision = match context.registry.job(&run.job_name) {
@@ -259,10 +259,10 @@ async fn drive(
 /// cannot.
 #[allow(clippy::result_large_err)] // As for `prepare`.
 async fn take_turn(context: &WorkerContext, run: &RunRow, job: &RegisteredJob) -> Result<(), Decision> {
-    let held = Held { run_id: run.run_id, fence: run.fence, worker: &context.id };
+    let held = Held { run_id: run.run_id, fence: run.fence };
     match claim::function_started(&context.pool, held, context.registry.settings.lease).await {
         Ok(FunctionStart::Started) => Ok(()),
-        Ok(FunctionStart::TurnTaken) => Err(waiting_turn(context, run, job).await),
+        Ok(FunctionStart::TurnTaken) => Err(waiting_turn(job)),
         Ok(FunctionStart::Lost) => Err(Decision::Nothing),
         Err(error) => Err(Decision::database(error)),
     }
@@ -275,12 +275,13 @@ enum CallIn {
     Child(ChildHandle),
 }
 
-async fn waiting_turn(context: &WorkerContext, run: &RunRow, job: &RegisteredJob) -> Decision {
-    let holder = claim::turn_holder(&context.pool, run.run_id).await.ok().flatten();
+/// A run that lost the race for its turn goes back at once. Its stored reason names no holder: the
+/// views work out who holds the turn on every read.
+fn waiting_turn(job: &RegisteredJob) -> Decision {
     Decision::Requeue(Requeue {
         delay: Duration::ZERO,
         because: QueuedBecause::WaitingTurn,
-        reason: reasons::waiting_turn(holder, job.spec.policy.turn),
+        reason: reasons::waiting_turn(None, job.spec.policy.turn),
         counts: Counts::Neither,
         call: None,
     })
@@ -291,7 +292,7 @@ async fn waiting_turn(context: &WorkerContext, run: &RunRow, job: &RegisteredJob
 /// a failed write, so it does not use up a try.
 async fn record(context: &WorkerContext, run: &RunRow, mut decision: Decision) {
     const TRIES: u32 = 3;
-    let held = Held { run_id: run.run_id, fence: run.fence, worker: &context.id };
+    let held = Held { run_id: run.run_id, fence: run.fence };
     let mut requeued = false;
     let mut failed_writes = 0;
     loop {

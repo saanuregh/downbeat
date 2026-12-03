@@ -349,3 +349,140 @@ async fn the_queues_list_with_a_hundred_thousand_queued_runs() {
     })
     .await;
 }
+
+/// Every statement `pg_stat_statements` has counted in this test database: calls and total time,
+/// by query.
+async fn statement_counts(database: &Database) -> std::collections::HashMap<i64, (String, i64, f64)> {
+    let rows: Vec<(i64, String, i64, f64)> = sqlx::query_as(
+        "SELECT queryid, query, calls, total_exec_time FROM pg_stat_statements
+          WHERE dbid = (SELECT oid FROM pg_database WHERE datname = current_database())",
+    )
+    .fetch_all(&database.pool)
+    .await
+    .expect("the cluster loads pg_stat_statements; run with mise run measure");
+    rows.into_iter().map(|(id, query, calls, time)| (id, (query, calls, time))).collect()
+}
+
+/// Prints the statements per `unit` between two counts: each statement called at least once every
+/// other unit, which leaves out the worker's idle claims, the reaper's sweeps and this test's own
+/// polling.
+#[expect(clippy::cast_precision_loss, reason = "counts measured here are far below 2^52")]
+fn per_unit(
+    name: &str,
+    units: i64,
+    before: &std::collections::HashMap<i64, (String, i64, f64)>,
+    after: &std::collections::HashMap<i64, (String, i64, f64)>,
+) {
+    let mut rows: Vec<(String, f64, f64)> = after
+        .iter()
+        .filter_map(|(id, (query, calls, time))| {
+            let (calls_before, time_before) = before.get(id).map_or((0, 0.0), |(_, calls, time)| (*calls, *time));
+            let calls = calls - calls_before;
+            (calls * 2 >= units).then(|| {
+                let text: String = query.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(90).collect();
+                (text, calls as f64 / units as f64, (time - time_before) / units as f64)
+            })
+        })
+        .collect();
+    rows.sort_by(|a, b| b.1.total_cmp(&a.1));
+    let statements: f64 = rows.iter().map(|row| row.1).sum();
+    let ms: f64 = rows.iter().map(|row| row.2).sum();
+    println!("{name}: {statements:.1} statements and {ms:.3} ms of statement time each, over {units}");
+    for (text, calls, ms) in rows {
+        println!("    {calls:5.2} × {ms:.3} ms  {text}");
+    }
+}
+
+/// A worker with one slot, once it has finished the pruning pass that every role process runs at
+/// start, so that pass is not counted with the runs.
+async fn worker_after_its_first_prune(database: &Database) -> App {
+    let passes = async || -> i64 {
+        sqlx::query_scalar(
+            "SELECT coalesce(sum(calls), 0)::int8 FROM pg_stat_statements
+              WHERE dbid = (SELECT oid FROM pg_database WHERE datname = current_database())
+                AND query LIKE 'DELETE FROM downbeat.worker WHERE last_seen_at%'",
+        )
+        .fetch_one(&database.pool)
+        .await
+        .unwrap()
+    };
+    let before = passes().await;
+    let app = App::with(database, &["worker", "--queues", "default=1"], "test");
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while passes().await == before {
+        assert!(Instant::now() < deadline, "the worker's first pruning pass did not end");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    app
+}
+
+#[tokio::test]
+#[ignore = "a measurement, not a test: run it on purpose"]
+async fn statements_of_runs_and_chain_actions() {
+    const RUNS: i64 = 200;
+    const CHAINS: i64 = 100;
+    let database = Database::fresh().await;
+    let _ = sqlx::query("CREATE EXTENSION IF NOT EXISTS pg_stat_statements").execute(&database.pool).await;
+    let client = InAppClient::connect(definition, &database.url).await.unwrap();
+
+    // No-op runs started as a product starts them, then run back to back on one slot.
+    database.hold("noop").await;
+    for n in 0..RUNS {
+        client.start(noop, Number { n }).await.unwrap();
+    }
+    let app = worker_after_its_first_prune(&database).await;
+    let before = statement_counts(&database).await;
+    database.release().await;
+    let done = format!("SELECT count(*) = {RUNS} FROM downbeat.run_history WHERE job_name = 'noop'");
+    eventually(&database.pool, &done, Duration::from_secs(120)).await;
+    per_unit("a no-op run", RUNS, &before, &statement_counts(&database).await);
+    drop(app);
+
+    // Chains of echo and its three children: shout and after_change after it, both after the two.
+    database.hold("echo").await;
+    for n in 0..CHAINS {
+        client.start(echo, Text { text: format!("line {n}") }).await.unwrap();
+    }
+    let app = worker_after_its_first_prune(&database).await;
+    let before = statement_counts(&database).await;
+    database.release().await;
+    let done = format!("SELECT count(*) = {CHAINS} FROM downbeat.run_history WHERE job_name = 'both'");
+    eventually(&database.pool, &done, Duration::from_secs(120)).await;
+    eventually(&database.pool, "SELECT NOT EXISTS (SELECT 1 FROM downbeat.run)", Duration::from_secs(60)).await;
+    per_unit("a chain of echo and its three children, four runs", CHAINS, &before, &statement_counts(&database).await);
+    drop(app);
+
+    let (_app, client) = without_worker(&database).await;
+    let calls = i64::try_from(WARM_UP).unwrap() + 100;
+    seed_queued(&database, "noop", calls).await;
+    let mut queued: Vec<uuid::Uuid> =
+        sqlx::query_scalar("SELECT run_id FROM downbeat.run").fetch_all(&database.pool).await.unwrap();
+    measure_calls(&database, "POST /runs/{id}/cancel, a queued run", 100, async || {
+        client.cancel_run(queued.pop().unwrap()).send().await.unwrap();
+    })
+    .await;
+    seed_queued(&database, "noop", calls).await;
+    let mut chains: Vec<uuid::Uuid> =
+        sqlx::query_scalar("SELECT chain_id FROM downbeat.run").fetch_all(&database.pool).await.unwrap();
+    measure_calls(&database, "POST /chains/{id}/cancel, a chain with one queued run", 100, async || {
+        client.cancel_chain(chains.pop().unwrap()).send().await.unwrap();
+    })
+    .await;
+    let mut failed: Vec<uuid::Uuid> = sqlx::query_scalar(
+        "WITH c AS (INSERT INTO downbeat.chain (chain_id, pipeline, first_job)
+                    SELECT gen_random_uuid(), 'basics', 'noop' FROM generate_series(1, $1) RETURNING chain_id)
+         INSERT INTO downbeat.run_history (run_id, job_name, queue, priority, due_at, started_by, chain_id, input, input_hash,
+                                           created_at, calls, status, failed_because, reason, finished_at)
+         SELECT gen_random_uuid(), 'noop', 'default', 0, now(), 'program', chain_id, jsonb_build_object('n', 1),
+                md5(chain_id::text), now(), 1, 'failed', 'error', 'Failed.', now()
+           FROM c RETURNING run_id",
+    )
+    .bind(calls)
+    .fetch_all(&database.pool)
+    .await
+    .unwrap();
+    measure_calls(&database, "POST /runs/{id}/retry, a failed run", 100, async || {
+        client.retry(failed.pop().unwrap()).send().await.unwrap();
+    })
+    .await;
+}

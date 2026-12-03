@@ -120,9 +120,7 @@ pub(crate) async fn cancel_chain(
     caller.require(Scope::Operate)?;
     let by = caller.audit_name();
     let mut transaction = state.pool.begin().await?;
-    lock_chain(&mut transaction, id).await?;
-    let jobs = cancel::jobs_in_chain(&mut transaction, id).await?;
-    if jobs.is_empty() {
+    if lock_chain(&mut transaction, id).await?.is_none() {
         return Err(ApiFailure::not_found(format!("there is no chain {id}")));
     }
     if query.preview {

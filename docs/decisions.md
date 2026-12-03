@@ -262,10 +262,11 @@ child: the worker now also runs preparing code, command functions and output che
 
 ## 44. Pruning takes the chain lock without waiting
 
-The end routine creates a chain's children under the chain's advisory lock. Pruning now takes the
-same lock with `pg_try_advisory_xact_lock` in its selection, so it never removes a chain while a
-run in it is ending, and never waits behind one: a chain that is busy is passed over until the
-next pass.
+The end routine creates a chain's children under the chain's lock. Pruning takes the same lock
+in its selection without waiting (since [decision 133](#133-the-chain-lock-is-the-chain-rows-lock)
+by locking the chain's row `FOR UPDATE … SKIP LOCKED`), so it never removes a chain while a run
+in it is ending, and never waits behind one: a chain that is busy is passed over until the next
+pass.
 
 ## 45. In `--local` mode the console checks the Host header on every route
 
@@ -1783,3 +1784,75 @@ broker or market, with a helper for the input and another for the name. This ans
   and bring back the per-environment names; folding the shift into the times, which would make a
   shifted 23:50 run fire at 00:20 of its own date; and naming the per-input schedules from
   `Debug`, which a product cannot shape and which is not stable across versions of a derive.
+
+## 133. The chain lock is the chain row's lock
+
+The chain lock was `pg_advisory_xact_lock` on a hash of the chain's id, in the same key space as
+any advisory lock the product takes in its own database, and every holder then read the chain's
+row in a second statement for `cancelled_at`. Every chain has a row, so the lock is now that row's:
+`SELECT cancelled_at FROM downbeat.chain WHERE chain_id = $1 FOR NO KEY UPDATE`, one statement
+that locks and reads, and no row means no chain (so `jobs_in_chain`, a union over `run` and
+`run_history` kept only to say that a chain exists, went). `FOR NO KEY UPDATE`, not `FOR UPDATE`,
+so that inserting a run or history row in the chain, whose reference takes a key-share lock,
+never waits for it. Pruning locks its candidates `FOR UPDATE OF c SKIP LOCKED` instead of
+`pg_try_advisory_xact_lock`: it still never waits, and it also passes over a chain whose row an
+insert is referencing at that moment. The order of locks is unchanged: the chain, then a run's
+row. The overdue watch keeps its advisory lock per job: there is no job row to lock.
+
+Not adopted: ending a run whose job has no children without the lock (one statement instead of
+a transaction of four). Measured on 2026-12-03 in a release build against Postgres on disk with
+`fsync=on` (`measure::statements_of_runs_and_chain_actions`), it cut a no-op run from 6 to 3
+statements but its statement time only from 0.520 to 0.506 ms, 2.7%, under the 10% the plan asked
+for. On a database across a network each statement adds a round trip, so a product whose
+database is far from its workers may revisit this.
+
+## 134. A requeue raises the fence, and the fence alone says who holds a run
+
+A worker's writes matched four things: the run's id and fence, its own id as `lease_owner`, and
+`state = 'running'`. The claim and the reaper's take-back raised the fence, but the worker's own
+requeue did not, so the other two were needed to refuse a late heartbeat after a requeue. The
+requeue now raises the fence too, and every write by a holder (preparing, the function start, a
+heartbeat, a requeue, a date for a dateless run, an ending) matches the run's id and fence only.
+A `running` run always has a lease owner and a queued one never has: every writer sets the two
+together (the claim, the requeue, both take-backs), and a `CHECK` now says so.
+
+## 135. A run's lifecycle runs fewer statements
+
+Each was counted from `pg_stat_statements` before and after, with every rule kept.
+
+- **A run and its chain in one statement.** A run that begins a chain inserted the chain, then
+  the run, and when the run joined queued work, deleted the chain again. One statement now
+  inserts the run (or joins), and the chain only when the run was created; the run's reference
+  to its chain is checked at the end of that statement.
+- **Preparing writes only what changed.** Nearly every run is created with the input, hash and
+  turn key that preparing computes. They are stored only when they differ (a linked child, a
+  retried link, a run whose job became dated after it was queued). The function start right
+  after is fenced, so a lost hold is still found before the call.
+- **One read of how a child's parents ended.** Creating a child read "already in the chain?" and
+  then, per parent, "unfinished?" and "latest ending": one statement now answers all of them.
+- **One give-up statement.** The reaper's give-up duty ran one statement per distinct
+  `give_up_after`; it now runs one for every job, each run tested against its own job's limit.
+- **One read of overrides and of pauses per firing batch,** and `now()` from the statement that
+  locks the batch, instead of two reads per schedule and one more per batch. An override or a
+  pause saved after the batch's read is seen at the next pass, as one saved after the lock was.
+  A failing read now fails the batch rather than one schedule.
+- **No holder read on a lost turn race.** The worker read who held the turn to name it in the
+  stored reason, which every view works out again on each read. The stored reason now says
+  "another run"; only a later `gave_up` reason quoted it.
+
+## 136. Rule 1 is a unique index on the job, date and input hash
+
+`same_work_key` was a text copy of the job, the date and the input hash that the row stores
+anyway. Rule 1 is now a unique index on those columns, `NULLS NOT DISTINCT` so that the null date
+of an undated run counts as one value, over runs that have not begun and that a flag,
+`joins_queued_work`, says rule 1 covers. The flag stores the one fact the key's presence stored.
+`NULLS NOT DISTINCT` needs Postgres 15 or newer; downbeat is tested on 18. The text of the same
+work stays the default policy's turn key.
+
+## 137. The drain time follows from `stop_within`
+
+`drain` and `stop_within` described one fact, the time a platform allows between SIGTERM and
+SIGKILL, and a check refused the two when they disagreed. `drain` is no longer a setting: a worker
+waits for running functions for `stop_within - kill_grace - 5 s`, and a definition that leaves no
+time for that is refused. The defaults now drain for 15 s rather than 10 s, within the same
+30 s. Platform's prototype set exactly the derived value (60 s of 125 s, with a 60 s grace).

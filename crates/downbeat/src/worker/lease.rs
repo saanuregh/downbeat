@@ -9,7 +9,6 @@ use sqlx::PgPool;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
-use uuid::Uuid;
 
 use crate::store::claim::{self, Held};
 
@@ -36,17 +35,16 @@ pub(crate) struct Lease {
     pub(crate) stop: watch::Receiver<Option<StopReason>>,
     task: JoinHandle<()>,
     pool: PgPool,
-    held: (Uuid, i64, String),
+    held: Held,
     length: Duration,
 }
 
 impl Lease {
-    pub(crate) fn keep(pool: &PgPool, held: Held<'_>, heartbeat: Duration, length: Duration) -> Lease {
+    pub(crate) fn keep(pool: &PgPool, held: Held, heartbeat: Duration, length: Duration) -> Lease {
         let pending: Arc<Mutex<Pending>> = Arc::default();
         let (signal, stop) = watch::channel(None);
-        let owned = (held.run_id, held.fence, held.worker.to_owned());
-        let task = tokio::spawn(beat(pool.clone(), owned.clone(), heartbeat, length, Arc::clone(&pending), signal));
-        Lease { pending, stop, task, pool: pool.clone(), held: owned, length }
+        let task = tokio::spawn(beat(pool.clone(), held, heartbeat, length, Arc::clone(&pending), signal));
+        Lease { pending, stop, task, pool: pool.clone(), held, length }
     }
 
     /// Saved with the next heartbeat.
@@ -61,9 +59,7 @@ impl Lease {
 
     /// Saves a checkpoint now. False when the run is no longer held.
     pub(crate) async fn checkpoint_now(&self, state: Value) -> sqlx::Result<bool> {
-        let (run_id, fence, worker) = &self.held;
-        let held = Held { run_id: *run_id, fence: *fence, worker };
-        Ok(claim::heartbeat(&self.pool, held, self.length, None, Some(&state)).await?.is_some())
+        Ok(claim::heartbeat(&self.pool, self.held, self.length, None, Some(&state)).await?.is_some())
     }
 
     pub(crate) fn stopped(&self) -> Option<StopReason> {
@@ -80,7 +76,7 @@ impl Drop for Lease {
 
 async fn beat(
     pool: PgPool,
-    (run_id, fence, worker): (Uuid, i64, String),
+    held: Held,
     heartbeat: Duration,
     length: Duration,
     pending: Arc<Mutex<Pending>>,
@@ -107,7 +103,6 @@ async fn beat(
             (pending.progress.take(), pending.checkpoint.take())
         };
         let sent = Instant::now();
-        let held = Held { run_id, fence, worker: &worker };
         // A heartbeat that hangs (a half-open connection) must not outlast the lease.
         let within = length.saturating_sub(last_good_send.elapsed());
         let sent_heartbeat = tokio::time::timeout(
@@ -128,11 +123,11 @@ async fn beat(
                 return;
             }
             Ok(Err(error)) => {
-                tracing::warn!(%run_id, %error, "a heartbeat failed; trying again");
+                tracing::warn!(run_id = %held.run_id, %error, "a heartbeat failed; trying again");
                 true
             }
             Err(_) => {
-                tracing::warn!(%run_id, within = ?within, "a heartbeat got no answer within the lease; trying again");
+                tracing::warn!(run_id = %held.run_id, within = ?within, "a heartbeat got no answer within the lease; trying again");
                 true
             }
         };

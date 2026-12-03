@@ -4,13 +4,13 @@
 
 use std::time::Duration;
 
-use downbeat_api::types::RunStatus;
+use downbeat_api::types::{QueuedBecause, RunStatus};
 use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::definition::Definition;
 use crate::registry::Registry;
-use crate::store::claim::{self, Held};
+use crate::store::claim::{self, Counts, Held, Requeue, Requeued};
 use crate::store::ending::{self, Ending};
 use crate::store::runs;
 
@@ -72,8 +72,21 @@ impl Engine {
 
 /// One heartbeat of a claimed run, as a worker's lease keeper sends it.
 pub async fn heartbeat(pool: &PgPool, run_id: Uuid, fence: i64) -> sqlx::Result<bool> {
-    let held = Held { run_id, fence, worker: "measure" };
+    let held = Held { run_id, fence };
     Ok(claim::heartbeat(pool, held, Duration::from_secs(180), Some("measuring"), None).await?.is_some())
+}
+
+/// Sends a claimed run back to the queue, as a worker does when its function is not ready. False
+/// when the run had changed hands.
+pub async fn requeue(pool: &PgPool, run_id: Uuid, fence: i64) -> sqlx::Result<bool> {
+    let requeue = Requeue {
+        delay: Duration::ZERO,
+        because: QueuedBecause::NotReady,
+        reason: "Not ready.".to_owned(),
+        counts: Counts::Neither,
+        call: None,
+    };
+    Ok(claim::requeue(pool, Held { run_id, fence }, &requeue).await? == Requeued::Queued)
 }
 
 /// One pass of pruning, as the hourly task runs it.

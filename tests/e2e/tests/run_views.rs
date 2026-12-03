@@ -70,7 +70,7 @@ SELECT run_id::uuid, job, queue, state, run_at, now() - interval '1 second' * n,
     (12, '00000000-0000-0000-0000-00000000100c', 'sleeps', 'nobody_serves', 'queued', '2026-01-01 00:00:00+00',
         NULL, 0, 0, 'not_ready', 'told', NULL, NULL, NULL, NULL, NULL, false),
     (13, '00000000-0000-0000-0000-00000000100d', 'noop', 'default', 'running', '2026-01-01 00:00:00+00',
-        NULL, 1, 0, NULL, NULL, NULL, NULL, '2026-01-01 00:00:00+00', NULL, NULL, false),
+        NULL, 1, 0, NULL, NULL, 'w1', NULL, '2026-01-01 00:00:00+00', NULL, NULL, false),
     (14, '00000000-0000-0000-0000-00000000100e', 'noop', 'default', 'queued', '2026-01-01 00:00:00+00',
         NULL, 0, 0, NULL, NULL, NULL, NULL, NULL, NULL, NULL, false)
   ) AS seed (n, run_id, job, queue, state, run_at, turn_key, calls, failures, because, reason, owner,
@@ -235,7 +235,7 @@ fn expected() -> Vec<Said> {
             "failures",
             plain,
         ),
-        expect(13, "running", None, "Running.", (1, 1, 1), Some(10), "basics", plain),
+        expect(13, "running", None, "Claimed by w1; preparing.", (1, 1, 1), Some(10), "basics", plain),
         expect(14, "queued", Some("no_free_worker"), busy, (1, 1, 0), Some(10), "basics", plain),
     ]
 }

@@ -65,9 +65,9 @@ async fn running_run(pool: &PgPool, job: &str, ago: f64) -> Uuid {
     let chain = new_chain(pool, job).await;
     let run_id = Uuid::new_v4();
     sqlx::query(
-        "INSERT INTO downbeat.run (run_id, job_name, queue, state, due_at, started_by, chain_id, calls,
+        "INSERT INTO downbeat.run (run_id, job_name, queue, state, lease_owner, due_at, started_by, chain_id, calls,
                 function_started_at, started_at)
-         VALUES ($1, $2, 'default', 'running', now(), 'person', $3, 1,
+         VALUES ($1, $2, 'default', 'running', 'w1', now(), 'person', $3, 1,
                  now() - make_interval(secs => $4), now() - make_interval(secs => $4))",
     )
     .bind(run_id)

@@ -5,6 +5,7 @@
 use chrono::{DateTime, Utc};
 use downbeat_api::types::QueuedBecause;
 use sqlx::PgConnection;
+use sqlx::postgres::types::PgInterval;
 use uuid::Uuid;
 
 use super::interval;
@@ -28,6 +29,7 @@ pub(crate) struct LostRow {
 #[derive(sqlx::FromRow)]
 pub(crate) struct QueuedRow {
     pub(crate) run_id: Uuid,
+    pub(crate) job_name: String,
     pub(crate) chain_id: Uuid,
     pub(crate) fence: i64,
     pub(crate) due_at: DateTime<Utc>,
@@ -69,7 +71,7 @@ pub(crate) async fn expired(
     after: Uuid,
 ) -> sqlx::Result<Vec<QueuedRow>> {
     sqlx::query_as(concat!(
-        "SELECT run_id, chain_id, fence, due_at, expires_at, queued_reason,
+        "SELECT run_id, job_name, chain_id, fence, due_at, expires_at, queued_reason,
                     CASE WHEN (queued_because IS NULL OR queued_because IN ('no_free_worker', 'scheduled_later'))
                               AND EXISTS (SELECT 1 FROM downbeat.pause p
                                            WHERE ((p.kind = 'job' AND p.name = r.job_name)
@@ -88,23 +90,30 @@ pub(crate) async fn expired(
     .await
 }
 
-/// Up to `limit` queued runs after `after` of these jobs, created and due longer ago than `waited`.
+/// Up to `limit` queued runs after `after` of these jobs, each created and due longer ago than its
+/// job's limit (`limits`, in the order of `jobs`). `shortest`, the least of the limits, bounds the
+/// read of the `run_waiting` index, so one statement serves every limit.
 pub(crate) async fn waited_too_long(
     executor: impl sqlx::PgExecutor<'_>,
-    jobs: &[String],
-    waited: std::time::Duration,
+    jobs: &[&str],
+    limits: &[PgInterval],
+    shortest: PgInterval,
     limit: i64,
     after: Uuid,
 ) -> sqlx::Result<Vec<QueuedRow>> {
     sqlx::query_as(
-        "SELECT run_id, chain_id, fence, due_at, expires_at, queued_reason, queued_because FROM downbeat.run
-                  WHERE state = 'queued' AND job_name = ANY($1) AND created_at < now() - $2 AND due_at < now() - $2 AND run_id > $4
-                  ORDER BY run_id LIMIT $3",
+        "SELECT r.run_id, r.job_name, r.chain_id, r.fence, r.due_at, r.expires_at, r.queued_reason,
+                r.queued_because
+           FROM downbeat.run r JOIN unnest($1::text[], $2::interval[]) AS l(job_name, waited) ON l.job_name = r.job_name
+          WHERE r.state = 'queued' AND r.created_at < now() - $5
+            AND r.created_at < now() - l.waited AND r.due_at < now() - l.waited AND r.run_id > $4
+          ORDER BY r.run_id LIMIT $3",
     )
     .bind(jobs)
-    .bind(interval(waited))
+    .bind(limits)
     .bind(limit)
     .bind(after)
+    .bind(shortest)
     .fetch_all(executor)
     .await
 }
@@ -146,9 +155,9 @@ pub(crate) async fn unserved_runs(
     // every row may have gone.
     sqlx::query_as(concat!(
         "WITH theirs AS MATERIALIZED (
-                  SELECT run_id, chain_id, fence, due_at, expires_at, queued_reason, queued_because, job_name, created_at
+                  SELECT run_id, job_name, chain_id, fence, due_at, expires_at, queued_reason, queued_because, created_at
                     FROM downbeat.run WHERE state = 'queued' AND job_name = ANY($3) AND run_id > $2)
-             SELECT run_id, chain_id, fence, due_at, expires_at, queued_reason, queued_because FROM theirs r
+             SELECT run_id, job_name, chain_id, fence, due_at, expires_at, queued_reason, queued_because FROM theirs r
               WHERE r.created_at < now() - ",
         seen_serving_jobs!(),
         "

@@ -47,7 +47,7 @@ flowchart LR
   the control API, as a trusted caller.
 
 All coordination goes through Postgres: row locks with `SKIP LOCKED`, unique indexes for the
-same-work rules, advisory locks per chain, and the database's clock. There is no leader and no
+same-work rules, a lock on each chain's row, and the database's clock. There is no leader and no
 message broker; [Scale](scale.md) measures how far that goes.
 
 ## Crates and modules
@@ -174,7 +174,7 @@ Indexes and what uses them:
 | `run_running` on `run (run_id) WHERE state = 'running'` | The reaper's lost leases; the watch's slow runs ([decision 98](decisions.md#98-the-reapers-sweeps-read-only-the-runs-they-may-act-on)) |
 | `run_expiring` on `run (expires_at) WHERE state = 'queued' AND expires_at IS NOT NULL` | The reaper's expiry ([decision 106](decisions.md#106-deadlines-count-from-when-work-may-start)) |
 | `run_waiting` on `run (created_at) WHERE state = 'queued'` | The reaper's give-up duty; the list of unfinished runs by age |
-| `run_same_work` unique on `run (same_work_key) WHERE calls = 0 AND same_work_key IS NOT NULL` | Rule 1 (the insert's `ON CONFLICT`) |
+| `run_same_work` unique on `run (job_name, for_date, input_hash) NULLS NOT DISTINCT WHERE calls = 0 AND joins_queued_work` | Rule 1 (the insert's `ON CONFLICT`) |
 | `run_turn` unique on `run (turn_key) WHERE calls > 0` | Rule 2 (the function-start write fails on it) |
 | `run_job_chain` on `run (job_name, chain_id)` | "Is this child already in the chain?"; the names of queued jobs for the unregistered duty |
 | `run_chain` on `run (chain_id)` | Reading and cancelling a chain; backfill progress |
@@ -229,18 +229,20 @@ sequenceDiagram
 
 1. **Register.** At start and every minute, `scheduler::fire::register` upserts each schedule's
    `schedule_state` row.
-2. **Fire.** Every `poll`, `fire_due` locks the due rows (`FOR UPDATE SKIP LOCKED`), reads
-   `now()`, and for each schedule in a savepoint: reads its overrides and pause, computes the
-   occurrences since the watermark (`schedule::plan`, `schedule::times`), and calls `create_run`
-   for the latest. `create_run` computes the input in the scheduler process, normalises and
-   hashes it, and calls `store::runs::create`, whose `INSERT … ON CONFLICT (same_work_key)`
-   either creates the run (and its chain) or joins a queued one. The watermark and next due time
-   are updated in the same transaction.
+2. **Fire.** Every `poll`, `fire_due` locks a batch of due rows (`FOR UPDATE SKIP LOCKED`) with
+   the database's `now()`, reads the batch's overrides and schedule pauses in one statement each,
+   and for each schedule in a savepoint: computes the occurrences since the watermark
+   (`schedule::plan`, `schedule::times`), and calls `create_run` for the latest. `create_run`
+   computes the input in the scheduler process, normalises and hashes it, and calls
+   `store::runs::create`, whose one statement either creates the run and its chain or joins a
+   queued one (`INSERT … ON CONFLICT` on the same work, with the chain inserted only for a
+   created run). The watermark and next due time are updated in the same transaction.
 3. **Claim.** A worker slot's `store::claim::claim` takes the most urgent claimable run, raising
    its fence.
 4. **Prepare.** `worker::prepare` runs `evaluate::evaluate` on a blocking thread, which builds the
    input, hash, turn value, condition result and need hashes. The worker stores them
-   (`claim::prepared`) and checks needs and `if_changed` against `run_history`.
+   (`claim::prepared`) when they differ from the row's, and checks needs and `if_changed` against
+   `run_history`.
 5. **Start.** `claim::function_started` raises `calls`, which takes the turn (or fails on
    `run_turn`, and the run is requeued as `waiting_turn`).
 6. **Call.** The slot takes its spare child process (`worker::child_process::Spare`), and
@@ -258,10 +260,11 @@ sequenceDiagram
 
 ### A linked child
 
-1. In the parent's ending transaction (`store::ending::end_locked`), under the chain's advisory
-   lock, `create_children` looks up the parent job's children in the registry. For each, it checks
-   that the chain is not cancelled, that the child has no run in the chain, and that every
-   parent's latest ending in the chain fits the link. If so it inserts the child with
+1. In the parent's ending transaction (`store::ending::end_locked`), under the chain's lock, which
+   read whether the chain is cancelled, `create_children` looks up the parent job's children in
+   the registry. For each, one statement says whether the child has a run in the chain and how
+   each parent last ended there, and the child is created when every parent's latest ending
+   fits the link. If so it inserts the child with
    `started_by = link`, its parents' run ids, no input and no turn key.
 2. When a worker claims the child, `worker::prepare::handed_over` reads the parents' history rows
    and shapes each per link kind. `evaluate::evaluate` applies the link's adapter (`.map`), and the
@@ -287,7 +290,7 @@ sequenceDiagram
 
 1. `cli::wait_for_signal` cancels `stop_claiming` and `stop_scheduler` on SIGTERM or Ctrl-C. The
    scheduler tasks, the reaper and the API's listener stop.
-2. `worker::serve` waits up to `drain` for its slots. If some are still busy, it cancels
+2. `worker::serve` waits up to `Settings::drain` (`stop_within - kill_grace - 5 s`) for its slots. If some are still busy, it cancels
    `stop_running`. Each busy `call` sends `Cancel` to its child process (or SIGTERM to its program), waits
    `kill_grace`, and kills it; the run is requeued with `interruptions + 1`.
 3. The worker waits up to `kill_grace + 5 s` for the slots, deletes its `worker` row, and the
@@ -295,18 +298,22 @@ sequenceDiagram
 
 ## Concurrency and failure handling
 
-- **Fencing.** Every write by a worker carries the fence it claimed with. The reaper raises the
-  fence when it takes a run back, so the old worker's later writes change nothing. The ending
-  routine deletes the run by fence, so a run ends exactly once.
+- **Fencing.** Every write by a worker matches the run's id and the fence it claimed with, and
+  nothing else. Every change of hands raises the fence: a claim, the worker's own requeue, and the
+  reaper's take-back, so the old holder's later writes change nothing. The ending routine deletes
+  the run by fence, so a run ends exactly once.
 - **Self-stop before take-back.** A worker stops a call when it has not *sent* a successful
   heartbeat for a whole lease. The reaper waits for the lease plus `kill_grace + 10 s`. So by the
   time another worker can claim the run, the old copy has been killed.
 - **A lost worker is a crash.** A run taken back after its function started counts a failed call
   of kind `Crash`: the job's `retry_on` and `attempts` decide between another attempt and
   `failed`, as for a crashed child process.
-- **One lock per chain.** Ending a run, cancelling, retrying and marking as succeeded all take
-  `pg_advisory_xact_lock` on the chain first. Two parents ending together cannot both miss the
-  join, and a cancel cannot race a child's creation.
+- **One lock per chain.** Ending a run, cancelling, retrying and marking as succeeded all lock the
+  chain's row first (`FOR NO KEY UPDATE`, which reads `cancelled_at` too), then any run's row.
+  Two parents ending together cannot both miss the join, and a cancel cannot race a child's
+  creation. Inserting a run or history row takes only a key-share lock on the chain, which this
+  lock does not block; pruning locks candidate chains `FOR UPDATE … SKIP LOCKED`, which passes
+  over a chain that is locked or being written to.
 - **Unique indexes, not checks.** Rule 1 and rule 2 are enforced by partial unique indexes, so
   concurrent schedulers, workers and API calls cannot break them.
 - **Database clock.** Leases, due times, delays and expiry use `now()`. A process's own clock is

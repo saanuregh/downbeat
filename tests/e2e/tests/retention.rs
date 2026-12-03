@@ -70,7 +70,7 @@ async fn pruning_checks_a_locked_chain_again_as_the_data_is_then() {
 
     // As a retry would: take the chain's lock, and queue a new run in it, in one transaction.
     let mut retry = database.pool.begin().await.unwrap();
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))")
+    sqlx::query("SELECT 1 FROM downbeat.chain WHERE chain_id = $1 FOR NO KEY UPDATE")
         .bind(old)
         .execute(&mut *retry)
         .await

@@ -23,7 +23,7 @@ queue.
 
 | Variable | Used by | Meaning |
 | --- | --- | --- |
-| `DOWNBEAT_DATABASE_URL` | `scheduler`, `worker`, `health` | The product's Postgres. The engine's tables are in its `downbeat` schema. |
+| `DOWNBEAT_DATABASE_URL` | `scheduler`, `worker`, `health` | The product's Postgres, version 15 or newer. The engine's tables are in its `downbeat` schema. |
 | `DOWNBEAT_ENVIRONMENT` | `scheduler`, `worker`, `run-once`, `health` (`check` checks every environment) | Which of the definition's environments this is. It selects the schedules. Children inherit it. Required by `scheduler` and `worker` when the definition lists environments. |
 | `DOWNBEAT_LISTEN` | `scheduler` | Where to serve the control API, such as `0.0.0.0:7400`. Off when unset. |
 | `DOWNBEAT_CALLERS` | `scheduler` | The [callers file](../reference/configuration.md#the-callers-file). Required with `DOWNBEAT_LISTEN`. |
@@ -75,7 +75,8 @@ share counts once for each. Use layer 3 when a job needs an exact limit. downbea
 On SIGTERM or Ctrl-C:
 
 1. The worker stops claiming. The scheduler, the reaper and the control API stop at once.
-2. The worker waits up to `drain` for running functions to end on their own.
+2. The worker waits for running functions to end on their own, for whatever step 3 and step 4
+   leave of `stop_within`: `stop_within - kill_grace - 5 s`.
 3. It asks the functions still running to stop (`run.is_cancelled()` turns true), waits
    `kill_grace`, then kills their process groups.
 4. It releases each remaining run straight back to the queue, so another worker can claim it
@@ -83,13 +84,15 @@ On SIGTERM or Ctrl-C:
    counts as a failed attempt.
 
 All four steps must fit in the time your orchestrator allows between SIGTERM and SIGKILL. Tell
-downbeat that time as `stop_within`. Five seconds are kept for step 4, and `check` and every role
-refuse to start when `drain + kill_grace + 5 s` is more than `stop_within`.
+downbeat that time as `stop_within`. Five seconds are kept for step 4, `kill_grace` for step 3,
+and the rest goes to step 2; `check` and every role refuse to start when nothing is left for it
+(`stop_within` is at most `kill_grace + 5 s`).
 
 ```rust
+// Waits up to 60 s for running functions: 125 s less a 60 s grace and 5 s to release runs.
 definition.settings(downbeat::Settings {
-    stop_within: std::time::Duration::from_secs(120),
-    drain: std::time::Duration::from_secs(60),
+    stop_within: std::time::Duration::from_secs(125),
+    kill_grace: std::time::Duration::from_secs(60),
     ..downbeat::Settings::default()
 });
 ```
@@ -99,8 +102,7 @@ definition.settings(downbeat::Settings {
 | `heartbeat` | 15 s | How often a worker renews the leases of its runs. |
 | `lease` | 3 min | How long a run stays owned without a renewal. |
 | `kill_grace` | 10 s | How long a function has to stop after it is asked to, before it is killed. |
-| `drain` | 10 s | On shutdown, how long to wait for functions to end on their own. |
-| `stop_within` | 30 s | The time allowed between SIGTERM and SIGKILL. |
+| `stop_within` | 30 s | The time allowed between SIGTERM and SIGKILL. A worker waits for running functions for what is left after `kill_grace` and 5 s: 15 s by default. |
 | `poll` | 1 s | How often schedulers and worker slots look for work. |
 The heartbeat and lease apply to every queue. `check` refuses a lease shorter than two heartbeats.
 

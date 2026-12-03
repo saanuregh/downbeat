@@ -212,7 +212,7 @@ async fn pruning_passes_over_a_chain_whose_lock_is_held() {
 
     // As if a run in the chain were ending right now.
     let mut ending = database.pool.begin().await.unwrap();
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))")
+    sqlx::query("SELECT 1 FROM downbeat.chain WHERE chain_id = $1 FOR NO KEY UPDATE")
         .bind(old)
         .execute(&mut *ending)
         .await

@@ -173,9 +173,9 @@ pub struct Settings {
     pub lease: Duration,
     /// How long a function has to stop after it is asked to, before its process is killed.
     pub kill_grace: Duration,
-    /// On shutdown, how long a worker waits for functions to end on their own.
-    pub drain: Duration,
-    /// The time the platform allows between SIGTERM and SIGKILL.
+    /// The time the platform allows between SIGTERM and SIGKILL. On shutdown a worker waits for
+    /// functions to end on their own for what is left of it after `kill_grace` and five seconds
+    /// to release its runs.
     pub stop_within: Duration,
     /// How often schedulers and workers look for work.
     pub poll: Duration,
@@ -187,7 +187,6 @@ impl Default for Settings {
             heartbeat: Duration::from_secs(15),
             lease: Duration::from_secs(180),
             kill_grace: Duration::from_secs(10),
-            drain: Duration::from_secs(10),
             stop_within: Duration::from_secs(30),
             poll: Duration::from_secs(1),
         }
@@ -216,16 +215,20 @@ impl Settings {
         lease.into_iter().chain(zero).collect()
     }
 
+    /// On shutdown, how long a worker waits for functions to end on their own: what `stop_within`
+    /// leaves after `kill_grace` and the release time.
+    pub(crate) fn drain(&self) -> Duration {
+        self.stop_within.saturating_sub(self.kill_grace + Self::RELEASE_TIME)
+    }
+
     /// Why a worker cannot start with these settings, if it cannot.
     pub(crate) fn shutdown_problem(&self) -> Option<String> {
-        let needed = self.drain + self.kill_grace + Self::RELEASE_TIME;
-        (needed > self.stop_within).then(|| {
+        self.drain().is_zero().then(|| {
             format!(
-                "drain ({:?}) + kill grace ({:?}) + release ({:?}) do not fit in stop_within ({:?})",
-                self.drain,
+                "stop_within ({:?}) leaves no time to drain after kill grace ({:?}) and release ({:?})",
+                self.stop_within,
                 self.kill_grace,
-                Self::RELEASE_TIME,
-                self.stop_within
+                Self::RELEASE_TIME
             )
         })
     }

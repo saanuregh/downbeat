@@ -2,6 +2,7 @@
 //! recent occurrence, and move each schedule's watermark. Any number of schedulers may do this at
 //! once; a row lock on each schedule's state keeps them from firing it twice.
 
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use chrono::{DateTime, TimeDelta, Utc};
@@ -14,8 +15,9 @@ use crate::registry::Registry;
 use crate::schedule::plan;
 use crate::schedule::{CompiledSchedule, Occurrence};
 use crate::starting::turn_key;
+use crate::store::overrides::{self, OverrideRow};
 use crate::store::runs::{self, Created, NewRun, Place};
-use crate::store::{audit, overrides, pauses, schedules};
+use crate::store::{audit, pauses, schedules};
 
 /// Missed occurrences older than this are reported as dropped; younger ones were only a tick apart.
 const REPORT_DROPPED_AFTER: TimeDelta = TimeDelta::seconds(10);
@@ -54,11 +56,22 @@ async fn fire_batch(pool: &PgPool, registry: &Registry, names: &[String], due_by
         return Ok(0);
     }
     let locked = i64::try_from(due.len()).unwrap_or(BATCH);
-    let now = crate::store::database_now(&mut *transaction).await?;
-    for (name, watermark) in due {
+    let now = due.first().map_or(due_by, |(_, _, now)| *now);
+    // The batch's overrides and pauses, read once: one saved after this read is seen on the next
+    // pass, as one saved after the lock always was.
+    let locked_names: Vec<&str> = due.iter().map(|(name, _, _)| name.as_str()).collect();
+    let mut overrides: HashMap<String, Vec<OverrideRow>> = HashMap::new();
+    for row in overrides::of_schedules(&mut *transaction, &locked_names).await? {
+        overrides.entry(row.schedule.clone()).or_default().push(row);
+    }
+    let paused: HashSet<String> =
+        pauses::schedules_paused(&mut *transaction, &locked_names).await?.into_iter().collect();
+    for (name, watermark, _) in due {
         let Some(schedule) = registry.schedules.get(&name) else { continue };
+        let found =
+            Found { overrides: overrides.get(&name).map_or(&[], Vec::as_slice), paused: paused.contains(&name) };
         let mut savepoint = transaction.begin().await?;
-        match fire(&mut savepoint, registry, schedule, watermark, now).await {
+        match fire(&mut savepoint, registry, schedule, watermark, now, found).await {
             Ok(()) => savepoint.commit().await?,
             Err(error) => {
                 savepoint.rollback().await?;
@@ -73,19 +86,23 @@ async fn fire_batch(pool: &PgPool, registry: &Registry, names: &[String], due_by
     Ok(locked)
 }
 
+/// What the batch read about one schedule before firing it.
+#[derive(Clone, Copy)]
+struct Found<'a> {
+    overrides: &'a [OverrideRow],
+    paused: bool,
+}
+
 async fn fire(
     connection: &mut PgConnection,
     registry: &Registry,
     schedule: &CompiledSchedule,
     watermark: DateTime<Utc>,
     now: DateTime<Utc>,
+    Found { overrides, paused }: Found<'_>,
 ) -> Result<(), String> {
-    let overrides =
-        overrides::of_schedule(&mut *connection, &schedule.name).await.map_err(|error| error.to_string())?;
-    let paused = pauses::schedule_paused(&mut *connection, &schedule.name).await.map_err(|error| error.to_string())?;
-
     if !paused {
-        let missed = plan::occurrences_between(registry, schedule, &overrides, watermark, now).await?;
+        let missed = plan::occurrences_between(registry, schedule, overrides, watermark, now).await?;
         if let Some((latest, earlier)) = missed.split_last() {
             let expired = plan::expires_at(schedule, latest.at).is_some_and(|at| at < now);
             let mut dropped: Vec<&Occurrence> = earlier.iter().filter(|o| now - o.at > REPORT_DROPPED_AFTER).collect();
@@ -107,7 +124,7 @@ async fn fire(
             }
         }
     }
-    let next = plan::next_after(registry, schedule, &overrides, now).await?;
+    let next = plan::next_after(registry, schedule, overrides, now).await?;
     schedules::fired(connection, &schedule.name, now, next).await.map_err(|error| error.to_string())
 }
 

@@ -24,6 +24,17 @@ pub(crate) async fn of_schedule(executor: impl sqlx::PgExecutor<'_>, schedule: &
         .await
 }
 
+/// Every override of each of these schedules, by schedule and then date: one statement for all.
+pub(crate) async fn of_schedules(
+    executor: impl sqlx::PgExecutor<'_>,
+    schedules: &[&str],
+) -> sqlx::Result<Vec<OverrideRow>> {
+    sqlx::query_as("SELECT * FROM downbeat.schedule_override WHERE schedule = ANY($1) ORDER BY schedule, date")
+        .bind(schedules)
+        .fetch_all(executor)
+        .await
+}
+
 /// The overrides of these schedules in the year after `after`, for their next occurrences: one
 /// statement for all of them.
 pub(crate) async fn in_year_ahead(

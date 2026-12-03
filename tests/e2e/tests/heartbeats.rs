@@ -1,4 +1,5 @@
-//! A worker keeps a run's lease with a heartbeat every `heartbeat`, exactly.
+//! A worker keeps a run's lease with a heartbeat every `heartbeat`, exactly, and a heartbeat
+//! fenced by a hold that has ended changes nothing.
 
 use crate::support;
 
@@ -37,4 +38,28 @@ async fn a_one_second_heartbeat_renews_the_lease_once_a_second() {
     let renewals: i64 = sqlx::query_scalar("SELECT count(*) FROM renewals").fetch_one(&database.pool).await.unwrap();
     // About four in four seconds; a half-second rhythm would give about eight.
     assert!((3..=5).contains(&renewals), "{renewals} renewals in four seconds");
+}
+
+#[tokio::test]
+async fn a_late_heartbeat_after_a_requeue_is_refused() {
+    let database = Database::fresh().await;
+    support::seed_queued(&database, "noop", 1).await;
+    let jobs = ["noop".to_owned()];
+    let (run, fence) = downbeat::measure::claim(&database.pool, "default", &jobs).await.unwrap().unwrap();
+    assert!(downbeat::measure::requeue(&database.pool, run, fence).await.unwrap());
+    let (state, raised): (String, i64) = sqlx::query_as("SELECT state, fence FROM downbeat.run WHERE run_id = $1")
+        .bind(run)
+        .fetch_one(&database.pool)
+        .await
+        .unwrap();
+    assert_eq!((state.as_str(), raised), ("queued", fence + 1), "the requeue raised the fence");
+
+    // A heartbeat that was in flight when its worker requeued the run.
+    assert!(
+        !downbeat::measure::heartbeat(&database.pool, run, fence).await.unwrap(),
+        "the late heartbeat changed the run"
+    );
+    assert!(!downbeat::measure::requeue(&database.pool, run, fence).await.unwrap(), "so does a second requeue");
+    let (_, claimed) = downbeat::measure::claim(&database.pool, "default", &jobs).await.unwrap().unwrap();
+    assert_eq!(claimed, fence + 2, "the next claim raises it again");
 }

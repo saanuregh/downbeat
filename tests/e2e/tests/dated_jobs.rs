@@ -59,8 +59,8 @@ async fn a_scheduled_run_is_for_its_occurrence_s_date_or_the_valid_date_before_i
     .unwrap();
     measure::fire_due_schedules(pool, definition(), "firing").await.unwrap();
 
-    let runs: Vec<(String, Option<NaiveDate>, Option<String>)> = sqlx::query_as(
-        "SELECT schedule, for_date, same_work_key FROM downbeat.run WHERE job_name = 'dated_clock' ORDER BY schedule",
+    let runs: Vec<(String, Option<NaiveDate>, bool)> = sqlx::query_as(
+        "SELECT schedule, for_date, joins_queued_work FROM downbeat.run WHERE job_name = 'dated_clock' ORDER BY schedule",
     )
     .fetch_all(pool)
     .await
@@ -70,8 +70,7 @@ async fn a_scheduled_run_is_for_its_occurrence_s_date_or_the_valid_date_before_i
     assert_eq!(runs.len(), 2, "the same input on two dates is not joined: {runs:?}");
     assert_eq!((runs[0].0.as_str(), runs[0].1), ("dated_previous", Some(previous)), "{runs:?}");
     assert_eq!((runs[1].0.as_str(), runs[1].1), ("dated_today", Some(today())), "{runs:?}");
-    assert_ne!(runs[0].2, runs[1].2, "{runs:?}");
-    assert!(runs[1].2.as_deref().is_some_and(|key| key.starts_with(&format!("dated_clock@{}:", today()))), "{runs:?}");
+    assert!(runs[0].2 && runs[1].2, "both are covered by rule 1, each for its own date: {runs:?}");
 }
 
 #[tokio::test]

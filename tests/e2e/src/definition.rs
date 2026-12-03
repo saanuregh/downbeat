@@ -77,8 +77,8 @@ pub fn definition_without_callbacks() -> Definition {
             heartbeat: Duration::from_secs(1),
             lease: Duration::from_secs(3),
             kill_grace: Duration::from_secs(1),
-            drain: Duration::from_secs(1),
-            stop_within: Duration::from_secs(10),
+            // Leaves one second to drain, after the grace and five seconds to release runs.
+            stop_within: Duration::from_secs(7),
             poll: Duration::from_millis(200),
         }
     });

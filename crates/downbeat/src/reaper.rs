@@ -3,7 +3,6 @@
 //! It takes back runs whose worker stopped renewing, ends runs that expired, gave up waiting or
 //! whose job no running worker knows, and prunes the history on a clock of its own.
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -281,20 +280,19 @@ async fn expire(sweep: &mut Sweep<'_>) -> sqlx::Result<()> {
 
 /// Queued runs still waiting past their job's `give_up_after`.
 async fn give_up(sweep: &mut Sweep<'_>) -> sqlx::Result<()> {
-    let mut by_limit: BTreeMap<Duration, Vec<String>> = BTreeMap::new();
-    for (name, job) in &sweep.registry.jobs {
-        by_limit.entry(job.spec.policy.give_up_after).or_default().push((*name).to_owned());
-    }
-    for (limit, jobs) in by_limit {
-        let mut after = Some(Uuid::nil());
-        while let Some(from) = after {
-            let rows = sweeps::waited_too_long(sweep.pool, &jobs, limit, BATCH, from).await?;
-            after = next_batch(&rows, |row| row.run_id);
-            for row in rows {
-                let ending =
-                    Ending::failed(FailedBecause::GaveUp, reasons::gave_up(limit, row.queued_reason.as_deref()));
-                sweep.end(row.run_id, row.chain_id, row.fence, ending).await;
-            }
+    let jobs = &sweep.registry.jobs;
+    let Some(shortest) = jobs.values().map(|job| job.spec.policy.give_up_after).min() else { return Ok(()) };
+    let (names, limits): (Vec<&str>, Vec<_>) =
+        jobs.iter().map(|(name, job)| (*name, crate::store::interval(job.spec.policy.give_up_after))).unzip();
+    let shortest = crate::store::interval(shortest);
+    let mut after = Some(Uuid::nil());
+    while let Some(from) = after {
+        let rows = sweeps::waited_too_long(sweep.pool, &names, &limits, shortest, BATCH, from).await?;
+        after = next_batch(&rows, |row| row.run_id);
+        for row in rows {
+            let Some(job) = sweep.registry.job(&row.job_name) else { continue };
+            let reason = reasons::gave_up(job.spec.policy.give_up_after, row.queued_reason.as_deref());
+            sweep.end(row.run_id, row.chain_id, row.fence, Ending::failed(FailedBecause::GaveUp, reason)).await;
         }
     }
     Ok(())

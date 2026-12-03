@@ -84,7 +84,10 @@ until a batch comes back short. Before (one statement per schedule, one batch pe
 | 10,000 | 39.5 s → 74 ms | 12.5 s over 318 polls → 6.5 s | 7.6 ms |
 
 "Over n polls" means the last schedule started about n seconds late with the default 1 s poll;
-after the fix, every due schedule fires in the first poll.
+after the fix, every due schedule fires in the first poll. Reading a batch's overrides and pauses
+once, and creating each run and its chain in one statement
+([decision 135](decisions.md#135-a-runs-lifecycle-runs-fewer-statements)), took firing 10,000
+from 7.4 s to 6.4 s and 1,000 from 622 to 504 ms, measured one after the other on 2026-12-03.
 
 ## A run on its own child
 
@@ -100,9 +103,13 @@ Building the multi-thread runtime when the run arrives adds no measurable time.
 
 ## What the numbers say
 
-- **The database is not the limit for running runs.** A no-op run costs 8 statements and about
-  0.7 ms of statement time (9 statements before a run's ending became one statement; re-measured
-  on 2026-12-02 with `workers_running_short_runs`, the statement time unchanged). One durable Postgres on a laptop claims and ends about 6,000 runs a
+- **The database is not the limit for running runs.** A no-op run costs 6 statements and about
+  0.5 ms of statement time, counted on 2026-12-03 for runs started as a product starts them
+  (`measure::statements_of_runs_and_chain_actions`; 8 statements and 0.58 ms before
+  [decisions 133 to 137](decisions.md#135-a-runs-lifecycle-runs-fewer-statements), 9 before a
+  run's ending became one statement). The table above is from 2026-11-30: its runs are seeded
+  with an input hash that preparing does not compute, so each still stores what preparing
+  found, and its counts include idle claims. One durable Postgres on a laptop claims and ends about 6,000 runs a
   second (12,700 without `fsync`) while sharing its cores with the clients. Workers running real
   children ran out of CPU at 4–8 workers on this machine while Postgres used 2–3 cores, so worker
   machines, not the database, bound short runs.
@@ -127,7 +134,7 @@ Building the multi-thread runtime when the run arrives adds no measurable time.
 
 - **Several machines over a network.** Workers, children and Postgres shared one laptop, so short
   runs hit its CPU at 4–8 workers. Separate worker machines move that limit. At 1 ms per round
-  trip, a run's 8 statements would add about 8 ms each; the database's capacity is unchanged.
+  trip, a run's 6 statements would add about 6 ms each; the database's capacity is unchanged.
 - **Several schedulers at once.** They share due schedules through row locks that skip each
   other's rows; the schedule ladder used one scheduler.
 - **Several queues.** Every ladder used one queue.

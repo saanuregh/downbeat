@@ -103,7 +103,8 @@ Modules: `worker/mod.rs`, `worker/prepare.rs`, `evaluate.rs`, `worker/call.rs`, 
 2. **Prepare.** While `calls = 0`, the worker must prepare the run before calling it: it builds
    the input (for a `link` run, from its parents' history rows, through the link's adapter),
    computes the input hash and the turn key, and evaluates conditions (section 6), on a blocking
-   thread of its own process (rule 10.1). It stores the input, hash and turn key, fenced.
+   thread of its own process (rule 10.1). It stores the input, hash and turn key, fenced, when
+   they differ from what the run carries; a run created with its input already carries them.
    Preparing is bounded by the run's timeout (rule 10.5), its lease and shutdown. A timeout while
    preparing is a failed call: it gets another attempt when `retry_on` lists it and attempts
    remain (section 4). A panic while preparing fails the run as `panic`, with no other attempt.
@@ -134,11 +135,11 @@ Modules: `worker/mod.rs`, `worker/prepare.rs`, `evaluate.rs`, `worker/call.rs`, 
    | Lease lost, or no heartbeat succeeded for a whole lease | Nothing; the reaper handles the run (section 9) |
    | Worker shutting down | Back to the queue (section 11) |
 
-6. Every write by the worker that holds a run must carry the run's id, its fence, the worker's
-   id and `state = 'running'`. A write that changes no row means the worker no longer holds the
-   run, and the worker must record nothing more for it. The ending is the one exception: it
-   matches on id and fence only (see the ending routine), because every change of hands raises
-   the fence.
+6. Every write by the worker that holds a run, its ending included, must match the run's id and
+   its fence. Every change of hands (a claim, a requeue, the reaper's take-back) must raise the
+   fence, so a write that changes no row means the worker no longer holds the run, and the worker
+   must record nothing more for it. The database must refuse a `running` run without a lease
+   owner and a `queued` run with one.
 7. A requeue must not happen when a cancel was requested: the run must end as `cancelled`
    instead.
 8. When writing its decision fails, a worker must try twice more, a second apart, then leave the
@@ -178,13 +179,13 @@ and their input hashes are equal.
 
 **Rule 1: the same work is never queued twice.**
 
-1. A run that rule 1 covers carries `same_work_key = "<job>:<input hash>"`, or
-   `"<job>@<date>:<input hash>"` for a dated run. At most one run with a
-   given key and `calls = 0` may exist (a unique index).
-2. Creating a covered run whose key already has a run with `calls = 0` must instead *join* that
-   run, in the same statement: the existing run's `priority` becomes the greater of the two, its
-   `due_at` the later, and its `expires_at` the later, or null when either is null. No run and no
-   chain is created. The calendar matches runs to occurrences by `due_at`, so the occurrence the
+1. A run that rule 1 covers is marked so (`joins_queued_work`). At most one covered run with
+   `calls = 0` may exist for a given job, date and input hash, where the null date of an undated
+   run counts as one value (a unique index, `NULLS NOT DISTINCT`).
+2. Creating a covered run of the same work as a covered run with `calls = 0` must instead *join*
+   that run, in the one statement that creates a run and, for a run that begins a chain, its
+   chain: the existing run's `priority` becomes the greater of the two, its `due_at` the later,
+   and its `expires_at` the later, or null when either is null. No run and no chain is created. The calendar matches runs to occurrences by `due_at`, so the occurrence the
    run was created for no longer shows it; this is accepted.
 3. Rule 1 covers: runs created by a schedule; and runs started by a person, a program or
    `run.start`, unless the request is *deliberate*.
@@ -247,8 +248,11 @@ Modules: `pipeline/`, `store/ending.rs`, `store/cancel.rs`, `api/runs.rs`, `api/
 **The ending routine.** Every ending of a run must go through `store::ending::end`, in one
 transaction:
 
-1. Take the chain's advisory transaction lock. Everything that changes a chain (ending, cancel,
-   retry, mark as succeeded) must take this lock first.
+1. Take the chain's lock: `SELECT cancelled_at FROM downbeat.chain WHERE chain_id = $1 FOR NO KEY
+   UPDATE`, which also reads whether the chain was cancelled. Everything that changes a chain
+   (ending, cancel, retry, mark as succeeded) must take this lock first; no chain row means no
+   chain. The lock must not block the key-share lock that inserting a run or history row in the
+   chain takes, and the order is always the chain's row, then a run's row.
 2. Delete the run from `downbeat.run` where its id and fence match. When no row matches, the run
    changed hands: write nothing.
 3. Insert the history row with status, reasons, output and `deliver_after = now()`.
@@ -259,7 +263,7 @@ all of these hold:
 
 | Condition | Rule |
 | --- | --- |
-| The chain is not cancelled | `chain.cancelled_at` is null |
+| The chain is not cancelled | `chain.cancelled_at`, read with the lock, is null |
 | The child is not in the chain yet | No unfinished run, and no history row, of the child's job in this chain |
 | Every parent has finished in the chain | No parent job has an unfinished run in the chain |
 | Every parent's latest ending fits the link | `.after`: `succeeded`; `.after_any`: any status |
@@ -560,9 +564,9 @@ Modules: `cli.rs` (`wait_for_signal`, `serve`), `worker/mod.rs`, `definition.rs`
 
 1. On SIGTERM or SIGINT, the worker must stop claiming, and the scheduler, reaper and control API
    must stop.
-2. The worker must wait up to `drain` for its slots to finish. Then it must stop each running call
-   (section 9, step 4). A call that ends by itself during the grace period must be recorded as it
-   ended. A command's program is asked to stop with SIGTERM, so it is recorded as ended only when
+2. The worker must wait up to `stop_within - kill_grace - 5 s` for its slots to finish. Then it
+   must stop each running call (section 9, step 4). A call that ends by itself during the grace
+   period must be recorded as it ended. A command's program is asked to stop with SIGTERM, so it is recorded as ended only when
    it exits 0 (its output is then checked as usual) or 75 within the grace period; any other exit
    counts as stopped. Otherwise the run must go back to the queue at once as `no_free_worker`, with
    `interruptions` raised by one and nothing else counted. A run being prepared goes back to the
@@ -571,7 +575,8 @@ Modules: `cli.rs` (`wait_for_signal`, `serve`), `worker/mod.rs`, `definition.rs`
    recorded.
 4. The worker must delete its own `worker` row before it exits. The scheduler keeps no `worker`
    row.
-5. A definition whose `drain + kill_grace + 5 s` exceeds `stop_within` must be rejected.
+5. A definition whose `stop_within` is not more than `kill_grace + 5 s`, which leaves no time to
+   wait for slots, must be rejected.
 
 ## 12. Callback delivery
 

@@ -36,7 +36,8 @@ CREATE TABLE downbeat.run (
     input_hash          text,
     -- The date a dated job's run is for; null for an undated job.
     for_date            date,
-    same_work_key       text,
+    -- Rule 1 covers the run: a request for the same work joins it while it has not begun.
+    joins_queued_work   boolean NOT NULL DEFAULT false,
     turn_key            text,
     dry_run             boolean NOT NULL DEFAULT false,
     ignore_conditions   boolean NOT NULL DEFAULT false,
@@ -63,7 +64,9 @@ CREATE TABLE downbeat.run (
     created_at          timestamptz NOT NULL DEFAULT now(),
     -- Only a running run can be asked to stop: a queued run is ended at once when cancelled, and
     -- nothing puts a run with a cancel request back in the queue (spec 3.7).
-    CONSTRAINT run_cancel_only_while_running CHECK (cancel_requested_by IS NULL OR state = 'running')
+    CONSTRAINT run_cancel_only_while_running CHECK (cancel_requested_by IS NULL OR state = 'running'),
+    -- A running run has a lease owner and a queued one has none: one fact, kept in two columns.
+    CONSTRAINT run_owned_while_running CHECK ((state = 'running') = (lease_owner IS NOT NULL))
 );
 
 -- The claim: the most urgent due run in a queue. The job lets it pass over the runs of paused jobs,
@@ -76,8 +79,10 @@ CREATE INDEX run_running ON downbeat.run (run_id) WHERE state = 'running';
 CREATE INDEX run_expiring ON downbeat.run (expires_at) WHERE state = 'queued' AND expires_at IS NOT NULL;
 -- queued runs by how long they have waited (giving up; the list of unfinished runs by age).
 CREATE INDEX run_waiting ON downbeat.run (created_at) WHERE state = 'queued';
--- Rule 1: the same work has at most one run that has not begun.
-CREATE UNIQUE INDEX run_same_work ON downbeat.run (same_work_key) WHERE calls = 0 AND same_work_key IS NOT NULL;
+-- Rule 1: the same work (job, date, input hash; an undated run's null date counts as one value)
+-- has at most one covered run that has not begun.
+CREATE UNIQUE INDEX run_same_work ON downbeat.run (job_name, for_date, input_hash) NULLS NOT DISTINCT
+    WHERE calls = 0 AND joins_queued_work;
 -- Rule 2: one run at a time holds a turn, from its first call until it ends.
 CREATE UNIQUE INDEX run_turn ON downbeat.run (turn_key) WHERE calls > 0;
 -- "Has this child already been created in this chain?"

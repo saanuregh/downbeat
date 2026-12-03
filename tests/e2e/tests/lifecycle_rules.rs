@@ -193,8 +193,8 @@ async fn a_backfill_starts_runs_as_backfill_and_never_joins_queued_work() {
     client.start_backfill(&backfill).send().await.unwrap();
     eventually(&database.pool, "SELECT count(*) = 2 FROM downbeat.run WHERE job_name = 'dated'", SOON).await;
 
-    let (started_by, key, same_input): (String, Option<String>, bool) = sqlx::query_as(
-        "SELECT b.started_by, b.same_work_key, b.input_hash = q.input_hash
+    let (started_by, covered, same_input): (String, bool, bool) = sqlx::query_as(
+        "SELECT b.started_by, b.joins_queued_work, b.input_hash = q.input_hash
            FROM downbeat.run b, downbeat.run q
           WHERE b.job_name = 'dated' AND q.run_id = $1 AND b.run_id <> q.run_id",
     )
@@ -204,7 +204,7 @@ async fn a_backfill_starts_runs_as_backfill_and_never_joins_queued_work() {
     .unwrap();
     assert_eq!(started_by, "backfill");
     assert!(same_input, "the backfill's run is the same work as the queued one");
-    assert_eq!(key, None, "a backfill run is not covered by rule 1");
+    assert!(!covered, "a backfill run is not covered by rule 1");
 
     database.release().await;
     let done = finished(&database.pool, queued.run_id(), SOON).await;

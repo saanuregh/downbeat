@@ -82,11 +82,19 @@ pub(crate) async fn prepare(
 
     let policy = &job.spec.policy;
     let turn = turn_key(&run.job_name, policy, run.for_date, &prepared.input_hash, prepared.turn_value.as_deref());
-    let held = Held { run_id: run.run_id, fence: run.fence, worker: &context.id };
-    match claim::prepared(&context.pool, held, &prepared.input, &prepared.input_hash, &turn).await {
-        Ok(true) => {}
-        Ok(false) => return Err(Decision::Nothing),
-        Err(error) => return Err(Decision::database(error)),
+    // Most runs were created with exactly these values; only a linked child, a retried link, and a
+    // run whose job became dated after it was queued differ. Skipping the write loses no check of
+    // the hold: the function start right after it is fenced.
+    let unchanged = run.input.as_ref() == Some(&prepared.input)
+        && run.input_hash.as_deref() == Some(prepared.input_hash.as_str())
+        && run.turn_key.as_deref() == Some(turn.as_str());
+    if !unchanged {
+        let held = Held { run_id: run.run_id, fence: run.fence };
+        match claim::prepared(&context.pool, held, &prepared.input, &prepared.input_hash, &turn).await {
+            Ok(true) => {}
+            Ok(false) => return Err(Decision::Nothing),
+            Err(error) => return Err(Decision::database(error)),
+        }
     }
     if !run.ignore_conditions {
         check_conditions(context, run, job, &prepared, &turn).await?;

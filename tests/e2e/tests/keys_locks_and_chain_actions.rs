@@ -1,6 +1,7 @@
 //! Same-work keys, conditions, chain actions and the control API: the exact same-work and
 //! turn keys, a join's chain, `if_changed` on a scheduled run, the chain lock every chain action
-//! takes, which `.after` children are not created, a retry's dry run, idempotency keys per actor,
+//! and every ending takes (and endings racing cancels and pruning),
+//! which `.after` children are not created, a retry's dry run, idempotency keys per actor,
 //! a preview's false conditions, and audit rows for pausing queues and schedules.
 
 use crate::support;
@@ -22,7 +23,7 @@ fn sha256(text: &str) -> String {
 }
 
 async fn keys(database: &Database, run: Uuid) -> (Option<String>, Option<String>) {
-    sqlx::query_as("SELECT same_work_key, turn_key FROM downbeat.run WHERE run_id = $1")
+    sqlx::query_as("SELECT input_hash, turn_key FROM downbeat.run WHERE run_id = $1")
         .bind(run)
         .fetch_one(&database.pool)
         .await
@@ -30,13 +31,15 @@ async fn keys(database: &Database, run: Uuid) -> (Option<String>, Option<String>
 }
 
 #[tokio::test]
-async fn the_same_work_key_is_the_job_and_the_input_hash() {
+async fn the_same_work_is_the_job_and_the_input_hash() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
 
     let run = client.start(echo, Text { text: "hashed".into() }).await.unwrap().run_id();
-    let (same_work_key, _) = keys(&database, run).await;
-    assert_eq!(same_work_key, Some(format!("echo:{}", sha256(r#"{"text":"hashed"}"#))));
+    let (input_hash, _) = keys(&database, run).await;
+    assert_eq!(input_hash, Some(sha256(r#"{"text":"hashed"}"#)));
+    let joined = client.start(echo, Text { text: "hashed".into() }).await.unwrap().run_id();
+    assert_eq!(joined, run, "the same job and input hash is the same work");
 }
 
 #[tokio::test]
@@ -116,7 +119,7 @@ async fn waits_for_the_chain_lock<T>(
     request: impl Future<Output = Result<T, downbeat_client::Error>>,
 ) -> T {
     let mut transaction = database.pool.begin().await.unwrap();
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))")
+    sqlx::query("SELECT 1 FROM downbeat.chain WHERE chain_id = $1 FOR NO KEY UPDATE")
         .bind(chain)
         .execute(&mut *transaction)
         .await
@@ -277,4 +280,112 @@ async fn pausing_and_resuming_a_queue_and_a_schedule_is_audited() {
             ("local".to_owned(), "resume_schedule".to_owned(), scheduled),
         ]
     );
+}
+
+/// Takes the chain's lock in a transaction of the test's own, as a cancel or a retry in it would.
+async fn lock_chains(database: &Database, chains: &[Uuid]) -> sqlx::Transaction<'static, sqlx::Postgres> {
+    let mut transaction = database.pool.begin().await.unwrap();
+    for chain in chains {
+        sqlx::query("SELECT 1 FROM downbeat.chain WHERE chain_id = $1 FOR NO KEY UPDATE")
+            .bind(chain)
+            .execute(&mut *transaction)
+            .await
+            .unwrap();
+    }
+    transaction
+}
+
+#[tokio::test]
+async fn an_ending_waits_for_the_chain_lock_then_creates_its_children() {
+    let database = Database::fresh().await;
+    let client = InAppClient::connect(definition, &database.url).await.unwrap();
+    database.hold("echo").await;
+    let parent = client.start(echo, Text { text: "has children".into() }).await.unwrap().run_id();
+    let chain = chain_of(&database, parent).await;
+    let lock = lock_chains(&database, &[chain]).await;
+
+    let _app = App::start(&database);
+    database.release().await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let ended: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM downbeat.run_history WHERE run_id = $1)")
+        .bind(parent)
+        .fetch_one(&database.pool)
+        .await
+        .unwrap();
+    assert!(!ended, "the ending waits for the chain's lock");
+
+    lock.rollback().await.unwrap();
+    assert_eq!(finished(&database.pool, parent, SOON).await.status, "succeeded");
+    let children: i64 = sqlx::query_scalar(
+        "SELECT (SELECT count(*) FROM downbeat.run WHERE chain_id = $1)
+                + (SELECT count(*) FROM downbeat.run_history WHERE chain_id = $1 AND run_id <> $2)",
+    )
+    .bind(chain)
+    .bind(parent)
+    .fetch_one(&database.pool)
+    .await
+    .unwrap();
+    assert!(children > 0, "and then creates them");
+}
+
+#[tokio::test]
+async fn endings_racing_chain_cancels_and_pruning_lose_no_run() {
+    const RUNS: i64 = 40;
+    let database = Database::fresh().await;
+    let in_app = InAppClient::connect(definition, &database.url).await.unwrap();
+    database.hold("noop").await;
+    for n in 0..RUNS {
+        in_app.start(noop, Number { n }).await.unwrap();
+    }
+    let runs: Vec<(Uuid, Uuid)> =
+        sqlx::query_as("SELECT run_id, chain_id FROM downbeat.run").fetch_all(&database.pool).await.unwrap();
+    // Every chain is past its retention, so pruning takes each as soon as it may.
+    sqlx::query("UPDATE downbeat.chain SET started_at = now() - interval '10 years'")
+        .execute(&database.pool)
+        .await
+        .unwrap();
+    let (_app, client) = with_api(&database).await;
+    database.release().await;
+
+    let cancels = async {
+        for (_, chain) in &runs {
+            match client.cancel_chain(*chain).send().await {
+                // Cancelled, whether its run had ended or not; or pruned already.
+                Ok(_) | Err(downbeat_client::Error::Api { status: 404, .. }) => {}
+                Err(error) => panic!("cancelling chain {chain}: {error}"),
+            }
+        }
+    };
+    let pruning = async {
+        loop {
+            downbeat::measure::prune(&database.pool, definition()).await.unwrap();
+            let unfinished: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM downbeat.run)")
+                .fetch_one(&database.pool)
+                .await
+                .unwrap();
+            if !unfinished {
+                break;
+            }
+        }
+    };
+    tokio::time::timeout(SOON, async { tokio::join!(cancels, pruning) }).await.expect("every run ended");
+
+    for (run, chain) in runs {
+        let status: Option<String> = sqlx::query_scalar("SELECT status FROM downbeat.run_history WHERE run_id = $1")
+            .bind(run)
+            .fetch_optional(&database.pool)
+            .await
+            .unwrap();
+        if let Some(status) = status {
+            assert!(["succeeded", "cancelled"].contains(&status.as_str()), "run {run}: {status}");
+        } else {
+            let chain_left: bool =
+                sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM downbeat.chain WHERE chain_id = $1)")
+                    .bind(chain)
+                    .fetch_one(&database.pool)
+                    .await
+                    .unwrap();
+            assert!(!chain_left, "run {run} went without its chain");
+        }
+    }
 }

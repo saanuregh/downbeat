@@ -99,26 +99,21 @@ async fn a_backfill_run_is_due_now_never_expires_and_never_joins_queued_work() {
 
     let id = start_backfill(&client, BACKFILLED_DAY, "2030-01-31", "2030-03-31", false).await;
     let run = backfill_run(pool).await;
-    let (for_date, same_work_key, due_in, expires_in, backfill_id): (
-        Option<NaiveDate>,
-        Option<String>,
-        f64,
-        Option<f64>,
-        Option<i64>,
-    ) = sqlx::query_as(
-        "SELECT r.for_date, r.same_work_key, extract(epoch FROM r.due_at - r.created_at)::float8,
+    let (for_date, covered, due_in, expires_in, backfill_id): (Option<NaiveDate>, bool, f64, Option<f64>, Option<i64>) =
+        sqlx::query_as(
+            "SELECT r.for_date, r.joins_queued_work, extract(epoch FROM r.due_at - r.created_at)::float8,
                 extract(epoch FROM r.expires_at - r.created_at)::float8, c.backfill_id
            FROM downbeat.run r JOIN downbeat.chain c USING (chain_id) WHERE r.run_id = $1",
-    )
-    .bind(run)
-    .fetch_one(pool)
-    .await
-    .unwrap();
+        )
+        .bind(run)
+        .fetch_one(pool)
+        .await
+        .unwrap();
     assert_eq!(for_date, Some(date("2030-01-31")));
     assert!(due_in.abs() < 1.0, "due when it was created, not at the occurrence: {due_in}");
     assert_eq!(expires_in, None, "a person asked for it, so the schedule's hour does not apply");
     assert_eq!(backfill_id, Some(id));
-    assert_eq!(same_work_key, None, "not covered by rule 1");
+    assert!(!covered, "not covered by rule 1");
     assert_ne!(run, queued.run_id());
     let queued_runs: i64 = sqlx::query_scalar("SELECT count(*) FROM downbeat.run WHERE job_name = 'backfilled_day'")
         .fetch_one(pool)

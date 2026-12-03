@@ -66,14 +66,11 @@ const PRUNABLE: &str = "
                    SELECT max(l.marked_at) FROM downbeat.run_history l
                     WHERE l.job_name = h.job_name AND l.status = 'succeeded' AND NOT l.dry_run), '-infinity'))";
 
-/// Wraps a query that names candidate chains so that it returns only those whose lock it took,
-/// without waiting. A chain whose lock is held is passed over until the next pass.
-fn locking(candidates: &str) -> String {
-    format!(
-        "SELECT chain_id FROM ({candidates}) candidate
-          WHERE pg_try_advisory_xact_lock(hashtextextended(chain_id::text, 0))"
-    )
-}
+/// Ends a query that names candidate chains (as `c`) so that it returns only those whose lock it
+/// took, without waiting: the chain row's, `FOR UPDATE`, which conflicts with every other lock on
+/// it. A chain whose row another transaction locks (one that holds the chain's lock, or inserts a
+/// run or history row in it) is passed over until the next pass.
+const LOCKING: &str = "FOR UPDATE OF c SKIP LOCKED";
 
 /// Removes the locked chains that may still go, and commits; returns how many chains went.
 ///
@@ -107,9 +104,9 @@ pub(crate) async fn lock_older_than(
     let candidates = format!(
         "SELECT c.chain_id FROM downbeat.chain c
           WHERE c.first_job = $1 AND c.started_at < now() - $2 AND {PRUNABLE}
-          LIMIT $3"
+          LIMIT $3 {LOCKING}"
     );
-    sqlx::query_scalar(AssertSqlSafe(locking(&candidates)))
+    sqlx::query_scalar(AssertSqlSafe(candidates))
         .bind(job)
         .bind(interval(keep_for))
         .bind(BATCH)
@@ -132,10 +129,10 @@ async fn prune_beyond_count(pool: &PgPool, job: &str, keep: i64) -> sqlx::Result
             OFFSET $2) beyond
           JOIN downbeat.chain c ON c.chain_id = beyond.chain_id
          WHERE {PRUNABLE}
-         LIMIT $3"
+         LIMIT $3 {LOCKING}"
     );
     let mut transaction = pool.begin().await?;
-    let locked: Vec<Uuid> = sqlx::query_scalar(AssertSqlSafe(locking(&candidates)))
+    let locked: Vec<Uuid> = sqlx::query_scalar(AssertSqlSafe(candidates))
         .bind(job)
         .bind(keep)
         .bind(BATCH)

@@ -94,14 +94,23 @@ pub(crate) struct HistoryRow {
     pub(crate) note: Option<String>,
 }
 
-/// Takes the chain's lock. Everything that changes a chain takes it first, so two parents that end
-/// at the same instant never miss each other.
-pub(crate) async fn lock_chain(connection: &mut PgConnection, chain_id: Uuid) -> sqlx::Result<()> {
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))")
-        .bind(chain_id)
-        .execute(connection)
-        .await?;
-    Ok(())
+/// A chain, read under its lock.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct LockedChain {
+    pub(crate) cancelled: bool,
+}
+
+/// Takes the chain's lock: its row, `FOR NO KEY UPDATE`, so two holders take turns while inserting
+/// a run or history row in the chain, whose reference takes only a key-share lock, never waits for
+/// it. Everything that changes a chain takes it first, so two parents that end at the same instant
+/// never miss each other. `None` when there is no such chain.
+pub(crate) async fn lock_chain(connection: &mut PgConnection, chain_id: Uuid) -> sqlx::Result<Option<LockedChain>> {
+    let cancelled_at: Option<Option<DateTime<Utc>>> =
+        sqlx::query_scalar("SELECT cancelled_at FROM downbeat.chain WHERE chain_id = $1 FOR NO KEY UPDATE")
+            .bind(chain_id)
+            .fetch_optional(connection)
+            .await?;
+    Ok(cancelled_at.map(|cancelled_at| LockedChain { cancelled: cancelled_at.is_some() }))
 }
 
 /// Ends a run, if it still has this fence. Returns the history row, or `None` when the run had
@@ -115,8 +124,9 @@ pub(crate) async fn end(
     ending: Ending,
 ) -> sqlx::Result<Option<HistoryRow>> {
     let mut transaction = pool.begin().await?;
-    lock_chain(&mut transaction, chain_id).await?;
-    let ended = end_locked(&mut transaction, registry, run_id, fence, &ending).await?;
+    // A run keeps its chain, so a chain that is gone means the run is gone too.
+    let Some(chain) = lock_chain(&mut transaction, chain_id).await? else { return Ok(None) };
+    let ended = end_locked(&mut transaction, registry, run_id, fence, &ending, chain).await?;
     transaction.commit().await?;
     Ok(ended)
 }
@@ -128,11 +138,27 @@ pub(crate) async fn end_locked(
     run_id: Uuid,
     fence: i64,
     ending: &Ending,
+    chain: LockedChain,
 ) -> sqlx::Result<Option<HistoryRow>> {
-    // One statement moves the row: the run leaves `run` and enters `run_history` together, or,
-    // when the fence has moved on, neither happens.
+    let Some(row) = move_to_history(&mut *connection, run_id, fence, ending).await? else {
+        return Ok(None);
+    };
+    if !row.without_children {
+        create_children(connection, registry, &row, chain).await?;
+    }
+    Ok(Some(row))
+}
+
+/// One statement moves the row: the run leaves `run` and enters `run_history` together, or, when
+/// the fence has moved on, neither happens.
+async fn move_to_history(
+    executor: impl sqlx::PgExecutor<'_>,
+    run_id: Uuid,
+    fence: i64,
+    ending: &Ending,
+) -> sqlx::Result<Option<HistoryRow>> {
     let call = ending.call.as_ref().map(|call| serde_json::to_value(call).unwrap_or(Value::Null));
-    let row: Option<HistoryRow> = sqlx::query_as(
+    sqlx::query_as(
         "WITH gone AS (DELETE FROM downbeat.run WHERE run_id = $1 AND fence = $2 RETURNING *)
          INSERT INTO downbeat.run_history (
             run_id, job_name, queue, priority, due_at, started_by, schedule, chain_id, parents, input, input_hash,
@@ -157,15 +183,8 @@ pub(crate) async fn end_locked(
     .bind(&ending.error_chain)
     .bind(&ending.output)
     .bind(&ending.stderr_tail)
-    .fetch_optional(&mut *connection)
-    .await?;
-    let Some(row) = row else {
-        return Ok(None);
-    };
-    if !row.without_children {
-        create_children(connection, registry, &row).await?;
-    }
-    Ok(Some(row))
+    .fetch_optional(executor)
+    .await
 }
 
 /// Records a failed run as succeeded, marked by a person after fixing its data by hand, with the
@@ -193,38 +212,31 @@ pub(crate) async fn mark_succeeded(
     .await
 }
 
-/// Creates each child whose parents have now all ended the way its link asks, in this chain.
+/// Creates each child whose parents have now all ended the way its link asks, in this chain,
+/// unless the chain was cancelled. The caller holds the chain's lock.
 pub(crate) async fn create_children(
     connection: &mut PgConnection,
     registry: &Registry,
     ended: &HistoryRow,
+    chain: LockedChain,
 ) -> sqlx::Result<()> {
-    let cancelled: Option<DateTime<Utc>> =
-        sqlx::query_scalar("SELECT cancelled_at FROM downbeat.chain WHERE chain_id = $1")
-            .bind(ended.chain_id)
-            .fetch_optional(&mut *connection)
-            .await?
-            .flatten();
-    if cancelled.is_some() {
+    if chain.cancelled {
         return Ok(());
     }
     let Some(children) = registry.children.get(ended.job_name.as_str()) else { return Ok(()) };
     for child_name in children {
         let Some(child) = registry.job(child_name) else { continue };
         let Some(link) = &child.link else { continue };
-        if already_in_chain(connection, child_name, ended.chain_id).await? {
+        let Some(parents) = parents_handing_over(connection, child_name, &link.parents, ended.chain_id).await? else {
+            continue;
+        };
+        // Every parent has ended, and its latest ending fits the link.
+        let fits = parents.len() == link.parents.len()
+            && parents.iter().all(|parent| parent.is_some_and(|(_, status)| link.kind.accepts(status)));
+        if !fits {
             continue;
         }
-        let mut parents = Vec::new();
-        for parent in &link.parents {
-            match latest_ending(connection, parent, ended.chain_id).await? {
-                Some((run_id, status)) if link.kind.accepts(status) => parents.push(run_id),
-                _ => break,
-            }
-        }
-        if parents.len() != link.parents.len() {
-            continue;
-        }
+        let parents = parents.into_iter().flatten().map(|(run_id, _)| run_id).collect();
         let policy = &child.spec.policy;
         let run = NewRun {
             dry_run: ended.dry_run,
@@ -270,39 +282,34 @@ async fn child_date(
     })))
 }
 
-async fn already_in_chain(connection: &mut PgConnection, job: &str, chain_id: Uuid) -> sqlx::Result<bool> {
-    sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE job_name = $1 AND chain_id = $2)
-             OR EXISTS (SELECT 1 FROM downbeat.run_history WHERE job_name = $1 AND chain_id = $2)",
-    )
-    .bind(job)
-    .bind(chain_id)
-    .fetch_one(connection)
-    .await
-}
-
-/// How a job last ended in a chain, unless it has a run there that has not ended.
-async fn latest_ending(
+/// How each of a child's parents last ended in a chain, in the link's order: `None` for a parent
+/// with a run there that has not ended, or with no run there. `None` overall when the child is in
+/// the chain already, finished or not. One statement, whatever the number of parents.
+async fn parents_handing_over(
     connection: &mut PgConnection,
-    job: &str,
+    child: &str,
+    parents: &[&str],
     chain_id: Uuid,
-) -> sqlx::Result<Option<(Uuid, RunStatus)>> {
-    let unfinished: bool =
-        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE job_name = $1 AND chain_id = $2)")
-            .bind(job)
-            .bind(chain_id)
-            .fetch_one(&mut *connection)
-            .await?;
-    if unfinished {
+) -> sqlx::Result<Option<Vec<Option<(Uuid, RunStatus)>>>> {
+    let rows: Vec<(bool, Option<Uuid>, Option<RunStatus>)> = sqlx::query_as(
+        "SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE job_name = $1 AND chain_id = $2)
+                OR EXISTS (SELECT 1 FROM downbeat.run_history WHERE job_name = $1 AND chain_id = $2),
+                latest.run_id, latest.status
+           FROM unnest($3::text[]) WITH ORDINALITY AS p(job, position)
+           LEFT JOIN LATERAL (
+                SELECT run_id, status FROM downbeat.run_history
+                 WHERE job_name = p.job AND chain_id = $2
+                   AND NOT EXISTS (SELECT 1 FROM downbeat.run WHERE job_name = p.job AND chain_id = $2)
+                 ORDER BY finished_at DESC LIMIT 1) latest ON true
+          ORDER BY p.position",
+    )
+    .bind(child)
+    .bind(chain_id)
+    .bind(parents)
+    .fetch_all(connection)
+    .await?;
+    if rows.first().is_some_and(|(already, _, _)| *already) {
         return Ok(None);
     }
-    sqlx::query_as(
-        "SELECT run_id, status FROM downbeat.run_history
-          WHERE job_name = $1 AND chain_id = $2
-          ORDER BY finished_at DESC LIMIT 1",
-    )
-    .bind(job)
-    .bind(chain_id)
-    .fetch_optional(connection)
-    .await
+    Ok(Some(rows.into_iter().map(|(_, run_id, status)| run_id.zip(status)).collect()))
 }
