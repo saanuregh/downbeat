@@ -416,6 +416,8 @@ async fn skips_when_nothing_is_published() {
   `check --verify-snapshot` does when the committed snapshot is stale or missing, so `cargo test`
   catches it without a CI step of its own. `downbeat::testing::snapshot(definition())` returns
   the text.
+- `downbeat::testing::warnings(definition())` returns the warnings `check` prints, so a test can
+  require none.
 
 The [authoring tests](../../crates/downbeat/tests/authoring.rs) show these in use.
 

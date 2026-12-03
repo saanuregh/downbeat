@@ -2031,3 +2031,22 @@ comparison as `check --verify-snapshot`, through the same code, so `cargo test` 
 staging's alerts apart from production's without reading `DOWNBEAT_ENVIRONMENT` itself. It is
 `None` when the scheduler runs without an environment, which only a definition that lists no
 environments allows.
+
+## 149. A run's span is at ERROR level
+
+A job function's log lines carry `run_id` and `job` from the span its child process opens around
+the function. A span below the filter's level is disabled, and its fields go with it: a product that
+logs at `warn` would keep a job's warnings without saying which run wrote them. The span is
+`error_span!`, so every filter that keeps any line keeps it. Its level means only when it is
+enabled; it marks nothing as an error, and an `info` line inside it is still filtered as `info`.
+
+## 150. `check` warns about a dated job with no dates rule, and `every_day` says it is meant
+
+A dated job with a schedule and no dates rule, its own or its parents', fires on every day, days
+off included. In platform's port that hid a forgotten calendar: a pre-market job ran on every
+holiday and did nothing. `check` now warns about each such schedule, beside the existing warning
+for a schedule that limits days the job's dates do not. A job meant for every calendar date
+(billing, partitions, archives) says so with `.dates(every_day)`, a provided rule that keeps
+`.dates` the one place a job's dates are set; a separate `.every_date()` was rejected as a second
+way. `every_day` takes `&()`, which is always provided, so any rule needing no value can take it.
+`testing::warnings(definition)` returns the warnings, so a product can test that it has none.

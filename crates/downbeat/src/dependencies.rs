@@ -63,14 +63,18 @@ impl Dependencies {
         self.built.insert(id, OnceCell::new());
     }
 
+    /// `()` is always provided, so a day rule that needs nothing, such as `every_day`, can take it.
     pub(crate) fn provides(&self, dependency: Dependency) -> bool {
-        self.factories.contains_key(&dependency.type_id)
+        dependency.type_id == TypeId::of::<()>() || self.factories.contains_key(&dependency.type_id)
     }
 
     /// The value of type `T`, built on first use; used by the code `#[job]` generates.
     #[doc(hidden)]
     pub async fn get<T: Send + Sync + 'static>(&self) -> Result<Arc<T>, JobError> {
         let id = TypeId::of::<T>();
+        if let Ok(nothing) = (Arc::new(()) as Arc<dyn Any + Send + Sync>).downcast::<T>() {
+            return Ok(nothing);
+        }
         let (Some((factory, _)), Some(cell)) = (self.factories.get(&id), self.built.get(&id)) else {
             return Err(JobError::msg(format!("the app does not provide {}", type_name::<T>())));
         };

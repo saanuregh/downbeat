@@ -161,8 +161,13 @@ for a close moved 90 minutes earlier.
 
 The rule runs in the scheduler, often, and in every scheduler. It must be quick and give the same
 answer for the same date everywhere. Read a calendar the product has loaded; never read the clock
-or the network. `check` fails when the definition does not provide the rule's value. The reason
-of an `Off` day is shown wherever the gap is shown.
+or the network. `check` fails when the definition does not provide the rule's value. A rule that
+needs no value takes `&()`, which is always provided. The reason of an `Off` day is shown wherever
+the gap is shown.
+
+A dated job meant for every calendar date, such as a ledger close, says so with
+`.dates(every_day)`. Without a dates rule it has every date too, but `check` warns about its
+schedules, because a dated job with none usually forgot its calendar.
 
 ### A dated override, at runtime
 

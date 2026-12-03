@@ -50,7 +50,7 @@ pub use job::{
 pub use pipeline::{
     Ended, Failure, HasParents, JobBuilder, MapExt, Mapped, Need, NeedOn, NoParents, Parents, Pipeline,
 };
-pub use schedule::{Day, Occurrence, Schedule, daily_at, every};
+pub use schedule::{Day, Occurrence, Schedule, daily_at, every, every_day};
 pub use units::{Bytes, BytesExt, DurationExt};
 
 pub use downbeat_api::types::{FailedBecause, RunStatus, RunView, SkippedBecause, StartRequest, StartedBy};
@@ -106,7 +106,7 @@ pub mod prelude {
     pub use crate::{
         BytesExt, Day, Definition, DurationExt, Ended, Event, EventDelivery, FailedBecause, Failure, ForDate, Job,
         JobData, JobError, JobResult, MapExt, NeedOn, Occurrence, Outcome, Pipeline, Program, RetryOn, Run, RunStatus,
-        Schedule, Started, command, daily_at, every, job, not_ready, skip,
+        Schedule, Started, command, daily_at, every, every_day, job, not_ready, skip,
     };
     pub use chrono::{NaiveDate, Weekday};
 }

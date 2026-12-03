@@ -46,6 +46,18 @@ pub fn snapshot(definition: Definition) -> Result<String, Vec<String>> {
     }
 }
 
+/// The warnings `check` prints for a definition, without `warning: `, or `check`'s problems.
+///
+/// # Errors
+///
+/// The definition's problems, as lines of text.
+pub fn warnings(definition: Definition) -> Result<Vec<String>, Vec<String>> {
+    match Registry::build(definition, None) {
+        Ok(registry) => Ok(crate::check::warnings(&registry)),
+        Err(problems) => Err(problems.iter().map(ToString::to_string).collect()),
+    }
+}
+
 /// Whether the snapshot committed at `path` still matches the definition, as
 /// `check --verify-snapshot` decides, so a test fails on a stale file.
 ///

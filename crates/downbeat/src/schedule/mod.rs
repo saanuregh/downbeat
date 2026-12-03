@@ -88,6 +88,13 @@ pub enum Day {
     Shifted(TimeDelta),
 }
 
+/// The dates rule of a dated job that is meant for every calendar date: `.dates(every_day)`.
+/// Without a dates rule a job also has every date, but `check` warns when such a job has a
+/// schedule, since it fires on days off too; this says that is meant.
+pub fn every_day(_date: NaiveDate, _nothing: &()) -> Day {
+    Day::Normal
+}
+
 pub(crate) type DayRuleCall =
     Arc<dyn Fn(NaiveDate, Arc<Dependencies>) -> BoxFuture<'static, Result<Day, String>> + Send + Sync>;
 

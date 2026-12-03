@@ -187,7 +187,8 @@ fn go(
     };
     let future = body(run, input, Arc::clone(&registry.dependencies));
     let outgoing = outgoing.clone();
-    let span = tracing::info_span!("run", run_id = %run_id, job = %info.job);
+    // ERROR level, so no log filter drops the span and a kept line always names its run.
+    let span = tracing::error_span!("run", run_id = %run_id, job = %info.job);
     tokio::spawn(async move {
         let ending = match tokio::spawn(future.instrument(span)).await {
             Ok(result) => ending_of(result),

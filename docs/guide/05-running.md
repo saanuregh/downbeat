@@ -327,6 +327,9 @@ It warns, without failing, about:
 - each job whose `.needs` is written before an `.only_if`, which is always tested first;
 - each dated job without a dates rule, its own or one from its parents, whose schedule has a day
   rule, weekdays or days of the month;
+- each schedule of such a job that has none of those, since it fires every day, days off
+  included; give the job the rule its dates follow, or `.dates(every_day)` when every day is
+  meant;
 - each job whose own `kill_grace` is longer than `stop_within`, which a deploy cannot give it;
 - each command whose program gets no passed variable (its own or the definition's) and no
   `.env(…)`, so it starts with an empty environment. `check` calls the command's function to see

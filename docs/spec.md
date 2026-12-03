@@ -58,7 +58,8 @@ Modules: `job/`, `definition.rs`, `registry.rs`, `check.rs`, `downbeat-macros`.
    date; otherwise the date the start names, or the default date. The default date is the latest
    valid date on or before today in the definition's zone, looking back at most 31 days (today
    when none is). A date is valid unless the job's dates rule returns `Day::Off`; without one,
-   every date is. A job's dates rule is its `.dates` rule; a dated job linked with `.after` or
+   every date is, as with the provided rule `every_day`. A day rule or dates rule may take `&()`,
+   which needs nothing provided. A job's dates rule is its `.dates` rule; a dated job linked with `.after` or
    `.after_any` and without `.dates` must take the rule of its dated parents, through any chain of
    such followers, and every rule below that names `.dates` reads that rule (decision 130).
    Building the registry must fail when such a job's dated parents follow different rules; a

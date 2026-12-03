@@ -54,7 +54,7 @@ pub(crate) fn compare_snapshot(text: &str, path: &std::path::Path) -> Result<(),
 }
 
 /// Things that are allowed but worth a second look. They do not fail `check`.
-fn warnings(registry: &Registry) -> Vec<String> {
+pub(crate) fn warnings(registry: &Registry) -> Vec<String> {
     let turns = registry.jobs.values().filter(|job| !matches!(job.spec.policy.turn, crate::job::Turn::SameWork)).map(
         |job| {
             format!(
@@ -66,6 +66,8 @@ fn warnings(registry: &Registry) -> Vec<String> {
     );
     // A schedule's day rule, weekdays or days of the month turn occurrences off, not the job's
     // dates: backfills, the default date and `.for_previous_date()` would still count those days.
+    // A schedule with none of them, on a dated job with no dates rule of its own or its parents',
+    // fires every day, days off included, which is usually a forgotten `.dates`.
     let dates = registry.jobs.values().filter(|job| job.spec.dated && job.dates.is_none()).flat_map(|job| {
         job.schedules.iter().filter_map(|name| {
             let schedule = registry.schedules.get(name)?;
@@ -75,6 +77,11 @@ fn warnings(registry: &Registry) -> Vec<String> {
                 "weekdays"
             } else if schedule.month_days.is_some() {
                 "days of the month"
+            } else if job.dates_from.is_none() {
+                return Some(format!(
+                    "{}: it is dated but has no .dates(…), so its schedule {name} fires on every day, days off included; give it the rule its dates follow, or .dates(every_day) if every day is meant",
+                    job.spec.name
+                ));
             } else {
                 return None;
             };
