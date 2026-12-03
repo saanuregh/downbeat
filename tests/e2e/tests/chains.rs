@@ -214,7 +214,7 @@ async fn a_run_that_would_go_back_to_the_queue_with_a_cancel_pending_ends_cancel
     .fetch_one(&database.pool)
     .await
     .unwrap();
-    assert_eq!(last_call.as_deref(), Some("not ready"), "the call ended as not ready; the re-queue saw the cancel");
+    assert_eq!(last_call.as_deref(), Some("not_ready"), "the call ended as not ready; the re-queue saw the cancel");
 }
 
 #[tokio::test]

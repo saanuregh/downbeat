@@ -254,7 +254,7 @@ async fn dated_plain(_run: Run, date: ForDate) -> JobResult<NaiveDate> {
 }
 
 fn closure_day_rule(pipeline: &mut Pipeline) {
-    pipeline.job(plain).schedule(daily_at(["07:00"]).by_calendar(|_: NaiveDate, _: &Holidays| Day::Normal));
+    pipeline.job(plain).schedule(daily_at(["07:00"]).day_rule(|_: NaiveDate, _: &Holidays| Day::Normal));
 }
 
 fn closure_dates_rule(pipeline: &mut Pipeline) {
@@ -262,7 +262,7 @@ fn closure_dates_rule(pipeline: &mut Pipeline) {
 }
 
 fn named_rules(pipeline: &mut Pipeline) {
-    pipeline.job(dated_plain).dates(named_rule).schedule(daily_at(["07:00"]).by_calendar(named_rule));
+    pipeline.job(dated_plain).dates(named_rule).schedule(daily_at(["07:00"]).day_rule(named_rule));
 }
 
 #[test]

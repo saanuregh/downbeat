@@ -91,11 +91,11 @@ async fn a_start_without_a_date_is_for_the_default_date_and_joins_the_same_work_
     assert_eq!(for_date(pool, first.run_id()).await, Some(today()), "every date is valid: today");
 
     let yesterday = today().pred_opt().unwrap();
-    let earlier = client.start("dated_parent", &text("a")).on_date(yesterday).send().await.unwrap();
+    let earlier = client.start("dated_parent", &text("a")).for_date(yesterday).send().await.unwrap();
     assert!(matches!(earlier, Started::New(_)), "{earlier:?}");
     assert_eq!(for_date(pool, earlier.run_id()).await, Some(yesterday));
 
-    let undated = client.start("echo", &text("a")).on_date(yesterday).send().await.unwrap_err();
+    let undated = client.start("echo", &text("a")).for_date(yesterday).send().await.unwrap_err();
     assert!(matches!(undated, Error::Api { status: 400, .. }), "an undated job refuses a date: {undated}");
 }
 
@@ -106,7 +106,7 @@ async fn a_linked_child_and_run_start_inherit_the_date_and_on_date_overrides_it(
     let (_app, client) = with_api(&database).await;
     let day = date("2030-01-03");
 
-    let parent = client.start("dated_parent", &text("a")).on_date(day).send().await.unwrap();
+    let parent = client.start("dated_parent", &text("a")).for_date(day).send().await.unwrap();
     let child = support::finished_job(pool, "dated_child", SOON).await;
     assert_eq!(child.status, "succeeded", "{}", child.reason);
     assert_eq!(child.output, Some(json!({ "text": "a on 2030-01-03 then 2030-01-03" })));
@@ -119,7 +119,7 @@ async fn a_linked_child_and_run_start_inherit_the_date_and_on_date_overrides_it(
     let after_undated = support::finished_job(pool, "dated_after_undated", SOON).await;
     assert_eq!(after_undated.output, Some(json!(today())), "an undated parent's child takes the default date");
 
-    let starter = client.start("dated_starter", &()).on_date(day).send().await.unwrap();
+    let starter = client.start("dated_starter", &()).for_date(day).send().await.unwrap();
     let ended = finished(pool, starter.run_id(), SOON).await;
     assert_eq!(ended.status, "succeeded", "{}", ended.reason);
     let ids: Vec<Uuid> =
@@ -137,7 +137,7 @@ async fn if_changed_compares_with_the_last_success_for_the_same_date() {
     let outcome_on = |day: &'static str| {
         let client = client.clone();
         async move {
-            client.start("dated_parent", &text("a")).on_date(date(day)).send().await.unwrap();
+            client.start("dated_parent", &text("a")).for_date(date(day)).send().await.unwrap();
             let sql = format!(
                 "SELECT count(*) = 1 FROM downbeat.run_history WHERE job_name = 'dated_if_changed' AND for_date = '{day}'
                     AND finished_at > now() - interval '30 seconds'
@@ -157,7 +157,7 @@ async fn if_changed_compares_with_the_last_success_for_the_same_date() {
     assert_eq!(outcome_on("2030-01-03").await, ("succeeded".into(), None));
     assert_eq!(outcome_on("2030-01-04").await, ("succeeded".into(), None), "another date's success does not count");
     // The same input on the first date again.
-    let started = client.start("dated_parent", &text("a")).on_date(date("2030-01-03")).send().await.unwrap();
+    let started = client.start("dated_parent", &text("a")).for_date(date("2030-01-03")).send().await.unwrap();
     finished(pool, started.run_id(), SOON).await;
     eventually(
         pool,
@@ -183,14 +183,14 @@ async fn done_on_same_date_is_met_only_by_a_success_for_the_run_s_date() {
     let needs_on = |day: NaiveDate| {
         let client = client.clone();
         async move {
-            let started = client.start("needs_same_date", &()).on_date(day).send().await.unwrap();
+            let started = client.start("needs_same_date", &()).for_date(day).send().await.unwrap();
             let done = finished(pool, started.run_id(), SOON).await;
             (done.status, done.skipped_because)
         }
     };
     assert_eq!(needs_on(day).await, ("skipped".into(), Some("need_not_met".into())));
 
-    let parent = client.start("dated_parent", &text("a")).on_date(day).send().await.unwrap();
+    let parent = client.start("dated_parent", &text("a")).for_date(day).send().await.unwrap();
     assert_eq!(finished(pool, parent.run_id(), SOON).await.status, "succeeded");
     assert_eq!(needs_on(day).await, ("succeeded".into(), None));
     assert_eq!(needs_on(day.succ_opt().unwrap()).await, ("skipped".into(), Some("need_not_met".into())));
@@ -205,14 +205,14 @@ async fn a_latest_date_only_job_skips_a_date_older_than_one_that_ran_and_refuses
     let before = yesterday.pred_opt().unwrap();
 
     // Nothing newer has run: yesterday's run is the latest, as a morning run for the last session.
-    let first = client.start("latest_only", &()).on_date(yesterday).send().await.unwrap();
+    let first = client.start("latest_only", &()).for_date(yesterday).send().await.unwrap();
     assert_eq!(finished(pool, first.run_id(), SOON).await.status, "succeeded");
 
     let latest = client.start("latest_only", &()).send().await.unwrap();
     assert_eq!(finished(pool, latest.run_id(), SOON).await.status, "succeeded");
 
     // Today has run, so an older date would overwrite it.
-    let older = client.start("latest_only", &()).on_date(before).send().await.unwrap();
+    let older = client.start("latest_only", &()).for_date(before).send().await.unwrap();
     let older = finished(pool, older.run_id(), SOON).await;
     assert_eq!((older.status.as_str(), older.skipped_because.as_deref()), ("skipped", Some("not_latest_date")));
     assert_eq!(
@@ -285,7 +285,7 @@ async fn a_dated_command_gets_its_date_in_its_function_and_its_environment() {
     let database = Database::fresh().await;
     let pool = &database.pool;
     let (_app, client) = with_api(&database).await;
-    let started = client.start("dated_command", &()).on_date(date("2030-01-03")).send().await.unwrap();
+    let started = client.start("dated_command", &()).for_date(date("2030-01-03")).send().await.unwrap();
     let done = finished(pool, started.run_id(), SOON).await;
     assert_eq!(done.status, "succeeded", "{}", done.reason);
     assert_eq!(done.output, Some(json!({ "text": "2030-01-03 2030-01-03" })));

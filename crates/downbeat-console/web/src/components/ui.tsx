@@ -218,7 +218,7 @@ export function PauseNote({ pause, what }: { pause: PauseView; what: string }) {
   return (
     <div className="note note-wait">
       <span>
-        {what} paused by {pause.by} since <Time at={pause.since} />
+        {what} paused by {pause.paused_by} since <Time at={pause.paused_at} />
         {pause.until ? (
           <>
             {" "}

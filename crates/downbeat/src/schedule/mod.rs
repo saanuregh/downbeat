@@ -211,7 +211,7 @@ impl<I> Schedule<I> {
     /// A day rule that can turn a day off or move its times. It runs in the scheduler, so it must
     /// be quick and read only what the app has loaded, never the clock or the network.
     #[must_use]
-    pub fn by_calendar<C, R>(mut self, rule: R) -> Self
+    pub fn day_rule<C, R>(mut self, rule: R) -> Self
     where
         C: Send + Sync + 'static,
         R: Fn(NaiveDate, &C) -> Day + Copy + Send + Sync + 'static,

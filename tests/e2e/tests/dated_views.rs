@@ -158,7 +158,7 @@ async fn a_start_preview_says_when_the_date_is_not_one_of_the_jobs_dates() {
     let (_app, client) = without_worker(&database).await;
     let start = |day: &str| {
         let day = NaiveDate::parse_from_str(day, "%Y-%m-%d").unwrap();
-        client.start("dated_child", &json!({ "text": "x" })).on_date(day)
+        client.start("dated_child", &json!({ "text": "x" })).for_date(day)
     };
 
     let even = start("2030-01-08").preview().await.unwrap();

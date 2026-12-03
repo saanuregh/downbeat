@@ -47,7 +47,7 @@ async fn bhav_archive(run: Run, day: TradingDay, exchange: &Exchange) -> JobResu
 const HEAVY: downbeat::Policy =
     downbeat::Policy { queue: "heavy", timeout: std::time::Duration::from_hours(2), ..downbeat::Policy::DEFAULT };
 
-#[job(preset = HEAVY, timeout = 3.hours(), max_memory = 8.gb())]
+#[job(preset = HEAVY, timeout = 3.hours(), max_memory = 8.gib())]
 async fn bhav_candles(_run: Run, archive: Archive) -> JobResult<Candles> {
     Ok(Candles { day: archive.day, rows: archive.count as u64 * 100 })
 }
@@ -118,7 +118,7 @@ fn nse_days(date: NaiveDate, _calendar: &Exchange) -> Day {
 fn end_of_day(pipeline: &mut Pipeline) {
     pipeline
         .job(bhav_archive)
-        .schedule(every(30.minutes()).between("18:45", "22:30").by_calendar(nse_days).input(|o| TradingDay(o.date())))
+        .schedule(every(30.minutes()).between("18:45", "22:30").day_rule(nse_days).input(|o| TradingDay(o.date())))
         .schedule(daily_at(["07:30"]).named("morning").input(|o| TradingDay(o.date())));
     pipeline
         .job(bhav_candles)
@@ -221,7 +221,7 @@ fn policies_come_from_the_attribute() {
     let policy = bhav_candles.policy();
     assert_eq!(policy.queue, "heavy");
     assert_eq!(policy.timeout, 3.hours());
-    assert_eq!(policy.max_memory, Some(8.gb()));
+    assert_eq!(policy.max_memory, Some(8.gib()));
 }
 
 #[test]

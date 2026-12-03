@@ -145,7 +145,7 @@ macro_rules! start_setters {
         /// date, or the date of the run that starts it). The control API refuses it for an
         /// undated job; `run.start` and `InAppClient` ignore it there.
         #[must_use]
-        pub fn on_date(mut self, date: ::chrono::NaiveDate) -> Self {
+        pub fn for_date(mut self, date: ::chrono::NaiveDate) -> Self {
             let $this = &mut self;
             if let Some(request) = $request {
                 request.for_date = Some(date);

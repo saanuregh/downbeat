@@ -94,7 +94,7 @@ async fn a_backfill_run_is_due_now_never_expires_and_never_joins_queued_work() {
     let pool = &database.pool;
     database.hold("backfilled_day").await;
     let (_app, client, _) = with_api_in(&database, "rules").await;
-    let queued = client.start("backfilled_day", &()).on_date(date("2030-01-31")).send().await.unwrap();
+    let queued = client.start("backfilled_day", &()).for_date(date("2030-01-31")).send().await.unwrap();
     assert!(matches!(queued, downbeat_client::types::Started::New(_)), "{queued:?}");
 
     let id = start_backfill(&client, BACKFILLED_DAY, "2030-01-31", "2030-03-31", false).await;

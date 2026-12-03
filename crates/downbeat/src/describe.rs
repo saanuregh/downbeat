@@ -39,7 +39,7 @@ pub(crate) fn schedule(schedule: &CompiledSchedule) -> String {
         write!(text, " on day {} of the month", days.join(", ")).ok();
     }
     if let Some(rule) = &schedule.day_rule {
-        write!(text, ", by calendar {}", rule.name).ok();
+        write!(text, ", day rule {}", rule.name).ok();
     }
     if let Some(expire) = schedule.expire_after {
         write!(text, ", expires after {}", format_duration(expire)).ok();

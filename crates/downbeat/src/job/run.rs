@@ -129,7 +129,7 @@ impl Run {
 
     /// Start another job. Calling it again on a later attempt of this run does not start a second
     /// run: the engine keys the request on this run and the position of the call. A dated job is
-    /// started for this run's date, unless `.on_date(…)` names another.
+    /// started for this run's date, unless `.for_date(…)` names another.
     #[allow(clippy::needless_pass_by_value)] // The input is the request's: passing it is handing it over.
     pub fn start<J: Job>(&self, job: J, input: J::Input) -> Start<'_> {
         let _ = job;

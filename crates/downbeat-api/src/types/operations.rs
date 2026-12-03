@@ -14,10 +14,10 @@ use super::requests::PauseKind;
 #[cfg_attr(feature = "typescript", derive(ts_rs::TS))]
 #[non_exhaustive]
 pub struct PauseView {
-    pub by: String,
+    pub paused_by: String,
     pub note: String,
     pub until: Option<DateTime<Utc>>,
-    pub since: DateTime<Utc>,
+    pub paused_at: DateTime<Utc>,
 }
 
 /// One active pause, as `GET /v1/pauses` lists it.

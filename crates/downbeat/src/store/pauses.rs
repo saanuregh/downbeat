@@ -30,7 +30,12 @@ pub(crate) struct PauseRow {
 
 impl PauseRow {
     pub(crate) fn into_view(self) -> PauseView {
-        with_defaults!(PauseView { by: self.paused_by, note: self.note, until: self.until, since: self.created_at })
+        with_defaults!(PauseView {
+            paused_by: self.paused_by,
+            note: self.note,
+            until: self.until,
+            paused_at: self.created_at
+        })
     }
 }
 

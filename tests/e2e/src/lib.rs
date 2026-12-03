@@ -180,7 +180,7 @@ pub async fn not_ready_when_told(_run: Run, input: Text) -> JobResult<()> {
     not_ready("told to wait")
 }
 
-#[job(max_memory = 64.mb(), timeout = 30.seconds())]
+#[job(max_memory = 64.mib(), timeout = 30.seconds())]
 pub async fn hungry(_run: Run) -> JobResult<()> {
     let mut hoard: Vec<Vec<u8>> = Vec::new();
     for _ in 0..64 {

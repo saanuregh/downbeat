@@ -105,12 +105,12 @@ Use `not_ready` when this run is the only one that will ask, such as a job sched
 
 Policies say how a run of the job executes. They are written in `#[job(…)]` and nowhere else.
 None is required. Values are ordinary Rust expressions. `30.seconds()`, `5.minutes()`,
-`2.hours()` and `30.days()` come from `DurationExt`, and `512.mb()` and `8.gb()` from
+`2.hours()` and `30.days()` come from `DurationExt`, and `512.mib()` and `8.gib()` from
 `BytesExt`.
 
 ```rust
 #[job(queue = "heavy", timeout = 3.hours(), attempts = 3, backoff = 1.minutes()..=10.minutes(),
-      max_memory = 8.gb())]
+      max_memory = 8.gib())]
 async fn rebuild_history(run: Run, date: ForDate) -> JobResult<()> { Ok(()) }
 ```
 
@@ -126,7 +126,7 @@ async fn rebuild_history(run: Run, date: ForDate) -> JobResult<()> { Ok(()) }
 | `give_up_after = 4.hours()` | A run still queued this long after it was created, and after it was due, fails as `gave_up`: a start with `not_before` is due at that time, so one booked days ahead waits. | 24 hours |
 | `one_at_a_time` | No two runs of this job execute at once, whatever their input. | Off |
 | `one_per = field` | No two runs with the same value of this input field execute at once. | Off |
-| `max_memory = 8.gb()` | The run is killed when its process's resident memory goes above this. | No limit |
+| `max_memory = 8.gib()` | The run is killed when its process's resident memory goes above this. | No limit |
 | `keep_runs_for = 30.days()` | How long finished runs stay in the history. For a chain, the first job's setting decides. | 30 days |
 | `keep_runs_at_most = 20` | Also keep only the newest this many chains whose first run did not fail. | No limit |
 | `expect_success_every = 26.hours()` | Tell `on_event` once when the job has not succeeded for this long. Not while it, its queue or everything is paused. Dry runs are not successes here. | Off |
@@ -224,7 +224,7 @@ fn summaries(pipeline: &mut Pipeline) {
     date before it (a morning run that redoes the last session);
   - a linked child, such as `publish_summary` here: its chain's date, even through an undated job
     in between;
-  - `run.start(job, input)`: the calling run's date, unless `.on_date(date)` names another;
+  - `run.start(job, input)`: the calling run's date, unless `.for_date(date)` names another;
   - a retry or a start again: the original run's date;
   - any other start: the date it names, or the job's latest valid date up to today.
 - Two runs for different dates are never the same work, and `.if_changed()` compares only
@@ -400,7 +400,7 @@ instant, with no database and no waiting: the test chooses the clock.
 | --- | --- |
 | `Schedules::of(definition(), Some("production"))` | Builds the definition as a role in that environment would, or returns `check`'s problems. |
 | `.names()` | The schedules this environment has, sorted. |
-| `.day(date).await` | Every occurrence of every schedule on a local date, sorted by instant and then schedule name. Each `Firing` has the `schedule`, `job`, `occurrence`, `input` and `for_date`, as the methods below give them, and `interval`, true for an `every(…)` schedule, so a test can summarise frequent ones. |
+| `.day(date).await` | Every occurrence of every schedule on a local date, sorted by instant and then schedule name. Each `Firing` has the `schedule`, `job`, `occurrence`, `input` and `for_date`, as the methods below give them, and `repeats`, true for an `every(…)` schedule, so a test can summarise frequent ones. |
 | `.on(schedule, date).await` | The occurrences on a local date, after the job's dates and the day rule. Dated overrides live in the database and are not applied. |
 | `.next_after(schedule, instant).await` | The first occurrence after an instant. |
 | `.between(schedule, after, until).await` | What a scheduler that was down in between would find missed. |

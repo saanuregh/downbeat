@@ -40,14 +40,14 @@ impl Schedules {
     pub async fn day(&self, date: NaiveDate) -> Result<Vec<Firing>, ScheduleLookup> {
         let mut firings = Vec::new();
         for (name, compiled) in &self.registry.schedules {
-            let interval = matches!(compiled.times, Times::Every { .. });
+            let repeats = matches!(compiled.times, Times::Every { .. });
             for occurrence in self.on(name, date).await? {
                 firings.push(Firing {
                     schedule: name.clone(),
                     job: compiled.job.to_owned(),
                     input: self.input_for(name, &occurrence)?,
                     for_date: self.date_for(name, &occurrence).await?,
-                    interval,
+                    repeats,
                     occurrence,
                 });
             }
@@ -132,7 +132,7 @@ pub struct Firing {
     /// As [`Schedules::date_for`] gives it.
     pub for_date: Option<NaiveDate>,
     /// True for an `every(…)` schedule, so a test can summarise frequent ones.
-    pub interval: bool,
+    pub repeats: bool,
 }
 
 /// Why the test kit could not answer for a schedule.

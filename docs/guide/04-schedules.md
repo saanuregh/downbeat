@@ -28,7 +28,7 @@ which days trade: the job's schedules fire only on its dates.
 | `.between("18:45", "22:30")` | For `every`: a window. It fires at the first time, then every interval, up to and including the second time. A window may cross midnight; it then belongs to the date it started on. | All day |
 | `.on_weekdays([Mon, Tue, …])` | Only on these weekdays (`chrono::Weekday`, in the prelude). | Every day |
 | `.on_days_of_month([1, 15])` | Only on these days of the month (1 to 31). | Every day |
-| `.by_calendar(rule)` | A day rule that can turn a day off or move its times; see [special days](#special-days). Weekday and day-of-month filters still apply after it and remove days it calls normal, such as a special Saturday session, so `check` warns when a schedule has both; let the rule choose the days. Write the rule as a named function: its name is shown wherever the day is. | None |
+| `.day_rule(rule)` | A day rule that can turn a day off or move its times; see [special days](#special-days). Weekday and day-of-month filters still apply after it and remove days it calls normal, such as a special Saturday session, so `check` warns when a schedule has both; let the rule choose the days. Write the rule as a named function: its name is shown wherever the day is. | None |
 | `.input(\|occurrence\| …)` | The input of each run, computed from the `&Occurrence`. Required when the job takes an input: without it, the code does not compile. A fixed value is `\|_\| value`. | None |
 | `.in_zone("UTC")` | A zone for this schedule only. | The definition's zone |
 | `.in_environments(["production"])` | The schedule exists only in these environments. | Every environment |

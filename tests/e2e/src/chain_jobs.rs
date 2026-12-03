@@ -101,7 +101,7 @@ pub(crate) fn chain_rules_jobs(pipeline: &mut Pipeline) {
     pipeline.job(on_a_shifted_window).schedule(
         every(1.hours())
             .between("00:00", "23:00")
-            .by_calendar(half_an_hour_later)
+            .day_rule(half_an_hour_later)
             .in_environments(["shifting"])
             .named("shifted_window"),
     );
@@ -109,7 +109,7 @@ pub(crate) fn chain_rules_jobs(pipeline: &mut Pipeline) {
     pipeline.job(backfilled_early_day).dates(the_first_and_the_third).schedule(
         daily_at(["00:00"])
             .on_days_of_month([1, 2, 3])
-            .by_calendar(off_on_the_second)
+            .day_rule(off_on_the_second)
             .in_environments(["rules"])
             .named("early_days_but_the_second"),
     );

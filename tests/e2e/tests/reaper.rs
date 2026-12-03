@@ -153,7 +153,7 @@ async fn a_lost_worker_is_a_crash_retried_while_attempts_remain_and_failed_after
     .unwrap();
     assert_eq!((state.as_str(), failures, calls), ("queued", 1, 1), "a failed attempt; the run keeps its turn");
     assert!(reason.starts_with("Attempt 1 of 3 failed (") && reason.contains("gone-1 was lost"), "{reason}");
-    assert_eq!((&last_call["ended"], &last_call["worker"]), (&"worker lost".into(), &"gone-1".into()), "{last_call}");
+    assert_eq!((&last_call["ended"], &last_call["worker"]), (&"worker_lost".into(), &"gone-1".into()), "{last_call}");
 
     let done = finished(&database.pool, failed, SOON).await;
     assert_eq!((done.status.as_str(), done.failed_because.as_deref()), ("failed", Some("crash")), "{}", done.reason);

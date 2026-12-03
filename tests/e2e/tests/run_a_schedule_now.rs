@@ -44,7 +44,7 @@ async fn a_schedule_runs_now_for_today() {
     assert_eq!(entry.schedule.as_deref(), Some("fails_on_its_day"));
 
     let other_day = NaiveDate::from_ymd_opt(2030, 1, 31).unwrap();
-    let typed = client.start("fails_on_its_day", &()).on_date(other_day).send().await.unwrap().run_id();
+    let typed = client.start("fails_on_its_day", &()).for_date(other_day).send().await.unwrap().run_id();
     assert_eq!(client.run(typed).await.unwrap().schedule, None, "a job start names no schedule");
 }
 

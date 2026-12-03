@@ -213,7 +213,7 @@ impl LostCall {
             build: String::new(),
             started_at: started,
             ended_at: now,
-            ended: "worker lost".to_owned(),
+            ended: "worker_lost".to_owned(),
         };
         LostCall {
             attempt,

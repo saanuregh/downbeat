@@ -263,7 +263,7 @@ mod tests {
             sent(&BackfillRequest::new("dated", date, date).continue_on_failure()),
             json!({ "job": "dated", "from": "2030-01-07", "to": "2030-01-07", "continue_on_failure": true })
         );
-        assert_eq!(sent(&StartRequest::new(json!(1)).on_date(date)), json!({ "input": 1, "for_date": "2030-01-07" }));
+        assert_eq!(sent(&StartRequest::new(json!(1)).for_date(date)), json!({ "input": 1, "for_date": "2030-01-07" }));
         assert_eq!(
             sent(&BackfillRequest::new("dated", date, date).input(json!({ "broker": 7 }))),
             json!({ "job": "dated", "from": "2030-01-07", "to": "2030-01-07", "input": { "broker": 7 } })

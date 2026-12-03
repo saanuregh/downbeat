@@ -86,10 +86,10 @@ describe("reasonsCoverage", () => {
 
 describe("pauseRows", () => {
   const pause = {
-    by: "ops",
+    paused_by: "ops",
     note: "n",
     until: null,
-    since: "2026-12-03T00:00:00Z",
+    paused_at: "2026-12-03T00:00:00Z",
   };
   test("the pause of everything is first and labelled Everything", () => {
     const rows = pauseRows(

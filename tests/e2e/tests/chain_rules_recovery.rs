@@ -71,7 +71,7 @@ async fn chains(pool: &PgPool) -> Vec<Uuid> {
     sqlx::query_scalar("SELECT chain_id FROM downbeat.chain").fetch_all(pool).await.unwrap()
 }
 
-// 9.5: a lost worker's run goes back to the queue with its fence raised and a "worker lost" call.
+// 9.5: a lost worker's run goes back to the queue with its fence raised and a `worker_lost` call.
 #[tokio::test]
 async fn the_reaper_raises_the_fence_and_logs_a_worker_lost_call() {
     let database = Database::fresh().await;
@@ -103,7 +103,7 @@ async fn the_reaper_raises_the_fence_and_logs_a_worker_lost_call() {
     .await
     .unwrap();
     assert_eq!((state.as_str(), after), ("queued", fence + 1), "back to the queue, fence raised");
-    assert_eq!(last_call["ended"], "worker lost", "{last_call}");
+    assert_eq!(last_call["ended"], "worker_lost", "{last_call}");
     assert_eq!(last_call["worker"], "gone-1", "{last_call}");
 }
 

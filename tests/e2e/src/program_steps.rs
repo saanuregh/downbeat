@@ -11,7 +11,7 @@ const EAT_64_MIB: &str = r#"awk 'BEGIN { s = "x"; while (length(s) < 67108864) s
 
 /// A program whose shell stays small while a child it starts holds about 64 MiB, over the
 /// command's 32 MB limit. The shell waits for the child, so it is not replaced by it.
-#[command(max_memory = 32.mb(), timeout = 20.seconds())]
+#[command(max_memory = 32.mib(), timeout = 20.seconds())]
 pub fn hungry_helper() -> Program<()> {
     shell(&format!("{EAT_64_MIB}; exit 0"))
 }
@@ -76,7 +76,7 @@ pub async fn step_sleeps(run: Run, input: Text) -> JobResult<()> {
 
 /// Its program step's shell stays small while a child it starts holds about 64 MiB, over the
 /// job's 32 MB limit.
-#[job(max_memory = 32.mb(), timeout = 20.seconds())]
+#[job(max_memory = 32.mib(), timeout = 20.seconds())]
 pub async fn step_eats_memory(run: Run) -> JobResult<()> {
     run.run_program(shell(&format!("{EAT_64_MIB}; exit 0"))).await
 }

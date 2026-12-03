@@ -94,7 +94,7 @@ were stored when the run was queued, and apply while its next check time is in t
 interrupted deploy is not an attempt. A run also reports how many times its function was called in
 all (`calls`) and how often a shutdown interrupted it (`interruptions`), and its detail view lists
 the last ten calls with the worker and build that made each; a lost worker's call ends
-`worker lost`.
+`worker_lost`.
 
 ## Pausing
 

@@ -25,7 +25,7 @@ async fn a_job_runs_a_program_step_with_a_cleared_environment_and_uses_its_outpu
     assert_eq!(done.output, Some(json!({ "text": format!("candles {run} 1 unset (used)") })));
 
     let day = NaiveDate::from_ymd_opt(2030, 1, 3).unwrap();
-    let dated = client.start("runs_a_dated_step", &()).on_date(day).send().await.unwrap().run_id();
+    let dated = client.start("runs_a_dated_step", &()).for_date(day).send().await.unwrap().run_id();
     let done = finished(&database.pool, dated, SOON).await;
     assert_eq!(done.status, "succeeded", "{}", done.reason);
     assert_eq!(done.output, Some(json!({ "text": "2030-01-03" })));

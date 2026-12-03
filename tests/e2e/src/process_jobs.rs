@@ -62,7 +62,7 @@ fn calm(input: &Text) -> bool {
 }
 
 /// A program that holds about 64 MiB, over its 32 MB limit, and then spins.
-#[command(max_memory = 32.mb(), timeout = 30.seconds())]
+#[command(max_memory = 32.mib(), timeout = 30.seconds())]
 pub fn hungry_program() -> Program<()> {
     shell(r#"exec awk 'BEGIN { s = "x"; while (length(s) < 67108864) s = s s; while (1) {} }'"#)
 }

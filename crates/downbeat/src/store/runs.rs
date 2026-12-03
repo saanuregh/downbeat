@@ -258,7 +258,7 @@ pub(crate) struct Call {
     pub(crate) build: String,
     pub(crate) started_at: DateTime<Utc>,
     pub(crate) ended_at: DateTime<Utc>,
-    /// How it ended, in a few words: `succeeded`, `error`, `not ready`, `interrupted` and so on.
+    /// How it ended, in a few words: `succeeded`, `error`, `not_ready`, `interrupted` and so on.
     pub(crate) ended: String,
 }
 

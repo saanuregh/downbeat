@@ -98,7 +98,7 @@ pub fn exits_with_three() -> Program<()> {
 }
 
 /// Goes past its 64 MiB limit; another attempt follows an out-of-memory failure.
-#[job(max_memory = 64.mb(), timeout = 30.seconds(), attempts = 2, backoff = 1.seconds(), retry_on = [Memory])]
+#[job(max_memory = 64.mib(), timeout = 30.seconds(), attempts = 2, backoff = 1.seconds(), retry_on = [Memory])]
 pub async fn eats_memory(_run: Run) -> JobResult<()> {
     let mut hoard: Vec<Vec<u8>> = Vec::new();
     for _ in 0..64 {
@@ -330,17 +330,17 @@ pub async fn expected_but_never_fires(_run: Run) -> JobResult<()> {
 }
 
 pub(crate) fn runtime_rules_jobs(pipeline: &mut Pipeline) {
-    pipeline.job(expected_but_never_fires).schedule(daily_at(["03:00"]).by_calendar(never_on));
+    pipeline.job(expected_but_never_fires).schedule(daily_at(["03:00"]).day_rule(never_on));
     // Never fires; run now builds its input, which has a field the decoder does not read back.
     pipeline.job(takes_lopsided).schedule(
         daily_at(["03:00"])
-            .by_calendar(never_on)
+            .day_rule(never_on)
             .in_environments(["rules"])
             .input(|_| Wrapped { inner: Lopsided { kept: "a".into(), written_only: "b".into() } }),
     );
     // Never fires; its input shows in the console's start form.
     pipeline.job(reads_a_market).schedule(
-        daily_at(["03:00"]).by_calendar(never_on).in_environments(["rules"]).named("reads_bse").input(|_| MarketDay {
+        daily_at(["03:00"]).day_rule(never_on).in_environments(["rules"]).named("reads_bse").input(|_| MarketDay {
             market: Market::Bse,
             compare_with: None,
             holidays_of: vec![Market::Nse],

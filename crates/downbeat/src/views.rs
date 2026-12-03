@@ -145,7 +145,8 @@ async fn queued_reasons(
         let pause = pause_of(PauseKind::All, "all")
             .or(pause_of(PauseKind::Job, &row.job_name))
             .or(pause_of(PauseKind::Queue, &row.queue));
-        *reason = pause.map(|pause| ("paused".to_owned(), reasons::held_by_pause(&pause.by, pause.until, &pause.note)));
+        *reason = pause
+            .map(|pause| ("paused".to_owned(), reasons::held_by_pause(&pause.paused_by, pause.until, &pause.note)));
     }
 
     let turns: Vec<&str> = rows

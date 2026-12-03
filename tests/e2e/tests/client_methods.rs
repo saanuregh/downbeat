@@ -22,7 +22,7 @@ async fn the_client_lists_pauses_by_kind_and_name() {
     client.pause(&PauseTarget::Job("echo".into()), &pause).send().await.unwrap();
     let first = client.pauses(&PageRequest::new().limit(1)).await.unwrap();
     assert_eq!((first.items[0].kind, first.items[0].name.as_str()), (PauseKind::All, "all"), "everything comes first");
-    assert_eq!((first.items[0].pause.by.as_str(), first.items[0].pause.note.as_str()), ("local", "maintenance"));
+    assert_eq!((first.items[0].pause.paused_by.as_str(), first.items[0].pause.note.as_str()), ("local", "maintenance"));
     let cursor = first.next_cursor.expect("a second page");
     let second = client.pauses(&PageRequest::new().limit(1).cursor(cursor)).await.unwrap();
     assert_eq!((second.items[0].kind, second.items[0].name.as_str()), (PauseKind::Job, "echo"));

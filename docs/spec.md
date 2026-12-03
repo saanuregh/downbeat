@@ -424,8 +424,8 @@ sequenceDiagram
    | --- | --- |
    | Cancel requested | Ended as `cancelled` (rule 3.7) |
    | Function not started in this claim | Back to `queued`, fence raised, nothing counted |
-   | Function started, another attempt allowed for `Crash` (section 4) | Back to `queued` as `backing_off` after the backoff, fence raised, `failures` raised by one, a "worker lost" call logged, `WorkerLost` event |
-   | Function started, no attempt left | Ended as `failed` (`crash`) with a "worker lost" call and a reason naming the lost worker, `WorkerLost` event |
+   | Function started, another attempt allowed for `Crash` (section 4) | Back to `queued` as `backing_off` after the backoff, fence raised, `failures` raised by one, a `worker_lost` call logged, `WorkerLost` event |
+   | Function started, no attempt left | Ended as `failed` (`crash`) with a `worker_lost` call and a reason naming the lost worker, `WorkerLost` event |
 
    The cancel row is checked first.
 

@@ -91,15 +91,15 @@ async fn a_day_lists_every_firing_by_time_then_name() {
 
     let fetch_firing = &day[0];
     assert_eq!(
-        (fetch_firing.job.as_str(), &fetch_firing.input, fetch_firing.for_date, fetch_firing.interval),
+        (fetch_firing.job.as_str(), &fetch_firing.input, fetch_firing.for_date, fetch_firing.repeats),
         ("fetch", &json!(3), None, false)
     );
     let statement_firing = &day[1];
     assert_eq!((statement_firing.job.as_str(), statement_firing.for_date), ("statement", Some(monday())));
 
-    let pings: Vec<_> = day.iter().filter(|firing| firing.interval).map(|firing| firing.occurrence.clone()).collect();
+    let pings: Vec<_> = day.iter().filter(|firing| firing.repeats).map(|firing| firing.occurrence.clone()).collect();
     assert_eq!(pings, schedules.on("hourly_ping", monday()).await.unwrap());
-    assert!(day.iter().filter(|firing| firing.interval).all(|firing| firing.schedule == "hourly_ping"));
+    assert!(day.iter().filter(|firing| firing.repeats).all(|firing| firing.schedule == "hourly_ping"));
 }
 
 #[tokio::test]

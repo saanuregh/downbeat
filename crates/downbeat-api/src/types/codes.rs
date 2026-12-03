@@ -1,6 +1,6 @@
 //! The closed sets of words the API answers with: statuses, kinds, reason codes and error codes.
 //!
-//! Each is written in JSON as the same text as before (`"failed"`, `"not ready"`), and each has an
+//! Each is written in JSON as the same text as before (`"failed"`, `"not_ready"`), and each has an
 //! `Unknown` variant that a value added by a newer scheduler decodes as, so an older client still
 //! reads the answer. `Unknown` is never sent.
 
@@ -143,10 +143,10 @@ words! {
     CallEnded {
         Succeeded => "succeeded",
         Skipped => "skipped",
-        NotReady => "not ready",
+        NotReady => "not_ready",
         Cancelled => "cancelled",
         Interrupted => "interrupted",
-        WorkerLost => "worker lost",
+        WorkerLost => "worker_lost",
         Error => "error",
         Panic => "panic",
         Crash => "crash",
@@ -230,8 +230,8 @@ mod tests {
     #[test]
     fn each_word_is_written_as_before() {
         assert_eq!(serde_json::to_value(RunStatus::Succeeded).unwrap(), json!("succeeded"));
-        assert_eq!(serde_json::to_value(CallEnded::NotReady).unwrap(), json!("not ready"));
-        assert_eq!(serde_json::to_value(CallEnded::WorkerLost).unwrap(), json!("worker lost"));
+        assert_eq!(serde_json::to_value(CallEnded::NotReady).unwrap(), json!("not_ready"));
+        assert_eq!(serde_json::to_value(CallEnded::WorkerLost).unwrap(), json!("worker_lost"));
         assert_eq!(serde_json::to_value(FailedBecause::OutOfMemory).unwrap(), json!("out_of_memory"));
         assert_eq!(serde_json::from_value::<ErrorCode>(json!("rate_limited")).unwrap(), ErrorCode::RateLimited);
         assert_eq!(QueuedBecause::from("scheduled_later"), QueuedBecause::ScheduledLater);

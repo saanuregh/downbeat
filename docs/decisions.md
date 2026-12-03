@@ -1603,3 +1603,18 @@ unreleased, so `0001_initial.sql` changed in place; the wire names did not chang
 | `schedule_override` | `on_date` | `date` | It holds `OverrideView.date`. |
 
 `backfill.from_date` and `to_date` keep their names: `from` and `to` are SQL keywords.
+
+## 127. Public names say one thing each
+
+Some public names said a fact differently from the rest of the product, or did not say what the
+value is. 0.1 is unreleased, so they changed without deprecated aliases, and stored `call_log`
+rows need no migration.
+
+| Was | Now | Why |
+| --- | --- | --- |
+| `.on_date(date)` on `Start`, `InAppStart`, the client's start and `StartRequest` | `.for_date(date)` | It sets `for_date`, the name the request, the views and the job's `ForDate` use. `Run::on_date`, the test-run builder, is a separate item. |
+| `Schedule::by_calendar`; ", by calendar X" in `check`, snapshots and `JobView.triggers` | `Schedule::day_rule`; ", day rule X" | The docs and the console call it a day rule; "calendar" is the Calendar screen. |
+| `PauseView { by, since }` | `PauseView { paused_by, paused_at }` | A `*_by` and `*_at` pair naming who paused and when, as the `pause` table's `paused_by` does. |
+| `testing::Firing.interval` | `Firing.repeats` | It is a flag, true for an `every(…)` schedule, not a duration. |
+| `kb()`, `mb()`, `gb()` | `kib()`, `mib()`, `gib()` | They are powers of 1024, so they take the binary unit names. |
+| `CallEnded` words `"not ready"`, `"worker lost"` | `"not_ready"`, `"worker_lost"` | Every other code is snake_case, as `QueuedBecause::NotReady` is already `not_ready`. |

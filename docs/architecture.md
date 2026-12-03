@@ -82,7 +82,7 @@ message broker; [Scale](scale.md) measures how far that goes.
 | `schedule/times.rs` | Turning a schedule and a date into occurrences; zone resolution. Pure. |
 | `schedule/plan.rs` | A date's plan: override, day rule or normal times; occurrences between two instants; next occurrence; the times hash and an occurrence's expiry. No database: the caller reads the overrides. |
 | `dependencies.rs` | Lazily built, per-process values jobs take by reference. |
-| `units.rs` | `30.minutes()`, `8.gb()`, and compact duration text. |
+| `units.rs` | `30.minutes()`, `8.gib()`, and compact duration text. |
 | `reasons.rs` | Every reason sentence, in one place. |
 | `views.rs` | Rows into API views, with reasons for unstored states; the API and callback delivery use it. |
 | `events.rs` | `Event`, `EventDelivery`. |

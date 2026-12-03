@@ -234,7 +234,7 @@ export function OverviewScreen() {
                               ))}
                           </td>
                           <td>{item.pause.note}</td>
-                          <td>{item.pause.by}</td>
+                          <td>{item.pause.paused_by}</td>
                           <td className="nowrap">
                             {item.pause.until ? (
                               <Time at={item.pause.until} />

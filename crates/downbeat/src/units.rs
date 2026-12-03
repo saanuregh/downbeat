@@ -1,4 +1,4 @@
-//! `30.minutes()` and `8.gb()`: the one notation for durations and sizes in policies and schedules.
+//! `30.minutes()` and `8.gib()`: the one notation for durations and sizes in policies and schedules.
 
 use std::time::Duration;
 
@@ -29,28 +29,28 @@ impl DurationExt for u64 {
     }
 }
 
-/// A size in bytes, written as `512.mb()` or `8.gb()`.
+/// A size in bytes, written as `512.mib()` or `8.gib()`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Bytes(pub u64);
 
-/// Sizes written as `512.mb()` or `8.gb()` (powers of 1024).
+/// Sizes written as `512.mib()` or `8.gib()` (powers of 1024).
 pub trait BytesExt {
     /// This many kibibytes (1024 bytes).
-    fn kb(self) -> Bytes;
+    fn kib(self) -> Bytes;
     /// This many mebibytes (1024 KiB).
-    fn mb(self) -> Bytes;
+    fn mib(self) -> Bytes;
     /// This many gibibytes (1024 MiB).
-    fn gb(self) -> Bytes;
+    fn gib(self) -> Bytes;
 }
 
 impl BytesExt for u64 {
-    fn kb(self) -> Bytes {
+    fn kib(self) -> Bytes {
         Bytes(self << 10)
     }
-    fn mb(self) -> Bytes {
+    fn mib(self) -> Bytes {
         Bytes(self << 20)
     }
-    fn gb(self) -> Bytes {
+    fn gib(self) -> Bytes {
         Bytes(self << 30)
     }
 }
@@ -86,7 +86,7 @@ mod tests {
 
     #[test]
     fn sizes_are_powers_of_1024() {
-        assert_eq!(1.kb(), Bytes(1024));
-        assert_eq!(8.gb(), Bytes(8 * 1024 * 1024 * 1024));
+        assert_eq!(1.kib(), Bytes(1024));
+        assert_eq!(8.gib(), Bytes(8 * 1024 * 1024 * 1024));
     }
 }

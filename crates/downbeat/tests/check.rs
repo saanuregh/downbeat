@@ -52,7 +52,7 @@ fn holidays(_date: NaiveDate, _calendar: &Calendar) -> Day {
 
 fn broken(pipeline: &mut Pipeline) {
     pipeline.job(first).schedule(daily_at(["25:00"])).if_changed();
-    pipeline.job(second).schedule(every(1.hours()).in_environments(["prodution"]).by_calendar(holidays));
+    pipeline.job(second).schedule(every(1.hours()).in_environments(["prodution"]).day_rule(holidays));
     pipeline.job(needs_both).after((first, second));
     pipeline.job(loop_a).after(loop_b);
     pipeline.job(loop_b).after(loop_a);

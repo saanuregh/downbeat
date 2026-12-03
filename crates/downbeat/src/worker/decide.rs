@@ -45,7 +45,7 @@ pub(super) fn decide(
                 because: "not_ready",
                 reason: reasons::not_ready(&reason, next, context.registry.zone),
                 counts: Counts::Neither,
-                call: Some(verdict.call("not ready")),
+                call: Some(verdict.call("not_ready")),
             })
         }
         // A program step is stopped only after the worker asked the run to stop, which then decides

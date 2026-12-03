@@ -28,10 +28,10 @@ awaited or sent:
 | `.without_children()` | Nothing linked starts when the run ends. |
 | `.even_if_queued()` | Create a run even when the same work is already queued. |
 | `.ignore_conditions()` | Run even when `only_if`, needs, `if_changed` or `latest_date_only` would skip it. |
-| `.on_date(date)` | For a [dated job](02-jobs.md#dated-jobs), the date the run is for, in place of the latest valid date (or, from `run.start`, the calling run's date). For an undated job the control API refuses it (400); `run.start` and `InAppClient` ignore it. |
+| `.for_date(date)` | For a [dated job](02-jobs.md#dated-jobs), the date the run is for, in place of the latest valid date (or, from `run.start`, the calling run's date). For an undated job the control API refuses it (400); `run.start` and `InAppClient` ignore it. |
 | `.timeout(duration)`, `.no_timeout()` | A timeout for this run only, in whole seconds, or none. |
 
-Any of them except `.priority(n)` and `.on_date(date)` makes the request deliberate, so it never
+Any of them except `.priority(n)` and `.for_date(date)` makes the request deliberate, so it never
 joins queued work. A date is part of what the same work is, so a start joins only a queued run
 for the same date.
 Through the control API, `.ignore_conditions()` and a timeout need the `administer` scope; code
@@ -155,7 +155,7 @@ let scheduler = downbeat_client::Client::builder("https://scheduler.internal:740
 
 let started = scheduler
     .start("daily_report", &())
-    .on_date(NaiveDate::from_ymd_opt(2026, 11, 20).unwrap())
+    .for_date(NaiveDate::from_ymd_opt(2026, 11, 20).unwrap())
     .priority(10)
     .idempotency_key("report-2026-11-20")
     .send()
@@ -268,7 +268,7 @@ tables, with typed handles and no key:
 let jobs = downbeat::InAppClient::connect(definition, &database_url).await?;
 let started = jobs
     .start(daily_report, ())
-    .on_date(date)
+    .for_date(date)
     .actor("admin-ui:asha")
     .idempotency_key(format!("report-{date}"))
     .await?;

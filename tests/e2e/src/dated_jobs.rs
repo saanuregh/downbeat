@@ -88,7 +88,7 @@ pub async fn dated_target(_run: Run, date: ForDate) -> JobResult<NaiveDate> {
 pub async fn dated_starter(run: Run, date: ForDate) -> JobResult<Text> {
     let same = run.start(dated_target, ()).await?;
     let before = date.pred_opt().unwrap_or(*date);
-    let earlier = run.start(dated_target, ()).on_date(before).await?;
+    let earlier = run.start(dated_target, ()).for_date(before).await?;
     let undated = run.start(crate::echo, Text { text: "undated".into() }).await?;
     Ok(Text { text: format!("{},{},{}", same.run_id(), earlier.run_id(), undated.run_id()) })
 }
@@ -150,7 +150,7 @@ pub(crate) fn dated_rules_jobs(pipeline: &mut Pipeline) {
     pipeline.job(dated_command);
     pipeline
         .job(dated_by_its_schedule_only)
-        .schedule(daily_at(["03:00"]).by_calendar(always_normal).in_environments([CHECK_ONLY]).named("ruled_dates"))
+        .schedule(daily_at(["03:00"]).day_rule(always_normal).in_environments([CHECK_ONLY]).named("ruled_dates"))
         .schedule(daily_at(["04:00"]).on_weekdays([Weekday::Sat]).in_environments([CHECK_ONLY]).named("weekday_dates"));
     pipeline
         .job(yesterday_at_most)

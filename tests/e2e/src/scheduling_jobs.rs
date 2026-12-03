@@ -72,7 +72,7 @@ pub fn only_the_31st(date: NaiveDate, _rules: &DayRules) -> Day {
 }
 
 pub(crate) fn scheduling_rules_jobs(pipeline: &mut Pipeline) {
-    let never = || daily_at(["03:00"]).by_calendar(never_on).in_environments(RULES);
+    let never = || daily_at(["03:00"]).day_rule(never_on).in_environments(RULES);
     let all_day = || every(10.minutes()).in_environments(["firing"]);
     let mut clock = pipeline
         .job(on_the_clock)
@@ -80,16 +80,16 @@ pub(crate) fn scheduling_rules_jobs(pipeline: &mut Pipeline) {
         .schedule(
             every(10.minutes())
                 .between("03:00", "03:01")
-                .by_calendar(never_on)
+                .day_rule(never_on)
                 .expire_after(1.hours())
                 .in_environments(RULES)
                 .named("missed_window"),
         )
         .schedule(all_day().expire_after(1.hours()).named("every_ten_minutes"))
         .schedule(all_day().expire_after(1.minutes()).named("missed_and_expired"))
-        .schedule(all_day().by_calendar(always_normal).named("ruled_normal"))
+        .schedule(all_day().day_rule(always_normal).named("ruled_normal"))
         .schedule(every(1.seconds()).expire_after(1.hours()).in_environments(["firing"]).named("every_second"))
-        .schedule(every(1.hours()).by_calendar(never_on).in_environments(RULES).named("all_day_every"))
+        .schedule(every(1.hours()).day_rule(never_on).in_environments(RULES).named("all_day_every"))
         // Fires on the 31st only, so the calendar of 2030-01-31 shows its normal window.
         .schedule(
             every(30.minutes())
@@ -101,9 +101,9 @@ pub(crate) fn scheduling_rules_jobs(pipeline: &mut Pipeline) {
     for index in 0..CROWD {
         clock = clock.schedule(never().named(&format!("crowd_{index:02}")));
     }
-    clock.schedule(never().by_calendar(panics_on_purpose).named("day_rule_panics")).schedule(
-        daily_at(["03:00"]).by_calendar(reads_broken_calendar).in_environments(RULES).named("day_rule_fails"),
-    );
+    clock
+        .schedule(never().day_rule(panics_on_purpose).named("day_rule_panics"))
+        .schedule(daily_at(["03:00"]).day_rule(reads_broken_calendar).in_environments(RULES).named("day_rule_fails"));
     pipeline
         .job(takes_a_day)
         .schedule(

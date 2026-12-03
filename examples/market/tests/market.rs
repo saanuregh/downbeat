@@ -28,9 +28,9 @@ async fn prices_are_fetched_every_half_hour_of_a_trading_day() {
 async fn a_trading_day_and_a_saturday_at_a_glance() {
     let schedules = Schedules::of(definition(), Some("production")).unwrap();
     let summary = |firings: Vec<Firing>| -> Vec<String> {
-        let fetches = firings.iter().filter(|firing| firing.interval).count();
+        let fetches = firings.iter().filter(|firing| firing.repeats).count();
         let mut lines = vec![format!("fetch_prices x{fetches}")];
-        let daily = firings.iter().filter(|firing| !firing.interval);
+        let daily = firings.iter().filter(|firing| !firing.repeats);
         lines.extend(daily.map(|firing| format!("{} {}", firing.occurrence.local().time(), firing.schedule)));
         lines
     };
