@@ -11,7 +11,6 @@ import type {
   Json,
   JobView,
   Page,
-  PipelineView,
   RunView,
   ScheduleView,
   StartResponse,
@@ -23,22 +22,37 @@ import { ScheduleFills, useInputForm } from "./input-form";
 import { useStartDate } from "./start-date";
 import { SentAs, useStartOptions } from "./start-options";
 
-export function StartButton({ job }: { job: JobView }) {
+/** `schedules` are the job's own, as the job's screen loaded them. */
+export function StartButton({
+  job,
+  schedules,
+}: {
+  job: JobView;
+  schedules: ScheduleView[];
+}) {
   return (
     <DialogButton label="Start…" className="button button-primary">
-      {(close) => <StartDialog job={job} onClose={close} />}
+      {(close) => (
+        <StartDialog job={job} schedules={schedules} onClose={close} />
+      )}
     </DialogButton>
   );
 }
 
-function StartDialog({ job, onClose }: { job: JobView; onClose: () => void }) {
+function StartDialog({
+  job,
+  schedules,
+  onClose,
+}: {
+  job: JobView;
+  schedules: ScheduleView[];
+  onClose: () => void;
+}) {
   const { api, runHref } = useScheduler();
   const form = useInputForm(job, "to start");
   const date = useStartDate(job);
   const options = useStartOptions(job.supports_dry_run);
 
-  // Read when the dialog opens, so a schedule's input is today's.
-  const schedules = useLoad<ScheduleView[]>(api("/schedules"));
   const lastRun = useLoad<RunView>(
     job.last_run
       ? api(`/runs/${encodeURIComponent(job.last_run.run_id)}`)
@@ -53,10 +67,6 @@ function StartDialog({ job, onClose }: { job: JobView; onClose: () => void }) {
 
   const invalid = form.invalid ?? options.invalid;
   const body = { input: form.input, ...date.body, ...options.body };
-  const ownSchedules = (schedules.data ?? []).filter(
-    (schedule) => schedule.job === job.name,
-  );
-
   return (
     <ActionDialog
       spec={{
@@ -76,9 +86,9 @@ function StartDialog({ job, onClose }: { job: JobView; onClose: () => void }) {
       {form.takesInput && (
         <fieldset>
           <legend>Input</legend>
-          <ScheduleFills form={form} schedules={ownSchedules} />
+          <ScheduleFills form={form} schedules={schedules} />
           <ParentOutputs
-            job={job}
+            parents={job.parents}
             onUse={(output, parent) =>
               form.fill(output, `the latest output of ${parent}`)
             }
@@ -163,18 +173,12 @@ function openStartedRun(runHref: (id: string) => string, result: unknown) {
 
 /** A linked job takes its parent's output as input, so offer each parent's latest output. */
 function ParentOutputs({
-  job,
+  parents,
   onUse,
 }: {
-  job: JobView;
+  parents: string[];
   onUse: (output: Json | null, parent: string) => void;
 }) {
-  const { api } = useScheduler();
-  const pipeline = useLoad<PipelineView>(
-    api(`/pipelines/${encodeURIComponent(job.pipeline)}`),
-  );
-  const parents =
-    pipeline.data?.jobs.find((node) => node.job === job.name)?.parents ?? [];
   if (parents.length === 0) return null;
   return (
     <div className="fill-from">

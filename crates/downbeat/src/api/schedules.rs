@@ -3,11 +3,12 @@
 use std::collections::HashMap;
 
 use axum::Json;
-use axum::extract::{Extension, State as Extract};
+use axum::extract::{Extension, Query, State as Extract};
 use chrono::{DateTime, Utc};
 use downbeat_api::Scope;
 use downbeat_api::types::{PauseKind, ScheduleFailing, ScheduleView};
 use downbeat_api::with_defaults;
+use serde::Deserialize;
 
 use crate::api::State;
 use crate::api::auth::Caller;
@@ -17,13 +18,32 @@ use crate::schedule::{CompiledSchedule, Occurrence};
 use crate::store::{overrides, schedules};
 use crate::views;
 
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SchedulesQuery {
+    /// Only this job's schedules; none for a job that is not in the definition.
+    job: Option<String>,
+}
+
+/// `GET /schedules`: every schedule in this environment, or one job's, chosen from the registry
+/// before anything is read or any input function runs.
 pub(crate) async fn schedules(
     Extract(state): Extract<State>,
     Extension(caller): Extension<Caller>,
+    Query(query): Query<SchedulesQuery>,
 ) -> Answer<Vec<ScheduleView>> {
     caller.require(Scope::Read)?;
+    let chosen: Vec<&CompiledSchedule> = state
+        .registry
+        .schedules
+        .values()
+        .filter(|schedule| query.job.as_deref().is_none_or(|job| schedule.job == job))
+        .collect();
+    if chosen.is_empty() {
+        return Ok(Json(Vec::new()));
+    }
     let (names, jobs): (Vec<&str>, Vec<&str>) =
-        state.registry.schedules.values().map(|schedule| (schedule.name.as_str(), schedule.job)).unzip();
+        chosen.iter().map(|schedule| (schedule.name.as_str(), schedule.job)).unzip();
     let rows = schedules::states(&state.pool, &names, &jobs).await?;
     let now = rows.first().map_or_else(Utc::now, |row| row.0);
     let mut failing: HashMap<String, ScheduleFailing> = rows
@@ -33,12 +53,10 @@ pub(crate) async fn schedules(
         })
         .collect();
     let ahead = overrides::in_year_ahead(&state.pool, &names, now).await?;
-    let next = plan::next_occurrences(&state.registry, state.registry.schedules.values(), &ahead, now).await;
+    let next = plan::next_occurrences(&state.registry, &chosen, ahead, now).await;
     let mut pauses = views::active_pauses_of_kind(&state.pool, PauseKind::Schedule, names).await?;
-    let views = state
-        .registry
-        .schedules
-        .values()
+    let views = chosen
+        .into_iter()
         .map(|schedule| {
             with_defaults!(ScheduleView {
                 name: schedule.name.clone(),

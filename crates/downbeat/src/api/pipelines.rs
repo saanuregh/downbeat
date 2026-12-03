@@ -86,11 +86,7 @@ fn pipeline_view(state: &State, name: &str) -> PipelineView {
             with_defaults!(PipelineNode {
                 job: job.spec.name.to_owned(),
                 link: job.link.as_ref().map(|link| wire_link(link.kind)),
-                parents: job.link.as_ref().map_or_default(|link| link
-                    .parents
-                    .iter()
-                    .map(|parent| (*parent).to_owned())
-                    .collect()),
+                parents: super::parents(job),
                 schedules: job.schedules.clone(),
             })
         })

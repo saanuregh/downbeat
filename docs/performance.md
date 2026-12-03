@@ -16,7 +16,9 @@ statements are counted.
 Measured on 2026-12-03 in one setup, on one laptop (16 cores, 61 GB, NVMe disk), with Postgres on
 the same machine over TCP, after the run lifecycle changes of decisions 133 to 137. The sweep row
 comes from a later run that day, after a fix to the give-up read, and the 2,000-run row from runs
-interleaved with the code before those changes. A production database adds a network round trip
+interleaved with the code before those changes. The watch pass, `/jobs` and `/schedules` rows come
+from a run later that day, after
+[decision 138](decisions.md#138-a-schedules-next-occurrence-is-found-without-making-its-whole-day). A production database adds a network round trip
 to every statement (multiply it by the statements column) and is usually on slower storage than a
 laptop's NVMe, so writes cost more there; the shape of the results is what carries over.
 
@@ -41,7 +43,7 @@ calls are spaced 60 ms apart to stay under the API's rate limit, outside the tim
 | One run alone, from the request to its end, on its own child | 220 ms | 208 / 408 / 408 ms | 20 | |
 | One pruning pass over 60,000 chains past their retention | 35.7 s | | 1 | |
 | A reaper sweep, 300,000 runs queued two hours ago and 64 running | 1.49 ms | 1.45 / 2.17 / 2.43 ms | 50 | 6 |
-| A watch pass, the same runs | 3.02 ms | 2.70 / 4.68 / 7.59 ms | 50 | 4 |
+| A watch pass, the same runs | 2.25 ms | 2.08 / 3.82 / 4.97 ms | 50 | 3 |
 | `POST /runs/{id}/cancel`, a queued run | 11.2 ms | 11.2 / 14.8 / 16.9 ms | 100 | 8 |
 | `POST /chains/{id}/cancel`, a chain with one queued run | 9.88 ms | 9.50 / 12.7 / 14.7 ms | 100 | 9 |
 | `POST /runs/{id}/retry`, a failed run | 10.2 ms | 9.90 / 12.1 / 13.6 ms | 100 | 8 |
@@ -49,11 +51,11 @@ calls are spaced 60 ms apart to stay under the API's rate limit, outside the tim
 | `GET /runs`, the 100 newest finished runs | 2.61 ms | 2.37 / 4.64 / 6.20 ms | 200 | 3 |
 | `GET /runs`, one job's 100 newest runs | 6.04 ms | 5.32 / 9.42 / 12.8 ms | 200 | 3 |
 | `GET /runs`, the 100 newest failed runs | 1.78 ms | 1.67 / 2.66 / 4.42 ms | 200 | 1 |
-| `GET /jobs`, 184 jobs | 24.2 ms | 23.3 / 29.6 / 35.0 ms | 200 | 6 |
+| `GET /jobs`, 184 jobs | 22.2 ms | 21.2 / 27.0 / 31.7 ms | 200 | 5 |
 | `GET /queues`, 3 queues | 2.54 ms | 2.29 / 4.70 / 6.08 ms | 200 | 5 |
 | `GET /queues`, 100,000 queued runs in one queue (no history) | 82.1 ms | 80.8 / 93.7 / 100 ms | 200 | 8 |
-| `GET /schedules`, 100 schedules, every tenth paused (no history) | 12.4 ms | 12.2 / 14.4 / 15.3 ms | 200 | 3 |
-| `GET /schedules`, 1,000 schedules | 102 ms | 101 / 105 / 108 ms | 200 | 3 |
+| `GET /schedules`, 100 schedules, every tenth paused (no history) | 2.36 ms | 2.22 / 3.61 / 4.06 ms | 200 | 3 |
+| `GET /schedules`, 1,000 schedules | 8.10 ms | 7.94 / 11.2 / 14.1 ms | 200 | 3 |
 | `GET /calendar` for today, 10 schedules every minute, with today's runs | 40.3 ms | 39.7 / 45.5 / 49.5 ms | 200 | 4 |
 | `GET /calendar` for today, 100 schedules every minute (144,000 entries), with today's runs | 536 ms | 537 / 554 / 569 ms | 50 | 4 |
 | `GET /report`, 7 days | 382 ms | 383 / 392 / 406 ms | 50 | 3 |
@@ -95,11 +97,16 @@ The raw output is kept with the plans that made this table.
   against 2.4 s with data in memory). At the sizing target of 50,000 runs a day that is under half
   a minute a day; a pass may run for five minutes an hour.
 - **Lists read a page, whatever the history.** `/runs` stays at a few milliseconds over 1,500,000
-  runs. `/schedules` is three statements whatever the count, but took 12 ms for 100 schedules and
-  102 ms for 1,000 on 2026-12-03, against 1.4 and 3.9 ms on 2026-12-01, before it showed each
-  schedule's real next occurrence ([decision 121](decisions.md#121-the-lists-show-a-schedules-real-next-occurrence));
-  that growth has not been looked into. `/jobs` reads each job's last run and expected duration,
-  about 0.1 ms a job.
+  runs. `/schedules` is three statements whatever the count. Showing each schedule's real next
+  occurrence ([decision 121](decisions.md#121-the-lists-show-a-schedules-real-next-occurrence))
+  took it from 1.4 and 3.9 ms for 100 and 1,000 schedules (2026-12-01) to 12 and 102 ms: each
+  schedule made every occurrence of two days to find one, 2,880 for an every-minute schedule.
+  Finding the first one by division
+  ([decision 138](decisions.md#138-a-schedules-next-occurrence-is-found-without-making-its-whole-day))
+  brought it to 2.4 and 8.1 ms; working out the next occurrences of those 1,000 schedules now takes
+  0.35 ms, against 78 ms before, in a release build. `/jobs` reads each job's last run and expected
+  duration, about 0.1 ms a job, and the waits of the jobs with `expect_success_every` in one
+  statement.
 - **The calendar and the report grow with the data they summarise.** The calendar builds and
   sends every entry of the day: 100 every-minute schedules are 144,000 entries and about half a
   second. The report groups each day's runs of every job with percentiles: about 0.4 s for 7 days
@@ -113,9 +120,9 @@ The raw output is kept with the plans that made this table.
   [decision 98](decisions.md#98-the-reapers-sweeps-read-only-the-runs-they-may-act-on). The
   watch's 13 ms was one statement per running run for its job's expected duration (66 statements
   with 64 running); read for all of them at once, a watch pass is 1.8 ms and 3 statements,
-  measured later the same day. It is 4 statements since the test product has two jobs with
+  measured later the same day. It is 3 statements with the test product's two jobs with
   `expect_success_every`: one read for the running runs, one for their expected durations, and
-  one per watched job. The indexes' extra write when a run is queued or claimed did not
+  one for every watched job (decision 138; it was one per watched job). The indexes' extra write when a run is queued or claimed did not
   show: claims, heartbeats and 2,000 runs on 8 slots (550 a second) measured the same with and
   without them, within a run-to-run spread of 1 to 4 ms per durable commit on this laptop.
 - **An index on chains by first job and start time did not help pruning** (12.7 s with it against
@@ -129,7 +136,8 @@ cut a no-op run from 8 statements and 0.58 ms of statement time to 6 and 0.51 ms
 runs from 55 statements and 2.83 ms to 38 and 2.7 ms, a run's cancel from 9 to 8 statements, a
 chain's from 11 to 9 and a retry from 9 to 8; firing 10,000 due schedules at once went from 7.4 s
 to 6.4 s, and 1,000 from 622 to 504 ms (`measure_at_scale::firing_many_schedules`, one
-scheduler).
+scheduler). Finding each schedule's next occurrence by division (decision 138) took the same
+10,000 from 6.6 to 4.3 s and 1,000 from 515 to 297 ms, measured back to back on 2026-12-03.
 
 ## At scale
 

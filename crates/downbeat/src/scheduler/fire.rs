@@ -2,7 +2,7 @@
 //! recent occurrence, and move each schedule's watermark. Any number of schedulers may do this at
 //! once; a row lock on each schedule's state keeps them from firing it twice.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::time::Duration;
 
 use chrono::{DateTime, TimeDelta, Utc};
@@ -60,10 +60,7 @@ async fn fire_batch(pool: &PgPool, registry: &Registry, names: &[String], due_by
     // The batch's overrides and pauses, read once: one saved after this read is seen on the next
     // pass, as one saved after the lock always was.
     let locked_names: Vec<&str> = due.iter().map(|(name, _, _)| name.as_str()).collect();
-    let mut overrides: HashMap<String, Vec<OverrideRow>> = HashMap::new();
-    for row in overrides::of_schedules(&mut *transaction, &locked_names).await? {
-        overrides.entry(row.schedule.clone()).or_default().push(row);
-    }
+    let overrides = plan::by_schedule(overrides::of_schedules(&mut *transaction, &locked_names).await?);
     let paused: HashSet<String> =
         pauses::schedules_paused(&mut *transaction, &locked_names).await?.into_iter().collect();
     for (name, watermark, _) in due {

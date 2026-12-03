@@ -60,7 +60,7 @@ pub(crate) async fn occurrences_between(
     let mut found = Vec::new();
     for date in dates_covering(schedule.zone, after, until) {
         let (plan, _) = plan_for(registry, schedule, overrides, date).await?;
-        found.extend(schedule.occurrences_on(date, &plan).into_iter().filter(|o| o.at > after && o.at <= until));
+        found.extend(schedule.occurrences_after(date, &plan, Some(after)).take_while(|o| o.at <= until));
     }
     found.sort_by_key(|occurrence| occurrence.at);
     Ok(found)
@@ -78,7 +78,7 @@ pub(crate) async fn count_between(
     let mut count = 0;
     for date in dates_covering(schedule.zone, after, until) {
         let (plan, _) = plan_for(registry, schedule, overrides, date).await?;
-        count += schedule.occurrences_on(date, &plan).iter().filter(|o| o.at > after && o.at <= until).count();
+        count += schedule.occurrences_after(date, &plan, Some(after)).take_while(|o| o.at <= until).count();
         if count > cap {
             break;
         }
@@ -96,7 +96,7 @@ pub(crate) async fn next_after(
     let first = after.with_timezone(&schedule.zone).date_naive().pred_opt().unwrap_or(NaiveDate::MIN);
     for date in first.iter_days().take(370) {
         let (plan, _) = plan_for(registry, schedule, overrides, date).await?;
-        if let Some(occurrence) = schedule.occurrences_on(date, &plan).into_iter().find(|o| o.at > after) {
+        if let Some(occurrence) = schedule.occurrences_after(date, &plan, Some(after)).next() {
             return Ok(Some(occurrence.at));
         }
     }
@@ -106,20 +106,31 @@ pub(crate) async fn next_after(
 /// The next occurrence of each of these schedules after `after`, for the lists, from the overrides
 /// of all of them in the year ahead ([`crate::store::overrides::in_year_ahead`]). A schedule with no
 /// occurrence in that year, or whose day rule fails, has none.
-pub(crate) async fn next_occurrences<'a>(
+pub(crate) async fn next_occurrences(
     registry: &Registry,
-    schedules: impl IntoIterator<Item = &'a CompiledSchedule>,
-    overrides: &[OverrideRow],
+    schedules: &[&CompiledSchedule],
+    overrides: Vec<OverrideRow>,
     after: DateTime<Utc>,
 ) -> HashMap<String, DateTime<Utc>> {
+    // Each schedule's own rows, so planning a day looks through those rather than every schedule's.
+    let overrides = by_schedule(overrides);
     let mut found = HashMap::new();
-    for schedule in schedules {
-        // `plan_for` keeps only the rows of the schedule it plans.
-        if let Ok(Some(next)) = next_after(registry, schedule, overrides, after).await {
+    for schedule in schedules.iter().copied() {
+        let own = overrides.get(&schedule.name).map_or(&[][..], Vec::as_slice);
+        if let Ok(Some(next)) = next_after(registry, schedule, own, after).await {
             found.insert(schedule.name.clone(), next);
         }
     }
     found
+}
+
+/// Overrides grouped by their schedule's name, each group in the order read.
+pub(crate) fn by_schedule(rows: Vec<OverrideRow>) -> HashMap<String, Vec<OverrideRow>> {
+    let mut grouped: HashMap<String, Vec<OverrideRow>> = HashMap::new();
+    for row in rows {
+        grouped.entry(row.schedule.clone()).or_default().push(row);
+    }
+    grouped
 }
 
 /// A hash of a schedule's times in this environment, so a changed schedule starts again from now.

@@ -22,6 +22,8 @@ pub struct JobView {
     /// The job function's doc comment, as written: lines joined with newlines.
     pub description: Option<String>,
     pub pipeline: String,
+    /// The jobs it follows (`.after(…)`), in the order written; empty for a job with no link.
+    pub parents: Vec<String>,
     pub kind: JobKind,
     pub queue: String,
     /// What starts it and on what conditions, in words.

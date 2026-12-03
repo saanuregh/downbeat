@@ -6,7 +6,8 @@ use sqlx::PgPool;
 
 use crate::events::Event;
 use crate::registry::Registry;
-use crate::store::{audit, history, runs};
+use crate::store::history::{self, Watched};
+use crate::store::{audit, runs};
 
 pub(crate) async fn watch_once(pool: &PgPool, registry: &Registry) -> sqlx::Result<()> {
     slow_runs(pool).await?;
@@ -39,9 +40,17 @@ async fn slow_runs(pool: &PgPool) -> sqlx::Result<()> {
 }
 
 async fn overdue_jobs(pool: &PgPool, registry: &Registry) -> sqlx::Result<()> {
+    let watched: Vec<Watched> = registry
+        .jobs
+        .iter()
+        .filter_map(|(name, job)| {
+            let every = job.spec.policy.expect_success_every?;
+            Some(Watched { job: name, schedules: &job.schedules, every })
+        })
+        .collect();
+    let waits = history::waits_for_success(pool, &watched).await?;
     for (name, job) in &registry.jobs {
-        let Some(every) = job.spec.policy.expect_success_every else { continue };
-        let Some(wait) = history::wait_for_success(pool, name, &job.schedules, every).await? else { continue };
+        let Some(&wait) = waits.get(*name) else { continue };
         if wait.overdue {
             report_overdue(pool, name, job.spec.policy.queue, wait).await?;
         } else if let Some(last_success) = wait.last_success {

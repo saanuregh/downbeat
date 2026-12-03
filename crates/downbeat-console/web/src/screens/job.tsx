@@ -66,14 +66,12 @@ export function JobScreen({ params }: { params: Record<string, string> }) {
   useEffect(() => {
     if (job.data) rememberDescriptions(scheduler.name, [job.data]);
   }, [job.data, scheduler.name]);
-  const schedules = useLoad<ScheduleView[]>(api("/schedules"));
+  const schedules = useLoad<ScheduleView[]>(api("/schedules", { job: name }));
   const openDialog = useDialog();
   if (job.error) return <ErrorNote error={job.error} onRetry={job.reload} />;
   if (!job.data) return <Loading />;
   const view = job.data;
-  const ownSchedules = (schedules.data ?? []).filter(
-    (schedule) => schedule.job === name,
-  );
+  const ownSchedules = schedules.data ?? [];
   const ownBackfills = backfills.data?.items ?? [];
   const ownHref = jobHref(name);
   const canBackfill = can("administer") && view.dated && !view.latest_date_only;
@@ -104,7 +102,9 @@ export function JobScreen({ params }: { params: Record<string, string> }) {
         }
         actions={
           <>
-            {can("operate") && <StartButton job={view} />}
+            {can("operate") && (
+              <StartButton job={view} schedules={ownSchedules} />
+            )}
             {can("administer") && (
               <PauseToggle kind="job" name={view.name} paused={view.paused} />
             )}

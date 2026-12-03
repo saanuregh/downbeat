@@ -6,6 +6,7 @@ use std::time::Duration;
 use chrono::{DateTime, NaiveDate, Utc};
 use downbeat_api::types::DateState;
 use sqlx::PgPool;
+use sqlx::postgres::types::PgInterval;
 use uuid::Uuid;
 
 use super::ending::HistoryRow;
@@ -143,40 +144,71 @@ pub(crate) struct Wait {
     pub(crate) overdue: bool,
 }
 
-/// The one rule `expect_success_every` is measured by, for the API and for `on_event` alike.
-/// `None` for a job that has never run and has no registered schedule among `schedules`.
+/// A job `expect_success_every` watches: its name, its schedules in this environment and how long
+/// it may go without a success.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Watched<'a> {
+    pub(crate) job: &'a str,
+    pub(crate) schedules: &'a [String],
+    pub(crate) every: Duration,
+}
+
+/// The one rule `expect_success_every` is measured by, for the API and for `on_event` alike, read
+/// for every watched job in one statement, by job name. A job that has never run and has no
+/// registered schedule among its `schedules` has none. No statement for no jobs.
 ///
 /// A dry run does no work, so it is not a success here. A run a person marked as succeeded counts
 /// from when it was marked. A run still waiting to start counts from when it may first start, so a
 /// run started with `not_before` is not overdue before it was due, and one still queued or running
 /// counts at all, so a job whose runs never finish is overdue too.
-pub(crate) async fn wait_for_success(
-    pool: &PgPool,
-    job: &str,
-    schedules: &[String],
-    every: Duration,
-) -> sqlx::Result<Option<Wait>> {
-    sqlx::query_as(
-        "WITH success AS (
-              SELECT max(GREATEST(finished_at, marked_at)) AS at FROM downbeat.run_history
-               WHERE job_name = $1 AND status = 'succeeded' AND NOT dry_run),
-         waiting AS (
-              SELECT COALESCE((SELECT at FROM success), (
-                       SELECT min(began) FROM (
-                         SELECT created_at AS began FROM downbeat.run_history WHERE job_name = $1
-                         UNION ALL
-                         SELECT CASE WHEN calls = 0 THEN run_at ELSE created_at END FROM downbeat.run WHERE job_name = $1
-                         UNION ALL
-                         SELECT registered_at FROM downbeat.schedule_state WHERE schedule = ANY($3)
-                       ) runs)) AS since)
-         SELECT since, (SELECT at FROM success) AS last_success, since < now() - $2 AS overdue
-           FROM waiting WHERE since IS NOT NULL",
+pub(crate) async fn waits_for_success(pool: &PgPool, watched: &[Watched<'_>]) -> sqlx::Result<HashMap<String, Wait>> {
+    if watched.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let jobs: Vec<&str> = watched.iter().map(|watched| watched.job).collect();
+    let limits: Vec<PgInterval> = watched.iter().map(|watched| interval(watched.every)).collect();
+    let (schedules, schedule_jobs): (Vec<&str>, Vec<&str>) = watched
+        .iter()
+        .flat_map(|watched| watched.schedules.iter().map(|schedule| (schedule.as_str(), watched.job)))
+        .unzip();
+    // Each read names the job twice: `w.job` picks its rows, and `ANY($1)` lets the planner estimate
+    // them from the names given rather than from an average job, which for a table holding one
+    // other job's backlog is every row, read by a sequential scan for each watched job.
+    let rows: Vec<WaitRow> = sqlx::query_as(
+        "SELECT w.job, waiting.since, success.at AS last_success, waiting.since < now() - w.every AS overdue
+           FROM unnest($1::text[], $2::interval[]) AS w(job, every)
+          CROSS JOIN LATERAL (
+                SELECT max(GREATEST(finished_at, marked_at)) AS at FROM downbeat.run_history
+                 WHERE job_name = w.job AND job_name = ANY($1) AND status = 'succeeded' AND NOT dry_run) AS success
+          CROSS JOIN LATERAL (
+                SELECT COALESCE(success.at, (
+                         SELECT min(began) FROM (
+                           SELECT created_at AS began FROM downbeat.run_history
+                            WHERE job_name = w.job AND job_name = ANY($1)
+                           UNION ALL
+                           SELECT CASE WHEN calls = 0 THEN run_at ELSE created_at END FROM downbeat.run
+                            WHERE job_name = w.job AND job_name = ANY($1)
+                           UNION ALL
+                           SELECT registered_at FROM downbeat.schedule_state
+                            WHERE schedule IN (SELECT o.schedule FROM unnest($3::text[], $4::text[]) AS o(schedule, job)
+                                                WHERE o.job = w.job)
+                         ) runs)) AS since) AS waiting
+          WHERE waiting.since IS NOT NULL",
     )
-    .bind(job)
-    .bind(interval(every))
-    .bind(schedules)
-    .fetch_optional(pool)
-    .await
+    .bind(&jobs)
+    .bind(&limits)
+    .bind(&schedules)
+    .bind(&schedule_jobs)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows.into_iter().map(|row| (row.job, row.wait)).collect())
+}
+
+#[derive(sqlx::FromRow)]
+struct WaitRow {
+    job: String,
+    #[sqlx(flatten)]
+    wait: Wait,
 }
 
 /// One finished run, by id.

@@ -277,6 +277,11 @@ fn started_by(caller: &Caller) -> StartedBy {
     if caller.actor == caller.name { StartedBy::Program } else { StartedBy::Person }
 }
 
+/// The names of the jobs a job follows, from its link; none without one.
+fn parents(job: &RegisteredJob) -> Vec<String> {
+    job.link.as_ref().map_or_default(|link| link.parents.iter().map(|parent| (*parent).to_owned()).collect())
+}
+
 fn job<'a>(state: &'a State, name: &str) -> Result<&'a RegisteredJob, ApiFailure> {
     state.registry.job(name).ok_or_else(|| ApiFailure::not_found(format!("there is no job named {name}")))
 }

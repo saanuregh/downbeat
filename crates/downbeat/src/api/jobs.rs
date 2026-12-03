@@ -16,7 +16,8 @@ use crate::api::error::{Answer, ApiFailure};
 use crate::registry::RegisteredJob;
 use crate::schedule::{CompiledSchedule, plan};
 use crate::store::ending::HistoryRow;
-use crate::store::{history, overrides};
+use crate::store::history::{self, Watched};
+use crate::store::overrides;
 use crate::views;
 
 pub(crate) async fn jobs(Extract(state): Extract<State>, Extension(caller): Extension<Caller>) -> Answer<Vec<JobView>> {
@@ -91,8 +92,8 @@ async fn recent_dates(state: &State, job: &RegisteredJob) -> Result<Vec<DateStat
         .collect())
 }
 
-/// The views of these jobs, in their order. Each fact is read for every job at once, except
-/// `expect_success_every`'s wait, which only jobs that set it read, one at a time.
+/// The views of these jobs, in their order. Each fact is read for every job at once;
+/// `expect_success_every`'s wait only for the jobs that set it.
 async fn job_views(state: &State, jobs: &[&RegisteredJob]) -> Result<Vec<JobView>, ApiFailure> {
     let names: Vec<String> = jobs.iter().map(|job| job.spec.name.to_owned()).collect();
     let last_runs = history::latest_of_jobs(&state.pool, &names).await?;
@@ -103,22 +104,25 @@ async fn job_views(state: &State, jobs: &[&RegisteredJob]) -> Result<Vec<JobView
     let schedule_names: Vec<&str> = schedules.iter().map(|schedule| schedule.name.as_str()).collect();
     let now = Utc::now();
     let ahead = overrides::in_year_ahead(&state.pool, &schedule_names, now).await?;
-    let next = plan::next_occurrences(&state.registry, schedules, &ahead, now).await;
+    let next = plan::next_occurrences(&state.registry, &schedules, ahead, now).await;
     let expected = history::expected_durations(&state.pool, &names).await?;
     let mut paused_jobs = views::active_pauses_of_kind(&state.pool, PauseKind::Job, &names).await?;
+    let watched: Vec<Watched> = jobs
+        .iter()
+        .filter_map(|job| {
+            let every = job.spec.policy.expect_success_every?;
+            Some(Watched { job: job.spec.name, schedules: &job.schedules, every })
+        })
+        .collect();
+    let waits = history::waits_for_success(&state.pool, &watched).await?;
     let mut views = Vec::with_capacity(jobs.len());
     for job in jobs {
         let name = job.spec.name;
-        let overdue = match job.spec.policy.expect_success_every {
-            Some(every) => history::wait_for_success(&state.pool, name, &job.schedules, every)
-                .await?
-                .is_some_and(|wait| wait.overdue),
-            None => false,
-        };
         views.push(with_defaults!(JobView {
             name: name.to_owned(),
             description: job.spec.description.map(str::to_owned),
             pipeline: job.pipeline.clone(),
+            parents: super::parents(job),
             kind: if job.spec.is_command() { JobKind::Command } else { JobKind::Function },
             queue: job.spec.policy.queue.to_owned(),
             triggers: crate::describe::triggers_and_conditions(&state.registry, job),
@@ -131,7 +135,7 @@ async fn job_views(state: &State, jobs: &[&RegisteredJob]) -> Result<Vec<JobView
             next_occurrence: job.schedules.iter().filter_map(|schedule| next.get(schedule)).min().copied(),
             expected_seconds: expected.get(name).map(|(median, _)| i64::try_from(median.as_secs()).unwrap_or(i64::MAX)),
             paused: paused_jobs.remove(name),
-            overdue,
+            overdue: waits.get(name).is_some_and(|wait| wait.overdue),
             dated: job.spec.dated,
             latest_date_only: job.spec.latest_date_only,
             dates: job.dates.as_ref().map(|rule| rule.name.clone()),

@@ -1856,3 +1856,29 @@ SIGKILL, and a check refused the two when they disagreed. `drain` is no longer a
 waits for running functions for `stop_within - kill_grace - 5 s`, and a definition that leaves no
 time for that is refused. The defaults now drain for 15 s rather than 10 s, within the same
 30 s. Platform's prototype set exactly the derived value (60 s of 125 s, with a 60 s grace).
+
+## 138. A schedule's next occurrence is found without making its whole day
+
+[Decision 121](#121-the-lists-show-a-schedules-real-next-occurrence) worked out each listed
+schedule's next occurrence by making every occurrence of the date before the instant's and of
+each date after, until one fell after the instant: 2,880 for an every-minute schedule, 172,800
+for every second. `GET /schedules` went from 3.9 to 102 ms for 1,000 schedules, and firing paid it
+twice per schedule.
+
+- **An `every` schedule's first occurrence after an instant is found by division** from the
+  day's (or window's) first, and later ones are made only as they are read. Daily times are few
+  and are still made whole. The occurrences and next occurrences are the same as before: a test
+  compares them with the old way's for every kind of schedule, around clock changes and with day
+  rules, filters, shifts and variants.
+- **The overrides read for the lists are grouped by schedule once,** so planning a date looks
+  through the schedule's own rows rather than every listed schedule's.
+- **The waits of `expect_success_every` are read in one statement** for every watched job, by the
+  list of jobs and by the watch, which then raises each event under the job's lock as before.
+- **`GET /schedules?job=` keeps one job's schedules,** chosen from the registry before anything is
+  read or any input function runs. A job not in the definition has none, as the `job` filters of
+  runs and backfills answer, rather than 404.
+- **`JobView.parents`** names the jobs a job follows, from the registry. The Start dialog reads it
+  instead of the pipeline view, and takes the Job screen's schedules instead of reading every
+  schedule again, so "Same input as a schedule" is the input as of the screen's load.
+- Rejected: storing the next occurrence, which a saved override or a day rule's answer would make
+  stale; `next_due_at` is when the scheduler looks again, not the same fact (decision 121).

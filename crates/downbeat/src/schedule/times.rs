@@ -74,28 +74,44 @@ impl CompiledSchedule {
 
     /// The schedule's times on one local date, in order.
     pub(crate) fn occurrences_on(&self, date: NaiveDate, plan: &DayPlan) -> Vec<Occurrence> {
+        self.occurrences_after(date, plan, None).collect()
+    }
+
+    /// The schedule's times on one local date after `after` (all of them with `None`), in order,
+    /// made as they are read. An `every` schedule's first one after `after` is found by division,
+    /// not by stepping through the day, so finding the next of every(1s) costs no more than of a
+    /// daily time.
+    pub(crate) fn occurrences_after(
+        &self,
+        date: NaiveDate,
+        plan: &DayPlan,
+        after: Option<DateTime<Utc>>,
+    ) -> impl Iterator<Item = Occurrence> + '_ {
         let shift = match plan {
-            DayPlan::Off(_) => return Vec::new(),
-            _ if !self.runs_on(date) => return Vec::new(),
-            DayPlan::Shifted(by) => *by,
-            DayPlan::Normal => TimeDelta::zero(),
+            DayPlan::Off(_) => None,
+            _ if !self.runs_on(date) => None,
+            DayPlan::Shifted(by) => Some(*by),
+            DayPlan::Normal => Some(TimeDelta::zero()),
         };
-        let instants: Vec<DateTime<Utc>> = match &self.times {
-            // A day rule's shift too large to apply skips the date rather than part of it.
-            Times::DailyAt(times) => shift
-                .checked_add(&self.shift)
-                .and_then(|shift| times.iter().map(|time| self.instant(date, *time, shift)).collect::<Option<_>>())
-                .unwrap_or_default(),
-            Times::Every { interval, window: Some((start, end)) } => self.window(date, *interval, *start, *end, shift),
-            Times::Every { interval, window: None } => self.all_day(date, *interval),
+        let instants: Box<dyn Iterator<Item = DateTime<Utc>>> = match (shift, &self.times) {
+            (None, _) => Box::new(std::iter::empty()),
+            (Some(shift), Times::DailyAt(times)) => {
+                // A day rule's shift too large to apply skips the date rather than part of it.
+                let mut instants: Vec<DateTime<Utc>> = shift
+                    .checked_add(&self.shift)
+                    .and_then(|shift| times.iter().map(|time| self.instant(date, *time, shift)).collect::<Option<_>>())
+                    .unwrap_or_default();
+                instants.sort();
+                instants.dedup();
+                instants.retain(|at| after.is_none_or(|after| *at > after));
+                Box::new(instants.into_iter())
+            }
+            (Some(shift), Times::Every { interval, window: Some((start, end)) }) => {
+                self.window(date, *interval, (*start, *end), shift, after)
+            }
+            (Some(_), Times::Every { interval, window: None }) => self.all_day(date, *interval, after),
         };
-        let mut occurrences: Vec<Occurrence> = instants
-            .into_iter()
-            .map(|at| Occurrence { at, local: at.with_timezone(&self.zone).naive_local(), date })
-            .collect();
-        occurrences.sort_by_key(|occurrence| occurrence.at);
-        occurrences.dedup_by_key(|occurrence| occurrence.at);
-        occurrences
+        instants.map(move |at| Occurrence { at, local: at.with_timezone(&self.zone).naive_local(), date })
     }
 
     fn runs_on(&self, date: NaiveDate) -> bool {
@@ -113,27 +129,56 @@ impl CompiledSchedule {
         &self,
         date: NaiveDate,
         interval: Duration,
-        start: NaiveTime,
-        end: NaiveTime,
+        (start, end): (NaiveTime, NaiveTime),
         shift: TimeDelta,
-    ) -> Vec<DateTime<Utc>> {
+        after: Option<DateTime<Utc>>,
+    ) -> Box<dyn Iterator<Item = DateTime<Utc>>> {
         let end_date = if end < start { date.succ_opt().unwrap_or(date) } else { date };
         let (Some(first), Some(last)) = (self.instant(date, start, shift), self.instant(end_date, end, shift)) else {
-            return Vec::new();
+            return Box::new(std::iter::empty());
         };
-        steps(first, interval).take_while(|at| *at <= last).collect()
+        Box::new(steps(first, interval, after).take_while(move |at| *at <= last))
     }
 
-    fn all_day(&self, date: NaiveDate, interval: Duration) -> Vec<DateTime<Utc>> {
+    fn all_day(
+        &self,
+        date: NaiveDate,
+        interval: Duration,
+        after: Option<DateTime<Utc>>,
+    ) -> Box<dyn Iterator<Item = DateTime<Utc>>> {
         let midnight = resolve(self.zone, date.and_time(NaiveTime::MIN));
         let next = resolve(self.zone, date.succ_opt().unwrap_or(date).and_time(NaiveTime::MIN));
-        steps(midnight, interval).take_while(|at| *at < next).collect()
+        Box::new(steps(midnight, interval, after).take_while(move |at| *at < next))
     }
 }
 
-fn steps(first: DateTime<Utc>, interval: Duration) -> impl Iterator<Item = DateTime<Utc>> {
+/// `first` and each `interval` after it, from the first after `after`. That one is `first` plus a
+/// whole number of steps, found by dividing, so the steps before it are never made.
+fn steps(
+    first: DateTime<Utc>,
+    interval: Duration,
+    after: Option<DateTime<Utc>>,
+) -> impl Iterator<Item = DateTime<Utc>> {
     let step = TimeDelta::from_std(interval.max(Duration::from_secs(1))).unwrap_or(TimeDelta::MAX);
-    std::iter::successors(Some(first), move |at| at.checked_add_signed(step))
+    let start = match after {
+        Some(after) if after >= first => {
+            let skipped = nanoseconds(after - first) / nanoseconds(step) + 1;
+            from_nanoseconds(skipped * nanoseconds(step)).and_then(|by| first.checked_add_signed(by))
+        }
+        _ => Some(first),
+    };
+    std::iter::successors(start, move |at| at.checked_add_signed(step))
+}
+
+fn nanoseconds(delta: TimeDelta) -> i128 {
+    i128::from(delta.num_seconds()) * 1_000_000_000 + i128::from(delta.subsec_nanos())
+}
+
+/// `None` when it is too long for a `TimeDelta`.
+fn from_nanoseconds(nanoseconds: i128) -> Option<TimeDelta> {
+    let seconds = i64::try_from(nanoseconds.div_euclid(1_000_000_000)).ok()?;
+    let rest = u32::try_from(nanoseconds.rem_euclid(1_000_000_000)).ok()?;
+    TimeDelta::new(seconds, rest)
 }
 
 /// A local wall-clock time as an instant. Where the time does not exist (clocks moved forward)
@@ -377,6 +422,113 @@ mod tests {
         assert_eq!(expires_at(&s, from), None);
         let every = schedule(Times::Every { interval: 30.minutes(), window: None }, chrono_tz::UTC);
         assert_eq!(expires_at(&every, from), Some(from + TimeDelta::minutes(30)), "every expires after one interval");
+    }
+
+    /// How a date's occurrences were made before `occurrences_after`: every one of the day, by
+    /// stepping from the first, then sorted. Kept as the reference the new way must agree with.
+    fn stepped_through_the_day(s: &CompiledSchedule, date: NaiveDate, plan: &DayPlan) -> Vec<Occurrence> {
+        let steps = |first: DateTime<Utc>, interval: Duration| {
+            let step = TimeDelta::from_std(interval.max(Duration::from_secs(1))).unwrap_or(TimeDelta::MAX);
+            std::iter::successors(Some(first), move |at| at.checked_add_signed(step))
+        };
+        let shift = match plan {
+            DayPlan::Off(_) => return Vec::new(),
+            _ if !s.runs_on(date) => return Vec::new(),
+            DayPlan::Shifted(by) => *by,
+            DayPlan::Normal => TimeDelta::zero(),
+        };
+        let instants: Vec<DateTime<Utc>> = match &s.times {
+            Times::DailyAt(times) => shift
+                .checked_add(&s.shift)
+                .and_then(|shift| times.iter().map(|time| s.instant(date, *time, shift)).collect::<Option<_>>())
+                .unwrap_or_default(),
+            Times::Every { interval, window: Some((start, end)) } => {
+                let end_date = if end < start { date.succ_opt().unwrap_or(date) } else { date };
+                match (s.instant(date, *start, shift), s.instant(end_date, *end, shift)) {
+                    (Some(first), Some(last)) => steps(first, *interval).take_while(|at| *at <= last).collect(),
+                    _ => Vec::new(),
+                }
+            }
+            Times::Every { interval, window: None } => {
+                let midnight = resolve(s.zone, date.and_time(NaiveTime::MIN));
+                let next = resolve(s.zone, date.succ_opt().unwrap_or(date).and_time(NaiveTime::MIN));
+                steps(midnight, *interval).take_while(|at| *at < next).collect()
+            }
+        };
+        let mut occurrences: Vec<Occurrence> = instants
+            .into_iter()
+            .map(|at| Occurrence { at, local: at.with_timezone(&s.zone).naive_local(), date })
+            .collect();
+        occurrences.sort_by_key(|occurrence| occurrence.at);
+        occurrences.dedup_by_key(|occurrence| occurrence.at);
+        occurrences
+    }
+
+    #[test]
+    fn the_occurrences_after_an_instant_are_those_of_the_whole_day_after_it() {
+        fn time(text: &str) -> NaiveTime {
+            parse_time(text).unwrap()
+        }
+        fn every(interval: Duration, window: Option<(&str, &str)>, zone: Tz) -> CompiledSchedule {
+            schedule(Times::Every { interval, window: window.map(|(start, end)| (time(start), time(end))) }, zone)
+        }
+        let new_york = chrono_tz::America::New_York;
+        let mut shifted = schedule(Times::DailyAt(vec![time("07:33"), time("23:10")]), chrono_tz::Asia::Kolkata);
+        shifted.shift = TimeDelta::hours(17);
+        let mut weekdays = every(45.minutes(), Some(("09:00", "17:00")), chrono_tz::UTC);
+        weekdays.weekdays = Some(vec![Weekday::Mon, Weekday::Thu]);
+        let mut month_days = schedule(Times::DailyAt(vec![time("06:00")]), new_york);
+        month_days.month_days = Some(vec![1, 8]);
+        let schedules = [
+            every(1.seconds(), None, new_york),
+            every(Duration::from_millis(1500), None, chrono_tz::UTC),
+            every(7.seconds(), None, chrono_tz::Asia::Kolkata),
+            every(90.minutes(), None, new_york),
+            every(25.hours(), None, new_york),
+            every(Duration::MAX, None, new_york),
+            every(30.minutes(), Some(("00:30", "03:30")), new_york),
+            every(7.minutes(), Some(("23:00", "01:00")), new_york),
+            every(1.hours(), Some(("02:30", "02:10")), new_york),
+            schedule(Times::DailyAt(vec![time("23:59"), time("01:30"), time("02:30"), time("02:45")]), new_york),
+            shifted,
+            weekdays,
+            month_days,
+        ];
+        let plans = [
+            DayPlan::Normal,
+            DayPlan::Off("holiday".into()),
+            DayPlan::Shifted(TimeDelta::minutes(-90)),
+            DayPlan::Shifted(TimeDelta::hours(3)),
+            DayPlan::Shifted(TimeDelta::MAX),
+        ];
+        // New York's clock changes, a Monday, the first of a month.
+        let dates = ["2026-03-08", "2026-11-01", "2026-11-02", "2026-12-01"].map(date);
+        for s in &schedules {
+            for on in dates {
+                for plan in &plans {
+                    let whole_day = stepped_through_the_day(s, on, plan);
+                    assert_eq!(s.occurrences_on(on, plan), whole_day, "{:?} on {on} ({plan:?})", s.times);
+                    let midnight = on.and_time(NaiveTime::MIN).and_utc() - TimeDelta::days(1);
+                    for (i, minutes) in (0..3 * 24 * 60).step_by(17).enumerate() {
+                        let at = midnight + TimeDelta::minutes(minutes);
+                        for after in [at, at - TimeDelta::nanoseconds(1), at + TimeDelta::milliseconds(500)] {
+                            let expected = &whole_day[whole_day.partition_point(|o| o.at <= after)..];
+                            let found: Vec<_> = s.occurrences_after(on, plan, Some(after)).take(3).collect();
+                            let what = format!("{:?} on {on} ({plan:?}) after {after}", s.times);
+                            assert_eq!(found, expected[..expected.len().min(3)], "{what}");
+                            // Counting a day of every(1s) for each instant would take minutes.
+                            if whole_day.len() < 2000 || i % 50 == 0 {
+                                assert_eq!(
+                                    s.occurrences_after(on, plan, Some(after)).count(),
+                                    expected.len(),
+                                    "{what}"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     // Spec 8.15: the hash covers the weekdays, the days of the month and the zone.

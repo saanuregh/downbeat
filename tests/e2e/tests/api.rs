@@ -218,6 +218,17 @@ async fn a_chain_shows_every_job_it_could_reach() {
     }
 }
 
+#[tokio::test]
+async fn a_job_names_the_jobs_it_follows_in_the_order_written() {
+    let database = Database::fresh().await;
+    let (_app, client) = with_api(&database).await;
+    assert_eq!(client.job("both").await.unwrap().parents, ["echo", "shout"]);
+    assert!(client.job("echo").await.unwrap().parents.is_empty(), "echo follows no job");
+    let jobs = client.jobs().await.unwrap();
+    let listed = jobs.iter().find(|job| job.name == "shout").unwrap();
+    assert_eq!(listed.parents, ["echo"], "the list shows them too");
+}
+
 /// A service, which may act only as itself.
 async fn service(database: &Database) -> (support::App, downbeat_client::Client) {
     let key = PrivateKey::generate();

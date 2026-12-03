@@ -41,7 +41,7 @@ requests is in [the API chapter](../guide/07-api-and-client.md#signed-requests-f
 | `POST /v1/runs/{id}/mark-succeeded` | A | `MarkSucceededRequest` | `Done` | ✓ |
 | `POST /v1/runs/{id}/check-now` | O | | `Done` | ✓ |
 | `GET /v1/calendar?date=YYYY-MM-DD` | R | `date` defaults to today in the definition's zone | `CalendarDay` | |
-| `GET /v1/schedules` | R | | `ScheduleView[]` | |
+| `GET /v1/schedules?job=` | R | | `ScheduleView[]`, by name; `job` keeps one job's (none for a job not in the definition) | |
 | `POST /v1/schedules/{name}/runs` | O; A with `ignore_conditions` or `timeout_seconds` | `StartRequest` without `input`, optional `Idempotency-Key` header | `StartResponse` | ✓ |
 | `GET /v1/queues` | R | | `QueueView[]` | |
 | `GET /v1/pauses?limit=&cursor=` | R | | `Page<ActivePause>`, the active pauses by kind and then name, so the pause of everything comes first | |
@@ -106,7 +106,8 @@ parameter a list does not take.
   in `JobView.triggers`, describe it as written and then each variant in parentheses, such as
   `Asia/Kolkata daily at 07:33 (uat1: daily at 07:34)`; `next_occurrence` is this environment's
   ([decision 132](../decisions.md#132-one-schedule-varies-by-environment-and-expands-per-input)).
-- **Jobs.** `dated` says each run is for a date, `latest_date_only` that only the latest date
+- **Jobs.** `parents` names the jobs the job follows (`.after(…)`), in the order written, and is
+  empty without a link. `dated` says each run is for a date, `latest_date_only` that only the latest date
   runs, and `dates` names the rule the job's dates follow: its `.dates` rule, or the one it takes
   from its dated parents (null without one). The single-job view adds
   `recent_dates`: for a dated job, its 30 dates ending at its default date, oldest first, each a

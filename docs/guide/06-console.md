@@ -238,8 +238,8 @@ the job's JSON Schema (`JobView.input_schema`):
   comment. An enum field is a select, and a list of an enum is a set of checkboxes.
 - An empty field shows no mistake until it has been changed, and a value that cannot be read shows
   one at once; the footer names the fields to fill in or correct.
-- **Same input as a schedule** fills the input a schedule would give if it ran now, and a linked
-  job can take a parent's latest output.
+- **Same input as a schedule** fills the input the schedule would give a run started when the Job
+  screen loaded, and a linked job can take a parent's latest output.
 - Each start option says what it does. The timeout is typed as `90s`, `10m` or `1h30m`.
 - **What this sends** shows the request, and the same start as a `downbeat call` command to copy
   into a script.

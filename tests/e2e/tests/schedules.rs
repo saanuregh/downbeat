@@ -7,8 +7,8 @@ use std::time::Duration;
 
 use chrono::{DateTime, Datelike as _, Utc};
 use downbeat_client::PauseTarget;
-use downbeat_client::types::{PauseRequest, RunStatus};
-use support::{App, Database, SOON, eventually};
+use downbeat_client::types::{PauseRequest, RunStatus, ScheduleView};
+use support::{App, Database, SOON, Signer, eventually};
 use uuid::Uuid;
 
 #[tokio::test]
@@ -62,6 +62,28 @@ async fn the_schedules_list_shows_this_environments_schedules_with_their_next_ti
     assert_eq!(view("crowd_00").paused, None);
     assert_eq!(view("crowd_00").job, "on_the_clock");
     assert_eq!(view("never_fires").next_occurrence, None, "a schedule that never fires has no next time");
+}
+
+#[tokio::test]
+async fn the_schedules_list_keeps_one_job_s_schedules_when_asked() {
+    let database = Database::fresh().await;
+    let (_app, client, listen) = support::with_api_in(&database, "rules").await;
+    let signer = Signer::local(&format!("http://{listen}"));
+    let all = client.schedules().await.unwrap();
+
+    let own: Vec<ScheduleView> = signer.get("/v1/schedules?job=on_the_clock").await;
+
+    let expected: Vec<&ScheduleView> = all.iter().filter(|schedule| schedule.job == "on_the_clock").collect();
+    assert!(expected.len() > 1 && expected.len() < all.len(), "the product has other jobs' schedules too");
+    let names = |views: &[&ScheduleView]| views.iter().map(|view| view.name.clone()).collect::<Vec<_>>();
+    assert_eq!(names(&own.iter().collect::<Vec<_>>()), names(&expected));
+    for (view, listed) in own.iter().zip(expected) {
+        assert_eq!((&view.job, &view.times, &view.paused), (&listed.job, &listed.times, &listed.paused));
+    }
+    let unknown: Vec<ScheduleView> = signer.get("/v1/schedules?job=no_such_job").await;
+    assert!(unknown.is_empty(), "a job that is not in the definition has no schedules, as other job filters answer");
+    let misspelt = signer.send("GET", "/v1/schedules?jobs=on_the_clock", b"").await;
+    assert_eq!(misspelt.status().as_u16(), 400);
 }
 
 /// The first time of `replaced_window` after `after`: every half hour from 09:00 to 10:00 UTC on a

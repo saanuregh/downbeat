@@ -88,6 +88,9 @@ after the fix, every due schedule fires in the first poll. Reading a batch's ove
 once, and creating each run and its chain in one statement
 ([decision 135](decisions.md#135-a-runs-lifecycle-runs-fewer-statements)), took firing 10,000
 from 7.4 s to 6.4 s and 1,000 from 622 to 504 ms, measured one after the other on 2026-12-03.
+Finding each schedule's next occurrence by division instead of making its whole day
+([decision 138](decisions.md#138-a-schedules-next-occurrence-is-found-without-making-its-whole-day))
+took them from 6.6 to 4.3 s and from 515 to 297 ms, measured back to back later that day.
 
 ## A run on its own child
 
@@ -124,7 +127,7 @@ Building the multi-thread runtime when the run arrives adds no measurable time.
 - **An idle slot costs about 12 MiB on its machine,** for its spare child, and one thread.
 - **Schedules were the first limit, and are fixed.** Registering 10,000 schedules took 39.5 s of
   every minute, and 10,000 due at once started up to about 5 minutes late. Both now finish in
-  seconds or less: 74 ms to register, 6.5 s to fire all 10,000. Each scheduler added shares the
+  seconds or less: 74 ms to register, 4.3 s to fire all 10,000. Each scheduler added shares the
   firing.
 - **Beyond about 256 claimers at once**, claims wait on each other (p95 from 27 to 93 ms). Real
   slots claim once per run, so this needs thousands of runs a second, which the worker machines
