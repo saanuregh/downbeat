@@ -27,7 +27,8 @@ import {
   Tag,
   Time,
 } from "../components/ui";
-import { anyUnfinished, formatDuration, secondsBetween } from "../format";
+import { anyUnfinished } from "../status";
+import { formatDuration, secondsBetween } from "../time";
 import { rememberDescriptions } from "../job-descriptions";
 import { useLoad } from "../load";
 import { Link, useLocation } from "../router";

@@ -4,8 +4,8 @@ use std::collections::HashMap;
 
 use chrono::{DateTime, Utc};
 use downbeat_api::types::{
-    CallView, FailedBecause, PauseView, QueuedBecause, RunDetail, RunStatus, RunSummary, RunView, SkippedBecause,
-    StartedBy,
+    CallView, FailedBecause, PauseKind, PauseView, QueuedBecause, RunDetail, RunStatus, RunSummary, RunView,
+    SkippedBecause, StartedBy,
 };
 use downbeat_api::with_defaults;
 use sqlx::PgPool;
@@ -14,8 +14,8 @@ use uuid::Uuid;
 use crate::reasons;
 use crate::registry::Registry;
 use crate::store::ending::HistoryRow;
-use crate::store::runs::RunRow;
-use crate::units::format_duration;
+use crate::store::runs::{self, RunRow};
+use crate::store::{chains, pauses, workers};
 
 /// A finished run.
 pub(crate) fn finished(registry: &Registry, row: HistoryRow, detail: Option<RunDetail>) -> RunView {
@@ -74,12 +74,8 @@ pub(crate) async fn unfinished(pool: &PgPool, registry: &Registry, rows: Vec<Run
         let (status, queued_because, reason) = if let Some((because, reason)) = queued {
             (RunStatus::Queued, Some(QueuedBecause::from(because.as_str())), reason)
         } else {
-            let reason = match (&row.function_started_at, &row.lease_owner) {
-                (Some(started), Some(worker)) => format!("Running on {worker} for {}.", since(*started)),
-                (None, Some(worker)) => format!("Claimed by {worker}; preparing."),
-                _ => "Running.".to_owned(),
-            };
-            (RunStatus::Running, None, reason)
+            let running_for = row.function_started_at.map(running_since);
+            (RunStatus::Running, None, reasons::running(row.lease_owner.as_deref(), running_for))
         };
         let job = registry.job(&row.job_name);
         let expected = durations.get(&row.job_name);
@@ -138,22 +134,18 @@ async fn queued_reasons(
         return Ok(reasons);
     }
 
-    let mut asked = vec![("all".to_owned(), "all".to_owned())];
+    let mut asked = vec![(PauseKind::All, "all".to_owned())];
     for row in rows.iter().filter(|row| waiting(row)) {
-        asked.push(("job".to_owned(), row.job_name.clone()));
-        asked.push(("queue".to_owned(), row.queue.clone()));
+        asked.push((PauseKind::Job, row.job_name.clone()));
+        asked.push((PauseKind::Queue, row.queue.clone()));
     }
     let pauses = active_pauses(pool, &asked).await?;
-    let pause_of = |kind: &str, name: &str| pauses.get(&(kind.to_owned(), name.to_owned()));
+    let pause_of = |kind: PauseKind, name: &str| pauses.get(&(kind, name.to_owned()));
     for (row, reason) in rows.iter().zip(&mut reasons).filter(|(row, _)| waiting(row)) {
-        let pause = pause_of("all", "all").or(pause_of("job", &row.job_name)).or(pause_of("queue", &row.queue));
-        *reason = pause.map(|pause| {
-            let until = pause.until.map_or_else(
-                || "until resumed".to_owned(),
-                |until| format!("until {}", until.format("%Y-%m-%d %H:%M UTC")),
-            );
-            ("paused".to_owned(), format!("Held: paused by {} {until} ({}).", pause.by, pause.note))
-        });
+        let pause = pause_of(PauseKind::All, "all")
+            .or(pause_of(PauseKind::Job, &row.job_name))
+            .or(pause_of(PauseKind::Queue, &row.queue));
+        *reason = pause.map(|pause| ("paused".to_owned(), reasons::held_by_pause(&pause.by, pause.until, &pause.note)));
     }
 
     let turns: Vec<&str> = rows
@@ -163,14 +155,7 @@ async fn queued_reasons(
         .filter_map(|(row, _)| row.turn_key.as_deref())
         .collect();
     if !turns.is_empty() {
-        // The `run_turn` index lets at most one run hold a turn.
-        let holders: HashMap<String, Uuid> =
-            sqlx::query_as("SELECT turn_key, run_id FROM downbeat.run WHERE turn_key = ANY($1) AND starts > 0")
-                .bind(&turns)
-                .fetch_all(pool)
-                .await?
-                .into_iter()
-                .collect();
+        let holders = runs::turn_holders(pool, &turns).await?;
         for (row, reason) in rows.iter().zip(&mut reasons).filter(|(row, reason)| waiting(row) && reason.is_none()) {
             let holder = row.turn_key.as_ref().and_then(|turn| holders.get(turn)).filter(|id| **id != row.run_id);
             if let Some(holder) = holder {
@@ -190,16 +175,7 @@ async fn queued_reasons(
         return Ok(reasons);
     }
     // Whether a run is due later is judged by the database's clock, read in the same query.
-    let counted: Vec<(String, i64, DateTime<Utc>)> = sqlx::query_as(
-        "SELECT queue.name,
-                (SELECT count(*) FROM downbeat.worker
-                  WHERE queues ? queue.name AND last_seen_at > now() - interval '1 minute'),
-                now()
-           FROM (SELECT DISTINCT name FROM unnest($1::text[]) AS name) queue",
-    )
-    .bind(&queues)
-    .fetch_all(pool)
-    .await?;
+    let counted = workers::serving(pool, &queues).await?;
     let now = counted.first().map(|(_, _, now)| *now);
     let serving: HashMap<String, i64> = counted.into_iter().map(|(queue, count, _)| (queue, count)).collect();
     for (row, reason) in rows.iter().zip(&mut reasons).filter(|(row, reason)| waiting(row) && reason.is_none()) {
@@ -215,69 +191,32 @@ fn stored_or_no_free_worker(row: &RunRow, serving: i64, due_later: bool) -> (Str
     let stored =
         row.queued_because.as_deref().filter(|because| *because != "no_free_worker" && *because != "waiting_turn");
     if let (Some(because), true) = (stored, due_later) {
-        return (
-            because.to_owned(),
-            row.queued_reason.clone().unwrap_or_else(|| format!("Queued until {}.", row.run_at.format("%H:%M:%S UTC"))),
-        );
+        return (because.to_owned(), row.queued_reason.clone().unwrap_or_else(|| reasons::queued_until(row.run_at)));
     }
-    let waited = since(row.run_at.min(Utc::now()));
-    let reason = if serving == 0 {
-        format!("Queued {waited}: no running worker serves queue {}.", row.queue)
-    } else {
-        format!("Queued {waited}: every slot on queue {} is busy.", row.queue)
-    };
-    ("no_free_worker".to_owned(), reason)
+    let waited = running_since(row.run_at.min(Utc::now()));
+    ("no_free_worker".to_owned(), reasons::no_free_worker(waited, &row.queue, serving > 0))
 }
 
-#[derive(sqlx::FromRow)]
-struct PauseRow {
-    kind: String,
-    name: String,
-    by: String,
-    note: String,
-    until: Option<DateTime<Utc>>,
-    since: DateTime<Utc>,
-}
-
-/// The active pauses among these kinds and names, in one query.
+/// The pauses in force among these kinds and names, in one query.
 async fn active_pauses(
     pool: &PgPool,
-    asked: &[(String, String)],
-) -> sqlx::Result<HashMap<(String, String), PauseView>> {
-    let (kinds, names): (Vec<&str>, Vec<&str>) =
-        asked.iter().map(|(kind, name)| (kind.as_str(), name.as_str())).unzip();
-    let rows: Vec<PauseRow> = sqlx::query_as(
-        "SELECT kind, name, paused_by AS by, note, until, created_at AS since FROM downbeat.pause
-          WHERE (kind, name) IN (SELECT * FROM unnest($1::text[], $2::text[]))
-            AND (until IS NULL OR until > now())",
-    )
-    .bind(&kinds)
-    .bind(&names)
-    .fetch_all(pool)
-    .await?;
-    Ok(rows
-        .into_iter()
-        .map(|row| {
-            (
-                (row.kind, row.name),
-                with_defaults!(PauseView { by: row.by, note: row.note, until: row.until, since: row.since }),
-            )
-        })
-        .collect())
+    asked: &[(PauseKind, String)],
+) -> sqlx::Result<HashMap<(PauseKind, String), PauseView>> {
+    let rows = pauses::active_among(pool, asked).await?;
+    Ok(rows.into_iter().map(|row| ((row.kind, row.name.clone()), row.into_view())).collect())
 }
 
-/// The active pauses of one kind among these names, by name, in one query.
+/// The pauses in force of one kind among these names, by name, in one query.
 pub(crate) async fn active_pauses_of_kind(
     pool: &PgPool,
-    kind: &str,
+    kind: PauseKind,
     names: impl IntoIterator<Item = impl Into<String>>,
 ) -> sqlx::Result<HashMap<String, PauseView>> {
-    let asked: Vec<(String, String)> = names.into_iter().map(|name| (kind.to_owned(), name.into())).collect();
+    let asked: Vec<(PauseKind, String)> = names.into_iter().map(|name| (kind, name.into())).collect();
     Ok(active_pauses(pool, &asked).await?.into_iter().map(|((_, name), pause)| (name, pause)).collect())
 }
 
-/// The detail only the single-run view returns. Children are only ever created in their parent's
-/// chain, so they are looked for there, through the chain indexes.
+/// The detail only the single-run view returns.
 pub(crate) async fn detail(
     pool: &PgPool,
     (run_id, chain_id): (Uuid, Uuid),
@@ -286,14 +225,7 @@ pub(crate) async fn detail(
     error_chain: Option<Vec<String>>,
     stderr_tail: Option<String>,
 ) -> sqlx::Result<RunDetail> {
-    let children: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT run_id FROM downbeat.run WHERE chain_id = $2 AND $1 = ANY(parents)
-         UNION ALL SELECT run_id FROM downbeat.run_history WHERE chain_id = $2 AND $1 = ANY(parents)",
-    )
-    .bind(run_id)
-    .bind(chain_id)
-    .fetch_all(pool)
-    .await?;
+    let children = chains::children_of(pool, run_id, chain_id).await?;
     let call_log: Vec<CallView> = serde_json::from_value(call_log.clone()).unwrap_or_default();
     Ok(with_defaults!(RunDetail {
         error_chain: error_chain.unwrap_or_default(),
@@ -313,6 +245,7 @@ pub(crate) fn summary(row: &HistoryRow) -> RunSummary {
     })
 }
 
-fn since(at: DateTime<Utc>) -> String {
-    format_duration((Utc::now() - at).to_std().unwrap_or_default())
+/// How long ago `at` was.
+fn running_since(at: DateTime<Utc>) -> std::time::Duration {
+    (Utc::now() - at).to_std().unwrap_or_default()
 }

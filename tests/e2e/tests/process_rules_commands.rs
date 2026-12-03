@@ -6,7 +6,7 @@ use crate::support;
 use std::time::Duration;
 
 use downbeat::InAppClient;
-use downbeat_e2e::process_rules::*;
+use downbeat_e2e::process_jobs::*;
 use downbeat_e2e::{ExitPlan, Text, definition, exits};
 use support::{App, Database, SOON, eventually, finished};
 

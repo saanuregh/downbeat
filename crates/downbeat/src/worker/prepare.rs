@@ -16,9 +16,10 @@ use crate::preparing::{self, Prepared, Unprepared};
 use crate::reasons;
 use crate::registry::RegisteredJob;
 use crate::starting::turn_key;
+use crate::store::claim::{self, Counts, Held, Requeue};
 use crate::store::ending::{Ending, HistoryRow, Status};
 use crate::store::history;
-use crate::store::runs::{self, Counts, Held, Requeue, RunRow};
+use crate::store::runs::RunRow;
 
 /// Prepares the run. `Ok` carries the input to call the function with; `Err` what to do instead.
 #[allow(clippy::result_large_err)] // Once per run; boxing the decision would only add noise.
@@ -54,31 +55,35 @@ pub(crate) async fn prepare(
         Ok(Err(Unprepared::Panic(message))) | Err(Unfinished::Panicked(message)) => {
             return Err(verdict.fail("panic", reasons::code_panicked(&message), Some(message)));
         }
-        Err(Unfinished::TimedOut) => return Err(verdict.fail_or_retry(
-            RetryOn::Timeout,
-            "timeout",
-            "Failed: preparing the run (building its input and testing its conditions) took longer than the job's timeout.".to_owned(),
-            "preparing the run took longer than the job's timeout".to_owned(),
-        )),
+        Err(Unfinished::TimedOut) => {
+            return Err(verdict.fail_or_retry(
+                RetryOn::Timeout,
+                "timeout",
+                reasons::preparing_timed_out(),
+                reasons::preparing_timed_out_detail(),
+            ));
+        }
         Err(Unfinished::Stopped(StopReason::CancelRequested(by))) => {
             return Err(Decision::End(Ending::new(Status::Cancelled, reasons::cancelled(&by))));
         }
         Err(Unfinished::Stopped(StopReason::Unreachable)) => return Err(super::unreachable(context, run)),
         Err(Unfinished::Stopped(_)) => return Err(Decision::Nothing),
         // Nothing ran yet: the run goes back at once for the next worker, with nothing counted.
-        Err(Unfinished::Shutdown) => return Err(Decision::Requeue(Requeue {
-            delay: std::time::Duration::ZERO,
-            because: "no_free_worker",
-            reason: "Re-queued: the worker shut down while the run was being prepared.".to_owned(),
-            counts: Counts::Neither,
-            call: None,
-        })),
+        Err(Unfinished::Shutdown) => {
+            return Err(Decision::Requeue(Requeue {
+                delay: std::time::Duration::ZERO,
+                because: "no_free_worker",
+                reason: reasons::shut_down_while_preparing(),
+                counts: Counts::Neither,
+                call: None,
+            }));
+        }
     };
 
     let policy = &job.spec.policy;
     let turn = turn_key(&run.job_name, policy, run.for_date, &prepared.input_hash, prepared.turn_value.as_deref());
     let held = Held { run_id: run.run_id, fence: run.fence, worker: &context.id };
-    match runs::prepared(&context.pool, held, &prepared.input, &prepared.input_hash, &turn).await {
+    match claim::prepared(&context.pool, held, &prepared.input, &prepared.input_hash, &turn).await {
         Ok(true) => {}
         Ok(false) => return Err(Decision::Nothing),
         Err(error) => return Err(Decision::database(error)),
@@ -167,15 +172,12 @@ async fn check_conditions(
         }
         let unmet = reasons::need_unmet(need.job, &what);
         return Err(match need.when_unmet {
-            WhenUnmet::Skip => Decision::End(Ending::skipped("need_not_met", format!("Skipped: {unmet}."))),
-            WhenUnmet::Fail => Decision::End(Ending::failed("need_not_met", format!("Failed: {unmet}."))),
+            WhenUnmet::Skip => Decision::End(Ending::skipped("need_not_met", reasons::skipped_need(&unmet))),
+            WhenUnmet::Fail => Decision::End(Ending::failed("need_not_met", reasons::failed_need(&unmet))),
             WhenUnmet::Wait => Decision::Requeue(Requeue {
                 delay: job.spec.policy.recheck_every,
                 because: "need_not_met",
-                reason: format!(
-                    "Waiting: {unmet}; checking again every {}.",
-                    crate::units::format_duration(job.spec.policy.recheck_every)
-                ),
+                reason: reasons::waiting_need(&unmet, job.spec.policy.recheck_every),
                 counts: Counts::Neither,
                 call: None,
             }),

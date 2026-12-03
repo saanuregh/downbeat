@@ -62,7 +62,7 @@ Modules: `job/`, `definition.rs`, `registry.rs`, `check.rs`, `downbeat-macros`.
 
 ## 2. Runs and statuses
 
-Modules: `store/runs.rs`, `store/ending.rs`, `api/views.rs`.
+Modules: `store/runs.rs`, `store/ending.rs`, `views.rs`.
 
 1. An unfinished run's state is `queued` or `running`. A finished run's status is one of
    `succeeded`, `skipped`, `failed`, `cancelled`, `expired`.
@@ -165,7 +165,7 @@ Modules: `job/policy.rs`, `worker/mod.rs`, `worker/decide.rs`, `reaper.rs`.
 
 ## 5. The same-work rules
 
-Modules: `starting.rs`, `store/runs.rs` (`create`, `claim`, `function_started`),
+Modules: `starting.rs`, `store/runs.rs` (`create`), `store/claim.rs` (`claim`, `function_started`),
 `scheduler/fire.rs`, `store/ending.rs`.
 
 Two runs are the same work when they are of the same job, for the same date (dated jobs only),
@@ -237,7 +237,7 @@ Modules: `worker/prepare.rs`, `preparing.rs`, `store/history.rs`, `pipeline/need
 
 ## 7. Links and chains
 
-Modules: `pipeline/`, `store/ending.rs`, `store/cancel.rs`, `api/act/`.
+Modules: `pipeline/`, `store/ending.rs`, `store/cancel.rs`, `api/runs.rs`, `api/chains.rs`.
 
 **The ending routine.** Every ending of a run must go through `store::ending::end`, in one
 transaction:
@@ -303,7 +303,7 @@ is applied last. A value that does not fit must fail the child as `bad_input`.
 
 ## 8. Schedules and occurrences
 
-Modules: `schedule/`, `scheduler/fire.rs`, `scheduler/plan.rs`, `scheduler/backfill.rs`.
+Modules: `schedule/` (with `schedule/plan.rs`), `scheduler/fire.rs`, `scheduler/backfill.rs`.
 
 **Occurrences of a date.**
 
@@ -447,7 +447,7 @@ sequenceDiagram
 
 ## 10. Child processes and limits
 
-Modules: `worker/process.rs`, `worker/child.rs`, `worker/call.rs`, `child.rs`, `protocol.rs`,
+Modules: `process.rs`, `worker/child.rs`, `worker/call.rs`, `child.rs`, `protocol.rs`,
 `programs.rs`.
 
 1. Job functions must never run in the worker process: they run in a child, the product's own
@@ -573,7 +573,7 @@ Modules: `scheduler/callbacks.rs`, `events.rs`, `store/audit.rs`.
 
 ## 13. Pruning and retention
 
-Modules: `pruning.rs`.
+Modules: `store/pruning.rs`.
 
 1. Pruning runs hourly in every process with a role, in batches of 500 chains per statement,
    batch after batch while a batch comes back full, for at most five minutes a pass; what is left
@@ -596,7 +596,7 @@ Modules: `pruning.rs`.
 
 ## 14. The control API
 
-Modules: `api/mod.rs`, `api/auth.rs`, `api/act/`, `api/read/`, `downbeat-api/src/token.rs`.
+Modules: `api/` (one file per resource), `api/auth.rs`, `downbeat-api/src/token.rs`.
 
 **Configuration.**
 
@@ -691,7 +691,7 @@ Modules: `api/mod.rs`, `api/auth.rs`, `api/act/`, `api/read/`, `downbeat-api/src
 
 ## 15. The console's access model
 
-Modules: `downbeat-console/src/access.rs`, `session.rs`, `proxy.rs`, `api.rs`, `config.rs`. The
+Modules: `downbeat-console/src/access.rs`, `session.rs`, `sign_in.rs`, `proxy.rs`, `me.rs`, `config.rs`. The
 console keeps no state of its own ([decision 88](decisions.md#88-the-console-keeps-no-state)).
 
 1. A person may sign in only when the identity token is valid (signature with an asymmetric
@@ -736,7 +736,7 @@ console keeps no state of its own ([decision 88](decisions.md#88-the-console-kee
 
 ## 16. Watching and health
 
-Modules: `scheduler/watch.rs`, `store/history.rs`, `api/read/mod.rs`, `api/read/calendar.rs`
+Modules: `scheduler/watch.rs`, `store/history.rs`, `api/health.rs`, `api/schedules.rs`
 (`failing`), `cli.rs` (`health`).
 
 1. Every process with the scheduler role must check, every 30 seconds, for slow runs and overdue

@@ -20,7 +20,7 @@ import {
   formatClock,
   formatUtc,
   knownTimeZones,
-} from "../format";
+} from "../time";
 import { useLoad, useNow } from "../load";
 import { entryMatches } from "../screen-filters";
 import { Link, navigate, useLocation, useQueryParam } from "../router";

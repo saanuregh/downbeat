@@ -1,10 +1,61 @@
-//! Helpers for the console tests: signing someone in, and opening and sealing the console's
-//! encrypted cookies with its key, as the console does.
+//! Helpers for the console tests: the console running in front of a scheduler, signing someone in,
+//! and opening and sealing the console's encrypted cookies with its key, as the console does.
+
+use std::process::{Child, Command, Stdio};
+use std::time::Duration;
 
 use cookie::{Cookie, CookieJar, Key};
 use serde_json::Value;
 
+use super::{SOON, free_port};
 use crate::fake_provider::{Provider, sign_in};
+
+/// The console binary `mise-tasks/test-rust` builds, in the nearest folder above the test's own
+/// executable that holds it: how deep test executables sit depends on the Cargo version.
+pub fn console_binary() -> std::path::PathBuf {
+    let test = std::env::current_exe().unwrap();
+    test.ancestors()
+        .map(|folder| folder.join("downbeat-console"))
+        .find(|path| path.is_file())
+        .expect("the console binary is built; run the tests with mise-tasks/test-rust")
+}
+
+/// A running console process, stopped when dropped.
+pub struct Console(pub Child);
+
+impl Drop for Console {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// A console in `--local` mode in front of the scheduler at `scheduler` (`host:port`), once it
+/// answers. It stops when this is dropped.
+pub struct LocalConsole {
+    pub base: String,
+    pub port: u16,
+    _process: Console,
+}
+
+pub async fn local_console(scheduler: &str) -> LocalConsole {
+    let port = free_port();
+    let base = format!("http://127.0.0.1:{port}");
+    let process = Command::new(console_binary())
+        .args(["--local", "--scheduler", &format!("http://{scheduler}"), "--listen", &format!("127.0.0.1:{port}")])
+        .env_remove("DOWNBEAT_CONSOLE_DATABASE_URL")
+        .env("RUST_LOG", "warn")
+        .stdin(Stdio::null())
+        .spawn()
+        .expect("the console starts");
+    let console = LocalConsole { base, port, _process: Console(process) };
+    let deadline = tokio::time::Instant::now() + SOON;
+    while reqwest::get(format!("{}/api/me", console.base)).await.is_err() {
+        assert!(tokio::time::Instant::now() < deadline, "the console did not come up");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    console
+}
 
 /// Signs in this person and returns their cookie and CSRF token.
 pub async fn signed_in(provider: &Provider, base: &str, email: &str) -> (String, String) {

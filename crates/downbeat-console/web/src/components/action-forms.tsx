@@ -2,7 +2,7 @@
 // Each builds its request body from a small form and hands it to the preview-and-confirm dialog.
 import { useEffect, useId, useState } from "react";
 import { formatDay, validDatesIn } from "../dates";
-import { wallTimeToUtc } from "../format";
+import { wallTimeToUtc } from "../time";
 import { useScheduler, useZone } from "../session";
 import type {
   JobView,

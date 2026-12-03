@@ -9,7 +9,8 @@ import {
   Tag,
   Time,
 } from "../components/ui";
-import { addDays, formatDuration, shortId, wallTimeToUtc } from "../format";
+import { shortId } from "../format";
+import { addDays, formatDuration, wallTimeToUtc } from "../time";
 import { reloadAll, useLoad } from "../load";
 import { ranInDays } from "../screen-filters";
 import { Link, useLocation, useQueryParam, withQueryParam } from "../router";

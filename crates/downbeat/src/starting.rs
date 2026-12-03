@@ -5,11 +5,11 @@ use chrono::{DateTime, NaiveDate, Utc};
 use downbeat_api::types::StartedBy;
 use serde_json::Value;
 use sqlx::PgPool;
-use uuid::Uuid;
 
 use crate::Error;
 use crate::job::{Policy, Started, Turn};
 use crate::registry::{RegisteredJob, Registry};
+use crate::store::idempotency;
 use crate::store::runs::{self, Created, NewRun, Place, Timeout};
 
 /// A request to start a job, with its input already checked and hashed.
@@ -145,28 +145,11 @@ async fn create_started(
     // The key is claimed before the run is created. A second request with the same key waits on the
     // unique index until the first commits, then finds its run, so two retries in flight never
     // both create one.
-    if let Some((actor, key)) = &request.idempotency {
-        let claimed: Option<Uuid> = sqlx::query_scalar(
-            "INSERT INTO downbeat.idempotency (actor, job_name, key, run_id) VALUES ($1, $2, $3, $4)
-             ON CONFLICT DO NOTHING RETURNING run_id",
-        )
-        .bind(actor)
-        .bind(&request.job)
-        .bind(key)
-        .bind(Uuid::nil())
-        .fetch_optional(&mut *transaction)
-        .await?;
-        if claimed.is_none() {
-            let earlier: Uuid = sqlx::query_scalar(
-                "SELECT run_id FROM downbeat.idempotency WHERE actor = $1 AND job_name = $2 AND key = $3",
-            )
-            .bind(actor)
-            .bind(&request.job)
-            .bind(key)
-            .fetch_one(&mut *transaction)
-            .await?;
-            return Ok(Started::Repeated(earlier));
-        }
+    if let Some((actor, key)) = &request.idempotency
+        && !idempotency::claim(&mut transaction, actor, &request.job, key).await?
+    {
+        let earlier = idempotency::run_of(&mut transaction, actor, &request.job, key).await?;
+        return Ok(Started::Repeated(earlier));
     }
     let policy = &job.spec.policy;
     let options = &request.options;
@@ -193,13 +176,7 @@ async fn create_started(
     };
     let created = runs::create(&mut transaction, &run).await?;
     if let Some((actor, key)) = &request.idempotency {
-        sqlx::query("UPDATE downbeat.idempotency SET run_id = $4 WHERE actor = $1 AND job_name = $2 AND key = $3")
-            .bind(actor)
-            .bind(&request.job)
-            .bind(key)
-            .bind(created.run_id())
-            .execute(&mut *transaction)
-            .await?;
+        idempotency::produced(&mut transaction, actor, &request.job, key, created.run_id()).await?;
     }
     if matches!(request.started_by, StartedBy::Person | StartedBy::Program) {
         let action = if matches!(created, Created::Joined { .. }) { "start_joined" } else { "start" };

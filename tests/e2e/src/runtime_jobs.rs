@@ -5,7 +5,7 @@ use std::time::Duration;
 use downbeat::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use crate::scheduling_rules::never_on;
+use crate::scheduling_jobs::never_on;
 use crate::{Number, Text, shell};
 
 /// Writes `written_only` but never reads it back, so a value it writes itself has a field its

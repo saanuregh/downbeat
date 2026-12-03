@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use downbeat::InAppClient;
 use downbeat_client::types::{BackfillRequest, StartResponse};
-use downbeat_e2e::condition_rules::*;
+use downbeat_e2e::condition_jobs::*;
 use downbeat_e2e::{Number, Text, definition};
 use serde_json::json;
 use support::{App, Database, SOON, Signer, eventually, finished, with_api, with_api_at};

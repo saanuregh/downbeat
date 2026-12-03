@@ -1,6 +1,6 @@
 // The dates of a dated job: how each date's state is shown, and what the strip and the forms
 // can tell from the job's recent dates. Pure, so they are tested without a browser.
-import type { Tone } from "./format";
+import type { Tone } from "./status";
 
 type Dated = { date: string; state: string };
 

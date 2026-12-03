@@ -10,7 +10,7 @@ use std::time::Duration;
 use downbeat::InAppClient;
 use downbeat_client::types::{MarkSucceededRequest, PauseRequest, Preview, Started};
 use downbeat_client::{PauseTarget, Scope};
-use downbeat_e2e::runtime_rules::*;
+use downbeat_e2e::runtime_jobs::*;
 use downbeat_e2e::*;
 use serde_json::json;
 use sha2::{Digest, Sha256};

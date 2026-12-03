@@ -17,16 +17,14 @@ import {
   Time,
 } from "../components/ui";
 import {
-  formatDuration,
   humanize,
-  isUnfinished,
-  waitsOnCheck,
-  secondsBetween,
   shortId,
   timingAgainstExpected,
   formatStartedBy,
   formatActor,
 } from "../format";
+import { isUnfinished, waitsOnCheck } from "../status";
+import { formatDuration, secondsBetween } from "../time";
 import { Description } from "../components/description";
 import { ForDate } from "../components/run-table";
 import { knownDescription, rememberDescriptions } from "../job-descriptions";

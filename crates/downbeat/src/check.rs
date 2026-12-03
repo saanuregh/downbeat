@@ -181,11 +181,8 @@ pub(crate) async fn run_once(
                 )
                 .await
                 .and_then(|written| {
-                    crate::guard::guarded(&format!("the output type of {job}"), || output(written)).map_err(|error| {
-                        JobError(Stop::BadInput(format!(
-                            "the program's output does not fit the command's output type: {error}"
-                        )))
-                    })
+                    crate::guard::guarded(&format!("the output type of {job}"), || output(written))
+                        .map_err(|error| JobError(Stop::BadInput(crate::reasons::output_does_not_fit(&error))))
                 }),
             }
         }

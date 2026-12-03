@@ -1,0 +1,83 @@
+//! What the daily report reads from the history.
+
+use chrono::{DateTime, NaiveDate, Utc};
+use uuid::Uuid;
+
+/// One job's runs on one day, as the query returns them.
+#[derive(sqlx::FromRow)]
+pub(crate) struct DayRow {
+    pub(crate) job_name: String,
+    pub(crate) day: NaiveDate,
+    pub(crate) succeeded: i64,
+    pub(crate) failed: i64,
+    pub(crate) skipped: i64,
+    pub(crate) cancelled: i64,
+    pub(crate) expired: i64,
+    pub(crate) median_seconds: Option<f64>,
+    pub(crate) p90_seconds: Option<f64>,
+    pub(crate) longest_seconds: Option<f64>,
+}
+
+/// A failed run, for the report's list of failures.
+#[derive(sqlx::FromRow)]
+pub(crate) struct FailedRow {
+    pub(crate) run_id: Uuid,
+    pub(crate) job_name: String,
+    pub(crate) failed_because: Option<String>,
+    pub(crate) reason: String,
+    pub(crate) finished_at: DateTime<Utc>,
+}
+
+/// Today in this zone, by the database's clock, like every other time rule.
+pub(crate) async fn today(executor: impl sqlx::PgExecutor<'_>, zone: &str) -> sqlx::Result<NaiveDate> {
+    sqlx::query_scalar("SELECT (now() AT TIME ZONE $1)::date").bind(zone).fetch_one(executor).await
+}
+
+/// Each job's finished runs on each day in this zone from `first` on, dry runs left out.
+pub(crate) async fn days(
+    executor: impl sqlx::PgExecutor<'_>,
+    zone: &str,
+    first: NaiveDate,
+) -> sqlx::Result<Vec<DayRow>> {
+    sqlx::query_as(
+        "SELECT job_name, (finished_at AT TIME ZONE $1)::date AS day,
+                count(*) FILTER (WHERE status = 'succeeded') AS succeeded,
+                count(*) FILTER (WHERE status = 'failed') AS failed,
+                count(*) FILTER (WHERE status = 'skipped') AS skipped,
+                count(*) FILTER (WHERE status = 'cancelled') AS cancelled,
+                count(*) FILTER (WHERE status = 'expired') AS expired,
+                percentile_cont(0.5) WITHIN GROUP (ORDER BY seconds) FILTER (WHERE status = 'succeeded') AS median_seconds,
+                percentile_cont(0.9) WITHIN GROUP (ORDER BY seconds) FILTER (WHERE status = 'succeeded') AS p90_seconds,
+                max(seconds) FILTER (WHERE status = 'succeeded') AS longest_seconds
+           FROM (SELECT *, EXTRACT(EPOCH FROM finished_at - started_at)::float8 AS seconds FROM downbeat.run_history
+                  WHERE finished_at >= $2::date::timestamp AT TIME ZONE $1
+                    AND NOT dry_run) history
+          GROUP BY 1, 2",
+    )
+    .bind(zone)
+    .bind(first)
+    .fetch_all(executor)
+    .await
+}
+
+/// Up to `limit` runs that failed from the start of `from` to the start of `to` in this zone,
+/// newest first, dry runs left out.
+pub(crate) async fn failed_between(
+    executor: impl sqlx::PgExecutor<'_>,
+    zone: &str,
+    (from, to): (NaiveDate, NaiveDate),
+    limit: i64,
+) -> sqlx::Result<Vec<FailedRow>> {
+    sqlx::query_as(
+        "SELECT run_id, job_name, failed_because, reason, finished_at FROM downbeat.run_history
+          WHERE status = 'failed' AND NOT dry_run
+            AND finished_at >= $2::date::timestamp AT TIME ZONE $1 AND finished_at < $3::date::timestamp AT TIME ZONE $1
+          ORDER BY finished_at DESC LIMIT $4",
+    )
+    .bind(zone)
+    .bind(from)
+    .bind(to)
+    .bind(limit)
+    .fetch_all(executor)
+    .await
+}

@@ -6,7 +6,7 @@ use std::process::Command;
 use std::time::Duration;
 
 use downbeat::InAppClient;
-use downbeat_e2e::process_rules::{hungry_program, starts_a_mapped_link};
+use downbeat_e2e::process_jobs::{hungry_program, starts_a_mapped_link};
 use downbeat_e2e::*;
 use sqlx::PgPool;
 use support::{App, Database, SOON, eventually, finished, finished_job, with_api_in};

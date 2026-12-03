@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use downbeat::InAppClient;
 use downbeat_client::types::{Preview, StartResponse};
-use downbeat_e2e::runtime_rules::records_its_span;
+use downbeat_e2e::runtime_jobs::records_its_span;
 use downbeat_e2e::*;
 use serde_json::json;
 use support::{App, Database, SOON, Signer, eventually, finished, with_api_at};

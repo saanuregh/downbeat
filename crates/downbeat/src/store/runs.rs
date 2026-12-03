@@ -1,5 +1,6 @@
 //! Creating, claiming and holding runs.
 
+use std::collections::HashMap;
 use std::time::Duration;
 
 use chrono::{DateTime, NaiveDate, Utc};
@@ -250,49 +251,6 @@ pub(crate) fn same_work_key(job: &str, for_date: Option<NaiveDate>, input_hash: 
     }
 }
 
-/// Claims the most urgent due run in a queue that this worker can run, or nothing.
-///
-/// The pauses are read once, not for each run: a paused queue ends the claim before the index is
-/// read, and the jobs it may take (its own, less the paused ones) are an index condition, so the
-/// runs of other jobs ahead of them are passed over inside the index. Runs waiting for a turn are
-/// still read one by one.
-pub(crate) async fn claim(
-    executor: impl sqlx::PgExecutor<'_>,
-    queue: &str,
-    worker: &str,
-    lease: Duration,
-    jobs: &[String],
-) -> sqlx::Result<Option<RunRow>> {
-    sqlx::query_as(
-        "UPDATE downbeat.run r
-            SET state = 'running', fence = fence + 1, lease_owner = $2, lease_expires_at = now() + $3,
-                function_started_at = NULL, queued_because = NULL
-          WHERE run_id = (
-                SELECT c.run_id FROM downbeat.run c
-                 WHERE c.state = 'queued' AND c.queue = $1 AND c.run_at <= now()
-                   AND (c.expires_at IS NULL OR c.expires_at > now())
-                   AND NOT EXISTS (SELECT 1 FROM downbeat.pause p
-                                    WHERE (p.kind = 'all' OR (p.kind = 'queue' AND p.name = $1))
-                                      AND (p.until IS NULL OR p.until > now()))
-                   AND c.job_name = ANY(ARRAY(SELECT j FROM unnest($4::text[]) AS j
-                                               WHERE NOT EXISTS (SELECT 1 FROM downbeat.pause p
-                                                                  WHERE p.kind = 'job' AND p.name = j
-                                                                    AND (p.until IS NULL OR p.until > now()))))
-                   AND (c.turn_key IS NULL OR NOT EXISTS (
-                          SELECT 1 FROM downbeat.run x
-                           WHERE x.turn_key = c.turn_key AND x.starts > 0 AND x.run_id <> c.run_id))
-                 ORDER BY c.priority DESC, c.run_at
-                 LIMIT 1 FOR UPDATE SKIP LOCKED)
-        RETURNING r.*",
-    )
-    .bind(queue)
-    .bind(worker)
-    .bind(interval(lease))
-    .bind(jobs)
-    .fetch_optional(executor)
-    .await
-}
-
 /// One call of a run's function, kept in the run's call log.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Call {
@@ -304,163 +262,43 @@ pub(crate) struct Call {
     pub(crate) ended: String,
 }
 
-/// The ownership a worker's writes must still hold.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct Held<'a> {
-    pub(crate) run_id: Uuid,
-    pub(crate) fence: i64,
-    pub(crate) worker: &'a str,
-}
-
-/// Stores what preparing a run produced: its input, input hash and turn.
-pub(crate) async fn prepared(
-    pool: &PgPool,
-    held: Held<'_>,
-    input: &Value,
-    input_hash: &str,
-    turn_key: &str,
-) -> sqlx::Result<bool> {
-    let done = sqlx::query(
-        "UPDATE downbeat.run SET input = $4, input_hash = $5, turn_key = $6
-          WHERE run_id = $1 AND fence = $2 AND lease_owner = $3 AND state = 'running'",
+/// Puts a lost run whose function never started back in the queue with its fence raised, so its
+/// old worker's later writes change nothing. Nothing counts.
+pub(crate) async fn take_back_unstarted(connection: &mut PgConnection, run_id: Uuid, reason: &str) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE downbeat.run SET state = 'queued', fence = fence + 1, lease_owner = NULL, lease_expires_at = NULL,
+                    queued_because = 'no_free_worker', queued_reason = $2
+              WHERE run_id = $1",
     )
-    .bind(held.run_id)
-    .bind(held.fence)
-    .bind(held.worker)
-    .bind(input)
-    .bind(input_hash)
-    .bind(turn_key)
-    .execute(pool)
+    .bind(run_id)
+    .bind(reason)
+    .execute(connection)
     .await?;
-    Ok(done.rows_affected() == 1)
+    Ok(())
 }
 
-/// What recording a function start found.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum FunctionStart {
-    Started,
-    /// Another run holds this run's turn; it goes back to the queue.
-    TurnTaken,
-    /// The worker no longer holds the run.
-    Lost,
-}
-
-/// Records that the function is being called. On a run's first call this takes its turn.
-pub(crate) async fn function_started(pool: &PgPool, held: Held<'_>, lease: Duration) -> sqlx::Result<FunctionStart> {
-    let result = sqlx::query(
-        "UPDATE downbeat.run
-            SET function_started_at = now(), starts = starts + 1, lease_expires_at = now() + $4,
-                first_started_at = COALESCE(first_started_at, now())
-          WHERE run_id = $1 AND fence = $2 AND lease_owner = $3 AND state = 'running'",
+/// Puts a lost run whose call failed back in the queue with its fence raised, for another attempt
+/// after `delay`: the failure counts, and the call is logged.
+pub(crate) async fn take_back_for_retry(
+    connection: &mut PgConnection,
+    run_id: Uuid,
+    delay: Duration,
+    reason: &str,
+    call: &Call,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE downbeat.run SET state = 'queued', fence = fence + 1, lease_owner = NULL, lease_expires_at = NULL,
+                run_at = now() + $2, function_started_at = NULL, failures = failures + 1,
+                queued_because = 'backing_off', queued_reason = $3, call_log = downbeat.append_call(call_log, $4)
+          WHERE run_id = $1",
     )
-    .bind(held.run_id)
-    .bind(held.fence)
-    .bind(held.worker)
-    .bind(interval(lease))
-    .execute(pool)
-    .await;
-    match result {
-        Ok(done) if done.rows_affected() == 1 => Ok(FunctionStart::Started),
-        Ok(_) => Ok(FunctionStart::Lost),
-        Err(sqlx::Error::Database(error)) if error.constraint() == Some("run_turn") => Ok(FunctionStart::TurnTaken),
-        Err(error) => Err(error),
-    }
-}
-
-/// Extends the lease, saves progress and checkpoint, and reads who asked for a cancel, if anyone.
-/// `None` means the worker no longer holds the run.
-pub(crate) async fn heartbeat(
-    pool: &PgPool,
-    held: Held<'_>,
-    lease: Duration,
-    progress: Option<&str>,
-    checkpoint: Option<&Value>,
-) -> sqlx::Result<Option<Option<String>>> {
-    sqlx::query_scalar(
-        "UPDATE downbeat.run
-            SET lease_expires_at = now() + $4, progress = COALESCE($5, progress), checkpoint = COALESCE($6, checkpoint)
-          WHERE run_id = $1 AND fence = $2 AND lease_owner = $3 AND state = 'running'
-        RETURNING cancel_requested_by",
-    )
-    .bind(held.run_id)
-    .bind(held.fence)
-    .bind(held.worker)
-    .bind(interval(lease))
-    .bind(progress)
-    .bind(checkpoint)
-    .fetch_optional(pool)
-    .await
-}
-
-/// Why a run goes back to the queue.
-#[derive(Debug, Clone)]
-pub(crate) struct Requeue {
-    pub(crate) delay: Duration,
-    pub(crate) because: &'static str,
-    pub(crate) reason: String,
-    pub(crate) counts: Counts,
-    pub(crate) call: Option<Call>,
-}
-
-/// Which of a run's counters a requeue adds one to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Counts {
-    /// A failed call: counts toward the job's attempts.
-    Failure,
-    /// Released on shutdown.
-    Interruption,
-    /// Neither, such as a run put back before its function started.
-    Neither,
-}
-
-/// What sending a run back to the queue did.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Requeued {
-    Queued,
-    /// Someone asked for the run to be cancelled; it must end instead. Their name.
-    CancelRequested(String),
-    /// The worker no longer holds the run.
-    Lost,
-}
-
-/// Sends a run back to the queue, unless someone asked for it to be cancelled.
-pub(crate) async fn requeue(pool: &PgPool, held: Held<'_>, requeue: &Requeue) -> sqlx::Result<Requeued> {
-    let call = requeue.call.as_ref().map(|call| serde_json::to_value(call).unwrap_or(Value::Null));
-    let done = sqlx::query(
-        "UPDATE downbeat.run
-            SET state = 'queued', run_at = now() + $4, lease_owner = NULL, lease_expires_at = NULL,
-                function_started_at = NULL, queued_because = $5, queued_reason = $6,
-                failures = failures + CASE WHEN $7 THEN 1 ELSE 0 END,
-                interruptions = interruptions + CASE WHEN $8 THEN 1 ELSE 0 END,
-                call_log = CASE WHEN $9::jsonb IS NULL THEN call_log ELSE downbeat.append_call(call_log, $9::jsonb) END
-          WHERE run_id = $1 AND fence = $2 AND lease_owner = $3 AND state = 'running' AND cancel_requested_by IS NULL",
-    )
-    .bind(held.run_id)
-    .bind(held.fence)
-    .bind(held.worker)
-    .bind(interval(requeue.delay))
-    .bind(requeue.because)
-    .bind(&requeue.reason)
-    .bind(requeue.counts == Counts::Failure)
-    .bind(requeue.counts == Counts::Interruption)
-    .bind(call)
-    .execute(pool)
+    .bind(run_id)
+    .bind(interval(delay))
+    .bind(reason)
+    .bind(serde_json::to_value(call).unwrap_or(Value::Null))
+    .execute(connection)
     .await?;
-    if done.rows_affected() == 1 {
-        return Ok(Requeued::Queued);
-    }
-    let cancel: Option<Option<String>> = sqlx::query_scalar(
-        "SELECT cancel_requested_by FROM downbeat.run WHERE run_id = $1 AND fence = $2 AND lease_owner = $3 AND state = 'running'",
-    )
-    .bind(held.run_id)
-    .bind(held.fence)
-    .bind(held.worker)
-    .fetch_optional(pool)
-    .await?;
-    Ok(match cancel {
-        Some(Some(by)) => Requeued::CancelRequested(by),
-        _ => Requeued::Lost,
-    })
+    Ok(())
 }
 
 /// Marks a run as reported slow, once.
@@ -506,4 +344,68 @@ pub(crate) async fn check_now(pool: &PgPool, run_id: Uuid) -> sqlx::Result<bool>
 /// One unfinished run, by id.
 pub(crate) async fn get(connection: &mut PgConnection, run_id: Uuid) -> sqlx::Result<Option<RunRow>> {
     sqlx::query_as("SELECT * FROM downbeat.run WHERE run_id = $1").bind(run_id).fetch_optional(connection).await
+}
+
+/// The chain of an unfinished run.
+pub(crate) async fn chain_of(executor: impl sqlx::PgExecutor<'_>, run_id: Uuid) -> sqlx::Result<Option<Uuid>> {
+    sqlx::query_scalar("SELECT chain_id FROM downbeat.run WHERE run_id = $1")
+        .bind(run_id)
+        .fetch_optional(executor)
+        .await
+}
+
+/// The queued run that a start with this same-work key would join, if one has not begun.
+pub(crate) async fn queued_for_same_work(
+    executor: impl sqlx::PgExecutor<'_>,
+    same_work_key: &str,
+) -> sqlx::Result<Option<Uuid>> {
+    sqlx::query_scalar("SELECT run_id FROM downbeat.run WHERE same_work_key = $1 AND starts = 0")
+        .bind(same_work_key)
+        .fetch_optional(executor)
+        .await
+}
+
+/// The runs that hold these turns, by turn. The `run_turn` index lets at most one run hold a turn.
+pub(crate) async fn turn_holders(
+    executor: impl sqlx::PgExecutor<'_>,
+    turns: &[&str],
+) -> sqlx::Result<HashMap<String, Uuid>> {
+    Ok(sqlx::query_as("SELECT turn_key, run_id FROM downbeat.run WHERE turn_key = ANY($1) AND starts > 0")
+        .bind(turns)
+        .fetch_all(executor)
+        .await?
+        .into_iter()
+        .collect())
+}
+
+/// The running runs whose function has started and that are not yet reported slow: id, job, and
+/// how many seconds the function has run, by the database's clock.
+pub(crate) async fn running_unreported(executor: impl sqlx::PgExecutor<'_>) -> sqlx::Result<Vec<(Uuid, String, f64)>> {
+    sqlx::query_as(
+        "SELECT run_id, job_name, EXTRACT(EPOCH FROM now() - function_started_at)::float8 FROM downbeat.run
+          WHERE state = 'running' AND function_started_at IS NOT NULL AND NOT slow_reported",
+    )
+    .fetch_all(executor)
+    .await
+}
+
+/// The unfinished runs of a chain.
+pub(crate) async fn in_chain(executor: impl sqlx::PgExecutor<'_>, chain_id: Uuid) -> sqlx::Result<Vec<RunRow>> {
+    sqlx::query_as("SELECT * FROM downbeat.run WHERE chain_id = $1").bind(chain_id).fetch_all(executor).await
+}
+
+/// The jobs of a chain's unfinished runs, one per run.
+pub(crate) async fn jobs_unfinished_in_chain(
+    executor: impl sqlx::PgExecutor<'_>,
+    chain_id: Uuid,
+) -> sqlx::Result<Vec<String>> {
+    sqlx::query_scalar("SELECT job_name FROM downbeat.run WHERE chain_id = $1").bind(chain_id).fetch_all(executor).await
+}
+
+/// Whether a chain has an unfinished run.
+pub(crate) async fn chain_unfinished(executor: impl sqlx::PgExecutor<'_>, chain_id: Uuid) -> sqlx::Result<bool> {
+    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE chain_id = $1)")
+        .bind(chain_id)
+        .fetch_one(executor)
+        .await
 }

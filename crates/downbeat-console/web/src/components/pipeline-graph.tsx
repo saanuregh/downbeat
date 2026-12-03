@@ -2,7 +2,7 @@
 // with it in words.
 import { useMemo } from "react";
 import { boxHeight, boxWidth, layout, type GraphNode } from "../graph";
-import { statusTone } from "../format";
+import { statusTone } from "../status";
 import { navigate } from "../router";
 
 export function PipelineGraph(props: {

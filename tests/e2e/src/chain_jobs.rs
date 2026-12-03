@@ -4,7 +4,7 @@
 use downbeat::prelude::*;
 
 use crate::Text;
-use crate::scheduling_rules::{DayRules, only_the_31st};
+use crate::scheduling_jobs::{DayRules, only_the_31st};
 
 /// Fails when its text starts with `fail`, so a test chooses how it ends.
 #[job]

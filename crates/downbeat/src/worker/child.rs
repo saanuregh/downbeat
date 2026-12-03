@@ -11,8 +11,8 @@ use tokio::net::unix::OwnedWriteHalf;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
-use super::process::{Group, Launch, Process, Spawner};
 use crate::child::{CHILD_FD, ENVIRONMENT};
+use crate::process::{Group, Launch, Process, Spawner};
 use crate::protocol::{self, FromChild, ToChild};
 
 /// How long a new child may take to build the definition and say it is ready.

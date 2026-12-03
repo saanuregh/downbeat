@@ -5,7 +5,7 @@
 use crate::support;
 
 use downbeat::InAppClient;
-use downbeat_e2e::runtime_rules::*;
+use downbeat_e2e::runtime_jobs::*;
 use downbeat_e2e::*;
 use support::{App, Database, SOON, eventually, finished, with_api};
 use uuid::Uuid;

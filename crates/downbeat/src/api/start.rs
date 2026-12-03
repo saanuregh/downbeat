@@ -1,7 +1,4 @@
-//! Starting a job.
-
-use super::pauses::known_schedule;
-use super::{Acted, PreviewQuery, job, preview, started_by};
+//! Starting a job: `POST /jobs/{name}/runs`, and a schedule's job now, `POST /schedules/{name}/runs`.
 
 use axum::Json;
 use axum::extract::{Extension, Path, Query, State as Extract};
@@ -12,8 +9,8 @@ use downbeat_api::types::{RunStatus, StartRequest, StartResponse};
 use downbeat_api::with_defaults;
 use downbeat_api::{IDEMPOTENCY_HEADER, Scope};
 use serde_json::Value;
-use uuid::Uuid;
 
+use super::{Acted, PreviewQuery, job, known_schedule, preview, started_by};
 use crate::api::State;
 use crate::api::auth::Caller;
 use crate::api::error::Failure;
@@ -23,11 +20,9 @@ use crate::pipeline::NeedTest;
 use crate::preparing;
 use crate::reasons;
 use crate::registry::RegisteredJob;
-use crate::schedule::{DayPlan, Occurrence};
-use crate::scheduler::plan;
+use crate::schedule::{DayPlan, Occurrence, plan};
 use crate::starting::{self, StartJob, StartOptions};
-use crate::store::history;
-use crate::store::runs;
+use crate::store::{history, overrides, pauses, runs};
 use crate::{DatabaseError, Error};
 
 /// `POST /jobs/{name}/runs`: start a job.
@@ -94,10 +89,10 @@ pub(crate) async fn start_schedule(
         }
     };
     if query.preview {
-        if plan::schedule_paused(&state.pool, &name).await? {
+        if pauses::schedule_paused(&state.pool, &name).await? {
             effects.push("This schedule is paused; running it now does not resume it.".to_owned());
         }
-        let overrides = plan::overrides_for(&state.pool, &name).await?;
+        let overrides = overrides::of_schedule(&state.pool, &name).await?;
         match plan::plan_for(&state.registry, schedule, &overrides, occurrence.date()).await {
             Ok((DayPlan::Off(reason), _)) => {
                 effects.push(format!("Today is off for this schedule: {reason}; it would run anyway."));
@@ -216,11 +211,8 @@ async fn preview_start(
     mut effects: Vec<String>,
 ) -> Acted {
     let name = found.spec.name;
-    let queued: Option<Uuid> =
-        sqlx::query_scalar("SELECT run_id FROM downbeat.run WHERE same_work_key = $1 AND starts = 0")
-            .bind(runs::same_work_key(name, for_date, Some(input_hash)))
-            .fetch_optional(&state.pool)
-            .await?;
+    let queued =
+        runs::queued_for_same_work(&state.pool, &runs::same_work_key(name, for_date, Some(input_hash))).await?;
     if let Some(date) = for_date {
         effects.push(format!("Would run {name} for {date}."));
     }

@@ -7,7 +7,7 @@ use crate::support;
 use std::time::Duration;
 
 use downbeat::InAppClient;
-use downbeat_e2e::runtime_rules::naps_on_the_quick_queue;
+use downbeat_e2e::runtime_jobs::naps_on_the_quick_queue;
 use downbeat_e2e::{Number, definition};
 use sqlx::{Connection, PgConnection, PgPool};
 use support::{App, Database, SOON, eventually, finished};

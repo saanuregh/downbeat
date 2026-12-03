@@ -1,6 +1,8 @@
-//! The store: every statement the engine runs against its tables, in the `downbeat` schema.
+//! The store: every statement the engine runs against its database, filed by table or concern.
+//! Its tables are in the `downbeat` schema.
 //!
-//! The rest of the engine decides what should happen; this module makes it so in the database.
+//! The rest of the engine decides what should happen; this module makes it so in the database. A
+//! caller may open the transaction and pass its connection in, so it chooses what commits together.
 //! Every transaction runs at READ COMMITTED, and every time comparison uses the database's `now()`.
 
 mod migrate;
@@ -61,6 +63,20 @@ pub(crate) async fn database_now(executor: impl sqlx::PgExecutor<'_>) -> sqlx::R
     sqlx::query_scalar("SELECT now()").fetch_one(executor).await
 }
 
+/// Whether the database answers, for `/readyz`.
+pub(crate) async fn ping(executor: impl sqlx::PgExecutor<'_>) -> sqlx::Result<()> {
+    sqlx::query("SELECT 1").execute(executor).await?;
+    Ok(())
+}
+
+/// Whether a time is after the database's now.
+pub(crate) async fn in_future(
+    executor: impl sqlx::PgExecutor<'_>,
+    at: chrono::DateTime<chrono::Utc>,
+) -> sqlx::Result<bool> {
+    sqlx::query_scalar("SELECT $1 > now()").bind(at).fetch_one(executor).await
+}
+
 /// A Postgres interval from a duration.
 pub(crate) fn interval(duration: Duration) -> sqlx::postgres::types::PgInterval {
     sqlx::postgres::types::PgInterval {
@@ -71,7 +87,22 @@ pub(crate) fn interval(duration: Duration) -> sqlx::postgres::types::PgInterval 
 }
 
 pub(crate) mod audit;
+pub(crate) mod backfills;
 pub(crate) mod cancel;
+pub(crate) mod chains;
+pub(crate) mod claim;
+pub(crate) mod deliveries;
 pub(crate) mod ending;
 pub(crate) mod history;
+pub(crate) mod idempotency;
+pub(crate) mod overrides;
+pub(crate) mod pauses;
+pub(crate) mod pruning;
+pub(crate) mod queues;
+pub(crate) mod report;
+pub(crate) mod run_lists;
 pub(crate) mod runs;
+pub(crate) mod schedules;
+pub(crate) mod sweeps;
+pub(crate) mod tokens;
+pub(crate) mod workers;

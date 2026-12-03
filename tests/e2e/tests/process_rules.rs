@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use downbeat::InAppClient;
 use downbeat_client::types::{Preview, StartResponse};
-use downbeat_e2e::process_rules::*;
+use downbeat_e2e::process_jobs::*;
 use downbeat_e2e::{Number, Text, child_pid, definition};
 use serde_json::json;
 use support::{App, Database, SOON, Signer, eventually, finished, running, with_api_at};

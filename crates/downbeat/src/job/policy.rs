@@ -62,7 +62,7 @@ impl Policy {
 
     /// The delay before attempt `next_attempt` (2 for the first retry): doubling from the first
     /// delay up to the cap.
-    pub(crate) fn backoff_before(&self, next_attempt: u32) -> Duration {
+    fn backoff_before(&self, next_attempt: u32) -> Duration {
         let doublings = next_attempt.saturating_sub(2).min(30);
         self.backoff.first.saturating_mul(1 << doublings).min(self.backoff.max)
     }

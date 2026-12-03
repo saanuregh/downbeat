@@ -16,7 +16,7 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use crate::job::{EXIT_NOT_READY, JobError, JobResult, MAX_VALUE_BYTES, ProgramSpec, Run, Stop, env_names};
-use crate::worker::process::{self, Group, Launch, Process, Spawner};
+use crate::process::{self, Group, Launch, Process, Spawner};
 
 /// How much of a failed program's standard error is kept.
 const STDERR_TAIL: usize = 16 * 1024;

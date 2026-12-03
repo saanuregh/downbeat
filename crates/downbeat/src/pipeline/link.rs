@@ -25,6 +25,16 @@ pub(crate) enum LinkKind {
     AfterAny,
 }
 
+impl LinkKind {
+    /// Whether a parent that ended with this status lets the child start.
+    pub(crate) fn accepts(self, status: &str) -> bool {
+        match self {
+            LinkKind::After => status == "succeeded",
+            LinkKind::AfterAny => true,
+        }
+    }
+}
+
 /// Builds the child's input from what its parents handed over, in the order they are listed.
 pub(crate) type Adapter = Arc<dyn Fn(Vec<Value>) -> Result<Value, String> + Send + Sync>;
 

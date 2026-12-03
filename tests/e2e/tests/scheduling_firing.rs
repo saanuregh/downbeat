@@ -7,7 +7,7 @@ use crate::support;
 use chrono::{DateTime, NaiveDate, TimeDelta, Timelike, Utc};
 use downbeat::measure;
 use downbeat_e2e::definition;
-use downbeat_e2e::scheduling_rules::CROWD;
+use downbeat_e2e::scheduling_jobs::CROWD;
 use serde_json::Value;
 use sqlx::PgPool;
 use support::Database;

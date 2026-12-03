@@ -124,7 +124,7 @@ fn steps(first: DateTime<Utc>, interval: Duration) -> impl Iterator<Item = DateT
 
 /// A local wall-clock time as an instant. Where the time does not exist (clocks moved forward)
 /// the next valid instant; where it happens twice (clocks moved back) the first.
-pub(crate) fn resolve(zone: Tz, local: NaiveDateTime) -> DateTime<Utc> {
+fn resolve(zone: Tz, local: NaiveDateTime) -> DateTime<Utc> {
     let mut probe = local;
     for _ in 0..=24 * 60 {
         match zone.from_local_datetime(&probe) {
@@ -349,7 +349,7 @@ mod tests {
 
     #[test]
     fn an_expiry_too_large_to_add_means_no_expiry() {
-        use crate::scheduler::plan::expires_at;
+        use crate::schedule::plan::expires_at;
         let from = "2026-11-20T09:00:00Z".parse::<DateTime<Utc>>().unwrap();
         let mut s = schedule(Times::DailyAt(vec![parse_time("09:00").unwrap()]), chrono_tz::UTC);
         assert_eq!(expires_at(&s, from), None, "a daily schedule has no expiry of its own");
@@ -366,7 +366,7 @@ mod tests {
     // Spec 8.15: the digest covers the weekdays, the days of the month and the zone.
     #[test]
     fn the_times_digest_changes_with_weekdays_days_of_month_and_zone() {
-        use crate::scheduler::plan::times_hash;
+        use crate::schedule::plan::times_hash;
         let base = schedule(Times::DailyAt(vec![parse_time("09:00").unwrap()]), chrono_tz::UTC);
         assert_eq!(times_hash(&base), times_hash(&base.clone()));
         let mut weekdays = base.clone();

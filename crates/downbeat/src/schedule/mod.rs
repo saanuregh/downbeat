@@ -1,6 +1,7 @@
 //! Schedules: values that say when a job starts, built from [`daily_at`] or [`every`] and passed
 //! to `.schedule(…)` in a pipeline.
 
+pub(crate) mod plan;
 pub(crate) mod times;
 
 use std::marker::PhantomData;

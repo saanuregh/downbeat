@@ -129,6 +129,110 @@ pub(crate) fn cancelled(by: &str) -> String {
     format!("Cancelled by {by}.")
 }
 
+pub(crate) fn cancelled_with_chain(by: &str) -> String {
+    format!("Cancelled with its chain by {by}.")
+}
+
+pub(crate) fn cancelled_with_backfill(by: &str) -> String {
+    format!("Cancelled with its backfill by {by}.")
+}
+
+/// A run sent back to the queue, with nothing counted, because of `reason`.
+pub(crate) fn requeued(reason: &str) -> String {
+    format!("Re-queued: {reason}.")
+}
+
+/// A lost run whose function never started, taken back from its worker.
+pub(crate) fn taken_back_unstarted(worker: &str) -> String {
+    format!("Re-queued: worker {worker} stopped responding before the function started.")
+}
+
+pub(crate) fn shut_down_while_preparing() -> String {
+    "Re-queued: the worker shut down while the run was being prepared.".to_owned()
+}
+
+pub(crate) fn preparing_timed_out() -> String {
+    "Failed: preparing the run (building its input and testing its conditions) took longer than the job's timeout."
+        .to_owned()
+}
+
+/// What happened to a run whose preparing timed out, for [`failed`] and [`another_attempt`].
+pub(crate) fn preparing_timed_out_detail() -> String {
+    "preparing the run took longer than the job's timeout".to_owned()
+}
+
+/// What a need not met does to the run: `unmet` is [`need_unmet`].
+pub(crate) fn skipped_need(unmet: &str) -> String {
+    format!("Skipped: {unmet}.")
+}
+
+pub(crate) fn failed_need(unmet: &str) -> String {
+    format!("Failed: {unmet}.")
+}
+
+pub(crate) fn waiting_need(unmet: &str, recheck_every: Duration) -> String {
+    format!("Waiting: {unmet}; checking again every {}.", format_duration(recheck_every))
+}
+
+/// A command whose program wrote an output its output type refuses.
+pub(crate) fn output_does_not_fit(error: &str) -> String {
+    format!("the program's output does not fit the command's output type: {error}")
+}
+
+/// A running run: on its worker for `running_for` once its function has started, or being prepared.
+pub(crate) fn running(worker: Option<&str>, running_for: Option<Duration>) -> String {
+    match (worker, running_for) {
+        (Some(worker), Some(running_for)) => format!("Running on {worker} for {}.", format_duration(running_for)),
+        (Some(worker), None) => format!("Claimed by {worker}; preparing."),
+        _ => "Running.".to_owned(),
+    }
+}
+
+/// When a pause ends, in UTC: `until 2026-11-20 18:00 UTC`, or `until resumed`.
+pub(crate) fn pause_until(until: Option<DateTime<Utc>>) -> String {
+    until.map_or_else(|| "until resumed".to_owned(), |until| format!("until {}", until.format("%Y-%m-%d %H:%M UTC")))
+}
+
+/// A queued run that a pause holds.
+pub(crate) fn held_by_pause(by: &str, until: Option<DateTime<Utc>>, note: &str) -> String {
+    format!("Held: paused by {by} {} ({note}).", pause_until(until))
+}
+
+/// A queued run due later, with no reason stored.
+pub(crate) fn queued_until(at: DateTime<Utc>) -> String {
+    format!("Queued until {}.", at.format("%H:%M:%S UTC"))
+}
+
+/// A queued run that is due and neither paused nor waiting its turn, waiting `waited` so far.
+pub(crate) fn no_free_worker(waited: Duration, queue: &str, served: bool) -> String {
+    if served {
+        format!("Queued {}: every slot on queue {queue} is busy.", format_duration(waited))
+    } else {
+        format!("Queued {}: no running worker serves queue {queue}.", format_duration(waited))
+    }
+}
+
+/// Why a job a chain could reach has no run in it.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum NotInChain<'a> {
+    ChainCancelled,
+    ParentUnfinished(&'a str),
+    ParentNotRun(&'a str),
+    /// A parent ended in a way the link does not accept: its name and status.
+    ParentEnded(&'a str, &'a str),
+    Otherwise,
+}
+
+pub(crate) fn not_in_chain(why: NotInChain<'_>) -> String {
+    match why {
+        NotInChain::ChainCancelled => "Did not run: the chain was cancelled.".to_owned(),
+        NotInChain::ParentUnfinished(parent) => format!("Waiting: {parent} has not finished in this chain."),
+        NotInChain::ParentNotRun(parent) => format!("Waiting: {parent} has not run in this chain."),
+        NotInChain::ParentEnded(parent, status) => format!("Did not run: {parent} {status} in this chain."),
+        NotInChain::Otherwise => "Did not run.".to_owned(),
+    }
+}
+
 pub(crate) fn interrupted(running_for: Duration, has_checkpoint: bool) -> String {
     let continuing = if has_checkpoint { "; continuing from its checkpoint" } else { "" };
     format!("Re-queued: interrupted by a shutdown {} into the run{continuing}.", format_duration(running_for))
@@ -140,7 +244,21 @@ pub(crate) fn worker_lost(worker: &str, running_for: Duration) -> String {
     format!("worker {worker} was lost {} into the call", format_duration(running_for))
 }
 
-pub(crate) fn expired(due_at: DateTime<Utc>, expires_at: DateTime<Utc>, zone: Tz, why: &str) -> String {
+/// A queued run that expired, saying what it was waiting for by its queued-because code, read as
+/// `paused` when a pause held it.
+pub(crate) fn expired(
+    due_at: DateTime<Utc>,
+    expires_at: DateTime<Utc>,
+    zone: Tz,
+    queued_because: Option<&str>,
+) -> String {
+    let why = match queued_because {
+        Some("paused") => "it was paused",
+        Some("waiting_turn") => "it was waiting its turn",
+        Some("backing_off") => "it was waiting to try again",
+        Some("not_ready" | "need_not_met") => "it was waiting for its condition",
+        _ => "no worker started it in time",
+    };
     format!("Expired: due at {}, not started by {} ({why}).", clock(due_at, zone), clock(expires_at, zone))
 }
 
@@ -168,6 +286,18 @@ pub(crate) fn marked_succeeded(by: &str, note: &str) -> String {
 /// The first line of a message, for a sentence that must stay one line.
 fn first_line(text: &str) -> &str {
     text.lines().next().unwrap_or(text).trim_end_matches('.')
+}
+
+pub(crate) fn backfill_stopped_at(date: NaiveDate, failed: &str) -> String {
+    format!("Stopped at {date}: {failed}.")
+}
+
+pub(crate) fn backfill_done() -> String {
+    "Every date has run.".to_owned()
+}
+
+pub(crate) fn backfill_failed(error: &dyn std::fmt::Display) -> String {
+    format!("Stopped: {error}.")
 }
 
 #[cfg(test)]

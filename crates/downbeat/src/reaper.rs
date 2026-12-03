@@ -17,9 +17,10 @@ use crate::job::{Policy, RetryOn};
 use crate::periodic::every;
 use crate::reasons;
 use crate::registry::Registry;
+use crate::store::audit;
 use crate::store::ending::{self, Ending, Status};
-use crate::store::runs::Call;
-use crate::store::{audit, interval};
+use crate::store::runs::{self, Call};
+use crate::store::sweeps::{self, LostRow};
 
 /// How often the sweeps run.
 const SWEEP_EVERY: Duration = Duration::from_secs(5);
@@ -42,7 +43,7 @@ pub(crate) async fn serve(pool: PgPool, registry: Arc<Registry>, stop: Cancellat
         }
     };
     // Boxed, as the sweep is: both futures are large, and the reaper would otherwise hold them inline.
-    let prune = || Box::pin(crate::pruning::prune(&pool, &registry));
+    let prune = || Box::pin(crate::store::pruning::prune(&pool, &registry));
     on_two_clocks(sweep, prune, stop).await;
 }
 
@@ -124,18 +125,6 @@ impl Sweep<'_> {
     }
 }
 
-#[derive(sqlx::FromRow)]
-struct LostRow {
-    run_id: Uuid,
-    job_name: String,
-    chain_id: Uuid,
-    fence: i64,
-    lease_owner: Option<String>,
-    failures: i16,
-    function_started_at: Option<DateTime<Utc>>,
-    cancel_requested_by: Option<String>,
-}
-
 /// Runs whose lease expired longer ago than the margin. One whose function had started is a
 /// failed call of kind `Crash`: another attempt if its job's policy allows one, otherwise failed.
 async fn take_back_lost(sweep: &mut Sweep<'_>) -> sqlx::Result<()> {
@@ -148,19 +137,8 @@ async fn take_back_lost(sweep: &mut Sweep<'_>) -> sqlx::Result<()> {
 
 /// One batch of [`take_back_lost`], in its own transaction, from the run after `after`.
 async fn take_back_lost_batch(sweep: &mut Sweep<'_>, after: Uuid) -> sqlx::Result<Option<Uuid>> {
-    let margin = interval(sweep.registry.settings.reaper_margin());
     let mut transaction = sweep.pool.begin().await?;
-    let rows: Vec<LostRow> = sqlx::query_as(
-        "SELECT run_id, job_name, chain_id, fence, lease_owner, failures, function_started_at, cancel_requested_by
-           FROM downbeat.run
-          WHERE state = 'running' AND lease_expires_at < now() - $1 AND run_id > $3
-          ORDER BY run_id LIMIT $2 FOR UPDATE SKIP LOCKED",
-    )
-    .bind(margin)
-    .bind(BATCH)
-    .bind(after)
-    .fetch_all(&mut *transaction)
-    .await?;
+    let rows = sweeps::lost(&mut transaction, sweep.registry.settings.reaper_margin(), BATCH, after).await?;
     let next = next_batch(&rows, |row| row.run_id);
     let mut to_end = Vec::new();
     for row in rows {
@@ -266,31 +244,11 @@ async fn requeue(
     registry: &Registry,
 ) -> sqlx::Result<()> {
     let TakeBack::Retry(lost, delay) = take_back else {
-        sqlx::query(
-            "UPDATE downbeat.run SET state = 'queued', fence = fence + 1, lease_owner = NULL, lease_expires_at = NULL,
-                    queued_because = 'no_free_worker', queued_reason = $2
-              WHERE run_id = $1",
-        )
-        .bind(row.run_id)
-        .bind(format!("Re-queued: worker {worker} stopped responding before the function started."))
-        .execute(&mut *connection)
-        .await?;
-        return Ok(());
+        return runs::take_back_unstarted(connection, row.run_id, &reasons::taken_back_unstarted(&worker)).await;
     };
     let next = Utc::now() + chrono::TimeDelta::from_std(delay).unwrap_or_default();
     let reason = reasons::another_attempt(lost.attempt, lost.attempts, &lost.detail, next, registry.zone);
-    sqlx::query(
-        "UPDATE downbeat.run SET state = 'queued', fence = fence + 1, lease_owner = NULL, lease_expires_at = NULL,
-                run_at = now() + $2, function_started_at = NULL, failures = failures + 1,
-                queued_because = 'backing_off', queued_reason = $3, call_log = downbeat.append_call(call_log, $4)
-          WHERE run_id = $1",
-    )
-    .bind(row.run_id)
-    .bind(interval(delay))
-    .bind(reason)
-    .bind(serde_json::to_value(&lost.call).unwrap_or(serde_json::Value::Null))
-    .execute(&mut *connection)
-    .await?;
+    runs::take_back_for_retry(connection, row.run_id, delay, &reason, &lost.call).await?;
     let event = Event::WorkerLost { run_id: row.run_id, job: row.job_name.clone(), worker };
     audit::event(connection, &event, Some(&row.job_name), Some(row.run_id), None).await
 }
@@ -302,53 +260,17 @@ async fn report_lost(pool: &PgPool, row: &LostRow, worker: String) -> sqlx::Resu
     audit::event(&mut connection, &event, Some(&row.job_name), Some(row.run_id), None).await
 }
 
-#[derive(sqlx::FromRow)]
-struct QueuedRow {
-    run_id: Uuid,
-    chain_id: Uuid,
-    fence: i64,
-    due_at: DateTime<Utc>,
-    expires_at: Option<DateTime<Utc>>,
-    queued_reason: Option<String>,
-    queued_because: Option<String>,
-}
-
-/// Queued runs past their expiry, whether or not their function was called before.
-///
-/// Nothing stores `paused` as the reason a run waits: a paused run is not looked at. So a run with
-/// no more particular wait recorded (none, a free worker, or a later start time) is read as
-/// `paused` when a pause holds it now.
+/// Queued runs past their expiry, whether or not their function was called before, each saying
+/// what it was waiting for ([`sweeps::expired`]).
 async fn expire(sweep: &mut Sweep<'_>) -> sqlx::Result<()> {
     let mut after = Some(Uuid::nil());
     while let Some(from) = after {
-        let rows: Vec<QueuedRow> = sqlx::query_as(
-            "SELECT run_id, chain_id, fence, due_at, expires_at, queued_reason,
-                    CASE WHEN (queued_because IS NULL OR queued_because IN ('no_free_worker', 'scheduled_later'))
-                              AND EXISTS (SELECT 1 FROM downbeat.pause p
-                                           WHERE ((p.kind = 'job' AND p.name = r.job_name)
-                                                  OR (p.kind = 'queue' AND p.name = r.queue) OR p.kind = 'all')
-                                             AND (p.until IS NULL OR p.until > now()))
-                         THEN 'paused' ELSE queued_because END AS queued_because
-               FROM downbeat.run r
-              WHERE state = 'queued' AND expires_at < now() AND run_id > $2
-              ORDER BY run_id LIMIT $1",
-        )
-        .bind(BATCH)
-        .bind(from)
-        .fetch_all(sweep.pool)
-        .await?;
+        let rows = sweeps::expired(sweep.pool, BATCH, from).await?;
         after = next_batch(&rows, |row| row.run_id);
         for row in rows {
-            let why = match row.queued_because.as_deref() {
-                Some("paused") => "it was paused",
-                Some("waiting_turn") => "it was waiting its turn",
-                Some("backing_off") => "it was waiting to try again",
-                Some("not_ready" | "need_not_met") => "it was waiting for its condition",
-                _ => "no worker started it in time",
-            };
             let expires_at = row.expires_at.unwrap_or(row.due_at);
-            let ending =
-                Ending::new(Status::Expired, reasons::expired(row.due_at, expires_at, sweep.registry.zone, why));
+            let reason = reasons::expired(row.due_at, expires_at, sweep.registry.zone, row.queued_because.as_deref());
+            let ending = Ending::new(Status::Expired, reason);
             sweep.end(row.run_id, row.chain_id, row.fence, ending).await;
         }
     }
@@ -364,17 +286,7 @@ async fn give_up(sweep: &mut Sweep<'_>) -> sqlx::Result<()> {
     for (limit, jobs) in by_limit {
         let mut after = Some(Uuid::nil());
         while let Some(from) = after {
-            let rows: Vec<QueuedRow> = sqlx::query_as(
-                "SELECT run_id, chain_id, fence, due_at, expires_at, queued_reason, queued_because FROM downbeat.run
-                  WHERE state = 'queued' AND job_name = ANY($1) AND created_at < now() - $2 AND due_at < now() - $2 AND run_id > $4
-                  ORDER BY run_id LIMIT $3",
-            )
-            .bind(&jobs)
-            .bind(interval(limit))
-            .bind(BATCH)
-            .bind(from)
-            .fetch_all(sweep.pool)
-            .await?;
+            let rows = sweeps::waited_too_long(sweep.pool, &jobs, limit, BATCH, from).await?;
             after = next_batch(&rows, |row| row.run_id);
             for row in rows {
                 let ending = Ending::failed("gave_up", reasons::gave_up(limit, row.queued_reason.as_deref()));
@@ -385,51 +297,16 @@ async fn give_up(sweep: &mut Sweep<'_>) -> sqlx::Result<()> {
     Ok(())
 }
 
-/// Queued runs of a job that no worker seen in the last hour has in its build.
-///
-/// The names of the queued jobs come first, one index search each, so a sweep reads the runs only
-/// of jobs no worker serves, not the whole backlog of the ones it does.
+/// Queued runs of a job that no worker seen in the last hour has in its build
+/// ([`sweeps::unserved_jobs`]).
 async fn unregistered(sweep: &mut Sweep<'_>) -> sqlx::Result<()> {
-    let unserved: Vec<String> = sqlx::query_scalar(
-        "WITH RECURSIVE names AS (
-              SELECT min(job_name) AS name FROM downbeat.run WHERE state = 'queued'
-              UNION ALL
-              SELECT (SELECT min(job_name) FROM downbeat.run WHERE state = 'queued' AND job_name > names.name)
-                FROM names WHERE name IS NOT NULL)
-         SELECT name FROM names
-          WHERE name IS NOT NULL
-            AND EXISTS (SELECT 1 FROM downbeat.worker w)
-            AND NOT EXISTS (SELECT 1 FROM downbeat.worker w
-                             WHERE w.last_seen_at > now() - interval '1 hour'
-                               AND names.name = ANY(w.jobs))",
-    )
-    .fetch_all(sweep.pool)
-    .await?;
+    let unserved = sweeps::unserved_jobs(sweep.pool).await?;
     if unserved.is_empty() {
         return Ok(());
     }
     let mut after = Some(Uuid::nil());
     while let Some(from) = after {
-        // The jobs' queued runs are found through the job index first, so the order by `run_id`
-        // never walks the whole table; the workers are checked again, as one may have come up or
-        // every row may have gone.
-        let rows: Vec<QueuedRow> = sqlx::query_as(
-            "WITH theirs AS MATERIALIZED (
-                  SELECT run_id, chain_id, fence, due_at, expires_at, queued_reason, queued_because, job_name, created_at
-                    FROM downbeat.run WHERE state = 'queued' AND job_name = ANY($3) AND run_id > $2)
-             SELECT run_id, chain_id, fence, due_at, expires_at, queued_reason, queued_because FROM theirs r
-              WHERE r.created_at < now() - interval '1 hour'
-                AND EXISTS (SELECT 1 FROM downbeat.worker w)
-                AND NOT EXISTS (SELECT 1 FROM downbeat.worker w
-                                 WHERE w.last_seen_at > now() - interval '1 hour'
-                                   AND r.job_name = ANY(w.jobs))
-              ORDER BY run_id LIMIT $1",
-        )
-        .bind(BATCH)
-        .bind(from)
-        .bind(&unserved)
-        .fetch_all(sweep.pool)
-        .await?;
+        let rows = sweeps::unserved_runs(sweep.pool, &unserved, BATCH, from).await?;
         after = next_batch(&rows, |row| row.run_id);
         for row in rows {
             let ending = Ending::failed("job_not_registered", reasons::not_registered());

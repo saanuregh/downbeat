@@ -1,4 +1,4 @@
-//! Questions about finished runs that conditions and expectations ask.
+//! Questions about finished runs: what conditions and expectations ask, and what the views read.
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -175,5 +175,84 @@ pub(crate) async fn wait_for_success(
     .bind(interval(every))
     .bind(schedules)
     .fetch_optional(pool)
+    .await
+}
+
+/// One finished run, by id.
+pub(crate) async fn get(executor: impl sqlx::PgExecutor<'_>, run_id: Uuid) -> sqlx::Result<Option<HistoryRow>> {
+    sqlx::query_as("SELECT * FROM downbeat.run_history WHERE run_id = $1").bind(run_id).fetch_optional(executor).await
+}
+
+/// The finished runs of a chain, newest first.
+pub(crate) async fn in_chain(executor: impl sqlx::PgExecutor<'_>, chain_id: Uuid) -> sqlx::Result<Vec<HistoryRow>> {
+    sqlx::query_as("SELECT * FROM downbeat.run_history WHERE chain_id = $1 ORDER BY finished_at DESC")
+        .bind(chain_id)
+        .fetch_all(executor)
+        .await
+}
+
+/// The latest finished run of each of these jobs that has one.
+pub(crate) async fn latest_of_jobs(
+    executor: impl sqlx::PgExecutor<'_>,
+    jobs: &[String],
+) -> sqlx::Result<Vec<HistoryRow>> {
+    sqlx::query_as(
+        "SELECT h.* FROM unnest($1::text[]) AS job(name)
+          CROSS JOIN LATERAL (SELECT * FROM downbeat.run_history WHERE job_name = job.name
+                               ORDER BY finished_at DESC LIMIT 1) h",
+    )
+    .bind(jobs)
+    .fetch_all(executor)
+    .await
+}
+
+/// The latest finished run of each occurrence of each schedule due between its first and last
+/// time.
+pub(crate) async fn of_occurrences(
+    executor: impl sqlx::PgExecutor<'_>,
+    schedules: &[&str],
+    firsts: &[DateTime<Utc>],
+    lasts: &[DateTime<Utc>],
+) -> sqlx::Result<Vec<HistoryRow>> {
+    sqlx::query_as(
+        "SELECT DISTINCT ON (h.schedule, h.due_at) h.*
+           FROM unnest($1::text[], $2::timestamptz[], $3::timestamptz[]) AS w(schedule, first_at, last_at)
+           JOIN downbeat.run_history h ON h.schedule = w.schedule AND h.due_at BETWEEN w.first_at AND w.last_at
+          ORDER BY h.schedule, h.due_at, h.finished_at DESC",
+    )
+    .bind(schedules)
+    .bind(firsts)
+    .bind(lasts)
+    .fetch_all(executor)
+    .await
+}
+
+/// A dated job's latest runs for each date from `first` to `last`: date, status (a state for an
+/// unfinished run) and id. Unfinished runs come before finished ones for the same date, and newer
+/// before older; at most `unfinished` of its unfinished runs are read, and a cancelled or expired
+/// run is left out.
+pub(crate) async fn latest_by_date(
+    executor: impl sqlx::PgExecutor<'_>,
+    job: &str,
+    (first, last): (NaiveDate, NaiveDate),
+    unfinished: i64,
+) -> sqlx::Result<Vec<(NaiveDate, String, Uuid)>> {
+    sqlx::query_as(
+        "SELECT for_date, state, run_id FROM (
+            (SELECT for_date, state, run_id, 0 AS finished, created_at AS at FROM downbeat.run
+              WHERE job_name = $1 AND for_date BETWEEN $2 AND $3
+              ORDER BY created_at DESC LIMIT $4)
+            UNION ALL
+            (SELECT DISTINCT ON (for_date) for_date, status, run_id, 1, finished_at FROM downbeat.run_history
+              WHERE job_name = $1 AND for_date BETWEEN $2 AND $3 AND status IN ('succeeded', 'failed', 'skipped')
+              ORDER BY for_date, finished_at DESC)
+         ) dated
+         ORDER BY for_date, finished, at DESC",
+    )
+    .bind(job)
+    .bind(first)
+    .bind(last)
+    .bind(unfinished)
+    .fetch_all(executor)
     .await
 }

@@ -1,6 +1,7 @@
 // Runs in a table, the reason sentence first in each row.
 import { formatDay } from "../dates";
-import { formatDuration, secondsBetween, shortId } from "../format";
+import { shortId } from "../format";
+import { formatDuration, secondsBetween } from "../time";
 import { Link } from "../router";
 import { useScheduler } from "../session";
 import type { RunView } from "../types";

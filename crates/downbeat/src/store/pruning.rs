@@ -6,8 +6,9 @@ use std::time::Duration;
 use sqlx::{AssertSqlSafe, PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
+use super::interval;
+use super::workers::seen_gone;
 use crate::registry::Registry;
-use crate::store::interval;
 
 /// Chains removed per statement, so no statement holds its locks for long.
 const BATCH: i64 = 500;
@@ -41,7 +42,9 @@ pub(crate) async fn prune(pool: &PgPool, registry: &Registry) -> sqlx::Result<()
         .execute(pool)
         .await?;
     sqlx::query("DELETE FROM downbeat.pause WHERE until < now()").execute(pool).await?;
-    sqlx::query("DELETE FROM downbeat.worker WHERE last_seen_at < now() - interval '1 day'").execute(pool).await?;
+    sqlx::query(concat!("DELETE FROM downbeat.worker WHERE last_seen_at < now() - ", seen_gone!()))
+        .execute(pool)
+        .await?;
     Ok(())
 }
 

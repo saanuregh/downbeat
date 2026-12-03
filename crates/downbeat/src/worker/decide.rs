@@ -14,8 +14,9 @@ use crate::protocol::ChildEnding;
 use crate::reasons;
 use crate::registry::RegisteredJob;
 use crate::store::audit;
+use crate::store::claim::{Counts, Requeue};
 use crate::store::ending::{Ending, Status};
-use crate::store::runs::{self, Call, Counts, Requeue, RunRow};
+use crate::store::runs::{self, Call, RunRow};
 
 /// Turns how a call ended into what to record.
 pub(super) fn decide(

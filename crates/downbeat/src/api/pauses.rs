@@ -1,20 +1,21 @@
 //! Pausing and resuming schedules, jobs, queues and everything: one resource, `/v1/pauses`.
 
-use super::{Acted, PreviewQuery, done, job, preview};
-
 use axum::Json;
 use axum::extract::{Extension, Path, Query, State as Extract};
 use chrono::{DateTime, Utc};
 use downbeat_api::Scope;
-use downbeat_api::types::{PauseKind, PauseRequest};
+use downbeat_api::types::{ActivePause, Page, PauseKind, PauseRequest};
+use downbeat_api::with_defaults;
+use serde::Deserialize;
 use serde_json::json;
 
+use super::{Acted, PreviewQuery, done, job, known_schedule, page_of, page_size, preview};
 use crate::api::State;
 use crate::api::auth::Caller;
-use crate::api::error::Failure;
-use crate::schedule::CompiledSchedule;
-use crate::scheduler::plan;
-use crate::store::audit;
+use crate::api::error::{Answer, Failure};
+use crate::reasons;
+use crate::schedule::plan;
+use crate::store::{audit, overrides, pauses};
 
 async fn pause(
     state: &State,
@@ -34,15 +35,12 @@ async fn pause(
             "give the pause an end time with `until`, or set `until_resumed`: a forgotten pause is a silent outage",
         ));
     }
-    if let Some(until) = request.until {
-        let in_future: bool = sqlx::query_scalar("SELECT $1 > now()").bind(until).fetch_one(&state.pool).await?;
-        if !in_future {
-            return Err(Failure::bad_request("the pause would end in the past"));
-        }
+    if let Some(until) = request.until
+        && !crate::store::in_future(&state.pool, until).await?
+    {
+        return Err(Failure::bad_request("the pause would end in the past"));
     }
-    let until_text = request
-        .until
-        .map_or_else(|| "until resumed".to_owned(), |until| format!("until {}", until.format("%Y-%m-%d %H:%M UTC")));
+    let until_text = reasons::pause_until(request.until);
     if preview_only {
         let effect = match kind {
             PauseKind::Schedule => {
@@ -66,17 +64,7 @@ async fn pause(
     }
     let by = caller.audit_name();
     let mut transaction = state.pool.begin().await?;
-    sqlx::query(
-        "INSERT INTO downbeat.pause (kind, name, until, paused_by, note) VALUES ($1, $2, $3, $4, $5)
-         ON CONFLICT (kind, name) DO UPDATE SET until = EXCLUDED.until, paused_by = EXCLUDED.paused_by, note = EXCLUDED.note, created_at = now()",
-    )
-    .bind(kind.as_str())
-    .bind(name)
-    .bind(request.until)
-    .bind(&by)
-    .bind(&request.note)
-    .execute(&mut *transaction)
-    .await?;
+    pauses::pause(&mut transaction, kind, name, request.until, &by, &request.note).await?;
     let (job, schedule) = match kind {
         PauseKind::Job => (Some(name), None),
         PauseKind::Schedule => (None, Some(name)),
@@ -108,7 +96,7 @@ async fn occurrences_until(state: &State, name: &str, until: Option<DateTime<Utc
         .schedules
         .get(name)
         .ok_or_else(|| Failure::not_found(format!("there is no schedule named {name}")))?;
-    let overrides = plan::overrides_for(&state.pool, name).await?;
+    let overrides = overrides::of_schedule(&state.pool, name).await?;
     let until = until.unwrap_or_else(|| Utc::now() + chrono::TimeDelta::days(1));
     plan::count_between(&state.registry, schedule, &overrides, (Utc::now(), until), PREVIEW_COUNT_CAP)
         .await
@@ -120,14 +108,7 @@ async fn resume(state: &State, caller: &Caller, kind: PauseKind, name: &str, pre
     caller.require(Scope::Administer)?;
     let kind_word = kind.as_str();
     if preview_only {
-        let paused: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM downbeat.pause WHERE kind = $1 AND name = $2 AND (until IS NULL OR until > now()))",
-        )
-        .bind(kind_word)
-        .bind(name)
-        .fetch_one(&state.pool)
-        .await?;
-        if !paused {
+        if !pauses::is_active(&state.pool, kind, name).await? {
             return Err(not_paused(kind_word, name));
         }
         return preview(
@@ -139,14 +120,7 @@ async fn resume(state: &State, caller: &Caller, kind: PauseKind, name: &str, pre
     }
     let by = caller.audit_name();
     let mut transaction = state.pool.begin().await?;
-    // A pause whose end time has passed no longer holds anything, so it cannot be resumed.
-    let removed =
-        sqlx::query("DELETE FROM downbeat.pause WHERE kind = $1 AND name = $2 AND (until IS NULL OR until > now())")
-            .bind(kind_word)
-            .bind(name)
-            .execute(&mut *transaction)
-            .await?;
-    if removed.rows_affected() == 0 {
+    if !pauses::resume(&mut transaction, kind, name).await? {
         return Err(not_paused(kind_word, name));
     }
     audit::record(
@@ -231,6 +205,34 @@ fn known_target(state: &State, kind: PauseKind, name: &str) -> Result<(), Failur
     }
 }
 
-pub(super) fn known_schedule<'a>(state: &'a State, name: &str) -> Result<&'a CompiledSchedule, Failure> {
-    state.registry.schedules.get(name).ok_or_else(|| Failure::not_found(format!("there is no schedule named {name}")))
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PausesQuery {
+    limit: Option<i64>,
+    cursor: Option<String>,
+}
+
+/// `GET /pauses`: the active pauses, by kind and then name, which the primary key orders, so the
+/// pause of everything comes first.
+pub(crate) async fn pauses(
+    Extract(state): Extract<State>,
+    Extension(caller): Extension<Caller>,
+    Query(query): Query<PausesQuery>,
+) -> Answer<Page<ActivePause>> {
+    caller.require(Scope::Read)?;
+    let size = page_size(query.limit);
+    let after = query
+        .cursor
+        .as_deref()
+        .map(|text| text.split_once('/').ok_or_else(|| Failure::bad_request("the cursor is not one this API returned")))
+        .transpose()?;
+    let rows = pauses::active_page(&state.pool, after, size + 1).await?;
+    let items = rows
+        .into_iter()
+        .map(|row| {
+            let (kind, name) = (row.kind, row.name.clone());
+            with_defaults!(ActivePause { kind, name, pause: row.into_view() })
+        })
+        .collect();
+    Ok(Json(page_of(items, size, |item: &ActivePause| format!("{}/{}", item.kind.as_str(), item.name))))
 }

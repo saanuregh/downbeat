@@ -11,12 +11,12 @@ import {
   Time,
 } from "../components/ui";
 import {
-  hasWork,
   humanize,
   type PauseLink,
   pauseRows,
   reasonsCoverage,
 } from "../format";
+import { hasWork } from "../status";
 import { reloadAll, useLoad } from "../load";
 import { Link } from "../router";
 import { useScheduler } from "../session";

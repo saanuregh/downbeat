@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use downbeat::InAppClient;
 use downbeat_client::types::StartResponse;
-use downbeat_e2e::condition_rules::*;
+use downbeat_e2e::condition_jobs::*;
 use downbeat_e2e::{Text, definition, echo};
 use serde_json::{Value, json};
 use support::{App, Database, SOON, Signer, finished, with_api_at};

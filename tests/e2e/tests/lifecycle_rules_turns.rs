@@ -9,7 +9,7 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use downbeat::InAppClient;
 use downbeat_client::Scope;
-use downbeat_e2e::runtime_rules::*;
+use downbeat_e2e::runtime_jobs::*;
 use downbeat_e2e::*;
 use support::{App, Database, Finished, SOON, eventually, finished, with_api};
 use uuid::Uuid;

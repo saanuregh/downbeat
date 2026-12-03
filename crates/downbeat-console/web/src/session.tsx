@@ -7,7 +7,7 @@ import {
   type ReactNode,
 } from "react";
 import { schedulerPath } from "./api";
-import { browserTimeZone } from "./format";
+import { browserTimeZone } from "./time";
 import type { Me, SchedulerAccess, Scope } from "./types";
 
 const rank: Record<Scope, number> = { read: 1, operate: 2, administer: 3 };

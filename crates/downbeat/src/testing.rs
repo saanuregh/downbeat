@@ -13,8 +13,7 @@ use serde_json::Value;
 
 use crate::definition::Definition;
 use crate::registry::Registry;
-use crate::schedule::{CompiledSchedule, Occurrence, Times};
-use crate::scheduler::plan;
+use crate::schedule::{CompiledSchedule, Occurrence, Times, plan};
 
 /// A definition's schedules, ready to be asked about any date or instant.
 #[derive(Debug)]

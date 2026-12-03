@@ -6,7 +6,7 @@
 use downbeat::prelude::*;
 
 use crate::Text;
-use crate::scheduling_rules::DayRules;
+use crate::scheduling_jobs::DayRules;
 
 /// The environment of schedules that only `check` sees: no test starts it, so they never fire.
 pub const CHECK_ONLY: &str = "check_only";

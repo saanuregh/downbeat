@@ -1,0 +1,148 @@
+//! Backfills: every statement that reads or writes `backfill`, for the driver and the API.
+
+use chrono::{NaiveDate, Utc};
+use serde_json::Value;
+use sqlx::PgConnection;
+use uuid::Uuid;
+
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub(crate) struct BackfillRow {
+    pub(crate) backfill_id: i64,
+    pub(crate) job_name: String,
+    /// The schedule each date's input comes from, unless `input` is given.
+    pub(crate) schedule: Option<String>,
+    /// The job's input for every date.
+    pub(crate) input: Option<Value>,
+    pub(crate) from_date: NaiveDate,
+    pub(crate) to_date: NaiveDate,
+    pub(crate) next_date: NaiveDate,
+    pub(crate) current_chain: Option<Uuid>,
+    pub(crate) continue_on_failure: bool,
+    pub(crate) state: String,
+    pub(crate) reason: Option<String>,
+    pub(crate) created_by: String,
+    pub(crate) created_at: chrono::DateTime<Utc>,
+}
+
+/// A backfill to create.
+pub(crate) struct NewBackfill<'a> {
+    pub(crate) job: &'a str,
+    pub(crate) schedule: Option<&'a str>,
+    pub(crate) input: Option<&'a Value>,
+    pub(crate) from: NaiveDate,
+    pub(crate) to: NaiveDate,
+    pub(crate) continue_on_failure: bool,
+    pub(crate) by: &'a str,
+}
+
+/// Locks every running backfill, passing over those another scheduler is driving.
+pub(crate) async fn lock_running(connection: &mut PgConnection) -> sqlx::Result<Vec<BackfillRow>> {
+    sqlx::query_as("SELECT * FROM downbeat.backfill WHERE state = 'running' FOR UPDATE SKIP LOCKED")
+        .fetch_all(connection)
+        .await
+}
+
+/// How a chain's date failed, as `<job> <status>`, if any run in it failed, expired or was
+/// cancelled.
+pub(crate) async fn failure_in_chain(connection: &mut PgConnection, chain_id: Uuid) -> sqlx::Result<Option<String>> {
+    sqlx::query_scalar(
+        "SELECT job_name || ' ' || status FROM downbeat.run_history
+                  WHERE chain_id = $1 AND status IN ('failed', 'expired', 'cancelled') LIMIT 1",
+    )
+    .bind(chain_id)
+    .fetch_optional(connection)
+    .await
+}
+
+/// Records the chain of the date a backfill has just started, and the date after it.
+pub(crate) async fn started_date(
+    connection: &mut PgConnection,
+    backfill_id: i64,
+    chain_id: Uuid,
+    next_date: NaiveDate,
+) -> sqlx::Result<()> {
+    sqlx::query("UPDATE downbeat.backfill SET current_chain = $2, next_date = $3 WHERE backfill_id = $1")
+        .bind(backfill_id)
+        .bind(chain_id)
+        .bind(next_date)
+        .execute(connection)
+        .await?;
+    Ok(())
+}
+
+/// Ends a backfill in this state, saying why.
+pub(crate) async fn finish(
+    connection: &mut PgConnection,
+    backfill_id: i64,
+    state: &str,
+    reason: &str,
+) -> sqlx::Result<()> {
+    sqlx::query("UPDATE downbeat.backfill SET state = $2, reason = $3, current_chain = NULL WHERE backfill_id = $1")
+        .bind(backfill_id)
+        .bind(state)
+        .bind(reason)
+        .execute(connection)
+        .await?;
+    Ok(())
+}
+
+/// Creates a backfill, starting at its first date; returns its id.
+pub(crate) async fn create(connection: &mut PgConnection, backfill: &NewBackfill<'_>) -> sqlx::Result<i64> {
+    sqlx::query_scalar(
+        "INSERT INTO downbeat.backfill (job_name, schedule, input, from_date, to_date, next_date, continue_on_failure, created_by)
+         VALUES ($1, $2, $3, $4, $5, $4, $6, $7) RETURNING backfill_id",
+    )
+    .bind(backfill.job)
+    .bind(backfill.schedule)
+    .bind(backfill.input)
+    .bind(backfill.from)
+    .bind(backfill.to)
+    .bind(backfill.continue_on_failure)
+    .bind(backfill.by)
+    .fetch_one(connection)
+    .await
+}
+
+/// The job of a backfill, by id.
+pub(crate) async fn job_of(executor: impl sqlx::PgExecutor<'_>, backfill_id: i64) -> sqlx::Result<Option<String>> {
+    sqlx::query_scalar("SELECT job_name FROM downbeat.backfill WHERE backfill_id = $1")
+        .bind(backfill_id)
+        .fetch_optional(executor)
+        .await
+}
+
+/// Cancels a running backfill, saying why. `None` when it was not running; otherwise the chain of
+/// the date it was running, if any.
+pub(crate) async fn cancel(
+    connection: &mut PgConnection,
+    backfill_id: i64,
+    reason: &str,
+) -> sqlx::Result<Option<Option<Uuid>>> {
+    sqlx::query_scalar(
+        "UPDATE downbeat.backfill SET state = 'cancelled', reason = $2 WHERE backfill_id = $1 AND state = 'running' RETURNING current_chain",
+    )
+    .bind(backfill_id)
+    .bind(reason)
+    .fetch_optional(connection)
+    .await
+}
+
+/// One page of backfills, newest first, before the `before` id, optionally of one job; `limit`
+/// rows at most.
+pub(crate) async fn page(
+    executor: impl sqlx::PgExecutor<'_>,
+    job: Option<&str>,
+    before: Option<i64>,
+    limit: i64,
+) -> sqlx::Result<Vec<BackfillRow>> {
+    sqlx::query_as(
+        "SELECT * FROM downbeat.backfill
+          WHERE ($1::text IS NULL OR job_name = $1) AND ($2::bigint IS NULL OR backfill_id < $2)
+          ORDER BY backfill_id DESC LIMIT $3",
+    )
+    .bind(job)
+    .bind(before)
+    .bind(limit)
+    .fetch_all(executor)
+    .await
+}

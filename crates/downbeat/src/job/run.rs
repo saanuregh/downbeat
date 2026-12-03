@@ -392,7 +392,7 @@ impl<'a> IntoFuture for Start<'a> {
     }
 }
 
-pub(crate) fn encode_small<T: Serialize + ?Sized>(value: &T, what: &str) -> JobResult<Value> {
+fn encode_small<T: Serialize + ?Sized>(value: &T, what: &str) -> JobResult<Value> {
     let value = serde_json::to_value(value)
         .map_err(|error| JobError::msg(format!("the {what} could not be encoded: {error}")))?;
     let size = value.to_string().len();

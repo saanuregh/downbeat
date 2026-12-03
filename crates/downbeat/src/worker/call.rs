@@ -9,9 +9,9 @@ use tokio_util::sync::CancellationToken;
 
 use super::child::ChildHandle;
 use super::lease::{Lease, StopReason};
-use super::process::{Group, Process, describe_exit};
 use super::{WorkerContext, start_from_job};
 use crate::job::{OutputFn, ProgramFn, ProgramSpec};
+use crate::process::{Group, Process, describe_exit};
 use crate::programs::{self, ProgramEnd, RunVariables, Running, Unreadable, Written};
 use crate::protocol::{ChildEnding, FromChild, RunInfo, ToChild};
 use crate::registry::RegisteredJob;
@@ -364,9 +364,7 @@ async fn read_output(
     let what = format!("the output type of {}", run.job_name);
     match in_worker(&what, lease, limits.deadline, None, move || check(written)).await {
         Ok(Ok(output)) => CallOutcome::Ended(ChildEnding::Output(output)),
-        Ok(Err(error)) => CallOutcome::Ended(ChildEnding::BadInput(format!(
-            "the program's output does not fit the command's output type: {error}"
-        ))),
+        Ok(Err(error)) => CallOutcome::Ended(ChildEnding::BadInput(crate::reasons::output_does_not_fit(&error))),
         Err(unfinished) => unfinished.into(),
     }
 }

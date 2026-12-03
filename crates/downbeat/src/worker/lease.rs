@@ -11,7 +11,7 @@ use tokio::task::JoinHandle;
 use tokio::time::Instant;
 use uuid::Uuid;
 
-use crate::store::runs::{self, Held};
+use crate::store::claim::{self, Held};
 
 /// Why a held run must stop.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -63,7 +63,7 @@ impl Lease {
     pub(crate) async fn checkpoint_now(&self, state: Value) -> sqlx::Result<bool> {
         let (run_id, fence, worker) = &self.held;
         let held = Held { run_id: *run_id, fence: *fence, worker };
-        Ok(runs::heartbeat(&self.pool, held, self.length, None, Some(&state)).await?.is_some())
+        Ok(claim::heartbeat(&self.pool, held, self.length, None, Some(&state)).await?.is_some())
     }
 
     pub(crate) fn stopped(&self) -> Option<StopReason> {
@@ -112,7 +112,7 @@ async fn beat(
         let within = length.saturating_sub(last_good_send.elapsed());
         let sent_heartbeat = tokio::time::timeout(
             within,
-            runs::heartbeat(&pool, held, length, progress.as_deref(), checkpoint.as_ref()),
+            claim::heartbeat(&pool, held, length, progress.as_deref(), checkpoint.as_ref()),
         )
         .await;
         let failed = match sent_heartbeat {

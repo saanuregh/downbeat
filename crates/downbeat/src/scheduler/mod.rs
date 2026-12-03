@@ -4,7 +4,6 @@
 pub(crate) mod backfill;
 pub(crate) mod callbacks;
 pub(crate) mod fire;
-pub(crate) mod plan;
 pub(crate) mod watch;
 
 use std::sync::Arc;

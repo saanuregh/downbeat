@@ -6,21 +6,21 @@ use std::time::Duration;
 use downbeat::prelude::*;
 use serde::{Deserialize, Serialize};
 
-pub mod chain_rules;
-pub mod condition_rules;
-pub mod dated_rules;
+pub mod chain_jobs;
+pub mod condition_jobs;
+pub mod dated_jobs;
 mod definition;
 pub mod measured;
-pub mod process_rules;
+mod misc_jobs;
+pub mod process_jobs;
 pub mod program_steps;
-mod rules;
-pub mod runtime_rules;
-pub mod scheduling_rules;
+pub mod runtime_jobs;
+pub mod scheduling_jobs;
 
 pub use definition::{
     DEFAULT_SETTINGS, FINISHED_DIR, definition, definition_with_manual_migrations, definition_without_callbacks,
 };
-pub use rules::*;
+pub use misc_jobs::*;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JobData)]
 pub struct Text {
@@ -267,7 +267,7 @@ pub async fn files_dated(_run: Run, day: NaiveDate) -> JobResult<NaiveDate> {
 }
 
 /// Weekdays are the dates `dated` has.
-fn weekdays(date: NaiveDate, _rules: &scheduling_rules::DayRules) -> Day {
+fn weekdays(date: NaiveDate, _rules: &scheduling_jobs::DayRules) -> Day {
     use chrono::Datelike as _;
     if matches!(date.weekday(), Weekday::Sat | Weekday::Sun) { Day::Off("the weekend".into()) } else { Day::Normal }
 }

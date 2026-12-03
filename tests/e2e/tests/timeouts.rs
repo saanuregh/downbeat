@@ -5,7 +5,7 @@ use crate::support;
 use std::time::Duration;
 
 use downbeat::InAppClient;
-use downbeat_e2e::{process_rules::function_times_out_with_a_helper, *};
+use downbeat_e2e::{process_jobs::function_times_out_with_a_helper, *};
 use support::{App, Database, SOON, finished};
 
 #[tokio::test]

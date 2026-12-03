@@ -9,8 +9,9 @@ use uuid::Uuid;
 
 use crate::definition::Definition;
 use crate::registry::Registry;
+use crate::store::claim::{self, Held};
 use crate::store::ending::{self, Ending, Status};
-use crate::store::runs::{self, Held};
+use crate::store::runs;
 
 /// Claims one run from a queue, as a worker slot does; returns its id and fence.
 pub async fn claim(
@@ -18,7 +19,7 @@ pub async fn claim(
     queue: &str,
     jobs: &[String],
 ) -> sqlx::Result<Option<(Uuid, i64)>> {
-    Ok(runs::claim(executor, queue, "measure", Duration::from_secs(180), jobs)
+    Ok(claim::claim(executor, queue, "measure", Duration::from_secs(180), jobs)
         .await?
         .map(|run| (run.run_id, run.fence)))
 }
@@ -49,11 +50,7 @@ impl Engine {
     /// the run had changed hands. It reads the run's chain first, which a worker already knows:
     /// one primary-key read more than a worker's ending.
     pub async fn finish(&self, pool: &PgPool, run_id: Uuid, fence: i64) -> sqlx::Result<bool> {
-        let Some(chain_id): Option<Uuid> = sqlx::query_scalar("SELECT chain_id FROM downbeat.run WHERE run_id = $1")
-            .bind(run_id)
-            .fetch_optional(pool)
-            .await?
-        else {
+        let Some(chain_id) = runs::chain_of(pool, run_id).await? else {
             return Ok(false);
         };
         let ending = Ending::new(Status::Succeeded, "Succeeded.");
@@ -75,13 +72,13 @@ impl Engine {
 /// One heartbeat of a claimed run, as a worker's lease keeper sends it.
 pub async fn heartbeat(pool: &PgPool, run_id: Uuid, fence: i64) -> sqlx::Result<bool> {
     let held = Held { run_id, fence, worker: "measure" };
-    Ok(runs::heartbeat(pool, held, Duration::from_secs(180), Some("measuring"), None).await?.is_some())
+    Ok(claim::heartbeat(pool, held, Duration::from_secs(180), Some("measuring"), None).await?.is_some())
 }
 
 /// One pass of pruning, as the hourly task runs it.
 pub async fn prune(pool: &PgPool, definition: Definition) -> sqlx::Result<()> {
     let registry = registry(definition, None)?;
-    crate::pruning::prune(pool, &registry).await
+    crate::store::pruning::prune(pool, &registry).await
 }
 
 /// One pass of callback delivery, as the scheduler runs it every `poll`.
@@ -101,9 +98,9 @@ pub async fn prune_old_chains_with_a_pause<F: Future<Output = ()>>(
     let registry = registry(definition, None)?;
     let keep_for = registry.job(job).map_or(Duration::from_secs(0), |found| found.spec.policy.keep_runs_for);
     let mut transaction = pool.begin().await?;
-    let locked = crate::pruning::lock_older_than(&mut transaction, job, keep_for).await?;
+    let locked = crate::store::pruning::lock_older_than(&mut transaction, job, keep_for).await?;
     between().await;
-    crate::pruning::remove_locked(transaction, &locked).await
+    crate::store::pruning::remove_locked(transaction, &locked).await
 }
 
 /// Registers the schedules of this environment, as each scheduler does at start and every minute.

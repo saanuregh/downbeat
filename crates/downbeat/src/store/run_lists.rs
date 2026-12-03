@@ -1,0 +1,95 @@
+//! The one list of runs (`GET /runs`): a page of unfinished runs and a page of finished ones, each
+//! filtered and ordered newest first in the database.
+
+use chrono::{DateTime, NaiveDate, Utc};
+use sqlx::{Postgres, QueryBuilder};
+use uuid::Uuid;
+
+use super::ending::HistoryRow;
+use super::runs::RunRow;
+
+/// What a list of runs is narrowed by; each filter left out matches every run.
+pub(crate) struct RunFilters<'a> {
+    pub(crate) jobs: Option<&'a Vec<String>>,
+    pub(crate) started_by: Option<&'a String>,
+    pub(crate) queue: Option<&'a String>,
+    /// Runs created (or finished) at or after this time.
+    pub(crate) from: Option<DateTime<Utc>>,
+    /// Runs created (or finished) before this time.
+    pub(crate) to: Option<DateTime<Utc>>,
+    pub(crate) for_date: Option<NaiveDate>,
+    /// A field of the input and its value.
+    pub(crate) input: Option<&'a (String, String)>,
+    /// A status, or for an unfinished run its state.
+    pub(crate) status: Option<&'a String>,
+    pub(crate) skipped_because: Option<&'a String>,
+    pub(crate) failed_because: Option<&'a String>,
+}
+
+/// Up to `fetch` unfinished runs, newest first, created before the `before` cursor.
+pub(crate) async fn unfinished(
+    executor: impl sqlx::PgExecutor<'_>,
+    filters: &RunFilters<'_>,
+    before: Option<(DateTime<Utc>, Uuid)>,
+    fetch: i64,
+) -> sqlx::Result<Vec<RunRow>> {
+    let mut sql = QueryBuilder::<Postgres>::new("SELECT * FROM downbeat.run WHERE true");
+    common_filters(&mut sql, filters, "created_at");
+    if let Some(status) = filters.status {
+        sql.push(" AND state = ").push_bind(status.clone());
+    }
+    if let Some((at, id)) = before {
+        sql.push(" AND (created_at, run_id) < (").push_bind(at).push(", ").push_bind(id).push(")");
+    }
+    sql.push(" ORDER BY created_at DESC, run_id DESC LIMIT ").push_bind(fetch);
+    sql.build_query_as().fetch_all(executor).await
+}
+
+/// Up to `fetch` finished runs, newest first, finished before the `before` cursor.
+pub(crate) async fn finished(
+    executor: impl sqlx::PgExecutor<'_>,
+    filters: &RunFilters<'_>,
+    before: Option<(DateTime<Utc>, Uuid)>,
+    fetch: i64,
+) -> sqlx::Result<Vec<HistoryRow>> {
+    let mut sql = QueryBuilder::<Postgres>::new("SELECT * FROM downbeat.run_history WHERE true");
+    common_filters(&mut sql, filters, "finished_at");
+    for (column, value) in [
+        ("status", filters.status),
+        ("skipped_because", filters.skipped_because),
+        ("failed_because", filters.failed_because),
+    ] {
+        if let Some(value) = value {
+            sql.push(format!(" AND {column} = ")).push_bind(value.clone());
+        }
+    }
+    if let Some((at, id)) = before {
+        sql.push(" AND (finished_at, run_id) < (").push_bind(at).push(", ").push_bind(id).push(")");
+    }
+    sql.push(" ORDER BY finished_at DESC, run_id DESC LIMIT ").push_bind(fetch);
+    sql.build_query_as().fetch_all(executor).await
+}
+
+fn common_filters(sql: &mut QueryBuilder<Postgres>, filters: &RunFilters<'_>, time: &str) {
+    if let Some(jobs) = filters.jobs {
+        sql.push(" AND job_name = ANY(").push_bind(jobs.clone()).push(")");
+    }
+    if let Some(started_by) = filters.started_by {
+        sql.push(" AND started_by = ").push_bind(started_by.clone());
+    }
+    if let Some(queue) = filters.queue {
+        sql.push(" AND queue = ").push_bind(queue.clone());
+    }
+    if let Some(from) = filters.from {
+        sql.push(format!(" AND {time} >= ")).push_bind(from);
+    }
+    if let Some(to) = filters.to {
+        sql.push(format!(" AND {time} < ")).push_bind(to);
+    }
+    if let Some(date) = filters.for_date {
+        sql.push(" AND for_date = ").push_bind(date);
+    }
+    if let Some((field, value)) = filters.input {
+        sql.push(" AND input ->> ").push_bind(field.clone()).push(" = ").push_bind(value.clone());
+    }
+}

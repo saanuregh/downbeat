@@ -7,7 +7,7 @@ use crate::support;
 use std::time::Duration;
 
 use downbeat::InAppClient;
-use downbeat_e2e::process_rules::touchy_output;
+use downbeat_e2e::process_jobs::touchy_output;
 use downbeat_e2e::{Number, Text, child_pid, definition, leaves_a_task, leaves_a_thread, naps};
 use support::{App, Database, SOON, eventually, finished, running};
 use uuid::Uuid;

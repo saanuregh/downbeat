@@ -3,12 +3,13 @@
 //! product credentials.
 
 mod access;
-mod api;
 mod assets;
 mod config;
 mod error;
+mod me;
 mod proxy;
 mod session;
+mod sign_in;
 #[cfg(all(test, feature = "typescript"))]
 mod typescript;
 
@@ -20,13 +21,17 @@ use std::time::Duration;
 
 use anyhow::Context;
 use axum::Router;
+use axum::extract::{Request, State as Extract};
 use axum::http::{HeaderValue, header};
+use axum::middleware::Next;
+use axum::response::{IntoResponse, Response};
 use axum::routing::{any, get, post};
 use clap::{Parser, Subcommand};
 use tower_http::set_header::SetResponseHeaderLayer;
 
 use config::Config;
-use session::Provider;
+use error::Failure;
+use sign_in::Provider;
 
 /// What every handler shares.
 pub(crate) struct Console {
@@ -132,13 +137,13 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
 
 fn router(state: State) -> Router {
     let api = Router::new()
-        .route("/me", get(api::me))
+        .route("/me", get(me::me))
         .route("/schedulers/{name}/{*rest}", any(proxy::forward))
         .layer(axum::middleware::from_fn_with_state(Arc::clone(&state), session::require));
     Router::new()
         .nest("/api", api)
-        .route("/auth/login", get(session::login))
-        .route("/auth/callback", get(session::callback))
+        .route("/auth/login", get(sign_in::login))
+        .route("/auth/callback", get(sign_in::callback))
         .route("/auth/logout", post(session::logout))
         .fallback(assets::serve)
         .layer(SetResponseHeaderLayer::overriding(
@@ -150,8 +155,24 @@ fn router(state: State) -> Router {
         .layer(SetResponseHeaderLayer::overriding(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff")))
         .layer(SetResponseHeaderLayer::overriding(header::REFERRER_POLICY, HeaderValue::from_static("same-origin")))
         .layer(tower_http::compression::CompressionLayer::new())
-        .layer(axum::middleware::from_fn_with_state(Arc::clone(&state), session::local_host_only))
+        .layer(axum::middleware::from_fn_with_state(Arc::clone(&state), local_host_only))
         .with_state(state)
+}
+
+/// In `--local` mode everyone is an administrator, so a page elsewhere must not reach the console
+/// by pointing its own name at this machine (DNS rebinding): every route answers only to this
+/// machine's own names.
+async fn local_host_only(Extract(state): Extract<State>, request: Request, next: Next) -> Response {
+    if state.config.local {
+        let port = state.config.listen.port();
+        let host = request.headers().get(header::HOST).and_then(|value| value.to_str().ok()).unwrap_or_default();
+        let ours = [format!("127.0.0.1:{port}"), format!("localhost:{port}"), format!("[::1]:{port}")];
+        if !ours.iter().any(|name| name == host) {
+            return Failure::forbidden("in --local mode the console answers only to 127.0.0.1, localhost or [::1]")
+                .into_response();
+        }
+    }
+    next.run(request).await
 }
 
 async fn shutdown() {

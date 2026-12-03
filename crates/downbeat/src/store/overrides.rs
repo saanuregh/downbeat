@@ -1,0 +1,117 @@
+//! Dated overrides of schedules: what firing, the calendar, the previews and the API read and
+//! write in `schedule_override`.
+
+use chrono::{DateTime, NaiveDate, Utc};
+use sqlx::PgConnection;
+
+/// A dated override, as stored.
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub(crate) struct OverrideRow {
+    pub(crate) override_id: i64,
+    pub(crate) schedule: String,
+    pub(crate) on_date: NaiveDate,
+    pub(crate) change: String,
+    pub(crate) note: String,
+    pub(crate) created_by: String,
+}
+
+/// Every override of one schedule, by date.
+pub(crate) async fn of_schedule(executor: impl sqlx::PgExecutor<'_>, schedule: &str) -> sqlx::Result<Vec<OverrideRow>> {
+    sqlx::query_as("SELECT * FROM downbeat.schedule_override WHERE schedule = $1 ORDER BY on_date")
+        .bind(schedule)
+        .fetch_all(executor)
+        .await
+}
+
+/// The overrides of these schedules in the year after `after`, for their next occurrences: one
+/// statement for all of them.
+pub(crate) async fn in_year_ahead(
+    executor: impl sqlx::PgExecutor<'_>,
+    schedules: &[&str],
+    after: DateTime<Utc>,
+) -> sqlx::Result<Vec<OverrideRow>> {
+    // A day either side of the look-ahead covers every zone's local dates.
+    sqlx::query_as(
+        "SELECT * FROM downbeat.schedule_override
+          WHERE schedule = ANY($1) AND on_date BETWEEN $2::date - 2 AND $2::date + 372",
+    )
+    .bind(schedules)
+    .bind(after.date_naive())
+    .fetch_all(executor)
+    .await
+}
+
+/// The overrides of these schedules on one date.
+pub(crate) async fn on_date(
+    executor: impl sqlx::PgExecutor<'_>,
+    schedules: &[&str],
+    date: NaiveDate,
+) -> sqlx::Result<Vec<OverrideRow>> {
+    sqlx::query_as("SELECT * FROM downbeat.schedule_override WHERE schedule = ANY($1) AND on_date = $2")
+        .bind(schedules)
+        .bind(date)
+        .fetch_all(executor)
+        .await
+}
+
+/// One page of the overrides of these schedules from 30 days ago on, by date and then schedule,
+/// after the `(date, schedule)` cursor; `limit` rows at most.
+pub(crate) async fn page(
+    executor: impl sqlx::PgExecutor<'_>,
+    schedules: &[&str],
+    date: Option<NaiveDate>,
+    after: Option<&(NaiveDate, String)>,
+    limit: i64,
+) -> sqlx::Result<Vec<OverrideRow>> {
+    sqlx::query_as(
+        "SELECT * FROM downbeat.schedule_override
+          WHERE on_date >= (now() - interval '30 days')::date AND schedule = ANY($1)
+            AND ($2::date IS NULL OR on_date = $2) AND ($3::date IS NULL OR (on_date, schedule) > ($3, $4::text))
+          ORDER BY on_date, schedule LIMIT $5",
+    )
+    .bind(schedules)
+    .bind(date)
+    .bind(after.map(|(date, _)| *date))
+    .bind(after.map(|(_, schedule)| schedule.as_str()))
+    .bind(limit)
+    .fetch_all(executor)
+    .await
+}
+
+/// One override, by id.
+pub(crate) async fn get(executor: impl sqlx::PgExecutor<'_>, id: i64) -> sqlx::Result<Option<OverrideRow>> {
+    sqlx::query_as("SELECT * FROM downbeat.schedule_override WHERE override_id = $1")
+        .bind(id)
+        .fetch_optional(executor)
+        .await
+}
+
+/// Saves a schedule's override of a date, replacing any it had; returns its id.
+pub(crate) async fn save(
+    connection: &mut PgConnection,
+    schedule: &str,
+    date: NaiveDate,
+    change: &str,
+    note: &str,
+    by: &str,
+) -> sqlx::Result<i64> {
+    sqlx::query_scalar(
+        "INSERT INTO downbeat.schedule_override (schedule, on_date, change, note, created_by) VALUES ($1, $2, $3, $4, $5)
+             ON CONFLICT (schedule, on_date) DO UPDATE SET change = EXCLUDED.change, note = EXCLUDED.note,
+                    created_by = EXCLUDED.created_by, created_at = now()
+             RETURNING override_id",
+    )
+    .bind(schedule)
+    .bind(date)
+    .bind(change)
+    .bind(note)
+    .bind(by)
+    .fetch_one(connection)
+    .await
+}
+
+/// Removes one override, by id.
+pub(crate) async fn remove(connection: &mut PgConnection, id: i64) -> sqlx::Result<()> {
+    sqlx::query("DELETE FROM downbeat.schedule_override WHERE override_id = $1").bind(id).execute(connection).await?;
+    Ok(())
+}

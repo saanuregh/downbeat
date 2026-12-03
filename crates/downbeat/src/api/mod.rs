@@ -1,12 +1,28 @@
 //! The control API: the one HTTP interface on the scheduler. Programs use it to start jobs, and the
 //! console uses it for everything people see and do. Every request is verified against a token
 //! signed by a trusted caller; the scheduler holds only public keys.
+//!
+//! The handlers are filed by the resource the router serves them under, each file with its reads
+//! and its changes. Every list is bounded and paged in the database. Every change accepts
+//! `?preview=true`, which changes nothing and says what the action would do; each real change
+//! writes an audit row naming the caller and the actor.
 
-mod act;
+mod audit;
 mod auth;
+mod backfills;
+mod calendar;
+mod chains;
 mod error;
-mod read;
-pub(crate) mod views;
+mod health;
+mod jobs;
+mod overrides;
+mod pauses;
+mod pipelines;
+mod queues;
+mod report;
+mod runs;
+mod schedules;
+mod start;
 
 use crate::process_error::ProcessError;
 use std::collections::BTreeMap;
@@ -14,15 +30,24 @@ use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::Arc;
 
-use axum::Router;
+use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
+use axum::{Json, Router};
+use downbeat_api::types::{Done, Page, Preview, StartedBy};
+use downbeat_api::with_defaults;
 use downbeat_api::{DEVELOPMENT_AUDIENCE, PublicKey, Scope, development_key};
 use serde::Deserialize;
 use sqlx::PgPool;
 use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
 
-use crate::registry::Registry;
-use auth::RateLimits;
+use crate::registry::{RegisteredJob, Registry};
+use crate::schedule::CompiledSchedule;
+use crate::store::ending::HistoryRow;
+use crate::store::history;
+use crate::store::runs::RunRow;
+use auth::{Caller, RateLimits};
+use error::Failure;
 
 /// The address `--local` listens on when no other is given.
 const LOCAL_LISTEN: &str = "127.0.0.1:7400";
@@ -165,43 +190,114 @@ pub(crate) async fn serve(
 
 pub(crate) fn router(state: State) -> Router {
     let api = Router::new()
-        .route("/jobs", get(read::jobs))
-        .route("/jobs/{name}", get(read::job))
-        .route("/jobs/{name}/runs", post(act::start))
-        .route("/pipelines", get(read::pipelines))
-        .route("/pipelines/{name}", get(read::pipeline))
-        .route("/chains/{id}", get(read::chain))
-        .route("/chains/{id}/cancel", post(act::cancel_chain))
-        .route("/runs", get(read::runs))
-        .route("/runs/{id}", get(read::run))
-        .route("/runs/{id}/cancel", post(act::cancel_run))
-        .route("/runs/{id}/retry", post(act::retry))
-        .route("/runs/{id}/mark-succeeded", post(act::mark_succeeded))
-        .route("/runs/{id}/check-now", post(act::check_now))
-        .route("/calendar", get(read::calendar))
-        .route("/schedules", get(read::schedules))
-        .route("/schedules/{name}/runs", post(act::start_schedule))
-        .route("/queues", get(read::queues))
-        .route("/pauses", get(read::pauses))
-        .route("/pauses/all", put(act::put_pause_of_all).delete(act::delete_pause_of_all))
-        .route("/pauses/{kind}/{name}", put(act::put_pause).delete(act::delete_pause))
-        .route("/overrides", get(read::overrides).post(act::add_override))
-        .route("/overrides/{id}", delete(act::remove_override))
-        .route("/backfills", get(read::backfills).post(act::start_backfill))
-        .route("/backfills/{id}/cancel", post(act::cancel_backfill))
-        .route("/audit", get(read::audit))
-        .route("/report", get(read::report))
+        .route("/jobs", get(jobs::jobs))
+        .route("/jobs/{name}", get(jobs::job))
+        .route("/jobs/{name}/runs", post(start::start))
+        .route("/pipelines", get(pipelines::pipelines))
+        .route("/pipelines/{name}", get(pipelines::pipeline))
+        .route("/chains/{id}", get(chains::chain))
+        .route("/chains/{id}/cancel", post(chains::cancel_chain))
+        .route("/runs", get(runs::runs))
+        .route("/runs/{id}", get(runs::run))
+        .route("/runs/{id}/cancel", post(runs::cancel_run))
+        .route("/runs/{id}/retry", post(runs::retry))
+        .route("/runs/{id}/mark-succeeded", post(runs::mark_succeeded))
+        .route("/runs/{id}/check-now", post(runs::check_now))
+        .route("/calendar", get(calendar::calendar))
+        .route("/schedules", get(schedules::schedules))
+        .route("/schedules/{name}/runs", post(start::start_schedule))
+        .route("/queues", get(queues::queues))
+        .route("/pauses", get(pauses::pauses))
+        .route("/pauses/all", put(pauses::put_pause_of_all).delete(pauses::delete_pause_of_all))
+        .route("/pauses/{kind}/{name}", put(pauses::put_pause).delete(pauses::delete_pause))
+        .route("/overrides", get(overrides::overrides).post(overrides::add_override))
+        .route("/overrides/{id}", delete(overrides::remove_override))
+        .route("/backfills", get(backfills::backfills).post(backfills::start_backfill))
+        .route("/backfills/{id}/cancel", post(backfills::cancel_backfill))
+        .route("/audit", get(audit::audit))
+        .route("/report", get(report::report))
         // Unknown paths under /v1 go through the token check too, so a request without one is
         // answered 401 and counted, like any other (spec 14.3).
         .fallback(|| async { error::Failure::not_found("there is no such endpoint; see the HTTP API reference") })
         .layer(axum::middleware::from_fn_with_state(Arc::clone(&state), auth::verify));
     Router::new()
         .nest("/v1", api)
-        .route("/healthz", get(read::healthz))
-        .route("/readyz", get(read::readyz))
-        .route("/version", get(read::version))
+        .route("/healthz", get(health::healthz))
+        .route("/readyz", get(health::readyz))
+        .route("/version", get(health::version))
         .fallback(|| async { error::Failure::not_found("there is no such endpoint; see the HTTP API reference") })
         .layer(axum::middleware::from_fn(error::as_json))
         .layer(axum::middleware::from_fn(auth::version_header))
         .with_state(state)
+}
+
+/// The most items one page returns.
+const MAX_PAGE: i64 = 200;
+
+/// How many items a page holds: `limit`, or 50, and never more than [`MAX_PAGE`].
+fn page_size(limit: Option<i64>) -> i64 {
+    limit.unwrap_or(50).clamp(1, MAX_PAGE)
+}
+
+/// A page of `items`, which were fetched with one more than `size` so that the extra one says
+/// another page follows; the next page then starts after the cursor of this page's last item.
+fn page_of<T>(mut items: Vec<T>, size: i64, cursor: impl Fn(&T) -> String) -> Page<T> {
+    let size = usize::try_from(size).unwrap_or(0);
+    let more = items.len() > size;
+    items.truncate(size);
+    let next_cursor = if more { items.last().map(cursor) } else { None };
+    with_defaults!(Page { items, next_cursor })
+}
+
+/// The id a list's cursor holds, for a list ordered by its id.
+fn id_cursor(text: &str) -> Result<i64, Failure> {
+    text.parse().map_err(|_| Failure::bad_request("the cursor is not one this API returned"))
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PreviewQuery {
+    #[serde(default)]
+    preview: bool,
+}
+
+type Acted = Result<Response, Failure>;
+
+#[allow(clippy::unnecessary_wraps)] // Each handler ends with one of these; returning `Acted` keeps them uniform.
+fn preview(effects: Vec<String>, false_conditions: Vec<String>) -> Acted {
+    Ok(Json(with_defaults!(Preview { effects, false_conditions })).into_response())
+}
+
+#[allow(clippy::unnecessary_wraps)]
+fn done(message: impl Into<String>, run_id: Option<Uuid>, id: Option<i64>) -> Acted {
+    Ok(Json(with_defaults!(Done { message: message.into(), run_id, id })).into_response())
+}
+
+/// A service acting for itself is a program; anyone a caller vouches for is a person.
+fn started_by(caller: &Caller) -> StartedBy {
+    if caller.actor == caller.name { StartedBy::Program } else { StartedBy::Person }
+}
+
+fn job<'a>(state: &'a State, name: &str) -> Result<&'a RegisteredJob, Failure> {
+    state.registry.job(name).ok_or_else(|| Failure::not_found(format!("there is no job named {name}")))
+}
+
+fn known_schedule<'a>(state: &'a State, name: &str) -> Result<&'a CompiledSchedule, Failure> {
+    state.registry.schedules.get(name).ok_or_else(|| Failure::not_found(format!("there is no schedule named {name}")))
+}
+
+/// The run, unfinished or finished.
+enum Found {
+    Unfinished(RunRow),
+    Finished(HistoryRow),
+}
+
+async fn find_run(state: &State, id: Uuid) -> Result<Found, Failure> {
+    let mut connection = state.pool.acquire().await?;
+    if let Some(row) = crate::store::runs::get(&mut connection, id).await? {
+        return Ok(Found::Unfinished(row));
+    }
+    let row =
+        history::get(&mut *connection, id).await?.ok_or_else(|| Failure::not_found(format!("there is no run {id}")))?;
+    Ok(Found::Finished(row))
 }

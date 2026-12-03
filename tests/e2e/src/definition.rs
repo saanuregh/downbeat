@@ -64,7 +64,7 @@ pub fn definition_without_callbacks() -> Definition {
     let mut definition = Definition::new();
     // `tests/zones.rs` sets E2E_ZONE to run the product outside UTC.
     definition.zone(&std::env::var("E2E_ZONE").unwrap_or_else(|_| "UTC".into()));
-    definition.environments(["test", "schedules", "rules", "firing", "shifting", "measured", dated_rules::CHECK_ONLY]);
+    definition.environments(["test", "schedules", "rules", "firing", "shifting", "measured", dated_jobs::CHECK_ONLY]);
     // `tests/migrations.rs` sets E2E_MIGRATIONS to `manual` to start the product without migrating.
     if std::env::var("E2E_MIGRATIONS").as_deref() == Ok("manual") {
         definition.migrations(Migrations::Manual);
@@ -86,18 +86,18 @@ pub fn definition_without_callbacks() -> Definition {
     definition.pipeline("failures", failures);
     definition.pipeline("clock", clock);
     definition.pipeline("links", links);
-    definition.pipeline("scheduling_rules", scheduling_rules::scheduling_rules_jobs);
-    definition.pipeline("condition_rules", condition_rules::condition_rules_jobs);
-    definition.pipeline("runtime_rules", runtime_rules::runtime_rules_jobs);
-    definition.pipeline("chain_rules", chain_rules::chain_rules_jobs);
-    definition.pipeline("dated_rules", dated_rules::dated_rules_jobs);
-    definition.pipeline("process_rules", process_rules::process_rules_jobs);
+    definition.pipeline("scheduling_rules", scheduling_jobs::scheduling_rules_jobs);
+    definition.pipeline("condition_rules", condition_jobs::condition_rules_jobs);
+    definition.pipeline("runtime_rules", runtime_jobs::runtime_rules_jobs);
+    definition.pipeline("chain_rules", chain_jobs::chain_rules_jobs);
+    definition.pipeline("dated_rules", dated_jobs::dated_rules_jobs);
+    definition.pipeline("process_rules", process_jobs::process_rules_jobs);
     definition.pipeline("program_steps", program_steps::program_steps_jobs);
     definition.pipeline("measured", measured::measured_jobs);
     definition.provide(|| async { Err::<Warehouse, _>("the warehouse is closed") });
     // The values the scheduling rules' day rules read; the calendar never loads.
-    definition.provide(|| async { Ok::<_, std::convert::Infallible>(scheduling_rules::DayRules) });
-    definition.provide(|| async { Err::<scheduling_rules::BrokenCalendar, _>("the calendar did not load") });
+    definition.provide(|| async { Ok::<_, std::convert::Infallible>(scheduling_jobs::DayRules) });
+    definition.provide(|| async { Err::<scheduling_jobs::BrokenCalendar, _>("the calendar did not load") });
     // Standard error kept from a failed command passes through this first.
     // It panics on a marker, so a test can see that a broken hook costs nothing but the tail.
     definition.redact(|text| {

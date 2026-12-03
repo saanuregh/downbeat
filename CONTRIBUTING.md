@@ -77,8 +77,9 @@ mise run test-rust -p downbeat schedule            # unit tests whose name match
 Prefer an end-to-end test that drives the public API through a realistic scenario. Each test gets
 its own database (`Database::fresh()`), so tests run in parallel. Add a job to the test product
 when a scenario needs one: general jobs in `tests/e2e/src/lib.rs`, and jobs for one area's rules in
-its `*_rules.rs` module. A schedule that must not fire in other tests belongs in the `rules`
-environment (or one of its own), which only tests that ask for it start. To see the API's raw HTTP answers
+its `tests/e2e/src/*_jobs.rs` module (`misc_jobs.rs` for the rest). A schedule that must not fire
+in other tests belongs in the `rules` environment (or one of its own), which only tests that ask
+for it start. To see the API's raw HTTP answers
 (status codes, error bodies, a reused token), sign requests with `support::Signer` rather than
 `downbeat-client`, which retries.
 
@@ -99,7 +100,7 @@ The code follows these rules; review applies them.
 - **Every module starts with a `//!` doc** saying what it owns. Public items have `///` docs.
 - **Formatting and lints.** `rustfmt` with [`rustfmt.toml`](rustfmt.toml) (120 columns), and
   Clippy's pedantic set with warnings as errors. `unsafe` is denied except where a process is
-  spawned (`worker/process.rs`, `child.rs`), and each `unsafe` block has a `SAFETY` comment.
+  spawned (`process.rs`, `child.rs`), and each `unsafe` block has a `SAFETY` comment.
 - **One place for each rule.** Reason sentences live in `reasons.rs`; every way a run ends goes
   through `store::ending`; every cancel through `store::cancel`; starting through `starting.rs`.
 - **Errors keep their source.** Add context; never swallow or replace an error.

@@ -8,7 +8,9 @@ import {
   Section,
   Time,
 } from "../components/ui";
-import { formatDuration, hasWork, humanize, reasonsCoverage } from "../format";
+import { humanize, reasonsCoverage } from "../format";
+import { hasWork } from "../status";
+import { formatDuration } from "../time";
 import { reloadAll, useLoad } from "../load";
 import { Link } from "../router";
 import { useScheduler } from "../session";

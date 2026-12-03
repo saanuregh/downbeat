@@ -8,7 +8,6 @@ mod child;
 mod decide;
 mod lease;
 mod prepare;
-pub(crate) mod process;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -20,17 +19,18 @@ use tokio_util::sync::CancellationToken;
 
 use crate::events::Event;
 use crate::job::{Body, OutputFn, ProgramFn, Started};
+use crate::process::Spawner;
 use crate::protocol::ChildStart;
 use crate::reasons;
 use crate::registry::{RegisteredJob, Registry};
 use crate::starting::{self, StartJob, StartOptions};
-use crate::store::audit;
+use crate::store::claim::{self, Counts, FunctionStart, Held, Requeue};
 use crate::store::ending::{self, Ending, Status};
-use crate::store::runs::{self, Counts, FunctionStart, Held, Requeue, RunRow};
+use crate::store::runs::RunRow;
+use crate::store::{audit, workers};
 use child::{ChildHandle, Spare};
 use decide::{Verdict, decide, unreachable};
 use lease::Lease;
-use process::Spawner;
 
 /// The two phases of stopping: first no new claims, then stop what is running.
 #[derive(Debug, Clone, Default)]
@@ -66,7 +66,7 @@ impl Decision {
         Decision::Requeue(Requeue {
             delay: Duration::from_secs(10),
             because: "no_free_worker",
-            reason: format!("Re-queued: {reason}."),
+            reason: reasons::requeued(reason),
             counts: Counts::Neither,
             call: None,
         })
@@ -121,7 +121,7 @@ pub(crate) async fn serve(
         .await;
     }
     refresher.abort();
-    sqlx::query("DELETE FROM downbeat.worker WHERE worker_id = $1").bind(&context.id).execute(&pool).await?;
+    workers::remove(&pool, &context.id).await?;
     tracing::info!(worker = %context.id, "worker stopped");
     Ok(())
 }
@@ -129,25 +129,15 @@ pub(crate) async fn serve(
 async fn register(context: &WorkerContext, queues: &[(String, u32)]) -> sqlx::Result<()> {
     let queues: serde_json::Map<String, serde_json::Value> =
         queues.iter().map(|(name, slots)| (name.clone(), (*slots).into())).collect();
-    sqlx::query("INSERT INTO downbeat.worker (worker_id, queues, jobs, build) VALUES ($1, $2, $3, $4)")
-        .bind(&context.id)
-        .bind(serde_json::Value::Object(queues))
-        .bind(&context.jobs)
-        .bind(&context.build)
-        .execute(&context.pool)
-        .await?;
-    Ok(())
+    workers::register(&context.pool, &context.id, serde_json::Value::Object(queues), &context.jobs, &context.build)
+        .await
 }
 
 async fn refresh(context: Arc<WorkerContext>) {
     let mut tick = tokio::time::interval(context.registry.settings.heartbeat);
     loop {
         tick.tick().await;
-        if let Err(error) = sqlx::query("UPDATE downbeat.worker SET last_seen_at = now() WHERE worker_id = $1")
-            .bind(&context.id)
-            .execute(&context.pool)
-            .await
-        {
+        if let Err(error) = workers::refresh(&context.pool, &context.id).await {
             tracing::warn!(%error, "the worker's own heartbeat failed");
         }
     }
@@ -159,7 +149,7 @@ async fn serve_slot(context: Arc<WorkerContext>, queue: String) {
     let settings = &context.registry.settings;
     let mut spare = Spare::start(&context.spawner, context.registry.environment.as_deref());
     while !context.shutdown.stop_claiming.is_cancelled() {
-        match runs::claim(&context.pool, &queue, &context.id, settings.lease, &context.jobs).await {
+        match claim::claim(&context.pool, &queue, &context.id, settings.lease, &context.jobs).await {
             Ok(Some(run)) => execute(&context, &mut spare, run).await,
             Ok(None) => {
                 tokio::select! {
@@ -203,13 +193,7 @@ async fn date_a_dateless_run(context: &WorkerContext, run: &mut RunRow, job: &Re
         .default_date(job, Utc::now())
         .await
         .map_err(|error| Decision::End(Ending::failed("bad_input", reasons::bad_input(&error))))?;
-    sqlx::query("UPDATE downbeat.run SET for_date = $3 WHERE run_id = $1 AND fence = $2")
-        .bind(run.run_id)
-        .bind(run.fence)
-        .bind(date)
-        .execute(&context.pool)
-        .await
-        .map_err(Decision::database)?;
+    claim::set_date(&context.pool, run.run_id, run.fence, date).await.map_err(Decision::database)?;
     run.for_date = Some(date);
     Ok(())
 }
@@ -276,7 +260,7 @@ async fn drive(
 #[allow(clippy::result_large_err)] // As for `prepare`.
 async fn take_turn(context: &WorkerContext, run: &RunRow, job: &RegisteredJob) -> Result<(), Decision> {
     let held = Held { run_id: run.run_id, fence: run.fence, worker: &context.id };
-    match runs::function_started(&context.pool, held, context.registry.settings.lease).await {
+    match claim::function_started(&context.pool, held, context.registry.settings.lease).await {
         Ok(FunctionStart::Started) => Ok(()),
         Ok(FunctionStart::TurnTaken) => Err(waiting_turn(context, run, job).await),
         Ok(FunctionStart::Lost) => Err(Decision::Nothing),
@@ -292,12 +276,7 @@ enum CallIn {
 }
 
 async fn waiting_turn(context: &WorkerContext, run: &RunRow, job: &RegisteredJob) -> Decision {
-    let holder: Option<uuid::Uuid> = sqlx::query_scalar("SELECT run_id FROM downbeat.run WHERE turn_key = (SELECT turn_key FROM downbeat.run WHERE run_id = $1) AND starts > 0")
-        .bind(run.run_id)
-        .fetch_optional(&context.pool)
-        .await
-        .ok()
-        .flatten();
+    let holder = claim::turn_holder(&context.pool, run.run_id).await.ok().flatten();
     Decision::Requeue(Requeue {
         delay: Duration::ZERO,
         because: "waiting_turn",
@@ -324,16 +303,16 @@ async fn record(context: &WorkerContext, run: &RunRow, mut decision: Decision) {
                     .map(|_| None)
             }
             Decision::Requeue(requeue) => {
-                runs::requeue(&context.pool, held, requeue).await.map(|answer| match answer {
+                claim::requeue(&context.pool, held, requeue).await.map(|answer| match answer {
                     // Someone asked for a cancel while the function ran: the run ends instead.
-                    runs::Requeued::CancelRequested(by) => {
+                    claim::Requeued::CancelRequested(by) => {
                         Some(Ending::new(Status::Cancelled, reasons::cancelled(&by)).with_call(requeue.call.clone()))
                     }
-                    runs::Requeued::Queued => {
+                    claim::Requeued::Queued => {
                         requeued = true;
                         None
                     }
-                    runs::Requeued::Lost => None,
+                    claim::Requeued::Lost => None,
                 })
             }
         };
@@ -402,7 +381,7 @@ fn rand_suffix() -> u16 {
 }
 
 /// What build this process is: `DOWNBEAT_BUILD` when set, otherwise the binary's name and age.
-pub(crate) fn build_id() -> String {
+fn build_id() -> String {
     if let Ok(build) = std::env::var("DOWNBEAT_BUILD") {
         return build;
     }

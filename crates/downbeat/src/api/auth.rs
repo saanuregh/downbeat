@@ -17,7 +17,7 @@ use downbeat_api::{API_VERSION, RequestBinding, Scope, VERSION_HEADER, verify as
 use super::State;
 use super::error::Failure;
 use crate::events::Event;
-use crate::store::audit;
+use crate::store::{audit, tokens};
 
 /// The largest request body the API reads.
 const MAX_BODY: usize = 256 * 1024;
@@ -128,18 +128,10 @@ async fn check(state: &State, request: Request) -> Result<Request, (Failure, Opt
         ));
     }
     if parts.method != Method::GET {
-        let first_use: bool = sqlx::query_scalar(
-            "INSERT INTO downbeat.used_token (caller, jti, expires_at) VALUES ($1, $2, to_timestamp($3::bigint + $4::bigint + 1))
-             ON CONFLICT DO NOTHING RETURNING true",
-        )
-        .bind(&claims.iss)
-        .bind(&claims.jti)
-        .bind(claims.exp)
-        .bind(downbeat_api::LEEWAY_SECONDS)
-        .fetch_optional(&state.pool)
-        .await
-        .map_err(|error| (Failure::from(error), None))?
-        .unwrap_or(false);
+        let first_use =
+            tokens::first_use(&state.pool, &claims.iss, &claims.jti, claims.exp, downbeat_api::LEEWAY_SECONDS)
+                .await
+                .map_err(|error| (Failure::from(error), None))?;
         if !first_use {
             // The token verified, so its caller is known and is named in the report.
             let message = "this token has been used already; sign a new one for each request";

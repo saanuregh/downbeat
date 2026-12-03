@@ -3,7 +3,7 @@
 use crate::support;
 
 use downbeat::InAppClient;
-use downbeat_e2e::runtime_rules::naps_on_the_quick_queue;
+use downbeat_e2e::runtime_jobs::naps_on_the_quick_queue;
 use downbeat_e2e::{Number, definition};
 use support::{App, Database, SOON, finished};
 

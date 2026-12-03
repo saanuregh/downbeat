@@ -1,6 +1,7 @@
 // Small building blocks shared by every screen. Everything is rendered as text.
 import type { ReactNode } from "react";
-import { formatDateTime, formatUtc, statusTone } from "../format";
+import { statusTone } from "../status";
+import { formatDateTime, formatUtc } from "../time";
 import type { Loaded } from "../load";
 import { Link } from "../router";
 import { useZone } from "../session";

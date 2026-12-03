@@ -1,66 +1,36 @@
 //! Driving backfills: a dated job run for each of its dates in a range, one date at a time, in
 //! order, each date its own chain.
 
-use chrono::{NaiveDate, NaiveTime, TimeZone as _, Utc};
+use chrono::{NaiveDate, NaiveTime, TimeZone as _};
 use downbeat_api::types::StartedBy;
 use serde_json::Value;
 use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::job::KeyedInput;
+use crate::reasons;
 use crate::registry::Registry;
 use crate::schedule::{CompiledSchedule, DayPlan, Occurrence};
 use crate::starting::turn_key;
+use crate::store::backfills::{self, BackfillRow};
 use crate::store::runs::{self, Created, NewRun, Place};
-
-#[derive(Debug, Clone, sqlx::FromRow)]
-pub(crate) struct BackfillRow {
-    pub(crate) backfill_id: i64,
-    pub(crate) job_name: String,
-    /// The schedule each date's input comes from, unless `input` is given.
-    pub(crate) schedule: Option<String>,
-    /// The job's input for every date.
-    pub(crate) input: Option<Value>,
-    pub(crate) from_date: NaiveDate,
-    pub(crate) to_date: NaiveDate,
-    pub(crate) next_date: NaiveDate,
-    pub(crate) current_chain: Option<Uuid>,
-    pub(crate) continue_on_failure: bool,
-    pub(crate) state: String,
-    pub(crate) reason: Option<String>,
-    pub(crate) created_by: String,
-    pub(crate) created_at: chrono::DateTime<Utc>,
-}
 
 /// Moves every running backfill one step, when its current date has finished.
 pub(crate) async fn drive(pool: &PgPool, registry: &Registry) -> sqlx::Result<()> {
     let mut transaction = pool.begin().await?;
-    let backfills: Vec<BackfillRow> =
-        sqlx::query_as("SELECT * FROM downbeat.backfill WHERE state = 'running' FOR UPDATE SKIP LOCKED")
-            .fetch_all(&mut *transaction)
-            .await?;
+    let backfills = backfills::lock_running(&mut transaction).await?;
     for backfill in backfills {
         if let Some(chain) = backfill.current_chain {
-            let unfinished: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE chain_id = $1)")
-                .bind(chain)
-                .fetch_one(&mut *transaction)
-                .await?;
-            if unfinished {
+            if runs::chain_unfinished(&mut *transaction, chain).await? {
                 continue;
             }
-            let failed: Option<String> = sqlx::query_scalar(
-                "SELECT job_name || ' ' || status FROM downbeat.run_history
-                  WHERE chain_id = $1 AND status IN ('failed', 'expired', 'cancelled') LIMIT 1",
-            )
-            .bind(chain)
-            .fetch_optional(&mut *transaction)
-            .await?;
+            let failed = backfills::failure_in_chain(&mut transaction, chain).await?;
             if let Some(failed) = failed
                 && !backfill.continue_on_failure
             {
                 let reason =
-                    format!("Stopped at {}: {failed}.", backfill.next_date.pred_opt().unwrap_or(backfill.next_date));
-                finish(&mut transaction, backfill.backfill_id, "failed", &reason).await?;
+                    reasons::backfill_stopped_at(backfill.next_date.pred_opt().unwrap_or(backfill.next_date), &failed);
+                backfills::finish(&mut transaction, backfill.backfill_id, "failed", &reason).await?;
                 continue;
             }
         }
@@ -70,35 +40,22 @@ pub(crate) async fn drive(pool: &PgPool, registry: &Registry) -> sqlx::Result<()
         let next = start_next_date(&mut savepoint, registry, &backfill).await;
         match next {
             Ok(Some((chain, date))) => {
-                sqlx::query("UPDATE downbeat.backfill SET current_chain = $2, next_date = $3 WHERE backfill_id = $1")
-                    .bind(backfill.backfill_id)
-                    .bind(chain)
-                    .bind(date.succ_opt().unwrap_or(date))
-                    .execute(&mut *savepoint)
+                backfills::started_date(&mut savepoint, backfill.backfill_id, chain, date.succ_opt().unwrap_or(date))
                     .await?;
                 savepoint.commit().await?;
             }
             Ok(None) => {
                 savepoint.commit().await?;
-                finish(&mut transaction, backfill.backfill_id, "done", "Every date has run.").await?;
+                backfills::finish(&mut transaction, backfill.backfill_id, "done", &reasons::backfill_done()).await?;
             }
             Err(error) => {
                 savepoint.rollback().await?;
-                finish(&mut transaction, backfill.backfill_id, "failed", &format!("Stopped: {error}.")).await?;
+                backfills::finish(&mut transaction, backfill.backfill_id, "failed", &reasons::backfill_failed(&error))
+                    .await?;
             }
         }
     }
     transaction.commit().await
-}
-
-async fn finish(connection: &mut sqlx::PgConnection, backfill_id: i64, state: &str, reason: &str) -> sqlx::Result<()> {
-    sqlx::query("UPDATE downbeat.backfill SET state = $2, reason = $3, current_chain = NULL WHERE backfill_id = $1")
-        .bind(backfill_id)
-        .bind(state)
-        .bind(reason)
-        .execute(connection)
-        .await?;
-    Ok(())
 }
 
 /// Creates the run for the next of the job's dates. `None` once past the end.

@@ -55,7 +55,7 @@ async fn a_function_runs_on_a_multi_thread_runtime() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
     let _app = App::with(&database, &["worker", "--queues", "default=1"], "test");
-    let run = client.start(downbeat_e2e::process_rules::tells_its_runtime, ()).await.unwrap().run_id();
+    let run = client.start(downbeat_e2e::process_jobs::tells_its_runtime, ()).await.unwrap().run_id();
     let ended = finished(&database.pool, run, SOON).await;
     assert_eq!(ended.status, "succeeded", "{ended:?}");
     assert_eq!(ended.output, Some(serde_json::json!({ "text": "MultiThread" })));

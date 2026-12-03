@@ -8,7 +8,6 @@ use sqlx::{FromRow, PgConnection, PgPool};
 use uuid::Uuid;
 
 use super::runs::{Call, NewRun, Place, create};
-use crate::pipeline::LinkKind;
 use crate::registry::{RegisteredJob, Registry};
 
 /// How a run ended.
@@ -190,6 +189,31 @@ pub(crate) async fn end_locked(
     Ok(Some(row))
 }
 
+/// Records a failed run as succeeded, marked by a person after fixing its data by hand, with the
+/// output they gave; it is delivered to `on_event` again. `None` when the run is no longer failed.
+/// The caller holds the run's chain lock, and creates the children its new ending starts.
+pub(crate) async fn mark_succeeded(
+    connection: &mut PgConnection,
+    run_id: Uuid,
+    output: &Value,
+    reason: &str,
+    by: &str,
+    note: &str,
+) -> sqlx::Result<Option<HistoryRow>> {
+    sqlx::query_as(
+        "UPDATE downbeat.run_history SET status = 'succeeded', failed_because = NULL, output = $2, reason = $3, marked_by = $4,
+                note = $5, marked_at = now(), notify_after = now()
+          WHERE run_id = $1 AND status = 'failed' RETURNING *",
+    )
+    .bind(run_id)
+    .bind(output)
+    .bind(reason)
+    .bind(by)
+    .bind(note)
+    .fetch_optional(connection)
+    .await
+}
+
 /// Creates each child whose parents have now all ended the way its link asks, in this chain.
 pub(crate) async fn create_children(
     connection: &mut PgConnection,
@@ -215,7 +239,7 @@ pub(crate) async fn create_children(
         let mut parents = Vec::new();
         for parent in &link.parents {
             match latest_ending(connection, parent, ended.chain_id).await? {
-                Some((run_id, status)) if satisfies(link.kind, &status) => parents.push(run_id),
+                Some((run_id, status)) if link.kind.accepts(&status) => parents.push(run_id),
                 _ => break,
             }
         }
@@ -265,13 +289,6 @@ async fn child_date(
         tracing::warn!(job = child.spec.name, %error, "the default date could not be chosen; the run is for today");
         now.with_timezone(&registry.zone).date_naive()
     })))
-}
-
-fn satisfies(kind: LinkKind, status: &str) -> bool {
-    match kind {
-        LinkKind::After => status == "succeeded",
-        LinkKind::AfterAny => true,
-    }
 }
 
 async fn already_in_chain(connection: &mut PgConnection, job: &str, chain_id: Uuid) -> sqlx::Result<bool> {

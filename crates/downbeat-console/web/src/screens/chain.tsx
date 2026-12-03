@@ -10,7 +10,8 @@ import {
   StatusBadge,
   Time,
 } from "../components/ui";
-import { anyUnfinished, shortId } from "../format";
+import { shortId } from "../format";
+import { anyUnfinished } from "../status";
 import { layers } from "../graph";
 import { useLoad } from "../load";
 import { Link } from "../router";

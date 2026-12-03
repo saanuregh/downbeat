@@ -271,15 +271,9 @@ async fn health(common: &Common, definition: Definition) -> Result<ExitCode, Pro
     let registry = build_registry(definition, common.environment.as_deref())?;
     let options: sqlx::postgres::PgConnectOptions = common.database_url.parse()?;
     let pool = sqlx::postgres::PgPoolOptions::new().max_connections(1).connect_with(options).await?;
-    // The host is the worker id without its last two parts (see `worker_id`), compared whole.
-    let fresh: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM downbeat.worker
-                         WHERE regexp_replace(worker_id, '-[0-9]+-[0-9a-f]{4}$', '') = $1
-                           AND last_seen_at > now() - $2)",
-    )
-    .bind(crate::worker::host_name())
-    .bind(crate::store::interval(registry.settings.heartbeat * 2))
-    .fetch_one(&pool)
-    .await?;
+    // Seen within two heartbeats: one late heartbeat is not a failed check.
+    let fresh =
+        crate::store::workers::seen_on_host(&pool, &crate::worker::host_name(), registry.settings.heartbeat * 2)
+            .await?;
     Ok(if fresh { ExitCode::SUCCESS } else { ExitCode::FAILURE })
 }

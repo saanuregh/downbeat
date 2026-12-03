@@ -2,8 +2,7 @@
 //! once.
 
 use chrono::{DateTime, Utc};
-use sqlx::{PgConnection, PgPool};
-use uuid::Uuid;
+use sqlx::PgPool;
 
 use crate::events::Event;
 use crate::registry::Registry;
@@ -16,12 +15,7 @@ pub(crate) async fn check(pool: &PgPool, registry: &Registry) -> sqlx::Result<()
 
 async fn slow_runs(pool: &PgPool) -> sqlx::Result<()> {
     // How long each has run is measured by the database's clock, like every time rule.
-    let running: Vec<(Uuid, String, f64)> = sqlx::query_as(
-        "SELECT run_id, job_name, EXTRACT(EPOCH FROM now() - function_started_at)::float8 FROM downbeat.run
-          WHERE state = 'running' AND function_started_at IS NOT NULL AND NOT slow_reported",
-    )
-    .fetch_all(pool)
-    .await?;
+    let running = runs::running_unreported(pool).await?;
     if running.is_empty() {
         return Ok(());
     }
@@ -61,21 +55,8 @@ async fn overdue_jobs(pool: &PgPool, registry: &Registry) -> sqlx::Result<()> {
 /// job, so two schedulers watching at once raise it once between them.
 async fn report_overdue(pool: &PgPool, job: &str, queue: &str, wait: history::Wait) -> sqlx::Result<()> {
     let mut transaction = pool.begin().await?;
-    lock_lapses(&mut transaction, job).await?;
-    // Paused as a run would be (rule 2.5): by its job, its queue or everything.
-    let quiet: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM downbeat.pause
-                         WHERE ((kind = 'job' AND name = $1) OR (kind = 'queue' AND name = $2) OR kind = 'all')
-                           AND (until IS NULL OR until > now()))
-             OR EXISTS (SELECT 1 FROM downbeat.audit WHERE action = 'event' AND job_name = $1 AND schedule IS NULL
-                         AND detail->>'event' = 'job_overdue' AND at > $3)",
-    )
-    .bind(job)
-    .bind(queue)
-    .bind(wait.since)
-    .fetch_one(&mut *transaction)
-    .await?;
-    if !quiet {
+    audit::lock_lapses(&mut transaction, job).await?;
+    if !audit::overdue_quiet(&mut transaction, job, queue, wait.since).await? {
         let event = Event::JobOverdue { job: job.to_owned(), last_success: wait.last_success };
         audit::event(&mut transaction, &event, Some(job), None, None).await?;
     }
@@ -87,43 +68,15 @@ async fn report_overdue(pool: &PgPool, job: &str, queue: &str, wait: history::Wa
 /// indexed read, then again under the lock `report_overdue` takes.
 async fn report_recovered(pool: &PgPool, job: &str, last_success: DateTime<Utc>) -> sqlx::Result<()> {
     let mut connection = pool.acquire().await?;
-    if told_overdue_before(&mut connection, job, last_success).await?.is_none() {
+    if audit::told_overdue_before(&mut connection, job, last_success).await?.is_none() {
         return Ok(());
     }
     drop(connection);
     let mut transaction = pool.begin().await?;
-    lock_lapses(&mut transaction, job).await?;
-    if let Some(overdue_since) = told_overdue_before(&mut transaction, job, last_success).await? {
+    audit::lock_lapses(&mut transaction, job).await?;
+    if let Some(overdue_since) = audit::told_overdue_before(&mut transaction, job, last_success).await? {
         let event = Event::JobRecovered { job: job.to_owned(), overdue_since };
         audit::event(&mut transaction, &event, Some(job), None, None).await?;
     }
     transaction.commit().await
-}
-
-/// When the job was told overdue, if that is its latest lapse event and it came before `success`.
-async fn told_overdue_before(
-    connection: &mut PgConnection,
-    job: &str,
-    success: DateTime<Utc>,
-) -> sqlx::Result<Option<DateTime<Utc>>> {
-    sqlx::query_scalar(
-        "SELECT at FROM (SELECT at, detail->>'event' AS event FROM downbeat.audit
-                          WHERE action = 'event' AND job_name = $1 AND schedule IS NULL
-                            AND detail->>'event' IN ('job_overdue', 'job_recovered')
-                          ORDER BY at DESC LIMIT 1) AS latest
-          WHERE event = 'job_overdue' AND at < $2",
-    )
-    .bind(job)
-    .bind(success)
-    .fetch_optional(connection)
-    .await
-}
-
-/// Serializes the overdue and recovered checks of one job across schedulers.
-async fn lock_lapses(connection: &mut PgConnection, job: &str) -> sqlx::Result<()> {
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('job_overdue:' || $1, 0))")
-        .bind(job)
-        .execute(connection)
-        .await?;
-    Ok(())
 }

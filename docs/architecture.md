@@ -80,15 +80,18 @@ message broker; [Scale](scale.md) measures how far that goes.
 | `pipeline/need.rs` | `done_for`, `done_within`, `done_on_same_date`, `or_wait`, `or_fail`. |
 | `schedule/mod.rs` | `daily_at`, `every`, the schedule builder, `Occurrence`, `Day`. |
 | `schedule/times.rs` | Turning a schedule and a date into occurrences; zone resolution. Pure. |
+| `schedule/plan.rs` | A date's plan: override, day rule or normal times; occurrences between two instants; next occurrence; the times digest and an occurrence's expiry. No database: the caller reads the overrides. |
 | `dependencies.rs` | Lazily built, per-process values jobs take by reference. |
 | `units.rs` | `30.minutes()`, `8.gb()`, and compact duration text. |
 | `reasons.rs` | Every reason sentence, in one place. |
+| `views.rs` | Rows into API views, with reasons for unstored states; the API and callback delivery use it. |
 | `events.rs` | `Event`, `EventDelivery`. |
 | `starting.rs` | Starting a job on request (API, `run.start`, `InAppClient`): idempotency, rule 1, audit. |
 | `client.rs` | `InAppClient`. |
 | `error.rs` | `Error`, what `migrate` and `InAppClient` fail with. |
 | `process_error.rs` | `ProcessError` (crate-private), why a role, a command or a child stopped; printed before the process exits. |
 | `protocol.rs` | The messages between a worker and its child, and their framing. |
+| `process.rs` | Spawning processes from one thread: process groups (a program step joins its run's), parent-death signal, OOM score, a process group's memory from `/proc`. Used by the worker and by a child's program steps. Most of the `unsafe` code; the rest is `child.rs` taking its descriptor. |
 | `programs.rs` | Running a program: a command's in the worker, and a job's program step (`run.run_program`) in its run's child; its environment, output file, standard error tail and ending. |
 | `child.rs` | The child process: calling one run's job function. |
 | `worker/mod.rs` | The worker role: slots, claiming, driving a run, recording how a call ended, shutdown. |
@@ -97,28 +100,38 @@ message broker; [Scale](scale.md) measures how far that goes.
 | `worker/call.rs` | Calling a function in its child, or a command in the worker, under its timeout, memory limit, lease and shutdown; product code on blocking threads (`in_worker`). |
 | `worker/lease.rs` | Heartbeats, and noticing when a run must stop. |
 | `worker/child.rs` | The worker's handle on a child process, and each slot's spare. |
-| `worker/process.rs` | Spawning processes from one thread: process groups (a program step joins its run's), parent-death signal, OOM score, a process group's memory from `/proc`. Most of the `unsafe` code; the rest is `child.rs` taking its descriptor. |
 | `periodic.rs` | Running a task on an interval, with a failure or panic logged and the task run again: the scheduler's tasks and the reaper's two clocks. |
 | `scheduler/mod.rs` | The scheduler role's periodic tasks. |
 | `scheduler/fire.rs` | Registering and firing schedules; creating scheduled runs. |
-| `scheduler/plan.rs` | A date's plan: override, day rule or normal times; next occurrence. |
 | `scheduler/backfill.rs` | Driving backfills. |
 | `scheduler/callbacks.rs` | Delivering finished runs and events to `on_event`. |
 | `scheduler/watch.rs` | Slow runs and overdue jobs. |
 | `reaper.rs` | Taking back lost runs; ending expired, cancelled, given-up and unregistered runs. |
-| `pruning.rs` | Removing old history by chain, and other expired rows. |
-| `store/mod.rs` | The connection pool; intervals. |
+| `store/mod.rs` | The connection pool; intervals; the database clock. `store/` holds every statement the engine runs, filed by table or concern; the rest of the engine decides what should happen and calls it. |
 | `store/migrate.rs` | The engine's migrations, and the check a process set to manual makes instead. |
-| `store/runs.rs` | Creating, claiming and holding runs: every fenced write. |
-| `store/ending.rs` | The one ending routine, and creating children. |
+| `store/runs.rs` | Creating runs; reading and changing unfinished runs; the reaper's fenced take-back. |
+| `store/claim.rs` | Claiming a run, and every write its worker makes while it holds it, fenced (`Held`). |
+| `store/ending.rs` | The one ending routine, creating children, and marking a failed run as succeeded. |
 | `store/cancel.rs` | Cancelling a run or a chain. |
-| `store/history.rs` | Questions about finished runs: last success, needs, expected duration. |
-| `store/audit.rs` | Audit rows and engine events. |
-| `api/mod.rs` | The control API's configuration (callers file, `--local`) and router. |
+| `store/history.rs` | Questions about finished runs: last success, needs, expected duration, and the history the views read. |
+| `store/chains.rs` | Reading chains and the runs in them, for the views. |
+| `store/run_lists.rs` | The one list of runs, filtered and paged. |
+| `store/queues.rs` | Each queue's longest-waiting runs and running counts. |
+| `store/pauses.rs` | Pauses, and the one rule for when a pause is in force (`pause_active!`), which every statement that reads pauses uses. |
+| `store/overrides.rs` | Dated overrides of schedules. |
+| `store/schedules.rs` | Schedules' state (watermark, next due time, times digest) and the requests that joined a run. |
+| `store/backfills.rs` | Backfills, for the driver and the API. |
+| `store/workers.rs` | Workers' rows, and the windows in which a worker counts as seen: running (a minute), serving its jobs (an hour), gone (a day). |
+| `store/sweeps.rs` | What the reaper's sweeps read: lost, expired, given-up and unserved runs. |
+| `store/pruning.rs` | Removing old history by chain, and other expired rows. |
+| `store/deliveries.rs` | Claiming and clearing the finished runs and events waiting for `on_event`. |
+| `store/audit.rs` | Audit rows and engine events; the audit list; the watch's lapse checks. |
+| `store/report.rs` | What the daily report reads. |
+| `store/idempotency.rs` | Idempotency keys. |
+| `store/tokens.rs` | Used tokens. |
+| `api/mod.rs` | The control API's configuration (callers file, `--local`), router, and what the handlers share: paging, previews, finding a run. |
 | `api/auth.rs` | Verifying every request; scopes; rate limits. |
-| `api/read/` | The GET endpoints, one file per concern: jobs and pipelines, runs, calendar, operations, the report. |
-| `api/act/` | The changing endpoints and their previews: starting, runs and chains, pauses, overrides and backfills. |
-| `api/views.rs` | Rows into API views, with reasons for unstored states. |
+| `api/<resource>.rs` | One file per resource the router serves, with its reads and its changes and their previews: `jobs`, `pipelines`, `chains`, `runs`, `start` (starting a job or a schedule's job), `schedules`, `calendar`, `overrides`, `pauses`, `backfills`, `queues`, `audit`, `report`, `health`. |
 | `api/error.rs` | The API's error shape. |
 
 ### Other crates
@@ -126,9 +139,9 @@ message broker; [Scale](scale.md) measures how far that goes.
 | Crate | Owns |
 | --- | --- |
 | `downbeat-macros` | `job.rs` (`#[job]`, `#[command]`: signature checks, the handle, `.test`), `policy.rs` (attribute parsing), `data.rs` (`#[derive(JobData)]`). |
-| `downbeat-api` | `token.rs` (claims, signing, verifying, scopes), `keys.rs` (Ed25519 keys, the development key), `types.rs` (every request and response type, with `requests.rs`, `queries.rs` and `codes.rs` beside it), `lib.rs` (API version and header names). |
+| `downbeat-api` | `token.rs` (claims, signing, verifying, scopes), `keys.rs` (Ed25519 keys, the development key), `types.rs` (every request and response type, re-exported from `types/`: `runs.rs`, `jobs.rs`, `schedules.rs`, `operations.rs`, `report.rs`, `requests.rs`, `queries.rs` and `codes.rs`), `lib.rs` (API version and header names). |
 | `downbeat-client` | `client.rs` (builder, signed requests), `endpoints.rs` (one method per endpoint), `start.rs` (a start's options and its retries), `action.rs` (a change that is sent or previewed), `pause.rs` (what a pause holds), `paths_and_answers.rs` (encoded paths, reading answers), `error.rs`, and behind the `cli` feature `cli.rs` and `bin/downbeat.rs` (`downbeat call`). |
-| `downbeat-console` | `main.rs` (CLI, router, `keygen`), `config.rs`, `session.rs` (OpenID Connect, cookie sessions, CSRF), `access.rs` (the configuration's grants to scopes), `proxy.rs` (forwarding signed requests), `api.rs` (`/api/me`), `assets.rs` (embedded screens), `typescript.rs` (writes `web/src/types.ts` from the API types), `error.rs`, and `web/` (the screens). |
+| `downbeat-console` | `main.rs` (CLI, router, the `--local` host guard, `keygen`), `config.rs`, `sign_in.rs` (OpenID Connect sign-in), `session.rs` (cookie sessions, CSRF), `access.rs` (the configuration's grants to scopes), `proxy.rs` (forwarding signed requests), `me.rs` (`/api/me`), `assets.rs` (embedded screens), `typescript.rs` (writes `web/src/types.ts` from the API types), `error.rs`, and `web/` (the screens). |
 
 ## Data model
 
@@ -217,17 +230,17 @@ sequenceDiagram
    `schedule_state` row.
 2. **Fire.** Every `poll`, `fire_due` locks the due rows (`FOR UPDATE SKIP LOCKED`), reads
    `now()`, and for each schedule in a savepoint: reads its overrides and pause, computes the
-   occurrences since the watermark (`scheduler::plan`, `schedule::times`), and calls `create_run`
+   occurrences since the watermark (`schedule::plan`, `schedule::times`), and calls `create_run`
    for the latest. `create_run` computes the input in the scheduler process, normalises and
    hashes it, and calls `store::runs::create`, whose `INSERT … ON CONFLICT (same_work_key)`
    either creates the run (and its chain) or joins a queued one. The watermark and next due time
    are updated in the same transaction.
-3. **Claim.** A worker slot's `store::runs::claim` takes the most urgent claimable run, raising
+3. **Claim.** A worker slot's `store::claim::claim` takes the most urgent claimable run, raising
    its fence.
 4. **Prepare.** `worker::prepare` runs `preparing::prepare` on a blocking thread, which builds the
    input, hash, turn value, condition result and need hashes. The worker stores them
-   (`runs::prepared`) and checks needs and `if_changed` against `run_history`.
-5. **Start.** `runs::function_started` raises `starts`, which takes the turn (or fails on
+   (`claim::prepared`) and checks needs and `if_changed` against `run_history`.
+5. **Start.** `claim::function_started` raises `starts`, which takes the turn (or fails on
    `run_turn`, and the run is requeued as `waiting_turn`).
 6. **Call.** The slot takes its spare child (`worker::child::Spare`), and
    `worker::call::function` sends `Go` to the child, which sent `Ready` when it started; the child spawns the
@@ -238,7 +251,7 @@ sequenceDiagram
    the program and checks its output file, with no child.
 7. **Decide and record.** `worker::decide` maps the ending to a `Decision`: `End`, `Requeue`, or
    `Nothing` when the worker no longer holds the run.
-   `worker::record` writes it: `store::ending::end` for an ending, `runs::requeue` otherwise.
+   `worker::record` writes it: `store::ending::end` for an ending, `claim::requeue` otherwise.
 8. **Deliver.** The scheduler's `callbacks::deliver` picks up the new history row and calls
    `on_event` with `Event::Finished`.
 
@@ -266,7 +279,7 @@ sequenceDiagram
    name, `sub` = the person's email, the scope, and the method, path and body hash. It
    sends the request, with any `Idempotency-Key`, and relays the answer.
 5. The scheduler's `api::auth::verify` checks the token, the caller's limits (actor and scope),
-   the rate limit and the `jti`, then `api::act::run::retry` checks `operate`, takes the chain lock,
+   the rate limit and the `jti`, then `api::runs::retry` checks `operate`, takes the chain lock,
    creates the run, and writes an audit row naming `<email> (via console)`.
 
 ### Shutdown
@@ -319,9 +332,9 @@ sequenceDiagram
 2. [`crates/downbeat/src/lib.rs`](../crates/downbeat/src/lib.rs) and `cli.rs`: how it starts.
 3. `registry.rs`: what a definition becomes.
 4. `worker/mod.rs` (`drive`) and `worker/decide.rs` (`decide`): the life of a run.
-5. `store/runs.rs` and `store/ending.rs`: every statement that moves a run.
+5. `store/runs.rs`, `store/claim.rs` and `store/ending.rs`: every statement that moves a run.
 6. `scheduler/fire.rs`: how schedules become runs.
-7. `api/auth.rs`, then `api/act/`: the control API.
+7. `api/auth.rs`, then `api/mod.rs`'s router: the control API.
 
 ## Tests
 

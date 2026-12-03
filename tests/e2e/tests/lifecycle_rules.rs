@@ -12,7 +12,7 @@ use chrono::{DateTime, NaiveDate, Utc};
 use downbeat::InAppClient;
 use downbeat_client::PauseTarget;
 use downbeat_client::types::{BackfillRequest, PauseRequest};
-use downbeat_e2e::runtime_rules::*;
+use downbeat_e2e::runtime_jobs::*;
 use downbeat_e2e::*;
 use support::{App, Database, SOON, eventually, finished, free_port, with_api};
 use uuid::Uuid;

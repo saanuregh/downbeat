@@ -4,16 +4,16 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use axum::Json;
 use axum::extract::{Extension, Query, State as Extract};
-use chrono::{DateTime, Days, NaiveDate, Utc};
+use chrono::{Days, NaiveDate};
 use downbeat_api::Scope;
 use downbeat_api::types::{DayReport, FailedBecause, FailedRun, JobReport, Report};
 use downbeat_api::with_defaults;
 use serde::Deserialize;
-use uuid::Uuid;
 
 use crate::api::State;
 use crate::api::auth::Caller;
 use crate::api::error::{Answer, Failure};
+use crate::store::report::{self, DayRow};
 
 /// The most days one report covers: the default history kept.
 const MAX_DAYS: u32 = 30;
@@ -24,30 +24,6 @@ const MAX_FAILURES: i64 = 50;
 #[serde(deny_unknown_fields)]
 pub(crate) struct ReportQuery {
     days: Option<u32>,
-}
-
-/// One job's runs on one day, as the query returns them.
-#[derive(sqlx::FromRow)]
-struct DayRow {
-    job_name: String,
-    day: NaiveDate,
-    succeeded: i64,
-    failed: i64,
-    skipped: i64,
-    cancelled: i64,
-    expired: i64,
-    median_seconds: Option<f64>,
-    p90_seconds: Option<f64>,
-    longest_seconds: Option<f64>,
-}
-
-#[derive(sqlx::FromRow)]
-struct FailedRow {
-    run_id: Uuid,
-    job_name: String,
-    failed_because: Option<String>,
-    reason: String,
-    finished_at: DateTime<Utc>,
 }
 
 pub(crate) async fn report(
@@ -62,42 +38,12 @@ pub(crate) async fn report(
     }
     let zone = state.registry.zone.name();
     // Today by the database's clock, like every other time rule.
-    let today: NaiveDate =
-        sqlx::query_scalar("SELECT (now() AT TIME ZONE $1)::date").bind(zone).fetch_one(&state.pool).await?;
+    let today = report::today(&state.pool, zone).await?;
     let yesterday = today - Days::new(1);
     // Yesterday is always read, so jobs that failed then come first even in a one-day report.
     let first = today - Days::new(u64::from(days.max(2) - 1));
-    let rows: Vec<DayRow> = sqlx::query_as(
-        "SELECT job_name, (finished_at AT TIME ZONE $1)::date AS day,
-                count(*) FILTER (WHERE status = 'succeeded') AS succeeded,
-                count(*) FILTER (WHERE status = 'failed') AS failed,
-                count(*) FILTER (WHERE status = 'skipped') AS skipped,
-                count(*) FILTER (WHERE status = 'cancelled') AS cancelled,
-                count(*) FILTER (WHERE status = 'expired') AS expired,
-                percentile_cont(0.5) WITHIN GROUP (ORDER BY seconds) FILTER (WHERE status = 'succeeded') AS median_seconds,
-                percentile_cont(0.9) WITHIN GROUP (ORDER BY seconds) FILTER (WHERE status = 'succeeded') AS p90_seconds,
-                max(seconds) FILTER (WHERE status = 'succeeded') AS longest_seconds
-           FROM (SELECT *, EXTRACT(EPOCH FROM finished_at - started_at)::float8 AS seconds FROM downbeat.run_history
-                  WHERE finished_at >= $2::date::timestamp AT TIME ZONE $1
-                    AND NOT dry_run) history
-          GROUP BY 1, 2",
-    )
-    .bind(zone)
-    .bind(first)
-    .fetch_all(&state.pool)
-    .await?;
-    let failed: Vec<FailedRow> = sqlx::query_as(
-        "SELECT run_id, job_name, failed_because, reason, finished_at FROM downbeat.run_history
-          WHERE status = 'failed' AND NOT dry_run
-            AND finished_at >= $2::date::timestamp AT TIME ZONE $1 AND finished_at < $3::date::timestamp AT TIME ZONE $1
-          ORDER BY finished_at DESC LIMIT $4",
-    )
-    .bind(zone)
-    .bind(yesterday)
-    .bind(today)
-    .bind(MAX_FAILURES)
-    .fetch_all(&state.pool)
-    .await?;
+    let rows = report::days(&state.pool, zone, first).await?;
+    let failed = report::failed_between(&state.pool, zone, (yesterday, today), MAX_FAILURES).await?;
 
     let dates: Vec<NaiveDate> = (0..days).rev().map(|back| today - Days::new(u64::from(back))).collect();
     // Every registered job, and any other job that ran: a removed job's failures still show.

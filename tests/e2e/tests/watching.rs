@@ -383,7 +383,7 @@ async fn schedulers_watching_at_once_tell_a_lapse_once() {
 /// A run of `expected_often`, queued and never claimed.
 async fn queued_run(database: &Database) -> Uuid {
     let client = downbeat::InAppClient::connect(downbeat_e2e::definition, &database.url).await.unwrap();
-    client.start(downbeat_e2e::runtime_rules::expected_often, ()).await.unwrap().run_id()
+    client.start(downbeat_e2e::runtime_jobs::expected_often, ()).await.unwrap().run_id()
 }
 
 /// 16.8: a job told overdue that succeeds again is told recovered once, with when it was told
