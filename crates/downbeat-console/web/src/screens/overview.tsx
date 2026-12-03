@@ -10,14 +10,20 @@ import {
   StatusBadge,
   Time,
 } from "../components/ui";
-import { hasWork, humanize, reasonsCoverage } from "../format";
+import {
+  hasWork,
+  humanize,
+  type PauseLink,
+  pauseRows,
+  reasonsCoverage,
+} from "../format";
 import { reloadAll, useLoad } from "../load";
 import { Link } from "../router";
 import { useScheduler } from "../session";
 import type {
   JobView,
   Page,
-  PauseView,
+  ActivePause,
   QueueView,
   RunView,
   ScheduleView,
@@ -38,6 +44,9 @@ export function OverviewScreen() {
     refreshWhile: () => working,
   });
   const schedules = useLoad<ScheduleView[]>(api("/schedules"));
+  const activePauses = useLoad<Page<ActivePause>>(
+    api("/pauses", { limit: 200 }),
+  );
 
   const failing = (jobs.data ?? []).filter(
     (job) => job.last_run?.status === "failed",
@@ -53,53 +62,29 @@ export function OverviewScreen() {
       queuedBecause.set(code, (queuedBecause.get(code) ?? 0) + count);
     }
   }
-  const pauses: {
-    kind: string;
-    name: string;
-    to: string | null;
-    pause: PauseView;
-  }[] = [
-    ...(jobs.data ?? []).flatMap((job) =>
-      job.paused
-        ? [
-            {
-              kind: "Job",
-              name: job.name,
-              to: jobHref(job.name),
-              pause: job.paused,
-            },
-          ]
-        : [],
-    ),
-    ...(queues.data ?? []).flatMap((queue) =>
-      queue.paused
-        ? [
-            {
-              kind: "Queue",
-              name: queue.name,
-              to: href("/queues"),
-              pause: queue.paused,
-            },
-          ]
-        : [],
-    ),
-    ...(schedules.data ?? []).flatMap((schedule) =>
-      schedule.paused
-        ? [
-            {
-              kind: "Schedule",
-              name: schedule.name,
-              to: jobHref(schedule.job),
-              pause: schedule.paused,
-            },
-          ]
-        : [],
-    ),
-  ];
+  const scheduleJobs = new Map(
+    (schedules.data ?? []).map((schedule) => [schedule.name, schedule.job]),
+  );
+  const pauses = pauseRows(activePauses.data?.items ?? [], scheduleJobs);
+  const pauseHref = (link: PauseLink) =>
+    link === null
+      ? null
+      : link === "queues"
+        ? href("/queues")
+        : jobHref(link.job);
 
-  const error = jobs.error ?? queues.error ?? schedules.error ?? running.error;
+  const error =
+    jobs.error ??
+    queues.error ??
+    schedules.error ??
+    running.error ??
+    activePauses.error;
   const loading =
-    !jobs.data || !queues.data || !schedules.data || !running.data;
+    !jobs.data ||
+    !queues.data ||
+    !schedules.data ||
+    !running.data ||
+    !activePauses.data;
 
   return (
     <>
@@ -234,27 +219,32 @@ export function OverviewScreen() {
                     </tr>
                   </thead>
                   <tbody>
-                    {pauses.map((item) => (
-                      <tr key={`${item.kind}:${item.name}`}>
-                        <td>
-                          {item.kind}{" "}
-                          {item.to ? (
-                            <Link to={item.to}>{item.name}</Link>
-                          ) : (
-                            item.name
-                          )}
-                        </td>
-                        <td>{item.pause.note}</td>
-                        <td>{item.pause.by}</td>
-                        <td className="nowrap">
-                          {item.pause.until ? (
-                            <Time at={item.pause.until} />
-                          ) : (
-                            "When resumed"
-                          )}
-                        </td>
-                      </tr>
-                    ))}
+                    {pauses.map((item) => {
+                      const to = pauseHref(item.link);
+                      return (
+                        <tr key={`${item.label}:${item.name ?? ""}`}>
+                          <td>
+                            {item.label}
+                            {item.name !== null && " "}
+                            {item.name !== null &&
+                              (to ? (
+                                <Link to={to}>{item.name}</Link>
+                              ) : (
+                                item.name
+                              ))}
+                          </td>
+                          <td>{item.pause.note}</td>
+                          <td>{item.pause.by}</td>
+                          <td className="nowrap">
+                            {item.pause.until ? (
+                              <Time at={item.pause.until} />
+                            ) : (
+                              "When resumed"
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>

@@ -17,6 +17,8 @@ import {
   timingAgainstExpected,
   utcToWallTime,
   wallTimeToUtc,
+  pauseRows,
+  waitsOnCheck,
 } from "./format";
 
 describe("formatDuration", () => {
@@ -204,5 +206,56 @@ describe("reasonsCoverage", () => {
     expect(reasonsCoverage(610, [510], "several")).toBe(
       "Reasons for 510 of 610 queued runs: those that have waited longest in each queue.",
     );
+  });
+});
+
+describe("waitsOnCheck", () => {
+  test("a queued run waiting on a check, readiness, a need or a backoff can be checked now", () => {
+    for (const because of ["not_ready", "need_not_met", "backing_off"]) {
+      expect(waitsOnCheck({ status: "queued", queued_because: because })).toBe(
+        true,
+      );
+    }
+  });
+  test("other waits and finished runs cannot", () => {
+    expect(
+      waitsOnCheck({ status: "queued", queued_because: "no_free_worker" }),
+    ).toBe(false);
+    expect(waitsOnCheck({ status: "running", queued_because: null })).toBe(
+      false,
+    );
+  });
+});
+
+describe("pauseRows", () => {
+  const pause = {
+    by: "ops",
+    note: "n",
+    until: null,
+    since: "2026-12-03T00:00:00Z",
+  };
+  test("the pause of everything is first and labelled Everything", () => {
+    const rows = pauseRows(
+      [
+        { kind: "job", name: "report", pause },
+        { kind: "all", name: "all", pause },
+        { kind: "queue", name: "default", pause },
+        { kind: "schedule", name: "nightly", pause },
+      ],
+      new Map([["nightly", "report"]]),
+    );
+    expect(rows.map((row) => [row.label, row.name, row.link])).toEqual([
+      ["Everything", null, null],
+      ["Job", "report", { job: "report" }],
+      ["Queue", "default", "queues"],
+      ["Schedule", "nightly", { job: "report" }],
+    ]);
+  });
+  test("a schedule whose job is unknown has no link", () => {
+    const rows = pauseRows(
+      [{ kind: "schedule", name: "gone", pause }],
+      new Map(),
+    );
+    expect(rows[0]?.link).toBeNull();
   });
 });

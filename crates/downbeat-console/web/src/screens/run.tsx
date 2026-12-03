@@ -20,6 +20,7 @@ import {
   formatDuration,
   humanize,
   isUnfinished,
+  waitsOnCheck,
   secondsBetween,
   shortId,
   timingAgainstExpected,
@@ -60,10 +61,7 @@ export function RunScreen({ params }: { params: Record<string, string> }) {
   const view = run.data;
   const detail = view.detail;
   const unfinished = isUnfinished(view.status);
-  const waitingOnCheck =
-    view.status === "queued" &&
-    (view.queued_because === "not_ready" ||
-      view.queued_because === "need_not_met");
+  const waitingOnCheck = waitsOnCheck(view);
   // A linked run that ended before it was prepared has no input to start again with.
   const unprepared = view.input === null && view.started_by === "link";
   const runPath = (action: string) =>

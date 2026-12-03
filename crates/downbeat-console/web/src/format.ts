@@ -1,6 +1,6 @@
 // Pure formatting helpers: durations, times in a zone, status tones. No React here, so they can be
 // tested on their own.
-import type { QueueView } from "./types";
+import type { ActivePause, PauseView, QueueView } from "./types";
 
 /** "45 s", "12 min", "1 h 5 min", "2 d 3 h". Negative or unknown durations are shown as "–". */
 export function formatDuration(seconds: number | null | undefined): string {
@@ -304,4 +304,74 @@ export function reasonsCoverage(
   return queues === "one"
     ? `Reasons for the ${shown} that have waited longest, of ${queued} queued.`
     : `Reasons for ${shown} of ${queued} queued runs: those that have waited longest in each queue.`;
+}
+
+// Mirrors CHECKABLE in crates/downbeat/src/store/runs.rs (`waits_on_a_check`).
+const CHECKABLE = new Set(["not_ready", "need_not_met", "backing_off"]);
+
+/** Whether "check now" applies to a run: it is queued, waiting on a check. */
+export function waitsOnCheck(run: {
+  status: string;
+  queued_because: string | null;
+}): boolean {
+  return (
+    run.status === "queued" &&
+    run.queued_because !== null &&
+    CHECKABLE.has(run.queued_because)
+  );
+}
+
+/** Where a paused thing's row links: its job's page, the queues page, or nowhere. */
+export type PauseLink = { job: string } | "queues" | null;
+
+export type PauseRow = {
+  label: string;
+  name: string | null;
+  link: PauseLink;
+  pause: PauseView;
+};
+
+const PAUSE_LABEL: Record<ActivePause["kind"], string> = {
+  all: "Everything",
+  job: "Job",
+  queue: "Queue",
+  schedule: "Schedule",
+};
+
+/**
+ * The active pauses as Overview lists them, the pause of everything first. `scheduleJobs` maps a
+ * schedule's name to its job's, for the link.
+ */
+export function pauseRows(
+  pauses: ActivePause[],
+  scheduleJobs: Map<string, string>,
+): PauseRow[] {
+  const everythingFirst = pauses.toSorted(
+    (a, b) => Number(b.kind === "all") - Number(a.kind === "all"),
+  );
+  return everythingFirst.map((item): PauseRow => {
+    const label = PAUSE_LABEL[item.kind];
+    switch (item.kind) {
+      case "all":
+        return { label, name: null, link: null, pause: item.pause };
+      case "job":
+        return {
+          label,
+          name: item.name,
+          link: { job: item.name },
+          pause: item.pause,
+        };
+      case "queue":
+        return { label, name: item.name, link: "queues", pause: item.pause };
+      case "schedule": {
+        const job = scheduleJobs.get(item.name);
+        return {
+          label,
+          name: item.name,
+          link: job ? { job } : null,
+          pause: item.pause,
+        };
+      }
+    }
+  });
 }
