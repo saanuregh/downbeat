@@ -12,6 +12,8 @@ target=$(cargo metadata --format-version 1 --no-deps | grep -o '"target_director
 
 export DOWNBEAT_DATABASE_URL="$DOWNBEAT_PG_URL"
 export DOWNBEAT_ENVIRONMENT=dev
+# A made-up value for the job that shows how secrets are hidden.
+export DEMO_UPLOAD_TOKEN=demo-upload-token-not-a-secret
 
 "$target/debug/examples/market" scheduler worker --queues default=4,heavy=1 --local &
 product=$!

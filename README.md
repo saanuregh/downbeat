@@ -33,11 +33,11 @@ market hours the product fetches prices. Whenever they changed, it builds candle
 #[job(attempts = 3, backoff = 10.seconds()..=2.minutes(), keep_runs_at_most = 50)]
 async fn fetch_prices(run: Run, date: ForDate, exchange: &Exchange) -> JobResult<Prices> {
     run.progress("asking the exchange");
-    let count = exchange.prices_for(*date);
+    let count = exchange.prices_for(*date, run.now());
     if count == 0 {
         return skip("the exchange has published nothing yet");
     }
-    Ok(Prices { date: *date, count, digest: format!("{:x}", u64::from(count) * 2_654_435_761), fetched_at: chrono_now() })
+    Ok(Prices { date: *date, count, digest: format!("{:x}", u64::from(count) * 2_654_435_761), fetched_at: run.now().to_rfc3339() })
 }
 
 #[job(queue = "heavy", timeout = 30.minutes(), max_memory = 512.mib())]
@@ -56,7 +56,11 @@ async fn build_candles(run: Run, prices: Prices) -> JobResult<Candles> {
 }
 
 fn market_hours(pipeline: &mut Pipeline) {
-    pipeline.job(fetch_prices).dates(trading_days).schedule(every(30.minutes()).between("09:15", "15:30"));
+    // In the demo's `dev` environment it fetches every five minutes, all day.
+    pipeline
+        .job(fetch_prices)
+        .dates(trading_days)
+        .schedule(every(30.minutes()).between("09:15", "15:30").varies_in(["dev"], |_| every(5.minutes())));
     pipeline.job(build_candles).after(fetch_prices).if_changed();
     pipeline.job(export_csv).after(build_candles);
 }

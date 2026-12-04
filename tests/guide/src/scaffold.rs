@@ -3,8 +3,6 @@
 
 #![allow(dead_code, unused_imports, clippy::all, clippy::pedantic)]
 
-pub use std::sync::atomic::AtomicU32;
-
 pub use downbeat::prelude::*;
 pub use downbeat::{Event, EventDelivery, RunView, Started};
 pub use serde::{Deserialize, Serialize};
@@ -52,26 +50,16 @@ pub struct ReportRequest {
 }
 
 #[derive(Debug)]
-pub struct Exchange {
-    pub asked: AtomicU32,
-}
+pub struct Exchange;
 
 impl Exchange {
-    pub fn new() -> Exchange {
-        Exchange { asked: AtomicU32::new(0) }
-    }
-
-    pub fn prices_for(&self, _date: NaiveDate) -> u32 {
+    pub fn prices_for(&self, _date: NaiveDate, _now: chrono::DateTime<chrono::Utc>) -> u32 {
         0
     }
 }
 
 #[derive(Debug)]
 pub struct Holidays(pub Vec<NaiveDate>);
-
-pub fn chrono_now() -> String {
-    String::new()
-}
 
 pub fn load_holidays() -> Vec<NaiveDate> {
     Vec::new()
@@ -105,7 +93,7 @@ pub mod metrics {
 #[job]
 pub async fn fetch_prices(run: Run, date: ForDate, exchange: &Exchange) -> JobResult<Prices> {
     run.progress("asking the exchange");
-    let count = exchange.prices_for(*date);
+    let count = exchange.prices_for(*date, run.now());
     if count == 0 {
         return skip("the exchange has published nothing yet");
     }

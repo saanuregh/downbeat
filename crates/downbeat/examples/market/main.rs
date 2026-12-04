@@ -3,22 +3,27 @@
 //! Every half hour during market hours it fetches the day's prices; whenever they changed it builds
 //! candles; after the close it writes a report, once that day's prices are in. A command job stands
 //! in for code not yet ported to Rust. Run it with `mise run demo` and open the console.
-//! `tests.rs` shows how a product tests its jobs and schedules. This file holds everything that
-//! uses downbeat; `exchange.rs` holds the product code it schedules.
+//! `tests.rs` shows how a product tests its jobs and schedules. This file holds the market's jobs
+//! and the definition; `exchange.rs` holds the product code they schedule.
+//!
+//! The other modules show the rest of downbeat, one pipeline each, so the demo has every feature
+//! to look at: `accounts.rs` (branches, needs, one schedule per input), `reports.rs` (joins, dates
+//! and schedule forms) and `batch.rs` (policies, failures on purpose, programs and secrets).
 
+mod accounts;
+mod batch;
 mod exchange;
-
-use std::sync::atomic::AtomicU32;
+mod reports;
 
 use chrono::Datelike;
 
 use downbeat::prelude::*;
-pub use exchange::{Candles, Exchange, Holidays, Prices};
+pub use exchange::{Candles, Exchange, Holidays, Prices, ShortDays};
 
 #[job(attempts = 3, backoff = 10.seconds()..=2.minutes(), keep_runs_at_most = 50)]
 pub async fn fetch_prices(run: Run, date: ForDate, exchange: &Exchange) -> JobResult<Prices> {
     run.progress("asking the exchange");
-    let count = exchange.prices_for(*date);
+    let count = exchange.prices_for(*date, run.now());
     if count == 0 {
         return skip("the exchange has published nothing yet");
     }
@@ -31,7 +36,7 @@ pub async fn fetch_prices(run: Run, date: ForDate, exchange: &Exchange) -> JobRe
 }
 
 #[job(queue = "heavy", timeout = 30.minutes(), max_memory = 512.mib())]
-async fn build_candles(run: Run, prices: Prices) -> JobResult<Candles> {
+pub(crate) async fn build_candles(run: Run, prices: Prices) -> JobResult<Candles> {
     let mut built: u32 = run.last_checkpoint().unwrap_or(0);
     while built < prices.count {
         built = (built + 10).min(prices.count);
@@ -74,7 +79,7 @@ async fn housekeeping(run: Run) -> JobResult<()> {
     Ok(())
 }
 
-pub fn trading_days(date: NaiveDate, holidays: &Holidays) -> Day {
+pub(crate) fn trading_days(date: NaiveDate, holidays: &Holidays) -> Day {
     if matches!(date.weekday(), Weekday::Sat | Weekday::Sun) {
         Day::Off("weekend".into())
     } else if holidays.0.contains(&date) {
@@ -85,7 +90,12 @@ pub fn trading_days(date: NaiveDate, holidays: &Holidays) -> Day {
 }
 
 fn market_hours(pipeline: &mut Pipeline) {
-    pipeline.job(fetch_prices).dates(trading_days).schedule(every(30.minutes()).between("09:15", "15:30"));
+    // In the demo's `dev` environment it fetches every five minutes, all day, so there is always
+    // something to watch.
+    pipeline
+        .job(fetch_prices)
+        .dates(trading_days)
+        .schedule(every(30.minutes()).between("09:15", "15:30").varies_in(["dev"], |_| every(5.minutes())));
     pipeline.job(build_candles).after(fetch_prices).if_changed();
     pipeline.job(export_csv).after(build_candles);
 }
@@ -107,20 +117,48 @@ pub fn definition() -> Definition {
     let mut definition = Definition::new();
     definition.zone("Asia/Kolkata");
     definition.environments(["production", "dev"]);
-    definition.provide(|| async { Ok::<_, std::convert::Infallible>(Exchange { asked: AtomicU32::new(0) }) });
-    definition.provide(|| async { Ok::<_, std::convert::Infallible>(Holidays(Vec::new())) });
+    definition.provide(|| async { Ok::<_, std::convert::Infallible>(Exchange) });
+    definition.settings(downbeat::Settings {
+        // Look for work twice a second, so the console shows a start at once.
+        poll: std::time::Duration::from_millis(500),
+        ..downbeat::Settings::default()
+    });
+    definition.pass_env(["PATH"]);
+    // Any program may connect to the product's database, and its URL holds a password.
+    definition.pass_secret_env(["DATABASE_URL"]);
+    definition.provide(|| async { Ok::<_, std::convert::Infallible>(Holidays(exchange::holidays())) });
+    definition.provide(|| async { Ok::<_, std::convert::Infallible>(ShortDays(exchange::short_days())) });
     definition.pipeline("market_hours", market_hours);
     definition.pipeline("after_close", after_close);
     definition.pipeline("upkeep", upkeep);
+    definition.pipeline("accounts", accounts::accounts);
+    definition.pipeline("reports", reports::reports);
+    definition.pipeline("batch", batch::batch);
     definition.on_event(|delivery: EventDelivery| async move {
-        if let Event::Finished(run) = delivery.event
-            && run.status == RunStatus::Failed
-        {
-            eprintln!("[alert] {} failed: {}", run.job, run.reason);
+        if delivery.event.needs_attention() {
+            eprintln!("[alert] {}", delivery.event.summary());
         }
     });
     definition.log_link("https://logs.example.com/search?run={run_id}");
+    // Programs may print settings such as `password=…`; hide the value wherever their output is
+    // kept.
+    definition.redact(hide_passwords);
     definition
+}
+
+/// `text` with the value after each `password=` replaced by `***`, up to the next space.
+fn hide_passwords(text: &str) -> String {
+    let mut hidden = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find("password=") {
+        let value = at + "password=".len();
+        hidden.push_str(&rest[..value]);
+        hidden.push_str("***");
+        rest = &rest[value..];
+        rest = &rest[rest.find(char::is_whitespace).unwrap_or(rest.len())..];
+    }
+    hidden.push_str(rest);
+    hidden
 }
 
 fn main() -> std::process::ExitCode {

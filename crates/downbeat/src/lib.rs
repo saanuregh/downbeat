@@ -113,6 +113,7 @@ pub mod prelude {
         Schedule, Started, command, daily_at, every, every_day, job, not_ready, skip,
     };
     pub use chrono::{NaiveDate, Weekday};
+    pub use serde::{Deserialize, Serialize};
 }
 
 /// What the macros' generated code refers to. Not part of the public API.

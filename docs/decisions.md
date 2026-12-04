@@ -2194,3 +2194,11 @@ signing proxy in front of the API. It is now pages the scheduler serves.
   when they change.
 - **One shared operations layer** (`operations/`) holds every read and change, with its preview
   and audit, independent of HTTP; the RPC and the console are thin callers of it.
+
+## 158. The prelude brings `Serialize` and `Deserialize`
+
+Every `JobData` type derives `Serialize` and `Deserialize` (decision 3), so every module with one
+imported them next to the prelude. The prelude now re-exports both, as the import a job module
+needs. The product still depends on `serde` with `derive`, because the generated code names
+`serde`. Chrono's weekday names are not re-exported: `Mon` to `Sun` in every product's namespace
+would cost more than writing `Weekday::Mon`.

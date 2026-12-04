@@ -36,7 +36,6 @@ your jobs use it directly.
 
 ```rust
 use downbeat::prelude::*;
-use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JobData)]
 pub struct Report {

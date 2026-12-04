@@ -42,7 +42,9 @@ pub struct Prices {
 ```
 
 - Derive `Serialize` and `Deserialize` next to `JobData`. A derive macro cannot add other derives
-  ([decision 3](../decisions.md#3-jobdata-types-also-derive-serialize-and-deserialize)).
+  ([decision 3](../decisions.md#3-jobdata-types-also-derive-serialize-and-deserialize)). The
+  prelude brings both into scope; the product still depends on `serde` with its `derive`
+  feature, because the derives' code names it.
 - `#[job_data(not_compared)]` leaves a field out of the comparison: a timestamp, a duration, a
   host name.
 - The derive names each field as serde does: the field's `#[serde(rename = "…")]`, else the
@@ -384,7 +386,7 @@ definition.provide(|| async {
     let url = std::env::var("APP_DATABASE_URL")?;
     Ok::<_, anyhow::Error>(sqlx::PgPool::connect(&url).await?)
 });
-definition.provide(|| async { Ok::<_, std::convert::Infallible>(Exchange::new()) });
+definition.provide(|| async { Ok::<_, std::convert::Infallible>(Exchange) });
 ```
 
 - The builder is async and may fail. Its error type only needs `Display`.
@@ -410,9 +412,11 @@ use downbeat::testing::TestRun;
 
 #[tokio::test]
 async fn skips_when_nothing_is_published() {
-    let run = TestRun::new().for_date(NaiveDate::from_ymd_opt(2026, 11, 20).unwrap());
-    let exchange = Exchange { asked: AtomicU32::new(0) };
-    let outcome = fetch_prices.test(&run, &exchange).await;
+    use chrono::TimeZone;
+    // Before the open: 08:30 in Mumbai is 03:00 UTC.
+    let before_open = chrono::Utc.with_ymd_and_hms(2026, 11, 20, 3, 0, 0).unwrap();
+    let run = TestRun::new().at(before_open).for_date(NaiveDate::from_ymd_opt(2026, 11, 20).unwrap());
+    let outcome = fetch_prices.test(&run, &Exchange).await;
     assert_eq!(outcome, Outcome::Skipped("the exchange has published nothing yet".into()));
     assert_eq!(run.progress_lines(), ["asking the exchange"]);
 }
@@ -450,7 +454,8 @@ async fn skips_when_nothing_is_published() {
   receives in `Ended::Failed`, and `RunView::for_test(job, RunStatus::Failed)` is what an
   `on_event` callback receives inside `Event::Finished`; set any other field on the value. Both
   have nil ids, as a test run does.
-- For a command, `.test(&run, input)` returns the `ProgramSpec` it would start, read through
+- For a command, `.test(&run, input)` (`.test(&run)` for one without input) returns the
+  `ProgramSpec` it would start, read through
   `program()`, `args()`, `env()`, `pass_env()` and `dir()`, so a test can check the arguments. A
   dated command takes its date from the `TestRun`, as a dated job does. Only the engine starts a
   `ProgramSpec`.

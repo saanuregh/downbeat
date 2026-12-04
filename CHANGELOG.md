@@ -53,6 +53,11 @@ The first version. The [guide](docs/guide/01-getting-started.md) describes every
   and the crates `downbeat-api`, `downbeat-client` and `downbeat-console`. The RPC's types and
   client are in `downbeat::rpc`, and `job_name!` is `downbeat::job_name!`.
 - The market example moved to `crates/downbeat/examples/market`, a Cargo example of `downbeat`.
+- `downbeat::prelude` re-exports `Serialize` and `Deserialize`, which every `JobData` type
+  derives ([decision 158](docs/decisions.md#158-the-prelude-brings-serialize-and-deserialize)).
+- The market example shows every feature in the guide, in three more pipelines (`accounts`,
+  `reports`, `batch`), so `mise run demo` has each one to look at; its stand-in exchange now
+  publishes by the clock, so `fetch_prices` succeeds after the open.
 - Rust upgraded to the version in `rust-toolchain.toml`, and dependencies updated.
 
 [0.1.0]: https://github.com/downbeat-rs/downbeat
