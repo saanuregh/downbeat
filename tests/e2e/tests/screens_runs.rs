@@ -1,0 +1,333 @@
+//! The runs, run and chain screens in `--local` mode, read and used as a person does: the list
+//! filters and pages in the database, a live section answers htmx with itself alone, and every
+//! action on a run or chain previews without writing, applies on confirm as `local@localhost`,
+//! and shows a refusal when the run's state does not allow it.
+
+use crate::support;
+
+use downbeat_e2e::Text;
+use serde_json::json;
+use support::console::Page;
+use support::rpc::{Rpc, local_rpc, local_rpc_without_worker};
+use support::{Console, Database, SOON, eventually, finished, seed_queued};
+use uuid::Uuid;
+
+const PERSON: &str = "local@localhost";
+
+/// The console of the scheduler `rpc` runs.
+fn console_of(rpc: &Rpc) -> Console {
+    Console::new(&rpc.base)
+}
+
+/// The ids of the runs of `job`, oldest first.
+async fn runs_of(database: &Database, job: &str) -> Vec<Uuid> {
+    sqlx::query_scalar(
+        "SELECT run_id FROM (SELECT run_id, created_at FROM downbeat.run WHERE job_name = $1
+                             UNION ALL SELECT run_id, created_at FROM downbeat.run_history WHERE job_name = $1) runs
+          ORDER BY created_at, run_id",
+    )
+    .bind(job)
+    .fetch_all(&database.pool)
+    .await
+    .unwrap()
+}
+
+async fn chain_of(database: &Database, run: Uuid) -> Uuid {
+    sqlx::query_scalar(
+        "SELECT chain_id FROM downbeat.run WHERE run_id = $1 UNION ALL SELECT chain_id FROM downbeat.run_history WHERE run_id = $1",
+    )
+    .bind(run)
+    .fetch_one(&database.pool)
+    .await
+    .unwrap()
+}
+
+/// What an action may change: the runs, the history, the chains and the audit.
+async fn snapshot(database: &Database) -> Vec<String> {
+    let queries = [
+        "SELECT count(*) || ':' || coalesce(md5(string_agg(run_id || state || run_at || coalesce(queued_because, '') || calls, ',' ORDER BY run_id)), '') FROM downbeat.run",
+        "SELECT count(*) || ':' || coalesce(md5(string_agg(run_id || status, ',' ORDER BY run_id)), '') FROM downbeat.run_history",
+        "SELECT count(*) || ':' || coalesce(md5(string_agg(chain_id || coalesce(cancelled_at::text, ''), ',' ORDER BY chain_id)), '') FROM downbeat.chain",
+        "SELECT count(*)::text FROM downbeat.audit WHERE action <> 'event'",
+    ];
+    let mut rows = Vec::new();
+    for query in queries {
+        rows.push(sqlx::query_scalar(query).fetch_one(&database.pool).await.unwrap());
+    }
+    rows
+}
+
+/// Who the audit says did `action`, every time.
+async fn audited(database: &Database, action: &str) -> Vec<String> {
+    sqlx::query_scalar("SELECT actor FROM downbeat.audit WHERE action = $1 ORDER BY audit_id")
+        .bind(action)
+        .fetch_all(&database.pool)
+        .await
+        .unwrap()
+}
+
+/// Waits until the worker has finished every run, so a later preview's snapshot holds still.
+async fn all_finished(database: &Database) {
+    eventually(&database.pool, "SELECT NOT EXISTS (SELECT 1 FROM downbeat.run)", SOON).await;
+}
+
+/// Previews `path` with `fields`, checks the preview says what it would do and wrote nothing, then
+/// confirms it and returns the page it ends on.
+async fn preview_then_confirm(database: &Database, console: &Console, path: &str, fields: &[(&str, &str)]) -> Page {
+    let before = snapshot(database).await;
+    let preview = console.preview(path, fields).await;
+    assert_eq!(preview.status, 200, "{path}:\n{}", preview.html.html());
+    assert!(!preview.texts("effects").concat().is_empty(), "{path} says what it would do");
+    assert_eq!(snapshot(database).await, before, "the preview of {path} wrote nothing");
+    console.act(path, fields).await
+}
+
+#[tokio::test]
+async fn the_runs_list_filters_and_pages_in_the_database() {
+    let database = Database::fresh().await;
+    seed_queued(&database, "echo", 52).await;
+    seed_queued(&database, "shout", 1).await;
+    let rpc = local_rpc_without_worker(&database).await;
+    let console = console_of(&rpc);
+
+    let first = console.page("/runs?job=echo").await;
+    assert_eq!(first.texts("run-row").len(), 50, "one page of runs");
+    assert!(first.texts("run-job").iter().all(|job| job == "echo"), "only echo's runs");
+    assert!(first.attribute("[data-test=\"runs\"]", "hx-get").is_some(), "queued runs keep the list live");
+    assert_eq!(first.attribute("#filter-job", "value").as_deref(), Some("echo"), "the form shows the filter");
+    let next = first.attribute("[data-test=\"pager-next\"]", "href").expect("a next page");
+    assert!(next.starts_with("/runs?job=echo&cursor="), "{next}");
+
+    let second = console.page(&next).await;
+    assert_eq!(second.texts("run-row").len(), 2, "the rest");
+    assert!(second.text("pager-next").is_none(), "no page after the last");
+    assert_eq!(second.attribute("[data-test=\"pager-first\"]", "href").as_deref(), Some("/runs?job=echo"));
+
+    let shouts = console.page("/runs?job=shout&status=queued&queue=default").await;
+    assert_eq!(shouts.texts("run-job"), ["shout"]);
+    let all = console.page("/runs").await;
+    assert_eq!(all.texts("run-row").len(), 50);
+
+    let failed = console.page("/runs?status=failed").await;
+    assert_eq!(failed.text("runs-table").as_deref(), Some("No runs match these filters."));
+    assert!(failed.attribute("[data-test=\"runs\"]", "hx-get").is_none(), "nothing unfinished, nothing to refresh");
+
+    let misspelt = console.get("/runs?status=faild").await;
+    assert_eq!(misspelt.status, 400);
+    assert!(misspelt.text("error").unwrap().contains("faild"), "{:?}", misspelt.text("error"));
+}
+
+#[tokio::test]
+async fn a_live_section_answers_htmx_with_the_page_alone() {
+    let database = Database::fresh().await;
+    seed_queued(&database, "echo", 1).await;
+    let rpc = local_rpc_without_worker(&database).await;
+    let console = console_of(&rpc);
+    let run = runs_of(&database, "echo").await[0];
+    let chain = chain_of(&database, run).await;
+
+    for (path, section) in
+        [("/runs".to_owned(), "runs"), (format!("/runs/{run}"), "run"), (format!("/chains/{chain}"), "chain")]
+    {
+        let page = console.page(&path).await;
+        assert_eq!(page.attribute(&format!("#{section}"), "hx-get").as_deref(), Some(path.as_str()), "{path}");
+        assert_eq!(page.text("live").as_deref(), Some("· live"), "{path}");
+
+        let fragment = reqwest::Client::new()
+            .get(format!("{}{path}", console.base))
+            .header("HX-Request", "true")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(fragment.status(), 200, "{path}");
+        let body = fragment.text().await.unwrap();
+        assert!(
+            !body.contains("<html") && !body.contains("data-test=\"sections\""),
+            "{path} without the frame:\n{body}"
+        );
+        assert!(body.contains(&format!("id=\"{section}\"")), "{path} holds its live section:\n{body}");
+    }
+}
+
+#[tokio::test]
+async fn a_failed_run_and_its_chain_show_what_happened_and_what_can_be_done() {
+    let database = Database::fresh().await;
+    let rpc = local_rpc(&database).await;
+    let console = console_of(&rpc);
+    let started = rpc.start_job("may_fail", Text { text: "fail now".into() }).await.run_id();
+    let ended = finished(&database.pool, started, SOON).await;
+
+    let page = console.page(&format!("/runs/{started}")).await;
+    assert!(page.text("heading").unwrap().starts_with("may_fail · run "), "{:?}", page.text("heading"));
+    assert_eq!(page.text("reason").unwrap(), ended.reason);
+    assert!(page.text("state").unwrap().starts_with("failed"), "{:?}", page.text("state"));
+    assert!(page.text("live").is_none(), "a finished run does not refresh");
+    for action in ["retry", "restart", "mark-succeeded"] {
+        assert!(page.text(action).is_some(), "a failed run offers {action}");
+    }
+    for action in ["cancel", "check-now"] {
+        assert!(page.text(action).is_none(), "a failed run does not offer {action}");
+    }
+    assert!(page.text("input").unwrap().contains("fail now"));
+    assert!(page.text("error-chain").unwrap().contains("fail now on purpose"), "{:?}", page.text("error-chain"));
+    assert_eq!(page.texts("calls").len(), 1);
+
+    let chain_link = page.attribute("[data-test=\"chain-link\"]", "href").unwrap();
+    assert_eq!(chain_link, format!("/chains/{}", ended.chain_id));
+    let settled = format!("SELECT NOT EXISTS (SELECT 1 FROM downbeat.run WHERE chain_id = '{}')", ended.chain_id);
+    eventually(&database.pool, &settled, SOON).await;
+    let chain = console.page(&chain_link).await;
+    assert!(chain.text("subtitle").unwrap().contains("began with may_fail at"), "{:?}", chain.text("subtitle"));
+    let jobs = chain.texts("step-job");
+    assert_eq!(jobs.first().map(String::as_str), Some("may_fail"), "{jobs:?}");
+    assert!(jobs.len() > 1, "the jobs the chain could reach: {jobs:?}");
+    assert_eq!(chain.texts("retry").len(), 1, "the failed step can be retried");
+    assert!(chain.text("cancel-chain").is_none(), "nothing in it is unfinished");
+}
+
+#[tokio::test]
+async fn cancelling_a_run_previews_then_cancels_it_as_the_person() {
+    let database = Database::fresh().await;
+    seed_queued(&database, "echo", 1).await;
+    let rpc = local_rpc_without_worker(&database).await;
+    let console = console_of(&rpc);
+    let run = runs_of(&database, "echo").await[0];
+    let path = format!("/runs/{run}/cancel");
+
+    let preview = console.preview(&path, &[]).await;
+    assert!(preview.text("effects").unwrap().contains("Would cancel the waiting run of echo."));
+    assert_eq!(preview.text("confirm").as_deref(), Some("Cancel the run"));
+    assert!(preview.text("subtitle").unwrap().starts_with("echo · run "), "{:?}", preview.text("subtitle"));
+
+    let done = preview_then_confirm(&database, &console, &path, &[]).await;
+    assert!(done.text("state").unwrap().starts_with("cancelled"), "{:?}", done.text("state"));
+    assert_eq!(audited(&database, "cancel_run").await, [PERSON]);
+
+    let again = console.preview(&path, &[]).await;
+    assert_eq!(again.status, 409, "a finished run cannot be cancelled");
+    assert!(again.text("refused").unwrap().starts_with("the run has already finished"));
+}
+
+#[tokio::test]
+async fn retrying_a_run_that_has_not_finished_is_refused() {
+    let database = Database::fresh().await;
+    seed_queued(&database, "echo", 1).await;
+    let rpc = local_rpc_without_worker(&database).await;
+    let console = console_of(&rpc);
+    let run = runs_of(&database, "echo").await[0];
+    let before = snapshot(&database).await;
+
+    let refused = console.preview(&format!("/runs/{run}/retry"), &[]).await;
+    assert_eq!(refused.status, 409);
+    assert!(refused.text("refused").unwrap().starts_with("the run has not finished; cancel it first or wait"));
+    assert!(refused.text("confirm-form").is_none(), "nothing to confirm");
+    assert_eq!(snapshot(&database).await, before);
+}
+
+#[tokio::test]
+async fn a_failed_run_is_retried_restarted_and_marked_as_succeeded() {
+    let database = Database::fresh().await;
+    let rpc = local_rpc(&database).await;
+    let console = console_of(&rpc);
+    let failed = rpc.start_job("may_fail", Text { text: "fail first".into() }).await.run_id();
+    let chain = finished(&database.pool, failed, SOON).await.chain_id;
+    all_finished(&database).await;
+
+    let retried = preview_then_confirm(&database, &console, &format!("/runs/{failed}/retry"), &[]).await;
+    let retry_path = retried.attribute("[data-test=\"chain-link\"]", "href").unwrap();
+    assert_eq!(retry_path, format!("/chains/{chain}"), "the retry runs in the same chain");
+    assert_eq!(audited(&database, "retry").await, [PERSON]);
+    all_finished(&database).await;
+
+    let page = console.page(&format!("/runs/{failed}")).await;
+    let key = page.attribute("input[name=\"restart_key\"]", "value").expect("the restart button carries a key");
+    let restart = format!("/runs/{failed}/restart");
+    let restarted = preview_then_confirm(&database, &console, &restart, &[("restart_key", &key)]).await;
+    let new_chain = restarted.attribute("[data-test=\"chain-link\"]", "href").unwrap();
+    assert_ne!(new_chain, format!("/chains/{chain}"), "a restart begins a new chain");
+    let starters: Vec<(String, Option<String>)> = sqlx::query_as(
+        "SELECT started_by, actor FROM downbeat.run WHERE chain_id <> $1 AND job_name = 'may_fail'
+         UNION ALL SELECT started_by, actor FROM downbeat.run_history WHERE chain_id <> $1 AND job_name = 'may_fail'",
+    )
+    .bind(chain)
+    .fetch_all(&database.pool)
+    .await
+    .unwrap();
+    assert_eq!(starters, [("person".to_owned(), Some(PERSON.to_owned()))]);
+    let twice = console.act(&restart, &[("restart_key", &key)]).await;
+    assert_eq!(
+        twice.attribute("[data-test=\"chain-link\"]", "href"),
+        Some(new_chain),
+        "a confirm posted again starts no second run"
+    );
+    all_finished(&database).await;
+
+    let mark = format!("/runs/{failed}/mark-succeeded");
+    let form = console.page(&mark).await;
+    assert_eq!(form.attribute("#output-text", "value").as_deref(), Some(""), "the output's one field, empty");
+    assert_eq!(
+        form.attribute("#output-text", "name").as_deref(),
+        Some("output.text"),
+        "named apart from the action's own fields, such as note"
+    );
+    let no_note = console.preview(&mark, &[("output.text", "fixed")]).await;
+    assert_eq!(no_note.status, 400);
+    assert!(no_note.text("refused").unwrap().starts_with("marking a run as succeeded needs a note saying why"));
+
+    let fields = [("output.text", "fixed"), ("note", "repaired by hand")];
+    let marked = preview_then_confirm(&database, &console, &mark, &fields).await;
+    assert!(marked.text("state").unwrap().starts_with("succeeded"), "{:?}", marked.text("state"));
+    let (output, note): (serde_json::Value, String) =
+        sqlx::query_as("SELECT output, note FROM downbeat.run_history WHERE run_id = $1")
+            .bind(failed)
+            .fetch_one(&database.pool)
+            .await
+            .unwrap();
+    assert_eq!((output, note.as_str()), (json!({ "text": "fixed" }), "repaired by hand"));
+    assert_eq!(audited(&database, "mark_succeeded").await, [PERSON]);
+}
+
+#[tokio::test]
+async fn check_now_makes_a_waiting_run_due() {
+    let database = Database::fresh().await;
+    seed_queued(&database, "echo", 1).await;
+    let run = runs_of(&database, "echo").await[0];
+    sqlx::query(
+        "UPDATE downbeat.run SET queued_because = 'need_not_met', run_at = now() + interval '1 hour' WHERE run_id = $1",
+    )
+    .bind(run)
+    .execute(&database.pool)
+    .await
+    .unwrap();
+    let rpc = local_rpc_without_worker(&database).await;
+    let console = console_of(&rpc);
+
+    assert!(console.page(&format!("/runs/{run}")).await.text("check-now").is_some(), "a waiting run offers it");
+    preview_then_confirm(&database, &console, &format!("/runs/{run}/check-now"), &[]).await;
+    let due = format!("SELECT run_at <= now() FROM downbeat.run WHERE run_id = '{run}'");
+    eventually(&database.pool, &due, SOON).await;
+    assert_eq!(audited(&database, "check_now").await, [PERSON]);
+}
+
+#[tokio::test]
+async fn cancelling_a_chain_previews_then_cancels_it_as_the_person() {
+    let database = Database::fresh().await;
+    seed_queued(&database, "echo", 1).await;
+    let rpc = local_rpc_without_worker(&database).await;
+    let console = console_of(&rpc);
+    let chain = chain_of(&database, runs_of(&database, "echo").await[0]).await;
+    let path = format!("/chains/{chain}/cancel");
+
+    assert!(console.page(&format!("/chains/{chain}")).await.text("cancel-chain").is_some());
+    let preview = console.preview(&path, &[]).await;
+    assert!(preview.text("effects").unwrap().contains("Would cancel 1 unfinished run(s) (echo)"));
+
+    let done = preview_then_confirm(&database, &console, &path, &[]).await;
+    assert!(
+        done.text("cancelled").unwrap().starts_with(&format!("Cancelled by {PERSON} at ")),
+        "{:?}",
+        done.text("cancelled")
+    );
+    assert!(done.text("cancel-chain").is_none());
+    assert_eq!(audited(&database, "cancel_chain").await, [PERSON]);
+}

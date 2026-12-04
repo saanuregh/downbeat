@@ -88,8 +88,8 @@ Modules: `store/runs.rs`, `store/ending.rs`, `views.rs`.
    `succeeded`, `skipped`, `failed`, `cancelled`, `expired`.
 2. The API must present both as one `status`: `queued`, `running`, or the finished status.
 3. `started_by` is one of `schedule`, `link`, `person`, `program`, `backfill`, `job`. Through the
-   API, a token whose actor equals its caller starts runs as `program`; any other actor as
-   `person`. `InAppClient` starts runs as `program`; `run.start` as `job`.
+   RPC, a caller starts runs as `program`; in the console, a person starts them as `person`.
+   `InAppClient` starts runs as `program`; `run.start` as `job`.
 4. A finished run must have exactly one reason sentence. A skipped run must have one
    `skipped_because`: `job_skipped`, `condition_false`, `need_not_met`, `input_unchanged`,
    `not_latest_date` or `date_off`. A
@@ -223,8 +223,8 @@ and their input hashes are equal.
    occurrence's due time and the run it joined, and no run or history row. The calendar must show
    that occurrence as `skipped` with the joined run's id, unless a run of the occurrence finished
    later. Such rows must be pruned after two days.
-6. A person's or program's request that joins must write an audit row `start_joined`, and the API
-   must answer 200 with `joined: true`.
+6. A person's or program's request that joins must write an audit row `start_joined`, and the
+   start must answer `Started::Joined` with the joined run's id.
 
 **Rule 2: the same work never runs twice at once.**
 
@@ -287,7 +287,8 @@ Modules: `worker/prepare.rs`, `evaluate.rs`, `store/history.rs`, `pipeline/need.
 
 ## 7. Links and chains
 
-Modules: `pipeline/`, `store/ending.rs`, `store/cancel.rs`, `api/runs.rs`, `api/chains.rs`.
+Modules: `pipeline/`, `store/ending.rs`, `store/cancel.rs`, `operations/runs.rs`,
+`operations/chains.rs`.
 
 **The ending routine.** Every ending of a run must go through `store::ending::end`, in one
 transaction:
@@ -661,7 +662,7 @@ are not rewritten by delivery.
    environment.
 8. Each call must be bounded at 10 seconds; a call that takes longer counts as an error (rule 3).
    Ten seconds keeps a batch of 20 inside the five minutes its rows are pushed ahead.
-9. A finished run is delivered as `Event::Finished(RunView)`, the list view `GET /v1/runs`
+9. A finished run is delivered as `Event::Finished(RunView)`, the list view `runs.list`
    returns, without `detail`.
 10. `Event::needs_attention` must be true for a finished run that is not a dry run and failed, or
     succeeded with warnings and was not marked as succeeded by a person,
@@ -689,118 +690,101 @@ Modules: `store/pruning.rs`.
    again after the lock is held, in a statement that sees the data as it is then.
 4. Also removed: joined requests after two days; idempotency keys after seven days; overrides 30
    days after their date; delivered audit rows after a year; pauses that have ended; worker rows
-   not seen for a day; used-token records past their expiry; backfills that are not `running`, 30
+   not seen for a day; used-token records past their expiry (rows from older versions; none are written now);
+   backfills that are not `running`, 30
    days after they were created.
 
-## 14. The control API
+## 14. The RPC
 
-Modules: `api/` (one file per resource), `api/auth.rs`, `downbeat-api/src/token.rs`.
+Modules: `server/` (listener and routes), `rpc/` (`server.rs`, `request.rs`, `callers.rs`,
+`client.rs`, `types/`), `operations/` (what every call and console action runs).
 
 **Configuration.**
 
-1. The API must be off unless `--listen` or `--local` is given. `--listen` requires `--callers`.
-   `--local` must listen on a loopback address only (default `127.0.0.1:7400`), with audience
-   `local` and one caller `local` holding the published development key, `administer` and
-   `acts_for_people`.
-2. The callers file must reject unknown fields, a caller with no keys, and a caller listed twice.
+1. The scheduler must serve nothing over HTTP unless `--listen` or `--local` is given.
+   `--listen` requires `--callers`, `--console`, or both. `--local` must listen on a loopback
+   address only (default `127.0.0.1:7400`), with one caller `local` whose key is the published
+   `LOCAL_DEVELOPMENT_KEY`.
+2. The callers file lists `[[caller]]` entries of `name` and `key_sha256`, the hex SHA-256 of the
+   caller's key. It must reject unknown fields, a caller with no hash or a hash that is not 64
+   hex digits, two callers with the same key, a caller listed twice, and a file in the old
+   signed-token format, naming the new one.
 
-**Authentication.** For every request under `/v1`:
+**Calls.**
 
-3. The request must carry `Authorization: Bearer <token>`; the body is read up to 256 KiB (413
-   beyond).
-4. The token must be a three-part compact JWS whose header has `typ = downbeat-request+jwt`,
-   `alg = Ed25519` or `EdDSA`, and a `kid`.
-5. Its `iss` must be a configured caller, and the signature must verify strictly against one of
-   that caller's keys.
-6. `aud` must equal the scheduler's audience; `exp − iat` must be at most 60 seconds; now must be
-   at most `exp + 5 s` and at least `iat − 5 s`, by the scheduler process's clock (the token's
-   times come from the caller's clock, not the database's).
-7. `htm` must equal the request method (case-insensitive), `htu` the path and query as received
-   (including `/v1`), and `body_sha256` the base64url SHA-256 of the body, absent for an empty
-   body.
-8. Failing any of 3–7 must answer 401, except a body over 256 KiB, which is 413. The header is
-   checked before the body is read, so a request with no token is 401 whatever its size.
-9. `sub` must equal `iss` unless the caller has `acts_for_people`, and the token's `scope` must not
-   exceed the caller's `max_scope`. Failing either must answer 403.
-10. Each `<caller>/<actor>` pair is limited to 20 requests a second on average with bursts of 100,
-    in memory per scheduler process; beyond that, 429.
-11. For a method other than GET, the token's `(iss, jti)` must be recorded until `exp + 6 s`. A
-    token already recorded must be answered 401.
-12. Every request the authentication layer refuses (rules 3–11) must be logged. A
-    `RequestRefused` event, carrying the count since the last one, is recorded at most once a
-    minute per caller and status; refusals counted after one must be reported once the minute is
-    up, even when no refusal follows them. A token that does not verify names no trusted caller, so its
-    refusals are reported with no caller. Refusals by an endpoint (403 for scope, 404, 409, 422) are
-    answers, not attacks, and are not counted; nor is a 5xx because the database cannot be reached
-    or failed.
-
-**Authorization.**
-
-13. GET endpoints need `read`. Start, run a schedule now, cancel, retry, check now and cancel
-    chain need `operate`. Pauses and resumes, overrides, backfills and mark as succeeded need `administer`,
-    and so does a start with `ignore_conditions` or `timeout_seconds`.
-14. Scope is the only access check: a token covers every job. Lists are never filtered by who
-    asks, and an action needs only the scope of rule 13, also when it spans jobs: cancelling a
-    chain, cancelling a backfill (which cancels the chain of the date it is running), pausing a
-    queue, and pausing everything.
+3. Every call is one JSON-RPC 2.0 request on `POST /rpc` with `Authorization: Bearer <key>`. A
+   missing key, or one whose SHA-256 no caller lists, must be answered HTTP 401 with JSON-RPC
+   error `-32001` and be logged at `warn`. Every other answer is HTTP 200.
+4. The body is read up to 256 KiB; a body that declares a longer length is `-32600` with
+   `data.code = too_large`, and one that cannot be read whole is `-32600`. A body
+   that is not JSON is `-32700`; one that is not a single request object is `-32600`; an
+   unknown method is `-32601`; params that are not an object or do not decode into the method's
+   params, with a field they do not have, are `-32602` with `data.code = bad_request`. Batches and notifications are refused.
+5. An operation's refusal is a JSON-RPC error with the operation's word in `data.code`:
+   `not_found` `-32004`; `bad_request` `-32602`; `conflict` `-32009`; `bad_input` `-32022`;
+   `rule_failed`, `database` and `internal` `-32000`. `database` is for a failure that may pass
+   (the database unreachable, a timeout, a serialisation failure); `internal` for any other.
+6. Any caller with a key may call every method. The actor every change records is the caller's
+   name.
 
 **Requests.**
 
-15. A start's input must be decoded strictly into the job's input type; failure is 422. A dry run
-    of a job without `supports_dry_run` is 422. An unknown job is 404. A request body with a
-    field its request type does not have must be refused with 422, naming the field. A
-    `for_date` for an undated job must be refused with 400, naming the field; only `run.start`
-    and `InAppClient` ignore it. A list's query parameter it does not take, and a word outside
-    its set in a filter of `GET /v1/runs` (`unknown` included), must be refused with 400 naming
-    the words it takes; a stored word outside its set (written by a newer scheduler) reads as `unknown`
-    ([decision 128](decisions.md#128-closed-sets-of-words-are-enums-end-to-end)). The Rust
-    client must leave out every optional request field that is not set. Running a schedule now
-    must take its input from the schedule's input for an occurrence at the database's now in the
-    schedule's zone, decoded as firing decodes it; refuse an `input` in the request (422); answer
-    404 for a schedule not registered here; ignore the day rule, dated overrides and a pause of the
-    schedule; for a dated job, take the date an occurrence now would have, or the default date when
-    the job does not have that date (decision 113), while a date the request names is kept and
-    the run is then skipped when the job does not have it (rule 6.9); record the schedule on the run and its audit row; and claim an `Idempotency-Key` for
-    the schedule as well as the job ([decision 96](decisions.md#96-a-schedule-can-run-now)).
-16. With an `Idempotency-Key` header, the key must be claimed for `(<caller>/<actor>, job, key)`
-    in the same transaction as the run. A repeated key must return the first run with
-    `repeated: true` and HTTP 200, creating nothing. A new run answers 201; a joined run 200 with
-    `joined: true`. In Rust, every way of starting answers one `Started`: `New`, `Joined`, or
-    `Repeated` for a repeated key or a `run.start` call an earlier attempt already made.
-    `run.start`, `InAppClient` and the Rust client must accept every option `StartRequest` has,
-    under the same names; only the control API checks scopes for them.
-17. Every changing endpoint must accept `?preview=true`, which must change nothing, after the
-    same scope and input checks and the same refusals of the run's, chain's or pause's state (a
-    retry in a cancelled chain, a resume with nothing paused), and answer
-    `Preview { effects, false_conditions }`.
-    `false_conditions` is filled only for a start with `ignore_conditions`. A start's and a
-    retry's preview must say when the run's date (for an undated job, the date it would be due)
-    is not one of the job's dates, and that the run would then be skipped with the rule's reason,
-    or run anyway with `ignore_conditions`; or else when the date is not ready, and until when
-    the run would wait. A schedule run now's preview must not also call that date off for the
-    schedule.
-18. Every real change must write an audit row naming the actor, as `<actor> (via <caller>)` when
-    they differ.
-19. Pauses must be one resource: `PUT /v1/pauses/{kind}/{name}` pauses a `schedule`, `job` or
-    `queue`, `PUT /v1/pauses/all` pauses everything, `DELETE` on the same path resumes, and
-    `GET /v1/pauses` lists the active pauses, paged by kind and then name. A pause must have a
-    non-empty note and either a future `until` or `until_resumed = true`. A resume of something
-    not paused, or whose pause has already ended, is 409.
-20. Errors must be JSON `{ "error": "<code>", "message": "<sentence>" }`, including an unknown
-    path, a wrong method and a body that does not parse. A day rule or `.dates` rule that fails
-    while a request is answered is the product's failure, not the request's: 500 `rule_failed`.
-21. The report must count each job's runs by the calendar day, in the definition's zone, on which
-    they finished, from the runs the history still holds, leaving out dry runs.
-    A pruned run (section 13) is no longer counted. Its days must run from `days − 1` days ago to today by the
+7. A start's input must be decoded strictly into the job's input type; failure is `bad_input`. A
+   dry run of a job without `supports_dry_run` is `bad_input`. An unknown job is `not_found`. A
+   `for_date` for an undated job must be refused as `bad_request`, naming the field; only
+   `run.start` and `InAppClient` ignore it. A word outside its set in a filter of `runs.list`
+   (`unknown` included) must be refused as `bad_request` naming the words it takes; a stored word
+   outside its set (written by a newer scheduler) reads as `unknown`
+   ([decision 128](decisions.md#128-closed-sets-of-words-are-enums-end-to-end)). Running a
+   schedule now must take its input from the schedule's input for an occurrence at the database's
+   now in the schedule's zone, decoded as firing decodes it; refuse an `input` in the request
+   (`bad_input`); answer `not_found` for a schedule not registered here; ignore the day rule,
+   dated overrides and a pause of the schedule; for a dated job, take the date an occurrence now
+   would have, or the default date when the job does not have that date (decision 113), while a
+   date the request names is kept and the run is then skipped when the job does not have it (rule
+   6.9); record the schedule on the run and its audit row; and claim an idempotency key for the
+   schedule as well as the job ([decision 96](decisions.md#96-a-schedule-can-run-now)).
+8. With an `idempotency_key`, the key must be claimed for `(<caller>/<caller>, job, key)` in the
+   same transaction as the run (the scope keys claimed through the removed REST API used). A
+   repeated key must answer the first run as `Started::Repeated`, creating nothing. In Rust,
+   every way of starting answers one `Started`: `New`, `Joined`, or `Repeated`. `run.start`,
+   `InAppClient`, the RPC and the console must accept every option `StartRequest` has, under the
+   same names.
+9. Every changing method must take `preview: true`, which must change nothing, after the same
+   input checks and the same refusals of the run's, chain's or pause's state (a retry in a
+   cancelled chain, a resume with nothing paused), and answer `Preview { effects,
+   false_conditions }`. `false_conditions` is filled only for a start with `ignore_conditions`. A
+   start's and a retry's preview must say when the run's date (for an undated job, the date it
+   would be due) is not one of the job's dates, and that the run would then be skipped with the
+   rule's reason, or run anyway with `ignore_conditions`; or else when the date is not ready, and
+   until when the run would wait. A schedule run now's preview must not also call that date off
+   for the schedule.
+10. Every real change must write an audit row naming the actor: a caller's name, or a person's
+    email for a change made in the console. Rows written before this rule keep their text.
+11. Pauses are one resource: `pauses.put` pauses a `schedule`, `job` or `queue` by name, or
+    everything with kind `all` and no name; `pauses.delete` resumes; `pauses.list` lists the
+    active pauses, paged by kind and then name. A pause must have a non-empty note and either a
+    future `until` or `until_resumed = true`. A resume of something not paused, or whose pause has
+    already ended, is `conflict`.
+12. A day rule or `.dates` rule that fails while a call is answered is the product's failure, not
+    the call's: `rule_failed`.
+13. The report must count each job's runs by the calendar day, in the definition's zone, on which
+    they finished, from the runs the history still holds, leaving out dry runs. A pruned run
+    (section 13) is no longer counted. Its days must run from `days − 1` days ago to today by the
     database's clock, with `days` from 1 to 30. Failure rate is failed ÷ (succeeded + failed).
     `warned` counts succeeded runs with warnings that no person marked as succeeded; they are
     counted in `succeeded` too. It lists at most 50 of yesterday's failed runs and at most 50 of
     yesterday's warned runs, newest first.
+14. Every list is bounded and paged in the database; a cursor the scheduler did not return is
+    `bad_request`.
 
-## 15. The console's access model
+## 15. The console
 
-Modules: `downbeat-console/src/access.rs`, `session.rs`, `sign_in.rs`, `proxy.rs`, `me.rs`, `config.rs`. The
-console keeps no state of its own ([decision 88](decisions.md#88-the-console-keeps-no-state)).
+Modules: `console/` (`mod.rs`, `config.rs`, `sign_in.rs`, `session.rs`, `layout.rs`,
+`components.rs`, `forms/`, `pages/`). The console is served by the scheduler on its `--listen`
+listener with `--console <file>`, or by `--local`; it keeps no state of its own
+([decision 88](decisions.md#88-the-console-keeps-no-state)) and calls the same operations as the
+RPC.
 
 1. A person may sign in only when the identity token is valid (signature with an asymmetric
    algorithm the provider lists, issuer, audience, expiry, nonce), carries an email the provider
@@ -810,42 +794,40 @@ console keeps no state of its own ([decision 88](decisions.md#88-the-console-kee
    answer. The return path after sign-in must be a path on the console: starting with one `/`,
    with no backslash and no control character. Every refused sign-in must be logged at `warn` as
    `sign_in_refused` with its reason, and every sign-in and sign-out at `info`.
-2. A session is the `downbeat_session` cookie, encrypted and authenticated with the console's
-   64-byte cookie key, holding the email, name, the provider's groups that some grant names, the
-   CSRF token, `issued_at` and `last_used_at`. A cookie that does not open with the key, under
-   that name, must be refused. A session must be refused `session_idle_hours` after
+2. Whoever signs in may see and do everything the console offers; there are no grants.
+3. A session is the `__Host-downbeat_session` cookie, encrypted and authenticated with the
+   console's cookie key, holding the email, name, the token's groups that `allowed_groups`
+   names, the CSRF token, `issued_at` and `last_used_at`. A cookie that does not open with the
+   key, under that name, must be refused. A session must be refused `session_idle_hours` after
    `last_used_at` or `session_absolute_hours` after `issued_at`; a request on a session whose
    `last_used_at` is a minute old or more sends it again with the current time. The cookie is
-   `HttpOnly; Secure; SameSite=Strict; Path=/`. Sign-out clears it, and only when the request
-   carries the session's CSRF token; a copy of the cookie stays valid until it expires.
-3. Every `/api` request except a GET, and `POST /auth/logout`, must carry the session's CSRF
-   token in `x-csrf-token`. `public_url` must be `https://`, or plain `http://` on a loopback
-   address or `localhost`.
-4. A person's access to a scheduler for scope `s` is decided on every request from the
-   configuration's grants on that scheduler, to their email (ignoring case) or to one of the
-   groups in their session:
-   - A first administrator, or anyone in `--local` mode, has every scope.
-   - Otherwise the grants with scope ≥ `s` count; with none, the person does not have `s`.
-   - A token for `s` carries exactly the scope `s`.
-   - A GET is signed for `read`. A change is signed for `operate`; when the scheduler answers 403
-     and the person also holds `administer`, it is signed again for `administer`. A request the
-     person has no scope for, or that the scheduler refuses at every scope tried, must be answered
-     403 and logged at `warn` as `refused`.
-5. A grant covers its whole scheduler: a scheduler token covers every job (section 14, rule 14).
-   The console must refuse to start with a grant that names no configured scheduler, names both
-   or neither of `to` and `to_group`, or has a field it does not know.
-6. The forwarded request must be signed with the scheduler entry's key, `iss` = its `caller`,
-   `sub` = the person's email, `aud` = its audience; method, raw path, query, body and any
-   `Idempotency-Key` pass through unchanged. Only paths under `/v1/` are forwarded; a path with a
-   dot segment or an encoded slash must be refused.
-7. Grants change only in the configuration file; the console has no endpoint that changes them.
-8. `--local` must listen on a loopback address only, and must answer only requests whose `Host` is
-   `127.0.0.1`, `localhost` or `[::1]` with its port.
+   `HttpOnly; Secure; SameSite=Lax; Path=/`; on a plain `http` loopback public URL it goes
+   without `Secure` and so without the `__Host-` prefix. Sign-out is a POST that clears it, and
+   only when the request carries the session's CSRF token; a copy of the cookie stays valid
+   until it expires.
+4. Every POST to the console must carry the session's CSRF token in the `csrf` form field;
+   without it the request is refused and nothing changes. `public_url` must be `https://`, or
+   plain `http://` on a loopback address or `localhost`.
+5. Every action is two posts of the same form: the first runs the operation in preview and shows
+   its effects with a confirm button; the second, with `confirm`, applies it and redirects
+   (303) to the result. A refusal shows its sentence and no confirm button.
+6. Times are shown and read in the definition's zone, and every page says which zone that is. A
+   date and time typed without an offset is read in that zone.
+7. Pages answer with `Content-Security-Policy: default-src 'self'; script-src 'self';
+   style-src 'self'; img-src 'self' data:; form-action 'self'; frame-ancestors 'none'`,
+   `X-Content-Type-Options: nosniff` and `Referrer-Policy: same-origin`, and load no script but
+   the vendored htmx.
+8. A live section re-fetches its page every 5 seconds while it shows unfinished work; on an
+   `HX-Request` the page answers that section without the frame. An `HX-Request` without a
+   valid session is answered with `HX-Redirect` to the sign-in page, so the whole page moves.
+9. `--local` must listen on a loopback address only, must act as the stand-in person
+   `local@localhost` without sign-in, and must answer console pages only to requests whose `Host`
+   is `127.0.0.1`, `localhost` or `[::1]` with its port.
 
 ## 16. Watching and health
 
-Modules: `scheduler/watch.rs`, `store/history.rs`, `api/health.rs`, `api/schedules.rs`
-(`failing`), `cli.rs` (`health`).
+Modules: `scheduler/watch.rs`, `store/history.rs`, `server/health.rs`,
+`operations/schedules.rs` (`failing`), `cli.rs` (`health`).
 
 1. Every process with the scheduler role must check, every 30 seconds, for slow runs and overdue
    jobs, by the database's clock.
@@ -864,9 +846,8 @@ Modules: `scheduler/watch.rs`, `store/history.rs`, `api/health.rs`, `api/schedul
 5. An overdue job must raise `JobOverdue`, with its latest success if any, once per lapse, however
    many schedulers watch: not again until it succeeds, and not while the job is paused as a run
    would be (rule 2.5: by its job, its queue or everything).
-6. `GET /healthz` must answer `Health` and needs no token. `GET /readyz` must
-   answer the same only when the database answers, and 503 (`database`) otherwise. `GET /version`
-   must answer the API version and the engine's version.
+6. `GET /healthz` must answer `{"ok": true}` and needs no key. `GET /readyz` must answer the
+   same only when the database answers, and 503 (`database`) otherwise.
 7. `<binary> health` must exit with success when a worker process on this host has refreshed its
    `worker` row within two heartbeats, and with failure otherwise. The host is the worker id's
    host part, compared whole; a scheduler keeps no row, so it does not count.

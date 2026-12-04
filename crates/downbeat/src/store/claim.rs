@@ -3,8 +3,8 @@
 
 use std::time::Duration;
 
+use crate::rpc::types::QueuedBecause;
 use chrono::NaiveDate;
-use downbeat_api::types::QueuedBecause;
 use serde_json::Value;
 use sqlx::PgPool;
 use uuid::Uuid;

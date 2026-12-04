@@ -1,7 +1,7 @@
-//! Same-work keys, conditions, chain actions and the control API: the exact same-work and
+//! Same-work keys, conditions, chain actions and the RPC: the exact same-work and
 //! turn keys, a join's chain, `if_changed` on a scheduled run, the chain lock every chain action
 //! and every ending takes (and endings racing cancels and pruning),
-//! which `.after` children are not created, a retry's dry run, idempotency keys per actor,
+//! which `.after` children are not created, a retry's dry run, idempotency keys per caller,
 //! a preview's false conditions, and audit rows for pausing queues and schedules.
 
 use crate::support;
@@ -9,13 +9,14 @@ use crate::support;
 use std::time::Duration;
 
 use downbeat::InAppClient;
-use downbeat_client::types::{MarkSucceededRequest, PauseRequest, Preview, Started};
-use downbeat_client::{PauseTarget, Scope};
+use downbeat::rpc::types::{Done, ErrorCode, MarkSucceededRequest, PauseKind, PauseRequest, Preview, Started};
+use downbeat::rpc::{Client, Code, Request};
 use downbeat_e2e::runtime_jobs::*;
 use downbeat_e2e::*;
 use serde_json::json;
 use sha2::{Digest, Sha256};
-use support::{App, Database, SOON, finished, with_api};
+use support::rpc::{Start, keyed_rpc_with_callers, local_rpc, new_key, refusal};
+use support::{App, Database, SOON, finished};
 use uuid::Uuid;
 
 fn sha256(text: &str) -> String {
@@ -116,7 +117,7 @@ async fn chain_of(database: &Database, run: Uuid) -> Uuid {
 async fn waits_for_the_chain_lock<T>(
     database: &Database,
     chain: Uuid,
-    request: impl Future<Output = Result<T, downbeat_client::Error>>,
+    request: impl Future<Output = Result<T, downbeat::rpc::Error>>,
 ) -> T {
     let mut transaction = database.pool.begin().await.unwrap();
     sqlx::query("SELECT 1 FROM downbeat.chain WHERE chain_id = $1 FOR NO KEY UPDATE")
@@ -134,25 +135,25 @@ async fn waits_for_the_chain_lock<T>(
 #[tokio::test]
 async fn cancel_retry_and_mark_as_succeeded_wait_for_the_chain_lock() {
     let database = Database::fresh().await;
-    let (_app, client) = with_api(&database).await;
-    let admin = &client;
+    let rpc = local_rpc(&database).await;
+    let admin = &rpc.client;
 
     database.hold("echo").await;
-    let queued = client.start("echo", &Text { text: "to cancel".into() }).send().await.unwrap().run_id();
+    let queued = rpc.start("echo", &Text { text: "to cancel".into() }).send().await.unwrap().run_id();
     let chain = chain_of(&database, queued).await;
-    let cancel = admin.cancel_run(queued).send();
+    let cancel = admin.call_as::<Done>(Request::RunsCancel { id: queued, preview: false });
     waits_for_the_chain_lock(&database, chain, cancel).await;
     assert_eq!(finished(&database.pool, queued, SOON).await.status, "cancelled");
 
-    let failed = client.start("panics", &()).send().await.unwrap().run_id();
+    let failed = rpc.start("panics", &()).send().await.unwrap().run_id();
     assert_eq!(finished(&database.pool, failed, SOON).await.status, "failed");
     let chain = chain_of(&database, failed).await;
-    let retry = admin.retry(failed).send();
-    let retried = waits_for_the_chain_lock(&database, chain, retry).await;
+    let retrying = rpc.retry(failed);
+    let retried = waits_for_the_chain_lock(&database, chain, retrying).await;
     finished(&database.pool, retried, SOON).await;
 
     let note = MarkSucceededRequest::new("fixed by hand");
-    let mark = admin.mark_succeeded(failed, &note).send();
+    let mark = admin.call_as::<Done>(Request::RunsMarkSucceeded { id: failed, request: note, preview: false });
     waits_for_the_chain_lock(&database, chain, mark).await;
     let status: String = sqlx::query_scalar("SELECT status FROM downbeat.run_history WHERE run_id = $1")
         .bind(failed)
@@ -177,15 +178,15 @@ async fn has_child(database: &Database, parent: Uuid) -> bool {
 #[tokio::test]
 async fn an_after_child_is_not_created_after_a_parent_that_was_skipped_cancelled_or_expired() {
     let database = Database::fresh().await;
-    let (_app, client) = with_api(&database).await;
+    let rpc = local_rpc(&database).await;
 
-    let skipped = client.start("may_skip", &Number { n: 0 }).send().await.unwrap().run_id();
+    let skipped = rpc.start("may_skip", &Number { n: 0 }).send().await.unwrap().run_id();
     assert_eq!(finished(&database.pool, skipped, SOON).await.status, "skipped");
 
     database.hold("may_skip").await;
-    let cancelled = client.start("may_skip", &Number { n: 2 }).send().await.unwrap().run_id();
-    let expired = client.start("may_skip", &Number { n: 3 }).send().await.unwrap().run_id();
-    client.cancel_run(cancelled).send().await.unwrap();
+    let cancelled = rpc.start("may_skip", &Number { n: 2 }).send().await.unwrap().run_id();
+    let expired = rpc.start("may_skip", &Number { n: 3 }).send().await.unwrap().run_id();
+    rpc.client.call_as::<Done>(Request::RunsCancel { id: cancelled, preview: false }).await.unwrap();
     sqlx::query("UPDATE downbeat.run SET expires_at = now() - interval '1 second' WHERE run_id = $1")
         .bind(expired)
         .execute(&database.pool)
@@ -195,7 +196,7 @@ async fn an_after_child_is_not_created_after_a_parent_that_was_skipped_cancelled
     assert_eq!(finished(&database.pool, expired, SOON).await.status, "expired");
     database.release().await;
 
-    let succeeded = client.start("may_skip", &Number { n: 1 }).send().await.unwrap().run_id();
+    let succeeded = rpc.start("may_skip", &Number { n: 1 }).send().await.unwrap().run_id();
     assert_eq!(finished(&database.pool, succeeded, SOON).await.status, "succeeded");
     assert!(has_child(&database, succeeded).await, "a succeeded parent has its child");
     for (parent, ended) in [(skipped, "skipped"), (cancelled, "cancelled"), (expired, "expired")] {
@@ -206,12 +207,11 @@ async fn an_after_child_is_not_created_after_a_parent_that_was_skipped_cancelled
 #[tokio::test]
 async fn a_retry_keeps_the_dry_run() {
     let database = Database::fresh().await;
-    let (_app, client) = with_api(&database).await;
-    let admin = &client;
+    let rpc = local_rpc(&database).await;
 
-    let started = admin.start("rehearses", &json!({ "text": "rehearsal" })).dry_run().send().await.unwrap();
+    let started = rpc.start("rehearses", &json!({ "text": "rehearsal" })).dry_run().send().await.unwrap();
     finished(&database.pool, started.run_id(), SOON).await;
-    let retried = admin.retry(started.run_id()).send().await.unwrap();
+    let retried = rpc.retry(started.run_id()).await.unwrap();
     finished(&database.pool, retried, SOON).await;
     let dry_run: bool = sqlx::query_scalar("SELECT dry_run FROM downbeat.run_history WHERE run_id = $1")
         .bind(retried)
@@ -222,30 +222,30 @@ async fn a_retry_keeps_the_dry_run() {
 }
 
 #[tokio::test]
-async fn one_idempotency_key_used_by_two_actors_starts_two_runs() {
+async fn one_idempotency_key_used_by_two_callers_starts_two_runs() {
     let database = Database::fresh().await;
-    let (_app, client) = with_api(&database).await;
+    let (bob_key, bob_hash) = new_key();
+    let rpc =
+        keyed_rpc_with_callers(&database, &format!("[[caller]]\nname = \"bob\"\nkey_sha256 = \"{bob_hash}\"\n")).await;
     database.hold("echo").await;
-    let alice = client.acting_for("alice", Scope::Operate);
-    let bob = client.acting_for("bob", Scope::Operate);
+    let bob = Client::new(&rpc.base, bob_key);
 
-    let by_alice = alice.start("echo", &Text { text: "alice".into() }).idempotency_key("shared").send().await.unwrap();
-    let by_bob = bob.start("echo", &Text { text: "bob".into() }).idempotency_key("shared").send().await.unwrap();
+    let by_alice = rpc.start("echo", &Text { text: "alice".into() }).idempotency_key("shared").send().await.unwrap();
+    let by_bob = Start::job(&bob, "echo", &Text { text: "bob".into() }).idempotency_key("shared").send().await.unwrap();
     assert!(matches!((by_alice, by_bob), (Started::New(_), Started::New(_))), "{by_alice:?} {by_bob:?}");
     assert_ne!(by_alice.run_id(), by_bob.run_id());
 
-    let again = alice.start("echo", &Text { text: "alice".into() }).idempotency_key("shared").send().await.unwrap();
-    assert_eq!(again, Started::Repeated(by_alice.run_id()), "the same actor's key is still claimed");
+    let again = rpc.start("echo", &Text { text: "alice".into() }).idempotency_key("shared").send().await.unwrap();
+    assert_eq!(again, Started::Repeated(by_alice.run_id()), "the same caller's key is still claimed");
 }
 
 #[tokio::test]
 async fn a_preview_lists_false_conditions_only_with_ignore_conditions() {
     let database = Database::fresh().await;
-    let (_app, client) = with_api(&database).await;
-    let admin = &client;
-    let plain: Preview = admin.start("guarded", &json!({ "n": 0 })).preview().await.unwrap();
+    let rpc = local_rpc(&database).await;
+    let plain: Preview = rpc.start("guarded", &json!({ "n": 0 })).preview().await.unwrap();
     assert!(plain.false_conditions.is_empty(), "{:?}", plain.false_conditions);
-    let ignoring: Preview = admin.start("guarded", &json!({ "n": 0 })).ignore_conditions().preview().await.unwrap();
+    let ignoring: Preview = rpc.start("guarded", &json!({ "n": 0 })).ignore_conditions().preview().await.unwrap();
     assert!(
         ignoring.false_conditions.len() == 1 && ignoring.false_conditions[0].contains("positive"),
         "{:?}",
@@ -256,14 +256,17 @@ async fn a_preview_lists_false_conditions_only_with_ignore_conditions() {
 #[tokio::test]
 async fn pausing_and_resuming_a_queue_and_a_schedule_is_audited() {
     let database = Database::fresh().await;
-    let (_app, client) = with_api(&database).await;
-    let admin = &client;
+    let rpc = local_rpc(&database).await;
+    let admin = &rpc.client;
     let pause = PauseRequest::new("testing").until_resumed();
 
-    admin.pause(&PauseTarget::Queue("default".into()), &pause).send().await.unwrap();
-    admin.resume(&PauseTarget::Queue("default".into())).send().await.unwrap();
-    admin.pause(&PauseTarget::Schedule("report".into()), &pause).send().await.unwrap();
-    admin.resume(&PauseTarget::Schedule("report".into())).send().await.unwrap();
+    for (kind, name) in [(PauseKind::Queue, "default"), (PauseKind::Schedule, "report")] {
+        let name = Some(name.to_owned());
+        let request = pause.clone();
+        let put = Request::PausesPut { kind, name: name.clone(), request, preview: false };
+        admin.call_as::<Done>(put).await.unwrap();
+        admin.call_as::<Done>(Request::PausesDelete { kind, name, preview: false }).await.unwrap();
+    }
 
     let rows: Vec<(String, String, Option<String>)> =
         sqlx::query_as("SELECT actor, action, schedule FROM downbeat.audit WHERE action <> 'event' ORDER BY audit_id")
@@ -344,14 +347,15 @@ async fn endings_racing_chain_cancels_and_pruning_lose_no_run() {
         .execute(&database.pool)
         .await
         .unwrap();
-    let (_app, client) = with_api(&database).await;
+    let rpc = local_rpc(&database).await;
     database.release().await;
 
     let cancels = async {
         for (_, chain) in &runs {
-            match client.cancel_chain(*chain).send().await {
+            match rpc.client.call_as::<Done>(Request::ChainsCancel { id: *chain, preview: false }).await {
                 // Cancelled, whether its run had ended or not; or pruned already.
-                Ok(_) | Err(downbeat_client::Error::Api { status: 404, .. }) => {}
+                Ok(_) => {}
+                Err(error) if refusal(&error) == (Code::NotFound, Some(ErrorCode::NotFound)) => {}
                 Err(error) => panic!("cancelling chain {chain}: {error}"),
             }
         }

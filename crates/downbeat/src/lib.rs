@@ -5,10 +5,10 @@
 //! `#[job(…)]`, say when it runs in a pipeline function, describe the product in a
 //! [`Definition`], and start it with [`run`].
 
-mod api;
 mod check;
 mod child_process;
 mod cli;
+mod console;
 mod dates;
 mod definition;
 mod dependencies;
@@ -21,6 +21,7 @@ mod in_app_client;
 mod job;
 #[doc(hidden)]
 pub mod measure;
+mod operations;
 mod periodic;
 mod pipeline;
 mod process;
@@ -30,8 +31,11 @@ mod protocol;
 mod reaper;
 mod reasons;
 mod registry;
+pub mod rpc;
 mod schedule;
 mod scheduler;
+mod server;
+mod start_options;
 mod starting;
 mod store;
 pub mod testing;
@@ -53,7 +57,7 @@ pub use pipeline::{
 pub use schedule::{DateRule, Day, Occurrence, Schedule, daily_at, every, every_day};
 pub use units::{Bytes, BytesExt, DurationExt};
 
-pub use downbeat_api::types::{FailedBecause, RunStatus, RunView, SkippedBecause, StartRequest, StartedBy};
+pub use crate::rpc::types::{FailedBecause, RunStatus, RunView, SkippedBecause, StartRequest, StartedBy};
 pub use downbeat_macros::{JobData, command, job};
 
 /// Runs the product: parses the command line (`scheduler`, `worker`, `check`, `run-once`,
@@ -120,8 +124,8 @@ pub mod __private {
         program_spec, run_date, test_date, without_fields,
     };
     pub use crate::job::{FunctionBody, JobSpec, Registered};
+    pub use crate::rpc::JobName;
     pub use chrono::NaiveDate;
-    pub use downbeat_api::JobName;
     pub use futures::future::BoxFuture;
     pub use inventory;
     pub use serde_json::{Value, to_value};

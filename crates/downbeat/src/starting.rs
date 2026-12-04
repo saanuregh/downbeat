@@ -1,8 +1,8 @@
 //! Starting a job on request: from a person or program through the API, from a job through
 //! `run.start`, or from code in the app. One path, so every request follows the same rules.
 
+use crate::rpc::types::{AuditAction, StartedBy};
 use chrono::{DateTime, NaiveDate, Utc};
-use downbeat_api::types::{AuditAction, StartedBy};
 use serde_json::Value;
 use sqlx::PgPool;
 
@@ -45,9 +45,9 @@ pub(crate) struct StartOptions {
 }
 
 impl StartOptions {
-    /// The options a request asks for, however it was made: through the control API, by a job's
+    /// The options a request asks for, however it was made: through the RPC, by a job's
     /// `run.start`, or by `InAppClient`.
-    pub(crate) fn from_request(request: &downbeat_api::types::StartRequest) -> Self {
+    pub(crate) fn from_request(request: &crate::rpc::types::StartRequest) -> Self {
         StartOptions {
             priority: request.priority,
             not_before: request.not_before,

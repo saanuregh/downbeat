@@ -1,5 +1,5 @@
-//! Waiting for a run to finish, for `on_event` to deliver it, or for a condition on the database
-//! to hold.
+//! Waiting for a run to finish, for `on_event` to deliver it, for a condition on the database
+//! to hold, or for a server to answer.
 
 use std::time::Duration;
 
@@ -95,4 +95,18 @@ pub async fn delivered(path: &std::path::Path, within: Duration) -> String {
         assert!(tokio::time::Instant::now() < deadline, "{} was not delivered within {within:?}", path.display());
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
+}
+
+/// Waits until `url` answers at all, as a server that has just started does.
+pub async fn until_answers(url: &str) {
+    let deadline = tokio::time::Instant::now() + super::SOON;
+    while reqwest::get(url).await.is_err() {
+        assert!(tokio::time::Instant::now() < deadline, "{url} did not come up");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+}
+
+/// Waits until the scheduler at `base` answers its health check.
+pub async fn wait_until_up(base: &str) {
+    until_answers(&format!("{base}/healthz")).await;
 }

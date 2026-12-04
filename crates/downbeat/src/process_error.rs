@@ -22,8 +22,9 @@ pub(crate) enum ProcessError {
         #[source]
         source: toml::de::Error,
     },
+    /// The console could not start.
     #[error(transparent)]
-    Key(#[from] downbeat_api::KeyError),
+    Console(#[from] crate::console::Error),
     #[error(transparent)]
     Json(#[from] serde_json::Error),
     #[error("the worker's socket descriptor {0:?} is not a number")]

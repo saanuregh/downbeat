@@ -12,18 +12,17 @@ rule, and the architecture when you change the engine.
 | [3. Pipelines](guide/03-pipelines.md) | Links, `.map`, joins, failure links, needs, conditions, `if_changed`, chains, the same-work rules. |
 | [4. Schedules](guide/04-schedules.md) | `daily_at`, `every`, windows, day rules, overrides, expiry, environments, zones, deploys. |
 | [5. Running in production](guide/05-running.md) | Roles, the command line, queues and slots, memory, shutdown, health checks, migrations, CI checks. |
-| [6. The console](guide/06-console.md) | Deploying the console, OpenID Connect, keys, grants, local mode, the screens. |
-| [7. The API and the client](guide/07-api-and-client.md) | Signed tokens from any language, `downbeat-client`, `InAppClient`, idempotency. |
+| [6. The console](guide/06-console.md) | Serving the console from the scheduler, OpenID Connect sign-in, local mode, the screens. |
+| [7. The API and the client](guide/07-api-and-client.md) | The JSON-RPC with bearer keys, `downbeat::rpc::Client`, `InAppClient`, idempotency, previews. |
 | [8. Operations](guide/08-operations.md) | Reading reasons, pausing, overrides, backfills, retrying and starting again, callbacks, alerting. |
 
 ## Reference
 
 | Document | What it covers |
 | --- | --- |
-| [Command line](reference/cli.md) | Every command, flag and environment variable of a product binary and of `downbeat-console`. |
-| [Configuration](reference/configuration.md) | The callers file and the console's configuration file, field by field. |
-| [HTTP API](reference/http-api.md) | Every control API endpoint, with its scope, types, preview support and errors. |
-| [Console contract](reference/console-contract.md) | The HTTP API the console server gives its screens. |
+| [Command line](reference/cli.md) | Every command, flag and environment variable of a product binary. |
+| [Configuration](reference/configuration.md) | The callers file and the console file, field by field. |
+| [RPC](reference/rpc.md) | Every JSON-RPC method, with its params, result, preview support and errors, and the Rust `Client`. |
 
 ## For contributors
 

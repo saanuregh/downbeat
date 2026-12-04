@@ -14,7 +14,6 @@ base64.workspace = true
 ed25519-dalek.workspace = true
 sha2.workspace = true
 downbeat.workspace = true
-downbeat-api.workspace = true
 reqwest = { workspace = true, features = ["cookies", "form"] }
 chrono.workspace = true
 cookie.workspace = true
@@ -26,8 +25,8 @@ tokio.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
-downbeat-client = { workspace = true, features = ["cli"] }
 hex.workspace = true
+scraper.workspace = true
 
 [[test]]
 name = "e2e"

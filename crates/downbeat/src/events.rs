@@ -4,8 +4,8 @@
 //! Both are delivered from the database by the scheduler role, at least once. Each delivery
 //! carries an id that a callback which pages someone should pass on as its de-duplication key.
 
+use crate::rpc::types::{RunStatus, RunView};
 use chrono::{DateTime, Utc};
-use downbeat_api::types::{RunStatus, RunView};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -36,8 +36,8 @@ pub enum Event {
     ScheduleFailed { schedule: String, error: String },
     /// The database could not be reached for longer than a lease; running functions were stopped.
     DatabaseUnreachable { worker: String },
-    /// Requests to the control API were refused: this many since the last report, at most one a
-    /// minute per caller and status.
+    /// Requests to the REST API of earlier versions were refused: this many since the last report.
+    /// No longer recorded; kept so such events recorded before an upgrade are still delivered.
     RequestRefused { caller: Option<String>, status: u16, count: i64, reason: String },
 }
 

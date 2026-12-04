@@ -1,5 +1,3 @@
 /target
-**/node_modules
-crates/downbeat-console/web/dist
 mise.local.toml
 *.log

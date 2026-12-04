@@ -1,7 +1,7 @@
 //! What the daily report reads from the history.
 
+use crate::rpc::types::FailedBecause;
 use chrono::{DateTime, NaiveDate, Utc};
-use downbeat_api::types::FailedBecause;
 use uuid::Uuid;
 
 /// One job's runs on one day, as the query returns them.

@@ -19,7 +19,8 @@ const BATCH: i64 = 500;
 const PASS_BUDGET: Duration = Duration::from_secs(300);
 
 pub(crate) async fn prune(pool: &PgPool, registry: &Registry) -> sqlx::Result<()> {
-    // First, so a history prune that keeps failing never leaves used tokens to pile up.
+    // Tokens earlier versions recorded for signed requests; nothing writes them now. Pruning empties
+    // the table until a later migration drops it.
     sqlx::query("DELETE FROM downbeat.used_token WHERE expires_at < now()").execute(pool).await?;
     sqlx::query("DELETE FROM downbeat.backfill WHERE state <> 'running' AND created_at < now() - interval '30 days'")
         .execute(pool)

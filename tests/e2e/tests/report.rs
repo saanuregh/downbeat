@@ -2,10 +2,11 @@
 
 use crate::support;
 
-use downbeat_client::types::{FailedBecause, MarkSucceededRequest};
-use downbeat_client::{Error, Scope};
+use downbeat::rpc::types::{Done, ErrorCode, FailedBecause, MarkSucceededRequest, Report};
+use downbeat::rpc::{Code, Request};
 use downbeat_e2e::Text;
-use support::{Database, SOON, eventually, finished, with_api};
+use support::rpc::{input, local_rpc, refusal};
+use support::{Database, SOON, eventually, finished};
 use uuid::Uuid;
 
 /// Moves finished runs back by whole days, as if they had run then.
@@ -25,19 +26,19 @@ async fn move_back(database: &Database, runs: &[Uuid], days: i32) {
 #[tokio::test]
 async fn report_counts_each_day_and_lists_yesterdays_failures() {
     let database = Database::fresh().await;
-    let (_app, client) = with_api(&database).await;
+    let rpc = local_rpc(&database).await;
     let mut echoes = Vec::new();
     for text in ["a", "b", "c"] {
-        let started = client.start("echo", &Text { text: text.into() }).send().await.unwrap();
+        let started = rpc.start_job_with("echo", input(&Text { text: text.into() })).await;
         echoes.push(started.run_id());
     }
-    let panicked = client.start("panics", &()).send().await.unwrap().run_id();
+    let panicked = rpc.start_job_with("panics", input(())).await.run_id();
     for run in echoes.iter().chain([&panicked]) {
         finished(&database.pool, *run, SOON).await;
     }
     move_back(&database, &[echoes[0], panicked], 1).await;
 
-    let summary = client.report(7).await.unwrap();
+    let summary = rpc.call::<Report>(Request::ReportGet { days: Some(7) }).await;
     assert_eq!(summary.zone, "UTC");
     assert_eq!(summary.days.len(), 7);
     let today = *summary.days.last().unwrap();
@@ -66,17 +67,18 @@ async fn report_counts_each_day_and_lists_yesterdays_failures() {
 #[tokio::test]
 async fn report_counts_and_lists_yesterdays_warned_runs_but_not_marked_ones() {
     let database = Database::fresh().await;
-    let (_app, client) = with_api(&database).await;
-    let warned = client.start("warns", &Text { text: "a,b".into() }).send().await.unwrap().run_id();
-    let today = client.start("warns", &Text { text: "c".into() }).send().await.unwrap().run_id();
-    let marked = client.start("warns_then_fails", &()).send().await.unwrap().run_id();
+    let rpc = local_rpc(&database).await;
+    let warned = rpc.start_job_with("warns", input(&Text { text: "a,b".into() })).await.run_id();
+    let today = rpc.start_job_with("warns", input(&Text { text: "c".into() })).await.run_id();
+    let marked = rpc.start_job_with("warns_then_fails", input(())).await.run_id();
     for run in [warned, today, marked] {
         finished(&database.pool, run, SOON).await;
     }
-    client.mark_succeeded(marked, &MarkSucceededRequest::new("fixed by hand")).send().await.unwrap();
+    let mark = MarkSucceededRequest::new("fixed by hand");
+    let _: Done = rpc.call(Request::RunsMarkSucceeded { id: marked, request: mark, preview: false }).await;
     move_back(&database, &[warned, marked], 1).await;
 
-    let summary = client.report(7).await.unwrap();
+    let summary = rpc.call::<Report>(Request::ReportGet { days: Some(7) }).await;
     let warns = &summary.jobs.iter().find(|job| job.job == "warns").unwrap().days;
     assert_eq!((warns[5].succeeded, warns[5].warned), (1, 1));
     assert_eq!((warns[6].succeeded, warns[6].warned), (1, 1));
@@ -90,43 +92,27 @@ async fn report_counts_and_lists_yesterdays_warned_runs_but_not_marked_ones() {
 }
 
 #[tokio::test]
-async fn report_shows_every_job_to_a_read_token() {
-    let database = Database::fresh().await;
-    let (_app, client) = with_api(&database).await;
-    let panicked = client.start("panics", &()).send().await.unwrap().run_id();
-    finished(&database.pool, panicked, SOON).await;
-    move_back(&database, &[panicked], 1).await;
-
-    let reader = client.acting_for("viewer", Scope::Read);
-    let summary = reader.report(7).await.unwrap();
-    let jobs: Vec<&str> = summary.jobs.iter().map(|job| job.job.as_str()).collect();
-    assert!(jobs.contains(&"echo") && jobs.contains(&"panics"), "{jobs:?}");
-    let failures: Vec<Uuid> = summary.failed_yesterday.iter().map(|run| run.run_id).collect();
-    assert_eq!(failures, [panicked]);
-}
-
-#[tokio::test]
 async fn report_refuses_days_outside_one_to_thirty() {
     let database = Database::fresh().await;
-    let (_app, client) = with_api(&database).await;
+    let rpc = local_rpc(&database).await;
     for days in [0, 31] {
-        let refused = client.report(days).await.unwrap_err();
-        assert!(matches!(refused, Error::Api { status: 400, .. }), "{days}: {refused}");
+        let refused = rpc.refused(Request::ReportGet { days: Some(days) }).await;
+        assert_eq!(refusal(&refused), (Code::InvalidParams, Some(ErrorCode::BadRequest)), "{days}: {refused}");
     }
-    assert_eq!(client.report(30).await.unwrap().days.len(), 30);
+    assert_eq!(rpc.call::<Report>(Request::ReportGet { days: Some(30) }).await.days.len(), 30);
 }
 
 #[tokio::test]
 async fn the_report_counts_only_kept_history() {
     let database = Database::fresh().await;
-    let (_app, client) = with_api(&database).await;
+    let rpc = local_rpc(&database).await;
     let mut runs = Vec::new();
     for text in ["a", "b", "c", "d"] {
-        runs.push(client.start("echo", &Text { text: text.into() }).send().await.unwrap().run_id());
+        runs.push(rpc.start_job_with("echo", input(&Text { text: text.into() })).await.run_id());
     }
     // One after the other: a second start while the first waits would join it.
     for _ in 0..2 {
-        let run = client.start("panics", &()).send().await.unwrap().run_id();
+        let run = rpc.start_job_with("panics", input(())).await.run_id();
         finished(&database.pool, run, SOON).await;
         runs.push(run);
     }
@@ -170,7 +156,7 @@ async fn the_report_counts_only_kept_history() {
     // A chain holding a job's latest success stays, so one panics chain (its on_failure run) stays.
     assert!(echo_kept < 4 && panics_kept < 2, "some runs were pruned: {echo_kept} echo, {panics_kept} panics");
 
-    let report = client.report(7).await.unwrap();
+    let report = rpc.call::<Report>(Request::ReportGet { days: Some(7) }).await;
     let yesterday = |job: &str| {
         let day = &report.jobs.iter().find(|row| row.job == job).unwrap().days[5];
         (day.succeeded, day.failed)

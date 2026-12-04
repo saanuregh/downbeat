@@ -1,0 +1,215 @@
+//! [`Client`]: calls a scheduler's RPC from Rust.
+
+use std::future::{Future, IntoFuture};
+use std::pin::Pin;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+use crate::rpc::types::{ErrorCode, StartRequest, Started};
+use serde::Deserialize;
+use serde::de::DeserializeOwned;
+use serde_json::Value;
+
+use super::{Code, JobName, Request};
+
+/// How long a call may take before it fails, so a scheduler that never answers cannot hold the
+/// caller forever.
+const CALL_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Calls one scheduler's RPC with one caller's key. Cloning it is cheap and shares its connections.
+#[derive(Clone)]
+pub struct Client {
+    http: reqwest::Client,
+    url: String,
+    key: String,
+    next_id: Arc<AtomicU64>,
+}
+
+impl std::fmt::Debug for Client {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Client").field("url", &self.url).finish_non_exhaustive()
+    }
+}
+
+/// Why a call did not answer a result.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum Error {
+    /// The call did not reach the scheduler, or its answer did not arrive.
+    #[error("the scheduler could not be reached")]
+    Unreachable(#[source] reqwest::Error),
+    /// The scheduler answered with a JSON-RPC error.
+    #[error("{message} (JSON-RPC error {})", code.number())]
+    Refused {
+        code: Code,
+        /// What went wrong, as a sentence.
+        message: String,
+        /// The API's error word, such as `not_found`, for an error of the operation itself.
+        error_code: Option<ErrorCode>,
+    },
+    /// The answer is not a JSON-RPC answer to this call.
+    #[error("the scheduler's answer is not a JSON-RPC answer to this call (HTTP {status})")]
+    NotAnAnswer {
+        status: u16,
+        #[source]
+        source: Option<serde_json::Error>,
+    },
+    /// The result is not the type the call was decoded as.
+    #[error("the result is not the type asked for")]
+    UnexpectedResult(#[source] serde_json::Error),
+    /// The input of a [`Client::start`] could not be written as JSON; nothing was sent.
+    #[error("the job's input could not be written as JSON")]
+    Input(#[source] serde_json::Error),
+}
+
+/// A JSON-RPC answer, as the scheduler writes it.
+#[derive(Deserialize)]
+struct Answer {
+    jsonrpc: String,
+    id: Value,
+    #[serde(default)]
+    result: Option<Value>,
+    #[serde(default)]
+    error: Option<ErrorObject>,
+}
+
+#[derive(Deserialize)]
+struct ErrorObject {
+    code: i64,
+    message: String,
+    #[serde(default)]
+    data: Option<ErrorData>,
+}
+
+#[derive(Deserialize)]
+struct ErrorData {
+    code: ErrorCode,
+}
+
+impl Client {
+    /// A client of the scheduler at `base_url` (such as `https://scheduler.example`), calling with
+    /// `key`, a key its callers file lists. The key goes in every call, so the client calls only
+    /// over HTTPS, except to this machine (`http://127.0.0.1:7400`); a call to another host over
+    /// plain HTTP fails as [`Error::Unreachable`]. A call that has not answered after 30 seconds
+    /// fails the same way.
+    pub fn new(base_url: &str, key: impl Into<String>) -> Client {
+        let http = reqwest::Client::builder()
+            .https_only(!is_this_machine(base_url))
+            .timeout(CALL_TIMEOUT)
+            .build()
+            .expect("a client with only these settings always builds");
+        Client {
+            http,
+            url: format!("{}/rpc", base_url.trim_end_matches('/')),
+            key: key.into(),
+            next_id: Arc::new(AtomicU64::new(1)),
+        }
+    }
+
+    /// Makes one call, and answers its result as JSON.
+    pub async fn call(&self, request: Request) -> Result<Value, Error> {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let mut body = serde_json::to_value(&request).expect("a request is always JSON");
+        body["jsonrpc"] = "2.0".into();
+        body["id"] = id.into();
+        let response =
+            self.http.post(&self.url).bearer_auth(&self.key).json(&body).send().await.map_err(Error::Unreachable)?;
+        let status = response.status().as_u16();
+        let bytes = response.bytes().await.map_err(Error::Unreachable)?;
+        let answer: Answer =
+            serde_json::from_slice(&bytes).map_err(|source| Error::NotAnAnswer { status, source: Some(source) })?;
+        let not_an_answer = || Error::NotAnAnswer { status, source: None };
+        if answer.jsonrpc != "2.0" {
+            return Err(not_an_answer());
+        }
+        match (answer.result, answer.error) {
+            (_, Some(error)) => Err(Error::Refused {
+                code: Code::from_number(error.code),
+                message: error.message,
+                error_code: error.data.map(|data| data.code),
+            }),
+            (Some(result), None) if answer.id == id => Ok(result),
+            _ => Err(not_an_answer()),
+        }
+    }
+
+    /// Makes one call, and decodes its result as `T`, such as `Page<RunView>` for `runs.list` or
+    /// `Preview` for a call with `preview: true`.
+    pub async fn call_as<T: DeserializeOwned>(&self, request: Request) -> Result<T, Error> {
+        serde_json::from_value(self.call(request).await?).map_err(Error::UnexpectedResult)
+    }
+
+    /// Starts a job declared with [`job_name!`](crate::job_name), so the compiler checks the
+    /// input. Await the result, optionally after setting the start's options, such as
+    /// `.priority(…)` or `.idempotency_key(…)`. It is `jobs.start` without `preview`; call that
+    /// with [`Client::call_as`] for a preview.
+    pub fn start<J: JobName>(&self, _job: J, input: &J::Input) -> ClientStart<'_> {
+        ClientStart {
+            client: self,
+            job: J::NAME,
+            request: serde_json::to_value(input).map(StartRequest::new),
+            key: None,
+        }
+    }
+}
+
+/// A pending [`Client::start`]; await it.
+#[must_use = "a start does nothing until it is awaited"]
+#[derive(Debug)]
+pub struct ClientStart<'a> {
+    client: &'a Client,
+    job: &'static str,
+    request: Result<StartRequest, serde_json::Error>,
+    key: Option<String>,
+}
+
+impl ClientStart<'_> {
+    crate::start_options::start_setters!(|this| this.request.as_mut().ok());
+
+    /// A key that makes repeating this start, by the same caller, answer the run it first made.
+    pub fn idempotency_key(mut self, key: impl Into<String>) -> Self {
+        self.key = Some(key.into());
+        self
+    }
+}
+
+impl<'a> IntoFuture for ClientStart<'a> {
+    type Output = Result<Started, Error>;
+    type IntoFuture = Pin<Box<dyn Future<Output = Result<Started, Error>> + Send + 'a>>;
+
+    fn into_future(self) -> Self::IntoFuture {
+        Box::pin(async move {
+            let request = Request::JobsStart {
+                name: self.job.to_owned(),
+                request: self.request.map_err(Error::Input)?,
+                idempotency_key: self.key,
+                preview: false,
+            };
+            self.client.call_as(request).await
+        })
+    }
+}
+
+/// Whether `base_url` names this machine, where plain HTTP never leaves it.
+fn is_this_machine(base_url: &str) -> bool {
+    let Ok(url) = reqwest::Url::parse(base_url) else { return false };
+    let Some(host) = url.host_str() else { return false };
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    host.eq_ignore_ascii_case("localhost") || host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_this_machine;
+
+    #[test]
+    fn only_loopback_addresses_are_this_machine() {
+        for url in ["http://127.0.0.1:7400", "http://localhost:7400/", "http://[::1]:7400", "http://LOCALHOST"] {
+            assert!(is_this_machine(url), "{url}");
+        }
+        for url in ["http://scheduler.internal:7400", "http://10.0.0.5", "https://example.com", "not a url"] {
+            assert!(!is_this_machine(url), "{url}");
+        }
+    }
+}

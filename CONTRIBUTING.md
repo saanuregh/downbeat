@@ -10,11 +10,9 @@ You need:
 
 - Linux. The worker uses process groups, the parent-death signal and `/proc`, and the tests run
   real worker processes.
-- [mise](https://mise.jdx.dev), which installs the tools pinned in [`mise.toml`](mise.toml)
-  and [`.bun-version`](.bun-version) and locked in [`mise.lock`](mise.lock): Bun for the
-  console's screens, and actionlint and shellcheck. CI reads Bun's version from `.bun-version`
-  too. The Rust toolchain is pinned in [`rust-toolchain.toml`](rust-toolchain.toml) and
-  installed by rustup.
+- [mise](https://mise.jdx.dev), which installs the tools pinned in [`mise.toml`](mise.toml) and
+  locked in [`mise.lock`](mise.lock): actionlint and shellcheck. The Rust toolchain is pinned in
+  [`rust-toolchain.toml`](rust-toolchain.toml) and installed by rustup.
 - [Podman](https://podman.io), which runs the tests' throwaway Postgres in a container. The tests
   need no running database and no credentials.
 
@@ -32,18 +30,15 @@ mise run check
 
 | Command | What it does |
 | --- | --- |
-| `mise run check` | Every check, in [`mise-tasks/check`](mise-tasks/check): the screens' format, type-check, oxlint, unit tests and build; `cargo fmt --check`; Clippy with warnings as errors; shellcheck and actionlint; the API docs with warnings as errors; the example's schedule snapshot; and `test-rust`. Run it before you open a pull request. |
-| `mise run fmt` | Format the Rust code and the console's screens. |
-| `mise run test-web` | The screens' unit tests. |
+| `mise run check` | Every check, in [`mise-tasks/check`](mise-tasks/check): `cargo fmt --check`; Clippy with warnings as errors; shellcheck and actionlint; the API docs with warnings as errors; the example's schedule snapshot; and `test-rust`. Run it before you open a pull request. |
+| `mise run fmt` | Format the Rust code. |
 | `mise run test-rust [args]` | Every Rust test against a throwaway Postgres; arguments go to `cargo test`. |
-| `mise run web` | Install, type-check and build the console's screens. |
-| `mise run types` | Write the screens' `web/src/types.ts` from the Rust types ([decision 80](docs/decisions.md)) and check that it declares every word of each Rust word set. It is git-ignored; `check`, `test-web` and `web` run it first. |
-| `mise run demo` | Run the example product and the console locally, with a throwaway database. |
+| `mise run demo` | Run the example product, with its console, locally, with a throwaway database and no sign-in. |
 | `mise run measure` | Measure the engine's hot paths in a release build, against Postgres with its data on disk and `fsync=on` ([docs/performance.md](docs/performance.md)). |
 | `mise run measure-scale` | Measure the engine at increasing scale, in a release build ([docs/scale.md](docs/scale.md)). |
 
 CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) does not use mise. It installs its own
-tools and runs `mise-tasks/check` directly, with the Dex sign-in and screens tests always on; its
+tools and runs `mise-tasks/check` directly, with the Dex sign-in test always on; its
 runners have no actionlint, so that one step is skipped there.
 
 ## How the tests run
@@ -52,8 +47,7 @@ runners have no actionlint, so that one step is skipped there.
 named in [`mise-tasks/postgres.sh`](mise-tasks/postgres.sh)), with its data in memory, trust
 authentication and its port on 127.0.0.1 only, and removes it on exit; `DOWNBEAT_PG_ON_DISK=1` puts
 the data in a volume on disk instead, as `mise run measure` does. It exports
-`DOWNBEAT_TEST_DATABASE_URL`, builds every binary (the end-to-end tests start the console binary),
-and runs `cargo test --workspace`. Arguments are passed to `cargo test`:
+`DOWNBEAT_TEST_DATABASE_URL`, and runs `cargo test --workspace`. Arguments are passed to `cargo test`:
 
 ```sh
 mise run test-rust -p downbeat-e2e --test e2e runs::   # one end-to-end test file (a module)
@@ -62,16 +56,16 @@ mise run test-rust -p downbeat schedule            # unit tests whose name match
 
 | Layer | Where | Use it for |
 | --- | --- | --- |
-| Unit | `#[cfg(test)] mod tests` beside the code | Pure calculation and parsing with many edge cases: schedule times, hashes, tokens, access rules. |
+| Unit | `#[cfg(test)] mod tests` beside the code | Pure calculation and parsing with many edge cases: schedule times, hashes, the callers file, the console's input forms and times. |
 | Authoring | `crates/downbeat/tests/authoring.rs` | The product-facing API compiles and behaves as the guide says. |
 | Check | `crates/downbeat/tests/check.rs`, `registry_problems.rs` | `check` names each mistake. |
 | Compile errors | `crates/downbeat/tests/macro_signatures.rs` with `compile_fail/` | `trybuild` cases: a wrong job or command signature does not compile, with a clear message. Keep only cases whose compiler output lists no engine internals. |
 | Engine steps | `tests/e2e/tests/pruning_rules.rs` and others that use `downbeat::measure` | One engine step against the throwaway cluster, run through `mise run test-rust`. |
-| End to end | `tests/e2e/tests/` | One test binary, `e2e`: `main.rs` declares each file as a module, with shared helpers in `support/`. Behaviour through real processes: a test product (`tests/e2e/src/lib.rs`) as scheduler and workers, the API through `downbeat-client`, the console. |
+| End to end | `tests/e2e/tests/` | One test binary, `e2e`: `main.rs` declares each file as a module, with shared helpers in `support/`. Behaviour through real processes: a test product (`tests/e2e/src/lib.rs`) as scheduler and workers, used only as callers and people use it: the RPC through `downbeat::rpc::Client` (`support/rpc.rs`), `InAppClient`, and the console (`support/console.rs`). |
+| Console | `tests/e2e/tests/console*.rs`, `screens_*.rs`, `start_form.rs` | The console as a person uses it, with no browser: pages fetched over HTTP and read with [`scraper`](https://docs.rs/scraper) through their `data-test` hooks, and actions posted as the real forms, preview then confirm. Give every element a test reads a `data-test` attribute. |
 | Real sign-in | `tests/e2e/tests/sign_in_dex.rs` | The console signing a person in through Dex. Needs `DOWNBEAT_TEST_DEX` naming a `dex` binary; `mise-tasks/test-rust` sets it when `dex` is on `PATH` (for example `nix shell nixpkgs#dex-oidc`). Otherwise it reports itself skipped. CI always runs it. |
-| Screens | `tests/e2e/tests/screens.rs` | Every console screen renders its data in headless Chromium with no error. Runs when `DOWNBEAT_TEST_BROWSER` names a Chromium-based browser or one is on `PATH`; CI always runs it. |
 | Docs | `tests/guide` | Every Rust sample in the README and the user guide compiles; samples written with "…" are syntax templates and are skipped. A sample may use the names in `tests/guide/src/scaffold.rs`. |
-| Example | `examples/market/tests` | The test kit (`downbeat::testing`) on a real definition: schedules on any date, and a job run with a `TestRun`, with no database. |
+| Example | `crates/downbeat/examples/market/tests.rs` | The test kit (`downbeat::testing`) on a real definition: schedules on any date, and a job run with a `TestRun`, with no database. |
 | Measurement | `tests/e2e/tests/measure.rs` | Opt-in (`-- --ignored`): the numbers in [docs/performance.md](docs/performance.md). |
 | Measurement at scale | `tests/e2e/tests/measure_at_scale.rs` | Opt-in, slow, and needs `pg_stat_statements` and thousands of connections: `mise run measure-scale`, the numbers in [docs/scale.md](docs/scale.md). |
 
@@ -80,14 +74,17 @@ its own database (`Database::fresh()`), so tests run in parallel. Add a job to t
 when a scenario needs one: general jobs in `tests/e2e/src/lib.rs`, and jobs for one area's rules in
 its `tests/e2e/src/*_jobs.rs` module (`misc_jobs.rs` for the rest). A schedule that must not fire
 in other tests belongs in the `rules` environment (or one of its own), which only tests that ask
-for it start. To see the API's raw HTTP answers
-(status codes, error bodies, a reused token), sign requests with `support::Signer` rather than
-`downbeat-client`, which retries.
+for it start. To see the RPC's raw HTTP answers (status codes, error bodies), post to `/rpc` with
+`reqwest` as [`tests/e2e/tests/rpc.rs`](tests/e2e/tests/rpc.rs) does.
 
-If you change `examples/market`, update its snapshot:
+Worktrees of this repository share one Cargo build folder, so end-to-end runs in two worktrees at
+once can replace each other's test product binary and fail for no reason of their own. Run them one
+at a time, or rerun a failure alone before you chase it.
+
+If you change the market example, update its snapshot:
 
 ```sh
-cargo run -q -p market -- check --snapshot examples/market/schedules.snapshot
+cargo run -q -p downbeat --example market -- check --snapshot crates/downbeat/examples/market/schedules.snapshot
 ```
 
 ## Code style
@@ -105,8 +102,8 @@ The code follows these rules; review applies them.
 - **One place for each rule.** Reason sentences live in `reasons.rs`; every way a run ends goes
   through `store::ending`; every cancel through `store::cancel`; starting through `starting.rs`.
 - **Errors keep their source.** Add context; never swallow or replace an error.
-- **Typed errors in the libraries.** The library crates use `thiserror` enums and never `anyhow`;
-  only applications (the console) use `anyhow` ([decision 69](docs/decisions.md)).
+- **Typed errors in the libraries.** The library crates use `thiserror` enums and never `anyhow`
+  ([decision 69](docs/decisions.md)).
 - **Dependencies.** Justify a new dependency against the standard library and what the workspace
   already uses, in the pull request. Versions are set once in the workspace `Cargo.toml`.
 - **Decisions.** When the code must choose something the design leaves open, or departs from it,
@@ -129,17 +126,13 @@ The engine's schema is versioned in
 5. Each migration runs in one transaction under an advisory lock. Cover it with an end-to-end
    test that exercises the new column or table.
 
-The console has no database, so it has no migrations.
-
 ## Releasing
 
 1. Give the changelog's section for the version its date, and set the workspace's `version` in
    `Cargo.toml`.
-2. Publish the library crates to crates.io in dependency order: `downbeat-api`,
-   `downbeat-macros`, `downbeat`, `downbeat-client`.
-3. Push a tag `v<version>`. The [release workflow](.github/workflows/release.yml) builds the
-   console for Linux on x86_64 and aarch64, with its screens, and attaches it to a GitHub release
-   whose notes are the changelog's section. `downbeat-console` is never published to crates.io.
+2. Publish the crates to crates.io in dependency order: `downbeat-macros`, then `downbeat`. The
+   console is part of `downbeat`, so there is nothing else to build or attach.
+3. Push a tag `v<version>`.
 
 ## Pull requests
 

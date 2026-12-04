@@ -2,7 +2,7 @@
 
 This chapter is for the people who keep jobs running: how to read what downbeat says, and what to
 do about it. Every action here is available on the console's screens and in the
-[HTTP API](../reference/http-api.md), and every action can be previewed first.
+[RPC](../reference/rpc.md), and every action can be previewed first.
 
 ## Reading reasons
 
@@ -99,15 +99,17 @@ the last ten calls with the worker and build that made each; a lost worker's cal
 
 ## Pausing
 
-Every pause is `PUT /v1/pauses/{kind}/{name}` with a `PauseRequest`, and `DELETE` on the same
-path resumes it; `GET /v1/pauses` lists the active ones.
+Every pause is the RPC's `pauses.put` with a `kind`, a `name` and a `PauseRequest`, and
+`pauses.delete` with the same `kind` and `name` resumes it; `pauses.list` lists the active ones.
+On the console, a job and its schedules are paused on the Job screen, and queues and everything on
+the Queues screen.
 
-| Pause | Holds | Needs |
-| --- | --- | --- |
-| A schedule (`/v1/pauses/schedule/{name}`) | The schedule creates no runs. Its position still moves forward, so resuming releases no backlog. The job can still be started by hand. | `administer` |
-| A job (`/v1/pauses/job/{name}`) | No worker claims any run of the job, however it was started. New runs are still created and wait, and same-work requests join them. | `administer` |
-| A queue (`/v1/pauses/queue/{name}`) | No worker claims any run on the queue. | `administer` |
-| Everything (`/v1/pauses/all`, "Pause everything" on the Queues screen) | No worker claims any run of any job, for an outage or maintenance. Schedules still create runs, which wait. | `administer` |
+| Pause (`kind`) | Holds |
+| --- | --- |
+| A schedule (`schedule`) | The schedule creates no runs. Its position still moves forward, so resuming releases no backlog. The job can still be started by hand. |
+| A job (`job`) | No worker claims any run of the job, however it was started. New runs are still created and wait, and same-work requests join them. |
+| A queue (`queue`) | No worker claims any run on the queue. |
+| Everything (`all`, with no `name`; "Pause everything" on the Queues screen) | No worker claims any run of any job, for an outage or maintenance. Schedules still create runs, which wait. |
 
 - A pause needs a note, and either an end time (`until`) or an explicit `until_resumed: true`.
   An end in the past is refused.
@@ -123,7 +125,7 @@ path resumes it; `GET /v1/pauses` lists the active ones.
 
 Turn a day off for one or more schedules. See
 [schedules](04-schedules.md#a-dated-override-at-runtime). Add them on the Calendar screen or with
-`POST /v1/overrides`, always after looking at the preview: it says how many occurrences the day
+`overrides.add`, always after looking at the preview: it says how many occurrences the day
 loses. An override for the same schedule and date replaces the earlier one.
 
 ## Backfills
@@ -137,7 +139,7 @@ one, or one that only follows another, such as an upsert after an archive.
   that takes the input is asked with the input that date would start with. Dated overrides do not
   apply. A date that is not ready yet by the job's `.not_before` rule waits until it is.
 - The job's other input (a market, a broker) is given once and is the same for every date. The
-  console fills it in from one of the job's schedules; through the API, send `input`, or name a
+  console fills it in from one of the job's schedules; through the RPC, send `input`, or name a
   `schedule` to take each date's input from its `.input`, as that schedule would have on the
   date.
 - One date at a time, in order. Each date is its own chain, and the runs that follow in it are
@@ -148,7 +150,7 @@ one, or one that only follows another, such as an upsert after an archive.
 - Backfill runs never join other work, and `if_changed` does not apply to them. Each is due when
   it is created and has no expiry, even when the backfill names a schedule: a person asked for
   it. `give_up_after` still applies.
-- Its progress is stored, so it survives restarts. `GET /v1/backfills` shows the date it has
+- Its progress is stored, so it survives restarts. `backfills.list` shows the date it has
   reached: the one running, or once it has ended, the last it ran. Cancelling it cancels the date
   that is running.
 
@@ -156,13 +158,13 @@ one, or one that only follows another, such as an upsert after an archive.
 
 | Action | What it does | Use it when |
 | --- | --- | --- |
-| **Retry this step** (`/retry`) | A new run of the same job with the same input, in the **same** chain. When it ends, children that have not run yet in this chain start, so the pipeline continues from where it broke. Children that already ran are left alone. Refused in a cancelled chain. | A step failed for a passing reason. |
+| **Retry this step** (`runs.retry`) | A new run of the same job with the same input, in the **same** chain. When it ends, children that have not run yet in this chain start, so the pipeline continues from where it broke. Children that already ran are left alone. Refused in a cancelled chain. | A step failed for a passing reason. |
 | **Restart from here** (a start of the job with the run's `input`, its date for a dated job, and `even_if_queued: true`) | A new chain from this job with the same input, so it and everything after it run again. The console's button sends this start; it is not offered for a linked run that ended before it was prepared, which has no input. | You fixed something upstream and want everything downstream recomputed. |
-| **Run a schedule now** (`POST /v1/schedules/{name}/runs`) | A start of the schedule's job with the input the schedule gives a run now, such as one broker's read for today; it joins that work when it is already queued, and that run then [shows under no occurrence](03-pipelines.md#the-same-work-is-done-once) on the calendar. The preview shows the input, and says when today is off or the schedule is paused, neither of which holds it back. For a dated job on a day that is not one of its dates, the run is for its latest date that is ready, and the preview says so; a date the request names is kept, and a run for one the job does not have is skipped as `date_off`. The console's Run now button on a schedule card sends it. | A scheduled run failed or ran too early, and you want it again today without typing its input. |
-| **Mark as succeeded** (`/mark-succeeded`) | Records a failed run as succeeded, with an output you supply (checked against the job's output type) and a required note. Its children start. The run says for ever who recorded the outcome. Needs `administer`. | You fixed the data by hand. |
-| **Check now** (`/check-now`) | Makes a run that is `not_ready`, `need_not_met` or `backing_off` due at once. | You know what it waits for is there. |
-| **Cancel a run** | A waiting run ends at once as `cancelled`. A running one is asked to stop at its next heartbeat (15 seconds by default) and killed after the grace period. Its `.after` children do not run. | |
-| **Cancel a chain** | Everything queued or running in the chain is cancelled, and nothing more is created in it, not even `.after_any` children. | |
+| **Run a schedule now** (`schedules.run_now`) | A start of the schedule's job with the input the schedule gives a run now, such as one broker's read for today; it joins that work when it is already queued, and that run then [shows under no occurrence](03-pipelines.md#the-same-work-is-done-once) on the calendar. The preview shows the input, and says when today is off or the schedule is paused, neither of which holds it back. For a dated job on a day that is not one of its dates, the run is for its latest date that is ready, and the preview says so; a date the request names is kept, and a run for one the job does not have is skipped as `date_off`. The Run now button beside a schedule on the console's Job screen sends it. | A scheduled run failed or ran too early, and you want it again today without typing its input. |
+| **Mark as succeeded** (`runs.mark_succeeded`) | Records a failed run as succeeded, with an output you supply (checked against the job's output type) and a required note. Its children start. The run says for ever who recorded the outcome. | You fixed the data by hand. |
+| **Check now** (`runs.check_now`) | Makes a run that is `not_ready`, `need_not_met` or `backing_off` due at once. | You know what it waits for is there. |
+| **Cancel a run** (`runs.cancel`) | A waiting run ends at once as `cancelled`. A running one is asked to stop at its next heartbeat (15 seconds by default) and killed after the grace period. Its `.after` children do not run. | |
+| **Cancel a chain** (`chains.cancel`) | Everything queued or running in the chain is cancelled, and nothing more is created in it, not even `.after_any` children. | |
 
 Retry needs a finished run. Neither a retry nor an `even_if_queued` start applies `if_changed`,
 because a person asked for the work.
@@ -186,7 +188,7 @@ definition.redact(|stderr| stderr.replace(&secret_prefix(), "***"));
 ```
 
 - `on_event` is called with `Event::Finished` for every finished run, carrying the same `RunView`
-  the API's run list returns: the run id, job, pipeline, chain, schedule, queue, status and
+  the RPC's `runs.list` returns: the run id, job, pipeline, chain, schedule, queue, status and
   reasons, the warnings, who started it, whether it was a dry run, the input and output, the
   attempts, the times, who marked it as succeeded, and the log link. Check `run.dry_run` before paging. The
   status, reasons and starter are enums (`RunStatus`, `SkippedBecause`, `FailedBecause`,
@@ -207,7 +209,6 @@ definition.redact(|stderr| stderr.replace(&secret_prefix(), "***"));
   | `OccurrencesDropped` | A schedule's missed occurrences were dropped, with the count and the first and last. |
   | `ScheduleFailed` | Creating a schedule's run returned an error (for example a day rule's dependency could not be built, or the input does not fit the job). It is tried again a minute later; other schedules are not affected. |
   | `DatabaseUnreachable` | A worker could not renew a lease for a whole lease length and stopped its function. Sent once the database is back. |
-  | `RequestRefused` | The control API refused a request, for example with 401, 403, 413 or 429. |
 
 - `delivery.environment` names the scheduler's environment (`DOWNBEAT_ENVIRONMENT`), so a
   callback can send staging's alerts somewhere other than production's without reading the
@@ -222,7 +223,7 @@ definition.redact(|stderr| stderr.replace(&secret_prefix(), "***"));
   de-duplication key in anything that pages someone.
 - If the definition sets no `on_event`, finished runs wait for no delivery, and pending deliveries
   that an earlier build left are discarded.
-- `log_link` adds a link to your log system to every run the API returns and `on_event` receives.
+- `log_link` adds a link to your log system to every run the RPC and the console show and `on_event` receives.
   Every log line a function writes through `tracing` carries its `run_id`.
 - `redact` runs over a failed command's standard error before its tail is stored.
   For secrets that live in environment variables, prefer `pass_secret_env` (on a program or the
@@ -231,7 +232,7 @@ definition.redact(|stderr| stderr.replace(&secret_prefix(), "***"));
 
 ## A daily look
 
-`GET /v1/report?days=7` (`Client::report(7)`, or the console's Report screen) shows each job's
+The RPC's `report.get` with `days` (or the console's Report screen) shows each job's
 last days in the definition's zone: runs and failures per day, the failure rate, the typical,
 90th-percentile and longest time, and yesterday's failed runs and runs that succeeded with
 warnings. It covers only the runs the history
@@ -259,7 +260,6 @@ morning look.
 | The database was unreachable | `on_event` `DatabaseUnreachable` | yes | Look at the database and the network. |
 | A run is slow | `on_event` `RunSlow` | no | Warn; it may be about to time out. |
 | A run keeps being interrupted | `on_event` `RunInterrupted` | no | Add checkpoints, or deploy that worker less often. |
-| Bursts of refused requests | `on_event` `RequestRefused` | no | A misconfigured caller, a wrong clock, or someone probing. |
 | An overdue job succeeded again | `on_event` `JobRecovered` | no | Resolve the overdue alert. |
-| Runs waiting with `no_free_worker` for long | `GET /v1/queues` (`longest_wait_seconds`) | | Add capacity. |
+| Runs waiting with `no_free_worker` for long | `queues.list` (`longest_wait_seconds`) | | Add capacity. |
 | `job_not_registered` failures | `on_event` `Finished` | yes | A job was removed while runs of it waited. |

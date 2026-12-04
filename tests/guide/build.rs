@@ -36,7 +36,7 @@ fn main() {
                 let definition = if statements.contains("definition.") { "mut definition: Definition, " } else { "" };
                 writeln!(
                     out,
-                    "async fn sample_{}(pipeline: &mut Pipeline, {definition}scheduler: downbeat_client::Client, database_url: String, date: NaiveDate) -> anyhow::Result<()> {{\n    let _ = {{\n{statements}\n    }};\n    Ok(())\n}}",
+                    "async fn sample_{}(pipeline: &mut Pipeline, {definition}scheduler: downbeat::rpc::Client, database_url: String, date: NaiveDate) -> anyhow::Result<()> {{\n    let _ = {{\n{statements}\n    }};\n    Ok(())\n}}",
                     index + 1
                 )
                 .unwrap();

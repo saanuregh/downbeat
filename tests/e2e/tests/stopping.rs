@@ -5,24 +5,27 @@ use crate::support;
 use std::time::Duration;
 
 use downbeat::InAppClient;
+use downbeat::rpc::Request;
+use downbeat::rpc::types::Done;
 use downbeat_e2e::*;
-use support::{App, Database, SOON, eventually, finished, with_api};
+use support::rpc::{input, local_rpc};
+use support::{App, Database, SOON, eventually, finished};
 use uuid::Uuid;
 
 #[tokio::test]
 async fn a_cancel_asks_the_function_to_stop_before_killing_it() {
     let database = Database::fresh().await;
-    let (_app, client) = with_api(&database).await;
+    let rpc = local_rpc(&database).await;
     let marker = std::env::temp_dir().join(format!("asked-{}", Uuid::new_v4()));
 
-    let started = client.start("stops_when_asked", &Text { text: marker.display().to_string() }).send().await.unwrap();
+    let started = rpc.start_job_with("stops_when_asked", input(&Text { text: marker.display().to_string() })).await;
     eventually(
         &database.pool,
         &format!("SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE run_id = '{}' AND calls > 0)", started.run_id()),
         SOON,
     )
     .await;
-    client.cancel_run(started.run_id()).send().await.unwrap();
+    rpc.call::<Done>(Request::RunsCancel { id: started.run_id(), preview: false }).await;
 
     let done = finished(&database.pool, started.run_id(), SOON).await;
     let asked = marker.exists();

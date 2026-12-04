@@ -1,12 +1,12 @@
 //! `InAppClient`: starting jobs from code inside the product's binary, such as its admin server,
-//! straight through the engine's tables. Programs outside the binary use the control API.
+//! straight through the engine's tables. Programs outside the binary use the RPC.
 
 use std::fmt;
 use std::future::{Future, IntoFuture};
 use std::pin::Pin;
 use std::sync::Arc;
 
-use downbeat_api::types::StartedBy;
+use crate::rpc::types::StartedBy;
 use sqlx::PgPool;
 
 use crate::Error;
@@ -51,7 +51,7 @@ impl InAppClient {
             client: self,
             job: J::NAME,
             request: serde_json::to_value(&input)
-                .map(downbeat_api::types::StartRequest::new)
+                .map(crate::rpc::types::StartRequest::new)
                 .map_err(|error| error.to_string()),
             actor: None,
             key: None,
@@ -64,7 +64,7 @@ impl InAppClient {
 pub struct InAppStart<'a> {
     client: &'a InAppClient,
     job: &'static str,
-    request: Result<downbeat_api::types::StartRequest, String>,
+    request: Result<crate::rpc::types::StartRequest, String>,
     actor: Option<String>,
     key: Option<String>,
 }
@@ -76,7 +76,7 @@ impl fmt::Debug for InAppStart<'_> {
 }
 
 impl InAppStart<'_> {
-    downbeat_api::start_setters!(|this| this.request.as_mut().ok());
+    crate::start_options::start_setters!(|this| this.request.as_mut().ok());
 
     /// Who is asking, for the audit trail. Default: `app`.
     pub fn actor(mut self, actor: impl Into<String>) -> Self {

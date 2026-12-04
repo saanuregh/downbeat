@@ -3,8 +3,8 @@
 downbeat schedules, chains, retries and observes jobs that you write as typed async Rust
 functions. You embed it as a library in your own binary, and it needs only your existing
 Postgres. Each run happens in a child process that the worker supervises. Every state comes with
-one plain sentence that says why. A signed control API and a separate web console let people and
-programs see and act on everything.
+one plain sentence that says why. A web console and a JSON-RPC API, both served by the scheduler,
+let people and programs see and act on everything.
 
 ## Why downbeat
 
@@ -19,15 +19,14 @@ programs see and act on everything.
   hangs breaks only its own run. The worker kills the child, records what happened and goes on.
   Leases and fencing (a counter that locks out a worker that lost its run) make sure a run is
   recorded as ended exactly once.
-- **The control API is signed.** Each request carries a short-lived Ed25519 token that is bound
-  to that exact request. The scheduler holds only public keys, so it cannot forge a request.
-- **The console is a separate program.** It signs people in with OpenID Connect, decides what
-  each person may do from grants in its configuration file, and serves the screens. It contains
-  no product code, holds no product credentials and keeps no database.
+- **The console is built in.** The scheduler serves it: server-rendered pages, a preview before
+  every action, and sign-in with OpenID Connect. It keeps no database of its own.
+- **Programs use JSON-RPC.** One method for every operation the console offers, on `POST /rpc`,
+  with a bearer key per caller. The scheduler holds only the keys' hashes.
 
 ## A taste
 
-This code is taken from [`examples/market`](examples/market/src/lib.rs). Every half hour during
+This code is taken from [`examples/market`](crates/downbeat/examples/market/main.rs). Every half hour during
 market hours the product fetches prices. Whenever they changed, it builds candles.
 
 ```rust
@@ -78,24 +77,20 @@ mise install
 mise run demo
 ```
 
-This starts a throwaway Postgres, runs the example product as scheduler and worker, and starts
-the console without sign-in. Open <http://127.0.0.1:7401>. Ctrl-C stops everything and removes
-the database.
+This starts a throwaway Postgres and runs the example product as scheduler and worker, with its
+console and no sign-in. Open the address it prints. Ctrl-C stops everything and removes the
+database.
 
-Without mise, with a running Postgres and [Bun](https://bun.sh): build the screens first (they
-are compiled into the console), create a database, and run the two programs:
+Without mise, with a running Postgres:
 
 ```sh
-(cd crates/downbeat-console/web && bun install --frozen-lockfile && bun run build)
 createdb downbeat_demo
 export DOWNBEAT_DATABASE_URL=postgres://localhost/downbeat_demo
 export DOWNBEAT_ENVIRONMENT=dev
-cargo run -p market -- scheduler worker --queues default=4,heavy=1 --local &
-cargo run -p downbeat-console -- --local
+cargo run -p downbeat --example market -- scheduler worker --queues default=4,heavy=1 --local
 ```
 
-Without the screens, the console's API still works, but its pages say that the screens were not
-built.
+Then open <http://127.0.0.1:7400>.
 
 To add downbeat to your own product, read [Getting started](docs/guide/01-getting-started.md).
 
@@ -103,13 +98,11 @@ To add downbeat to your own product, read [Getting started](docs/guide/01-gettin
 
 | Crate | What it is |
 | --- | --- |
-| [`downbeat`](crates/downbeat) | The engine: jobs, pipelines, schedules, the scheduler and worker roles, the control API. Your product depends on this one. |
+| [`downbeat`](crates/downbeat) | The engine: jobs, pipelines, schedules, the scheduler and worker roles, the console, and the RPC with its Rust client (`downbeat::rpc`). Your product depends on this one. |
 | [`downbeat-macros`](crates/downbeat-macros) | `#[job]`, `#[command]` and `#[derive(JobData)]`. Re-exported by `downbeat`. |
-| [`downbeat-api`](crates/downbeat-api) | The control API's request and response types, and the signing and checking of request tokens. |
-| [`downbeat-client`](crates/downbeat-client) | A Rust client for the control API, for programs outside your product's binary. |
-| [`downbeat-console`](crates/downbeat-console) | The console: sign-in, grants and the screens, for any number of schedulers. |
-| [`examples/market`](examples/market) | A small, complete example product. |
+| [`crates/downbeat/examples/market`](crates/downbeat/examples/market) | A small, complete example product. |
 | [`tests/e2e`](tests/e2e) | End-to-end tests that run a test product as real processes. |
+| [`tests/guide`](tests/guide) | Compiles every Rust sample in this README and the user guide. |
 
 ## Documentation
 
@@ -118,12 +111,13 @@ To add downbeat to your own product, read [Getting started](docs/guide/01-gettin
   how to run them
 - [Behavioural specification](docs/spec.md): the exact rules
 - [Architecture](docs/architecture.md): for contributors
-- [Reference](docs/reference/cli.md): command line, configuration, HTTP API
+- [Reference](docs/reference/cli.md): command line, configuration, [RPC](docs/reference/rpc.md)
 
 ## Status
 
 downbeat is at version 0.1 and has not been released yet. Its APIs, its database schema and its
-control API may change before 1.0. The crates need Rust 1.98 or newer. It runs on Linux only, because it relies on process groups,
+RPC may change before 1.0. The crates need the Rust version in the workspace's `rust-version`
+([`Cargo.toml`](Cargo.toml)) or newer. It runs on Linux only, because it relies on process groups,
 the parent-death signal and `/proc`. See [CHANGELOG.md](CHANGELOG.md) for what 0.1 contains, and
 the guide for [known limits](docs/guide/05-running.md#known-limits).
 

@@ -9,18 +9,23 @@ repository.workspace = true
 authors.workspace = true
 keywords = ["jobs", "scheduler", "cron", "pipeline", "postgres"]
 categories = ["asynchronous", "date-and-time"]
+exclude = ["examples/"]
 
 [dependencies]
 downbeat-macros.workspace = true
-downbeat-api = { workspace = true, features = ["postgres"] }
 axum.workspace = true
+base64.workspace = true
 chrono.workspace = true
 chrono-tz.workspace = true
 clap.workspace = true
+cookie.workspace = true
 futures.workspace = true
 hex.workspace = true
 inventory.workspace = true
 libc.workspace = true
+openidconnect.workspace = true
+rand.workspace = true
+reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 serde_ignored.workspace = true
@@ -30,6 +35,7 @@ thiserror.workspace = true
 toml.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
+topcoat.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 uuid.workspace = true
@@ -41,3 +47,9 @@ workspace = true
 # A paused clock, so a test of the reaper's hourly pruning takes no time.
 tokio = { workspace = true, features = ["test-util"] }
 trybuild.workspace = true
+
+# An example product, run by `mise run demo`; its tests show how a product tests its jobs.
+[[example]]
+name = "market"
+path = "examples/market/main.rs"
+test = true

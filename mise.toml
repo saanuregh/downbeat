@@ -1,24 +1,18 @@
 # Development tools and recurring commands. Longer tasks are plain bash files in mise-tasks/.
-# CI does not use mise: it reads the Rust and Bun versions from rust-toolchain.toml and
-# .bun-version, pins its other tools, and runs the file tasks directly.
+# CI does not use mise: it reads the Rust version from rust-toolchain.toml, pins its other tools,
+# and runs the file tasks directly.
 min_version = "2026.11.0"
 
 [settings]
-idiomatic_version_file_enable_tools = ["rust", "bun"]
+idiomatic_version_file_enable_tools = ["rust"]
 
 [tools]
 "aqua:koalaman/shellcheck" = "0.11.0"
 "aqua:rhysd/actionlint" = "1.7.12"
 
 [tasks.fmt]
-description = "Format Rust and the console's screens"
-run = ["cargo fmt --all", "cd crates/downbeat-console/web && bun fmt"]
-
-[tasks.test-web]
-description = "Run the screens' unit tests"
-depends = ["types"]
-dir = "crates/downbeat-console/web"
-run = "bun run test"
+description = "Format the Rust code"
+run = "cargo fmt --all"
 
 [tasks.measure]
 description = "Measure the engine's hot paths, in a release build against Postgres on disk (see docs/performance.md)"
@@ -29,9 +23,3 @@ run = "mise-tasks/test-rust --release -p downbeat-e2e --test e2e -- measure:: --
 description = "Measure the engine at increasing scale, in a release build (see docs/scale.md)"
 env = { DOWNBEAT_PG_OPTIONS = "-c max_connections=5000 -c shared_preload_libraries=pg_stat_statements -c fsync=on" }
 run = "mise-tasks/test-rust --release -p downbeat-e2e --test e2e -- measure_at_scale:: --ignored --nocapture --test-threads=1"
-
-[tasks.web]
-description = "Build the console's screens"
-depends = ["types"]
-dir = "crates/downbeat-console/web"
-run = ["bun install --frozen-lockfile", "bun check", "bun run build"]

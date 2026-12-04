@@ -5,7 +5,7 @@
 
 use std::sync::Arc;
 
-use downbeat_api::types::{FailedBecause, QueuedBecause, RunStatus, SkippedBecause, StartedBy};
+use crate::rpc::types::{FailedBecause, QueuedBecause, RunStatus, SkippedBecause, StartedBy};
 use serde_json::{Value, json};
 
 use super::call::{Limits, Unfinished, in_worker, watched};

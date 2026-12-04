@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use downbeat_api::types::{QueuedBecause, RunStatus};
+use crate::rpc::types::{QueuedBecause, RunStatus};
 use sqlx::PgPool;
 use uuid::Uuid;
 

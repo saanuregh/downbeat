@@ -1,0 +1,147 @@
+//! Pausing and resuming a job, or one of its schedules.
+//!
+//! `GET …/pause` asks why and until when, in the definition's zone or until resumed, and posts to
+//! `POST …/pause`, which previews and, confirmed, pauses. `POST …/resume` previews and, confirmed,
+//! resumes. `…` is `/jobs/{name}` or `/jobs/{name}/schedules/{schedule}`; each goes back to the
+//! job's page.
+
+use crate::rpc::types::PauseKind;
+use topcoat::context::Cx;
+use topcoat::router::{RouterBuilder, page, path_param};
+use topcoat::view::{View, component, view};
+
+use super::{job_path, name};
+use crate::console::components::path_segment;
+use crate::console::forms::Fields;
+use crate::console::forms::action::{Action, Note, Tone, act};
+use crate::console::forms::pause::{pause_form, pause_request};
+use crate::console::{Section, operations, session, zone};
+use crate::operations::pauses::{pause, resume};
+
+pub(super) fn register(router: RouterBuilder) -> RouterBuilder {
+    router
+        .page(pause_job_form)
+        .page(pause_job)
+        .page(resume_job)
+        .page(pause_schedule_form)
+        .page(pause_schedule)
+        .page(resume_schedule)
+}
+
+path_param!(schedule);
+
+/// What a pause or resume acts on.
+struct Target {
+    kind: PauseKind,
+    name: String,
+    /// The job whose page it is on.
+    job: String,
+}
+
+impl Target {
+    fn job(cx: &Cx) -> Target {
+        let job = name(cx).to_owned();
+        Target { kind: PauseKind::Job, name: job.clone(), job }
+    }
+
+    fn schedule(cx: &Cx) -> Target {
+        Target { kind: PauseKind::Schedule, name: schedule(cx).to_owned(), job: name(cx).to_owned() }
+    }
+
+    /// Its address under the job's page.
+    fn path(&self) -> String {
+        match self.kind {
+            PauseKind::Schedule => format!("{}/schedules/{}", job_path(&self.job), path_segment(&self.name)),
+            _ => job_path(&self.job),
+        }
+    }
+
+    fn words(&self) -> String {
+        format!("{} {}", self.kind.as_str(), self.name)
+    }
+}
+
+#[page("/(console)/jobs/{name}/pause", with(Section::Jobs))]
+async fn pause_job_form(cx: &Cx) -> topcoat::Result<impl View> {
+    Ok(view! { pause_page(target: Target::job(cx)) })
+}
+
+#[page("/(console)/jobs/{name}/schedules/{schedule}/pause", with(Section::Jobs))]
+async fn pause_schedule_form(cx: &Cx) -> topcoat::Result<impl View> {
+    Ok(view! { pause_page(target: Target::schedule(cx)) })
+}
+
+#[page(POST "/(console)/jobs/{name}/pause", with(Section::Jobs))]
+async fn pause_job(cx: &Cx, fields: Fields) -> topcoat::Result<impl View> {
+    pause_target(cx, Target::job(cx), fields).await
+}
+
+#[page(POST "/(console)/jobs/{name}/schedules/{schedule}/pause", with(Section::Jobs))]
+async fn pause_schedule(cx: &Cx, fields: Fields) -> topcoat::Result<impl View> {
+    pause_target(cx, Target::schedule(cx), fields).await
+}
+
+#[page(POST "/(console)/jobs/{name}/resume", with(Section::Jobs))]
+async fn resume_job(cx: &Cx, fields: Fields) -> topcoat::Result<impl View> {
+    resume_target(cx, Target::job(cx), fields).await
+}
+
+#[page(POST "/(console)/jobs/{name}/schedules/{schedule}/resume", with(Section::Jobs))]
+async fn resume_schedule(cx: &Cx, fields: Fields) -> topcoat::Result<impl View> {
+    resume_target(cx, Target::schedule(cx), fields).await
+}
+
+async fn pause_target(cx: &Cx, target: Target, fields: Fields) -> topcoat::Result<impl View + use<'_>> {
+    let (ops, actor, zone) = (operations(cx), session::current(cx).actor(), zone(cx));
+    let title = format!("Pause {}?", target.words());
+    let back = job_path(&target.job);
+    let action = Action {
+        title: &title,
+        subtitle: None,
+        confirm: "Pause",
+        tone: Tone::Danger,
+        back: &back,
+        note: Note::Required,
+    };
+    let (kind, name, done) = (target.kind, target.name, back.clone());
+    let request = pause_request(&fields, zone);
+    act(
+        cx,
+        &action,
+        &fields,
+        move |mode| async move { pause(ops, &actor, mode, kind, &name, request?).await },
+        move |_| done,
+    )
+    .await
+}
+
+async fn resume_target(cx: &Cx, target: Target, fields: Fields) -> topcoat::Result<impl View + use<'_>> {
+    let (ops, actor) = (operations(cx), session::current(cx).actor());
+    let title = format!("Resume {}?", target.words());
+    let back = job_path(&target.job);
+    let action = Action {
+        title: &title,
+        subtitle: None,
+        confirm: "Resume",
+        tone: Tone::Primary,
+        back: &back,
+        note: Note::Absent,
+    };
+    let (kind, name, done) = (target.kind, target.name, back.clone());
+    act(cx, &action, &fields, move |mode| async move { resume(ops, &actor, mode, kind, &name).await }, move |_| done)
+        .await
+}
+
+/// The pause form for `target`, saying what its pause holds.
+#[component]
+async fn pause_page(cx: &Cx, target: Target) -> topcoat::Result<impl View> {
+    let title = format!("Pause {}", target.words());
+    let holds = match target.kind {
+        PauseKind::Schedule => {
+            format!("Stops schedule {} creating runs; the job can still be started by hand.", target.name)
+        }
+        _ => format!("Holds every run of {}, however it was started. Running ones continue.", target.name),
+    };
+    let (action, back) = (format!("{}/pause", target.path()), job_path(&target.job));
+    Ok(view! { pause_form(title: &title, holds: &holds, action: &action, back: &back) })
+}

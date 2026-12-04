@@ -5,9 +5,12 @@
 use crate::support;
 
 use downbeat::InAppClient;
+use downbeat::rpc::Request;
+use downbeat::rpc::types::Done;
 use downbeat_e2e::runtime_jobs::*;
 use downbeat_e2e::*;
-use support::{App, Database, SOON, eventually, finished, with_api};
+use support::rpc::local_rpc;
+use support::{App, Database, SOON, eventually, finished};
 use uuid::Uuid;
 
 #[tokio::test]
@@ -73,9 +76,9 @@ async fn a_panic_a_bad_input_and_a_too_large_output_never_get_another_attempt() 
 #[tokio::test]
 async fn check_now_makes_a_run_backing_off_due_at_once() {
     let database = Database::fresh().await;
-    let (_app, client) = with_api(&database).await;
+    let rpc = local_rpc(&database).await;
 
-    let run = client.start("fails_then_waits_a_minute", &()).send().await.unwrap().run_id();
+    let run = rpc.start("fails_then_waits_a_minute", &()).send().await.unwrap().run_id();
     eventually(
         &database.pool,
         &format!(
@@ -86,7 +89,7 @@ async fn check_now_makes_a_run_backing_off_due_at_once() {
     .await;
 
     // Its backoff is a minute, so only "check now" calls it again this soon.
-    client.check_now(run).send().await.unwrap();
+    rpc.client.call_as::<Done>(Request::RunsCheckNow { id: run, preview: false }).await.unwrap();
     let done = finished(&database.pool, run, SOON).await;
     assert_eq!(done.status, "failed", "{}", done.reason);
     assert_eq!(done.calls, 2, "the second attempt ran at once");

@@ -3,14 +3,12 @@
 //! binary, for example `$(nix build --no-link --print-out-paths nixpkgs#dex-oidc)/bin/dex`.
 
 use crate::support;
-use crate::support::console::set_cookies;
+use crate::support::console::{Console, set_cookies};
 
 use base64::Engine;
 use std::process::{Child, Command, Stdio};
-use std::time::Duration;
 
-use serde_json::Value;
-use support::{Database, SOON, free_port};
+use support::{Database, free_port};
 
 /// Dex's example password hash: the password is "password".
 const PASSWORD_HASH: &str = "$2a$10$2b2cU8CPhOTaGrs1HRQuAueS7JTT5ZHsHSzYiFPm1leZck7Mc8T4W";
@@ -24,14 +22,6 @@ impl Drop for Process {
     }
 }
 
-async fn wait_until_up(url: &str) {
-    let deadline = tokio::time::Instant::now() + SOON;
-    while reqwest::get(url).await.is_err() {
-        assert!(tokio::time::Instant::now() < deadline, "{url} did not come up");
-        tokio::time::sleep(Duration::from_millis(200)).await;
-    }
-}
-
 #[tokio::test]
 async fn a_person_signs_in_through_dex() {
     let Ok(dex) = std::env::var("DOWNBEAT_TEST_DEX") else {
@@ -39,45 +29,15 @@ async fn a_person_signs_in_through_dex() {
         return;
     };
     let database = Database::fresh().await;
-    let (_app, scheduler, key_file) = scheduler_trusting_a_console(&database).await;
     let (dex_port, console_port) = (free_port(), free_port());
     let console = format!("http://127.0.0.1:{console_port}");
     let (_dex, issuer) = start_dex(&dex, dex_port, &console).await;
-    let _console = start_console(console_port, &issuer, &scheduler, &key_file).await;
+    let _app = start_console(&database, console_port, &issuer).await;
 
     let session = sign_in(&console, dex_port).await;
 
-    let me: Value = reqwest::Client::new()
-        .get(format!("{console}/api/me"))
-        .header("cookie", &session)
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    assert_eq!(me["person"]["email"], "asha@example.com");
-    assert_eq!(me["schedulers"][0]["scope"], "administer");
-    let jobs = reqwest::Client::new()
-        .get(format!("{console}/api/schedulers/test/v1/jobs"))
-        .header("cookie", &session)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(jobs.status(), 200);
-}
-
-/// The test product's scheduler, trusting a new console key; returns it, its address and the key file.
-async fn scheduler_trusting_a_console(database: &Database) -> (support::App, String, std::path::PathBuf) {
-    let key = downbeat_client::PrivateKey::generate();
-    let key_file = std::env::temp_dir().join(format!("console-{}.pem", uuid::Uuid::new_v4()));
-    std::fs::write(&key_file, key.to_pem()).unwrap();
-    let callers = format!(
-        "audience = \"test\"\n[[caller]]\nname = \"console\"\nkeys = [\"{}\"]\nmax_scope = \"administer\"\nacts_for_people = true\n",
-        key.public().to_base64()
-    );
-    let (app, scheduler) = support::with_callers(database, &callers).await;
-    (app, scheduler, key_file)
+    let page = Console::with_cookie(&console, &session).page("/runs").await;
+    assert!(page.text("person").unwrap().starts_with("asha@example.com"), "{:?}", page.text("person"));
 }
 
 /// Dex with an in-memory store, one password user and the console as its client.
@@ -109,17 +69,15 @@ staticClients:
     let process = Process(
         Command::new(binary).arg("serve").arg(&file).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap(),
     );
-    wait_until_up(&format!("{issuer}/.well-known/openid-configuration")).await;
+    support::until_answers(&format!("{issuer}/.well-known/openid-configuration")).await;
     (process, issuer)
 }
 
-/// The console, configured to sign people in through Dex and to reach the scheduler.
-async fn start_console(port: u16, issuer: &str, scheduler: &str, key_file: &std::path::Path) -> Process {
+/// The scheduler of the test product serving the console, signing people in through Dex.
+async fn start_console(database: &Database, port: u16, issuer: &str) -> support::App {
     let console = format!("http://127.0.0.1:{port}");
     let config = format!(
-        r#"listen = "127.0.0.1:{port}"
-public_url = "{console}"
-first_administrators = ["asha@example.com"]
+        r#"public_url = "{console}"
 cookie_key_env = "TEST_COOKIE_KEY"
 
 [sign_in]
@@ -127,30 +85,21 @@ issuer = "{issuer}"
 client_id = "console"
 client_secret_env = "TEST_CLIENT_SECRET"
 allowed_domains = ["example.com"]
-
-[[scheduler]]
-name = "test"
-url = "{scheduler}"
-audience = "test"
-key_file = "{key}"
-"#,
-        key = key_file.display()
+"#
     );
     let file = std::env::temp_dir().join(format!("console-{}.toml", uuid::Uuid::new_v4()));
     std::fs::write(&file, config).unwrap();
-    let process = Process(
-        Command::new(support::console_binary())
-            .args(["--config", &file.display().to_string()])
-            .env_remove("DOWNBEAT_CONSOLE_DATABASE_URL")
-            .env("TEST_CLIENT_SECRET", "console-secret")
-            .env("TEST_COOKIE_KEY", base64::engine::general_purpose::STANDARD.encode([5_u8; 64]))
-            .env("RUST_LOG", "warn")
-            .stdin(Stdio::null())
-            .spawn()
-            .unwrap(),
+    let key = base64::engine::general_purpose::STANDARD.encode([5_u8; 64]);
+    let listen = format!("127.0.0.1:{port}");
+    let file = file.display().to_string();
+    let app = support::App::with_env(
+        database,
+        &["scheduler", "--listen", &listen, "--console", &file],
+        "test",
+        &[("TEST_CLIENT_SECRET", "console-secret"), ("TEST_COOKIE_KEY", &key)],
     );
-    wait_until_up(&format!("{console}/api/me")).await;
-    process
+    support::until_answers(&format!("{console}/healthz")).await;
+    app
 }
 
 /// The browser's part, by hand: to Dex, through its login form, and back to the console with a
@@ -192,6 +141,6 @@ async fn sign_in(console: &str, dex_port: u16) -> String {
 }
 
 fn session_cookie(response: &reqwest::Response) -> Option<String> {
-    let cookie = set_cookies(response, "downbeat_session").into_iter().next()?;
+    let cookie = set_cookies(response, crate::fake_provider::SESSION).into_iter().next()?;
     Some(cookie.split(';').next().unwrap_or_default().to_owned())
 }

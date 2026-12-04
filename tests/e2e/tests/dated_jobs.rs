@@ -6,13 +6,17 @@ use crate::support;
 
 use chrono::{NaiveDate, Utc};
 use downbeat::measure;
-use downbeat_client::Error;
-use downbeat_client::types::{BackfillRequest, Started};
+use downbeat::rpc::types::{BackfillRequest, Done, ErrorCode, Started};
+use downbeat::rpc::{Code, Request};
 use downbeat_e2e::{Text, definition};
 use serde_json::{Value, json};
 use sqlx::PgPool;
-use support::{Database, SOON, e2e_app, eventually, finished, latest_odd_on_or_before, with_api};
+use support::rpc::{input, local_rpc, refusal, start_call};
+use support::{Database, SOON, e2e_app, eventually, finished, latest_odd_on_or_before};
 use uuid::Uuid;
+
+/// How the RPC refuses a malformed request.
+const BAD_REQUEST: (Code, Option<ErrorCode>) = (Code::InvalidParams, Some(ErrorCode::BadRequest));
 
 fn date(text: &str) -> NaiveDate {
     NaiveDate::parse_from_str(text, "%Y-%m-%d").unwrap()
@@ -79,33 +83,33 @@ async fn a_start_without_a_date_is_for_the_default_date_and_joins_the_same_work_
     let pool = &database.pool;
     database.hold("dated_child").await;
     database.hold("dated_parent").await;
-    let (_app, client) = with_api(&database).await;
+    let rpc = local_rpc(&database).await;
 
-    let child = client.start("dated_child", &text("a")).send().await.unwrap();
+    let child = rpc.start_job("dated_child", text("a")).await;
     assert_eq!(for_date(pool, child.run_id()).await, Some(latest_odd_on_or_before(today())), "the latest valid date");
 
-    let first = client.start("dated_parent", &text("a")).send().await.unwrap();
-    let again = client.start("dated_parent", &text("a")).send().await.unwrap();
+    let first = rpc.start_job("dated_parent", text("a")).await;
+    let again = rpc.start_job("dated_parent", text("a")).await;
     assert_eq!(again, Started::Joined(first.run_id()), "the same work on the same date joins");
     assert_eq!(for_date(pool, first.run_id()).await, Some(today()), "every date is valid: today");
 
     let yesterday = today().pred_opt().unwrap();
-    let earlier = client.start("dated_parent", &text("a")).for_date(yesterday).send().await.unwrap();
+    let earlier = rpc.start_job_with("dated_parent", input(text("a")).for_date(yesterday)).await;
     assert!(matches!(earlier, Started::New(_)), "{earlier:?}");
     assert_eq!(for_date(pool, earlier.run_id()).await, Some(yesterday));
 
-    let undated = client.start("echo", &text("a")).for_date(yesterday).send().await.unwrap_err();
-    assert!(matches!(undated, Error::Api { status: 400, .. }), "an undated job refuses a date: {undated}");
+    let undated = rpc.refused(start_call("echo", input(text("a")).for_date(yesterday))).await;
+    assert_eq!(refusal(&undated), BAD_REQUEST, "an undated job refuses a date: {undated}");
 }
 
 #[tokio::test]
 async fn a_linked_child_and_run_start_inherit_the_date_and_for_date_overrides_it() {
     let database = Database::fresh().await;
     let pool = &database.pool;
-    let (_app, client) = with_api(&database).await;
+    let rpc = local_rpc(&database).await;
     let day = date("2030-01-03");
 
-    let parent = client.start("dated_parent", &text("a")).for_date(day).send().await.unwrap();
+    let parent = rpc.start_job_with("dated_parent", input(text("a")).for_date(day)).await;
     let child = support::finished_job(pool, "dated_child", SOON).await;
     assert_eq!(child.status, "succeeded", "{}", child.reason);
     assert_eq!(child.output, Some(json!({ "text": "a on 2030-01-03 then 2030-01-03" })));
@@ -114,11 +118,11 @@ async fn a_linked_child_and_run_start_inherit_the_date_and_for_date_overrides_it
     let after_middle = support::finished_job(pool, "dated_after_middle", SOON).await;
     assert_eq!(for_date(pool, after_middle.run_id).await, Some(day), "an undated job between keeps the chain's date");
 
-    client.start("undated_parent", &()).send().await.unwrap();
+    rpc.start_job("undated_parent", ()).await;
     let after_undated = support::finished_job(pool, "dated_after_undated", SOON).await;
     assert_eq!(after_undated.output, Some(json!(today())), "an undated parent's child takes the default date");
 
-    let starter = client.start("dated_starter", &()).for_date(day).send().await.unwrap();
+    let starter = rpc.start_job_with("dated_starter", input(()).for_date(day)).await;
     let ended = finished(pool, starter.run_id(), SOON).await;
     assert_eq!(ended.status, "succeeded", "{}", ended.reason);
     let ids: Vec<Uuid> =
@@ -132,11 +136,11 @@ async fn a_linked_child_and_run_start_inherit_the_date_and_for_date_overrides_it
 async fn if_changed_compares_with_the_last_success_for_the_same_date() {
     let database = Database::fresh().await;
     let pool = &database.pool;
-    let (_app, client) = with_api(&database).await;
+    let rpc = local_rpc(&database).await;
     let outcome_on = |day: &'static str| {
-        let client = client.clone();
+        let rpc = &rpc;
         async move {
-            client.start("dated_parent", &text("a")).for_date(date(day)).send().await.unwrap();
+            rpc.start_job_with("dated_parent", input(text("a")).for_date(date(day))).await;
             let sql = format!(
                 "SELECT count(*) = 1 FROM downbeat.run_history WHERE job_name = 'dated_if_changed' AND for_date = '{day}'
                     AND finished_at > now() - interval '30 seconds'
@@ -156,7 +160,7 @@ async fn if_changed_compares_with_the_last_success_for_the_same_date() {
     assert_eq!(outcome_on("2030-01-03").await, ("succeeded".into(), None));
     assert_eq!(outcome_on("2030-01-04").await, ("succeeded".into(), None), "another date's success does not count");
     // The same input on the first date again.
-    let started = client.start("dated_parent", &text("a")).for_date(date("2030-01-03")).send().await.unwrap();
+    let started = rpc.start_job_with("dated_parent", input(text("a")).for_date(date("2030-01-03"))).await;
     finished(pool, started.run_id(), SOON).await;
     eventually(
         pool,
@@ -177,19 +181,19 @@ async fn if_changed_compares_with_the_last_success_for_the_same_date() {
 async fn done_on_same_date_is_met_only_by_a_success_for_the_run_s_date() {
     let database = Database::fresh().await;
     let pool = &database.pool;
-    let (_app, client) = with_api(&database).await;
+    let rpc = local_rpc(&database).await;
     let day = date("2030-01-03");
     let needs_on = |day: NaiveDate| {
-        let client = client.clone();
+        let rpc = &rpc;
         async move {
-            let started = client.start("needs_same_date", &()).for_date(day).send().await.unwrap();
+            let started = rpc.start_job_with("needs_same_date", input(()).for_date(day)).await;
             let done = finished(pool, started.run_id(), SOON).await;
             (done.status, done.skipped_because)
         }
     };
     assert_eq!(needs_on(day).await, ("skipped".into(), Some("need_not_met".into())));
 
-    let parent = client.start("dated_parent", &text("a")).for_date(day).send().await.unwrap();
+    let parent = rpc.start_job_with("dated_parent", input(text("a")).for_date(day)).await;
     assert_eq!(finished(pool, parent.run_id(), SOON).await.status, "succeeded");
     assert_eq!(needs_on(day).await, ("succeeded".into(), None));
     assert_eq!(needs_on(day.succ_opt().unwrap()).await, ("skipped".into(), Some("need_not_met".into())));
@@ -199,19 +203,19 @@ async fn done_on_same_date_is_met_only_by_a_success_for_the_run_s_date() {
 async fn a_latest_date_only_job_skips_a_date_older_than_one_that_ran_and_refuses_a_backfill() {
     let database = Database::fresh().await;
     let pool = &database.pool;
-    let (_app, client) = with_api(&database).await;
+    let rpc = local_rpc(&database).await;
     let yesterday = today().pred_opt().unwrap();
     let before = yesterday.pred_opt().unwrap();
 
     // Nothing newer has run: yesterday's run is the latest, as a morning run for the last session.
-    let first = client.start("latest_only", &()).for_date(yesterday).send().await.unwrap();
+    let first = rpc.start_job_with("latest_only", input(()).for_date(yesterday)).await;
     assert_eq!(finished(pool, first.run_id(), SOON).await.status, "succeeded");
 
-    let latest = client.start("latest_only", &()).send().await.unwrap();
+    let latest = rpc.start_job("latest_only", ()).await;
     assert_eq!(finished(pool, latest.run_id(), SOON).await.status, "succeeded");
 
     // Today has run, so an older date would overwrite it.
-    let older = client.start("latest_only", &()).for_date(before).send().await.unwrap();
+    let older = rpc.start_job_with("latest_only", input(()).for_date(before)).await;
     let older = finished(pool, older.run_id(), SOON).await;
     assert_eq!((older.status.as_str(), older.skipped_because.as_deref()), ("skipped", Some("not_latest_date")));
     assert_eq!(
@@ -220,9 +224,9 @@ async fn a_latest_date_only_job_skips_a_date_older_than_one_that_ran_and_refuses
         "{older:?}"
     );
 
-    let refused =
-        client.start_backfill(&BackfillRequest::new("latest_only", yesterday, yesterday)).send().await.unwrap_err();
-    assert!(matches!(&refused, Error::Api { status: 400, .. }), "{refused}");
+    let request = BackfillRequest::new("latest_only", yesterday, yesterday);
+    let refused = rpc.refused(Request::BackfillsStart { request, preview: false }).await;
+    assert_eq!(refusal(&refused), BAD_REQUEST, "{refused}");
 }
 
 #[tokio::test]
@@ -230,10 +234,10 @@ async fn a_run_queued_before_its_job_was_dated_takes_the_default_date() {
     let database = Database::fresh().await;
     let pool = &database.pool;
     database.hold("dated_target").await;
-    let (_app, client) = with_api(&database).await;
+    let rpc = local_rpc(&database).await;
 
     // As a deploy that dates a job finds its queued runs: no date on the row.
-    let queued = client.start("dated_target", &()).send().await.unwrap().run_id();
+    let queued = rpc.start_job("dated_target", ()).await.run_id();
     sqlx::query("UPDATE downbeat.run SET for_date = NULL WHERE run_id = $1").bind(queued).execute(pool).await.unwrap();
     database.release().await;
 
@@ -248,12 +252,12 @@ async fn a_run_dated_late_runs_beside_a_queued_run_of_the_same_work() {
     let database = Database::fresh().await;
     let pool = &database.pool;
     database.hold("dated_target").await;
-    let (_app, client) = with_api(&database).await;
+    let rpc = local_rpc(&database).await;
 
-    let undated = client.start("dated_target", &()).send().await.unwrap().run_id();
+    let undated = rpc.start_job("dated_target", ()).await.run_id();
     sqlx::query("UPDATE downbeat.run SET for_date = NULL WHERE run_id = $1").bind(undated).execute(pool).await.unwrap();
     // The same work for the default date: it does not join the undated run, so both are queued.
-    let dated = client.start("dated_target", &()).send().await.unwrap().run_id();
+    let dated = rpc.start_job("dated_target", ()).await.run_id();
     assert_ne!(undated, dated);
     database.release().await;
 
@@ -268,12 +272,13 @@ async fn a_run_dated_late_runs_beside_a_queued_run_of_the_same_work() {
 #[tokio::test]
 async fn a_backfill_of_an_undated_job_is_refused() {
     let database = Database::fresh().await;
-    let (_app, client) = with_api(&database).await;
+    let rpc = local_rpc(&database).await;
     let day = date("2030-01-03");
-    let refused = client.start_backfill(&BackfillRequest::new("echo", day, day)).send().await.unwrap_err();
+    let request = BackfillRequest::new("echo", day, day);
+    let refused = rpc.refused(Request::BackfillsStart { request, preview: false }).await;
+    assert_eq!(refusal(&refused), BAD_REQUEST, "{refused}");
     assert!(
-        matches!(&refused, Error::Api { status: 400, message, .. }
-            if message == "echo is not dated: give its function a `date: ForDate` parameter"),
+        refused.to_string().starts_with("echo is not dated: give its function a `date: ForDate` parameter ("),
         "{refused}"
     );
 }
@@ -282,10 +287,11 @@ async fn a_backfill_of_an_undated_job_is_refused() {
 async fn a_backfill_of_a_linked_child_runs_each_valid_date_in_order_with_the_input_given() {
     let database = Database::fresh().await;
     let pool = &database.pool;
-    let (_app, client) = with_api(&database).await;
+    let rpc = local_rpc(&database).await;
     let request =
         BackfillRequest::new("dated_child", date("2030-01-01"), date("2030-01-06")).input(json!({ "text": "x" }));
-    let id = client.start_backfill(&request).send().await.unwrap();
+    let started: Done = rpc.call(Request::BackfillsStart { request, preview: false }).await;
+    let id = started.id.expect("a backfill's id");
     eventually(pool, &format!("SELECT state = 'done' FROM downbeat.backfill WHERE backfill_id = {id}"), SOON).await;
 
     let runs: Vec<(Option<NaiveDate>, Value, Value)> = sqlx::query_as(
@@ -305,9 +311,10 @@ async fn a_backfill_of_a_linked_child_runs_each_valid_date_in_order_with_the_inp
 async fn a_follower_without_dates_backfills_only_its_dated_parent_s_dates() {
     let database = Database::fresh().await;
     let pool = &database.pool;
-    let (_app, client) = with_api(&database).await;
+    let rpc = local_rpc(&database).await;
     let request = BackfillRequest::new("odd_last", date("2030-01-01"), date("2030-01-06"));
-    let id = client.start_backfill(&request).send().await.unwrap();
+    let started: Done = rpc.call(Request::BackfillsStart { request, preview: false }).await;
+    let id = started.id.expect("a backfill's id");
     eventually(pool, &format!("SELECT state = 'done' FROM downbeat.backfill WHERE backfill_id = {id}"), SOON).await;
 
     let dates: Vec<Option<NaiveDate>> = sqlx::query_scalar(
@@ -340,8 +347,8 @@ fn a_follower_without_dates_shows_its_parent_s_rule_and_takes_its_default_date()
 async fn a_dated_command_gets_its_date_in_its_function_and_its_environment() {
     let database = Database::fresh().await;
     let pool = &database.pool;
-    let (_app, client) = with_api(&database).await;
-    let started = client.start("dated_command", &()).for_date(date("2030-01-03")).send().await.unwrap();
+    let rpc = local_rpc(&database).await;
+    let started = rpc.start_job_with("dated_command", input(()).for_date(date("2030-01-03"))).await;
     let done = finished(pool, started.run_id(), SOON).await;
     assert_eq!(done.status, "succeeded", "{}", done.reason);
     assert_eq!(done.output, Some(json!({ "text": "2030-01-03 2030-01-03" })));

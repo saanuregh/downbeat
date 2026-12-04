@@ -1,6 +1,6 @@
 //! The test product's command line refuses a start it cannot serve safely: an environment the
-//! definition does not list, an API with no trusted callers or open beyond this machine in
-//! `--local` mode, and a callers file that is wrong.
+//! definition does not list, an RPC with no callers or open beyond this machine in `--local`
+//! mode, and a callers file that is wrong or in the old format.
 
 use crate::support;
 
@@ -36,8 +36,8 @@ fn callers_file(text: &str) -> String {
 }
 
 fn caller_entry(name: &str) -> String {
-    let key = downbeat_api::PrivateKey::generate().public().to_base64();
-    format!("[[caller]]\nname = \"{name}\"\nkeys = [\"{key}\"]\nmax_scope = \"operate\"\n")
+    let (_, hash) = support::rpc::new_key();
+    format!("[[caller]]\nname = \"{name}\"\nkey_sha256 = \"{hash}\"\n")
 }
 
 /// The callers file is refused when the scheduler starts with it.
@@ -89,7 +89,7 @@ async fn local_with_an_address_beyond_this_machine_is_refused() {
 #[tokio::test]
 async fn a_callers_file_with_an_unknown_field_is_refused() {
     let database = Database::fresh().await;
-    let text = format!("audience = \"test\"\n{}acts_for_everyone = true\n", caller_entry("billing"));
+    let text = format!("{}acts_for_everyone = true\n", caller_entry("billing"));
     let stderr = refused_callers(&database, &text);
     assert!(stderr.contains("acts_for_everyone"), "{stderr}");
 }
@@ -97,23 +97,36 @@ async fn a_callers_file_with_an_unknown_field_is_refused() {
 #[tokio::test]
 async fn a_callers_file_that_limits_a_caller_to_some_jobs_is_refused() {
     let database = Database::fresh().await;
-    let text = format!("audience = \"test\"\n{}jobs = [\"echo\"]\n", caller_entry("billing"));
+    let text = format!("{}jobs = [\"echo\"]\n", caller_entry("billing"));
     let stderr = refused_callers(&database, &text);
     assert!(stderr.contains("unknown field `jobs`"), "{stderr}");
 }
 
 #[tokio::test]
-async fn a_caller_with_no_keys_is_refused() {
+async fn a_caller_with_no_key_is_refused() {
     let database = Database::fresh().await;
-    let text = "audience = \"test\"\n[[caller]]\nname = \"billing\"\nkeys = []\nmax_scope = \"operate\"\n";
+    let text = "[[caller]]\nname = \"billing\"\n";
     let stderr = refused_callers(&database, text);
-    assert!(stderr.contains("caller billing has no keys"), "{stderr}");
+    assert!(stderr.contains("caller billing has no key"), "{stderr}");
 }
 
 #[tokio::test]
 async fn a_caller_listed_twice_is_refused() {
     let database = Database::fresh().await;
-    let text = format!("audience = \"test\"\n{}{}", caller_entry("billing"), caller_entry("billing"));
+    let text = format!("{}{}", caller_entry("billing"), caller_entry("billing"));
     let stderr = refused_callers(&database, &text);
     assert!(stderr.contains("caller billing is listed twice"), "{stderr}");
+}
+
+#[tokio::test]
+async fn a_callers_file_in_the_old_signed_token_format_is_refused_with_the_new_one_named() {
+    let database = Database::fresh().await;
+    let old_caller =
+        "[[caller]]\nname = \"dashboard\"\nkeys = [\"AAAA\"]\nmax_scope = \"read\"\nacts_for_people = true\n";
+    for text in [format!("audience = \"production\"\n{old_caller}"), format!("{}{old_caller}", caller_entry("billing"))]
+    {
+        let stderr = refused_callers(&database, &text);
+        assert!(stderr.contains("format of earlier versions"), "{stderr}");
+        assert!(stderr.contains("key_sha256") && stderr.contains("keygen --name"), "it names the new format: {stderr}");
+    }
 }

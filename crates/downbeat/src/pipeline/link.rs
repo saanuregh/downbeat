@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
-use downbeat_api::types::{FailedBecause, RunStatus};
+use crate::rpc::types::{FailedBecause, RunStatus};
 
 use crate::job::{Job, JobData, Shape, decode};
 

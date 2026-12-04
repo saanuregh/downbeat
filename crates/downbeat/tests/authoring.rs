@@ -67,10 +67,10 @@ async fn snapshot_candles(_run: Run, day: TradingDay) -> JobResult<Candles> {
     Ok(Candles { day, rows: 1 })
 }
 
-/// What a service that starts `eod_report` through the control API shares with the product.
+/// What a service that starts `eod_report` through the RPC shares with the product.
 mod shared {
-    downbeat_api::job_name!(pub(crate) eod_report: super::OhlcInput);
-    downbeat_api::job_name!(pub(crate) eod_ohlc: super::OhlcInput);
+    downbeat::job_name!(pub(crate) eod_report: super::OhlcInput);
+    downbeat::job_name!(pub(crate) eod_ohlc: super::OhlcInput);
 }
 
 /// Asks for tomorrow's snapshot, to run alone a day after this run was due.

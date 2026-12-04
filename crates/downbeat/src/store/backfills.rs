@@ -1,7 +1,7 @@
 //! Backfills: every statement that reads or writes `backfill`, for the driver and the API.
 
+use crate::rpc::types::BackfillState;
 use chrono::{NaiveDate, Utc};
-use downbeat_api::types::BackfillState;
 use serde_json::Value;
 use sqlx::PgConnection;
 use uuid::Uuid;

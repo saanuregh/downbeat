@@ -67,7 +67,7 @@ pub(crate) enum FromChild {
 pub(crate) struct ChildStart {
     pub(crate) job: String,
     /// The input, decoded and encoded again by its type, and the options the job asked for.
-    pub(crate) request: downbeat_api::types::StartRequest,
+    pub(crate) request: crate::rpc::types::StartRequest,
     pub(crate) input_hash: String,
     pub(crate) turn_value: Option<String>,
     /// The position of this call within the run, so a later attempt does not start it again.

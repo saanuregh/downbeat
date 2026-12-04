@@ -8,10 +8,10 @@ the data model, the main flows, and how failures are handled. The rules themselv
 
 ```mermaid
 flowchart LR
-    people([People]) -- HTTPS --> console["downbeat-console<br/>separate binary, no database"]
-    console -- "signed HTTP" --> scheduler
+    people([People]) -- "HTTPS, signed in" --> scheduler
+    programs_out([Programs]) -- "JSON-RPC, bearer key" --> scheduler
     subgraph binary [Product binary]
-        scheduler["Scheduler role<br/>· fires schedules<br/>· drives backfills<br/>· delivers callbacks<br/>· control API (/v1)<br/>· reaper"]
+        scheduler["Scheduler role<br/>· fires schedules<br/>· drives backfills<br/>· delivers callbacks<br/>· console and RPC (--listen)<br/>· reaper"]
         worker["Worker role<br/>· claims runs<br/>· keeps leases<br/>· supervises child processes<br/>· reaper"]
         children["Child processes<br/>same binary, DOWNBEAT_CHILD_FD=3<br/>· run job functions<br/>· never touch the engine's tables"]
         programs["Command programs<br/>started by the worker"]
@@ -41,10 +41,13 @@ flowchart LR
   bounded by the run's timeout ([decision 89](decisions.md#89-preparing-and-commands-run-in-the-worker)).
 - **Command programs** are started by the worker itself, from what the command's function
   returned. A command run uses no child process.
-- **The console** is a separate binary with no database: grants come from its configuration file,
-  sessions and sign-ins in progress live in encrypted cookies, and its audit is its log
-  ([decision 88](decisions.md#88-the-console-keeps-no-state)). It reaches schedulers only through
-  the control API, as a trusted caller.
+- **The console and the RPC** are served by the scheduler role on its `--listen` address, beside
+  `/healthz` and `/readyz`: `POST /rpc` for programs with a key, and every other path for the
+  server-rendered console, when `--console` or `--local` is given. There is no separate console
+  program and no proxy; one console serves its own scheduler. Both call the same functions in
+  `operations/`. The console keeps no tables: sessions and sign-ins in progress live in encrypted
+  cookies, and sign-ins are in the log
+  ([decision 157](decisions.md#157-the-console-is-part-of-the-scheduler-and-rendered-on-the-server-supersedes-27-78-80-amends-88)).
 
 All coordination goes through Postgres: row locks with `SKIP LOCKED`, unique indexes for the
 same-work rules, a lock on each chain's row, and the database's clock. There is no leader and no
@@ -65,7 +68,7 @@ message broker; [Scale](scale.md) measures how far that goes.
 | `measure.rs` | Hidden entry points that run one engine step (claim, prune, deliver, fire, sweep, watch) for the measurements and tests; not part of the API. |
 | `check.rs` | `check` (print, snapshot, verify, warnings) and `run-once`. |
 | `registry.rs` | Running the pipeline functions and checking the result: the `Registry` every process uses. Every `check` problem is found here or in `schedule/compile.rs`, which it calls. |
-| `describe.rs` | Jobs and schedules in words, for `check`, the snapshot and the API. |
+| `describe.rs` | Jobs and schedules in words, for `check`, the snapshot and the views. |
 | `job/mod.rs` | The `Job` trait and `JobSpec`, a job with its types erased; input normalising and hashing. |
 | `job/data.rs` | `JobData`, shapes, the canonical identity hash. |
 | `job/outcome.rs` | `JobResult`, `JobError`, `skip`, `not_ready`, `Outcome`. |
@@ -87,9 +90,9 @@ message broker; [Scale](scale.md) measures how far that goes.
 | `dependencies.rs` | Lazily built, per-process values jobs take by reference. |
 | `units.rs` | `30.minutes()`, `8.gib()`, and compact duration text. |
 | `reasons.rs` | Every reason sentence, in one place. |
-| `views.rs` | Rows into API views, with reasons for unstored states; the API and callback delivery use it. |
+| `views.rs` | Rows into RPC views, with reasons for unstored states; the RPC, the console and callback delivery use it. |
 | `events.rs` | `Event`, `EventDelivery`. |
-| `starting.rs` | Starting a job on request (API, `run.start`, `InAppClient`): idempotency, rule 1, audit. |
+| `starting.rs` | Starting a job on request (RPC, console, `run.start`, `InAppClient`): idempotency, rule 1, audit. |
 | `in_app_client.rs` | `InAppClient`. |
 | `error.rs` | `Error`, what `migrate` and `InAppClient` fail with. |
 | `process_error.rs` | `ProcessError` (crate-private), why a role, a command or a child process stopped; printed before the process exits. |
@@ -123,7 +126,7 @@ message broker; [Scale](scale.md) measures how far that goes.
 | `store/pauses.rs` | Pauses, and the one rule for when a pause is in force (`pause_active!`), which every statement that reads pauses uses. |
 | `store/overrides.rs` | Dated overrides of schedules. |
 | `store/schedules.rs` | Schedules' state (watermark, next due time, times hash) and the requests that joined a run. |
-| `store/backfills.rs` | Backfills, for the driver and the API. |
+| `store/backfills.rs` | Backfills, for the driver and the operations. |
 | `store/workers.rs` | Workers' rows, and the windows in which a worker counts as seen: running (a minute), serving its jobs (an hour), gone (a day). |
 | `store/sweeps.rs` | What the reaper's sweeps read: lost, expired, given-up and unserved runs. |
 | `store/pruning.rs` | Removing old history by chain, and other expired rows. |
@@ -131,20 +134,29 @@ message broker; [Scale](scale.md) measures how far that goes.
 | `store/audit.rs` | Audit rows and engine events; the audit list; the watch's lapse checks. |
 | `store/report.rs` | What the daily report reads. |
 | `store/idempotency.rs` | Idempotency keys. |
-| `store/tokens.rs` | Used tokens. |
-| `api/mod.rs` | The control API's configuration (callers file, `--local`), router, and what the handlers share: paging, previews, finding a run. |
-| `api/auth.rs` | Verifying every request; scopes; rate limits. |
-| `api/<resource>.rs` | One file per resource the router serves, with its reads and its changes and their previews: `jobs`, `pipelines`, `chains`, `runs`, `start` (starting a job or a schedule's job), `schedules`, `calendar`, `overrides`, `pauses`, `backfills`, `queues`, `audit`, `report`, `health`. |
-| `api/error.rs` | The API's error shape. |
+| `operations/mod.rs` | What the RPC and the console share: `Operations`, the `Actor` the audit names, `Mode` (preview or apply), `Acted`, the error, paging, finding a job or schedule. |
+| `operations/<resource>.rs` | One file per resource, each read and change with its preview and audit, independent of HTTP: `jobs`, `pipelines`, `chains`, `runs`, `start` (starting a job or a schedule's job), `schedules`, `calendar`, `overrides`, `pauses`, `backfills`, `queues`, `audit`, `report`. |
+| `server/mod.rs` | The listener's configuration (`--listen`, `--callers`, `--local`) and the axum router: `/rpc`, health, and the console for every other path. |
+| `server/health.rs` | `/healthz` and `/readyz`. |
+| `rpc/mod.rs` | The public RPC: `Request`, `Code`, `Client`, `JobName`, `LOCAL_DEVELOPMENT_KEY`. |
+| `rpc/request.rs` | `Request`: one variant per method, with its params. |
+| `rpc/server.rs` | `POST /rpc`: the key check, the envelope, dispatch to `operations`, error mapping. |
+| `rpc/callers.rs` | The callers file, `keygen`'s keys, the refusal of the old format. |
+| `rpc/client.rs`, `rpc/job_name.rs` | `Client` and `job_name!`. |
+| `rpc/types/` | Every param and result type (`downbeat::rpc::types`): `runs.rs`, `jobs.rs`, `schedules.rs`, `operations.rs`, `report.rs`, `requests.rs`, `queries.rs`, `codes.rs`. |
+| `console/mod.rs` | The Topcoat router, the security layer (CSP, the `--local` host guard), the sections. |
+| `console/config.rs` | The console file. |
+| `console/sign_in.rs`, `console/session.rs` | OpenID Connect sign-in and sign-out; sessions in private cookies; CSRF. |
+| `console/layout.rs`, `console/components.rs` | The frame, error pages, and the pieces every page uses. |
+| `console/forms/` | Posted forms: the preview-then-confirm flow (`action.rs`), the start form built from a job's input shape (`input.rs`, `shape_form.rs`), and the pause form (`pause.rs`). |
+| `console/pages/` | One file (or folder) per screen, each registering its pages and actions. |
+| `console/assets.rs`, `console/assets/` | The stylesheet and htmx, built into the binary. |
 
 ### Other crates
 
 | Crate | Owns |
 | --- | --- |
 | `downbeat-macros` | `job.rs` (`#[job]`, `#[command]`: signature checks, the handle, `.test`), `policy.rs` (attribute parsing), `data.rs` (`#[derive(JobData)]`). |
-| `downbeat-api` | `token.rs` (claims, signing, verifying, scopes), `keys.rs` (Ed25519 keys, the development key), `types.rs` (every request and response type, re-exported from `types/`: `runs.rs`, `jobs.rs`, `schedules.rs`, `operations.rs`, `report.rs`, `requests.rs`, `queries.rs` and `codes.rs`), `lib.rs` (API version and header names). |
-| `downbeat-client` | `client.rs` (builder, signed requests), `endpoints.rs` (one method per endpoint), `start.rs` (a start's options and its retries), `action.rs` (a change that is sent or previewed), `pause.rs` (what a pause holds), `paths_and_answers.rs` (encoded paths, reading answers), `error.rs`, and behind the `cli` feature `cli.rs`, `cli/start.rs` and `bin/downbeat.rs` (`downbeat call` and `downbeat start`). |
-| `downbeat-console` | `main.rs` (CLI, router, the `--local` host guard, `keygen`), `config.rs`, `sign_in.rs` (OpenID Connect sign-in), `session.rs` (cookie sessions, CSRF), `access.rs` (the configuration's grants to scopes), `proxy.rs` (forwarding signed requests), `me.rs` (`/api/me`), `assets.rs` (embedded screens), `typescript.rs` (writes `web/src/types.ts` from the API types), `error.rs`, and `web/` (the screens). |
 
 ## Data model
 
@@ -155,18 +167,18 @@ tracked in `downbeat.migration`. All times are compared with the database's `now
 | Table | Holds | Written by | Read by |
 | --- | --- | --- | --- |
 | `chain` | One row per chain: pipeline, first job, start time, backfill id, cancellation. | `store::runs::create`, `store::cancel` | Ending routine (cancelled?), chain and pipeline views, pruning |
-| `run` | Unfinished runs (`queued`, `running`) with their lease, fence, counters, keys, progress, checkpoint, call log. | Every start, the worker, the reaper | Claim, reaper, sweeps, API, backfill |
-| `run_history` | Finished runs with status, reasons, output, error chain, stderr tail, warnings, and who marked a run as succeeded and when. | The ending routine, mark as succeeded | Needs, `if_changed`, children's input, API, callbacks, pruning |
+| `run` | Unfinished runs (`queued`, `running`) with their lease, fence, counters, keys, progress, checkpoint, call log. | Every start, the worker, the reaper | Claim, reaper, sweeps, RPC and console, backfill |
+| `run_history` | Finished runs with status, reasons, output, error chain, stderr tail, warnings, and who marked a run as succeeded and when. | The ending routine, mark as succeeded | Needs, `if_changed`, children's input, RPC and console, callbacks, pruning |
 | `run_delivery` | The finished runs waiting for `on_event`, and when each is next due. | The ending routine and mark as succeeded, when there is an `on_event` | Callback delivery, which deletes a row once delivered; pruning |
 | `joined_request` | Scheduled requests that joined a queued run: schedule, due time, the run joined, when. Kept two days. | Firing | Calendar, pruning |
 | `schedule_state` | Per schedule: watermark, next due time, first and last registration, times hash. | Scheduler registration and firing, override changes | Firing, job and schedule views |
-| `schedule_override` | Dated overrides. Unique per schedule and date. | API | Firing, calendar, previews |
-| `pause` | Active pauses of schedules, jobs and queues, and of everything (`kind = 'all'`). | API | Claim, firing, views, overdue check |
+| `schedule_override` | Dated overrides. Unique per schedule and date. | RPC and console | Firing, calendar, previews |
+| `pause` | Active pauses of schedules, jobs and queues, and of everything (`kind = 'all'`). | RPC and console | Claim, firing, views, overdue check |
 | `worker` | One row per worker process: queues, jobs in its build, build, last seen. | Worker heartbeats | `job_not_registered` sweep, queue views, `no_free_worker` reasons, `health` |
-| `backfill` | Backfills of a dated job: range, the other input or the schedule it comes from, progress. Finished ones kept 30 days. | API, backfill driver | Backfill driver, API, pruning |
+| `backfill` | Backfills of a dated job: range, the other input or the schedule it comes from, progress. Finished ones kept 30 days. | RPC and console, backfill driver | Backfill driver, RPC and console, pruning |
 | `idempotency` | Idempotency keys and the run each produced. | `starting::start` | `starting::start` |
-| `used_token` | `jti`s of changing requests, until they expire. | API authentication | API authentication, pruning |
-| `audit` | What people did, and the engine's events (`actor = 'engine'`, `action = 'event'`). | API, reaper, scheduler, worker | Audit endpoint, event delivery, overdue check |
+| `used_token` | No longer written, since requests carry keys instead of signed tokens. Kept until a later migration drops it; pruning still deletes its expired rows. | Nothing | Pruning |
+| `audit` | What people and callers did, and the engine's events (`actor = 'engine'`, `action = 'event'`). | RPC and console, reaper, scheduler, worker | `audit.list` and the Audit screen, event delivery, overdue check |
 | `event_delivery` | The engine's events waiting for `on_event`, and when each is next due. | `store::audit::event`, with its audit row | Callback delivery, which deletes a row once delivered; pruning |
 | `migration` | Applied migrations, with a breaking flag. | `store::migrate` | `store::migrate` |
 
@@ -197,9 +209,9 @@ changes no indexed column and Postgres can update the row in place. The reaper f
 `running` rows through `run_running` and checks their leases one by one; there are only as many
 as busy slots.
 
-The console has no tables. Its grants are in its configuration file, a session is the encrypted
-`downbeat_session` cookie, a sign-in in progress the `downbeat_sign_in` cookie, its audit its log,
-and the screens' time zone the browser's `localStorage`.
+The console has no tables. A session is the encrypted `downbeat_session` cookie and a sign-in in
+progress the `downbeat_sign_in` cookie (each with the `__Host-` prefix over HTTPS); sign-ins are in
+the log. Times show in the definition's zone.
 
 ## Main flows
 
@@ -275,26 +287,24 @@ sequenceDiagram
    and shapes each per link kind. `evaluate::evaluate` applies the link's adapter (`.map`), and the
    rest is the same as any run. The child's turn key is set when it is prepared.
 
-### A request through the console to a scheduler
+### An action in the console
 
-1. The browser calls `POST /api/schedulers/production/v1/runs/{id}/retry` with its session cookie
-   and `x-csrf-token`.
-2. `session::require` opens the session cookie with the cookie key, checks idle and absolute expiry
-   from its times and the CSRF token, and sends the cookie again when it was last used over a
-   minute ago.
-3. `proxy::forward` asks `access::holds` whether the configuration's grants, to the person's email
-   or to a group in their session, give them `operate`.
-4. The console signs a token (`downbeat_api::sign`) with that scheduler's key: `iss` = its caller
-   name, `sub` = the person's email, the scope, and the method, path and body hash. It
-   sends the request, with any `Idempotency-Key`, and relays the answer.
-5. The scheduler's `api::auth::verify` checks the token, the caller's limits (actor and scope),
-   the rate limit and the `jti`, then `api::runs::retry` checks `operate`, takes the chain lock,
-   creates the run, and writes an audit row naming `<email> (via console)`.
+1. The browser posts the action's form, such as a run's retry, with its session cookie and the
+   `csrf` field.
+2. `session::signed_in` opens the session cookie with the cookie key, checks idle and absolute
+   expiry and the CSRF field.
+3. `forms::action::act` calls `operations::runs::retry` in `Mode::Preview` and renders the
+   effects with a Confirm button that posts the same form again.
+4. On Confirm, the same call runs in `Mode::Apply`: it takes the chain lock, creates the run, and
+   writes an audit row naming the person's email.
+
+A program's `runs.retry` through `POST /rpc` takes the same path from step 3 on, after
+`rpc::server` finds the caller by its key; the audit names the caller.
 
 ### Shutdown
 
 1. `cli::wait_for_signal` cancels `stop_claiming` and `stop_scheduler` on SIGTERM or Ctrl-C. The
-   scheduler tasks, the reaper and the API's listener stop.
+   scheduler tasks, the reaper and the listener stop.
 2. `worker::serve` waits up to `Settings::drain` (`stop_within - kill_grace - 5 s`) for its slots. If some are still busy, it cancels
    `stop_running`. Each busy `call` sends `Cancel` to its child process (or SIGTERM to its program), waits
    `kill_grace`, and kills it; the run is requeued with `interruptions + 1`.
@@ -320,7 +330,7 @@ sequenceDiagram
   lock does not block; pruning locks candidate chains `FOR UPDATE … SKIP LOCKED`, which passes
   over a chain that is locked or being written to.
 - **Unique indexes, not checks.** Rule 1 and rule 2 are enforced by partial unique indexes, so
-  concurrent schedulers, workers and API calls cannot break them.
+  concurrent schedulers, workers and RPC calls cannot break them.
 - **Database clock.** Leases, due times, delays and expiry use `now()`. A process's own clock is
   used only to time its own heartbeats.
 - **Bounded waits.** Every wait on a child process, and on product code the worker runs on a blocking
@@ -343,13 +353,13 @@ sequenceDiagram
 
 ## Where to start reading
 
-1. [`examples/market/src/lib.rs`](../examples/market/src/lib.rs): what a product writes.
+1. [`crates/downbeat/examples/market/main.rs`](../crates/downbeat/examples/market/main.rs): what a product writes.
 2. [`crates/downbeat/src/lib.rs`](../crates/downbeat/src/lib.rs) and `cli.rs`: how it starts.
 3. `registry.rs`: what a definition becomes.
 4. `worker/mod.rs` (`drive`) and `worker/decide.rs` (`decide`): the life of a run.
 5. `store/runs.rs`, `store/claim.rs` and `store/ending.rs`: every statement that moves a run.
 6. `scheduler/fire.rs`: how schedules become runs.
-7. `api/auth.rs`, then `api/mod.rs`'s router: the control API.
+7. `server/mod.rs`'s router, `rpc/server.rs` and `operations/`: the RPC; `console/mod.rs`: the console.
 
 ## Tests
 
@@ -358,12 +368,11 @@ Each layer of tests, and when to use it, is listed in
 pure calculation; `crates/downbeat/tests` for the product-facing API, `check` and compile errors
 (`trybuild` cases in `compile_fail/`), none of which need Postgres; and end-to-end tests in
 [`tests/e2e`](../tests/e2e) that run a test product ([`src/lib.rs`](../tests/e2e/src/lib.rs)) as
-real scheduler, worker and console processes. The end-to-end tests, and the engine steps against
+real scheduler and worker processes, calling them through the RPC and the console's pages. The end-to-end tests, and the engine steps against
 Postgres, build as one test binary, `e2e`, with one module per file.
 
 [`mise-tasks/test-rust`](../mise-tasks/test-rust) starts a throwaway Postgres in a podman
-container (through [`mise-tasks/postgres.sh`](../mise-tasks/postgres.sh)), builds every binary (the
-end-to-end tests start the console binary), and runs `cargo test --workspace`. Each end-to-end
+container (through [`mise-tasks/postgres.sh`](../mise-tasks/postgres.sh)), builds every binary, and runs `cargo test --workspace`. Each end-to-end
 test creates its own database in that cluster, so tests run in parallel. The test product uses
 short timings (one-second heartbeats, three-second leases).
 

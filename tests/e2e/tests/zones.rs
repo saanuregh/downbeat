@@ -6,9 +6,11 @@ use crate::support;
 
 use chrono::{NaiveDate, Timelike, Utc};
 use downbeat::InAppClient;
-use downbeat_client::types::{CalendarDay, Report};
+use downbeat::rpc::Request;
+use downbeat::rpc::types::{CalendarDay, Report, StartRequest};
 use downbeat_e2e::{definition, tells_today};
-use support::{App, Database, SOON, Signer, finished};
+use support::rpc::{Rpc, local_rpc_with};
+use support::{App, Database, SOON, finished};
 
 /// A zone whose date differs from UTC's for at least the next hour: UTC+14 from 10:00 UTC,
 /// otherwise UTC-11. A zone that shares UTC's date for part of the day would let a mix-up of
@@ -17,9 +19,9 @@ fn zone_off_utcs_date() -> &'static str {
     if Utc::now().hour() >= 10 { "Pacific/Kiritimati" } else { "Pacific/Pago_Pago" }
 }
 
-/// The product without a worker, in this environment and zone, with its API's base URL.
-async fn in_zone(database: &Database, environment: &str, zone: &str) -> (App, downbeat_client::Client, String) {
-    support::without_worker_in(database, environment, &[("E2E_ZONE", zone)]).await
+/// The product without a worker, in this environment and zone.
+async fn in_zone(database: &Database, environment: &str, zone: &str) -> Rpc {
+    local_rpc_with(database, &["scheduler"], environment, &[("E2E_ZONE", zone)]).await
 }
 
 async fn local_today(database: &Database, zone: &str) -> NaiveDate {
@@ -51,7 +53,7 @@ async fn the_report_counts_runs_by_local_day() {
     for _ in 0..2 {
         let zone = zone_off_utcs_date();
         let database = Database::fresh().await;
-        let (_app, client, _) = in_zone(&database, "test", zone).await;
+        let rpc = in_zone(&database, "test", zone).await;
         let today = local_today(&database, zone).await;
         let yesterday = today.pred_opt().unwrap();
         // More than ten hours from UTC, these fall in other UTC dates' groups, so counting by UTC
@@ -60,7 +62,7 @@ async fn the_report_counts_runs_by_local_day() {
         finished_at_local(&database, zone, yesterday, "23:50").await;
         finished_at_local(&database, zone, today, "00:10").await;
 
-        let report: Report = client.report(2).await.unwrap();
+        let report: Report = rpc.call(Request::ReportGet { days: Some(2) }).await;
         if local_today(&database, zone).await != today {
             continue;
         }
@@ -77,10 +79,10 @@ async fn the_report_counts_runs_by_local_day() {
 async fn the_calendar_defaults_to_today_in_the_definitions_zone() {
     let zone = zone_off_utcs_date();
     let database = Database::fresh().await;
-    let (_app, _client, base) = in_zone(&database, "test", zone).await;
+    let rpc = in_zone(&database, "test", zone).await;
     for _ in 0..2 {
         let today = local_today(&database, zone).await;
-        let day: CalendarDay = Signer::local(&base).get("/v1/calendar").await;
+        let day: CalendarDay = rpc.call(Request::CalendarGet { date: None }).await;
         if local_today(&database, zone).await != today {
             continue;
         }
@@ -96,10 +98,10 @@ async fn run_now_takes_the_date_in_the_schedules_zone() {
     let database = Database::fresh().await;
     // `fails_on_its_day` is dated, for its occurrence's date, and has no zone of its own, so it is
     // in the definition's; it fires only in `rules`, and without a worker the run stays queued.
-    let (_app, client, _) = in_zone(&database, "rules", zone).await;
+    let rpc = in_zone(&database, "rules", zone).await;
     for _ in 0..2 {
         let today = local_today(&database, zone).await;
-        let run = client.start_schedule("fails_on_its_day").send().await.unwrap().run_id();
+        let run = rpc.run_now("fails_on_its_day", StartRequest::default()).await.run_id();
         if local_today(&database, zone).await != today {
             continue;
         }

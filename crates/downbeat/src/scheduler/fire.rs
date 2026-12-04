@@ -5,8 +5,8 @@
 use std::collections::HashSet;
 use std::time::Duration;
 
+use crate::rpc::types::StartedBy;
 use chrono::{DateTime, TimeDelta, Utc};
-use downbeat_api::types::StartedBy;
 use sqlx::{Acquire, PgConnection, PgPool};
 
 use crate::events::Event;

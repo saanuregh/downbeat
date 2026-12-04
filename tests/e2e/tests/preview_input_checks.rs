@@ -1,44 +1,53 @@
 //! Rule 14.17: a preview makes the same input checks as the real request, so each refuses the
-//! same input with the same 422.
+//! same input with the same error.
 
 use crate::support;
 
-use serde_json::{Value, json};
-use support::{Database, SOON, Signer, finished, with_api_at};
-use uuid::Uuid;
+use downbeat::rpc::types::{ErrorCode, MarkSucceededRequest, StartRequest, Started};
+use downbeat::rpc::{Code, Request};
+use serde_json::json;
+use support::rpc::{Rpc, keyed_rpc, refusal};
+use support::{Database, SOON, finished};
 
-/// The status of the request, and of its preview, with this body.
-async fn both_answers(signer: &Signer, path: &str, body: &Value) -> (u16, u16) {
-    let body = serde_json::to_vec(body).unwrap();
-    let preview = signer.send("POST", &format!("{path}?preview=true"), &body).await.status().as_u16();
-    let real = signer.send("POST", path, &body).await.status().as_u16();
+type Refusal = (Code, Option<ErrorCode>);
+
+/// How the preview of a request, and the request itself, are refused: `request` writes the call
+/// with its `preview` flag.
+async fn both_refusals(rpc: &Rpc, request: impl Fn(bool) -> Request) -> (Refusal, Refusal) {
+    let preview = refusal(&rpc.refused(request(true)).await);
+    let real = refusal(&rpc.refused(request(false)).await);
     (preview, real)
 }
 
-async fn started(signer: &Signer, job: &str, text: &str) -> Uuid {
-    let answer: Value = signer.post(&format!("/v1/jobs/{job}/runs"), &json!({ "input": { "text": text } })).await;
-    answer["run_id"].as_str().unwrap().parse().unwrap()
-}
+const BAD_INPUT: Refusal = (Code::BadInput, Some(ErrorCode::BadInput));
 
 #[tokio::test]
 async fn a_start_preview_refuses_an_input_that_does_not_decode() {
     let database = Database::fresh().await;
-    let (_app, _client, listen) = with_api_at(&database).await;
-    let signer = Signer::local(&format!("http://{listen}"));
+    let rpc = keyed_rpc(&database).await;
 
-    let answers = both_answers(&signer, "/v1/jobs/echo/runs", &json!({ "input": { "text": 5 } })).await;
-    assert_eq!(answers, (422, 422), "(preview, real request)");
+    let start = |preview| Request::JobsStart {
+        name: "echo".into(),
+        request: StartRequest::new(json!({ "text": 5 })),
+        idempotency_key: None,
+        preview,
+    };
+    assert_eq!(both_refusals(&rpc, start).await, (BAD_INPUT, BAD_INPUT), "(preview, real request)");
 }
 
 #[tokio::test]
 async fn a_mark_as_succeeded_preview_refuses_an_output_that_does_not_fit() {
     let database = Database::fresh().await;
-    let (_app, _client, listen) = with_api_at(&database).await;
-    let signer = Signer::local(&format!("http://{listen}"));
-    let run = started(&signer, "may_fail", "fail on purpose").await;
+    let rpc = keyed_rpc(&database).await;
+    let request = StartRequest::new(json!({ "text": "fail on purpose" }));
+    let start = Request::JobsStart { name: "may_fail".into(), request, idempotency_key: None, preview: false };
+    let run = rpc.call::<Started>(start).await.run_id();
     assert_eq!(finished(&database.pool, run, SOON).await.status, "failed");
 
-    let body = json!({ "output": { "text": 5 }, "note": "fixed by hand" });
-    let answers = both_answers(&signer, &format!("/v1/runs/{run}/mark-succeeded"), &body).await;
-    assert_eq!(answers, (422, 422), "(preview, real request)");
+    let mark = |preview| Request::RunsMarkSucceeded {
+        id: run,
+        request: MarkSucceededRequest::new("fixed by hand").output(json!({ "text": 5 })),
+        preview,
+    };
+    assert_eq!(both_refusals(&rpc, mark).await, (BAD_INPUT, BAD_INPUT), "(preview, real request)");
 }

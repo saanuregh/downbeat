@@ -1,7 +1,7 @@
 use downbeat::prelude::*;
 
 mod shared {
-    downbeat_api::job_name!(pub send_report: String);
+    downbeat::job_name!(pub send_report: String);
 }
 
 #[job(serves = shared::send_report)]

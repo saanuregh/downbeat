@@ -2,8 +2,8 @@
 
 use std::time::Duration;
 
+use crate::rpc::types::{CallEnded, FailedBecause, QueuedBecause, RunStatus, SkippedBecause};
 use chrono::Utc;
-use downbeat_api::types::{CallEnded, FailedBecause, QueuedBecause, RunStatus, SkippedBecause};
 use sqlx::PgPool;
 
 use super::call::CallEnding;

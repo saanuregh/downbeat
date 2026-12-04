@@ -4,8 +4,12 @@
 
 use crate::support;
 
-use downbeat_client::types::{QueuedBecause, RunView};
-use support::{Database, without_worker};
+use downbeat::rpc::Request;
+use downbeat::rpc::types::{
+    JobView, Page, PauseKind, PauseRequest, QueueView, QueuedBecause, RunStatus, RunView, RunsQuery, ScheduleView,
+};
+use support::Database;
+use support::rpc::{Rpc, local_rpc_without_worker};
 use uuid::Uuid;
 
 fn id(n: u128) -> Uuid {
@@ -158,8 +162,8 @@ fn expect(
 }
 
 /// Our runs in a page, in its order; the scheduler may have started others meanwhile.
-async fn listed(client: &downbeat_client::Client) -> Vec<RunView> {
-    let page = client.runs(&downbeat_client::types::RunsQuery::new().limit(200)).await.unwrap();
+async fn listed(rpc: &Rpc) -> Vec<RunView> {
+    let page = rpc.call::<Page<RunView>>(Request::RunsList(RunsQuery::new().limit(200))).await;
     page.items.into_iter().filter(|view| (1..=14).any(|n| view.run_id == id(n))).collect()
 }
 
@@ -244,12 +248,12 @@ fn expected() -> Vec<Said> {
 async fn a_list_says_why_each_unfinished_run_waits_and_agrees_with_the_single_run_view() {
     let database = Database::fresh().await;
     sqlx::raw_sql(SEED).execute(&database.pool).await.unwrap();
-    let (_app, client) = without_worker(&database).await;
+    let rpc = local_rpc_without_worker(&database).await;
 
-    let views = listed(&client).await;
+    let views = listed(&rpc).await;
     assert_eq!(views.iter().map(said).collect::<Vec<_>>(), expected());
     for view in &views {
-        let mut single = client.run(view.run_id).await.unwrap();
+        let mut single = rpc.call::<RunView>(Request::RunsGet { id: view.run_id }).await;
         assert!(single.detail.take().is_some(), "the single-run view has its detail");
         single.reason = masked(&single.reason);
         let mut listed = view.clone();
@@ -257,24 +261,19 @@ async fn a_list_says_why_each_unfinished_run_waits_and_agrees_with_the_single_ru
         assert_eq!(single, listed, "the list and the single-run view agree on {}", view.run_id);
     }
 
-    let queues = client.queues().await.unwrap();
+    let queues = rpc.call::<Vec<QueueView>>(Request::QueuesList {}).await;
     let counts = |name: &str| queues.iter().find(|queue| queue.name == name).unwrap().queued_because.clone();
     assert_eq!(counts("quick"), [(QueuedBecause::Paused, 1)].into());
     assert_eq!(counts("nobody_serves"), [(QueuedBecause::NoFreeWorker, 1)].into());
 
-    client
-        .pause(
-            &downbeat_client::PauseTarget::All,
-            &downbeat_client::types::PauseRequest::new("all stop").until_resumed(),
-        )
-        .send()
-        .await
-        .unwrap();
+    let request = PauseRequest::new("all stop").until_resumed();
+    let _: downbeat::rpc::types::Done =
+        rpc.call(Request::PausesPut { kind: PauseKind::All, name: None, request, preview: false }).await;
     let everything = "Held: paused by local until resumed (all stop).";
-    for view in listed(&client).await {
-        if view.status == downbeat_client::types::RunStatus::Queued {
+    for view in listed(&rpc).await {
+        if view.status == RunStatus::Queued {
             assert_eq!(
-                (view.queued_because.map(downbeat_client::types::QueuedBecause::as_str), view.reason.as_str()),
+                (view.queued_because.map(QueuedBecause::as_str), view.reason.as_str()),
                 (Some("paused"), everything),
                 "{}",
                 view.run_id
@@ -305,12 +304,12 @@ async fn the_jobs_and_queues_lists_show_each_ones_history_schedules_and_queued_r
     .execute(&database.pool)
     .await
     .unwrap();
-    let (_app, client) = without_worker(&database).await;
+    let rpc = local_rpc_without_worker(&database).await;
 
-    let schedules_before = client.schedules().await.unwrap();
-    let jobs = client.jobs().await.unwrap();
-    let queues = client.queues().await.unwrap();
-    let schedules_after = client.schedules().await.unwrap();
+    let schedules_before = rpc.call::<Vec<ScheduleView>>(Request::SchedulesList { job: None }).await;
+    let jobs = rpc.call::<Vec<JobView>>(Request::JobsList {}).await;
+    let queues = rpc.call::<Vec<QueueView>>(Request::QueuesList {}).await;
+    let schedules_after = rpc.call::<Vec<ScheduleView>>(Request::SchedulesList { job: None }).await;
 
     let job = |name: &str| jobs.iter().find(|job| job.name == name).unwrap();
     assert_eq!(job("noop").expected_seconds, Some(10));
@@ -322,7 +321,11 @@ async fn the_jobs_and_queues_lists_show_each_ones_history_schedules_and_queued_r
     assert!(job("expected_often").overdue);
     assert_eq!(jobs.iter().filter(|job| job.overdue).count(), 1);
     for name in ["noop", "counts", "echo", "expected_often", "sleeps"] {
-        assert_eq!(&client.job(name).await.unwrap(), job(name), "the list and the single job agree");
+        assert_eq!(
+            &rpc.call::<JobView>(Request::JobsGet { name: name.into() }).await,
+            job(name),
+            "the list and the single job agree"
+        );
     }
     for view in &jobs {
         if schedules_before == schedules_after {
@@ -336,12 +339,10 @@ async fn the_jobs_and_queues_lists_show_each_ones_history_schedules_and_queued_r
         }
     }
 
-    let runs = client.runs(&downbeat_client::types::RunsQuery::new().limit(200)).await.unwrap().items;
+    let runs = rpc.call::<Page<RunView>>(Request::RunsList(RunsQuery::new().limit(200))).await.items;
     for queue in &queues {
-        let waiting: Vec<&RunView> = runs
-            .iter()
-            .filter(|run| run.queue == queue.name && run.status == downbeat_client::types::RunStatus::Queued)
-            .collect();
+        let waiting: Vec<&RunView> =
+            runs.iter().filter(|run| run.queue == queue.name && run.status == RunStatus::Queued).collect();
         let mut because = std::collections::BTreeMap::new();
         for because_of in waiting.iter().filter_map(|run| run.queued_because) {
             *because.entry(because_of).or_insert(0) += 1;
@@ -361,9 +362,9 @@ async fn the_jobs_and_queues_lists_show_each_ones_history_schedules_and_queued_r
 async fn a_queue_counts_every_queued_run_and_gives_reasons_for_the_500_that_waited_longest() {
     let database = Database::fresh().await;
     support::seed_queued(&database, "noop", 600).await;
-    let (_app, client) = without_worker(&database).await;
+    let rpc = local_rpc_without_worker(&database).await;
 
-    let queues = client.queues().await.unwrap();
+    let queues = rpc.call::<Vec<QueueView>>(Request::QueuesList {}).await;
 
     let default = queues.iter().find(|queue| queue.name == "default").unwrap();
     assert_eq!(default.queued, 600);
@@ -375,13 +376,21 @@ async fn a_queue_counts_every_queued_run_and_gives_reasons_for_the_500_that_wait
 #[tokio::test]
 async fn the_jobs_list_marks_a_scheduled_job_that_never_ran_overdue() {
     let database = Database::fresh().await;
-    let (_app, client) = without_worker(&database).await;
+    let rpc = local_rpc_without_worker(&database).await;
     let job = "expected_but_never_fires";
-    assert!(!client.job(job).await.unwrap().overdue, "its schedule was registered just now");
+    assert!(
+        !rpc.call::<JobView>(Request::JobsGet { name: job.into() }).await.overdue,
+        "its schedule was registered just now"
+    );
 
     // It expects a success every two seconds.
     tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
-    let listed = client.jobs().await.unwrap().into_iter().find(|view| view.name == job).unwrap();
+    let listed =
+        rpc.call::<Vec<JobView>>(Request::JobsList {}).await.into_iter().find(|view| view.name == job).unwrap();
     assert!(listed.overdue, "two seconds have passed since its schedule was registered");
-    assert_eq!(client.job(job).await.unwrap(), listed, "the list and the single job agree");
+    assert_eq!(
+        rpc.call::<JobView>(Request::JobsGet { name: job.into() }).await,
+        listed,
+        "the list and the single job agree"
+    );
 }

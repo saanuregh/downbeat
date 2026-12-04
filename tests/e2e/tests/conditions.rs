@@ -7,11 +7,13 @@ use crate::support;
 use std::time::Duration;
 
 use downbeat::InAppClient;
-use downbeat_client::types::{BackfillRequest, StartResponse};
+use downbeat::rpc::Request;
+use downbeat::rpc::types::{BackfillRequest, Done, StartRequest};
 use downbeat_e2e::condition_jobs::*;
 use downbeat_e2e::{Number, Text, definition};
 use serde_json::json;
-use support::{App, Database, SOON, Signer, eventually, finished, with_api, with_api_at};
+use support::rpc::local_rpc;
+use support::{App, Database, SOON, eventually, finished};
 use uuid::Uuid;
 
 fn unique(prefix: &str) -> String {
@@ -110,10 +112,11 @@ async fn a_done_within_need_is_met_only_by_a_success_inside_the_window() {
 #[tokio::test]
 async fn a_backfill_run_does_not_meet_a_done_within_need() {
     let database = Database::fresh().await;
-    let (_app, client) = with_api(&database).await;
+    let rpc = local_rpc(&database).await;
     let day = chrono::NaiveDate::from_ymd_opt(2030, 1, 7).unwrap();
     // The need names a linked child in the backfill's chain, which takes no date and no input.
-    client.start_backfill(&BackfillRequest::new("dated", day, day)).send().await.unwrap();
+    let request = BackfillRequest::new("dated", day, day);
+    let _: Done = rpc.call(Request::BackfillsStart { request, preview: false }).await;
     eventually(
         &database.pool,
         "SELECT EXISTS (SELECT 1 FROM downbeat.backfill WHERE state = 'done')",
@@ -129,7 +132,7 @@ async fn a_backfill_run_does_not_meet_a_done_within_need() {
     .unwrap();
     assert!(noted, "the backfill's chain ran notes_dated, so only its chain can leave the need unmet");
 
-    let started = client.start("needs_recent_note", &()).send().await.unwrap();
+    let started = rpc.start_job("needs_recent_note", ()).await;
     let done = finished(&database.pool, started.run_id(), SOON).await;
     assert_eq!(
         (done.status.as_str(), done.failed_because.as_deref()),
@@ -142,21 +145,22 @@ async fn a_backfill_run_does_not_meet_a_done_within_need() {
 #[tokio::test]
 async fn with_ignore_conditions_neither_only_if_nor_a_done_for_closure_is_called() {
     let database = Database::fresh().await;
-    let (_app, _client, listen) = with_api_at(&database).await;
-    let local = Signer::local(&format!("http://{listen}"));
+    let rpc = local_rpc(&database).await;
+    let start_from = async |body: serde_json::Value| {
+        let request: StartRequest = serde_json::from_value(body).unwrap();
+        rpc.start_job_with("counts_its_tests", request).await.run_id()
+    };
     let lines = |path: String| std::fs::read_to_string(path).map_or(0, |text| text.lines().count());
 
     let tested = unique("tested");
     let start = json!({ "input": { "text": tested } });
-    let run: StartResponse = local.post("/v1/jobs/counts_its_tests/runs", &start).await;
-    let done = finished(&database.pool, run.run_id, SOON).await;
+    let done = finished(&database.pool, start_from(start).await, SOON).await;
     assert_eq!(done.failed_because.as_deref(), Some("need_not_met"), "{}", done.reason);
     assert_eq!((lines(format!("{tested}.only_if")), lines(format!("{tested}.done_for"))), (1, 1));
 
     let ignored = unique("ignored");
     let start = json!({ "input": { "text": ignored }, "ignore_conditions": true });
-    let run: StartResponse = local.post("/v1/jobs/counts_its_tests/runs", &start).await;
-    let done = finished(&database.pool, run.run_id, SOON).await;
+    let done = finished(&database.pool, start_from(start).await, SOON).await;
     assert_eq!(done.status, "succeeded", "{}", done.reason);
     assert_eq!(
         (lines(format!("{ignored}.only_if")), lines(format!("{ignored}.done_for"))),

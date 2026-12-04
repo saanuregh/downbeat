@@ -3,8 +3,8 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
+use crate::rpc::types::DateState;
 use chrono::{DateTime, NaiveDate, Utc};
-use downbeat_api::types::DateState;
 use sqlx::PgPool;
 use sqlx::postgres::types::PgInterval;
 use uuid::Uuid;

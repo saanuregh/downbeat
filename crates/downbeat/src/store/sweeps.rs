@@ -2,8 +2,8 @@
 //! order. Taking a run back is a fenced write, in [`super::runs`]; ending one goes through
 //! [`super::ending`].
 
+use crate::rpc::types::QueuedBecause;
 use chrono::{DateTime, Utc};
-use downbeat_api::types::QueuedBecause;
 use sqlx::PgConnection;
 use sqlx::postgres::types::PgInterval;
 use uuid::Uuid;

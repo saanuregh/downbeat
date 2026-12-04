@@ -1,176 +1,168 @@
-//! The console in `--local` mode, in front of a scheduler: it forwards the screens' requests,
-//! signed for the stand-in person, and refuses changes without the session's CSRF token. It needs
-//! no database in either mode.
+//! The console the scheduler serves in `--local` mode, read as a person reads it: every screen
+//! renders in the frame, an unknown address gets the not-found page, every answer carries a strict
+//! content policy, a form without the session's CSRF token is refused, and only this machine's
+//! own names are answered.
 
-use crate::fake_provider;
 use crate::support;
 
-use std::process::{Command, Stdio};
-use std::time::Duration;
-
-use serde_json::{Value, json};
-use support::{Database, SOON, finished, with_api_at};
+use support::{Console, Database, local_console, seed_queued};
 
 #[tokio::test]
-async fn the_console_forwards_signed_requests_for_the_signed_in_person() {
+async fn every_screen_renders_in_the_frame_with_its_section_marked() {
     let database = Database::fresh().await;
-    let (_app, _client, scheduler) = with_api_at(&database).await;
-    let console = support::local_console(&scheduler).await;
-    let base = &console.base;
-    let http = reqwest::Client::new();
+    seed_queued(&database, "echo", 1).await;
+    let (run, chain): (uuid::Uuid, uuid::Uuid) =
+        sqlx::query_as("SELECT run_id, chain_id FROM downbeat.run").fetch_one(&database.pool).await.unwrap();
+    let (_app, console) = local_console(&database).await;
 
-    let me: Value = http.get(format!("{base}/api/me")).send().await.unwrap().json().await.unwrap();
-    assert_eq!(me["schedulers"][0]["scope"], "administer");
-    assert_eq!(me["schedulers"][0]["reachable"], true);
-    let csrf = me["csrf_token"].as_str().unwrap().to_owned();
-
-    let response = http.get(format!("{base}/api/schedulers/local/v1/jobs")).send().await.unwrap();
-    let (status, headers) = (response.status(), response.headers().clone());
-    let text = response.text().await.unwrap();
-    let jobs: Value = serde_json::from_str(&text).unwrap_or_else(|_| panic!("{status} {headers:?}: {text}"));
-    assert!(jobs.as_array().unwrap().iter().any(|job| job["name"] == "echo"));
-
-    let start = format!("{base}/api/schedulers/local/v1/jobs/echo/runs");
-    let refused = http.post(&start).json(&json!({ "input": { "text": "x" } })).send().await.unwrap();
-    assert_eq!(refused.status(), 403, "a change without the CSRF token is refused");
-
-    let response = http
-        .post(&start)
-        .header("x-csrf-token", &csrf)
-        .json(&json!({ "input": { "text": "from the console" } }))
-        .send()
-        .await
-        .unwrap();
-    let status = response.status();
-    let text = response.text().await.unwrap();
-    let started: Value = serde_json::from_str(&text).unwrap_or_else(|_| panic!("{status}: {text}"));
-    assert!(started["run_id"].is_string(), "{started}");
-    let run_id = started["run_id"].as_str().unwrap().parse().unwrap();
-    let done = finished(&database.pool, run_id, SOON).await;
-    assert_eq!(done.status, "succeeded");
-
-    let audit: Value =
-        http.get(format!("{base}/api/schedulers/local/v1/audit")).send().await.unwrap().json().await.unwrap();
-    assert!(
-        audit["items"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|entry| entry["action"] == "start" && entry["actor"] == "local@localhost (via local)")
-    );
-}
-
-#[tokio::test]
-async fn the_console_serves_its_screens_with_a_strict_content_policy() {
-    let database = Database::fresh().await;
-    let (_app, _client, scheduler) = with_api_at(&database).await;
-    let console = support::local_console(&scheduler).await;
-    let base = &console.base;
-    let page = reqwest::get(format!("{base}/runs")).await.unwrap();
-    assert!(page.headers()["content-security-policy"].to_str().unwrap().starts_with("default-src 'self'"));
-    assert_eq!(page.headers()["x-content-type-options"], "nosniff");
-}
-
-#[tokio::test]
-async fn in_local_mode_only_this_machines_own_names_are_answered() {
-    let database = Database::fresh().await;
-    let (_app, _client, scheduler) = with_api_at(&database).await;
-    let console = support::local_console(&scheduler).await;
-    let base = &console.base;
-    let http = reqwest::Client::new();
-
-    for path in ["/api/me", "/auth/login", "/"] {
-        let rebound = http.get(format!("{base}{path}")).header("host", "attacker.example").send().await.unwrap();
-        assert_eq!(rebound.status(), 403, "{path} answered a page that pointed its own name here");
+    let screens = [
+        ("/".to_owned(), "Overview"),
+        ("/jobs".to_owned(), "Jobs"),
+        ("/jobs/echo".to_owned(), "Jobs"),
+        ("/runs".to_owned(), "Runs"),
+        (format!("/runs/{run}"), "Runs"),
+        (format!("/chains/{chain}"), "Runs"),
+        ("/pipelines".to_owned(), "Pipelines"),
+        ("/pipelines/basics".to_owned(), "Pipelines"),
+        ("/queues".to_owned(), "Queues"),
+        ("/calendar".to_owned(), "Calendar"),
+        ("/report".to_owned(), "Report"),
+        ("/audit".to_owned(), "Audit"),
+    ];
+    for (path, section) in screens {
+        let page = console.page(&path).await;
+        assert_eq!(page.title(), format!("{section} · downbeat"), "{path}");
+        assert!(page.text("heading").is_some_and(|heading| !heading.is_empty()), "{path} has a heading");
+        assert!(page.text("subtitle").unwrap().ends_with("times in UTC"), "{path} names the zone of its times");
+        assert_eq!(page.attribute("nav a.current", "href").as_deref(), Some(section_path(section)), "{path}");
+        assert_eq!(page.text("person").unwrap(), "local@localhost · local mode", "{path}");
+        assert_eq!(page.headers["cache-control"], "no-store", "{path}");
     }
-    let ours = http.get(format!("{base}/api/me")).send().await.unwrap();
-    assert_eq!(ours.status(), 200);
+}
+
+fn section_path(section: &str) -> &'static str {
+    match section {
+        "Overview" => "/",
+        "Jobs" => "/jobs",
+        "Runs" => "/runs",
+        "Pipelines" => "/pipelines",
+        "Queues" => "/queues",
+        "Calendar" => "/calendar",
+        "Report" => "/report",
+        "Audit" => "/audit",
+        other => panic!("no section {other}"),
+    }
 }
 
 #[tokio::test]
-async fn an_action_that_needs_administer_is_signed_again_for_someone_who_holds_it() {
+async fn the_overview_reads_the_scheduler() {
     let database = Database::fresh().await;
-    let (_app, _client, scheduler) = with_api_at(&database).await;
-    let console = support::local_console(&scheduler).await;
-    let base = &console.base;
-    let http = reqwest::Client::new();
-    let me: serde_json::Value = http.get(format!("{base}/api/me")).send().await.unwrap().json().await.unwrap();
-    let csrf = me["csrf_token"].as_str().unwrap();
-
-    // A start with a timeout of its own needs administer; the console first signs for operate.
-    let started = http
-        .post(format!("{base}/api/schedulers/local/v1/jobs/echo/runs"))
-        .header("x-csrf-token", csrf)
-        .json(&serde_json::json!({ "input": { "text": "x" }, "timeout_seconds": 30 }))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(started.status(), 201, "{}", started.text().await.unwrap());
+    let (_app, console) = local_console(&database).await;
+    let jobs = console.page("/jobs").await.texts("job-name").len();
+    assert!(jobs > 10, "the test product's jobs: {jobs}");
 }
 
 #[tokio::test]
-async fn a_start_repeated_with_the_same_idempotency_key_returns_the_first_run() {
+async fn an_unknown_address_gets_the_not_found_page_in_the_frame() {
     let database = Database::fresh().await;
-    let (_app, _client, scheduler) = with_api_at(&database).await;
-    let console = support::local_console(&scheduler).await;
-    let base = &console.base;
-    let http = reqwest::Client::new();
-    let me: Value = http.get(format!("{base}/api/me")).send().await.unwrap().json().await.unwrap();
-    let csrf = me["csrf_token"].as_str().unwrap().to_owned();
-    let start = || {
-        http.post(format!("{base}/api/schedulers/local/v1/jobs/echo/runs"))
-            .header("x-csrf-token", &csrf)
-            .header("idempotency-key", "once-only")
-            .json(&json!({ "input": { "text": "once" } }))
+    let (_app, console) = local_console(&database).await;
+    for path in ["/nowhere", "/jobs/echo/nowhere/deeper", "/runs/not-a-run-id", "/api/me"] {
+        let page = console.get(path).await;
+        assert_eq!(page.status, 404, "{path}");
+        assert_eq!(page.text("heading").as_deref(), Some("Page not found"), "{path}");
+        assert!(page.text("person").is_some(), "{path} is shown in the frame");
+    }
+}
+
+#[tokio::test]
+async fn every_answer_carries_a_strict_content_policy() {
+    let database = Database::fresh().await;
+    let (_app, console) = local_console(&database).await;
+    for path in ["/", "/runs", "/nowhere", "/assets/style.css", "/auth/login"] {
+        let answer = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap()
+            .get(format!("{}{path}", console.base))
             .send()
-    };
-
-    let first = start().await.unwrap();
-    assert_eq!(first.status(), 201);
-    let first: Value = first.json().await.unwrap();
-    let second = start().await.unwrap();
-    assert_eq!(second.status(), 200);
-    let second: Value = second.json().await.unwrap();
-    assert_eq!(second["run_id"], first["run_id"], "{second}");
-    assert_eq!(second["repeated"], true, "{second}");
+            .await
+            .unwrap();
+        let headers = answer.headers();
+        assert_eq!(
+            headers["content-security-policy"],
+            "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; form-action 'self'; \
+             frame-ancestors 'none'",
+            "{path}"
+        );
+        assert_eq!(headers["x-content-type-options"], "nosniff", "{path}");
+        assert_eq!(headers["referrer-policy"], "same-origin", "{path}");
+    }
+    let page = console.page("/").await;
+    let script = page.attribute("script", "src").unwrap();
+    assert!(script.starts_with("/assets/htmx.min.js?v="), "{script}");
+    let htmx = reqwest::get(format!("{}{script}", console.base)).await.unwrap();
+    assert_eq!(htmx.headers()["cache-control"], "public, max-age=31536000, immutable");
+    assert!(htmx.text().await.unwrap().starts_with("var htmx="), "the vendored htmx");
 }
 
 #[tokio::test]
-async fn the_console_starts_with_no_database_url() {
+async fn a_form_without_the_sessions_csrf_token_is_refused() {
     let database = Database::fresh().await;
-    let (_app, _client, scheduler) = with_api_at(&database).await;
-    let local = support::local_console(&scheduler).await;
-    let me = reqwest::get(format!("{}/api/me", local.base)).await.unwrap();
-    assert_eq!(me.status(), 200, "--local without DOWNBEAT_CONSOLE_DATABASE_URL");
+    let (_app, console) = local_console(&database).await;
 
-    let (_app, _provider, _console, base) =
-        fake_provider::setup(&Database::fresh().await, fake_provider::BY_DOMAIN).await;
-    let me = reqwest::get(format!("{base}/api/me")).await.unwrap();
-    assert_eq!(me.status(), 401, "--config without DOWNBEAT_CONSOLE_DATABASE_URL answers, asking to sign in");
+    let without = console.post("/nowhere", &[("job", "echo")]).await;
+    assert_eq!(without.status(), 403, "a post without the token");
+    let wrong = console.post("/nowhere", &[("job", "echo"), ("csrf", "not-the-token")]).await;
+    assert_eq!(wrong.status(), 403, "a post with another token");
+    let csrf = console.csrf().await;
+    let with = console.post("/nowhere", &[("job", "echo"), ("csrf", &csrf)]).await;
+    assert_eq!(with.status(), 404, "the token gets the post through, to the not-found page");
 }
 
 #[tokio::test]
-async fn in_local_mode_the_console_refuses_to_listen_beyond_this_machine() {
-    let listen = format!("0.0.0.0:{}", support::free_port());
-    let mut process = Command::new(support::console_binary())
-        .args(["--local", "--scheduler", "http://127.0.0.1:7400", "--listen", &listen])
-        .stdin(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("the console starts");
-    let deadline = std::time::Instant::now() + SOON;
-    let status = loop {
-        if let Some(status) = process.try_wait().unwrap() {
-            break status;
+async fn in_local_mode_only_this_machines_own_names_on_its_port_are_answered() {
+    let database = Database::fresh().await;
+    let (_app, console) = local_console(&database).await;
+    let port = console.base.rsplit_once(':').unwrap().1.parse::<u16>().unwrap();
+    let http = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().unwrap();
+    let status = |path: &'static str, host: String| {
+        let (http, base) = (http.clone(), console.base.clone());
+        async move {
+            let response = http.get(format!("{base}{path}")).header("host", &host).send().await.unwrap();
+            (host, response.status().as_u16())
         }
-        if std::time::Instant::now() > deadline {
-            let _ = process.kill();
-            panic!("the console kept running on {listen}");
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
     };
-    let mut stderr = String::new();
-    std::io::Read::read_to_string(&mut process.stderr.take().unwrap(), &mut stderr).unwrap();
-    assert!(!status.success());
-    assert!(stderr.contains("not a loopback address"), "{stderr}");
+
+    for host in [format!("127.0.0.1:{port}"), format!("localhost:{port}"), format!("[::1]:{port}")] {
+        assert_eq!(status("/", host.clone()).await, (host, 200));
+    }
+    let other = port.wrapping_add(1);
+    for host in [
+        "attacker.example".to_owned(),
+        "localhost".to_owned(),
+        "[::1]".to_owned(),
+        "127.0.0.1".to_owned(),
+        format!("localhost:{other}"),
+        format!("[::1]:{other}"),
+        format!("127.0.0.1:{other}"),
+        format!("localhost:{port}0"),
+    ] {
+        for path in ["/", "/auth/login", "/nowhere", "/assets/style.css"] {
+            assert_eq!(status(path, host.clone()).await, (host.clone(), 403), "{path}");
+        }
+    }
+    let health = http.get(format!("{}/healthz", console.base)).header("host", "attacker.example").send().await;
+    assert_eq!(health.unwrap().status(), 200, "the health checks are not the console's");
+}
+
+#[tokio::test]
+async fn without_console_or_local_the_scheduler_serves_no_pages() {
+    let database = Database::fresh().await;
+    let (_, hash) = support::rpc::new_key();
+    let callers = format!("[[caller]]\nname = \"product\"\nkey_sha256 = \"{hash}\"\n");
+    let (_app, base) = support::with_callers(&database, &callers).await;
+    let console = Console::new(&base);
+    let page = console.get("/").await;
+    assert_eq!(page.status, 404);
+    assert!(page.headers.get("content-security-policy").is_none(), "no console answered");
 }

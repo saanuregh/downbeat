@@ -9,7 +9,8 @@ use downbeat::InAppClient;
 use downbeat_e2e::process_jobs::{hungry_program, starts_a_mapped_link};
 use downbeat_e2e::*;
 use sqlx::PgPool;
-use support::{App, Database, SOON, eventually, finished, finished_job, with_api_in};
+use support::rpc::{Rpc, local_rpc_in};
+use support::{App, Database, SOON, eventually, finished, finished_job};
 use uuid::Uuid;
 
 /// Whether a process has exited (gone, or a zombie its parent has not reaped).
@@ -83,7 +84,7 @@ async fn sigint_stops_the_worker_scheduler_and_api_as_sigterm_does() {
     let pool = &database.pool;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
     // `schedules` turns on a schedule that fires every second.
-    let (app, _api, listen) = with_api_in(&database, "schedules").await;
+    let Rpc { app, base, .. } = local_rpc_in(&database, "schedules").await;
     finished_job(pool, "ticker", SOON).await;
     let run = client.start(counts, Seconds { seconds: 30 }).await.unwrap().run_id();
     wait_started(pool, run, 0).await;
@@ -104,7 +105,7 @@ async fn sigint_stops_the_worker_scheduler_and_api_as_sigterm_does() {
     assert_eq!((state.as_str(), because.as_deref(), interruptions), ("queued", Some("no_free_worker"), 1));
     let workers: i64 = sqlx::query_scalar("SELECT count(*) FROM downbeat.worker").fetch_one(pool).await.unwrap();
     assert_eq!(workers, 0);
-    assert!(reqwest::get(format!("http://{listen}/healthz")).await.is_err(), "the API stopped answering");
+    assert!(reqwest::get(format!("{base}/healthz")).await.is_err(), "the API stopped answering");
     let ticks = "SELECT (SELECT count(*) FROM downbeat.run WHERE job_name = 'ticker')
                       + (SELECT count(*) FROM downbeat.run_history WHERE job_name = 'ticker')";
     let before: i64 = sqlx::query_scalar(ticks).fetch_one(pool).await.unwrap();

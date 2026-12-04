@@ -6,11 +6,12 @@ use crate::support;
 use std::time::Duration;
 
 use downbeat::InAppClient;
-use downbeat_client::types::StartResponse;
+use downbeat::rpc::types::StartRequest;
 use downbeat_e2e::condition_jobs::*;
 use downbeat_e2e::{Text, definition, echo};
 use serde_json::{Value, json};
-use support::{App, Database, SOON, Signer, finished, with_api_at};
+use support::rpc::local_rpc;
+use support::{App, Database, SOON, finished};
 use uuid::Uuid;
 
 #[tokio::test]
@@ -138,14 +139,14 @@ async fn a_redact_hook_that_panics_withholds_the_tail_and_costs_nothing_else() {
 #[tokio::test]
 async fn a_timeout_override_changes_the_deadline_and_zero_means_none() {
     let database = Database::fresh().await;
-    let (_app, _client, listen) = with_api_at(&database).await;
-    let local = Signer::local(&format!("http://{listen}"));
+    let rpc = local_rpc(&database).await;
     let ended = |job: &'static str, body: Value| {
-        let local = &local;
+        let rpc = &rpc;
         let pool = database.pool.clone();
         async move {
-            let started: StartResponse = local.post(&format!("/v1/jobs/{job}/runs"), &body).await;
-            let done = finished(&pool, started.run_id, Duration::from_secs(30)).await;
+            let request: StartRequest = serde_json::from_value(body).unwrap();
+            let started = rpc.start_job_with(job, request).await;
+            let done = finished(&pool, started.run_id(), Duration::from_secs(30)).await;
             (done.status, done.failed_because)
         }
     };

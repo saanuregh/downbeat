@@ -1,13 +1,13 @@
 # 5. Running in production
 
-Your product's binary runs every part of downbeat except the console. You choose which parts each
+Your product's binary runs every part of downbeat, the console included. You choose which parts each
 process runs with the command line. Every flag is in the [CLI reference](../reference/cli.md).
 
 ## Roles
 
 | Role | Started with | Does |
 | --- | --- | --- |
-| Scheduler | `<binary> scheduler` | Fires schedules, drives backfills, delivers finished runs and events to `on_event`, watches for slow and overdue jobs, serves the control API when `--listen` or `--local` is given. |
+| Scheduler | `<binary> scheduler` | Fires schedules, drives backfills, delivers finished runs and events to `on_event`, watches for slow and overdue jobs, and serves the RPC, health checks and the console when `--listen` or `--local` is given. |
 | Worker | `<binary> worker --queues default=8,heavy=1` | Claims runs from the named queues and runs them in child processes, with that many slots per queue. |
 | Both | `<binary> scheduler worker --queues default=4` | Both roles in one process. Good for development and small setups. |
 
@@ -25,8 +25,9 @@ queue.
 | --- | --- | --- |
 | `DOWNBEAT_DATABASE_URL` | `scheduler`, `worker`, `health` | The product's Postgres, version 15 or newer. The engine's tables are in its `downbeat` schema. |
 | `DOWNBEAT_ENVIRONMENT` | `scheduler`, `worker`, `run-once`, `health` (`check` checks every environment) | Which of the definition's environments this is. It selects the schedules. Children inherit it. Required by `scheduler` and `worker` when the definition lists environments. |
-| `DOWNBEAT_LISTEN` | `scheduler` | Where to serve the control API, such as `0.0.0.0:7400`. Off when unset. |
-| `DOWNBEAT_CALLERS` | `scheduler` | The [callers file](../reference/configuration.md#the-callers-file). Required with `DOWNBEAT_LISTEN`. |
+| `DOWNBEAT_LISTEN` | `scheduler` | Where to serve the RPC, the health checks and the console, such as `0.0.0.0:7400`. Off when unset. |
+| `DOWNBEAT_CALLERS` | `scheduler` | The [callers file](../reference/configuration.md#the-callers-file): the programs that may call the RPC. `DOWNBEAT_LISTEN` needs it or `DOWNBEAT_CONSOLE`. |
+| `DOWNBEAT_CONSOLE` | `scheduler` | The [console file](../reference/configuration.md#the-console-file): serve the console, with sign-in as it says ([chapter 6](06-console.md)). |
 | `DOWNBEAT_BUILD` | `worker` | A build label recorded with each call of a function. Default: the binary's name and modification time. |
 | `DOWNBEAT_LOG_FORMAT` | every command | `json` for JSON log lines on standard error. |
 | `RUST_LOG` | every command | Log filter. Default `info,sqlx=warn`. |
@@ -74,7 +75,7 @@ share counts once for each. Use layer 3 when a job needs an exact limit. downbea
 
 On SIGTERM or Ctrl-C:
 
-1. The worker stops claiming. The scheduler, the reaper and the control API stop at once.
+1. The worker stops claiming. The scheduler, the reaper and the listener stop at once.
 2. The worker waits for running functions to end on their own, for whatever step 3 and step 4
    leave of `stop_within`: `stop_within - kill_grace - 5 s`.
 3. It asks the functions still running to stop (`run.is_cancelled()` turns true), waits
@@ -122,7 +123,7 @@ first lost worker fails the run.
 
 | Check | How |
 | --- | --- |
-| Scheduler alive | `GET /healthz` on the control API. Needs no token. |
+| Scheduler alive | `GET /healthz` on the scheduler's `--listen` address. Needs no key. |
 | Scheduler ready for traffic | `GET /readyz`. Answers 503 when the database cannot be reached. |
 | Worker alive | `<binary> health`, run inside the worker's container. It succeeds when a worker on this host has refreshed its row within two heartbeats. It needs `DOWNBEAT_DATABASE_URL`. |
 
@@ -130,8 +131,8 @@ Workers serve no HTTP.
 
 ## Example service files
 
-These systemd units run a product binary named `market` as one scheduler and one worker, and the
-console beside them. Adapt the paths, users and queues.
+These systemd units run a product binary named `market` as one scheduler, which also serves the
+console, and one worker. Adapt the paths, users and queues.
 
 ```ini
 # /etc/systemd/system/market-scheduler.service
@@ -141,8 +142,10 @@ After=network-online.target
 
 [Service]
 User=market
-EnvironmentFile=/etc/market/env           # DOWNBEAT_DATABASE_URL, DOWNBEAT_ENVIRONMENT
-ExecStart=/usr/local/bin/market scheduler --listen 10.0.0.5:7400 --callers /etc/market/callers.toml
+# DOWNBEAT_DATABASE_URL, DOWNBEAT_ENVIRONMENT, and the console's CONSOLE_OIDC_SECRET and
+# CONSOLE_COOKIE_KEY
+EnvironmentFile=/etc/market/env
+ExecStart=/usr/local/bin/market scheduler --listen 10.0.0.5:7400 --callers /etc/market/callers.toml --console /etc/market/console.toml
 Restart=always
 
 [Install]
@@ -163,22 +166,6 @@ ExecStart=/usr/local/bin/market worker --queues default=8,heavy=1
 # after the timeout is killed. The timeout must exceed the definition's `stop_within` (30 s).
 KillMode=mixed
 TimeoutStopSec=40
-Restart=always
-
-[Install]
-WantedBy=multi-user.target
-```
-
-```ini
-# /etc/systemd/system/downbeat-console.service
-[Unit]
-Description=downbeat console
-After=network-online.target
-
-[Service]
-User=downbeat-console
-EnvironmentFile=/etc/downbeat/console-env   # CONSOLE_OIDC_SECRET, CONSOLE_COOKIE_KEY
-ExecStart=/usr/local/bin/downbeat-console --config /etc/downbeat/console.toml
 Restart=always
 
 [Install]
@@ -255,9 +242,9 @@ volumes:
   the order they start in does not matter.
 - Add workers with `docker compose up --scale worker=3`; they share the queue's runs. Run a
   second scheduler the same way when you want one to survive the other's restart.
-- The scheduler's port is not published: keep the control API on a private network, behind a
-  proxy that terminates TLS ([chapter 7](07-api-and-client.md)). The console runs beside it as
-  in [chapter 6](06-console.md); it reaches a scheduler only over HTTPS.
+- The scheduler's port is not published: keep the RPC on a private network, behind a proxy that
+  terminates TLS ([chapter 7](07-api-and-client.md)). People reach the console through the same
+  kind of proxy, at the console file's `public_url` ([chapter 6](06-console.md)).
 
 On Kubernetes, the same two rules apply: set `terminationGracePeriodSeconds` above `stop_within`,
 and give workers an exec liveness probe running `market health`. Point the scheduler's readiness
@@ -347,7 +334,7 @@ same comparison, so `cargo test` fails on a stale snapshot.
 
 A pull request that moves a time, changes a policy, renames a job, adds a link or changes which
 dates a job is for then shows it as a readable diff. The market example's snapshot is
-[`examples/market/schedules.snapshot`](../../examples/market/schedules.snapshot).
+[`crates/downbeat/examples/market/schedules.snapshot`](../../crates/downbeat/examples/market/schedules.snapshot).
 
 ## Known limits
 
@@ -369,4 +356,3 @@ dates a job is for then shows it as a readable diff. The market example's snapsh
   ([decision 89](../decisions.md#89-preparing-and-commands-run-in-the-worker)).
 - **No sandbox.** Every child runs as the same operating-system user with the same credentials.
 - **No CPU limit**, and memory sampling has gaps (see above).
-- **Rate limits are in memory, per scheduler.**

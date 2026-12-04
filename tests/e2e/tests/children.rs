@@ -4,9 +4,12 @@
 use crate::support;
 
 use downbeat::InAppClient;
+use downbeat::rpc::Request;
+use downbeat::rpc::types::Done;
 use downbeat_e2e::*;
 use serde_json::json;
-use support::{App, Database, SOON, eventually, finished, finished_job, with_api};
+use support::rpc::local_rpc;
+use support::{App, Database, SOON, eventually, finished, finished_job};
 use uuid::Uuid;
 
 async fn chain_of(database: &Database, run_id: Uuid) -> Uuid {
@@ -83,13 +86,13 @@ async fn a_parent_output_that_no_longer_fits_fails_the_child_as_bad_input() {
 async fn after_a_retry_only_children_that_have_not_run_follow() {
     let database = Database::fresh().await;
     let product = InAppClient::connect(definition, &database.url).await.unwrap();
-    let (_app, client) = with_api(&database).await;
+    let rpc = local_rpc(&database).await;
     let parent = product.start(starts_line, Text { text: "again".into() }).await.unwrap().run_id();
     let counted = finished_job(&database.pool, "counts_letters", SOON).await;
     assert_eq!(counted.status, "succeeded", "{counted:?}");
     let chain = chain_of(&database, parent).await;
 
-    client.retry(parent).send().await.unwrap();
+    let _: Done = rpc.call(Request::RunsRetry { id: parent, preview: false }).await;
     eventually(
         &database.pool,
         &format!(

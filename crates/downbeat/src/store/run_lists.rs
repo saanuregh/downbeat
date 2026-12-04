@@ -1,8 +1,8 @@
 //! The one list of runs (`GET /runs`): a page of unfinished runs and a page of finished ones, each
 //! filtered and ordered newest first in the database.
 
+use crate::rpc::types::{FailedBecause, RunStatus, SkippedBecause, StartedBy};
 use chrono::{DateTime, NaiveDate, Utc};
-use downbeat_api::types::{FailedBecause, RunStatus, SkippedBecause, StartedBy};
 use sqlx::{Postgres, QueryBuilder};
 use uuid::Uuid;
 

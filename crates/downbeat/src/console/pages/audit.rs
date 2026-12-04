@@ -1,0 +1,114 @@
+//! Who did what to jobs on this scheduler, newest first, a page at a time. The console's own
+//! events (sign-ins, sign-outs, refusals) are in its log, not here.
+
+use crate::rpc::types::AuditEntry;
+use serde_json::Value;
+use topcoat::context::Cx;
+use topcoat::router::{RouterBuilder, page, query_params};
+use topcoat::view::{View, view};
+
+use super::humanize;
+use crate::console::components::{Clock, data_table, heading, pager, path_segment};
+use crate::console::{Section, operations};
+
+pub(super) fn register(router: RouterBuilder) -> RouterBuilder {
+    router.page(audit)
+}
+
+#[query_params(error = bad_request)]
+struct AuditQuery {
+    cursor: Option<String>,
+}
+
+#[page("/(console)/audit", with(Section::Audit))]
+async fn audit(cx: &Cx) -> topcoat::Result<impl View> {
+    let cursor = query_params::<AuditQuery>(cx)?.cursor.clone();
+    let page = crate::operations::audit::audit(operations(cx), None, cursor.as_deref()).await?;
+    let clock = Clock::of(cx);
+    let rows: Vec<Row> = page.items.into_iter().map(|entry| Row::new(entry, clock)).collect();
+    let next = page.next_cursor;
+    Ok(view! {
+        heading(title: "Audit", subtitle: Some("Who did what to jobs on this scheduler, newest first"))
+        data_table(test: "audit", rows: rows.len(), empty: "Nothing recorded.",
+            <tr><th>"When"</th><th>"Who"</th><th>"Did"</th><th>"To"</th><th>"Detail"</th></tr>
+            for row in rows {
+                <tr data-test="audit-row">
+                    <td>(row.at)</td>
+                    <td data-test="actor">(row.actor)</td>
+                    <td data-test="action">(row.action)</td>
+                    <td>
+                        if let Some(job) = row.job {
+                            <a href=(format!("/jobs/{}", path_segment(&job)))>(job)</a>" "
+                        }
+                        if let Some(schedule) = row.schedule {
+                            <span class="muted">"schedule " (schedule)</span>" "
+                        }
+                        if let Some((href, label)) = row.run {
+                            <a class="mono" href=(href)>(label)</a>
+                        }
+                    </td>
+                    <td data-test="detail">(row.detail)</td>
+                </tr>
+            }
+        )
+        pager(next_cursor: next.as_deref())
+    })
+}
+
+/// An audit entry as the table shows it.
+struct Row {
+    at: String,
+    actor: String,
+    action: String,
+    job: Option<String>,
+    schedule: Option<String>,
+    /// The run's address and its short id.
+    run: Option<(String, String)>,
+    detail: String,
+}
+
+impl Row {
+    fn new(entry: AuditEntry, clock: Clock) -> Row {
+        Row {
+            at: clock.full(entry.at),
+            actor: entry.actor,
+            action: humanize(entry.action.as_str()),
+            job: entry.job,
+            schedule: entry.schedule,
+            run: entry.run_id.map(|id| (format!("/runs/{id}"), format!("run {}", crate::reasons::short(id)))),
+            detail: detail_text(&entry.detail),
+        }
+    }
+}
+
+/// An entry's detail as short text: `key: value` pairs for an object, its JSON otherwise.
+fn detail_text(detail: &Value) -> String {
+    match detail {
+        Value::Null => String::new(),
+        Value::Object(pairs) => pairs
+            .iter()
+            .filter(|(_, value)| !value.is_null())
+            .map(|(key, value)| match value {
+                Value::String(text) => format!("{}: {text}", humanize(key)),
+                other => format!("{}: {other}", humanize(key)),
+            })
+            .collect::<Vec<_>>()
+            .join(" · "),
+        other => other.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::detail_text;
+
+    #[test]
+    fn a_detail_reads_as_its_pairs() {
+        assert_eq!(detail_text(&json!({ "note": "holiday", "until": null })), "note: holiday");
+        assert_eq!(detail_text(&json!({ "date": "2030-01-07", "count": 2 })), "count: 2 · date: 2030-01-07");
+        assert_eq!(detail_text(&json!(null)), "");
+        assert_eq!(detail_text(&json!([1])), "[1]");
+    }
+}

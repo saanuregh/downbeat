@@ -12,18 +12,4 @@ if [ -z "${DOWNBEAT_TEST_DEX:-}" ] && command -v dex >/dev/null; then
   DOWNBEAT_TEST_DEX="$(command -v dex)"
   export DOWNBEAT_TEST_DEX
 fi
-# The end-to-end tests start the console binary, which no test target builds by itself; it is
-# built with the tests' profile, so a `--release` run finds it beside its own executable.
-profile=()
-previous=""
-for argument in "$@"; do
-  if [ "$argument" = "--" ]; then break; fi
-  if [ "$previous" = "--profile" ]; then profile=(--profile "$argument"); fi
-  case "$argument" in
-    --release | -r) profile=(--release) ;;
-    --profile=*) profile=("$argument") ;;
-  esac
-  previous="$argument"
-done
-cargo build --workspace --bins "${profile[@]}"
 cargo test --workspace "$@"

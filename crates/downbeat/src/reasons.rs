@@ -3,9 +3,9 @@
 
 use std::time::Duration;
 
+use crate::rpc::types::{QueuedBecause, RunStatus};
 use chrono::{DateTime, NaiveDate, Utc};
 use chrono_tz::Tz;
-use downbeat_api::types::{QueuedBecause, RunStatus};
 use uuid::Uuid;
 
 use crate::job::Turn;

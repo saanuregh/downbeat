@@ -4,17 +4,18 @@
 
 use crate::support;
 
-use downbeat_client::types::QueuedBecause;
+use downbeat::rpc::types::QueuedBecause;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, NaiveDate, Utc};
 use downbeat::InAppClient;
-use downbeat_client::PauseTarget;
-use downbeat_client::types::{BackfillRequest, PauseRequest};
+use downbeat::rpc::Request;
+use downbeat::rpc::types::{BackfillRequest, Done, PauseKind, PauseRequest};
 use downbeat_e2e::runtime_jobs::*;
 use downbeat_e2e::*;
-use support::{App, Database, SOON, eventually, finished, free_port, with_api};
+use support::rpc::{Rpc, local_rpc, local_rpc_with};
+use support::{App, Database, SOON, eventually, finished};
 use uuid::Uuid;
 
 /// Puts a queued run of a job straight into the table, with this stored input.
@@ -184,13 +185,13 @@ async fn a_schedule_starts_runs_as_schedule() {
 #[tokio::test]
 async fn a_backfill_starts_runs_as_backfill_and_never_joins_queued_work() {
     let database = Database::fresh().await;
-    let (_app, client) = with_api(&database).await;
+    let rpc = local_rpc(&database).await;
     database.hold("dated").await;
     let day = NaiveDate::from_ymd_opt(2030, 1, 7).unwrap();
 
-    let queued = client.start("dated", &()).for_date(day).send().await.unwrap();
+    let queued = rpc.start("dated", &()).for_date(day).send().await.unwrap();
     let backfill = BackfillRequest::new("dated", day, day);
-    client.start_backfill(&backfill).send().await.unwrap();
+    rpc.client.call_as::<Done>(Request::BackfillsStart { request: backfill, preview: false }).await.unwrap();
     eventually(&database.pool, "SELECT count(*) = 2 FROM downbeat.run WHERE job_name = 'dated'", SOON).await;
 
     let (started_by, covered, same_input): (String, bool, bool) = sqlx::query_as(
@@ -224,48 +225,38 @@ async fn a_command_killed_by_a_signal_fails_as_signal_after_its_attempts() {
     assert_eq!(done.calls, 2, "a signal is a command failure of kind Error, so it was tried again");
 }
 
-/// The test product with the `--local` API and one worker slot on `default`.
-async fn with_one_slot(database: &Database) -> (App, downbeat_client::Client) {
-    let listen = format!("127.0.0.1:{}", free_port());
-    let app =
-        App::with(database, &["scheduler", "worker", "--queues", "default=1", "--local", "--listen", &listen], "test");
-    let deadline = tokio::time::Instant::now() + SOON;
-    loop {
-        match downbeat_client::Client::builder(&format!("http://{listen}")).local().connect().await {
-            Ok(client) => return (app, client),
-            Err(error) => {
-                assert!(tokio::time::Instant::now() < deadline, "the API did not come up: {error}");
-                tokio::time::sleep(Duration::from_millis(200)).await;
-            }
-        }
-    }
+/// The test product with the `--local` RPC and one worker slot on `default`.
+async fn with_one_slot(database: &Database) -> Rpc {
+    local_rpc_with(database, &["scheduler", "worker", "--queues", "default=1"], "test", &[]).await
 }
 
 #[tokio::test]
 async fn a_queued_run_says_whether_its_queue_is_paused_unserved_or_busy() {
     let database = Database::fresh().await;
-    let (_app, client) = with_one_slot(&database).await;
+    let rpc = with_one_slot(&database).await;
 
-    let busy = client.start("naps", &Number { n: 15_000 }).send().await.unwrap();
+    let busy = rpc.start("naps", &Number { n: 15_000 }).send().await.unwrap();
     eventually(
         &database.pool,
         &format!("SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE run_id = '{}' AND calls > 0)", busy.run_id()),
         SOON,
     )
     .await;
-    let waiting = client.start("naps", &Number { n: 1 }).send().await.unwrap();
-    let view = client.run(waiting.run_id()).await.unwrap();
+    let waiting = rpc.start("naps", &Number { n: 1 }).send().await.unwrap();
+    let view = rpc.run(waiting.run_id()).await;
     assert_eq!(view.queued_because, Some(QueuedBecause::NoFreeWorker));
     assert!(view.reason.contains("every slot on queue default is busy"), "{}", view.reason);
 
-    let unserved = client.start("on_an_unserved_queue", &()).send().await.unwrap();
-    let view = client.run(unserved.run_id()).await.unwrap();
+    let unserved = rpc.start("on_an_unserved_queue", &()).send().await.unwrap();
+    let view = rpc.run(unserved.run_id()).await;
     assert_eq!(view.queued_because, Some(QueuedBecause::NoFreeWorker));
     assert!(view.reason.contains("no running worker serves queue nobody_serves"), "{}", view.reason);
 
     let pause = PauseRequest::new("testing").until_resumed();
-    client.pause(&PauseTarget::Queue("default".into()), &pause).send().await.unwrap();
-    let view = client.run(waiting.run_id()).await.unwrap();
+    let kind = PauseKind::Queue;
+    let name = Some("default".to_owned());
+    rpc.client.call_as::<Done>(Request::PausesPut { kind, name, request: pause, preview: false }).await.unwrap();
+    let view = rpc.run(waiting.run_id()).await;
     assert_eq!(view.queued_because, Some(QueuedBecause::Paused), "{}", view.reason);
     assert!(view.reason.contains("testing"), "{}", view.reason);
 }

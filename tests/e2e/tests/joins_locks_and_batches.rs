@@ -6,11 +6,13 @@ use crate::support;
 
 use std::time::Duration;
 
+use downbeat::rpc::types::{ErrorCode, MarkSucceededRequest};
+use downbeat::rpc::{Code, Request};
 use downbeat::{InAppClient, measure};
-use downbeat_client::types::StartResponse;
 use downbeat_e2e::*;
 use serde_json::json;
-use support::{App, Database, SOON, Signer, finished, with_api_at};
+use support::rpc::{local_rpc, refusal};
+use support::{App, Database, SOON, finished};
 
 // 7, child creation: "a parent has no run in this chain". `both` follows `echo` and `shout`.
 #[tokio::test]
@@ -38,21 +40,17 @@ async fn a_join_child_is_not_created_when_one_parent_never_ran_in_the_chain() {
 #[tokio::test]
 async fn marking_as_succeeded_refuses_an_output_with_an_unknown_field() {
     let database = Database::fresh().await;
-    let (_app, _client, listen) = with_api_at(&database).await;
-    let local = Signer::local(&format!("http://{listen}"));
-    let failed: StartResponse =
-        local.post("/v1/jobs/exits/runs", &json!({ "input": { "code": 1, "output": "" } })).await;
-    assert_eq!(finished(&database.pool, failed.run_id, SOON).await.status, "failed");
-    let path = format!("/v1/runs/{}/mark-succeeded", failed.run_id);
+    let rpc = local_rpc(&database).await;
+    let failed = rpc.start("exits", &json!({ "code": 1, "output": "" })).send().await.unwrap().run_id();
+    assert_eq!(finished(&database.pool, failed, SOON).await.status, "failed");
 
-    let body = json!({ "output": { "text": "fine", "surplus": 1 }, "note": "by hand" });
-    let refused = local.send("POST", &path, &serde_json::to_vec(&body).unwrap()).await;
-    let status = refused.status();
-    let text = refused.text().await.unwrap();
-    assert_eq!(status, 422, "{text}");
-    assert!(text.contains("surplus"), "the refusal names the unknown field: {text}");
+    let request = MarkSucceededRequest::new("by hand").output(json!({ "text": "fine", "surplus": 1 }));
+    let refused =
+        rpc.client.call(Request::RunsMarkSucceeded { id: failed, request, preview: false }).await.unwrap_err();
+    assert_eq!(refusal(&refused), (Code::BadInput, Some(ErrorCode::BadInput)), "{refused}");
+    assert!(refused.to_string().contains("surplus"), "the refusal names the unknown field: {refused}");
     let still: String = sqlx::query_scalar("SELECT status FROM downbeat.run_history WHERE run_id = $1")
-        .bind(failed.run_id)
+        .bind(failed)
         .fetch_one(&database.pool)
         .await
         .unwrap();

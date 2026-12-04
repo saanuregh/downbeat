@@ -2,6 +2,7 @@
 //! It seeds large tables, so it does not run with the other tests: `mise run measure`, which runs
 //! a release build against Postgres with its data on disk, `fsync=on` and `pg_stat_statements`.
 
+mod console_pages;
 mod pruning_and_delivery;
 
 use crate::support;
@@ -9,22 +10,24 @@ use crate::support;
 use std::time::{Duration, Instant};
 
 use downbeat::InAppClient;
-use downbeat_client::types::{RunStatus, RunsQuery};
+use downbeat::rpc::Request;
+use downbeat::rpc::types::{
+    CalendarDay, Done, JobView, Page, QueueView, Report, RunStatus, RunView, RunsQuery, ScheduleView,
+};
 use downbeat_e2e::*;
+use support::rpc::{Rpc, local_rpc_with, local_rpc_without_worker};
 use support::{
     App, Backlog, Database, eventually, finished, queued_two_hours_ago, seed_backlog, seed_history, seed_queued,
-    start_first_runs, start_one_of_turn, without_worker, worker_serving,
+    start_first_runs, start_one_of_turn, worker_serving,
 };
 
 /// Calls made before the timed ones, so a measurement does not time the first statement
 /// preparations and cold caches.
 const WARM_UP: usize = 5;
-/// The history the API measurements read: the design's sizing target of tens of thousands of runs
+/// The history the RPC measurements read: the design's sizing target of tens of thousands of runs
 /// a day, kept for thirty days.
 const HISTORY_DAYS: i64 = 30;
 const RUNS_A_DAY: i64 = 50_000;
-/// The least time from one API call's start to the next's.
-const CALL_SPACING: Duration = Duration::from_millis(60);
 
 fn percentile(sorted: &[Duration], share: usize) -> Duration {
     sorted[(sorted.len() * share / 100).min(sorted.len() - 1)]
@@ -181,9 +184,9 @@ async fn a_page_of_a_hundred_queued_runs() {
     let database = Database::fresh().await;
     let _ = sqlx::query("CREATE EXTENSION IF NOT EXISTS pg_stat_statements").execute(&database.pool).await;
     seed_queued(&database, "noop", 100).await;
-    let (_app, client) = without_worker(&database).await;
-    measure_calls(&database, "GET /runs, a page of 100 queued runs", 200, async || {
-        let page = client.runs(&downbeat_client::types::RunsQuery::new().limit(100)).await.unwrap();
+    let rpc = local_rpc_without_worker(&database).await;
+    measure_calls(&database, "runs.list, a page of 100 queued runs", 200, async || {
+        let page: Page<RunView> = rpc.client.call_as(Request::RunsList(RunsQuery::new().limit(100))).await.unwrap();
         assert_eq!(page.items.len(), 100);
     })
     .await;
@@ -191,13 +194,12 @@ async fn a_page_of_a_hundred_queued_runs() {
 
 /// The test product with `count` schedules every minute, every tenth paused, once the scheduler has
 /// fired them all at start and is quiet.
-async fn with_measured_schedules(count: usize) -> (Database, App, downbeat_client::Client) {
+async fn with_measured_schedules(count: usize) -> (Database, Rpc) {
     let database = Database::fresh().await;
     let _ = sqlx::query("CREATE EXTENSION IF NOT EXISTS pg_stat_statements").execute(&database.pool).await;
     let schedules = count.to_string();
-    let (app, client, _) =
-        support::without_worker_in(&database, "measured", &[("E2E_MEASURED_SCHEDULES", &schedules)]).await;
-    // Written directly: a request per pause would meet the rate limit.
+    let rpc = local_rpc_with(&database, &["scheduler"], "measured", &[("E2E_MEASURED_SCHEDULES", &schedules)]).await;
+    // Written directly: one statement, rather than a call per pause.
     sqlx::query(
         "INSERT INTO downbeat.pause (kind, name, paused_by, note)
          SELECT 'schedule', 'every_minute_' || n, 'measure', 'measured' FROM generate_series(0, $1 - 1, 10) AS n",
@@ -210,19 +212,14 @@ async fn with_measured_schedules(count: usize) -> (Database, App, downbeat_clien
         "SELECT count(*) >= {count} FROM downbeat.schedule_state WHERE schedule LIKE 'every_minute_%' AND next_due_at > now()"
     );
     eventually(&database.pool, &fired, support::SOON).await;
-    (database, app, client)
+    (database, rpc)
 }
 
 /// Times `samples` calls and prints them, with the statements of the cheapest call.
 async fn measure_calls(database: &Database, name: &str, samples: usize, mut call: impl AsyncFnMut()) {
     let mut times = Vec::new();
-    // The API lets one caller make 20 requests a second after a burst of 100, so calls are spaced;
-    // the wait is outside the timed call.
-    let spaced = async |started: Instant| tokio::time::sleep(CALL_SPACING.saturating_sub(started.elapsed())).await;
     for _ in 0..WARM_UP {
-        let started = Instant::now();
         call().await;
-        spaced(started).await;
     }
     // The scheduler runs statements of its own meanwhile, so the fewest seen is the call's cost.
     let mut fewest: Option<i64> = None;
@@ -236,7 +233,6 @@ async fn measure_calls(database: &Database, name: &str, samples: usize, mut call
             let spent = after - before - 1;
             fewest = Some(fewest.map_or(spent, |fewest| fewest.min(spent)));
         }
-        spaced(started).await;
     }
     summary(name, times);
     match fewest {
@@ -249,9 +245,10 @@ async fn measure_calls(database: &Database, name: &str, samples: usize, mut call
 #[ignore = "a measurement, not a test: run it on purpose"]
 async fn the_schedules_list() {
     for count in [100, 1000] {
-        let (database, _app, client) = with_measured_schedules(count).await;
-        measure_calls(&database, &format!("GET /schedules, {count} schedules"), 200, async || {
-            let list = client.schedules().await.unwrap();
+        let (database, rpc) = with_measured_schedules(count).await;
+        let client = &rpc.client;
+        measure_calls(&database, &format!("schedules.list, {count} schedules"), 200, async || {
+            let list: Vec<ScheduleView> = client.call_as(Request::SchedulesList { job: None }).await.unwrap();
             assert_eq!(list.iter().filter(|schedule| schedule.name.starts_with("every_minute_")).count(), count);
             assert_eq!(list.iter().filter(|schedule| schedule.paused.is_some()).count(), count / 10);
         })
@@ -286,13 +283,14 @@ async fn seed_todays_occurrences(database: &Database, count: usize) {
 #[ignore = "a measurement, not a test: run it on purpose"]
 async fn the_calendar() {
     for (count, samples) in [(10, 200), (100, 50)] {
-        let (database, _app, client) = with_measured_schedules(count).await;
+        let (database, rpc) = with_measured_schedules(count).await;
+        let client = &rpc.client;
         seed_history(&database, &["noop".to_owned()], HISTORY_DAYS, RUNS_A_DAY).await;
         seed_todays_occurrences(&database, count).await;
         let today = chrono::Utc::now().date_naive();
-        let name = format!("GET /calendar, {count} schedules every minute, today's runs and a month of history");
+        let name = format!("calendar.get, {count} schedules every minute, today's runs and a month of history");
         measure_calls(&database, &name, samples, async || {
-            let day = client.calendar(today).await.unwrap();
+            let day: CalendarDay = client.call_as(Request::CalendarGet { date: Some(today) }).await.unwrap();
             assert!(day.entries.len() >= count * 1440, "{}", day.entries.len());
         })
         .await;
@@ -304,18 +302,19 @@ async fn the_calendar() {
 async fn reads_over_a_month_of_history() {
     let database = Database::fresh().await;
     let _ = sqlx::query("CREATE EXTENSION IF NOT EXISTS pg_stat_statements").execute(&database.pool).await;
-    let (_app, client) = without_worker(&database).await;
-    let jobs: Vec<String> = client.jobs().await.unwrap().into_iter().map(|job| job.name).collect();
+    let rpc = local_rpc_without_worker(&database).await;
+    let jobs: Vec<JobView> = rpc.client.call_as(Request::JobsList {}).await.unwrap();
+    let jobs: Vec<String> = jobs.into_iter().map(|job| job.name).collect();
     seed_history(&database, &jobs, HISTORY_DAYS, RUNS_A_DAY).await;
     let history = format!("{} runs of {} jobs over {HISTORY_DAYS} days", HISTORY_DAYS * RUNS_A_DAY, jobs.len());
-    let queues = client.queues().await.unwrap().len();
+    let queues = rpc.client.call_as::<Vec<QueueView>>(Request::QueuesList {}).await.unwrap().len();
 
-    measure_calls(&database, &format!("GET /jobs, {history}"), 200, async || {
-        client.jobs().await.unwrap();
+    measure_calls(&database, &format!("jobs.list, {history}"), 200, async || {
+        rpc.client.call_as::<Vec<JobView>>(Request::JobsList {}).await.unwrap();
     })
     .await;
-    measure_calls(&database, &format!("GET /queues, {queues} queues"), 200, async || {
-        client.queues().await.unwrap();
+    measure_calls(&database, &format!("queues.list, {queues} queues"), 200, async || {
+        rpc.client.call_as::<Vec<QueueView>>(Request::QueuesList {}).await.unwrap();
     })
     .await;
     let pages = [
@@ -325,14 +324,15 @@ async fn reads_over_a_month_of_history() {
     ];
     for (which, query) in pages {
         let query = query.limit(100);
-        measure_calls(&database, &format!("GET /runs, a page of the 100 {which} runs, {history}"), 200, async || {
-            assert_eq!(client.runs(&query).await.unwrap().items.len(), 100);
+        measure_calls(&database, &format!("runs.list, a page of the 100 {which} runs, {history}"), 200, async || {
+            let page: Page<RunView> = rpc.client.call_as(Request::RunsList(query.clone())).await.unwrap();
+            assert_eq!(page.items.len(), 100);
         })
         .await;
     }
     for days in [7, 30] {
-        measure_calls(&database, &format!("GET /report, {days} days, {history}"), 50, async || {
-            client.report(days).await.unwrap();
+        measure_calls(&database, &format!("report.get, {days} days, {history}"), 50, async || {
+            rpc.client.call_as::<Report>(Request::ReportGet { days: Some(days) }).await.unwrap();
         })
         .await;
     }
@@ -344,9 +344,9 @@ async fn the_queues_list_with_a_hundred_thousand_queued_runs() {
     let database = Database::fresh().await;
     let _ = sqlx::query("CREATE EXTENSION IF NOT EXISTS pg_stat_statements").execute(&database.pool).await;
     seed_queued(&database, "noop", 100_000).await;
-    let (_app, client) = without_worker(&database).await;
-    measure_calls(&database, "GET /queues, 100,000 queued runs in one queue", 200, async || {
-        let queues = client.queues().await.unwrap();
+    let rpc = local_rpc_without_worker(&database).await;
+    measure_calls(&database, "queues.list, 100,000 queued runs in one queue", 200, async || {
+        let queues: Vec<QueueView> = rpc.client.call_as(Request::QueuesList {}).await.unwrap();
         assert!(queues.iter().any(|queue| queue.queued >= 500));
     })
     .await;
@@ -454,20 +454,22 @@ async fn statements_of_runs_and_chain_actions() {
     per_unit("a chain of echo and its three children, four runs", CHAINS, &before, &statement_counts(&database).await);
     drop(app);
 
-    let (_app, client) = without_worker(&database).await;
+    let rpc = local_rpc_without_worker(&database).await;
     let calls = i64::try_from(WARM_UP).unwrap() + 100;
     seed_queued(&database, "noop", calls).await;
     let mut queued: Vec<uuid::Uuid> =
         sqlx::query_scalar("SELECT run_id FROM downbeat.run").fetch_all(&database.pool).await.unwrap();
-    measure_calls(&database, "POST /runs/{id}/cancel, a queued run", 100, async || {
-        client.cancel_run(queued.pop().unwrap()).send().await.unwrap();
+    measure_calls(&database, "runs.cancel, a queued run", 100, async || {
+        let id = queued.pop().unwrap();
+        rpc.client.call_as::<Done>(Request::RunsCancel { id, preview: false }).await.unwrap();
     })
     .await;
     seed_queued(&database, "noop", calls).await;
     let mut chains: Vec<uuid::Uuid> =
         sqlx::query_scalar("SELECT chain_id FROM downbeat.run").fetch_all(&database.pool).await.unwrap();
-    measure_calls(&database, "POST /chains/{id}/cancel, a chain with one queued run", 100, async || {
-        client.cancel_chain(chains.pop().unwrap()).send().await.unwrap();
+    measure_calls(&database, "chains.cancel, a chain with one queued run", 100, async || {
+        let id = chains.pop().unwrap();
+        rpc.client.call_as::<Done>(Request::ChainsCancel { id, preview: false }).await.unwrap();
     })
     .await;
     let mut failed: Vec<uuid::Uuid> = sqlx::query_scalar(
@@ -483,8 +485,9 @@ async fn statements_of_runs_and_chain_actions() {
     .fetch_all(&database.pool)
     .await
     .unwrap();
-    measure_calls(&database, "POST /runs/{id}/retry, a failed run", 100, async || {
-        client.retry(failed.pop().unwrap()).send().await.unwrap();
+    measure_calls(&database, "runs.retry, a failed run", 100, async || {
+        let id = failed.pop().unwrap();
+        rpc.client.call_as::<Done>(Request::RunsRetry { id, preview: false }).await.unwrap();
     })
     .await;
 }

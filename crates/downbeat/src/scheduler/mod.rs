@@ -1,5 +1,5 @@
 //! The scheduler role: fires schedules, drives backfills, delivers callbacks, watches for slow and
-//! overdue jobs, and serves the control API.
+//! overdue jobs, and serves the RPC.
 
 pub(crate) mod backfill;
 pub(crate) mod delivery;

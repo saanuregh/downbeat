@@ -1,0 +1,275 @@
+//! The test product as a program calls it: through `downbeat::rpc::Client`, with the `--local` key
+//! or a key from a callers file, or with raw bodies to see each JSON-RPC answer as it is.
+//!
+//! Every `*_rpc*` function starts the product and answers an [`Rpc`] once its RPC answers. A call
+//! on [`Rpc`] that must succeed panics otherwise; [`Rpc::start`] writes a start whose result or
+//! refusal the test reads.
+
+use downbeat::rpc::types::{ErrorCode, JobView, PauseKind, PauseRequest, Preview, RunView, StartRequest, Started};
+use downbeat::rpc::{Client, Code, Error, LOCAL_DEVELOPMENT_KEY, Request};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use uuid::Uuid;
+
+use super::{App, Database, free_port, with_callers};
+
+/// The caller [`keyed_rpc`]'s callers file names, as the audit records it.
+pub const CALLER: &str = "product";
+
+/// The caller `--local` trusts, as the audit records it.
+pub const LOCAL: &str = "local";
+
+/// The test product running, and a client calling its RPC.
+pub struct Rpc {
+    pub app: App,
+    pub client: Client,
+    /// The RPC's base URL, such as `http://127.0.0.1:20001`.
+    pub base: String,
+    /// The key `client` calls with.
+    pub key: String,
+}
+
+/// `scheduler worker --queues default=2 --local` in environment `test`.
+pub async fn local_rpc(database: &Database) -> Rpc {
+    local_rpc_in(database, "test").await
+}
+
+/// The same, in this environment (`schedules` turns on the every-second schedule, `rules` the rule
+/// schedules).
+pub async fn local_rpc_in(database: &Database, environment: &str) -> Rpc {
+    local_rpc_with(database, &["scheduler", "worker", "--queues", "default=2"], environment, &[]).await
+}
+
+/// A scheduler with `--local` and no worker, so runs stay queued.
+pub async fn local_rpc_without_worker(database: &Database) -> Rpc {
+    local_rpc_with(database, &["scheduler"], "test", &[]).await
+}
+
+/// The test product with these roles plus `--local` on a free port, in this environment and with
+/// extra environment variables, calling with the `--local` key.
+pub async fn local_rpc_with(database: &Database, roles: &[&str], environment: &str, env: &[(&str, &str)]) -> Rpc {
+    let listen = format!("127.0.0.1:{}", free_port());
+    let base = format!("http://{listen}");
+    let mut args = roles.to_vec();
+    args.extend(["--local", "--listen", &listen]);
+    let app = App::with_env(database, &args, environment, env);
+    super::wait_until_up(&base).await;
+    let client = Client::new(&base, LOCAL_DEVELOPMENT_KEY);
+    Rpc { app, client, base, key: LOCAL_DEVELOPMENT_KEY.to_owned() }
+}
+
+/// `scheduler worker --queues default=2` with a callers file trusting [`CALLER`] with a new key,
+/// calling with that key.
+pub async fn keyed_rpc(database: &Database) -> Rpc {
+    keyed_rpc_with_callers(database, "").await
+}
+
+/// The same, with `more` (TOML) written in the callers file before [`CALLER`]'s entry.
+pub async fn keyed_rpc_with_callers(database: &Database, more: &str) -> Rpc {
+    let (key, hash) = new_key();
+    let callers = format!("{more}\n[[caller]]\nname = \"{CALLER}\"\nkey_sha256 = \"{hash}\"\n");
+    let (app, base) = with_callers(database, &callers).await;
+    let client = Client::new(&base, &key);
+    Rpc { app, client, base, key }
+}
+
+/// A new random key and the hex SHA-256 the callers file holds for it.
+pub fn new_key() -> (String, String) {
+    let key = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+    let hash = hex::encode(Sha256::digest(key.as_bytes()));
+    (key, hash)
+}
+
+impl Rpc {
+    /// Makes a call that must succeed, and decodes its result.
+    pub async fn call<T: DeserializeOwned>(&self, request: Request) -> T {
+        let method = request.method();
+        self.client.call_as(request).await.unwrap_or_else(|error| panic!("{method}: {error}"))
+    }
+
+    /// Makes a call that must fail, and answers why.
+    pub async fn refused(&self, request: Request) -> Error {
+        let method = request.method();
+        match self.client.call(request).await {
+            Ok(result) => panic!("{method} answered {result}, not an error"),
+            Err(error) => error,
+        }
+    }
+
+    /// Posts `body` to `/rpc` as it is, with this key (or `key`, or none): the HTTP status and the
+    /// JSON answer.
+    pub async fn post(&self, body: &str, key: Option<&str>) -> (u16, Value) {
+        let mut request = reqwest::Client::new()
+            .post(format!("{}/rpc", self.base))
+            .header("content-type", "application/json")
+            .body(body.to_owned());
+        if let Some(key) = key {
+            request = request.bearer_auth(key);
+        }
+        let response = request.send().await.unwrap();
+        let status = response.status().as_u16();
+        (status, response.json().await.unwrap())
+    }
+
+    /// [`Rpc::post`] with this client's key.
+    pub async fn post_as_caller(&self, body: &str) -> (u16, Value) {
+        self.post(body, Some(&self.key)).await
+    }
+
+    /// Starts `job` with this input; the start must succeed.
+    pub async fn start_job(&self, job: &str, input: impl Serialize) -> Started {
+        self.call(start_call(job, self::input(input))).await
+    }
+
+    /// Starts `job` with this request; the start must succeed.
+    pub async fn start_job_with(&self, job: &str, request: StartRequest) -> Started {
+        self.call(start_call(job, request)).await
+    }
+
+    /// Runs `schedule` now with this request; the start must succeed.
+    pub async fn run_now(&self, schedule: &str, request: StartRequest) -> Started {
+        self.call(run_now_call(schedule, request)).await
+    }
+
+    /// A start of `job` with this input, to set options on and then send or preview.
+    pub fn start(&self, job: &str, input: &impl Serialize) -> Start {
+        Start::job(&self.client, job, input)
+    }
+
+    /// A start of the schedule's job now, with the input the schedule gives, to set options on and
+    /// then send or preview.
+    pub fn start_schedule(&self, schedule: &str) -> Start {
+        let request = StartRequest::default();
+        Start { client: self.client.clone(), target: Target::Schedule(schedule.to_owned()), request, key: None }
+    }
+
+    /// One run; it must exist.
+    pub async fn run(&self, id: Uuid) -> RunView {
+        self.call(Request::RunsGet { id }).await
+    }
+
+    /// One job; it must exist.
+    pub async fn job(&self, name: &str) -> JobView {
+        self.call(Request::JobsGet { name: name.into() }).await
+    }
+
+    /// Retries a run through `runs.retry`, answering the new run's id.
+    pub async fn retry(&self, run: Uuid) -> Result<Uuid, Error> {
+        let done: downbeat::rpc::types::Done =
+            self.client.call_as(Request::RunsRetry { id: run, preview: false }).await?;
+        Ok(done.run_id.expect("a retry answers the new run's id"))
+    }
+
+    /// What `runs.retry` would do, changing nothing.
+    pub async fn retry_preview(&self, run: Uuid) -> Result<Preview, Error> {
+        self.client.call_as(Request::RunsRetry { id: run, preview: true }).await
+    }
+
+    /// Pauses a schedule, job or queue named `name` until it is resumed.
+    pub async fn pause_until_resumed(&self, kind: PauseKind, name: &str, note: &str) {
+        let request = PauseRequest::new(note).until_resumed();
+        let _: downbeat::rpc::types::Done = self.call(pause(kind, Some(name), request)).await;
+    }
+}
+
+/// A start of a job with this input and every option at its default.
+pub fn input(input: impl Serialize) -> StartRequest {
+    StartRequest::new(serde_json::to_value(input).expect("a test input is JSON"))
+}
+
+/// `jobs.start` of `job` with this request, without an idempotency key or preview.
+pub fn start_call(job: &str, request: StartRequest) -> Request {
+    Request::JobsStart { name: job.to_owned(), request, idempotency_key: None, preview: false }
+}
+
+/// `schedules.run_now` of `schedule`, without an idempotency key or preview.
+pub fn run_now_call(schedule: &str, request: StartRequest) -> Request {
+    Request::SchedulesRunNow { name: schedule.to_owned(), request, idempotency_key: None, preview: false }
+}
+
+/// `pauses.put` of what `kind` and `name` name.
+pub fn pause(kind: PauseKind, name: Option<&str>, request: PauseRequest) -> Request {
+    Request::PausesPut { kind, name: name.map(Into::into), request, preview: false }
+}
+
+/// `pauses.delete` of what `kind` and `name` name.
+pub fn resume(kind: PauseKind, name: Option<&str>) -> Request {
+    Request::PausesDelete { kind, name: name.map(Into::into), preview: false }
+}
+
+/// The JSON-RPC code of a refused call, and its error word; panics on any other error.
+pub fn refusal(error: &Error) -> (Code, Option<ErrorCode>) {
+    match error {
+        Error::Refused { code, error_code, .. } => (*code, *error_code),
+        other => panic!("not a JSON-RPC error: {other}"),
+    }
+}
+
+/// The sentence of a refused call; panics on any other error.
+pub fn refusal_message(error: &Error) -> &str {
+    match error {
+        Error::Refused { message, .. } => message,
+        other => panic!("not a JSON-RPC error: {other}"),
+    }
+}
+
+enum Target {
+    Job(String),
+    Schedule(String),
+}
+
+/// A start being written: set its options, then [`Start::send`] or [`Start::preview`] it.
+#[must_use = "a start does nothing until it is sent"]
+pub struct Start {
+    client: Client,
+    target: Target,
+    request: StartRequest,
+    key: Option<String>,
+}
+
+impl Start {
+    /// A start of `job` with this input by `client`, such as a second caller's.
+    pub fn job(client: &Client, job: &str, input: &impl Serialize) -> Start {
+        Start { client: client.clone(), target: Target::Job(job.to_owned()), request: self::input(input), key: None }
+    }
+
+    pub fn for_date(mut self, date: chrono::NaiveDate) -> Self {
+        self.request = self.request.for_date(date);
+        self
+    }
+
+    pub fn ignore_conditions(mut self) -> Self {
+        self.request = self.request.ignore_conditions();
+        self
+    }
+
+    pub fn dry_run(mut self) -> Self {
+        self.request = self.request.dry_run();
+        self
+    }
+
+    pub fn idempotency_key(mut self, key: &str) -> Self {
+        self.key = Some(key.to_owned());
+        self
+    }
+
+    pub async fn send(self) -> Result<Started, Error> {
+        let client = self.client.clone();
+        client.call_as(self.into_request(false)).await
+    }
+
+    pub async fn preview(self) -> Result<Preview, Error> {
+        let client = self.client.clone();
+        client.call_as(self.into_request(true)).await
+    }
+
+    fn into_request(self, preview: bool) -> Request {
+        let Start { target, request, key: idempotency_key, .. } = self;
+        match target {
+            Target::Job(name) => Request::JobsStart { name, request, idempotency_key, preview },
+            Target::Schedule(name) => Request::SchedulesRunNow { name, request, idempotency_key, preview },
+        }
+    }
+}

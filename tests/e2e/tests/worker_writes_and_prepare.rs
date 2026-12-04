@@ -1,17 +1,19 @@
-//! A run's life: the status the API shows, which workers count as serving a queue, how
+//! A run's life: the status the RPC shows, which workers count as serving a queue, how
 //! preparing is bounded and fenced, what the function-start write does, which writes a worker's
 //! ownership guards, how the backoff doubles, and the progress a heartbeat saves.
 
 use crate::support;
 
-use downbeat_client::types::{QueuedBecause, RunStatus, StartedBy};
 use std::time::Duration;
 
 use downbeat::InAppClient;
+use downbeat::rpc::Request;
+use downbeat::rpc::types::{QueuedBecause, RunStatus, RunView, StartedBy};
 use downbeat_e2e::runtime_jobs::*;
 use downbeat_e2e::*;
 use serde_json::json;
-use support::{App, Database, SOON, eventually, finished, with_api, with_api_at};
+use support::rpc::{input, local_rpc};
+use support::{App, Database, SOON, eventually, finished};
 use uuid::Uuid;
 
 async fn execute(database: &Database, statement: &'static str) {
@@ -21,11 +23,11 @@ async fn execute(database: &Database, statement: &'static str) {
 #[tokio::test]
 async fn the_api_shows_a_queued_run_as_queued_and_a_running_run_as_running() {
     let database = Database::fresh().await;
-    let (_app, client) = with_api(&database).await;
+    let rpc = local_rpc(&database).await;
     database.hold("naps").await;
 
-    let run = client.start("naps", &Number { n: 4000 }).send().await.unwrap().run_id();
-    let queued = client.run(run).await.unwrap();
+    let run = rpc.start_job_with("naps", input(&Number { n: 4000 })).await.run_id();
+    let queued = rpc.call::<RunView>(Request::RunsGet { id: run }).await;
     assert_eq!((queued.status, queued.started_by), (RunStatus::Queued, StartedBy::Program));
 
     database.release().await;
@@ -35,15 +37,15 @@ async fn the_api_shows_a_queued_run_as_queued_and_a_running_run_as_running() {
         SOON,
     )
     .await;
-    assert_eq!(client.run(run).await.unwrap().status, RunStatus::Running);
+    assert_eq!(rpc.call::<RunView>(Request::RunsGet { id: run }).await.status, RunStatus::Running);
     finished(&database.pool, run, SOON).await;
-    assert_eq!(client.run(run).await.unwrap().status, RunStatus::Succeeded);
+    assert_eq!(rpc.call::<RunView>(Request::RunsGet { id: run }).await.status, RunStatus::Succeeded);
 }
 
 #[tokio::test]
 async fn only_a_worker_seen_in_the_last_minute_counts_as_serving_a_queue() {
     let database = Database::fresh().await;
-    let (_app, client) = with_api(&database).await;
+    let rpc = local_rpc(&database).await;
     execute(
         &database,
         "INSERT INTO downbeat.worker (worker_id, queues, build, last_seen_at)
@@ -51,28 +53,24 @@ async fn only_a_worker_seen_in_the_last_minute_counts_as_serving_a_queue() {
     )
     .await;
 
-    let run = client.start("on_an_unserved_queue", &()).send().await.unwrap().run_id();
-    let view = client.run(run).await.unwrap();
+    let run = rpc.start_job_with("on_an_unserved_queue", input(())).await.run_id();
+    let view = rpc.call::<RunView>(Request::RunsGet { id: run }).await;
     assert_eq!(view.queued_because, Some(QueuedBecause::NoFreeWorker));
     assert!(view.reason.contains("no running worker serves queue nobody_serves"), "{}", view.reason);
 
     execute(&database, "UPDATE downbeat.worker SET last_seen_at = now() WHERE worker_id = 'ghost'").await;
-    let view = client.run(run).await.unwrap();
+    let view = rpc.call::<RunView>(Request::RunsGet { id: run }).await;
     assert!(view.reason.contains("every slot on queue nobody_serves is busy"), "{}", view.reason);
 }
 
 #[tokio::test]
 async fn preparing_is_bounded_by_the_timeout_a_person_set() {
     let database = Database::fresh().await;
-    let (_app, client, _) = with_api_at(&database).await;
+    let rpc = local_rpc(&database).await;
 
     // Its condition takes five seconds, well within the job's own timeout.
-    let started = client
-        .start("slow_to_prepare", &json!({ "text": "in a hurry" }))
-        .timeout(Duration::from_secs(1))
-        .send()
-        .await
-        .unwrap();
+    let request = input(json!({ "text": "in a hurry" })).timeout(Duration::from_secs(1));
+    let started = rpc.start_job_with("slow_to_prepare", request).await;
     let done = finished(&database.pool, started.run_id(), SOON).await;
     assert_eq!(done.failed_because.as_deref(), Some("timeout"), "{}", done.reason);
     assert!(done.reason.contains("preparing"), "{}", done.reason);

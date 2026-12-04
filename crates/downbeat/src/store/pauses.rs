@@ -1,9 +1,8 @@
 //! Pauses: every statement that reads or writes `pause`, and the one rule for when a pause is in
 //! force.
 
+use crate::rpc::types::{PauseKind, PauseView};
 use chrono::{DateTime, Utc};
-use downbeat_api::types::{PauseKind, PauseView};
-use downbeat_api::with_defaults;
 use sqlx::postgres::PgRow;
 use sqlx::{PgConnection, Row};
 
@@ -30,12 +29,7 @@ pub(crate) struct PauseRow {
 
 impl PauseRow {
     pub(crate) fn into_view(self) -> PauseView {
-        with_defaults!(PauseView {
-            paused_by: self.paused_by,
-            note: self.note,
-            until: self.until,
-            paused_at: self.created_at
-        })
+        PauseView { paused_by: self.paused_by, note: self.note, until: self.until, paused_at: self.created_at }
     }
 }
 

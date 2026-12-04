@@ -1,6 +1,6 @@
 //! The reaper ends what nothing else will: runs past their expiry or `give_up_after`, runs of a job
 //! no worker has, and runs whose worker was lost with no attempt left. A worker cut off from its database stops.
-//! It also deletes expired used-token records. Callbacks older than a day are dropped.
+//! Callbacks older than a day are dropped.
 
 use crate::support;
 
@@ -308,27 +308,6 @@ async fn a_worker_lost_after_the_function_started_is_reported() {
     eventually(&database.pool, &reported, SOON).await;
     let done = finished(&database.pool, run, Duration::from_secs(30)).await;
     assert_eq!((done.status.as_str(), done.failures), ("succeeded", 1), "{}", done.reason);
-}
-
-#[tokio::test]
-async fn the_reaper_deletes_expired_used_token_records() {
-    let database = Database::fresh().await;
-    sqlx::query(
-        "INSERT INTO downbeat.used_token (caller, jti, expires_at)
-         VALUES ('billing', 'expired', now() - interval '1 minute'), ('billing', 'current', now() + interval '1 hour')",
-    )
-    .execute(&database.pool)
-    .await
-    .unwrap();
-    let _app = App::start(&database);
-
-    eventually(&database.pool, "SELECT NOT EXISTS (SELECT 1 FROM downbeat.used_token WHERE jti = 'expired')", SOON)
-        .await;
-    let kept: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM downbeat.used_token WHERE jti = 'current')")
-        .fetch_one(&database.pool)
-        .await
-        .unwrap();
-    assert!(kept, "a record that has not expired stays");
 }
 
 #[tokio::test]

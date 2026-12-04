@@ -1,4 +1,5 @@
-//! The product binary's command line: start roles, check the definition, run one job, health.
+//! The product binary's command line: start roles, check the definition, run one job, health, and
+//! a new RPC key.
 
 use crate::process_error::ProcessError;
 use std::ffi::OsString;
@@ -24,7 +25,7 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
-    /// Fire schedules, drive backfills, deliver callbacks and serve the control API. Write
+    /// Fire schedules, drive backfills, deliver callbacks and serve the RPC and the console. Write
     /// `scheduler worker` to run jobs in the same process.
     Scheduler {
         /// `worker`, to also run the worker role in this process.
@@ -34,7 +35,7 @@ enum Command {
         #[arg(long, value_parser = parse_queues, requires = "also")]
         queues: Option<Queues>,
         #[command(flatten)]
-        api: ApiArgs,
+        server: ServerArgs,
         #[command(flatten)]
         pool: PoolArgs,
         #[command(flatten)]
@@ -85,6 +86,13 @@ enum Command {
         #[command(flatten)]
         common: Common,
     },
+    /// Print a new random key for a program that calls the RPC, then the callers-file entry that
+    /// trusts it. Give the key to the program; add the entry to the scheduler's callers file.
+    Keygen {
+        /// The caller's name, as the audit records what it does.
+        #[arg(long)]
+        name: String,
+    },
 }
 
 #[derive(Debug, Args)]
@@ -116,16 +124,21 @@ struct PoolArgs {
 }
 
 #[derive(Debug, Args)]
-struct ApiArgs {
-    /// Where to serve the control API. Off when unset.
+struct ServerArgs {
+    /// Where to serve the RPC, health and the console. Off when unset.
     #[arg(long, env = "DOWNBEAT_LISTEN")]
     listen: Option<SocketAddr>,
-    /// The file listing trusted callers and this scheduler's audience.
+    /// The file listing the callers that may call the RPC, each with the SHA-256 of its key (see
+    /// `keygen`).
     #[arg(long, env = "DOWNBEAT_CALLERS")]
     callers: Option<PathBuf>,
-    /// Trust the development key and listen on this machine only. For trying downbeat out.
+    /// Trust the development key and listen on this machine only. For trying downbeat out: anyone
+    /// who can reach the scheduler knows that key. Serves the console too, with no sign-in.
     #[arg(long)]
     local: bool,
+    /// Serve the console on the `--listen` address, with people signing in as this file says.
+    #[arg(long, env = "DOWNBEAT_CONSOLE", conflicts_with = "local")]
+    console: Option<PathBuf>,
 }
 
 fn parse_queues(text: &str) -> Result<Queues, String> {
@@ -188,12 +201,20 @@ async fn dispatch(command: Command, definition: fn() -> Definition) -> Result<Ex
             Ok(ExitCode::SUCCESS)
         }
         Command::Health { common } => health(&common, definition()).await,
+        Command::Keygen { name } => {
+            let (key, entry) = crate::rpc::callers::new_caller(&name);
+            println!("{key}\n\n{entry}");
+            eprintln!(
+                "Give the key on the first line to {name} and keep it secret; add the entry below it to the scheduler's callers file."
+            );
+            Ok(ExitCode::SUCCESS)
+        }
         Command::Worker { worker, pool, common } => {
             serve(definition, &common, &pool, Some(worker.queues.0), None).await
         }
-        Command::Scheduler { also, queues, api, pool, common } => {
+        Command::Scheduler { also, queues, server, pool, common } => {
             let queues = also.map(|_| queues.map_or_else(|| vec![("default".to_owned(), 4)], |queues| queues.0));
-            serve(definition, &common, &pool, queues, Some(api)).await
+            serve(definition, &common, &pool, queues, Some(server)).await
         }
     }
 }
@@ -208,7 +229,7 @@ async fn serve(
     common: &Common,
     pool: &PoolArgs,
     queues: Option<Vec<(String, u32)>>,
-    api: Option<ApiArgs>,
+    server: Option<ServerArgs>,
 ) -> Result<ExitCode, ProcessError> {
     let definition = definition();
     // Without an environment every schedule registers, including those limited to production.
@@ -233,10 +254,25 @@ async fn serve(
         crate::reaper::serve(pool, reaper_registry, stop).await;
         Ok::<(), ProcessError>(())
     });
-    if let Some(api) = api {
-        let config = crate::api::Config::load(api.listen, api.callers.as_deref(), api.local)?;
+    if let Some(server) = server {
+        let console = server.console.as_deref();
+        let config =
+            crate::server::Config::load(server.listen, server.callers.as_deref(), server.local, console.is_some())?;
         if let Some(config) = config {
-            roles.spawn(crate::api::serve(store.pool.clone(), Arc::clone(&registry), config, stop_scheduler.clone()));
+            let console = if server.local || console.is_some() {
+                let operations = crate::operations::Operations::new(store.pool.clone(), Arc::clone(&registry));
+                Some(crate::console::service(console, config.listen.port(), operations, registry.zone).await?)
+            } else {
+                None
+            };
+            let serving = crate::server::serve(
+                store.pool.clone(),
+                Arc::clone(&registry),
+                config,
+                console,
+                stop_scheduler.clone(),
+            );
+            roles.spawn(serving);
         }
         let scheduler = crate::scheduler::serve(store.pool.clone(), Arc::clone(&registry), stop_scheduler.clone());
         roles.spawn(async move { Ok(scheduler.await?) });

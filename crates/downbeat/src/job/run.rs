@@ -67,11 +67,11 @@ pub(crate) trait RunLink: Send + Sync {
     ) -> Pin<Box<dyn Future<Output = JobResult<Value>> + Send + 'a>>;
 }
 
-/// A `run.start(…)` request: the job, and the input and options the control API's start takes.
+/// A `run.start(…)` request: the job, and the input and options the RPC's start takes.
 #[derive(Debug, Clone)]
 pub(crate) struct RunStartRequest {
     pub(crate) job: String,
-    pub(crate) request: downbeat_api::types::StartRequest,
+    pub(crate) request: crate::rpc::types::StartRequest,
 }
 
 /// The largest input, output or checkpoint the engine stores, in bytes.
@@ -151,7 +151,7 @@ impl Run {
             request: serde_json::to_value(&input)
                 .map_err(|error| JobError::msg(format!("the input to {} could not be encoded: {error}", J::NAME)))
                 .map(|input| {
-                    let mut request = downbeat_api::types::StartRequest::new(input);
+                    let mut request = crate::rpc::types::StartRequest::new(input);
                     request.for_date = self.for_date;
                     RunStartRequest { job: J::NAME.to_owned(), request }
                 }),
@@ -252,7 +252,7 @@ impl fmt::Debug for Start<'_> {
 }
 
 impl Start<'_> {
-    downbeat_api::start_setters!(|this| this.request.as_mut().ok().map(|start| &mut start.request));
+    crate::start_options::start_setters!(|this| this.request.as_mut().ok().map(|start| &mut start.request));
 }
 
 impl<'a> IntoFuture for Start<'a> {

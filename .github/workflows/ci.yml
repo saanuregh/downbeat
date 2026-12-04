@@ -20,11 +20,6 @@ jobs:
       # Reads the version and components from rust-toolchain.toml.
       - uses: actions-rust-lang/setup-rust-toolchain@v2
 
-      # Reads the version from .bun-version, which mise also reads.
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version-file: .bun-version
-
       # The real sign-in test runs against Dex, which publishes no release binary; Nix builds it.
       - uses: cachix/install-nix-action@v32
 
@@ -34,6 +29,3 @@ jobs:
       # The same checks as `mise run check`.
       - name: Check
         run: mise-tasks/check
-        env:
-          # GitHub's Ubuntu runners include Google Chrome; the screens test renders every screen in it.
-          DOWNBEAT_TEST_BROWSER: google-chrome

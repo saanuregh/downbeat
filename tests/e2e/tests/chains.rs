@@ -2,26 +2,27 @@
 
 use crate::support;
 
-use downbeat_client::types::{PauseRequest, StartRequest, StartResponse};
-use downbeat_client::{Client, Error, PauseTarget};
+use downbeat::rpc::types::{Done, ErrorCode, PauseKind, PauseRequest, StartRequest, Started};
+use downbeat::rpc::{Code, Request};
 use downbeat_e2e::*;
 use serde_json::json;
-use support::{Database, SOON, Signer, finished, finished_job, with_api, with_api_at};
+use support::rpc::{Rpc, input, local_rpc, pause, refusal, resume};
+use support::{Database, SOON, finished, finished_job};
 
 /// Pauses a job until it is resumed, so the runs started after stay queued.
-async fn hold(client: &Client, job: &str) {
-    let pause = PauseRequest::new("held by the test").until_resumed();
-    client.pause(&PauseTarget::Job(job.into()), &pause).send().await.unwrap();
+async fn hold(rpc: &Rpc, job: &str) {
+    let request = PauseRequest::new("held by the test").until_resumed();
+    let _: Done = rpc.call(pause(PauseKind::Job, Some(job), request)).await;
 }
 
 #[tokio::test]
 async fn cancelling_a_queued_run_ends_it_as_cancelled() {
     let database = Database::fresh().await;
-    let (_app, client) = with_api(&database).await;
-    hold(&client, "echo").await;
-    let started = client.start("echo", &Text { text: "never".into() }).send().await.unwrap();
+    let rpc = local_rpc(&database).await;
+    hold(&rpc, "echo").await;
+    let started = rpc.start_job("echo", Text { text: "never".into() }).await;
 
-    client.cancel_run(started.run_id()).send().await.unwrap();
+    let _: Done = rpc.call(Request::RunsCancel { id: started.run_id(), preview: false }).await;
     let done = finished(&database.pool, started.run_id(), SOON).await;
     assert_eq!(done.status, "cancelled");
     assert_eq!(done.calls, 0, "a queued run is never claimed");
@@ -30,54 +31,47 @@ async fn cancelling_a_queued_run_ends_it_as_cancelled() {
 #[tokio::test]
 async fn a_chain_is_cancelled_once() {
     let database = Database::fresh().await;
-    let (_app, client) = with_api(&database).await;
-    hold(&client, "echo").await;
-    let started = client.start("echo", &Text { text: "held".into() }).send().await.unwrap();
-    let chain = client.run(started.run_id()).await.unwrap().chain_id;
+    let rpc = local_rpc(&database).await;
+    hold(&rpc, "echo").await;
+    let started = rpc.start_job("echo", Text { text: "held".into() }).await;
+    let chain = rpc.run(started.run_id()).await.chain_id;
 
-    client.cancel_chain(chain).send().await.unwrap();
+    let _: Done = rpc.call(Request::ChainsCancel { id: chain, preview: false }).await;
     assert_eq!(finished(&database.pool, started.run_id(), SOON).await.status, "cancelled");
-    let again = client.cancel_chain(chain).send().await.unwrap_err();
-    assert!(matches!(again, Error::Api { status: 409, .. }), "{again}");
+    let again = rpc.refused(Request::ChainsCancel { id: chain, preview: false }).await;
+    assert_eq!(refusal(&again), (Code::Conflict, Some(ErrorCode::Conflict)), "{again}");
 }
 
 #[tokio::test]
 async fn a_failed_run_in_a_cancelled_chain_cannot_be_retried() {
     let database = Database::fresh().await;
-    let (_app, client) = with_api(&database).await;
-    let admin = &client;
-    let failed = client.start("panics", &()).send().await.unwrap();
+    let rpc = local_rpc(&database).await;
+    let failed = rpc.start_job("panics", ()).await;
     let failed = finished(&database.pool, failed.run_id(), SOON).await;
     assert_eq!(failed.status, "failed");
     finished_job(&database.pool, "on_failure", SOON).await;
 
-    admin.cancel_chain(failed.chain_id).send().await.unwrap();
-    let retry = admin.retry(failed.run_id).send().await.unwrap_err();
-    assert!(matches!(retry, Error::Api { status: 409, .. }), "{retry}");
+    let _: Done = rpc.call(Request::ChainsCancel { id: failed.chain_id, preview: false }).await;
+    let retry = rpc.refused(Request::RunsRetry { id: failed.run_id, preview: false }).await;
+    assert_eq!(refusal(&retry), (Code::Conflict, Some(ErrorCode::Conflict)), "{retry}");
 }
 
 #[tokio::test]
 async fn starting_queued_work_again_joins_it_and_raises_its_priority() {
     let database = Database::fresh().await;
-    let (_app, client, listen) = with_api_at(&database).await;
-    let base = format!("http://{listen}");
-    hold(&client, "echo").await;
-    let input = json!({ "text": "same" });
+    let rpc = local_rpc(&database).await;
+    hold(&rpc, "echo").await;
+    let same = json!({ "text": "same" });
 
-    let plain = serde_json::to_vec(&json!({ "input": input })).unwrap();
-    let first = Signer::local(&base).send("POST", "/v1/jobs/echo/runs", &plain).await;
-    assert_eq!(first.status(), 201);
-    let first: StartResponse = first.json().await.unwrap();
-    let before = client.run(first.run_id).await.unwrap().priority;
+    let first = rpc.start_job("echo", &same).await;
+    let Started::New(first) = first else { panic!("the first start creates a run: {first:?}") };
+    let before = rpc.run(first).await.priority;
 
-    let urgent = StartRequest::new(input).priority(before + 10);
-    let again = Signer::local(&base).send("POST", "/v1/jobs/echo/runs", &serde_json::to_vec(&urgent).unwrap()).await;
-    assert_eq!(again.status(), 200);
-    let again: StartResponse = again.json().await.unwrap();
-    assert!(again.joined);
-    assert_eq!(again.run_id, first.run_id);
+    let urgent = StartRequest::new(same).priority(before + 10);
+    let again = rpc.start_job_with("echo", urgent).await;
+    assert_eq!(again, Started::Joined(first));
 
-    assert_eq!(client.run(first.run_id).await.unwrap().priority, before + 10);
+    assert_eq!(rpc.run(first).await.priority, before + 10);
     let queued: i64 = sqlx::query_scalar("SELECT count(*) FROM downbeat.run WHERE job_name = 'echo'")
         .fetch_one(&database.pool)
         .await
@@ -85,7 +79,7 @@ async fn starting_queued_work_again_joins_it_and_raises_its_priority() {
     assert_eq!(queued, 1, "joining creates no run");
     let audited: i64 =
         sqlx::query_scalar("SELECT count(*) FROM downbeat.audit WHERE action = 'start_joined' AND run_id = $1")
-            .bind(first.run_id)
+            .bind(first)
             .fetch_one(&database.pool)
             .await
             .unwrap();
@@ -95,9 +89,9 @@ async fn starting_queued_work_again_joins_it_and_raises_its_priority() {
 #[tokio::test]
 async fn a_linked_run_cancelled_before_it_ran_is_retried_with_its_parents_output() {
     let database = Database::fresh().await;
-    let (_app, client) = with_api(&database).await;
-    hold(&client, "shout").await;
-    let parent = client.start("echo", &Text { text: "quiet".into() }).send().await.unwrap();
+    let rpc = local_rpc(&database).await;
+    hold(&rpc, "shout").await;
+    let parent = rpc.start_job("echo", Text { text: "quiet".into() }).await;
     finished(&database.pool, parent.run_id(), SOON).await;
     let queued: uuid::Uuid = loop {
         let found: Option<uuid::Uuid> = sqlx::query_scalar("SELECT run_id FROM downbeat.run WHERE job_name = 'shout'")
@@ -109,11 +103,11 @@ async fn a_linked_run_cancelled_before_it_ran_is_retried_with_its_parents_output
         }
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     };
-    client.cancel_run(queued).send().await.unwrap();
+    let _: Done = rpc.call(Request::RunsCancel { id: queued, preview: false }).await;
     assert_eq!(finished(&database.pool, queued, SOON).await.status, "cancelled");
 
-    client.retry(queued).send().await.unwrap();
-    client.resume(&PauseTarget::Job("shout".into())).send().await.unwrap();
+    let _: Done = rpc.call(Request::RunsRetry { id: queued, preview: false }).await;
+    let _: Done = rpc.call(resume(PauseKind::Job, Some("shout"))).await;
     let succeeded =
         "SELECT EXISTS (SELECT 1 FROM downbeat.run_history WHERE job_name = 'shout' AND status = 'succeeded')";
     support::eventually(&database.pool, succeeded, SOON).await;
@@ -128,7 +122,7 @@ async fn a_linked_run_cancelled_before_it_ran_is_retried_with_its_parents_output
 #[tokio::test]
 async fn an_after_any_child_follows_its_parent_however_it_ended() {
     let database = Database::fresh().await;
-    let (_app, client) = with_api(&database).await;
+    let rpc = local_rpc(&database).await;
     let told = |parent: uuid::Uuid| {
         let pool = database.pool.clone();
         async move {
@@ -147,21 +141,21 @@ async fn an_after_any_child_follows_its_parent_however_it_ended() {
         }
     };
 
-    let succeeded = client.start("empty", &Text { text: "words".into() }).send().await.unwrap();
+    let succeeded = rpc.start_job("empty", Text { text: "words".into() }).await;
     assert_eq!(told(succeeded.run_id()).await, json!({ "text": "succeeded with words" }));
-    let skipped = client.start("empty", &Text { text: String::new() }).send().await.unwrap();
+    let skipped = rpc.start_job("empty", Text { text: String::new() }).await;
     assert_eq!(told(skipped.run_id()).await, json!({ "text": "skipped: Skipped: there is nothing to do." }));
 }
 
 #[tokio::test]
 async fn a_cancelled_chain_starts_nothing_more() {
     let database = Database::fresh().await;
-    let (_app, client) = with_api(&database).await;
-    hold(&client, "empty").await;
-    let started = client.start("empty", &Text { text: "held".into() }).send().await.unwrap();
-    let chain = client.run(started.run_id()).await.unwrap().chain_id;
+    let rpc = local_rpc(&database).await;
+    hold(&rpc, "empty").await;
+    let started = rpc.start_job("empty", Text { text: "held".into() }).await;
+    let chain = rpc.run(started.run_id()).await.chain_id;
 
-    client.cancel_chain(chain).send().await.unwrap();
+    let _: Done = rpc.call(Request::ChainsCancel { id: chain, preview: false }).await;
     assert_eq!(finished(&database.pool, started.run_id(), SOON).await.status, "cancelled");
     let children: i64 = sqlx::query_scalar(
         "SELECT (SELECT count(*) FROM downbeat.run WHERE chain_id = $1)
@@ -177,10 +171,9 @@ async fn a_cancelled_chain_starts_nothing_more() {
 #[tokio::test]
 async fn a_run_that_would_go_back_to_the_queue_with_a_cancel_pending_ends_cancelled() {
     let database = Database::fresh().await;
-    let (_app, client) = with_api(&database).await;
+    let rpc = local_rpc(&database).await;
     let signal = std::env::temp_dir().join(format!("not-ready-{}", uuid::Uuid::new_v4()));
-    let started =
-        client.start("not_ready_when_told", &Text { text: signal.display().to_string() }).send().await.unwrap();
+    let started = rpc.start_job("not_ready_when_told", Text { text: signal.display().to_string() }).await;
     let running = format!(
         "SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE run_id = '{}' AND function_started_at IS NOT NULL)",
         started.run_id()
@@ -220,10 +213,10 @@ async fn a_run_that_would_go_back_to_the_queue_with_a_cancel_pending_ends_cancel
 #[tokio::test]
 async fn an_after_any_child_follows_a_cancelled_parent_too() {
     let database = Database::fresh().await;
-    let (_app, client) = with_api(&database).await;
-    hold(&client, "empty").await;
-    let started = client.start("empty", &Text { text: "held".into() }).send().await.unwrap();
-    client.cancel_run(started.run_id()).send().await.unwrap();
+    let rpc = local_rpc(&database).await;
+    hold(&rpc, "empty").await;
+    let started = rpc.start_job("empty", Text { text: "held".into() }).await;
+    let _: Done = rpc.call(Request::RunsCancel { id: started.run_id(), preview: false }).await;
 
     let told = format!(
         "SELECT EXISTS (SELECT 1 FROM downbeat.run_history WHERE job_name = 'tells_how_empty_ended'
@@ -242,8 +235,8 @@ async fn an_after_any_child_follows_a_cancelled_parent_too() {
 #[tokio::test]
 async fn a_run_started_without_children_starts_none_when_it_ends() {
     let database = Database::fresh().await;
-    let (_app, client) = with_api(&database).await;
-    let alone = client.start("echo", &json!({ "text": "alone" })).without_children().send().await.unwrap().run_id();
+    let rpc = local_rpc(&database).await;
+    let alone = rpc.start_job_with("echo", input(json!({ "text": "alone" })).without_children()).await.run_id();
     assert_eq!(finished(&database.pool, alone, SOON).await.status, "succeeded");
     tokio::time::sleep(std::time::Duration::from_secs(1)).await;
     let followers: i64 = sqlx::query_scalar(
@@ -260,28 +253,30 @@ async fn a_run_started_without_children_starts_none_when_it_ends() {
 #[tokio::test]
 async fn a_start_with_a_finished_runs_input_even_if_queued_starts_a_new_chain_with_that_input() {
     let database = Database::fresh().await;
-    let (_app, client) = with_api(&database).await;
-    let first = client.start("echo", &Text { text: "again".into() }).send().await.unwrap();
+    let rpc = local_rpc(&database).await;
+    let first = rpc.start_job("echo", Text { text: "again".into() }).await;
     let first = finished(&database.pool, first.run_id(), SOON).await;
-    let input = client.run(first.run_id).await.unwrap().input.expect("a finished run's input");
+    let given = rpc.run(first.run_id).await.input.expect("a finished run's input");
 
-    let again = client.start("echo", &input).even_if_queued().send().await.unwrap();
+    let again = rpc.start_job_with("echo", input(&given).even_if_queued()).await;
     let second = finished(&database.pool, again.run_id(), SOON).await;
     assert_eq!(second.status, "succeeded");
     assert_ne!(second.chain_id, first.chain_id, "a new chain");
-    assert_eq!(client.run(again.run_id()).await.unwrap().input, Some(input), "with that input");
+    assert_eq!(rpc.run(again.run_id()).await.input, Some(given), "with that input");
     assert_eq!(second.output, first.output);
 }
 
 #[tokio::test]
 async fn a_child_inherits_a_dry_run_but_not_ignore_conditions_or_without_children() {
     let database = Database::fresh().await;
-    let (_app, _client, listen) = with_api_at(&database).await;
-    let local = Signer::local(&format!("http://{listen}"));
+    let rpc = local_rpc(&database).await;
+    let start = async |body: serde_json::Value| {
+        let request: StartRequest = serde_json::from_value(body).unwrap();
+        rpc.start_job_with("rehearses", request).await.run_id()
+    };
 
-    let start = json!({ "input": { "text": "skip the child" }, "dry_run": true, "ignore_conditions": true });
-    let parent: StartResponse = local.post("/v1/jobs/rehearses/runs", &start).await;
-    let parent = finished(&database.pool, parent.run_id, SOON).await;
+    let rehearsal = json!({ "input": { "text": "skip the child" }, "dry_run": true, "ignore_conditions": true });
+    let parent = finished(&database.pool, start(rehearsal).await, SOON).await;
     assert_eq!(parent.status, "succeeded", "{}", parent.reason);
     let child = finished_job(&database.pool, "after_rehearses", SOON).await;
     assert_eq!(child.chain_id, parent.chain_id);
@@ -297,8 +292,7 @@ async fn a_child_inherits_a_dry_run_but_not_ignore_conditions_or_without_childre
 
     // A parent with without_children starts no child at all, so the flag never reaches one.
     let alone = json!({ "input": { "text": "alone" }, "without_children": true });
-    let alone: StartResponse = local.post("/v1/jobs/rehearses/runs", &alone).await;
-    let alone = finished(&database.pool, alone.run_id, SOON).await;
+    let alone = finished(&database.pool, start(alone).await, SOON).await;
     let children: i64 = sqlx::query_scalar(
         "SELECT (SELECT count(*) FROM downbeat.run WHERE chain_id = $1)
               + (SELECT count(*) FROM downbeat.run_history WHERE chain_id = $1 AND run_id <> $2)",
@@ -316,8 +310,8 @@ async fn a_child_inherits_a_dry_run_but_not_ignore_conditions_or_without_childre
 #[tokio::test]
 async fn the_single_run_view_lists_the_children_in_the_runs_chain() {
     let database = Database::fresh().await;
-    let (_app, client) = with_api(&database).await;
-    let parent = client.start("echo", &Text { text: "with children".into() }).send().await.unwrap().run_id();
+    let rpc = local_rpc(&database).await;
+    let parent = rpc.start_job("echo", Text { text: "with children".into() }).await.run_id();
     let parent_chain = finished(&database.pool, parent, SOON).await.chain_id;
     let shouted = finished_job(&database.pool, "shout", SOON).await;
     // A run in another chain that names the parent is not one of its children: children are only
@@ -345,7 +339,7 @@ async fn the_single_run_view_lists_the_children_in_the_runs_chain() {
     .unwrap();
     assert!(expected.contains(&shouted.run_id), "{expected:?}");
 
-    let detail = client.run(parent).await.unwrap().detail.expect("the single-run view has its detail");
+    let detail = rpc.run(parent).await.detail.expect("the single-run view has its detail");
     let mut children = detail.children;
     children.sort();
     assert_eq!(children, expected);

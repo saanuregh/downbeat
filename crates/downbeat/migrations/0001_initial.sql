@@ -10,6 +10,8 @@ CREATE TABLE downbeat.chain (
     cancelled_at timestamptz,
     cancelled_by text
 );
+-- A pipeline's newest chains, for the pipelines list and a pipeline's page.
+CREATE INDEX chain_pipeline_newest ON downbeat.chain (pipeline, started_at DESC);
 
 -- A run's call log keeps its last ten calls, oldest first.
 CREATE FUNCTION downbeat.append_call(log jsonb, call jsonb) RETURNS jsonb

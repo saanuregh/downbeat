@@ -3,9 +3,11 @@
 use crate::support;
 
 use downbeat::InAppClient;
-use downbeat_client::types::MarkSucceededRequest;
+use downbeat::rpc::Request;
+use downbeat::rpc::types::{Done, MarkSucceededRequest};
 use downbeat_e2e::*;
-use support::{App, Database, SOON, delivered, eventually, finished, with_api};
+use support::rpc::local_rpc;
+use support::{App, Database, SOON, delivered, eventually, finished};
 
 #[tokio::test]
 async fn a_delivery_names_the_environment_the_scheduler_runs_in() {
@@ -149,26 +151,27 @@ async fn a_dry_run_is_delivered_as_a_dry_run() {
 #[tokio::test]
 async fn marking_as_succeeded_delivers_again_under_its_own_id() {
     let database = Database::fresh().await;
-    let (app, client) = with_api(&database).await;
+    let rpc = local_rpc(&database).await;
 
-    let run = client.start("panics", &()).send().await.unwrap().run_id();
+    let run = rpc.start("panics", &()).send().await.unwrap().run_id();
     finished(&database.pool, run, SOON).await;
-    assert_eq!(delivered(&app.finished_dir.join(run.to_string()), SOON).await, "failed");
+    assert_eq!(delivered(&rpc.app.finished_dir.join(run.to_string()), SOON).await, "failed");
 
-    client.mark_succeeded(run, &MarkSucceededRequest::new("fixed by hand")).send().await.unwrap();
-    let marked = delivered(&app.finished_dir.join(format!("{run}:marked")), SOON).await;
+    let request = MarkSucceededRequest::new("fixed by hand");
+    rpc.client.call_as::<Done>(Request::RunsMarkSucceeded { id: run, request, preview: false }).await.unwrap();
+    let marked = delivered(&rpc.app.finished_dir.join(format!("{run}:marked")), SOON).await;
     assert_eq!(marked, "succeeded");
-    assert_eq!(std::fs::read_to_string(app.finished_dir.join(run.to_string())).unwrap(), "failed");
+    assert_eq!(std::fs::read_to_string(rpc.app.finished_dir.join(run.to_string())).unwrap(), "failed");
 }
 
 #[tokio::test]
 async fn a_run_marked_while_its_first_delivery_runs_is_still_delivered_as_marked() {
     let database = Database::fresh().await;
-    let (app, client) = with_api(&database).await;
+    let rpc = local_rpc(&database).await;
     // Each finished-run delivery waits three seconds first: time to mark the run meanwhile.
-    std::fs::write(app.finished_dir.join("slow"), "").unwrap();
+    std::fs::write(rpc.app.finished_dir.join("slow"), "").unwrap();
 
-    let run = client.start("panics", &()).send().await.unwrap().run_id();
+    let run = rpc.start("panics", &()).send().await.unwrap().run_id();
     finished(&database.pool, run, SOON).await;
     eventually(
         &database.pool,
@@ -178,9 +181,10 @@ async fn a_run_marked_while_its_first_delivery_runs_is_still_delivered_as_marked
         SOON,
     )
     .await;
-    client.mark_succeeded(run, &MarkSucceededRequest::new("fixed by hand")).send().await.unwrap();
+    let request = MarkSucceededRequest::new("fixed by hand");
+    rpc.client.call_as::<Done>(Request::RunsMarkSucceeded { id: run, request, preview: false }).await.unwrap();
 
-    assert_eq!(delivered(&app.finished_dir.join(run.to_string()), SOON).await, "failed");
-    let marked = delivered(&app.finished_dir.join(format!("{run}:marked")), SOON).await;
+    assert_eq!(delivered(&rpc.app.finished_dir.join(run.to_string()), SOON).await, "failed");
+    let marked = delivered(&rpc.app.finished_dir.join(format!("{run}:marked")), SOON).await;
     assert_eq!(marked, "succeeded");
 }

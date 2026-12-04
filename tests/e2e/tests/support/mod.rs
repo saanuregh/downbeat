@@ -6,16 +6,15 @@
 mod app;
 pub mod console;
 mod database;
-mod signer;
+pub mod rpc;
 mod waiting;
 
 use std::process::{Command, ExitStatus, Stdio};
 use std::time::Duration;
 
 pub use app::*;
-pub use console::{Console, console_binary, local_console};
+pub use console::{Console, local_console};
 pub use database::*;
-pub use signer::*;
 pub use waiting::*;
 
 pub const SOON: Duration = Duration::from_secs(20);

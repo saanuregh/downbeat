@@ -1,7 +1,7 @@
 //! Cancelling, in one place: every cancel reads the runs under the chain's lock, so it never acts
 //! on a state that has already changed.
 
-use downbeat_api::types::RunStatus;
+use crate::rpc::types::RunStatus;
 use sqlx::PgConnection;
 use uuid::Uuid;
 

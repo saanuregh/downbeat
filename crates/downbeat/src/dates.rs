@@ -174,7 +174,7 @@ impl Registry {
     }
 
     /// The date a start of this job with this input is for: `None` for an undated job, which
-    /// ignores a date it is given here (the control API and `run-once` refuse one first);
+    /// ignores a date it is given here (the RPC and `run-once` refuse one first);
     /// otherwise the date asked for, or the default date.
     pub(crate) async fn start_date(
         &self,

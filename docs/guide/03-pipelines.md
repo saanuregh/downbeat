@@ -230,7 +230,7 @@ Conditions are checked once, before the function is first called:
 This order holds whatever order the pipeline writes them in, so write `.only_if` before
 `.needs`; `check` warns when a need comes first.
 
-A run started with "ignore conditions" (an API option that needs the `administer` scope) skips all
+A run started with "ignore conditions" (a start option in the console and the RPC) skips all
 of them. Its linked children check their own conditions, except a date rule they share with it,
 so a pipeline forced on a date its calendar turns off runs to the end. Once the function has been called, the conditions are never checked again for that run, so
 a run that has begun is never skipped halfway through.

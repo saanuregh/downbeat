@@ -12,8 +12,8 @@ mod prepare;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::rpc::types::{QueuedBecause, RunStatus, StartedBy};
 use chrono::Utc;
-use downbeat_api::types::{QueuedBecause, RunStatus, StartedBy};
 use sqlx::PgPool;
 use tokio_util::sync::CancellationToken;
 

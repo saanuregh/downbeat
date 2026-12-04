@@ -4,10 +4,13 @@
 use crate::support;
 
 use chrono::{Days, NaiveDate, Utc};
-use downbeat_client::Error;
-use downbeat_client::types::{BackfillRequest, DateState, PageRequest, RunStatus, RunsQuery};
+use downbeat::rpc::types::{
+    BackfillRequest, BackfillView, DateState, Done, ErrorCode, JobView, Page, Preview, RunStatus, RunView, RunsQuery,
+};
+use downbeat::rpc::{Code, Request};
 use serde_json::json;
-use support::{Database, latest_odd_on_or_before, without_worker};
+use support::rpc::{input, local_rpc_without_worker, refusal};
+use support::{Database, latest_odd_on_or_before};
 use uuid::Uuid;
 
 fn before(day: NaiveDate, days: u64) -> NaiveDate {
@@ -80,9 +83,9 @@ async fn a_dated_job_s_view_shows_each_recent_date_s_latest_run_or_why_it_has_no
     let database = Database::fresh().await;
     let latest = latest_odd_on_or_before(Utc::now().date_naive());
     seed(&database, latest).await;
-    let (_app, client) = without_worker(&database).await;
+    let rpc = local_rpc_without_worker(&database).await;
 
-    let job = client.job("dated_child").await.unwrap();
+    let job = rpc.job("dated_child").await;
     assert!(job.dated && !job.latest_date_only, "{job:?}");
     assert_eq!(job.dates.as_deref(), Some("odd_days"));
     assert_eq!(job.recent_dates.len(), 30);
@@ -100,7 +103,7 @@ async fn a_dated_job_s_view_shows_each_recent_date_s_latest_run_or_why_it_has_no
     assert_eq!(on(10), (DateState::Missing, None));
     assert_eq!(on(3), (DateState::Off, None));
 
-    let listed = client.jobs().await.unwrap();
+    let listed: Vec<JobView> = rpc.call(Request::JobsList {}).await;
     let listed = listed.iter().find(|job| job.name == "dated_child").unwrap();
     assert!(listed.dated && listed.recent_dates.is_empty(), "only the single-job view reads dates");
 }
@@ -108,8 +111,8 @@ async fn a_dated_job_s_view_shows_each_recent_date_s_latest_run_or_why_it_has_no
 #[tokio::test]
 async fn an_undated_job_s_view_has_no_dates() {
     let database = Database::fresh().await;
-    let (_app, client) = without_worker(&database).await;
-    let job = client.job("echo").await.unwrap();
+    let rpc = local_rpc_without_worker(&database).await;
+    let job = rpc.job("echo").await;
     assert_eq!((job.dated, job.latest_date_only, job.dates, job.recent_dates), (false, false, None, Vec::new()));
 }
 
@@ -118,35 +121,36 @@ async fn the_runs_of_one_date_need_the_job_and_carry_their_date() {
     let database = Database::fresh().await;
     let latest = latest_odd_on_or_before(Utc::now().date_naive());
     seed(&database, latest).await;
-    let (_app, client) = without_worker(&database).await;
+    let rpc = local_rpc_without_worker(&database).await;
 
-    let page = client.runs(&RunsQuery::new().job("dated_child").for_date(before(latest, 4))).await.unwrap();
+    let page: Page<RunView> =
+        rpc.call(Request::RunsList(RunsQuery::new().job("dated_child").for_date(before(latest, 4)))).await;
     let runs: Vec<(Uuid, Option<NaiveDate>)> = page.items.iter().map(|run| (run.run_id, run.for_date)).collect();
     assert_eq!(runs, [(id(12), Some(before(latest, 4))), (id(11), Some(before(latest, 4)))]);
 
-    let page = client.runs(&RunsQuery::new().job("dated_child").for_date(latest)).await.unwrap();
+    let page: Page<RunView> = rpc.call(Request::RunsList(RunsQuery::new().job("dated_child").for_date(latest))).await;
     let queued: Vec<(Uuid, RunStatus, Option<NaiveDate>)> =
         page.items.iter().map(|run| (run.run_id, run.status, run.for_date)).collect();
     assert_eq!(queued, [(id(1), RunStatus::Queued, Some(latest))]);
-    assert_eq!(client.run(id(1)).await.unwrap().for_date, Some(latest));
-    assert_eq!(client.run(id(14)).await.unwrap().for_date, Some(before(latest, 6)));
+    assert_eq!(rpc.run(id(1)).await.for_date, Some(latest));
+    assert_eq!(rpc.run(id(14)).await.for_date, Some(before(latest, 6)));
 
-    let refused = client.runs(&RunsQuery::new().for_date(latest)).await.unwrap_err();
-    assert!(
-        matches!(&refused, Error::Api { status: 400, message, .. } if message == "filter by for_date only together with job"),
-        "{refused}"
-    );
+    let refused = rpc.refused(Request::RunsList(RunsQuery::new().for_date(latest))).await;
+    assert_eq!(refusal(&refused), (Code::InvalidParams, Some(ErrorCode::BadRequest)), "{refused}");
+    assert!(refused.to_string().starts_with("filter by for_date only together with job ("), "{refused}");
 }
 
 #[tokio::test]
 async fn a_backfill_without_a_schedule_shows_none_and_its_input() {
     let database = Database::fresh().await;
-    let (_app, client) = without_worker(&database).await;
+    let rpc = local_rpc_without_worker(&database).await;
     let day = NaiveDate::from_ymd_opt(2030, 1, 1).unwrap();
     let request = BackfillRequest::new("dated_child", day, day).input(json!({ "text": "x" }));
-    let id = client.start_backfill(&request).send().await.unwrap();
+    let started: Done = rpc.call(Request::BackfillsStart { request, preview: false }).await;
+    let id = started.id.expect("a backfill's id");
 
-    let page = client.backfills(Some("dated_child"), &PageRequest::new()).await.unwrap();
+    let page: Page<BackfillView> =
+        rpc.call(Request::BackfillsList { job: Some("dated_child".into()), limit: None, cursor: None }).await;
     let backfill = page.items.iter().find(|backfill| backfill.backfill_id == id).unwrap();
     assert_eq!((backfill.schedule.as_deref(), backfill.input.clone()), (None, Some(json!({ "text": "x" }))));
 }
@@ -156,19 +160,24 @@ async fn a_backfill_without_a_schedule_shows_none_and_its_input() {
 #[tokio::test]
 async fn a_start_preview_says_when_the_date_is_not_one_of_the_jobs_dates() {
     let database = Database::fresh().await;
-    let (_app, client) = without_worker(&database).await;
+    let rpc = local_rpc_without_worker(&database).await;
     let start = |day: &str| {
         let day = NaiveDate::parse_from_str(day, "%Y-%m-%d").unwrap();
-        client.start("dated_child", &json!({ "text": "x" })).for_date(day)
+        Request::JobsStart {
+            name: "dated_child".into(),
+            request: input(json!({ "text": "x" })).for_date(day),
+            idempotency_key: None,
+            preview: true,
+        }
     };
 
-    let even = start("2030-01-08").preview().await.unwrap();
+    let even: Preview = rpc.call(start("2030-01-08")).await;
     assert!(
         even.effects.iter().any(|effect| effect
             == "2030-01-08 is not one of dated_child's dates; the run would be skipped (even days are off)."),
         "{:?}",
         even.effects
     );
-    let odd = start("2030-01-07").preview().await.unwrap();
+    let odd: Preview = rpc.call(start("2030-01-07")).await;
     assert!(!odd.effects.iter().any(|effect| effect.contains("not one of")), "{:?}", odd.effects);
 }

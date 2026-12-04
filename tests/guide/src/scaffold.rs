@@ -7,7 +7,6 @@ pub use std::sync::atomic::AtomicU32;
 
 pub use downbeat::prelude::*;
 pub use downbeat::{Event, EventDelivery, RunView, Started};
-pub use downbeat_client::PrivateKey as ClientKey;
 pub use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JobData)]

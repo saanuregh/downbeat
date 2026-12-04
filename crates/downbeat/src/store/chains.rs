@@ -2,8 +2,8 @@
 //! views. Creating a chain is part of creating its first run ([`super::runs::create`]); cancelling
 //! one is in [`super::cancel`].
 
+use crate::rpc::types::RunStatus;
 use chrono::{DateTime, Utc};
-use downbeat_api::types::RunStatus;
 use uuid::Uuid;
 
 /// A chain, as stored.
@@ -37,12 +37,12 @@ pub(crate) async fn newest_of_pipelines(
     per_pipeline: i64,
 ) -> sqlx::Result<Vec<ChainRow>> {
     sqlx::query_as(
-        "SELECT chain_id, pipeline, first_job, started_at, cancelled_at, cancelled_by FROM (
-            SELECT c.*, row_number() OVER (PARTITION BY pipeline ORDER BY started_at DESC) AS newest
-              FROM downbeat.chain c
-             WHERE pipeline = ANY($1)) ranked
-          WHERE newest <= $2
-          ORDER BY pipeline, started_at DESC",
+        "SELECT c.chain_id, c.pipeline, c.first_job, c.started_at, c.cancelled_at, c.cancelled_by
+           FROM unnest($1::text[]) AS named (pipeline)
+          CROSS JOIN LATERAL (SELECT * FROM downbeat.chain
+                               WHERE pipeline = named.pipeline
+                               ORDER BY started_at DESC LIMIT $2) c
+          ORDER BY c.pipeline, c.started_at DESC",
     )
     .bind(pipelines)
     .bind(per_pipeline)

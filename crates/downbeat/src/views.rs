@@ -2,9 +2,8 @@
 
 use std::collections::HashMap;
 
+use crate::rpc::types::{CallView, PauseKind, PauseView, QueuedBecause, RunDetail, RunStatus, RunSummary, RunView};
 use chrono::{DateTime, Utc};
-use downbeat_api::types::{CallView, PauseKind, PauseView, QueuedBecause, RunDetail, RunStatus, RunSummary, RunView};
-use downbeat_api::with_defaults;
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -20,7 +19,7 @@ pub(crate) fn finished(registry: &Registry, row: HistoryRow, detail: Option<RunD
     // Failures count failed calls; a run that ended any other way was on the attempt after them. A
     // run marked as succeeded failed first, so its failures already count its last call.
     let attempt = i32::from(row.failures) + i32::from(row.status != RunStatus::Failed && row.marked_by.is_none());
-    with_defaults!(RunView {
+    RunView {
         pipeline: registry.job(&row.job_name).map(|job| job.pipeline.clone()),
         log_link: registry.log_link_for(row.run_id),
         run_id: row.run_id,
@@ -57,7 +56,7 @@ pub(crate) fn finished(registry: &Registry, row: HistoryRow, detail: Option<RunD
         note: row.note,
         for_date: row.for_date,
         detail,
-    })
+    }
 }
 
 /// Queued or running runs, in the order given, with the reason worked out now for states that are
@@ -77,7 +76,7 @@ pub(crate) async fn unfinished(pool: &PgPool, registry: &Registry, rows: Vec<Run
         };
         let job = registry.job(&row.job_name);
         let expected = durations.get(&row.job_name);
-        views.push(with_defaults!(RunView {
+        views.push(RunView {
             pipeline: job.map(|job| job.pipeline.clone()),
             log_link: registry.log_link_for(row.run_id),
             attempts: job.map_or(1, |job| i32::from(job.spec.policy.attempts)),
@@ -113,7 +112,8 @@ pub(crate) async fn unfinished(pool: &PgPool, registry: &Registry, rows: Vec<Run
             note: None,
             for_date: row.for_date,
             detail: None,
-        }));
+            warnings: Vec::new(),
+        });
     }
     Ok(views)
 }
@@ -227,22 +227,11 @@ pub(crate) async fn detail(
 ) -> sqlx::Result<RunDetail> {
     let children = chains::children_of(pool, run_id, chain_id).await?;
     let call_log: Vec<CallView> = serde_json::from_value(call_log.clone()).unwrap_or_default();
-    Ok(with_defaults!(RunDetail {
-        error_chain: error_chain.unwrap_or_default(),
-        stderr_tail,
-        call_log,
-        parents,
-        children
-    }))
+    Ok(RunDetail { error_chain: error_chain.unwrap_or_default(), stderr_tail, call_log, parents, children })
 }
 
 pub(crate) fn summary(row: &HistoryRow) -> RunSummary {
-    with_defaults!(RunSummary {
-        run_id: row.run_id,
-        status: row.status,
-        reason: row.reason.clone(),
-        at: row.finished_at
-    })
+    RunSummary { run_id: row.run_id, status: row.status, reason: row.reason.clone(), at: row.finished_at }
 }
 
 /// How long ago `at` was.

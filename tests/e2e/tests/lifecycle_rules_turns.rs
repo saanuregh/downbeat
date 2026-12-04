@@ -8,10 +8,10 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use downbeat::InAppClient;
-use downbeat_client::Scope;
 use downbeat_e2e::runtime_jobs::*;
 use downbeat_e2e::*;
-use support::{App, Database, Finished, SOON, eventually, finished, with_api};
+use support::rpc::local_rpc;
+use support::{App, Database, Finished, SOON, eventually, finished};
 use uuid::Uuid;
 
 const LONG: Duration = Duration::from_secs(60);
@@ -185,9 +185,9 @@ async fn needs_are_checked_in_the_order_written() {
 }
 
 #[tokio::test]
-async fn if_changed_leaves_runs_started_by_a_program_a_person_or_a_job_alone() {
+async fn if_changed_leaves_runs_started_by_a_program_a_caller_or_a_job_alone() {
     let database = Database::fresh().await;
-    let (_app, client) = with_api(&database).await;
+    let rpc = local_rpc(&database).await;
     let app_client = InAppClient::connect(definition, &database.url).await.unwrap();
     let same = || Text { text: "same".into() };
 
@@ -198,10 +198,9 @@ async fn if_changed_leaves_runs_started_by_a_program_a_person_or_a_job_alone() {
     let done = finished(&database.pool, by_program, SOON).await;
     assert_eq!((done.started_by.as_str(), done.status.as_str()), ("program", "succeeded"), "{}", done.reason);
 
-    let alice = client.acting_for("alice", Scope::Operate);
-    let by_person = alice.start("only_when_changed", &same()).send().await.unwrap().run_id();
-    let done = finished(&database.pool, by_person, SOON).await;
-    assert_eq!((done.started_by.as_str(), done.status.as_str()), ("person", "succeeded"), "{}", done.reason);
+    let by_caller = rpc.start("only_when_changed", &same()).send().await.unwrap().run_id();
+    let done = finished(&database.pool, by_caller, SOON).await;
+    assert_eq!((done.started_by.as_str(), done.status.as_str()), ("program", "succeeded"), "{}", done.reason);
 
     let parent = app_client.start(starts_only_when_changed, Text { text: "go".into() }).await.unwrap();
     let parent = finished(&database.pool, parent.run_id(), SOON).await;

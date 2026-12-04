@@ -1,0 +1,165 @@
+//! What people and programs can do with a scheduler, independent of how they ask. Each operation
+//! takes typed arguments and answers typed values or an [`Error`]; a changing one takes a [`Mode`],
+//! changes nothing in [`Mode::Preview`], and writes its audit row naming the [`Actor`]. The
+//! transports (the RPC and the console) check who may call, then render what an operation answers.
+//!
+//! One file per resource, as the transports file them. This module holds what they share: the
+//! [`Operations`] they act on, the actor, the mode, the answer of a change, the error, paging, and
+//! looking up a job or schedule by name.
+
+pub(crate) mod audit;
+pub(crate) mod backfills;
+pub(crate) mod calendar;
+pub(crate) mod chains;
+pub(crate) mod jobs;
+pub(crate) mod overrides;
+pub(crate) mod pauses;
+pub(crate) mod pipelines;
+pub(crate) mod queues;
+pub(crate) mod report;
+pub(crate) mod runs;
+pub(crate) mod schedules;
+pub(crate) mod start;
+
+use std::sync::Arc;
+
+use crate::rpc::types::{Done, Page, Preview, StartedBy};
+use sqlx::PgPool;
+use uuid::Uuid;
+
+use crate::registry::{RegisteredJob, Registry};
+use crate::schedule::CompiledSchedule;
+
+/// What every operation acts on: the scheduler's database and the product's definition.
+#[derive(Debug, Clone)]
+pub(crate) struct Operations {
+    pool: PgPool,
+    registry: Arc<Registry>,
+}
+
+impl Operations {
+    pub(crate) fn new(pool: PgPool, registry: Arc<Registry>) -> Operations {
+        Operations { pool, registry }
+    }
+}
+
+/// Who acts, as the audit and a run they start record them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Actor {
+    /// A person, named by their email.
+    Person { email: String },
+    /// A program acting for itself, named as its caller.
+    Caller { name: String },
+}
+
+impl Actor {
+    /// The name the audit and a started run's `actor` record.
+    pub(crate) fn audit_name(&self) -> &str {
+        match self {
+            Actor::Person { email } => email,
+            Actor::Caller { name } => name,
+        }
+    }
+
+    /// What a run this actor starts says started it.
+    pub(crate) fn started_by(&self) -> StartedBy {
+        match self {
+            Actor::Person { .. } => StartedBy::Person,
+            Actor::Caller { .. } => StartedBy::Program,
+        }
+    }
+}
+
+/// Whether a changing operation only says what it would do, or does it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Mode {
+    /// Change nothing; answer what applying would do.
+    Preview,
+    Apply,
+}
+
+/// What a changing operation answers: what it would do, or, applied, what it did (`T`).
+#[derive(Debug)]
+pub(crate) enum Acted<T = Done> {
+    Previewed(Preview),
+    Done(T),
+}
+
+impl<T> Acted<T> {
+    pub(crate) fn preview(effects: Vec<String>, false_conditions: Vec<String>) -> Acted<T> {
+        Acted::Previewed(Preview { effects, false_conditions })
+    }
+}
+
+impl Acted {
+    pub(crate) fn done(message: impl Into<String>, run_id: Option<Uuid>, id: Option<i64>) -> Acted {
+        Acted::Done(Done { message: message.into(), run_id, id, ids: Vec::new() })
+    }
+}
+
+/// Why an operation refused or failed. Each message is a sentence for whoever asked.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum Error {
+    /// What the request names does not exist.
+    #[error("{0}")]
+    NotFound(String),
+    /// The request itself is malformed, such as a cursor this API never returned.
+    #[error("{0}")]
+    BadRequest(String),
+    /// The request is well formed but the state it acts on does not allow it now.
+    #[error("{0}")]
+    Conflict(String),
+    /// A value in the request does not fit what it is for, such as an output that does not match
+    /// the job's output type.
+    #[error("{0}")]
+    BadInput(String),
+    /// A day rule, `.dates` or `.not_before` rule of the product failed: the product's code
+    /// failed, not the request. Holds the rule's failure.
+    #[error("a rule of the product failed, not the request: {0}")]
+    RuleFailed(String),
+    #[error("the scheduler's database failed")]
+    Database(#[from] sqlx::Error),
+}
+
+/// The most items one page returns.
+const MAX_PAGE: i64 = 200;
+
+/// How many items a page holds when the caller does not say.
+const DEFAULT_PAGE: i64 = 50;
+
+/// How many items a page holds: `limit`, or [`DEFAULT_PAGE`], and never more than [`MAX_PAGE`].
+pub(crate) fn page_size(limit: Option<i64>) -> i64 {
+    limit.unwrap_or(DEFAULT_PAGE).clamp(1, MAX_PAGE)
+}
+
+/// A page of `items`, which were fetched with one more than `size` so that the extra one says
+/// another page follows; the next page then starts after the cursor of this page's last item.
+pub(crate) fn page_of<T>(mut items: Vec<T>, size: i64, cursor: impl Fn(&T) -> String) -> Page<T> {
+    let size = usize::try_from(size).unwrap_or(0);
+    let more = items.len() > size;
+    items.truncate(size);
+    let next_cursor = if more { items.last().map(cursor) } else { None };
+    Page { items, next_cursor }
+}
+
+/// The id a list's cursor holds, for a list ordered by its id.
+pub(crate) fn id_cursor(text: &str) -> Result<i64, Error> {
+    text.parse().map_err(|_| bad_cursor())
+}
+
+fn bad_cursor() -> Error {
+    Error::BadRequest("the cursor is not one this API returned".to_owned())
+}
+
+/// The names of the jobs a job follows, from its link; none without one.
+pub(crate) fn parents(job: &RegisteredJob) -> Vec<String> {
+    job.link.as_ref().map_or_default(|link| link.parents.iter().map(|parent| (*parent).to_owned()).collect())
+}
+
+pub(crate) fn job<'a>(registry: &'a Registry, name: &str) -> Result<&'a RegisteredJob, Error> {
+    registry.job(name).ok_or_else(|| Error::NotFound(format!("there is no job named {name}")))
+}
+
+pub(crate) fn known_schedule<'a>(registry: &'a Registry, name: &str) -> Result<&'a CompiledSchedule, Error> {
+    registry.schedules.get(name).ok_or_else(|| Error::NotFound(format!("there is no schedule named {name}")))
+}

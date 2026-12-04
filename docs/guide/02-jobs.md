@@ -133,7 +133,7 @@ async fn rebuild_history(run: Run, date: ForDate) -> JobResult<()> { Ok(()) }
 | `expect_success_every = 26.hours()` | Tell `on_event` once when the job has not succeeded for this long. Not while it, its queue or everything is paused. Dry runs are not successes here. | Off |
 | `supports_dry_run` | The job checks `run.is_dry_run()` and writes nothing when it is set. Only such a job accepts a dry-run request. | Off |
 | `name = "…"` | The job's name, when it should differ from the function's. | The function's name |
-| `serves = shared::send_report` | Not a policy: the [`job_name!` declaration](07-api-and-client.md#downbeat-client) services use to start this job. Compiling fails unless its name and input type are the job's. | None |
+| `serves = shared::send_report` | Not a policy: the [`job_name!` declaration](07-api-and-client.md#typed-job-names) services use to start this job. Compiling fails unless its name and input type are the job's. | None |
 | `preset = NIGHTLY` | Start from one of the product's [presets](#presets), then apply the other policies. | `Policy::DEFAULT` |
 
 Runs waiting for their turn under `one_at_a_time` or `one_per` are read by every claim of their
@@ -162,8 +162,8 @@ async fn rebuild_index(run: Run) -> JobResult<()> { Ok(()) }
 ```
 
 A start may give that one run another timeout with `.timeout(…)` or `.no_timeout()` (see
-[start options](07-api-and-client.md#start-options)); through the API it needs the `administer`
-scope. That is the only way a run's policy differs from the function's.
+[start options](07-api-and-client.md#start-options)). That is the only way a run's policy differs
+from the function's.
 
 ## The `Run` value
 
@@ -484,7 +484,7 @@ instant, with no database and no waiting: the test chooses the clock.
 | `.input_for(schedule, &occurrence)` | The input a run for that occurrence receives, as JSON. |
 | `.date_for(schedule, &occurrence).await` | The date a run for that occurrence is for: `None` for an undated job, the occurrence's date, or with `.for_previous_date()` the job's latest valid date before it. |
 
-The [market example's tests](../../examples/market/tests/market.rs) use it: fetches every half
+The [market example's tests](../../crates/downbeat/examples/market/tests.rs) use it: fetches every half
 hour of a trading day, a trading day and a Saturday at a glance, the next fetch after a Friday
 evening, and two missed during an hour's outage.
 

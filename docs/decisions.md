@@ -75,13 +75,9 @@ Every role migrates at start. A product that prefers a separate migration step, 
 
 Restating decision 4 for authors: `Program::new("tool").args(["eod", "--date"]).arg(input.date)`.
 
-## 15. Request tokens are produced with `ed25519-dalek`, not `jsonwebtoken`
+## 15. Request tokens are produced with `ed25519-dalek`, not `jsonwebtoken` (superseded by 156)
 
-The token is still a standard compact JWS/JWT (RFC 7515, RFC 7519) following RFC 8725. The
-`jsonwebtoken` crate's only Ed25519 backend also pulls in the `rsa` crate, which carries an
-unfixed timing advisory (RUSTSEC-2023-0071). Signing and checking one fixed format is about a
-hundred lines over `ed25519-dalek`, all in `downbeat-api`, shared by the scheduler, the client and
-the console. The header names the algorithm `Ed25519` (RFC 9864); `EdDSA` is accepted too.
+Superseded by [decision 156](#156-the-api-is-json-rpc-with-bearer-keys-supersedes-15-20-75-amends-17); the earlier text is in the git history.
 
 ## 16. `htu` holds the request's path and query
 
@@ -104,12 +100,9 @@ Superseded by [decision 37](#37-typed-starts-through-declared-job-names-supersed
 The listener allows each actor 20 requests a second on average with bursts of 100, in memory per
 scheduler. It protects against a runaway caller, not a determined one; that is the network's job.
 
-## 20. Only callers marked `acts_for_people` may name another actor
+## 20. Only callers marked `acts_for_people` may name another actor (superseded by 156)
 
-From the first independent review. A caller's token names itself as the actor (`sub` equals
-`iss`) unless the callers file sets `acts_for_people = true` for it, as for the console. Rate
-limits and idempotency keys are per caller and actor together, so one caller cannot use another's
-keys or escape its own limit by changing the actor.
+Superseded by [decision 156](#156-the-api-is-json-rpc-with-bearer-keys-supersedes-15-20-75-amends-17); the earlier text is in the git history.
 
 ## 21. A caller limited to some jobs sees and changes only those (superseded by 87)
 
@@ -145,11 +138,9 @@ product does not use must be removed from that product's build, or named in a pi
 committed and CI fails when it is stale. `mise run demo` runs it with the console on this machine
 against a throwaway Postgres.
 
-## 27. A console token carries exactly the scope a request needs
+## 27. A console token carries exactly the scope a request needs (superseded by 157)
 
-From the console review. A read is signed with `read`; a change first with `operate`, and again
-with `administer` only when the scheduler refuses the first with a 403. A scope the person does not
-hold is skipped. Decision 115 kept this rule.
+Superseded by [decision 157](#157-the-console-is-part-of-the-scheduler-and-rendered-on-the-server-supersedes-27-78-80-amends-88); the earlier text is in the git history.
 
 ## 28. Only someone who administers a whole scheduler manages its grants (superseded by 88)
 
@@ -605,18 +596,9 @@ reached through generic `get`, `post` and `delete`.
 - Rejected: keeping `ActingClient` and making `Client` dereference to it, which kept two types to
   explain and hid where each method lives.
 
-## 75. `downbeat call` signs one request from a shell
+## 75. `downbeat call` signs one request from a shell (superseded by 156)
 
-Trying an endpoint with curl needed a hand-made token bound to the method, path and body.
-
-- **A `downbeat` binary with a `call` command**, behind a `cli` feature of `downbeat-client`. It
-  connects with the client's builder, so the HTTPS rule and the version check apply, signs one
-  request through the client's private sender and prints the answer. It never retries.
-- **In `downbeat-client`, behind a feature.** It reuses the client's signing and HTTP code, and a
-  library user does not build `clap`. A separate crate would exist for one binary.
-- Rejected: `call` in the console, which needs Bun-built screens just to send a request.
-- Rejected: unsigned requests under `--local`. Production would still have no shell path, and
-  local mode would stop exercising the token check.
+Superseded by [decision 156](#156-the-api-is-json-rpc-with-bearer-keys-supersedes-15-20-75-amends-17); the earlier text is in the git history.
 
 ## 76. A job names the `job_name!` declaration it serves
 
@@ -650,23 +632,9 @@ job or changing its input still compiled, and the service got a 404 or a 422 at 
 - Rejected: a typed answer for every action, which would add types that carry nothing but the
   message.
 
-## 78. The console ships as a release binary
+## 78. The console ships as a release binary (superseded by 157)
 
-The console compiles its screens into the binary from `web/dist/`, which Bun builds and git
-ignores. A crate published to crates.io packages only tracked files, so `cargo install
-downbeat-console` would build a console without screens: its API works, but its pages say the
-screens were not built.
-
-- **A GitHub release binary.** Pushing a `v*` tag runs `.github/workflows/release.yml`: it builds
-  the screens and the console on Ubuntu 22.04 for `x86_64-unknown-linux-gnu` and
-  `aarch64-unknown-linux-gnu`, packs each with its README and the license into a `.tar.gz` with a
-  `.sha256` beside it, and attaches them to a release whose notes are the changelog's section for
-  the version. The older runner keeps the glibc requirement at 2.35.
-- **Not on crates.io.** `downbeat-console` is `publish = false`, so it cannot be published without
-  its screens by mistake. The libraries are still published there.
-- Rejected: including `web/dist/` in the crate, which needs a Bun build before every `cargo
-  publish` and puts generated files in the package; and static musl builds, which the console's
-  users have not needed while it runs where the schedulers run.
+Superseded by [decision 157](#157-the-console-is-part-of-the-scheduler-and-rendered-on-the-server-supersedes-27-78-80-amends-88); the earlier text is in the git history.
 
 ## 79. A backfill's runs do not meet `done_within`
 
@@ -679,25 +647,9 @@ met even when today's run had never happened.
 - `done_for` is unchanged. It matches an exact input, which already names the date.
 - Rejected: documenting that any success counts, which lets stale data meet a need unnoticed.
 
-## 80. `types.ts` is generated with ts-rs
+## 80. `types.ts` is generated with ts-rs (superseded by 157)
 
-The screens' `web/src/types.ts` was a hand copy of the API's Rust types, and it had drifted once.
-It is now written from the Rust types by `mise-tasks/types`, git-ignored, and generated before the
-screens' type-check and build, locally (`mise run check`, `test-web`, `web`) and in CI and release.
-
-- **ts-rs**, behind a non-default `typescript` feature of `downbeat-api` and of the console, so a
-  product that uses the API crate does not build it. The derive follows serde's attributes, so a
-  field the API omits when empty is optional (`?:`) and an `Option` is `| null`.
-- **Closed sets of words are `string`.** Decision 72 lets a newer scheduler send a word this
-  console does not know; the screens must still show it, so `RunStatus` and the other word sets
-  are declared as `string`, not as unions. `Scope` is the console's own and stays a union.
-  (Amended by 128: each set is a union with a list of its words, and an answer's field is
-  `OrNewer<…>`, still any string.)
-- **`i64` is `number`**, because it travels as a JSON number; times, dates and UUIDs are strings.
-- This supersedes the rule that `types.ts` mirrors `types.rs` by hand. Decision 66 still applies:
-  ts-rs is at its newest version.
-- Rejected: the hand copy, which drifts; and schemars with json-schema-to-typescript, which adds a
-  Rust dependency and a Node one, and loses the generic `Page<T>`.
+Superseded by [decision 157](#157-the-console-is-part-of-the-scheduler-and-rendered-on-the-server-supersedes-27-78-80-amends-88); the earlier text is in the git history.
 
 ## 81. One pause resource; restart is a start
 
@@ -1483,7 +1435,7 @@ Some answers and parameters were kept only for clients of a version that was nev
   `ids` only, not `id` as the last of them; the Rust client's fallback for a scheduler that answers
   `id` only is gone. 0.1 is unreleased, so no released client reads them.
 - The console still signs a change with `operate` first and with `administer` only after a 403
-  ([decision 27](#27-a-console-token-carries-exactly-the-scope-a-request-needs)). Signing once with the person's highest scope was tried and rejected: a scheduler
+  ([decision 27](#27-a-console-token-carries-exactly-the-scope-a-request-needs-superseded-by-157)). Signing once with the person's highest scope was tried and rejected: a scheduler
   may cap the console's caller below `administer` (`max_scope`), which the console cannot see, and
   then every change an administrator made, even one needing only `operate`, would be refused.
 
@@ -2187,3 +2139,58 @@ failing rule ended some runs as `bad_input`, and a date rule ran with no timeout
 - Rejected: copying `ignore_conditions` into a forced run's children (spec 7 keeps them apart, and
   it would also skip the children's own conditions); a column marking a forced chain, which a
   shared rule makes unnecessary.
+
+## 156. The API is JSON-RPC with bearer keys (supersedes 15, 20, 75; amends 17)
+
+The REST `/v1` API, its signed request tokens and the `downbeat-client` crate were most of the
+code a product had to learn and run beside its scheduler. One endpoint with plain keys does the
+same jobs with far less.
+
+- **`POST /rpc`, JSON-RPC 2.0, one method per operation** the REST API had (`runs.cancel`,
+  `pauses.put`, `backfills.start`, …). Hand-rolled on axum and serde: a `method`-tagged
+  `Request` enum with exhaustive dispatch, not jsonrpsee, which would add a framework for one
+  route. Batches and notifications are refused; every call has one answer.
+- **Bearer keys.** The callers file lists each caller's name and the SHA-256 of its key;
+  `keygen --name` prints both. A key in a header is what operators already manage for every
+  other service; the Ed25519 tokens bought replay and request binding that TLS already gives.
+- **Gone: scopes, `max_scope`, `acts_for_people`, rate limits and the refusal report, `/version`,
+  `downbeat call`/`start`, `downbeat-api` and `downbeat-client`.** Any caller with a key may call
+  every method, and the audit names the caller. The types and a small `Client` are public in
+  `downbeat::rpc`; `InAppClient` stays for in-process code.
+- **Kept readable:** audit rows written as `<person> (via <caller>)`; idempotency keys, whose
+  scope stays `<caller>/<caller>` as REST wrote it; the `used_token` table, no longer written,
+  until a later migration drops it with its prune.
+- **Errors** carry the operation's word (`not_found`, `conflict`, …) in `data.code`, beside a
+  JSON-RPC code, so clients switch on the word as before.
+- Rejected: keeping REST beside the RPC (two contracts to test and document); a typed `start`
+  per declared job name on `Client` (not needed by any caller yet).
+
+## 157. The console is part of the scheduler and rendered on the server (supersedes 27, 78, 80; amends 88)
+
+The console was a second binary with a React app, a bun build, generated TypeScript types and a
+signing proxy in front of the API. It is now pages the scheduler serves.
+
+- **One process role serves scheduling, the RPC and the console** on `--listen`, with
+  `--console <file>` for sign-in settings or `--local` for a stand-in person. Workers stay
+  separate. No proxy: the console calls the same operations as the RPC.
+- **Topcoat** (tokio-rs) pages, layouts and components with `view!`, encrypted private cookies,
+  and vendored htmx for live sections that re-fetch every 5 seconds while they show unfinished
+  work. Not used: Topcoat's runtime, `live!` and `suspense`, which need a CSP with
+  `unsafe-eval`, and its asset, Tailwind, UI and font features, which the plain stylesheet does
+  not need.
+- **Every action previews first** on a page of its own, then applies on confirm and redirects.
+- **No grants** (amends 88): whoever the identity provider admits through `allowed_domains` or
+  `allowed_groups` may do everything; the provider, not the console, decides who belongs. The
+  console still keeps no state of its own.
+- **Plainer screens:** tables, facts and forms; the pipeline graph, duration chart and date strip
+  went. Times show in the definition's zone, labelled, with no zone picker.
+- **Sign-in** keeps decision 29's hardening. The session cookie is `SameSite=Lax`, not `Strict`,
+  because a `Strict` cookie is not sent on the redirect back from the identity provider; the CSRF
+  token in every form protects the posts. Sign-out redirects to a signed-out page. Topcoat's
+  `OriginPolicy` is not added beside the token: the token and `SameSite=Lax` already refuse a
+  post another site makes, and a second check would only add a way to misconfigure the console.
+- **Tests without a browser:** end-to-end tests post the console's real forms and read its pages
+  by `data-test` hooks, so bun, ts-rs and Chrome leave CI. Screens are checked by screenshots
+  when they change.
+- **One shared operations layer** (`operations/`) holds every read and change, with its preview
+  and audit, independent of HTTP; the RPC and the console are thin callers of it.

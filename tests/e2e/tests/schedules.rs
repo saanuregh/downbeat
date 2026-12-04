@@ -6,9 +6,11 @@ use crate::support;
 use std::time::Duration;
 
 use chrono::{DateTime, Datelike as _, Utc};
-use downbeat_client::PauseTarget;
-use downbeat_client::types::{PauseRequest, RunStatus, ScheduleView};
-use support::{App, Database, SOON, Signer, eventually};
+use downbeat::rpc::Request;
+use downbeat::rpc::types::{CalendarDay, JobView, PauseKind, RunStatus, ScheduleView};
+use serde_json::json;
+use support::rpc::local_rpc_in;
+use support::{App, Database, SOON, eventually};
 use uuid::Uuid;
 
 #[tokio::test]
@@ -47,11 +49,10 @@ async fn a_schedule_limited_to_another_environment_does_not_fire() {
 #[tokio::test]
 async fn the_schedules_list_shows_this_environments_schedules_with_their_next_time_and_pause() {
     let database = Database::fresh().await;
-    let (_app, client, _) = support::with_api_in(&database, "rules").await;
-    let held = PauseRequest::new("not today").until_resumed();
-    client.pause(&PauseTarget::Schedule("never_fires".into()), &held).send().await.unwrap();
+    let rpc = local_rpc_in(&database, "rules").await;
+    rpc.pause_until_resumed(PauseKind::Schedule, "never_fires", "not today").await;
 
-    let schedules = client.schedules().await.unwrap();
+    let schedules = rpc.call::<Vec<ScheduleView>>(Request::SchedulesList { job: None }).await;
 
     let names: Vec<&str> = schedules.iter().map(|schedule| schedule.name.as_str()).collect();
     assert!(names.is_sorted(), "by name: {names:?}");
@@ -67,11 +68,10 @@ async fn the_schedules_list_shows_this_environments_schedules_with_their_next_ti
 #[tokio::test]
 async fn the_schedules_list_keeps_one_job_s_schedules_when_asked() {
     let database = Database::fresh().await;
-    let (_app, client, listen) = support::with_api_in(&database, "rules").await;
-    let signer = Signer::local(&format!("http://{listen}"));
-    let all = client.schedules().await.unwrap();
+    let rpc = local_rpc_in(&database, "rules").await;
+    let all = rpc.call::<Vec<ScheduleView>>(Request::SchedulesList { job: None }).await;
 
-    let own: Vec<ScheduleView> = signer.get("/v1/schedules?job=on_the_clock").await;
+    let own: Vec<ScheduleView> = rpc.call(Request::SchedulesList { job: Some("on_the_clock".into()) }).await;
 
     let expected: Vec<&ScheduleView> = all.iter().filter(|schedule| schedule.job == "on_the_clock").collect();
     assert!(expected.len() > 1 && expected.len() < all.len(), "the product has other jobs' schedules too");
@@ -80,10 +80,12 @@ async fn the_schedules_list_keeps_one_job_s_schedules_when_asked() {
     for (view, listed) in own.iter().zip(expected) {
         assert_eq!((&view.job, &view.times, &view.paused), (&listed.job, &listed.times, &listed.paused));
     }
-    let unknown: Vec<ScheduleView> = signer.get("/v1/schedules?job=no_such_job").await;
+    let unknown: Vec<ScheduleView> = rpc.call(Request::SchedulesList { job: Some("no_such_job".into()) }).await;
     assert!(unknown.is_empty(), "a job that is not in the definition has no schedules, as other job filters answer");
-    let misspelt = signer.send("GET", "/v1/schedules?jobs=on_the_clock", b"").await;
-    assert_eq!(misspelt.status().as_u16(), 400);
+    let misspelt =
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "schedules.list", "params": { "jobs": "on_the_clock" } });
+    let (_, answer) = rpc.post_as_caller(&misspelt.to_string()).await;
+    assert_eq!(answer["error"]["code"], -32_602, "{answer}");
 }
 
 /// The first time of `replaced_window` after `after`: every half hour from 09:00 to 10:00 UTC on a
@@ -105,7 +107,7 @@ fn next_replaced_window_time(after: DateTime<Utc>) -> DateTime<Utc> {
 #[tokio::test]
 async fn the_next_occurrence_is_the_schedules_next_time_even_after_a_failed_fire() {
     let database = Database::fresh().await;
-    let (_app, client, _) = support::with_api_in(&database, "rules").await;
+    let rpc = local_rpc_in(&database, "rules").await;
     let registered = "SELECT EXISTS (SELECT 1 FROM downbeat.schedule_state WHERE schedule = 'replaced_window')";
     eventually(&database.pool, registered, SOON).await;
     // What a failed fire leaves behind: the scheduler tries again in a minute.
@@ -117,8 +119,8 @@ async fn the_next_occurrence_is_the_schedules_next_time_even_after_a_failed_fire
     .unwrap();
     let expected = next_replaced_window_time(Utc::now());
 
-    let schedules = client.schedules().await.unwrap();
-    let job = client.job("on_the_clock").await.unwrap();
+    let schedules = rpc.call::<Vec<ScheduleView>>(Request::SchedulesList { job: None }).await;
+    let job = rpc.call::<JobView>(Request::JobsGet { name: "on_the_clock".into() }).await;
 
     let view = |name: &str| schedules.iter().find(|schedule| schedule.name == name).unwrap();
     assert_eq!(view("replaced_window").next_occurrence, Some(expected));
@@ -129,11 +131,10 @@ async fn the_next_occurrence_is_the_schedules_next_time_even_after_a_failed_fire
 #[tokio::test]
 async fn the_calendar_shows_each_occurrences_finished_run_and_whether_its_schedule_is_paused() {
     let database = Database::fresh().await;
-    let (_app, client, _) = support::with_api_in(&database, "schedules").await;
+    let rpc = local_rpc_in(&database, "schedules").await;
     let finished = "SELECT count(*) >= 2 FROM downbeat.run_history WHERE schedule = 'ticker' AND status = 'succeeded'";
     eventually(&database.pool, finished, support::SOON).await;
-    let held = PauseRequest::new("enough").until_resumed();
-    client.pause(&PauseTarget::Schedule("ticker".into()), &held).send().await.unwrap();
+    rpc.pause_until_resumed(PauseKind::Schedule, "ticker", "enough").await;
     let runs: Vec<(Uuid, DateTime<Utc>)> =
         sqlx::query_as("SELECT run_id, due_at FROM downbeat.run_history WHERE schedule = 'ticker' ORDER BY due_at")
             .fetch_all(&database.pool)
@@ -141,7 +142,7 @@ async fn the_calendar_shows_each_occurrences_finished_run_and_whether_its_schedu
             .unwrap();
 
     let date = runs[0].1.date_naive();
-    let calendar = client.calendar(date).await.unwrap();
+    let calendar = rpc.call::<CalendarDay>(Request::CalendarGet { date: Some(date) }).await;
 
     // Runs after midnight belong to the next day's calendar.
     for (run_id, due_at) in runs.iter().filter(|(_, due_at)| due_at.date_naive() == date) {
@@ -168,7 +169,7 @@ async fn the_calendar_shows_each_occurrences_finished_run_and_whether_its_schedu
 #[tokio::test]
 async fn the_schedules_list_shows_a_schedule_that_cannot_fire_until_it_fires_again() {
     let database = Database::fresh().await;
-    let (_app, client, _) = support::with_api_in(&database, "rules").await;
+    let rpc = local_rpc_in(&database, "rules").await;
     eventually(
         &database.pool,
         "SELECT EXISTS (SELECT 1 FROM downbeat.schedule_state WHERE schedule = 'day_rule_fails')",
@@ -192,7 +193,7 @@ async fn the_schedules_list_shows_a_schedule_that_cannot_fire_until_it_fires_aga
     .await
     .unwrap();
 
-    let schedules = client.schedules().await.unwrap();
+    let schedules = rpc.call::<Vec<ScheduleView>>(Request::SchedulesList { job: None }).await;
     let view = |name: &str| schedules.iter().find(|schedule| schedule.name == name).unwrap().clone();
     let failing = view("day_rule_fails").failing.expect("it cannot fire");
     assert_eq!(failing.since, first_failure);
@@ -204,7 +205,7 @@ async fn the_schedules_list_shows_a_schedule_that_cannot_fire_until_it_fires_aga
         .execute(&database.pool)
         .await
         .unwrap();
-    let schedules = client.schedules().await.unwrap();
+    let schedules = rpc.call::<Vec<ScheduleView>>(Request::SchedulesList { job: None }).await;
     let after = schedules.iter().find(|schedule| schedule.name == "day_rule_fails").unwrap();
     assert_eq!(after.failing, None);
 }

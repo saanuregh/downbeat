@@ -1,82 +1,154 @@
-//! Helpers for the console tests: the console running in front of a scheduler, signing someone in,
-//! and opening and sealing the console's encrypted cookies with its key, as the console does.
-
-use std::process::{Child, Command, Stdio};
-use std::time::Duration;
+//! The console as a person uses it: a browser-like client with a cookie jar that reads pages by
+//! their `data-test` hooks and posts forms with the session's CSRF token. Also the scheduler
+//! serving the console in `--local` mode, and opening and sealing the console's encrypted cookies
+//! with its key, as the console does.
 
 use cookie::{Cookie, CookieJar, Key};
+use reqwest::header::HeaderMap;
+use scraper::{Html, Selector};
 use serde_json::Value;
 
-use super::{SOON, free_port};
-use crate::fake_provider::{Provider, sign_in};
+use super::{App, Database, free_port};
 
-/// The console binary `mise-tasks/test-rust` builds, in the nearest folder above the test's own
-/// executable that holds it: how deep test executables sit depends on the Cargo version.
-pub fn console_binary() -> std::path::PathBuf {
-    let test = std::env::current_exe().unwrap();
-    test.ancestors()
-        .map(|folder| folder.join("downbeat-console"))
-        .find(|path| path.is_file())
-        .expect("the console binary is built; run the tests with mise-tasks/test-rust")
-}
-
-/// A running console process, stopped when dropped.
-pub struct Console(pub Child);
-
-impl Drop for Console {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
-
-/// A console in `--local` mode in front of the scheduler at `scheduler` (`host:port`), once it
-/// answers. It stops when this is dropped.
-pub struct LocalConsole {
-    pub base: String,
-    pub port: u16,
-    _process: Console,
-}
-
-pub async fn local_console(scheduler: &str) -> LocalConsole {
+/// The scheduler of the test product with a worker, serving the console in `--local` mode, and a
+/// console client for it.
+pub async fn local_console(database: &Database) -> (App, Console) {
     let port = free_port();
-    let base = format!("http://127.0.0.1:{port}");
-    let process = Command::new(console_binary())
-        .args(["--local", "--scheduler", &format!("http://{scheduler}"), "--listen", &format!("127.0.0.1:{port}")])
-        .env_remove("DOWNBEAT_CONSOLE_DATABASE_URL")
-        .env("RUST_LOG", "warn")
-        .stdin(Stdio::null())
-        .spawn()
-        .expect("the console starts");
-    let console = LocalConsole { base, port, _process: Console(process) };
-    let deadline = tokio::time::Instant::now() + SOON;
-    while reqwest::get(format!("{}/api/me", console.base)).await.is_err() {
-        assert!(tokio::time::Instant::now() < deadline, "the console did not come up");
-        tokio::time::sleep(Duration::from_millis(200)).await;
-    }
-    console
+    let listen = format!("127.0.0.1:{port}");
+    let app =
+        App::with(database, &["scheduler", "worker", "--queues", "default=2", "--local", "--listen", &listen], "test");
+    let base = format!("http://{listen}");
+    super::wait_until_up(&base).await;
+    (app, Console::new(&base))
 }
 
-/// Signs in this person and returns their cookie and CSRF token.
-pub async fn signed_in(provider: &Provider, base: &str, email: &str) -> (String, String) {
-    *provider.next_email.lock().unwrap() = email.into();
-    let cookie = sign_in(base).await.unwrap();
-    let me: Value = reqwest::Client::new()
-        .get(format!("{base}/api/me"))
-        .header("cookie", &cookie)
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    (cookie, me["csrf_token"].as_str().unwrap().to_owned())
+/// A person's browser on the console: keeps the cookies it is given, and follows no redirect by
+/// itself, so a test sees each one.
+pub struct Console {
+    pub base: String,
+    http: reqwest::Client,
+    jar: std::sync::Arc<reqwest::cookie::Jar>,
+}
+
+/// A page as the console answered it.
+pub struct Page {
+    pub status: u16,
+    pub headers: HeaderMap,
+    pub html: Html,
+}
+
+impl Console {
+    pub fn new(base: &str) -> Console {
+        let jar = std::sync::Arc::new(reqwest::cookie::Jar::default());
+        let http = reqwest::Client::builder()
+            .cookie_provider(jar.clone())
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+        Console { base: base.to_owned(), http, jar }
+    }
+
+    /// The same, holding this cookie (`name=value`), such as a session from `fake_provider::sign_in`.
+    pub fn with_cookie(base: &str, cookie: &str) -> Console {
+        let console = Console::new(base);
+        console.jar.add_cookie_str(cookie, &base.parse().unwrap());
+        console
+    }
+
+    /// The page at `path`, whatever its status.
+    pub async fn get(&self, path: &str) -> Page {
+        let response = self.http.get(format!("{}{path}", self.base)).send().await.unwrap();
+        Page::read(response).await
+    }
+
+    /// The page at `path`, which must answer 200.
+    pub async fn page(&self, path: &str) -> Page {
+        let page = self.get(path).await;
+        assert_eq!(page.status, 200, "{path}:\n{}", page.html.html());
+        page
+    }
+
+    /// Posts these fields to `path` as a form, as they are: add the CSRF token yourself.
+    pub async fn post(&self, path: &str, fields: &[(&str, &str)]) -> reqwest::Response {
+        self.http.post(format!("{}{path}", self.base)).form(fields).send().await.unwrap()
+    }
+
+    /// The session's CSRF token, read from the console's overview.
+    pub async fn csrf(&self) -> String {
+        let page = self.page("/").await;
+        page.attribute("meta[name=\"csrf-token\"]", "content").expect("every page carries the CSRF token")
+    }
+
+    /// Posts an action's form with the CSRF token and returns its preview page.
+    pub async fn preview(&self, path: &str, fields: &[(&str, &str)]) -> Page {
+        let csrf = self.csrf().await;
+        let mut posted = fields.to_vec();
+        posted.push(("csrf", &csrf));
+        Page::read(self.post(path, &posted).await).await
+    }
+
+    /// Does an action as a person does: posts its form, reads the preview, posts the preview's
+    /// confirm form (the same fields, `confirm=yes` and the CSRF token), and follows the redirect.
+    /// Returns the page it ends on.
+    pub async fn act(&self, path: &str, fields: &[(&str, &str)]) -> Page {
+        let preview = self.preview(path, fields).await;
+        assert_eq!(preview.status, 200, "the preview of {path}:\n{}", preview.html.html());
+        let form = Selector::parse("[data-test=\"confirm-form\"]").unwrap();
+        let form =
+            preview.html.select(&form).next().unwrap_or_else(|| panic!("no confirm form:\n{}", preview.html.html()));
+        let action = form.value().attr("action").unwrap_or(path).to_owned();
+        let inputs = Selector::parse("input[name]").unwrap();
+        let confirm: Vec<(String, String)> = form
+            .select(&inputs)
+            .map(|input| {
+                let value = input.value();
+                (value.attr("name").unwrap().to_owned(), value.attr("value").unwrap_or_default().to_owned())
+            })
+            .collect();
+        let confirm: Vec<(&str, &str)> = confirm.iter().map(|(name, value)| (name.as_str(), value.as_str())).collect();
+        let done = self.post(&action, &confirm).await;
+        assert_eq!(done.status(), 303, "the confirmed {path} redirects to its result");
+        let location = done.headers()["location"].to_str().unwrap().to_owned();
+        self.get(&location).await
+    }
+}
+
+impl Page {
+    async fn read(response: reqwest::Response) -> Page {
+        let status = response.status().as_u16();
+        let headers = response.headers().clone();
+        let text = response.text().await.unwrap();
+        Page { status, headers, html: Html::parse_document(&text) }
+    }
+
+    /// The text of the first element with this `data-test` hook, trimmed.
+    pub fn text(&self, hook: &str) -> Option<String> {
+        self.texts(hook).into_iter().next()
+    }
+
+    /// The text of every element with this `data-test` hook, trimmed.
+    pub fn texts(&self, hook: &str) -> Vec<String> {
+        let selector = Selector::parse(&format!("[data-test=\"{hook}\"]")).unwrap();
+        self.html.select(&selector).map(|element| element.text().collect::<String>().trim().to_owned()).collect()
+    }
+
+    /// The attribute `name` of the first element `selector` (CSS) matches.
+    pub fn attribute(&self, selector: &str, name: &str) -> Option<String> {
+        let selector = Selector::parse(selector).unwrap();
+        self.html.select(&selector).next().and_then(|element| element.value().attr(name).map(str::to_owned))
+    }
+
+    /// The page's `<title>`.
+    pub fn title(&self) -> String {
+        let selector = Selector::parse("title").unwrap();
+        self.html.select(&selector).next().map_or_default(|title| title.text().collect())
+    }
 }
 
 /// What an encrypted cookie (`name=value`) holds, or `None` when this key does not open it.
 pub fn open(key: &[u8], pair: &str) -> Option<Value> {
     let mut jar = CookieJar::new();
-    let cookie = Cookie::parse(pair.to_owned()).ok()?;
+    let cookie = Cookie::parse_encoded(pair.to_owned()).ok()?;
     let name = cookie.name().to_owned();
     jar.add_original(cookie);
     let opened = jar.private(&Key::from(key)).get(&name)?;

@@ -7,7 +7,10 @@ use downbeat::InAppClient;
 use downbeat_e2e::*;
 
 use super::{HISTORY_DAYS, RUNS_A_DAY, summary, worker_after_its_first_prune};
-use crate::support::{Database, eventually, seed_history, without_worker};
+use crate::support::rpc::local_rpc_without_worker;
+use crate::support::{Database, eventually, seed_history};
+use downbeat::rpc::Request;
+use downbeat::rpc::types::JobView;
 
 /// What the database has done so far: the WAL written by the whole cluster, and the statements
 /// run in this test database with their time.
@@ -49,9 +52,10 @@ const PASSES: usize = 5;
 async fn an_hourly_prune_over_a_month_of_history() {
     let database = Database::fresh().await;
     let _ = sqlx::query("CREATE EXTENSION IF NOT EXISTS pg_stat_statements").execute(&database.pool).await;
-    let (app, client) = without_worker(&database).await;
-    let jobs: Vec<String> = client.jobs().await.unwrap().into_iter().map(|job| job.name).collect();
-    drop(app);
+    let rpc = local_rpc_without_worker(&database).await;
+    let jobs: Vec<JobView> = rpc.client.call_as(Request::JobsList {}).await.unwrap();
+    let jobs: Vec<String> = jobs.into_iter().map(|job| job.name).collect();
+    drop(rpc.app);
     seed_history(&database, &jobs, HISTORY_DAYS, RUNS_A_DAY).await;
     downbeat::measure::prune(&database.pool, definition()).await.unwrap();
     sqlx::query("VACUUM ANALYZE downbeat.chain, downbeat.run_history").execute(&database.pool).await.unwrap();

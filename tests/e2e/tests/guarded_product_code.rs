@@ -9,34 +9,37 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use downbeat::InAppClient;
-use downbeat_client::types::{Preview, StartResponse};
+use downbeat::rpc::types::{
+    ErrorCode, OverrideChange, OverrideRequest, PauseKind, PauseRequest, Preview, StartRequest,
+};
+use downbeat::rpc::{Code, Request};
 use downbeat_e2e::runtime_jobs::records_its_span;
 use downbeat_e2e::*;
 use serde_json::json;
-use support::{App, Database, SOON, Signer, eventually, finished, with_api_at};
+use support::rpc::{local_rpc, local_rpc_in, refusal};
+use support::{App, Database, SOON, eventually, finished};
 use uuid::Uuid;
 
 // 10.1: decoding, hashing and reading `one_per` of an input at start.
 #[tokio::test]
 async fn a_panic_while_an_input_is_started_is_an_error_and_the_scheduler_keeps_working() {
     let database = Database::fresh().await;
-    let (_app, _client, listen) = with_api_at(&database).await;
-    let local = Signer::local(&format!("http://{listen}"));
-    let path = "/v1/jobs/takes_fragile/runs";
+    let rpc = local_rpc(&database).await;
 
     for stage in ["decode", "identity", "one_per"] {
-        let body = serde_json::to_vec(&json!({ "input": { "stage": stage, "account": stage } })).unwrap();
-        let answer = local.send("POST", path, &body).await;
-        let status = answer.status();
-        let text = answer.text().await.unwrap();
-        assert_eq!(status, 422, "{stage}: {text}");
-        assert!(text.contains("panicked"), "{stage}: the answer says the input's code panicked: {text}");
+        let refused = rpc.start("takes_fragile", &json!({ "stage": stage, "account": stage })).send().await;
+        let refused = refused.unwrap_err();
+        assert_eq!(refusal(&refused), (Code::BadInput, Some(ErrorCode::BadInput)), "{stage}: {refused}");
+        assert!(
+            refused.to_string().contains("panicked"),
+            "{stage}: the answer says the input's code panicked: {refused}"
+        );
     }
     let runs: i64 = sqlx::query_scalar("SELECT count(*) FROM downbeat.run").fetch_one(&database.pool).await.unwrap();
     assert_eq!(runs, 0, "no run was created for a panicking input");
 
-    let fine: StartResponse = local.post(path, &json!({ "input": { "stage": "fine", "account": "a" } })).await;
-    let done = finished(&database.pool, fine.run_id, SOON).await;
+    let fine = rpc.start("takes_fragile", &json!({ "stage": "fine", "account": "a" })).send().await.unwrap();
+    let done = finished(&database.pool, fine.run_id(), SOON).await;
     assert_eq!(done.status, "succeeded", "the scheduler still starts and runs work: {}", done.reason);
 }
 
@@ -44,15 +47,14 @@ async fn a_panic_while_an_input_is_started_is_an_error_and_the_scheduler_keeps_w
 #[tokio::test]
 async fn a_need_closure_that_panics_in_a_start_preview_counts_as_unmet() {
     let database = Database::fresh().await;
-    let (_app, _client, listen) = with_api_at(&database).await;
-    let local = Signer::local(&format!("http://{listen}"));
-    let echoed: StartResponse = local.post("/v1/jobs/echo/runs", &json!({ "input": { "text": "fine" } })).await;
-    assert_eq!(finished(&database.pool, echoed.run_id, SOON).await.status, "succeeded");
-    let path = "/v1/jobs/has_a_fragile_need/runs?preview=true";
+    let rpc = local_rpc(&database).await;
+    let echoed = rpc.start("echo", &json!({ "text": "fine" })).send().await.unwrap();
+    assert_eq!(finished(&database.pool, echoed.run_id(), SOON).await.status, "succeeded");
+    let preview = |text: &str| rpc.start("has_a_fragile_need", &json!({ "text": text })).ignore_conditions().preview();
 
-    let panicked: Preview = local.post(path, &json!({ "input": { "text": "panic" }, "ignore_conditions": true })).await;
+    let panicked: Preview = preview("panic").await.unwrap();
     assert_eq!(panicked.false_conditions, ["needs echo"], "{panicked:?}");
-    let met: Preview = local.post(path, &json!({ "input": { "text": "fine" }, "ignore_conditions": true })).await;
+    let met: Preview = preview("fine").await.unwrap();
     assert!(met.false_conditions.is_empty(), "the API still answers, and the need is met: {met:?}");
     // Only the previewed job: echo's linked children may still be running.
     let runs: i64 = sqlx::query_scalar("SELECT count(*) FROM downbeat.run WHERE job_name = 'has_a_fragile_need'")
@@ -182,25 +184,37 @@ async fn a_child_holds_no_database_connection_while_its_function_runs() {
 }
 
 // 10.1: a day rule or `.dates` rule of the product that fails is the product's failure, not the
-// request's: 500 `rule_failed`, wherever the rule is read.
+// request's: `rule_failed`, wherever the rule is read.
 #[tokio::test]
 async fn a_failing_day_rule_or_dates_rule_answers_rule_failed() {
     let database = Database::fresh().await;
-    let (_app, _client, listen) = support::with_api_in(&database, "rules").await;
-    let local = Signer::local(&format!("http://{listen}"));
-    let until = (chrono::Utc::now() + chrono::TimeDelta::days(2)).to_rfc3339();
-    let override_body = json!({ "schedules": ["day_rule_fails"], "date": "2030-01-07", "change": "off", "note": "n" });
+    let rpc = local_rpc_in(&database, "rules").await;
+    let until = chrono::Utc::now() + chrono::TimeDelta::days(2);
+    let date = chrono::NaiveDate::from_ymd_opt(2030, 1, 7).unwrap();
+    let start = |preview| Request::JobsStart {
+        name: "dated_on_a_broken_calendar".into(),
+        request: StartRequest::default(),
+        idempotency_key: None,
+        preview,
+    };
     let requests = [
-        ("POST", "/v1/jobs/dated_on_a_broken_calendar/runs", json!({})),
-        ("POST", "/v1/jobs/dated_on_a_broken_calendar/runs?preview=true", json!({})),
-        ("POST", "/v1/overrides?preview=true", override_body),
-        ("PUT", "/v1/pauses/schedule/day_rule_fails?preview=true", json!({ "note": "n", "until": until })),
+        start(false),
+        start(true),
+        Request::OverridesAdd {
+            request: OverrideRequest::new(["day_rule_fails"], date, OverrideChange::Off, "n"),
+            preview: true,
+        },
+        Request::PausesPut {
+            kind: PauseKind::Schedule,
+            name: Some("day_rule_fails".into()),
+            request: PauseRequest::new("n").until(until),
+            preview: true,
+        },
     ];
-    for (method, path, body) in requests {
-        let answer = local.send(method, path, &serde_json::to_vec(&body).unwrap()).await;
-        let status = answer.status();
-        let error: serde_json::Value = answer.json().await.unwrap();
-        assert_eq!((status.as_u16(), error["error"].as_str()), (500, Some("rule_failed")), "{method} {path}: {error}");
-        assert!(error["message"].as_str().unwrap().contains("did not load"), "{method} {path}: {error}");
+    for request in requests {
+        let method = request.method();
+        let error = rpc.client.call(request).await.unwrap_err();
+        assert_eq!(refusal(&error), (Code::Failed, Some(ErrorCode::RuleFailed)), "{method}: {error}");
+        assert!(error.to_string().contains("did not load"), "{method}: {error}");
     }
 }

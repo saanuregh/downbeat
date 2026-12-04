@@ -10,7 +10,7 @@ A few words used throughout the guide:
 - **Pipeline**: a function that names a group of jobs and says what starts each one.
 - **Definition**: the complete description of your product's jobs, built by one function.
 - **Roles**: the parts of the engine your binary can run. The *scheduler* fires schedules and
-  serves the control API. The *worker* runs jobs.
+  serves the RPC and the console. The *worker* runs jobs.
 
 ## Requirements
 
@@ -117,20 +117,13 @@ cargo run -- scheduler worker --queues default=4 --local
 - `scheduler worker` runs both roles. In production you usually run them as separate processes.
 - `--queues default=4` gives the worker four slots on the `default` queue. A *slot* runs one
   run at a time, each function run in a new child process.
-- `--local` serves the control API on `127.0.0.1:7400` and trusts a development key. Use it only
-  to try things out.
+- `--local` serves the RPC and the console on this machine only, trusts a development key and
+  skips sign-in. Use it only to try things out.
 - On start, each role creates or migrates the `downbeat` schema. To do that as a separate deploy
   step instead, see [migrations](05-running.md#migrations).
 
-To see the runs, start the console in local mode next to it. Download the `downbeat-console`
-binary from the repository's releases, or build it from a checkout (see
-[getting the console](06-console.md#get-it)). It needs no database of its own:
-
-```sh
-downbeat-console --local
-```
-
-Then open <http://127.0.0.1:7401>. See [the console](06-console.md).
+To see the runs, open <http://127.0.0.1:7400>: the scheduler serves the console itself. See
+[the console](06-console.md).
 
 To call one job's function in the foreground, with no supervisor, history or limits:
 
@@ -142,5 +135,5 @@ cargo run -- run-once nightly_report --date 2026-11-19
 
 - [Jobs](02-jobs.md): everything about writing a job.
 - [Pipelines](03-pipelines.md): links between jobs, and conditions.
-- The [market example](../../examples/market/src/lib.rs) is a complete small product (its
-  [`main.rs`](../../examples/market/src/main.rs) is the three-line entry point).
+- The [market example](../../crates/downbeat/examples/market/main.rs) is a complete small product;
+  its `main` is the three-line entry point at the end of the file.

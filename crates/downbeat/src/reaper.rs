@@ -6,8 +6,8 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::rpc::types::{CallEnded, FailedBecause, RunStatus};
 use chrono::{DateTime, Utc};
-use downbeat_api::types::{CallEnded, FailedBecause, RunStatus};
 use sqlx::{Acquire, PgConnection, PgPool};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;

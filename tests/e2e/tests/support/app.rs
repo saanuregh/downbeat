@@ -1,5 +1,5 @@
 //! The test product running as real processes: the roles a test asks for, with or without the
-//! control API, and the test app run to its end.
+//! RPC, and the test app run to its end.
 
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
@@ -130,17 +130,10 @@ pub fn running(pid: u32) -> bool {
         .is_ok_and(|stat| stat.rsplit_once(')').is_some_and(|(_, rest)| !rest.trim_start().starts_with('Z')))
 }
 
-/// The test product with the control API on a free local port, and a client for it.
-pub async fn with_api(database: &Database) -> (App, downbeat_client::Client) {
-    let (app, client, _) = with_api_at(database).await;
-    (app, client)
-}
-
-/// The test product with the control API trusting the callers in this TOML (its `audience` is
-/// `test`). Returns the app and the API's base URL.
+/// The test product as scheduler and worker, with the RPC trusting the callers in this TOML.
+/// Returns the app and the RPC's base URL.
 pub async fn with_callers(database: &Database, callers: &str) -> (App, String) {
-    let port = free_port();
-    let listen = format!("127.0.0.1:{port}");
+    let listen = format!("127.0.0.1:{}", free_port());
     let file = std::env::temp_dir().join(format!("callers-{}.toml", Uuid::new_v4()));
     std::fs::write(&file, callers).unwrap();
     let path = file.display().to_string();
@@ -150,67 +143,8 @@ pub async fn with_callers(database: &Database, callers: &str) -> (App, String) {
         "test",
     );
     let base = format!("http://{listen}");
-    let deadline = tokio::time::Instant::now() + SOON;
-    while reqwest::get(format!("{base}/healthz")).await.is_err() {
-        assert!(tokio::time::Instant::now() < deadline, "the API did not come up");
-        tokio::time::sleep(Duration::from_millis(200)).await;
-    }
+    super::wait_until_up(&base).await;
     (app, base)
-}
-
-/// The same, with the API's address.
-pub async fn with_api_at(database: &Database) -> (App, downbeat_client::Client, String) {
-    with_api_in(database, "test").await
-}
-
-/// The test product with the control API, in this environment (`schedules` turns on the
-/// every-second schedule).
-pub async fn with_api_in(database: &Database, environment: &str) -> (App, downbeat_client::Client, String) {
-    let port = free_port();
-    let listen = format!("127.0.0.1:{port}");
-    let app = App::with(
-        database,
-        &["scheduler", "worker", "--queues", "default=2", "--local", "--listen", &listen],
-        environment,
-    );
-    let deadline = tokio::time::Instant::now() + SOON;
-    loop {
-        match downbeat_client::Client::builder(&format!("http://{listen}")).local().connect().await {
-            Ok(client) => return (app, client, listen),
-            Err(error) => {
-                assert!(tokio::time::Instant::now() < deadline, "the API did not come up: {error}");
-                tokio::time::sleep(Duration::from_millis(200)).await;
-            }
-        }
-    }
-}
-
-/// The test product as a scheduler with the `--local` API and no worker, so runs stay queued.
-pub async fn without_worker(database: &Database) -> (App, downbeat_client::Client) {
-    let (app, client, _) = without_worker_in(database, "test", &[]).await;
-    (app, client)
-}
-
-/// The same, in this environment and with extra environment variables for the test product, with
-/// the API's base URL.
-pub async fn without_worker_in(
-    database: &Database,
-    environment: &str,
-    env: &[(&str, &str)],
-) -> (App, downbeat_client::Client, String) {
-    let listen = format!("127.0.0.1:{}", free_port());
-    let base = format!("http://{listen}");
-    let app = App::with_env(database, &["scheduler", "--local", "--listen", &listen], environment, env);
-    let deadline = tokio::time::Instant::now() + SOON;
-    loop {
-        match downbeat_client::Client::builder(&base).local().connect().await {
-            Ok(client) => return (app, client, base),
-            Err(error) => {
-                assert!(tokio::time::Instant::now() < deadline, "the API did not come up: {error}");
-                tokio::time::sleep(Duration::from_millis(200)).await;
-            }
-        }
-    }
 }
 
 /// Runs the test app with these arguments in the `test` environment, to its end: whether it

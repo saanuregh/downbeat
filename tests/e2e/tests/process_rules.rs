@@ -8,11 +8,13 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use downbeat::InAppClient;
-use downbeat_client::types::{Preview, StartResponse};
+use downbeat::rpc::types::{Done, ErrorCode, MarkSucceededRequest, Preview};
+use downbeat::rpc::{Code, Request};
 use downbeat_e2e::process_jobs::*;
 use downbeat_e2e::{Number, Text, child_pid, definition};
 use serde_json::json;
-use support::{App, Database, SOON, Signer, eventually, finished, running, with_api_at};
+use support::rpc::{local_rpc, refusal};
+use support::{App, Database, SOON, eventually, finished, running};
 
 /// Kills the processes it holds when dropped, so a failing test leaves none running.
 struct Reaper(Vec<u32>);
@@ -88,13 +90,12 @@ async fn an_output_check_that_hangs_fails_the_run_at_its_timeout() {
 #[tokio::test]
 async fn a_condition_that_panics_in_a_start_preview_counts_as_false() {
     let database = Database::fresh().await;
-    let (_app, _client, listen) = with_api_at(&database).await;
-    let local = Signer::local(&format!("http://{listen}"));
-    let path = "/v1/jobs/panics_when_tested/runs?preview=true";
+    let rpc = local_rpc(&database).await;
+    let preview = |text: &str| rpc.start("panics_when_tested", &json!({ "text": text })).ignore_conditions().preview();
 
-    let panicked: Preview = local.post(path, &json!({ "input": { "text": "panic" }, "ignore_conditions": true })).await;
+    let panicked: Preview = preview("panic").await.unwrap();
     assert_eq!(panicked.false_conditions, ["only if 'calm'"], "{panicked:?}");
-    let calm: Preview = local.post(path, &json!({ "input": { "text": "fine" }, "ignore_conditions": true })).await;
+    let calm: Preview = preview("fine").await.unwrap();
     assert!(calm.false_conditions.is_empty(), "the API still answers after the panic: {calm:?}");
     let runs: i64 = sqlx::query_scalar("SELECT count(*) FROM downbeat.run").fetch_one(&database.pool).await.unwrap();
     assert_eq!(runs, 0, "a preview creates nothing");
@@ -103,30 +104,28 @@ async fn a_condition_that_panics_in_a_start_preview_counts_as_false() {
 #[tokio::test]
 async fn an_output_that_panics_when_marked_as_succeeded_is_refused_cleanly() {
     let database = Database::fresh().await;
-    let (_app, _client, listen) = with_api_at(&database).await;
-    let local = Signer::local(&format!("http://{listen}"));
+    let rpc = local_rpc(&database).await;
 
-    let failed: StartResponse =
-        local.post("/v1/jobs/touchy_output/runs", &json!({ "input": { "text": "fail" } })).await;
-    assert_eq!(finished(&database.pool, failed.run_id, SOON).await.status, "failed");
-    let path = format!("/v1/runs/{}/mark-succeeded", failed.run_id);
+    let failed = rpc.start("touchy_output", &json!({ "text": "fail" })).send().await.unwrap().run_id();
+    assert_eq!(finished(&database.pool, failed, SOON).await.status, "failed");
+    let mark = |text: &str| Request::RunsMarkSucceeded {
+        id: failed,
+        request: MarkSucceededRequest::new("by hand").output(json!({ "text": text })),
+        preview: false,
+    };
 
-    let body = serde_json::to_vec(&json!({ "output": { "text": "panic" }, "note": "by hand" })).unwrap();
-    let refused = local.send("POST", &path, &body).await;
-    let status = refused.status();
-    let text = refused.text().await.unwrap();
-    assert_eq!(status, 422, "{text}");
-    assert!(text.contains("panicked"), "the refusal says the decoding panicked: {text}");
+    let refused = rpc.client.call(mark("panic")).await.unwrap_err();
+    assert_eq!(refusal(&refused), (Code::BadInput, Some(ErrorCode::BadInput)), "{refused}");
+    assert!(refused.to_string().contains("panicked"), "the refusal says the decoding panicked: {refused}");
     let still: String = sqlx::query_scalar("SELECT status FROM downbeat.run_history WHERE run_id = $1")
-        .bind(failed.run_id)
+        .bind(failed)
         .fetch_one(&database.pool)
         .await
         .unwrap();
     assert_eq!(still, "failed");
 
-    let body = serde_json::to_vec(&json!({ "output": { "text": "fine" }, "note": "by hand" })).unwrap();
-    let marked = local.send("POST", &path, &body).await;
-    assert!(marked.status().is_success(), "the API still works after the panic: {}", marked.status());
+    let marked = rpc.client.call_as::<Done>(mark("fine")).await;
+    assert!(marked.is_ok(), "the RPC still works after the panic: {marked:?}");
 }
 
 /// For each thread of `pid`, the processes it started that are still running.

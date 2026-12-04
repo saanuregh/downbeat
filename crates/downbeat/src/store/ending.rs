@@ -1,8 +1,8 @@
 //! Ending a run: the one routine every ending goes through. In one transaction it moves the run to
 //! the history and creates the children that its ending starts.
 
+use crate::rpc::types::{FailedBecause, RunStatus, SkippedBecause, StartedBy};
 use chrono::{DateTime, NaiveDate, Utc};
-use downbeat_api::types::{FailedBecause, RunStatus, SkippedBecause, StartedBy};
 use serde_json::Value;
 use sqlx::{FromRow, PgConnection, PgPool};
 use uuid::Uuid;

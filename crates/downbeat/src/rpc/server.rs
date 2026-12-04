@@ -1,0 +1,328 @@
+//! `POST /rpc`: checks the caller's key, reads one JSON-RPC 2.0 request, runs its operation and
+//! answers its result or error. Every JSON-RPC answer is HTTP 200, except a missing or unknown key,
+//! which is 401 with a JSON-RPC error.
+
+use crate::rpc::types::ErrorCode;
+use axum::Json;
+use axum::extract::{Request as HttpRequest, State as Extract};
+use axum::http::{StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use serde::Serialize;
+use serde_json::{Map, Value, json};
+use sqlx::postgres::{PgDatabaseError, PgSeverity};
+
+use super::{Code, Request};
+use crate::operations::start::Idempotency;
+use crate::operations::{self, Acted, Actor, Mode, Operations};
+use crate::server::State;
+
+/// The largest request body the RPC reads.
+const MAX_BODY: usize = 256 * 1024;
+
+/// A JSON-RPC error: its code, its sentence and, for an application error, the API's error word.
+#[derive(Debug)]
+struct Failure {
+    code: Code,
+    message: String,
+    word: Option<ErrorCode>,
+}
+
+impl Failure {
+    fn new(code: Code, message: impl Into<String>) -> Failure {
+        Failure { code, message: message.into(), word: None }
+    }
+
+    fn with_word(code: Code, word: ErrorCode, message: impl Into<String>) -> Failure {
+        Failure { code, message: message.into(), word: Some(word) }
+    }
+
+    fn into_answer(self, id: &Value) -> Value {
+        let mut error = json!({ "code": self.code.number(), "message": self.message });
+        if let Some(word) = self.word {
+            error["data"] = json!({ "code": word });
+        }
+        json!({ "jsonrpc": "2.0", "id": id, "error": error })
+    }
+}
+
+pub(crate) async fn handle(Extract(state): Extract<State>, request: HttpRequest) -> Response {
+    let (parts, body) = request.into_parts();
+    let key = parts
+        .headers
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "));
+    let caller = match key {
+        None => Err("every call needs `Authorization: Bearer <key>`, with a key the callers file lists"),
+        Some(key) => state.callers.named_by_key(key).ok_or("the key is not one the callers file lists"),
+    };
+    let caller = match caller {
+        Ok(caller) => caller.to_owned(),
+        Err(message) => {
+            tracing::warn!(reason = message, "an RPC call was refused");
+            let failure = Failure::with_word(Code::Unauthenticated, ErrorCode::Unauthorized, message);
+            return (StatusCode::UNAUTHORIZED, Json(failure.into_answer(&Value::Null))).into_response();
+        }
+    };
+    let declared_too_large = parts
+        .headers
+        .get(header::CONTENT_LENGTH)
+        .and_then(|value| value.to_str().ok()?.parse::<usize>().ok())
+        .is_some_and(|length| length > MAX_BODY);
+    if declared_too_large {
+        return Json(too_large()).into_response();
+    }
+    let answer = match axum::body::to_bytes(body, MAX_BODY).await {
+        Ok(body) => answer(&state.operations, caller, &body).await,
+        Err(error) => {
+            tracing::warn!(%error, "an RPC call's body could not be read");
+            // A body sent without its length reaches the limit only while it is read.
+            Failure::new(Code::InvalidRequest, "the request body could not be read whole; it may be over 256 KiB")
+                .into_answer(&Value::Null)
+        }
+    };
+    Json(answer).into_response()
+}
+
+fn too_large() -> Value {
+    Failure::with_word(Code::InvalidRequest, ErrorCode::TooLarge, "the request body is over 256 KiB")
+        .into_answer(&Value::Null)
+}
+
+/// The JSON-RPC answer to `body`, called by the caller named `caller`.
+async fn answer(ops: &Operations, caller: String, body: &[u8]) -> Value {
+    let Ok(body) = serde_json::from_slice::<Value>(body) else {
+        return Failure::new(Code::ParseError, "the body is not JSON").into_answer(&Value::Null);
+    };
+    let (id, call) = match envelope(body) {
+        Ok(read) => read,
+        Err((id, failure)) => return failure.into_answer(&id),
+    };
+    match run(ops, Actor::Caller { name: caller }, call).await {
+        Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
+        Err(failure) => failure.into_answer(&id),
+    }
+}
+
+/// Reads the envelope of one call: its `id`, and its method and params as a [`Request`]. A failure
+/// carries the `id` when the request had a valid one.
+fn envelope(body: Value) -> Result<(Value, Request), (Value, Failure)> {
+    let invalid = |message: &str| (Value::Null, Failure::new(Code::InvalidRequest, message));
+    let mut fields = match body {
+        Value::Object(fields) => fields,
+        Value::Array(_) => return Err(invalid("batches are not supported; send one request per call")),
+        _ => return Err(invalid("the body is not a JSON-RPC request object")),
+    };
+    let id = match fields.remove("id") {
+        Some(id @ (Value::String(_) | Value::Number(_) | Value::Null)) => id,
+        Some(_) => return Err(invalid("`id` must be a string, a number or null")),
+        None => return Err(invalid("every call needs an `id`; notifications are not supported")),
+    };
+    let invalid = |message: String| (id.clone(), Failure::new(Code::InvalidRequest, message));
+    if fields.remove("jsonrpc") != Some(Value::String("2.0".to_owned())) {
+        return Err(invalid("`jsonrpc` must be \"2.0\"".to_owned()));
+    }
+    let Some(Value::String(method)) = fields.remove("method") else {
+        return Err(invalid("`method` must be a string".to_owned()));
+    };
+    let params = fields.remove("params").unwrap_or_else(|| Value::Object(Map::new()));
+    if let Some(unknown) = fields.keys().next() {
+        return Err(invalid(format!("a JSON-RPC request has no member `{unknown}`")));
+    }
+    if !Request::METHODS.contains(&method.as_str()) {
+        return Err((id, Failure::new(Code::MethodNotFound, format!("there is no method {method}"))));
+    }
+    if !params.is_object() {
+        return Err((id, Failure::with_word(Code::InvalidParams, ErrorCode::BadRequest, "`params` must be an object")));
+    }
+    match serde_json::from_value(json!({ "method": method, "params": params })) {
+        Ok(call) => Ok((id, call)),
+        Err(error) => Err((
+            id,
+            Failure::with_word(Code::InvalidParams, ErrorCode::BadRequest, format!("the params of {method}: {error}")),
+        )),
+    }
+}
+
+/// Runs the operation a call names, and its answer as JSON.
+async fn run(ops: &Operations, actor: Actor, call: Request) -> Result<Value, Failure> {
+    use crate::operations::{
+        audit, backfills, calendar, chains, jobs, overrides, pauses, pipelines, queues, report, runs, schedules, start,
+    };
+    let actor = &actor;
+    match call {
+        Request::JobsList {} => value(jobs::jobs(ops).await),
+        Request::JobsGet { name } => value(jobs::job(ops, &name).await),
+        Request::JobsStart { name, request, idempotency_key, preview } => {
+            let idempotency = idempotency(actor, idempotency_key);
+            acted(start::start(ops, actor, mode(preview), &name, &request, idempotency).await)
+        }
+        Request::PipelinesList {} => value(pipelines::pipelines(ops).await),
+        Request::PipelinesGet { name } => value(pipelines::pipeline(ops, &name).await),
+        Request::ChainsGet { id } => value(chains::chain(ops, id).await),
+        Request::ChainsCancel { id, preview } => acted(chains::cancel_chain(ops, actor, mode(preview), id).await),
+        Request::RunsList(query) => value(runs::runs(ops, &query).await),
+        Request::RunsGet { id } => value(runs::run(ops, id).await),
+        Request::RunsCancel { id, preview } => acted(runs::cancel_run(ops, actor, mode(preview), id).await),
+        Request::RunsRetry { id, preview } => acted(runs::retry(ops, actor, mode(preview), id).await),
+        Request::RunsMarkSucceeded { id, request, preview } => {
+            acted(runs::mark_succeeded(ops, actor, mode(preview), id, request).await)
+        }
+        Request::RunsCheckNow { id, preview } => acted(runs::check_now(ops, actor, mode(preview), id).await),
+        Request::CalendarGet { date } => value(calendar::calendar(ops, date).await),
+        Request::SchedulesList { job } => value(schedules::schedules(ops, job.as_deref()).await),
+        Request::SchedulesRunNow { name, request, idempotency_key, preview } => {
+            let idempotency = idempotency(actor, idempotency_key);
+            acted(start::start_schedule(ops, actor, mode(preview), &name, &request, idempotency).await)
+        }
+        Request::QueuesList {} => value(queues::queues(ops).await),
+        Request::PausesList { limit, cursor } => {
+            let query = pauses::PausesQuery { limit, cursor };
+            value(pauses::pauses(ops, &query).await)
+        }
+        Request::PausesPut { kind, name, request, preview } => {
+            let name = pause_name(kind, name)?;
+            acted(pauses::pause(ops, actor, mode(preview), kind, &name, request).await)
+        }
+        Request::PausesDelete { kind, name, preview } => {
+            let name = pause_name(kind, name)?;
+            acted(pauses::resume(ops, actor, mode(preview), kind, &name).await)
+        }
+        Request::OverridesList { date, limit, cursor } => {
+            let query = overrides::OverridesQuery { date, limit, cursor };
+            value(overrides::overrides(ops, &query).await)
+        }
+        Request::OverridesAdd { request, preview } => {
+            acted(overrides::add_override(ops, actor, mode(preview), request).await)
+        }
+        Request::OverridesRemove { id, preview } => {
+            acted(overrides::remove_override(ops, actor, mode(preview), id).await)
+        }
+        Request::BackfillsList { job, limit, cursor } => {
+            let query = backfills::BackfillsQuery { job, limit, cursor };
+            value(backfills::backfills(ops, &query).await)
+        }
+        Request::BackfillsStart { request, preview } => {
+            acted(backfills::start_backfill(ops, actor, mode(preview), request).await)
+        }
+        Request::BackfillsCancel { id, preview } => {
+            acted(backfills::cancel_backfill(ops, actor, mode(preview), id).await)
+        }
+        Request::AuditList { limit, cursor } => value(audit::audit(ops, limit, cursor.as_deref()).await),
+        Request::ReportGet { days } => value(report::report(ops, days).await),
+    }
+}
+
+fn mode(preview: bool) -> Mode {
+    if preview { Mode::Preview } else { Mode::Apply }
+}
+
+fn idempotency(actor: &Actor, key: Option<String>) -> Option<Idempotency> {
+    key.map(|key| Idempotency::of(actor, key))
+}
+
+/// The name a pause is stored under: the one given, or `all` for the pause of everything.
+fn pause_name(kind: crate::rpc::types::PauseKind, name: Option<String>) -> Result<String, Failure> {
+    use crate::rpc::types::PauseKind;
+    match (kind, name) {
+        (PauseKind::All, None) => Ok("all".to_owned()),
+        (PauseKind::All, Some(_)) => Err(Failure::with_word(
+            Code::InvalidParams,
+            ErrorCode::BadRequest,
+            "the pause of everything takes no `name`; leave it out",
+        )),
+        (_, Some(name)) => Ok(name),
+        (kind, None) => Err(Failure::with_word(
+            Code::InvalidParams,
+            ErrorCode::BadRequest,
+            format!("name the {} to pause in `name`", kind.as_str()),
+        )),
+    }
+}
+
+fn value<T: Serialize>(answer: Result<T, operations::Error>) -> Result<Value, Failure> {
+    let answer = answer.map_err(failure)?;
+    serde_json::to_value(answer).map_err(|error| {
+        tracing::error!(%error, "an RPC result could not be written as JSON");
+        Failure::with_word(Code::Failed, ErrorCode::Internal, "the scheduler failed to answer this call")
+    })
+}
+
+fn acted<T: Serialize>(answer: Result<Acted<T>, operations::Error>) -> Result<Value, Failure> {
+    match answer {
+        Ok(Acted::Previewed(preview)) => value(Ok(preview)),
+        Ok(Acted::Done(done)) => value(Ok(done)),
+        Err(error) => Err(failure(error)),
+    }
+}
+
+/// The JSON-RPC error for an operation's error: its code, its error word and its sentence.
+fn failure(error: operations::Error) -> Failure {
+    match error {
+        operations::Error::NotFound(message) => Failure::with_word(Code::NotFound, ErrorCode::NotFound, message),
+        operations::Error::BadRequest(message) => {
+            Failure::with_word(Code::InvalidParams, ErrorCode::BadRequest, message)
+        }
+        operations::Error::Conflict(message) => Failure::with_word(Code::Conflict, ErrorCode::Conflict, message),
+        operations::Error::BadInput(message) => Failure::with_word(Code::BadInput, ErrorCode::BadInput, message),
+        operations::Error::RuleFailed(_) => {
+            tracing::error!(%error, "a rule of the product failed in an RPC call");
+            Failure::with_word(Code::Failed, ErrorCode::RuleFailed, error.to_string())
+        }
+        operations::Error::Database(error) => {
+            tracing::error!(%error, "a database error in an RPC call");
+            if is_passing(&error) {
+                let message = "the scheduler's database could not answer just now; try again";
+                Failure::with_word(Code::Failed, ErrorCode::Database, message)
+            } else {
+                Failure::with_word(Code::Failed, ErrorCode::Internal, "the scheduler failed to answer this call")
+            }
+        }
+    }
+}
+
+/// Whether the same request could succeed later: the database could not be reached, or refused
+/// this statement for a passing reason, as opposed to failing it for good.
+pub(crate) fn is_passing(error: &sqlx::Error) -> bool {
+    match error {
+        sqlx::Error::PoolTimedOut
+        | sqlx::Error::PoolClosed
+        | sqlx::Error::Io(_)
+        | sqlx::Error::Tls(_)
+        | sqlx::Error::Protocol(_)
+        | sqlx::Error::WorkerCrashed => true,
+        // FATAL or PANIC: Postgres refused or dropped the connection (not accepting connections, a
+        // shutdown, too many clients). Class 08: connection exceptions; class 40: deadlock and
+        // serialisation failures; 57014: the statement timeout; 55P03: a lock not available;
+        // 25006: a read-only server, as after a failover.
+        sqlx::Error::Database(error) => error.try_downcast_ref::<PgDatabaseError>().is_some_and(|error| {
+            let code = error.code();
+            matches!(error.severity(), PgSeverity::Fatal | PgSeverity::Panic)
+                || code.starts_with("08")
+                || code.starts_with("40")
+                || matches!(code, "57014" | "55P03" | "25006")
+        }),
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_database_failure_that_may_pass_is_passing() {
+        let io = std::io::Error::from(std::io::ErrorKind::ConnectionReset);
+        for error in [
+            sqlx::Error::PoolTimedOut,
+            sqlx::Error::PoolClosed,
+            sqlx::Error::Io(io),
+            sqlx::Error::Protocol("cut".into()),
+        ] {
+            assert!(is_passing(&error), "{error}");
+        }
+        for error in [sqlx::Error::RowNotFound, sqlx::Error::ColumnNotFound("missing".into())] {
+            assert!(!is_passing(&error), "{error}");
+        }
+    }
+}

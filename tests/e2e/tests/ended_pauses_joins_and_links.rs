@@ -4,38 +4,24 @@
 
 use crate::support;
 
-use downbeat_client::types::QueuedBecause;
+use downbeat::rpc::types::{Done, QueuedBecause};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use downbeat::rpc::Request;
 use downbeat::{InAppClient, Started};
 use downbeat_e2e::*;
 use sqlx::PgPool;
-use support::{App, Database, SOON, eventually, finished, free_port, with_api};
+use support::rpc::{local_rpc, local_rpc_without_worker};
+use support::{App, Database, SOON, eventually, finished};
 use uuid::Uuid;
-
-/// The test product as a scheduler with the `--local` API and no worker, so runs stay queued.
-async fn without_worker(database: &Database) -> (App, downbeat_client::Client) {
-    let listen = format!("127.0.0.1:{}", free_port());
-    let app = App::with(database, &["scheduler", "--local", "--listen", &listen], "test");
-    let deadline = tokio::time::Instant::now() + SOON;
-    loop {
-        match downbeat_client::Client::builder(&format!("http://{listen}")).local().connect().await {
-            Ok(client) => return (app, client),
-            Err(error) => {
-                assert!(tokio::time::Instant::now() < deadline, "the API did not come up: {error}");
-                tokio::time::sleep(Duration::from_millis(200)).await;
-            }
-        }
-    }
-}
 
 // Rules 2.5 and 3.1: a pause whose `until` has passed is no longer active.
 #[tokio::test]
 async fn a_pause_whose_until_has_passed_neither_holds_a_queued_run_nor_stops_a_claim() {
     let database = Database::fresh().await;
-    let (_app, client) = without_worker(&database).await;
-    let run = client.start("echo", &Text { text: "after the pause".into() }).send().await.unwrap().run_id();
+    let rpc = local_rpc_without_worker(&database).await;
+    let run = rpc.start("echo", &Text { text: "after the pause".into() }).send().await.unwrap().run_id();
     for (kind, name) in [("job", "echo"), ("queue", "default"), ("all", "all")] {
         sqlx::query(
             "INSERT INTO downbeat.pause (kind, name, until, paused_by, note)
@@ -48,7 +34,7 @@ async fn a_pause_whose_until_has_passed_neither_holds_a_queued_run_nor_stops_a_c
         .unwrap();
     }
 
-    let because = client.run(run).await.unwrap().queued_because;
+    let because = rpc.run(run).await.queued_because;
     assert_eq!(because, Some(QueuedBecause::NoFreeWorker), "an ended pause is not reported");
     let jobs = vec!["echo".to_owned()];
     let claimed = downbeat::measure::claim(&database.pool, "default", &jobs).await.unwrap();
@@ -179,31 +165,31 @@ async fn runs_in_chain(pool: &PgPool, job: &str, chain: Uuid) -> i64 {
 #[tokio::test]
 async fn only_the_link_that_fits_the_parents_ending_creates_a_child() {
     let database = Database::fresh().await;
-    let (_app, client) = with_api(&database).await;
+    let rpc = local_rpc(&database).await;
     let pool = &database.pool;
     let children = |chain: Uuid| async move {
         (runs_in_chain(pool, "follows_success", chain).await, runs_in_chain(pool, "follows_failure", chain).await)
     };
 
-    let failed = client.start("ends_as_told", &Text { text: "fail".into() }).send().await.unwrap().run_id();
+    let failed = rpc.start("ends_as_told", &Text { text: "fail".into() }).send().await.unwrap().run_id();
     let failed = finished(pool, failed, SOON).await;
     assert_eq!(failed.status, "failed", "{}", failed.reason);
     assert_eq!(children(failed.chain_id).await, (0, 1), "a failed parent: no `.after` child, one `.after_any`");
 
-    let skipped = client.start("ends_as_told", &Text { text: "skip".into() }).send().await.unwrap().run_id();
+    let skipped = rpc.start("ends_as_told", &Text { text: "skip".into() }).send().await.unwrap().run_id();
     let skipped = finished(pool, skipped, SOON).await;
     assert_eq!(skipped.status, "skipped", "{}", skipped.reason);
     assert_eq!(children(skipped.chain_id).await, (0, 1), "a skipped parent: only the `.after_any` child");
 
     database.hold("ends_as_told").await;
-    let cancelled = client.start("ends_as_told", &Text { text: "cancel".into() }).send().await.unwrap().run_id();
-    client.cancel_run(cancelled).send().await.unwrap();
+    let cancelled = rpc.start("ends_as_told", &Text { text: "cancel".into() }).send().await.unwrap().run_id();
+    rpc.client.call_as::<Done>(Request::RunsCancel { id: cancelled, preview: false }).await.unwrap();
     let cancelled = finished(pool, cancelled, SOON).await;
     assert_eq!(cancelled.status, "cancelled", "{}", cancelled.reason);
     assert_eq!(children(cancelled.chain_id).await, (0, 1), "a cancelled parent: only the `.after_any` child");
     database.release().await;
 
-    let succeeded = client.start("ends_as_told", &Text { text: "fine".into() }).send().await.unwrap().run_id();
+    let succeeded = rpc.start("ends_as_told", &Text { text: "fine".into() }).send().await.unwrap().run_id();
     let succeeded = finished(pool, succeeded, SOON).await;
     assert_eq!(children(succeeded.chain_id).await, (1, 1), "a succeeded parent: both children");
 }

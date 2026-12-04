@@ -8,11 +8,13 @@ use std::time::Duration;
 
 use chrono::{DateTime, NaiveDate, Utc};
 use downbeat::measure;
-use downbeat_client::types::BackfillRequest;
+use downbeat::rpc::Request;
+use downbeat::rpc::types::{BackfillRequest, Done};
 use downbeat_e2e::definition;
 use serde_json::Value;
 use sqlx::PgPool;
-use support::{App, Database, eventually, with_api_in};
+use support::rpc::{Rpc, local_rpc_in};
+use support::{App, Database, eventually};
 
 fn date(text: &str) -> NaiveDate {
     NaiveDate::parse_from_str(text, "%Y-%m-%d").unwrap()
@@ -66,9 +68,10 @@ async fn missed_occurrences_under_ten_seconds_old_are_not_reported_dropped() {
     assert_eq!(events[0]["count"], (last - first).num_seconds() + 1, "{}", events[0]);
 }
 
-async fn start_backfill(client: &downbeat_client::Client, job: &str, from: &str, to: &str) -> i64 {
+async fn start_backfill(rpc: &Rpc, job: &str, from: &str, to: &str) -> i64 {
     let request = BackfillRequest::new(job, date(from), date(to));
-    client.start_backfill(&request).send().await.unwrap()
+    let started: Done = rpc.call(Request::BackfillsStart { request, preview: false }).await;
+    started.id.expect("a backfill's id")
 }
 
 async fn backfilled_dates(pool: &PgPool, job: &str) -> Vec<NaiveDate> {
@@ -91,14 +94,14 @@ async fn wait_done(pool: &PgPool, id: i64) {
 async fn two_schedulers_driving_one_backfill_start_each_date_once() {
     let database = Database::fresh().await;
     let pool = &database.pool;
-    let (_first, client, _) = with_api_in(&database, "rules").await;
+    let first = local_rpc_in(&database, "rules").await;
     let second = App::logging(&database, &["scheduler", "worker", "--queues", "default=2"], "rules");
     let third = App::logging(&database, &["scheduler"], "rules");
     second.wait_until_logged("scheduler started").await;
     third.wait_until_logged("scheduler started").await;
 
     // The 31sts of 2030: seven dates.
-    let id = start_backfill(&client, "backfilled_day", "2030-01-01", "2030-12-31").await;
+    let id = start_backfill(&first, "backfilled_day", "2030-01-01", "2030-12-31").await;
     wait_done(pool, id).await;
 
     let dates = backfilled_dates(pool, "backfilled_day").await;
@@ -122,9 +125,9 @@ async fn a_backfill_ignores_overrides_and_passes_over_a_date_the_job_s_rule_turn
     .execute(pool)
     .await
     .unwrap();
-    let (_app, client, _) = with_api_in(&database, "rules").await;
+    let rpc = local_rpc_in(&database, "rules").await;
 
-    let id = start_backfill(&client, "backfilled_early_day", "2030-01-01", "2030-01-06").await;
+    let id = start_backfill(&rpc, "backfilled_early_day", "2030-01-01", "2030-01-06").await;
     wait_done(pool, id).await;
 
     let dates = backfilled_dates(pool, "backfilled_early_day").await;

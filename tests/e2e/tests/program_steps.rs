@@ -7,26 +7,29 @@ use crate::support;
 use std::time::Duration;
 
 use chrono::NaiveDate;
+use downbeat::rpc::Request;
+use downbeat::rpc::types::Done;
 use downbeat::testing::TestRun;
 use downbeat::{InAppClient, Outcome};
 use downbeat_e2e::program_steps::*;
 use downbeat_e2e::{Text, definition};
 use serde_json::json;
-use support::{App, Database, SOON, e2e_app, eventually, finished, running, with_api};
+use support::rpc::{input, local_rpc};
+use support::{App, Database, SOON, e2e_app, eventually, finished, running};
 use uuid::Uuid;
 
 #[tokio::test]
 async fn a_job_runs_a_program_step_with_a_cleared_environment_and_uses_its_output() {
     let database = Database::fresh().await;
-    let (_app, client) = with_api(&database).await;
+    let rpc = local_rpc(&database).await;
 
-    let run = client.start("runs_a_step", &Text { text: "candles".into() }).send().await.unwrap().run_id();
+    let run = rpc.start_job_with("runs_a_step", input(&Text { text: "candles".into() })).await.run_id();
     let done = finished(&database.pool, run, SOON).await;
     assert_eq!(done.status, "succeeded", "{}", done.reason);
     assert_eq!(done.output, Some(json!({ "text": format!("candles {run} 1 unset (used)") })));
 
     let day = NaiveDate::from_ymd_opt(2030, 1, 3).unwrap();
-    let dated = client.start("runs_a_dated_step", &()).for_date(day).send().await.unwrap().run_id();
+    let dated = rpc.start_job_with("runs_a_dated_step", input(()).for_date(day)).await.run_id();
     let done = finished(&database.pool, dated, SOON).await;
     assert_eq!(done.status, "succeeded", "{}", done.reason);
     assert_eq!(done.output, Some(json!({ "text": "2030-01-03" })));
@@ -92,11 +95,11 @@ async fn a_failed_step_fails_the_run_with_its_exit_code_and_redacted_stderr() {
 #[tokio::test]
 async fn a_cancel_stops_a_step_with_sigterm_and_leaves_none_of_its_group() {
     let database = Database::fresh().await;
-    let (_app, client) = with_api(&database).await;
+    let rpc = local_rpc(&database).await;
     let dir = std::env::temp_dir().join(format!("step-{}", Uuid::new_v4()));
     std::fs::create_dir_all(&dir).unwrap();
 
-    let run = client.start("step_sleeps", &Text { text: dir.display().to_string() }).send().await.unwrap().run_id();
+    let run = rpc.start_job_with("step_sleeps", input(&Text { text: dir.display().to_string() })).await.run_id();
     let pids_file = dir.join("pids");
     let deadline = tokio::time::Instant::now() + SOON;
     while !pids_file.exists() && tokio::time::Instant::now() < deadline {
@@ -105,7 +108,7 @@ async fn a_cancel_stops_a_step_with_sigterm_and_leaves_none_of_its_group() {
     // The shell sets its trap before it writes the file.
     let pids: Vec<u32> =
         std::fs::read_to_string(&pids_file).unwrap().split_whitespace().map(|pid| pid.parse().unwrap()).collect();
-    client.cancel_run(run).send().await.unwrap();
+    rpc.call::<Done>(Request::RunsCancel { id: run, preview: false }).await;
 
     let done = finished(&database.pool, run, SOON).await;
     assert_eq!(done.status, "cancelled", "{}", done.reason);
@@ -268,11 +271,11 @@ async fn two_steps_stopped_by_a_shutdown_leave_the_run_interrupted_not_failed() 
 #[tokio::test]
 async fn a_step_called_after_the_run_was_asked_to_stop_starts_nothing() {
     let database = Database::fresh().await;
-    let (_app, client) = with_api(&database).await;
+    let rpc = local_rpc(&database).await;
     let dir = std::env::temp_dir().join(format!("step-{}", Uuid::new_v4()));
     std::fs::create_dir_all(&dir).unwrap();
 
-    let run = client.start("step_after_stop", &Text { text: dir.display().to_string() }).send().await.unwrap().run_id();
+    let run = rpc.start_job_with("step_after_stop", input(&Text { text: dir.display().to_string() })).await.run_id();
     eventually(
         &database.pool,
         &format!(
@@ -281,7 +284,7 @@ async fn a_step_called_after_the_run_was_asked_to_stop_starts_nothing() {
         SOON,
     )
     .await;
-    client.cancel_run(run).send().await.unwrap();
+    rpc.call::<Done>(Request::RunsCancel { id: run, preview: false }).await;
     let done = finished(&database.pool, run, SOON).await;
     let error = std::fs::read_to_string(dir.join("error")).unwrap_or_default();
     let _ = std::fs::remove_dir_all(&dir);

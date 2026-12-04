@@ -7,11 +7,12 @@ use std::time::Duration;
 
 use chrono::{DateTime, NaiveDate, TimeDelta, Timelike, Utc};
 use downbeat::measure;
-use downbeat_client::Client;
-use downbeat_client::types::BackfillRequest;
+use downbeat::rpc::Request;
+use downbeat::rpc::types::{BackfillRequest, Done, Started};
 use downbeat_e2e::definition;
 use sqlx::PgPool;
-use support::{Database, SOON, eventually, finished, with_api_in};
+use support::rpc::{Rpc, input, local_rpc_in};
+use support::{Database, SOON, eventually, finished};
 use uuid::Uuid;
 
 fn date(text: &str) -> NaiveDate {
@@ -54,7 +55,7 @@ async fn a_shifted_day_moves_the_window_and_an_every_run_expires_after_one_inter
 
 /// A backfill of `job` that takes each date's input and expiry from `schedule`.
 async fn start_backfill(
-    client: &Client,
+    rpc: &Rpc,
     (job, schedule): (&str, &str),
     from: &str,
     to: &str,
@@ -62,7 +63,8 @@ async fn start_backfill(
 ) -> i64 {
     let request = BackfillRequest::new(job, date(from), date(to)).schedule(schedule);
     let request = if continue_on_failure { request.continue_on_failure() } else { request };
-    client.start_backfill(&request).send().await.unwrap()
+    let started: Done = rpc.call(Request::BackfillsStart { request, preview: false }).await;
+    started.id.expect("a backfill's id")
 }
 
 const BACKFILLED_DAY: (&str, &str) = ("backfilled_day", "backfilled_on_the_31st");
@@ -93,11 +95,11 @@ async fn a_backfill_run_is_due_now_never_expires_and_never_joins_queued_work() {
     let database = Database::fresh().await;
     let pool = &database.pool;
     database.hold("backfilled_day").await;
-    let (_app, client, _) = with_api_in(&database, "rules").await;
-    let queued = client.start("backfilled_day", &()).for_date(date("2030-01-31")).send().await.unwrap();
-    assert!(matches!(queued, downbeat_client::types::Started::New(_)), "{queued:?}");
+    let rpc = local_rpc_in(&database, "rules").await;
+    let queued = rpc.start_job_with("backfilled_day", input(()).for_date(date("2030-01-31"))).await;
+    assert!(matches!(queued, Started::New(_)), "{queued:?}");
 
-    let id = start_backfill(&client, BACKFILLED_DAY, "2030-01-31", "2030-03-31", false).await;
+    let id = start_backfill(&rpc, BACKFILLED_DAY, "2030-01-31", "2030-03-31", false).await;
     let run = backfill_run(pool).await;
     let (for_date, covered, due_in, expires_in, backfill_id): (Option<NaiveDate>, bool, f64, Option<f64>, Option<i64>) =
         sqlx::query_as(
@@ -121,7 +123,7 @@ async fn a_backfill_run_is_due_now_never_expires_and_never_joins_queued_work() {
         .unwrap();
     assert_eq!(queued_runs, 2, "the backfill's run did not join the same work already queued");
 
-    client.cancel_run(run).send().await.unwrap();
+    let _: Done = rpc.call(Request::RunsCancel { id: run, preview: false }).await;
     assert_eq!(finished(pool, run, SOON).await.status, "cancelled");
     wait_for_state(pool, id, "failed").await;
     let (_, reason) = backfill_state(pool, id).await;
@@ -135,8 +137,8 @@ async fn a_backfill_stops_when_a_date_s_run_expires() {
     let database = Database::fresh().await;
     let pool = &database.pool;
     database.hold("backfilled_day").await;
-    let (_app, client, _) = with_api_in(&database, "rules").await;
-    let id = start_backfill(&client, BACKFILLED_DAY, "2030-01-31", "2030-03-31", false).await;
+    let rpc = local_rpc_in(&database, "rules").await;
+    let id = start_backfill(&rpc, BACKFILLED_DAY, "2030-01-31", "2030-03-31", false).await;
     let run = backfill_run(pool).await;
     sqlx::query("UPDATE downbeat.run SET expires_at = now() - interval '1 minute' WHERE run_id = $1")
         .bind(run)
@@ -161,10 +163,9 @@ async fn a_backfill_stops_when_a_date_s_run_expires() {
 async fn an_error_starting_a_date_fails_the_backfill() {
     let database = Database::fresh().await;
     let pool = &database.pool;
-    let (_app, client, _) = with_api_in(&database, "rules").await;
-    let id =
-        start_backfill(&client, ("backfill_cannot_start", "backfill_input_panics"), "2030-01-01", "2030-12-31", true)
-            .await;
+    let rpc = local_rpc_in(&database, "rules").await;
+    let id = start_backfill(&rpc, ("backfill_cannot_start", "backfill_input_panics"), "2030-01-01", "2030-12-31", true)
+        .await;
 
     wait_for_state(pool, id, "failed").await;
     let (_, reason) = backfill_state(pool, id).await;
@@ -185,9 +186,9 @@ async fn an_error_starting_a_date_fails_the_backfill() {
 async fn a_backfill_moves_on_at_most_every_poll() {
     let database = Database::fresh().await;
     let pool = &database.pool;
-    let (_app, client, _) = with_api_in(&database, "rules").await;
+    let rpc = local_rpc_in(&database, "rules").await;
     // The 31sts of 2030: seven dates.
-    let id = start_backfill(&client, BACKFILLED_DAY, "2030-01-01", "2030-12-31", false).await;
+    let id = start_backfill(&rpc, BACKFILLED_DAY, "2030-01-01", "2030-12-31", false).await;
     eventually(
         pool,
         &format!("SELECT state = 'done' FROM downbeat.backfill WHERE backfill_id = {id}"),

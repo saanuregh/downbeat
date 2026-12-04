@@ -4,9 +4,11 @@
 use crate::support;
 
 use chrono::{DateTime, Utc};
+use downbeat::rpc::Request;
+use downbeat::rpc::types::{CalendarDay, ChainView, Done, JobView, Page, Report, RunStatus, RunView, RunsQuery};
 use downbeat::{InAppClient, Started};
-use downbeat_client::types::{RunStatus, RunsQuery};
 use downbeat_e2e::*;
+use support::rpc::{input, local_rpc, local_rpc_in};
 use support::{App, Database, SOON, finished};
 use uuid::Uuid;
 
@@ -133,7 +135,7 @@ async fn one_per_keeps_runs_for_one_value_apart_and_lets_others_run() {
 async fn a_joined_scheduled_request_shows_only_in_the_calendar_and_goes_after_two_days() {
     let database = Database::fresh().await;
     database.hold("ticker").await;
-    let (app, client, _) = support::with_api_in(&database, "schedules").await;
+    let rpc = local_rpc_in(&database, "schedules").await;
 
     // Each second the schedule asks for the same work again, and joins the one held run.
     let joined = "SELECT count(*) >= 2 FROM downbeat.joined_request WHERE schedule = 'ticker'";
@@ -159,7 +161,7 @@ async fn a_joined_scheduled_request_shows_only_in_the_calendar_and_goes_after_tw
             .await
             .unwrap();
     assert_eq!(in_history, 0, "a joined request is not a finished run, so on_event never gets it");
-    let delivered: Vec<_> = std::fs::read_dir(&app.finished_dir)
+    let delivered: Vec<_> = std::fs::read_dir(&rpc.app.finished_dir)
         .unwrap()
         .map(|entry| entry.unwrap().file_name())
         .filter(|name| !name.to_string_lossy().starts_with("event-"))
@@ -167,7 +169,7 @@ async fn a_joined_scheduled_request_shows_only_in_the_calendar_and_goes_after_tw
     assert!(delivered.is_empty(), "no finished run was delivered: {delivered:?}");
 
     let (due_at, _) = requests[0];
-    let calendar = client.calendar(due_at.date_naive()).await.unwrap();
+    let calendar = rpc.call::<CalendarDay>(Request::CalendarGet { date: Some(due_at.date_naive()) }).await;
     let entry = calendar
         .entries
         .iter()
@@ -177,14 +179,14 @@ async fn a_joined_scheduled_request_shows_only_in_the_calendar_and_goes_after_tw
     assert_eq!((run.run_id, run.status), (held, RunStatus::Skipped), "{run:?}");
     assert!(run.reason.starts_with("Joined run "), "{run:?}");
 
-    let listed = client.runs(&RunsQuery::new().job("ticker")).await.unwrap();
+    let listed = rpc.call::<Page<RunView>>(Request::RunsList(RunsQuery::new().job("ticker"))).await;
     assert!(listed.items.iter().all(|run| run.run_id == held), "the runs list shows only the held run: {listed:?}");
-    let chain = client.chain(chain).await.unwrap();
+    let chain = rpc.call::<ChainView>(Request::ChainsGet { id: chain }).await;
     let shown: Vec<Uuid> = chain.nodes.iter().flat_map(|node| node.runs.iter().map(|run| run.run_id)).collect();
     assert_eq!(shown, vec![held], "the chain shows only the held run: {chain:?}");
-    let job = client.job("ticker").await.unwrap();
+    let job = rpc.call::<JobView>(Request::JobsGet { name: "ticker".into() }).await;
     assert!(job.last_run.is_none(), "nothing of ticker has finished: {:?}", job.last_run);
-    let day_report = client.report(1).await.unwrap();
+    let day_report = rpc.call::<Report>(Request::ReportGet { days: Some(1) }).await;
     let skipped: i64 =
         day_report.jobs.iter().filter(|job| job.job == "ticker").flat_map(|job| &job.days).map(|day| day.skipped).sum();
     assert_eq!(skipped, 0, "the report counts no joined request");
@@ -269,33 +271,25 @@ async fn each_deliberate_request_creates_a_run_instead_of_joining() {
     for job in ["echo", "rehearses"] {
         database.hold(job).await;
     }
-    let (_app, _client, listen) = support::with_api_at(&database).await;
-    let local = support::Signer::local(&format!("http://{listen}"));
-    let start = |job: &'static str, extra: serde_json::Value| {
-        let local = &local;
-        async move {
-            let mut body = serde_json::json!({ "input": { "text": "same" } });
-            body.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
-            local.post::<downbeat_client::types::StartResponse>(&format!("/v1/jobs/{job}/runs"), &body).await
-        }
-    };
+    let rpc = local_rpc(&database).await;
+    let same = || input(&Text { text: "same".into() });
 
     for job in ["echo", "rehearses"] {
-        let first = start(job, serde_json::json!({})).await;
-        let again = start(job, serde_json::json!({})).await;
-        assert!(again.joined && again.run_id == first.run_id, "a plain request for {job} joins: {again:?}");
+        let first = rpc.start_job_with(job, same()).await;
+        let again = rpc.start_job_with(job, same()).await;
+        assert_eq!(again, Started::Joined(first.run_id()), "a plain request for {job} joins");
     }
-    let not_before = (chrono::Utc::now() + chrono::TimeDelta::hours(1)).to_rfc3339();
+    let not_before = chrono::Utc::now() + chrono::TimeDelta::hours(1);
     let deliberate = [
-        ("rehearses", serde_json::json!({ "dry_run": true })),
-        ("echo", serde_json::json!({ "without_children": true })),
-        ("echo", serde_json::json!({ "ignore_conditions": true })),
-        ("echo", serde_json::json!({ "not_before": not_before })),
-        ("echo", serde_json::json!({ "timeout_seconds": 30 })),
+        ("rehearses", "dry_run", same().dry_run()),
+        ("echo", "without_children", same().without_children()),
+        ("echo", "ignore_conditions", same().ignore_conditions()),
+        ("echo", "not_before", same().not_before(not_before)),
+        ("echo", "timeout_seconds", same().timeout(std::time::Duration::from_secs(30))),
     ];
-    for (job, flag) in deliberate {
-        let started = start(job, flag.clone()).await;
-        assert!(!started.joined, "{job} with {flag} joined queued work");
+    for (job, flag, request) in deliberate {
+        let started = rpc.start_job_with(job, request).await;
+        assert!(!matches!(started, Started::Joined(_)), "{job} with {flag} joined queued work: {started:?}");
     }
     let runs: i64 = sqlx::query_scalar("SELECT count(*) FROM downbeat.run WHERE job_name IN ('echo', 'rehearses')")
         .fetch_one(&database.pool)
@@ -307,22 +301,19 @@ async fn each_deliberate_request_creates_a_run_instead_of_joining() {
 #[tokio::test]
 async fn a_retry_or_an_even_if_queued_start_never_joins_queued_work() {
     let database = Database::fresh().await;
-    let (_app, _client, listen) = support::with_api_at(&database).await;
-    let local = support::Signer::local(&format!("http://{listen}"));
-    let body = serde_json::json!({ "input": { "text": "again" } });
-    let first: downbeat_client::types::StartResponse = local.post("/v1/jobs/echo/runs", &body).await;
-    finished(&database.pool, first.run_id, SOON).await;
+    let rpc = local_rpc(&database).await;
+    let again = || input(&Text { text: "again".into() });
+    let first = rpc.start_job_with("echo", again()).await.run_id();
+    finished(&database.pool, first, SOON).await;
 
     database.hold("echo").await;
-    let queued: downbeat_client::types::StartResponse = local.post("/v1/jobs/echo/runs", &body).await;
-    assert!(!queued.joined);
-    let retried: downbeat_client::types::Done =
-        local.post(&format!("/v1/runs/{}/retry", first.run_id), &serde_json::Value::Null).await;
+    let queued = rpc.start_job_with("echo", again()).await;
+    assert!(!matches!(queued, Started::Joined(_)), "{queued:?}");
+    let retried: Done = rpc.call(Request::RunsRetry { id: first, preview: false }).await;
     let retried = retried.run_id.expect("a retry names the run it created");
-    let again = serde_json::json!({ "input": { "text": "again" }, "even_if_queued": true });
-    let started: downbeat_client::types::StartResponse = local.post("/v1/jobs/echo/runs", &again).await;
-    assert!(!started.joined);
-    let created = std::collections::BTreeSet::from([queued.run_id, retried, started.run_id]);
+    let started = rpc.start_job_with("echo", again().even_if_queued()).await;
+    assert!(!matches!(started, Started::Joined(_)), "{started:?}");
+    let created = std::collections::BTreeSet::from([queued.run_id(), retried, started.run_id()]);
     assert_eq!(created.len(), 3, "{created:?}");
     let queued_runs: i64 = sqlx::query_scalar("SELECT count(*) FROM downbeat.run WHERE job_name = 'echo'")
         .fetch_one(&database.pool)

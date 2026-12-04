@@ -1,8 +1,8 @@
 //! The audit trail, and the engine's events, which are delivered from it: recording them, the
 //! audit list, and the watch's checks of a job's lapse events.
 
+use crate::rpc::types::AuditAction;
 use chrono::{DateTime, Utc};
-use downbeat_api::types::AuditAction;
 use serde_json::Value;
 use sqlx::PgConnection;
 use uuid::Uuid;

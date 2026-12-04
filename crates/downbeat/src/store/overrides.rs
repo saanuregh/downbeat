@@ -1,8 +1,8 @@
 //! Dated overrides of schedules: what firing, the calendar, the previews and the API read and
 //! write in `schedule_override`.
 
+use crate::rpc::types::OverrideChange;
 use chrono::{DateTime, NaiveDate, Utc};
-use downbeat_api::types::OverrideChange;
 use sqlx::PgConnection;
 
 /// A dated override, as stored.

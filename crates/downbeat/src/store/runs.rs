@@ -10,7 +10,7 @@ use sqlx::postgres::types::PgInterval;
 use sqlx::{FromRow, PgConnection, PgPool};
 use uuid::Uuid;
 
-use downbeat_api::types::{CallEnded, QueuedBecause, RunStatus, StartedBy};
+use crate::rpc::types::{CallEnded, QueuedBecause, RunStatus, StartedBy};
 
 use super::interval;
 use crate::job::Policy;

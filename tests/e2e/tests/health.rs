@@ -8,24 +8,18 @@ use std::time::Duration;
 
 use serde_json::Value;
 use sqlx::PgPool;
-use support::{App, Database, SOON, free_port, with_api_at};
+use support::rpc::local_rpc;
+use support::{App, Database, SOON, free_port};
 
-/// 16.6: `/healthz` and `/version` need no token.
+/// 16.6: `/healthz` needs no key.
 #[tokio::test]
-async fn health_and_version_answer_without_a_token() {
+async fn health_answers_without_a_key() {
     let database = Database::fresh().await;
-    let (_app, _client, listen) = with_api_at(&database).await;
-    let health = reqwest::get(format!("http://{listen}/healthz")).await.unwrap();
+    let rpc = local_rpc(&database).await;
+    let health = reqwest::get(format!("{}/healthz", rpc.base)).await.unwrap();
     assert_eq!(health.status(), 200);
     let health: Value = health.json().await.unwrap();
     assert_eq!(health["ok"], true);
-
-    let version = reqwest::get(format!("http://{listen}/version")).await.unwrap();
-    assert_eq!(version.status(), 200);
-    let version: Value = version.json().await.unwrap();
-    assert_eq!(version["api"], downbeat_api::API_VERSION);
-    // The e2e crate shares the workspace's version with downbeat.
-    assert_eq!(version["engine"], env!("CARGO_PKG_VERSION"));
 }
 
 /// 16.6: `/readyz` answers only while the database does.

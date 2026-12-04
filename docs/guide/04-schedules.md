@@ -180,8 +180,8 @@ schedules, because a dated job with none usually forgot its calendar.
 
 ### A dated override, at runtime
 
-For a day nobody put in the calendar, a person with the `administer` scope adds a dated override
-through the API or the console. It names one or more schedules, a local date in each schedule's
+For a day nobody put in the calendar, a person adds a dated override on the console's Calendar
+screen, or a program adds one through the RPC. It names one or more schedules, a local date in each schedule's
 zone, the change `off` and a note. That date has no occurrences of those schedules.
 
 For a given schedule and date, the first that exists wins: **a dated override, then the job's

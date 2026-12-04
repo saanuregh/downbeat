@@ -3,11 +3,13 @@
 
 use crate::support;
 
-use downbeat_client::types::MarkSucceededRequest;
+use downbeat::rpc::Request;
+use downbeat::rpc::types::{Done, MarkSucceededRequest};
 use downbeat_e2e::Text;
 use serde_json::{Value, json};
 use sqlx::PgPool;
-use support::{Database, Finished, SOON, eventually, finished, with_api};
+use support::rpc::local_rpc;
+use support::{Database, Finished, SOON, eventually, finished};
 use uuid::Uuid;
 
 /// The output of the run of `job` whose parent is `parent`, once it has succeeded.
@@ -51,8 +53,8 @@ fn failure_of(parent: &Finished) -> Value {
 #[tokio::test]
 async fn children_of_a_failed_parent_are_handed_its_failure() {
     let database = Database::fresh().await;
-    let (_app, client) = with_api(&database).await;
-    let started = client.start("may_fail", &Text { text: "fail now".into() }).send().await.unwrap();
+    let rpc = local_rpc(&database).await;
+    let started = rpc.start_job("may_fail", Text { text: "fail now".into() }).await;
     let parent = finished(&database.pool, started.run_id(), SOON).await;
     assert_eq!((parent.status.as_str(), parent.failed_because.as_deref()), ("failed", Some("error")));
 
@@ -64,9 +66,9 @@ async fn children_of_a_failed_parent_are_handed_its_failure() {
 #[tokio::test]
 async fn an_after_any_child_follows_an_expired_parent() {
     let database = Database::fresh().await;
-    let (_app, client) = with_api(&database).await;
+    let rpc = local_rpc(&database).await;
     database.hold("may_fail").await;
-    let started = client.start("may_fail", &Text { text: "too late".into() }).send().await.unwrap();
+    let started = rpc.start_job("may_fail", Text { text: "too late".into() }).await;
     sqlx::query("UPDATE downbeat.run SET expires_at = now() - interval '1 minute' WHERE run_id = $1")
         .bind(started.run_id())
         .execute(&database.pool)
@@ -83,8 +85,8 @@ async fn an_after_any_child_follows_an_expired_parent() {
 #[tokio::test]
 async fn an_after_any_child_is_created_when_its_parent_succeeds() {
     let database = Database::fresh().await;
-    let (_app, client) = with_api(&database).await;
-    let started = client.start("may_fail", &Text { text: "fine".into() }).send().await.unwrap();
+    let rpc = local_rpc(&database).await;
+    let started = rpc.start_job("may_fail", Text { text: "fine".into() }).await;
     let parent = finished(&database.pool, started.run_id(), SOON).await;
     assert_eq!(parent.status, "succeeded", "{}", parent.reason);
 
@@ -112,14 +114,14 @@ async fn acts_on_failure(pool: &PgPool, parent: Uuid) -> (String, Option<Value>,
 #[tokio::test]
 async fn an_after_any_child_matching_ended_failed_acts_only_on_failure() {
     let database = Database::fresh().await;
-    let (_app, client) = with_api(&database).await;
-    let failed = client.start("may_fail", &Text { text: "fail now".into() }).send().await.unwrap();
+    let rpc = local_rpc(&database).await;
+    let failed = rpc.start_job("may_fail", Text { text: "fail now".into() }).await;
     let failed = finished(&database.pool, failed.run_id(), SOON).await;
     assert_eq!(failed.status, "failed", "{}", failed.reason);
     let (status, output, _) = acts_on_failure(&database.pool, failed.run_id).await;
     assert_eq!((status.as_str(), output), ("succeeded", Some(failure_of(&failed))));
 
-    let fine = client.start("may_fail", &Text { text: "fine".into() }).send().await.unwrap();
+    let fine = rpc.start_job("may_fail", Text { text: "fine".into() }).await;
     let fine = finished(&database.pool, fine.run_id(), SOON).await;
     assert_eq!(fine.status, "succeeded", "{}", fine.reason);
     let (status, output, reason) = acts_on_failure(&database.pool, fine.run_id).await;
@@ -130,13 +132,13 @@ async fn an_after_any_child_matching_ended_failed_acts_only_on_failure() {
 #[tokio::test]
 async fn marking_a_failed_run_as_succeeded_clears_why_it_failed_and_keeps_the_note() {
     let database = Database::fresh().await;
-    let (_app, client) = with_api(&database).await;
-    let started = client.start("may_fail", &Text { text: "fail, then be fixed".into() }).send().await.unwrap();
+    let rpc = local_rpc(&database).await;
+    let started = rpc.start_job("may_fail", Text { text: "fail, then be fixed".into() }).await;
     let failed = finished(&database.pool, started.run_id(), SOON).await;
     assert_eq!(failed.failed_because.as_deref(), Some("error"));
 
     let mark = MarkSucceededRequest::new("repaired the rows by hand").output(json!({ "text": "fixed" }));
-    client.mark_succeeded(started.run_id(), &mark).send().await.unwrap();
+    let _: Done = rpc.call(Request::RunsMarkSucceeded { id: started.run_id(), request: mark, preview: false }).await;
 
     let marked: (String, Option<String>, Option<String>, Option<Value>) =
         sqlx::query_as("SELECT status, failed_because, note, output FROM downbeat.run_history WHERE run_id = $1")

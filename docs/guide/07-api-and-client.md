@@ -1,8 +1,8 @@
-# 7. The control API and the client
+# 7. The RPC and the client
 
-The control API is the one HTTP interface on the scheduler. Programs use it to start jobs, and
-the console uses it for everything people see and do. Every endpoint is listed in the
-[HTTP API reference](../reference/http-api.md).
+Programs control a scheduler through its RPC: JSON-RPC 2.0 on `POST /rpc`, on the scheduler's
+`--listen` address. It has one method for every operation the [console](06-console.md) offers,
+and both call the same code. Every method is listed in the [RPC reference](../reference/rpc.md).
 
 There are three ways to start a job from code:
 
@@ -10,15 +10,16 @@ There are three ways to start a job from code:
 | --- | --- | --- |
 | A job function | `run.start(job, input)` | The worker, which writes the run |
 | Other code in your product's binary | `InAppClient` | The engine's tables directly; no key needed |
-| Any other program | `downbeat-client` (Rust), or a signed HTTP request (any language) | The control API |
+| Any other program | `downbeat::rpc::Client` (Rust), or a JSON-RPC call with a bearer key (any language) | The RPC |
 
 All three check the input against the job's type before anything is stored, apply
 [the same-work rules](03-pipelines.md#the-same-work-is-done-once), and record who asked.
 
 ## Start options
 
-Every way of starting takes the same options, set with the same methods before the start is
-awaited or sent:
+Every way of starting takes the same options. In Rust they are the same methods, on `InAppClient`'s
+start, on `run.start`, on `Client::start` and on the RPC's `StartRequest`; through JSON they are the fields of
+`StartRequest`:
 
 | Method | Effect |
 | --- | --- |
@@ -28,247 +29,145 @@ awaited or sent:
 | `.without_children()` | Nothing linked starts when the run ends. |
 | `.even_if_queued()` | Create a run even when the same work is already queued. |
 | `.ignore_conditions()` | Run even when `only_if`, needs, `if_changed` or `latest_date_only` would skip it. |
-| `.for_date(date)` | For a [dated job](02-jobs.md#dated-jobs), the date the run is for, in place of the latest valid date (or, from `run.start`, the calling run's date). For an undated job the control API refuses it (400); `run.start` and `InAppClient` ignore it. |
+| `.for_date(date)` | For a [dated job](02-jobs.md#dated-jobs), the date the run is for, in place of the latest valid date (or, from `run.start`, the calling run's date). For an undated job the RPC refuses it; `run.start` and `InAppClient` ignore it. |
 | `.timeout(duration)`, `.no_timeout()` | A timeout for this run only, in whole seconds, or none. |
 
 Any of them except `.priority(n)` and `.for_date(date)` makes the request deliberate, so it never
 joins queued work. A date is part of what the same work is, so a start joins only a queued run
-for the same date.
-Through the control API, `.ignore_conditions()` and a timeout need the `administer` scope; code
-in your binary and job functions are trusted and need none. Every start answers a `Started`:
-`New(run_id)`, `Joined(run_id)` when the same work was already queued, or `Repeated(run_id)` when
-the request was made before.
+for the same date. Every start answers a `Started`: `New(run_id)`, `Joined(run_id)` when the same
+work was already queued, or `Repeated(run_id)` when the request was made before.
 
-## Serving the API
+## Serving the RPC
 
-A scheduler serves the API when started with `--listen <address>` and `--callers <file>`. The
-callers file names the scheduler's **audience** (the name tokens must be addressed to) and each
-trusted caller with its public keys and limits. See the
+A scheduler serves the RPC when started with `--listen <address>` and `--callers <file>`. The
+callers file lists each program that may call it, by name and the SHA-256 of its key, so the
+scheduler never holds a key itself. See the
 [configuration reference](../reference/configuration.md#the-callers-file).
 
 ```toml
-audience = "market-production"
-
 [[caller]]
 name = "billing-service"
-keys = ["<base64url public key>"]   # Ed25519; list several while rotating
-max_scope = "operate"
+key_sha256 = "<64 hex digits>"
 ```
 
-Keep the API on a private network and encrypt the connection, with a proxy or a load balancer
-that terminates TLS. The signed tokens answer "who is this and what may they do"; the network
-answers "who can even try".
+`<binary> keygen --name billing-service` prints a new random key and the entry that trusts it.
+Give the key to the program and keep it secret; add the entry to the callers file.
 
-## Scopes
+- **Any caller may call every method.** There are no scopes: a key is trust in that program.
+- **The audit names the caller.** What a program does is recorded under its `name`.
+- **Rotate a key by overlap.** Add a second entry with the new key, switch the program to it, then
+  remove the old entry.
+- Keep the RPC on a private network and encrypt the connection, with a proxy or a load balancer
+  that terminates TLS. The key says who is calling; the network says who can even try.
+- `--local` trusts one published development key, `downbeat::rpc::LOCAL_DEVELOPMENT_KEY`, and
+  listens on this machine only.
 
-| Scope | Covers |
-| --- | --- |
-| `read` | Every GET |
-| `operate` | Start, cancel, retry, check now, cancel a chain |
-| `administer` | Pauses, dated overrides, backfills, mark as succeeded, and a start with `ignore_conditions` or `timeout_seconds` |
+A callers file in the format of earlier versions, whose callers signed tokens, is refused, with a
+message that names the new format.
 
-Each scope includes the ones before it. A token can ask for no more than its caller's
-`max_scope`. Scope is the only check: one team runs a scheduler, so every token covers every job.
-Any token with `read` sees everything, and an action needs only its scope, also when it reaches
-several jobs, such as pausing a queue or cancelling a chain.
+## Calls from any language
 
-## Signed requests from any language
-
-Every request to `/v1/…` carries `Authorization: Bearer <token>`. The token is a compact JWS
-(RFC 7515) holding a JWT (RFC 7519), signed with Ed25519, and good for one request only.
-
-**Header** (base64url without padding):
-
-```json
-{ "alg": "Ed25519", "typ": "downbeat-request+jwt", "kid": "Q2hhbmdlTWVQ" }
-```
-
-- `alg` is `Ed25519` (RFC 9864). `EdDSA` is accepted too.
-- `typ` must be exactly `downbeat-request+jwt`.
-- `kid` is the first 12 characters of the base64url public key. It must be present.
-
-**Payload**, for `POST /v1/jobs/daily_report/runs` with body `{"for_date":"2026-11-20"}`:
+A call is one HTTP `POST /rpc` with `Authorization: Bearer <key>` and a JSON-RPC 2.0 request:
 
 ```json
 {
-  "iss": "billing-service",
-  "sub": "billing-service",
-  "aud": "market-production",
-  "iat": 1795132800,
-  "exp": 1795132860,
-  "jti": "kL0x9c2Vq3tYbW1pZ3rS8A",
-  "scope": "operate",
-  "htm": "POST",
-  "htu": "/v1/jobs/daily_report/runs",
-  "body_sha256": "<base64url SHA-256 of the exact body bytes>"
+  "jsonrpc": "2.0",
+  "id": 1,
+  "method": "jobs.start",
+  "params": { "name": "daily_report", "request": { "for_date": "2026-11-20" }, "idempotency_key": "report-2026-11-20" }
 }
 ```
 
-| Claim | Rule |
-| --- | --- |
-| `iss` | The caller's `name` in the callers file. |
-| `sub` | The actor. It must equal `iss` unless the caller has `acts_for_people = true`. |
-| `aud` | The scheduler's `audience`. |
-| `iat`, `exp` | Seconds since the epoch. `exp - iat` is at most 60. Clocks may differ by 5 seconds. |
-| `jti` | A random id. A token for a request that is not a GET is accepted once. |
-| `scope` | `read`, `operate` or `administer`. |
-| `htm` | The request's method. |
-| `htu` | The request's path and query exactly as sent, such as `/v1/runs?status=failed`. Not the host. |
-| `body_sha256` | The SHA-256 of the exact body bytes, base64url without padding. Leave it out when the body is empty. |
-
-The **signature** is Ed25519 over the ASCII bytes of `<header>.<payload>`, appended as a third
-base64url part. Any JWT library that supports Ed25519 can make one: set the header fields above
-and sign the claims. Sign a fresh token for every request.
-
-The scheduler checks, in order: the form, `typ` and `alg`; the signature against the issuing
-caller's keys; `aud`; the lifetime; that `htm`, `htu` and the body hash match the request; that
-the actor and scope are within the caller's limits; the caller's rate limit; and, for a
-request that is not a GET, that `jti` has not been used. Then the endpoint checks the scope it
-needs. A missing, invalid, expired or reused token is answered 401; a valid token that does not
-cover the request, 403.
-
-Health checks (`/healthz`, `/readyz`) and `/version` need no token.
-
-### Making a key pair
-
 ```sh
-downbeat-console keygen billing-service.pem
+curl -sS https://scheduler.internal:7400/rpc \
+  -H "Authorization: Bearer $DOWNBEAT_KEY" -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"runs.list","params":{"status":"failed","limit":20}}'
 ```
 
-It writes the private key as PKCS#8 PEM and prints the public key for the callers file.
-`openssl genpkey -algorithm ed25519` writes the same private-key format; the public key the
-callers file wants is the raw 32 bytes in base64url.
+- Methods are named `<resource>.<verb>`, such as `runs.cancel`, `pauses.put` or
+  `backfills.start`.
+- `params` is an object. A field a method does not take is refused, so a typo cannot silently
+  change what a call does.
+- One request per call: no batches and no notifications.
+- The answer has the `result`, or an `error` with a `code`, a `message` sentence and, for an error
+  of the operation itself, an error word such as `not_found` in `data.code`. The
+  [RPC reference](../reference/rpc.md) lists the codes.
+- A call without a valid key is answered with HTTP 401 and a JSON-RPC error; every other answer is
+  HTTP 200.
+- Health checks (`/healthz`, `/readyz`) need no key.
 
-## `downbeat-client`
+## `downbeat::rpc::Client`
 
-`downbeat-client` is a small crate for Rust programs outside your binary. It does the signing,
-uses HTTPS only (plain HTTP is allowed only for a scheduler on `localhost` or `127.0.0.1`), and
-checks the API version when it connects. It does not depend on the engine.
+A Rust program outside your binary calls the RPC with `downbeat::rpc::Client`. Each call is one
+`Request` variant; `call_as` decodes the result:
 
 ```rust
-let scheduler = downbeat_client::Client::builder("https://scheduler.internal:7400")
-    .caller("billing-service")
-    .audience("market-production")
-    .key_from_env("DOWNBEAT_KEY")?          // or .key_from_file(path)?, or .key(PrivateKey)
-    .connect()
-    .await?;
+use downbeat::rpc::types::{StartRequest, Started};
+use downbeat::rpc::{Client, Request};
 
+let scheduler = Client::new("https://scheduler.internal:7400", std::env::var("DOWNBEAT_KEY")?);
+let started: Started = scheduler
+    .call_as(Request::JobsStart {
+        name: "daily_report".into(),
+        request: StartRequest::default().for_date(NaiveDate::from_ymd_opt(2026, 11, 20).unwrap()).priority(10),
+        idempotency_key: Some("report-2026-11-20".into()),
+        preview: false,
+    })
+    .await?;
+println!("{started:?}");
+```
+
+- `call` answers the result as JSON; `call_as` decodes it as the type the method documents, such
+  as `Page<RunView>` for `runs.list` or `Done` for `runs.cancel`.
+- **Previews.** A changing method takes `preview: true`; it then changes nothing and answers a
+  `Preview` (see [previews](#previews)).
+- **Errors.** `Error::Refused` carries the JSON-RPC `code` (a `Code`), the `message`, and the
+  error word as an `ErrorCode`. `Error::Unreachable` means the scheduler could not be reached; the
+  HTTP library's error is its `source()`.
+- **No retries.** The client sends each call once. Give a start an `idempotency_key` and retry it
+  yourself after a connection error: the scheduler answers the first start's run.
+- **Requests and answers can grow.** Build a request with `new(…)` and a setter for each optional
+  field, such as `PauseRequest::new("bad upstream data").until(end)`. The request, answer and
+  error types are `#[non_exhaustive]`, so a later version can add a field or a variant without
+  breaking your code.
+- **Statuses and codes are enums.** A run's `status` is a `RunStatus`, its reason codes are
+  `QueuedBecause`, `SkippedBecause` and `FailedBecause`, and an error word is an `ErrorCode`.
+  Each has an `Unknown` variant for a word a newer scheduler sends.
+
+### Typed job names
+
+A product can declare the jobs its services may start, with their input types, in a small crate
+those services share:
+
+```rust
+// In the shared crate. Its types derive `Serialize`; the product also derives `JobData` on them,
+// for example behind a cargo feature only the product enables.
+downbeat::job_name!(pub send_report: ReportRequest);
+```
+
+In the product, mark the job with the declaration it serves, so the declaration cannot drift from
+it: renaming the job or changing its input then fails to compile until the shared crate follows.
+
+```rust
+#[job(serves = shared::send_report)]
+async fn send_report(run: Run, request: ReportRequest) -> JobResult<()> { … }
+```
+
+A caller starts it with `Client::start`, which takes the declaration and its input type and
+offers the same options as every other start:
+
+```rust
 let started = scheduler
-    .start("daily_report", &())
-    .for_date(NaiveDate::from_ymd_opt(2026, 11, 20).unwrap())
+    .start(send_report, &ReportRequest { user_id: 42 })
     .priority(10)
     .idempotency_key("report-2026-11-20")
-    .send()
     .await?;
-println!("{started:?}"); // Started::New(…), Joined(…) or Repeated(…)
 ```
 
-- **Typed starts.** A product declares the jobs its services may start, with their input types, in
-  a small crate those services share. `start_job` then checks the input type at compile time:
-
-  ```rust
-  // In the shared crate. Its types derive `Serialize`; the product also derives `JobData` on them,
-  // for example behind a cargo feature only the product enables.
-  downbeat_client::job_name!(pub send_report: ReportRequest);
-
-  // In a service.
-  scheduler.start_job(send_report, &ReportRequest { user_id: 42 }).send().await?;
-  ```
-
-  In the product, mark the job with the declaration it serves, so the declaration cannot drift
-  from it: renaming the job or changing its input then fails to compile until the shared crate
-  follows.
-
-  ```rust
-  #[job(serves = shared::send_report)]
-  async fn send_report(run: Run, request: ReportRequest) -> JobResult<()> { … }
-  ```
-
-  `start(name, &input)` does the same by name, for when there is no shared crate. Either way the
-  scheduler checks the input against the job's real type and answers 422 when it does not fit.
-- **Retries are safe.** `send` gives every start an idempotency key (yours, or a generated one)
-  and retries with the same key after a connection error, a timeout, a 429, 502, 503 or 504, up to
-  four tries. A refused request (401, 403, 422) or a 500 is not retried.
-- **Keys rotate by overlap.** List the new public key beside the old one in the callers file,
-  switch the client to the new private key, then remove the old public key.
-- **Other builder options**: `.scope(Scope::Administer)` (default `operate`),
-  `.certificate_authority(pem)?` to trust your own CA, `.timeout(duration)` (default 30 seconds),
-  and `.local()` for a scheduler started with `--local`.
-- **One method per endpoint**, in the order of the [HTTP API reference](../reference/http-api.md):
-
-  | For | Methods |
-  | --- | --- |
-  | Jobs | `jobs()`, `job(name)`, `start(name, &input)`, `start_job(handle, &input)` |
-  | Pipelines and chains | `pipelines()`, `pipeline(name)`, `chain(id)`, `cancel_chain(id)` |
-  | Runs | `runs(&RunsQuery::new().status(RunStatus::Failed).job("x"))`, `run(id)`, `cancel_run(id)`, `retry(id)`, `mark_succeeded(id, &request)`, `check_now(id)` |
-  | Schedules and queues | `calendar(date)`, `schedules()`, `start_schedule(name)`, `queues()` |
-  | Pauses | `pauses(&page)`, `pause(&PauseTarget::Job("x".into()), &request)`, `resume(&PauseTarget::All)`; a `PauseTarget` is `Schedule`, `Job` or `Queue` with a name, or `All` |
-  | Overrides and backfills | `overrides(date, &page)`, `add_override(&request)`, `remove_override(id)`, `backfills(job, &page)`, `start_backfill(&request)`, `cancel_backfill(id)` |
-  | History | `audit(&page)`, `report(days)` |
-
-  Every method that changes something returns a builder: `.send().await` makes the change and
-  `.preview().await` answers what it would do, changing nothing, as in
-  `scheduler.pause(&PauseTarget::All, &request).preview().await?`. A start is a `Start` with its
-  own options; the other changes are an `Action`. `start_schedule(name)` starts the schedule's job now with
-  the input the schedule gives a run now, and takes the same options. To start a new chain from a finished run, start its job
-  with the run's `input` and `.even_if_queued()`, as the console's Restart button does. `RunsQuery` has a setter for each filter `GET /v1/runs`
-  takes, plus `limit` and `cursor`. `audit`, `backfills`, `overrides` and `pauses` return one `Page`
-  and take a `PageRequest`: `PageRequest::new()` for the first page, and `.cursor(next)`, with
-  the `next_cursor` of the page before, for the next; `overrides` and `backfills` also take an
-  optional date or job to keep. A method that creates something answers what it created: `retry`
-  the new run's id, `start_backfill` the backfill's id, and `add_override` each
-  saved override's id. The other actions answer `Done`, whose `message` says what happened.
-- **Requests and answers can grow.** Build a request with `new(…)` from its required fields and a
-  setter for each optional one, such as `PauseRequest::new("bad upstream data").until(end)` or
-  `BackfillRequest::new("summarise_day", from, to).continue_on_failure()`. Every request, answer
-  and error type is `#[non_exhaustive]`, so a match needs a `_` arm and a later version can add a
-  field or a variant without breaking your code.
-- **Statuses and codes are enums.** A run's `status` is a `RunStatus`, its reason codes are
-  `QueuedBecause`, `SkippedBecause` and `FailedBecause`, and an error's `code` is an `ErrorCode`.
-  Each has an `Unknown` variant: a word a newer scheduler sends that this client does not know
-  reads as `Unknown` instead of failing the whole answer.
-- **Acting for someone else**: `client.acting_for("asha@example.com", Scope::Operate)` returns
-  another `Client`, sharing the connection, that signs as that actor with that scope. Only a caller with `acts_for_people = true` may do this.
-- **Errors**: `Error::Api { status, code, message }` carries the scheduler's answer, with `code`
-  an `ErrorCode` such as `ErrorCode::Forbidden`.
-  `Error::Connection` means the scheduler could not be reached or its answer could not be read;
-  the HTTP library's own error is the `source()` of its `ConnectionError`.
-  `Error::is_transient()` says whether retrying could help. A 401 for an expired token adds
-  "check this machine's clock".
-
-## From a shell
-
-`downbeat call` signs one request with a caller's key and prints the answer, so you need no
-token code to try an endpoint. Install it with
-`cargo install --path crates/downbeat-client --features cli`. Against a scheduler started with
-`--local`:
-
-```sh
-downbeat call --local GET /v1/jobs
-```
-
-Against production, name the caller, the audience and the key; `--body -` reads standard input:
-
-```sh
-echo '{"input":{"user_id":42}}' | downbeat call --scheduler https://jobs.internal:7400 \
-  --caller billing-service --audience production --key billing.pem \
-  --body - POST /v1/jobs/send_report/runs
-```
-
-The token's scope is `read` for a GET and `operate` otherwise; `--scope` changes it. A refused
-request prints `error: <status> <code>: <message>` and exits 1.
-
-`downbeat start` starts a job, with a safe retry, and prints its run. `--wait` waits for the
-whole chain and prints each job's status and reason, so a script or a deploy step can check a run
-in staging:
-
-```sh
-downbeat start --local --input '{"user_id":42}' --wait --wait-timeout 10m send_report
-```
-
-It exits 0 when no job in the chain failed, expired or was cancelled, 1 otherwise, and 3 when the
-timeout passes first. See the
-[command line reference](../reference/cli.md#downbeat-from-downbeat-client) for every flag.
+Without the shared crate, name the job with `send_report::NAME` (from the
+`downbeat::rpc::JobName` trait) in a `Request::JobsStart`, as above; use that form for a preview
+too. Either way the scheduler checks the input against the job's real type and refuses one that
+does not fit.
 
 ## `InAppClient`
 
@@ -305,13 +204,13 @@ not in the definition (`UnknownJob`), a dry run the job does not support
 
 ## Idempotency
 
-A start with an idempotency key (the `Idempotency-Key` header, or `.idempotency_key(…)`) stores
-the key beside the run it produced, in the same transaction. Repeating the request returns that
-run with `repeated: true` (in Rust, `Started::Repeated`) and creates nothing, even if the run has
-finished since.
+A start with an idempotency key (`idempotency_key` in `jobs.start` and `schedules.run_now`, or
+`.idempotency_key(…)`) stores the key beside the run it produced, in the same transaction.
+Repeating the request returns that run as `Started::Repeated` and creates nothing, even if the run
+has finished since.
 
-- Keys are separate per caller and actor, and per job. Through the API the key's owner is
-  `<caller>/<actor>`; through `InAppClient` it is the actor.
+- Keys are separate per caller and per job. Through the RPC the key's owner is the caller's name;
+  through `InAppClient` it is the actor.
 - Keys are kept for seven days.
 - Two retries in flight at once are safe: the second waits for the first to commit, then gets its
   run.
@@ -320,12 +219,11 @@ finished since.
   gets an answer.
 
 Without a key, [rule 1](03-pipelines.md#the-same-work-is-done-once) still joins a request to a
-queued run for the same work, and the answer says `joined: true` (HTTP 200 rather than 201).
+queued run for the same work, and the answer is `Started::Joined`.
 
 ## Previews
 
-Every action accepts `?preview=true`. It changes nothing and returns
+Every changing method takes `preview: true`. It changes nothing and answers
 `Preview { effects, false_conditions }`: one sentence per effect, and for a start that ignores
-conditions, the conditions that are false right now. A preview is still a request that is not a
-GET, so it needs a fresh token and the action's scope. From Rust, call `.preview()` instead of `.send()` on the
-method's builder.
+conditions, the conditions that are false right now. The console shows the same preview before
+every action.

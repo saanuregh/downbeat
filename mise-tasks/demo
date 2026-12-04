@@ -1,28 +1,23 @@
 #!/usr/bin/env bash
-#MISE description="Run the demo product and the console locally"
-# Runs the example product (scheduler and workers) and the console on this machine, with a
+#MISE description="Run the demo product, with its console, locally"
+# Runs the example product (scheduler, with its console, and workers) on this machine, with a
 # throwaway Postgres, and no sign-in. Stop it with Ctrl-C; everything it made is removed.
 set -euo pipefail
 # shellcheck source=mise-tasks/postgres.sh
 source "$(dirname "$0")/postgres.sh"
 
-if command -v bun >/dev/null; then
-  (cd crates/downbeat-console/web && bun install --frozen-lockfile >/dev/null && bun run build >/dev/null)
-fi
-cargo build -p market -p downbeat-console
+cargo build -p downbeat --example market
 # Wherever Cargo puts its build output on this machine.
 target=$(cargo metadata --format-version 1 --no-deps | grep -o '"target_directory":"[^"]*"' | cut -d'"' -f4)
 
 export DOWNBEAT_DATABASE_URL="$DOWNBEAT_PG_URL"
 export DOWNBEAT_ENVIRONMENT=dev
 
-"$target/debug/market" scheduler worker --queues default=4,heavy=1 --local &
+"$target/debug/examples/market" scheduler worker --queues default=4,heavy=1 --local &
 product=$!
-"$target/debug/downbeat-console" --local &
-console=$!
-trap 'kill $product $console 2>/dev/null; wait; stop_postgres' EXIT INT TERM
+trap 'kill $product 2>/dev/null; wait; stop_postgres' EXIT INT TERM
 
 echo
-echo "The console is at http://127.0.0.1:7401 (the control API at http://127.0.0.1:7400)."
+echo "The console is at http://127.0.0.1:7400 (the RPC at http://127.0.0.1:7400/rpc)."
 echo "Press Ctrl-C to stop."
 wait
