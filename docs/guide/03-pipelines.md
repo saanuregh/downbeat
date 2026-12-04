@@ -30,6 +30,7 @@ Rules that keep it one way:
 | Another job having done its part | `.needs(job.done_for(…))`, `.needs(job.done_within(…))` |
 | A test of the input | `.only_if("name", \|input\| …)` |
 | An input that changed | `.if_changed()` |
+| The job's own dates, and when each is ready | `.dates(rule)`, `.not_before(rule)`; see [dated jobs](02-jobs.md#dated-jobs) |
 
 ## Links: data flows from parent to child
 
@@ -175,7 +176,7 @@ pipeline.job(sync_accounts).needs(refresh_token.done_within(18.hours()));
 | Form | For a needed job that | Met when |
 | --- | --- | --- |
 | `job.done_for(\|input\| …)` | takes an input | It has ever succeeded for exactly the input the closure returns, given this run's input. The compiler checks the types. |
-| `job.done_on_same_date()` | is [dated](02-jobs.md#dated-jobs), as is this job | It has succeeded for this run's date, for any input. |
+| `job.done_on_same_date()` | is [dated](02-jobs.md#dated-jobs), as is this job | It has succeeded for this run's date, for any input; or the date is not one of its dates (its `.dates` rule, when it takes no input, turns it off), so there is nothing to wait for. |
 | `job.done_within(duration)` | takes no input | It has succeeded within that time, outside a backfill. A backfill redoes past dates, so a run in a backfill's chain, such as a linked child of a backfilled job, does not count. |
 
 If the need is not met:
@@ -219,15 +220,18 @@ new". The run is skipped as `input_unchanged`.
 
 Conditions are checked once, before the function is first called:
 
-1. `only_if` conditions, in the order written. The first false one skips the run.
-2. Needs, in the order written.
-3. `if_changed`.
+1. The job's own dates: a date its `.dates` rule turns off skips the run (`date_off`), and a
+   date its `.not_before` rule says is not ready yet sends it back to the queue until it is.
+2. `only_if` conditions, in the order written. The first false one skips the run.
+3. `latest_date_only`, for a dated job.
+4. Needs, in the order written.
+5. `if_changed`.
 
 This order holds whatever order the pipeline writes them in, so write `.only_if` before
 `.needs`; `check` warns when a need comes first.
 
 A run started with "ignore conditions" (an API option that needs the `administer` scope) skips all
-three. Once the function has been called, the conditions are never checked again for that run, so
+of them. Once the function has been called, the conditions are never checked again for that run, so
 a run that has begun is never skipped halfway through.
 
 ## The same work is done once

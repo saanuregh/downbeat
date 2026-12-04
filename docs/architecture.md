@@ -75,14 +75,15 @@ message broker; [Scale](scale.md) measures how far that goes.
 | `job/warnings.rs` | A call's `run.warn` warnings, bounded. |
 | `job/for_date.rs` | `ForDate`, the date a dated job's run is for. |
 | `job/choices.rs` | The values a person can pick for a field: an enum's unit variants, read from its serde code. |
-| `pipeline/mod.rs` | `Pipeline` and `JobBuilder`: schedules, `.dates`, `only_if`, `if_changed`, needs, links. |
-| `dates.rs` | A dated job's valid dates (its `.dates` rule, or the one a follower takes from its parents), its default date, the previous valid date, and the date of a start. |
+| `pipeline/mod.rs` | `Pipeline` and `JobBuilder`: schedules, `.dates`, `.not_before`, `only_if`, `if_changed`, needs, links. |
+| `dates.rs` | A job's valid dates (its `.dates` rule, or the one a dated follower takes from its parents), when a date is ready (its `.not_before` rule), the default date (the latest valid and ready one), the previous valid date, the date of a start, and an undated run's date. |
 | `pipeline/link.rs` | `.after` parents, tuples, `.map`, `Failure`, `Ended`. |
 | `pipeline/need.rs` | `done_for`, `done_within`, `done_on_same_date`, `or_wait`, `or_fail`. |
 | `schedule/mod.rs` | `daily_at`, `every`, the schedule builder (`varies_in`, `shifted`, `stretched`, `for_each_input`), `Occurrence`, `Day`. |
 | `schedule/compile.rs` | A schedule as one environment runs it: its name, its variant for the environment, and the problems of its variants. |
+| `schedule/rule.rs` | Rules about dates written by the product: a schedule's day rule and a job's `.dates` and `.not_before` rules, the public `DateRule` trait that takes them with or without the job's input, and the type-erased `Rule`. |
 | `schedule/times.rs` | Turning a schedule and a date into occurrences; zone resolution. Pure. |
-| `schedule/plan.rs` | A date's plan: override, day rule or normal times; occurrences between two instants; next occurrence; the times hash and an occurrence's expiry. No database: the caller reads the overrides. |
+| `schedule/plan.rs` | A date's plan: override, the job's dates, day rule or normal times; occurrences between two instants; next occurrence; the times hash and an occurrence's expiry. No database: the caller reads the overrides. |
 | `dependencies.rs` | Lazily built, per-process values jobs take by reference. |
 | `units.rs` | `30.minutes()`, `8.gib()`, and compact duration text. |
 | `reasons.rs` | Every reason sentence, in one place. |
@@ -98,7 +99,7 @@ message broker; [Scale](scale.md) measures how far that goes.
 | `child_process.rs` | The child process: calling one run's job function. |
 | `worker/mod.rs` | The worker role: slots, claiming, driving a run, recording how a call ended, shutdown. |
 | `worker/decide.rs` | Deciding how a call ended against the job's policy (`decide`, `Verdict`): an ending or a re-queue. |
-| `worker/prepare.rs` | Preparing a run: running `evaluate` on a blocking thread, storing the input, checking needs and `if_changed`. |
+| `worker/prepare.rs` | Preparing a run: running `evaluate` on a blocking thread, storing the input, checking the job's `.dates` and `.not_before` rules for the run's date, then needs and `if_changed`. |
 | `worker/call.rs` | Calling a function in its child process, or a command in the worker, under its timeout, memory limit, lease and shutdown; product code on blocking threads (`in_worker`). |
 | `worker/lease.rs` | Heartbeats, and noticing when a run must stop. |
 | `worker/child_process.rs` | The worker's handle on a child process, and each slot's spare. |
@@ -242,8 +243,9 @@ sequenceDiagram
    its fence.
 4. **Prepare.** `worker::prepare` runs `evaluate::evaluate` on a blocking thread, which builds the
    input, hash, turn value, condition result and need hashes. The worker stores them
-   (`claim::prepared`) when they differ from the row's, and checks needs and `if_changed` against
-   `run_history`.
+   (`claim::prepared`) when they differ from the row's, checks the job's `.dates` and `.not_before`
+   rules for the run's date (skipped as `date_off`, or back to the queue as `scheduled_later`),
+   and checks needs and `if_changed` against `run_history`.
 5. **Start.** `claim::function_started` raises `calls`, which takes the turn (or fails on
    `run_turn`, and the run is requeued as `waiting_turn`).
 6. **Call.** The slot takes its spare child process (`worker::child_process::Spare`), and

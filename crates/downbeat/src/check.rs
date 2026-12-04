@@ -197,7 +197,7 @@ pub(crate) async fn run_once(
         return Err(ProcessError::Refused(format!("{job} is not dated, so it takes no --date; leave it out")));
     }
     let date = registry
-        .start_date(found, date, chrono::Utc::now())
+        .start_date(found, date, Some(&input), chrono::Utc::now())
         .await
         .map_err(|error| crate::Error::Dates { job: job.to_owned(), error })?;
     let result = match &found.spec.body {

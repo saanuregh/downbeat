@@ -30,7 +30,8 @@ pub enum Error {
     /// The input could not be encoded, or does not fit the job.
     #[error("{0}")]
     Input(String),
-    /// A dated job's `.dates` rule failed, so the date of its run could not be chosen.
+    /// A dated job's `.dates` or `.not_before` rule failed, so the date of its run could not be
+    /// chosen.
     #[error("the date of a run of {job} could not be chosen: {error}")]
     Dates { job: String, error: String },
 }

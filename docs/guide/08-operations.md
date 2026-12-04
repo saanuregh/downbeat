@@ -58,7 +58,7 @@ down, or when its worker is lost and the reaper takes it back. `queued_because` 
 | `need_not_met` | A need written with `.or_wait()` is not met yet. Checked again every `recheck_every`. | Look at the needed job. "Check now" re-checks at once. |
 | `not_ready` | The function returned `not_ready`, or the command exited with 75. The reason gives its message and the next check. | "Check now" re-checks at once. |
 | `backing_off` | A call failed and the next attempt waits for its backoff. The reason gives the error and the time of the next attempt. | "Check now" runs it at once. |
-| `scheduled_later` | Started with `not_before`, which has not come yet. | Nothing. |
+| `scheduled_later` | Started with `not_before`, which has not come yet; or its date is not ready yet by the job's `.not_before` rule, and the reason says until when. | Nothing; or start it with "ignore conditions" to run it now. |
 
 `paused`, `waiting_turn` and `no_free_worker` are worked out when you read the run. The others
 were stored when the run was queued, and apply while its next check time is in the future.
@@ -72,6 +72,7 @@ were stored when the run was queued, and apply while its next check time is in t
 | `need_not_met` | A need was not met, and the need does not wait. |
 | `input_unchanged` | `.if_changed()`: the input equals the input of the job's last success (for the same date, for a dated job). |
 | `not_latest_date` | A `latest_date_only` job's run is for a date older than one it has already succeeded for. |
+| `date_off` | The run's date is not one of the job's: its `.dates` rule turns it off, and the reason gives the rule's. An undated job's run is for the date it was created. |
 
 ### `failed_because`
 
@@ -132,8 +133,9 @@ one, or one that only follows another, such as an upsert after an archive.
 
 - Only a dated job can be backfilled, because only its runs do a given date's work. A
   `latest_date_only` job cannot be. The console offers Backfill on every other dated job.
-- The dates are the job's valid dates: a date its `.dates` rule turns off is passed over.
-  Dated overrides do not apply.
+- The dates are the job's valid dates: a date its `.dates` rule turns off is passed over. A rule
+  that takes the input is asked with the input that date would start with. Dated overrides do not
+  apply. A date that is not ready yet by the job's `.not_before` rule waits until it is.
 - The job's other input (a market, a broker) is given once and is the same for every date. The
   console fills it in from one of the job's schedules; through the API, send `input`, or name a
   `schedule` to take each date's input from its `.input`, as that schedule would have on the
@@ -156,7 +158,7 @@ one, or one that only follows another, such as an upsert after an archive.
 | --- | --- | --- |
 | **Retry this step** (`/retry`) | A new run of the same job with the same input, in the **same** chain. When it ends, children that have not run yet in this chain start, so the pipeline continues from where it broke. Children that already ran are left alone. Refused in a cancelled chain. | A step failed for a passing reason. |
 | **Restart from here** (a start of the job with the run's `input`, its date for a dated job, and `even_if_queued: true`) | A new chain from this job with the same input, so it and everything after it run again. The console's button sends this start; it is not offered for a linked run that ended before it was prepared, which has no input. | You fixed something upstream and want everything downstream recomputed. |
-| **Run a schedule now** (`POST /v1/schedules/{name}/runs`) | A start of the schedule's job with the input the schedule gives a run now, such as one broker's read for today; it joins that work when it is already queued, and that run then [shows under no occurrence](03-pipelines.md#the-same-work-is-done-once) on the calendar. The preview shows the input, and says when today is off or the schedule is paused, neither of which holds it back. For a dated job on a day that is not one of its dates, the run is for its latest date, and the preview says so. The console's Run now button on a schedule card sends it. | A scheduled run failed or ran too early, and you want it again today without typing its input. |
+| **Run a schedule now** (`POST /v1/schedules/{name}/runs`) | A start of the schedule's job with the input the schedule gives a run now, such as one broker's read for today; it joins that work when it is already queued, and that run then [shows under no occurrence](03-pipelines.md#the-same-work-is-done-once) on the calendar. The preview shows the input, and says when today is off or the schedule is paused, neither of which holds it back. For a dated job on a day that is not one of its dates, the run is for its latest date that is ready, and the preview says so; a date the request names is kept, and a run for one the job does not have is skipped as `date_off`. The console's Run now button on a schedule card sends it. | A scheduled run failed or ran too early, and you want it again today without typing its input. |
 | **Mark as succeeded** (`/mark-succeeded`) | Records a failed run as succeeded, with an output you supply (checked against the job's output type) and a required note. Its children start. The run says for ever who recorded the outcome. Needs `administer`. | You fixed the data by hand. |
 | **Check now** (`/check-now`) | Makes a run that is `not_ready`, `need_not_met` or `backing_off` due at once. | You know what it waits for is there. |
 | **Cancel a run** | A waiting run ends at once as `cancelled`. A running one is asked to stop at its next heartbeat (15 seconds by default) and killed after the grace period. Its `.after` children do not run. | |

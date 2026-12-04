@@ -28,13 +28,20 @@ pub(crate) async fn plan_for(
         return Ok((DayPlan::Off(row.note.clone()), PlanSource::Override));
     }
     // A date the job does not have has no run of its own; a schedule for the date before still
-    // fires on it.
+    // fires on it. A rule that takes the input is asked with the input the schedule gives an
+    // occurrence at the date's start.
     if !schedule.for_previous_date
         && let Some(job) = registry.job(schedule.job)
-        && let Some(rule) = job.dates.as_ref().filter(|_| job.spec.dated)
-        && let Day::Off(reason) = rule.day(date, &registry.dependencies).await?
+        && let Some(rule) = &job.dates
     {
-        return Ok((DayPlan::Off(reason), PlanSource::Rule(rule.name.clone())));
+        let input = if rule.uses_input {
+            Some(schedule.input_for(&Occurrence::at_start_of(date, schedule.zone))?)
+        } else {
+            None
+        };
+        if let Day::Off(reason) = rule.call(date, input.as_ref(), &registry.dependencies).await? {
+            return Ok((DayPlan::Off(reason), PlanSource::Rule(rule.name.clone())));
+        }
     }
     if let Some(rule) = &schedule.day_rule {
         let day = rule.day(date, &registry.dependencies).await?;

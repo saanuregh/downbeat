@@ -190,7 +190,7 @@ async fn date_a_dateless_run(context: &WorkerContext, run: &mut RunRow, job: &Re
     }
     let date = context
         .registry
-        .default_date(job, Utc::now())
+        .default_date(job, run.input.as_ref(), Utc::now())
         .await
         .map_err(|error| Decision::End(Ending::failed(FailedBecause::BadInput, reasons::bad_input(&error))))?;
     claim::set_date(&context.pool, run.run_id, run.fence, date).await.map_err(Decision::database)?;

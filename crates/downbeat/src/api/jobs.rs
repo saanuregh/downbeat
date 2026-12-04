@@ -55,11 +55,11 @@ async fn recent_dates(state: &State, job: &RegisteredJob) -> Result<Vec<DateStat
     }
     let name = job.spec.name;
     let valid = async {
-        let last = state.registry.default_date(job, Utc::now()).await?;
+        let last = state.registry.default_date(job, None, Utc::now()).await?;
         let first = last.checked_sub_days(Days::new(RECENT_DATES - 1)).unwrap_or(last);
         let mut dates = Vec::new();
         for date in first.iter_days().take_while(|date| *date <= last) {
-            dates.push((date, state.registry.has_date(job, date).await?));
+            dates.push((date, state.registry.has_date(job, date, None).await?));
         }
         Ok::<_, String>(dates)
     };

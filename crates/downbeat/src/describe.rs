@@ -140,12 +140,17 @@ pub(crate) fn triggers_and_conditions(registry: &Registry, job: &RegisteredJob) 
         lines.push("started only by people and programs".to_owned());
     }
     // What dates it runs for is not a trigger, so it comes after.
+    let ready = job.not_before.as_ref().map_or_default(|rule| format!(", ready by {}", rule.name));
     if job.spec.dated {
         let from = job.dates_from.map_or_default(|parent| format!(" (from {parent})"));
         let dates =
             job.dates.as_ref().map_or_else(|| "every date".to_owned(), |rule| format!("dates by {}{from}", rule.name));
         let latest = if job.spec.latest_date_only { ", the latest only" } else { "" };
-        lines.push(format!("for {dates}{latest}"));
+        lines.push(format!("for {dates}{latest}{ready}"));
+    } else if let Some(rule) = &job.dates {
+        lines.push(format!("on dates by {}{ready}", rule.name));
+    } else if let Some(rule) = &job.not_before {
+        lines.push(format!("each date ready by {}", rule.name));
     }
     lines
 }

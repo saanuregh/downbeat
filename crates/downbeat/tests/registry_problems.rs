@@ -264,8 +264,22 @@ fn closure_dates_rule(pipeline: &mut Pipeline) {
     pipeline.job(dated_plain).dates(|_: NaiveDate, _: &Holidays| Day::Normal);
 }
 
+fn closure_not_before_rule(pipeline: &mut Pipeline) {
+    pipeline
+        .job(dated_plain)
+        .not_before(|_: NaiveDate, _: &Holidays| -> Option<chrono::DateTime<chrono::Utc>> { None });
+}
+
+fn named_ready_rule(_date: NaiveDate, _holidays: &Holidays) -> Option<chrono::DateTime<chrono::Utc>> {
+    None
+}
+
 fn named_rules(pipeline: &mut Pipeline) {
-    pipeline.job(dated_plain).dates(named_rule).schedule(daily_at(["07:00"]).day_rule(named_rule));
+    pipeline
+        .job(dated_plain)
+        .dates(named_rule)
+        .not_before(named_ready_rule)
+        .schedule(daily_at(["07:00"]).day_rule(named_rule));
 }
 
 #[test]
@@ -274,9 +288,12 @@ fn a_day_rule_written_as_a_closure_is_reported() {
     assert_reported(&problems, "plain: its day rule is a closure; write it as a named function");
     let problems = problems_of(&[("p", closure_dates_rule)]);
     assert_reported(&problems, "dated_plain: its dates rule is a closure; write it as a named function");
+    let problems = problems_of(&[("p", closure_not_before_rule)]);
+    assert_reported(&problems, "dated_plain: its not_before rule is a closure; write it as a named function");
 
     let problems = problems_of(&[("p", named_rules)]);
     assert!(!problems.iter().any(|problem| problem.contains("closure")), "named rules are fine: {problems:#?}");
+    assert_reported(&problems, "dated_plain: its not_before rule named_ready_rule takes &");
 }
 
 fn other_rule(_date: NaiveDate, _holidays: &Holidays) -> Day {

@@ -50,7 +50,7 @@ pub use job::{
 pub use pipeline::{
     Ended, Failure, HasParents, JobBuilder, MapExt, Mapped, Need, NeedOn, NoParents, Parents, Pipeline,
 };
-pub use schedule::{Day, Occurrence, Schedule, daily_at, every, every_day};
+pub use schedule::{DateRule, Day, Occurrence, Schedule, daily_at, every, every_day};
 pub use units::{Bytes, BytesExt, DurationExt};
 
 pub use downbeat_api::types::{FailedBecause, RunStatus, RunView, SkippedBecause, StartRequest, StartedBy};

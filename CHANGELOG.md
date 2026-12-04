@@ -13,7 +13,9 @@ The first version. The [guide](docs/guide/01-getting-started.md) describes every
 
 - **Jobs:** typed async functions with `#[job(…)]`, programs with `#[command(…)]`, `JobData`
   inputs and outputs, policies, dated jobs (`date: ForDate`) and dependencies, and runs that
-  succeed with warnings (`run.warn`) ([jobs](docs/guide/02-jobs.md)).
+  succeed with warnings (`run.warn`). A job's `.dates` rule, which may read its input and applies
+  to undated jobs too, skips a run for a date the job does not have (`date_off`) whatever started
+  it, and `.not_before` holds a date's run until the date is ready ([jobs](docs/guide/02-jobs.md)).
 - **Pipelines:** links between jobs, joins, conditions, needs, and the same-work rule
   ([pipelines](docs/guide/03-pipelines.md)).
 - **Schedules:** daily times and intervals in a time zone, day rules, calendars, overrides,

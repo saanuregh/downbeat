@@ -53,6 +53,20 @@ pub(crate) fn not_latest_date(date: NaiveDate, newer: NaiveDate) -> String {
     format!("Skipped: only the latest date runs; {date} is older than {newer}, which has run.")
 }
 
+pub(crate) fn date_off(date: NaiveDate, reason: &str) -> String {
+    format!("Skipped: {date} is not one of this job's dates ({reason}).")
+}
+
+/// `rule` is the job's `.not_before` rule.
+pub(crate) fn not_ready_until(date: NaiveDate, ready: DateTime<Utc>, rule: &str, zone: Tz) -> String {
+    format!("Waiting until {}, when {date} is ready ({rule}).", local_time(ready, zone))
+}
+
+/// A date and time in `zone`, for a time that may be on another day.
+pub(crate) fn local_time(at: DateTime<Utc>, zone: Tz) -> String {
+    at.with_timezone(&zone).format("%Y-%m-%d %H:%M").to_string()
+}
+
 pub(crate) fn need_unmet(job: &str, what: &str) -> String {
     format!("{job} has not succeeded {what}")
 }
@@ -161,6 +175,15 @@ pub(crate) fn taken_back_unstarted(worker: &str) -> String {
 
 pub(crate) fn shut_down_while_preparing() -> String {
     "Re-queued: the worker shut down while the run was being prepared.".to_owned()
+}
+
+pub(crate) fn date_rule_failed(error: &str) -> String {
+    format!("Failed: a rule about the run's date failed: {}.", first_line(error))
+}
+
+/// What happened to a run whose date rule failed, for [`failed`] and [`another_attempt`].
+pub(crate) fn date_rule_failed_detail(error: &str) -> String {
+    format!("a rule about the run's date failed: {}", first_line(error))
 }
 
 pub(crate) fn preparing_timed_out() -> String {

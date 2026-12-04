@@ -258,6 +258,8 @@ words! {
         InputUnchanged => "input_unchanged",
         /// A `latest_date_only` job's run for a date older than the latest.
         NotLatestDate => "not_latest_date",
+        /// A run for a date that is not one of its job's: the job's `.dates` rule turns it off.
+        DateOff => "date_off",
     }
 }
 
@@ -352,8 +354,9 @@ words! {
         /// Refused for a reason with no code of its own.
         Refused => "refused",
         Internal => "internal",
-        /// A day rule or `.dates` rule of the product failed: its value did not load, or it
-        /// panicked. The product's code failed, not the request.
+        /// A day rule, `.dates` or `.not_before` rule of the product failed: its value did not
+        /// load, the input did not fit it, or it panicked. The product's code failed, not the
+        /// request.
         RuleFailed => "rule_failed",
         /// The database could not answer just now; try again.
         Database => "database",

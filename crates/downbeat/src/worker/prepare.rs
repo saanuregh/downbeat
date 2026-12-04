@@ -1,6 +1,7 @@
 //! Preparing a run, before its function is first called: build its input and evaluate its
-//! conditions in the worker, store the input, and check needs and `if_changed` against history. A
-//! run that has begun its work is never prepared again.
+//! conditions in the worker, store the input, check the job's rules about the run's date, and
+//! check needs and `if_changed` against history. A run that has begun its work is never prepared
+//! again.
 
 use std::sync::Arc;
 
@@ -97,6 +98,7 @@ pub(crate) async fn prepare(
         }
     }
     if !run.ignore_conditions {
+        check_date(context, run, job, &prepared.input, &verdict).await?;
         check_conditions(context, run, job, &prepared, &turn).await?;
     }
     Ok(prepared.input)
@@ -128,6 +130,50 @@ fn view(parent: &HistoryRow, kind: LinkKind) -> Value {
             status => json!({ "ended": status, "value": parent.reason }),
         },
     }
+}
+
+/// The job's own rules about the run's date, which every start obeys: a date its `.dates` rule
+/// turns off is skipped, and a date its `.not_before` rule says is not ready waits, spending no
+/// attempt. A rule that fails, such as one whose calendar failed to load, is a failed call, tried
+/// again as an error is.
+#[allow(clippy::result_large_err)]
+async fn check_date(
+    context: &WorkerContext,
+    run: &RunRow,
+    job: &RegisteredJob,
+    input: &Value,
+    verdict: &super::Verdict<'_>,
+) -> Result<(), Decision> {
+    if job.dates.is_none() && job.not_before.is_none() {
+        return Ok(());
+    }
+    let registry = &context.registry;
+    let rule_failed = |error: String| {
+        verdict.fail_or_retry(
+            RetryOn::Error,
+            CallFailure::Error,
+            reasons::date_rule_failed(&error),
+            reasons::date_rule_failed_detail(&error),
+        )
+    };
+    let date = registry.date_of_run(run.for_date, run.created_at);
+    if let Some(reason) = registry.date_off(job, date, Some(input)).await.map_err(rule_failed)? {
+        return Err(Decision::End(Ending::skipped(SkippedBecause::DateOff, reasons::date_off(date, &reason))));
+    }
+    let now = chrono::Utc::now();
+    if let Some(ready) = registry.ready_at(job, date, Some(input)).await.map_err(rule_failed)?
+        && ready > now
+    {
+        let rule = job.not_before.as_ref().map_or("", |rule| rule.name.as_str());
+        return Err(Decision::Requeue(Requeue {
+            delay: (ready - now).to_std().unwrap_or_default(),
+            because: QueuedBecause::ScheduledLater,
+            reason: reasons::not_ready_until(date, ready, rule, registry.zone),
+            counts: Counts::Neither,
+            call: None,
+        }));
+    }
+    Ok(())
 }
 
 #[allow(clippy::result_large_err)]
@@ -168,7 +214,7 @@ async fn check_conditions(
             (NeedTest::DoneFor(_), None) => (false, "for the input this run needs".to_owned()),
             (NeedTest::DoneOnSameDate, _) => {
                 let met = match run.for_date {
-                    Some(date) => history::succeeded_on_date(pool, need.job, date).await.map_err(Decision::database)?,
+                    Some(date) => done_on_same_date(context, need.job, date).await?,
                     None => false,
                 };
                 (
@@ -212,4 +258,22 @@ async fn check_conditions(
         }
     }
     Ok(())
+}
+
+/// A `done_on_same_date` need is met by the needed job's success for the date, or when the date
+/// is not one of its dates: it then has no run to wait for. A rule that takes the input cannot
+/// say, since the needed job's input is not known here.
+#[allow(clippy::result_large_err)]
+async fn done_on_same_date(context: &WorkerContext, needed: &str, date: chrono::NaiveDate) -> Result<bool, Decision> {
+    let registry = &context.registry;
+    if let Some(job) = registry.job(needed)
+        && job.dates.as_ref().is_some_and(|rule| !rule.uses_input)
+        && !registry
+            .has_date(job, date, None)
+            .await
+            .map_err(|error| Decision::End(Ending::failed(FailedBecause::BadInput, reasons::bad_input(&error))))?
+    {
+        return Ok(true);
+    }
+    history::succeeded_on_date(&context.pool, needed, date).await.map_err(Decision::database)
 }

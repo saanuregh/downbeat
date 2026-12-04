@@ -1,18 +1,20 @@
-//! Dated jobs' dates: which dates a job has (its `.dates` rule, or the one a follower takes from
-//! its parents), and which date a run is for when nobody names one (the default date), or when a
-//! schedule asks for the date before.
+//! A job's dates: which dates it has (its `.dates` rule, or the one a dated follower takes from
+//! its parents), when a date is ready (its `.not_before` rule), and which date a dated run is for
+//! when nobody names one (the default date), or when a schedule asks for the date before.
 
 use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 
 use chrono::{DateTime, NaiveDate, Utc};
+use serde_json::Value;
 
 use crate::registry::{Problems, RegisteredJob, Registry};
 use crate::schedule::{CompiledSchedule, Day, DayRule, Occurrence};
 
 /// A dated follower without `.dates` takes its dated parents' rule, so a backfill of it alone
 /// passes over the dates its parents do not have (decision 130). Resolved once every pipeline is
-/// read, since a parent may be named after its child; a follower's follower takes it too.
+/// read, since a parent may be named after its child; a follower's follower takes it too. A rule
+/// that takes the input is not taken: the follower's input is another type.
 pub(crate) fn inherit_dates(jobs: &mut BTreeMap<&'static str, RegisteredJob>, problems: &mut Problems) {
     let mut inherited = HashMap::new();
     let names: Vec<&'static str> = jobs.keys().copied().collect();
@@ -29,7 +31,8 @@ pub(crate) fn inherit_dates(jobs: &mut BTreeMap<&'static str, RegisteredJob>, pr
 
 /// The rule a job's dates follow, which its children take: its own `.dates`, or for a dated
 /// follower without one, the one rule its dated parents follow, with the parent it is from.
-/// Parents with no rule have every date, so they do not count; two different rules are a problem.
+/// Parents with no rule, or one that takes the input, have every date here, so they do not count;
+/// two different rules are a problem.
 fn rule_of(
     name: &'static str,
     jobs: &BTreeMap<&'static str, RegisteredJob>,
@@ -39,7 +42,7 @@ fn rule_of(
 ) -> Option<DayRule> {
     let job = jobs.get(name).filter(|job| job.spec.dated)?;
     if let Some(own) = &job.dates {
-        return Some(own.clone());
+        return (!own.uses_input).then(|| own.clone());
     }
     if let Some(found) = inherited.get(name) {
         return found.as_ref().map(|(rule, _)| rule.clone());
@@ -74,28 +77,74 @@ fn rule_of(
 const LOOK_BACK_DAYS: usize = 31;
 
 impl Registry {
+    /// Why a date is not one of the job's: the reason its `.dates` rule turns it off. `None` when
+    /// it is one, and when the rule takes the input and `input` is `None`, not known yet: such a
+    /// date counts as the job's until the run is prepared.
+    pub(crate) async fn date_off(
+        &self,
+        job: &RegisteredJob,
+        date: NaiveDate,
+        input: Option<&Value>,
+    ) -> Result<Option<String>, String> {
+        let Some(rule) = job.dates.as_ref().filter(|rule| !rule.uses_input || input.is_some()) else {
+            return Ok(None);
+        };
+        match rule.call(date, input, &self.dependencies).await? {
+            Day::Off(reason) => Ok(Some(reason)),
+            Day::Normal | Day::Shifted(_) => Ok(None),
+        }
+    }
+
     /// Whether a date is one of the job's: its `.dates` rule, if it has one, does not turn it off.
-    pub(crate) async fn has_date(&self, job: &RegisteredJob, date: NaiveDate) -> Result<bool, String> {
-        match &job.dates {
-            Some(rule) => Ok(!matches!(rule.day(date, &self.dependencies).await?, Day::Off(_))),
-            None => Ok(true),
+    pub(crate) async fn has_date(
+        &self,
+        job: &RegisteredJob,
+        date: NaiveDate,
+        input: Option<&Value>,
+    ) -> Result<bool, String> {
+        Ok(self.date_off(job, date, input).await?.is_none())
+    }
+
+    /// The time a run for this date may start, by the job's `.not_before` rule: `None` for any
+    /// time, and when the rule takes the input and `input` is `None`, not known yet.
+    pub(crate) async fn ready_at(
+        &self,
+        job: &RegisteredJob,
+        date: NaiveDate,
+        input: Option<&Value>,
+    ) -> Result<Option<DateTime<Utc>>, String> {
+        match job.not_before.as_ref().filter(|rule| !rule.uses_input || input.is_some()) {
+            Some(rule) => rule.call(date, input, &self.dependencies).await,
+            None => Ok(None),
         }
     }
 
     /// The date a run that names none is for: the latest of the job's dates on or before today, in
-    /// the definition's zone.
-    pub(crate) async fn default_date(&self, job: &RegisteredJob, now: DateTime<Utc>) -> Result<NaiveDate, String> {
+    /// the definition's zone, that is ready by `now`.
+    pub(crate) async fn default_date(
+        &self,
+        job: &RegisteredJob,
+        input: Option<&Value>,
+        now: DateTime<Utc>,
+    ) -> Result<NaiveDate, String> {
         let today = now.with_timezone(&self.zone).date_naive();
-        latest_date(today, |date| self.has_date(job, date)).await
+        latest_ready_date(today, now, |date| self.has_date(job, date, input), |date| self.ready_at(job, date, input))
+            .await
     }
 
-    /// For `.for_previous_date()`: the latest of the job's dates before this one.
-    async fn previous_date(&self, job: &RegisteredJob, date: NaiveDate) -> Result<NaiveDate, String> {
-        latest_date(date.pred_opt().unwrap_or(date), |date| self.has_date(job, date)).await
+    /// For `.for_previous_date()`: the latest of the job's dates before this one, ready or not.
+    async fn previous_date(
+        &self,
+        job: &RegisteredJob,
+        date: NaiveDate,
+        input: Option<&Value>,
+    ) -> Result<NaiveDate, String> {
+        latest_date(date.pred_opt().unwrap_or(date), |date| self.has_date(job, date, input)).await
     }
 
     /// The date a schedule's run for this occurrence is for: `None` for an undated job, otherwise
-    /// the occurrence's date, or with `.for_previous_date()` the job's date before it.
+    /// the occurrence's date, or with `.for_previous_date()` the job's date before it, for the
+    /// input the schedule gives the occurrence.
     pub(crate) async fn occurrence_date(
         &self,
         job: &RegisteredJob,
@@ -106,18 +155,23 @@ impl Registry {
             return Ok(None);
         }
         if schedule.for_previous_date {
-            return self.previous_date(job, occurrence.date()).await.map(Some);
+            let input = match &job.dates {
+                Some(rule) if rule.uses_input => Some(schedule.input_for(occurrence)?),
+                _ => None,
+            };
+            return self.previous_date(job, occurrence.date(), input.as_ref()).await.map(Some);
         }
         Ok(Some(occurrence.date()))
     }
 
-    /// The date a start of this job is for: `None` for an undated job, which ignores a date it is
-    /// given here (the control API and `run-once` refuse one first); otherwise the date asked for,
-    /// or the default date.
+    /// The date a start of this job with this input is for: `None` for an undated job, which
+    /// ignores a date it is given here (the control API and `run-once` refuse one first);
+    /// otherwise the date asked for, or the default date.
     pub(crate) async fn start_date(
         &self,
         job: &RegisteredJob,
         asked: Option<NaiveDate>,
+        input: Option<&Value>,
         now: DateTime<Utc>,
     ) -> Result<Option<NaiveDate>, String> {
         if !job.spec.dated {
@@ -125,9 +179,37 @@ impl Registry {
         }
         match asked {
             Some(date) => Ok(Some(date)),
-            None => self.default_date(job, now).await.map(Some),
+            None => self.default_date(job, input, now).await.map(Some),
         }
     }
+
+    /// The date a run's `.dates` and `.not_before` rules look at: a dated run's own, and an
+    /// undated run's date of creation in the definition's zone.
+    pub(crate) fn date_of_run(&self, for_date: Option<NaiveDate>, created_at: DateTime<Utc>) -> NaiveDate {
+        for_date.unwrap_or_else(|| created_at.with_timezone(&self.zone).date_naive())
+    }
+}
+
+/// The latest date on or before `from` that `valid` accepts and whose ready time (`None` for any
+/// time) is not after `now`; `from` itself when none of them is, as [`latest_date`].
+async fn latest_ready_date<F, Valid, G, Ready>(
+    from: NaiveDate,
+    now: DateTime<Utc>,
+    mut valid: F,
+    mut ready_at: G,
+) -> Result<NaiveDate, String>
+where
+    F: FnMut(NaiveDate) -> Valid,
+    Valid: Future<Output = Result<bool, String>>,
+    G: FnMut(NaiveDate) -> Ready,
+    Ready: Future<Output = Result<Option<DateTime<Utc>>, String>>,
+{
+    for date in from.iter_days().rev().take(LOOK_BACK_DAYS + 1) {
+        if valid(date).await? && ready_at(date).await?.is_none_or(|ready| ready <= now) {
+            return Ok(date);
+        }
+    }
+    Ok(from)
 }
 
 /// The latest date on or before `from` that `valid` accepts, looking back [`LOOK_BACK_DAYS`] days;
@@ -147,8 +229,8 @@ where
 
 #[cfg(test)]
 mod tests {
-    use super::latest_date;
-    use chrono::{Datelike as _, NaiveDate, Weekday};
+    use super::{latest_date, latest_ready_date};
+    use chrono::{DateTime, Datelike as _, NaiveDate, Utc, Weekday};
 
     fn date(text: &str) -> NaiveDate {
         NaiveDate::parse_from_str(text, "%Y-%m-%d").unwrap()
@@ -178,5 +260,38 @@ mod tests {
     async fn a_failing_rule_is_an_error() {
         let failed = latest_date(date("2030-01-07"), |_| std::future::ready(Err("no calendar".to_owned()))).await;
         assert_eq!(failed, Err("no calendar".to_owned()));
+    }
+
+    /// A date is ready at 18:00 UTC on itself, as a session after its close.
+    fn after_close(day: NaiveDate) -> Option<DateTime<Utc>> {
+        day.and_hms_opt(18, 0, 0).map(|at| at.and_utc())
+    }
+
+    async fn latest_ready(from: &str, now: &str, ready_at: impl Fn(NaiveDate) -> Option<DateTime<Utc>>) -> NaiveDate {
+        let now = DateTime::parse_from_rfc3339(now).unwrap().to_utc();
+        let weekdays = |day: NaiveDate| !matches!(day.weekday(), Weekday::Sat | Weekday::Sun);
+        latest_ready_date(
+            date(from),
+            now,
+            |day| std::future::ready(Ok(weekdays(day))),
+            |day| std::future::ready(Ok(ready_at(day))),
+        )
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn the_latest_ready_date_passes_over_a_valid_date_whose_time_has_not_come() {
+        let monday = "2030-01-07";
+        assert_eq!(latest_ready(monday, "2030-01-07T17:59:00Z", after_close).await, date("2030-01-04"), "before");
+        assert_eq!(latest_ready(monday, "2030-01-07T18:00:00Z", after_close).await, date(monday), "at the time");
+        assert_eq!(latest_ready(monday, "2030-01-07T09:00:00Z", |_| None).await, date(monday), "no time: any time");
+        assert_eq!(
+            latest_ready("2030-01-06", "2030-01-06T20:00:00Z", after_close).await,
+            date("2030-01-04"),
+            "a Sunday goes back to Friday, which is ready"
+        );
+        let never = |_| Some(DateTime::<Utc>::MAX_UTC);
+        assert_eq!(latest_ready(monday, "2030-01-07T09:00:00Z", never).await, date(monday), "none ready: the start");
     }
 }

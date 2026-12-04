@@ -1,7 +1,7 @@
 //! Jobs for tests of dated jobs: the date a run is for, how children and `run.start` inherit it,
-//! which dates a job has, and the rules that read it. The schedules here run only in `firing`,
-//! which tests use one engine step at a time, `rules`, where they never fire, and `check_only`,
-//! which no test starts.
+//! which dates a job has (undated jobs too), when a date is ready, and the rules that read it. The
+//! schedules here run only in `firing`, which tests use one engine step at a time, `rules`, where
+//! they never fire, and `check_only`, which no test starts.
 
 use downbeat::prelude::*;
 
@@ -150,7 +150,62 @@ pub async fn odd_last(_run: Run, date: ForDate) -> JobResult<NaiveDate> {
     Ok(*date)
 }
 
+/// Today is off: the date an undated run started now is for.
+fn today_off(date: NaiveDate, _rules: &DayRules) -> Day {
+    if date == chrono::Utc::now().date_naive() { Day::Off("today is off".into()) } else { Day::Normal }
+}
+
+/// Undated, with dates that leave out today.
+#[job]
+pub async fn undated_today_off(_run: Run) -> JobResult<()> {
+    Ok(())
+}
+
+/// A market's dates, by its input: the market named `closed` has none.
+fn market_open(_date: NaiveDate, market: &Text, _rules: &DayRules) -> Day {
+    if market.text == "closed" { Day::Off("the market is closed".into()) } else { Day::Normal }
+}
+
+/// Dated, for one market, with the market's own dates.
+#[job]
+pub async fn market_dated(_run: Run, date: ForDate, market: Text) -> JobResult<Text> {
+    Ok(Text { text: format!("{} on {date}", market.text) })
+}
+
+/// A date is ready a century after it, so no run waits it out.
+fn ready_in_a_century(date: NaiveDate, _rules: &DayRules) -> Option<chrono::DateTime<chrono::Utc>> {
+    date.checked_add_days(chrono::Days::new(36_500)).map(|ready| ready.and_time(chrono::NaiveTime::MIN).and_utc())
+}
+
+/// Dated, with dates that are never ready.
+#[job]
+pub async fn never_ready(_run: Run, date: ForDate) -> JobResult<NaiveDate> {
+    Ok(*date)
+}
+
+/// A date is ready when it has ended: today is not, yesterday is.
+fn ready_after_its_day(date: NaiveDate, _rules: &DayRules) -> Option<chrono::DateTime<chrono::Utc>> {
+    date.succ_opt().map(|next| next.and_time(chrono::NaiveTime::MIN).and_utc())
+}
+
+/// Dated, each date ready once it has ended.
+#[job]
+pub async fn ready_when_ended(_run: Run, date: ForDate) -> JobResult<NaiveDate> {
+    Ok(*date)
+}
+
+/// Needs `odd_root` for the same date, whose even dates are off.
+#[job]
+pub async fn needs_odd_root(_run: Run, date: ForDate) -> JobResult<NaiveDate> {
+    Ok(*date)
+}
+
 pub(crate) fn dated_rules_jobs(pipeline: &mut Pipeline) {
+    pipeline.job(undated_today_off).dates(today_off);
+    pipeline.job(market_dated).dates(market_open);
+    pipeline.job(never_ready).not_before(ready_in_a_century);
+    pipeline.job(ready_when_ended).not_before(ready_after_its_day);
+    pipeline.job(needs_odd_root).needs(odd_root.done_on_same_date());
     pipeline
         .job(dated_clock)
         .dates(all_but_yesterday)

@@ -12,7 +12,7 @@ use crate::job::{JobSpec, Policy};
 use crate::pipeline::{Condition, Entry, LinkSpec, NeedSpec, NeedTest, Pipeline};
 use crate::program_runner::ProgramEnv;
 use crate::schedule::compile;
-use crate::schedule::{CompiledSchedule, DayRule};
+use crate::schedule::{CompiledSchedule, DayRule, ReadyRule};
 
 /// A job with everything the pipelines say about it.
 pub(crate) struct RegisteredJob {
@@ -24,11 +24,13 @@ pub(crate) struct RegisteredJob {
     pub(crate) conditions: Vec<Condition>,
     /// The names of its schedules in this environment.
     pub(crate) schedules: Vec<String>,
-    /// Which dates a dated job has: its `.dates(…)`, or the rule it takes from `dates_from`;
-    /// every date without either.
+    /// Which dates the job has: its `.dates(…)`, or for a dated follower the rule it takes from
+    /// `dates_from`; every date without either.
     pub(crate) dates: Option<DayRule>,
     /// The parent whose rule `dates` is, for a dated follower without a `.dates` of its own.
     pub(crate) dates_from: Option<&'static str>,
+    /// `.not_before(…)`: when a date's run may start; at any time without it.
+    pub(crate) not_before: Option<ReadyRule>,
     /// A `.needs` was written before an `.only_if`, which is tested first: `check` warns.
     pub(crate) needs_before_only_if: bool,
 }
@@ -297,11 +299,11 @@ fn register(
     if entry.needs.iter().any(|need| need.job == job_name) {
         problems.add(job_name, "a job cannot need itself");
     }
-    if entry.dates.is_some() && !entry.job.dated {
-        problems.add(job_name, format!(".dates(…) needs a dated job: {DATED_HOW}"));
-    }
     if entry.dates.as_ref().is_some_and(DayRule::is_closure) {
         problems.add(job_name, format!("its dates rule is a closure; {NAMED_RULE}"));
+    }
+    if entry.not_before.as_ref().is_some_and(ReadyRule::is_closure) {
+        problems.add(job_name, format!("its not_before rule is a closure; {NAMED_RULE}"));
     }
     // Only a second attempt waits a backoff or reads `retry_on`, so with one they do nothing.
     let policy = &entry.job.policy;
@@ -323,6 +325,7 @@ fn register(
         schedules: names,
         dates: entry.dates,
         dates_from: None,
+        not_before: entry.not_before,
         needs_before_only_if: entry.needs_before_only_if,
     }
 }
@@ -454,6 +457,17 @@ fn check_dependencies(
                 *name,
                 format!(
                     "its dates rule {} takes &{} but the definition does not provide one",
+                    rule.name, rule.dependency.type_name
+                ),
+            );
+        }
+        if let Some(rule) = &job.not_before
+            && !dependencies.provides(rule.dependency)
+        {
+            problems.add(
+                *name,
+                format!(
+                    "its not_before rule {} takes &{} but the definition does not provide one",
                     rule.name, rule.dependency.type_name
                 ),
             );

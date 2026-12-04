@@ -9,10 +9,10 @@ use std::sync::Arc;
 
 use serde_json::Value;
 
-use chrono::NaiveDate;
+use chrono::{DateTime, Utc};
 
 use crate::job::{Job, JobSpec, decode};
-use crate::schedule::{Day, DayRule, Schedule, ScheduleSpec};
+use crate::schedule::{DateRule, Day, DayRule, ReadyRule, Schedule, ScheduleSpec, erase};
 
 pub(crate) use link::LinkKind;
 pub(crate) use link::LinkSpec;
@@ -43,8 +43,10 @@ pub(crate) struct Entry {
     pub(crate) if_changed: bool,
     pub(crate) needs: Vec<NeedSpec>,
     pub(crate) conditions: Vec<Condition>,
-    /// `.dates(…)`: which dates a dated job has.
+    /// `.dates(…)`: which dates the job has.
     pub(crate) dates: Option<DayRule>,
+    /// `.not_before(…)`: when a date's run may start.
+    pub(crate) not_before: Option<ReadyRule>,
     /// A `.needs` was written before an `.only_if`, which is tested first: `check` warns.
     pub(crate) needs_before_only_if: bool,
 }
@@ -73,6 +75,7 @@ impl Pipeline {
             needs: Vec::new(),
             conditions: Vec::new(),
             dates: None,
+            not_before: None,
             needs_before_only_if: false,
         });
         let entry = self.entries.last_mut().expect("just pushed");
@@ -127,16 +130,26 @@ impl<J: Job, P> JobBuilder<'_, J, P> {
         self
     }
 
-    /// For a dated job: which dates it has, by a day rule (a date it turns `Off` is not one; a
-    /// shifted one is). Backfills pass over the others, and a start without a date is for the
-    /// latest one. Without it, a job linked with `.after` or `.after_any` has its dated parents'
-    /// dates, and any other job has every date.
-    pub fn dates<C, R>(self, rule: R) -> Self
-    where
-        C: Send + Sync + 'static,
-        R: Fn(NaiveDate, &C) -> Day + Copy + Send + Sync + 'static,
-    {
-        self.entry.dates = Some(DayRule::of(rule));
+    /// Which dates the job has, by a day rule (a date it turns `Off` is not one; a shifted one
+    /// is): `fn(NaiveDate, &C) -> Day`, or `fn(NaiveDate, &J::Input, &C) -> Day` when the dates
+    /// depend on the input, such as a market's sessions. Every run for a date that is not one is
+    /// skipped, whatever started it, unless started with `ignore_conditions`; an undated job's
+    /// run is for the date it was created. Its schedules do not fire on those dates, backfills
+    /// pass over them, and a start without a date is for the latest one. Without it, a dated job
+    /// linked with `.after` or `.after_any` has its dated parents' dates (unless their rule takes
+    /// the input), and any other job has every date.
+    pub fn dates<M>(self, rule: impl DateRule<J::Input, Day, M>) -> Self {
+        self.entry.dates = Some(erase(rule, "day rule"));
+        self
+    }
+
+    /// When a date's run may start, such as after its market's close: `fn(NaiveDate, &C) ->
+    /// Option<DateTime<Utc>>`, or `fn(NaiveDate, &J::Input, &C) -> Option<DateTime<Utc>>`, with
+    /// `None` for any time. A run for a date whose time has not come goes back to the queue until
+    /// then, spending no attempt, unless started with `ignore_conditions`; and a start without a
+    /// date is for the latest date that is ready.
+    pub fn not_before<M>(self, rule: impl DateRule<J::Input, Option<DateTime<Utc>>, M>) -> Self {
+        self.entry.not_before = Some(erase(rule, "ready rule"));
         self
     }
 

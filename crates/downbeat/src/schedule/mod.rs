@@ -3,6 +3,7 @@
 
 pub(crate) mod compile;
 pub(crate) mod plan;
+mod rule;
 pub(crate) mod times;
 
 use std::fmt::Display;
@@ -10,13 +11,13 @@ use std::marker::PhantomData;
 use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::{DateTime, NaiveDate, NaiveDateTime, TimeDelta, Utc, Weekday};
-use futures::future::BoxFuture;
+use chrono::{DateTime, NaiveDate, NaiveDateTime, TimeDelta, TimeZone as _, Utc, Weekday};
 use serde_json::Value;
 
-use crate::dependencies::{Dependencies, Dependency};
 use crate::job::JobData;
 
+pub use rule::DateRule;
+pub(crate) use rule::{DayRule, ReadyRule, erase};
 pub(crate) use times::{CompiledSchedule, DayPlan, Times, Varied};
 
 /// Fire every day at these wall-clock times, such as `daily_at(["07:33", "08:01"])`. Any list of
@@ -74,6 +75,14 @@ impl Occurrence {
         let local = at.with_timezone(&zone).naive_local();
         Occurrence { at, local, date: local.date() }
     }
+
+    /// An occurrence at the start of a date in `zone`: its local midnight, read as UTC when a clock
+    /// change skips it.
+    pub(crate) fn at_start_of(date: NaiveDate, zone: chrono_tz::Tz) -> Occurrence {
+        let midnight = date.and_time(chrono::NaiveTime::MIN);
+        let at = zone.from_local_datetime(&midnight).earliest().map_or_else(|| midnight.and_utc(), |at| at.to_utc());
+        Occurrence::at_instant(at, zone)
+    }
 }
 
 /// What a day rule says about one date.
@@ -93,54 +102,6 @@ pub enum Day {
 /// schedule, since it fires on days off too; this says that is meant.
 pub fn every_day(_date: NaiveDate, _nothing: &()) -> Day {
     Day::Normal
-}
-
-pub(crate) type DayRuleCall =
-    Arc<dyn Fn(NaiveDate, Arc<Dependencies>) -> BoxFuture<'static, Result<Day, String>> + Send + Sync>;
-
-/// A day rule with its types erased.
-#[derive(Clone)]
-pub(crate) struct DayRule {
-    pub(crate) name: String,
-    /// The rule function's type, which tells two rules with one name apart.
-    function: std::any::TypeId,
-    pub(crate) dependency: Dependency,
-    pub(crate) call: DayRuleCall,
-}
-
-impl DayRule {
-    /// A day rule written as a function of the date and a value the definition provides.
-    pub(crate) fn of<C, R>(rule: R) -> DayRule
-    where
-        C: Send + Sync + 'static,
-        R: Fn(NaiveDate, &C) -> Day + Copy + Send + Sync + 'static,
-    {
-        let name = rule_name(std::any::type_name::<R>());
-        let call: DayRuleCall = Arc::new(move |date, dependencies: Arc<Dependencies>| {
-            Box::pin(async move {
-                let calendar = dependencies.get::<C>().await.map_err(|error| error.message().to_owned())?;
-                Ok(rule(date, &calendar))
-            })
-        });
-        DayRule { name, function: std::any::TypeId::of::<R>(), dependency: Dependency::of::<C>(), call }
-    }
-
-    /// Whether both are the same function.
-    pub(crate) fn is_same_rule(&self, other: &DayRule) -> bool {
-        self.function == other.function
-    }
-
-    /// Whether the rule is a closure, whose type has no name to show: `check` refuses one.
-    pub(crate) fn is_closure(&self) -> bool {
-        self.name == "{{closure}}"
-    }
-
-    /// What the rule says about a date, guarded: a panic or a value that fails to load is an
-    /// error naming the rule.
-    pub(crate) async fn day(&self, date: NaiveDate, dependencies: &Arc<Dependencies>) -> Result<Day, String> {
-        let what = format!("day rule {}", self.name);
-        crate::guard::guarded_async(&what, (self.call)(date, Arc::clone(dependencies))).await
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -270,7 +231,7 @@ impl<I> Schedule<I> {
         C: Send + Sync + 'static,
         R: Fn(NaiveDate, &C) -> Day + Copy + Send + Sync + 'static,
     {
-        self.spec.day_rule = Some(DayRule::of(rule));
+        self.spec.day_rule = Some(DayRule::of("day rule", rule));
         self
     }
 
@@ -374,9 +335,4 @@ fn name_suffix(text: &str) -> String {
         }
     }
     suffix.trim_end_matches('_').to_owned()
-}
-
-/// A function's own name, from the path `type_name` gives for its type.
-fn rule_name(type_name: &str) -> String {
-    type_name.rsplit("::").next().unwrap_or(type_name).to_owned()
 }

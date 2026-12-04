@@ -57,15 +57,28 @@ Modules: `job/`, `definition.rs`, `registry.rs`, `check.rs`, `downbeat-macros`.
    none; the calling
    run's date for `run.start`, unless the call names one; a retry's and a start again's original
    date; otherwise the date the start names, or the default date. The default date is the latest
-   valid date on or before today in the definition's zone, looking back at most 31 days (today
-   when none is). A date is valid unless the job's dates rule returns `Day::Off`; without one,
-   every date is, as with the provided rule `every_day`. A day rule or dates rule may take `&()`,
-   which needs nothing provided. A job's dates rule is its `.dates` rule; a dated job linked with `.after` or
+   date on or before today in the definition's zone that is valid and ready, looking back at most
+   31 days (today when none is). A date is valid unless the job's dates rule returns `Day::Off`;
+   without one, every date is, as with the provided rule `every_day`. A date is ready when the
+   job's `.not_before` rule returns `None` or a time not after now; without one, every date is
+   (decision 153). A day rule or dates rule may take `&()`, which needs nothing provided. A job's
+   dates rule is its `.dates` rule; a dated job linked with `.after` or
    `.after_any` and without `.dates` must take the rule of its dated parents, through any chain of
    such followers, and every rule below that names `.dates` reads that rule (decision 130).
    Building the registry must fail when such a job's dated parents follow different rules; a
-   dated parent without a rule does not count. An undated job's runs carry no date. A run of a dated job found with no date
-   (queued before its job became dated) must take the default date when a worker claims it.
+   dated parent without a rule, or with one that takes the input, does not count. An undated
+   job's runs carry no date. A run of a dated job found with no date
+   (queued before its job became dated) must take the default date, for its input when it has
+   one, when a worker claims it. `run-once` calls the function for the date given or the default
+   date, and neither skips an off date nor waits for a ready time (decision 152).
+10. A job's `.dates` and `.not_before` rules are each a named function of the date and a provided
+    value, `fn(NaiveDate, &C)`, or of the date, the job's input and a provided value,
+    `fn(NaiveDate, &Input, &C)`; building the registry must fail on a closure. Undated jobs may
+    have both; an undated run's date for them is the date it was created in the definition's
+    zone (decision 152). Where a rule that takes the input is asked without it (a linked child's
+    default date when it is created, the console's recent dates, another job's
+    `done_on_same_date()` need), every date is valid and ready. A rule that panics, whose provided
+    value fails to load, or whose input does not decode, fails naming the rule.
 
 ## 2. Runs and statuses
 
@@ -234,18 +247,21 @@ and their input hashes are equal.
 Modules: `worker/prepare.rs`, `evaluate.rs`, `store/history.rs`, `pipeline/need.rs`.
 
 1. Conditions must be evaluated only while the run has not begun (`calls = 0`), and must be
-   skipped entirely when the run was started with `ignore_conditions`.
+   skipped entirely when the run was started with `ignore_conditions`. The job's own date rules
+   (rule 9) count as conditions here.
 2. With `ignore_conditions`, the worker must not call any `only_if` test or `done_for` closure,
    so one that fails cannot fail the run.
-3. Order: `only_if` conditions in the order written; then needs in the order written; then
-   `if_changed`. The first that stops the run decides. `check` must warn when a job's `.needs`
+3. Order: the job's date rules (rule 9); then `only_if` conditions in the order written; then
+   `latest_date_only` (rule 8); then needs in the order written; then `if_changed`. The first that
+   stops the run decides. `check` must warn when a job's `.needs`
    is written before one of its `.only_if`.
 4. A false `only_if` must end the run as `skipped` (`condition_false`), naming the condition.
 5. A `done_for` need is met when the needed job has any `succeeded` history row whose input hash
    equals the hash of the input the need's closure returns. A `done_within(d)` need is met when the
    needed job has a `succeeded` row that finished less than `d` ago, in a chain that no backfill
    started. A `done_on_same_date()` need, between two dated jobs, is met when the needed job has a
-   `succeeded` row for this run's date.
+   `succeeded` row for this run's date, or when the needed job's dates rule takes no input and
+   turns this run's date off, since it has no run to wait for there (decision 154).
 6. An unmet need must: skip the run (`need_not_met`) by default; with `.or_wait()`, requeue it as
    `need_not_met` after `recheck_every`; with `.or_fail()`, fail it (`need_not_met`).
 7. `if_changed` applies only to runs started by `schedule` or `link`. It must skip the run
@@ -253,6 +269,12 @@ Modules: `worker/prepare.rs`, `evaluate.rs`, `store/history.rs`, `pipeline/need.
    has the same input hash. With `one_per`, only succeeded rows with the same turn key count.
 8. A run of a `latest_date_only` job must be skipped (`not_latest_date`) when the job has a
    `succeeded` run for a newer date.
+9. Whatever started a run, its date (an undated run's date of creation, rule 1.10) is checked
+   against the job's own rules, with the run's prepared input: a date its `.dates` rule turns off
+   must end the run as `skipped` (`date_off`), with the rule's reason; then a date whose
+   `.not_before` time is still to come must send the run back to the queue as `scheduled_later`
+   until that time, with nothing counted. A rule that fails is a failed call (`error`), tried
+   again under the job's `retry_on` and `attempts` (decisions 152 and 153).
 
 ## 7. Links and chains
 
@@ -332,8 +354,10 @@ Modules: `schedule/` (with `schedule/plan.rs`), `scheduler/fire.rs`, `scheduler/
 **Occurrences of a date.**
 
 1. A date's plan is, in order of precedence: the dated override for that schedule and date
-   (`off`); else, for a schedule of a dated job with `.dates` and without
-   `.for_previous_date()`, `Off` when the job's `.dates` rule turns the date off (decision 113);
+   (`off`); else, for a schedule of a job with `.dates` (dated or undated) and without
+   `.for_previous_date()`, `Off` when the job's `.dates` rule turns the date off (decision 113),
+   asked, when the rule takes the input, with the schedule's input for an occurrence at the
+   date's local midnight (decision 152);
    else the day rule's answer (`Off`, `Shifted(delta)` or `Normal`); else the normal times.
 2. Weekday and day-of-month filters must apply only to normal and shifted plans. A date that fails
    a filter has no occurrences, even when the day rule calls it normal, so `check` must warn about
@@ -398,7 +422,8 @@ statement:
     `expired` or `cancelled` run and `continue_on_failure` is false, the backfill becomes
     `failed`.
 20. Otherwise it creates a run for the next date from `reached` up to `to` that the job's
-    `.dates` rule does not turn off (every date, without one; overrides do not apply), for that
+    `.dates` rule does not turn off (every date, without one; overrides do not apply; a rule that
+    takes the input is asked with the input that date's run would start with), for that
     date, with the input the backfill was started with, or, when it named a schedule and no
     input, that schedule's `.input` at the date's first occurrence. The run is
     `started_by = backfill`, due now, with no expiry (a person asked for the date, so a named
@@ -725,7 +750,8 @@ Modules: `api/` (one file per resource), `api/auth.rs`, `downbeat-api/src/token.
     schedule's zone, decoded as firing decodes it; refuse an `input` in the request (422); answer
     404 for a schedule not registered here; ignore the day rule, dated overrides and a pause of the
     schedule; for a dated job, take the date an occurrence now would have, or the default date when
-    the job does not have that date (decision 113); record the schedule on the run and its audit row; and claim an `Idempotency-Key` for
+    the job does not have that date (decision 113), while a date the request names is kept and
+    the run is then skipped when the job does not have it (rule 6.9); record the schedule on the run and its audit row; and claim an `Idempotency-Key` for
     the schedule as well as the job ([decision 96](decisions.md#96-a-schedule-can-run-now)).
 16. With an `Idempotency-Key` header, the key must be claimed for `(<caller>/<actor>, job, key)`
     in the same transaction as the run. A repeated key must return the first run with
@@ -738,7 +764,10 @@ Modules: `api/` (one file per resource), `api/auth.rs`, `downbeat-api/src/token.
     same scope and input checks and the same refusals of the run's, chain's or pause's state (a
     retry in a cancelled chain, a resume with nothing paused), and answer
     `Preview { effects, false_conditions }`.
-    `false_conditions` is filled only for a start with `ignore_conditions`.
+    `false_conditions` is filled only for a start with `ignore_conditions`. A start's preview must
+    say when the run's date (today for an undated job) is not one of the job's dates, and that the
+    run would then be skipped with the rule's reason, or run anyway with `ignore_conditions`; or
+    else when the date is not ready, and until when the run would wait.
 18. Every real change must write an audit row naming the actor, as `<actor> (via <caller>)` when
     they differ.
 19. Pauses must be one resource: `PUT /v1/pauses/{kind}/{name}` pauses a `schedule`, `job` or

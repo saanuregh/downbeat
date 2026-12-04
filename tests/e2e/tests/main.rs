@@ -32,6 +32,7 @@ mod console_rules;
 mod console_sessions;
 mod dated_jobs;
 mod dated_views;
+mod dates_rules;
 mod delivery;
 mod dependencies;
 mod due_times_crashes_and_waits;

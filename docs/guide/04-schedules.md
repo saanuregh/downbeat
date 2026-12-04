@@ -16,7 +16,8 @@ pipeline.job(housekeeping).schedule(daily_at(["02:00"]));
 
 `fetch_prices` is a [dated job](02-jobs.md#dated-jobs), and `trading_days` is a
 [day rule](#a-day-rule-in-code) that knows weekends and holidays. `.dates(trading_days)` alone says
-which days trade: the job's schedules fire only on its dates.
+which days trade: the job's schedules fire only on its dates, and a run started any other way for
+a date that does not trade is skipped.
 
 | Start with | Fires |
 | --- | --- |
@@ -126,8 +127,16 @@ Wall-clock times are resolved in the zone and stored in UTC:
 
 ## Special days
 
-Two layers handle days that differ from the usual. A day rule can also say which dates a
-[dated job](02-jobs.md#dated-jobs) has, with `.dates(rule)` on the job.
+Two layers handle days that differ from the usual. A day rule can also say which dates a job
+has, with `.dates(rule)` on the job (see [dated jobs](02-jobs.md#dated-jobs); an undated job may
+have one too).
+
+Put the calendar on the job, not on its schedules: the job's `.dates` is the one rule every start
+obeys (a schedule, a start by hand, Run now, a backfill, a link, a retry), while a schedule's
+`.day_rule(…)` only decides when that schedule fires. Keep a schedule's day rule for what only
+that schedule means, such as times shifted on a short day, or a schedule for the date before
+that fires on other days than the job's dates. A job's `.dates` rule may also take the job's
+input, such as a market; a schedule's day rule cannot.
 
 ### A day rule, in code
 
@@ -176,8 +185,9 @@ through the API or the console. It names one or more schedules, a local date in 
 zone, the change `off` and a note. That date has no occurrences of those schedules.
 
 For a given schedule and date, the first that exists wins: **a dated override, then the job's
-`.dates` rule turning the date off (for a dated job, unless the schedule is for the date before),
-then the schedule's day rule, then the normal times**.
+`.dates` rule turning the date off (unless the schedule is for the date before; asked, when it
+takes the input, with the input the schedule gives at the date's midnight), then the schedule's
+day rule, then the normal times**.
 
 - An override only turns a date off. To run a job at another time, start it by hand or from a
   program with `not_before`.

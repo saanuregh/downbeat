@@ -141,7 +141,6 @@ fn check_names_each_misuse_of_dates() {
     definition.pipeline("misdated", misdated);
     let problems = downbeat::testing::check_problems(definition);
     let expect = [
-        "undated: .dates(…) needs a dated job: give its function a `date: ForDate` parameter",
         "undated: its schedule undated has .for_previous_date(), which needs a dated job: give its function a `date: ForDate` parameter",
         "dated_needs_undated: done_on_same_date() needs both jobs dated, and undated is not",
         "undated_needs_dated: done_on_same_date() needs both jobs dated, and undated_needs_dated is not",
@@ -149,4 +148,8 @@ fn check_names_each_misuse_of_dates() {
     for expected in expect {
         assert!(problems.contains(&expected.to_owned()), "missing {expected:?} in {problems:#?}");
     }
+    assert!(
+        !problems.iter().any(|problem| problem.contains(".dates(…)")),
+        "an undated job may have dates: {problems:#?}"
+    );
 }

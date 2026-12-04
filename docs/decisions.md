@@ -2086,3 +2086,74 @@ job, so platform paged from inside successful runs and the history showed nothin
   'failed' OR warnings IS NOT NULL` (`run_history_attention`): both lists' conditions imply it,
   and it stays small, so no second index.
 - **Not yet:** a program step or command cannot warn, and the runs list cannot filter by warnings.
+
+## 152. A job's dates are obeyed by every start, undated jobs too, and may depend on the input (amends 107, 113, 119, 130)
+
+A job's `.dates` rule only shaped its schedules, its default date and its backfills. A run started
+by hand for a named date, by Run now with a date, by a link, by `run.start` or by a retry ran on a
+date the job does not have, and the preview only said "it would run anyway". Products repeated the
+calendar inside the job (a holiday check, a wait for the close), and a run started another way
+could still delete data on a holiday or run one market's work on another market's session.
+
+- **Preparation checks the date, whatever started the run.** A run for a date the rule turns off
+  ends `skipped` (`date_off`, a new `SkippedBecause` word) with the rule's reason. It is checked
+  with the conditions, first, under `ignore_conditions`, which stays the one override. Preparation
+  is the one place every start passes through, so no start path needs its own check. A rule that
+  fails there is a failed call (`error`), tried again under the job's policy, since a calendar
+  that failed to load once may load the next time; failing it as `bad_input` would end the run
+  for a passing fault.
+- **Undated jobs may have `.dates`.** Their run's date for the rule is the date it was created, in
+  the definition's zone, and their schedules have no occurrences on its off dates. A job that acts
+  on "today", such as clearing the day's quotes, needs the calendar on every start; made dated, a
+  start by hand on a holiday would instead redo the latest trading day. Followers still take only
+  a dated parent's rule.
+- **A rule may take the job's input**, `fn(NaiveDate, &Input, &C) -> Day`, through the same
+  `.dates`: one market's job must not run on a day only another market traded, and which calendar
+  applies is the product's choice. One method takes both shapes through the public `DateRule`
+  trait, whose marker type parameter tells them apart, so no second method names the same idea.
+  Where the input is not known yet (a linked child's default date when it is created, the
+  console's recent dates, another job's `done_on_same_date()`), every date counts as the job's;
+  the run is still checked when it is prepared. A schedule's plan asks it with the input the
+  schedule gives an occurrence at the date's midnight, and a backfill with the input the date
+  would start with. It is not taken by followers, whose input is another type.
+- **The preview says it**: a date that is off would be skipped, with the reason, or run anyway with
+  `ignore_conditions`. Run now without a date still takes the job's latest date; with one, the date
+  is kept and the run skipped like any other.
+- **`run-once` neither skips nor waits.** It is the tool for calling a function now, to debug it.
+- Rejected: making a schedule's day rule apply to starts by hand, since a job can have several
+  schedules with different rules and the job is the one place every start shares; a separate
+  `.runs_on(rule)` for undated jobs, a second way to say what `.dates` says; refusing a start for
+  an off date (422), which would fail a linked child's or `run.start`'s parent, where a skip is
+  visible and ends a chain the same way for every start.
+
+## 153. A job may say when a date is ready: `.not_before`
+
+Work for a date often cannot start before something is final, such as its market's close. Jobs
+waited for it in code (`not_ready` until the close), and a start by hand before the close
+defaulted to a session that was not ready yet.
+
+- **`.not_before(rule)`** gives the time a date's run may start, `None` for any time, in the same
+  two shapes as `.dates` (with or without the input), refused by `check` as a closure like any
+  rule.
+- **At preparation, after the dates check, a run whose time has not come goes back to the queue
+  as `scheduled_later` until it**, with nothing counted, so it spends no attempt and
+  `give_up_after` still bounds it. `ignore_conditions` runs it at once. The reason and the preview
+  say until when, in the definition's zone.
+- **The default date is the latest date that is a date of the job and ready**, so a start by hand
+  before today's close is for the last closed session. `.for_previous_date()` still reads only the
+  dates rule: a schedule for the date before names its date, and the run waits if it must.
+- Rejected: applying the time when a run is created (`due_at`), which every creation path would
+  have to do, where preparation is the one place every start passes through.
+
+## 154. `done_on_same_date()` is met on a date the needed job does not have
+
+A job that needs another's success for the same date was skipped on every date the other job does
+not have, such as a weekend that one job runs on and its source does not: there is no run to wait
+for, so the need could never be met.
+
+- **The need is met when the needed job's `.dates` rule turns the date off.** Its success for the
+  date is not looked for then.
+- Only a rule that takes no input counts: the needed job's input is not known from this run, so a
+  rule that takes it cannot say, and the need is read as before.
+- Rejected: leaving the product to give the needing job the same dates, which would also turn off
+  dates it should run on.

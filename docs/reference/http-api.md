@@ -70,8 +70,12 @@ parameter a list does not take.
   [the same-work rules](../spec.md#5-the-same-work-rules)). 200 with `repeated: true` when the
   `Idempotency-Key` was used before by the same caller and actor for this job. `status` in the
   answer is always `queued`. `for_date` names the date a dated job's run is for (default: the
-  job's default date); an undated job refuses it (400). A preview says when the date asked for is
-  not one of the job's dates.
+  job's default date: its latest date that is ready); an undated job refuses it (400). Whatever
+  date is asked for, the run is created; when the job's `.dates` rule turns its date off (for an
+  undated job, the date it is created) it ends `skipped` with `skipped_because: date_off`, and
+  when its `.not_before` rule says the date is not ready it waits as `scheduled_later`, unless
+  started with `ignore_conditions`. A preview says either, with the rule's reason or the time it
+  would wait until, or that it would run anyway with `ignore_conditions`.
 - **Pause.** `PUT` pauses and `DELETE` resumes. `note` must not be empty; give a future `until`,
   or `until_resumed: true`. Pausing again replaces the earlier pause. Resuming something not
   paused, or whose pause has already ended, is 409. An unknown `kind` is refused (400), and
@@ -94,7 +98,8 @@ parameter a list does not take.
   occurrence at the database's now, in the schedule's zone. An `input` in the request is 422; a
   schedule not registered in this environment is 404; an input that fails or panics is 422. The
   day rule, dated overrides and a pause of the schedule do not hold it back; the preview says when
-  today is off or the schedule is paused. The run and its audit row record the schedule's name,
+  today is off or the schedule is paused. The job's own `.dates` and `.not_before` rules do, as
+  for any start. The run and its audit row record the schedule's name,
   and an `Idempotency-Key` is scoped to the schedule as well as the job. `GET /v1/schedules` shows the same input as
   each schedule's `input_now`, null when it gives none or its input function fails.
 - **Schedules that cannot fire.** `ScheduleView.failing` is `{ since, error }` while the
@@ -108,14 +113,15 @@ parameter a list does not take.
   ([decision 132](../decisions.md#132-one-schedule-varies-by-environment-and-expands-per-input)).
 - **Jobs.** `parents` names the jobs the job follows (`.after(…)`), in the order written, and is
   empty without a link. `dated` says each run is for a date, `latest_date_only` that only the latest date
-  runs, and `dates` names the rule the job's dates follow: its `.dates` rule, or the one it takes
-  from its dated parents (null without one). The single-job view adds
+  runs, and `dates` names the rule the job's dates follow: its `.dates` rule (an undated job may
+  have one too), or the one it takes from its dated parents (null without one). The single-job view adds
   `recent_dates`: for a dated job, its 30 dates ending at its default date, oldest first, each a
   `DateStatus` with `date`, `state` and `run_id`. `state` is `off` when the `.dates` rule turns
   the date off; otherwise the latest run for the date: `queued` or `running` for an unfinished
   one, else `succeeded`, `failed` or `skipped` for the last to finish that way, with its `run_id`;
   `missing` when there is none (a date whose runs were only cancelled or expired is `missing`). At
-  most 200 unfinished runs of the job are read. Empty for an undated job, in the list of jobs,
+  most 200 unfinished runs of the job are read. A `.dates` rule that takes the job's input cannot
+  say here, so every date counts as the job's. Empty for an undated job, in the list of jobs,
   and when the `.dates` rule fails (logged).
 - **Backfills.** Only a dated job can be backfilled: an undated job, or one that runs for its
   latest date only, is 400. `input` is the job's input for every date; without it, `schedule`

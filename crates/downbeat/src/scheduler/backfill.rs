@@ -1,7 +1,7 @@
 //! Driving backfills: a dated job run for each of its dates in a range, one date at a time, in
 //! order, each date its own chain.
 
-use chrono::{NaiveDate, NaiveTime, TimeZone as _};
+use chrono::NaiveDate;
 use downbeat_api::types::{BackfillState, StartedBy};
 use serde_json::Value;
 use sqlx::PgPool;
@@ -85,13 +85,23 @@ async fn start_next_date(
     };
     let mut date = backfill.reached;
     while date <= backfill.to_date {
+        let input_on = |date| match (&backfill.input, schedule) {
+            (Some(input), _) => Ok(input.clone()),
+            (None, Some(schedule)) => schedule.input_for(&first_occurrence(schedule, date)),
+            (None, None) => Ok(Value::Null),
+        };
+        // A rule that takes the input is asked with the input the date would start with; any other
+        // is asked first, so a date it passes over computes no input.
+        let ruled_input = match &job.dates {
+            Some(rule) if rule.uses_input => Some(input_on(date)?),
+            _ => None,
+        };
         // A date the job's `.dates` rule turns off is passed over; dated overrides of its schedules
         // do not apply to the past.
-        if registry.has_date(job, date).await? {
-            let input = match (&backfill.input, schedule) {
-                (Some(input), _) => input.clone(),
-                (None, Some(schedule)) => schedule.input_for(&first_occurrence(schedule, date))?,
-                (None, None) => Value::Null,
+        if registry.has_date(job, date, ruled_input.as_ref()).await? {
+            let input = match ruled_input {
+                Some(input) => input,
+                None => input_on(date)?,
             };
             let KeyedInput { input, hash: input_hash, turn_value } = job.spec.input_ops.keyed(name, input, false)?;
             let policy = &job.spec.policy;
@@ -126,13 +136,9 @@ async fn start_next_date(
 /// its usual times, or its local midnight when the schedule has none that day (its weekdays or
 /// days of the month leave it out).
 fn first_occurrence(schedule: &CompiledSchedule, date: NaiveDate) -> Occurrence {
-    schedule.occurrences_on(date, &DayPlan::Normal).into_iter().next().unwrap_or_else(|| {
-        let midnight = date.and_time(NaiveTime::MIN);
-        let at = schedule
-            .zone
-            .from_local_datetime(&midnight)
-            .earliest()
-            .map_or_else(|| midnight.and_utc(), |at| at.to_utc());
-        Occurrence::at_instant(at, schedule.zone)
-    })
+    schedule
+        .occurrences_on(date, &DayPlan::Normal)
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| Occurrence::at_start_of(date, schedule.zone))
 }

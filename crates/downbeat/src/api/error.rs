@@ -41,8 +41,8 @@ impl ApiFailure {
         ApiFailure::new(StatusCode::UNPROCESSABLE_ENTITY, ErrorCode::BadInput, message)
     }
 
-    /// A day rule or `.dates` rule of the product failed while the request was answered: the
-    /// product's code failed, not the caller's request. `error` names the rule.
+    /// A day rule, `.dates` or `.not_before` rule of the product failed while the request was
+    /// answered: the product's code failed, not the caller's request. `error` names the rule.
     pub(crate) fn rule_failed(error: impl std::fmt::Display) -> ApiFailure {
         tracing::error!(%error, "a rule of the product failed in the control API");
         ApiFailure::new(

@@ -295,7 +295,7 @@ async fn child_date(
         return Ok(in_chain);
     }
     let now = Utc::now();
-    Ok(Some(registry.default_date(child, now).await.unwrap_or_else(|error| {
+    Ok(Some(registry.default_date(child, None, now).await.unwrap_or_else(|error| {
         tracing::warn!(job = child.spec.name, %error, "the default date could not be chosen; the run is for today");
         now.with_timezone(&registry.zone).date_naive()
     })))

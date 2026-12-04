@@ -218,9 +218,24 @@ fn summaries(pipeline: &mut Pipeline) {
 
 - `ForDate` reads as the `NaiveDate` it holds (`date.year()`, `*date`, `date.date()`).
 - **Which dates exist:** `.dates(rule)` takes a [day rule](04-schedules.md#a-day-rule-in-code);
-  a date it turns off is not a date of the job. Without it, every date is. The job's schedules do
-  not fire on a date it does not have, so `summarise_day` makes no Saturday run; a schedule with
+  a date it turns off is not a date of the job. Without it, every date is. Every start obeys it:
+  a run for a date the job does not have is skipped as `date_off`, with the rule's reason,
+  whether a schedule, a link, a person, a program, a backfill, `run.start` or a retry started it.
+  Only a start with `ignore_conditions` runs it anyway. The job's schedules do not fire on a date
+  it does not have, so `summarise_day` makes no Saturday run; a schedule with
   `.for_previous_date()` still fires on any day its own rule allows, for the job's date before.
+- **Dates by the input:** a rule may take the job's input too, `fn(NaiveDate, &Input, &C) -> Day`,
+  through the same `.dates`, such as one market's sessions for a job that takes the market. Where
+  the input is not known yet (a linked child's default date when it is created, the console's
+  recent dates, another job's `done_on_same_date()`), every date counts as the job's; the run is
+  still checked when it is prepared. A schedule's plan asks it with the input the schedule gives
+  an occurrence at the date's midnight.
+- **When a date is ready:** `.not_before(rule)` says when a date's run may start, such as after
+  its market's close: `fn(NaiveDate, &C) -> Option<DateTime<Utc>>`, or with the input as above,
+  `None` for any time. A run for a date whose time has not come goes back to the queue as
+  `scheduled_later` until then, spending no attempt; `ignore_conditions` runs it at once. A start
+  without a date is for the latest date that is ready, so a start by hand before today's close
+  is for the last closed session.
 - **A follower has its parent's dates:** a dated job linked with `.after` or `.after_any` and no
   `.dates` of its own, such as `publish_summary` here, takes its dated parent's rule, and a
   follower of it takes it in turn. So a backfill of `publish_summary` alone, its default date and
@@ -235,7 +250,8 @@ fn summaries(pipeline: &mut Pipeline) {
     in between;
   - `run.start(job, input)`: the calling run's date, unless `.for_date(date)` names another;
   - a retry or a start again: the original run's date;
-  - any other start: the date it names, or the job's latest valid date up to today.
+  - any other start: the date it names, or the job's latest valid date up to today whose ready
+    time has passed.
 - Two runs for different dates are never the same work, and `.if_changed()` compares only
   within a date.
 - Any dated job can be [backfilled](08-operations.md#backfills), including one that only follows
@@ -246,6 +262,31 @@ fn summaries(pipeline: &mut Pipeline) {
   be backfilled. A morning run for the last session still runs, as long as nothing newer has.
 - A command takes `date: ForDate` as its first parameter, and its program also gets the date as
   `JOB_DATE` (`YYYY-MM-DD`).
+- **An undated job may have dates too**, such as a job that clears today's quotes but only on a
+  trading day: its run's date for `.dates` and `.not_before` is the date it was created, in the
+  definition's zone. A start by hand on a holiday is then skipped, where a dated job would redo
+  the latest trading day instead. Its schedules do not fire on its off dates.
+- `run-once` calls the function for the date given, or the default date, and neither skips nor
+  waits, so it can always try a function now.
+
+```rust
+/// A session is ready once the market closes, at 15:30 in Mumbai (10:00 UTC).
+fn after_close(date: NaiveDate, _holidays: &Holidays) -> Option<chrono::DateTime<chrono::Utc>> {
+    date.and_hms_opt(10, 0, 0).map(|close| close.and_utc())
+}
+
+/// Clears the intraday quotes of today, a trading day.
+#[job]
+async fn clear_intraday_quotes(_run: Run) -> JobResult<()> {
+    Ok(())
+}
+
+fn closing(pipeline: &mut Pipeline) {
+    pipeline.job(daily_report).dates(trading_days).not_before(after_close);
+    pipeline.job(clear_intraday_quotes).dates(trading_days).schedule(daily_at(["16:00"]));
+}
+```
+
 - Making a job dated needs no other step: a run of it queued before the deploy takes the default
   date when a worker picks it up. `check` warns about a dated job without `.dates` whose schedule
   has a day rule, weekdays or days of the month, because those turn off occurrences, not dates.
