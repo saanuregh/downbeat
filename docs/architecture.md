@@ -47,7 +47,7 @@ flowchart LR
   program and no proxy; one console serves its own scheduler. Both call the same functions in
   `operations/`. The console keeps no tables: sessions and sign-ins in progress live in encrypted
   cookies, and sign-ins are in the log
-  ([decision 157](decisions.md#157-the-console-is-part-of-the-scheduler-and-rendered-on-the-server-supersedes-27-78-80-amends-88)).
+  ([decision 157](decisions.md#157-the-console-is-part-of-the-scheduler-and-rendered-on-the-server-supersedes-27-65-78-80-amends-88-129)).
 
 All coordination goes through Postgres: row locks with `SKIP LOCKED`, unique indexes for the
 same-work rules, a lock on each chain's row, and the database's clock. There is no leader and no

@@ -37,7 +37,6 @@ pub struct QueueView {
     pub queued: i64,
     pub running: i64,
     /// How many queued runs wait for each reason code, among the 500 that have waited longest.
-    // Keyed by any string in TypeScript: a mapped type over the words would require every one.
     pub queued_because: BTreeMap<QueuedBecause, i64>,
     pub longest_wait_seconds: Option<i64>,
     /// Workers seen in the last minute.

@@ -140,7 +140,7 @@ against a throwaway Postgres.
 
 ## 27. A console token carries exactly the scope a request needs (superseded by 157)
 
-Superseded by [decision 157](#157-the-console-is-part-of-the-scheduler-and-rendered-on-the-server-supersedes-27-78-80-amends-88); the earlier text is in the git history.
+Superseded by [decision 157](#157-the-console-is-part-of-the-scheduler-and-rendered-on-the-server-supersedes-27-65-78-80-amends-88-129); the earlier text is in the git history.
 
 ## 28. Only someone who administers a whole scheduler manages its grants (superseded by 88)
 
@@ -408,17 +408,9 @@ The toolchain is Rust 1.100. The crates still build on 1.98, their declared mini
   three unused dependencies. The guide-sample crate declares that it does not inherit the
   workspace's lints, because its samples compile exactly as the docs show them.
 
-## 65. `bun lint` once Bun 1.4.6 ships
+## 65. `bun lint` once Bun 1.4.6 ships (superseded by 157)
 
-Bun's own linter, `bun lint`, is only in Bun canary, which mise cannot install or lock. Until Bun
-1.4.6 ships, oxlint stays. `bun lint` reads `.oxlintrc.json` and already passes on the screens.
-Its three findings were fixed so that both linters agree:
-- `Facts` now takes `Fact` children instead of `[label, value]` pairs, which also removes the
-  placeholder `key` props;
-- `prefer-tag-over-role` is off, because an SVG drawing needs `role="img"`.
-
-When 1.4.6 ships: pin it in `mise.toml` and CI, replace the `lint` script and the oxlint
-dependency with `bun lint --max-warnings=0`, and update CONTRIBUTING.
+Superseded by [decision 157](#157-the-console-is-part-of-the-scheduler-and-rendered-on-the-server-supersedes-27-65-78-80-amends-88-129); the earlier text is in the git history.
 
 ## 66. Every Rust dependency at its newest version
 
@@ -634,7 +626,7 @@ job or changing its input still compiled, and the service got a 404 or a 422 at 
 
 ## 78. The console ships as a release binary (superseded by 157)
 
-Superseded by [decision 157](#157-the-console-is-part-of-the-scheduler-and-rendered-on-the-server-supersedes-27-78-80-amends-88); the earlier text is in the git history.
+Superseded by [decision 157](#157-the-console-is-part-of-the-scheduler-and-rendered-on-the-server-supersedes-27-65-78-80-amends-88-129); the earlier text is in the git history.
 
 ## 79. A backfill's runs do not meet `done_within`
 
@@ -649,7 +641,7 @@ met even when today's run had never happened.
 
 ## 80. `types.ts` is generated with ts-rs (superseded by 157)
 
-Superseded by [decision 157](#157-the-console-is-part-of-the-scheduler-and-rendered-on-the-server-supersedes-27-78-80-amends-88); the earlier text is in the git history.
+Superseded by [decision 157](#157-the-console-is-part-of-the-scheduler-and-rendered-on-the-server-supersedes-27-65-78-80-amends-88-129); the earlier text is in the git history.
 
 ## 81. One pause resource; restart is a start
 
@@ -2165,7 +2157,7 @@ same jobs with far less.
 - Rejected: keeping REST beside the RPC (two contracts to test and document); a typed `start`
   per declared job name on `Client` (not needed by any caller yet).
 
-## 157. The console is part of the scheduler and rendered on the server (supersedes 27, 78, 80; amends 88)
+## 157. The console is part of the scheduler and rendered on the server (supersedes 27, 65, 78, 80; amends 88, 129)
 
 The console was a second binary with a React app, a bun build, generated TypeScript types and a
 signing proxy in front of the API. It is now pages the scheduler serves.
