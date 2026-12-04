@@ -1,5 +1,5 @@
 //! The test product as a program calls it: through `downbeat::rpc::Client`, with the `--local` key
-//! or a key from a callers file, or with raw bodies to see each JSON-RPC answer as it is.
+//! or a key `DOWNBEAT_API_KEYS` lists, or with raw bodies to see each JSON-RPC answer as it is.
 //!
 //! Every `*_rpc*` function starts the product and answers an [`Rpc`] once its RPC answers. A call
 //! on [`Rpc`] that must succeed panics otherwise; [`Rpc::start`] writes a start whose result or
@@ -16,9 +16,9 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use super::{App, Database, free_port, with_callers};
+use super::{App, Database, free_port, with_api_keys};
 
-/// The caller [`keyed_rpc`]'s callers file names, as the audit records it.
+/// The name of [`keyed_rpc`]'s API key, as the audit records it.
 pub const CALLER: &str = "product";
 
 /// The caller `--local` trusts, as the audit records it.
@@ -63,22 +63,21 @@ pub async fn local_rpc_with(database: &Database, roles: &[&str], environment: &s
     Rpc { app, client, base, key: LOCAL_DEVELOPMENT_KEY.to_owned() }
 }
 
-/// `server worker --queues default=2` with a callers file trusting [`CALLER`] with a new key,
-/// calling with that key.
+/// `server worker --queues default=2` with `DOWNBEAT_API_KEYS` trusting a new key named
+/// [`CALLER`], calling with that key.
 pub async fn keyed_rpc(database: &Database) -> Rpc {
-    keyed_rpc_with_callers(database, "").await
+    keyed_rpc_with_api_keys(database, "").await
 }
 
-/// The same, with `more` (TOML) written in the callers file before [`CALLER`]'s entry.
-pub async fn keyed_rpc_with_callers(database: &Database, more: &str) -> Rpc {
+/// The same, with `more` (`name=<sha256>` items) listed in `DOWNBEAT_API_KEYS` before [`CALLER`]'s.
+pub async fn keyed_rpc_with_api_keys(database: &Database, more: &str) -> Rpc {
     let (key, hash) = new_key();
-    let callers = format!("{more}\n[[caller]]\nname = \"{CALLER}\"\nkey_sha256 = \"{hash}\"\n");
-    let (app, base) = with_callers(database, &callers).await;
+    let (app, base) = with_api_keys(database, &format!("{more},{CALLER}={hash}")).await;
     let client = Client::new(&base, &key);
     Rpc { app, client, base, key }
 }
 
-/// A new random key and the hex SHA-256 the callers file holds for it.
+/// A new random key and the hex SHA-256 `DOWNBEAT_API_KEYS` lists for it.
 pub fn new_key() -> (String, String) {
     let key = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
     let hash = hex::encode(Sha256::digest(key.as_bytes()));

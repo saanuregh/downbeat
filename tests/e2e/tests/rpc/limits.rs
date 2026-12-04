@@ -7,7 +7,7 @@ use downbeat::rpc::types::Started;
 use downbeat::rpc::{Client, Request};
 use serde_json::json;
 use support::Database;
-use support::rpc::{input, keyed_rpc, keyed_rpc_with_callers, new_key};
+use support::rpc::{input, keyed_rpc, keyed_rpc_with_api_keys, new_key};
 
 #[tokio::test]
 async fn a_body_over_256_kib_is_too_large() {
@@ -31,9 +31,7 @@ async fn an_idempotency_key_is_scoped_to_its_caller_and_job() {
     database.hold("echo").await;
     database.hold("shout").await;
     let (portal_key, portal_hash) = new_key();
-    let rpc =
-        keyed_rpc_with_callers(&database, &format!("[[caller]]\nname = \"portal\"\nkey_sha256 = \"{portal_hash}\"\n"))
-            .await;
+    let rpc = keyed_rpc_with_api_keys(&database, &format!("portal={portal_hash}")).await;
     let portal = Client::new(&rpc.base, portal_key);
     let start = |client: &Client, job: &'static str| {
         let client = client.clone();

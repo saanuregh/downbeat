@@ -9,8 +9,8 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use openidconnect::core::{CoreAuthenticationFlow, CoreClient, CoreJwsSigningAlgorithm, CoreProviderMetadata};
 use openidconnect::{
-    AuthorizationCode, ClientId, ClientSecret, CsrfToken, EndpointMaybeSet, EndpointNotSet, EndpointSet, IssuerUrl,
-    Nonce, PkceCodeChallenge, PkceCodeVerifier, RedirectUrl, Scope, TokenResponse,
+    AuthorizationCode, ClientId, CsrfToken, EndpointMaybeSet, EndpointNotSet, EndpointSet, IssuerUrl, Nonce,
+    PkceCodeChallenge, PkceCodeVerifier, RedirectUrl, Scope, TokenResponse,
 };
 use serde::{Deserialize, Serialize};
 use topcoat::context::{Cx, context};
@@ -18,7 +18,7 @@ use topcoat::router::error::{not_found, see_other};
 use topcoat::router::response::{IntoResponse, Response};
 use topcoat::router::{StatusCode, query_params, route};
 
-use super::config::{Config, SignIn, secret_from_env};
+use super::config::{Config, SignIn};
 use super::forms::Fields;
 use super::session::{self, CSRF_FIELD, SESSION, SIGN_IN, SessionCookie, now, random_token};
 use super::{Access, Console, Error, components};
@@ -44,7 +44,6 @@ pub(crate) struct Provider {
     /// are unsigned or use a shared secret.
     algorithms: Vec<CoreJwsSigningAlgorithm>,
     http: openidconnect::reqwest::Client,
-    client_secret: String,
     config: Config,
 }
 
@@ -75,7 +74,6 @@ impl Provider {
         let issuer = IssuerUrl::new(sign_in.issuer.clone()).map_err(|error| discovery(error.into()))?;
         let metadata =
             CoreProviderMetadata::discover_async(issuer, &http).await.map_err(|error| discovery(error.into()))?;
-        let client_secret = secret_from_env(&sign_in.client_secret_env)?;
         let algorithms: Vec<CoreJwsSigningAlgorithm> = metadata
             .id_token_signing_alg_values_supported()
             .iter()
@@ -93,7 +91,7 @@ impl Provider {
         if algorithms.is_empty() {
             return Err(discovery("it signs identity tokens with no algorithm the console accepts".into()));
         }
-        Ok(Provider { metadata, algorithms, http, client_secret, config })
+        Ok(Provider { metadata, algorithms, http, config })
     }
 
     pub(super) fn config(&self) -> &Config {
@@ -102,11 +100,11 @@ impl Provider {
 
     fn client(&self) -> Result<Client, Refusal> {
         let redirect = RedirectUrl::new(format!("{}/auth/callback", self.config.public_url))
-            .map_err(|error| Refusal::internal(format!("the console's public_url makes no callback URL: {error}")))?;
+            .map_err(|error| Refusal::internal(format!("DOWNBEAT_CONSOLE_URL makes no callback URL: {error}")))?;
         Ok(CoreClient::from_provider_metadata(
             self.metadata.clone(),
             ClientId::new(self.config.sign_in.client_id.clone()),
-            Some(ClientSecret::new(self.client_secret.clone())),
+            Some(self.config.client_secret.clone()),
         )
         .set_redirect_uri(redirect))
     }
@@ -424,7 +422,6 @@ mod tests {
         let sign_in = SignIn {
             issuer: "https://id.example.com".to_owned(),
             client_id: "console".to_owned(),
-            client_secret_env: "SECRET".to_owned(),
             allowed_domains: vec!["Example.com".to_owned()],
             allowed_groups: vec!["operators".to_owned()],
             groups_claim: "groups".to_owned(),

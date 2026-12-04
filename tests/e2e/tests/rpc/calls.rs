@@ -1,4 +1,4 @@
-//! The JSON-RPC API on `POST /rpc`: a program with a key from the callers file calls each
+//! The JSON-RPC API on `POST /rpc`: a program with a key `DOWNBEAT_API_KEYS` lists calls each
 //! operation through `downbeat::rpc::Client`; a malformed call or a missing key is answered with
 //! its JSON-RPC error; a preview changes nothing and a change is audited under the caller's name.
 
@@ -13,7 +13,7 @@ use downbeat::rpc::types::{
 use downbeat::rpc::{Client, Code, Request};
 use serde_json::{Value, json};
 use support::rpc::{CALLER, Rpc, keyed_rpc, refusal};
-use support::{Database, with_callers};
+use support::{Database, with_api_keys};
 use uuid::Uuid;
 
 /// How many audit rows name this actor.
@@ -275,7 +275,29 @@ async fn pauses_queues_backfills_and_the_report_are_read_and_changed() {
 }
 
 #[tokio::test]
-async fn keygen_prints_a_key_and_the_callers_entry_that_trusts_it() {
+async fn the_api_keys_listed_are_trusted_and_no_other() {
+    let database = Database::fresh().await;
+    let ((billing_key, billing_hash), (portal_key, portal_hash)) = (support::rpc::new_key(), support::rpc::new_key());
+    // Whitespace around an item and empty items are ignored.
+    let (_app, base) = with_api_keys(&database, &format!(" billing={billing_hash} ,, portal={portal_hash},")).await;
+    for key in [billing_key, portal_key] {
+        let jobs: Vec<JobView> = Client::new(&base, key).call_as(Request::JobsList {}).await.unwrap();
+        assert!(!jobs.is_empty());
+    }
+    let (other, _) = support::rpc::new_key();
+    let unlisted = reqwest::Client::new()
+        .post(format!("{base}/rpc"))
+        .header("content-type", "application/json")
+        .bearer_auth(other)
+        .body(r#"{"jsonrpc":"2.0","id":1,"method":"jobs.list"}"#)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unlisted.status(), 401, "another key is refused");
+}
+
+#[tokio::test]
+async fn keygen_prints_a_key_and_the_api_keys_item_that_trusts_it() {
     use base64::Engine;
 
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_e2e-app"))
@@ -285,13 +307,15 @@ async fn keygen_prints_a_key_and_the_callers_entry_that_trusts_it() {
         .unwrap();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     let printed = String::from_utf8(output.stdout).unwrap();
-    let (key, entry) = printed.split_once('\n').unwrap();
+    let [key, item] = printed.lines().collect::<Vec<_>>().try_into().unwrap();
     let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(key).unwrap();
     assert_eq!(bytes.len(), 32, "{key}");
-    assert!(entry.contains("name = \"billing\""), "{entry}");
+    assert!(item.starts_with("billing="), "{item}");
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(stderr.contains("DOWNBEAT_API_KEYS"), "the hint names where the item goes: {stderr}");
 
     let database = Database::fresh().await;
-    let (_app, base) = with_callers(&database, entry).await;
+    let (_app, base) = with_api_keys(&database, item).await;
     let billing = Client::new(&base, key);
     let jobs: Vec<JobView> = billing.call_as(Request::JobsList {}).await.unwrap();
     assert!(!jobs.is_empty());

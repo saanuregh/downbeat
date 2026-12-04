@@ -46,9 +46,9 @@ runners have no actionlint, so that one step is skipped there.
 
 [`mise-tasks/test-rust`](mise-tasks/test-rust) starts Postgres in a podman container (the image is
 named in [`mise-tasks/postgres.sh`](mise-tasks/postgres.sh)), with its data in memory, trust
-authentication and its port on 127.0.0.1 only, and removes it on exit; `DOWNBEAT_PG_ON_DISK=1` puts
+authentication and its port on 127.0.0.1 only, and removes it on exit; `DEV_PG_ON_DISK=1` puts
 the data in a volume on disk instead, as `mise run measure` does. It exports
-`DOWNBEAT_TEST_DATABASE_URL`, and runs `cargo test --workspace`. Arguments are passed to `cargo test`:
+`TESTS_DATABASE_URL`, and runs `cargo test --workspace`. Arguments are passed to `cargo test`:
 
 ```sh
 mise run test-rust -p downbeat-e2e --test e2e rpc::   # one subject's end-to-end tests (a folder module)
@@ -57,14 +57,14 @@ mise run test-rust -p downbeat schedule            # unit tests whose name match
 
 | Layer | Where | Use it for |
 | --- | --- | --- |
-| Unit | `#[cfg(test)] mod tests` beside the code | Pure calculation and parsing with many edge cases: schedule times, hashes, the callers file, the console's input forms and times. |
+| Unit | `#[cfg(test)] mod tests` beside the code | Pure calculation and parsing with many edge cases: schedule times, hashes, the API keys, the console's input forms and times. |
 | Authoring | `crates/downbeat/tests/authoring.rs` | The product-facing API compiles and behaves as the guide says. |
 | Check | `crates/downbeat/tests/check.rs`, `registry_problems.rs` | `check` names each mistake. |
 | Compile errors | `crates/downbeat/tests/macro_signatures.rs` with `compile_fail/` | `trybuild` cases: a wrong job or command signature does not compile, with a clear message. Keep only cases whose compiler output lists no engine internals. |
 | Engine steps | `tests/e2e/tests/pruning/old_chains.rs` and others that use `downbeat::measure` | One engine step against the throwaway cluster, run through `mise run test-rust`. |
 | End to end | `tests/e2e/tests/` | One test binary, `e2e`: `main.rs` declares one folder module per subject (`chains/`, `lifecycle/`, `rpc/`, …), each test in the file for its subject, with shared helpers in `support/`. Behaviour through real processes: a test product (`tests/e2e/src/lib.rs`) as server and workers, used only as callers and people use it: the RPC through `downbeat::rpc::Client` (`support/rpc.rs`), `InAppClient`, and the console (`support/console.rs`). |
 | Console | `tests/e2e/tests/console/` | The console as a person uses it, with no browser: pages fetched over HTTP and read with [`scraper`](https://docs.rs/scraper) through their `data-test` hooks, and actions posted as the real forms, preview then confirm. Give every element a test reads a `data-test` attribute. |
-| Real sign-in | `tests/e2e/tests/sign_in/dex.rs` | The console signing a person in through Dex. Needs `DOWNBEAT_TEST_DEX` naming a `dex` binary; `mise-tasks/test-rust` sets it when `dex` is on `PATH` (for example `nix shell nixpkgs#dex-oidc`). Otherwise it reports itself skipped. CI always runs it. |
+| Real sign-in | `tests/e2e/tests/sign_in/dex.rs` | The console signing a person in through Dex. Needs `TESTS_DEX` naming a `dex` binary; `mise-tasks/test-rust` sets it when `dex` is on `PATH` (for example `nix shell nixpkgs#dex-oidc`). Otherwise it reports itself skipped. CI always runs it. |
 | Docs | `tests/guide` | Every Rust sample in the README and the user guide compiles; samples written with "…" are syntax templates and are skipped. A sample may use the names in `tests/guide/src/scaffold.rs`. |
 | Example | `crates/downbeat/examples/market/tests.rs` | The test kit (`downbeat::testing`) on a real definition: schedules on any date, and a job run with a `TestRun`, with no database. |
 | Measurement | `tests/e2e/tests/measure.rs` | Opt-in (`-- --ignored`): the numbers in [docs/performance.md](docs/performance.md). |

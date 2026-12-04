@@ -1,8 +1,6 @@
 //! Why a downbeat process (a role, a command such as `run-once`, or a child) stopped. Only printed
 //! before the process exits, so it stays inside the crate; library calls return [`crate::Error`].
 
-use std::path::PathBuf;
-
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum ProcessError {
     #[error(transparent)]
@@ -13,15 +11,9 @@ pub(crate) enum ProcessError {
         #[source]
         source: std::io::Error,
     },
-    /// A command-line option or the callers file is refused.
+    /// A command-line option or an environment variable is refused.
     #[error("{0}")]
     Refused(String),
-    #[error("{}: {source}", path.display())]
-    CallersFile {
-        path: PathBuf,
-        #[source]
-        source: toml::de::Error,
-    },
     /// The console could not start.
     #[error(transparent)]
     Console(#[from] crate::console::Error),

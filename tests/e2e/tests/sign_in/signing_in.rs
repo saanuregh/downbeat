@@ -68,11 +68,11 @@ async fn an_address_the_provider_has_not_verified_cannot_sign_in() {
 #[tokio::test]
 async fn a_group_the_provider_reports_lets_people_from_any_domain_sign_in() {
     let database = Database::fresh().await;
-    let (provider, console) = setup(&database, r#"allowed_groups = ["operators"]"#).await;
+    let (provider, console) = setup(&database, &[("DOWNBEAT_ALLOWED_GROUPS", "operators")]).await;
     *provider.next_email.lock().unwrap() = "contractor@elsewhere.org".into();
     assert!(sign_in(&console.base).await.is_ok(), "the provider puts everyone in the operators group");
 
-    let (provider, console) = setup(&Database::fresh().await, r#"allowed_groups = ["admins"]"#).await;
+    let (provider, console) = setup(&Database::fresh().await, &[("DOWNBEAT_ALLOWED_GROUPS", "admins")]).await;
     *provider.next_email.lock().unwrap() = "contractor@elsewhere.org".into();
     assert_eq!(sign_in(&console.base).await, Err(403), "not in an allowed group");
 }

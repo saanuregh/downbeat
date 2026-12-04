@@ -130,17 +130,15 @@ pub fn running(pid: u32) -> bool {
         .is_ok_and(|stat| stat.rsplit_once(')').is_some_and(|(_, rest)| !rest.trim_start().starts_with('Z')))
 }
 
-/// The test product as server and worker, with the RPC trusting the callers in this TOML.
-/// Returns the app and the RPC's base URL.
-pub async fn with_callers(database: &Database, callers: &str) -> (App, String) {
+/// The test product as server and worker, with the RPC trusting the API keys in `api_keys`, as
+/// `DOWNBEAT_API_KEYS` holds them (`name=<sha256>,…`). Returns the app and the RPC's base URL.
+pub async fn with_api_keys(database: &Database, api_keys: &str) -> (App, String) {
     let listen = format!("127.0.0.1:{}", free_port());
-    let file = std::env::temp_dir().join(format!("callers-{}.toml", Uuid::new_v4()));
-    std::fs::write(&file, callers).unwrap();
-    let path = file.display().to_string();
-    let app = App::with(
+    let app = App::with_env(
         database,
-        &["server", "worker", "--queues", "default=2", "--listen", &listen, "--callers", &path],
+        &["server", "worker", "--queues", "default=2", "--listen", &listen],
         "test",
+        &[("DOWNBEAT_API_KEYS", api_keys)],
     );
     let base = format!("http://{listen}");
     super::wait_until_up(&base).await;

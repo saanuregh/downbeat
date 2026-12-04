@@ -1,13 +1,13 @@
 # shellcheck shell=bash
 # Sourced by the tasks that need a database, and not a task itself (it is not executable): starts a
 # throwaway Postgres in a podman container, with its data in memory and its port on 127.0.0.1
-# only, removes it on exit, and exports DOWNBEAT_PG_URL for its `postgres` database.
-# DOWNBEAT_PG_OPTIONS adds server settings, such as `-c max_connections=5000`; a later setting wins.
-# DOWNBEAT_PG_ON_DISK, when set, keeps the data in a volume on disk instead, removed with the
+# only, removes it on exit, and exports DEV_PG_URL for its `postgres` database.
+# DEV_PG_OPTIONS adds server settings, such as `-c max_connections=5000`; a later setting wins.
+# DEV_PG_ON_DISK, when set, keeps the data in a volume on disk instead, removed with the
 # container, so that with `-c fsync=on` every commit waits for its flush.
 postgres_image=docker.io/library/postgres:18.7
-read -r -a postgres_options <<<"${DOWNBEAT_PG_OPTIONS:-}"
-if [ -n "${DOWNBEAT_PG_ON_DISK:-}" ]; then
+read -r -a postgres_options <<<"${DEV_PG_OPTIONS:-}"
+if [ -n "${DEV_PG_ON_DISK:-}" ]; then
   postgres_data=(--volume /var/lib/postgresql)
 else
   postgres_data=(--tmpfs /var/lib/postgresql)
@@ -27,4 +27,4 @@ for _ in $(seq 120); do
 done
 podman exec "$postgres_container" pg_isready --quiet --host 127.0.0.1 --username downbeat
 postgres_port="$(podman port "$postgres_container" 5432/tcp)"
-export DOWNBEAT_PG_URL="postgres://downbeat@127.0.0.1:${postgres_port##*:}/postgres"
+export DEV_PG_URL="postgres://downbeat@127.0.0.1:${postgres_port##*:}/postgres"

@@ -166,16 +166,14 @@ async fn a_stored_word_outside_its_set_reads_as_unknown() {
 async fn every_refused_request_is_logged() {
     let database = Database::fresh().await;
     let (key, hash) = support::rpc::new_key();
-    let callers = format!("[[caller]]\nname = \"reader\"\nkey_sha256 = \"{hash}\"\n");
     let dir = std::env::temp_dir().join(format!("refused-log-{}", Uuid::new_v4()));
     std::fs::create_dir_all(&dir).unwrap();
-    let callers_file = dir.join("callers.toml");
-    std::fs::write(&callers_file, callers).unwrap();
     let log = dir.join("stderr.log");
     let listen = format!("127.0.0.1:{}", support::free_port());
     // Started here rather than with `App`, to keep its standard error.
     let mut process = Command::new(env!("CARGO_BIN_EXE_e2e-app"))
-        .args(["server", "--listen", &listen, "--callers", &callers_file.display().to_string()])
+        .args(["server", "--listen", &listen])
+        .env("DOWNBEAT_API_KEYS", format!("reader={hash}"))
         .env(FINISHED_DIR, &dir)
         .env("DOWNBEAT_DATABASE_URL", &database.url)
         .env("DOWNBEAT_ENVIRONMENT", "test")
@@ -210,7 +208,7 @@ async fn every_refused_request_is_logged() {
     let refused_with = |text: &str, reason: &str| {
         text.lines().any(|line| line.contains("WARN") && line.contains("refused") && line.contains(reason))
     };
-    let (unlisted, missing) = ("not one the callers file lists", "needs `Authorization");
+    let (unlisted, missing) = ("not one DOWNBEAT_API_KEYS lists", "needs `Authorization");
     let deadline = tokio::time::Instant::now() + SOON;
     let text = loop {
         let text = std::fs::read_to_string(&log).unwrap();

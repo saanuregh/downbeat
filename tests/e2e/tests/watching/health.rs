@@ -38,7 +38,7 @@ async fn ready_only_while_the_database_answers() {
     assert_eq!(answer["ok"], true);
 
     let name: String = sqlx::query_scalar("SELECT current_database()").fetch_one(&database.pool).await.unwrap();
-    let admin = PgPool::connect(&std::env::var("DOWNBEAT_TEST_DATABASE_URL").unwrap()).await.unwrap();
+    let admin = PgPool::connect(&std::env::var("TESTS_DATABASE_URL").unwrap()).await.unwrap();
     // `ALLOW_CONNECTIONS false` holds back superusers too, unlike a connection limit.
     sqlx::query(sqlx::AssertSqlSafe(format!("ALTER DATABASE {name} ALLOW_CONNECTIONS false")))
         .execute(&admin)

@@ -31,7 +31,7 @@ async fn signed_in(provider: &fake_provider::Provider, base: &str, email: &str) 
 #[tokio::test]
 async fn the_session_cookie_is_encrypted_and_holds_only_allowed_groups() {
     let database = Database::fresh().await;
-    let who = "allowed_domains = [\"example.com\"]\nallowed_groups = [\"operators\"]";
+    let who = &[("DOWNBEAT_ALLOWED_DOMAINS", "example.com"), ("DOWNBEAT_ALLOWED_GROUPS", "operators")];
     let (provider, console) = setup(&database, who).await;
     let cookie = signed_in(&provider, &console.base, "asha@example.com").await;
 
@@ -239,11 +239,12 @@ async fn the_server_refuses_to_serve_the_console_without_a_64_byte_cookie_key() 
     let (_provider, console) = setup(&database, BY_DOMAIN).await;
 
     let log = console.refusal(None);
-    assert!(log.contains("TEST_COOKIE_KEY is not set"), "{log}");
+    assert!(log.contains("DOWNBEAT_COOKIE_KEY is not set"), "{log}");
     let log = console.refusal(Some("c2hvcnQ="));
-    assert!(log.contains("TEST_COOKIE_KEY must hold 64 random bytes"), "{log}");
+    assert!(log.contains("DOWNBEAT_COOKIE_KEY must hold 64 random bytes"), "{log}");
     assert!(log.contains("openssl rand -base64 64"), "{log}");
+    assert!(!log.contains("c2hvcnQ"), "the error shows the secret");
     let log = console.refusal(Some("not base64 at all!"));
-    assert!(log.contains("TEST_COOKIE_KEY is not base64"), "{log}");
+    assert!(log.contains("DOWNBEAT_COOKIE_KEY is not base64"), "{log}");
     assert!(!log.contains("at all!"), "the error shows the secret");
 }

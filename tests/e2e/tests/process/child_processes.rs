@@ -319,7 +319,7 @@ async fn a_child_serves_one_run() {
 /// The ids of processes holding a connection to the test cluster, read with `ss`: the processes
 /// with an established TCP connection to the cluster's port.
 fn processes_connected_to_postgres() -> Vec<u32> {
-    let url = std::env::var("DOWNBEAT_TEST_DATABASE_URL").unwrap();
+    let url = std::env::var("TESTS_DATABASE_URL").unwrap();
     let port = url.rsplit_once(':').and_then(|(_, rest)| rest.split('/').next()).expect("the URL names a port");
     let listing = std::process::Command::new("ss")
         .args(["-tnpH", "state", "established", "dport", "=", &format!(":{port}")])

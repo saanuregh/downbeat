@@ -1,5 +1,5 @@
 //! The server-rendered console, served by the server on its `--listen` address beside the API:
-//! every path the API does not route is a console page. It runs only with `--console <file>`
+//! every path the API does not route is a console page. It runs only with `DOWNBEAT_CONSOLE_URL`
 //! (people sign in with OpenID Connect) or `--local` (one stand-in person, this machine only).
 //!
 //! Pages live under the route group `/(console)`, which the served URLs do not show: the
@@ -19,8 +19,6 @@ mod pages;
 mod session;
 mod sign_in;
 
-use std::path::{Path, PathBuf};
-
 use chrono_tz::Tz;
 use topcoat::context::{Cx, context};
 use topcoat::cookie::CookieLayer;
@@ -35,22 +33,10 @@ pub(crate) use config::Config;
 /// Why the console could not start.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum Error {
-    #[error("reading {}: {source}", path.display())]
-    Read {
-        path: PathBuf,
-        #[source]
-        source: std::io::Error,
-    },
-    #[error("{}: {source}", path.display())]
-    Parse {
-        path: PathBuf,
-        #[source]
-        source: toml::de::Error,
-    },
-    #[error("{}: {message}", path.display())]
-    Refused { path: PathBuf, message: String },
-    /// A secret the console file names in the environment is missing or unusable. Never holds the
-    /// secret's value.
+    /// A console setting is refused.
+    #[error("{0}")]
+    Refused(String),
+    /// A secret in the environment is missing or unusable. Never holds the secret's value.
     #[error("{variable} {problem}")]
     Secret { variable: String, problem: String },
     #[error("discovering the identity provider {issuer}: {source}")]
@@ -71,7 +57,7 @@ pub(crate) enum Access {
         /// The stand-in person's CSRF token, new at every start.
         csrf_token: String,
     },
-    /// `--console <file>`: people sign in through the identity provider.
+    /// `DOWNBEAT_CONSOLE_URL`: people sign in through the identity provider.
     SignIn(Box<sign_in::Provider>),
 }
 
@@ -84,18 +70,17 @@ pub(crate) struct Console {
     access: Access,
 }
 
-/// The console for `--console <file>`, or for `--local` listening on `port`: reads the file,
-/// discovers the identity provider, and returns the console as a service to mount.
+/// The console with these settings, or for `--local` listening on `port` when `None`: discovers
+/// the identity provider, and returns the console as a service to mount.
 pub(crate) async fn service(
-    file: Option<&Path>,
+    config: Option<Config>,
     port: u16,
     operations: Operations,
     zone: Tz,
 ) -> Result<TowerService, Error> {
-    let (access, key) = match file {
-        Some(path) => {
-            let config = Config::from_file(path)?;
-            let key = config.cookie_key()?;
+    let (access, key) = match config {
+        Some(config) => {
+            let key = config.cookie_key.clone();
             (Access::SignIn(Box::new(sign_in::Provider::discover(config).await?)), key)
         }
         None => (Access::Local { port, csrf_token: session::random_token() }, cookie::Key::generate()),

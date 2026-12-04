@@ -176,8 +176,8 @@ async fn start_provider(listed: &[&str]) -> Provider {
     provider
 }
 
-/// Who may sign in, unless a test says otherwise.
-pub const BY_DOMAIN: &str = r#"allowed_domains = ["example.com"]"#;
+/// Who may sign in, as the console's variables, unless a test says otherwise.
+pub const BY_DOMAIN: &[(&str, &str)] = &[("DOWNBEAT_ALLOWED_DOMAINS", "example.com")];
 
 /// The server of the test product serving the console, with people signing in through the
 /// fake provider. It logs at `info` to a file, and keeps its cookie key so a test can make cookies
@@ -186,8 +186,9 @@ pub struct ConsoleUnderTest {
     app: support::App,
     pub base: String,
     database_url: String,
-    config_file: std::path::PathBuf,
-    /// The 64 bytes of the cookie key, given to the server in base64 as `TEST_COOKIE_KEY`.
+    /// The console's variables, all but the cookie key.
+    variables: Vec<(String, String)>,
+    /// The 64 bytes of the cookie key, given to the server in base64 as `DOWNBEAT_COOKIE_KEY`.
     pub cookie_key: Vec<u8>,
 }
 
@@ -205,21 +206,20 @@ impl ConsoleUnderTest {
         plain
     }
 
-    /// Starts another server with the same console file and this cookie key variable (unset
-    /// when `None`), expecting it to refuse to start; returns what it wrote.
+    /// Starts another server with the same console settings and this cookie key (unset when
+    /// `None`), expecting it to refuse to start; returns what it wrote.
     pub fn refusal(&self, cookie_key: Option<&str>) -> String {
         let mut command = Command::new(env!("CARGO_BIN_EXE_e2e-app"));
         let listen = format!("127.0.0.1:{}", support::free_port());
-        let console = self.config_file.display().to_string();
         command
-            .args(["server", "--listen", &listen, "--console", &console])
+            .args(["server", "--listen", &listen])
+            .envs(self.variables.iter().map(|(name, value)| (name, value)))
             .env("DOWNBEAT_DATABASE_URL", &self.database_url)
             .env("DOWNBEAT_ENVIRONMENT", "test")
-            .env("TEST_CLIENT_SECRET", CLIENT_SECRET)
             .env("RUST_LOG", "warn");
         match cookie_key {
-            Some(key) => command.env("TEST_COOKIE_KEY", key),
-            None => command.env_remove("TEST_COOKIE_KEY"),
+            Some(key) => command.env("DOWNBEAT_COOKIE_KEY", key),
+            None => command.env_remove("DOWNBEAT_COOKIE_KEY"),
         };
         let (status, stderr) = support::run_to_exit(command, "the server started with a bad cookie key");
         assert!(!status.success(), "{stderr}");
@@ -228,8 +228,8 @@ impl ConsoleUnderTest {
 }
 
 /// The server serving the console, the fake provider, with `who_may_sign_in` as the
-/// `[sign_in]` section's rules.
-pub async fn setup(database: &Database, who_may_sign_in: &str) -> (Provider, ConsoleUnderTest) {
+/// console's allowed domains and groups variables.
+pub async fn setup(database: &Database, who_may_sign_in: &[(&str, &str)]) -> (Provider, ConsoleUnderTest) {
     start(database, who_may_sign_in, &["EdDSA"], None).await
 }
 
@@ -237,51 +237,44 @@ pub async fn setup(database: &Database, who_may_sign_in: &str) -> (Provider, Con
 /// signs with EdDSA).
 pub async fn setup_listing(
     database: &Database,
-    who_may_sign_in: &str,
+    who_may_sign_in: &[(&str, &str)],
     listed: &[&str],
 ) -> (Provider, ConsoleUnderTest) {
     start(database, who_may_sign_in, listed, None).await
 }
 
-/// The same as `setup`, with the console's `public_url` set to this instead of its own address.
+/// The same as `setup`, with `DOWNBEAT_CONSOLE_URL` set to this instead of its own address.
 pub async fn setup_at(database: &Database, public_url: &str) -> (Provider, ConsoleUnderTest) {
     start(database, BY_DOMAIN, &["EdDSA"], Some(public_url)).await
 }
 
 async fn start(
     database: &Database,
-    who_may_sign_in: &str,
+    who_may_sign_in: &[(&str, &str)],
     listed: &[&str],
     public_url: Option<&str>,
 ) -> (Provider, ConsoleUnderTest) {
     let provider = start_provider(listed).await;
     let port = support::free_port();
     let base = format!("http://127.0.0.1:{port}");
-    let config = format!(
-        r#"public_url = "{public_url}"
-cookie_key_env = "TEST_COOKIE_KEY"
-
-[sign_in]
-issuer = "{issuer}"
-client_id = "console"
-client_secret_env = "TEST_CLIENT_SECRET"
-{who_may_sign_in}
-"#,
-        public_url = public_url.unwrap_or(&base),
-        issuer = provider.base,
-    );
-    let config_file = std::env::temp_dir().join(format!("console-{}.toml", uuid::Uuid::new_v4()));
-    std::fs::write(&config_file, config).unwrap();
+    let mut variables: Vec<(String, String)> = vec![
+        ("DOWNBEAT_CONSOLE_URL".into(), public_url.unwrap_or(&base).into()),
+        ("DOWNBEAT_OIDC_ISSUER".into(), provider.base.clone()),
+        ("DOWNBEAT_OIDC_CLIENT_ID".into(), "console".into()),
+        ("DOWNBEAT_OIDC_CLIENT_SECRET".into(), CLIENT_SECRET.into()),
+    ];
+    variables.extend(who_may_sign_in.iter().map(|(name, value)| ((*name).to_owned(), (*value).to_owned())));
     // Four random UUIDs make the 64 bytes; a test key needs no better randomness.
     let cookie_key: Vec<u8> = (0..4).flat_map(|_| *uuid::Uuid::new_v4().as_bytes()).collect();
     let key = base64::engine::general_purpose::STANDARD.encode(&cookie_key);
     let address = format!("127.0.0.1:{port}");
-    let console = config_file.display().to_string();
+    let mut env: Vec<(&str, &str)> = variables.iter().map(|(name, value)| (name.as_str(), value.as_str())).collect();
+    env.push(("DOWNBEAT_COOKIE_KEY", &key));
     let app = support::App::logging_with_env(
         database,
-        &["server", "worker", "--queues", "default=2", "--listen", &address, "--console", &console],
+        &["server", "worker", "--queues", "default=2", "--listen", &address],
         "test",
-        &[("TEST_CLIENT_SECRET", CLIENT_SECRET), ("TEST_COOKIE_KEY", &key)],
+        &env,
     );
     let deadline = tokio::time::Instant::now() + SOON;
     while reqwest::get(format!("{base}/healthz")).await.is_err() {
@@ -289,7 +282,7 @@ client_secret_env = "TEST_CLIENT_SECRET"
         assert!(tokio::time::Instant::now() < deadline, "the server did not come up:\n{log}");
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
-    let console = ConsoleUnderTest { app, base, database_url: database.url.clone(), config_file, cookie_key };
+    let console = ConsoleUnderTest { app, base, database_url: database.url.clone(), variables, cookie_key };
     (provider, console)
 }
 

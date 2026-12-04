@@ -89,7 +89,7 @@ struct ErrorData {
 
 impl Client {
     /// A client of the server at `base_url` (such as `https://server.example`), calling with
-    /// `key`, a key its callers file lists. The key goes in every call, so the client calls only
+    /// `key`, a key it trusts. The key goes in every call, so the client calls only
     /// over HTTPS, except to this machine (`http://127.0.0.1:7400`); a call to another host over
     /// plain HTTP fails as [`Error::Unreachable`]. A call that has not answered after 30 seconds
     /// fails the same way.

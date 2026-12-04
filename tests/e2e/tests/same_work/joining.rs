@@ -12,7 +12,7 @@ use downbeat::{InAppClient, Started};
 use downbeat_e2e::*;
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
-use support::rpc::{Start, input, keyed_rpc_with_callers, local_rpc, local_rpc_in, new_key};
+use support::rpc::{Start, input, keyed_rpc_with_api_keys, local_rpc, local_rpc_in, new_key};
 use support::{App, Database, SOON, finished};
 use uuid::Uuid;
 
@@ -75,8 +75,7 @@ async fn the_turn_key_of_each_policy_is_exact() {
 async fn one_idempotency_key_used_by_two_callers_starts_two_runs() {
     let database = Database::fresh().await;
     let (bob_key, bob_hash) = new_key();
-    let rpc =
-        keyed_rpc_with_callers(&database, &format!("[[caller]]\nname = \"bob\"\nkey_sha256 = \"{bob_hash}\"\n")).await;
+    let rpc = keyed_rpc_with_api_keys(&database, &format!("bob={bob_hash}")).await;
     database.hold("echo").await;
     let bob = Client::new(&rpc.base, bob_key);
 

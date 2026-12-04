@@ -37,7 +37,7 @@ enum Command {
         #[arg(long, value_parser = parse_queues, requires = "also")]
         queues: Option<Queues>,
         #[command(flatten)]
-        listen: ListenArgs,
+        listen: Box<ListenArgs>,
         #[command(flatten)]
         pool: PoolArgs,
         #[command(flatten)]
@@ -88,10 +88,10 @@ enum Command {
         #[command(flatten)]
         common: Common,
     },
-    /// Print a new random key for a program that calls the RPC, then the callers-file entry that
-    /// trusts it. Give the key to the program; add the entry to the server's callers file.
+    /// Print a new random API key for a program that calls the RPC, then the `name=<sha256>` item
+    /// that trusts it. Give the key to the program; add the item to the server's `DOWNBEAT_API_KEYS`.
     Keygen {
-        /// The caller's name, as the audit records what it does.
+        /// The key's name, as the audit records what its calls do.
         #[arg(long)]
         name: String,
     },
@@ -130,17 +130,48 @@ struct ListenArgs {
     /// Where to serve the RPC, health and the console. Off when unset.
     #[arg(long, env = env::LISTEN)]
     listen: Option<SocketAddr>,
-    /// The file listing the callers that may call the RPC, each with the SHA-256 of its key (see
-    /// `keygen`).
-    #[arg(long, env = env::CALLERS)]
-    callers: Option<PathBuf>,
+    /// The API keys that may call the RPC, as `name=<sha256>,…`: each program's name and the SHA-256
+    /// of its key, as `keygen` prints them.
+    #[arg(long, env = env::API_KEYS, hide_env_values = true)]
+    api_keys: Option<String>,
     /// Trust the development key and listen on this machine only. For trying downbeat out: anyone
     /// who can reach the server knows that key. Serves the console too, with no sign-in.
     #[arg(long)]
     local: bool,
-    /// Serve the console on the `--listen` address, with people signing in as this file says.
-    #[arg(long, env = env::CONSOLE, conflicts_with = "local")]
-    console: Option<PathBuf>,
+    #[command(flatten)]
+    console: ConsoleArgs,
+}
+
+/// The console's settings. Its two secrets are read only from the environment:
+/// `DOWNBEAT_OIDC_CLIENT_SECRET` and `DOWNBEAT_COOKIE_KEY` (64 random bytes in base64).
+/// `console::Config` checks them.
+#[derive(Debug, Args)]
+pub(crate) struct ConsoleArgs {
+    /// Serve the console on the `--listen` address, reached by people at this URL (https, or http
+    /// on this machine); they sign in with OpenID Connect.
+    #[arg(long, env = env::CONSOLE_URL, conflicts_with = "local")]
+    pub(crate) console_url: Option<String>,
+    /// The identity provider's issuer URL; its configuration is discovered from there.
+    #[arg(long, env = env::OIDC_ISSUER)]
+    pub(crate) oidc_issuer: Option<String>,
+    /// The console's client ID at the identity provider.
+    #[arg(long, env = env::OIDC_CLIENT_ID)]
+    pub(crate) oidc_client_id: Option<String>,
+    /// People with an email in these domains may sign in, such as `example.com,example.org`.
+    #[arg(long, env = env::ALLOWED_DOMAINS, value_delimiter = ',')]
+    pub(crate) allowed_domains: Option<Vec<String>>,
+    /// People in these provider groups may sign in, such as `operators,oncall`.
+    #[arg(long, env = env::ALLOWED_GROUPS, value_delimiter = ',')]
+    pub(crate) allowed_groups: Option<Vec<String>>,
+    /// The identity token's claim that lists a person's groups. Default: `groups`.
+    #[arg(long, env = env::GROUPS_CLAIM)]
+    pub(crate) groups_claim: Option<String>,
+    /// Hours an unused session lasts. Default: 12.
+    #[arg(long, env = env::SESSION_IDLE_HOURS)]
+    pub(crate) session_idle_hours: Option<u64>,
+    /// Hours any session lasts. Default: 168.
+    #[arg(long, env = env::SESSION_ABSOLUTE_HOURS)]
+    pub(crate) session_absolute_hours: Option<u64>,
 }
 
 fn parse_queues(text: &str) -> Result<Queues, String> {
@@ -159,6 +190,10 @@ fn parse_queues(text: &str) -> Result<Queues, String> {
 
 /// Runs the command line given in `args` (the first item is the program's name).
 pub(crate) fn run(args: Vec<OsString>, definition: fn() -> Definition) -> ExitCode {
+    if let Some(refusal) = env::unknown_variables(std::env::vars_os().map(|(name, _)| name)) {
+        eprintln!("error: {refusal}");
+        return ExitCode::FAILURE;
+    }
     let cli = match Cli::try_parse_from(args) {
         Ok(cli) => cli,
         Err(error) => {
@@ -204,10 +239,11 @@ async fn dispatch(command: Command, definition: fn() -> Definition) -> Result<Ex
         }
         Command::Health { common } => health(&common, definition()).await,
         Command::Keygen { name } => {
-            let (key, entry) = crate::rpc::callers::new_caller(&name);
-            println!("{key}\n\n{entry}");
+            let (key, item) = crate::rpc::api_keys::new_key(&name).map_err(ProcessError::Refused)?;
+            println!("{key}\n{item}");
             eprintln!(
-                "Give the key on the first line to {name} and keep it secret; add the entry below it to the server's callers file."
+                "Give the key on the first line to {name} and keep it secret; append the item below it to the server's {}, separated by a comma.",
+                env::API_KEYS
             );
             Ok(ExitCode::SUCCESS)
         }
@@ -216,7 +252,7 @@ async fn dispatch(command: Command, definition: fn() -> Definition) -> Result<Ex
         }
         Command::Server { also, queues, listen, pool, common } => {
             let queues = also.map(|_| queues.map_or_else(|| vec![("default".to_owned(), 4)], |queues| queues.0));
-            serve(definition, &common, &pool, queues, Some(listen)).await
+            serve(definition, &common, &pool, queues, Some(*listen)).await
         }
     }
 }
@@ -258,10 +294,10 @@ async fn serve(
         Ok::<(), ProcessError>(())
     });
     if let Some(listen) = listen {
-        let console = listen.console.as_deref();
+        let console = crate::console::Config::from_args(listen.console)?;
         let config = crate::server::http::Config::load(
             listen.listen,
-            listen.callers.as_deref(),
+            listen.api_keys.as_deref(),
             listen.local,
             console.is_some(),
         )?;

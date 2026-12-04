@@ -1,5 +1,5 @@
 //! Signing in to the console through a real OpenID Connect provider: Dex, run as a local process
-//! with an in-memory store and one password user. Skipped unless `DOWNBEAT_TEST_DEX` names a Dex
+//! with an in-memory store and one password user. Skipped unless `TESTS_DEX` names a Dex
 //! binary, for example `$(nix build --no-link --print-out-paths nixpkgs#dex-oidc)/bin/dex`.
 
 use crate::support;
@@ -24,8 +24,8 @@ impl Drop for Process {
 
 #[tokio::test]
 async fn a_person_signs_in_through_dex() {
-    let Ok(dex) = std::env::var("DOWNBEAT_TEST_DEX") else {
-        eprintln!("skipped: set DOWNBEAT_TEST_DEX to a Dex binary to run this test");
+    let Ok(dex) = std::env::var("TESTS_DEX") else {
+        eprintln!("skipped: set TESTS_DEX to a Dex binary to run this test");
         return;
     };
     let database = Database::fresh().await;
@@ -76,27 +76,20 @@ staticClients:
 /// The server of the test product serving the console, signing people in through Dex.
 async fn start_console(database: &Database, port: u16, issuer: &str) -> support::App {
     let console = format!("http://127.0.0.1:{port}");
-    let config = format!(
-        r#"public_url = "{console}"
-cookie_key_env = "TEST_COOKIE_KEY"
-
-[sign_in]
-issuer = "{issuer}"
-client_id = "console"
-client_secret_env = "TEST_CLIENT_SECRET"
-allowed_domains = ["example.com"]
-"#
-    );
-    let file = std::env::temp_dir().join(format!("console-{}.toml", uuid::Uuid::new_v4()));
-    std::fs::write(&file, config).unwrap();
     let key = base64::engine::general_purpose::STANDARD.encode([5_u8; 64]);
     let listen = format!("127.0.0.1:{port}");
-    let file = file.display().to_string();
     let app = support::App::with_env(
         database,
-        &["server", "--listen", &listen, "--console", &file],
+        &["server", "--listen", &listen],
         "test",
-        &[("TEST_CLIENT_SECRET", "console-secret"), ("TEST_COOKIE_KEY", &key)],
+        &[
+            ("DOWNBEAT_CONSOLE_URL", &console),
+            ("DOWNBEAT_OIDC_ISSUER", issuer),
+            ("DOWNBEAT_OIDC_CLIENT_ID", "console"),
+            ("DOWNBEAT_OIDC_CLIENT_SECRET", "console-secret"),
+            ("DOWNBEAT_ALLOWED_DOMAINS", "example.com"),
+            ("DOWNBEAT_COOKIE_KEY", &key),
+        ],
     );
     support::until_answers(&format!("{console}/healthz")).await;
     app

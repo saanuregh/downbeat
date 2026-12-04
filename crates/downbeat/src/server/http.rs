@@ -2,7 +2,6 @@
 //! console ([`crate::console`]) for every other path when it runs.
 
 use std::net::SocketAddr;
-use std::path::Path;
 use std::sync::Arc;
 
 use axum::Router;
@@ -11,10 +10,11 @@ use sqlx::PgPool;
 use tokio_util::sync::CancellationToken;
 use topcoat::router::tower::TowerService;
 
+use crate::env;
 use crate::operations::Operations;
 use crate::process_error::ProcessError;
 use crate::registry::Registry;
-use crate::rpc::callers::Callers;
+use crate::rpc::api_keys::{self, ApiKeys};
 
 /// The address `--local` listens on when no other is given.
 const LOCAL_LISTEN: &str = "127.0.0.1:7400";
@@ -23,16 +23,16 @@ const LOCAL_LISTEN: &str = "127.0.0.1:7400";
 #[derive(Debug, Clone)]
 pub(crate) struct Config {
     pub(crate) listen: SocketAddr,
-    pub(crate) callers: Callers,
+    pub(crate) api_keys: ApiKeys,
 }
 
 impl Config {
-    /// The listener's configuration from the command line, or `None` when it is off. With
-    /// `console`, the callers file may be left out: the RPC then accepts no key, and the server
-    /// serves the console.
+    /// The listener's configuration from the command line, or `None` when it is off. `api_keys` is
+    /// `DOWNBEAT_API_KEYS` as written. With `console`, the API keys may be left out: the RPC then
+    /// accepts no key, and the server serves the console.
     pub(crate) fn load(
         listen: Option<SocketAddr>,
-        callers: Option<&Path>,
+        api_keys: Option<&str>,
         local: bool,
         console: bool,
     ) -> Result<Option<Config>, ProcessError> {
@@ -43,27 +43,26 @@ impl Config {
                     "--local listens on this machine only; {listen} is not a loopback address"
                 )));
             }
-            return Ok(Some(Config { listen, callers: Callers::local() }));
+            return Ok(Some(Config { listen, api_keys: ApiKeys::local() }));
         }
         let Some(listen) = listen else {
             if console {
-                return Err(ProcessError::Refused(
-                    "--console serves the console on --listen; give --listen too".to_owned(),
-                ));
+                return Err(ProcessError::Refused(format!(
+                    "{} serves the console on --listen; give --listen too",
+                    env::CONSOLE_URL
+                )));
             }
             return Ok(None);
         };
-        let callers = match callers {
-            Some(path) => crate::rpc::callers::read(path)?,
-            None if console => Callers::default(),
-            None => {
-                return Err(ProcessError::Refused(
-                    "--listen needs --callers, the file of callers that may call the RPC, or --console (or --local to try it out)"
-                        .to_owned(),
-                ));
-            }
-        };
-        Ok(Some(Config { listen, callers }))
+        let api_keys = api_keys.map(api_keys::parse).transpose().map_err(ProcessError::Refused)?.unwrap_or_default();
+        if api_keys.is_empty() && !console {
+            return Err(ProcessError::Refused(format!(
+                "--listen needs API keys in {} (or --api-keys), as `keygen` prints them, or the console ({}); or --local to try it out",
+                env::API_KEYS,
+                env::CONSOLE_URL
+            )));
+        }
+        Ok(Some(Config { listen, api_keys }))
     }
 }
 
@@ -72,7 +71,7 @@ impl Config {
 pub(crate) struct ServerState {
     pub(crate) pool: PgPool,
     pub(crate) operations: Operations,
-    pub(crate) callers: Callers,
+    pub(crate) api_keys: ApiKeys,
 }
 
 pub(crate) type State = Arc<ServerState>;
@@ -87,7 +86,7 @@ pub(crate) async fn serve(
 ) -> Result<(), ProcessError> {
     let listen = config.listen;
     let operations = Operations::new(pool.clone(), registry);
-    let state = Arc::new(ServerState { pool, operations, callers: config.callers });
+    let state = Arc::new(ServerState { pool, operations, api_keys: config.api_keys });
     let listener = tokio::net::TcpListener::bind(listen)
         .await
         .map_err(|source| ProcessError::io(format!("listening on {listen}"), source))?;

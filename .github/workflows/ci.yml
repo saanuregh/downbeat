@@ -24,7 +24,7 @@ jobs:
       - uses: cachix/install-nix-action@v32
 
       - name: Dex for the real sign-in test
-        run: echo "DOWNBEAT_TEST_DEX=$(nix build --no-link --print-out-paths nixpkgs#dex-oidc)/bin/dex" >> "$GITHUB_ENV"
+        run: echo "TESTS_DEX=$(nix build --no-link --print-out-paths nixpkgs#dex-oidc)/bin/dex" >> "$GITHUB_ENV"
 
       # The same checks as `mise run check`.
       - name: Check

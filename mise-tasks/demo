@@ -10,7 +10,7 @@ cargo build -p downbeat --example market
 # Wherever Cargo puts its build output on this machine.
 target=$(cargo metadata --format-version 1 --no-deps | grep -o '"target_directory":"[^"]*"' | cut -d'"' -f4)
 
-export DOWNBEAT_DATABASE_URL="$DOWNBEAT_PG_URL"
+export DOWNBEAT_DATABASE_URL="$DEV_PG_URL"
 export DOWNBEAT_ENVIRONMENT=dev
 # A made-up value for the job that shows how secrets are hidden.
 export DEMO_UPLOAD_TOKEN=demo-upload-token-not-a-secret

@@ -159,8 +159,7 @@ async fn in_local_mode_only_this_machines_own_names_on_its_port_are_answered() {
 async fn without_console_or_local_the_server_serves_no_pages() {
     let database = Database::fresh().await;
     let (_, hash) = support::rpc::new_key();
-    let callers = format!("[[caller]]\nname = \"product\"\nkey_sha256 = \"{hash}\"\n");
-    let (_app, base) = support::with_callers(&database, &callers).await;
+    let (_app, base) = support::with_api_keys(&database, &format!("product={hash}")).await;
     let console = Console::new(&base);
     let page = console.get("/").await;
     assert_eq!(page.status, 404);

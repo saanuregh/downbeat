@@ -1,12 +1,12 @@
 //! The server's API for programs: JSON-RPC 2.0 on `POST /rpc`, with one method for each
-//! operation, authenticated by a bearer key from the callers file.
+//! operation, authenticated by a bearer key that `DOWNBEAT_API_KEYS` lists.
 //!
 //! A call is one [`Request`], written as the JSON-RPC `method` and `params`; its result is the
 //! operation's answer, or a [`Preview`](types::Preview) when a changing method is sent with
 //! `preview: true`. [`Client`] calls a server from Rust; [`types`] holds what the methods take
 //! and answer.
 
-pub(crate) mod callers;
+pub(crate) mod api_keys;
 mod client;
 mod job_declaration;
 mod request;
@@ -35,7 +35,7 @@ pub enum Code {
     MethodNotFound,
     /// -32602: the params do not fit the method, or the operation found the request malformed.
     InvalidParams,
-    /// -32001: the call has no key, or one the callers file does not list.
+    /// -32001: the call has no key, or one the server does not trust.
     Unauthenticated,
     /// -32004: what the call names does not exist.
     NotFound,

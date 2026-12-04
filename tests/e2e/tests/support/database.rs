@@ -18,8 +18,8 @@ impl Database {
 
     /// A database of its own with nothing in it: no `downbeat` schema.
     pub async fn empty() -> Database {
-        let base = std::env::var("DOWNBEAT_TEST_DATABASE_URL")
-            .expect("DOWNBEAT_TEST_DATABASE_URL is not set; run the tests with mise-tasks/test-rust");
+        let base = std::env::var("TESTS_DATABASE_URL")
+            .expect("TESTS_DATABASE_URL is not set; run the tests with mise-tasks/test-rust");
         let admin = PgPool::connect(&base).await.expect("the test cluster is reachable");
         let name = format!("test_{}", Uuid::new_v4().simple());
         sqlx::query(sqlx::AssertSqlSafe(format!("CREATE DATABASE {name}")))

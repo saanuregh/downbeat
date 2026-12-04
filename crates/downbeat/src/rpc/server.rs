@@ -53,8 +53,8 @@ pub(crate) async fn handle(Extract(state): Extract<State>, request: HttpRequest)
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.strip_prefix("Bearer "));
     let caller = match key {
-        None => Err("every call needs `Authorization: Bearer <key>`, with a key the callers file lists"),
-        Some(key) => state.callers.named_by_key(key).ok_or("the key is not one the callers file lists"),
+        None => Err("every call needs `Authorization: Bearer <key>`, with a key DOWNBEAT_API_KEYS lists"),
+        Some(key) => state.api_keys.named_by_key(key).ok_or("the key is not one DOWNBEAT_API_KEYS lists"),
     };
     let caller = match caller {
         Ok(caller) => caller.to_owned(),

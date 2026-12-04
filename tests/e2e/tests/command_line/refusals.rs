@@ -1,6 +1,7 @@
 //! The test product's command line refuses a start it cannot serve safely: an environment the
-//! definition does not list (in `run-once` and a child process too), an RPC with no callers or open
-//! beyond this machine in `--local` mode, and a callers file that is wrong or in the old format.
+//! definition does not list (in `run-once` and a child process too), an RPC with no API keys or open
+//! beyond this machine in `--local` mode, API keys that are malformed or listed twice, and a console
+//! setting without the console.
 //! `scheduler` starts the server too, as an alias the help does not list.
 
 use crate::support;
@@ -8,7 +9,6 @@ use crate::support;
 use std::process::{Command, Output, Stdio};
 
 use support::{App, Database, free_port};
-use uuid::Uuid;
 
 /// What a refused start printed, after checking it exited with a failure.
 fn refused(database: &Database, args: &[&str], environment: &str) -> String {
@@ -29,25 +29,24 @@ fn refused_in(database: &Database, args: &[&str], environment: Option<&str>) -> 
     stderr
 }
 
-/// A callers file with this text, and its path.
-fn callers_file(text: &str) -> String {
-    let file = std::env::temp_dir().join(format!("callers-{}.toml", Uuid::new_v4()));
-    std::fs::write(&file, text).unwrap();
-    file.display().to_string()
-}
-
-fn caller_entry(name: &str) -> String {
-    let (_, hash) = support::rpc::new_key();
-    format!("[[caller]]\nname = \"{name}\"\nkey_sha256 = \"{hash}\"\n")
-}
-
-/// The callers file is refused when the server starts with it.
-fn refused_callers(database: &Database, text: &str) -> String {
-    let path = callers_file(text);
+/// What a server listening with these variables printed when it refused to start.
+fn refused_listening_with(database: &Database, variables: &[(&str, &str)]) -> String {
     let listen = format!("127.0.0.1:{}", free_port());
-    let stderr = refused(database, &["server", "--listen", &listen, "--callers", &path], "test");
-    let _ = std::fs::remove_file(&path);
+    let mut command = Command::new(env!("CARGO_BIN_EXE_e2e-app"));
+    command
+        .args(["server", "--listen", &listen])
+        .envs(variables.iter().copied())
+        .env("DOWNBEAT_DATABASE_URL", &database.url)
+        .env("DOWNBEAT_ENVIRONMENT", "test")
+        .env("RUST_LOG", "warn");
+    let (status, stderr) = support::run_to_exit(command, &format!("the server started with {variables:?}"));
+    assert!(!status.success(), "the server started with {variables:?}: {stderr}");
     stderr
+}
+
+/// What a server listening with `DOWNBEAT_API_KEYS` set to this printed when it refused to start.
+fn refused_api_keys(database: &Database, api_keys: &str) -> String {
+    refused_listening_with(database, &[("DOWNBEAT_API_KEYS", api_keys)])
 }
 
 #[tokio::test]
@@ -82,11 +81,13 @@ async fn the_hidden_scheduler_alias_starts_the_server() {
 }
 
 #[tokio::test]
-async fn listen_without_callers_is_refused() {
+async fn listen_without_api_keys_is_refused() {
     let database = Database::fresh().await;
     let listen = format!("127.0.0.1:{}", free_port());
     let stderr = refused(&database, &["server", "--listen", &listen], "test");
-    assert!(stderr.contains("--listen needs --callers"), "{stderr}");
+    assert!(stderr.contains("--listen needs API keys in DOWNBEAT_API_KEYS"), "{stderr}");
+    let stderr = refused_api_keys(&database, " , ");
+    assert!(stderr.contains("--listen needs API keys in DOWNBEAT_API_KEYS"), "an empty list: {stderr}");
 }
 
 #[tokio::test]
@@ -98,47 +99,49 @@ async fn local_with_an_address_beyond_this_machine_is_refused() {
 }
 
 #[tokio::test]
-async fn a_callers_file_with_an_unknown_field_is_refused() {
+async fn an_api_key_with_no_hash_is_refused() {
     let database = Database::fresh().await;
-    let text = format!("{}acts_for_everyone = true\n", caller_entry("billing"));
-    let stderr = refused_callers(&database, &text);
-    assert!(stderr.contains("acts_for_everyone"), "{stderr}");
+    let stderr = refused_api_keys(&database, "billing=");
+    assert!(stderr.contains("API key billing has no hash"), "{stderr}");
 }
 
 #[tokio::test]
-async fn a_callers_file_that_limits_a_caller_to_some_jobs_is_refused() {
+async fn an_api_key_name_or_hash_listed_twice_is_refused() {
     let database = Database::fresh().await;
-    let text = format!("{}jobs = [\"echo\"]\n", caller_entry("billing"));
-    let stderr = refused_callers(&database, &text);
-    assert!(stderr.contains("unknown field `jobs`"), "{stderr}");
+    let ((_, first), (_, second)) = (support::rpc::new_key(), support::rpc::new_key());
+    let stderr = refused_api_keys(&database, &format!("billing={first},billing={second}"));
+    assert!(stderr.contains("API key billing is listed twice"), "{stderr}");
+    let stderr = refused_api_keys(&database, &format!("billing={first},portal={first}"));
+    assert!(stderr.contains("API keys billing and portal have the same hash"), "{stderr}");
 }
 
 #[tokio::test]
-async fn a_caller_with_no_key_is_refused() {
+async fn a_malformed_api_keys_item_is_refused_without_echoing_it() {
     let database = Database::fresh().await;
-    let text = "[[caller]]\nname = \"billing\"\n";
-    let stderr = refused_callers(&database, text);
-    assert!(stderr.contains("caller billing has no key"), "{stderr}");
+    let (key, hash) = support::rpc::new_key();
+    // A key pasted where its hash belongs is a secret: the refusal must not show it.
+    let stderr = refused_listening_with(&database, &[("DOWNBEAT_API_KEYS", &format!("billing={hash},{key}"))]);
+    assert!(stderr.contains("DOWNBEAT_API_KEYS") && stderr.contains("name=<sha256>"), "{stderr}");
+    assert!(stderr.contains("callers file is gone"), "{stderr}");
+    assert!(!stderr.contains(&key), "the refusal shows the item: {stderr}");
+    let secret = format!("{key}-a-secret");
+    let stderr = refused_listening_with(&database, &[("DOWNBEAT_API_KEYS", &format!("billing={secret}"))]);
+    assert!(stderr.contains("API key billing's hash is not the 64 hex digits"), "{stderr}");
+    assert!(!stderr.contains(&key), "the refusal shows the value: {stderr}");
 }
 
 #[tokio::test]
-async fn a_caller_listed_twice_is_refused() {
+async fn a_console_variable_without_the_console_url_is_refused() {
     let database = Database::fresh().await;
-    let text = format!("{}{}", caller_entry("billing"), caller_entry("billing"));
-    let stderr = refused_callers(&database, &text);
-    assert!(stderr.contains("caller billing is listed twice"), "{stderr}");
-}
-
-#[tokio::test]
-async fn a_callers_file_in_the_old_signed_token_format_is_refused_with_the_new_one_named() {
-    let database = Database::fresh().await;
-    let old_caller =
-        "[[caller]]\nname = \"dashboard\"\nkeys = [\"AAAA\"]\nmax_scope = \"read\"\nacts_for_people = true\n";
-    for text in [format!("audience = \"production\"\n{old_caller}"), format!("{}{old_caller}", caller_entry("billing"))]
-    {
-        let stderr = refused_callers(&database, &text);
-        assert!(stderr.contains("format of earlier versions"), "{stderr}");
-        assert!(stderr.contains("key_sha256") && stderr.contains("keygen --name"), "it names the new format: {stderr}");
+    let (_, hash) = support::rpc::new_key();
+    let api_keys = format!("billing={hash}");
+    for variable in ["DOWNBEAT_OIDC_ISSUER", "DOWNBEAT_ALLOWED_DOMAINS", "DOWNBEAT_COOKIE_KEY"] {
+        let stderr = refused_listening_with(
+            &database,
+            &[("DOWNBEAT_API_KEYS", &api_keys), (variable, "https://id.example.com")],
+        );
+        assert!(stderr.contains(variable) && stderr.contains("DOWNBEAT_CONSOLE_URL"), "{variable}: {stderr}");
+        assert!(!stderr.contains("https://id.example.com"), "{variable}: the refusal shows the value: {stderr}");
     }
 }
 
