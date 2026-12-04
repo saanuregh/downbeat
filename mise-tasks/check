@@ -6,7 +6,7 @@ cd "$(dirname "$0")/.."
 
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
-shellcheck --external-sources mise-tasks/check mise-tasks/test-rust mise-tasks/demo mise-tasks/postgres.sh
+shellcheck --external-sources mise-tasks/check mise-tasks/test-rust mise-tasks/demo mise-tasks/postgres.sh mise-tasks/vendor-htmx
 # mise installs actionlint; CI's runners do not have it, and GitHub reads the workflow itself.
 if command -v actionlint >/dev/null; then
   actionlint

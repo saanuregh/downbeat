@@ -150,7 +150,7 @@ message broker; [Scale](scale.md) measures how far that goes.
 | `console/layout.rs`, `console/components.rs` | The frame, error pages, and the pieces every page uses. |
 | `console/forms/` | Posted forms: the preview-then-confirm flow (`action.rs`), the start form built from a job's input shape (`input.rs`, `shape_form.rs`), and the pause form (`pause.rs`). |
 | `console/pages/` | One file (or folder) per screen, each registering its pages and actions. |
-| `console/assets.rs`, `console/assets/` | The stylesheet and htmx, built into the binary. |
+| `console/assets.rs`, `console/assets/` | The stylesheet and htmx, built into the binary; htmx's licence beside it, and its release and hash checked by a test. |
 
 ### Other crates
 
