@@ -41,6 +41,9 @@ async fn a_start_for_a_date_the_job_does_not_have_is_skipped_unless_conditions_a
     assert_eq!((status.as_str(), because.as_deref()), ("skipped", Some("date_off")), "{reason}");
     assert_eq!(reason, "Skipped: 2030-01-08 is not one of this job's dates (even days are off).");
 
+    let preview = client.retry(even).preview().await.unwrap();
+    let expected = "2030-01-08 is not one of odd_root's dates; the run would be skipped (even days are off).";
+    assert!(preview.effects.iter().any(|effect| effect == expected), "{:?}", preview.effects);
     let retried = client.retry(even).send().await.unwrap();
     let (status, because, _) = ended(&database, retried).await;
     assert_eq!((status.as_str(), because.as_deref()), ("skipped", Some("date_off")), "a retry obeys it too");
@@ -52,7 +55,7 @@ async fn a_start_for_a_date_the_job_does_not_have_is_skipped_unless_conditions_a
 }
 
 #[tokio::test]
-async fn an_undated_job_s_dates_hold_for_the_date_its_run_was_created() {
+async fn an_undated_job_s_dates_hold_for_the_date_its_run_was_due() {
     let database = Database::fresh().await;
     let (_app, client) = with_api(&database).await;
 
@@ -65,6 +68,46 @@ async fn an_undated_job_s_dates_hold_for_the_date_its_run_was_created() {
     let expected =
         format!("{} is not one of undated_today_off's dates; the run would be skipped (today is off).", today());
     assert!(preview.effects.contains(&expected), "{:?}", preview.effects);
+
+    // A run due yesterday, as a schedule catching up after midnight creates it, is for yesterday.
+    database.hold("undated_today_off").await;
+    let late = client.start("undated_today_off", &()).send().await.unwrap().run_id();
+    sqlx::query("UPDATE downbeat.run SET due_at = now() - interval '1 day' WHERE run_id = $1")
+        .bind(late)
+        .execute(&database.pool)
+        .await
+        .unwrap();
+    database.release().await;
+    let (status, _, reason) = ended(&database, late).await;
+    assert_eq!(status, "succeeded", "{reason}");
+}
+
+#[tokio::test]
+async fn a_schedule_run_now_preview_leaves_a_date_the_job_does_not_have_to_the_job() {
+    let database = Database::fresh().await;
+    let (_app, client, _) = with_api_in(&database, "rules").await;
+
+    let preview = client.start_schedule("undated_today_off").preview().await.unwrap();
+    let expected =
+        format!("{} is not one of undated_today_off's dates; the run would be skipped (today is off).", today());
+    assert!(preview.effects.contains(&expected), "{:?}", preview.effects);
+    assert!(
+        !preview.effects.iter().any(|effect| effect.starts_with("Today is off for this schedule")),
+        "the schedule says nothing that contradicts it: {:?}",
+        preview.effects
+    );
+}
+
+#[tokio::test]
+async fn a_chain_started_with_ignore_conditions_runs_followers_that_share_its_dates() {
+    let database = Database::fresh().await;
+    let (_app, client) = with_api(&database).await;
+
+    let root = client.start("odd_root", &()).for_date(date("2030-01-08")).ignore_conditions().send().await.unwrap();
+    let last = support::finished_job(&database.pool, "odd_last", SOON).await;
+    assert_eq!(last.status, "succeeded", "{}", last.reason);
+    assert_eq!(last.output, Some(json!("2030-01-08")));
+    assert_eq!(finished(&database.pool, root.run_id(), SOON).await.status, "succeeded");
 }
 
 #[tokio::test]

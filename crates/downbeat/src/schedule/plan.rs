@@ -13,7 +13,10 @@ use crate::store::overrides::OverrideRow;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum PlanSource {
     Normal,
+    /// The schedule's day rule.
     Rule(String),
+    /// The job's `.dates` rule, which every start obeys.
+    JobDates(String),
     Override,
 }
 
@@ -40,7 +43,7 @@ pub(crate) async fn plan_for(
             None
         };
         if let Day::Off(reason) = rule.call(date, input.as_ref(), &registry.dependencies).await? {
-            return Ok((DayPlan::Off(reason), PlanSource::Rule(rule.name.clone())));
+            return Ok((DayPlan::Off(reason), PlanSource::JobDates(rule.name.clone())));
         }
     }
     if let Some(rule) = &schedule.day_rule {

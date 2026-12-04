@@ -2157,3 +2157,33 @@ for, so the need could never be met.
   rule that takes it cannot say, and the need is read as before.
 - Rejected: leaving the product to give the needing job the same dates, which would also turn off
   dates it should run on.
+
+## 155. Date rules in a chain, an undated run's date, and failing rules (amends 152)
+
+A review of decision 152 found four gaps: a pipeline forced past an off date stopped at its first
+follower, an undated run could be checked against a different date than its schedule planned, a
+failing rule ended some runs as `bad_input`, and a date rule ran with no timeout.
+
+- **A linked run does not check a date rule it shares with a parent** (an inherited `.dates` rule,
+  or the same function as `.dates` or `.not_before`). The parent's run settled the date by that
+  rule, or ran past it with `ignore_conditions`, so a pipeline forced on a date the calendar got
+  wrong runs to its end. Without a force the check could only agree with the parent's, so skipping
+  it changes nothing else. A follower with a rule of its own still checks it.
+- **An undated run's date is the date it was due**, in its schedule's zone for a run a schedule
+  created, otherwise in the definition's. The creation date could differ from what the schedule
+  planned: a schedule catching up just after midnight, or firing in a zone other than the
+  definition's, would plan the run for one date and skip it as off on another.
+- **A date rule that fails is a failed call everywhere**, tried again under `retry_on`: for a
+  `done_on_same_date()` need and for the default date of a run found with no date, as at the dates
+  check. A failing calendar is usually a passing fault.
+- **Date rules run under the run's timeout, cancel and shutdown**, like the rest of preparation,
+  so a calendar that hangs while loading cannot hold a worker slot forever.
+- **Previews:** a retry's preview states the date effects as a start's does; a schedule's Run now
+  preview no longer calls a date "off for this schedule; it would run anyway" when the job's own
+  `.dates` turns it off, since the run would be skipped.
+- Accepted: the input is built and the `only_if` tests are called in one step before the dates
+  check, so an `only_if` that fails or panics on an off date fails the run instead of skipping it.
+  Splitting that step would cost a second trip to product code for every run.
+- Rejected: copying `ignore_conditions` into a forced run's children (spec 7 keeps them apart, and
+  it would also skip the children's own conditions); a column marking a forced chain, which a
+  shared rule makes unnecessary.

@@ -72,10 +72,11 @@ parameter a list does not take.
   answer is always `queued`. `for_date` names the date a dated job's run is for (default: the
   job's default date: its latest date that is ready); an undated job refuses it (400). Whatever
   date is asked for, the run is created; when the job's `.dates` rule turns its date off (for an
-  undated job, the date it is created) it ends `skipped` with `skipped_because: date_off`, and
+  undated job, the date it is due) it ends `skipped` with `skipped_because: date_off`, and
   when its `.not_before` rule says the date is not ready it waits as `scheduled_later`, unless
   started with `ignore_conditions`. A preview says either, with the rule's reason or the time it
-  would wait until, or that it would run anyway with `ignore_conditions`.
+  would wait until, or that it would run anyway with `ignore_conditions`. A retry obeys the same
+  rules, and its preview says so too.
 - **Pause.** `PUT` pauses and `DELETE` resumes. `note` must not be empty; give a future `until`,
   or `until_resumed: true`. Pausing again replaces the earlier pause. Resuming something not
   paused, or whose pause has already ended, is 409. An unknown `kind` is refused (400), and

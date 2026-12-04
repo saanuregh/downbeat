@@ -244,13 +244,19 @@ pub(crate) async fn retry(
         if chains::cancelled(&state.pool, row.chain_id).await? {
             return Err(chain_cancelled_failure());
         }
-        return preview(
-            vec![format!(
+        // The new run is undated or for the same date, and obeys the job's date rules as any start.
+        let now = chrono::Utc::now();
+        let date = state.registry.date_of_run(row.for_date, now, None);
+        let mut effects =
+            super::start::date_effects(&state.registry, found, row.input.as_ref(), date, false, now).await?;
+        effects.insert(
+            0,
+            format!(
                 "Would run {} again with the same input in the same chain; children that have not run yet would then start.",
                 row.job_name
-            )],
-            Vec::new(),
+            ),
         );
+        return preview(effects, Vec::new());
     }
     let by = caller.audit_name();
     let policy = &found.spec.policy;

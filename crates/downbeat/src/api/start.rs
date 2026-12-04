@@ -19,7 +19,8 @@ use crate::job::KeyedInput;
 use crate::job::Started;
 use crate::pipeline::NeedTest;
 use crate::reasons;
-use crate::registry::RegisteredJob;
+use crate::registry::{RegisteredJob, Registry};
+use crate::schedule::plan::PlanSource;
 use crate::schedule::{DayPlan, Occurrence, plan};
 use crate::starting::{self, CheckedStart, StartOptions};
 use crate::store::{history, overrides, pauses, runs};
@@ -101,6 +102,8 @@ pub(crate) async fn start_schedule(
         }
         let overrides = overrides::of_schedule(&state.pool, &name).await?;
         match plan::plan_for(&state.registry, schedule, &overrides, occurrence.date()).await {
+            // A date the job's own `.dates` rule turns off is the job's to say, below.
+            Ok((DayPlan::Off(_), PlanSource::JobDates(_))) => {}
             Ok((DayPlan::Off(reason), _)) => {
                 effects.push(format!("Today is off for this schedule: {reason}; it would run anyway."));
             }
@@ -164,10 +167,14 @@ async fn start_asked(
     starting::refuse_dry_run(found, request.dry_run).map_err(|error| ApiFailure::unprocessable(error.to_string()))?;
     let options = StartOptions::from_request(request);
     if query.preview {
+        let registry = &state.registry;
         let now = chrono::Utc::now();
-        let date =
-            state.registry.start_date(found, for_date, Some(&input), now).await.map_err(ApiFailure::rule_failed)?;
-        effects.extend(date_effects(state, found, &input, date, &options, now).await?);
+        let date = registry.start_date(found, for_date, Some(&input), now).await.map_err(ApiFailure::rule_failed)?;
+        // The run is prepared once it is due, and an undated run's date is the date it is due.
+        let due = options.not_before.map_or(now, |at| at.max(now));
+        let rules_date = registry.date_of_run(date, due, schedule.as_deref());
+        let ignore = options.ignore_conditions;
+        effects.extend(date_effects(registry, found, Some(&input), rules_date, ignore, due).await?);
         return preview_start(state, found, &input, &input_hash, &options, date, effects).await;
     }
     let key = headers.get(IDEMPOTENCY_HEADER).and_then(|value| value.to_str().ok()).map(str::to_owned);
@@ -202,37 +209,36 @@ async fn start_asked(
     Ok((status, Json(response)).into_response())
 }
 
-/// What the job's own rules about the date would do to the run, as preparing it would decide:
-/// skip a date its `.dates` rule turns off, and wait for a date its `.not_before` rule says is not
-/// ready. An undated run's date is today. `for_date` is the run's date, from
-/// `Registry::start_date`.
-async fn date_effects(
-    state: &State,
+/// What the job's own rules about the date would do to a run for `date` prepared at `at`, as
+/// preparing it would decide: skip a date its `.dates` rule turns off, and wait for a date its
+/// `.not_before` rule says is not ready. `date` is the date the rules look at, from
+/// `Registry::date_of_run`; an `input` of `None` is not known yet.
+pub(crate) async fn date_effects(
+    registry: &Registry,
     found: &RegisteredJob,
-    input: &Value,
-    for_date: Option<NaiveDate>,
-    options: &StartOptions,
-    now: chrono::DateTime<chrono::Utc>,
+    input: Option<&Value>,
+    date: NaiveDate,
+    ignore_conditions: bool,
+    at: chrono::DateTime<chrono::Utc>,
 ) -> Result<Vec<String>, ApiFailure> {
     if found.dates.is_none() && found.not_before.is_none() {
         return Ok(Vec::new());
     }
-    let (registry, name) = (&state.registry, found.spec.name);
-    let date = registry.date_of_run(for_date, now);
+    let name = found.spec.name;
     let anyway = "it would run anyway, as conditions are ignored";
-    if let Some(reason) = registry.date_off(found, date, Some(input)).await.map_err(ApiFailure::rule_failed)? {
-        return Ok(vec![if options.ignore_conditions {
+    if let Some(reason) = registry.date_off(found, date, input).await.map_err(ApiFailure::rule_failed)? {
+        return Ok(vec![if ignore_conditions {
             format!("{date} is not one of {name}'s dates; {anyway}.")
         } else {
             format!("{date} is not one of {name}'s dates; the run would be skipped ({reason}).")
         }]);
     }
-    if let Some(ready) = registry.ready_at(found, date, Some(input)).await.map_err(ApiFailure::rule_failed)?
-        && ready > now
+    if let Some(ready) = registry.ready_at(found, date, input).await.map_err(ApiFailure::rule_failed)?
+        && ready > at
     {
         let rule = found.not_before.as_ref().map_or("", |rule| rule.name.as_str());
         let until = reasons::local_time(ready, registry.zone);
-        return Ok(vec![if options.ignore_conditions {
+        return Ok(vec![if ignore_conditions {
             format!("{date} is not ready until {until} ({rule}); {anyway}.")
         } else {
             format!("{date} is not ready yet; the run would wait until {until} ({rule}).")

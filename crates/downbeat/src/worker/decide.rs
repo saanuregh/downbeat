@@ -246,6 +246,17 @@ impl<'a> Verdict<'a> {
         })
     }
 
+    /// A job's date rule that failed, such as one whose calendar failed to load: a failed call,
+    /// tried again as an error is, since failing the run outright would end it for a passing fault.
+    pub(super) fn date_rule_failed(&self, error: &str) -> Decision {
+        self.fail_or_retry(
+            RetryOn::Error,
+            CallFailure::Error,
+            reasons::date_rule_failed(error),
+            reasons::date_rule_failed_detail(error),
+        )
+    }
+
     /// A command's standard error after the definition's `redact` hook. The hook is product code
     /// running in the worker, so it is guarded; if it panics, the tail is withheld, since what it
     /// should have hidden cannot be known.

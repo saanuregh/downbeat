@@ -74,8 +74,8 @@ Modules: `job/`, `definition.rs`, `registry.rs`, `check.rs`, `downbeat-macros`.
 10. A job's `.dates` and `.not_before` rules are each a named function of the date and a provided
     value, `fn(NaiveDate, &C)`, or of the date, the job's input and a provided value,
     `fn(NaiveDate, &Input, &C)`; building the registry must fail on a closure. Undated jobs may
-    have both; an undated run's date for them is the date it was created in the definition's
-    zone (decision 152). Where a rule that takes the input is asked without it (a linked child's
+    have both; an undated run's date for them is the date it was due, in its schedule's zone for a
+    run a schedule created and in the definition's zone otherwise (decisions 152 and 155). Where a rule that takes the input is asked without it (a linked child's
     default date when it is created, the console's recent dates, another job's
     `done_on_same_date()` need), every date is valid and ready. A rule that panics, whose provided
     value fails to load, or whose input does not decode, fails naming the rule.
@@ -91,7 +91,8 @@ Modules: `store/runs.rs`, `store/ending.rs`, `views.rs`.
    API, a token whose actor equals its caller starts runs as `program`; any other actor as
    `person`. `InAppClient` starts runs as `program`; `run.start` as `job`.
 4. A finished run must have exactly one reason sentence. A skipped run must have one
-   `skipped_because`: `job_skipped`, `condition_false`, `need_not_met` or `input_unchanged`. A
+   `skipped_because`: `job_skipped`, `condition_false`, `need_not_met`, `input_unchanged`,
+   `not_latest_date` or `date_off`. A
    failed run must have one `failed_because`: `error`, `panic`, `crash`,
    `out_of_memory`, `timeout`, `exit_code`, `signal`, `bad_input`, `output_too_large`,
    `need_not_met`, `gave_up` or `job_not_registered`.
@@ -269,12 +270,20 @@ Modules: `worker/prepare.rs`, `evaluate.rs`, `store/history.rs`, `pipeline/need.
    has the same input hash. With `one_per`, only succeeded rows with the same turn key count.
 8. A run of a `latest_date_only` job must be skipped (`not_latest_date`) when the job has a
    `succeeded` run for a newer date.
-9. Whatever started a run, its date (an undated run's date of creation, rule 1.10) is checked
-   against the job's own rules, with the run's prepared input: a date its `.dates` rule turns off
-   must end the run as `skipped` (`date_off`), with the rule's reason; then a date whose
-   `.not_before` time is still to come must send the run back to the queue as `scheduled_later`
-   until that time, with nothing counted. A rule that fails is a failed call (`error`), tried
-   again under the job's `retry_on` and `attempts` (decisions 152 and 153).
+9. Whatever started a run, its date (an undated run's due date, rule 1.10) is checked against
+   the job's own rules, with the run's prepared input: a date its `.dates` rule turns off must
+   end the run as `skipped` (`date_off`), with the rule's reason; then a date whose `.not_before`
+   time is still to come must send the run back to the queue as `scheduled_later` until that
+   time, with nothing counted. A linked run must not check a rule it shares with one of its
+   parents (an inherited `.dates` rule, or the same function), since the parent's run settled
+   the date by it, so a chain started with `ignore_conditions` runs on past it (decision 155).
+   A date rule is product code of preparation: it runs under the run's timeout, cancel and the
+   worker's shutdown. A date rule that fails, here, for a `done_on_same_date()` need, or for the
+   default date of a run found with no date, is a failed call (`error`), tried again under the
+   job's `retry_on` and `attempts` (decisions 152, 153 and 155). The input is built and the
+   `only_if` tests are called in one step before the date is checked, so a false `only_if` on an
+   off date is reported as `date_off`, while an `only_if` that fails or panics there fails the
+   run; this is accepted.
 
 ## 7. Links and chains
 
@@ -764,10 +773,12 @@ Modules: `api/` (one file per resource), `api/auth.rs`, `downbeat-api/src/token.
     same scope and input checks and the same refusals of the run's, chain's or pause's state (a
     retry in a cancelled chain, a resume with nothing paused), and answer
     `Preview { effects, false_conditions }`.
-    `false_conditions` is filled only for a start with `ignore_conditions`. A start's preview must
-    say when the run's date (today for an undated job) is not one of the job's dates, and that the
-    run would then be skipped with the rule's reason, or run anyway with `ignore_conditions`; or
-    else when the date is not ready, and until when the run would wait.
+    `false_conditions` is filled only for a start with `ignore_conditions`. A start's and a
+    retry's preview must say when the run's date (for an undated job, the date it would be due)
+    is not one of the job's dates, and that the run would then be skipped with the rule's reason,
+    or run anyway with `ignore_conditions`; or else when the date is not ready, and until when
+    the run would wait. A schedule run now's preview must not also call that date off for the
+    schedule.
 18. Every real change must write an audit row naming the actor, as `<actor> (via <caller>)` when
     they differ.
 19. Pauses must be one resource: `PUT /v1/pauses/{kind}/{name}` pauses a `schedule`, `job` or

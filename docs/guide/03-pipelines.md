@@ -231,7 +231,8 @@ This order holds whatever order the pipeline writes them in, so write `.only_if`
 `.needs`; `check` warns when a need comes first.
 
 A run started with "ignore conditions" (an API option that needs the `administer` scope) skips all
-of them. Once the function has been called, the conditions are never checked again for that run, so
+of them. Its linked children check their own conditions, except a date rule they share with it,
+so a pipeline forced on a date its calendar turns off runs to the end. Once the function has been called, the conditions are never checked again for that run, so
 a run that has begun is never skipped halfway through.
 
 ## The same work is done once

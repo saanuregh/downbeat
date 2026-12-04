@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::Utc;
-use downbeat_api::types::{FailedBecause, QueuedBecause, RunStatus, StartedBy};
+use downbeat_api::types::{QueuedBecause, RunStatus, StartedBy};
 use sqlx::PgPool;
 use tokio_util::sync::CancellationToken;
 
@@ -183,16 +183,18 @@ async fn execute(context: &WorkerContext, spare: &mut Spare, mut run: RunRow) {
 
 /// A run of a job that became dated after the run was queued has no date: it takes the job's
 /// default date, as a start without one does, so a deploy that dates a job keeps its queued runs.
+/// A date rule that fails here is a failed call, as in preparation.
 #[allow(clippy::result_large_err)] // Once per run, as `prepare`; boxing the decision would only add noise.
 async fn date_a_dateless_run(context: &WorkerContext, run: &mut RunRow, job: &RegisteredJob) -> Result<(), Decision> {
     if !job.spec.dated || run.for_date.is_some() {
         return Ok(());
     }
+    let started_at = Utc::now();
     let date = context
         .registry
-        .default_date(job, run.input.as_ref(), Utc::now())
+        .default_date(job, run.input.as_ref(), started_at)
         .await
-        .map_err(|error| Decision::End(Ending::failed(FailedBecause::BadInput, reasons::bad_input(&error))))?;
+        .map_err(|error| Verdict::new(context, job, run, started_at).date_rule_failed(&error))?;
     claim::set_date(&context.pool, run.run_id, run.fence, date).await.map_err(Decision::database)?;
     run.for_date = Some(date);
     Ok(())

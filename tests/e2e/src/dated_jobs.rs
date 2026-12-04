@@ -201,7 +201,10 @@ pub async fn needs_odd_root(_run: Run, date: ForDate) -> JobResult<NaiveDate> {
 }
 
 pub(crate) fn dated_rules_jobs(pipeline: &mut Pipeline) {
-    pipeline.job(undated_today_off).dates(today_off);
+    pipeline
+        .job(undated_today_off)
+        .dates(today_off)
+        .schedule(daily_at(["03:00"]).in_environments(["rules"]).named("undated_today_off"));
     pipeline.job(market_dated).dates(market_open);
     pipeline.job(never_ready).not_before(ready_in_a_century);
     pipeline.job(ready_when_ended).not_before(ready_after_its_day);

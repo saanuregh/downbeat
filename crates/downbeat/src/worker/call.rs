@@ -51,6 +51,23 @@ pub(crate) async fn in_worker<T: Send + 'static>(
     shutdown: Option<&CancellationToken>,
     work: impl FnOnce() -> T + Send + 'static,
 ) -> Result<T, Unfinished> {
+    let joined = async {
+        tokio::task::spawn_blocking(work).await.map_err(|join| match join.try_into_panic() {
+            Ok(panic) => Unfinished::Panicked(crate::guard::panicked(what, &*panic)),
+            Err(join) => Unfinished::Panicked(format!("{what} did not finish: {join}")),
+        })
+    };
+    watched(lease, deadline_at, shutdown, joined).await.and_then(|joined| joined)
+}
+
+/// Waits for `work` while the run's deadline, its lease and, when given, the worker's shutdown can
+/// still end the wait, dropping `work` if one does.
+pub(crate) async fn watched<T>(
+    lease: &mut Lease,
+    deadline_at: Option<Instant>,
+    shutdown: Option<&CancellationToken>,
+    work: impl Future<Output = T>,
+) -> Result<T, Unfinished> {
     let shutdown = async {
         match shutdown {
             Some(shutdown) => shutdown.cancelled().await,
@@ -58,10 +75,7 @@ pub(crate) async fn in_worker<T: Send + 'static>(
         }
     };
     tokio::select! {
-        joined = tokio::task::spawn_blocking(work) => joined.map_err(|join| match join.try_into_panic() {
-            Ok(panic) => Unfinished::Panicked(crate::guard::panicked(what, &*panic)),
-            Err(join) => Unfinished::Panicked(format!("{what} did not finish: {join}")),
-        }),
+        done = work => Ok(done),
         () = deadline(deadline_at) => Err(Unfinished::TimedOut),
         _ = lease.stop.changed() => Err(Unfinished::Stopped(lease.stopped().unwrap_or(StopReason::Lost))),
         () = shutdown => Err(Unfinished::Shutdown),

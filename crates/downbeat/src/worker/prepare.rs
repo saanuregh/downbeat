@@ -8,7 +8,7 @@ use std::sync::Arc;
 use downbeat_api::types::{FailedBecause, QueuedBecause, RunStatus, SkippedBecause, StartedBy};
 use serde_json::{Value, json};
 
-use super::call::{Limits, Unfinished, in_worker};
+use super::call::{Limits, Unfinished, in_worker, watched};
 use super::lease::{Lease, StopReason};
 use super::{CallFailure, Decision, WorkerContext};
 use crate::evaluate::{self, Evaluated, NotEvaluated};
@@ -53,32 +53,10 @@ pub(crate) async fn prepare(
         Ok(Err(NotEvaluated::BadInput(error))) => {
             return Err(Decision::End(Ending::failed(FailedBecause::BadInput, reasons::bad_input(&error))));
         }
-        Ok(Err(NotEvaluated::Panic(message))) | Err(Unfinished::Panicked(message)) => {
+        Ok(Err(NotEvaluated::Panic(message))) => {
             return Err(verdict.fail(CallFailure::Panic, reasons::code_panicked(&message), Some(message)));
         }
-        Err(Unfinished::TimedOut) => {
-            return Err(verdict.fail_or_retry(
-                RetryOn::Timeout,
-                CallFailure::Timeout,
-                reasons::preparing_timed_out(),
-                reasons::preparing_timed_out_detail(),
-            ));
-        }
-        Err(Unfinished::Stopped(StopReason::CancelRequested(by))) => {
-            return Err(Decision::End(Ending::new(RunStatus::Cancelled, reasons::cancelled(&by))));
-        }
-        Err(Unfinished::Stopped(StopReason::Unreachable)) => return Err(super::unreachable(context, run)),
-        Err(Unfinished::Stopped(_)) => return Err(Decision::Nothing),
-        // Nothing ran yet: the run goes back at once for the next worker, with nothing counted.
-        Err(Unfinished::Shutdown) => {
-            return Err(Decision::Requeue(Requeue {
-                delay: std::time::Duration::ZERO,
-                because: QueuedBecause::NoFreeWorker,
-                reason: reasons::shut_down_while_preparing(),
-                counts: Counts::Neither,
-                call: None,
-            }));
-        }
+        Err(unfinished) => return Err(cut_short(context, run, &verdict, unfinished)),
     };
 
     let policy = &job.spec.policy;
@@ -98,10 +76,41 @@ pub(crate) async fn prepare(
         }
     }
     if !run.ignore_conditions {
-        check_date(context, run, job, &prepared.input, &verdict).await?;
-        check_conditions(context, run, job, &prepared, &turn).await?;
+        // Date rules are product code too, under the same timeout, cancel and shutdown.
+        let stop = Some(&context.shutdown.stop_running);
+        let checked = watched(lease, deadline, stop, check_date(context, run, job, &prepared.input, &verdict)).await;
+        checked.map_err(|unfinished| cut_short(context, run, &verdict, unfinished))??;
+        check_conditions(context, run, job, &prepared, &turn, &verdict).await?;
     }
     Ok(prepared.input)
+}
+
+/// What to do with a run whose preparation was cut short.
+fn cut_short(context: &WorkerContext, run: &RunRow, verdict: &super::Verdict<'_>, unfinished: Unfinished) -> Decision {
+    match unfinished {
+        Unfinished::Panicked(message) => {
+            verdict.fail(CallFailure::Panic, reasons::code_panicked(&message), Some(message))
+        }
+        Unfinished::TimedOut => verdict.fail_or_retry(
+            RetryOn::Timeout,
+            CallFailure::Timeout,
+            reasons::preparing_timed_out(),
+            reasons::preparing_timed_out_detail(),
+        ),
+        Unfinished::Stopped(StopReason::CancelRequested(by)) => {
+            Decision::End(Ending::new(RunStatus::Cancelled, reasons::cancelled(&by)))
+        }
+        Unfinished::Stopped(StopReason::Unreachable) => super::unreachable(context, run),
+        Unfinished::Stopped(_) => Decision::Nothing,
+        // Nothing ran yet: the run goes back at once for the next worker, with nothing counted.
+        Unfinished::Shutdown => Decision::Requeue(Requeue {
+            delay: std::time::Duration::ZERO,
+            because: QueuedBecause::NoFreeWorker,
+            reason: reasons::shut_down_while_preparing(),
+            counts: Counts::Neither,
+            call: None,
+        }),
+    }
 }
 
 /// What each parent handed over, in the link's order, in the shape the link's kind gives the child.
@@ -135,7 +144,9 @@ fn view(parent: &HistoryRow, kind: LinkKind) -> Value {
 /// The job's own rules about the run's date, which every start obeys: a date its `.dates` rule
 /// turns off is skipped, and a date its `.not_before` rule says is not ready waits, spending no
 /// attempt. A rule that fails, such as one whose calendar failed to load, is a failed call, tried
-/// again as an error is.
+/// again as an error is. A linked run does not check a rule it shares with a parent: the parent's
+/// run settled the date by it, or ran past it with `ignore_conditions`, which then carries the
+/// whole chain past it.
 #[allow(clippy::result_large_err)]
 async fn check_date(
     context: &WorkerContext,
@@ -148,20 +159,24 @@ async fn check_date(
         return Ok(());
     }
     let registry = &context.registry;
-    let rule_failed = |error: String| {
-        verdict.fail_or_retry(
-            RetryOn::Error,
-            CallFailure::Error,
-            reasons::date_rule_failed(&error),
-            reasons::date_rule_failed_detail(&error),
-        )
+    let rule_failed = |error: String| verdict.date_rule_failed(&error);
+    let parents: Vec<&RegisteredJob> = match (&job.link, run.started_by) {
+        (Some(link), StartedBy::Link) => link.parents.iter().filter_map(|name| registry.job(name)).collect(),
+        _ => Vec::new(),
     };
-    let date = registry.date_of_run(run.for_date, run.created_at);
-    if let Some(reason) = registry.date_off(job, date, Some(input)).await.map_err(rule_failed)? {
+    let dates_shared = parents
+        .iter()
+        .any(|parent| matches!((&job.dates, &parent.dates), (Some(rule), Some(theirs)) if rule.is_same_rule(theirs)));
+    let ready_shared = parents.iter().any(|parent| {
+        matches!((&job.not_before, &parent.not_before), (Some(rule), Some(theirs)) if rule.is_same_rule(theirs))
+    });
+    let date = registry.date_of_run(run.for_date, run.due_at, run.schedule.as_deref());
+    if !dates_shared && let Some(reason) = registry.date_off(job, date, Some(input)).await.map_err(rule_failed)? {
         return Err(Decision::End(Ending::skipped(SkippedBecause::DateOff, reasons::date_off(date, &reason))));
     }
     let now = chrono::Utc::now();
-    if let Some(ready) = registry.ready_at(job, date, Some(input)).await.map_err(rule_failed)?
+    if !ready_shared
+        && let Some(ready) = registry.ready_at(job, date, Some(input)).await.map_err(rule_failed)?
         && ready > now
     {
         let rule = job.not_before.as_ref().map_or("", |rule| rule.name.as_str());
@@ -183,6 +198,7 @@ async fn check_conditions(
     job: &RegisteredJob,
     prepared: &Evaluated,
     turn: &str,
+    verdict: &super::Verdict<'_>,
 ) -> Result<(), Decision> {
     if let Some(name) = &prepared.failed_condition {
         return Err(Decision::End(Ending::skipped(SkippedBecause::ConditionFalse, reasons::condition_false(name))));
@@ -214,7 +230,7 @@ async fn check_conditions(
             (NeedTest::DoneFor(_), None) => (false, "for the input this run needs".to_owned()),
             (NeedTest::DoneOnSameDate, _) => {
                 let met = match run.for_date {
-                    Some(date) => done_on_same_date(context, need.job, date).await?,
+                    Some(date) => done_on_same_date(context, need.job, date, verdict).await?,
                     None => false,
                 };
                 (
@@ -261,15 +277,15 @@ async fn check_conditions(
 }
 
 /// A `done_on_same_date` need is met by the needed job's success for the date, or when the date
-/// is not one of its dates: it then has no run to wait for.
+/// is not one of its dates: it then has no run to wait for. Its rule failing is a failed call.
 #[allow(clippy::result_large_err)]
-async fn done_on_same_date(context: &WorkerContext, needed: &str, date: chrono::NaiveDate) -> Result<bool, Decision> {
-    if context
-        .registry
-        .needed_date_off(needed, date)
-        .await
-        .map_err(|error| Decision::End(Ending::failed(FailedBecause::BadInput, reasons::bad_input(&error))))?
-    {
+async fn done_on_same_date(
+    context: &WorkerContext,
+    needed: &str,
+    date: chrono::NaiveDate,
+    verdict: &super::Verdict<'_>,
+) -> Result<bool, Decision> {
+    if context.registry.needed_date_off(needed, date).await.map_err(|error| verdict.date_rule_failed(&error))? {
         return Ok(true);
     }
     history::succeeded_on_date(&context.pool, needed, date).await.map_err(Decision::database)

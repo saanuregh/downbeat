@@ -221,7 +221,10 @@ fn summaries(pipeline: &mut Pipeline) {
   a date it turns off is not a date of the job. Without it, every date is. Every start obeys it:
   a run for a date the job does not have is skipped as `date_off`, with the rule's reason,
   whether a schedule, a link, a person, a program, a backfill, `run.start` or a retry started it.
-  Only a start with `ignore_conditions` runs it anyway. The job's schedules do not fire on a date
+  Only a start with `ignore_conditions` runs it anyway, and its followers that share the rule
+  run too: a linked run does not check a rule it shares with its parent, whose run settled the
+  date. A follower with a rule of its own still checks it. A rule that fails, such as a calendar
+  that did not load, is a failed call, tried again under `retry_on`. The job's schedules do not fire on a date
   it does not have, so `summarise_day` makes no Saturday run; a schedule with
   `.for_previous_date()` still fires on any day its own rule allows, for the job's date before.
 - **Dates by the input:** a rule may take the job's input too, `fn(NaiveDate, &Input, &C) -> Day`,
@@ -263,8 +266,10 @@ fn summaries(pipeline: &mut Pipeline) {
 - A command takes `date: ForDate` as its first parameter, and its program also gets the date as
   `JOB_DATE` (`YYYY-MM-DD`).
 - **An undated job may have dates too**, such as a job that clears today's quotes but only on a
-  trading day: its run's date for `.dates` and `.not_before` is the date it was created, in the
-  definition's zone. A start by hand on a holiday is then skipped, where a dated job would redo
+  trading day: its run's date for `.dates` and `.not_before` is the date it was due, in its
+  schedule's zone for a scheduled run and the definition's otherwise, so a schedule that catches
+  up just after midnight still runs it for the date it planned. A start by hand on a holiday is
+  then skipped, where a dated job would redo
   the latest trading day instead. Its schedules do not fire on its off dates.
 - `run-once` calls the function for the date given, or the default date, and neither skips nor
   waits, so it can always try a function now.

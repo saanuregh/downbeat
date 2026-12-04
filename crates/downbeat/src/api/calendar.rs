@@ -59,7 +59,7 @@ pub(crate) async fn calendar(
         };
         if let DayPlan::Off(reason) = &day_plan {
             let by = match &source {
-                PlanSource::Rule(rule) => format!(" (rule {rule})"),
+                PlanSource::Rule(rule) | PlanSource::JobDates(rule) => format!(" (rule {rule})"),
                 PlanSource::Override => " (dated override)".to_owned(),
                 PlanSource::Normal => String::new(),
             };
@@ -76,7 +76,9 @@ pub(crate) async fn calendar(
     for (schedule, source, occurrences) in planned {
         let paused = paused_schedules.contains_key(&schedule.name);
         let (source_name, note) = match &source {
-            PlanSource::Rule(rule) => (CalendarSource::Rule, Some(format!("moved by rule {rule}"))),
+            PlanSource::Rule(rule) | PlanSource::JobDates(rule) => {
+                (CalendarSource::Rule, Some(format!("moved by rule {rule}")))
+            }
             PlanSource::Normal | PlanSource::Override => (CalendarSource::Normal, None),
         };
         for occurrence in occurrences {
