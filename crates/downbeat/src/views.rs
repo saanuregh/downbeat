@@ -225,9 +225,17 @@ pub(crate) async fn detail(
     error_chain: Option<Vec<String>>,
     stderr_tail: Option<String>,
 ) -> sqlx::Result<RunDetail> {
-    let children = chains::children_of(pool, run_id, chain_id).await?;
+    let (children, backfill_id) =
+        tokio::try_join!(chains::children_of(pool, run_id, chain_id), chains::backfill_of(pool, chain_id))?;
     let call_log: Vec<CallView> = serde_json::from_value(call_log.clone()).unwrap_or_default();
-    Ok(RunDetail { error_chain: error_chain.unwrap_or_default(), stderr_tail, call_log, parents, children })
+    Ok(RunDetail {
+        error_chain: error_chain.unwrap_or_default(),
+        stderr_tail,
+        call_log,
+        parents,
+        children,
+        backfill_id,
+    })
 }
 
 pub(crate) fn summary(row: &HistoryRow) -> RunSummary {

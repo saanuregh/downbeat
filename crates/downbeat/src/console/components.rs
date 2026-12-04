@@ -95,10 +95,10 @@ pub(crate) async fn pager(cx: &Cx, next_cursor: Option<&str>) -> Result<impl Vie
         if later_page || next.is_some() {
             <nav class="pager" data-test="pager">
                 if later_page {
-                    <a href=(first) data-test="pager-first">"← First page"</a>
+                    <a href=(first) id="pager-first" data-test="pager-first">"← First page"</a>
                 }
                 if let Some(next) = next {
-                    <a href=(next) data-test="pager-next">"Next page →"</a>
+                    <a href=(next) id="pager-next" data-test="pager-next">"Next page →"</a>
                 }
             </nav>
         }

@@ -84,16 +84,16 @@ async fn run_body(cx: &Cx, view: &RunView, unfinished: bool) -> topcoat::Result<
             run_actions(view: view)
         </div>
         <div class="facts" data-test="facts">
-            <div class="fact"><div class="k">"Job"</div><div class="v"><a href=(job_href)>(view.job.as_str())</a></div></div>
-            <div class="fact"><div class="k">"Chain"</div><div class="v mono"><a href=(chain_href) data-test="chain-link">(chain_label)</a></div></div>
+            <div class="fact"><div class="k">"Job"</div><div class="v"><a href=(job_href) id="job-link">(view.job.as_str())</a></div></div>
+            <div class="fact"><div class="k">"Chain"</div><div class="v mono"><a href=(chain_href) id="chain-link" data-test="chain-link">(chain_label)</a></div></div>
             if let Some((href, name)) = pipeline {
-                <div class="fact"><div class="k">"Pipeline"</div><div class="v"><a href=(href)>(name)</a></div></div>
+                <div class="fact"><div class="k">"Pipeline"</div><div class="v"><a href=(href) id="pipeline-link">(name)</a></div></div>
             }
             for (label, value) in facts {
                 <div class="fact"><div class="k">(label)</div><div class="v" data-test=(label)>(value)</div></div>
             }
             if let Some(link) = view.log_link.clone() {
-                <div class="fact"><div class="k">"Logs"</div><div class="v"><a href=(link) rel="noreferrer">"Open logs"</a></div></div>
+                <div class="fact"><div class="k">"Logs"</div><div class="v"><a href=(link) id="logs-link" rel="noreferrer">"Open logs"</a></div></div>
             }
         </div>
         run_detail(view: view)
@@ -172,10 +172,7 @@ async fn run_detail(cx: &Cx, view: &RunView) -> topcoat::Result<impl View> {
                 .map_or_else(|| "–".to_owned(), |at| format!("{} so far", duration((Utc::now() - at).num_seconds()))),
         ]);
     }
-    let links = |ids: &[Uuid]| -> Vec<(String, String)> {
-        ids.iter().map(|id| (format!("/runs/{id}"), reasons::short(*id))).collect()
-    };
-    let (parents, children) = (links(&detail.parents), links(&detail.children));
+    let (parents, children) = (detail.parents.clone(), detail.children.clone());
     let (input, output) = (json(view.input.as_ref()), json(view.output.as_ref()));
     // One cause that is the reason itself says nothing the card does not.
     let error_chain = match detail.error_chain.as_slice() {
@@ -232,15 +229,15 @@ async fn run_detail(cx: &Cx, view: &RunView) -> topcoat::Result<impl View> {
 
 /// Runs as links on one line, separated by commas, or `empty`.
 #[component]
-async fn run_links(cx: &Cx, links: Vec<(String, String)>, empty: &str, test: &str) -> topcoat::Result<impl View> {
+async fn run_links(cx: &Cx, links: Vec<Uuid>, empty: &str, test: &str) -> topcoat::Result<impl View> {
     Ok(view! {
         <span data-test=(test)>
             if links.is_empty() {
                 <span class="muted">(empty)</span>
             }
-            for (index, (href, label)) in links.into_iter().enumerate() {
+            for (index, linked) in links.into_iter().enumerate() {
                 if index > 0 { ", " }
-                <a class="mono" href=(href)>(label)</a>
+                <a class="mono" href=(format!("/runs/{linked}")) id=(format!("{test}-{linked}"))>(reasons::short(linked))</a>
             }
         </span>
     })
@@ -287,11 +284,11 @@ async fn run_actions(cx: &Cx, view: &RunView) -> topcoat::Result<impl View> {
                         if action == "restart" {
                             <input type="hidden" name=(actions::RESTART_KEY) value=(random_token())>
                         }
-                        <button class=(class) data-test=(action)>(label)</button>
+                        <button class=(class) id=(action) data-test=(action)>(label)</button>
                     </form>
                 }
                 if failed {
-                    <a class="button" href=(mark_href) data-test="mark-succeeded">"Mark succeeded…"</a>
+                    <a class="button" href=(mark_href) id="mark-succeeded" data-test="mark-succeeded">"Mark succeeded…"</a>
                 }
             </div>
         }
@@ -300,11 +297,16 @@ async fn run_actions(cx: &Cx, view: &RunView) -> topcoat::Result<impl View> {
 
 /// Who or what started the run: "schedule market_open", "asha@example.com",
 /// "asha@example.com, from schedule market_open" for a schedule run now, or
-/// "asha@example.com, by a backfill".
+/// "asha@example.com, backfill 2".
 fn started_by(view: &RunView) -> String {
     let by_hand = matches!(view.started_by, StartedBy::Person | StartedBy::Program);
     if view.started_by == StartedBy::Backfill {
-        return view.actor.as_ref().map_or_else(|| "a backfill".to_owned(), |who| format!("{who}, by a backfill"));
+        let backfill = view
+            .detail
+            .as_ref()
+            .and_then(|detail| detail.backfill_id)
+            .map_or_else(|| "a backfill".to_owned(), |id| format!("backfill {id}"));
+        return view.actor.as_ref().map_or_else(|| backfill.clone(), |who| format!("{who}, {backfill}"));
     }
     match (&view.schedule, &view.actor) {
         (Some(schedule), _) if !by_hand => format!("schedule {schedule}"),

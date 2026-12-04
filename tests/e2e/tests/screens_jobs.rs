@@ -90,6 +90,8 @@ async fn the_screens_render_and_a_live_section_answers_a_refresh_with_the_page_a
     assert!(job.text("subtitle").unwrap().starts_with("Function job on queue quick"), "{:?}", job.text("subtitle"));
     assert_eq!(job.texts("started-by"), ["local@localhost"]);
     assert_eq!(job.attribute("#job-activity", "hx-get").as_deref(), Some("/jobs/on_its_own_queue"));
+    let start = job.attribute("#job-activity [data-test=start]", "id");
+    assert_eq!(start.as_deref(), Some("start"), "an id lets htmx keep the button focused across a refresh");
     let fragment = refresh(&console, "/jobs/on_its_own_queue").await;
     assert!(fragment.contains(r#"id="job-activity""#) && !fragment.contains("<html"), "{fragment}");
 
@@ -268,4 +270,13 @@ async fn a_backfill_is_previewed_then_started_by_the_person() {
     assert_eq!(by, "local@localhost");
     assert_eq!(audit(&database.pool).await, [("start_backfill".to_owned(), "local@localhost".to_owned())]);
     assert!(console.page("/jobs/echo").await.text("backfill").is_none(), "an undated job offers no backfill");
+
+    let runs = "SELECT run_id FROM downbeat.run WHERE job_name = 'dated' \
+                UNION ALL SELECT run_id FROM downbeat.run_history WHERE job_name = 'dated'";
+    support::eventually(&database.pool, &format!("SELECT EXISTS ({runs})"), support::SOON).await;
+    let run: Uuid = sqlx::query_scalar(runs).fetch_one(&database.pool).await.unwrap();
+    let backfill: i64 =
+        sqlx::query_scalar("SELECT backfill_id FROM downbeat.backfill").fetch_one(&database.pool).await.unwrap();
+    let page = console.page(&format!("/runs/{run}")).await;
+    assert_eq!(page.text("Started by"), Some(format!("local@localhost, backfill {backfill}")), "names the backfill");
 }

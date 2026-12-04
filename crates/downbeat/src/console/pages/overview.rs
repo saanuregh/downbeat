@@ -77,11 +77,11 @@ async fn overview(cx: &Cx) -> topcoat::Result<impl View> {
                 for job in &failing {
                     if let Some(last) = &job.last_run {
                         <tr>
-                            <td><a href=(format!("/jobs/{}", path_segment(&job.name)))>(job.name.as_str())</a></td>
+                            <td><a href=(format!("/jobs/{}", path_segment(&job.name))) id=(format!("failing-{}", path_segment(&job.name)))>(job.name.as_str())</a></td>
                             <td>
                                 status_badge(status: last.status)
                                 " "
-                                <a class="mono" href=(format!("/runs/{}", last.run_id))>(reasons::short(last.run_id))</a>
+                                <a class="mono" href=(format!("/runs/{}", last.run_id)) id=(format!("failing-run-{}", last.run_id))>(reasons::short(last.run_id))</a>
                             </td>
                             <td>(clock.short(last.at, now))</td>
                             <td>(last.reason.as_str())</td>
@@ -98,7 +98,7 @@ async fn overview(cx: &Cx) -> topcoat::Result<impl View> {
                         if let Some(failing) = &schedule.failing {
                             <tr>
                                 <td>(schedule.name.as_str())</td>
-                                <td><a href=(format!("/jobs/{}", path_segment(&schedule.job)))>(schedule.job.as_str())</a></td>
+                                <td><a href=(format!("/jobs/{}", path_segment(&schedule.job))) id=(format!("cannot-fire-{}", path_segment(&schedule.name)))>(schedule.job.as_str())</a></td>
                                 <td>(clock.short(failing.since, now))</td>
                                 <td>(failing.error.as_str())</td>
                             </tr>
@@ -115,7 +115,7 @@ async fn overview(cx: &Cx) -> topcoat::Result<impl View> {
                     <tr><th>"Job"</th><th>"Last run"</th></tr>
                     for job in &overdue {
                         <tr>
-                            <td><a href=(format!("/jobs/{}", path_segment(&job.name)))>(job.name.as_str())</a></td>
+                            <td><a href=(format!("/jobs/{}", path_segment(&job.name))) id=(format!("overdue-{}", path_segment(&job.name)))>(job.name.as_str())</a></td>
                             <td>(job.last_run.as_ref().map_or("It has never run.", |run| run.reason.as_str()))</td>
                         </tr>
                     }
@@ -135,19 +135,19 @@ async fn counts(cx: &Cx, running: i64, queued: i64, failing: usize, paused: &str
         <div class="facts">
             <div class="fact">
                 <div class="k">"Running"</div>
-                <div class="v"><a class="count" href="/runs?status=running" data-test="running-count">(running)</a></div>
+                <div class="v"><a class="count" href="/runs?status=running" id="running-count" data-test="running-count">(running)</a></div>
             </div>
             <div class="fact">
                 <div class="k">"Queued"</div>
-                <div class="v"><a class="count" href="/runs?status=queued" data-test="queued-count">(queued)</a></div>
+                <div class="v"><a class="count" href="/runs?status=queued" id="queued-count" data-test="queued-count">(queued)</a></div>
             </div>
             <div class=(failing_class)>
                 <div class="k">"Failing"</div>
-                <div class="v"><a class="count" href="#failing" data-test="failing-count">(failing)</a></div>
+                <div class="v"><a class="count" href="#failing" id="failing-count" data-test="failing-count">(failing)</a></div>
             </div>
             <div class="fact">
                 <div class="k">"Paused"</div>
-                <div class="v"><a class="count" href="#paused" data-test="paused-count">(paused)</a></div>
+                <div class="v"><a class="count" href="#paused" id="paused-count" data-test="paused-count">(paused)</a></div>
             </div>
         </div>
     })
@@ -163,8 +163,8 @@ async fn running_table(cx: &Cx, runs: &[RunView], more: bool) -> topcoat::Result
         <tr><th>"Job"</th><th>"Run"</th><th>"For date"</th><th>"Started"</th><th>"Progress"</th></tr>
         for run in runs {
             <tr>
-                <td><a href=(format!("/jobs/{}", path_segment(&run.job)))>(run.job.as_str())</a></td>
-                <td><a class="mono" href=(format!("/runs/{}", run.run_id))>(reasons::short(run.run_id))</a></td>
+                <td><a href=(format!("/jobs/{}", path_segment(&run.job))) id=(format!("running-job-{}", run.run_id))>(run.job.as_str())</a></td>
+                <td><a class="mono" href=(format!("/runs/{}", run.run_id)) id=(format!("running-run-{}", run.run_id))>(reasons::short(run.run_id))</a></td>
                 <td>(run.for_date.map_or_else(|| "—".to_owned(), |date| date.to_string()))</td>
                 <td>
                     if let Some(started) = run.started_at {
@@ -179,7 +179,7 @@ async fn running_table(cx: &Cx, runs: &[RunView], more: bool) -> topcoat::Result
         }
     )
     if more {
-        <p><a href="/runs?status=running">"All running runs →"</a></p>
+        <p><a href="/runs?status=running" id="all-running">"All running runs →"</a></p>
     }
     })
 }
@@ -196,7 +196,7 @@ async fn paused_table(cx: &Cx, held: &[(String, Option<String>, ActivePause)]) -
             <tr>
                 <td>
                     match link {
-                        Some(link) => <a href=(link.as_str())>(what.as_str())</a>,
+                        Some(link) => <a href=(link.as_str()) id=(format!("paused-{}", path_segment(what)))>(what.as_str())</a>,
                         None => (what.as_str()),
                     }
                 </td>

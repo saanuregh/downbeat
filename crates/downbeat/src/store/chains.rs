@@ -69,6 +69,15 @@ pub(crate) async fn latest_statuses(
     .await
 }
 
+/// The backfill that started a chain, if one did.
+pub(crate) async fn backfill_of(executor: impl sqlx::PgExecutor<'_>, chain_id: Uuid) -> sqlx::Result<Option<i64>> {
+    let found: Option<Option<i64>> = sqlx::query_scalar("SELECT backfill_id FROM downbeat.chain WHERE chain_id = $1")
+        .bind(chain_id)
+        .fetch_optional(executor)
+        .await?;
+    Ok(found.flatten())
+}
+
 /// The children of a run, finished or not. Children are only ever created in their parent's
 /// chain, so they are looked for there, through the chain indexes.
 pub(crate) async fn children_of(

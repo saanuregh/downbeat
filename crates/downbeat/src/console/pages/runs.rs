@@ -80,10 +80,10 @@ pub(super) async fn run_table(cx: &Cx, runs: &[RunView], show_job: bool) -> topc
             <tbody>
                 for row in rows {
                     <tr data-test="run-row">
-                        <td class="mono"><a href=(row.href) data-test="run-link">(row.short_id)</a></td>
+                        <td class="mono"><a href=(row.href) id=(format!("run-{}", row.id)) data-test="run-link">(row.short_id)</a></td>
                         <td>status_badge(status: row.status)</td>
                         if show_job {
-                            <td class="name"><a href=(row.job_href) data-test="run-job">breakable(name: &row.job)</a></td>
+                            <td class="name"><a href=(row.job_href) id=(format!("run-job-{}", row.id)) data-test="run-job">breakable(name: &row.job)</a></td>
                         }
                         if show_date { <td class="nowrap">(row.for_date)</td> }
                         <td class="nowrap" title=(row.created_full)>(row.created)</td>
@@ -98,6 +98,7 @@ pub(super) async fn run_table(cx: &Cx, runs: &[RunView], show_job: bool) -> topc
 
 /// One run's row, as text.
 struct Row {
+    id: uuid::Uuid,
     href: String,
     short_id: String,
     status: RunStatus,
@@ -128,6 +129,7 @@ impl Row {
             reason.push_str(" · dry run");
         }
         Row {
+            id: run.run_id,
             href: format!("/runs/{}", run.run_id),
             short_id: reasons::short(run.run_id),
             status: run.status,

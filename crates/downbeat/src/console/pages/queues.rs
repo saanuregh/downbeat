@@ -72,10 +72,10 @@ async fn queues(cx: &Cx) -> topcoat::Result<impl View> {
                             if queue.paused.is_some() {
                                 <form class="inline" method="post" action=(format!("{}/resume", queue.path))>
                                     csrf_field()
-                                    <button data-test="resume">"Resume"</button>
+                                    <button id=(format!("resume-{}", path_segment(&queue.name))) data-test="resume">"Resume"</button>
                                 </form>
                             } else {
-                                <a class="button" href=(format!("{}/pause", queue.path)) data-test="pause">"Pause…"</a>
+                                <a class="button" href=(format!("{}/pause", queue.path)) id=(format!("pause-{}", path_segment(&queue.name))) data-test="pause">"Pause…"</a>
                             }
                         </span>
                     </h2>
@@ -83,11 +83,11 @@ async fn queues(cx: &Cx) -> topcoat::Result<impl View> {
                         <p class="message paused" data-test="paused">(paused)</p>
                     }
                     <p>
-                        <a href=(queue.queued_href.clone())>
+                        <a href=(queue.queued_href.clone()) id=(format!("queued-{}", path_segment(&queue.name)))>
                             <b data-test="queued">(queue.queued)</b>" queued"
                         </a>
                         " · "
-                        <a href=(queue.running_href.clone())>
+                        <a href=(queue.running_href.clone()) id=(format!("running-{}", path_segment(&queue.name)))>
                             <b data-test="running">(queue.running)</b>" running"
                         </a>
                         if let Some(wait) = queue.longest_wait.clone() {

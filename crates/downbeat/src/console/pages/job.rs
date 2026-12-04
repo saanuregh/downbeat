@@ -96,7 +96,7 @@ async fn job(cx: &Cx) -> topcoat::Result<impl View> {
                             Some(last) => {
                                 status_badge(status: last.status)
                                 " "
-                                <a href=(format!("/runs/{}", last.run_id))>(clock.short(last.at, now))</a>
+                                <a href=(format!("/runs/{}", last.run_id)) id="last-run-link">(clock.short(last.at, now))</a>
                             },
                             None => <span class="muted">"none yet"</span>,
                         }
@@ -119,7 +119,7 @@ async fn job(cx: &Cx) -> topcoat::Result<impl View> {
                 </div>
                 <div class="fact">
                     <div class="k">"Pipeline"</div>
-                    <div class="v"><a href=(format!("/pipelines/{}", path_segment(&shown.pipeline)))>(shown.pipeline.as_str())</a></div>
+                    <div class="v"><a href=(format!("/pipelines/{}", path_segment(&shown.pipeline))) id="pipeline-link">(shown.pipeline.as_str())</a></div>
                 </div>
             </div>
 
@@ -131,7 +131,7 @@ async fn job(cx: &Cx) -> topcoat::Result<impl View> {
                     run_row(run: run)
                 }
             )
-            <p><a href=(with_query("/runs", "job", Some(&name)))>"All runs of " (name.as_str()) " →"</a></p>
+            <p><a href=(with_query("/runs", "job", Some(&name))) id="all-runs">"All runs of " (name.as_str()) " →"</a></p>
 
             if show_backfills {
                 <h2>"Backfills"</h2>
@@ -190,17 +190,17 @@ async fn job_actions(cx: &Cx, path: &str, shown: &JobView) -> topcoat::Result<im
     let can_backfill = shown.dated && !shown.latest_date_only;
     Ok(view! {
         <div class="actions" data-test="job-actions">
-            <a class="button primary" href=(format!("{path}/start")) data-test="start">"Start…"</a>
+            <a class="button primary" href=(format!("{path}/start")) id="start" data-test="start">"Start…"</a>
             if can_backfill {
-                <a class="button" href=(format!("{path}/backfill")) data-test="backfill">"Backfill…"</a>
+                <a class="button" href=(format!("{path}/backfill")) id="backfill" data-test="backfill">"Backfill…"</a>
             }
             if shown.paused.is_some() {
                 <form class="inline" method="post" action=(format!("{path}/resume"))>
                     csrf_field()
-                    <button data-test="resume">"Resume"</button>
+                    <button id="resume" data-test="resume">"Resume"</button>
                 </form>
             } else {
-                <a class="button" href=(format!("{path}/pause")) data-test="pause">"Pause…"</a>
+                <a class="button" href=(format!("{path}/pause")) id="pause" data-test="pause">"Pause…"</a>
             }
         </div>
     })
@@ -280,7 +280,7 @@ async fn run_row(cx: &Cx, run: &RunView) -> topcoat::Result<impl View> {
     };
     Ok(view! {
         <tr data-test="run">
-            <td><a class="mono" href=(format!("/runs/{}", run.run_id)) data-test="run-id">(reasons::short(run.run_id))</a></td>
+            <td><a class="mono" href=(format!("/runs/{}", run.run_id)) id=(format!("run-{}", run.run_id)) data-test="run-id">(reasons::short(run.run_id))</a></td>
             <td>status_badge(status: run.status)</td>
             <td>(run.for_date.map_or_else(|| "—".to_owned(), |date| date.to_string()))</td>
             <td data-test="started-by">(started_by)</td>

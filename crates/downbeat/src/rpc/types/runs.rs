@@ -86,6 +86,10 @@ pub struct RunDetail {
     pub call_log: Vec<CallView>,
     pub parents: Vec<Uuid>,
     pub children: Vec<Uuid>,
+    /// The backfill whose chain the run is in; null when no backfill started its chain. Absent
+    /// from schedulers before it was added, which read as null.
+    #[serde(default)]
+    pub backfill_id: Option<i64>,
 }
 
 /// One call of a run's function.

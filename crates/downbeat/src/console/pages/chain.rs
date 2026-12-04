@@ -45,6 +45,9 @@ fn moving(view: &ChainView) -> bool {
 
 /// One run of a job in the chain, or the reason a job has none, as a table row.
 struct Step {
+    /// Tells the row apart, for the ids that keep focus across a refresh: its run, or its job
+    /// when it has none.
+    key: String,
     job: String,
     job_href: String,
     after: String,
@@ -75,6 +78,7 @@ async fn chain_body(cx: &Cx, view: &ChainView, unfinished: bool) -> topcoat::Res
         if node.runs.is_empty() {
             let reason = node.why_not.clone().unwrap_or_else(|| "Has not run.".to_owned());
             steps.push(Step {
+                key: path_segment(&node.job),
                 job: node.job.clone(),
                 job_href: job_href.clone(),
                 after: after.clone(),
@@ -87,6 +91,7 @@ async fn chain_body(cx: &Cx, view: &ChainView, unfinished: bool) -> topcoat::Res
             let link =
                 (format!("/runs/{}", run.run_id), reasons::short(run.run_id), run.status, clock.short(run.at, now));
             steps.push(Step {
+                key: run.run_id.to_string(),
                 job: node.job.clone(),
                 job_href: job_href.clone(),
                 after: after.clone(),
@@ -105,7 +110,7 @@ async fn chain_body(cx: &Cx, view: &ChainView, unfinished: bool) -> topcoat::Res
             <div class="actions" data-test="actions">
                 <form class="inline" method="post" action=(href)>
                     csrf_field()
-                    <button class="danger-quiet" data-test="cancel-chain">"Cancel the chain…"</button>
+                    <button class="danger-quiet" id="cancel-chain" data-test="cancel-chain">"Cancel the chain…"</button>
                 </form>
             </div>
         }
@@ -115,11 +120,11 @@ async fn chain_body(cx: &Cx, view: &ChainView, unfinished: bool) -> topcoat::Res
             <tbody>
                 for step in steps {
                     <tr data-test="step">
-                        <td><a href=(step.job_href) data-test="step-job">(step.job)</a></td>
+                        <td><a href=(step.job_href) id=(format!("step-job-{}", step.key)) data-test="step-job">(step.job)</a></td>
                         <td class="muted">(step.after)</td>
                         match step.run {
                             Some((href, short, status, at)) => {
-                                <td class="mono"><a href=(href) data-test="run-link">(short)</a></td>
+                                <td class="mono"><a href=(href) id=(format!("step-run-{}", step.key)) data-test="run-link">(short)</a></td>
                                 <td>status_badge(status: status)</td>
                                 <td>(at)</td>
                             },
@@ -134,7 +139,7 @@ async fn chain_body(cx: &Cx, view: &ChainView, unfinished: bool) -> topcoat::Res
                             if let Some(retry) = step.retry {
                                 <form class="inline" method="post" action=(retry)>
                                     csrf_field()
-                                    <button data-test="retry">"Retry this step…"</button>
+                                    <button id=(format!("retry-{}", step.key)) data-test="retry">"Retry this step…"</button>
                                 </form>
                             }
                         </td>

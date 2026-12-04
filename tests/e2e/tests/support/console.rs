@@ -118,7 +118,20 @@ impl Page {
         let status = response.status().as_u16();
         let headers = response.headers().clone();
         let text = response.text().await.unwrap();
-        Page { status, headers, html: Html::parse_document(&text) }
+        let page = Page { status, headers, html: Html::parse_document(&text) };
+        page.assert_ids_are_unique();
+        page
+    }
+
+    /// Every `id` on the page names one element: a live section's refresh puts the keyboard focus
+    /// back on the element with the focused one's id, so a repeated id would move it elsewhere.
+    fn assert_ids_are_unique(&self) {
+        let selector = Selector::parse("[id]").unwrap();
+        let mut seen = std::collections::HashSet::new();
+        for element in self.html.select(&selector) {
+            let id = element.value().attr("id").unwrap();
+            assert!(seen.insert(id), "the id {id:?} is on more than one element");
+        }
     }
 
     /// The text of the first element with this `data-test` hook, trimmed.
