@@ -1,0 +1,83 @@
+//! Backfills driven by two servers at once, ignoring overrides and passing over dates the job's
+//! rule turns off (spec section 8).
+
+use crate::support;
+
+use std::time::Duration;
+
+use chrono::NaiveDate;
+use downbeat::rpc::Request;
+use downbeat::rpc::types::{BackfillRequest, Done};
+use sqlx::PgPool;
+use support::rpc::{Rpc, local_rpc_in};
+use support::{App, Database, eventually};
+
+fn date(text: &str) -> NaiveDate {
+    NaiveDate::parse_from_str(text, "%Y-%m-%d").unwrap()
+}
+
+async fn start_backfill(rpc: &Rpc, job: &str, from: &str, to: &str) -> i64 {
+    let request = BackfillRequest::new(job, date(from), date(to));
+    let started: Done = rpc.call(Request::BackfillsStart { request, preview: false }).await;
+    started.id.expect("a backfill's id")
+}
+
+async fn backfilled_dates(pool: &PgPool, job: &str) -> Vec<NaiveDate> {
+    sqlx::query_scalar(
+        "SELECT for_date FROM downbeat.run_history WHERE job_name = $1 AND started_by = 'backfill' ORDER BY created_at",
+    )
+    .bind(job)
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
+async fn wait_done(pool: &PgPool, id: i64) {
+    let sql = format!("SELECT state = 'done' FROM downbeat.backfill WHERE backfill_id = {id}");
+    eventually(pool, &sql, Duration::from_secs(60)).await;
+}
+
+// 8.19: the driver locks the backfill row, so two servers never both start a date.
+#[tokio::test]
+async fn two_servers_driving_one_backfill_start_each_date_once() {
+    let database = Database::fresh().await;
+    let pool = &database.pool;
+    let first = local_rpc_in(&database, "rules").await;
+    let second = App::logging(&database, &["server", "worker", "--queues", "default=2"], "rules");
+    let third = App::logging(&database, &["server"], "rules");
+    second.wait_until_logged("server started").await;
+    third.wait_until_logged("server started").await;
+
+    // The 31sts of 2030: seven dates.
+    let id = start_backfill(&first, "backfilled_day", "2030-01-01", "2030-12-31").await;
+    wait_done(pool, id).await;
+
+    let dates = backfilled_dates(pool, "backfilled_day").await;
+    let expected: Vec<NaiveDate> =
+        ["01", "03", "05", "07", "08", "10", "12"].iter().map(|month| date(&format!("2030-{month}-31"))).collect();
+    assert_eq!(dates, expected, "each date started once, in order");
+}
+
+// 8.20: a backfill uses no dated overrides, and passes over a date the job's rule turns off.
+#[tokio::test]
+async fn a_backfill_ignores_overrides_and_passes_over_a_date_the_job_s_rule_turns_off() {
+    let database = Database::fresh().await;
+    let pool = &database.pool;
+    let schedule = "early_days_but_the_second";
+    // Turned off by an override, but the backfill still runs it.
+    sqlx::query(
+        "INSERT INTO downbeat.schedule_override (schedule, date, change, note, created_by)
+         VALUES ($1, '2030-01-01', 'off', 'test', 'test')",
+    )
+    .bind(schedule)
+    .execute(pool)
+    .await
+    .unwrap();
+    let rpc = local_rpc_in(&database, "rules").await;
+
+    let id = start_backfill(&rpc, "backfilled_early_day", "2030-01-01", "2030-01-06").await;
+    wait_done(pool, id).await;
+
+    let dates = backfilled_dates(pool, "backfilled_early_day").await;
+    assert_eq!(dates, [date("2030-01-01"), date("2030-01-03")]);
+}

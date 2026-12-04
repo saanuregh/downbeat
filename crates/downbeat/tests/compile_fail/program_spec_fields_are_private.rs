@@ -1,6 +1,6 @@
 use downbeat::prelude::*;
 
-#[command]
+#[program]
 fn export(day: u32) -> Program<()> {
     Program::new("./export").arg(day)
 }

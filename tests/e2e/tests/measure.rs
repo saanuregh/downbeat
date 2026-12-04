@@ -125,7 +125,7 @@ async fn pruning_a_month_of_history() {
                       FROM generate_series(1, 60000) AS n RETURNING chain_id, started_at)
          INSERT INTO downbeat.run_history (run_id, job_name, queue, priority, due_at, started_by, chain_id, created_at,
                                            status, reason, finished_at)
-         SELECT gen_random_uuid(), 'noop', 'default', 0, started_at, 'program', chain_id, started_at, 'succeeded', 'Succeeded.', started_at
+         SELECT gen_random_uuid(), 'noop', 'default', 0, started_at, 'client', chain_id, started_at, 'succeeded', 'Succeeded.', started_at
            FROM c",
     )
     .execute(&database.pool)
@@ -192,13 +192,13 @@ async fn a_page_of_a_hundred_queued_runs() {
     .await;
 }
 
-/// The test product with `count` schedules every minute, every tenth paused, once the scheduler has
+/// The test product with `count` schedules every minute, every tenth paused, once the server has
 /// fired them all at start and is quiet.
 async fn with_measured_schedules(count: usize) -> (Database, Rpc) {
     let database = Database::fresh().await;
     let _ = sqlx::query("CREATE EXTENSION IF NOT EXISTS pg_stat_statements").execute(&database.pool).await;
     let schedules = count.to_string();
-    let rpc = local_rpc_with(&database, &["scheduler"], "measured", &[("E2E_MEASURED_SCHEDULES", &schedules)]).await;
+    let rpc = local_rpc_with(&database, &["server"], "measured", &[("E2E_MEASURED_SCHEDULES", &schedules)]).await;
     // Written directly: one statement, rather than a call per pause.
     sqlx::query(
         "INSERT INTO downbeat.pause (kind, name, paused_by, note)
@@ -221,7 +221,7 @@ async fn measure_calls(database: &Database, name: &str, samples: usize, mut call
     for _ in 0..WARM_UP {
         call().await;
     }
-    // The scheduler runs statements of its own meanwhile, so the fewest seen is the call's cost.
+    // The server runs statements of its own meanwhile, so the fewest seen is the call's cost.
     let mut fewest: Option<i64> = None;
     for _ in 0..samples {
         let before = statements(database).await;
@@ -477,7 +477,7 @@ async fn statements_of_runs_and_chain_actions() {
                     SELECT gen_random_uuid(), 'basics', 'noop' FROM generate_series(1, $1) RETURNING chain_id)
          INSERT INTO downbeat.run_history (run_id, job_name, queue, priority, due_at, started_by, chain_id, input, input_hash,
                                            created_at, calls, status, failed_because, reason, finished_at)
-         SELECT gen_random_uuid(), 'noop', 'default', 0, now(), 'program', chain_id, jsonb_build_object('n', 1),
+         SELECT gen_random_uuid(), 'noop', 'default', 0, now(), 'client', chain_id, jsonb_build_object('n', 1),
                 md5(chain_id::text), now(), 1, 'failed', 'error', 'Failed.', now()
            FROM c RETURNING run_id",
     )

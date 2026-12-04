@@ -17,7 +17,7 @@ Terms:
 
 ## 1. Jobs and the definition
 
-Modules: `job/`, `definition.rs`, `registry.rs`, `check.rs`, `downbeat-macros`.
+Modules: `job/`, `definition.rs`, `registry/`, `check.rs`, `downbeat-macros`.
 
 1. A job's name is its function's name, or the `name` given in its attribute. Names must be unique
    across the definition.
@@ -87,9 +87,9 @@ Modules: `store/runs.rs`, `store/ending.rs`, `views.rs`.
 1. An unfinished run's state is `queued` or `running`. A finished run's status is one of
    `succeeded`, `skipped`, `failed`, `cancelled`, `expired`.
 2. The API must present both as one `status`: `queued`, `running`, or the finished status.
-3. `started_by` is one of `schedule`, `link`, `person`, `program`, `backfill`, `job`. Through the
-   RPC, a caller starts runs as `program`; in the console, a person starts them as `person`.
-   `InAppClient` starts runs as `program`; `run.start` as `job`.
+3. `started_by` is one of `schedule`, `link`, `person`, `client`, `backfill`, `job`. Through the
+   RPC, a caller starts runs as `client`; in the console, a person starts them as `person`.
+   `InAppClient` starts runs as `client`; `run.start` as `job`.
 4. A finished run must have exactly one reason sentence. A skipped run must have one
    `skipped_because`: `job_skipped`, `condition_false`, `need_not_met`, `input_unchanged`,
    `not_latest_date` or `date_off`. A
@@ -178,7 +178,7 @@ Modules: `job/policy.rs`, `worker/mod.rs`, `worker/decide.rs`, `reaper.rs`.
    failure. A call whose worker was lost is such a call (section 9). Waits and interruptions must
    not change it.
 2. A failure of kind `Error`, `Timeout`, `Crash` (a crashed child, or a call whose worker was
-   lost) or `Memory` must get another attempt exactly when
+   lost) or `OutOfMemory` must get another attempt exactly when
    `retry_on` contains the kind and the attempt number is less than `attempts`. Otherwise the run
    fails. `panic`, `bad_input` and `output_too_large` must never get another attempt. A command's
    failure (`exit_code`, `signal`, or a program that could not start) is of kind `Error`.
@@ -197,7 +197,7 @@ Modules: `job/policy.rs`, `worker/mod.rs`, `worker/decide.rs`, `reaper.rs`.
 ## 5. The same-work rules
 
 Modules: `starting.rs`, `store/runs.rs` (`create`), `store/claim.rs` (`claim`, `function_started`),
-`scheduler/fire.rs`, `store/ending.rs`.
+`server/fire.rs`, `store/ending.rs`.
 
 Two runs are the same work when they are of the same job, for the same date (dated jobs only),
 and their input hashes are equal.
@@ -330,8 +330,8 @@ children, so that flag never reaches one.)
 
 **Child input.** At preparation, the child receives one value per parent, in the link's order:
 for `.after`, the parent's output; for `.after_any`, `Ended<T>`, tagged `ended` with content
-`value` (the output for `succeeded`, a `Failure { job, run_id, kind, reason }` for `failed`, where
-`kind` is the parent's `failed_because`, and the reason otherwise).
+`value` (the output for `succeeded`, a `Failure { job, run_id, failed_because, reason }` for
+`failed`, and the reason otherwise).
 A single parent's value is passed as is; several parents' values form a tuple. A `.map` adapter
 is applied last. A value that does not fit must fail the child as `bad_input`.
 
@@ -359,7 +359,7 @@ is applied last. A value that does not fit must fail the child as `bad_input`.
 
 ## 8. Schedules and occurrences
 
-Modules: `schedule/` (with `schedule/plan.rs`), `scheduler/fire.rs`, `scheduler/backfill.rs`.
+Modules: `schedule/` (with `schedule/plan.rs`), `server/fire.rs`, `server/backfill.rs`.
 
 **Occurrences of a date.**
 
@@ -535,7 +535,7 @@ sequenceDiagram
 
 ## 10. Child processes and limits
 
-Modules: `process.rs`, `worker/child_process.rs`, `worker/call.rs`, `child_process.rs`, `protocol.rs`,
+Modules: `process.rs`, `worker/child_handle.rs`, `worker/call.rs`, `child_process/mod.rs`, `child_process/protocol.rs`,
 `program_runner.rs`.
 
 1. Job functions must never run in the worker process: they run in a child, the product's own
@@ -636,7 +636,7 @@ Modules: `cli.rs` (`wait_for_signal`, `serve`), `worker/mod.rs`, `definition.rs`
 
 ## 12. Callback delivery
 
-Modules: `scheduler/delivery.rs`, `store/deliveries.rs`, `events.rs`, `store/audit.rs`.
+Modules: `server/delivery.rs`, `store/deliveries.rs`, `events.rs`, `store/audit.rs`.
 
 What waits for delivery is a narrow row of its own: `run_delivery` for a finished run, added by
 the ending when the definition has an `on_event`, and `event_delivery` for an event, added with its audit row. History and audit rows
@@ -761,8 +761,8 @@ Modules: `server/` (listener and routes), `rpc/` (`server.rs`, `request.rs`, `ca
    for the schedule.
 10. Every real change must write an audit row naming the actor: a caller's name, or a person's
     email for a change made in the console. Rows written before this rule keep their text.
-11. Pauses are one resource: `pauses.put` pauses a `schedule`, `job` or `queue` by name, or
-    everything with kind `all` and no name; `pauses.delete` resumes; `pauses.list` lists the
+11. Pauses are one resource: `pauses.add` pauses a `schedule`, `job` or `queue` by name, or
+    everything with kind `all` and no name; `pauses.remove` resumes; `pauses.list` lists the
     active pauses, paged by kind and then name. A pause must have a non-empty note and either a
     future `until` or `until_resumed = true`. A resume of something not paused, or whose pause has
     already ended, is `conflict`.
@@ -832,7 +832,7 @@ RPC.
 
 ## 16. Watching and health
 
-Modules: `scheduler/watch.rs`, `store/history.rs`, `server/health.rs`,
+Modules: `server/watch.rs`, `store/history.rs`, `server/health.rs`,
 `operations/schedules.rs` (`failing`), `cli.rs` (`health`).
 
 1. Every process with the scheduler role must check, every 30 seconds, for slow runs and overdue

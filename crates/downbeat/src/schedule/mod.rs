@@ -17,7 +17,7 @@ use serde_json::Value;
 use crate::job::JobData;
 
 pub use rule::DateRule;
-pub(crate) use rule::{DayRule, ReadyRule, erase};
+pub(crate) use rule::{DayRule, NotBeforeRule, erase};
 pub(crate) use times::{CompiledSchedule, DayPlan, Times, Varied};
 
 /// Fire every day at these wall-clock times, such as `daily_at(["07:33", "08:01"])`. Any list of
@@ -223,8 +223,8 @@ impl<I> Schedule<I> {
         self
     }
 
-    /// A day rule that can turn a day off or move its times. It runs in the scheduler, so it must
-    /// be quick and read only what the app has loaded, never the clock or the network.
+    /// A day rule that can turn a day off or move its times. It runs in the server, so it must
+    /// be quick and read only what the product has loaded, never the clock or the network.
     #[must_use]
     pub fn day_rule<C, R>(mut self, rule: R) -> Self
     where

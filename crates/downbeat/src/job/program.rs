@@ -1,4 +1,4 @@
-//! `Program`: what a `#[command]` function returns, the program to start in its place.
+//! `Program`: what a `#[program]` function returns, the program to start in its place.
 
 use std::collections::BTreeMap;
 use std::fmt::Display;
@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-/// The program a command starts, with its arguments and environment. `Out` is the type of the
+/// The program a program job starts, with its arguments and environment. `Out` is the type of the
 /// JSON the program writes to `JOB_OUTPUT_FILE`.
 ///
 /// Each `.arg(…)` is exactly one argument, whatever the value contains: no shell is involved.
@@ -18,7 +18,7 @@ pub struct Program<Out> {
 }
 
 /// The program, its arguments and environment, as the worker receives it. A test reads what a
-/// command would start through it; only the engine starts it.
+/// program job would start through it; only the engine starts it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProgramSpec {
     pub(crate) program: String,
@@ -35,6 +35,14 @@ pub struct ProgramSpec {
     value_positions: Vec<usize>,
     /// `.values_may_be_options()`: an argument that came from a value may begin with `-`.
     values_may_be_options: bool,
+}
+
+/// The variables every program of the definition gets: `Definition::pass_env` and
+/// `Definition::pass_secret_env`.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ProgramEnv {
+    pub(crate) pass: Vec<String>,
+    pub(crate) secret: Vec<String>,
 }
 
 impl ProgramSpec {
@@ -164,8 +172,8 @@ impl<Out> Program<Out> {
     }
 }
 
-/// What a command's generated code turns its function's `Program` into. Not public, so a product
-/// runs a program only through the engine (a command, or `run.run_program`), which stops it,
+/// What a program job's generated code turns its function's `Program` into. Not public, so a product
+/// runs a program only through the engine (a program job, or `run.run_program`), which stops it,
 /// limits its memory and checks its arguments.
 pub fn program_spec<Out>(program: Program<Out>) -> ProgramSpec {
     program.into_spec()
@@ -174,12 +182,12 @@ pub fn program_spec<Out>(program: Program<Out>) -> ProgramSpec {
 /// The exit status a program uses to say "not ready", like `not_ready(…)`.
 pub const EXIT_NOT_READY: i32 = 75;
 
-/// The variables the engine itself sets for a command.
+/// The variables the engine itself sets for a program job.
 pub(crate) mod env_names {
     pub(crate) const RUN_ID: &str = "JOB_RUN_ID";
     pub(crate) const ATTEMPT: &str = "JOB_ATTEMPT";
     pub(crate) const DRY_RUN: &str = "JOB_DRY_RUN";
     pub(crate) const OUTPUT_FILE: &str = "JOB_OUTPUT_FILE";
-    /// A dated command's date, `YYYY-MM-DD`.
+    /// A dated program job's date, `YYYY-MM-DD`.
     pub(crate) const DATE: &str = "JOB_DATE";
 }

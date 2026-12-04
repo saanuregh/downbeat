@@ -38,14 +38,14 @@ pub(crate) enum JobEnding {
     BadInput(String),
     /// A program step (`run.run_program`) was stopped because the run was asked to stop.
     StepCancelled(String),
-    /// A program step exited with a failure status: stored as a command's failure is.
+    /// A program step exited with a failure status: stored as a program job's failure is.
     ProgramFailed {
         message: String,
         code: Option<i32>,
         signal: Option<i32>,
         stderr_tail: String,
     },
-    /// A program step's output was over the stored value limit, in bytes: fails as a command's does.
+    /// A program step's output was over the stored value limit, in bytes: fails as a program job's does.
     OutputTooLarge {
         message: String,
         bytes: usize,

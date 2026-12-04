@@ -12,6 +12,10 @@ mod waiting;
 use std::process::{Command, ExitStatus, Stdio};
 use std::time::Duration;
 
+use downbeat::InAppClient;
+use downbeat_e2e::{Text, echo};
+use uuid::Uuid;
+
 pub use app::*;
 pub use console::{Console, local_console};
 pub use database::*;
@@ -69,4 +73,9 @@ pub fn run_to_exit(mut command: Command, stuck: &str) -> (ExitStatus, String) {
     let mut stderr = String::new();
     std::io::Read::read_to_string(&mut process.stderr.take().unwrap(), &mut stderr).unwrap();
     (status, stderr)
+}
+
+/// Starts `echo` with this text through the in-app client; returns the run.
+pub async fn queued_echo(client: &InAppClient, text: &str) -> Uuid {
+    client.start(echo, Text { text: text.into() }).await.unwrap().run_id()
 }

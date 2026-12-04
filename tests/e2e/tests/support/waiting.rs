@@ -78,7 +78,7 @@ pub async fn eventually(pool: &PgPool, sql: &str, within: Duration) {
 }
 
 async fn unfinished(pool: &PgPool, run_id: Uuid) -> Option<(String, Option<String>, Option<String>)> {
-    sqlx::query_as("SELECT state, queued_because, queued_reason FROM downbeat.run WHERE run_id = $1")
+    sqlx::query_as("SELECT status, queued_because, queued_reason FROM downbeat.run WHERE run_id = $1")
         .bind(run_id)
         .fetch_optional(pool)
         .await
@@ -106,7 +106,7 @@ pub async fn until_answers(url: &str) {
     }
 }
 
-/// Waits until the scheduler at `base` answers its health check.
+/// Waits until the server at `base` answers its health check.
 pub async fn wait_until_up(base: &str) {
     until_answers(&format!("{base}/healthz")).await;
 }

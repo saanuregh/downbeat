@@ -59,8 +59,8 @@ database answers, and otherwise 503 with `{"error": "database", "message": …}`
 | `schedules.run_now` | `name`, `request: StartRequest` without `input` (optional), `idempotency_key` | `Started` | ✓ |
 | `queues.list` | | `Vec<QueueView>` | |
 | `pauses.list` | `limit`, `cursor` | `Page<ActivePause>`, by kind and then name, so the pause of everything comes first | |
-| `pauses.put` | `kind: PauseKind`, `name` (none for `all`), `request: PauseRequest` | `Done` | ✓ |
-| `pauses.delete` | `kind`, `name` (none for `all`) | `Done` | ✓ |
+| `pauses.add` | `kind: PauseKind`, `name` (none for `all`), `request: PauseRequest` | `Done` | ✓ |
+| `pauses.remove` | `kind`, `name` (none for `all`) | `Done` | ✓ |
 | `overrides.list` | `date`, `limit`, `cursor` | `Page<OverrideView>`, from 30 days ago on, by date and then schedule; `date` keeps one date | |
 | `overrides.add` | `request: OverrideRequest` | `Done` with every saved override's id in `ids`, in the order of `schedules` | ✓ |
 | `overrides.remove` | `id` | `Done` | ✓ |
@@ -90,7 +90,7 @@ Every changing method also takes `preview`. For example:
   started with `ignore_conditions`. A preview says either, with the rule's reason or the time it
   would wait until, or that it would run anyway with `ignore_conditions`. A retry obeys the same
   rules, and its preview says so too.
-- **Pause.** `pauses.put` pauses and `pauses.delete` resumes. `note` must not be empty; give a future `until`,
+- **Pause.** `pauses.add` pauses and `pauses.remove` resumes. `note` must not be empty; give a future `until`,
   or `until_resumed: true`. Pausing again replaces the earlier pause. Resuming something not
   paused, or whose pause has already ended, is `conflict`. The pause of everything is `kind` `all` with no
   `name`; a `name` with `all`, or none with another kind, is refused (`-32602`). A schedule
@@ -131,7 +131,7 @@ Every changing method also takes `preview`. For example:
   runs, and `dates` names the rule the job's dates follow: its `.dates` rule (an undated job may
   have one too), or the one it takes from its dated parents (null without one). The single-job view adds
   `recent_dates`: for a dated job, its 30 dates ending at its default date, oldest first, each a
-  `DateStatus` with `date`, `state` and `run_id`. `state` is `off` when the `.dates` rule turns
+  `RecentDate` with `date`, `state` and `run_id`. `state` is `off` when the `.dates` rule turns
   the date off; otherwise the latest run for the date: `queued` or `running` for an unfinished
   one, else `succeeded`, `failed` or `skipped` for the last to finish that way, with its `run_id`;
   `missing` when there is none (a date whose runs were only cancelled or expired is `missing`). At
@@ -171,7 +171,7 @@ refused (`-32602`), and the message names the words it takes.
 | `pipeline` | Only jobs in this pipeline (`not_found` for an unknown pipeline). |
 | `status` | `queued`, `running`, `succeeded`, `skipped`, `failed`, `cancelled` or `expired`. |
 | `queued_because`, `skipped_because`, `failed_because` | Only runs with this reason code (`QueuedBecause`, `SkippedBecause`, `FailedBecause`). With `queued_because`, a page can hold fewer than `limit` runs, even none, and still carry `next_cursor`: keep paging while it is present. |
-| `started_by` | `schedule`, `link`, `person`, `program`, `backfill` or `job`. |
+| `started_by` | `schedule`, `link`, `person`, `client`, `backfill` or `job`. |
 | `queue` | Only this queue. |
 | `from`, `to` | Created (unfinished) or finished (finished) at or after `from` and before `to`. RFC 3339. |
 | `input` | `field=value`: only runs whose input's top-level `field` equals `value` as text, such as `date=2026-11-08`. |
@@ -192,7 +192,7 @@ A word from a closed set is an enum in Rust, written in JSON as the same text: `
 (`status` in `RunView`, `RunSummary` and the values of `ChainSummary.statuses`),
 `QueuedBecause`, `SkippedBecause`, `FailedBecause`, `StartedBy` (`RunView.started_by`), `CallEnded`
 (`CallView.ended`), `JobKind`
-(`JobView.kind`), `DateState` (`DateStatus.state`), `BackfillState` (`BackfillView.state`), `CalendarSource` (`CalendarEntry.source`),
+(`JobView.kind`), `DateState` (`RecentDate.state`), `BackfillState` (`BackfillView.state`), `CalendarSource` (`CalendarEntry.source`),
 `LinkKind` (`PipelineNode.link`), `AuditAction` (`AuditEntry.action`), `OverrideChange`
 (`OverrideView.change` and `OverrideRequest.change`) and `ErrorCode` (an error's `data.code`). Each has
 an `Unknown` variant, which a word from a newer scheduler reads as; it is never sent. Each reads
@@ -221,7 +221,7 @@ operation itself, its `ErrorCode` word in `data.code`:
 | -32601 | | No method of that name. |
 | -32602 | | The params do not fit the method: not an object, a missing or unknown field, a word outside its set, a pause `name` that does not fit its `kind`. |
 | -32602 | `bad_request` | A rule about the call is broken: a pause with no note or no end, an override with no note or no schedule, a bad cursor or filter (`for_date` without `job`), a `for_date` in a start of an undated job, a backfill of an undated or latest-date-only job, of a schedule that is not the job's, or of a job that takes an input with neither `input` nor `schedule`, a backfill range that ends before it begins, `days` outside 1 to 30. |
-| -32001 | `unauthorized` | No key, or one the callers file does not list. HTTP 401. |
+| -32001 | `unauthenticated` | No key, or one the callers file does not list. HTTP 401. |
 | -32004 | `not_found` | No such job, pipeline, chain, run, schedule, queue, override or backfill. |
 | -32009 | `conflict` | The call does not fit the current state, such as retrying an unfinished run. |
 | -32022 | `bad_input` | The input or output does not fit the job's type, or a dry run of a job that does not support it. |
@@ -240,14 +240,14 @@ In Rust, `code` is a `downbeat::rpc::Code` and `data.code` an `ErrorCode`.
   `<base_url>/rpc`. Cloning shares its connections.
 - `client.call(Request::…)` answers the result as JSON; `client.call_as::<T>(Request::…)` decodes
   it, such as `Page<RunView>` for `runs.list`, or `Preview` for a call with `preview: true`.
-- `client.start(job, &input)` starts a job declared with `job_name!`, checking the input type at
+- `client.start(job, &input)` starts a job declared with `declare_job!`, checking the input type at
   compile time: the start options as methods, `.idempotency_key(…)`, and await it for `Started`.
   It is `jobs.start` without `preview`.
 - `downbeat::rpc::Error` is `Unreachable`, `Refused { code, message, error_code }`,
   `NotAnAnswer`, `UnexpectedResult` or `Input` (a `start`'s input could not be written as JSON).
   It never retries.
-- `downbeat::job_name!` declares a job's name and input type (`downbeat::rpc::JobName`): a
-  program sends `JobName::NAME` as `jobs.start`'s `name`, and the product's `serves =` checks
+- `downbeat::declare_job!` declares a job's name and input type (`downbeat::rpc::JobDeclaration`): a
+  program sends `JobDeclaration::NAME` as `jobs.start`'s `name`, and the product's `serves =` checks
   at compile time that the job takes that input type.
 
 Code inside the product's binary starts jobs with `InAppClient` instead, without the RPC.

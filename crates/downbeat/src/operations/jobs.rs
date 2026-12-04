@@ -2,12 +2,13 @@
 
 use std::collections::HashMap;
 
-use crate::rpc::types::{DateState, DateStatus, JobKind, JobView, PauseKind};
+use crate::rpc::types::{DateState, JobKind, JobView, PauseKind, RecentDate};
 use chrono::{Days, NaiveDate, Utc};
 use uuid::Uuid;
 
 use super::{Error, Operations};
 use crate::registry::RegisteredJob;
+use crate::schedule::plan::ScheduleOverride;
 use crate::schedule::{CompiledSchedule, plan};
 use crate::store::ending::HistoryRow;
 use crate::store::history::{self, Watched};
@@ -36,7 +37,7 @@ const RECENT_UNFINISHED: i64 = 200;
 /// an unfinished one, else the last succeeded, failed or skipped one in the history (a cancelled
 /// or expired run leaves the date missing). One query. Empty for an undated job, and when its `.dates` rule fails, which is
 /// logged, so the job's page still shows.
-async fn recent_dates(ops: &Operations, job: &RegisteredJob) -> Result<Vec<DateStatus>, Error> {
+async fn recent_dates(ops: &Operations, job: &RegisteredJob) -> Result<Vec<RecentDate>, Error> {
     if !job.spec.dated {
         return Ok(Vec::new());
     }
@@ -74,7 +75,7 @@ async fn recent_dates(ops: &Operations, job: &RegisteredJob) -> Result<Vec<DateS
                 Some((state, run_id)) => (state, Some(run_id)),
                 None => (DateState::Missing, None),
             };
-            DateStatus { date, state, run_id }
+            RecentDate { date, state, run_id }
         })
         .collect())
 }
@@ -90,7 +91,11 @@ async fn job_views(ops: &Operations, jobs: &[&RegisteredJob]) -> Result<Vec<JobV
         jobs.iter().flat_map(|job| &job.schedules).filter_map(|name| ops.registry.schedules.get(name)).collect();
     let schedule_names: Vec<&str> = schedules.iter().map(|schedule| schedule.name.as_str()).collect();
     let now = Utc::now();
-    let ahead = overrides::in_year_ahead(&ops.pool, &schedule_names, now).await?;
+    let ahead = overrides::in_year_ahead(&ops.pool, &schedule_names, now)
+        .await?
+        .into_iter()
+        .map(ScheduleOverride::from)
+        .collect();
     let next = plan::next_occurrences(&ops.registry, &schedules, ahead, now).await;
     let expected = history::expected_durations(&ops.pool, &names).await?;
     let mut paused_jobs = views::active_pauses_of_kind(&ops.pool, PauseKind::Job, &names).await?;
@@ -110,13 +115,13 @@ async fn job_views(ops: &Operations, jobs: &[&RegisteredJob]) -> Result<Vec<JobV
             description: job.spec.description.map(str::to_owned),
             pipeline: job.pipeline.clone(),
             parents: super::parents(job),
-            kind: if job.spec.is_command() { JobKind::Command } else { JobKind::Function },
+            kind: if job.spec.is_program() { JobKind::Program } else { JobKind::Function },
             queue: job.spec.policy.queue.to_owned(),
             triggers: crate::describe::triggers_and_conditions(&ops.registry, job),
             policies: job.spec.policy.describe(),
-            input: serde_json::to_value(&job.spec.input).unwrap_or_default(),
+            input_shape: serde_json::to_value(&job.spec.input).unwrap_or_default(),
             input_schema: job.spec.input.json_schema(),
-            output: serde_json::to_value(&job.spec.output).unwrap_or_default(),
+            output_shape: serde_json::to_value(&job.spec.output).unwrap_or_default(),
             supports_dry_run: job.spec.policy.supports_dry_run,
             last_run: last_runs.remove(name).as_ref().map(views::summary),
             next_occurrence: job.schedules.iter().filter_map(|schedule| next.get(schedule)).min().copied(),

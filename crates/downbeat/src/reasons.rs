@@ -58,8 +58,8 @@ pub(crate) fn date_off(date: NaiveDate, reason: &str) -> String {
 }
 
 /// `rule` is the job's `.not_before` rule.
-pub(crate) fn not_ready_until(date: NaiveDate, ready: DateTime<Utc>, rule: &str, zone: Tz) -> String {
-    format!("Waiting until {}, when {date} is ready ({rule}).", local_time(ready, zone))
+pub(crate) fn waiting_for_date(date: NaiveDate, not_before: DateTime<Utc>, rule: &str, zone: Tz) -> String {
+    format!("Waiting until {}, the earliest {date}'s run may start ({rule}).", local_time(not_before, zone))
 }
 
 /// A date and time in `zone`, for a time that may be on another day.
@@ -209,9 +209,9 @@ pub(crate) fn waiting_need(unmet: &str, recheck_every: Duration) -> String {
     format!("Waiting: {unmet}; checking again every {}.", format_duration(recheck_every))
 }
 
-/// A command whose program wrote an output its output type refuses.
+/// A program job whose program wrote an output its output type refuses.
 pub(crate) fn output_does_not_fit(error: &str) -> String {
-    format!("the program's output does not fit the command's output type: {error}")
+    format!("the program's output does not fit the program job's output type: {error}")
 }
 
 /// A running run: on its worker for `running_for` once its function has started, or being prepared.
@@ -291,7 +291,7 @@ pub(crate) fn expired(
         Some(QueuedBecause::Paused) => "it was paused",
         Some(QueuedBecause::WaitingTurn) => "it was waiting its turn",
         Some(QueuedBecause::BackingOff) => "it was waiting to try again",
-        Some(QueuedBecause::NotReady | QueuedBecause::NeedNotMet) => "it was waiting for its condition",
+        Some(QueuedBecause::NotReady | QueuedBecause::NeedNotMet) => "it was not ready, or a need was not met",
         _ => "no worker started it in time",
     };
     format!("Expired: due at {}, not started by {} ({why}).", clock(due_at, zone), clock(expires_at, zone))

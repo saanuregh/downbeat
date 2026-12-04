@@ -49,7 +49,7 @@ pub(crate) async fn lost(
     sqlx::query_as(
         "SELECT run_id, job_name, chain_id, fence, lease_owner, failures, function_started_at, cancel_requested_by
            FROM downbeat.run
-          WHERE state = 'running' AND lease_expires_at < now() - $1 AND run_id > $3
+          WHERE status = 'running' AND lease_expires_at < now() - $1 AND run_id > $3
           ORDER BY run_id LIMIT $2 FOR UPDATE SKIP LOCKED",
     )
     .bind(interval(margin))
@@ -81,7 +81,7 @@ pub(crate) async fn expired(
         ")
                          THEN 'paused' ELSE queued_because END AS queued_because
                FROM downbeat.run r
-              WHERE state = 'queued' AND expires_at < now() AND run_id > $2
+              WHERE status = 'queued' AND expires_at < now() AND run_id > $2
               ORDER BY run_id LIMIT $1"
     ))
     .bind(limit)
@@ -105,7 +105,7 @@ pub(crate) async fn waited_too_long(
         "SELECT r.run_id, r.job_name, r.chain_id, r.fence, r.due_at, r.expires_at, r.queued_reason,
                 r.queued_because
            FROM downbeat.run r JOIN unnest($1::text[], $2::interval[]) AS l(job_name, waited) ON l.job_name = r.job_name
-          WHERE r.state = 'queued' AND r.created_at < now() - $5
+          WHERE r.status = 'queued' AND r.created_at < now() - $5
             AND r.created_at < now() - l.waited AND r.due_at < now() - l.waited AND r.run_id > $4
           ORDER BY r.run_id LIMIT $3",
     )
@@ -125,9 +125,9 @@ pub(crate) async fn waited_too_long(
 pub(crate) async fn unserved_jobs(executor: impl sqlx::PgExecutor<'_>) -> sqlx::Result<Vec<String>> {
     sqlx::query_scalar(concat!(
         "WITH RECURSIVE names AS (
-              SELECT min(job_name) AS name FROM downbeat.run WHERE state = 'queued'
+              SELECT min(job_name) AS name FROM downbeat.run WHERE status = 'queued'
               UNION ALL
-              SELECT (SELECT min(job_name) FROM downbeat.run WHERE state = 'queued' AND job_name > names.name)
+              SELECT (SELECT min(job_name) FROM downbeat.run WHERE status = 'queued' AND job_name > names.name)
                 FROM names WHERE name IS NOT NULL)
          SELECT name FROM names
           WHERE name IS NOT NULL
@@ -156,7 +156,7 @@ pub(crate) async fn unserved_runs(
     sqlx::query_as(concat!(
         "WITH theirs AS MATERIALIZED (
                   SELECT run_id, job_name, chain_id, fence, due_at, expires_at, queued_reason, queued_because, created_at
-                    FROM downbeat.run WHERE state = 'queued' AND job_name = ANY($3) AND run_id > $2)
+                    FROM downbeat.run WHERE status = 'queued' AND job_name = ANY($3) AND run_id > $2)
              SELECT run_id, job_name, chain_id, fence, due_at, expires_at, queued_reason, queued_because FROM theirs r
               WHERE r.created_at < now() - ",
         seen_serving_jobs!(),

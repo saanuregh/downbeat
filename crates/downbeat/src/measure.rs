@@ -42,9 +42,9 @@ impl Engine {
         Ok(Engine { registry: registry(definition, environment)? })
     }
 
-    /// One pass of firing the due schedules, as the scheduler runs it every `poll`.
+    /// One pass of firing the due schedules, as the server runs it every `poll`.
     pub async fn fire_due(&self, pool: &PgPool) -> sqlx::Result<()> {
-        crate::scheduler::fire::fire_due(pool, &self.registry).await
+        crate::server::fire::fire_due(pool, &self.registry).await
     }
 
     /// Ends a claimed run as succeeded, as a worker records a function that returned. False when
@@ -64,9 +64,9 @@ impl Engine {
         crate::reaper::sweep_once(pool, &self.registry).await.iter().map(ToString::to_string).collect()
     }
 
-    /// One pass of the watch for slow runs and overdue jobs, as the scheduler runs it every 30 s.
+    /// One pass of the watch for slow runs and overdue jobs, as the server runs it every 30 s.
     pub async fn watch(&self, pool: &PgPool) -> sqlx::Result<()> {
-        crate::scheduler::watch::watch_once(pool, &self.registry).await
+        crate::server::watch::watch_once(pool, &self.registry).await
     }
 }
 
@@ -95,10 +95,10 @@ pub async fn prune(pool: &PgPool, definition: Definition) -> sqlx::Result<()> {
     crate::store::pruning::prune(pool, &registry).await
 }
 
-/// One pass of callback delivery, as the scheduler runs it every `poll`.
+/// One pass of callback delivery, as the server runs it every `poll`.
 pub async fn deliver_callbacks(pool: &PgPool, definition: Definition) -> sqlx::Result<()> {
     let registry = registry(definition, None)?;
-    crate::scheduler::delivery::deliver(pool, &registry).await
+    crate::server::delivery::deliver(pool, &registry).await
 }
 
 /// Prunes one batch of a job's old chains with `between` awaited between pruning's two steps (taking
@@ -117,16 +117,16 @@ pub async fn prune_old_chains_with_a_pause<F: Future<Output = ()>>(
     crate::store::pruning::remove_locked(transaction, &locked).await
 }
 
-/// Registers the schedules of this environment, as each scheduler does at start and every minute.
+/// Registers the schedules of this environment, as each server does at start and every minute.
 pub async fn register_schedules(pool: &PgPool, definition: Definition, environment: &str) -> sqlx::Result<()> {
     let registry = registry(definition, Some(environment))?;
-    crate::scheduler::fire::register(pool, &registry).await
+    crate::server::fire::register(pool, &registry).await
 }
 
-/// One pass of firing the due schedules of this environment, as the scheduler runs it every `poll`.
+/// One pass of firing the due schedules of this environment, as the server runs it every `poll`.
 pub async fn fire_due_schedules(pool: &PgPool, definition: Definition, environment: &str) -> sqlx::Result<()> {
     let registry = registry(definition, Some(environment))?;
-    crate::scheduler::fire::fire_due(pool, &registry).await
+    crate::server::fire::fire_due(pool, &registry).await
 }
 
 /// The registry a role would build from this definition, in this environment, or the definition's

@@ -48,12 +48,12 @@ async fn queues(cx: &Cx) -> topcoat::Result<impl View> {
         heading(title: "Queues", subtitle: Some("What waits on each queue, and why"))
         <div class="actions">
             if everything.is_some() {
-                <form class="inline" method="post" action="/queues/resume">
+                <form class="inline" method="post" action="/resume-everything">
                     csrf_field()
                     <button data-test="resume-everything">"Resume everything"</button>
                 </form>
             } else {
-                <a class="button" href="/queues/pause" data-test="pause-everything">"Pause everything…"</a>
+                <a class="button" href="/pause-everything" data-test="pause-everything">"Pause everything…"</a>
             }
         </div>
         live(id: "queues", unfinished: unfinished,
@@ -175,25 +175,25 @@ fn paused_text(what: &str, pause: &PauseView, clock: Clock) -> String {
     format!("{what} paused {until} by {}: {}", pause.paused_by, pause.note)
 }
 
-#[page("/(console)/queues/pause", with(Section::Queues))]
+#[page("/(console)/pause-everything", with(Section::Queues))]
 async fn pause_everything_form(cx: &Cx) -> topcoat::Result<impl View> {
     Ok(view! {
         pause_form(
             title: "Pause everything",
             holds: "Holds every run of every job until the pause ends or someone resumes it. Running ones continue.",
-            action: "/queues/pause",
+            action: "/pause-everything",
             back: QUEUES,
         )
     })
 }
 
-#[page(POST "/(console)/queues/pause", with(Section::Queues))]
+#[page(POST "/(console)/pause-everything", with(Section::Queues))]
 async fn pause_everything(cx: &Cx, fields: Fields) -> topcoat::Result<impl View> {
-    let action = pause_action("Pause everything?", "/queues/pause");
+    let action = pause_action("Pause everything?", "/pause-everything");
     pause_target(cx, &action, &fields, PauseKind::All, "all").await
 }
 
-#[page(POST "/(console)/queues/resume", with(Section::Queues))]
+#[page(POST "/(console)/resume-everything", with(Section::Queues))]
 async fn resume_everything(cx: &Cx, fields: Fields) -> topcoat::Result<impl View> {
     let action = resume_action("Resume everything?");
     resume_target(cx, &action, &fields, PauseKind::All, "all").await

@@ -32,11 +32,11 @@ pub struct JobView {
     /// The input's shape: `type_name`, and `fields`, each with `name`, `type_name` and `compared`,
     /// and when there are any, `values` (an enum's values to pick from; with `list`, each item's)
     /// and `description` (the field's doc comment).
-    pub input: Value,
-    /// The output's shape, as `input` describes it.
-    pub output: Value,
+    pub input_shape: Value,
+    /// The output's shape, as `input_shape` describes it.
+    pub output_shape: Value,
     /// The input as a JSON Schema, for forms and callers in other languages.
-    /// Draft 2020-12. A type downbeat does not recognise accepts any value there, but the scheduler
+    /// Draft 2020-12. A type downbeat does not recognise accepts any value there, but the server
     /// still checks the real type.
     pub input_schema: Value,
     pub supports_dry_run: bool,
@@ -55,13 +55,13 @@ pub struct JobView {
     pub dates: Option<String>,
     /// Only in the single-job view, and only for a dated job: its 30 dates ending at its default
     /// date, oldest first. Empty otherwise.
-    pub recent_dates: Vec<DateStatus>,
+    pub recent_dates: Vec<RecentDate>,
 }
 
 /// One date of a dated job and where it stands.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
-pub struct DateStatus {
+pub struct RecentDate {
     pub date: NaiveDate,
     pub state: DateState,
     /// The latest run for the date: the unfinished one, or the last to finish.
@@ -121,5 +121,5 @@ pub struct ChainNode {
     /// Its runs in this chain, newest first (more than one after a retry).
     pub runs: Vec<RunSummary>,
     /// When it has no run: why.
-    pub why_not: Option<String>,
+    pub reason: Option<String>,
 }

@@ -308,6 +308,15 @@ pub(crate) fn duration(seconds: i64) -> String {
     }
 }
 
+/// How long a run took, or has taken so far while it runs; "–" before it starts.
+pub(crate) fn took(started: Option<DateTime<Utc>>, finished: Option<DateTime<Utc>>, now: DateTime<Utc>) -> String {
+    match (started, finished) {
+        (Some(started), Some(finished)) => duration((finished - started).num_seconds()),
+        (Some(started), None) => format!("{} so far", duration((now - started).num_seconds())),
+        (None, _) => "–".to_owned(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use chrono::TimeZone;

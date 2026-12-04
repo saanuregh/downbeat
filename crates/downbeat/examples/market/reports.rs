@@ -65,7 +65,7 @@ pub(crate) struct LedgerExport {
 
 /// Exports the closed ledger with the accounting team's program, which writes what it made as
 /// JSON. The date is passed as a value and reaches the program as `JOB_DATE` too.
-#[command]
+#[program]
 pub(crate) fn export_ledger(date: ForDate) -> Program<LedgerExport> {
     Program::new("/bin/sh")
         .args(["-c", r#"printf '{"rows": 120, "file": "ledger-%s.csv"}' "$1" > "$JOB_OUTPUT_FILE""#, "export_ledger"])

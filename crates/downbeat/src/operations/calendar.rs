@@ -8,7 +8,7 @@ use uuid::Uuid;
 
 use super::{Error, Operations};
 use crate::reasons;
-use crate::schedule::plan::{self, PlanSource};
+use crate::schedule::plan::{self, PlanSource, ScheduleOverride};
 use crate::schedule::{CompiledSchedule, DayPlan, Occurrence};
 use crate::store::ending::HistoryRow;
 use crate::store::{history, overrides, schedules};
@@ -22,7 +22,8 @@ pub(crate) async fn calendar(ops: &Operations, date: Option<NaiveDate>) -> Resul
     let registry = &ops.registry;
     let date = date.unwrap_or_else(|| Utc::now().with_timezone(&registry.zone).date_naive());
     let names: Vec<&str> = registry.schedules.keys().map(String::as_str).collect();
-    let overrides = overrides::on_date(&ops.pool, &names, date).await?;
+    let overrides =
+        overrides::on_date(&ops.pool, &names, date).await?.into_iter().map(ScheduleOverride::from).collect::<Vec<_>>();
     let paused_schedules = views::active_pauses_of_kind(&ops.pool, PauseKind::Schedule, names.iter().copied()).await?;
     let mut days_off = Vec::new();
     let mut planned = Vec::new();

@@ -36,7 +36,7 @@ pub(crate) struct NewBackfill<'a> {
     pub(crate) by: &'a str,
 }
 
-/// Locks every running backfill, passing over those another scheduler is driving.
+/// Locks every running backfill, passing over those another server is driving.
 pub(crate) async fn lock_running(connection: &mut PgConnection) -> sqlx::Result<Vec<BackfillRow>> {
     sqlx::query_as("SELECT * FROM downbeat.backfill WHERE state = 'running' FOR UPDATE SKIP LOCKED")
         .fetch_all(connection)

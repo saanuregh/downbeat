@@ -1,4 +1,4 @@
-//! A schedule's next occurrence, as the lists and a firing scheduler work it out, against the plain
+//! A schedule's next occurrence, as the lists and a firing server work it out, against the plain
 //! way it was first worked out: plan each local date from the one before the instant's, materialise
 //! every occurrence of the date, and take the first after the instant. The two must agree for every
 //! kind of schedule, so `next_occurrence` and `next_due_at` did not change when the work did.

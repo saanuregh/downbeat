@@ -1,4 +1,4 @@
-//! The macros refuse a job or command whose signature the engine cannot call, at compile time.
+//! The macros refuse a job or program whose signature the engine cannot call, at compile time.
 
 #[test]
 fn bad_job_signatures_do_not_compile() {

@@ -24,7 +24,7 @@ pub(crate) struct RunRow {
     pub(crate) queue: String,
     pub(crate) priority: i16,
     /// `Queued` or `Running`.
-    pub(crate) state: RunStatus,
+    pub(crate) status: RunStatus,
     pub(crate) run_at: DateTime<Utc>,
     pub(crate) due_at: DateTime<Utc>,
     pub(crate) started_by: StartedBy,
@@ -249,7 +249,7 @@ pub(crate) struct Call {
 /// old worker's later writes change nothing. Nothing counts.
 pub(crate) async fn take_back_unstarted(connection: &mut PgConnection, run_id: Uuid, reason: &str) -> sqlx::Result<()> {
     sqlx::query(
-        "UPDATE downbeat.run SET state = 'queued', fence = fence + 1, lease_owner = NULL, lease_expires_at = NULL,
+        "UPDATE downbeat.run SET status = 'queued', fence = fence + 1, lease_owner = NULL, lease_expires_at = NULL,
                     queued_because = 'no_free_worker', queued_reason = $2
               WHERE run_id = $1",
     )
@@ -270,7 +270,7 @@ pub(crate) async fn take_back_for_retry(
     call: &Call,
 ) -> sqlx::Result<()> {
     sqlx::query(
-        "UPDATE downbeat.run SET state = 'queued', fence = fence + 1, lease_owner = NULL, lease_expires_at = NULL,
+        "UPDATE downbeat.run SET status = 'queued', fence = fence + 1, lease_owner = NULL, lease_expires_at = NULL,
                 run_at = now() + $2, function_started_at = NULL, failures = failures + 1,
                 queued_because = 'backing_off', queued_reason = $3, call_log = downbeat.append_call(call_log, $4)
           WHERE run_id = $1",
@@ -305,14 +305,14 @@ pub(crate) async fn request_cancel(connection: &mut PgConnection, run_id: Uuid, 
 
 /// Whether "check now" applies to this run: it is queued, waiting on a check.
 pub(crate) fn waits_on_a_check(run: &RunRow) -> bool {
-    run.state == RunStatus::Queued && run.queued_because.is_some_and(QueuedBecause::waits_on_a_check)
+    run.status == RunStatus::Queued && run.queued_because.is_some_and(QueuedBecause::waits_on_a_check)
 }
 
 /// Makes a waiting run due now ("check now"), if it still waits on a check.
 pub(crate) async fn check_now(pool: &PgPool, run_id: Uuid) -> sqlx::Result<bool> {
     let done = sqlx::query(
         "UPDATE downbeat.run SET run_at = now()
-          WHERE run_id = $1 AND state = 'queued' AND queued_because = ANY($2)",
+          WHERE run_id = $1 AND status = 'queued' AND queued_because = ANY($2)",
     )
     .bind(run_id)
     .bind(QueuedBecause::WAITING_ON_A_CHECK)
@@ -370,7 +370,7 @@ pub(crate) async fn turn_holders(
 pub(crate) async fn running_unreported(executor: impl sqlx::PgExecutor<'_>) -> sqlx::Result<Vec<(Uuid, String, f64)>> {
     sqlx::query_as(
         "SELECT run_id, job_name, EXTRACT(EPOCH FROM now() - function_started_at)::float8 FROM downbeat.run
-          WHERE state = 'running' AND function_started_at IS NOT NULL AND NOT slow_reported",
+          WHERE status = 'running' AND function_started_at IS NOT NULL AND NOT slow_reported",
     )
     .fetch_all(executor)
     .await

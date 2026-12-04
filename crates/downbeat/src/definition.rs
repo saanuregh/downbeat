@@ -9,8 +9,8 @@ use futures::future::BoxFuture;
 
 use crate::dependencies::Dependencies;
 use crate::events::EventDelivery;
+use crate::job::ProgramEnv;
 use crate::pipeline::Pipeline;
-use crate::program_runner::ProgramEnv;
 
 pub(crate) type OnEvent = Arc<dyn Fn(EventDelivery) -> BoxFuture<'static, Result<(), String>> + Send + Sync>;
 pub(crate) type PipelineFn = fn(&mut Pipeline);
@@ -119,7 +119,7 @@ impl Definition {
         self.log_link = Some(template.to_owned());
     }
 
-    /// Copy these variables from the worker's environment into every program, commands and steps
+    /// Copy these variables from the worker's environment into every program, program jobs' and steps'
     /// alike, beside the names each program passes itself.
     pub fn pass_env<I, S>(&mut self, names: I)
     where
@@ -139,7 +139,7 @@ impl Definition {
         self.program_env.secret.extend(names.into_iter().map(Into::into));
     }
 
-    /// Runs over a failed command's standard error before its tail is stored.
+    /// Runs over a failed program's standard error before its tail is stored.
     pub fn redact<F>(&mut self, redact: F)
     where
         F: Fn(&str) -> String + Send + Sync + 'static,
@@ -200,7 +200,7 @@ pub struct Settings {
     /// functions to end on their own for what is left of it after `kill_grace` and five seconds
     /// to release its runs.
     pub stop_within: Duration,
-    /// How often schedulers and workers look for work.
+    /// How often servers and workers look for work.
     pub poll: Duration,
 }
 

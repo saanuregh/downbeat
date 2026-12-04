@@ -9,10 +9,10 @@ mod check;
 mod child_process;
 mod cli;
 mod console;
-mod dates;
 mod definition;
 mod dependencies;
 mod describe;
+mod env;
 mod error;
 mod evaluate;
 mod events;
@@ -27,13 +27,11 @@ mod pipeline;
 mod process;
 mod process_error;
 mod program_runner;
-mod protocol;
 mod reaper;
 mod reasons;
 mod registry;
 pub mod rpc;
 mod schedule;
-mod scheduler;
 mod server;
 mod start_options;
 mod starting;
@@ -58,9 +56,9 @@ pub use schedule::{DateRule, Day, Occurrence, Schedule, daily_at, every, every_d
 pub use units::{Bytes, BytesExt, DurationExt};
 
 pub use crate::rpc::types::{FailedBecause, RunStatus, RunView, SkippedBecause, StartRequest, StartedBy};
-pub use downbeat_macros::{JobData, command, job};
+pub use downbeat_macros::{JobData, job, program};
 
-/// Runs the product: parses the command line (`scheduler`, `worker`, `check`, `run-once`,
+/// Runs the product: parses the command line (`server`, `worker`, `check`, `run-once`,
 /// `health`) and starts what it asks for. Call it from `main` and do nothing else there.
 ///
 /// ```ignore
@@ -91,7 +89,7 @@ where
 /// When this process is a child a worker started to run job functions, runs it and returns its exit
 /// code. Otherwise returns `None`. [`run`] calls this itself.
 pub fn child_process(definition: fn() -> Definition) -> Option<std::process::ExitCode> {
-    std::env::var(child_process::CHILD_FD).ok().map(|descriptor| child_process::main(definition, &descriptor))
+    std::env::var(env::CHILD_FD).ok().map(|descriptor| child_process::main(definition, &descriptor))
 }
 
 /// Brings the engine's tables in the `downbeat` schema up to date, whatever the definition's
@@ -110,7 +108,7 @@ pub mod prelude {
     pub use crate::{
         BytesExt, Day, Definition, DurationExt, Ended, Event, EventDelivery, FailedBecause, Failure, ForDate, Job,
         JobData, JobError, JobResult, MapExt, NeedOn, Occurrence, Outcome, Pipeline, Program, RetryOn, Run, RunStatus,
-        Schedule, Started, command, daily_at, every, every_day, job, not_ready, skip,
+        Schedule, Started, daily_at, every, every_day, job, not_ready, program, skip,
     };
     pub use chrono::{NaiveDate, Weekday};
     pub use serde::{Deserialize, Serialize};
@@ -121,11 +119,11 @@ pub mod prelude {
 pub mod __private {
     pub use crate::dependencies::{Dependencies, Dependency};
     pub use crate::job::{
-        Choices, ProgramFn, TurnValueFn, choices, command_date, decode_input, decode_value, encode_output, field_text,
+        Choices, ProgramFn, TurnValueFn, choices, decode_input, decode_value, encode_output, field_text, program_date,
         program_spec, run_date, test_date, without_fields,
     };
-    pub use crate::job::{FunctionBody, JobSpec, Registered};
-    pub use crate::rpc::JobName;
+    pub use crate::job::{CompiledJob, FunctionBody, JobSpec};
+    pub use crate::rpc::JobDeclaration;
     pub use chrono::NaiveDate;
     pub use futures::future::BoxFuture;
     pub use inventory;

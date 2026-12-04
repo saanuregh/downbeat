@@ -105,7 +105,7 @@ pub async fn build_candles(_run: Run, prices: Prices) -> JobResult<Candles> {
     Ok(Candles { date: prices.date, rows: prices.count })
 }
 
-#[command]
+#[program]
 pub fn export_csv(candles: Candles) -> Program<()> {
     Program::new("./export").arg(candles.rows)
 }

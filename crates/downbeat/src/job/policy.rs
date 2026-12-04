@@ -160,14 +160,14 @@ impl From<RangeInclusive<Duration>> for Backoff {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum RetryOn {
-    /// The function returned an error (or a command exited with a failure status).
+    /// The function returned an error (or a program job's program exited with a failure status).
     Error,
     /// The function ran past its timeout.
     Timeout,
     /// The child process crashed.
     Crash,
     /// The child process went over its memory limit.
-    Memory,
+    OutOfMemory,
 }
 
 /// A set of [`RetryOn`] kinds, written `retry_on = [Error, Timeout]`.
@@ -195,10 +195,15 @@ impl RetryOnSet {
     }
 
     fn describe(self) -> String {
-        [RetryOn::Error, RetryOn::Timeout, RetryOn::Crash, RetryOn::Memory]
+        [RetryOn::Error, RetryOn::Timeout, RetryOn::Crash, RetryOn::OutOfMemory]
             .into_iter()
             .filter(|kind| self.contains(*kind))
-            .map(|kind| format!("{kind:?}").to_lowercase())
+            .map(|kind| match kind {
+                RetryOn::Error => "error",
+                RetryOn::Timeout => "timeout",
+                RetryOn::Crash => "crash",
+                RetryOn::OutOfMemory => "out of memory",
+            })
             .collect::<Vec<_>>()
             .join(", ")
     }

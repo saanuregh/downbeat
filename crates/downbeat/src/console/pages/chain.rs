@@ -76,7 +76,7 @@ async fn chain_body(cx: &Cx, view: &ChainView, unfinished: bool) -> topcoat::Res
             node.runs.first().filter(|run| run.status == RunStatus::Failed && view.cancelled_at.is_none());
         let retry = newest_failed.map(|run| format!("/runs/{}/retry", run.run_id));
         if node.runs.is_empty() {
-            let reason = node.why_not.clone().unwrap_or_else(|| "Has not run.".to_owned());
+            let reason = node.reason.clone().unwrap_or_else(|| "Has not run.".to_owned());
             steps.push(Step {
                 key: path_segment(&node.job),
                 job: node.job.clone(),

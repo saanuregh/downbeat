@@ -60,7 +60,7 @@ pub async fn naps(_run: Run, input: Number) -> JobResult<()> {
 }
 
 /// Exits with a failure as soon as it is asked to stop.
-#[command]
+#[program]
 pub fn fails_when_asked_to_stop() -> Program<()> {
     shell("trap 'exit 3' TERM; sleep 60 & wait")
 }

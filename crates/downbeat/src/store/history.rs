@@ -271,8 +271,8 @@ pub(crate) async fn latest_by_date(
     unfinished: i64,
 ) -> sqlx::Result<Vec<(NaiveDate, DateState, Uuid)>> {
     sqlx::query_as(
-        "SELECT for_date, state, run_id FROM (
-            (SELECT for_date, state, run_id, 0 AS finished, created_at AS at FROM downbeat.run
+        "SELECT for_date, status, run_id FROM (
+            (SELECT for_date, status, run_id, 0 AS finished, created_at AS at FROM downbeat.run
               WHERE job_name = $1 AND for_date BETWEEN $2 AND $3
               ORDER BY created_at DESC LIMIT $4)
             UNION ALL

@@ -64,7 +64,7 @@ impl Shape {
 
     /// A JSON Schema (draft 2020-12) of the value, for a caller in another language or a form.
     /// Types it does not recognise, such as a product's own newtypes, accept any value; the
-    /// scheduler still checks every input against the real type.
+    /// server still checks every input against the real type.
     pub fn json_schema(&self) -> Value {
         let mut schema = if self.fields.is_empty() {
             schema_of(&self.type_name)

@@ -34,7 +34,7 @@ pub(crate) async fn cancel_run(
         .fetch_optional(&mut *connection)
         .await?;
     let Some(row) = row else { return Ok(Cancelled::Gone) };
-    if row.state == RunStatus::Queued {
+    if row.status == RunStatus::Queued {
         let ending = Ending::new(RunStatus::Cancelled, reason);
         // The row is locked and its fence was just read, so ending it cannot miss.
         end_locked(connection, registry, row.run_id, row.fence, &ending, chain).await?;

@@ -1,4 +1,4 @@
-//! [`Client`]: calls a scheduler's RPC from Rust.
+//! [`Client`]: calls a server's RPC from Rust.
 
 use std::future::{Future, IntoFuture};
 use std::pin::Pin;
@@ -11,13 +11,13 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
-use super::{Code, JobName, Request};
+use super::{Code, JobDeclaration, Request};
 
-/// How long a call may take before it fails, so a scheduler that never answers cannot hold the
+/// How long a call may take before it fails, so a server that never answers cannot hold the
 /// caller forever.
 const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Calls one scheduler's RPC with one caller's key. Cloning it is cheap and shares its connections.
+/// Calls one server's RPC with one caller's key. Cloning it is cheap and shares its connections.
 #[derive(Clone)]
 pub struct Client {
     http: reqwest::Client,
@@ -36,10 +36,10 @@ impl std::fmt::Debug for Client {
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
-    /// The call did not reach the scheduler, or its answer did not arrive.
-    #[error("the scheduler could not be reached")]
+    /// The call did not reach the server, or its answer did not arrive.
+    #[error("the server could not be reached")]
     Unreachable(#[source] reqwest::Error),
-    /// The scheduler answered with a JSON-RPC error.
+    /// The server answered with a JSON-RPC error.
     #[error("{message} (JSON-RPC error {})", code.number())]
     Refused {
         code: Code,
@@ -49,7 +49,7 @@ pub enum Error {
         error_code: Option<ErrorCode>,
     },
     /// The answer is not a JSON-RPC answer to this call.
-    #[error("the scheduler's answer is not a JSON-RPC answer to this call (HTTP {status})")]
+    #[error("the server's answer is not a JSON-RPC answer to this call (HTTP {status})")]
     NotAnAnswer {
         status: u16,
         #[source]
@@ -63,7 +63,7 @@ pub enum Error {
     Input(#[source] serde_json::Error),
 }
 
-/// A JSON-RPC answer, as the scheduler writes it.
+/// A JSON-RPC answer, as the server writes it.
 #[derive(Deserialize)]
 struct Answer {
     jsonrpc: String,
@@ -88,7 +88,7 @@ struct ErrorData {
 }
 
 impl Client {
-    /// A client of the scheduler at `base_url` (such as `https://scheduler.example`), calling with
+    /// A client of the server at `base_url` (such as `https://server.example`), calling with
     /// `key`, a key its callers file lists. The key goes in every call, so the client calls only
     /// over HTTPS, except to this machine (`http://127.0.0.1:7400`); a call to another host over
     /// plain HTTP fails as [`Error::Unreachable`]. A call that has not answered after 30 seconds
@@ -140,11 +140,11 @@ impl Client {
         serde_json::from_value(self.call(request).await?).map_err(Error::UnexpectedResult)
     }
 
-    /// Starts a job declared with [`job_name!`](crate::job_name), so the compiler checks the
+    /// Starts a job declared with [`declare_job!`](crate::declare_job), so the compiler checks the
     /// input. Await the result, optionally after setting the start's options, such as
     /// `.priority(…)` or `.idempotency_key(…)`. It is `jobs.start` without `preview`; call that
     /// with [`Client::call_as`] for a preview.
-    pub fn start<J: JobName>(&self, _job: J, input: &J::Input) -> ClientStart<'_> {
+    pub fn start<J: JobDeclaration>(&self, _job: J, input: &J::Input) -> ClientStart<'_> {
         ClientStart {
             client: self,
             job: J::NAME,
@@ -208,7 +208,7 @@ mod tests {
         for url in ["http://127.0.0.1:7400", "http://localhost:7400/", "http://[::1]:7400", "http://LOCALHOST"] {
             assert!(is_this_machine(url), "{url}");
         }
-        for url in ["http://scheduler.internal:7400", "http://10.0.0.5", "https://example.com", "not a url"] {
+        for url in ["http://server.internal:7400", "http://10.0.0.5", "https://example.com", "not a url"] {
             assert!(!is_this_machine(url), "{url}");
         }
     }

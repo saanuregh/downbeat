@@ -99,7 +99,7 @@ pub(crate) async fn told_overdue_before(
     .await
 }
 
-/// Serializes the overdue and recovered checks of one job across schedulers.
+/// Serializes the overdue and recovered checks of one job across servers.
 pub(crate) async fn lock_lapses(connection: &mut PgConnection, job: &str) -> sqlx::Result<()> {
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('job_overdue:' || $1, 0))")
         .bind(job)

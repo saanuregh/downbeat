@@ -1,5 +1,5 @@
-//! Calling the app's code outside a child: in the scheduler role a schedule's input, a day rule, a
-//! callback; in the worker a run's conditions, link adapter, command function and output check. A
+//! Calling the product's code outside a child: in the server role a schedule's input, a day rule, a
+//! callback; in the worker a run's conditions, link adapter, program function and output check. A
 //! panic there must cost that one call, never the process, so each call is guarded.
 
 use std::future::Future;

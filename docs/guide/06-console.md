@@ -24,7 +24,7 @@ flowchart LR
 ```sh
 export DOWNBEAT_DATABASE_URL=postgres://localhost/myproduct
 export DOWNBEAT_ENVIRONMENT=dev
-<binary> scheduler worker --queues default=4 --local
+<binary> server worker --queues default=4 --local
 ```
 
 Then open the address the scheduler logs (`listening`); by default it is
@@ -62,7 +62,7 @@ Then open the address the scheduler logs (`listening`); by default it is
 
    ```sh
    CONSOLE_OIDC_SECRET=… CONSOLE_COOKIE_KEY=… \
-     <binary> scheduler --listen 10.0.0.5:7400 --console /etc/market/console.toml
+     <binary> server --listen 10.0.0.5:7400 --console /etc/market/console.toml
    ```
 
    `--console` (or `DOWNBEAT_CONSOLE`) needs `--listen`. `--callers` is optional with it; without
@@ -98,8 +98,8 @@ The console uses OpenID Connect with the authorization-code flow, PKCE (`S256`),
   jobs is in the scheduler's audit, under their email.
 
 The sign-in flow is tested end to end against a small fake provider
-([`tests/e2e/tests/sign_in.rs`](../../tests/e2e/tests/sign_in.rs)) and against
-[Dex](https://dexidp.io) ([`tests/e2e/tests/sign_in_dex.rs`](../../tests/e2e/tests/sign_in_dex.rs)).
+([`tests/e2e/tests/sign_in/signing_in.rs`](../../tests/e2e/tests/sign_in/signing_in.rs)) and against
+[Dex](https://dexidp.io) ([`tests/e2e/tests/sign_in/dex.rs`](../../tests/e2e/tests/sign_in/dex.rs)).
 The [specification](../spec.md#15-the-console) has the exact rules.
 
 ## The screens

@@ -46,7 +46,7 @@ pub(crate) struct Statement {
 }
 
 pub(crate) mod shared {
-    downbeat::job_name!(pub(crate) send_statement: super::Statement);
+    downbeat::declare_job!(pub(crate) send_statement: super::Statement);
 }
 
 /// The accounts the demo syncs every weekday morning; each refresh covers all three.

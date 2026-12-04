@@ -213,5 +213,5 @@ fn sign_in_address(cx: &Cx) -> String {
         _ => "/",
     };
     let back: String = openidconnect::url::form_urlencoded::byte_serialize(here.as_bytes()).collect();
-    format!("/auth/login?return={back}")
+    format!("/auth/sign-in?return={back}")
 }

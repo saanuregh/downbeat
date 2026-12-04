@@ -1,4 +1,4 @@
-//! Dependencies: values the app provides, such as a database pool, that job functions take by
+//! Dependencies: values the product provides, such as a database pool, that job functions take by
 //! reference. Each is built lazily, once per process, the first time a job there asks for it.
 
 use std::any::{Any, TypeId, type_name};
@@ -76,7 +76,7 @@ impl Dependencies {
             return Ok(nothing);
         }
         let (Some((factory, _)), Some(cell)) = (self.factories.get(&id), self.built.get(&id)) else {
-            return Err(JobError::msg(format!("the app does not provide {}", type_name::<T>())));
+            return Err(JobError::msg(format!("the product does not provide {}", type_name::<T>())));
         };
         let shared = cell
             .get_or_try_init(|| factory())

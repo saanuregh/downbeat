@@ -28,11 +28,11 @@ pub(crate) async fn claim(
 ) -> sqlx::Result<Option<RunRow>> {
     sqlx::query_as(concat!(
         "UPDATE downbeat.run r
-            SET state = 'running', fence = fence + 1, lease_owner = $2, lease_expires_at = now() + $3,
+            SET status = 'running', fence = fence + 1, lease_owner = $2, lease_expires_at = now() + $3,
                 function_started_at = NULL, queued_because = NULL
           WHERE run_id = (
                 SELECT c.run_id FROM downbeat.run c
-                 WHERE c.state = 'queued' AND c.queue = $1 AND c.run_at <= now()
+                 WHERE c.status = 'queued' AND c.queue = $1 AND c.run_at <= now()
                    AND (c.expires_at IS NULL OR c.expires_at > now())
                    AND NOT EXISTS (SELECT 1 FROM downbeat.pause p
                                     WHERE (p.kind = 'all' OR (p.kind = 'queue' AND p.name = $1))
@@ -187,7 +187,7 @@ pub(crate) async fn requeue(pool: &PgPool, held: Held, requeue: &Requeue) -> sql
     let call = requeue.call.as_ref().map(|call| serde_json::to_value(call).unwrap_or(Value::Null));
     let done = sqlx::query(
         "UPDATE downbeat.run
-            SET state = 'queued', fence = fence + 1, run_at = now() + $3, lease_owner = NULL, lease_expires_at = NULL,
+            SET status = 'queued', fence = fence + 1, run_at = now() + $3, lease_owner = NULL, lease_expires_at = NULL,
                 function_started_at = NULL, queued_because = $4, queued_reason = $5,
                 failures = failures + CASE WHEN $6 THEN 1 ELSE 0 END,
                 interruptions = interruptions + CASE WHEN $7 THEN 1 ELSE 0 END,

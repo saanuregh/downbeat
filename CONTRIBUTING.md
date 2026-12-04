@@ -51,7 +51,7 @@ the data in a volume on disk instead, as `mise run measure` does. It exports
 `DOWNBEAT_TEST_DATABASE_URL`, and runs `cargo test --workspace`. Arguments are passed to `cargo test`:
 
 ```sh
-mise run test-rust -p downbeat-e2e --test e2e runs::   # one end-to-end test file (a module)
+mise run test-rust -p downbeat-e2e --test e2e rpc::   # one subject's end-to-end tests (a folder module)
 mise run test-rust -p downbeat schedule            # unit tests whose name matches
 ```
 
@@ -61,10 +61,10 @@ mise run test-rust -p downbeat schedule            # unit tests whose name match
 | Authoring | `crates/downbeat/tests/authoring.rs` | The product-facing API compiles and behaves as the guide says. |
 | Check | `crates/downbeat/tests/check.rs`, `registry_problems.rs` | `check` names each mistake. |
 | Compile errors | `crates/downbeat/tests/macro_signatures.rs` with `compile_fail/` | `trybuild` cases: a wrong job or command signature does not compile, with a clear message. Keep only cases whose compiler output lists no engine internals. |
-| Engine steps | `tests/e2e/tests/pruning_rules.rs` and others that use `downbeat::measure` | One engine step against the throwaway cluster, run through `mise run test-rust`. |
-| End to end | `tests/e2e/tests/` | One test binary, `e2e`: `main.rs` declares each file as a module, with shared helpers in `support/`. Behaviour through real processes: a test product (`tests/e2e/src/lib.rs`) as scheduler and workers, used only as callers and people use it: the RPC through `downbeat::rpc::Client` (`support/rpc.rs`), `InAppClient`, and the console (`support/console.rs`). |
-| Console | `tests/e2e/tests/console*.rs`, `screens_*.rs`, `start_form.rs` | The console as a person uses it, with no browser: pages fetched over HTTP and read with [`scraper`](https://docs.rs/scraper) through their `data-test` hooks, and actions posted as the real forms, preview then confirm. Give every element a test reads a `data-test` attribute. |
-| Real sign-in | `tests/e2e/tests/sign_in_dex.rs` | The console signing a person in through Dex. Needs `DOWNBEAT_TEST_DEX` naming a `dex` binary; `mise-tasks/test-rust` sets it when `dex` is on `PATH` (for example `nix shell nixpkgs#dex-oidc`). Otherwise it reports itself skipped. CI always runs it. |
+| Engine steps | `tests/e2e/tests/pruning/old_chains.rs` and others that use `downbeat::measure` | One engine step against the throwaway cluster, run through `mise run test-rust`. |
+| End to end | `tests/e2e/tests/` | One test binary, `e2e`: `main.rs` declares one folder module per subject (`chains/`, `lifecycle/`, `rpc/`, …), each test in the file for its subject, with shared helpers in `support/`. Behaviour through real processes: a test product (`tests/e2e/src/lib.rs`) as server and workers, used only as callers and people use it: the RPC through `downbeat::rpc::Client` (`support/rpc.rs`), `InAppClient`, and the console (`support/console.rs`). |
+| Console | `tests/e2e/tests/console/` | The console as a person uses it, with no browser: pages fetched over HTTP and read with [`scraper`](https://docs.rs/scraper) through their `data-test` hooks, and actions posted as the real forms, preview then confirm. Give every element a test reads a `data-test` attribute. |
+| Real sign-in | `tests/e2e/tests/sign_in/dex.rs` | The console signing a person in through Dex. Needs `DOWNBEAT_TEST_DEX` naming a `dex` binary; `mise-tasks/test-rust` sets it when `dex` is on `PATH` (for example `nix shell nixpkgs#dex-oidc`). Otherwise it reports itself skipped. CI always runs it. |
 | Docs | `tests/guide` | Every Rust sample in the README and the user guide compiles; samples written with "…" are syntax templates and are skipped. A sample may use the names in `tests/guide/src/scaffold.rs`. |
 | Example | `crates/downbeat/examples/market/tests.rs` | The test kit (`downbeat::testing`) on a real definition: schedules on any date, and a job run with a `TestRun`, with no database. |
 | Measurement | `tests/e2e/tests/measure.rs` | Opt-in (`-- --ignored`): the numbers in [docs/performance.md](docs/performance.md). |
@@ -76,7 +76,7 @@ when a scenario needs one: general jobs in `tests/e2e/src/lib.rs`, and jobs for 
 its `tests/e2e/src/*_jobs.rs` module (`misc_jobs.rs` for the rest). A schedule that must not fire
 in other tests belongs in the `rules` environment (or one of its own), which only tests that ask
 for it start. To see the RPC's raw HTTP answers (status codes, error bodies), post to `/rpc` with
-`reqwest` as [`tests/e2e/tests/rpc.rs`](tests/e2e/tests/rpc.rs) does.
+`reqwest` as [`tests/e2e/tests/rpc/calls.rs`](tests/e2e/tests/rpc/calls.rs) does.
 
 Worktrees of this repository share one Cargo build folder, so end-to-end runs in two worktrees at
 once can replace each other's test product binary and fail for no reason of their own. Run them one
@@ -99,7 +99,7 @@ The code follows these rules; review applies them.
 - **Every module starts with a `//!` doc** saying what it owns. Public items have `///` docs.
 - **Formatting and lints.** `rustfmt` with [`rustfmt.toml`](rustfmt.toml) (120 columns), and
   Clippy's pedantic set with warnings as errors. `unsafe` is denied except where a process is
-  spawned (`process.rs`, `child_process.rs`), and each `unsafe` block has a `SAFETY` comment.
+  spawned (`process.rs`, `child_process/mod.rs`), and each `unsafe` block has a `SAFETY` comment.
 - **One place for each rule.** Reason sentences live in `reasons.rs`; every way a run ends goes
   through `store::ending`; every cancel through `store::cancel`; starting through `starting.rs`.
 - **Errors keep their source.** Add context; never swallow or replace an error.

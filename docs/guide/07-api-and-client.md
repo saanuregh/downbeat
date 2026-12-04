@@ -79,12 +79,12 @@ A call is one HTTP `POST /rpc` with `Authorization: Bearer <key>` and a JSON-RPC
 ```
 
 ```sh
-curl -sS https://scheduler.internal:7400/rpc \
+curl -sS https://server.internal:7400/rpc \
   -H "Authorization: Bearer $DOWNBEAT_KEY" -H 'Content-Type: application/json' \
   -d '{"jsonrpc":"2.0","id":1,"method":"runs.list","params":{"status":"failed","limit":20}}'
 ```
 
-- Methods are named `<resource>.<verb>`, such as `runs.cancel`, `pauses.put` or
+- Methods are named `<resource>.<verb>`, such as `runs.cancel`, `pauses.add` or
   `backfills.start`.
 - `params` is an object. A field a method does not take is refused, so a typo cannot silently
   change what a call does.
@@ -105,8 +105,8 @@ A Rust program outside your binary calls the RPC with `downbeat::rpc::Client`. E
 use downbeat::rpc::types::{StartRequest, Started};
 use downbeat::rpc::{Client, Request};
 
-let scheduler = Client::new("https://scheduler.internal:7400", std::env::var("DOWNBEAT_KEY")?);
-let started: Started = scheduler
+let server = Client::new("https://server.internal:7400", std::env::var("DOWNBEAT_KEY")?);
+let started: Started = server
     .call_as(Request::JobsStart {
         name: "daily_report".into(),
         request: StartRequest::default().for_date(NaiveDate::from_ymd_opt(2026, 11, 20).unwrap()).priority(10),
@@ -142,7 +142,7 @@ those services share:
 ```rust
 // In the shared crate. Its types derive `Serialize`; the product also derives `JobData` on them,
 // for example behind a cargo feature only the product enables.
-downbeat::job_name!(pub send_report: ReportRequest);
+downbeat::declare_job!(pub send_report: ReportRequest);
 ```
 
 In the product, mark the job with the declaration it serves, so the declaration cannot drift from
@@ -157,7 +157,7 @@ A caller starts it with `Client::start`, which takes the declaration and its inp
 offers the same options as every other start:
 
 ```rust
-let started = scheduler
+let started = server
     .start(send_report, &ReportRequest { user_id: 42 })
     .priority(10)
     .idempotency_key("report-2026-11-20")
@@ -165,7 +165,7 @@ let started = scheduler
 ```
 
 Without the shared crate, name the job with `send_report::NAME` (from the
-`downbeat::rpc::JobName` trait) in a `Request::JobsStart`, as above; use that form for a preview
+`downbeat::rpc::JobDeclaration` trait) in a `Request::JobsStart`, as above; use that form for a preview
 too. Either way the scheduler checks the input against the job's real type and refuses one that
 does not fit.
 

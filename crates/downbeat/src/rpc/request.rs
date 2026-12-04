@@ -131,7 +131,7 @@ methods! {
     },
     /// Pauses a schedule, job or queue, named by `name`, or everything (`kind` `all`, no
     /// `name`): `Done`.
-    "pauses.put" => PausesPut {
+    "pauses.add" => PausesAdd {
         kind: PauseKind,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         name: Option<String>,
@@ -139,8 +139,8 @@ methods! {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         preview: bool,
     },
-    /// Ends a pause, named as `pauses.put` names it: `Done`.
-    "pauses.delete" => PausesDelete {
+    /// Ends a pause, named as `pauses.add` names it: `Done`.
+    "pauses.remove" => PausesRemove {
         kind: PauseKind,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         name: Option<String>,

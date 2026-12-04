@@ -9,7 +9,7 @@ use super::codes::{FailedBecause, QueuedBecause, RunStatus, SkippedBecause, Star
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct PageRequest {
-    /// How many items, at most; the scheduler's default (50) when not set, and never over 200.
+    /// How many items, at most; the server's default (50) when not set, and never over 200.
     pub limit: Option<u32>,
     /// The `next_cursor` of the page before.
     pub cursor: Option<String>,
@@ -157,7 +157,7 @@ impl RunsQuery {
         self
     }
 
-    /// Only runs for this date. The scheduler refuses it unless `job` is set too.
+    /// Only runs for this date. The server refuses it unless `job` is set too.
     #[must_use]
     pub fn for_date(mut self, date: NaiveDate) -> Self {
         self.for_date = Some(date);
@@ -226,7 +226,7 @@ struct RunsParameters {
     /// `field=value`.
     input: Option<String>,
     for_date: Option<NaiveDate>,
-    /// Any whole number; the scheduler keeps the page between 1 and 200.
+    /// Any whole number; the server keeps the page between 1 and 200.
     limit: Option<i64>,
     cursor: Option<String>,
 }
@@ -286,7 +286,7 @@ mod tests {
                 .input("day", "2026-11-08")
                 .limit(7))
         );
-        assert_eq!(read(json!({ "limit": -3 })).unwrap().page.limit, Some(0), "the scheduler raises it to 1");
+        assert_eq!(read(json!({ "limit": -3 })).unwrap().page.limit, Some(0), "the server raises it to 1");
     }
 
     #[test]

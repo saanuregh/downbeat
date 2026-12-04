@@ -13,7 +13,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::{Job, JobData, JobEnding, JobError, JobResult, Program, ProgramSpec, Started};
-use crate::program_runner::ProgramEnv;
+use crate::job::ProgramEnv;
 
 /// The run a job function is doing.
 ///
@@ -159,14 +159,14 @@ impl Run {
     }
 
     /// Runs a program as one step of this job and reads the JSON it writes to `JOB_OUTPUT_FILE` as
-    /// `Out`, as a `#[command]` runs its program: a cleared environment with its `pass_env` and
+    /// `Out`, as a `#[program]` runs its program: a cleared environment with its `pass_env` and
     /// `env` variables and the run's `JOB_*` variables, no shell, a value that looks like an option
     /// refused, and its standard error passed through. Its standard input is empty.
     ///
     /// Exit status 75 makes this return `not_ready` with the last line of standard error, and
     /// `{"skip": "reason"}` as output `skip`; returned with `?`, they end the run that way. Another
     /// failure status returns an error that, returned with `?`, fails the run as `exit_code` or
-    /// `signal` with the end of standard error stored, as a command's failure is. When the run is
+    /// `signal` with the end of standard error stored, as a program job's failure is. When the run is
     /// asked to stop, the program gets SIGTERM and, after the grace period, SIGKILL.
     ///
     /// The program runs in the run's process, and in its process group, so the job's `max_memory`
@@ -197,7 +197,7 @@ impl Run {
     }
 
     /// The current time: the real clock, or in a test the time given to
-    /// [`TestRun::at`](crate::testing::TestRun::at). Read it here rather than from `Utc::now()`, so
+    /// [`TestRun::now`](crate::testing::TestRun::now). Read it here rather than from `Utc::now()`, so
     /// a test can choose it.
     pub fn now(&self) -> DateTime<Utc> {
         self.clock.unwrap_or_else(Utc::now)

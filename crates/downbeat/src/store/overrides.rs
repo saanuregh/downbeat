@@ -2,6 +2,7 @@
 //! write in `schedule_override`.
 
 use crate::rpc::types::OverrideChange;
+use crate::schedule::plan::ScheduleOverride;
 use chrono::{DateTime, NaiveDate, Utc};
 use sqlx::PgConnection;
 
@@ -14,6 +15,12 @@ pub(crate) struct OverrideRow {
     pub(crate) change: OverrideChange,
     pub(crate) note: String,
     pub(crate) created_by: String,
+}
+
+impl From<OverrideRow> for ScheduleOverride {
+    fn from(row: OverrideRow) -> Self {
+        ScheduleOverride { schedule: row.schedule, date: row.date, note: row.note }
+    }
 }
 
 /// Every override of one schedule, by date.

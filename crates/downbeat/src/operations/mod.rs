@@ -1,4 +1,4 @@
-//! What people and programs can do with a scheduler, independent of how they ask. Each operation
+//! What people and programs can do with a server, independent of how they ask. Each operation
 //! takes typed arguments and answers typed values or an [`Error`]; a changing one takes a [`Mode`],
 //! changes nothing in [`Mode::Preview`], and writes its audit row naming the [`Actor`]. The
 //! transports (the RPC and the console) check who may call, then render what an operation answers.
@@ -30,7 +30,7 @@ use uuid::Uuid;
 use crate::registry::{RegisteredJob, Registry};
 use crate::schedule::CompiledSchedule;
 
-/// What every operation acts on: the scheduler's database and the product's definition.
+/// What every operation acts on: the server's database and the product's definition.
 #[derive(Debug, Clone)]
 pub(crate) struct Operations {
     pool: PgPool,
@@ -48,8 +48,8 @@ impl Operations {
 pub(crate) enum Actor {
     /// A person, named by their email.
     Person { email: String },
-    /// A program acting for itself, named as its caller.
-    Caller { name: String },
+    /// A client acting for itself, named as its caller.
+    Client { name: String },
 }
 
 impl Actor {
@@ -57,7 +57,7 @@ impl Actor {
     pub(crate) fn audit_name(&self) -> &str {
         match self {
             Actor::Person { email } => email,
-            Actor::Caller { name } => name,
+            Actor::Client { name } => name,
         }
     }
 
@@ -65,7 +65,7 @@ impl Actor {
     pub(crate) fn started_by(&self) -> StartedBy {
         match self {
             Actor::Person { .. } => StartedBy::Person,
-            Actor::Caller { .. } => StartedBy::Program,
+            Actor::Client { .. } => StartedBy::Client,
         }
     }
 }
@@ -117,7 +117,7 @@ pub(crate) enum Error {
     /// failed, not the request. Holds the rule's failure.
     #[error("a rule of the product failed, not the request: {0}")]
     RuleFailed(String),
-    #[error("the scheduler's database failed")]
+    #[error("the server's database failed")]
     Database(#[from] sqlx::Error),
 }
 

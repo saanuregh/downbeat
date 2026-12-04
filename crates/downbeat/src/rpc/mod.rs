@@ -1,23 +1,23 @@
-//! The scheduler's API for programs: JSON-RPC 2.0 on `POST /rpc`, with one method for each
+//! The server's API for programs: JSON-RPC 2.0 on `POST /rpc`, with one method for each
 //! operation, authenticated by a bearer key from the callers file.
 //!
 //! A call is one [`Request`], written as the JSON-RPC `method` and `params`; its result is the
 //! operation's answer, or a [`Preview`](types::Preview) when a changing method is sent with
-//! `preview: true`. [`Client`] calls a scheduler from Rust; [`types`] holds what the methods take
+//! `preview: true`. [`Client`] calls a server from Rust; [`types`] holds what the methods take
 //! and answer.
 
 pub(crate) mod callers;
 mod client;
-mod job_name;
+mod job_declaration;
 mod request;
 pub(crate) mod server;
 pub mod types;
 
 pub use client::{Client, ClientStart, Error};
-pub use job_name::JobName;
+pub use job_declaration::JobDeclaration;
 pub use request::Request;
 
-/// The key `--local` trusts for every RPC call. Anyone who can reach the scheduler knows it, so it
+/// The key `--local` trusts for every RPC call. Anyone who can reach the server knows it, so it
 /// is safe only on a loopback address, where `--local` listens.
 pub const LOCAL_DEVELOPMENT_KEY: &str = "downbeat_local_development_key";
 
@@ -43,7 +43,7 @@ pub enum Code {
     Conflict,
     /// -32022: a value does not fit what it is for, such as an input of the wrong type.
     BadInput,
-    /// -32000: the scheduler failed: its database, or a rule of the product.
+    /// -32000: the server failed: its database, or a rule of the product.
     Failed,
     /// A code this version does not know.
     Other(i64),

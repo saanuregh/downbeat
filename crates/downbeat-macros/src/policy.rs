@@ -1,5 +1,5 @@
-//! The arguments of `#[job(…)]` and `#[command(…)]`: policies, the job's name, and the
-//! `job_name!` declaration it serves.
+//! The arguments of `#[job(…)]` and `#[program(…)]`: policies, the job's name, and the
+//! `declare_job!` declaration it serves.
 
 use proc_macro2::TokenStream;
 use quote::quote;
@@ -14,7 +14,7 @@ pub(crate) struct Arguments {
     /// Statements that set the policies on `policy`.
     pub(crate) settings: Vec<TokenStream>,
     pub(crate) preset: Option<Expr>,
-    /// For `serves = path`: the `job_name!` declaration whose name and input must match the job.
+    /// For `serves = path`: the `declare_job!` declaration whose name and input must match the job.
     pub(crate) serves: Option<syn::Path>,
     /// `latest_date_only`, with where it was written, for an error on an undated function.
     pub(crate) latest_date_only: Option<syn::Path>,
@@ -86,7 +86,7 @@ pub(crate) fn parse(attribute: TokenStream) -> syn::Result<Arguments> {
                         let path = syn::parse2(quote!(#value)).map_err(|_| {
                             syn::Error::new_spanned(
                                 &value,
-                                "serves names a job_name! declaration: `serves = shared::send_report`",
+                                "serves names a declare_job! declaration: `serves = shared::send_report`",
                             )
                         })?;
                         arguments.serves = Some(path);
@@ -133,11 +133,11 @@ fn retry_on(value: &Expr) -> syn::Result<TokenStream> {
     let mut kinds = Vec::new();
     for element in &array.elems {
         let kind: Ident = syn::parse2(quote!(#element))
-            .map_err(|_| syn::Error::new_spanned(element, "retry_on lists Error, Timeout, Crash or Memory"))?;
-        if !["Error", "Timeout", "Crash", "Memory"].contains(&kind.to_string().as_str()) {
+            .map_err(|_| syn::Error::new_spanned(element, "retry_on lists Error, Timeout, Crash or OutOfMemory"))?;
+        if !["Error", "Timeout", "Crash", "OutOfMemory"].contains(&kind.to_string().as_str()) {
             return Err(syn::Error::new_spanned(
                 element,
-                "retry_on lists Error, Timeout, Crash or Memory; a panic is never retried",
+                "retry_on lists Error, Timeout, Crash or OutOfMemory; a panic is never retried",
             ));
         }
         kinds.push(quote!(::downbeat::RetryOn::#kind));

@@ -38,7 +38,7 @@ batch
     attempts 3, backoff 5s..=20s
   fan_out_reports
     started only by people and programs
-  import_trades (command)
+  import_trades (program)
     started only by people and programs
   page_oncall
     after crashes_on_purpose ends in any way
@@ -60,7 +60,7 @@ batch
     kill grace 2s
     attempts 2, backoff 30s..=10m
     retry on error, timeout
-  upload_report (command)
+  upload_report (program)
     started only by people and programs
   uses_too_much_memory
     started only by people and programs
@@ -76,7 +76,7 @@ market_hours
     queue heavy
     timeout 30m
     max memory 512 MiB
-  export_csv (command)
+  export_csv (program)
     after build_candles
   fetch_prices
     schedule: Asia/Kolkata every 30m from 09:15 to 15:30 (dev: every 5m)
@@ -98,7 +98,7 @@ reports
   day_report
     after fetch_prices and build_candles
     for dates by trading_days (from fetch_prices), ready by after_close
-  export_ledger (command)
+  export_ledger (program)
     after close_ledger
     for dates by every_day (from close_ledger)
   monthly_invoices

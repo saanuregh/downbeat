@@ -40,7 +40,7 @@ async fn attributes_stay_on_the_function() {
 
 #[test]
 fn a_disabled_job_is_not_registered() {
-    let names: Vec<_> = downbeat::__private::inventory::iter::<downbeat::__private::Registered>
+    let names: Vec<_> = downbeat::__private::inventory::iter::<downbeat::__private::CompiledJob>
         .into_iter()
         .map(|registered| registered.name)
         .collect();

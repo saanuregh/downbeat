@@ -80,7 +80,7 @@ pub(super) async fn shell(cx: &Cx, slot: Slot<'_>) -> topcoat::Result<impl View>
                             (person.email.as_str())
                             if person.signed_in {
                                 " · "
-                                <form class="inline" method="post" action="/auth/logout">
+                                <form class="inline" method="post" action="/auth/sign-out">
                                     csrf_field()
                                     <button class="link" data-test="sign-out">"Sign out"</button>
                                 </form>

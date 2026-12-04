@@ -1,7 +1,7 @@
 //! What the engine tells a product through `on_event`: every finished run, and other events worth
 //! knowing about.
 //!
-//! Both are delivered from the database by the scheduler role, at least once. Each delivery
+//! Both are delivered from the database by the server role, at least once. Each delivery
 //! carries an id that a callback which pages someone should pass on as its de-duplication key.
 
 use crate::rpc::types::{RunStatus, RunView};
@@ -30,7 +30,7 @@ pub enum Event {
     JobOverdue { job: String, last_success: Option<DateTime<Utc>> },
     /// A job told overdue has succeeded again; `overdue_since` is when it was told overdue.
     JobRecovered { job: String, overdue_since: DateTime<Utc> },
-    /// Occurrences of a schedule were dropped because no scheduler ran in time.
+    /// Occurrences of a schedule were dropped because no server ran in time.
     OccurrencesDropped { schedule: String, count: i64, first: DateTime<Utc>, last: DateTime<Utc> },
     /// Creating a schedule's run failed; it is tried again a minute later.
     ScheduleFailed { schedule: String, error: String },
@@ -113,8 +113,8 @@ pub struct EventDelivery {
     /// its delivery after being marked as succeeded), the event's record number otherwise.
     pub id: String,
     pub at: DateTime<Utc>,
-    /// The environment of the scheduler that delivers it, so a callback can choose where to send
-    /// it; `None` when the scheduler runs without one, which only a definition that lists no
+    /// The environment of the server that delivers it, so a callback can choose where to send
+    /// it; `None` when the server runs without one, which only a definition that lists no
     /// environments allows.
     pub environment: Option<String>,
     pub event: Event,

@@ -7,6 +7,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 use super::{Acted, Actor, Error, Mode, Operations, bad_cursor, known_schedule, page_of, page_size};
+use crate::schedule::plan::ScheduleOverride;
 use crate::schedule::{DayPlan, plan};
 use crate::store::overrides::{self, OverrideRow};
 use crate::store::{audit, schedules};
@@ -65,7 +66,8 @@ pub(crate) async fn add_override(
     let mut effects = Vec::new();
     for name in &request.schedules {
         let schedule = known_schedule(&ops.registry, name)?;
-        let overrides = overrides::of_schedule(&ops.pool, name).await?;
+        let overrides =
+            overrides::of_schedule(&ops.pool, name).await?.into_iter().map(ScheduleOverride::from).collect::<Vec<_>>();
         let (before, _) =
             plan::plan_for(&ops.registry, schedule, &overrides, request.date).await.map_err(Error::RuleFailed)?;
         let before = schedule.occurrences_on(request.date, &before);

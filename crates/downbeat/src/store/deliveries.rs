@@ -13,7 +13,7 @@ use super::ending::HistoryRow;
 pub(crate) trait Source {
     type Row: for<'r> FromRow<'r, PgRow> + Send + Unpin;
     type Key: for<'q> sqlx::Encode<'q, Postgres> + sqlx::Type<Postgres> + Send + Copy;
-    /// Deletes every waiting row, for when the app set no callback.
+    /// Deletes every waiting row, for when the product set no callback.
     const CLEAR_ALL: &'static str;
     /// Pushes a batch of due rows five minutes ahead and returns them.
     const CLAIM: &'static str;
@@ -23,7 +23,7 @@ pub(crate) trait Source {
     fn key(row: &Self::Row) -> Self::Key;
 }
 
-/// Deletes every waiting row, for when the app set no callback.
+/// Deletes every waiting row, for when the product set no callback.
 pub(crate) async fn clear_all<S: Source>(pool: &PgPool) -> sqlx::Result<()> {
     sqlx::query(S::CLEAR_ALL).execute(pool).await?;
     Ok(())

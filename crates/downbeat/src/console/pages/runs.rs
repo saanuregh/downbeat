@@ -14,7 +14,7 @@ use topcoat::view::{View, component, view};
 
 use super::humanize;
 use crate::console::components::{
-    CURSOR, Clock, breakable, data_table, duration, heading, live, live_mark, pager, path_segment, status_badge,
+    CURSOR, Clock, breakable, data_table, heading, live, live_mark, pager, path_segment, status_badge, took,
 };
 use crate::console::forms::wall_time;
 use crate::console::{Section, operations, zone};
@@ -113,11 +113,7 @@ struct Row {
 
 impl Row {
     fn of(run: &RunView, clock: Clock, now: DateTime<Utc>) -> Row {
-        let took = match (run.started_at, run.finished_at) {
-            (Some(started), Some(finished)) => duration((finished - started).num_seconds()),
-            (Some(started), None) => format!("{} so far", duration((now - started).num_seconds())),
-            (None, _) => "–".to_owned(),
-        };
+        let took = took(run.started_at, run.finished_at, now);
         let mut reason = run.reason.clone();
         if !run.warnings.is_empty() {
             let _ = write!(reason, " · {} warning(s)", run.warnings.len());

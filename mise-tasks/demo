@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #MISE description="Run the demo product, with its console, locally"
-# Runs the example product (scheduler, with its console, and workers) on this machine, with a
+# Runs the example product (server, with its console, and workers) on this machine, with a
 # throwaway Postgres, and no sign-in. Stop it with Ctrl-C; everything it made is removed.
 set -euo pipefail
 # shellcheck source=mise-tasks/postgres.sh
@@ -15,7 +15,7 @@ export DOWNBEAT_ENVIRONMENT=dev
 # A made-up value for the job that shows how secrets are hidden.
 export DEMO_UPLOAD_TOKEN=demo-upload-token-not-a-secret
 
-"$target/debug/examples/market" scheduler worker --queues default=4,heavy=1 --local &
+"$target/debug/examples/market" server worker --queues default=4,heavy=1 --local &
 product=$!
 trap 'kill $product 2>/dev/null; wait; stop_postgres' EXIT INT TERM
 

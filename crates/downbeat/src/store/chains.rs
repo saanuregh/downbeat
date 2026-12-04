@@ -58,7 +58,7 @@ pub(crate) async fn latest_statuses(
 ) -> sqlx::Result<Vec<(Uuid, String, RunStatus)>> {
     sqlx::query_as(
         "SELECT DISTINCT ON (chain_id, job_name) chain_id, job_name, status FROM (
-            SELECT chain_id, job_name, state AS status, created_at AS at FROM downbeat.run WHERE chain_id = ANY($1)
+            SELECT chain_id, job_name, status, created_at AS at FROM downbeat.run WHERE chain_id = ANY($1)
             UNION ALL
             SELECT chain_id, job_name, status, finished_at FROM downbeat.run_history
              WHERE chain_id = ANY($1)) runs

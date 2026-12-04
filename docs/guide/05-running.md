@@ -7,9 +7,9 @@ process runs with the command line. Every flag is in the [CLI reference](../refe
 
 | Role | Started with | Does |
 | --- | --- | --- |
-| Scheduler | `<binary> scheduler` | Fires schedules, drives backfills, delivers finished runs and events to `on_event`, watches for slow and overdue jobs, and serves the RPC, health checks and the console when `--listen` or `--local` is given. |
+| Scheduler | `<binary> server` | Fires schedules, drives backfills, delivers finished runs and events to `on_event`, watches for slow and overdue jobs, and serves the RPC, health checks and the console when `--listen` or `--local` is given. |
 | Worker | `<binary> worker --queues default=8,heavy=1` | Claims runs from the named queues and runs them in child processes, with that many slots per queue. |
-| Both | `<binary> scheduler worker --queues default=4` | Both roles in one process. Good for development and small setups. |
+| Both | `<binary> server worker --queues default=4` | Both roles in one process. Good for development and small setups. |
 
 Every process with either role also runs the **reaper**: it takes back runs from workers that
 died, ends runs that expired, gave up waiting or belong to no deployed job, and prunes history.
@@ -23,11 +23,11 @@ queue.
 
 | Variable | Used by | Meaning |
 | --- | --- | --- |
-| `DOWNBEAT_DATABASE_URL` | `scheduler`, `worker`, `health` | The product's Postgres, version 15 or newer. The engine's tables are in its `downbeat` schema. |
-| `DOWNBEAT_ENVIRONMENT` | `scheduler`, `worker`, `run-once`, `health` (`check` checks every environment) | Which of the definition's environments this is. It selects the schedules. Children inherit it. Required by `scheduler` and `worker` when the definition lists environments. |
-| `DOWNBEAT_LISTEN` | `scheduler` | Where to serve the RPC, the health checks and the console, such as `0.0.0.0:7400`. Off when unset. |
-| `DOWNBEAT_CALLERS` | `scheduler` | The [callers file](../reference/configuration.md#the-callers-file): the programs that may call the RPC. `DOWNBEAT_LISTEN` needs it or `DOWNBEAT_CONSOLE`. |
-| `DOWNBEAT_CONSOLE` | `scheduler` | The [console file](../reference/configuration.md#the-console-file): serve the console, with sign-in as it says ([chapter 6](06-console.md)). |
+| `DOWNBEAT_DATABASE_URL` | `server`, `worker`, `health` | The product's Postgres, version 15 or newer. The engine's tables are in its `downbeat` schema. |
+| `DOWNBEAT_ENVIRONMENT` | `server`, `worker`, `run-once`, `health` (`check` checks every environment) | Which of the definition's environments this is. It selects the schedules. Children inherit it. Required by `server` and `worker` when the definition lists environments. |
+| `DOWNBEAT_LISTEN` | `server` | Where to serve the RPC, the health checks and the console, such as `0.0.0.0:7400`. Off when unset. |
+| `DOWNBEAT_CALLERS` | `server` | The [callers file](../reference/configuration.md#the-callers-file): the programs that may call the RPC. `DOWNBEAT_LISTEN` needs it or `DOWNBEAT_CONSOLE`. |
+| `DOWNBEAT_CONSOLE` | `server` | The [console file](../reference/configuration.md#the-console-file): serve the console, with sign-in as it says ([chapter 6](06-console.md)). |
 | `DOWNBEAT_BUILD` | `worker` | A build label recorded with each call of a function. Default: the binary's name and modification time. |
 | `DOWNBEAT_LOG_FORMAT` | every command | `json` for JSON log lines on standard error. |
 | `RUST_LOG` | every command | Log filter. Default `info,sqlx=warn`. |
@@ -135,9 +135,9 @@ These systemd units run a product binary named `market` as one scheduler, which 
 console, and one worker. Adapt the paths, users and queues.
 
 ```ini
-# /etc/systemd/system/market-scheduler.service
+# /etc/systemd/system/market-server.service
 [Unit]
-Description=market: downbeat scheduler
+Description=market: downbeat server
 After=network-online.target
 
 [Service]
@@ -145,7 +145,7 @@ User=market
 # DOWNBEAT_DATABASE_URL, DOWNBEAT_ENVIRONMENT, and the console's CONSOLE_OIDC_SECRET and
 # CONSOLE_COOKIE_KEY
 EnvironmentFile=/etc/market/env
-ExecStart=/usr/local/bin/market scheduler --listen 10.0.0.5:7400 --callers /etc/market/callers.toml --console /etc/market/console.toml
+ExecStart=/usr/local/bin/market server --listen 10.0.0.5:7400 --callers /etc/market/callers.toml --console /etc/market/console.toml
 Restart=always
 
 [Install]
@@ -190,9 +190,9 @@ services:
       test: ["CMD", "pg_isready", "-U", "market"]
       interval: 2s
 
-  scheduler:
+  server:
     image: market:latest
-    command: ["scheduler", "--listen", "0.0.0.0:7400", "--callers", "/etc/market/callers.toml"]
+    command: ["server", "--listen", "0.0.0.0:7400", "--callers", "/etc/market/callers.toml"]
     environment: &downbeat
       DOWNBEAT_DATABASE_URL: postgres://market:market@postgres/market
       DOWNBEAT_ENVIRONMENT: production
@@ -290,7 +290,7 @@ environment, prints every pipeline, and fails, naming the job and the fix, on:
 
 - two pipelines or two schedules with the same name, or a job named in two pipelines;
 - two jobs compiled into the binary with the same name (give one another with `name = "…"`);
-- a `#[job]` or `#[command]` compiled into the binary that no pipeline names;
+- a `#[job]` or `#[program]` compiled into the binary that no pipeline names;
 - a dependency a job or a day rule takes that the definition does not provide;
 - a link to a job no pipeline names, a parent listed twice, a cycle, or a join whose parents share
   no first job;

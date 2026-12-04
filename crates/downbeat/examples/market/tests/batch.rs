@@ -43,9 +43,9 @@ async fn page_oncall_skips_when_the_parent_did_not_fail() {
 #[tokio::test]
 async fn the_upload_is_not_ready_until_two_minutes_after_the_due_time() {
     let due = Utc.with_ymd_and_hms(2026, 12, 4, 10, 0, 0).unwrap();
-    let early = TestRun::new().due(due).at(due + chrono::Duration::seconds(119));
+    let early = TestRun::new().due(due).now(due + chrono::Duration::seconds(119));
     assert_eq!(wait_for_upload.test(&early).await, Outcome::NotReady("the upload has not arrived".into()));
-    let later = TestRun::new().due(due).at(due + chrono::Duration::minutes(2));
+    let later = TestRun::new().due(due).now(due + chrono::Duration::minutes(2));
     assert_eq!(wait_for_upload.test(&later).await, Outcome::Succeeded(()));
 }
 

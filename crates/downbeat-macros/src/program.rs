@@ -1,0 +1,94 @@
+//! `#[program]`: a function that returns a `downbeat::Program` becomes a job done by that program.
+//! It shares the handle, policy and registration with `#[job]` ([`crate::job`]); this module has
+//! the program's own signature and generated parts.
+
+use proc_macro2::TokenStream;
+use quote::quote;
+use syn::{ItemFn, Type};
+
+use crate::job::{Signature, description, inputs_and_dependencies, is_date_by_value, result_output};
+
+/// Where a dated program's `date: ForDate` goes, said wherever another place is used.
+const PROGRAM_DATE_PLACE: &str = "a dated #[program] takes `date: ForDate` first, by value, then its input";
+
+/// `fn name(date: ForDate, input: In) -> Program<Out>`, with the date and the input optional.
+pub(crate) fn program_signature(function: &ItemFn) -> syn::Result<Signature> {
+    if function.sig.asyncness.is_some() {
+        return Err(syn::Error::new_spanned(
+            function.sig.asyncness,
+            "a #[program] function only describes the program, so it is not async",
+        ));
+    }
+    let mut parameters = function.sig.inputs.iter().peekable();
+    let dated = parameters.next_if(|parameter| is_date_by_value(parameter)).is_some();
+    let (input, dependencies) = inputs_and_dependencies(parameters, PROGRAM_DATE_PLACE)?;
+    if let Some(dependency) = dependencies.first() {
+        return Err(syn::Error::new_spanned(
+            dependency,
+            "a #[program] function takes only its input; the program gets what it needs from its environment",
+        ));
+    }
+    let output = result_output(&function.sig.output, "Program")?;
+    Ok(Signature { dated, input, dependencies, output })
+}
+
+pub(crate) fn program_parts(
+    function: &ItemFn,
+    signature: &Signature,
+    input_type: &Type,
+    output_type: &Type,
+    turn_value: &TokenStream,
+    dated: Option<&TokenStream>,
+) -> TokenStream {
+    let handle = &function.sig.ident;
+    let description = description(function);
+    let visibility = &function.vis;
+    let (decode, argument, parameter) = if signature.input.is_some() {
+        (
+            quote!(let input: #input_type = ::downbeat::__private::decode_value(&input)?;),
+            quote!(input),
+            quote!(input: #input_type),
+        )
+    } else {
+        (quote!(let _ = input;), quote!(), quote!())
+    };
+    let (test_date, run_date, date_argument) = if signature.dated {
+        (
+            quote!(let __date = ::downbeat::__private::test_date(run);),
+            quote!(let __date = ::downbeat::__private::program_date(__date)?;),
+            quote!(__date,),
+        )
+    } else {
+        (quote!(let _ = run;), quote!(let _ = __date;), quote!())
+    };
+    let test_documentation = if signature.dated {
+        "The program this job would start for an input on the date of `run`, for a test. Give \
+         the run its date with `TestRun::new().for_date(…)`; without one this panics."
+    } else {
+        "The program this job would start for an input, for a test."
+    };
+    quote! {
+        impl #handle {
+            #[doc = #test_documentation]
+            #visibility fn test(self, run: &::downbeat::testing::TestRun, #parameter) -> ::downbeat::ProgramSpec {
+                #test_date
+                ::downbeat::__private::program_spec(Self::call(#date_argument #argument))
+            }
+
+            fn __program(
+                input: ::downbeat::__private::Value,
+                __date: ::core::option::Option<::downbeat::__private::NaiveDate>,
+            ) -> ::core::result::Result<::downbeat::ProgramSpec, ::std::string::String> {
+                #run_date
+                #decode
+                let program: ::downbeat::Program<#output_type> = Self::call(#date_argument #argument);
+                ::core::result::Result::Ok(::downbeat::__private::program_spec(program))
+            }
+
+            fn __spec() -> ::downbeat::__private::JobSpec {
+                ::downbeat::__private::JobSpec::program::<Self>(#description, Self::__policy(), #turn_value, Self::__program)
+                #dated
+            }
+        }
+    }
+}

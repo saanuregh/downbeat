@@ -11,9 +11,10 @@ use crate::job::KeyedInput;
 use crate::pipeline::NeedTest;
 use crate::reasons;
 use crate::registry::{RegisteredJob, Registry};
-use crate::schedule::plan::PlanSource;
+use crate::schedule::plan::{PlanSource, ScheduleOverride};
 use crate::schedule::{DayPlan, Occurrence, plan};
-use crate::starting::{self, CheckedStart, StartOptions};
+use crate::start_options::StartOptions;
+use crate::starting::{self, CheckedStart};
 use crate::store::{history, overrides, pauses, runs};
 use crate::{DatabaseError, Error as StartError};
 
@@ -31,7 +32,7 @@ impl Idempotency {
     /// caller acted as itself, and a person through the console's caller, `console`.
     pub(crate) fn of(actor: &Actor, key: String) -> Idempotency {
         let scope = match actor {
-            Actor::Caller { name } => format!("{name}/{name}"),
+            Actor::Client { name } => format!("{name}/{name}"),
             Actor::Person { email } => format!("console/{email}"),
         };
         Idempotency { scope, key }
@@ -100,7 +101,8 @@ pub(crate) async fn start_schedule(
         if pauses::schedule_paused(&ops.pool, name).await? {
             effects.push("This schedule is paused; running it now does not resume it.".to_owned());
         }
-        let overrides = overrides::of_schedule(&ops.pool, name).await?;
+        let overrides =
+            overrides::of_schedule(&ops.pool, name).await?.into_iter().map(ScheduleOverride::from).collect::<Vec<_>>();
         match plan::plan_for(&ops.registry, schedule, &overrides, occurrence.date()).await {
             // A date the job's own `.dates` rule turns off is the job's to say, below.
             Ok((DayPlan::Off(_), PlanSource::JobDates(_))) => {}
@@ -289,15 +291,15 @@ pub(crate) async fn date_effects(
             format!("{date} is not one of {name}'s dates; the run would be skipped ({reason}).")
         }]);
     }
-    if let Some(ready) = registry.ready_at(found, date, input).await.map_err(Error::RuleFailed)?
+    if let Some(ready) = registry.not_before_at(found, date, input).await.map_err(Error::RuleFailed)?
         && ready > at
     {
         let rule = found.not_before.as_ref().map_or("", |rule| rule.name.as_str());
         let until = reasons::local_time(ready, registry.zone);
         return Ok(vec![if ignore_conditions {
-            format!("{date} is not ready until {until} ({rule}); {anyway}.")
+            format!("{date}'s run may not start before {until} ({rule}); {anyway}.")
         } else {
-            format!("{date} is not ready yet; the run would wait until {until} ({rule}).")
+            format!("{date}'s run may not start yet; it would wait until {until} ({rule}).")
         }]);
     }
     Ok(Vec::new())

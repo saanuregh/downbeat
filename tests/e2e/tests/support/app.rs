@@ -16,9 +16,9 @@ pub struct App {
 }
 
 impl App {
-    /// `scheduler worker --queues default=2` in environment `test`.
+    /// `server worker --queues default=2` in environment `test`.
     pub fn start(database: &Database) -> App {
-        App::with(database, &["scheduler", "worker", "--queues", "default=2"], "test")
+        App::with(database, &["server", "worker", "--queues", "default=2"], "test")
     }
 
     pub fn with(database: &Database, args: &[&str], environment: &str) -> App {
@@ -61,7 +61,7 @@ impl App {
         App { process, finished_dir }
     }
 
-    /// Waits until a process started with `logging` has logged `text`, such as "scheduler started".
+    /// Waits until a process started with `logging` has logged `text`, such as "server started".
     pub async fn wait_until_logged(&self, text: &str) {
         let deadline = tokio::time::Instant::now() + SOON;
         loop {
@@ -130,7 +130,7 @@ pub fn running(pid: u32) -> bool {
         .is_ok_and(|stat| stat.rsplit_once(')').is_some_and(|(_, rest)| !rest.trim_start().starts_with('Z')))
 }
 
-/// The test product as scheduler and worker, with the RPC trusting the callers in this TOML.
+/// The test product as server and worker, with the RPC trusting the callers in this TOML.
 /// Returns the app and the RPC's base URL.
 pub async fn with_callers(database: &Database, callers: &str) -> (App, String) {
     let listen = format!("127.0.0.1:{}", free_port());
@@ -139,7 +139,7 @@ pub async fn with_callers(database: &Database, callers: &str) -> (App, String) {
     let path = file.display().to_string();
     let app = App::with(
         database,
-        &["scheduler", "worker", "--queues", "default=2", "--listen", &listen, "--callers", &path],
+        &["server", "worker", "--queues", "default=2", "--listen", &listen, "--callers", &path],
         "test",
     );
     let base = format!("http://{listen}");
@@ -159,4 +159,9 @@ pub fn e2e_app(args: &[&str]) -> (bool, String) {
         .unwrap();
     let printed = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
     (output.status.success(), printed)
+}
+
+/// The test product as server and worker with one slot, in environment `test`.
+pub fn one_slot(database: &Database) -> App {
+    App::with(database, &["server", "worker", "--queues", "default=1"], "test")
 }

@@ -86,19 +86,19 @@ pub async fn checkpoints_too_much(run: Run) -> JobResult<Text> {
 }
 
 /// Kills its own shell with SIGKILL; may be tried twice.
-#[command(attempts = 2, backoff = 1.seconds())]
+#[program(attempts = 2, backoff = 1.seconds())]
 pub fn kills_itself() -> Program<()> {
     shell("kill -9 $$")
 }
 
 /// Exits with 3; may be tried twice.
-#[command(attempts = 2, backoff = 1.seconds())]
+#[program(attempts = 2, backoff = 1.seconds())]
 pub fn exits_with_three() -> Program<()> {
     shell("exit 3")
 }
 
 /// Goes past its 64 MiB limit; another attempt follows an out-of-memory failure.
-#[job(max_memory = 64.mib(), timeout = 30.seconds(), attempts = 2, backoff = 1.seconds(), retry_on = [Memory])]
+#[job(max_memory = 64.mib(), timeout = 30.seconds(), attempts = 2, backoff = 1.seconds(), retry_on = [OutOfMemory])]
 pub async fn eats_memory(_run: Run) -> JobResult<()> {
     let mut hoard: Vec<Vec<u8>> = Vec::new();
     for _ in 0..64 {
@@ -109,19 +109,19 @@ pub async fn eats_memory(_run: Run) -> JobResult<()> {
 }
 
 /// Panics, though every retryable kind is listed and attempts remain.
-#[job(attempts = 3, backoff = 1.seconds(), retry_on = [Error, Timeout, Crash, Memory])]
+#[job(attempts = 3, backoff = 1.seconds(), retry_on = [Error, Timeout, Crash, OutOfMemory])]
 pub async fn panics_with_attempts(_run: Run) -> JobResult<()> {
     panic!("this job panics on purpose");
 }
 
 /// Returns more than 64 KiB, though every retryable kind is listed and attempts remain.
-#[job(attempts = 3, backoff = 1.seconds(), retry_on = [Error, Timeout, Crash, Memory])]
+#[job(attempts = 3, backoff = 1.seconds(), retry_on = [Error, Timeout, Crash, OutOfMemory])]
 pub async fn too_big_with_attempts(_run: Run) -> JobResult<String> {
     Ok("x".repeat(70 * 1024))
 }
 
 /// Takes a number; a test stores an input that does not decode.
-#[job(attempts = 3, backoff = 1.seconds(), retry_on = [Error, Timeout, Crash, Memory])]
+#[job(attempts = 3, backoff = 1.seconds(), retry_on = [Error, Timeout, Crash, OutOfMemory])]
 pub async fn bad_input_with_attempts(_run: Run, input: Number) -> JobResult<Number> {
     Ok(input)
 }
@@ -261,13 +261,13 @@ pub async fn not_ready_for_two_seconds(_run: Run, input: Text) -> JobResult<()> 
 }
 
 /// Exits 75 (not ready) until the file its input names exists; checked again every two seconds.
-#[command(recheck_every = 2.seconds())]
+#[program(recheck_every = 2.seconds())]
 pub fn exits_not_ready_for_two_seconds(input: Text) -> Program<()> {
     shell(r#"[ -e "$WAIT_FOR" ] && exit 0; exit 75"#).env("WAIT_FOR", input.text)
 }
 
 /// A program that does not exist; may be tried twice.
-#[command(attempts = 2, backoff = 1.seconds())]
+#[program(attempts = 2, backoff = 1.seconds())]
 pub fn program_is_missing() -> Program<()> {
     Program::new("/nonexistent/downbeat-no-such-program")
 }

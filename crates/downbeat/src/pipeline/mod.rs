@@ -12,7 +12,7 @@ use serde_json::Value;
 use chrono::{DateTime, Utc};
 
 use crate::job::{Job, JobSpec, decode};
-use crate::schedule::{DateRule, Day, DayRule, ReadyRule, Schedule, ScheduleSpec, erase};
+use crate::schedule::{DateRule, Day, DayRule, NotBeforeRule, Schedule, ScheduleSpec, erase};
 
 pub(crate) use link::LinkKind;
 pub(crate) use link::LinkSpec;
@@ -46,7 +46,7 @@ pub(crate) struct Entry {
     /// `.dates(…)`: which dates the job has.
     pub(crate) dates: Option<DayRule>,
     /// `.not_before(…)`: when a date's run may start.
-    pub(crate) not_before: Option<ReadyRule>,
+    pub(crate) not_before: Option<NotBeforeRule>,
     /// A `.needs` was written before an `.only_if`, which is tested first: `check` warns.
     pub(crate) needs_before_only_if: bool,
 }

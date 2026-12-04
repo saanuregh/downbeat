@@ -14,7 +14,7 @@ pub const WITHOUT_ON_EVENT: &str = "E2E_WITHOUT_ON_EVENT";
 
 /// When set, every program of the test product also gets `E2E_SHARED` and the secret
 /// `E2E_DEFINITION_SECRET`, through the definition. Off by default, so `check` still sees a
-/// command that passes nothing.
+/// program job that passes nothing.
 pub const DEFINITION_ENV: &str = "E2E_DEFINITION_ENV";
 
 /// When set, the test product runs with the engine's default settings instead of the fast test ones.
@@ -27,9 +27,9 @@ pub fn definition() -> Definition {
     // holding its status, to `<id>.json`, holding the delivered view, and to `<id>.environment`,
     // holding the delivery's environment; each other event to
     // `event-<id>`, holding its name. A test can make a finished run's delivery slow (a `slow`
-    // file: wait three seconds first) or fail (a `refuse` file) to see how the scheduler handles a
+    // file: wait three seconds first) or fail (a `refuse` file) to see how the server handles a
     // callback that is running or returns an error. A `hang` file makes every call wait a minute
-    // first, longer than the scheduler waits for one, after leaving a `hanging-<id>` file so a test
+    // first, longer than the server waits for one, after leaving a `hanging-<id>` file so a test
     // knows the call is waiting.
     definition.on_event(|delivery: downbeat::EventDelivery| async move {
         let Some(dir) = std::env::var_os(FINISHED_DIR) else { return Ok(()) };
@@ -73,10 +73,10 @@ pub fn definition_without_callbacks() -> Definition {
     // schedule that fires every hour, for the one test that needs it; `measured` holds the many
     // schedules of the firing measurements; `check_only` holds schedules only `check` sees.
     let mut definition = Definition::new();
-    // `tests/zones.rs` sets E2E_ZONE to run the product outside UTC.
+    // `tests/dates/zones.rs` sets E2E_ZONE to run the product outside UTC.
     definition.zone(&std::env::var("E2E_ZONE").unwrap_or_else(|_| "UTC".into()));
     definition.environments(["test", "schedules", "rules", "firing", "shifting", "measured", dated_jobs::CHECK_ONLY]);
-    // `tests/migrations.rs` sets E2E_MIGRATIONS to `manual` to start the product without migrating.
+    // `tests/command_line/migrations.rs` sets E2E_MIGRATIONS to `manual` to start the product without migrating.
     if std::env::var("E2E_MIGRATIONS").as_deref() == Ok("manual") {
         definition.migrations(Migrations::Manual);
     }
@@ -113,7 +113,7 @@ pub fn definition_without_callbacks() -> Definition {
         definition.pass_env(["E2E_SHARED"]);
         definition.pass_secret_env(["E2E_DEFINITION_SECRET"]);
     }
-    // Standard error kept from a failed command passes through this first.
+    // Standard error kept from a failed program passes through this first.
     // It panics on a marker, so a test can see that a broken hook costs nothing but the tail.
     definition.redact(|text| {
         assert!(!text.contains("breaks redact"), "the redact hook breaks on purpose");

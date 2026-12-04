@@ -75,12 +75,12 @@ enum Controls {
 impl ShapeForm {
     /// The form for `job`'s input, filled from `earlier` when given.
     pub(crate) fn input(job: &JobView, earlier: Option<&Value>) -> ShapeForm {
-        ShapeForm::of(Side::Input, &job.input, Some(&job.input_schema), earlier)
+        ShapeForm::of(Side::Input, &job.input_shape, Some(&job.input_schema), earlier)
     }
 
     /// The form for `job`'s output, filled from `earlier` when given.
     pub(crate) fn output(job: &JobView, earlier: Option<&Value>) -> ShapeForm {
-        ShapeForm::of(Side::Output, &job.output, None, earlier)
+        ShapeForm::of(Side::Output, &job.output_shape, None, earlier)
     }
 
     /// `schema` is the shape's JSON Schema when the caller has it already.

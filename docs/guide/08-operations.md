@@ -81,7 +81,7 @@ were stored when the run was queued, and apply while its next check time is in t
 | `error` | The function returned an error. `error_chain` has the message. Also a command's program that could not be started; the reason says why. | While attempts remain (`Error` is in `retry_on` by default) |
 | `panic` | The function panicked. Also a panic in code the worker calls for the run: a condition, a link's `map`, the input type, a command's function or its output type. | Never |
 | `crash` | The child process died without the worker killing it: an abort, a signal, the kernel's out-of-memory killer. Also a worker that stopped renewing its lease while the function ran (the reason names the lost worker). | Only with `retry_on = [Crash, …]` |
-| `out_of_memory` | The worker killed the process above `max_memory`. | Only with `Memory` in `retry_on` |
+| `out_of_memory` | The worker killed the process above `max_memory`. | Only with `OutOfMemory` in `retry_on` |
 | `timeout` | The function ran past its timeout. Also when preparing the run, or a command's function or output check, took longer than the timeout. | Only with `Timeout` in `retry_on` |
 | `exit_code` | A command's program exited with a status other than 0 or 75. `stderr_tail` has the end of its standard error. | Like `error` |
 | `signal` | A command's program was killed by a signal it was not sent by the worker. | Like `error` |
@@ -99,8 +99,8 @@ the last ten calls with the worker and build that made each; a lost worker's cal
 
 ## Pausing
 
-Every pause is the RPC's `pauses.put` with a `kind`, a `name` and a `PauseRequest`, and
-`pauses.delete` with the same `kind` and `name` resumes it; `pauses.list` lists the active ones.
+Every pause is the RPC's `pauses.add` with a `kind`, a `name` and a `PauseRequest`, and
+`pauses.remove` with the same `kind` and `name` resumes it; `pauses.list` lists the active ones.
 On the console, a job and its schedules are paused on the Job screen, and queues and everything on
 the Queues screen.
 

@@ -30,7 +30,7 @@ async fn the_day_report_joins_prices_and_candles() {
 
 #[tokio::test]
 async fn the_feed_is_only_read_just_after_it_publishes() {
-    let at = |minute| TestRun::new().at(Utc.with_ymd_and_hms(2026, 11, 23, 4, minute, 0).unwrap());
+    let at = |minute| TestRun::new().now(Utc.with_ymd_and_hms(2026, 11, 23, 4, minute, 0).unwrap());
     assert_eq!(poll_feed.test(&at(31)).await, Outcome::Succeeded(2));
     assert_eq!(poll_feed.test(&at(40)).await, Outcome::Skipped("nothing new on the feed".into()));
 }

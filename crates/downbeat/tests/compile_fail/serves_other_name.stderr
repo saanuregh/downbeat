@@ -1,4 +1,4 @@
-error[E0080]: evaluation panicked: `make_report` serves a job_name! declaration with another name; the names must be equal
+error[E0080]: evaluation panicked: `make_report` serves a declare_job! declaration with another name; the names must be equal
  --> tests/compile_fail/serves_other_name.rs:7:16
   |
 7 | #[job(serves = shared::send_report)]

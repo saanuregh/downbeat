@@ -47,16 +47,16 @@ pub(crate) async fn chain(ops: &Operations, id: Uuid) -> Result<ChainView, Error
             .filter(|run| &run.job_name == job)
             .map(|run| RunSummary {
                 run_id: run.run_id,
-                status: run.state,
+                status: run.status,
                 reason: run.queued_reason.clone().unwrap_or_default(),
                 at: run.created_at,
             })
             .collect();
         runs.extend(ended.iter().filter(|row| &row.job_name == job).map(views::summary));
         let parents = ops.registry.job(job).map_or_default(super::parents);
-        let why_not =
+        let reason =
             runs.is_empty().then(|| why_not(&ops.registry, job, &parents, &ended, &unfinished, cancelled_at.is_some()));
-        nodes.push(ChainNode { job: job.clone(), parents, runs, why_not });
+        nodes.push(ChainNode { job: job.clone(), parents, runs, reason });
     }
     Ok(ChainView { chain_id: id, pipeline, first_job, started_at, cancelled_at, cancelled_by, nodes })
 }

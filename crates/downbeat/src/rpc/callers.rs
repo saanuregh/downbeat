@@ -1,5 +1,5 @@
 //! The callers file, given with `--callers`: each program that may call the RPC, by name and the
-//! SHA-256 of its key, so the scheduler never holds a key itself.
+//! SHA-256 of its key, so the server never holds a key itself.
 //!
 //! ```toml
 //! [[caller]]

@@ -1,10 +1,10 @@
 //! The worker: a supervisor that claims runs, keeps their leases, enforces their limits and records
 //! how they end. Each function run gets a child process of its own, which its slot started ahead
 //! as a spare; the worker itself calls only short product code, guarded: preparing a run, a
-//! command's function and its output check.
+//! program job's function and its output check.
 
 mod call;
-mod child_process;
+mod child_handle;
 mod decide;
 mod lease;
 mod prepare;
@@ -17,19 +17,20 @@ use chrono::Utc;
 use sqlx::PgPool;
 use tokio_util::sync::CancellationToken;
 
+use crate::child_process::protocol::ChildStart;
 use crate::events::Event;
 use crate::job::{Body, OutputFn, ProgramFn, Started};
 use crate::process::Spawner;
-use crate::protocol::ChildStart;
 use crate::reasons;
 use crate::registry::{RegisteredJob, Registry};
-use crate::starting::{self, CheckedStart, StartOptions};
+use crate::start_options::StartOptions;
+use crate::starting::{self, CheckedStart};
 use crate::store::claim::{self, Counts, FunctionStart, Held, Requeue};
 use crate::store::ending::{self, Ending};
 use crate::store::runs::RunRow;
 use crate::store::{audit, workers};
-use child_process::{ChildHandle, Spare};
-use decide::{CallFailure, Verdict, decide, unreachable};
+use child_handle::{ChildHandle, Spare};
+use decide::{CallFacts, CallFailure, decide, unreachable};
 use lease::Lease;
 
 /// The two phases of stopping: first no new claims, then stop what is running.
@@ -194,7 +195,7 @@ async fn date_a_dateless_run(context: &WorkerContext, run: &mut RunRow, job: &Re
         .registry
         .default_date(job, run.input.as_ref(), started_at)
         .await
-        .map_err(|error| Verdict::new(context, job, run, started_at).date_rule_failed(&error))?;
+        .map_err(|error| CallFacts::new(context, job, run, started_at).date_rule_failed(&error))?;
     claim::set_date(&context.pool, run.run_id, run.fence, date).await.map_err(Decision::database)?;
     run.for_date = Some(date);
     Ok(())
@@ -221,11 +222,11 @@ async fn drive(
     };
 
     let environment = context.registry.environment.as_deref();
-    // A command needs no child: the worker calls its function and starts its program itself. The
+    // A program job needs no child: the worker calls its function and starts its program itself. The
     // child is taken before the turn, so a child that fails to start never leaves a run that
     // holds its turn without having been called.
     let call_in = match &job.spec.body {
-        Body::Command { program, output } => CallIn::Worker(*program, *output),
+        Body::Program { program, output } => CallIn::Worker(*program, *output),
         Body::Function(_) => match spare.take(&context.spawner, environment).await {
             Ok(child) => CallIn::Child(child),
             Err(error) => {
@@ -243,10 +244,10 @@ async fn drive(
     }
 
     let started_at = Utc::now();
-    // A command's program has no way to warn.
+    // A program job's program has no way to warn.
     let (outcome, warnings) = match call_in {
         CallIn::Worker(program, output) => {
-            (call::command(context, run, job, program, output, input, lease).await, Vec::new())
+            (call::program(context, run, job, program, output, input, lease).await, Vec::new())
         }
         CallIn::Child(mut child) => {
             let ended = call::function(context, &mut child, run, job, input, lease).await;
@@ -273,7 +274,7 @@ async fn take_turn(context: &WorkerContext, run: &RunRow, job: &RegisteredJob) -
     }
 }
 
-/// Where a run's call happens: a command's function and program in the worker, a function in a
+/// Where a run's call happens: a program job's function and program in the worker, a function in a
 /// child.
 enum CallIn {
     Worker(ProgramFn, OutputFn),
@@ -388,7 +389,7 @@ fn rand_suffix() -> u16 {
 
 /// What build this process is: `DOWNBEAT_BUILD` when set, otherwise the binary's name and age.
 fn build_id() -> String {
-    if let Ok(build) = std::env::var("DOWNBEAT_BUILD") {
+    if let Ok(build) = std::env::var(crate::env::BUILD) {
         return build;
     }
     let exe = std::env::current_exe().ok();

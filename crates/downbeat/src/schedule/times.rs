@@ -1,5 +1,5 @@
 //! Turning a schedule and a date into occurrences. Pure functions of their arguments, so every
-//! scheduler computes the same times.
+//! server computes the same times.
 
 use std::sync::Arc;
 use std::time::Duration;

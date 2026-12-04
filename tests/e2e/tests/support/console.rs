@@ -1,5 +1,5 @@
 //! The console as a person uses it: a browser-like client with a cookie jar that reads pages by
-//! their `data-test` hooks and posts forms with the session's CSRF token. Also the scheduler
+//! their `data-test` hooks and posts forms with the session's CSRF token. Also the server
 //! serving the console in `--local` mode, and opening and sealing the console's encrypted cookies
 //! with its key, as the console does.
 
@@ -10,13 +10,13 @@ use serde_json::Value;
 
 use super::{App, Database, free_port};
 
-/// The scheduler of the test product with a worker, serving the console in `--local` mode, and a
+/// The server of the test product with a worker, serving the console in `--local` mode, and a
 /// console client for it.
 pub async fn local_console(database: &Database) -> (App, Console) {
     let port = free_port();
     let listen = format!("127.0.0.1:{port}");
     let app =
-        App::with(database, &["scheduler", "worker", "--queues", "default=2", "--local", "--listen", &listen], "test");
+        App::with(database, &["server", "worker", "--queues", "default=2", "--local", "--listen", &listen], "test");
     let base = format!("http://{listen}");
     super::wait_until_up(&base).await;
     (app, Console::new(&base))

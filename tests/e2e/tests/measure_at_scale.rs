@@ -152,7 +152,7 @@ async fn history_count(database: &Database) -> i64 {
 }
 
 async fn running_count(database: &Database) -> i64 {
-    sqlx::query_scalar("SELECT count(*) FROM downbeat.run WHERE state = 'running'")
+    sqlx::query_scalar("SELECT count(*) FROM downbeat.run WHERE status = 'running'")
         .fetch_one(&database.pool)
         .await
         .unwrap()
@@ -310,7 +310,7 @@ async fn workers_holding_long_runs() {
         while running_count(&database).await < i64::try_from(slots).unwrap() {
             if Instant::now() > deadline {
                 let states: Vec<(String, Option<String>)> = sqlx::query_as(
-                    "SELECT state, queued_because FROM downbeat.run UNION ALL SELECT status, reason FROM downbeat.run_history LIMIT 5",
+                    "SELECT status, queued_because FROM downbeat.run UNION ALL SELECT status, reason FROM downbeat.run_history LIMIT 5",
                 )
                 .fetch_all(&database.pool)
                 .await

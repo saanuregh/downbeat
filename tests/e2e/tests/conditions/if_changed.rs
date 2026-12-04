@@ -1,0 +1,148 @@
+//! `if_changed`: it compares with the latest success only, per turn key, on a scheduled run, and
+//! leaves runs started on request alone.
+
+use crate::support;
+
+use std::time::Duration;
+
+use downbeat::InAppClient;
+use downbeat_e2e::condition_jobs::*;
+use downbeat_e2e::runtime_jobs::*;
+use downbeat_e2e::{Text, definition, *};
+use sqlx::PgPool;
+use support::rpc::local_rpc;
+use support::{App, Database, SOON, eventually, finished};
+use uuid::Uuid;
+
+#[tokio::test]
+async fn if_changed_skips_a_scheduled_run_whose_input_already_succeeded() {
+    let database = Database::fresh().await;
+    let client = InAppClient::connect(definition, &database.url).await.unwrap();
+    let _app = App::start(&database);
+
+    let earlier = client.start(ticks_unless_unchanged, Text { text: "same".into() }).await.unwrap().run_id();
+    assert_eq!(finished(&database.pool, earlier, SOON).await.status, "succeeded");
+
+    downbeat::measure::register_schedules(&database.pool, definition(), "rules").await.unwrap();
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    // The `rules` environment has more due schedules than one pass fires.
+    for _ in 0..4 {
+        downbeat::measure::fire_due_schedules(&database.pool, definition(), "rules").await.unwrap();
+    }
+    let scheduled: Uuid = sqlx::query_scalar(
+        "SELECT run_id FROM downbeat.run WHERE job_name = 'ticks_unless_unchanged' AND started_by = 'schedule'
+         UNION ALL SELECT run_id FROM downbeat.run_history
+          WHERE job_name = 'ticks_unless_unchanged' AND started_by = 'schedule'",
+    )
+    .fetch_one(&database.pool)
+    .await
+    .unwrap();
+    let done = finished(&database.pool, scheduled, SOON).await;
+    assert_eq!(done.skipped_because.as_deref(), Some("input_unchanged"), "{}", done.reason);
+}
+
+/// How the `after_change` child of a new `echo` chain with this text ended.
+async fn after_change_of(client: &InAppClient, pool: &PgPool, text: &str) -> (String, Option<String>) {
+    let parent = client.start(echo, Text { text: text.into() }).await.unwrap().run_id();
+    let chain = finished(pool, parent, SOON).await.chain_id;
+    let sql = format!(
+        "SELECT EXISTS (SELECT 1 FROM downbeat.run_history WHERE job_name = 'after_change' AND chain_id = '{chain}')"
+    );
+    eventually(pool, &sql, SOON).await;
+    sqlx::query_as(
+        "SELECT status, skipped_because FROM downbeat.run_history WHERE job_name = 'after_change' AND chain_id = $1",
+    )
+    .bind(chain)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+// Rule 6.7: an older success with the same input does not count once a newer success differs.
+#[tokio::test]
+async fn if_changed_compares_with_the_latest_success_only() {
+    let database = Database::fresh().await;
+    let client = InAppClient::connect(definition, &database.url).await.unwrap();
+    let _app = App::start(&database);
+    let ran = ("succeeded".to_owned(), None);
+
+    assert_eq!(after_change_of(&client, &database.pool, "first").await, ran);
+    assert_eq!(after_change_of(&client, &database.pool, "second").await, ran);
+    assert_eq!(
+        after_change_of(&client, &database.pool, "first").await,
+        ran,
+        "the latest success was for `second`, so `first` counts as changed"
+    );
+}
+
+#[tokio::test]
+async fn if_changed_with_one_per_compares_only_succeeded_rows_with_the_same_turn_key() {
+    let database = Database::fresh().await;
+    let client = InAppClient::connect(definition, &database.url).await.unwrap();
+    let _app = App::start(&database);
+    let child_of = |key: &'static str, value: &'static str, fail: bool| {
+        let client = client.clone();
+        let pool = database.pool.clone();
+        async move {
+            let parent = client
+                .start(keyed_parent, Keyed { key: key.into(), value: value.into(), fail })
+                .await
+                .unwrap()
+                .run_id();
+            let chain = finished(&pool, parent, SOON).await.chain_id;
+            support::eventually(
+                &pool,
+                &format!(
+                    "SELECT EXISTS (SELECT 1 FROM downbeat.run_history WHERE job_name = 'changed_per_key' AND chain_id = '{chain}')"
+                ),
+                SOON,
+            )
+            .await;
+            let row: (String, Option<String>) = sqlx::query_as(
+                "SELECT status, skipped_because FROM downbeat.run_history WHERE job_name = 'changed_per_key' AND chain_id = $1",
+            )
+            .bind(chain)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            row
+        }
+    };
+    let ran = ("succeeded".to_owned(), None);
+    let unchanged = ("skipped".to_owned(), Some("input_unchanged".to_owned()));
+
+    assert_eq!(child_of("a", "one", false).await, ran);
+    assert_eq!(child_of("b", "two", false).await, ran);
+    assert_eq!(child_of("a", "one", false).await, unchanged, "compared with key a's last success, not b's");
+    assert_eq!(child_of("b", "two", false).await, unchanged);
+
+    assert_eq!(child_of("a", "three", true).await.0, "failed");
+    assert_eq!(child_of("a", "three", false).await, ran, "a failed row with the same input does not count");
+    assert_eq!(child_of("a", "three", false).await, unchanged);
+}
+
+#[tokio::test]
+async fn if_changed_leaves_runs_started_by_a_client_a_caller_or_a_job_alone() {
+    let database = Database::fresh().await;
+    let rpc = local_rpc(&database).await;
+    let app_client = InAppClient::connect(definition, &database.url).await.unwrap();
+    let same = || Text { text: "same".into() };
+
+    let earlier = app_client.start(only_when_changed, same()).await.unwrap();
+    assert_eq!(finished(&database.pool, earlier.run_id(), SOON).await.status, "succeeded");
+
+    let by_program = app_client.start(only_when_changed, same()).await.unwrap().run_id();
+    let done = finished(&database.pool, by_program, SOON).await;
+    assert_eq!((done.started_by.as_str(), done.status.as_str()), ("client", "succeeded"), "{}", done.reason);
+
+    let by_caller = rpc.start("only_when_changed", &same()).send().await.unwrap().run_id();
+    let done = finished(&database.pool, by_caller, SOON).await;
+    assert_eq!((done.started_by.as_str(), done.status.as_str()), ("client", "succeeded"), "{}", done.reason);
+
+    let parent = app_client.start(starts_only_when_changed, Text { text: "go".into() }).await.unwrap();
+    let parent = finished(&database.pool, parent.run_id(), SOON).await;
+    assert_eq!(parent.status, "succeeded", "{}", parent.reason);
+    let by_job: Uuid = parent.output.unwrap()["text"].as_str().unwrap().parse().unwrap();
+    let done = finished(&database.pool, by_job, SOON).await;
+    assert_eq!((done.started_by.as_str(), done.status.as_str()), ("job", "succeeded"), "{}", done.reason);
+}

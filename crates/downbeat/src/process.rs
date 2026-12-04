@@ -1,4 +1,4 @@
-//! Starting and stopping processes: child processes, command programs and a job's program steps.
+//! Starting and stopping processes: child processes, program jobs' programs and a job's program steps.
 //!
 //! Every process the worker starts is put in its own process group, is marked as the kernel's
 //! preferred victim when memory runs out, and gets a parent-death signal, so the operating system
@@ -29,7 +29,7 @@ pub(crate) struct Launch {
 /// Which process group a new process is in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Group {
-    /// A new group it leads: a child, or a command's program.
+    /// A new group it leads: a child, or a program job's program.
     Own,
     /// The group of the process that starts it: a job's program step joins its run's group, so
     /// stopping and measuring the run covers it (decision 109).

@@ -14,7 +14,7 @@ use sqlx::postgres::{PgDatabaseError, PgSeverity};
 use super::{Code, Request};
 use crate::operations::start::Idempotency;
 use crate::operations::{self, Acted, Actor, Mode, Operations};
-use crate::server::State;
+use crate::server::http::State;
 
 /// The largest request body the RPC reads.
 const MAX_BODY: usize = 256 * 1024;
@@ -60,7 +60,7 @@ pub(crate) async fn handle(Extract(state): Extract<State>, request: HttpRequest)
         Ok(caller) => caller.to_owned(),
         Err(message) => {
             tracing::warn!(reason = message, "an RPC call was refused");
-            let failure = Failure::with_word(Code::Unauthenticated, ErrorCode::Unauthorized, message);
+            let failure = Failure::with_word(Code::Unauthenticated, ErrorCode::Unauthenticated, message);
             return (StatusCode::UNAUTHORIZED, Json(failure.into_answer(&Value::Null))).into_response();
         }
     };
@@ -98,7 +98,7 @@ async fn answer(ops: &Operations, caller: String, body: &[u8]) -> Value {
         Ok(read) => read,
         Err((id, failure)) => return failure.into_answer(&id),
     };
-    match run(ops, Actor::Caller { name: caller }, call).await {
+    match run(ops, Actor::Client { name: caller }, call).await {
         Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
         Err(failure) => failure.into_answer(&id),
     }
@@ -180,11 +180,11 @@ async fn run(ops: &Operations, actor: Actor, call: Request) -> Result<Value, Fai
             let query = pauses::PausesQuery { limit, cursor };
             value(pauses::pauses(ops, &query).await)
         }
-        Request::PausesPut { kind, name, request, preview } => {
+        Request::PausesAdd { kind, name, request, preview } => {
             let name = pause_name(kind, name)?;
             acted(pauses::pause(ops, actor, mode(preview), kind, &name, request).await)
         }
-        Request::PausesDelete { kind, name, preview } => {
+        Request::PausesRemove { kind, name, preview } => {
             let name = pause_name(kind, name)?;
             acted(pauses::resume(ops, actor, mode(preview), kind, &name).await)
         }
@@ -244,7 +244,7 @@ fn value<T: Serialize>(answer: Result<T, operations::Error>) -> Result<Value, Fa
     let answer = answer.map_err(failure)?;
     serde_json::to_value(answer).map_err(|error| {
         tracing::error!(%error, "an RPC result could not be written as JSON");
-        Failure::with_word(Code::Failed, ErrorCode::Internal, "the scheduler failed to answer this call")
+        Failure::with_word(Code::Failed, ErrorCode::Internal, "the server failed to answer this call")
     })
 }
 
@@ -272,10 +272,10 @@ fn failure(error: operations::Error) -> Failure {
         operations::Error::Database(error) => {
             tracing::error!(%error, "a database error in an RPC call");
             if is_passing(&error) {
-                let message = "the scheduler's database could not answer just now; try again";
+                let message = "the server's database could not answer just now; try again";
                 Failure::with_word(Code::Failed, ErrorCode::Database, message)
             } else {
-                Failure::with_word(Code::Failed, ErrorCode::Internal, "the scheduler failed to answer this call")
+                Failure::with_word(Code::Failed, ErrorCode::Internal, "the server failed to answer this call")
             }
         }
     }

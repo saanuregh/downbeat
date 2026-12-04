@@ -171,11 +171,11 @@ async fn a_test_run_reads_the_time_and_date_it_is_given() {
     // 20:00 UTC on Monday is 01:30 on Tuesday in Kolkata.
     let instant = Utc.with_ymd_and_hms(2026, 11, 23, 20, 0, 0).unwrap();
     let due = Utc.with_ymd_and_hms(2026, 11, 23, 3, 45, 0).unwrap();
-    let run = TestRun::new().due(due).at(instant).in_zone("Asia/Kolkata");
+    let run = TestRun::new().due(due).now(instant).in_zone("Asia/Kolkata");
     let Outcome::Succeeded((now, today, due_at)) = read_clock.test(&run).await else { panic!("the clock reads") };
     assert_eq!((now, today), (instant, NaiveDate::from_ymd_opt(2026, 11, 24).unwrap()));
     assert_eq!(due_at, due, "the clock does not move the due time");
-    let Outcome::Succeeded((_, today, _)) = read_clock.test(&TestRun::new().at(instant)).await else {
+    let Outcome::Succeeded((_, today, _)) = read_clock.test(&TestRun::new().now(instant)).await else {
         panic!("the clock reads")
     };
     assert_eq!(today, monday(), "a test run's zone is UTC unless given");

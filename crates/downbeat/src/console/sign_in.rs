@@ -150,8 +150,8 @@ struct LoginQuery {
     return_to: Option<String>,
 }
 
-/// `GET /auth/login`: sends the browser to the identity provider, to come back to `return`.
-#[route(GET "/auth/login")]
+/// `GET /auth/sign-in`: sends the browser to the identity provider, to come back to `return`.
+#[route(GET "/auth/sign-in")]
 pub(super) async fn login(cx: &Cx) -> topcoat::Result<Response> {
     let return_to = safe_return(query_params::<LoginQuery>(cx)?.return_to.as_deref());
     let Some(provider) = provider(cx) else { return see_other(return_to).into_response(cx) };
@@ -371,13 +371,13 @@ fn groups_of(id_token: &str, claim: &str) -> Vec<String> {
 /// The page that says why a sign-in was refused, with its status.
 async fn refused(cx: &Cx, refusal: Refusal) -> topcoat::Result<Response> {
     let page =
-        components::plain_page(cx, "Sign-in refused", &refusal.message, Some(("/auth/login", "Try again"))).await?;
+        components::plain_page(cx, "Sign-in refused", &refusal.message, Some(("/auth/sign-in", "Try again"))).await?;
     (refusal.status, page).into_response(cx)
 }
 
-/// `POST /auth/logout`: tells the browser to drop the session, when the form carries its CSRF
+/// `POST /auth/sign-out`: tells the browser to drop the session, when the form carries its CSRF
 /// token. A copy of the cookie kept elsewhere stays valid until it expires.
-#[route(POST "/auth/logout")]
+#[route(POST "/auth/sign-out")]
 pub(super) async fn logout(cx: &Cx, fields: Fields) -> topcoat::Result<Response> {
     let Some(provider) = provider(cx) else { return see_other("/").into_response(cx) };
     let config = provider.config();

@@ -62,14 +62,14 @@ pub struct RunView {
 
 impl RunView {
     /// A finished run for testing an `on_event` callback, as `downbeat::testing::TestRun` is a run
-    /// for testing a job: nil ids, started by a program, finished now, and every other field empty
+    /// for testing a job: nil ids, started by a client, finished now, and every other field empty
     /// or zero.
     /// Set any other field on the value it returns.
     pub fn for_test(job: impl Into<String>, status: RunStatus) -> Self {
         RunView {
             job: job.into(),
             status,
-            started_by: StartedBy::Program,
+            started_by: StartedBy::Client,
             finished_at: Some(Utc::now()),
             ..RunView::default()
         }
@@ -87,7 +87,7 @@ pub struct RunDetail {
     pub parents: Vec<Uuid>,
     pub children: Vec<Uuid>,
     /// The backfill whose chain the run is in; null when no backfill started its chain. Absent
-    /// from schedulers before it was added, which read as null.
+    /// from servers before it was added, which read as null.
     #[serde(default)]
     pub backfill_id: Option<i64>,
 }
@@ -110,6 +110,8 @@ pub struct RunSummary {
     pub run_id: Uuid,
     pub status: RunStatus,
     pub reason: String,
+    /// When it finished; for an unfinished run, when it was created; for a start that joined
+    /// another run, when it joined.
     pub at: DateTime<Utc>,
 }
 

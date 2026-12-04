@@ -10,15 +10,15 @@ use crate::{Text, shell};
 const EAT_64_MIB: &str = r#"awk 'BEGIN { s = "x"; while (length(s) < 67108864) s = s s; while (1) {} }'"#;
 
 /// A program whose shell stays small while a child it starts holds about 64 MiB, over the
-/// command's 32 MB limit. The shell waits for the child, so it is not replaced by it.
-#[command(max_memory = 32.mib(), timeout = 20.seconds())]
+/// program job's 32 MB limit. The shell waits for the child, so it is not replaced by it.
+#[program(max_memory = 32.mib(), timeout = 20.seconds())]
 pub fn hungry_helper() -> Program<()> {
     shell(&format!("{EAT_64_MIB}; exit 0"))
 }
 
 /// Names no `pass_env` and no `env`, so `check` warns that its program starts with an empty
 /// environment.
-#[command]
+#[program]
 pub fn passes_no_environment() -> Program<()> {
     Program::new("/bin/sh").args(["-c", "exit 0"])
 }
@@ -130,10 +130,10 @@ pub async fn step_writes_too_much(run: Run) -> JobResult<()> {
     run.run_program(shell(r#"head -c 70000 /dev/zero | tr '\0' a > "$JOB_OUTPUT_FILE""#)).await
 }
 
-/// A command whose function panics, so `check` cannot see its program.
-#[command]
-pub fn command_function_panics() -> Program<()> {
-    panic!("this command function panics on purpose")
+/// A program job whose function panics, so `check` cannot see its program.
+#[program]
+pub fn program_function_panics() -> Program<()> {
+    panic!("this program function panics on purpose")
 }
 
 pub(crate) fn program_steps_jobs(pipeline: &mut Pipeline) {
@@ -143,7 +143,7 @@ pub(crate) fn program_steps_jobs(pipeline: &mut Pipeline) {
     pipeline.job(two_steps_at_once);
     pipeline.job(step_after_stop);
     pipeline.job(step_writes_too_much);
-    pipeline.job(command_function_panics);
+    pipeline.job(program_function_panics);
     pipeline.job(hungry_helper);
     pipeline.job(passes_no_environment);
     pipeline.job(runs_a_step);

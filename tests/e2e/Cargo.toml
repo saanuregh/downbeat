@@ -1,6 +1,6 @@
 [package]
 name = "downbeat-e2e"
-description = "End-to-end tests: a small product binary run as real scheduler and worker processes."
+description = "End-to-end tests: a small product binary run as real server and worker processes."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

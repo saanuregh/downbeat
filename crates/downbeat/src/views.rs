@@ -10,6 +10,7 @@ use uuid::Uuid;
 use crate::reasons;
 use crate::registry::Registry;
 use crate::store::ending::HistoryRow;
+use crate::store::pauses::PauseRow;
 use crate::store::runs::{self, RunRow};
 use crate::store::{chains, pauses, workers};
 
@@ -126,7 +127,7 @@ async fn queued_reasons(
     registry: &Registry,
     rows: &[RunRow],
 ) -> sqlx::Result<Vec<Option<(QueuedBecause, String)>>> {
-    let waiting = |row: &RunRow| row.state != RunStatus::Running;
+    let waiting = |row: &RunRow| row.status != RunStatus::Running;
     let mut reasons: Vec<Option<(QueuedBecause, String)>> = vec![None; rows.len()];
     if !rows.iter().any(waiting) {
         return Ok(reasons);
@@ -197,13 +198,18 @@ fn stored_or_no_free_worker(row: &RunRow, serving: i64, due_later: bool) -> (Que
     (QueuedBecause::NoFreeWorker, reasons::no_free_worker(waited, &row.queue, serving > 0))
 }
 
+/// A stored pause, as the API shows it.
+pub(crate) fn pause(row: PauseRow) -> PauseView {
+    PauseView { paused_by: row.paused_by, note: row.note, until: row.until, paused_at: row.created_at }
+}
+
 /// The pauses in force among these kinds and names, in one query.
 async fn active_pauses(
     pool: &PgPool,
     asked: &[(PauseKind, String)],
 ) -> sqlx::Result<HashMap<(PauseKind, String), PauseView>> {
     let rows = pauses::active_among(pool, asked).await?;
-    Ok(rows.into_iter().map(|row| ((row.kind, row.name.clone()), row.into_view())).collect())
+    Ok(rows.into_iter().map(|row| ((row.kind, row.name.clone()), pause(row))).collect())
 }
 
 /// The pauses in force of one kind among these names, by name, in one query.

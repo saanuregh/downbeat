@@ -1,4 +1,4 @@
-//! Running a task on an interval in an engine process: the scheduler's tasks and the reaper's two
+//! Running a task on an interval in an engine process: the server's tasks and the reaper's two
 //! clocks.
 
 use std::fmt::Display;

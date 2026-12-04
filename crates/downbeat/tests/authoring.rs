@@ -1,4 +1,4 @@
-//! A product's view of the API: jobs, commands and pipelines compile as the design writes them,
+//! A product's view of the API: jobs, programs and pipelines compile as the design writes them,
 //! job functions can be tested directly, and the derive publishes what a form needs of each field.
 
 use downbeat::prelude::*;
@@ -69,8 +69,8 @@ async fn snapshot_candles(_run: Run, day: TradingDay) -> JobResult<Candles> {
 
 /// What a service that starts `eod_report` through the RPC shares with the product.
 mod shared {
-    downbeat::job_name!(pub(crate) eod_report: super::OhlcInput);
-    downbeat::job_name!(pub(crate) eod_ohlc: super::OhlcInput);
+    downbeat::declare_job!(pub(crate) eod_report: super::OhlcInput);
+    downbeat::declare_job!(pub(crate) eod_ohlc: super::OhlcInput);
 }
 
 /// Asks for tomorrow's snapshot, to run alone a day after this run was due.
@@ -106,7 +106,7 @@ async fn day_report(_run: Run, (archive, candles): (Archive, Candles)) -> JobRes
     Ok(())
 }
 
-#[command(preset = HEAVY, serves = shared::eod_ohlc)]
+#[program(preset = HEAVY, serves = shared::eod_ohlc)]
 fn eod_ohlc(input: OhlcInput) -> Program<Candles> {
     Program::new("./compute")
         .args(["eod-ohlc", "--date"])
@@ -147,8 +147,8 @@ async fn broker_statement(_run: Run, date: ForDate, broker_id: u32) -> JobResult
     Ok(format!("broker {broker_id} on {date}"))
 }
 
-/// A dated command, run for the latest date only.
-#[command(latest_date_only)]
+/// A dated program job, run for the latest date only.
+#[program(latest_date_only)]
 fn export_statement(date: ForDate, broker_id: u32) -> Program<()> {
     Program::new("/bin/export").arg(broker_id).arg(date)
 }
@@ -211,7 +211,7 @@ async fn a_test_run_records_what_the_function_warned_about() {
 #[tokio::test]
 async fn a_failure_child_can_be_called_with_a_made_up_failure() {
     let failure = Failure::for_test("bhav_archive", FailedBecause::Timeout, "took longer than 10m");
-    assert_eq!((failure.job.as_str(), failure.kind), ("bhav_archive", FailedBecause::Timeout));
+    assert_eq!((failure.job.as_str(), failure.failed_because), ("bhav_archive", FailedBecause::Timeout));
     assert_eq!(page_oncall.test(&TestRun::new(), Ended::Failed(failure)).await, Outcome::Succeeded(()));
     let cancelled = Ended::Cancelled("cancelled by hand".into());
     assert_eq!(page_oncall.test(&TestRun::new(), cancelled).await, Outcome::Skipped("the archive did not fail".into()));
@@ -222,7 +222,7 @@ fn a_finished_run_can_be_made_up_for_a_callback_test() {
     let mut run = downbeat::RunView::for_test("bhav_archive", RunStatus::Failed);
     run.failed_because = Some(FailedBecause::Timeout);
     assert_eq!(run.status, RunStatus::Failed);
-    assert_eq!(run.started_by, downbeat::StartedBy::Program);
+    assert_eq!(run.started_by, downbeat::StartedBy::Client);
     assert_eq!(run.job, "bhav_archive");
     assert!(
         matches!(downbeat::Event::Finished(run), downbeat::Event::Finished(finished) if finished.job == "bhav_archive")
@@ -239,7 +239,7 @@ fn policies_come_from_the_attribute() {
 }
 
 #[test]
-fn a_command_describes_its_program() {
+fn a_program_job_describes_its_program() {
     let program = eod_ohlc
         .test(&TestRun::new(), OhlcInput { date: NaiveDate::from_ymd_opt(2026, 11, 20).unwrap(), broker_id: 7 });
     assert_eq!(program.program(), "./compute");
@@ -482,7 +482,7 @@ async fn a_dated_job_s_test_without_a_date_panics() {
 }
 
 #[test]
-fn a_dated_command_describes_its_program_for_a_date() {
+fn a_dated_program_job_describes_its_program_for_a_date() {
     let day = NaiveDate::from_ymd_opt(2026, 11, 20).unwrap();
     let program = export_statement.test(&TestRun::new().for_date(day), 7);
     assert_eq!(program.args(), ["7", "2026-11-20"]);

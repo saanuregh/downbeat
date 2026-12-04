@@ -1,6 +1,6 @@
 //! Jobs: typed async functions, and what the engine keeps about each.
 //!
-//! A product writes a job as a function with `#[job(…)]` (or `#[command(…)]`). The macro replaces
+//! A product writes a job as a function with `#[job(…)]` (or `#[program(…)]`). The macro replaces
 //! the function with a handle of the same name that implements [`Job`]; everything else refers to
 //! the job by that handle. The engine itself works with [`JobSpec`], the same job with its types
 //! erased, so it can store inputs and outputs as JSON and call the function by name in a child
@@ -27,34 +27,34 @@ pub use data::{FieldShape, JobData, Shape, without_fields};
 pub(crate) use data::{decode_strict, identity_hash};
 pub use for_date::ForDate;
 #[doc(hidden)]
-pub use for_date::{command_date, run_date, test_date};
+pub use for_date::{program_date, run_date, test_date};
 pub(crate) use outcome::JobEnding;
 pub use outcome::{JobError, JobResult, Outcome, not_ready, skip};
 pub use policy::{Backoff, Policy, RetryOn, RetryOnSet, Turn};
-pub(crate) use program::env_names;
 pub use program::{EXIT_NOT_READY, Program, ProgramSpec, program_spec};
+pub(crate) use program::{ProgramEnv, env_names};
 pub use run::{MAX_VALUE_BYTES, Run, Start};
 pub(crate) use run::{RunLink, RunStartRequest, decode, storable_text, without_nul};
 pub(crate) use warnings::Warnings;
 
 use crate::dependencies::{Dependencies, Dependency};
 
-/// Every `#[job]` and `#[command]` in the binary registers its name here, so `check` can name a
+/// Every `#[job]` and `#[program]` in the binary registers its name here, so `check` can name a
 /// job that no pipeline uses.
 #[doc(hidden)]
 #[derive(Debug)]
-pub struct Registered {
+pub struct CompiledJob {
     pub name: &'static str,
 }
 
-inventory::collect!(Registered);
+inventory::collect!(CompiledJob);
 
 /// The names of every job compiled into this binary.
 pub(crate) fn compiled_jobs() -> impl Iterator<Item = &'static str> {
-    inventory::iter::<Registered>.into_iter().map(|registered| registered.name)
+    inventory::iter::<CompiledJob>.into_iter().map(|compiled| compiled.name)
 }
 
-/// A job: the handle `#[job]` or `#[command]` makes from a function.
+/// A job: the handle `#[job]` or `#[program]` makes from a function.
 pub trait Job: Copy + Send + Sync + 'static {
     /// What the function takes; `()` for a job with no input.
     type Input: JobData;
@@ -99,15 +99,15 @@ impl std::fmt::Debug for JobSpec {
 pub(crate) enum Body {
     /// A Rust function, called in a child process.
     Function(FunctionBody),
-    /// A program the worker starts, described by the command's function, which the worker calls.
-    Command { program: ProgramFn, output: OutputFn },
+    /// A program the worker starts, described by the program job's function, which the worker calls.
+    Program { program: ProgramFn, output: OutputFn },
 }
 
-/// A command's output type with its types erased: decode what its program wrote, and encode it
+/// A program job's output type with its types erased: decode what its program wrote, and encode it
 /// again.
 pub(crate) type OutputFn = fn(Value) -> std::result::Result<Value, String>;
 
-/// A command's function with its types erased: from the input and, for a dated command, the
+/// A program job's function with its types erased: from the input and, for a dated one, the
 /// run's date, the program to start.
 pub type ProgramFn = fn(Value, Option<chrono::NaiveDate>) -> std::result::Result<ProgramSpec, String>;
 
@@ -165,16 +165,16 @@ impl JobSpec {
         Self::new::<J>(description, policy, dependencies, turn_value, Body::Function(body))
     }
 
-    /// A job done by a program. Used by `#[command]`.
+    /// A job done by a program. Used by `#[program]`.
     #[doc(hidden)]
-    pub fn command<J: Job>(
+    pub fn program<J: Job>(
         description: Option<&'static str>,
         policy: Policy,
         turn_value: Option<TurnValueFn>,
         program: ProgramFn,
     ) -> Self {
         let output = |value: Value| normalize::<J::Output>(value, false);
-        Self::new::<J>(description, policy, Vec::new(), turn_value, Body::Command { program, output })
+        Self::new::<J>(description, policy, Vec::new(), turn_value, Body::Program { program, output })
     }
 
     fn new<J: Job>(
@@ -200,7 +200,7 @@ impl JobSpec {
         }
     }
 
-    /// The same job, dated: its function takes `date: ForDate`. Used by `#[job]` and `#[command]`.
+    /// The same job, dated: its function takes `date: ForDate`. Used by `#[job]` and `#[program]`.
     #[doc(hidden)]
     #[must_use]
     pub fn dated(mut self, latest_date_only: bool) -> Self {
@@ -209,8 +209,8 @@ impl JobSpec {
         self
     }
 
-    pub(crate) fn is_command(&self) -> bool {
-        matches!(self.body, Body::Command { .. })
+    pub(crate) fn is_program(&self) -> bool {
+        matches!(self.body, Body::Program { .. })
     }
 }
 

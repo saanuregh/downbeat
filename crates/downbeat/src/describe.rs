@@ -164,7 +164,7 @@ pub(crate) fn snapshot(registry: &Registry) -> String {
         jobs.sort_unstable();
         for name in jobs {
             let Some(job) = registry.job(name) else { continue };
-            let kind = if job.spec.is_command() { " (command)" } else { "" };
+            let kind = if job.spec.is_program() { " (program)" } else { "" };
             writeln!(text, "  {name}{kind}").ok();
             for line in triggers_and_conditions(registry, job) {
                 writeln!(text, "    {line}").ok();

@@ -1,0 +1,31 @@
+//! `run-once`: a dry run only of a job that supports one, and no other job started.
+
+use crate::support;
+
+use std::process::{Command, Stdio};
+
+#[test]
+fn run_once_runs_a_dry_run_only_of_a_job_that_supports_one() {
+    let (ok, printed) = support::e2e_app(&["run-once", "says_if_dry", "--dry-run"]);
+    assert!(ok, "{printed}");
+    assert!(printed.contains("Succeeded(Bool(true))"), "the job was told it is a dry run: {printed}");
+
+    let (ok, printed) = support::e2e_app(&["run-once", "echo", "--input", r#"{"text":"a"}"#, "--dry-run"]);
+    assert!(!ok, "{printed}");
+    assert!(printed.contains("echo does not support dry runs"), "{printed}");
+}
+
+#[test]
+fn run_once_refuses_to_start_other_jobs() {
+    // `starts_then_fails` starts `echo` first; run-once has no database to start it in.
+    let output = Command::new(env!("CARGO_BIN_EXE_e2e-app"))
+        .args(["run-once", "starts_then_fails"])
+        .env("DOWNBEAT_ENVIRONMENT", "test")
+        .env("RUST_LOG", "warn")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let printed = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    assert!(!output.status.success(), "{printed}");
+    assert!(printed.contains("run-once cannot start other jobs: echo"), "{printed}");
+}

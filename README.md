@@ -91,7 +91,7 @@ Without mise, with a running Postgres:
 createdb downbeat_demo
 export DOWNBEAT_DATABASE_URL=postgres://localhost/downbeat_demo
 export DOWNBEAT_ENVIRONMENT=dev
-cargo run -p downbeat --example market -- scheduler worker --queues default=4,heavy=1 --local
+cargo run -p downbeat --example market -- server worker --queues default=4,heavy=1 --local
 ```
 
 Then open <http://127.0.0.1:7400>.
@@ -103,7 +103,7 @@ To add downbeat to your own product, read [Getting started](docs/guide/01-gettin
 | Crate | What it is |
 | --- | --- |
 | [`downbeat`](crates/downbeat) | The engine: jobs, pipelines, schedules, the scheduler and worker roles, the console, and the RPC with its Rust client (`downbeat::rpc`). Your product depends on this one. |
-| [`downbeat-macros`](crates/downbeat-macros) | `#[job]`, `#[command]` and `#[derive(JobData)]`. Re-exported by `downbeat`. |
+| [`downbeat-macros`](crates/downbeat-macros) | `#[job]`, `#[program]` and `#[derive(JobData)]`. Re-exported by `downbeat`. |
 | [`crates/downbeat/examples/market`](crates/downbeat/examples/market) | A small, complete example product. |
 | [`tests/e2e`](tests/e2e) | End-to-end tests that run a test product as real processes. |
 | [`tests/guide`](tests/guide) | Compiles every Rust sample in this README and the user guide. |

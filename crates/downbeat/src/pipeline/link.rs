@@ -139,16 +139,16 @@ tuple_map!(A, B, C, D);
 pub struct Failure {
     pub job: String,
     pub run_id: Uuid,
-    /// How the parent failed: its `failed_because`.
-    pub kind: FailedBecause,
+    /// How the parent failed.
+    pub failed_because: FailedBecause,
     pub reason: String,
 }
 
 impl Failure {
     /// A failure for testing an `.after_any(…)` child, with a nil run id, as
     /// [`TestRun`](crate::testing::TestRun) is a run for testing a job.
-    pub fn for_test(job: impl Into<String>, kind: FailedBecause, reason: impl Into<String>) -> Self {
-        Failure { job: job.into(), run_id: Uuid::nil(), kind, reason: reason.into() }
+    pub fn for_test(job: impl Into<String>, failed_because: FailedBecause, reason: impl Into<String>) -> Self {
+        Failure { job: job.into(), run_id: Uuid::nil(), failed_because, reason: reason.into() }
     }
 }
 

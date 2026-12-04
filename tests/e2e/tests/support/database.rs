@@ -76,7 +76,7 @@ pub async fn seed_backlog(database: &Database, backlog: Backlog<'_>) {
         "WITH c AS (INSERT INTO downbeat.chain (chain_id, pipeline, first_job)
                     SELECT gen_random_uuid(), 'basics', $1 FROM generate_series(1, $2) RETURNING chain_id)
          INSERT INTO downbeat.run (run_id, job_name, queue, priority, due_at, started_by, chain_id, input, input_hash, turn_key)
-         SELECT gen_random_uuid(), $1, 'default', coalesce($3, (random() * 10)::int), now(), 'program', chain_id,
+         SELECT gen_random_uuid(), $1, 'default', coalesce($3, (random() * 10)::int), now(), 'client', chain_id,
                 jsonb_build_object('n', (random() * 1000000)::int, 'text', chain_id::text), md5(chain_id::text),
                 coalesce($4, $1 || ':' || md5(chain_id::text))
            FROM c",
@@ -94,7 +94,7 @@ pub async fn seed_backlog(database: &Database, backlog: Backlog<'_>) {
 /// Marks one queued run of a turn as running, so the turn's other runs wait for it.
 pub async fn start_one_of_turn(database: &Database, turn_key: &str) {
     sqlx::query(
-        "UPDATE downbeat.run SET state = 'running', calls = 1, lease_owner = 'serving'
+        "UPDATE downbeat.run SET status = 'running', calls = 1, lease_owner = 'serving'
           WHERE run_id = (SELECT run_id FROM downbeat.run WHERE turn_key = $1 LIMIT 1)",
     )
     .bind(turn_key)
@@ -116,7 +116,7 @@ pub async fn queued_two_hours_ago(database: &Database, job: &str) {
 /// `worker_serving` adds.
 pub async fn start_first_runs(database: &Database, count: i64) {
     sqlx::query(
-        "UPDATE downbeat.run SET state = 'running', calls = 1, lease_owner = 'serving',
+        "UPDATE downbeat.run SET status = 'running', calls = 1, lease_owner = 'serving',
                 lease_expires_at = now() + interval '3 minutes', function_started_at = now()
           WHERE run_id IN (SELECT run_id FROM downbeat.run ORDER BY run_id LIMIT $1)",
     )
@@ -146,7 +146,7 @@ pub async fn seed_history(database: &Database, jobs: &[String], days: i64, per_d
                     RETURNING chain_id, first_job, started_at)
          INSERT INTO downbeat.run_history (run_id, job_name, queue, priority, due_at, started_by, chain_id, created_at,
                                            calls, status, skipped_because, failed_because, reason, started_at, finished_at)
-         SELECT gen_random_uuid(), first_job, 'default', 0, started_at, 'program', chain_id, started_at, 1,
+         SELECT gen_random_uuid(), first_job, 'default', 0, started_at, 'client', chain_id, started_at, 1,
                 o.status, o.skipped_because, o.failed_because, o.reason,
                 started_at, started_at + (1 + (hashtext(chain_id::text) & 2147483647) % 20) * interval '1 second'
            FROM c CROSS JOIN LATERAL (
@@ -165,4 +165,66 @@ pub async fn seed_history(database: &Database, jobs: &[String], days: i64, per_d
     .await
     .unwrap();
     sqlx::query("ANALYZE downbeat.chain, downbeat.run_history").execute(&database.pool).await.unwrap();
+}
+
+/// Runs one statement that takes no parameters.
+pub async fn execute(database: &Database, statement: &'static str) {
+    sqlx::query(statement).execute(&database.pool).await.unwrap();
+}
+
+/// Puts a chain of one or more finished runs of `job` straight into the tables, started and
+/// finished this many minutes ago (one run per entry); returns the chain.
+pub async fn finished_chain(pool: &PgPool, pipeline: &str, job: &str, minutes_ago: &[i64], notify: bool) -> Uuid {
+    let chain = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO downbeat.chain (chain_id, pipeline, first_job, started_at)
+         VALUES ($1, $2, $3, now() - make_interval(mins => $4))",
+    )
+    .bind(chain)
+    .bind(pipeline)
+    .bind(job)
+    .bind(i32::try_from(minutes_ago[0]).unwrap())
+    .execute(pool)
+    .await
+    .unwrap();
+    for minutes in minutes_ago {
+        sqlx::query(
+            "WITH h AS (
+                INSERT INTO downbeat.run_history (run_id, job_name, queue, priority, due_at, started_by, chain_id,
+                        created_at, status, reason, finished_at)
+                VALUES ($1, $2, 'default', 0, now(), 'person', $3, now() - make_interval(mins => $4), 'succeeded',
+                        'Succeeded.', now() - make_interval(mins => $4))
+                RETURNING run_id)
+             INSERT INTO downbeat.run_delivery (run_id, deliver_after) SELECT run_id, now() + interval '1 day' FROM h WHERE $5",
+        )
+        .bind(Uuid::new_v4())
+        .bind(job)
+        .bind(chain)
+        .bind(i32::try_from(*minutes).unwrap())
+        .bind(notify)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+    chain
+}
+
+/// True once no finished run waits to be delivered.
+pub const ALL_DELIVERED: &str = "SELECT NOT EXISTS (SELECT 1 FROM downbeat.run_delivery)";
+
+/// Runs one statement whose one parameter is this run.
+pub async fn sql(database: &Database, statement: &'static str, run: Uuid) {
+    sqlx::query(statement).bind(run).execute(&database.pool).await.unwrap();
+}
+
+/// The chain of this run, whether it is still in `run` or already in `run_history`.
+pub async fn chain_of(database: &Database, run: Uuid) -> Uuid {
+    sqlx::query_scalar(
+        "SELECT chain_id FROM downbeat.run WHERE run_id = $1
+         UNION ALL SELECT chain_id FROM downbeat.run_history WHERE run_id = $1",
+    )
+    .bind(run)
+    .fetch_one(&database.pool)
+    .await
+    .unwrap()
 }

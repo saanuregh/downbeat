@@ -1,5 +1,5 @@
-//! Schedules across clock changes, asked through the test kit, which uses the functions a scheduler
-//! fires with: what a scheduler finds missed over a change, and its next time after one. Clocks in
+//! Schedules across clock changes, asked through the test kit, which uses the functions a server
+//! fires with: what a server finds missed over a change, and its next time after one. Clocks in
 //! New York moved from 02:00 EST to 03:00 EDT on 2026-03-08 and from 02:00 EDT back to 01:00 EST on
 //! 2026-11-01.
 
@@ -33,7 +33,7 @@ fn utc(month: u32, day: u32, hour: u32, minute: u32) -> DateTime<Utc> {
 }
 
 #[tokio::test]
-async fn a_scheduler_down_over_the_autumn_change_finds_the_repeated_hour_too() {
+async fn a_server_down_over_the_autumn_change_finds_the_repeated_hour_too() {
     let missed = schedules().between("hourly", utc(11, 1, 3, 0), utc(11, 1, 9, 0)).await.unwrap();
     let at: Vec<_> = missed.iter().map(Occurrence::at).collect();
     // Local 00:00 EDT, 01:00 EDT, 01:00 EST, 02:00, 03:00 and 04:00 EST.

@@ -7,8 +7,8 @@ use chrono::{DateTime, Utc};
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
-/// Records that a scheduler has these schedules, with each one's times hash. A new one starts
-/// from now, and so does one whose times changed or that no scheduler has registered for ten
+/// Records that a server has these schedules, with each one's times hash. A new one starts
+/// from now, and so does one whose times changed or that no server has registered for ten
 /// minutes. One statement for every schedule: thousands of schedules register in one round trip.
 pub(crate) async fn register(pool: &PgPool, names: &[&str], hashes: &[String]) -> sqlx::Result<()> {
     sqlx::query(
@@ -34,7 +34,7 @@ pub(crate) async fn register(pool: &PgPool, names: &[&str], hashes: &[String]) -
 }
 
 /// Locks up to `limit` of these schedules due by `due_by`, soonest first, passing over those
-/// another scheduler holds: each one's name and watermark, and the database's time of the lock.
+/// another server holds: each one's name and watermark, and the database's time of the lock.
 pub(crate) async fn lock_due(
     connection: &mut PgConnection,
     names: &[String],

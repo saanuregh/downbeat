@@ -126,7 +126,7 @@ pub(crate) struct Rule<Out> {
 pub(crate) type DayRule = Rule<Day>;
 
 /// A job's `.not_before` rule: the time a date's run may start, if it must wait.
-pub(crate) type ReadyRule = Rule<Option<DateTime<Utc>>>;
+pub(crate) type NotBeforeRule = Rule<Option<DateTime<Utc>>>;
 
 impl<Out> Clone for Rule<Out> {
     fn clone(&self) -> Self {

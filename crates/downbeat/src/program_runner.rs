@@ -1,4 +1,4 @@
-//! Running a program: a command's, which the worker starts in place of a function, and a job's
+//! Running a program: a program job's, which the worker starts in place of a function, and a job's
 //! program step (`run.run_program`), which the run's child starts. Both get the same environment,
 //! output file, standard error tail and reading of how the program ended; each caller decides how
 //! to stop it.
@@ -15,7 +15,9 @@ use chrono::NaiveDate;
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::job::{EXIT_NOT_READY, JobEnding, JobError, JobResult, MAX_VALUE_BYTES, ProgramSpec, Run, env_names};
+use crate::job::{
+    EXIT_NOT_READY, JobEnding, JobError, JobResult, MAX_VALUE_BYTES, ProgramEnv, ProgramSpec, Run, env_names,
+};
 use crate::process::{self, Group, Launch, Process, Spawner};
 
 /// How much of a failed program's standard error is kept.
@@ -23,14 +25,6 @@ const STDERR_TAIL: usize = 16 * 1024;
 
 /// The longest line hidden as one piece; a longer line is redacted in pieces of this size.
 const LONGEST_LINE: u64 = 64 * 1024;
-
-/// The variables every program of the definition gets: `Definition::pass_env` and
-/// `Definition::pass_secret_env`.
-#[derive(Debug, Clone, Default)]
-pub(crate) struct ProgramEnv {
-    pub(crate) pass: Vec<String>,
-    pub(crate) secret: Vec<String>,
-}
 
 /// The values of the secret variables a program gets, hidden wherever its standard error goes.
 /// Standard error is hidden a line at a time, so a value spanning lines, such as a PEM key, is

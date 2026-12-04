@@ -6,12 +6,12 @@ use serde::Deserialize;
 use serde_json::json;
 
 use super::{Acted, Actor, Error, Mode, Operations, bad_cursor, job, known_schedule, page_of, page_size};
-use crate::reasons;
-use crate::schedule::plan;
+use crate::schedule::plan::{self, ScheduleOverride};
 use crate::store::{audit, overrides, pauses};
+use crate::{reasons, views};
 
 /// A pause's preview counts the occurrences it stops up to this many, so a long pause of a frequent
-/// schedule costs the scheduler no more than a short one.
+/// schedule costs the server no more than a short one.
 const PREVIEW_COUNT_CAP: usize = 10_000;
 
 /// Pauses a target until a time or until resumed.
@@ -86,7 +86,8 @@ pub(crate) async fn pause(
 /// any count over [`PREVIEW_COUNT_CAP`] means more than it.
 async fn occurrences_until(ops: &Operations, name: &str, until: Option<DateTime<Utc>>) -> Result<usize, Error> {
     let schedule = known_schedule(&ops.registry, name)?;
-    let overrides = overrides::of_schedule(&ops.pool, name).await?;
+    let overrides =
+        overrides::of_schedule(&ops.pool, name).await?.into_iter().map(ScheduleOverride::from).collect::<Vec<_>>();
     let until = until.unwrap_or_else(|| Utc::now() + chrono::TimeDelta::days(1));
     plan::count_between(&ops.registry, schedule, &overrides, (Utc::now(), until), PREVIEW_COUNT_CAP)
         .await
@@ -167,7 +168,7 @@ pub(crate) async fn pauses(ops: &Operations, query: &PausesQuery) -> Result<Page
         .into_iter()
         .map(|row| {
             let (kind, name) = (row.kind, row.name.clone());
-            ActivePause { kind, name, pause: row.into_view() }
+            ActivePause { kind, name, pause: views::pause(row) }
         })
         .collect();
     Ok(page_of(items, size, |item: &ActivePause| format!("{}/{}", item.kind.as_str(), item.name)))

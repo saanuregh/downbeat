@@ -26,11 +26,11 @@ CREATE TABLE downbeat.run (
     job_name            text NOT NULL,
     queue               text NOT NULL,
     priority            smallint NOT NULL DEFAULT 0,
-    state               text NOT NULL DEFAULT 'queued' CHECK (state IN ('queued', 'running')),
+    status              text NOT NULL DEFAULT 'queued' CHECK (status IN ('queued', 'running')),
     run_at              timestamptz NOT NULL DEFAULT now(),
     due_at              timestamptz NOT NULL,
     expires_at          timestamptz,
-    started_by          text NOT NULL CHECK (started_by IN ('schedule', 'link', 'person', 'program', 'backfill', 'job')),
+    started_by          text NOT NULL CHECK (started_by IN ('schedule', 'link', 'person', 'client', 'backfill', 'job')),
     schedule            text,
     chain_id            uuid NOT NULL REFERENCES downbeat.chain ON DELETE CASCADE,
     parents             uuid[] NOT NULL DEFAULT '{}',
@@ -66,21 +66,21 @@ CREATE TABLE downbeat.run (
     created_at          timestamptz NOT NULL DEFAULT now(),
     -- Only a running run can be asked to stop: a queued run is ended at once when cancelled, and
     -- nothing puts a run with a cancel request back in the queue (spec 3.7).
-    CONSTRAINT run_cancel_only_while_running CHECK (cancel_requested_by IS NULL OR state = 'running'),
+    CONSTRAINT run_cancel_only_while_running CHECK (cancel_requested_by IS NULL OR status = 'running'),
     -- A running run has a lease owner and a queued one has none: one fact, kept in two columns.
-    CONSTRAINT run_owned_while_running CHECK ((state = 'running') = (lease_owner IS NOT NULL))
+    CONSTRAINT run_owned_while_running CHECK ((status = 'running') = (lease_owner IS NOT NULL))
 );
 
 -- The claim: the most urgent due run in a queue. The job lets it pass over the runs of paused jobs,
 -- and of jobs its worker does not serve, without reading them.
-CREATE INDEX run_claim ON downbeat.run (queue, priority DESC, run_at, job_name) WHERE state = 'queued';
+CREATE INDEX run_claim ON downbeat.run (queue, priority DESC, run_at, job_name) WHERE status = 'queued';
 -- The reaper's sweeps and the watch read only the runs they may act on, not the whole queue:
 -- the few running runs (lost leases, slow runs);
-CREATE INDEX run_running ON downbeat.run (run_id) WHERE state = 'running';
+CREATE INDEX run_running ON downbeat.run (run_id) WHERE status = 'running';
 -- queued runs that can expire;
-CREATE INDEX run_expiring ON downbeat.run (expires_at) WHERE state = 'queued' AND expires_at IS NOT NULL;
+CREATE INDEX run_expiring ON downbeat.run (expires_at) WHERE status = 'queued' AND expires_at IS NOT NULL;
 -- queued runs by how long they have waited (giving up; the list of unfinished runs by age).
-CREATE INDEX run_waiting ON downbeat.run (created_at) WHERE state = 'queued';
+CREATE INDEX run_waiting ON downbeat.run (created_at) WHERE status = 'queued';
 -- Rule 1: the same work (job, date, input hash; an undated run's null date counts as one value)
 -- has at most one covered run that has not begun.
 CREATE UNIQUE INDEX run_same_work ON downbeat.run (job_name, for_date, input_hash) NULLS NOT DISTINCT
@@ -172,7 +172,7 @@ CREATE TABLE downbeat.schedule_state (
     last_registered_at timestamptz NOT NULL DEFAULT now(),
     -- A hash of the schedule's times as last registered; a change starts it again from now.
     times_hash         text NOT NULL DEFAULT '',
-    -- When a scheduler first registered the schedule: a job that has never run is overdue from here.
+    -- When a server first registered the schedule: a job that has never run is overdue from here.
     registered_at      timestamptz NOT NULL DEFAULT now()
 );
 

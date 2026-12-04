@@ -1,4 +1,4 @@
-//! Jobs for tests of conditions, needs and commands.
+//! Jobs for tests of conditions, needs and program jobs.
 
 use downbeat::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -118,7 +118,7 @@ pub async fn changed_per_key(_run: Run, input: Keyed) -> JobResult<Keyed> {
 
 /// Writes what its program received into the directory its input names: `env` (every exported
 /// variable), `stdin`, and one file per variable it checks.
-#[command]
+#[program]
 pub fn shows_what_it_gets(input: Text) -> Program<()> {
     shell(
         r#"export -p > "$DIR/env"
@@ -135,20 +135,20 @@ printf '%s' "$JOB_OUTPUT_FILE" > "$DIR/JOB_OUTPUT_FILE""#,
 }
 
 /// Takes its input as one argument.
-#[command]
+#[program]
 pub fn takes_a_value(input: Text) -> Program<()> {
     shell("exit 0").args(["sh"]).arg(input.text)
 }
 
 /// Takes its input as one argument, which may be an option.
-#[command]
+#[program]
 pub fn takes_an_option(input: Text) -> Program<()> {
     shell("exit 0").args(["sh"]).arg(input.text).values_may_be_options()
 }
 
 /// Writes to its output file as its plan says: `empty`, `skip`, `huge` (a JSON string over
 /// 64 KiB), `not_json` or `not_utf8`.
-#[command]
+#[program]
 pub fn writes_its_output(plan: OutputPlan) -> Program<serde_json::Value> {
     shell(
         r#"case "$KIND" in
@@ -163,13 +163,13 @@ esac"#,
 }
 
 /// Fails with a secret on standard error.
-#[command]
+#[program]
 pub fn fails_with_a_secret() -> Program<()> {
     shell("echo 'the password is hunter2' >&2; exit 4")
 }
 
 /// Fails with standard error that makes the test product's `redact` hook panic.
-#[command]
+#[program]
 pub fn breaks_redact() -> Program<()> {
     shell("echo 'this breaks redact' >&2; exit 4")
 }

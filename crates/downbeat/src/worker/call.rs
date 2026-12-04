@@ -1,4 +1,4 @@
-//! Calling a run's function in a child, or a command's function and program in the worker, under
+//! Calling a run's function in a child, or a program job's function and program in the worker, under
 //! the run's timeout, memory limit, cancellation and the worker's shutdown.
 
 use std::time::Duration;
@@ -7,13 +7,13 @@ use serde_json::Value;
 use tokio::time::{Instant, MissedTickBehavior, sleep_until};
 use tokio_util::sync::CancellationToken;
 
-use super::child_process::ChildHandle;
+use super::child_handle::ChildHandle;
 use super::lease::{Lease, StopReason};
 use super::{WorkerContext, start_from_job};
+use crate::child_process::protocol::{ChildEnding, FromChild, RunInfo, ToChild};
 use crate::job::{OutputFn, ProgramFn, ProgramSpec};
 use crate::process::{Group, Process, describe_exit};
 use crate::program_runner::{self, ProgramEnding, RunVariables, Running, Unreadable, Written};
-use crate::protocol::{ChildEnding, FromChild, RunInfo, ToChild};
 use crate::registry::{RegisteredJob, Registry};
 use crate::store::runs::{RunRow, Timeout};
 
@@ -104,12 +104,12 @@ pub(crate) enum CallEnding {
     Stopped(StopReason),
     /// The worker is shutting down.
     Interrupted,
-    /// A command's function or output check, which the worker calls, panicked; the message names
+    /// A program job's function or output check, which the worker calls, panicked; the message names
     /// which.
     Panicked(String),
-    /// A command's program could not be started at all, and why.
+    /// A program job's program could not be started at all, and why.
     ProgramNotStarted(String),
-    /// A command's program exited with a failure status.
+    /// A program job's program exited with a failure status.
     ProgramFailed {
         code: Option<i32>,
         signal: Option<i32>,
@@ -267,9 +267,9 @@ async fn crashed(child: &mut ChildHandle) -> CallEnding {
     }
 }
 
-/// Runs a command: its function names the program, the worker starts it and checks its output.
-/// The command's function and output check are product code, run in the worker, guarded.
-pub(crate) async fn command(
+/// Runs a program job: its function names the program, the worker starts it and checks its output.
+/// The program job's function and output check are product code, run in the worker, guarded.
+pub(crate) async fn program(
     context: &WorkerContext,
     run: &RunRow,
     job: &RegisteredJob,
@@ -280,7 +280,7 @@ pub(crate) async fn command(
 ) -> CallEnding {
     let limits = Limits::of(run, job, &context.registry);
     let (given, for_date) = (input.clone(), run.for_date);
-    let what = format!("the command function of {}", run.job_name);
+    let what = format!("the program function of {}", run.job_name);
     let named = in_worker(&what, lease, limits.deadline, Some(&context.shutdown.stop_running), move || {
         program(given, for_date)
     });
@@ -363,7 +363,7 @@ async fn run_program(
     }
 }
 
-/// How a command's program ended, from its exit status and the tail of its standard error.
+/// How a program job's program ended, from its exit status and the tail of its standard error.
 async fn program_ended(running: Running, status: std::io::Result<std::process::ExitStatus>) -> CallEnding {
     // Anything the program left running in the background goes with it, and its standard error
     // closes, so the tail can be read without waiting forever.
@@ -375,7 +375,7 @@ async fn program_ended(running: Running, status: std::io::Result<std::process::E
     }
 }
 
-/// Reads what a program wrote to its output file, and checks it against the command's output type.
+/// Reads what a program wrote to its output file, and checks it against the program job's output type.
 /// The check is not cut short by the worker's shutdown: the program's work is done, and a clean
 /// exit during the shutdown keeps its result.
 async fn read_output(

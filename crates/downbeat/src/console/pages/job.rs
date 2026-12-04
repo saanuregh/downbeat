@@ -17,7 +17,7 @@ use topcoat::view::{View, component, view};
 use super::queues::{everything_paused, pause_of_everything};
 use super::says_more;
 use crate::console::components::{
-    Clock, csrf_field, data_table, duration, heading, live, live_mark, pager, path_segment, status_badge, tone,
+    Clock, csrf_field, data_table, duration, heading, live, live_mark, pager, path_segment, status_badge, tone, took,
     with_query,
 };
 use crate::console::{Section, operations};
@@ -161,16 +161,16 @@ async fn about(cx: &Cx, shown: &JobView) -> topcoat::Result<impl View> {
         <h2>"Policies"</h2>
         sentences(items: &shown.policies, empty: "The defaults.")
         <h2>"Input"</h2>
-        shape(value: &shown.input)
+        shape(value: &shown.input_shape)
         <h2>"Output"</h2>
-        shape(value: &shown.output)
+        shape(value: &shown.output_shape)
     })
 }
 
 /// The line under the job's name: its kind, queue, and how its dates work.
 fn subtitle(shown: &JobView) -> String {
     let kind = match shown.kind {
-        JobKind::Command => "Command",
+        JobKind::Program => "Program",
         _ => "Function",
     };
     let mut words = vec![format!("{kind} job on queue {}", shown.queue)];
@@ -273,11 +273,7 @@ async fn schedule_table(cx: &Cx, path: &str, schedules: &[ScheduleView]) -> topc
 async fn run_row(cx: &Cx, run: &RunView) -> topcoat::Result<impl View> {
     let (clock, now) = (Clock::of(cx), Utc::now());
     let started_by = run.actor.clone().unwrap_or_else(|| run.started_by.as_str().to_owned());
-    let took = match (run.started_at, run.finished_at) {
-        (Some(started), Some(finished)) => duration((finished - started).num_seconds()),
-        (Some(started), None) => format!("{} so far", duration((now - started).num_seconds())),
-        _ => "—".to_owned(),
-    };
+    let took = took(run.started_at, run.finished_at, now);
     Ok(view! {
         <tr data-test="run">
             <td><a class="mono" href=(format!("/runs/{}", run.run_id)) id=(format!("run-{}", run.run_id)) data-test="run-id">(reasons::short(run.run_id))</a></td>

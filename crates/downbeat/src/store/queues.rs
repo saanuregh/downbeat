@@ -22,8 +22,8 @@ pub(crate) async fn longest_waiting(
     sqlx::query_as(
         "SELECT r.*, c.queued_in_queue FROM unnest($1::text[]) AS q(name)
           CROSS JOIN LATERAL (SELECT count(*) AS queued_in_queue FROM downbeat.run
-                               WHERE queue = q.name AND state = 'queued') c
-          CROSS JOIN LATERAL (SELECT * FROM downbeat.run WHERE queue = q.name AND state = 'queued'
+                               WHERE queue = q.name AND status = 'queued') c
+          CROSS JOIN LATERAL (SELECT * FROM downbeat.run WHERE queue = q.name AND status = 'queued'
                                ORDER BY run_at LIMIT 500) r",
     )
     .bind(queues)
@@ -37,7 +37,7 @@ pub(crate) async fn running_counts(
     queues: &[String],
 ) -> sqlx::Result<HashMap<String, i64>> {
     Ok(sqlx::query_as(
-        "SELECT queue, count(*) FROM downbeat.run WHERE queue = ANY($1) AND state = 'running' GROUP BY queue",
+        "SELECT queue, count(*) FROM downbeat.run WHERE queue = ANY($1) AND status = 'running' GROUP BY queue",
     )
     .bind(queues)
     .fetch_all(executor)

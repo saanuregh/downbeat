@@ -7,7 +7,14 @@ use chrono::{DateTime, NaiveDate, TimeDelta, Utc};
 use super::times::dates_covering;
 use super::{CompiledSchedule, Day, DayPlan, Occurrence};
 use crate::registry::Registry;
-use crate::store::overrides::OverrideRow;
+
+/// A dated override as planning reads it: its schedule is off on that date, for the note's reason.
+#[derive(Debug, Clone)]
+pub(crate) struct ScheduleOverride {
+    pub(crate) schedule: String,
+    pub(crate) date: NaiveDate,
+    pub(crate) note: String,
+}
 
 /// Where a date's plan came from, for the calendar.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -24,7 +31,7 @@ pub(crate) enum PlanSource {
 pub(crate) async fn plan_for(
     registry: &Registry,
     schedule: &CompiledSchedule,
-    overrides: &[OverrideRow],
+    overrides: &[ScheduleOverride],
     date: NaiveDate,
 ) -> Result<(DayPlan, PlanSource), String> {
     if let Some(row) = overrides.iter().find(|row| row.date == date && row.schedule == schedule.name) {
@@ -63,7 +70,7 @@ pub(crate) async fn plan_for(
 pub(crate) async fn occurrences_between(
     registry: &Registry,
     schedule: &CompiledSchedule,
-    overrides: &[OverrideRow],
+    overrides: &[ScheduleOverride],
     after: DateTime<Utc>,
     until: DateTime<Utc>,
 ) -> Result<Vec<Occurrence>, String> {
@@ -81,7 +88,7 @@ pub(crate) async fn occurrences_between(
 pub(crate) async fn count_between(
     registry: &Registry,
     schedule: &CompiledSchedule,
-    overrides: &[OverrideRow],
+    overrides: &[ScheduleOverride],
     (after, until): (DateTime<Utc>, DateTime<Utc>),
     cap: usize,
 ) -> Result<usize, String> {
@@ -102,7 +109,7 @@ pub(crate) async fn count_between(
 pub(crate) async fn next_after(
     registry: &Registry,
     schedule: &CompiledSchedule,
-    overrides: &[OverrideRow],
+    overrides: &[ScheduleOverride],
     after: DateTime<Utc>,
 ) -> Result<Option<DateTime<Utc>>, String> {
     let first = after.with_timezone(&schedule.zone).date_naive().pred_opt().unwrap_or(NaiveDate::MIN);
@@ -127,7 +134,7 @@ pub(crate) async fn next_after(
 pub(crate) async fn next_occurrences(
     registry: &Registry,
     schedules: &[&CompiledSchedule],
-    overrides: Vec<OverrideRow>,
+    overrides: Vec<ScheduleOverride>,
     after: DateTime<Utc>,
 ) -> HashMap<String, DateTime<Utc>> {
     // Each schedule's own rows, so planning a day looks through those rather than every schedule's.
@@ -143,8 +150,8 @@ pub(crate) async fn next_occurrences(
 }
 
 /// Overrides grouped by their schedule's name, each group in the order read.
-pub(crate) fn by_schedule(rows: Vec<OverrideRow>) -> HashMap<String, Vec<OverrideRow>> {
-    let mut grouped: HashMap<String, Vec<OverrideRow>> = HashMap::new();
+pub(crate) fn by_schedule(rows: Vec<ScheduleOverride>) -> HashMap<String, Vec<ScheduleOverride>> {
+    let mut grouped: HashMap<String, Vec<ScheduleOverride>> = HashMap::new();
     for row in rows {
         grouped.entry(row.schedule.clone()).or_default().push(row);
     }

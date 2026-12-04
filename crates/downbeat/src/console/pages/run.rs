@@ -14,7 +14,7 @@ use uuid::Uuid;
 
 use super::runs::is_unfinished;
 use crate::console::components::{
-    Clock, csrf_field, data_table, duration, heading, live, live_mark, path_segment, status_badge, tone,
+    Clock, csrf_field, data_table, duration, heading, live, live_mark, path_segment, status_badge, tone, took,
 };
 use crate::console::session::random_token;
 use crate::console::{Section, operations};
@@ -105,12 +105,10 @@ fn facts(view: &RunView, clock: Clock) -> Vec<(&'static str, String)> {
     let at = |at: Option<DateTime<Utc>>| at.map_or_else(|| "–".to_owned(), |at| clock.full(at));
     let took = match view.started_at {
         Some(started) => {
-            let seconds = (view.finished_at.unwrap_or_else(Utc::now) - started).num_seconds();
-            let so_far = if view.finished_at.is_none() { " so far" } else { "" };
             let expected =
                 view.expected_seconds.map_or_default(|expected| format!(", expected {}", duration(expected)));
             let slow = if view.slow { "; slow" } else { "" };
-            format!("{}{so_far}{expected}{slow}", duration(seconds))
+            format!("{}{expected}{slow}", took(Some(started), view.finished_at, Utc::now()))
         }
         None => "Not started".to_owned(),
     };
@@ -168,8 +166,7 @@ async fn run_detail(cx: &Cx, view: &RunView) -> topcoat::Result<impl View> {
             "–".to_owned(),
             "–".to_owned(),
             started.map_or_else(|| "–".to_owned(), |at| clock.full(at)),
-            started
-                .map_or_else(|| "–".to_owned(), |at| format!("{} so far", duration((Utc::now() - at).num_seconds()))),
+            took(started, None, Utc::now()),
         ]);
     }
     let (parents, children) = (detail.parents.clone(), detail.children.clone());
@@ -299,7 +296,7 @@ async fn run_actions(cx: &Cx, view: &RunView) -> topcoat::Result<impl View> {
 /// "asha@example.com, from schedule market_open" for a schedule run now, or
 /// "asha@example.com, backfill 2".
 fn started_by(view: &RunView) -> String {
-    let by_hand = matches!(view.started_by, StartedBy::Person | StartedBy::Program);
+    let by_hand = matches!(view.started_by, StartedBy::Person | StartedBy::Client);
     if view.started_by == StartedBy::Backfill {
         let backfill = view
             .detail

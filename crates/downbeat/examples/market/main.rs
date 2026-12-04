@@ -1,7 +1,7 @@
 //! An example product: a small market-data system.
 //!
 //! Every half hour during market hours it fetches the day's prices; whenever they changed it builds
-//! candles; after the close it writes a report, once that day's prices are in. A command job stands
+//! candles; after the close it writes a report, once that day's prices are in. A program job stands
 //! in for code not yet ported to Rust. Run it with `mise run demo` and open the console.
 //! `tests.rs` shows how a product tests its jobs and schedules. This file holds the market's jobs
 //! and the definition; `exchange.rs` holds the product code they schedule.
@@ -64,7 +64,7 @@ async fn daily_report(run: Run, date: ForDate) -> JobResult<String> {
     Ok(format!("report for {date} written"))
 }
 
-#[command]
+#[program]
 fn export_csv(candles: Candles) -> Program<()> {
     Program::new("/bin/sh")
         .args(["-c", "echo \"exporting $ROWS rows for $DAY\" >&2; sleep 1"])

@@ -105,9 +105,9 @@ pub async fn latest_only(_run: Run, date: ForDate) -> JobResult<NaiveDate> {
     Ok(*date)
 }
 
-/// A dated command: its function and its program both see the date.
-#[command]
-pub fn dated_command(date: ForDate) -> Program<Text> {
+/// A dated program job: its function and its program both see the date.
+#[program]
+pub fn dated_program(date: ForDate) -> Program<Text> {
     crate::shell("printf '{\"text\":\"%s %s\"}' \"$JOB_DATE\" \"$FROM_FUNCTION\" > \"$JOB_OUTPUT_FILE\"")
         .env("FROM_FUNCTION", date)
 }
@@ -228,7 +228,7 @@ pub(crate) fn dated_rules_jobs(pipeline: &mut Pipeline) {
     pipeline.job(dated_starter);
     pipeline.job(needs_same_date).needs(dated_parent.done_on_same_date());
     pipeline.job(latest_only);
-    pipeline.job(dated_command);
+    pipeline.job(dated_program);
     pipeline
         .job(dated_by_its_schedule_only)
         .schedule(daily_at(["03:00"]).day_rule(always_normal).in_environments([CHECK_ONLY]).named("ruled_dates"))

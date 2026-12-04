@@ -37,7 +37,7 @@ pub(crate) async fn unfinished(
     let mut sql = QueryBuilder::<Postgres>::new("SELECT * FROM downbeat.run WHERE true");
     common_filters(&mut sql, filters, "created_at");
     if let Some(status) = filters.status {
-        sql.push(" AND state = ").push_bind(status);
+        sql.push(" AND status = ").push_bind(status);
     }
     if let Some((at, id)) = before {
         sql.push(" AND (created_at, run_id) < (").push_bind(at).push(", ").push_bind(id).push(")");

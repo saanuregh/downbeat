@@ -1,4 +1,4 @@
-//! Jobs for tests of child processes, commands and stopping.
+//! Jobs for tests of child processes, program jobs and stopping.
 
 use std::time::Duration;
 
@@ -35,7 +35,7 @@ fn touchy_text<'de, D: Deserializer<'de>>(deserializer: D) -> std::result::Resul
 
 /// Writes the id of the process its function runs in to the file its input names, then takes five
 /// seconds to name its program, past its one-second timeout.
-#[command(timeout = 1.seconds())]
+#[program(timeout = 1.seconds())]
 pub fn names_its_program_slowly(input: Text) -> Program<()> {
     let _ = std::fs::write(&input.text, std::process::id().to_string());
     std::thread::sleep(Duration::from_secs(5));
@@ -44,7 +44,7 @@ pub fn names_its_program_slowly(input: Text) -> Program<()> {
 
 /// Writes `{"text": <input>}` as its output, or exits 1 for `fail`. With `slow`, checking the
 /// output outlasts the two-second timeout.
-#[command(timeout = 2.seconds())]
+#[program(timeout = 2.seconds())]
 pub fn touchy_output(input: Text) -> Program<Touchy> {
     shell(r#"[ "$TEXT" = fail ] && exit 1; printf '{"text": "%s"}' "$TEXT" > "$JOB_OUTPUT_FILE""#)
         .env("TEXT", input.text)
@@ -62,7 +62,7 @@ fn calm(input: &Text) -> bool {
 }
 
 /// A program that holds about 64 MiB, over its 32 MB limit, and then spins.
-#[command(max_memory = 32.mib(), timeout = 30.seconds())]
+#[program(max_memory = 32.mib(), timeout = 30.seconds())]
 pub fn hungry_program() -> Program<()> {
     shell(r#"exec awk 'BEGIN { s = "x"; while (length(s) < 67108864) s = s s; while (1) {} }'"#)
 }
@@ -99,26 +99,26 @@ pub async fn function_times_out_with_a_helper(_run: Run, input: Text) -> JobResu
 }
 
 /// Starts a helper in the background, writes its id to the file its input names, and exits 0.
-#[command]
+#[program]
 pub fn leaves_a_helper(input: Text) -> Program<()> {
     shell(r#"sleep 300 & echo $! > "$PID_FILE""#).env("PID_FILE", input.text)
 }
 
 /// Ends itself with SIGKILL.
-#[command]
+#[program]
 pub fn killed_by_a_signal() -> Program<()> {
     shell("kill -KILL $$")
 }
 
 /// Writes 40 000 bytes of `a`, then a line `the end`, to standard error, and exits 1.
-#[command]
+#[program]
 pub fn long_stderr() -> Program<()> {
     shell("head -c 40000 /dev/zero | tr '\\0' a >&2; echo >&2; echo 'the end' >&2; exit 1")
 }
 
 /// Prints its secret and the definition's secret to standard error, the first so that the
 /// 16 KiB cut falls inside it, and fails.
-#[command]
+#[program]
 pub fn tells_secrets() -> Program<()> {
     shell(
         "echo \"the definition's secret is $E2E_DEFINITION_SECRET\" >&2; echo \"$E2E_SECRET\" >&2; \
@@ -137,28 +137,28 @@ pub async fn cleans_up_slowly(run: Run, input: Text) -> JobResult<()> {
     Ok(())
 }
 
-/// The same as `cleans_up_slowly`, for a command's program. Its grace is longer than the test
+/// The same as `cleans_up_slowly`, for a program job's program. Its grace is longer than the test
 /// product's `stop_within`, so `check` warns about it.
-#[command(timeout = 1.seconds(), kill_grace = 8.seconds())]
+#[program(timeout = 1.seconds(), kill_grace = 8.seconds())]
 pub fn program_cleans_up_slowly(input: Text) -> Program<()> {
     shell("trap 'sleep 2; echo cleaned up > \"$CLEANUP_FILE\"; exit 0' TERM; sleep 60 & wait")
         .env("CLEANUP_FILE", input.text)
 }
 
 /// Writes the definition-wide variable `E2E_SHARED` to its output.
-#[command]
+#[program]
 pub fn tells_shared() -> Program<Text> {
     shell("echo \"{\\\"text\\\":\\\"$E2E_SHARED\\\"}\" > \"$JOB_OUTPUT_FILE\"")
 }
 
 /// Says it is not ready (exit 75) as soon as it is asked to stop.
-#[command]
+#[program]
 pub fn not_ready_when_asked_to_stop() -> Program<()> {
     shell("trap 'exit 75' TERM; sleep 60 & wait")
 }
 
 /// A program that sleeps for a minute as the group leader itself.
-#[command]
+#[program]
 pub fn sleeps_a_minute() -> Program<()> {
     shell("exec sleep 60")
 }
@@ -226,7 +226,7 @@ fn fragile_need(input: &Text) -> Text {
 }
 
 /// Writes the permission bits its output file already had when it started, as its output text.
-#[command]
+#[program]
 pub fn reports_its_output_file_mode() -> Program<Text> {
     shell(r#"printf '{"text": "%s"}' "$(stat -c %a "$JOB_OUTPUT_FILE")" > "$JOB_OUTPUT_FILE""#)
 }
@@ -235,7 +235,7 @@ pub fn reports_its_output_file_mode() -> Program<Text> {
 const OVER_A_MESSAGE: usize = 5 * 1024 * 1024;
 
 /// Names a program with an argument far longer than Linux accepts, so it cannot be started.
-#[command]
+#[program]
 pub fn names_a_huge_program() -> Program<()> {
     Program::new("/bin/sh").args(["x".repeat(OVER_A_MESSAGE)])
 }

@@ -7,7 +7,7 @@ Your product's binary has the command line, through `downbeat::run`
 ## The product binary
 
 ```
-<binary> scheduler [worker] [--queues <q>] [--listen <addr>] [--callers <file>]
+<binary> server [worker] [--queues <q>] [--listen <addr>] [--callers <file>]
                    [--console <file> | --local] [--connections <n>] --database-url <url> [--environment <name>]
 <binary> worker [--queues <q>] [--connections <n>] --database-url <url> [--environment <name>]
 <binary> check [--snapshot <file>] [--verify-snapshot <file>]
@@ -20,7 +20,7 @@ Your product's binary has the command line, through `downbeat::run`
 A product with its own command line calls `downbeat::child_process(definition)` first, then
 passes its own arguments to `downbeat::run_as(args, definition)`.
 
-### `scheduler`
+### `server`
 
 Fires schedules, drives backfills, delivers callbacks, watches for slow and overdue jobs, runs
 the reaper, and serves the [RPC](rpc.md), the health checks and the console when `--listen` or

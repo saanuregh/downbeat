@@ -75,7 +75,7 @@ async fn an_hourly_prune_over_a_month_of_history() {
 
 const RUNS: i64 = 2000;
 
-/// Runs `RUNS` no-op runs on one slot, then delivers them in passes as the scheduler does, with
+/// Runs `RUNS` no-op runs on one slot, then delivers them in passes as the server does, with
 /// `on_event` or without it, and prints what each step wrote.
 async fn deliver_finished_runs(callback: bool) {
     let database = Database::fresh().await;
@@ -97,7 +97,7 @@ async fn deliver_finished_runs(callback: bool) {
 
     let with = if callback { "with on_event" } else { "without on_event" };
     let started = Instant::now();
-    // The scheduler claims 20 runs a pass; one more pass finds none.
+    // The server claims 20 runs a pass; one more pass finds none.
     let passes = if callback { RUNS / 20 + 1 } else { 1 };
     for _ in 0..passes {
         let definition = if callback { definition() } else { definition_without_callbacks() };

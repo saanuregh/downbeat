@@ -1,114 +1,53 @@
-//! The scheduler's HTTP listener: `POST /rpc` ([`crate::rpc`]), `/healthz` and `/readyz`, and the
-//! console ([`crate::console`]) for every other path when it runs.
+//! The server role: fires schedules, drives backfills, delivers callbacks, watches for slow and
+//! overdue jobs, and serves the RPC.
 
+pub(crate) mod backfill;
+pub(crate) mod delivery;
+pub(crate) mod fire;
 mod health;
+pub(crate) mod http;
+pub(crate) mod watch;
 
-use std::net::SocketAddr;
-use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
-use axum::Router;
-use axum::routing::{get, post};
+use futures::future::BoxFuture;
 use sqlx::PgPool;
 use tokio_util::sync::CancellationToken;
-use topcoat::router::tower::TowerService;
 
-use crate::operations::Operations;
-use crate::process_error::ProcessError;
+use crate::periodic::every;
 use crate::registry::Registry;
-use crate::rpc::callers::Callers;
 
-/// The address `--local` listens on when no other is given.
-const LOCAL_LISTEN: &str = "127.0.0.1:7400";
+/// How often schedules are registered again, which keeps them from being treated as gone.
+const REGISTER_EVERY: Duration = Duration::from_secs(60);
 
-/// Where the scheduler listens, and who may call its RPC.
-#[derive(Debug, Clone)]
-pub(crate) struct Config {
-    pub(crate) listen: SocketAddr,
-    pub(crate) callers: Callers,
-}
+pub(crate) async fn serve(pool: PgPool, registry: Arc<Registry>, stop: CancellationToken) -> sqlx::Result<()> {
+    fire::register(&pool, &registry).await?;
+    tracing::info!(schedules = registry.schedules.len(), environment = ?registry.environment, "server started");
 
-impl Config {
-    /// The listener's configuration from the command line, or `None` when it is off. With
-    /// `console`, the callers file may be left out: the RPC then accepts no key, and the scheduler
-    /// serves the console.
-    pub(crate) fn load(
-        listen: Option<SocketAddr>,
-        callers: Option<&Path>,
-        local: bool,
-        console: bool,
-    ) -> Result<Option<Config>, ProcessError> {
-        if local {
-            let listen = listen.unwrap_or_else(|| LOCAL_LISTEN.parse().expect("a valid address"));
-            if !listen.ip().is_loopback() {
-                return Err(ProcessError::Refused(format!(
-                    "--local listens on this machine only; {listen} is not a loopback address"
-                )));
-            }
-            return Ok(Some(Config { listen, callers: Callers::local() }));
-        }
-        let Some(listen) = listen else {
-            if console {
-                return Err(ProcessError::Refused(
-                    "--console serves the console on --listen; give --listen too".to_owned(),
-                ));
-            }
-            return Ok(None);
-        };
-        let callers = match callers {
-            Some(path) => crate::rpc::callers::read(path)?,
-            None if console => Callers::default(),
-            None => {
-                return Err(ProcessError::Refused(
-                    "--listen needs --callers, the file of callers that may call the RPC, or --console (or --local to try it out)"
-                        .to_owned(),
-                ));
-            }
-        };
-        Ok(Some(Config { listen, callers }))
+    let tick = registry.settings.poll;
+    let steps: [(Duration, Step); 5] = [
+        (REGISTER_EVERY, |task| Box::pin(async move { fire::register(&task.pool, &task.registry).await })),
+        (tick, |task| Box::pin(async move { fire::fire_due(&task.pool, &task.registry).await })),
+        (tick, |task| Box::pin(async move { delivery::deliver(&task.pool, &task.registry).await })),
+        (tick, |task| Box::pin(async move { backfill::drive(&task.pool, &task.registry).await })),
+        (Duration::from_secs(30), |task| Box::pin(async move { watch::watch_once(&task.pool, &task.registry).await })),
+    ];
+    let context = Arc::new(TaskContext { pool: pool.clone(), registry: Arc::clone(&registry) });
+    let mut tasks = tokio::task::JoinSet::new();
+    for (period, step) in steps {
+        let context = Arc::clone(&context);
+        tasks.spawn(every(period, stop.clone(), "a server task", move || step(Arc::clone(&context))));
     }
+    while tasks.join_next().await.is_some() {}
+    tracing::info!("server stopped");
+    Ok(())
 }
 
-/// What the RPC and the health checks share.
-#[derive(Debug)]
-pub(crate) struct ServerState {
-    pub(crate) pool: PgPool,
-    pub(crate) operations: Operations,
-    pub(crate) callers: Callers,
-}
-
-pub(crate) type State = Arc<ServerState>;
-
-/// Serves the RPC, health, and the console when given one, on the configured address until `stop`.
-pub(crate) async fn serve(
+/// What every server task reads.
+struct TaskContext {
     pool: PgPool,
     registry: Arc<Registry>,
-    config: Config,
-    console: Option<TowerService>,
-    stop: CancellationToken,
-) -> Result<(), ProcessError> {
-    let listen = config.listen;
-    let operations = Operations::new(pool.clone(), registry);
-    let state = Arc::new(ServerState { pool, operations, callers: config.callers });
-    let listener = tokio::net::TcpListener::bind(listen)
-        .await
-        .map_err(|source| ProcessError::io(format!("listening on {listen}"), source))?;
-    tracing::info!(%listen, "listening");
-    let app = router(state);
-    let app = match console {
-        Some(console) => app.fallback_service(console),
-        None => app,
-    };
-    axum::serve(listener, app)
-        .with_graceful_shutdown(async move { stop.cancelled().await })
-        .await
-        .map_err(|source| ProcessError::io(format!("serving on {listen}"), source))
 }
 
-fn router(state: State) -> Router {
-    Router::new()
-        .route("/rpc", post(crate::rpc::server::handle))
-        .route("/healthz", get(health::healthz))
-        .route("/readyz", get(health::readyz))
-        .with_state(state)
-}
+type Step = fn(Arc<TaskContext>) -> BoxFuture<'static, sqlx::Result<()>>;

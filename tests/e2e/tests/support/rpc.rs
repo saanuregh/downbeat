@@ -5,7 +5,10 @@
 //! on [`Rpc`] that must succeed panics otherwise; [`Rpc::start`] writes a start whose result or
 //! refusal the test reads.
 
-use downbeat::rpc::types::{ErrorCode, JobView, PauseKind, PauseRequest, Preview, RunView, StartRequest, Started};
+use chrono::Utc;
+use downbeat::rpc::types::{
+    ErrorCode, JobView, PauseKind, PauseRequest, Preview, QueuedBecause, RunView, StartRequest, Started,
+};
 use downbeat::rpc::{Client, Code, Error, LOCAL_DEVELOPMENT_KEY, Request};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -31,7 +34,7 @@ pub struct Rpc {
     pub key: String,
 }
 
-/// `scheduler worker --queues default=2 --local` in environment `test`.
+/// `server worker --queues default=2 --local` in environment `test`.
 pub async fn local_rpc(database: &Database) -> Rpc {
     local_rpc_in(database, "test").await
 }
@@ -39,12 +42,12 @@ pub async fn local_rpc(database: &Database) -> Rpc {
 /// The same, in this environment (`schedules` turns on the every-second schedule, `rules` the rule
 /// schedules).
 pub async fn local_rpc_in(database: &Database, environment: &str) -> Rpc {
-    local_rpc_with(database, &["scheduler", "worker", "--queues", "default=2"], environment, &[]).await
+    local_rpc_with(database, &["server", "worker", "--queues", "default=2"], environment, &[]).await
 }
 
-/// A scheduler with `--local` and no worker, so runs stay queued.
+/// A server with `--local` and no worker, so runs stay queued.
 pub async fn local_rpc_without_worker(database: &Database) -> Rpc {
-    local_rpc_with(database, &["scheduler"], "test", &[]).await
+    local_rpc_with(database, &["server"], "test", &[]).await
 }
 
 /// The test product with these roles plus `--local` on a free port, in this environment and with
@@ -60,7 +63,7 @@ pub async fn local_rpc_with(database: &Database, roles: &[&str], environment: &s
     Rpc { app, client, base, key: LOCAL_DEVELOPMENT_KEY.to_owned() }
 }
 
-/// `scheduler worker --queues default=2` with a callers file trusting [`CALLER`] with a new key,
+/// `server worker --queues default=2` with a callers file trusting [`CALLER`] with a new key,
 /// calling with that key.
 pub async fn keyed_rpc(database: &Database) -> Rpc {
     keyed_rpc_with_callers(database, "").await
@@ -189,14 +192,14 @@ pub fn run_now_call(schedule: &str, request: StartRequest) -> Request {
     Request::SchedulesRunNow { name: schedule.to_owned(), request, idempotency_key: None, preview: false }
 }
 
-/// `pauses.put` of what `kind` and `name` name.
+/// `pauses.add` of what `kind` and `name` name.
 pub fn pause(kind: PauseKind, name: Option<&str>, request: PauseRequest) -> Request {
-    Request::PausesPut { kind, name: name.map(Into::into), request, preview: false }
+    Request::PausesAdd { kind, name: name.map(Into::into), request, preview: false }
 }
 
-/// `pauses.delete` of what `kind` and `name` name.
+/// `pauses.remove` of what `kind` and `name` name.
 pub fn resume(kind: PauseKind, name: Option<&str>) -> Request {
-    Request::PausesDelete { kind, name: name.map(Into::into), preview: false }
+    Request::PausesRemove { kind, name: name.map(Into::into), preview: false }
 }
 
 /// The JSON-RPC code of a refused call, and its error word; panics on any other error.
@@ -272,4 +275,20 @@ impl Start {
             Target::Schedule(name) => Request::SchedulesRunNow { name, request, idempotency_key, preview },
         }
     }
+}
+
+/// Starts a job with a `not_before` an hour from now.
+pub async fn start_later(rpc: &Rpc, job: &str, value: serde_json::Value) -> Uuid {
+    let later = Utc::now() + chrono::TimeDelta::hours(1);
+    rpc.start_job_with(job, input(value).not_before(later)).await.run_id()
+}
+
+/// Why a queued run waits, as its word; empty when it does not.
+pub async fn queued_because(rpc: &Rpc, run: Uuid) -> &'static str {
+    rpc.run(run).await.queued_because.map_or("", QueuedBecause::as_str)
+}
+
+/// A pause that lasts until it is resumed.
+pub fn until_resumed() -> PauseRequest {
+    PauseRequest::new("testing").until_resumed()
 }

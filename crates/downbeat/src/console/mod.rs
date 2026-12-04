@@ -1,4 +1,4 @@
-//! The server-rendered console, served by the scheduler on its `--listen` address beside the API:
+//! The server-rendered console, served by the server on its `--listen` address beside the API:
 //! every path the API does not route is a console page. It runs only with `--console <file>`
 //! (people sign in with OpenID Connect) or `--local` (one stand-in person, this machine only).
 //!
@@ -121,7 +121,7 @@ fn router(console: Console, key: cookie::Key) -> Router {
     pages::register(router).build()
 }
 
-/// The scheduler's operations, for a page to read and act through.
+/// The server's operations, for a page to read and act through.
 pub(crate) fn operations(cx: &Cx) -> &Operations {
     &context::<Console>(cx).operations
 }

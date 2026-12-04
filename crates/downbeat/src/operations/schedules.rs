@@ -6,7 +6,7 @@ use crate::rpc::types::{PauseKind, ScheduleFailing, ScheduleView};
 use chrono::{DateTime, Utc};
 
 use super::{Error, Operations};
-use crate::schedule::plan;
+use crate::schedule::plan::{self, ScheduleOverride};
 use crate::schedule::{CompiledSchedule, Occurrence};
 use crate::store::{overrides, schedules};
 use crate::views;
@@ -27,7 +27,8 @@ pub(crate) async fn schedules(ops: &Operations, job: Option<&str>) -> Result<Vec
         .into_iter()
         .filter_map(|(_, schedule, since, error)| Some((schedule?, ScheduleFailing { since: since?, error: error? })))
         .collect();
-    let ahead = overrides::in_year_ahead(&ops.pool, &names, now).await?;
+    let ahead =
+        overrides::in_year_ahead(&ops.pool, &names, now).await?.into_iter().map(ScheduleOverride::from).collect();
     let next = plan::next_occurrences(&ops.registry, &chosen, ahead, now).await;
     let mut pauses = views::active_pauses_of_kind(&ops.pool, PauseKind::Schedule, names).await?;
     let views = chosen

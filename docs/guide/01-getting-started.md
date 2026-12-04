@@ -110,10 +110,10 @@ Point the product at a Postgres database and start both roles in one process:
 ```sh
 export DOWNBEAT_DATABASE_URL=postgres://localhost/myproduct
 export DOWNBEAT_ENVIRONMENT=dev
-cargo run -- scheduler worker --queues default=4 --local
+cargo run -- server worker --queues default=4 --local
 ```
 
-- `scheduler worker` runs both roles. In production you usually run them as separate processes.
+- `server worker` runs both roles. In production you usually run them as separate processes.
 - `--queues default=4` gives the worker four slots on the `default` queue. A *slot* runs one
   run at a time, each function run in a new child process.
 - `--local` serves the RPC and the console on this machine only, trusts a development key and

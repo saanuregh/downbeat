@@ -9,7 +9,7 @@ use super::{JobEnding, JobError, JobResult, Run};
 use crate::testing::TestRun;
 
 /// The calendar date a run of a dated job is for. A job function that takes `date: ForDate` right
-/// after `run` is dated (a `#[command]` takes it first); the engine gives each of its runs a date,
+/// after `run` is dated (a `#[program]` takes it first); the engine gives each of its runs a date,
 /// from its schedule, its parent, the run that started it, or the start request.
 ///
 /// Only the engine makes one. In a test, give the run a date with
@@ -47,7 +47,7 @@ pub fn run_date(run: &Run) -> JobResult<ForDate> {
         .ok_or_else(|| JobError(JobEnding::BadInput("the run of a dated job has no date".to_owned())))
 }
 
-/// The date of a dated job's or command's run in a test, for the code `#[job]` and `#[command]`
+/// The date of a dated job's or program job's run in a test, for the code `#[job]` and `#[program]`
 /// generate.
 ///
 /// # Panics
@@ -58,8 +58,8 @@ pub fn test_date(run: &TestRun) -> ForDate {
     ForDate(run.date().expect("a dated job's test needs TestRun::new().for_date(date)"))
 }
 
-/// The date of a dated command's run, for the code `#[command]` generates.
+/// The date of a dated program job's run, for the code `#[program]` generates.
 #[doc(hidden)]
-pub fn command_date(date: Option<NaiveDate>) -> Result<ForDate, String> {
-    date.map(ForDate).ok_or_else(|| "the run of a dated command has no date".to_owned())
+pub fn program_date(date: Option<NaiveDate>) -> Result<ForDate, String> {
+    date.map(ForDate).ok_or_else(|| "the run of a dated program job has no date".to_owned())
 }

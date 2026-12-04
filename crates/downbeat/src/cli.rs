@@ -12,6 +12,7 @@ use clap::{Args, Parser, Subcommand};
 use tokio_util::sync::CancellationToken;
 
 use crate::definition::Definition;
+use crate::env;
 use crate::registry::Registry;
 use crate::store::Store;
 use crate::worker::Shutdown;
@@ -26,8 +27,9 @@ struct Cli {
 #[derive(Debug, Subcommand)]
 enum Command {
     /// Fire schedules, drive backfills, deliver callbacks and serve the RPC and the console. Write
-    /// `scheduler worker` to run jobs in the same process.
-    Scheduler {
+    /// `server worker` to run jobs in the same process.
+    #[command(alias = "scheduler")]
+    Server {
         /// `worker`, to also run the worker role in this process.
         #[arg(value_parser = ["worker"])]
         also: Option<String>,
@@ -35,7 +37,7 @@ enum Command {
         #[arg(long, value_parser = parse_queues, requires = "also")]
         queues: Option<Queues>,
         #[command(flatten)]
-        server: ServerArgs,
+        listen: ListenArgs,
         #[command(flatten)]
         pool: PoolArgs,
         #[command(flatten)]
@@ -71,14 +73,14 @@ enum Command {
         /// Ask for a dry run; only a job marked `supports_dry_run` accepts one.
         #[arg(long)]
         dry_run: bool,
-        #[arg(long, env = "DOWNBEAT_ENVIRONMENT")]
+        #[arg(long, env = env::ENVIRONMENT)]
         environment: Option<String>,
     },
     /// Bring the `downbeat` schema up to date and exit, for a definition that leaves migrating to
     /// a separate deploy step. Safe to run several at once, and again.
     Migrate {
         /// The product's Postgres; the engine's tables are in its `downbeat` schema.
-        #[arg(long, env = "DOWNBEAT_DATABASE_URL")]
+        #[arg(long, env = env::DATABASE_URL)]
         database_url: String,
     },
     /// Succeed when a worker on this machine has refreshed its row within two heartbeats.
@@ -87,7 +89,7 @@ enum Command {
         common: Common,
     },
     /// Print a new random key for a program that calls the RPC, then the callers-file entry that
-    /// trusts it. Give the key to the program; add the entry to the scheduler's callers file.
+    /// trusts it. Give the key to the program; add the entry to the server's callers file.
     Keygen {
         /// The caller's name, as the audit records what it does.
         #[arg(long)]
@@ -98,10 +100,10 @@ enum Command {
 #[derive(Debug, Args)]
 struct Common {
     /// The product's Postgres; the engine's tables are in its `downbeat` schema.
-    #[arg(long, env = "DOWNBEAT_DATABASE_URL")]
+    #[arg(long, env = env::DATABASE_URL)]
     database_url: String,
     /// Which of the definition's environments this is; it selects the schedules.
-    #[arg(long, env = "DOWNBEAT_ENVIRONMENT")]
+    #[arg(long, env = env::ENVIRONMENT)]
     environment: Option<String>,
 }
 
@@ -119,25 +121,25 @@ struct Queues(Vec<(String, u32)>);
 struct PoolArgs {
     /// The most connections the engine's pool opens. Default: 8 and one for every two slots, at
     /// most 40. A worker's heartbeats use two more of their own.
-    #[arg(long, env = "DOWNBEAT_CONNECTIONS", value_parser = clap::value_parser!(u32).range(1..))]
+    #[arg(long, env = env::CONNECTIONS, value_parser = clap::value_parser!(u32).range(1..))]
     connections: Option<u32>,
 }
 
 #[derive(Debug, Args)]
-struct ServerArgs {
+struct ListenArgs {
     /// Where to serve the RPC, health and the console. Off when unset.
-    #[arg(long, env = "DOWNBEAT_LISTEN")]
+    #[arg(long, env = env::LISTEN)]
     listen: Option<SocketAddr>,
     /// The file listing the callers that may call the RPC, each with the SHA-256 of its key (see
     /// `keygen`).
-    #[arg(long, env = "DOWNBEAT_CALLERS")]
+    #[arg(long, env = env::CALLERS)]
     callers: Option<PathBuf>,
     /// Trust the development key and listen on this machine only. For trying downbeat out: anyone
-    /// who can reach the scheduler knows that key. Serves the console too, with no sign-in.
+    /// who can reach the server knows that key. Serves the console too, with no sign-in.
     #[arg(long)]
     local: bool,
     /// Serve the console on the `--listen` address, with people signing in as this file says.
-    #[arg(long, env = "DOWNBEAT_CONSOLE", conflicts_with = "local")]
+    #[arg(long, env = env::CONSOLE, conflicts_with = "local")]
     console: Option<PathBuf>,
 }
 
@@ -183,7 +185,7 @@ pub(crate) fn run(args: Vec<OsString>, definition: fn() -> Definition) -> ExitCo
 pub(crate) fn init_logging() {
     let filter = tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info,sqlx=warn".into());
     let builder = tracing_subscriber::fmt().with_env_filter(filter).with_writer(std::io::stderr);
-    let _ = if std::env::var("DOWNBEAT_LOG_FORMAT").is_ok_and(|format| format == "json") {
+    let _ = if std::env::var(env::LOG_FORMAT).is_ok_and(|format| format == "json") {
         builder.json().try_init()
     } else {
         builder.try_init()
@@ -205,16 +207,16 @@ async fn dispatch(command: Command, definition: fn() -> Definition) -> Result<Ex
             let (key, entry) = crate::rpc::callers::new_caller(&name);
             println!("{key}\n\n{entry}");
             eprintln!(
-                "Give the key on the first line to {name} and keep it secret; add the entry below it to the scheduler's callers file."
+                "Give the key on the first line to {name} and keep it secret; add the entry below it to the server's callers file."
             );
             Ok(ExitCode::SUCCESS)
         }
         Command::Worker { worker, pool, common } => {
             serve(definition, &common, &pool, Some(worker.queues.0), None).await
         }
-        Command::Scheduler { also, queues, server, pool, common } => {
+        Command::Server { also, queues, listen, pool, common } => {
             let queues = also.map(|_| queues.map_or_else(|| vec![("default".to_owned(), 4)], |queues| queues.0));
-            serve(definition, &common, &pool, queues, Some(server)).await
+            serve(definition, &common, &pool, queues, Some(listen)).await
         }
     }
 }
@@ -223,19 +225,20 @@ fn build_registry(definition: Definition, environment: Option<&str>) -> Result<A
     Ok(Arc::new(Registry::build_or_explain(definition, environment)?))
 }
 
-/// Starts the scheduler role, the worker role, or both, until SIGTERM or Ctrl-C.
+/// Starts the server role, the worker role, or both, until SIGTERM or Ctrl-C.
 async fn serve(
     definition: fn() -> Definition,
     common: &Common,
     pool: &PoolArgs,
     queues: Option<Vec<(String, u32)>>,
-    server: Option<ServerArgs>,
+    listen: Option<ListenArgs>,
 ) -> Result<ExitCode, ProcessError> {
     let definition = definition();
     // Without an environment every schedule registers, including those limited to production.
     if common.environment.is_none() && !definition.environments.is_empty() {
         return Err(ProcessError::Refused(format!(
-            "say which environment this is with DOWNBEAT_ENVIRONMENT or --environment; the definition lists {}",
+            "say which environment this is with {} or --environment; the definition lists {}",
+            env::ENVIRONMENT,
             definition.environments.join(", ")
         )));
     }
@@ -244,38 +247,42 @@ async fn serve(
     let connections = pool.connections.unwrap_or_else(|| crate::store::engine_connections(slots));
     let store = Store::connect(&common.database_url, connections, registry.migrations).await?;
     let shutdown = Shutdown::default();
-    let stop_scheduler = CancellationToken::new();
-    tokio::spawn(wait_for_signal(shutdown.clone(), stop_scheduler.clone()));
+    let stop_server = CancellationToken::new();
+    tokio::spawn(wait_for_signal(shutdown.clone(), stop_server.clone()));
 
     let mut roles = tokio::task::JoinSet::new();
-    let (pool, stop) = (store.pool.clone(), stop_scheduler.clone());
+    let (pool, stop) = (store.pool.clone(), stop_server.clone());
     let reaper_registry = Arc::clone(&registry);
     roles.spawn(async move {
         crate::reaper::serve(pool, reaper_registry, stop).await;
         Ok::<(), ProcessError>(())
     });
-    if let Some(server) = server {
-        let console = server.console.as_deref();
-        let config =
-            crate::server::Config::load(server.listen, server.callers.as_deref(), server.local, console.is_some())?;
+    if let Some(listen) = listen {
+        let console = listen.console.as_deref();
+        let config = crate::server::http::Config::load(
+            listen.listen,
+            listen.callers.as_deref(),
+            listen.local,
+            console.is_some(),
+        )?;
         if let Some(config) = config {
-            let console = if server.local || console.is_some() {
+            let console = if listen.local || console.is_some() {
                 let operations = crate::operations::Operations::new(store.pool.clone(), Arc::clone(&registry));
                 Some(crate::console::service(console, config.listen.port(), operations, registry.zone).await?)
             } else {
                 None
             };
-            let serving = crate::server::serve(
+            let serving = crate::server::http::serve(
                 store.pool.clone(),
                 Arc::clone(&registry),
                 config,
                 console,
-                stop_scheduler.clone(),
+                stop_server.clone(),
             );
             roles.spawn(serving);
         }
-        let scheduler = crate::scheduler::serve(store.pool.clone(), Arc::clone(&registry), stop_scheduler.clone());
-        roles.spawn(async move { Ok(scheduler.await?) });
+        let server = crate::server::serve(store.pool.clone(), Arc::clone(&registry), stop_server.clone());
+        roles.spawn(async move { Ok(server.await?) });
     }
     if let Some(queues) = queues {
         let leases = crate::store::open(&common.database_url, crate::store::LEASE_CONNECTIONS).await?;
@@ -288,9 +295,9 @@ async fn serve(
     Ok(ExitCode::SUCCESS)
 }
 
-/// SIGTERM or Ctrl-C: the worker stops claiming and finishes as `drain` allows, while the scheduler
+/// SIGTERM or Ctrl-C: the worker stops claiming and finishes as `drain` allows, while the server
 /// and reaper stop at once.
-async fn wait_for_signal(shutdown: Shutdown, stop_scheduler: CancellationToken) {
+async fn wait_for_signal(shutdown: Shutdown, stop_server: CancellationToken) {
     let mut terminate =
         tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).expect("a SIGTERM handler");
     tokio::select! {
@@ -299,8 +306,8 @@ async fn wait_for_signal(shutdown: Shutdown, stop_scheduler: CancellationToken) 
     }
     tracing::info!("stopping");
     shutdown.stop_claiming.cancel();
-    // The worker decides when to stop its runs; the scheduler and reaper stop now.
-    stop_scheduler.cancel();
+    // The worker decides when to stop its runs; the server and reaper stop now.
+    stop_server.cancel();
 }
 
 async fn health(common: &Common, definition: Definition) -> Result<ExitCode, ProcessError> {

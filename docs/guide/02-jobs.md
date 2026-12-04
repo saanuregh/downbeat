@@ -124,7 +124,7 @@ async fn rebuild_history(run: Run, date: ForDate) -> JobResult<()> { Ok(()) }
 | `kill_grace = 10.minutes()` | How long the function or program has to stop once asked (a timeout, a cancel, a lost lease), and how long its program steps get, before they are killed. At a worker's shutdown it gets at most the definition's `kill_grace`, which must fit in `stop_within`; `check` warns when it is longer than `stop_within`. | The definition's `kill_grace` |
 | `attempts = 3` | How many failed calls a run may have before it fails for good. | 1 |
 | `backoff = 1.minutes()..=10.minutes()` | The delay before the next attempt. It doubles from the first value up to the second. A single duration is a constant delay. | 30 seconds up to 10 minutes |
-| `retry_on = [Error, Timeout]` | Which failures get another attempt: `Error`, `Timeout`, `Crash`, `Memory`. A panic never does. | `[Error]` |
+| `retry_on = [Error, Timeout]` | Which failures get another attempt: `Error`, `Timeout`, `Crash`, `OutOfMemory`. A panic never does. | `[Error]` |
 | `recheck_every = 5.minutes()` | How soon a waiting run is looked at again: after `not_ready`, a need with `.or_wait()`, or a command that exits with 75. | 1 minute |
 | `give_up_after = 4.hours()` | A run still queued this long after it was created, and after it was due, fails as `gave_up`: a start with `not_before` is due at that time, so one booked days ahead waits. | 24 hours |
 | `one_at_a_time` | No two runs of this job execute at once, whatever their input. | Off |
@@ -135,7 +135,7 @@ async fn rebuild_history(run: Run, date: ForDate) -> JobResult<()> { Ok(()) }
 | `expect_success_every = 26.hours()` | Tell `on_event` once when the job has not succeeded for this long. Not while it, its queue or everything is paused. Dry runs are not successes here. | Off |
 | `supports_dry_run` | The job checks `run.is_dry_run()` and writes nothing when it is set. Only such a job accepts a dry-run request. | Off |
 | `name = "…"` | The job's name, when it should differ from the function's. | The function's name |
-| `serves = shared::send_report` | Not a policy: the [`job_name!` declaration](07-api-and-client.md#typed-job-names) services use to start this job. Compiling fails unless its name and input type are the job's. | None |
+| `serves = shared::send_report` | Not a policy: the [`declare_job!` declaration](07-api-and-client.md#typed-job-names) services use to start this job. Compiling fails unless its name and input type are the job's. | None |
 | `preset = NIGHTLY` | Start from one of the product's [presets](#presets), then apply the other policies. | `Policy::DEFAULT` |
 
 Runs waiting for their turn under `one_at_a_time` or `one_per` are read by every claim of their
@@ -310,7 +310,7 @@ pub struct Export { pub date: NaiveDate, pub region: String }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JobData)]
 pub struct ExportSummary { pub rows: u64, pub file: String }
 
-#[command(queue = "heavy")]
+#[program(queue = "heavy")]
 fn export_ledger(input: Export) -> Program<ExportSummary> {
     Program::new("./bin/ledger")
         .args(["export", "--date"])
@@ -336,7 +336,7 @@ program to start, and the worker calls it in its own process, so it must be quic
 | Stopping | At a timeout or a cancel, the program's process group gets SIGTERM, then SIGKILL after the grace period. When the program exits, anything it left running in its process group is killed. |
 | Not available | Progress, checkpoints and `run.start`. Another attempt starts the program again. |
 
-When the program's work is ported later, `#[command]` becomes `#[job]` on a function of the same
+When the program's work is ported later, `#[program]` becomes `#[job]` on a function of the same
 name. Its history and its place in every pipeline carry over.
 
 ### A program as one step of a job
@@ -415,7 +415,7 @@ async fn skips_when_nothing_is_published() {
     use chrono::TimeZone;
     // Before the open: 08:30 in Mumbai is 03:00 UTC.
     let before_open = chrono::Utc.with_ymd_and_hms(2026, 11, 20, 3, 0, 0).unwrap();
-    let run = TestRun::new().at(before_open).for_date(NaiveDate::from_ymd_opt(2026, 11, 20).unwrap());
+    let run = TestRun::new().now(before_open).for_date(NaiveDate::from_ymd_opt(2026, 11, 20).unwrap());
     let outcome = fetch_prices.test(&run, &Exchange).await;
     assert_eq!(outcome, Outcome::Skipped("the exchange has published nothing yet".into()));
     assert_eq!(run.progress_lines(), ["asking the exchange"]);
@@ -431,7 +431,7 @@ async fn skips_when_nothing_is_published() {
   | --- | --- |
   | `.for_date(date)` | The date a dated job's run is for. Testing a dated job or command without it panics. |
   | `.due(instant)` | `run.due_at()`. It does not move the clock. |
-  | `.at(instant)` | `run.now()` and `run.today()` read this instant. It does not change the due time. |
+  | `.now(instant)` | `run.now()` and `run.today()` read this instant. It does not change the due time. |
   | `.in_zone("Asia/Kolkata")` | The zone `run.today()` uses (UTC otherwise). |
   | `.attempt(n)` | `run.attempt()`. |
   | `.cancelled()` | A run already asked to stop. |

@@ -61,7 +61,7 @@ where
             Ok::<(), std::convert::Infallible>(())
         }
     };
-    // Unlike a scheduler task, a sweep or a prune still running ends at once on stop.
+    // Unlike a server task, a sweep or a prune still running ends at once on stop.
     let clocks = async {
         tokio::join!(
             every(SWEEP_EVERY, stop.clone(), "a sweep", sweep),

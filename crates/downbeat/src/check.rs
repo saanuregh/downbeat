@@ -139,16 +139,13 @@ pub(crate) fn warnings(registry: &Registry) -> Vec<String> {
         .collect()
 }
 
-/// A command whose program gets no passed variable (its own or the definition's) and no `env`
+/// A program job whose program gets no passed variable (its own or the definition's) and no `env`
 /// starts with an empty environment, so a
-/// missing `PATH` or credential shows only when it runs. Only a command with no input can be
+/// missing `PATH` or credential shows only when it runs. Only a program job with no input can be
 /// looked at here: its function is called as a run would call it (for today, when it is dated),
-/// guarded, and a command whose function fails or panics is not warned about.
-fn passes_no_environment(
-    job: &crate::registry::RegisteredJob,
-    env: &crate::program_runner::ProgramEnv,
-) -> Option<String> {
-    let Body::Command { program, .. } = &job.spec.body else { return None };
+/// guarded, and a program job whose function fails or panics is not warned about.
+fn passes_no_environment(job: &crate::registry::RegisteredJob, env: &crate::job::ProgramEnv) -> Option<String> {
+    let Body::Program { program, .. } = &job.spec.body else { return None };
     if job.spec.takes_input {
         return None;
     }
@@ -158,7 +155,7 @@ fn passes_no_environment(
     let printing = std::panic::take_hook();
     std::panic::set_hook(Box::new(|_| {}));
     let spec =
-        crate::guard::guarded(&format!("the command function of {}", job.spec.name), || program(Value::Null, date));
+        crate::guard::guarded(&format!("the program function of {}", job.spec.name), || program(Value::Null, date));
     std::panic::set_hook(printing);
     let spec = spec.ok()?;
     let passes_nothing = env.pass.is_empty()
@@ -209,7 +206,7 @@ pub(crate) async fn run_once(
             )
             .await
         }
-        Body::Command { program, output } => {
+        Body::Program { program, output } => {
             let spec = program(input.clone(), date).map_err(crate::Error::Input)?;
             println!("starting {} {:?}", spec.program, spec.args);
             // The program starts as a worker would start it, with this process's grace period.

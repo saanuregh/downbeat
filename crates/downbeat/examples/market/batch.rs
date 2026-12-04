@@ -1,7 +1,7 @@
 //! The `batch` pipeline: jobs started by hand in the console that show policies, failures and
 //! programs. Some fail on purpose, so the console has a retry that recovers, a timeout, a panic, a
 //! crash and a run over its memory limit to show. Others show a preset, a job that waits for its
-//! input to arrive, runs started from a job, a program run as one step, a command that skips or is
+//! input to arrive, runs started from a job, a program run as one step, a program job that skips or is
 //! not ready, and a secret hidden in a failed program's output.
 
 use downbeat::prelude::*;
@@ -131,7 +131,7 @@ pub(crate) async fn read_scripmaster(run: Run) -> JobResult<u64> {
 
 /// Imports the day's trades: not ready in even minutes, and skipped in odd ones as there is no
 /// trades file.
-#[command]
+#[program]
 pub(crate) fn import_trades() -> Program<()> {
     Program::new("/bin/sh").args([
         "-c",
@@ -142,7 +142,7 @@ pub(crate) fn import_trades() -> Program<()> {
 
 /// Uploads the report with a secret token. It fails, so the console shows its stored standard
 /// error with the token and the password hidden.
-#[command]
+#[program]
 pub(crate) fn upload_report() -> Program<()> {
     Program::new("/bin/sh")
         .args([

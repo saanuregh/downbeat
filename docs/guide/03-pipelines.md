@@ -47,7 +47,7 @@ parent's date.
 | `.after(parent)` | Succeeded | The parent's output |
 | `.after_any(parent)` | Ended in any way: succeeded, skipped, failed, cancelled, expired | `Ended<T>`: `Succeeded(T)`, `Skipped(reason)`, `Failed(Failure)`, `Cancelled(reason)`, `Expired(reason)`; a match on it needs a `_` arm |
 
-`Failure` is `{ job, run_id, kind, reason }`; `kind` is the parent's `failed_because`, a
+`Failure` is `{ job, run_id, failed_because, reason }`; `failed_because` is a
 `FailedBecause` such as `Error`, `Timeout` or `Crash`. A parent fails only for good, with its
 attempts used up. A child that should act only on a failure matches `Ended::Failed` and skips
 otherwise:

@@ -91,7 +91,7 @@ async fn after_a_friday_evening_the_next_fetch_is_monday_morning() {
 }
 
 #[tokio::test]
-async fn a_scheduler_down_for_an_hour_finds_two_missed_fetches() {
+async fn a_server_down_for_an_hour_finds_two_missed_fetches() {
     let schedules = Schedules::of(definition(), Some("production")).unwrap();
     let down = Utc.with_ymd_and_hms(2026, 11, 23, 4, 0, 0).unwrap();
     let back = Utc.with_ymd_and_hms(2026, 11, 23, 5, 0, 0).unwrap();
@@ -103,7 +103,7 @@ async fn fetching_skips_until_the_exchange_has_published() {
     let monday = date(2026, 11, 23);
     // 09:15 in Mumbai, the open, is 03:45 UTC.
     let open = Utc.with_ymd_and_hms(2026, 11, 23, 3, 45, 0).unwrap();
-    let run = TestRun::new().due(open).at(open).for_date(monday);
+    let run = TestRun::new().due(open).now(open).for_date(monday);
     let outcome = fetch_prices.test(&run, &Exchange).await;
     assert_eq!(outcome, Outcome::Skipped("the exchange has published nothing yet".into()));
     assert_eq!(run.progress_lines(), ["asking the exchange"]);
@@ -113,7 +113,7 @@ async fn fetching_skips_until_the_exchange_has_published() {
 async fn fetching_finds_more_prices_as_the_day_goes_on() {
     let monday = date(2026, 11, 23);
     let fetch_at = |hour, minute| {
-        let run = TestRun::new().at(Utc.with_ymd_and_hms(2026, 11, 23, hour, minute, 0).unwrap()).for_date(monday);
+        let run = TestRun::new().now(Utc.with_ymd_and_hms(2026, 11, 23, hour, minute, 0).unwrap()).for_date(monday);
         async move {
             let outcome = fetch_prices.test(&run, &Exchange).await;
             let Outcome::Succeeded(prices) = outcome else { panic!("the fetch succeeds: {outcome:?}") };

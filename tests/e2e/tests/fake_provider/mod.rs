@@ -1,5 +1,5 @@
 //! A small fake OpenID Connect provider that checks PKCE and signs identity tokens with Ed25519,
-//! and the scheduler serving the console configured to sign people in through it.
+//! and the server serving the console configured to sign people in through it.
 
 #![allow(dead_code, unreachable_pub)]
 
@@ -179,7 +179,7 @@ async fn start_provider(listed: &[&str]) -> Provider {
 /// Who may sign in, unless a test says otherwise.
 pub const BY_DOMAIN: &str = r#"allowed_domains = ["example.com"]"#;
 
-/// The scheduler of the test product serving the console, with people signing in through the
+/// The server of the test product serving the console, with people signing in through the
 /// fake provider. It logs at `info` to a file, and keeps its cookie key so a test can make cookies
 /// as it would.
 pub struct ConsoleUnderTest {
@@ -187,12 +187,12 @@ pub struct ConsoleUnderTest {
     pub base: String,
     database_url: String,
     config_file: std::path::PathBuf,
-    /// The 64 bytes of the cookie key, given to the scheduler in base64 as `TEST_COOKIE_KEY`.
+    /// The 64 bytes of the cookie key, given to the server in base64 as `TEST_COOKIE_KEY`.
     pub cookie_key: Vec<u8>,
 }
 
 impl ConsoleUnderTest {
-    /// Everything the scheduler has logged so far, without the colours it writes even to a file.
+    /// Everything the server has logged so far, without the colours it writes even to a file.
     pub fn log(&self) -> String {
         let log = std::fs::read_to_string(self.app.finished_dir.join("app.log")).unwrap_or_default();
         let mut plain = String::with_capacity(log.len());
@@ -205,14 +205,14 @@ impl ConsoleUnderTest {
         plain
     }
 
-    /// Starts another scheduler with the same console file and this cookie key variable (unset
+    /// Starts another server with the same console file and this cookie key variable (unset
     /// when `None`), expecting it to refuse to start; returns what it wrote.
     pub fn refusal(&self, cookie_key: Option<&str>) -> String {
         let mut command = Command::new(env!("CARGO_BIN_EXE_e2e-app"));
         let listen = format!("127.0.0.1:{}", support::free_port());
         let console = self.config_file.display().to_string();
         command
-            .args(["scheduler", "--listen", &listen, "--console", &console])
+            .args(["server", "--listen", &listen, "--console", &console])
             .env("DOWNBEAT_DATABASE_URL", &self.database_url)
             .env("DOWNBEAT_ENVIRONMENT", "test")
             .env("TEST_CLIENT_SECRET", CLIENT_SECRET)
@@ -221,13 +221,13 @@ impl ConsoleUnderTest {
             Some(key) => command.env("TEST_COOKIE_KEY", key),
             None => command.env_remove("TEST_COOKIE_KEY"),
         };
-        let (status, stderr) = support::run_to_exit(command, "the scheduler started with a bad cookie key");
+        let (status, stderr) = support::run_to_exit(command, "the server started with a bad cookie key");
         assert!(!status.success(), "{stderr}");
         stderr
     }
 }
 
-/// The scheduler serving the console, the fake provider, with `who_may_sign_in` as the
+/// The server serving the console, the fake provider, with `who_may_sign_in` as the
 /// `[sign_in]` section's rules.
 pub async fn setup(database: &Database, who_may_sign_in: &str) -> (Provider, ConsoleUnderTest) {
     start(database, who_may_sign_in, &["EdDSA"], None).await
@@ -279,14 +279,14 @@ client_secret_env = "TEST_CLIENT_SECRET"
     let console = config_file.display().to_string();
     let app = support::App::logging_with_env(
         database,
-        &["scheduler", "worker", "--queues", "default=2", "--listen", &address, "--console", &console],
+        &["server", "worker", "--queues", "default=2", "--listen", &address, "--console", &console],
         "test",
         &[("TEST_CLIENT_SECRET", CLIENT_SECRET), ("TEST_COOKIE_KEY", &key)],
     );
     let deadline = tokio::time::Instant::now() + SOON;
     while reqwest::get(format!("{base}/healthz")).await.is_err() {
         let log = std::fs::read_to_string(app.finished_dir.join("app.log")).unwrap_or_default();
-        assert!(tokio::time::Instant::now() < deadline, "the scheduler did not come up:\n{log}");
+        assert!(tokio::time::Instant::now() < deadline, "the server did not come up:\n{log}");
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
     let console = ConsoleUnderTest { app, base, database_url: database.url.clone(), config_file, cookie_key };
@@ -298,7 +298,7 @@ client_secret_env = "TEST_CLIENT_SECRET"
 /// set no session cookie.
 pub async fn sign_in_returning_to(base: &str, return_to: &str) -> Result<(String, String), u16> {
     let http = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().unwrap();
-    let login = reqwest::Url::parse_with_params(&format!("{base}/auth/login"), [("return", return_to)]).unwrap();
+    let login = reqwest::Url::parse_with_params(&format!("{base}/auth/sign-in"), [("return", return_to)]).unwrap();
     let to_provider = http.get(login).send().await.unwrap();
     let pending = set_cookies(&to_provider, SIGN_IN);
     let pending = pending.first().expect("the console remembers the sign-in in a cookie");

@@ -1,10 +1,10 @@
 //! The closed sets of words the RPC answers with: statuses, kinds, reason codes and error codes.
 //!
 //! Each is written in JSON as the same text as before (`"failed"`, `"not_ready"`), and each has an
-//! `Unknown` variant that a value added by a newer scheduler decodes as, so an older client still
+//! `Unknown` variant that a value added by a newer server decodes as, so an older client still
 //! reads the answer. Reading a word from text with [`str::parse`] is strict instead: a word outside
-//! the set, `unknown` included, is an [`UnknownWord`]. The scheduler reads its query parameters
-//! that way; a stored word it does not know reads as `Unknown`, as a newer scheduler may have
+//! the set, `unknown` included, is an [`UnknownWord`]. The server reads its query parameters
+//! that way; a stored word it does not know reads as `Unknown`, as a newer server may have
 //! written it.
 
 use std::borrow::Cow;
@@ -58,9 +58,10 @@ pub(crate) fn strict_option<'de, D: Deserializer<'de>, T: Word>(deserializer: D)
 }
 
 /// Declares a closed set of words: the enum, its text, its strict reading from text, and its column
-/// type in Postgres.
+/// type in Postgres. A variant may add older words after `|`, which reading from text also accepts
+/// but nothing writes.
 macro_rules! words {
-    ($(#[doc = $doc:literal])* $name:ident { $($(#[doc = $variant_doc:literal])* $variant:ident => $text:literal,)* }) => {
+    ($(#[doc = $doc:literal])* $name:ident { $($(#[doc = $variant_doc:literal])* $variant:ident => $text:literal $(| $older:literal)*,)* }) => {
         $(#[doc = $doc])*
         #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
         #[non_exhaustive]
@@ -70,7 +71,7 @@ macro_rules! words {
                 #[serde(rename = $text)]
                 $variant,
             )*
-            /// A word a newer scheduler sent that this version does not know.
+            /// A word a newer server sent that this version does not know.
             #[default]
             #[serde(other, rename = "unknown")]
             Unknown,
@@ -101,7 +102,7 @@ macro_rules! words {
             /// Reads the word strictly: one outside the set, `unknown` included, is an error.
             fn from_str(text: &str) -> Result<Self, UnknownWord> {
                 match text {
-                    $($text => Ok($name::$variant),)*
+                    $($text $(| $older)* => Ok($name::$variant),)*
                     _ => Err(UnknownWord { set: stringify!($name), word: text.to_owned(), expected: <$name as Word>::WORDS }),
                 }
             }
@@ -177,8 +178,8 @@ words! {
         Link => "link",
         /// A person, through a caller acting for them.
         Person => "person",
-        /// A program: a caller acting for itself, or `InAppClient`.
-        Program => "program",
+        /// A client: a caller acting for itself, or `InAppClient`.
+        Client => "client",
         /// A backfill.
         Backfill => "backfill",
         /// Another job, through `run.start`.
@@ -210,8 +211,8 @@ words! {
 }
 
 impl QueuedBecause {
-    /// The reasons whose run waits on a check that "check now" can bring forward: its condition,
-    /// its need, or its next attempt.
+    /// The reasons whose run waits on a check that "check now" can bring forward: it was not
+    /// ready, a need was not met, or its next attempt.
     pub const WAITING_ON_A_CHECK: &'static [QueuedBecause] =
         &[QueuedBecause::NotReady, QueuedBecause::NeedNotMet, QueuedBecause::BackingOff];
 
@@ -279,8 +280,8 @@ words! {
     JobKind {
         /// A Rust function, `#[job]`.
         Function => "function",
-        /// A program, `#[command]`.
-        Command => "command",
+        /// A program, `#[program]`.
+        Program => "program" | "command",
     }
 }
 
@@ -315,7 +316,7 @@ words! {
     /// What kind of error a call failed with, as an RPC error answer's `data.code` says it.
     ErrorCode {
         BadRequest => "bad_request",
-        Unauthorized => "unauthorized",
+        Unauthenticated => "unauthenticated",
         NotFound => "not_found",
         Conflict => "conflict",
         TooLarge => "too_large",
@@ -427,8 +428,15 @@ mod tests {
             assert_eq!(action.as_str().parse::<AuditAction>(), Ok(*action));
         }
         assert_eq!("scheduled_later".parse(), Ok(QueuedBecause::ScheduledLater));
-        assert_eq!("command".parse(), Ok(JobKind::Command));
+        assert_eq!("program".parse(), Ok(JobKind::Program));
         assert!(!RunStatus::ALL.contains(&RunStatus::Unknown));
+    }
+
+    #[test]
+    fn an_older_word_reads_as_its_new_one_and_is_never_written() {
+        assert_eq!("command".parse(), Ok(JobKind::Program));
+        assert_eq!(JobKind::Program.as_str(), "program");
+        assert_eq!(JobKind::WORDS, ["function", "program"]);
     }
 
     #[test]
@@ -452,7 +460,7 @@ mod tests {
     }
 
     #[test]
-    fn a_word_from_a_newer_scheduler_reads_as_unknown() {
+    fn a_word_from_a_newer_server_reads_as_unknown() {
         assert_eq!(serde_json::from_value::<RunStatus>(json!("paused_forever")).unwrap(), RunStatus::Unknown);
         assert_eq!(serde_json::from_value::<SkippedBecause>(json!("a new reason")).unwrap(), SkippedBecause::Unknown);
         assert_eq!(serde_json::from_value::<ErrorCode>(json!("unknown")).unwrap(), ErrorCode::Unknown);

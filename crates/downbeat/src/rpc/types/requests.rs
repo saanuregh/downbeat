@@ -1,10 +1,10 @@
 //! What the RPC's changing methods take. Each request is built with `new(…)` from its required
 //! fields and a setter for each optional one, so adding an optional field later breaks no caller.
 //!
-//! The scheduler refuses a field a request does not have, so a typo or a field it does not know
+//! The server refuses a field a request does not have, so a typo or a field it does not know
 //! yet cannot silently change what an action does. In turn a request leaves out every optional
-//! field that is not set, so a newer client still talks to an older scheduler while it uses only
-//! what that scheduler knows.
+//! field that is not set, so a newer client still talks to an older server while it uses only
+//! what that server knows.
 
 use chrono::{DateTime, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
@@ -55,7 +55,7 @@ impl StartRequest {
     crate::start_options::start_setters!(|this| Some(this));
 }
 
-/// `pauses.put`. Unknown fields are refused.
+/// `pauses.add`. Unknown fields are refused.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
@@ -71,7 +71,7 @@ pub struct PauseRequest {
 
 impl PauseRequest {
     /// A pause with this note. Give it an end with [`PauseRequest::until`] or
-    /// [`PauseRequest::until_resumed`]; the scheduler refuses one with neither.
+    /// [`PauseRequest::until_resumed`]; the server refuses one with neither.
     pub fn new(note: impl Into<String>) -> Self {
         PauseRequest { note: note.into(), until: None, until_resumed: false }
     }

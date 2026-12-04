@@ -20,7 +20,7 @@ pub use codes::{
     AuditAction, BackfillState, CalendarSource, CallEnded, DateState, ErrorCode, FailedBecause, JobKind, LinkKind,
     OverrideChange, QueuedBecause, RunStatus, SkippedBecause, StartedBy, UnknownWord,
 };
-pub use jobs::{ChainNode, ChainSummary, ChainView, DateStatus, JobView, PipelineNode, PipelineView};
+pub use jobs::{ChainNode, ChainSummary, ChainView, JobView, PipelineNode, PipelineView, RecentDate};
 pub use operations::{ActivePause, AuditEntry, BackfillView, PauseView, QueueView, WorkerView};
 pub use queries::{PageRequest, RunsQuery};
 pub use report::{DayReport, FailedRun, JobReport, Report, WarnedRun};

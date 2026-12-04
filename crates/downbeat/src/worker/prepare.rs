@@ -47,16 +47,16 @@ pub(crate) async fn prepare(
     let prepared = in_worker(&what, lease, deadline, Some(&context.shutdown.stop_running), work).await;
     // A timeout here is a failed call like any other, under `retry_on` and `attempts`; a panic
     // fails the run, as a function's panic does.
-    let verdict = super::Verdict::new(context, job, run, started_at);
+    let facts = super::CallFacts::new(context, job, run, started_at);
     let prepared = match prepared {
         Ok(Ok(prepared)) => prepared,
         Ok(Err(NotEvaluated::BadInput(error))) => {
             return Err(Decision::End(Ending::failed(FailedBecause::BadInput, reasons::bad_input(&error))));
         }
         Ok(Err(NotEvaluated::Panic(message))) => {
-            return Err(verdict.fail(CallFailure::Panic, reasons::code_panicked(&message), Some(message)));
+            return Err(facts.fail(CallFailure::Panic, reasons::code_panicked(&message), Some(message)));
         }
-        Err(unfinished) => return Err(cut_short(context, run, &verdict, unfinished)),
+        Err(unfinished) => return Err(cut_short(context, run, &facts, unfinished)),
     };
 
     let policy = &job.spec.policy;
@@ -78,20 +78,20 @@ pub(crate) async fn prepare(
     if !run.ignore_conditions {
         // Date rules are product code too, under the same timeout, cancel and shutdown.
         let stop = Some(&context.shutdown.stop_running);
-        let checked = watched(lease, deadline, stop, check_date(context, run, job, &prepared.input, &verdict)).await;
-        checked.map_err(|unfinished| cut_short(context, run, &verdict, unfinished))??;
-        check_conditions(context, run, job, &prepared, &turn, &verdict).await?;
+        let checked = watched(lease, deadline, stop, check_date(context, run, job, &prepared.input, &facts)).await;
+        checked.map_err(|unfinished| cut_short(context, run, &facts, unfinished))??;
+        check_conditions(context, run, job, &prepared, &turn, &facts).await?;
     }
     Ok(prepared.input)
 }
 
 /// What to do with a run whose preparation was cut short.
-fn cut_short(context: &WorkerContext, run: &RunRow, verdict: &super::Verdict<'_>, unfinished: Unfinished) -> Decision {
+fn cut_short(context: &WorkerContext, run: &RunRow, facts: &super::CallFacts<'_>, unfinished: Unfinished) -> Decision {
     match unfinished {
         Unfinished::Panicked(message) => {
-            verdict.fail(CallFailure::Panic, reasons::code_panicked(&message), Some(message))
+            facts.fail(CallFailure::Panic, reasons::code_panicked(&message), Some(message))
         }
-        Unfinished::TimedOut => verdict.fail_or_retry(
+        Unfinished::TimedOut => facts.fail_or_retry(
             RetryOn::Timeout,
             CallFailure::Timeout,
             reasons::preparing_timed_out(),
@@ -125,7 +125,7 @@ fn view(parent: &HistoryRow, kind: LinkKind) -> Value {
         json!({
             "job": parent.job_name,
             "run_id": parent.run_id,
-            "kind": parent.failed_because.map_or("", FailedBecause::as_str),
+            "failed_because": parent.failed_because.map_or("", FailedBecause::as_str),
             "reason": parent.reason,
         })
     };
@@ -153,13 +153,13 @@ async fn check_date(
     run: &RunRow,
     job: &RegisteredJob,
     input: &Value,
-    verdict: &super::Verdict<'_>,
+    facts: &super::CallFacts<'_>,
 ) -> Result<(), Decision> {
     if job.dates.is_none() && job.not_before.is_none() {
         return Ok(());
     }
     let registry = &context.registry;
-    let rule_failed = |error: String| verdict.date_rule_failed(&error);
+    let rule_failed = |error: String| facts.date_rule_failed(&error);
     let parents: Vec<&RegisteredJob> = match (&job.link, run.started_by) {
         (Some(link), StartedBy::Link) => link.parents.iter().filter_map(|name| registry.job(name)).collect(),
         _ => Vec::new(),
@@ -176,14 +176,14 @@ async fn check_date(
     }
     let now = chrono::Utc::now();
     if !ready_shared
-        && let Some(ready) = registry.ready_at(job, date, Some(input)).await.map_err(rule_failed)?
+        && let Some(ready) = registry.not_before_at(job, date, Some(input)).await.map_err(rule_failed)?
         && ready > now
     {
         let rule = job.not_before.as_ref().map_or("", |rule| rule.name.as_str());
         return Err(Decision::Requeue(Requeue {
             delay: (ready - now).to_std().unwrap_or_default(),
             because: QueuedBecause::ScheduledLater,
-            reason: reasons::not_ready_until(date, ready, rule, registry.zone),
+            reason: reasons::waiting_for_date(date, ready, rule, registry.zone),
             counts: Counts::Neither,
             call: None,
         }));
@@ -198,7 +198,7 @@ async fn check_conditions(
     job: &RegisteredJob,
     prepared: &Evaluated,
     turn: &str,
-    verdict: &super::Verdict<'_>,
+    facts: &super::CallFacts<'_>,
 ) -> Result<(), Decision> {
     if let Some(name) = &prepared.failed_condition {
         return Err(Decision::End(Ending::skipped(SkippedBecause::ConditionFalse, reasons::condition_false(name))));
@@ -230,7 +230,7 @@ async fn check_conditions(
             (NeedTest::DoneFor(_), None) => (false, "for the input this run needs".to_owned()),
             (NeedTest::DoneOnSameDate, _) => {
                 let met = match run.for_date {
-                    Some(date) => done_on_same_date(context, need.job, date, verdict).await?,
+                    Some(date) => done_on_same_date(context, need.job, date, facts).await?,
                     None => false,
                 };
                 (
@@ -283,9 +283,9 @@ async fn done_on_same_date(
     context: &WorkerContext,
     needed: &str,
     date: chrono::NaiveDate,
-    verdict: &super::Verdict<'_>,
+    facts: &super::CallFacts<'_>,
 ) -> Result<bool, Decision> {
-    if context.registry.needed_date_off(needed, date).await.map_err(|error| verdict.date_rule_failed(&error))? {
+    if context.registry.needed_date_off(needed, date).await.map_err(|error| facts.date_rule_failed(&error))? {
         return Ok(true);
     }
     history::succeeded_on_date(&context.pool, needed, date).await.map_err(Decision::database)

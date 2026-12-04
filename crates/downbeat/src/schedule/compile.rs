@@ -187,7 +187,7 @@ fn compile_one(
     if spec.expire_after.is_some_and(|limit| limit < SHORTEST_EXPIRY) {
         problems.add(
             name,
-            "expire_after is under one minute, so an occurrence can expire before the scheduler fires it; give it a minute or more",
+            "expire_after is under one minute, so an occurrence can expire before the server fires it; give it a minute or more",
         );
     }
     if spec.day_rule.as_ref().is_some_and(DayRule::is_closure) {
