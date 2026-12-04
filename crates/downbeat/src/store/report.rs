@@ -14,9 +14,19 @@ pub(crate) struct DayRow {
     pub(crate) skipped: i64,
     pub(crate) cancelled: i64,
     pub(crate) expired: i64,
+    pub(crate) warned: i64,
     pub(crate) median_seconds: Option<f64>,
     pub(crate) p90_seconds: Option<f64>,
     pub(crate) longest_seconds: Option<f64>,
+}
+
+/// A succeeded run with warnings, for the report's list of warned runs.
+#[derive(sqlx::FromRow)]
+pub(crate) struct WarnedRow {
+    pub(crate) run_id: Uuid,
+    pub(crate) job_name: String,
+    pub(crate) reason: String,
+    pub(crate) finished_at: DateTime<Utc>,
 }
 
 /// A failed run, for the report's list of failures.
@@ -47,6 +57,7 @@ pub(crate) async fn days(
                 count(*) FILTER (WHERE status = 'skipped') AS skipped,
                 count(*) FILTER (WHERE status = 'cancelled') AS cancelled,
                 count(*) FILTER (WHERE status = 'expired') AS expired,
+                count(*) FILTER (WHERE status = 'succeeded' AND warnings IS NOT NULL AND marked_by IS NULL) AS warned,
                 percentile_cont(0.5) WITHIN GROUP (ORDER BY seconds) FILTER (WHERE status = 'succeeded') AS median_seconds,
                 percentile_cont(0.9) WITHIN GROUP (ORDER BY seconds) FILTER (WHERE status = 'succeeded') AS p90_seconds,
                 max(seconds) FILTER (WHERE status = 'succeeded') AS longest_seconds
@@ -72,6 +83,28 @@ pub(crate) async fn failed_between(
     sqlx::query_as(
         "SELECT run_id, job_name, failed_because, reason, finished_at FROM downbeat.run_history
           WHERE status = 'failed' AND NOT dry_run
+            AND finished_at >= $2::date::timestamp AT TIME ZONE $1 AND finished_at < $3::date::timestamp AT TIME ZONE $1
+          ORDER BY finished_at DESC LIMIT $4",
+    )
+    .bind(zone)
+    .bind(from)
+    .bind(to)
+    .bind(limit)
+    .fetch_all(executor)
+    .await
+}
+
+/// Up to `limit` runs that succeeded with warnings from the start of `from` to the start of `to`
+/// in this zone, newest first, leaving out dry runs and runs a person marked as succeeded.
+pub(crate) async fn warned_between(
+    executor: impl sqlx::PgExecutor<'_>,
+    zone: &str,
+    (from, to): (NaiveDate, NaiveDate),
+    limit: i64,
+) -> sqlx::Result<Vec<WarnedRow>> {
+    sqlx::query_as(
+        "SELECT run_id, job_name, reason, finished_at FROM downbeat.run_history
+          WHERE status = 'succeeded' AND warnings IS NOT NULL AND marked_by IS NULL AND NOT dry_run
             AND finished_at >= $2::date::timestamp AT TIME ZONE $1 AND finished_at < $3::date::timestamp AT TIME ZONE $1
           ORDER BY finished_at DESC LIMIT $4",
     )

@@ -210,7 +210,7 @@ impl Running {
                     tokio::time::timeout(Duration::from_secs(2), tokio::task::spawn_blocking(move || reader.join()))
                         .await;
                 let tail = tail.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                String::from_utf8_lossy(&tail.iter().copied().collect::<Vec<_>>()).into_owned()
+                crate::job::without_nul(String::from_utf8_lossy(&tail.iter().copied().collect::<Vec<_>>()).into_owned())
             }
             None => String::new(),
         };

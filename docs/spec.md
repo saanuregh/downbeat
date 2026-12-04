@@ -38,7 +38,8 @@ Modules: `job/`, `definition.rs`, `registry.rs`, `check.rs`, `downbeat-macros`.
    builder. A failed build must fail the call that needed it, as an `error`.
 6. A value (input, output, checkpoint) must be at most 64 KiB as JSON (`MAX_VALUE_BYTES`).
    Progress text, and the text of an error, panic, skip or not-ready reason, is cut to 64 KiB in
-   the child, ending in ` [cut]`.
+   the child, ending in ` [cut]`. In that text, a warning and a program's stderr tail, a NUL
+   character becomes U+FFFD, because Postgres text cannot hold it.
 7. The identity of a value is its `JobData::identity()`: the serialized value without its
    `not_compared` fields. The *input hash* is the SHA-256 of the identity as canonical JSON:
    object keys sorted, keys whose value is `null` left out. Two inputs are *equal* when their
@@ -88,6 +89,15 @@ Modules: `store/runs.rs`, `store/ending.rs`, `views.rs`.
       run's next claim time is still in the future;
    4. otherwise `no_free_worker`, with a reason saying whether any worker seen in the last minute
       serves the queue.
+6. A finished run must keep the warnings (`run.warn`) of the call that ended it, and only those:
+   a call that is requeued (not ready, retried, interrupted) loses its warnings, and a call that
+   crashes, times out, runs out of memory or is stopped has none, even when its function returns
+   in its grace period. At most 20 are kept, each cut to 1,000 bytes with a NUL character replaced
+   by U+FFFD, then one line counting the rest. A run with none stores none. A succeeded run
+   with warnings must have the reason "Succeeded with a warning: <first>." or "Succeeded with N
+   warnings; the first: <first>.", naming the first line of the first warning, or no warning when
+   that line is blank. Warnings never change a run's status, so links, needs,
+   `if_changed`, `one_per` and overdue treat it as succeeded.
 
 ## 3. The run lifecycle
 
@@ -619,7 +629,8 @@ are not rewritten by delivery.
    Ten seconds keeps a batch of 20 inside the five minutes its rows are pushed ahead.
 9. A finished run is delivered as `Event::Finished(RunView)`, the list view `GET /v1/runs`
    returns, without `detail`.
-10. `Event::needs_attention` must be true for a finished run that failed and is not a dry run,
+10. `Event::needs_attention` must be true for a finished run that is not a dry run and failed, or
+    succeeded with warnings and was not marked as succeeded by a person,
     and for `JobOverdue`, `OccurrencesDropped`, `ScheduleFailed`, `WorkerLost` and
     `DatabaseUnreachable`; false for every other event. `Event::summary` must be one plain
     sentence naming the job, schedule or worker; for a finished run it ends with the run's reason.
@@ -742,6 +753,9 @@ Modules: `api/` (one file per resource), `api/auth.rs`, `downbeat-api/src/token.
     they finished, from the runs the history still holds, leaving out dry runs.
     A pruned run (section 13) is no longer counted. Its days must run from `days − 1` days ago to today by the
     database's clock, with `days` from 1 to 30. Failure rate is failed ÷ (succeeded + failed).
+    `warned` counts succeeded runs with warnings that no person marked as succeeded; they are
+    counted in `succeeded` too. It lists at most 50 of yesterday's failed runs and at most 50 of
+    yesterday's warned runs, newest first.
 
 ## 15. The console's access model
 

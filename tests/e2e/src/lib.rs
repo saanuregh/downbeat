@@ -552,6 +552,13 @@ fn links(pipeline: &mut Pipeline) {
     pipeline.job(sings_loud).after(hands_on);
     pipeline.job(sings_soft).after(hands_on);
     pipeline.job(chorus).after((sings_loud, sings_soft));
+    pipeline.job(warns);
+    pipeline.job(after_warns).after(warns);
+    pipeline.job(warns_then_recovers);
+    pipeline.job(warns_then_fails);
+    pipeline.job(warns_then_times_out);
+    pipeline.job(warns_with_a_nul);
+    pipeline.job(fails_with_a_nul);
 }
 
 fn clock(pipeline: &mut Pipeline) {

@@ -74,3 +74,58 @@ pub struct Warehouse;
 pub async fn needs_the_warehouse(_run: Run, _warehouse: &Warehouse) -> JobResult<()> {
     Ok(())
 }
+
+/// Warns once for each comma-separated part of its input, then succeeds with the input.
+#[job]
+pub async fn warns(run: Run, input: Text) -> JobResult<Text> {
+    for part in input.text.split(',') {
+        run.warn(format!("{part} skipped"));
+    }
+    Ok(input)
+}
+
+/// Follows `warns`, so a test can see a warned run's children run.
+#[job]
+pub async fn after_warns(_run: Run, input: Text) -> JobResult<Text> {
+    Ok(input)
+}
+
+/// Its first call warns, leaves the file its input names and fails; the next call succeeds without
+/// warning.
+#[job(attempts = 2, backoff = 1.seconds())]
+pub async fn warns_then_recovers(run: Run, input: Text) -> JobResult<()> {
+    if std::path::Path::new(&input.text).exists() {
+        return Ok(());
+    }
+    std::fs::write(&input.text, "")?;
+    run.warn("fell back on the first call");
+    Err(JobError::msg("the first call fails on purpose"))
+}
+
+/// Warns, then fails.
+#[job]
+pub async fn warns_then_fails(run: Run) -> JobResult<()> {
+    run.warn("fell back to the last good copy");
+    Err(JobError::msg("fails after warning"))
+}
+
+/// Warns, then outlasts its one-second timeout and returns once asked to stop, inside its grace.
+#[job(timeout = 1.seconds())]
+pub async fn warns_then_times_out(run: Run) -> JobResult<()> {
+    run.warn("fell back before timing out");
+    run.cancelled().await;
+    Err(JobError::msg("stopped on request"))
+}
+
+/// Warns with text holding a NUL character, which Postgres text cannot store.
+#[job]
+pub async fn warns_with_a_nul(run: Run) -> JobResult<()> {
+    run.warn("row a\0b skipped");
+    Ok(())
+}
+
+/// Fails with an error message holding a NUL character, which Postgres text cannot store.
+#[job]
+pub async fn fails_with_a_nul(_run: Run) -> JobResult<()> {
+    Err(JobError::msg("bad row a\0b"))
+}

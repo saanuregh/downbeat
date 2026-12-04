@@ -26,6 +26,17 @@ pub(crate) fn succeeded() -> String {
     "Succeeded.".to_owned()
 }
 
+/// `count` is how many warnings the run kept, its last "and N more" line included.
+pub(crate) fn succeeded_with_warnings(count: usize, first: &str) -> String {
+    let first = first_line(first.trim_start()).trim();
+    match (count, first.is_empty()) {
+        (1, true) => "Succeeded with a warning.".to_owned(),
+        (1, false) => format!("Succeeded with a warning: {first}."),
+        (count, true) => format!("Succeeded with {count} warnings."),
+        (count, false) => format!("Succeeded with {count} warnings; the first: {first}."),
+    }
+}
+
 pub(crate) fn job_skipped(reason: &str) -> String {
     format!("Skipped: {reason}.")
 }
@@ -311,5 +322,15 @@ mod tests {
         assert!(waiting_turn(holder, Turn::SameWork).ends_with("which is doing the same work."));
         assert!(waiting_turn(holder, Turn::OneAtATime).ends_with("this job runs one at a time."));
         assert!(waiting_turn(holder, Turn::OnePer("account")).ends_with("one at a time per account."));
+    }
+    #[test]
+    fn a_warned_run_names_its_first_warning_unless_it_is_blank() {
+        assert_eq!(succeeded_with_warnings(1, "rows skipped"), "Succeeded with a warning: rows skipped.");
+        assert_eq!(
+            succeeded_with_warnings(2, "\nrows skipped\nmore"),
+            "Succeeded with 2 warnings; the first: rows skipped."
+        );
+        assert_eq!(succeeded_with_warnings(1, "  "), "Succeeded with a warning.");
+        assert_eq!(succeeded_with_warnings(3, ""), "Succeeded with 3 warnings.");
     }
 }

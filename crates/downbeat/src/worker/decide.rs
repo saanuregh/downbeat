@@ -19,20 +19,43 @@ use crate::store::claim::{Counts, Requeue};
 use crate::store::ending::Ending;
 use crate::store::runs::{self, Call, RunRow};
 
-/// Turns how a call ended into what to record.
+/// Turns how a call ended, and what it warned about, into what to record. The warnings are kept
+/// only when the call ends the run: a call that is tried again starts without them.
 pub(super) fn decide(
     context: &WorkerContext,
     run: &RunRow,
     job: &RegisteredJob,
     outcome: CallEnding,
+    warnings: Vec<String>,
+    started_at: chrono::DateTime<Utc>,
+) -> Decision {
+    let mut decision = decide_call(context, run, job, outcome, &warnings, started_at);
+    if let Decision::End(ending) = &mut decision
+        && !warnings.is_empty()
+    {
+        ending.warnings = Some(warnings);
+    }
+    decision
+}
+
+fn decide_call(
+    context: &WorkerContext,
+    run: &RunRow,
+    job: &RegisteredJob,
+    outcome: CallEnding,
+    warnings: &[String],
     started_at: chrono::DateTime<Utc>,
 ) -> Decision {
     let verdict = Verdict::new(context, job, run, started_at);
     let policy = &job.spec.policy;
     match outcome {
         CallEnding::Ended(ChildEnding::Output(output)) => {
-            let mut ending = Ending::new(RunStatus::Succeeded, reasons::succeeded())
-                .with_call(Some(verdict.call(CallEnded::Succeeded)));
+            let reason = match warnings.first() {
+                None => reasons::succeeded(),
+                Some(first) => reasons::succeeded_with_warnings(warnings.len(), first),
+            };
+            let mut ending =
+                Ending::new(RunStatus::Succeeded, reason).with_call(Some(verdict.call(CallEnded::Succeeded)));
             ending.output = Some(output);
             Decision::End(ending)
         }

@@ -185,8 +185,8 @@ definition.redact(|stderr| stderr.replace(&secret_prefix(), "***"));
 
 - `on_event` is called with `Event::Finished` for every finished run, carrying the same `RunView`
   the API's run list returns: the run id, job, pipeline, chain, schedule, queue, status and
-  reasons, who started it, whether it was a dry run, the input and output, the attempts, the
-  times, who marked it as succeeded, and the log link. Check `run.dry_run` before paging. The
+  reasons, the warnings, who started it, whether it was a dry run, the input and output, the
+  attempts, the times, who marked it as succeeded, and the log link. Check `run.dry_run` before paging. The
   status, reasons and starter are enums (`RunStatus`, `SkippedBecause`, `FailedBecause`,
   `StartedBy`), with an `Unknown` variant for a word a newer engine adds. A run marked as
   succeeded is delivered again, with the id `<run id>:marked`, so it can resolve an alert.
@@ -231,7 +231,8 @@ definition.redact(|stderr| stderr.replace(&secret_prefix(), "***"));
 
 `GET /v1/report?days=7` (`Client::report(7)`, or the console's Report screen) shows each job's
 last days in the definition's zone: runs and failures per day, the failure rate, the typical,
-90th-percentile and longest time, and yesterday's failed runs. It covers only the runs the history
+90th-percentile and longest time, and yesterday's failed runs and runs that succeeded with
+warnings. It covers only the runs the history
 still holds, so each job's `keep_runs_at_most` and `keep_runs_for` limit how far back its counts
 reach: a job with a low `keep_runs_at_most` shows only the runs it keeps. Use it for a morning
 check; use the callbacks above for anything that must wake someone.
@@ -248,6 +249,7 @@ morning look.
 | Signal | Source | `needs_attention` | Suggested action |
 | --- | --- | --- | --- |
 | A run failed | `on_event` `Finished` with `status == RunStatus::Failed`, not a dry run | yes | Page for important jobs; read the reason. |
+| A run succeeded with warnings | `on_event` `Finished` with `status == RunStatus::Succeeded` and `warnings` not empty, not a dry run and not marked as succeeded by a person | yes | Its work is done and its children ran; someone should fix what it warned about. Give it an alert title of its own per job, so a job that warns every run adds to one incident. |
 | A job is overdue | `on_event` `JobOverdue` | yes | Set `expect_success_every` on every job whose absence matters. This catches schedules that stopped, schedule pauses left on, and chains that skip. `JobRecovered` resolves it. |
 | Occurrences dropped | `on_event` `OccurrencesDropped` | yes | No scheduler was running; check scheduler deployments. |
 | A schedule cannot fire | `on_event` `ScheduleFailed`; `ScheduleView.failing` and the console's Overview while it lasts | yes | A bug in the schedule's input or day rule. |

@@ -23,7 +23,7 @@ pub use codes::{
 pub use jobs::{ChainNode, ChainSummary, ChainView, DateStatus, JobView, PipelineNode, PipelineView};
 pub use operations::{ActivePause, AuditEntry, BackfillView, PauseView, QueueView, WorkerView};
 pub use queries::{PageRequest, RunsQuery};
-pub use report::{DayReport, FailedRun, JobReport, Report};
+pub use report::{DayReport, FailedRun, JobReport, Report, WarnedRun};
 pub use requests::{BackfillRequest, MarkSucceededRequest, OverrideRequest, PauseKind, PauseRequest, StartRequest};
 pub use runs::{CallView, RunDetail, RunSummary, RunView, StartResponse, Started};
 pub use schedules::{CalendarDay, CalendarEntry, DayOff, OverrideView, ScheduleFailing, ScheduleView};

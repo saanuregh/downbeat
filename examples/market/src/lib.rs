@@ -42,6 +42,12 @@ async fn build_candles(run: Run, prices: Prices) -> JobResult<Candles> {
             return Err(JobError::msg("stopped on request"));
         }
     }
+    // A price without trades repeats the last traded price: its candle is flat, but someone should
+    // know.
+    let untraded = prices.count % 100;
+    if untraded > 0 {
+        run.warn(format!("{untraded} prices had no trades; their candles repeat the last traded price"));
+    }
     Ok(Candles { date: prices.date, rows: built })
 }
 

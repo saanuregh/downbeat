@@ -119,6 +119,8 @@ CREATE TABLE downbeat.run_history (
     error_chain      text[],
     output           jsonb,
     stderr_tail      text,
+    -- What the call that ended the run warned about (`run.warn`); NULL when nothing.
+    warnings         text[],
     started_at       timestamptz,
     finished_at      timestamptz NOT NULL DEFAULT now(),
     -- Who recorded the outcome when it was not the job ("mark as succeeded"), when, and their
@@ -135,8 +137,9 @@ CREATE INDEX run_history_job ON downbeat.run_history (job_name, finished_at DESC
 CREATE INDEX run_history_finished ON downbeat.run_history (finished_at DESC);
 -- Reading a chain; how a child's parents ended.
 CREATE INDEX run_history_chain ON downbeat.run_history (chain_id);
--- Failures.
-CREATE INDEX run_history_failed ON downbeat.run_history (finished_at DESC) WHERE status = 'failed';
+-- Failures and warned runs: the report's lists.
+CREATE INDEX run_history_attention ON downbeat.run_history (finished_at DESC)
+    WHERE status = 'failed' OR warnings IS NOT NULL;
 -- The calendar: what each occurrence of a schedule became.
 CREATE INDEX run_history_schedule ON downbeat.run_history (schedule, due_at) WHERE schedule IS NOT NULL;
 -- A dated job's runs by date: if_changed and done_on_same_date ask about one date.

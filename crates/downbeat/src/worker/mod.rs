@@ -241,18 +241,21 @@ async fn drive(
     }
 
     let started_at = Utc::now();
-    let outcome = match call_in {
-        CallIn::Worker(program, output) => call::command(context, run, job, program, output, input, lease).await,
+    // A command's program has no way to warn.
+    let (outcome, warnings) = match call_in {
+        CallIn::Worker(program, output) => {
+            (call::command(context, run, job, program, output, input, lease).await, Vec::new())
+        }
         CallIn::Child(mut child) => {
-            let outcome = call::function(context, &mut child, run, job, input, lease).await;
+            let ended = call::function(context, &mut child, run, job, input, lease).await;
             drop(child);
             if !context.shutdown.stop_claiming.is_cancelled() {
                 *spare = Spare::start(&context.spawner, environment);
             }
-            outcome
+            ended
         }
     };
-    decide(context, run, job, outcome, started_at)
+    decide(context, run, job, outcome, warnings, started_at)
 }
 
 /// Records the function's start, which takes the run's turn: what to record instead when it

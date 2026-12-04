@@ -1,4 +1,5 @@
-// How each job did over the last days (failures, failure rate, timing), then yesterday's failures.
+// How each job did over the last days (failures, failure rate, timing), then yesterday's failures
+// and runs that succeeded with warnings.
 import { ApiError, queryString } from "../api";
 import {
   Empty,
@@ -16,7 +17,13 @@ import { reloadAll, useLoad } from "../load";
 import { ranInDays } from "../screen-filters";
 import { Link, useLocation, useQueryParam, withQueryParam } from "../router";
 import { useScheduler } from "../session";
-import type { DayReport, JobReport, Report } from "../types";
+import type {
+  DayReport,
+  FailedRun,
+  JobReport,
+  Report,
+  WarnedRun,
+} from "../types";
 
 const spans = [7, 14, 30] as const;
 
@@ -71,7 +78,6 @@ export function ReportScreen() {
 }
 
 function ReportBody({ report }: { report: Report }) {
-  const { jobHref, runHref } = useScheduler();
   const yesterday = report.days.length - 2;
   const [find, setFind] = useQueryParam("find");
   const [every, setEvery] = useQueryParam("all");
@@ -157,52 +163,16 @@ function ReportBody({ report }: { report: Report }) {
         )}
       </Section>
       <Section title="Failed yesterday">
-        {report.failed_yesterday.length === 0 ? (
-          <Empty>No failed run from yesterday is in the history.</Empty>
-        ) : (
-          <div className="table-scroll">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th scope="col">Reason</th>
-                  <th scope="col">Job</th>
-                  <th scope="col">Ended</th>
-                  <th scope="col">Run</th>
-                </tr>
-              </thead>
-              <tbody>
-                {report.failed_yesterday.map((run) => (
-                  <tr key={run.run_id}>
-                    <td className="cell-reason">{run.reason}</td>
-                    <td>
-                      <Link to={jobHref(run.job)}>{run.job}</Link>
-                    </td>
-                    <td className="nowrap">
-                      <Time at={run.finished_at} />
-                    </td>
-                    <td className="nowrap">
-                      <Link className="code-inline" to={runHref(run.run_id)}>
-                        {shortId(run.run_id)}
-                      </Link>
-                      {run.log_link && (
-                        <>
-                          {" "}
-                          <a
-                            href={run.log_link}
-                            target="_blank"
-                            rel="noreferrer"
-                          >
-                            Logs
-                          </a>
-                        </>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
+        <YesterdayRuns
+          runs={report.failed_yesterday}
+          empty="No failed run from yesterday is in the history."
+        />
+      </Section>
+      <Section title="Warned yesterday">
+        <YesterdayRuns
+          runs={report.warned_yesterday}
+          empty="No run from yesterday that succeeded with warnings is in the history."
+        />
       </Section>
     </>
   );
@@ -224,12 +194,12 @@ function JobRow({
     0,
   );
   const timing = job.days[yesterday];
-  /** That day's failed runs, the day being the scheduler's, as the report counts it. */
-  const failedRuns = (date: string) =>
+  /** That day's runs with this status, the day being the scheduler's, as the report counts it. */
+  const runsOn = (date: string, status: "failed" | "succeeded") =>
     href("/runs") +
     queryString({
       job: job.job,
-      status: "failed",
+      status,
       from: wallTimeToUtc(`${date}T00:00`, zone),
       to: wallTimeToUtc(`${addDays(date, 1)}T00:00`, zone),
     });
@@ -266,21 +236,86 @@ function JobRow({
       </td>
       {newestFirst(job.days).map((day) => (
         <td key={day.date} className="report-day" title={describe(day)}>
-          <DayCell day={day} failedRuns={failedRuns(day.date)} />
+          <DayCell day={day} runsWith={(status) => runsOn(day.date, status)} />
         </td>
       ))}
     </tr>
   );
 }
 
-function DayCell({ day, failedRuns }: { day: DayReport; failedRuns: string }) {
-  const total = runsOn(day);
+function DayCell({
+  day,
+  runsWith,
+}: {
+  day: DayReport;
+  runsWith: (status: "failed" | "succeeded") => string;
+}) {
+  const total = totalRuns(day);
   if (total === 0) return <span className="muted">–</span>;
-  if (day.failed === 0) return <span>{total}</span>;
+  if (day.failed > 0)
+    return (
+      <Link to={runsWith("failed")}>
+        <Tag tone="bad">{day.failed} failed</Tag>
+      </Link>
+    );
+  if (day.warned > 0)
+    return (
+      <Link to={runsWith("succeeded")}>
+        <Tag tone="wait">{day.warned} warned</Tag>
+      </Link>
+    );
+  return <span>{total}</span>;
+}
+
+/** Yesterday's failed or warned runs, newest first, each by its reason. */
+function YesterdayRuns({
+  runs,
+  empty,
+}: {
+  runs: (FailedRun | WarnedRun)[];
+  empty: string;
+}) {
+  const { jobHref, runHref } = useScheduler();
+  if (runs.length === 0) return <Empty>{empty}</Empty>;
   return (
-    <Link to={failedRuns}>
-      <Tag tone="bad">{day.failed} failed</Tag>
-    </Link>
+    <div className="table-scroll">
+      <table className="table">
+        <thead>
+          <tr>
+            <th scope="col">Reason</th>
+            <th scope="col">Job</th>
+            <th scope="col">Ended</th>
+            <th scope="col">Run</th>
+          </tr>
+        </thead>
+        <tbody>
+          {runs.map((run) => (
+            <tr key={run.run_id}>
+              <td className="cell-reason">{run.reason}</td>
+              <td>
+                <Link to={jobHref(run.job)}>{run.job}</Link>
+              </td>
+              <td className="nowrap">
+                <Time at={run.finished_at} />
+              </td>
+              <td className="nowrap">
+                <Link className="code-inline" to={runHref(run.run_id)}>
+                  {shortId(run.run_id)}
+                </Link>
+                {run.log_link && (
+                  <>
+                    {" "}
+                    <a href={run.log_link} target="_blank" rel="noreferrer">
+                      Logs
+                    </a>
+                  </>
+                )}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
   );
 }
 
@@ -289,17 +324,18 @@ function newestFirst<T>(days: T[]): T[] {
   return days.toReversed();
 }
 
-function runsOn(day: DayReport): number {
+function totalRuns(day: DayReport): number {
   return day.succeeded + day.failed + day.skipped + day.cancelled + day.expired;
 }
 
 /** Everything about one cell, for its tooltip. */
 function describe(day: DayReport): string {
-  const total = runsOn(day);
+  const total = totalRuns(day);
   if (total === 0) return `${day.date}: no runs`;
   const counts = (
     [
       ["succeeded", day.succeeded],
+      ["with warnings", day.warned],
       ["failed", day.failed],
       ["skipped", day.skipped],
       ["cancelled", day.cancelled],

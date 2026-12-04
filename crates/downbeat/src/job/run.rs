@@ -53,6 +53,7 @@ impl fmt::Debug for Run {
 /// How a run reports back to the worker that holds it. In a test, to the test run's records.
 pub(crate) trait RunLink: Send + Sync {
     fn progress(&self, text: String);
+    fn warn(&self, text: String);
     fn checkpoint(&self, state: Value);
     fn checkpoint_now(&self, state: Value) -> Pin<Box<dyn Future<Output = JobResult<()>> + Send + '_>>;
     fn start(&self, request: RunStartRequest) -> Pin<Box<dyn Future<Output = JobResult<Started>> + Send + '_>>;
@@ -76,6 +77,26 @@ pub(crate) struct RunStartRequest {
 /// The largest input, output or checkpoint the engine stores, in bytes.
 pub const MAX_VALUE_BYTES: usize = 64 * 1024;
 
+/// Marks text that [`cut_text`] cut.
+const CUT: &str = " [cut]";
+
+/// `text` with each NUL character replaced by U+FFFD: Postgres text cannot hold one, and a run
+/// whose ending holds one could not be recorded.
+pub(crate) fn without_nul(text: String) -> String {
+    if text.contains('\0') { text.replace('\0', "\u{fffd}") } else { text }
+}
+
+/// Text from product code made storable: without NUL characters, and cut on a character boundary
+/// to at most `max_bytes`, marked when cut.
+pub(crate) fn storable_text(text: String, max_bytes: usize) -> String {
+    let mut text = without_nul(text);
+    if text.len() > max_bytes {
+        text.truncate(text.floor_char_boundary(max_bytes - CUT.len()));
+        text.push_str(CUT);
+    }
+    text
+}
+
 impl Run {
     /// True once this run has been asked to stop: a timeout, a cancel, a lost lease or shutdown.
     pub fn is_cancelled(&self) -> bool {
@@ -90,6 +111,14 @@ impl Run {
     /// A line for people, returned with the run by the API. Each call replaces the last.
     pub fn progress(&self, text: impl Into<String>) {
         self.link.progress(text.into());
+    }
+
+    /// Something people should look at although the run succeeds, such as a fallback to a last
+    /// good copy or rows left out. Kept with the run when this call ends it; a run that succeeds
+    /// with warnings says so in its reason and needs attention. A run keeps the first 20, each
+    /// cut to 1,000 bytes, and counts the rest.
+    pub fn warn(&self, text: impl Into<String>) {
+        self.link.warn(text.into());
     }
 
     /// State a later call of this run reads with [`Run::last_checkpoint`] to continue where this one
@@ -250,14 +279,18 @@ pub(crate) fn decode<T: JobData>(value: Value) -> std::result::Result<T, String>
     serde_json::from_value(value).map_err(|error| error.to_string())
 }
 
-/// The link of a `run-once` run: progress and checkpoints go nowhere, and a start fails. Its
-/// program steps get the definition's variables.
+/// The link of a `run-once` run: progress and checkpoints go nowhere, warnings go to stderr, and
+/// a start fails. Its program steps get the definition's variables.
 struct RunOnceLink {
     program_env: ProgramEnv,
 }
 
 impl RunLink for RunOnceLink {
     fn progress(&self, _text: String) {}
+
+    fn warn(&self, text: String) {
+        eprintln!("warning: {text}");
+    }
 
     fn checkpoint(&self, _state: Value) {}
 

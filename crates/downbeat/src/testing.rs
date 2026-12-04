@@ -243,6 +243,12 @@ impl TestRun {
         lock(&self.records.progress_lines).clone()
     }
 
+    /// What the function warned about with [`Run::warn`], every call in order, uncut. Not to be
+    /// confused with [`warnings`], what `check` says about a definition.
+    pub fn warnings(&self) -> Vec<String> {
+        lock(&self.records.warnings).clone()
+    }
+
     /// The checkpoints the function saved with [`Run::checkpoint`] or [`Run::checkpoint_now`], in
     /// order, each decoded as `S`.
     ///
@@ -314,6 +320,7 @@ pub struct RecordedStart<I> {
 struct Records {
     starts: Mutex<Vec<RunStartRequest>>,
     progress_lines: Mutex<Vec<String>>,
+    warnings: Mutex<Vec<String>>,
     checkpoints: Mutex<Vec<Value>>,
     programs: Mutex<Vec<ProgramSpec>>,
     program_outputs: Mutex<VecDeque<Value>>,
@@ -326,6 +333,10 @@ fn lock<T>(record: &Mutex<T>) -> MutexGuard<'_, T> {
 impl RunLink for Records {
     fn progress(&self, text: String) {
         lock(&self.progress_lines).push(text);
+    }
+
+    fn warn(&self, text: String) {
+        lock(&self.warnings).push(text);
     }
 
     fn checkpoint(&self, state: Value) {

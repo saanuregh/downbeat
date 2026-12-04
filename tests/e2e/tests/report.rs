@@ -2,7 +2,7 @@
 
 use crate::support;
 
-use downbeat_client::types::FailedBecause;
+use downbeat_client::types::{FailedBecause, MarkSucceededRequest};
 use downbeat_client::{Error, Scope};
 use downbeat_e2e::Text;
 use support::{Database, SOON, eventually, finished, with_api};
@@ -61,6 +61,32 @@ async fn report_counts_each_day_and_lists_yesterdays_failures() {
     let failures: Vec<Uuid> = summary.failed_yesterday.iter().map(|run| run.run_id).collect();
     assert_eq!(failures, [panicked]);
     assert_eq!(summary.failed_yesterday[0].failed_because, Some(FailedBecause::Panic));
+}
+
+#[tokio::test]
+async fn report_counts_and_lists_yesterdays_warned_runs_but_not_marked_ones() {
+    let database = Database::fresh().await;
+    let (_app, client) = with_api(&database).await;
+    let warned = client.start("warns", &Text { text: "a,b".into() }).send().await.unwrap().run_id();
+    let today = client.start("warns", &Text { text: "c".into() }).send().await.unwrap().run_id();
+    let marked = client.start("warns_then_fails", &()).send().await.unwrap().run_id();
+    for run in [warned, today, marked] {
+        finished(&database.pool, run, SOON).await;
+    }
+    client.mark_succeeded(marked, &MarkSucceededRequest::new("fixed by hand")).send().await.unwrap();
+    move_back(&database, &[warned, marked], 1).await;
+
+    let summary = client.report(7).await.unwrap();
+    let warns = &summary.jobs.iter().find(|job| job.job == "warns").unwrap().days;
+    assert_eq!((warns[5].succeeded, warns[5].warned), (1, 1));
+    assert_eq!((warns[6].succeeded, warns[6].warned), (1, 1));
+    let marked_days = &summary.jobs.iter().find(|job| job.job == "warns_then_fails").unwrap().days;
+    assert_eq!((marked_days[5].succeeded, marked_days[5].warned), (1, 0), "a marked run is not counted as warned");
+
+    let listed: Vec<Uuid> = summary.warned_yesterday.iter().map(|run| run.run_id).collect();
+    assert_eq!(listed, [warned], "only yesterday's, and not the marked run");
+    assert_eq!(summary.warned_yesterday[0].reason, "Succeeded with 2 warnings; the first: a skipped.");
+    assert!(summary.failed_yesterday.is_empty(), "a marked run is no longer failed");
 }
 
 #[tokio::test]

@@ -1,4 +1,5 @@
-//! Waiting for a run to finish, or for a condition on the database to hold.
+//! Waiting for a run to finish, for `on_event` to deliver it, or for a condition on the database
+//! to hold.
 
 use std::time::Duration;
 
@@ -82,4 +83,16 @@ async fn unfinished(pool: &PgPool, run_id: Uuid) -> Option<(String, Option<Strin
         .fetch_optional(pool)
         .await
         .unwrap()
+}
+
+/// Waits until `on_event` has written this file, and returns what it holds.
+pub async fn delivered(path: &std::path::Path, within: Duration) -> String {
+    let deadline = tokio::time::Instant::now() + within;
+    loop {
+        if let Ok(text) = std::fs::read_to_string(path) {
+            return text;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "{} was not delivered within {within:?}", path.display());
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
 }

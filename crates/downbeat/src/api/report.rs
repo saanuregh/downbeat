@@ -1,4 +1,4 @@
-//! The daily report: each job's recent days, and yesterday's failures.
+//! The daily report: each job's recent days, and yesterday's failures and warned runs.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -6,7 +6,7 @@ use axum::Json;
 use axum::extract::{Extension, Query, State as Extract};
 use chrono::{Days, NaiveDate};
 use downbeat_api::Scope;
-use downbeat_api::types::{DayReport, FailedRun, JobReport, Report};
+use downbeat_api::types::{DayReport, FailedRun, JobReport, Report, WarnedRun};
 use downbeat_api::with_defaults;
 use serde::Deserialize;
 
@@ -17,8 +17,8 @@ use crate::store::report::{self, DayRow};
 
 /// The most days one report covers: the default history kept.
 const MAX_DAYS: u32 = 30;
-/// The most of yesterday's failures one report lists.
-const MAX_FAILURES: i64 = 50;
+/// The most of yesterday's failures, and of its warned runs, one report lists.
+const MAX_LISTED: i64 = 50;
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -43,7 +43,8 @@ pub(crate) async fn report(
     // Yesterday is always read, so jobs that failed then come first even in a one-day report.
     let first = today - Days::new(u64::from(days.max(2) - 1));
     let rows = report::days(&state.pool, zone, first).await?;
-    let failed = report::failed_between(&state.pool, zone, (yesterday, today), MAX_FAILURES).await?;
+    let failed = report::failed_between(&state.pool, zone, (yesterday, today), MAX_LISTED).await?;
+    let warned = report::warned_between(&state.pool, zone, (yesterday, today), MAX_LISTED).await?;
 
     let dates: Vec<NaiveDate> = (0..days).rev().map(|back| today - Days::new(u64::from(back))).collect();
     // Every registered job, and any other job that ran: a removed job's failures still show.
@@ -77,7 +78,19 @@ pub(crate) async fn report(
             })
         })
         .collect();
-    Ok(Json(with_defaults!(Report { zone: zone.to_owned(), days: dates, jobs, failed_yesterday })))
+    let warned_yesterday = warned
+        .into_iter()
+        .map(|row| {
+            with_defaults!(WarnedRun {
+                log_link: state.registry.log_link_for(row.run_id),
+                run_id: row.run_id,
+                job: row.job_name,
+                reason: row.reason,
+                finished_at: row.finished_at,
+            })
+        })
+        .collect();
+    Ok(Json(with_defaults!(Report { zone: zone.to_owned(), days: dates, jobs, failed_yesterday, warned_yesterday })))
 }
 
 fn day_report(date: NaiveDate, row: Option<&DayRow>) -> DayReport {
@@ -89,6 +102,7 @@ fn day_report(date: NaiveDate, row: Option<&DayRow>) -> DayReport {
             skipped: 0,
             cancelled: 0,
             expired: 0,
+            warned: 0,
             failure_rate: None,
             median_seconds: None,
             p90_seconds: None,
@@ -105,6 +119,7 @@ fn day_report(date: NaiveDate, row: Option<&DayRow>) -> DayReport {
         skipped: row.skipped,
         cancelled: row.cancelled,
         expired: row.expired,
+        warned: row.warned,
         failure_rate,
         median_seconds: row.median_seconds,
         p90_seconds: row.p90_seconds,

@@ -55,8 +55,10 @@ pub(crate) enum FromChild {
         request: u64,
         start: ChildStart,
     },
+    /// How the call ended, with what it warned about (`run.warn`), at most a run's worth.
     Ended {
         ending: ChildEnding,
+        warnings: Vec<String>,
     },
 }
 

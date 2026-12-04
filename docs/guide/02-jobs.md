@@ -171,6 +171,7 @@ scope. That is the only way a run's policy differs from the function's.
 | --- | --- |
 | `run.is_cancelled()`, `run.cancelled().await` | True, or complete, once this run has been asked to stop: a timeout, a cancel, a lost lease or a shutdown. |
 | `run.progress("41 of 200")` | A line for people, shown with the run. Each call replaces the last. Text over 64 KiB is cut. Saved with the next heartbeat. |
+| `run.warn("12 rows had no price; left out")` | Something people should look at although the run succeeds: a fallback to a last good copy, rows left out. The run still succeeds and its children still run; its reason becomes "Succeeded with 2 warnings; the first: …", the console marks it, and [`needs_attention`](08-operations.md#what-to-alert-on) is true, so a product that alerts on failures alerts on it too. Kept only from the call that ends the run: a call that is tried again starts with none. The first 20 are kept, each cut to 1,000 bytes with any NUL character replaced, and a last line counts the rest. A program step cannot warn. In a test, `TestRun::warnings()` returns them. |
 | `run.checkpoint(&state)?` | State a later call of the same run reads to continue. At most 64 KiB. Saved with the next heartbeat. |
 | `run.checkpoint_now(&state).await?` | The same, stored before it returns. |
 | `run.last_checkpoint::<S>()` | What an earlier call of this run last saved, if anything. A checkpoint that no longer decodes as `S` (saved by an older build in another shape) reads as none, so the run starts over. |

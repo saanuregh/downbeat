@@ -2,25 +2,10 @@
 
 use crate::support;
 
-use std::path::Path;
-use std::time::Duration;
-
 use downbeat::InAppClient;
 use downbeat_client::types::MarkSucceededRequest;
 use downbeat_e2e::*;
-use support::{App, Database, SOON, eventually, finished, with_api};
-
-/// Waits until `on_event` has written this file, and returns what it holds.
-async fn delivered(path: &Path, within: Duration) -> String {
-    let deadline = tokio::time::Instant::now() + within;
-    loop {
-        if let Ok(text) = std::fs::read_to_string(path) {
-            return text;
-        }
-        assert!(tokio::time::Instant::now() < deadline, "{} was not delivered within {within:?}", path.display());
-        tokio::time::sleep(Duration::from_millis(200)).await;
-    }
-}
+use support::{App, Database, SOON, delivered, eventually, finished, with_api};
 
 #[tokio::test]
 async fn a_delivery_names_the_environment_the_scheduler_runs_in() {

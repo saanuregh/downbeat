@@ -26,7 +26,7 @@ import {
 import { isUnfinished, waitsOnCheck } from "../status";
 import { formatDuration, secondsBetween } from "../time";
 import { Description } from "../components/description";
-import { ForDateTag } from "../components/run-table";
+import { ForDateTag, WarningsTag } from "../components/run-table";
 import { knownDescription, rememberDescriptions } from "../job-descriptions";
 import { useLoad } from "../load";
 import { Link } from "../router";
@@ -89,6 +89,7 @@ export function RunScreen({ params }: { params: Record<string, string> }) {
           <span className="inline-status">
             <StatusBadge status={view.status} />
             {because && <span>{humanize(because)}</span>}
+            <WarningsTag count={view.warnings.length} />
             {view.slow && <Tag tone="wait">slow</Tag>}
             {view.dry_run && <Tag>dry run</Tag>}
           </span>
@@ -210,6 +211,16 @@ export function RunScreen({ params }: { params: Record<string, string> }) {
           )}
         </Fact>
       </Facts>
+
+      {view.warnings.length > 0 && (
+        <Section title="Warnings">
+          <ul className="sentences">
+            {view.warnings.map((warning, index) => (
+              <li key={index}>{warning}</li>
+            ))}
+          </ul>
+        </Section>
+      )}
 
       {view.progress && (
         <Section title="Progress">

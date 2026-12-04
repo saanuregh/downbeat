@@ -23,6 +23,7 @@ use tracing::Instrument;
 use crate::definition::Definition;
 use crate::job::{
     Body, JobEnding, JobError, KeyedInput, MAX_VALUE_BYTES, ProgramSpec, Run, RunLink, RunStartRequest, Started,
+    Warnings, storable_text,
 };
 use crate::protocol::{self, ChildEnding, ChildStart, FromChild, RunInfo, ToChild};
 use crate::registry::Registry;
@@ -162,6 +163,7 @@ fn go(
     let Some(Body::Function(body)) = registry.job(&info.job).map(|job| &job.spec.body) else {
         let _ = outgoing.send(FromChild::Ended {
             ending: ChildEnding::BadInput(format!("this build has no job function named {}", info.job)),
+            warnings: Vec::new(),
         });
         return;
     };
@@ -172,6 +174,7 @@ fn go(
         kill_grace: registry.job(&info.job).map_or(registry.settings.kill_grace, |job| registry.kill_grace(job)),
         next: AtomicU64::new(0),
         starts: AtomicU64::new(0),
+        warnings: Mutex::new(Warnings::default()),
     });
     let run = Run {
         id: run_id,
@@ -183,7 +186,7 @@ fn go(
         clock: None,
         cancelled,
         last_checkpoint: checkpoint,
-        link,
+        link: Arc::clone(&link) as Arc<dyn RunLink>,
     };
     let future = body(run, input, Arc::clone(&registry.dependencies));
     let outgoing = outgoing.clone();
@@ -194,7 +197,8 @@ fn go(
             Ok(result) => ending_of(result),
             Err(join) => ChildEnding::Panic(cap_text(panic_message(join))),
         };
-        let _ = outgoing.send(FromChild::Ended { ending });
+        let warnings = link.warnings.lock().expect("warnings").take();
+        let _ = outgoing.send(FromChild::Ended { ending, warnings });
     });
 }
 
@@ -216,18 +220,11 @@ fn ending_of(result: Result<Value, JobError>) -> ChildEnding {
     }
 }
 
-/// Cuts text from product code to the size of a stored value, so it always fits in a message to
-/// the worker.
-fn cap_text(mut text: String) -> String {
-    if text.len() > MAX_VALUE_BYTES {
-        text.truncate(text.floor_char_boundary(MAX_VALUE_BYTES - CUT.len()));
-        text.push_str(CUT);
-    }
-    text
+/// Makes text from product code storable and cuts it to the size of a stored value, so it always
+/// fits in a message to the worker.
+fn cap_text(text: String) -> String {
+    storable_text(text, MAX_VALUE_BYTES)
 }
-
-/// Marks text that [`cap_text`] cut.
-const CUT: &str = " [cut]";
 
 fn panic_message(join: tokio::task::JoinError) -> String {
     match join.try_into_panic() {
@@ -251,6 +248,8 @@ struct ChildLink {
     next: AtomicU64,
     /// How many `run.start` calls this call of the function has made: a start's position.
     starts: AtomicU64,
+    /// What this call warned about, sent with its ending.
+    warnings: Mutex<Warnings>,
 }
 
 impl ChildLink {
@@ -266,6 +265,10 @@ impl ChildLink {
 impl RunLink for ChildLink {
     fn progress(&self, text: String) {
         let _ = self.outgoing.send(FromChild::Progress { text: cap_text(text) });
+    }
+
+    fn warn(&self, text: String) {
+        self.warnings.lock().expect("warnings").push(text);
     }
 
     fn checkpoint(&self, state: Value) {

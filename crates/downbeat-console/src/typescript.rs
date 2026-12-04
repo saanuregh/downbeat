@@ -9,7 +9,7 @@ use downbeat_api::types::{
     CallEnded, CallView, ChainNode, ChainSummary, ChainView, DateState, DateStatus, DayOff, DayReport, Done,
     FailedBecause, FailedRun, JobKind, JobReport, JobView, LinkKind, OverrideChange, OverrideView, Page, PauseKind,
     PauseView, PipelineNode, PipelineView, Preview, QueueView, QueuedBecause, Report, RunDetail, RunStatus, RunSummary,
-    RunView, ScheduleFailing, ScheduleView, SkippedBecause, StartResponse, StartedBy, WorkerView,
+    RunView, ScheduleFailing, ScheduleView, SkippedBecause, StartResponse, StartedBy, WarnedRun, WorkerView,
 };
 use serde::Serialize;
 use ts_rs::{Config, TS};
@@ -118,6 +118,7 @@ fn write_types() {
         declaration::<JobReport>(&config),
         declaration::<DayReport>(&config),
         declaration::<FailedRun>(&config),
+        declaration::<WarnedRun>(&config),
     ];
     let text = format!("{HEADER}\n{}", declarations.join("\n"));
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("web/src/types.ts");

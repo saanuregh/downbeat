@@ -41,6 +41,9 @@ async fn bhav_archive(run: Run, day: TradingDay, exchange: &Exchange) -> JobResu
     if exchange.files.is_empty() {
         return skip("the exchange has not published yet");
     }
+    if exchange.files.iter().any(String::is_empty) {
+        run.warn("the exchange listed an empty file; it is left out");
+    }
     Ok(Archive { day, sha256: exchange.files.join(","), count: exchange.files.len(), fetched_at: "now".into() })
 }
 
@@ -194,6 +197,15 @@ async fn a_job_function_can_be_called_directly() {
     let outcome = bhav_archive.test(&run, day, &Exchange { files: vec![] }).await;
     assert_eq!(outcome, Outcome::Skipped("the exchange has not published yet".into()));
     assert_eq!(run.progress_lines(), ["downloading"]);
+}
+
+#[tokio::test]
+async fn a_test_run_records_what_the_function_warned_about() {
+    let day = TradingDay(NaiveDate::from_ymd_opt(2026, 11, 20).unwrap());
+    let run = TestRun::new();
+    let outcome = bhav_archive.test(&run, day, &Exchange { files: vec!["a".into(), String::new()] }).await;
+    assert!(matches!(outcome, Outcome::Succeeded(_)), "a run that warns still succeeds: {outcome:?}");
+    assert_eq!(run.warnings(), ["the exchange listed an empty file; it is left out"]);
 }
 
 #[tokio::test]

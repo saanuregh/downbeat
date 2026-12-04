@@ -130,7 +130,8 @@ parameter a list does not take.
 ### `GET /v1/report`
 
 Each job's last `days` calendar days in the definition's zone, the last being today so far, and
-yesterday's failed runs. Unknown query parameters are refused (400), as is `days` outside 1 to 30.
+yesterday's failed runs and runs that succeeded with warnings (`warned_yesterday`, each with its
+reason; a day's `warned` counts them). Unknown query parameters are refused (400), as is `days` outside 1 to 30.
 
 - Jobs listed: every registered job, and any other job that ran in the
   window (a removed job's failures still show). Jobs that failed yesterday come first, most

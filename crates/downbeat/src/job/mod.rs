@@ -13,6 +13,7 @@ mod outcome;
 mod policy;
 mod program;
 mod run;
+mod warnings;
 
 use std::any::TypeId;
 use std::sync::Arc;
@@ -33,7 +34,8 @@ pub use policy::{Backoff, Policy, RetryOn, RetryOnSet, Turn};
 pub(crate) use program::env_names;
 pub use program::{EXIT_NOT_READY, Program, ProgramSpec, program_spec};
 pub use run::{MAX_VALUE_BYTES, Run, Start};
-pub(crate) use run::{RunLink, RunStartRequest, decode};
+pub(crate) use run::{RunLink, RunStartRequest, decode, storable_text, without_nul};
+pub(crate) use warnings::Warnings;
 
 use crate::dependencies::{Dependencies, Dependency};
 

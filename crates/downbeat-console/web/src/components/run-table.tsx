@@ -35,6 +35,7 @@ export function RunTable({
             <tr key={run.run_id}>
               <td className="cell-reason">
                 {run.reason}
+                <WarningsTag count={run.warnings.length} />
                 {run.slow && <Tag tone="wait">slow</Tag>}
                 {run.dry_run && <Tag>dry run</Tag>}
               </td>
@@ -71,6 +72,14 @@ export function RunTable({
         </tbody>
       </table>
     </div>
+  );
+}
+
+/** How many warnings a run kept, as "2 warnings"; nothing for a run without any. */
+export function WarningsTag({ count }: { count: number }) {
+  if (count === 0) return null;
+  return (
+    <Tag tone="wait">{count === 1 ? "1 warning" : `${count} warnings`}</Tag>
   );
 }
 

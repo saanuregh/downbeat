@@ -21,6 +21,8 @@ pub(crate) struct Ending {
     pub(crate) error_chain: Option<Vec<String>>,
     pub(crate) output: Option<Value>,
     pub(crate) stderr_tail: Option<String>,
+    /// What the call that ended the run warned about; `None` when nothing.
+    pub(crate) warnings: Option<Vec<String>>,
     pub(crate) call: Option<Call>,
     /// The ending is a failed call of the function, which counts toward its attempts.
     pub(crate) failed_call: bool,
@@ -36,6 +38,7 @@ impl Ending {
             error_chain: None,
             output: None,
             stderr_tail: None,
+            warnings: None,
             call: None,
             failed_call: false,
         }
@@ -87,6 +90,7 @@ pub(crate) struct HistoryRow {
     pub(crate) error_chain: Option<Vec<String>>,
     pub(crate) output: Option<Value>,
     pub(crate) stderr_tail: Option<String>,
+    pub(crate) warnings: Option<Vec<String>>,
     pub(crate) started_at: Option<DateTime<Utc>>,
     pub(crate) finished_at: DateTime<Utc>,
     pub(crate) marked_by: Option<String>,
@@ -167,14 +171,14 @@ async fn move_to_history(
                     run_id, job_name, queue, priority, due_at, started_by, schedule, chain_id, parents, input,
                     input_hash, turn_key, dry_run, without_children, calls, failures, interruptions,
                     call_log, actor, created_at, status, skipped_because, failed_because, reason, error_chain, output,
-                    stderr_tail, started_at, for_date)
+                    stderr_tail, warnings, started_at, for_date)
                 SELECT run_id, job_name, queue, priority, due_at, started_by, schedule, chain_id, parents, input,
                        input_hash, turn_key, dry_run, without_children, calls, failures + $3, interruptions,
                        CASE WHEN $4::jsonb IS NULL THEN call_log ELSE downbeat.append_call(call_log, $4::jsonb) END,
-                       actor, created_at, $5, $6, $7, $8, $9, $10, $11, started_at, for_date
+                       actor, created_at, $5, $6, $7, $8, $9, $10, $11, $12, started_at, for_date
                   FROM gone
                 RETURNING *),
-              waiting AS (INSERT INTO downbeat.run_delivery (run_id) SELECT run_id FROM ended WHERE $12)
+              waiting AS (INSERT INTO downbeat.run_delivery (run_id) SELECT run_id FROM ended WHERE $13)
          SELECT * FROM ended",
     )
     .bind(run_id)
@@ -188,6 +192,7 @@ async fn move_to_history(
     .bind(&ending.error_chain)
     .bind(&ending.output)
     .bind(&ending.stderr_tail)
+    .bind(&ending.warnings)
     .bind(delivered)
     .fetch_optional(executor)
     .await

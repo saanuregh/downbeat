@@ -72,6 +72,7 @@ message broker; [Scale](scale.md) measures how far that goes.
 | `job/policy.rs` | `Policy`, its defaults, backoff and retry rules. |
 | `job/program.rs` | `Program`, `ProgramSpec`, the command environment names. |
 | `job/run.rs` | `Run` and `run.start`. |
+| `job/warnings.rs` | A call's `run.warn` warnings, bounded. |
 | `job/for_date.rs` | `ForDate`, the date a dated job's run is for. |
 | `job/choices.rs` | The values a person can pick for a field: an enum's unit variants, read from its serde code. |
 | `pipeline/mod.rs` | `Pipeline` and `JobBuilder`: schedules, `.dates`, `only_if`, `if_changed`, needs, links. |
@@ -154,7 +155,7 @@ tracked in `downbeat.migration`. All times are compared with the database's `now
 | --- | --- | --- | --- |
 | `chain` | One row per chain: pipeline, first job, start time, backfill id, cancellation. | `store::runs::create`, `store::cancel` | Ending routine (cancelled?), chain and pipeline views, pruning |
 | `run` | Unfinished runs (`queued`, `running`) with their lease, fence, counters, keys, progress, checkpoint, call log. | Every start, the worker, the reaper | Claim, reaper, sweeps, API, backfill |
-| `run_history` | Finished runs with status, reasons, output, error chain, stderr tail, and who marked a run as succeeded and when. | The ending routine, mark as succeeded | Needs, `if_changed`, children's input, API, callbacks, pruning |
+| `run_history` | Finished runs with status, reasons, output, error chain, stderr tail, warnings, and who marked a run as succeeded and when. | The ending routine, mark as succeeded | Needs, `if_changed`, children's input, API, callbacks, pruning |
 | `run_delivery` | The finished runs waiting for `on_event`, and when each is next due. | The ending routine and mark as succeeded, when there is an `on_event` | Callback delivery, which deletes a row once delivered; pruning |
 | `joined_request` | Scheduled requests that joined a queued run: schedule, due time, the run joined, when. Kept two days. | Firing | Calendar, pruning |
 | `schedule_state` | Per schedule: watermark, next due time, first and last registration, times hash. | Scheduler registration and firing, override changes | Firing, job and schedule views |
@@ -183,7 +184,7 @@ Indexes and what uses them:
 | `run_history_job` on `(job_name, finished_at DESC)` | A job's runs; last success for needs, `if_changed`, overdue |
 | `run_history_finished` on `(finished_at DESC)` | The runs list |
 | `run_history_chain` on `(chain_id)` | Reading a chain; parents' endings; pruning |
-| `run_history_failed` on `(finished_at DESC) WHERE status = 'failed'` | Failure lists |
+| `run_history_attention` on `(finished_at DESC) WHERE status = 'failed' OR warnings IS NOT NULL` | Failure lists; the report's warned runs ([decision 151](decisions.md#151-a-run-can-succeed-with-warnings)) |
 | `run_history_schedule` on `(schedule, due_at) WHERE schedule IS NOT NULL` | The calendar |
 | `run_history_dated` on `(job_name, for_date, finished_at DESC) WHERE for_date IS NOT NULL` | A dated job's last 30 dates; `if_changed` and `done_on_same_date` for a date; the Runs filter by date ([decision 107](decisions.md#107-dated-jobs)) |
 | `joined_request` primary key `(schedule, due_at)` | The calendar |
@@ -220,7 +221,7 @@ sequenceDiagram
     and the lease
         W->>P: heartbeat every 15 s (its own pool)
     end
-    C-->>W: Ended
+    C-->>W: Ended, with the call's warnings
     W->>C: kill the process group, start the next spare
     W->>P: end the run: history row and children, under the chain lock
     S->>P: read the new history row
@@ -248,12 +249,13 @@ sequenceDiagram
 6. **Call.** The slot takes its spare child process (`worker::child_process::Spare`), and
    `worker::call::function` sends it `Go`; it sent `Ready` when it started. The child process
    calls the function and sends `Progress`, `Checkpoint` and `Start` messages, and finally
-   `Ended`. Meanwhile `worker::lease` heartbeats, and `call` watches the timeout, memory, lease
+   `Ended`, with what the call warned about (`run.warn`). Meanwhile `worker::lease` heartbeats, and `call` watches the timeout, memory, lease
    and shutdown. The child process is then killed with its process group, and the slot starts its next spare. A
    command instead goes through `worker::call::command`: the worker calls its function, starts
    the program and checks its output file, with no child process.
 7. **Decide and record.** `worker::decide` maps the ending to a `Decision`: `End`, `Requeue`, or
-   `Nothing` when the worker no longer holds the run.
+   `Nothing` when the worker no longer holds the run. An `End` keeps the call's warnings; a
+   `Requeue` drops them.
    `worker::record` writes it: `store::ending::end` for an ending, `claim::requeue` otherwise.
 8. **Deliver.** When the product has an `on_event`, the ending also added the run's
    `run_delivery` row. The scheduler's

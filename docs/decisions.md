@@ -2050,3 +2050,39 @@ for a schedule that limits days the job's dates do not. A job meant for every ca
 `.dates` the one place a job's dates are set; a separate `.every_date()` was rejected as a second
 way. `every_day` takes `&()`, which is always provided, so any rule needing no value can take it.
 `testing::warnings(definition)` returns the warnings, so a product can test that it has none.
+
+## 151. A run can succeed with warnings
+
+Some work succeeds but meets a problem someone should fix: a sheet fell back to its last good
+copy, rows were left out, one change of many failed to apply. Failing the run stops every linked
+job, so platform paged from inside successful runs and the history showed nothing.
+
+- **`run.warn(text)` is the one way to warn.** It is collected in the child and sent with the
+  call's ending (`FromChild::Ended { ending, warnings }`), not as messages stored while the run
+  runs: nobody reads them before the run ends, and a call that is requeued simply drops them.
+  A wrapper around the output (`Ok(Warned::new(…))`) was rejected: it changes the signature of
+  every job that warns and makes helpers thread warnings back.
+- **No new status.** A warned run is `succeeded`, so links, needs, `if_changed`, `one_per` and
+  overdue are unchanged. A `succeeded_with_warnings` status was rejected because every success
+  rule and client would have to learn it.
+- **One column, `run_history.warnings text[]`, NULL when none.** No other column carries it:
+  `reason` is one sentence about the ending and `output` is the product's. Bounded to 20 warnings
+  of 1,000 bytes and a counting line, so a job that warns per row cannot grow its row. A NUL
+  character becomes U+FFFD, because Postgres text cannot hold it and the ending would fail to
+  store. Review found the same failure in older text: an error, panic, skip or not-ready reason,
+  or progress, holding a NUL left the run unrecorded. The same replacement now covers them and a
+  program's stderr tail. JSON values holding `\u0000` are still refused by `jsonb`; not changed.
+- **A stop that stands takes the call's warnings with it.** A call that times out or is cancelled
+  keeps none, even when its function returns within its grace period, so whether a run keeps them
+  never depends on how fast it stopped.
+- **The reason says it.** "Succeeded with 2 warnings; the first: …" reaches every list, job page,
+  report row and alert that already shows a reason, with no new code; `RunView.warnings` has them
+  all.
+- **A warned run needs attention, unless a person marked it.** `needs_attention` covers it, so a
+  product that alerts on failures alerts on it with no change. A separate `Event::RunWarned` was
+  rejected as a second way to learn about one run. A failed run that a person marks as succeeded
+  keeps its call's warnings but is not told about again.
+- **The report counts and lists them through the failures' index,** widened to `status =
+  'failed' OR warnings IS NOT NULL` (`run_history_attention`): both lists' conditions imply it,
+  and it stays small, so no second index.
+- **Not yet:** a program step or command cannot warn, and the runs list cannot filter by warnings.

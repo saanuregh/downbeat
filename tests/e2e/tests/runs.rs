@@ -331,3 +331,14 @@ async fn an_output_over_64_kib_fails_the_run() {
     assert_eq!((done.status.as_str(), done.failed_because.as_deref()), ("failed", Some("output_too_large")));
     assert_eq!(done.output, None, "the oversized output is not stored");
 }
+
+#[tokio::test]
+async fn an_error_with_a_nul_character_is_stored_with_it_replaced() {
+    let database = Database::fresh().await;
+    let client = InAppClient::connect(definition, &database.url).await.unwrap();
+    let _app = App::start(&database);
+    let run = client.start(fails_with_a_nul, ()).await.unwrap().run_id();
+    let failed = finished(&database.pool, run, SOON).await;
+    assert_eq!(failed.status, "failed");
+    assert!(failed.reason.contains("bad row a\u{fffd}b"), "{}", failed.reason);
+}

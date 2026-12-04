@@ -22,6 +22,9 @@ pub struct RunView {
     pub failed_because: Option<FailedBecause>,
     /// One plain sentence: what is happening or happened, and why.
     pub reason: String,
+    /// What the call that ended the run warned about, in order; empty for an unfinished run and
+    /// a run that warned about nothing. A succeeded run with warnings says so in its reason.
+    pub warnings: Vec<String>,
     pub started_by: StartedBy,
     pub actor: Option<String>,
     pub schedule: Option<String>,

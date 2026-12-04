@@ -82,6 +82,7 @@ mod start_form;
 mod start_options;
 mod stopping;
 mod timeouts;
+mod warnings;
 mod watching;
 mod worker_writes_and_prepare;
 mod zones;

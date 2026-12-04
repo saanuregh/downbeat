@@ -12,8 +12,8 @@ The first version. The [guide](docs/guide/01-getting-started.md) describes every
 ### Added
 
 - **Jobs:** typed async functions with `#[job(…)]`, programs with `#[command(…)]`, `JobData`
-  inputs and outputs, policies, dated jobs (`date: ForDate`) and dependencies
-  ([jobs](docs/guide/02-jobs.md)).
+  inputs and outputs, policies, dated jobs (`date: ForDate`) and dependencies, and runs that
+  succeed with warnings (`run.warn`) ([jobs](docs/guide/02-jobs.md)).
 - **Pipelines:** links between jobs, joins, conditions, needs, and the same-work rule
   ([pipelines](docs/guide/03-pipelines.md)).
 - **Schedules:** daily times and intervals in a time zone, day rules, calendars, overrides,

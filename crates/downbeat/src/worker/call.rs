@@ -148,7 +148,7 @@ async fn deadline(at: Option<Instant>) {
     }
 }
 
-/// Calls a job function in its child.
+/// Calls a job function in its child: how the call ended, and what it warned about.
 pub(crate) async fn function(
     context: &WorkerContext,
     child: &mut ChildHandle,
@@ -156,19 +156,19 @@ pub(crate) async fn function(
     job: &RegisteredJob,
     input: Value,
     lease: &mut Lease,
-) -> CallEnding {
+) -> (CallEnding, Vec<String>) {
     let limits = Limits::of(run, job, &context.registry);
     let go = ToChild::Go { run: run_info(run), input, checkpoint: run.checkpoint.clone() };
     if child.send(&go).await.is_err() {
-        return crashed(child).await;
+        return (crashed(child).await, Vec::new());
     }
     let mut memory = tokio::time::interval(MEMORY_SAMPLE);
     memory.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let stop = loop {
         tokio::select! {
             message = child.next() => match message {
-                None => return crashed(child).await,
-                Some(FromChild::Ended { ending, .. }) => return CallEnding::Ended(ending),
+                None => return (crashed(child).await, Vec::new()),
+                Some(FromChild::Ended { ending, warnings }) => return (CallEnding::Ended(ending), warnings),
                 Some(message) => answer(context, child, run, lease, message).await,
             },
             () = deadline(limits.deadline) => break CallEnding::TimedOut,
@@ -176,7 +176,7 @@ pub(crate) async fn function(
             () = context.shutdown.stop_running.cancelled() => break CallEnding::Interrupted,
             _ = memory.tick() => if let Some(limit_mib) = limits.over_memory(&child.process).await {
                 child.process.kill();
-                return CallEnding::OutOfMemory { limit_mib };
+                return (CallEnding::OutOfMemory { limit_mib }, Vec::new());
             },
         }
     };
@@ -186,18 +186,19 @@ pub(crate) async fn function(
     loop {
         tokio::select! {
             message = child.next() => match message {
-                Some(FromChild::Ended { ending, .. }) => {
+                Some(FromChild::Ended { ending, warnings }) => {
                     // Work that finished during a shutdown is kept; a timeout or a cancel stands, and
                     // so does a shutdown that stopped a program step.
                     let kept = matches!(stop, CallEnding::Interrupted) && !matches!(ending, ChildEnding::StepCancelled(_));
-                    return if kept { CallEnding::Ended(ending) } else { stop };
+                    // A stop that stands decides the ending, so the call's warnings go with its own.
+                    return if kept { (CallEnding::Ended(ending), warnings) } else { (stop, Vec::new()) };
                 }
                 Some(message) => answer(context, child, run, lease, message).await,
-                None => return stop,
+                None => return (stop, Vec::new()),
             },
             () = sleep_until(grace) => {
                 child.process.kill();
-                return stop;
+                return (stop, Vec::new());
             }
         }
     }

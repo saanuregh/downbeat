@@ -14,6 +14,7 @@ const day = (counts: Partial<Record<string, number>>) => ({
   skipped: 0,
   cancelled: 0,
   expired: 0,
+  warned: 0,
   failure_rate: null,
   median_seconds: null,
   p90_seconds: null,

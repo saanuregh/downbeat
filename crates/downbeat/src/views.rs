@@ -31,6 +31,7 @@ pub(crate) fn finished(registry: &Registry, row: HistoryRow, detail: Option<RunD
         skipped_because: row.skipped_because,
         failed_because: row.failed_because,
         reason: row.reason,
+        warnings: row.warnings.unwrap_or_default(),
         started_by: row.started_by,
         actor: row.actor,
         schedule: row.schedule,
