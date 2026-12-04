@@ -4,7 +4,7 @@
 mod actions;
 mod mark_succeeded;
 
-use crate::rpc::types::{FailedBecause, QueuedBecause, RunStatus, RunView, SkippedBecause, StartedBy};
+use crate::rpc::types::{QueuedBecause, RunStatus, RunView, StartedBy};
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 use topcoat::context::Cx;
@@ -12,10 +12,9 @@ use topcoat::router::{RouterBuilder, page, path_param};
 use topcoat::view::{View, component, view};
 use uuid::Uuid;
 
-use super::humanize;
 use super::runs::is_unfinished;
 use crate::console::components::{
-    Clock, csrf_field, data_table, duration, heading, live, live_mark, path_segment, status_badge,
+    Clock, csrf_field, data_table, duration, heading, live, live_mark, path_segment, status_badge, tone,
 };
 use crate::console::session::random_token;
 use crate::console::{Section, operations};
@@ -49,14 +48,11 @@ pub(super) fn title(view: &RunView) -> String {
     format!("{} · run {}{date}", view.job, reasons::short(view.run_id))
 }
 
+/// The status card (the status, the reason, the progress and the buttons), then the facts and
+/// the detail. The reason already says why the run waits, was skipped or failed, so the card adds
+/// only what it does not say.
 #[component]
 async fn run_body(cx: &Cx, view: &RunView, unfinished: bool) -> topcoat::Result<impl View> {
-    let because = view
-        .queued_because
-        .map(QueuedBecause::as_str)
-        .or(view.skipped_because.map(SkippedBecause::as_str))
-        .or(view.failed_because.map(FailedBecause::as_str))
-        .map(humanize);
     let tags: Vec<String> = [
         (!view.warnings.is_empty()).then(|| format!("{} warning(s)", view.warnings.len())),
         view.slow.then(|| "slow".to_owned()),
@@ -65,20 +61,28 @@ async fn run_body(cx: &Cx, view: &RunView, unfinished: bool) -> topcoat::Result<
     .into_iter()
     .flatten()
     .collect();
+    let tags = tags.join(" · ");
+    let card = format!("status-card tone-{}", tone(view.status));
     let facts = facts(view, Clock::of(cx));
     let chain_href = format!("/chains/{}", view.chain_id);
     let chain_label = reasons::short(view.chain_id);
     let pipeline = view.pipeline.clone().map(|name| (format!("/pipelines/{}", path_segment(&name)), name));
     let job_href = format!("/jobs/{}", path_segment(&view.job));
     Ok(view! {
-        <p class="panel" data-test="reason">(view.reason.as_str())</p>
-        <p data-test="state">
-            status_badge(status: view.status)
-            if let Some(because) = because { " " (because) }
-            for tag in tags { " · " (tag) }
-            live_mark(unfinished: unfinished)
-        </p>
-        run_actions(view: view)
+        <div class=(card)>
+            <div class="reason">
+                <span data-test="state">
+                    status_badge(status: view.status)
+                    if !tags.is_empty() { " " <span class="muted">(tags)</span> }
+                </span>
+                live_mark(unfinished: unfinished)
+                <p data-test="reason">(view.reason.as_str())</p>
+                if let Some(progress) = view.progress.clone() {
+                    <p class="muted">"Progress: " <span data-test="progress">(progress)</span></p>
+                }
+            </div>
+            run_actions(view: view)
+        </div>
         <div class="facts" data-test="facts">
             <div class="fact"><div class="k">"Job"</div><div class="v"><a href=(job_href)>(view.job.as_str())</a></div></div>
             <div class="fact"><div class="k">"Chain"</div><div class="v mono"><a href=(chain_href) data-test="chain-link">(chain_label)</a></div></div>
@@ -129,7 +133,7 @@ fn facts(view: &RunView, clock: Clock) -> Vec<(&'static str, String)> {
         Some(("Started by", started_by(view))),
         marked.map(|marked| ("Marked as succeeded by", marked)),
         Some(("Queue and priority", format!("{}, priority {}", view.queue, view.priority))),
-        Some(("Checkpoint", if view.has_checkpoint { "Has one" } else { "None" }.to_owned())),
+        view.has_checkpoint.then(|| ("Checkpoint", "Has one".to_owned())),
     ]
     .into_iter()
     .flatten()
@@ -142,7 +146,7 @@ fn facts(view: &RunView, clock: Clock) -> Vec<(&'static str, String)> {
 async fn run_detail(cx: &Cx, view: &RunView) -> topcoat::Result<impl View> {
     let clock = Clock::of(cx);
     let detail = view.detail.clone().unwrap_or_default();
-    let call_rows: Vec<[String; 5]> = detail
+    let mut call_rows: Vec<[String; 5]> = detail
         .call_log
         .iter()
         .map(|call| {
@@ -155,11 +159,30 @@ async fn run_detail(cx: &Cx, view: &RunView) -> topcoat::Result<impl View> {
             ]
         })
         .collect();
+    // The call log holds ended calls only; a running run's own call is still going.
+    if view.status == RunStatus::Running {
+        // Only the first call's start is known: the run's start.
+        let started = view.started_at.filter(|_| call_rows.is_empty());
+        call_rows.push([
+            "running".to_owned(),
+            "–".to_owned(),
+            "–".to_owned(),
+            started.map_or_else(|| "–".to_owned(), |at| clock.full(at)),
+            started
+                .map_or_else(|| "–".to_owned(), |at| format!("{} so far", duration((Utc::now() - at).num_seconds()))),
+        ]);
+    }
     let links = |ids: &[Uuid]| -> Vec<(String, String)> {
-        ids.iter().map(|id| (format!("/runs/{id}"), format!("run {}", reasons::short(*id)))).collect()
+        ids.iter().map(|id| (format!("/runs/{id}"), reasons::short(*id))).collect()
     };
     let (parents, children) = (links(&detail.parents), links(&detail.children));
     let (input, output) = (json(view.input.as_ref()), json(view.output.as_ref()));
+    // One cause that is the reason itself says nothing the card does not.
+    let error_chain = match detail.error_chain.as_slice() {
+        [only] if *only == view.reason => Vec::new(),
+        causes => causes.to_vec(),
+    };
+    let error_heading = if view.marked_by.is_some() { "Error before it was marked as succeeded" } else { "Error" };
     Ok(view! {
         if !view.warnings.is_empty() {
             <h2>"Warnings"</h2>
@@ -167,24 +190,25 @@ async fn run_detail(cx: &Cx, view: &RunView) -> topcoat::Result<impl View> {
                 for warning in view.warnings.clone() { <li>(warning)</li> }
             </ul>
         }
-        if let Some(progress) = view.progress.clone() {
-            <h2>"Progress"</h2>
-            <p data-test="progress">(progress)</p>
-        }
-        if !detail.error_chain.is_empty() {
-            <h2>"Error"</h2>
+        if !error_chain.is_empty() {
+            <h2>(error_heading)</h2>
             <ol data-test="error-chain">
-                for cause in detail.error_chain.clone() { <li>(cause)</li> }
+                for cause in error_chain { <li>(cause)</li> }
             </ol>
         }
         if let Some(stderr) = detail.stderr_tail.clone() {
             <h2>"Last lines of stderr"</h2>
             <pre class="mono" data-test="stderr">(stderr)</pre>
         }
-        <h2>"Input"</h2>
-        <pre class="mono" data-test="input">(input)</pre>
-        <h2>"Output"</h2>
-        <pre class="mono" data-test="output">(output)</pre>
+        if input.is_none() && output.is_none() {
+            <h2>"Input and output"</h2>
+            <p class="muted">"No input and no output."</p>
+        } else {
+            <div class="pair">
+                <div><h2>"Input"</h2> json_box(value: input, test: "input")</div>
+                <div><h2>"Output"</h2> json_box(value: output, test: "output")</div>
+            </div>
+        }
         <h2>"Calls"</h2>
         data_table(test: "calls", rows: call_rows.len(), empty: "The function has not been called yet.",
             <thead><tr><th>"Ended"</th><th>"Worker"</th><th>"Build"</th><th>"Started"</th><th>"Took"</th></tr></thead>
@@ -195,23 +219,40 @@ async fn run_detail(cx: &Cx, view: &RunView) -> topcoat::Result<impl View> {
             </tbody>
         )
         if !parents.is_empty() || !children.is_empty() {
-            <h2>"Parents"</h2>
-            run_links(links: parents, empty: "None: this run began its chain.", test: "parents")
-            <h2>"Children"</h2>
-            run_links(links: children, empty: "None yet.", test: "children")
+            <h2>"Parents and children"</h2>
+            <p>
+                <span class="muted">"Parents "</span>
+                run_links(links: parents, empty: "none: this run began its chain", test: "parents")
+                <span class="muted">" · Children "</span>
+                run_links(links: children, empty: "none yet", test: "children")
+            </p>
         }
     })
 }
 
+/// Runs as links on one line, separated by commas, or `empty`.
 #[component]
 async fn run_links(cx: &Cx, links: Vec<(String, String)>, empty: &str, test: &str) -> topcoat::Result<impl View> {
     Ok(view! {
-        if links.is_empty() {
-            <p class="muted" data-test=(test)>(empty)</p>
-        } else {
-            <ul data-test=(test)>
-                for (href, label) in links { <li class="mono"><a href=(href)>(label)</a></li> }
-            </ul>
+        <span data-test=(test)>
+            if links.is_empty() {
+                <span class="muted">(empty)</span>
+            }
+            for (index, (href, label)) in links.into_iter().enumerate() {
+                if index > 0 { ", " }
+                <a class="mono" href=(href)>(label)</a>
+            }
+        </span>
+    })
+}
+
+/// A run's input or output in a box, or a muted "None".
+#[component]
+async fn json_box(cx: &Cx, value: Option<String>, test: &str) -> topcoat::Result<impl View> {
+    Ok(view! {
+        match value {
+            Some(shown) => <pre class="mono" data-test=(test)>(shown)</pre>,
+            None => <p class="muted" data-test=(test)>"None"</p>,
         }
     })
 }
@@ -227,7 +268,7 @@ async fn run_actions(cx: &Cx, view: &RunView) -> topcoat::Result<impl View> {
     // A linked run that ended before it was prepared has no input to start again with.
     let unprepared = view.input.is_none() && view.started_by == StartedBy::Link;
     let buttons: Vec<(String, &str, &str, &str)> = [
-        unfinished.then_some(("cancel", "Cancel…", "danger")),
+        unfinished.then_some(("cancel", "Cancel…", "danger-quiet")),
         waits_on_a_check.then_some(("check-now", "Check now…", "")),
         failed.then_some(("retry", "Retry this step…", "primary")),
         (!unfinished && !unprepared).then_some(("restart", "Restart from here…", "")),
@@ -257,10 +298,14 @@ async fn run_actions(cx: &Cx, view: &RunView) -> topcoat::Result<impl View> {
     })
 }
 
-/// Who or what started the run: "schedule market_open", "asha@example.com", or
-/// "asha@example.com, from schedule market_open" for a schedule run now.
+/// Who or what started the run: "schedule market_open", "asha@example.com",
+/// "asha@example.com, from schedule market_open" for a schedule run now, or
+/// "asha@example.com, by a backfill".
 fn started_by(view: &RunView) -> String {
     let by_hand = matches!(view.started_by, StartedBy::Person | StartedBy::Program);
+    if view.started_by == StartedBy::Backfill {
+        return view.actor.as_ref().map_or_else(|| "a backfill".to_owned(), |who| format!("{who}, by a backfill"));
+    }
     match (&view.schedule, &view.actor) {
         (Some(schedule), _) if !by_hand => format!("schedule {schedule}"),
         (schedule, actor) => {
@@ -270,10 +315,10 @@ fn started_by(view: &RunView) -> String {
     }
 }
 
-/// A value as indented JSON, or "None" when absent.
-fn json(value: Option<&Value>) -> String {
+/// A value as indented JSON, or nothing when absent.
+fn json(value: Option<&Value>) -> Option<String> {
     match value {
-        None | Some(Value::Null) => "None".to_owned(),
-        Some(value) => serde_json::to_string_pretty(value).unwrap_or_else(|_| value.to_string()),
+        None | Some(Value::Null) => None,
+        Some(value) => Some(serde_json::to_string_pretty(value).unwrap_or_else(|_| value.to_string())),
     }
 }

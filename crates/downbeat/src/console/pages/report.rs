@@ -100,8 +100,8 @@ async fn report(cx: &Cx) -> topcoat::Result<impl View> {
             for job in jobs {
                 <tr data-test="report-job">
                     <td><a href=(format!("/jobs/{}", path_segment(&job.name))) data-test="job">(job.name)</a></td>
-                    <td data-test="failure-rate">(job.failure_rate)</td>
-                    <td>(job.timing)</td>
+                    <td class=(class!("muted" if job.quiet_rate)) data-test="failure-rate">(job.failure_rate)</td>
+                    <td class=(class!("muted" if job.timing == "–"))>(job.timing)</td>
                     for (cell, tone, title) in job.days {
                         <td title=(title)>
                             match tone {
@@ -166,6 +166,8 @@ fn ran(job: &JobReport) -> bool {
 struct JobRow {
     name: String,
     failure_rate: String,
+    /// No failure to point out: none decided, or none failed.
+    quiet_rate: bool,
     timing: String,
     days: Vec<(String, Option<&'static str>, String)>,
 }
@@ -190,7 +192,7 @@ impl JobRow {
             None => "–".to_owned(),
         };
         let days = job.days.iter().rev().map(|day| (day_text(day), day_tone(day), describe(day))).collect();
-        JobRow { name: job.job.clone(), failure_rate, timing, days }
+        JobRow { name: job.job.clone(), failure_rate, quiet_rate: failed == 0, timing, days }
     }
 }
 

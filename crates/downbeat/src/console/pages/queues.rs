@@ -18,6 +18,7 @@ use crate::console::forms::pause::{pause_form, pause_request};
 use crate::console::session;
 use crate::console::{Section, operations, zone};
 use crate::operations::pauses::{self, PausesQuery};
+use crate::operations::{Error, Operations};
 
 pub(super) fn register(router: RouterBuilder) -> RouterBuilder {
     router
@@ -37,14 +38,10 @@ const QUEUES: &str = "/queues";
 #[page("/(console)/queues", with(Section::Queues))]
 async fn queues(cx: &Cx) -> topcoat::Result<impl View> {
     let ops = operations(cx);
-    // The pause of everything sorts first, so the first active pause says whether there is one.
-    let first_pause = PausesQuery { limit: Some(1), cursor: None };
-    let (found, active) = tokio::join!(crate::operations::queues::queues(ops), pauses::pauses(ops, &first_pause));
-    let (found, active) = (found?, active?);
-    let everything = active.items.into_iter().find(|item| item.kind == PauseKind::All).map(|item| item.pause);
+    let (found, everything) = tokio::try_join!(crate::operations::queues::queues(ops), pause_of_everything(ops))?;
     let unfinished = found.iter().any(|queue| queue.queued > 0 || queue.running > 0);
     let clock = Clock::of(cx);
-    let everything = everything.map(|pause| paused_text("Every job is", &pause, clock));
+    let everything = everything.map(|pause| everything_paused(&pause, clock));
     let shown: Vec<Shown> = found.into_iter().map(|queue| Shown::new(queue, clock)).collect();
     let empty = shown.is_empty();
     Ok(view! {
@@ -61,7 +58,7 @@ async fn queues(cx: &Cx) -> topcoat::Result<impl View> {
         </div>
         live(id: "queues", unfinished: unfinished,
             if let Some(everything) = everything {
-                <p class="message bad" data-test="paused-everything">(everything)</p>
+                <p class="message paused" data-test="paused-everything">(everything)</p>
             }
             if empty {
                 <p class="empty">"No queues."</p>
@@ -71,9 +68,19 @@ async fn queues(cx: &Cx) -> topcoat::Result<impl View> {
                     <h2>
                         <span data-test="name">(queue.name.clone())</span>
                         live_mark(unfinished: queue.busy)
+                        <span class="actions">
+                            if queue.paused.is_some() {
+                                <form class="inline" method="post" action=(format!("{}/resume", queue.path))>
+                                    csrf_field()
+                                    <button data-test="resume">"Resume"</button>
+                                </form>
+                            } else {
+                                <a class="button" href=(format!("{}/pause", queue.path)) data-test="pause">"Pause…"</a>
+                            }
+                        </span>
                     </h2>
                     if let Some(paused) = queue.paused.clone() {
-                        <p class="message bad" data-test="paused">(paused)</p>
+                        <p class="message paused" data-test="paused">(paused)</p>
                     }
                     <p>
                         <a href=(queue.queued_href.clone())>
@@ -104,16 +111,6 @@ async fn queues(cx: &Cx) -> topcoat::Result<impl View> {
                             }
                         )
                     }
-                    <div class="actions">
-                        if queue.paused.is_some() {
-                            <form class="inline" method="post" action=(format!("{}/resume", queue.path))>
-                                csrf_field()
-                                <button data-test="resume">"Resume"</button>
-                            </form>
-                        } else {
-                            <a class="button" href=(format!("{}/pause", queue.path)) data-test="pause">"Pause…"</a>
-                        }
-                    </div>
                 </div>
             }
         )
@@ -158,6 +155,18 @@ impl Shown {
             running: queue.running,
         }
     }
+}
+
+/// The pause of everything, if there is one.
+pub(super) async fn pause_of_everything(ops: &Operations) -> Result<Option<PauseView>, Error> {
+    // The pause of everything sorts first, so the first active pause says whether there is one.
+    let first = pauses::pauses(ops, &PausesQuery { limit: Some(1), cursor: None }).await?;
+    Ok(first.items.into_iter().find(|item| item.kind == PauseKind::All).map(|item| item.pause))
+}
+
+/// What the queues page, the overview and a job's page say while everything is paused.
+pub(super) fn everything_paused(pause: &PauseView, clock: Clock) -> String {
+    paused_text("Every job is", pause, clock)
 }
 
 /// "This queue is paused until 2026-12-04 18:00:00 by asha@example.com: disk maintenance".

@@ -91,7 +91,7 @@ pub(crate) enum FieldError {
     DateTime,
     #[error("A time as HH:MM.")]
     Time,
-    #[error("Valid JSON.")]
+    #[error("Not valid JSON.")]
     Json,
 }
 

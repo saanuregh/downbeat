@@ -87,10 +87,11 @@ async fn output_form(
 ) -> topcoat::Result<impl View> {
     let action = format!("/runs/{run}/mark-succeeded");
     let back = format!("/runs/{run}");
+    let with_output = if form.is_empty() { "" } else { " with this output" };
     Ok(view! {
         <form class="panel" method="post" action=(action) data-test="output-form">
             csrf_field()
-            <p>"Records the run as succeeded with this output; what follows it then starts."</p>
+            <p>"Records the run as succeeded" (with_output) "; what follows it then starts."</p>
             shape_controls(form: form, errors: errors, zone: zone)
             <label for="note">"Note (kept in the audit)"</label>
             <input id="note" type="text" name=(NOTE_FIELD) value=(note) required=(true) data-test="note">

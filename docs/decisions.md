@@ -2202,3 +2202,18 @@ imported them next to the prelude. The prelude now re-exports both, as the impor
 needs. The product still depends on `serde` with `derive`, because the generated code names
 `serde`. Chrono's weekday names are not re-exported: `Mon` to `Sun` in every product's namespace
 would cost more than writing `Weekday::Mon`.
+
+## 159. The calendar shows a repeating schedule as one row
+
+A schedule that fires every five minutes filled the calendar with 288 rows a day, so the other
+schedules were hard to find. Now each schedule with more than one occurrence on the date is one
+row: its first and last time, its counts in words ("164 no run · 5 succeeded · 119 upcoming"),
+its latest run, its notes, and a **Show each** link to the calendar with `schedule=<name>`, which
+lists its occurrences as before.
+
+- The console groups the day it already reads; `calendar.get` and its `CalendarEntry` do not
+  change, so the RPC still returns every occurrence.
+- Grouped by schedule name, not by job or by a repeat rule: a schedule with two daily times is
+  one row too, and the calendar has no notion of how a schedule repeats.
+- Rejected: folding only interval schedules (needs a new field on `CalendarEntry`), and paging
+  the occurrences (the day is already bounded, and a page break would split a schedule's runs).

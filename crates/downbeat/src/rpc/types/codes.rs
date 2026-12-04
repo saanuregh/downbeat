@@ -15,13 +15,25 @@ use super::PauseKind;
 
 /// A word that is not in its set, read with [`str::parse`].
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("`{word}` is not a {set}; expected one of {}", quoted(.expected))]
+#[error("`{word}` is not a {}; expected one of {}", spoken(.set), quoted(.expected))]
 pub struct UnknownWord {
     /// The set's name, such as `RunStatus`.
     pub set: &'static str,
     pub word: String,
     /// The set's words.
     pub expected: &'static [&'static str],
+}
+
+/// A set's name as people say it: `RunStatus` as "run status".
+fn spoken(set: &str) -> String {
+    let mut words = String::with_capacity(set.len() + 4);
+    for (index, letter) in set.chars().enumerate() {
+        if letter.is_ascii_uppercase() && index > 0 {
+            words.push(' ');
+        }
+        words.push(letter.to_ascii_lowercase());
+    }
+    words
 }
 
 fn quoted(words: &[&str]) -> String {
@@ -425,7 +437,7 @@ mod tests {
         assert_eq!(refused.word, "faild");
         assert_eq!(
             refused.to_string(),
-            "`faild` is not a RunStatus; expected one of `queued`, `running`, `succeeded`, `skipped`, `failed`, \
+            "`faild` is not a run status; expected one of `queued`, `running`, `succeeded`, `skipped`, `failed`, \
              `cancelled`, `expired`"
         );
         assert!("unknown".parse::<SkippedBecause>().is_err(), "`unknown` is never stored or sent");

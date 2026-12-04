@@ -105,7 +105,7 @@ async fn chain_body(cx: &Cx, view: &ChainView, unfinished: bool) -> topcoat::Res
             <div class="actions" data-test="actions">
                 <form class="inline" method="post" action=(href)>
                     csrf_field()
-                    <button class="danger" data-test="cancel-chain">"Cancel the chain…"</button>
+                    <button class="danger-quiet" data-test="cancel-chain">"Cancel the chain…"</button>
                 </form>
             </div>
         }

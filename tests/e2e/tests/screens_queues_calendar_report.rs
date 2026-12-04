@@ -67,7 +67,14 @@ async fn the_calendar_report_and_audit_render() {
 
     let day = console.page("/calendar?date=2030-01-07").await;
     let schedules = day.texts("schedule");
-    assert_eq!(schedules.iter().filter(|name| *name == "report").count(), 2, "{schedules:?}");
+    assert_eq!(schedules.iter().filter(|name| *name == "report").count(), 1, "one row for both times: {schedules:?}");
+    let each = "[data-test=show-each][href$=\"schedule=report\"]";
+    assert_eq!(day.attribute(each, "href").as_deref(), Some("/calendar?date=2030-01-07&schedule=report"));
+    assert!(day.texts("counts").iter().any(|counts| counts.starts_with("2 upcoming")), "{:?}", day.texts("counts"));
+    let report = console.page("/calendar?date=2030-01-07&schedule=report").await;
+    assert_eq!(report.texts("schedule"), ["report", "report"], "each occurrence on its own row");
+    assert!(report.text("occurrences-of").unwrap().starts_with("Occurrences of report"));
+    assert_eq!(report.attribute("[data-test=all-schedules]", "href").as_deref(), Some("/calendar?date=2030-01-07"));
     assert!(day.text("override-form").is_some(), "a date can be turned off");
     assert_eq!(day.attribute("[data-test=next-day]", "href").as_deref(), Some("/calendar?date=2030-01-08"));
     assert_eq!(console.get("/calendar?date=not-a-date").await.status, 400);
@@ -134,6 +141,11 @@ async fn pausing_everything_previews_then_applies_and_the_queues_refresh_as_a_fr
     let paused = after.text("paused-everything").expect("the page says everything is paused");
     assert!(paused.contains("by local@localhost: disk maintenance"), "{paused}");
     assert_eq!(last_audit(&database).await, (PERSON.to_owned(), "pause_all".to_owned()));
+    for elsewhere in ["/", "/jobs/echo"] {
+        let page = console.page(elsewhere).await;
+        let banner = page.text("paused-everything").unwrap_or_else(|| panic!("{elsewhere} says everything is paused"));
+        assert!(banner.contains("disk maintenance"), "{elsewhere}: {banner}");
+    }
 
     // Held by the pause, the run stays queued, so the section keeps refreshing itself.
     seed_queued(&database, "echo", 1).await;
@@ -197,17 +209,17 @@ async fn a_refused_action_shows_why_and_writes_nothing() {
 
     let no_note = console.preview("/queues/pause", &[("note", " "), ("until_resumed", "true")]).await;
     assert_eq!(no_note.status, 400);
-    assert!(no_note.text("refused").unwrap().starts_with("a pause needs a note saying why"));
+    assert!(no_note.text("refused").unwrap().starts_with("A pause needs a note saying why"));
     let not_paused = console.preview("/queues/default/resume", &[]).await;
     assert_eq!(not_paused.status, 409);
-    assert!(not_paused.text("refused").unwrap().starts_with("queue default is not paused"));
+    assert!(not_paused.text("refused").unwrap().starts_with("Queue default is not paused"));
     let bad_time = console.preview("/queues/default/pause", &[("note", "copy"), ("until", "soon")]).await;
     assert_eq!(bad_time.status, 422);
-    assert!(bad_time.text("refused").unwrap().starts_with("soon is not a date and time"));
+    assert!(bad_time.text("refused").unwrap().starts_with("Soon is not a date and time"));
     let unknown = console.preview("/queues/nobody/pause", &[("note", "x"), ("until_resumed", "true")]).await;
     assert_eq!(unknown.status, 404);
     let no_schedule = console.preview("/calendar/overrides", &[("date", "2030-01-07"), ("note", "holiday")]).await;
-    assert!(no_schedule.text("refused").unwrap().starts_with("name at least one schedule"));
+    assert!(no_schedule.text("refused").unwrap().starts_with("Name at least one schedule"));
     assert_eq!(written(&database).await, before, "a refusal writes nothing");
 }
 

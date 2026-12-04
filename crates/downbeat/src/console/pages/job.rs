@@ -14,8 +14,11 @@ use topcoat::context::Cx;
 use topcoat::router::{RouterBuilder, page, path_param, query_params};
 use topcoat::view::{View, component, view};
 
+use super::queues::{everything_paused, pause_of_everything};
+use super::says_more;
 use crate::console::components::{
-    Clock, csrf_field, data_table, duration, heading, live, live_mark, pager, path_segment, status_badge, with_query,
+    Clock, csrf_field, data_table, duration, heading, live, live_mark, pager, path_segment, status_badge, tone,
+    with_query,
 };
 use crate::console::{Section, operations};
 use crate::operations::backfills::{self, BackfillsQuery};
@@ -56,11 +59,12 @@ async fn job(cx: &Cx) -> topcoat::Result<impl View> {
         limit: Some(BACKFILLS_SHOWN),
         cursor: query_params::<JobQuery>(cx)?.cursor.clone(),
     };
-    let (shown, schedules, runs, backfills) = tokio::try_join!(
+    let (shown, schedules, runs, backfills, everything) = tokio::try_join!(
         jobs::job(ops, &name),
         schedules::schedules(ops, Some(&name)),
         runs::runs(ops, &runs_query),
         backfills::backfills(ops, &backfills_query),
+        pause_of_everything(ops),
     )?;
     let unfinished = runs.items.iter().any(|run| matches!(run.status, RunStatus::Queued | RunStatus::Running))
         || backfills.items.iter().any(|backfill| backfill.state == BackfillState::Running);
@@ -69,28 +73,42 @@ async fn job(cx: &Cx) -> topcoat::Result<impl View> {
     let path = job_path(&name);
     let show_backfills = !backfills.items.is_empty() || backfills_query.cursor.is_some();
     let next_cursor = backfills.next_cursor.clone();
+    let everything = everything.map(|pause| everything_paused(&pause, clock));
+    let card = format!("status-card tone-{}", shown.last_run.as_ref().map_or("none", |last| tone(last.status)));
+    let last_reason =
+        shown.last_run.as_ref().filter(|last| says_more(last.status, &last.reason)).map(|last| last.reason.clone());
     Ok(view! {
         heading(title: &name, subtitle: Some(subtitle.as_str()))
         if let Some(description) = &shown.description {
             <p data-test="description">(description.as_str())</p>
         }
-        job_actions(path: &path, shown: &shown)
+        if let Some(everything) = everything {
+            <p class="message paused" data-test="paused-everything">(everything)</p>
+        }
+        held_back(shown: &shown)
 
         live(id: "job-activity", unfinished: unfinished,
-            <div class="facts">
-                <div class="fact">
-                    <div class="k">"Last run" live_mark(unfinished: unfinished)</div>
-                    <div class="v" data-test="last-run">
+            <div class=(card)>
+                <div class="reason">
+                    <span class="label">"Last run"</span>
+                    <span data-test="last-run">
                         match &shown.last_run {
                             Some(last) => {
                                 status_badge(status: last.status)
                                 " "
                                 <a href=(format!("/runs/{}", last.run_id))>(clock.short(last.at, now))</a>
                             },
-                            None => "Never",
+                            None => <span class="muted">"none yet"</span>,
                         }
-                    </div>
+                    </span>
+                    live_mark(unfinished: unfinished)
+                    if let Some(reason) = last_reason {
+                        <p data-test="last-reason">(reason)</p>
+                    }
                 </div>
+                job_actions(path: &path, shown: &shown)
+            </div>
+            <div class="facts">
                 <div class="fact">
                     <div class="k">"Next"</div>
                     <div class="v">(shown.next_occurrence.map_or_else(|| "Not scheduled".to_owned(), |next| clock.short(next, now)))</div>
@@ -104,9 +122,6 @@ async fn job(cx: &Cx) -> topcoat::Result<impl View> {
                     <div class="v"><a href=(format!("/pipelines/{}", path_segment(&shown.pipeline)))>(shown.pipeline.as_str())</a></div>
                 </div>
             </div>
-            if let Some(last) = &shown.last_run {
-                <p class="muted" data-test="last-reason">(last.reason.as_str())</p>
-            }
 
             <h2>"Recent runs"</h2>
             data_table(test: "runs", rows: runs.items.len(), empty: "No runs yet.",
@@ -169,14 +184,13 @@ fn subtitle(shown: &JobView) -> String {
     words.join(" · ")
 }
 
-/// The job's actions, and why it is held back when it is paused or overdue.
+/// The job's actions.
 #[component]
 async fn job_actions(cx: &Cx, path: &str, shown: &JobView) -> topcoat::Result<impl View> {
-    let clock = Clock::of(cx);
     let can_backfill = shown.dated && !shown.latest_date_only;
     Ok(view! {
         <div class="actions" data-test="job-actions">
-            <a class="button" href=(format!("{path}/start")) data-test="start">"Start…"</a>
+            <a class="button primary" href=(format!("{path}/start")) data-test="start">"Start…"</a>
             if can_backfill {
                 <a class="button" href=(format!("{path}/backfill")) data-test="backfill">"Backfill…"</a>
             }
@@ -189,8 +203,16 @@ async fn job_actions(cx: &Cx, path: &str, shown: &JobView) -> topcoat::Result<im
                 <a class="button" href=(format!("{path}/pause")) data-test="pause">"Pause…"</a>
             }
         </div>
+    })
+}
+
+/// Why the job is held back: its pause, and whether it is overdue.
+#[component]
+async fn held_back(cx: &Cx, shown: &JobView) -> topcoat::Result<impl View> {
+    let clock = Clock::of(cx);
+    Ok(view! {
         if let Some(pause) = &shown.paused {
-            <p class="message" data-test="paused">
+            <p class="message paused" data-test="paused">
                 "Paused by " (pause.paused_by.as_str()) ": " (pause.note.as_str()) ". "
                 (pause.until.map_or_else(|| "Until resumed.".to_owned(), |until| format!("Until {}.", clock.full(until))))
             </p>

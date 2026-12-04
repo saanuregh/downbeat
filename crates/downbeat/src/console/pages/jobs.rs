@@ -8,8 +8,9 @@ use topcoat::context::Cx;
 use topcoat::router::{RouterBuilder, page, query_params};
 use topcoat::view::{View, view};
 
+use super::says_more;
 use crate::console::Section;
-use crate::console::components::{Clock, data_table, heading, path_segment, status_badge};
+use crate::console::components::{Clock, breakable, data_table, heading, path_segment, status_badge};
 use crate::console::operations;
 use crate::operations::jobs::jobs as all_jobs;
 
@@ -43,8 +44,8 @@ async fn jobs(cx: &Cx) -> topcoat::Result<impl View> {
             #[key(job.name.as_str())]
             for job in &shown {
                 <tr data-test="job-row">
-                    <td>
-                        <a href=(format!("/jobs/{}", path_segment(&job.name))) data-test="job-name">(job.name.as_str())</a>
+                    <td class="text">
+                        <a href=(format!("/jobs/{}", path_segment(&job.name))) data-test="job-name">breakable(name: &job.name)</a>
                         if job.paused.is_some() {
                             " " <span class="badge wait">"paused"</span>
                         }
@@ -52,20 +53,22 @@ async fn jobs(cx: &Cx) -> topcoat::Result<impl View> {
                             " " <span class="badge bad">"overdue"</span>
                         }
                         if let Some(summary) = job.description.as_deref().and_then(|text| text.split("\n\n").next()) {
-                            <div class="muted">(summary)</div>
+                            <div class="muted one-line" title=(summary)>(summary)</div>
                         }
                     </td>
-                    <td>
+                    <td class="text">
                         match &job.last_run {
                             Some(last) => {
                                 status_badge(status: last.status)
                                 " " (clock.short(last.at, now))
-                                <div class="muted">(last.reason.as_str())</div>
+                                if says_more(last.status, &last.reason) {
+                                    <div class="muted clamp-2">(last.reason.as_str())</div>
+                                }
                             },
                             None => <span class="muted">"Never ran"</span>,
                         }
                     </td>
-                    <td>
+                    <td class="nowrap">
                         match job.next_occurrence {
                             Some(next) => (clock.short(next, now)),
                             None => <span class="muted">"Not scheduled"</span>,

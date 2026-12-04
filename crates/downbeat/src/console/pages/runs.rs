@@ -14,7 +14,7 @@ use topcoat::view::{View, component, view};
 
 use super::humanize;
 use crate::console::components::{
-    CURSOR, Clock, data_table, duration, heading, live, live_mark, pager, path_segment, status_badge,
+    CURSOR, Clock, breakable, data_table, duration, heading, live, live_mark, pager, path_segment, status_badge,
 };
 use crate::console::forms::wall_time;
 use crate::console::{Section, operations, zone};
@@ -83,12 +83,12 @@ pub(super) async fn run_table(cx: &Cx, runs: &[RunView], show_job: bool) -> topc
                         <td class="mono"><a href=(row.href) data-test="run-link">(row.short_id)</a></td>
                         <td>status_badge(status: row.status)</td>
                         if show_job {
-                            <td><a href=(row.job_href) data-test="run-job">(row.job)</a></td>
+                            <td class="name"><a href=(row.job_href) data-test="run-job">breakable(name: &row.job)</a></td>
                         }
-                        if show_date { <td>(row.for_date)</td> }
-                        <td title=(row.created_full)>(row.created)</td>
-                        <td>(row.took)</td>
-                        <td data-test="run-reason">(row.reason)</td>
+                        if show_date { <td class="nowrap">(row.for_date)</td> }
+                        <td class="nowrap" title=(row.created_full)>(row.created)</td>
+                        <td class="nowrap">(row.took)</td>
+                        <td class="text" data-test="run-reason">(row.reason)</td>
                     </tr>
                 }
             </tbody>
@@ -242,16 +242,13 @@ async fn filter_form(cx: &Cx, filters: &Filters) -> topcoat::Result<impl View> {
     let started_by = filters.text("started_by");
     let why = filters.text(WHY);
     let has_job = filters.get("job").is_some();
-    let texts = [
-        ("job", "Job", ""),
-        ("pipeline", "Pipeline", ""),
-        ("queue", "Queue", ""),
-        ("input", "Input field", "day=2026-11-08"),
-    ]
-    .map(|(name, label, placeholder)| (name, label, placeholder, filters.text(name)));
+    let main_texts = [("job", "Job"), ("pipeline", "Pipeline")].map(|(name, label)| (name, label, filters.text(name)));
+    let queue = filters.text("queue");
+    let input = filters.text("input");
     let times =
         [("from", "From"), ("to", "To")].map(|(name, label)| (name, format!("{label} ({zone})"), filters.text(name)));
     let for_date = filters.text("for_date");
+    let (summary, open) = folded_summary(filters);
     let reasons: [(&str, &str, Vec<&str>); 3] = [
         ("queued_because", "Queued because", QueuedBecause::ALL.iter().map(|word| word.as_str()).collect()),
         ("skipped_because", "Skipped because", SkippedBecause::ALL.iter().map(|word| word.as_str()).collect()),
@@ -268,57 +265,96 @@ async fn filter_form(cx: &Cx, filters: &Filters) -> topcoat::Result<impl View> {
                     }
                 </select>
             </div>
-            <div>
-                <label for="filter-why">"Why"</label>
-                <select id="filter-why" name=(WHY)>
-                    <option value="">"Any"</option>
-                    for (kind, label, words) in reasons {
-                        <optgroup label=(label)>
-                            for word in words {
-                                let value = format!("{kind}:{word}");
-                                let selected = why == value;
-                                <option value=(value) selected=(selected)>(humanize(word))</option>
+            for (name, label, value) in main_texts {
+                let id = format!("filter-{name}");
+                <div>
+                    <label for=(id.clone())>(label)</label>
+                    <input id=(id) name=(name) value=(value)>
+                </div>
+            }
+            <details open=(open) data-test="more-filters">
+                <summary>(summary)</summary>
+                <div class="more">
+                    <div>
+                        <label for="filter-why">"Why"</label>
+                        <select id="filter-why" name=(WHY)>
+                            <option value="">"Any"</option>
+                            for (kind, label, words) in reasons {
+                                <optgroup label=(label)>
+                                    for word in words {
+                                        let value = format!("{kind}:{word}");
+                                        let selected = why == value;
+                                        <option value=(value) selected=(selected)>(humanize(word))</option>
+                                    }
+                                </optgroup>
                             }
-                        </optgroup>
+                        </select>
+                    </div>
+                    <div>
+                        <label for="filter-started_by">"Started by"</label>
+                        <select id="filter-started_by" name="started_by">
+                            <option value="">"Any"</option>
+                            for word in StartedBy::ALL {
+                                <option value=(word.as_str()) selected=(started_by == word.as_str())>(word.as_str())</option>
+                            }
+                        </select>
+                    </div>
+                    <div>
+                        <label for="filter-queue">"Queue"</label>
+                        <input id="filter-queue" name="queue" value=(queue)>
+                    </div>
+                    <div>
+                        <label for="filter-input">"Input field"</label>
+                        <input id="filter-input" name="input" value=(input) placeholder="day=2026-11-08">
+                    </div>
+                    for (name, label, value) in times {
+                        let id = format!("filter-{name}");
+                        <div>
+                            <label for=(id.clone())>(label)</label>
+                            <input id=(id) type="datetime-local" name=(name) value=(value)>
+                        </div>
                     }
-                </select>
-            </div>
-            <div>
-                <label for="filter-started_by">"Started by"</label>
-                <select id="filter-started_by" name="started_by">
-                    <option value="">"Any"</option>
-                    for word in StartedBy::ALL {
-                        <option value=(word.as_str()) selected=(started_by == word.as_str())>(word.as_str())</option>
-                    }
-                </select>
-            </div>
-            for (name, label, placeholder, value) in texts {
-                let id = format!("filter-{name}");
-                <div>
-                    <label for=(id.clone())>(label)</label>
-                    <input id=(id) name=(name) value=(value) placeholder=(placeholder)>
+                    <div>
+                        <label for="filter-for_date">"For date"</label>
+                        <input id="filter-for_date" type="date" name="for_date" value=(for_date) disabled=(!has_job)>
+                        if !has_job {
+                            <div class="hint">"Choose a job first: each job has its own dates."</div>
+                        }
+                    </div>
                 </div>
-            }
-            for (name, label, value) in times {
-                let id = format!("filter-{name}");
-                <div>
-                    <label for=(id.clone())>(label)</label>
-                    <input id=(id) type="datetime-local" name=(name) value=(value)>
-                </div>
-            }
-            <div>
-                <label for="filter-for_date">"For date"</label>
-                <input id="filter-for_date" type="date" name="for_date" value=(for_date) disabled=(!has_job)>
-                if !has_job {
-                    <div class="hint">"Choose a job first: each job has its own dates."</div>
-                }
-            </div>
+            </details>
             <div class="actions">
                 <button class="primary" data-test="apply">"Apply"</button>
                 <a class="button" href="/runs" data-test="clear">"Clear"</a>
             </div>
         </form>
     })
+}
+
+/// The folded filters, in the form's order: their query names and how the summary names them.
+const FOLDED: [(&[&str], &str); 6] = [
+    (&[WHY], "why"),
+    (&["started_by"], "started by"),
+    (&["queue"], "queue"),
+    (&["input"], "input"),
+    (&["from", "to"], "time"),
+    (&["for_date"], "date"),
+];
+
+/// The summary of the folded filters, and whether to show them open: open, naming the ones set,
+/// when any is set, so a shared address shows all of its filters.
+fn folded_summary(filters: &Filters) -> (String, bool) {
+    let set: Vec<&str> = FOLDED
+        .iter()
+        .filter(|(names, _)| names.iter().any(|name| filters.get(name).is_some()))
+        .map(|(_, label)| *label)
+        .collect();
+    if set.is_empty() {
+        let all: Vec<&str> = FOLDED.iter().map(|(_, label)| *label).collect();
+        (format!("More filters: {}", all.join(", ")), false)
+    } else {
+        (format!("More filters ({} set)", set.join(", ")), true)
+    }
 }
 
 #[cfg(test)]
@@ -348,6 +384,16 @@ mod tests {
             Filters::parse("for_date=2026-11-08&from=2026-12-04T10%3A00").runs_query(chrono_tz::Asia::Kolkata).unwrap();
         assert_eq!(query.for_date, None);
         assert_eq!(query.from, Some(Utc.with_ymd_and_hms(2026, 12, 4, 4, 30, 0).unwrap()));
+    }
+
+    #[test]
+    fn the_folded_filters_open_when_one_is_set() {
+        let (summary, open) = folded_summary(&Filters::parse("status=failed&job=echo"));
+        assert_eq!(summary, "More filters: why, started by, queue, input, time, date");
+        assert!(!open);
+        let (summary, open) = folded_summary(&Filters::parse("queue=default&to=2026-12-04T10%3A00"));
+        assert_eq!(summary, "More filters (queue, time set)");
+        assert!(open);
     }
 
     #[test]

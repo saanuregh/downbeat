@@ -10,6 +10,7 @@ use topcoat::context::Cx;
 use topcoat::router::{RouterBuilder, page};
 use topcoat::view::{View, component, view};
 
+use super::queues::everything_paused;
 use crate::console::components::{Clock, data_table, duration, heading, live, live_mark, path_segment, status_badge};
 use crate::console::{Section, operations};
 use crate::operations::pauses::PausesQuery;
@@ -49,6 +50,8 @@ async fn overview(cx: &Cx) -> topcoat::Result<impl View> {
     let cannot_fire: Vec<ScheduleView> = schedules.into_iter().filter(|schedule| schedule.failing.is_some()).collect();
     let paused_count =
         if pauses.next_cursor.is_some() { format!("{}+", pauses.items.len()) } else { pauses.items.len().to_string() };
+    let everything =
+        pauses.items.iter().find(|item| item.kind == PauseKind::All).map(|item| everything_paused(&item.pause, clock));
     let held: Vec<(String, Option<String>, ActivePause)> = pauses
         .items
         .into_iter()
@@ -61,15 +64,13 @@ async fn overview(cx: &Cx) -> topcoat::Result<impl View> {
     Ok(view! {
         heading(title: "Overview", subtitle: Some("What needs attention now"))
         live(id: "overview", unfinished: unfinished,
+            if let Some(everything) = everything {
+                <p class="message paused" data-test="paused-everything">(everything)</p>
+            }
             <h2>"Now" live_mark(unfinished: unfinished)</h2>
-            <div class="facts">
-                <div class="fact"><div class="k">"Running"</div><div class="v" data-test="running-count">(running_count)</div></div>
-                <div class="fact"><div class="k">"Queued"</div><div class="v" data-test="queued-count">(queued_count)</div></div>
-                <div class="fact"><div class="k">"Failing"</div><div class="v" data-test="failing-count">(failing.len())</div></div>
-                <div class="fact"><div class="k">"Paused"</div><div class="v" data-test="paused-count">(paused_count)</div></div>
-            </div>
+            counts(running: running_count, queued: queued_count, failing: failing.len(), paused: &paused_count)
 
-            <h2>"Failing"</h2>
+            <h2 id="failing">"Failing"</h2>
             data_table(test: "failing", rows: failing.len(), empty: "No job's latest run failed.",
                 <tr><th>"Job"</th><th>"Last run"</th><th>"Ended"</th><th>"Why"</th></tr>
                 #[key(job.name.as_str())]
@@ -126,6 +127,32 @@ async fn overview(cx: &Cx) -> topcoat::Result<impl View> {
     })
 }
 
+/// How much is running, queued, failing and paused, each linking to its list.
+#[component]
+async fn counts(cx: &Cx, running: i64, queued: i64, failing: usize, paused: &str) -> topcoat::Result<impl View> {
+    let failing_class = if failing == 0 { "fact" } else { "fact alert" };
+    Ok(view! {
+        <div class="facts">
+            <div class="fact">
+                <div class="k">"Running"</div>
+                <div class="v"><a class="count" href="/runs?status=running" data-test="running-count">(running)</a></div>
+            </div>
+            <div class="fact">
+                <div class="k">"Queued"</div>
+                <div class="v"><a class="count" href="/runs?status=queued" data-test="queued-count">(queued)</a></div>
+            </div>
+            <div class=(failing_class)>
+                <div class="k">"Failing"</div>
+                <div class="v"><a class="count" href="#failing" data-test="failing-count">(failing)</a></div>
+            </div>
+            <div class="fact">
+                <div class="k">"Paused"</div>
+                <div class="v"><a class="count" href="#paused" data-test="paused-count">(paused)</a></div>
+            </div>
+        </div>
+    })
+}
+
 /// What is running now, slow ones marked.
 #[component]
 async fn running_table(cx: &Cx, runs: &[RunView], more: bool) -> topcoat::Result<impl View> {
@@ -162,7 +189,7 @@ async fn running_table(cx: &Cx, runs: &[RunView], more: bool) -> topcoat::Result
 async fn paused_table(cx: &Cx, held: &[(String, Option<String>, ActivePause)]) -> topcoat::Result<impl View> {
     let (clock, now) = (Clock::of(cx), Utc::now());
     Ok(view! {
-    <h2>"Paused"</h2>
+    <h2 id="paused">"Paused"</h2>
     data_table(test: "paused", rows: held.len(), empty: "Nothing is paused.",
         <tr><th>"What"</th><th>"By"</th><th>"Since"</th><th>"Ends"</th><th>"Note"</th></tr>
         for (what, link, item) in held {

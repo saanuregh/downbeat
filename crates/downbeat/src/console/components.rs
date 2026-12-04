@@ -3,7 +3,7 @@
 //! `data-test` hook.
 
 use crate::rpc::types::RunStatus;
-use chrono::{DateTime, Datelike, Utc};
+use chrono::{DateTime, Datelike, NaiveDate, Utc};
 use chrono_tz::Tz;
 use openidconnect::url::form_urlencoded;
 use topcoat::Result;
@@ -28,10 +28,16 @@ pub(crate) async fn heading(cx: &Cx, title: &str, #[default] subtitle: Option<&s
     })
 }
 
-/// A run's status as a coloured badge, the word always shown.
+/// A run's status as a coloured badge, the word always shown; with `count`, "3 succeeded".
 #[component]
-pub(crate) async fn status_badge(cx: &Cx, status: RunStatus) -> Result<impl View> {
-    let tone = match status {
+pub(crate) async fn status_badge(cx: &Cx, status: RunStatus, #[default] count: Option<usize>) -> Result<impl View> {
+    let text = count.map_or_else(|| status.as_str().to_owned(), |count| format!("{count} {}", status.as_str()));
+    Ok(view! { <span class=(format!("badge {}", tone(status))) data-test="status">(text)</span> })
+}
+
+/// The colour a status shows in: a badge's class, and `tone-<it>` on a status card.
+pub(crate) fn tone(status: RunStatus) -> &'static str {
+    match status {
         RunStatus::Queued => "wait",
         RunStatus::Running => "run",
         RunStatus::Succeeded => "ok",
@@ -39,8 +45,21 @@ pub(crate) async fn status_badge(cx: &Cx, status: RunStatus) -> Result<impl View
         RunStatus::Skipped => "skip",
         // Cancelled, expired, and a word this version does not know.
         _ => "neutral",
-    };
-    Ok(view! { <span class=(format!("badge {tone}")) data-test="status">(status.as_str())</span> })
+    }
+}
+
+/// A job's name for a table cell: a line may break after each underscore, so a long name wraps
+/// instead of squeezing the cells beside it.
+#[component]
+pub(crate) async fn breakable(cx: &Cx, name: &str) -> Result<impl View> {
+    let parts: Vec<String> = name.split_inclusive('_').map(str::to_owned).collect();
+    let last = parts.len().saturating_sub(1);
+    Ok(view! {
+        for (index, part) in parts.into_iter().enumerate() {
+            (part)
+            if index < last { <wbr> }
+        }
+    })
 }
 
 /// A table of rows the page writes, with the `data-test` hook `test`; or, with no rows, the
@@ -177,7 +196,14 @@ pub(crate) fn failure(error: &Error) -> (StatusCode, &'static str, String) {
             (StatusCode::SERVICE_UNAVAILABLE, "The database did not answer")
         }
     };
-    (status, heading, error.to_string())
+    (status, heading, sentence(&error.to_string()))
+}
+
+/// `text` as a sentence on its own: its first letter capitalised. The operations write their
+/// messages to be read after a colon, as the RPC shows them.
+fn sentence(text: &str) -> String {
+    let mut chars = text.chars();
+    chars.next().map_or_else(String::new, |first| first.to_uppercase().chain(chars).collect())
 }
 
 /// The address of this request, path and query.
@@ -234,6 +260,11 @@ impl Clock {
         Clock { zone: super::zone(cx) }
     }
 
+    /// The date `at` falls on in the zone.
+    pub(crate) fn date(self, at: DateTime<Utc>) -> NaiveDate {
+        at.with_timezone(&self.zone).date_naive()
+    }
+
     /// The label for a page's subtitle, such as "times in Asia/Kolkata".
     pub(crate) fn zone_label(self) -> String {
         format!("times in {}", self.zone.name())
@@ -247,8 +278,14 @@ impl Clock {
     /// As short as stays clear beside `now`: "10:01" today, "Thu 16:15" within a week either way,
     /// else "2026-11-20 16:15".
     pub(crate) fn short(self, at: DateTime<Utc>, now: DateTime<Utc>) -> String {
-        let (at, now) = (at.with_timezone(&self.zone), now.with_timezone(&self.zone));
-        let days = (at.date_naive() - now.date_naive()).num_days();
+        self.short_on(at, self.date(now))
+    }
+
+    /// As [`short`](Clock::short), for a page about `day` rather than about today: "10:01" on
+    /// `day`, "Thu 16:15" within a week of it.
+    pub(crate) fn short_on(self, at: DateTime<Utc>, day: NaiveDate) -> String {
+        let at = at.with_timezone(&self.zone);
+        let days = (at.date_naive() - day).num_days();
         if days == 0 {
             at.format("%H:%M").to_string()
         } else if days.abs() < 7 {
@@ -294,6 +331,9 @@ mod tests {
         assert_eq!(kolkata().short(long_ago, now), "2026-11-20 16:15");
         let late_utc = Utc.with_ymd_and_hms(2026, 12, 3, 20, 0, 0).unwrap();
         assert_eq!(kolkata().short(late_utc, now), "01:30", "already the 4th in Kolkata");
+        let page_day = NaiveDate::from_ymd_opt(2026, 12, 3).unwrap();
+        assert_eq!(kolkata().short_on(earlier, page_day), "16:15", "on the page's own day");
+        assert_eq!(kolkata().short_on(at, page_day), "Fri 10:01", "the day after the page's");
     }
 
     #[test]
@@ -322,5 +362,12 @@ mod tests {
         assert_eq!(path_segment("night shift/eu"), "night%20shift%2Feu");
         assert_eq!(path_segment("a+b?c#d%e&f"), "a%2Bb%3Fc%23d%25e%26f");
         assert_eq!(path_segment("zürich"), "z%C3%BCrich");
+    }
+
+    #[test]
+    fn a_message_reads_as_a_sentence() {
+        assert_eq!(sentence("a pause needs a note"), "A pause needs a note");
+        assert_eq!(sentence("`faild` is not a run status"), "`faild` is not a run status");
+        assert_eq!(sentence(""), "");
     }
 }

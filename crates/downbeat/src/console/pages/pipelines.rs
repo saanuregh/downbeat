@@ -37,7 +37,7 @@ async fn pipelines(cx: &Cx) -> topcoat::Result<impl View> {
                     <td>(began.unwrap_or_else(|| "—".to_owned()))</td>
                     <td>
                         for (status, count) in counts {
-                            status_badge(status: status)" " (count) " "
+                            status_badge(status: status, count: Some(count))" "
                         }
                     </td>
                 </tr>

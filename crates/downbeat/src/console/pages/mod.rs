@@ -36,6 +36,11 @@ pub(super) fn register(router: RouterBuilder) -> RouterBuilder {
     audit::register(router)
 }
 
+/// Whether a run's reason says more than its status badge: every reason but a plain success.
+fn says_more(status: crate::rpc::types::RunStatus, reason: &str) -> bool {
+    !(status == crate::rpc::types::RunStatus::Succeeded && reason == crate::reasons::succeeded())
+}
+
 /// A word of the API (`pause_queue`, `not_ready`) as people read it: "pause queue".
 fn humanize(word: &str) -> String {
     word.replace('_', " ")

@@ -114,7 +114,8 @@ async fn the_runs_list_filters_and_pages_in_the_database() {
 
     let misspelt = console.get("/runs?status=faild").await;
     assert_eq!(misspelt.status, 400);
-    assert!(misspelt.text("error").unwrap().contains("faild"), "{:?}", misspelt.text("error"));
+    let error = misspelt.text("error").unwrap();
+    assert!(error.starts_with("`faild` is not a run status;"), "said in words, not as a type: {error:?}");
 }
 
 #[tokio::test]
@@ -168,6 +169,10 @@ async fn a_failed_run_and_its_chain_show_what_happened_and_what_can_be_done() {
     for action in ["cancel", "check-now"] {
         assert!(page.text(action).is_none(), "a failed run does not offer {action}");
     }
+    let card = page.attribute(".status-card", "class").unwrap();
+    assert!(card.contains("tone-bad"), "the card is edged in the failure colour: {card}");
+    assert!(page.text("Checkpoint").is_none(), "a run without a checkpoint does not say so");
+    assert_eq!(page.text("output").as_deref(), Some("None"), "a failed run returned nothing");
     assert!(page.text("input").unwrap().contains("fail now"));
     assert!(page.text("error-chain").unwrap().contains("fail now on purpose"), "{:?}", page.text("error-chain"));
     assert_eq!(page.texts("calls").len(), 1);
@@ -205,7 +210,7 @@ async fn cancelling_a_run_previews_then_cancels_it_as_the_person() {
 
     let again = console.preview(&path, &[]).await;
     assert_eq!(again.status, 409, "a finished run cannot be cancelled");
-    assert!(again.text("refused").unwrap().starts_with("the run has already finished"));
+    assert!(again.text("refused").unwrap().starts_with("The run has already finished"));
 }
 
 #[tokio::test]
@@ -219,7 +224,7 @@ async fn retrying_a_run_that_has_not_finished_is_refused() {
 
     let refused = console.preview(&format!("/runs/{run}/retry"), &[]).await;
     assert_eq!(refused.status, 409);
-    assert!(refused.text("refused").unwrap().starts_with("the run has not finished; cancel it first or wait"));
+    assert!(refused.text("refused").unwrap().starts_with("The run has not finished; cancel it first or wait"));
     assert!(refused.text("confirm-form").is_none(), "nothing to confirm");
     assert_eq!(snapshot(&database).await, before);
 }
@@ -272,7 +277,7 @@ async fn a_failed_run_is_retried_restarted_and_marked_as_succeeded() {
     );
     let no_note = console.preview(&mark, &[("output.text", "fixed")]).await;
     assert_eq!(no_note.status, 400);
-    assert!(no_note.text("refused").unwrap().starts_with("marking a run as succeeded needs a note saying why"));
+    assert!(no_note.text("refused").unwrap().starts_with("Marking a run as succeeded needs a note saying why"));
 
     let fields = [("output.text", "fixed"), ("note", "repaired by hand")];
     let marked = preview_then_confirm(&database, &console, &mark, &fields).await;

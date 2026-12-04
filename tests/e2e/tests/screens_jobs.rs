@@ -69,6 +69,8 @@ async fn the_screens_render_and_a_live_section_answers_a_refresh_with_the_page_a
     let overview = console.page("/").await;
     assert_eq!(overview.text("heading").as_deref(), Some("Overview"));
     assert_eq!(overview.text("queued-count").as_deref(), Some("1"), "the run waiting on `quick`");
+    let queued = overview.attribute("[data-test=queued-count]", "href");
+    assert_eq!(queued.as_deref(), Some("/runs?status=queued"), "a count leads to what it counts");
     assert_eq!(overview.text("live").as_deref(), Some("· live"));
     assert_eq!(overview.attribute("#overview", "hx-trigger").as_deref(), Some("every 5s"));
     assert_eq!(overview.text("paused").as_deref(), Some("Nothing is paused."));
@@ -190,7 +192,7 @@ async fn a_job_and_a_schedule_are_paused_and_resumed_after_a_preview() {
     let without_note = console.preview("/jobs/echo/pause", &[("until_resumed", "true")]).await;
     assert_eq!(without_note.status, 400);
     assert_eq!(
-        without_note.text("refused").as_deref().map(|text| text.starts_with("a pause needs a note")),
+        without_note.text("refused").as_deref().map(|text| text.starts_with("A pause needs a note")),
         Some(true)
     );
 

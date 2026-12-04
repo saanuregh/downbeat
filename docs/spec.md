@@ -823,6 +823,12 @@ RPC.
 9. `--local` must listen on a loopback address only, must act as the stand-in person
    `local@localhost` without sign-in, and must answer console pages only to requests whose `Host`
    is `127.0.0.1`, `localhost` or `[::1]` with its port.
+10. The calendar shows a schedule that has more than one occurrence on the date as one row, at
+    its first occurrence, with its first and last time, how many occurrences became a run of each
+    status, had no run, or are still to come, its latest run, and its notes
+    ([decision 159](decisions.md#159-the-calendar-shows-a-repeating-schedule-as-one-row)). With
+    `schedule`, it lists that schedule's occurrences one by one. Its times are shown beside the
+    page's date, not today.
 
 ## 16. Watching and health
 

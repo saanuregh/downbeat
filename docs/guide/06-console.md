@@ -109,18 +109,20 @@ under each page's heading names that zone.
 
 | Screen | Shows | Actions |
 | --- | --- | --- |
-| Overview | What needs attention now: how much is running and queued, jobs whose last run failed, schedules that cannot fire, what is running (slow ones marked), overdue jobs, and what is paused. | |
+| Overview | What needs attention now: how much is running and queued, jobs whose last run failed, schedules that cannot fire, what is running (slow ones marked), overdue jobs, and what is paused. Each count links to what it counts. | |
 | Jobs | Every job: its last and next run, pipeline, queue, and whether it is paused or overdue. **Find** keeps jobs whose name, pipeline or description holds the text. | |
-| Job | One job: its facts, what starts it, its policies, input and output, schedules, recent runs and backfills. | Start, run a schedule now, pause or resume the job or one of its schedules, and backfill (a [dated job](02-jobs.md#dated-jobs) that is not `latest_date_only`). |
-| Runs | Runs, filtered by status, why, job, pipeline, queue, starter, date, a time window or an input field, a page at a time. | |
-| Run | One run: its reason first, then its facts, input, output, calls and logs. | Cancel, check now, retry this step, restart from here, mark as succeeded. |
+| Job | One job: its last run and its reason, its facts, what starts it, its policies, input and output, schedules, recent runs and backfills. | Start, run a schedule now, pause or resume the job or one of its schedules, and backfill (a [dated job](02-jobs.md#dated-jobs) that is not `latest_date_only`). |
+| Runs | Runs, filtered by status, why, job, pipeline, queue, starter, date, a time window or an input field, a page at a time. The filters after job and pipeline fold under **More filters**, which opens when one of them is set. | |
+| Run | One run: its status, reason and progress first, then its facts, input and output, calls and logs. | Cancel, check now, retry this step, restart from here, mark as succeeded. |
 | Chain | One chain job by job, with each run's reason or why a job has none. | Cancel the chain. |
 | Pipelines | Every pipeline with its jobs and how its latest chains went. | |
 | Pipeline | One pipeline's jobs and links as a table, each job's status in its newest chain, and its recent chains. | |
 | Queues | What waits on each queue and why, the workers serving it, and its pause. | Pause or resume a queue, or everything. |
-| Calendar | Every occurrence of every schedule on a date, with days off, dated overrides and pauses. | Turn a date off for some schedules, and remove such an override. |
+| Calendar | Every occurrence of every schedule on a date, with days off, dated overrides and pauses. A schedule that fires more than once that day is one row that counts what its occurrences became; **Show each** lists them one by one. | Turn a date off for some schedules, and remove such an override. |
 | Report | How each job did over the last days: runs and failures per day, failure rate and times, then yesterday's failed runs and runs that succeeded with warnings. | |
 | Audit | Who did what to jobs, newest first. | |
+
+While everything is paused, the Overview and every Job screen say so at the top, as Queues does.
 
 Filters, finds and pages live in the address, so a reload, the Back button or a shared link keeps
 them.
