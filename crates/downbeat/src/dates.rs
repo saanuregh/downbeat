@@ -105,6 +105,15 @@ impl Registry {
         Ok(self.date_off(job, date, input).await?.is_none())
     }
 
+    /// Whether a date is not one of the named job's, for a `done_on_same_date()` need on it: the
+    /// needed job's input is not known here, so a rule that takes the input cannot say.
+    pub(crate) async fn needed_date_off(&self, needed: &str, date: NaiveDate) -> Result<bool, String> {
+        match self.job(needed) {
+            Some(job) => Ok(!self.has_date(job, date, None).await?),
+            None => Ok(false),
+        }
+    }
+
     /// The time a run for this date may start, by the job's `.not_before` rule: `None` for any
     /// time, and when the rule takes the input and `input` is `None`, not known yet.
     pub(crate) async fn ready_at(

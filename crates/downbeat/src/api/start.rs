@@ -295,14 +295,8 @@ async fn false_conditions(
             (NeedTest::DoneFor(_), _) => false,
             (NeedTest::DoneOnSameDate, _) => match for_date {
                 Some(date) => {
-                    let needed = state.registry.job(need.job);
-                    let off = match needed.filter(|job| job.dates.as_ref().is_some_and(|rule| !rule.uses_input)) {
-                        Some(job) => {
-                            !state.registry.has_date(job, date, None).await.map_err(ApiFailure::rule_failed)?
-                        }
-                        None => false,
-                    };
-                    off || history::succeeded_on_date(&state.pool, need.job, date).await?
+                    state.registry.needed_date_off(need.job, date).await.map_err(ApiFailure::rule_failed)?
+                        || history::succeeded_on_date(&state.pool, need.job, date).await?
                 }
                 None => false,
             },

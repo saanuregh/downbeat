@@ -261,17 +261,14 @@ async fn check_conditions(
 }
 
 /// A `done_on_same_date` need is met by the needed job's success for the date, or when the date
-/// is not one of its dates: it then has no run to wait for. A rule that takes the input cannot
-/// say, since the needed job's input is not known here.
+/// is not one of its dates: it then has no run to wait for.
 #[allow(clippy::result_large_err)]
 async fn done_on_same_date(context: &WorkerContext, needed: &str, date: chrono::NaiveDate) -> Result<bool, Decision> {
-    let registry = &context.registry;
-    if let Some(job) = registry.job(needed)
-        && job.dates.as_ref().is_some_and(|rule| !rule.uses_input)
-        && !registry
-            .has_date(job, date, None)
-            .await
-            .map_err(|error| Decision::End(Ending::failed(FailedBecause::BadInput, reasons::bad_input(&error))))?
+    if context
+        .registry
+        .needed_date_off(needed, date)
+        .await
+        .map_err(|error| Decision::End(Ending::failed(FailedBecause::BadInput, reasons::bad_input(&error))))?
     {
         return Ok(true);
     }
