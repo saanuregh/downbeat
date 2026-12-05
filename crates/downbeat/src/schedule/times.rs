@@ -32,6 +32,8 @@ pub(crate) struct CompiledSchedule {
     pub(crate) expire_after: Option<Duration>,
     /// `.for_previous_date()`: a dated job's run is for the valid date before the occurrence's.
     pub(crate) for_previous_date: bool,
+    /// `.only_after_job_dates()`: no occurrences on a day after one that is not the job's date.
+    pub(crate) only_after_job_dates: bool,
     /// `.shifted(…)`: how much later each daily time fires; zero for `every`.
     pub(crate) shift: TimeDelta,
     /// For a schedule with `.varies_in(…)`: how it was written and each variant, to describe it.
@@ -227,6 +229,7 @@ mod tests {
             environments: None,
             expire_after: None,
             for_previous_date: false,
+            only_after_job_dates: false,
             shift: TimeDelta::zero(),
             varied: None,
         }

@@ -62,6 +62,24 @@ The console offers these options:
 Through the API a start also takes a priority, a `not_before` time and a timeout for this run;
 see [start options](../integrate/api.md#start-options).
 
+### From a terminal
+
+The product's binary starts a job through the server too, with the same preview, history and
+audit, for jobs started by hand, such as creating a topic or a backfill tool:
+
+```sh
+export DOWNBEAT_SERVER_URL=https://downbeat.internal DOWNBEAT_API_KEY=<a key from keygen>
+<binary> start create_topic --input '{"name":"orders"}' --preview
+<binary> start create_topic --input '{"name":"orders"}'
+```
+
+- The preview prints what the start would do and changes nothing; the second line starts it and
+  prints `created run <id>`, or `joined run <id>` when the same work is already queued.
+- It takes `--for-date` and `--ignore-conditions` as the form's date and option do. The audit
+  records the key's name. Every flag is in the [command line reference](../reference/cli.md#start).
+- `run-once` is different: it calls the function in the terminal's process, with no history and
+  no limits.
+
 ## Run now
 
 **Run now…** beside a schedule on the Job screen starts the schedule's job with the input the

@@ -103,8 +103,9 @@ pub(crate) async fn start_schedule(
         let overrides =
             overrides::of_schedule(&ops.pool, name).await?.into_iter().map(ScheduleOverride::from).collect::<Vec<_>>();
         match plan::plan_for(&ops.registry, schedule, &overrides, occurrence.date()).await {
-            // A date the job's own `dates` rule turns off is the job's to say, below.
-            Ok((DayPlan::Off(_), PlanSource::JobDates(_))) => {}
+            // A date the job's own `dates` rule turns off is the job's to say, below. A schedule for
+            // the date before is off only by `.only_after_job_dates()`, and its run would still run.
+            Ok((DayPlan::Off(_), PlanSource::JobDates(_))) if !schedule.for_previous_date => {}
             Ok((DayPlan::Off(reason), _)) => {
                 effects.push(format!("Today is off for this schedule: {reason}; it would run anyway."));
             }

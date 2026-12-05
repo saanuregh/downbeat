@@ -98,6 +98,7 @@ pub(crate) fn compile(
             input: spec.input.clone(),
             environments: spec.environments.clone(),
             for_previous_date: spec.for_previous_date,
+            only_after_job_dates: spec.only_after_job_dates,
             variants: Vec::new(),
             name_suffix: spec.name_suffix.clone(),
             ..variant.spec
@@ -209,6 +210,7 @@ fn compile_one(
         environments: spec.environments,
         expire_after: spec.expire_after,
         for_previous_date: spec.for_previous_date,
+        only_after_job_dates: spec.only_after_job_dates,
         shift: TimeDelta::from_std(spec.shift).unwrap_or(TimeDelta::MAX),
         varied: None,
     })

@@ -106,7 +106,8 @@ pub(crate) fn triggers_and_conditions(registry: &Registry, job: &RegisteredJob) 
         if let Some(compiled) = registry.schedules.get(name) {
             let label = if name == job.spec.name { String::new() } else { format!(" ({name})") };
             let previous = if compiled.for_previous_date { ", for the previous date" } else { "" };
-            lines.push(format!("schedule{label}: {}{previous}", schedule(compiled)));
+            let after = if compiled.only_after_job_dates { ", only after the job's dates" } else { "" };
+            lines.push(format!("schedule{label}: {}{previous}{after}", schedule(compiled)));
         }
     }
     if let Some(link) = &job.link {
@@ -195,6 +196,7 @@ mod tests {
             environments,
             expire_after: None,
             for_previous_date: false,
+            only_after_job_dates: false,
             shift: TimeDelta::zero(),
             varied: None,
         }

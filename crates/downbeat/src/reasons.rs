@@ -57,6 +57,12 @@ pub(crate) fn date_off(date: NaiveDate, reason: &str) -> String {
     format!("Skipped: {date} is not one of this job's dates ({reason}).")
 }
 
+/// Why a schedule with `.only_after_job_dates()` has no occurrences on a day: `reason` is the
+/// job's dates rule's, for the day before.
+pub(crate) fn day_before_not_a_date(day_before: NaiveDate, reason: &str) -> String {
+    format!("the day before, {day_before}, is not one of the job's dates ({reason})")
+}
+
 /// `rule` is the job's `not_before` rule.
 pub(crate) fn waiting_for_date(date: NaiveDate, not_before: DateTime<Utc>, rule: &str, zone: Tz) -> String {
     format!("Waiting until {}, the earliest {date}'s run may start ({rule}).", local_time(not_before, zone))

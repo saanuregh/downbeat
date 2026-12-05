@@ -1,5 +1,5 @@
-//! The product binary's command line: start roles, check the definition, run one job, health, and
-//! a new RPC key.
+//! The product binary's command line: start roles, check the definition, run one job, start one
+//! through a server, health, and a new RPC key.
 
 use crate::process_error::ProcessError;
 use std::ffi::OsString;
@@ -75,6 +75,9 @@ enum Command {
         #[arg(long, env = env::ENVIRONMENT)]
         environment: Option<String>,
     },
+    /// Start a job through a running server's RPC, with history, limits and the audit, as the
+    /// console's Start… does. The API key is read only from `DOWNBEAT_API_KEY`.
+    Start(StartArgs),
     /// Bring the `downbeat` schema up to date and exit, for a definition that leaves migrating to
     /// a separate deploy step. Safe to run several at once, and again.
     Migrate {
@@ -104,6 +107,31 @@ struct Common {
     /// Which of the definition's environments this is; it selects the schedules.
     #[arg(long, env = env::ENVIRONMENT)]
     environment: Option<String>,
+}
+
+#[derive(Debug, Args)]
+struct StartArgs {
+    /// The job's name.
+    job: String,
+    /// The input, as JSON. Default `null`.
+    #[arg(long)]
+    input: Option<String>,
+    /// For a dated job, the date the run is for (YYYY-MM-DD); default its latest date.
+    #[arg(long)]
+    for_date: Option<chrono::NaiveDate>,
+    /// Run even when the job's conditions are false.
+    #[arg(long)]
+    ignore_conditions: bool,
+    /// Print what the start would do, and the conditions that are false now; start nothing.
+    #[arg(long)]
+    preview: bool,
+    /// The server to call, such as `https://downbeat.internal`. With `--local`, default
+    /// `http://127.0.0.1:7400`.
+    #[arg(long, env = env::SERVER_URL)]
+    server_url: Option<String>,
+    /// Call a server started with `--local`, with its development key.
+    #[arg(long)]
+    local: bool,
 }
 
 #[derive(Debug, Args)]
@@ -241,6 +269,7 @@ async fn dispatch(command: Command, definition: fn() -> Definition) -> Result<Ex
             crate::migrate(&database_url).await?;
             Ok(ExitCode::SUCCESS)
         }
+        Command::Start(args) => start(args, definition()).await,
         Command::Health { common } => health(&common, definition()).await,
         Command::Keygen { name } => {
             let (key, item) = crate::rpc::api_keys::new_key(&name).map_err(ProcessError::Refused)?;
@@ -348,6 +377,83 @@ async fn wait_for_signal(shutdown: Shutdown, stop_server: CancellationToken) {
     shutdown.stop_claiming.cancel();
     // The worker decides when to stop its runs; the server and reaper stop now.
     stop_server.cancel();
+}
+
+/// `start`: checks the job and the input here, then calls `jobs.start` on the server.
+async fn start(args: StartArgs, definition: Definition) -> Result<ExitCode, ProcessError> {
+    use crate::rpc::types::{Preview, StartRequest, Started};
+    use crate::rpc::{Client, Request};
+
+    let registry = Registry::build_or_explain(definition, None)?;
+    if registry.job(&args.job).is_none() {
+        return Err(crate::Error::UnknownJob(args.job).into());
+    }
+    let input = match &args.input {
+        Some(text) => serde_json::from_str(text).map_err(|source| ProcessError::NotJson { what: "--input", source })?,
+        None => serde_json::Value::Null,
+    };
+    let mut request = StartRequest::new(input);
+    if let Some(date) = args.for_date {
+        request = request.for_date(date);
+    }
+    if args.ignore_conditions {
+        request = request.ignore_conditions();
+    }
+    let (url, key) = server_and_key(args.server_url, args.local)?;
+    let client = Client::new(&url, key);
+    let call = Request::JobsStart { name: args.job, request, idempotency_key: None, preview: args.preview };
+    if args.preview {
+        let preview: Preview = client.call_as(call).await?;
+        for effect in &preview.effects {
+            println!("{effect}");
+        }
+        for condition in &preview.false_conditions {
+            println!("false now: {condition}");
+        }
+        eprintln!("This was a preview: nothing was started.");
+        return Ok(ExitCode::SUCCESS);
+    }
+    let started: Started = client.call_as(call).await?;
+    println!(
+        "{}",
+        match started {
+            Started::New(id) => format!("created run {id}"),
+            Started::Joined(id) => format!("joined run {id}, already queued for the same work"),
+            Started::Repeated(id) => format!("repeated run {id}, made by an earlier start with the same key"),
+        }
+    );
+    Ok(ExitCode::SUCCESS)
+}
+
+/// The server `start` calls and the key it calls with. The key is a secret, so it comes only from
+/// the environment and is never shown.
+fn server_and_key(server_url: Option<String>, local: bool) -> Result<(String, String), ProcessError> {
+    if local {
+        let url = server_url.unwrap_or_else(|| format!("http://{}", crate::server::http::LOCAL_LISTEN));
+        return Ok((url, crate::rpc::LOCAL_DEVELOPMENT_KEY.to_owned()));
+    }
+    let url = server_url.ok_or_else(|| {
+        ProcessError::Refused(format!(
+            "say which server to call with --server-url or {}, or give --local for a server started with --local",
+            env::SERVER_URL
+        ))
+    })?;
+    let key = match std::env::var(env::API_KEY) {
+        Ok(key) if !key.is_empty() => key,
+        Ok(_) | Err(std::env::VarError::NotPresent) => {
+            return Err(ProcessError::Refused(format!(
+                "set {} to a key the server trusts, as `keygen` prints it; it is read only from the environment",
+                env::API_KEY
+            )));
+        }
+        Err(std::env::VarError::NotUnicode(_)) => {
+            return Err(ProcessError::Refused(format!(
+                "{} is not text; set it to the key `keygen` printed",
+                env::API_KEY
+            )));
+        }
+    };
+    Ok((url, key))
 }
 
 async fn health(common: &Common, definition: Definition) -> Result<ExitCode, ProcessError> {

@@ -43,6 +43,16 @@ DOWNBEAT_API_KEYS=billing-service=<64 hex digits>,ops-dashboard=<64 hex digits>
 - `--local` trusts one key instead, named `local`: the published development key
   `downbeat::rpc::LOCAL_DEVELOPMENT_KEY`. Any `DOWNBEAT_API_KEYS` is ignored then.
 
+## Calling a server
+
+[`<binary> start`](cli.md#start) reads these to call a running server's API. It needs neither
+with `--local`.
+
+| Variable | Flag | Read by | Default | Meaning |
+| --- | --- | --- | --- | --- |
+| `DOWNBEAT_SERVER_URL` | `--server-url` | `start` | Required | The server to call, such as `https://downbeat.internal`. Plain `http` only to this machine, because the key crosses the network. |
+| `DOWNBEAT_API_KEY` | None | `start` | Required | A key the server's `DOWNBEAT_API_KEYS` trusts, as `keygen` prints it. Environment only, and never shown, so it stays out of shell history; a job function's child process does not get it. |
+
 ## The console
 
 Setting `DOWNBEAT_CONSOLE_URL` turns the console on, on the `--listen` address. Every other

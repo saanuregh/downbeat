@@ -17,7 +17,7 @@ use crate::registry::Registry;
 use crate::rpc::api_keys::{self, ApiKeys};
 
 /// The address `--local` listens on when no other is given.
-const LOCAL_LISTEN: &str = "127.0.0.1:7400";
+pub(crate) const LOCAL_LISTEN: &str = "127.0.0.1:7400";
 
 /// Where the server listens, and who may call its RPC.
 #[derive(Debug, Clone)]

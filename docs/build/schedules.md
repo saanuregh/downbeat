@@ -42,7 +42,8 @@ belongs to the other kind, such as `.shifted(…)` on `every(…)`, does not com
 | `.in_environments(["production"])` | The schedule exists only in these environments. | Every environment |
 | `.expire_after(1.hours())` | An occurrence is only worth running within this long of its time; see [late and missed occurrences](#late-and-missed-occurrences). At least one minute, because firing comes at least a poll after the time. | `every`: one interval. `daily_at`: no limit. |
 | `.named("morning")` | The schedule's name. A job's second schedule needs one. | The job's name |
-| `.for_previous_date()` | For a [dated job](jobs.md#dated-jobs): each run is for the latest of the job's dates before the occurrence's date, such as a morning run that redoes last evening's session. | The occurrence's date |
+| `.for_previous_date()` | For a [dated job](jobs.md#dated-jobs): each run is for the latest of the job's dates before the occurrence's date, such as a morning run that redoes last evening's session. It fires on every day its own times allow, so after a day off it runs the same date again. | The occurrence's date |
+| `.only_after_job_dates()` | With `.for_previous_date()`: no occurrences on a day unless the day before is one of the job's dates, so each date runs once, the morning after. A daily morning schedule then fires Tuesday to Saturday for a weekday job, not Sunday or Monday. The job needs a dates rule, its own or its parents'; a rule that takes the input is asked with the input the schedule gives at the start of the day. | Fires after any day |
 | `.shifted(15.minutes())` | `daily_at` only: every time this much later, by less than a day. A time moved past midnight fires early the next day and still belongs to the date it was moved from. Mostly used in a variant. | No shift |
 | `.stretched(3)` | `every` only: the interval multiplied by this factor (1 or more). Mostly used in a variant. | 1 |
 | `.varies_in(["uat1"], \|s\| …)` | Other times in these environments; see [variants](#one-schedule-other-times-per-environment). | The same times everywhere |
@@ -199,7 +200,8 @@ and programs through the API; see [Actions](../operate/actions.md).
 For a given schedule and date, the first of these that applies wins:
 
 1. a dated override;
-2. the job's dates rule turning the date off (unless the schedule is `.for_previous_date()`);
+2. the job's dates rule turning the date off (unless the schedule is `.for_previous_date()`), or,
+   with `.only_after_job_dates()`, turning the day before off;
 3. the schedule's day rule;
 4. the normal times.
 
@@ -290,7 +292,7 @@ pipeline
 
 - A variant may change only when the schedule fires: its times or interval, window, weekdays, days
   of the month, day rule, zone and expiry. `check` fails on a variant that changes the name, the
-  environments, the input or `.for_previous_date()`, and on one that returns a schedule it built
+  environments, the input, `.for_previous_date()` or `.only_after_job_dates()`, and on one that returns a schedule it built
   anew, such as `|_| every(5.minutes())`, because that drops every other setting.
 - Each environment a variant names must be one the schedule exists in (its `.in_environments`, or
   the definition's list), and at most one variant may name it.

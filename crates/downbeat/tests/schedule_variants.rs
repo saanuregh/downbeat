@@ -325,7 +325,12 @@ fn misuses(pipeline: &mut Pipeline) {
         )
         .schedule(daily_at(["07:00"]).named("no_environment").varies_in(Vec::<&str>::new(), |s| s.shifted(1.minutes())))
         .schedule(daily_at(["07:00"]).named("built_anew").varies_in(["uat1"], |_| every(5.minutes())));
-    pipeline.job(previous_day).schedule(daily_at(["03:00"]).varies_in(["uat1"], Schedule::for_previous_date));
+    pipeline.job(previous_day).schedule(daily_at(["03:00"]).varies_in(["uat1"], Schedule::for_previous_date)).schedule(
+        daily_at(["03:30"])
+            .named("previous_day_after")
+            .for_previous_date()
+            .varies_in(["uat1"], Schedule::only_after_job_dates),
+    );
     pipeline.job(expire_tokens).schedules(daily_at(["04:19"]).for_each_input([Broker::Zerodha, Broker::Zerodha]));
     pipeline.job(intraday).schedules(daily_at(["21:45"]).for_each_input([market("", "")]));
 }
@@ -346,6 +351,7 @@ fn check_refuses_each_misuse_of_variants_shifts_stretches_and_inputs() {
         "no_environment: a variant names no environment; name one or remove it",
         "built_anew: a variant builds a new schedule; change the one it is given, such as |s| s.every(5.minutes()), so it keeps the schedule's other settings",
         "previous_day: a variant changes its .for_previous_date(); a variant changes only when the schedule fires, so change that on the schedule itself",
+        "previous_day_after: a variant changes its .only_after_job_dates(); a variant changes only when the schedule fires, so change that on the schedule itself",
         "expire_tokens_zerodha: for_each_input gave two inputs this name; each input's text must differ",
         "intraday: for_each_input gave an input with no letters or digits to name its schedule by; give its type a Display that has some",
     ] {

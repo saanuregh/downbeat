@@ -313,7 +313,9 @@ fn summaries(pipeline: &mut Pipeline) {
 - A rule that fails, such as a calendar that did not load, is a failed call, tried again under
   `retry_on`.
 - The job's schedules do not fire on a date it does not have. A schedule with
-  `.for_previous_date()` still fires on any day its own rule allows, for the job's date before.
+  `.for_previous_date()` still fires on any day its own rule allows, for the job's date before,
+  so after a day off it runs that date again. Add `.only_after_job_dates()` to fire only on a day
+  after one of the job's dates, so each date runs once.
 - A rule may take the job's input too, `fn(NaiveDate, &Input, &C) -> DateIs`, such as one
   market's sessions for a job that takes the market. Where the input is not known yet, every date
   counts; the run is still checked when it is prepared.
@@ -495,8 +497,8 @@ definition.provide(|| async { Ok::<_, std::convert::Infallible>(Exchange) });
   never share a pool. A dependency that is slow to build costs that time on every run.
 - Size pools small, because a worker has one busy child per slot.
 - `check` fails when a job or a rule takes a type the definition does not provide.
-- A child inherits the worker's environment, except `DOWNBEAT_COOKIE_KEY` and
-  `DOWNBEAT_OIDC_CLIENT_SECRET`, so a builder can read credentials from it.
+- A child inherits the worker's environment, except `DOWNBEAT_COOKIE_KEY`,
+  `DOWNBEAT_OIDC_CLIENT_SECRET` and `DOWNBEAT_API_KEY`, so a builder can read credentials from it.
 - Start anything that needs the async runtime (a connection, a background task) in a builder, not
   in your definition function, because a child builds the definition before the runtime its
   function runs on starts.

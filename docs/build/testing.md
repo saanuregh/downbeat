@@ -172,6 +172,8 @@ the fix, on:
   no first job;
 - a dated join without a dates rule whose dated parents follow different dates rules;
 - `if_changed` on a job whose input type is `()`, `.for_previous_date()` on a job that is not dated,
+  `.only_after_job_dates()` without `.for_previous_date()` or on a job with no dates rule of its
+  own or its parents',
   `done_on_same_date()` unless both jobs are dated, `done_for` on a needed job with no input, a job
   that needs itself;
 - `retry_on` or `backoff` on a job with one attempt, where they do nothing; `attempts = 0`; a

@@ -3,7 +3,8 @@
 For developers of other services that start jobs or read runs over HTTP, in any language. It covers
 getting a key, making a call, the start options, idempotency, previews and errors. Every method,
 with its params, result and errors, is in the [API reference](../reference/api.md). A Rust service
-can use [the Rust client](rust-client.md) instead of writing calls by hand.
+can use [the Rust client](rust-client.md) instead of writing calls by hand, and a person at a
+terminal can start a job with the product's [`<binary> start`](../reference/cli.md#start).
 
 The server serves the API on `POST /rpc`, on its `--listen` address. Its protocol is JSON-RPC 2.0.
 It has one method for each operation the [console](../operate/screens.md) offers, and both run the
@@ -30,6 +31,7 @@ Every call carries a key. The server's operator makes one per service:
   because the key crosses the network in every call.
 - On a developer's machine, a server started with `--local` trusts one published key,
   `downbeat_local_development_key`, and listens on this machine only.
+- An operator gives [`<binary> start`](../reference/cli.md#start) its key in `DOWNBEAT_API_KEY`.
 
 ## Make a call
 

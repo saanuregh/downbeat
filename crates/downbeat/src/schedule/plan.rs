@@ -1,11 +1,13 @@
-//! What a schedule does on a date: its dated override, else its day rule, else its normal times.
+//! What a schedule does on a date: its dated override, else the job's dates rule (off on a date it
+//! turns off, or with `.only_after_job_dates()` on a day whose day before it turns off), else its
+//! day rule, else its normal times.
 
 use std::collections::HashMap;
 
 use chrono::{DateTime, NaiveDate, TimeDelta, Utc};
 
 use super::times::dates_covering;
-use super::{CompiledSchedule, DateIs, Day, DayPlan, Occurrence};
+use super::{CompiledSchedule, DateIs, DatesRule, Day, DayPlan, Occurrence};
 use crate::registry::Registry;
 
 /// A dated override as planning reads it: its schedule is off on that date, for the note's reason.
@@ -38,20 +40,24 @@ pub(crate) async fn plan_for(
         return Ok((DayPlan::Off(row.note.clone()), PlanSource::Override));
     }
     // A date the job does not have has no run of its own; a schedule for the date before still
-    // fires on it. A rule that takes the input is asked with the input the schedule gives an
-    // occurrence at the date's start.
+    // fires on it.
     if !schedule.for_previous_date
         && let Some(job) = registry.job(schedule.job)
         && let Some(rule) = &job.dates
+        && let DateIs::Off(reason) = job_date_is(registry, schedule, rule, date, date).await?
     {
-        let input = if rule.uses_input {
-            Some(schedule.input_for(&Occurrence::at_start_of(date, schedule.zone))?)
-        } else {
-            None
-        };
-        if let DateIs::Off(reason) = rule.call(date, input.as_ref(), &registry.dependencies).await? {
-            return Ok((DayPlan::Off(reason), PlanSource::JobDates(rule.name.clone())));
-        }
+        return Ok((DayPlan::Off(reason), PlanSource::JobDates(rule.name.clone())));
+    }
+    // A schedule for the date before that runs only after the job's dates: without it, every day
+    // after a day off would run the same latest date again.
+    if schedule.only_after_job_dates
+        && let Some(job) = registry.job(schedule.job)
+        && let Some(rule) = &job.dates
+        && let Some(day_before) = date.pred_opt()
+        && let DateIs::Off(reason) = job_date_is(registry, schedule, rule, date, day_before).await?
+    {
+        let reason = crate::reasons::day_before_not_a_date(day_before, &reason);
+        return Ok((DayPlan::Off(reason), PlanSource::JobDates(rule.name.clone())));
     }
     if let Some(rule) = &schedule.day_rule {
         let day = rule.day(date, &registry.dependencies).await?;
@@ -68,6 +74,20 @@ pub(crate) async fn plan_for(
         return Ok((plan, source));
     }
     Ok((DayPlan::Normal, PlanSource::Normal))
+}
+
+/// What the job's dates rule says about `asked`, on the schedule's `date`. A rule that takes the
+/// input is asked with the input the schedule gives an occurrence at the start of `date`.
+async fn job_date_is(
+    registry: &Registry,
+    schedule: &CompiledSchedule,
+    rule: &DatesRule,
+    date: NaiveDate,
+    asked: NaiveDate,
+) -> Result<DateIs, String> {
+    let input =
+        if rule.uses_input { Some(schedule.input_for(&Occurrence::at_start_of(date, schedule.zone))?) } else { None };
+    rule.call(asked, input.as_ref(), &registry.dependencies).await
 }
 
 /// Every occurrence after `after` and at or before `until`.

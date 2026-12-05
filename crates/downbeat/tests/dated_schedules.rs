@@ -1,5 +1,6 @@
 //! A job's schedules fire only on the job's own dates, except a dated job's schedule for the date
-//! before; a rule that takes the input is asked with the input each schedule gives.
+//! before, which with `.only_after_job_dates()` fires only on the day after one of them; a rule
+//! that takes the input is asked with the input each schedule gives.
 
 use chrono::Datelike;
 use downbeat::prelude::*;
@@ -23,7 +24,8 @@ fn sessions(pipeline: &mut Pipeline) {
     pipeline
         .job(session_summary)
         .schedule(daily_at(["18:00"]).named("summary_evening"))
-        .schedule(daily_at(["07:30"]).named("summary_next_morning").for_previous_date());
+        .schedule(daily_at(["07:30"]).named("summary_next_morning").for_previous_date())
+        .schedule(daily_at(["06:00"]).named("summary_after_a_session").for_previous_date().only_after_job_dates());
 }
 
 /// Every job in this test binary must be in the definition, so both tests share one.
@@ -45,8 +47,31 @@ async fn a_dated_job_s_schedule_skips_dates_the_job_does_not_have() {
     assert!(schedules.on("summary_evening", saturday).await.unwrap().is_empty(), "Saturday is not a date of the job");
     // A schedule for the date before still fires on a day the job does not have.
     let firings = schedules.day(saturday).await.unwrap();
-    let morning: Vec<_> = firings.iter().map(|firing| (firing.schedule.as_str(), firing.for_date)).collect();
-    assert_eq!(morning, [("summary_next_morning", Some(friday))]);
+    let morning: Vec<_> = firings
+        .iter()
+        .filter(|firing| firing.job == "session_summary")
+        .map(|firing| (firing.schedule.as_str(), firing.for_date))
+        .collect();
+    assert_eq!(morning, [("summary_after_a_session", Some(friday)), ("summary_next_morning", Some(friday))]);
+}
+
+#[tokio::test]
+async fn a_schedule_only_after_the_job_s_dates_fires_the_morning_after_each_session_once() {
+    use chrono::Weekday::{Fri, Mon, Sat, Thu, Tue, Wed};
+    let schedules = Schedules::of(definition(), None).unwrap();
+    let monday = NaiveDate::from_ymd_opt(2026, 11, 23).unwrap();
+    let mut fired = Vec::new();
+    for day in monday.iter_days().take(8) {
+        for occurrence in schedules.on("summary_after_a_session", day).await.unwrap() {
+            let for_date = schedules.date_for("summary_after_a_session", &occurrence).await.unwrap();
+            fired.push((day.weekday(), for_date.map(|date| date.weekday())));
+        }
+    }
+    // Not Monday (after Sunday) nor Sunday (after Saturday): Friday's session is processed once.
+    assert_eq!(fired, [(Tue, Some(Mon)), (Wed, Some(Tue)), (Thu, Some(Wed)), (Fri, Some(Thu)), (Sat, Some(Fri))]);
+    // Without the option, the same schedule repeats Friday on Sunday and Monday.
+    let sunday = NaiveDate::from_ymd_opt(2026, 11, 29).unwrap();
+    assert_eq!(schedules.on("summary_next_morning", sunday).await.unwrap().len(), 1);
 }
 
 /// Undated: it acts on "today", but only on a session's dates.
@@ -71,7 +96,14 @@ fn markets(pipeline: &mut Pipeline) {
     pipeline.job(session_clear).schedule(daily_at(["08:00"]));
     pipeline
         .job(market_summary)
-        .schedules(daily_at(["18:00"]).for_each_input(["open".to_owned(), "closed".to_owned()]));
+        .schedules(daily_at(["18:00"]).for_each_input(["open".to_owned(), "closed".to_owned()]))
+        .schedules(
+            daily_at(["06:00"])
+                .named("market_morning")
+                .for_previous_date()
+                .only_after_job_dates()
+                .for_each_input(["open".to_owned(), "closed".to_owned()]),
+        );
 }
 
 #[tokio::test]
@@ -89,4 +121,7 @@ async fn an_undated_job_s_dates_and_an_input_aware_rule_leave_out_dates_from_its
         schedules.on("market_summary_closed", friday).await.unwrap().is_empty(),
         "the rule reads the input the schedule gives"
     );
+    // The day before is asked with the input each schedule gives too.
+    assert_eq!(schedules.on("market_morning_open", saturday).await.unwrap().len(), 1);
+    assert!(schedules.on("market_morning_closed", saturday).await.unwrap().is_empty());
 }

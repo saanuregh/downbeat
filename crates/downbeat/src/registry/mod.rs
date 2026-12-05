@@ -16,7 +16,7 @@ use crate::schedule::{CompiledSchedule, DatesRule, unnamed};
 mod checks;
 mod dates;
 
-use checks::{check_dependencies, check_graph};
+use checks::{check_dependencies, check_graph, check_only_after_job_dates};
 
 /// A job with everything the pipelines say about it.
 pub(crate) struct RegisteredJob {
@@ -156,6 +156,8 @@ impl Registry {
         }
         let children = check_graph(&jobs, &mut problems);
         dates::inherit_dates(&mut jobs, &mut problems);
+        // Only once the dates are inherited is it known which jobs have none.
+        check_only_after_job_dates(&jobs, &schedules, &mut problems);
         check_dependencies(&jobs, &schedules, &definition.dependencies, &mut problems);
         if let Some(problem) = definition.settings.shutdown_problem() {
             problems.add("settings", problem);
@@ -268,6 +270,14 @@ fn register(
             problems.add(
                 job_name,
                 format!("its schedule {name} has .for_previous_date(), which needs a dated job: {DATED_HOW}"),
+            );
+        }
+        if schedule.only_after_job_dates && !schedule.for_previous_date {
+            problems.add(
+                job_name,
+                format!(
+                    "its schedule {name} has .only_after_job_dates(), which needs .for_previous_date(): add it, so each run is for the day before"
+                ),
             );
         }
         compile::check_variants(&name, &schedule, &definition.environments, problems);

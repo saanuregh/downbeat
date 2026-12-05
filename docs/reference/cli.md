@@ -17,6 +17,8 @@ environment variable is in the [environment reference](environment.md).
 <binary> worker [--queues <q>] [--connections <n>] --database-url <url> [--environment <name>]
 <binary> check [--snapshot <file>] [--verify-snapshot <file>]
 <binary> run-once <job> [--input <json>] [--date <YYYY-MM-DD>] [--dry-run] [--environment <name>]
+<binary> start <job> [--input <json>] [--for-date <YYYY-MM-DD>] [--ignore-conditions] [--preview]
+               [--server-url <url>] [--local]
 <binary> migrate --database-url <url>
 <binary> health --database-url <url> [--environment <name>]
 <binary> keygen --name <name>
@@ -92,6 +94,35 @@ limits, no database. It prints the `Outcome`, and exits with failure when the ou
   output is read from `JOB_OUTPUT_FILE`, and its standard output and error go to the terminal, redacted as a worker redacts them. Exit status 75 prints `NotReady`, and 76 `Skipped`. It has no timeout or memory limit. A
   program step (`run.run_program`) in a function runs the same way.
 
+## `start`
+
+Starts one job through a running server's API (`jobs.start`), as the console's
+[Start…](../operate/actions.md#start) does: the run has history, limits and an audit entry under
+the key's name. It needs no database. It checks the job's name against this binary's definition
+and reads `--input` as JSON before it calls, so a typo fails here, naming the job.
+
+| Argument | Environment | Meaning |
+| --- | --- | --- |
+| `<job>` (positional) | | Required. The job's name. |
+| `--input <json>` | | The input, as JSON. Default `null`. The server checks it against the job's input type. |
+| `--for-date <YYYY-MM-DD>` | | For a [dated job](../build/jobs.md#dated-jobs), the date the run is for. Default: its latest date. The server refuses it for an undated job. |
+| `--ignore-conditions` | | Run even when the job's conditions or date rules would skip it or hold it back. |
+| `--preview` | | Print what the start would do and, with `--ignore-conditions`, the conditions that are false now; start nothing. |
+| `--server-url <url>` | `DOWNBEAT_SERVER_URL` | The server, such as `https://downbeat.internal`. Required without `--local`. Plain `http` only to this machine. |
+| `--local` | | Call a server started with `--local`, with the published development key. Default server: `http://127.0.0.1:7400`. |
+| | `DOWNBEAT_API_KEY` | Required without `--local`. A key the server trusts, as [`keygen`](#keygen) prints it. Environment only, and never shown. |
+
+It prints one line:
+
+| Line | When |
+| --- | --- |
+| `created run <id>` | A new run was created. |
+| `joined run <id>, already queued for the same work` | The same work was already queued; this is its run. |
+
+With `--preview` it prints each effect on its own line, then `false now: <condition>` for each
+false condition. A refused call, such as an unknown job on the server, an input that does not
+fit, or a key the server does not trust, exits with failure and the server's message.
+
 ## `migrate`
 
 Brings the `downbeat` schema up to date and exits, for a definition that leaves migrating to a
@@ -128,5 +159,5 @@ trusts it. Give the key to the program and keep it secret; add the item to the s
 | Status | When |
 | --- | --- |
 | `0` | Success, `--help` and `--version`. |
-| `1` | Failure: a refused setting, a definition with problems, a failed `check`, a `Failed` outcome of `run-once`, an unhealthy `health`, or a role that stopped with an error. |
+| `1` | Failure: a refused setting, a definition with problems, a failed `check`, a `Failed` outcome of `run-once`, a `start` the server refused or could not be reached for, an unhealthy `health`, or a role that stopped with an error. |
 | `2` | A command line that does not parse. |

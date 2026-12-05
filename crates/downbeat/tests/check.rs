@@ -131,9 +131,17 @@ async fn undated_needs_dated(_run: Run) -> JobResult<()> {
     Ok(())
 }
 
+/// Dated, with every date open.
+#[job(dates = open_days)]
+async fn after_open_days(_run: Run, date: ForDate) -> JobResult<()> {
+    let _ = date;
+    Ok(())
+}
+
 fn misdated(pipeline: &mut Pipeline) {
     pipeline.job(undated).schedule(daily_at(["07:00"]).for_previous_date());
-    pipeline.job(dated);
+    pipeline.job(dated).schedule(daily_at(["07:00"]).for_previous_date().only_after_job_dates());
+    pipeline.job(after_open_days).schedule(daily_at(["07:00"]).only_after_job_dates());
     pipeline.job(dated_needs_undated).needs(undated.done_on_same_date());
     pipeline.job(undated_needs_dated).needs(dated.done_on_same_date());
 }
@@ -149,6 +157,8 @@ fn check_names_each_misuse_of_dates() {
         "undated: its schedule undated has .for_previous_date(), which needs a dated job: give its function a `date: ForDate` parameter",
         "dated_needs_undated: done_on_same_date() needs both jobs dated, and undated is not",
         "undated_needs_dated: done_on_same_date() needs both jobs dated, and undated_needs_dated is not",
+        "dated: its schedule dated has .only_after_job_dates(), but the job has no dates rule of its own or its parents', so every day is one of its dates: give it a dates rule, or remove the option",
+        "after_open_days: its schedule after_open_days has .only_after_job_dates(), which needs .for_previous_date(): add it, so each run is for the day before",
     ];
     for expected in expect {
         assert!(problems.contains(&expected.to_owned()), "missing {expected:?} in {problems:#?}");

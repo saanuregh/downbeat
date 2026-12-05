@@ -13,6 +13,10 @@ pub(crate) const CONNECTIONS: &str = "DOWNBEAT_CONNECTIONS";
 pub(crate) const LISTEN: &str = "DOWNBEAT_LISTEN";
 /// The API keys the RPC trusts: `name=<sha256>,…`.
 pub(crate) const API_KEYS: &str = "DOWNBEAT_API_KEYS";
+/// The server whose RPC `start` calls, such as `https://downbeat.internal`.
+pub(crate) const SERVER_URL: &str = "DOWNBEAT_SERVER_URL";
+/// The API key `start` calls the RPC with. Read only from the environment.
+pub(crate) const API_KEY: &str = "DOWNBEAT_API_KEY";
 /// The address people reach the console at; setting it turns the console on.
 pub(crate) const CONSOLE_URL: &str = "DOWNBEAT_CONSOLE_URL";
 /// The console's identity provider, by its issuer URL.
@@ -47,6 +51,8 @@ pub(crate) const ALL: &[&str] = &[
     CONNECTIONS,
     LISTEN,
     API_KEYS,
+    SERVER_URL,
+    API_KEY,
     CONSOLE_URL,
     OIDC_ISSUER,
     OIDC_CLIENT_ID,

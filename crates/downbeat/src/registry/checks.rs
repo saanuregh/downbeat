@@ -1,5 +1,5 @@
-//! The checks of a whole definition once every pipeline is read: links, needs, cycles, joins, and
-//! the dependencies jobs and rules take.
+//! The checks of a whole definition once every pipeline is read: links, needs, cycles, joins, the
+//! dependencies jobs and rules take, and the schedule options that need a dates rule.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -167,6 +167,24 @@ pub(super) fn check_dependencies(
                 format!(
                     "its day rule {} takes &{} but the definition does not provide one",
                     rule.name, rule.dependency.type_name
+                ),
+            );
+        }
+    }
+}
+
+/// `.only_after_job_dates()` needs a job with a dates rule, its own or its parents'.
+pub(super) fn check_only_after_job_dates(
+    jobs: &BTreeMap<&'static str, RegisteredJob>,
+    schedules: &BTreeMap<String, CompiledSchedule>,
+    problems: &mut Problems,
+) {
+    for (name, schedule) in schedules.iter().filter(|(_, schedule)| schedule.only_after_job_dates) {
+        if jobs.get(schedule.job).is_some_and(|job| job.dates.is_none()) {
+            problems.add(
+                schedule.job,
+                format!(
+                    "its schedule {name} has .only_after_job_dates(), but the job has no dates rule of its own or its parents', so every day is one of its dates: give it a dates rule, or remove the option"
                 ),
             );
         }

@@ -19,6 +19,17 @@ pub(crate) enum ProcessError {
     Console(#[from] crate::console::Error),
     #[error(transparent)]
     Json(#[from] serde_json::Error),
+    /// A command-line option that should hold JSON does not.
+    #[error("{what} is not JSON: {source}")]
+    NotJson {
+        what: &'static str,
+        #[source]
+        source: serde_json::Error,
+    },
+    /// A call to a server's RPC did not answer a result: the server's refusal, or why it was not
+    /// reached, with every cause.
+    #[error("{}", with_causes(.0))]
+    Rpc(#[from] crate::rpc::Error),
     #[error("the worker's socket descriptor {0:?} is not a number")]
     Descriptor(String),
     #[error("the connection to the worker closed")]
@@ -32,6 +43,18 @@ impl ProcessError {
     pub(crate) fn io(what: impl Into<String>, source: std::io::Error) -> ProcessError {
         ProcessError::Io { what: what.into(), source }
     }
+}
+
+/// An error's sentence followed by each of its causes', since a process prints only its last error.
+fn with_causes(error: &dyn std::error::Error) -> String {
+    let mut text = error.to_string();
+    let mut cause = error.source();
+    while let Some(next) = cause {
+        text.push_str(": ");
+        text.push_str(&next.to_string());
+        cause = next.source();
+    }
+    text
 }
 
 impl From<sqlx::Error> for ProcessError {

@@ -153,6 +153,8 @@ pub(crate) struct ScheduleSpec {
     pub(crate) environments: Option<Vec<String>>,
     pub(crate) expire_after: Option<Duration>,
     pub(crate) for_previous_date: bool,
+    /// `.only_after_job_dates()`: no occurrences on a day after one that is not the job's date.
+    pub(crate) only_after_job_dates: bool,
     /// `.shifted(…)`: how much later the daily times are.
     pub(crate) shift: Duration,
     /// `.stretched(…)`: what the interval is multiplied by.
@@ -167,8 +169,8 @@ pub(crate) struct ScheduleSpec {
 }
 
 /// One `.varies_in(…)`: the environments it names and the schedule as its change left it. Only the
-/// fields that say when the schedule fires are used; the name, input, environments and
-/// `.for_previous_date()` stay the schedule's own.
+/// fields that say when the schedule fires are used; the name, input, environments,
+/// `.for_previous_date()` and `.only_after_job_dates()` stay the schedule's own.
 #[derive(Clone)]
 pub(crate) struct Variant {
     pub(crate) environments: Vec<String>,
@@ -194,6 +196,7 @@ impl<K> Schedule<(), K> {
                 environments: None,
                 expire_after: None,
                 for_previous_date: false,
+                only_after_job_dates: false,
                 shift: Duration::ZERO,
                 stretch: 1,
                 variants: Vec::new(),
@@ -267,8 +270,8 @@ impl<I> Schedule<I, Daily> {
 
 impl<I, K> Schedule<I, K> {
     /// This schedule, firing every interval all day instead, as [`every`] would. It keeps its
-    /// name, input, environments, weekdays, days of the month, day rule, zone, expiry and
-    /// `.for_previous_date()`, and drops its times, window, stretch and shift. For a variant of the
+    /// name, input, environments, weekdays, days of the month, day rule, zone, expiry,
+    /// `.for_previous_date()` and `.only_after_job_dates()`, and drops its times, window, stretch and shift. For a variant of the
     /// other kind: `.varies_in(["dev"], |s| s.every(5.minutes()))`.
     #[must_use]
     pub fn every(self, interval: Duration) -> Schedule<I, Every> {
@@ -344,6 +347,16 @@ impl<I, K> Schedule<I, K> {
         self
     }
 
+    /// With [`Schedule::for_previous_date`]: no occurrences on a day unless the day before is one
+    /// of the job's dates, so each of its dates is run once, the morning after, rather than again
+    /// after every day off. The job needs a dates rule, its own or its parents'; a rule that takes
+    /// the input is asked with the input the schedule gives at the start of the day.
+    #[must_use]
+    pub fn only_after_job_dates(mut self) -> Self {
+        self.spec.only_after_job_dates = true;
+        self
+    }
+
     /// The schedule's name, needed from a job's second schedule on. Default: the job's name.
     #[must_use]
     pub fn named(mut self, name: &str) -> Self {
@@ -379,6 +392,7 @@ impl<I, K> Schedule<I, K> {
             (after.environments != before.environments, "environments"),
             (!same_input, "input"),
             (after.for_previous_date != before.for_previous_date, ".for_previous_date()"),
+            (after.only_after_job_dates != before.only_after_job_dates, ".only_after_job_dates()"),
         ]
         .into_iter()
         .filter_map(|(changed, what)| changed.then_some(what))

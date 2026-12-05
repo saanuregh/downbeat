@@ -96,7 +96,10 @@ Modules: `job/`, `definition.rs`, `registry/`, `check.rs`, `env.rs`, `cli.rs`, `
     command line and the environment, never from a file. Each setting with a flag may be given
     either way, and the flag wins; the console's client secret (`DOWNBEAT_OIDC_CLIENT_SECRET`) and
     cookie key (`DOWNBEAT_COOKIE_KEY`) are read only from the environment and never shown. A job
-    function's child process must not inherit either, because job code has no use for them.
+    function's child process must not inherit either, because job code has no use for them. The
+    API key `start` calls with (`DOWNBEAT_API_KEY`) is likewise read only from the environment and
+    never shown, because a flag would leave it in shell history, and a child process must not
+    inherit it either.
 12. A job's generated `.test(…)` (`testing/test_call.rs`) must hold its values to production's
     checks, because a test that passes must not hide a run that fails: the input goes through
     JSON as a start stores it (rule 8) and the child decodes it, and the output is encoded, held
@@ -400,9 +403,14 @@ Modules: `schedule/` (with `schedule/plan.rs`), `server/fire.rs`, `server/backfi
    (`off`); else, for a schedule of a job with a dates rule (dated or undated) and without
    `.for_previous_date()`, `Off` when the job's dates rule turns the date off, because the
    run would only be skipped; asked, when the rule takes the input, with the schedule's input for
-   an occurrence at the date's local midnight;
+   an occurrence at the date's local midnight; else, for a schedule with `.only_after_job_dates()`,
+   `Off` when the job's dates rule (its own or inherited) turns the day before off, asked with the
+   same input, because its run would be for the same latest date as the morning before;
    else the day rule's answer (`Off`, `Earlier(d)` or `Later(d)`, both shifted plans, or
-   `Normal`); else the normal times.
+   `Normal`); else the normal times. Building the registry must fail on `.only_after_job_dates()`
+   without `.for_previous_date()`, or on a job with no dates rule of its own or its parents',
+   because without the first the run is not for the day before, and without a rule every day is
+   one of the job's dates.
 2. Weekday and day-of-month filters must apply only to normal and shifted plans. A date that fails
    a filter has no occurrences, even when the day rule calls it normal, so `check` must warn about
    a schedule that has a filter and a day rule.
@@ -481,7 +489,8 @@ statement:
 22. A schedule with `.varies_in(environments, change)` must fire, register and hash, in an
     environment a variant names, with the variant's kind, times, interval, window, weekdays, days
     of the month, day rule, zone, expiry, `.shifted(…)` and `.stretched(…)`, and with the
-    schedule's own name, input, environments and `.for_previous_date()`. In any other
+    schedule's own name, input, environments, `.for_previous_date()` and
+    `.only_after_job_dates()`. In any other
     environment, and in `check`, it is the schedule as written. A schedule's kind (`every` or
     `daily_at`) is a type, so `.between(…)` and `.stretched(…)` exist only on `every` and
     `.shifted(…)` only on `daily_at`. `.every(…)` and `.daily_at(…)` on a schedule make it that
@@ -489,9 +498,9 @@ statement:
     of the other kind keeps the schedule's input, days, day rule, zone and expiry.
 23. Building the registry must fail when a variant names no environment, an environment the
     schedule does not exist in (outside its `.in_environments`, or the definition's list), or
-    an environment another variant names; when it changes the name, the environments, the input
-    or `.for_previous_date()`, has variants of its own, or returns a schedule it built anew rather
-    than the one it was given, because a new one silently drops the schedule's other settings; on `.shifted(…)` by a day or more; and
+    an environment another variant names; when it changes the name, the environments, the input,
+    `.for_previous_date()` or `.only_after_job_dates()`, has variants of its own, or returns a
+    schedule it built anew rather than the one it was given, because a new one silently drops the schedule's other settings; on `.shifted(…)` by a day or more; and
     on `.stretched(0)`. It checks every variant in every environment.
 24. `.for_each_input(values)` must make one schedule per value with that value as its input,
     named `<name>_<text>`, where the name is the schedule's or the job's and the text is the
