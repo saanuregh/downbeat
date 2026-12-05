@@ -32,7 +32,7 @@ pub(crate) enum Group {
     /// A new group it leads: a child, or a program job's program.
     Own,
     /// The group of the process that starts it: a job's program step joins its run's group, so
-    /// stopping and measuring the run covers it (decision 109).
+    /// stopping and measuring the run covers it.
     Starters,
 }
 

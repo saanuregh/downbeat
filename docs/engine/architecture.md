@@ -1,59 +1,72 @@
 # Architecture
 
-This document is for contributors. It describes the processes, where each piece of code lives,
-the data model, the main flows, and how failures are handled. The rules themselves are in the
-[specification](spec.md); the reasons for choices are in [decisions.md](decisions.md).
+For contributors changing the engine. It covers the processes, where each piece of code lives, the
+data model, the main flows, how failures are handled, and the tests. The rules the code keeps are in
+the [specification](spec.md); what the hot paths cost is in [Performance](performance.md).
 
 ## Processes
 
 ```mermaid
 flowchart LR
-    people([People]) -- "HTTPS, signed in" --> scheduler
-    programs_out([Programs]) -- "JSON-RPC, bearer key" --> scheduler
+    people([People]) -- "HTTPS via the proxy, signed in" --> server
+    services([Other services]) -- "JSON-RPC via the proxy, bearer key" --> server
     subgraph binary [Product binary]
-        scheduler["Scheduler role<br/>· fires schedules<br/>· drives backfills<br/>· delivers callbacks<br/>· console and RPC (--listen)<br/>· reaper"]
+        server["Server role<br/>· fires schedules<br/>· drives backfills<br/>· delivers callbacks<br/>· watches slow and overdue jobs<br/>· console and RPC (--listen)<br/>· reaper"]
         worker["Worker role<br/>· claims runs<br/>· keeps leases<br/>· supervises child processes<br/>· reaper"]
         children["Child processes<br/>same binary, DOWNBEAT_CHILD_FD=3<br/>· run job functions<br/>· never touch the engine's tables"]
-        programs["Command programs<br/>started by the worker"]
+        programs["Programs of program jobs<br/>started by the worker"]
     end
-    scheduler --> postgres[("Product Postgres<br/>schema downbeat")]
+    server --> postgres[("Product Postgres<br/>schema downbeat")]
     worker --> postgres
     worker -- supervises --> children
     worker -- starts --> programs
 ```
 
 - **The product binary** embeds the `downbeat` crate and calls `downbeat::run(definition)`. Its
-  command line chooses the roles: `server`, `worker`, or `server worker`. Every process
+  command line (`cli.rs`) chooses the roles: `server`, `worker`, or `server worker`. Every process
   with a role also runs the reaper. A worker keeps a row in `downbeat.worker` fresh every
-  heartbeat and deletes it when it stops; the scheduler keeps none.
-- **The scheduler's cadences**: it registers schedules every 60 s; fires due schedules and delivers
-  callbacks every `poll`; drives backfills every `poll`; and watches for slow runs and overdue
-  jobs every 30 s. The reaper sweeps every 5 s and prunes every hour, on two clocks that run side
-  by side.
+  heartbeat and deletes it when it stops; the server keeps none.
+- **Settings** come from flags and `DOWNBEAT_*` environment variables only, named in `env.rs`.
+  Every command refuses an unknown `DOWNBEAT_` variable before it parses its flags, because a
+  misspelt setting would otherwise be ignored.
+- **The server's cadences**: it registers schedules every 60 s; fires due schedules, delivers
+  callbacks and drives backfills every `poll`; and watches for slow runs and overdue jobs every
+  30 s. The reaper sweeps every 5 s and prunes every hour, on two clocks that run side by side.
+  Each task runs through `periodic.rs`, so a failure or panic is logged and the task runs again.
 - **Child processes** are the same binary, started by a worker with `DOWNBEAT_CHILD_FD` set.
-  `downbeat::run` sees the variable and runs `child_process::main` instead of the command line. A child process
-  talks to its worker over a Unix socket on descriptor 3. It runs one job function's run and
-  is killed when it ends. Each worker slot keeps one spare child process started ahead, takes it for its
-  next function run, and starts the next spare when that run ends
-  ([decision 91](decisions.md#91-one-child-per-run)).
+  `downbeat::run` sees the variable and runs `child_process::main` instead of the command line. A
+  child talks to its worker over a Unix socket on descriptor 3, runs one job function's run, and
+  is killed with its process group when the run ends. Each worker slot keeps one spare child
+  started ahead, takes it for its next function run, and starts the next spare when that run
+  ends. One child per run, because a child that never served an earlier run cannot carry its
+  tasks, threads, processes or globals into the next.
 - **Product code in the worker.** Preparing a run (link adapters, the input type, conditions) and
-  a command's function and output check run in the worker, on blocking threads, guarded and
-  bounded by the run's timeout ([decision 89](decisions.md#89-preparing-and-commands-run-in-the-worker)).
-- **Command programs** are started by the worker itself, from what the command's function
-  returned. A command run uses no child process.
-- **The console and the RPC** are served by the scheduler role on its `--listen` address, beside
-  `/healthz` and `/readyz`: `POST /rpc` for programs with a key, and every other path for the
-  server-rendered console, when `--console` or `--local` is given. There is no separate console
-  program and no proxy; one console serves its own scheduler. Both call the same functions in
-  `operations/`. The console keeps no tables: sessions and sign-ins in progress live in encrypted
-  cookies, and sign-ins are in the log
-  ([decision 157](decisions.md#157-the-console-is-part-of-the-scheduler-and-rendered-on-the-server-supersedes-27-65-78-80-amends-88-129)).
+  a program job's function and output check run in the worker, on blocking threads, guarded and
+  bounded by the run's timeout, because that keeps one path for preparing, previews and program
+  jobs, and a run whose condition is false needs no child. The cost: such code that hangs holds a
+  thread, and code that aborts stops the worker.
+- **Programs of program jobs** are started by the worker itself, from what the job's function
+  returned. A program job's run uses no child process.
+- **The console and the RPC** are served by the server role on its `--listen` address, beside
+  `/healthz` and `/readyz`: `POST /rpc` for services with a key, and every other path for the
+  server-rendered console, when `DOWNBEAT_CONSOLE_URL` or `--local` is given. Both call the same
+  functions in `operations/`. The console keeps no tables: sessions and sign-ins in progress live
+  in encrypted cookies, and sign-ins are in the log, so any server behind one console URL can
+  answer any request. The listener speaks plain HTTP; a proxy in front terminates TLS.
 
 All coordination goes through Postgres: row locks with `SKIP LOCKED`, unique indexes for the
 same-work rules, a lock on each chain's row, and the database's clock. There is no leader and no
-message broker; [Scale](scale.md) measures how far that goes.
+message broker; [Performance](performance.md#at-scale) measures how far that goes.
 
 ## Crates and modules
+
+| Crate | Owns |
+| --- | --- |
+| `crates/downbeat` | The engine. A product depends on it. |
+| `crates/downbeat-client` | The API's request and answer types and the Rust client. A service that only calls downbeat depends on it alone; `downbeat` re-exports it as `downbeat::rpc`. |
+| `crates/downbeat-macros` | `#[job]`, `#[program]` and `#[derive(JobData)]`. Re-exported by `downbeat`; its generated code names `::downbeat`. |
+| `tests/e2e` | The end-to-end tests and their test product. |
+| `tests/guide` | Compiles every Rust sample of the README and `docs/`. |
 
 ### `crates/downbeat` (the engine)
 
@@ -61,25 +74,26 @@ message broker; [Scale](scale.md) measures how far that goes.
 | --- | --- |
 | `lib.rs` | The public API: re-exports, `run`, `run_as`, `child_process`, `migrate`, the prelude. |
 | `definition.rs` | `Definition` (zone, environments, dependencies, pipelines, callbacks) and `Settings` (timings), with the shutdown-fit check. |
-| `cli.rs` | The product binary's command line; starting roles; signal handling; the `health` command. |
-| `guard.rs` | Calls into product code outside a child process (schedule inputs, day rules, callbacks, `redact`, evaluating a run, a command's function and output check), with a panic turned into an error that costs only that call. |
+| `cli.rs` | The product binary's command line; the unknown-variable check; starting roles; signal handling; the `health` and `keygen` commands. |
+| `env.rs` | The name of every `DOWNBEAT_*` environment variable downbeat reads or sets, and the refusal of any other. |
+| `guard.rs` | Calls into product code outside a child process (schedule inputs, day rules, callbacks, `redact`, evaluating a run, a program job's function and output check), with a panic turned into an error that costs only that call. |
 | `evaluate.rs` | Building a run's input, keying it, and evaluating its `only_if` conditions and `done_for` hashes, guarded; used by the worker and by a start preview. |
 | `testing/` | The test kit: `TestRun` (`test_run.rs`), the run a job's `.test(…)` takes and the record of what the function did; `check_problems`, `snapshot` and `verify_snapshot` (`mod.rs`); `Schedules` (`schedules.rs`), a definition's schedules on any date or instant, with no database. |
 | `measure.rs` | Hidden entry points that run one engine step (claim, prune, deliver, fire, sweep, watch) for the measurements and tests; not part of the API. |
 | `check.rs` | `check` (print, snapshot, verify, warnings) and `run-once`. |
 | `registry/mod.rs` | Running the pipeline functions and checking the result: the `Registry` every process uses. Every `check` problem is found here, in `registry/checks.rs` (links, needs, cycles, joins, dependencies) or in `schedule/compile.rs`, which it calls. |
+| `registry/dates.rs` | A job's valid dates (its `.dates` rule, or the one a dated follower takes from its parents), when a date is ready (its `.not_before` rule), the default date, the previous valid date, the date of a start, and an undated run's date. |
 | `describe.rs` | Jobs and schedules in words, for `check`, the snapshot and the views. |
 | `job/mod.rs` | The `Job` trait and `JobSpec`, a job with its types erased; input normalising and hashing. |
 | `job/data.rs` | `JobData`, shapes, the canonical identity hash. |
 | `job/outcome.rs` | `JobResult`, `JobError`, `skip`, `not_ready`, `Outcome`. |
 | `job/policy.rs` | `Policy`, its defaults, backoff and retry rules. |
-| `job/program.rs` | `Program`, `ProgramSpec`, `ProgramEnv` (the variables every program gets), the command environment names. |
+| `job/program.rs` | `Program`, `ProgramSpec`, `ProgramEnv` (the variables every program gets), the program environment names. |
 | `job/run.rs` | `Run` and `run.start`. |
 | `job/warnings.rs` | A call's `run.warn` warnings, bounded. |
 | `job/for_date.rs` | `ForDate`, the date a dated job's run is for. |
 | `job/choices.rs` | The values a person can pick for a field: an enum's unit variants, read from its serde code. |
 | `pipeline/mod.rs` | `Pipeline` and `JobBuilder`: schedules, `.dates`, `.not_before`, `only_if`, `if_changed`, needs, links. |
-| `registry/dates.rs` | A job's valid dates (its `.dates` rule, or the one a dated follower takes from its parents), when a date is ready (its `.not_before` rule), the default date (the latest valid and ready one), the previous valid date, the date of a start, and an undated run's date. |
 | `pipeline/link.rs` | `.after` parents, tuples, `.map`, `Failure`, `Ended`. |
 | `pipeline/need.rs` | `done_for`, `done_within`, `done_on_same_date`, `or_wait`, `or_fail`. |
 | `schedule/mod.rs` | `daily_at`, `every`, the schedule builder (`varies_in`, `shifted`, `stretched`, `for_each_input`), `Occurrence`, `Day`. |
@@ -90,36 +104,42 @@ message broker; [Scale](scale.md) measures how far that goes.
 | `dependencies.rs` | Lazily built, per-process values jobs take by reference. |
 | `units.rs` | `30.minutes()`, `8.gib()`, and compact duration text. |
 | `reasons.rs` | Every reason sentence, in one place. |
-| `views.rs` | Rows into RPC views, with reasons for unstored states; the RPC, the console and callback delivery use it. |
+| `views.rs` | Rows into API views, with reasons for unstored states; the RPC, the console and callback delivery use it. |
 | `events.rs` | `Event`, `EventDelivery`. |
-| `starting.rs` | Starting a job on request (RPC, console, `run.start`, `InAppClient`): idempotency, rule 1, audit. |
-| `start_options.rs` | `StartOptions`, what a start request asks for, and the start options' setters every way of starting offers. |
-| `env.rs` | The name of every `DOWNBEAT_*` environment variable downbeat reads or sets. |
+| `starting.rs` | Starting a job on request (RPC, console, `run.start`, `InAppClient`): idempotency, rule 1, the turn key, audit. |
+| `start_options.rs` | `StartOptions`, what a start request asks for as the engine reads it, and which options make a start deliberate. |
 | `in_app_client.rs` | `InAppClient`. |
 | `error.rs` | `Error`, what `migrate` and `InAppClient` fail with. |
 | `process_error.rs` | `ProcessError` (crate-private), why a role, a command or a child process stopped; printed before the process exits. |
-| `child_process/protocol.rs` | The messages between a worker and its child process, and their framing. |
 | `process.rs` | Spawning processes from one thread: process groups (a program step joins its run's), parent-death signal, OOM score, a process group's memory from `/proc`. Used by the worker and by a child process's program steps. Most of the `unsafe` code; the rest is `child_process/mod.rs` taking its descriptor. |
-| `program_runner.rs` | Running a program: a command's in the worker, and a job's program step (`run.run_program`) in its run's child process; its environment, output file, standard error tail and ending. |
+| `program_runner.rs` | Running a program: a program job's in the worker, and a job's program step (`run.run_program`) in its run's child process; its environment, output file, standard error tail and ending. |
 | `child_process/mod.rs` | The child process: calling one run's job function. |
-| `worker/mod.rs` | The worker role: slots, claiming, driving a run, recording how a call ended, shutdown. |
+| `child_process/protocol.rs` | The messages between a worker and its child process, and their framing. |
+| `worker/mod.rs` | The worker role: slots, claiming, driving a run (`drive`), recording how a call ended (`record`), shutdown. |
 | `worker/decide.rs` | Deciding how a call ended against the job's policy (`decide`, `CallFacts`): an ending or a re-queue. |
 | `worker/prepare.rs` | Preparing a run: running `evaluate` on a blocking thread, storing the input, checking the job's `.dates` and `.not_before` rules for the run's date, then needs and `if_changed`. |
-| `worker/call.rs` | Calling a function in its child process, or a command in the worker, under its timeout, memory limit, lease and shutdown; product code on blocking threads (`in_worker`). |
+| `worker/call.rs` | Calling a function in its child process (`function`), or a program job in the worker (`program`), under its timeout, memory limit, lease and shutdown; product code on blocking threads (`in_worker`). |
 | `worker/lease.rs` | Heartbeats, and noticing when a run must stop. |
-| `worker/child_handle.rs` | The worker's handle on a child process, and each slot's spare. |
-| `periodic.rs` | Running a task on an interval, with a failure or panic logged and the task run again: the scheduler's tasks and the reaper's two clocks. |
-| `server/mod.rs` | The scheduler role's periodic tasks. |
+| `worker/child_handle.rs` | The worker's handle on a child process, and each slot's `Spare`. |
+| `periodic.rs` | Running a task on an interval, with a failure or panic logged and the task run again: the server's tasks and the reaper's two clocks. |
+| `reaper.rs` | Taking back lost runs; ending expired, cancelled, given-up and unregistered runs; pruning, on a clock of its own. |
+| `server/mod.rs` | The server role's periodic tasks. |
 | `server/fire.rs` | Registering and firing schedules; creating scheduled runs. |
 | `server/backfill.rs` | Driving backfills. |
 | `server/delivery.rs` | Delivering finished runs and events to `on_event`. |
 | `server/watch.rs` | Slow runs and overdue jobs. |
-| `reaper.rs` | Taking back lost runs; ending expired, cancelled, given-up and unregistered runs. |
-| `store/mod.rs` | The connection pool; intervals; the database clock. `store/` holds every statement the engine runs, filed by table or concern; the rest of the engine decides what should happen and calls it. |
+| `server/http.rs` | The listener's configuration (`--listen`, `DOWNBEAT_API_KEYS`, `--local`) and the axum router: `/rpc`, health, and the console for every other path. |
+| `server/health.rs` | `/healthz` and `/readyz`. |
+| `rpc/mod.rs` | `downbeat::rpc`: the re-export of `downbeat-client`, and `LOCAL_DEVELOPMENT_KEY`. |
+| `rpc/server.rs` | `POST /rpc`: the key check, the envelope, dispatch to `operations`, error mapping. |
+| `rpc/api_keys.rs` | `DOWNBEAT_API_KEYS`: reading the items, finding a key's name by its hash, and `keygen`'s keys. |
+| `operations/mod.rs` | What the RPC and the console share: `Operations`, the `Actor` the audit names, `Mode` (preview or apply), `Acted`, the error, paging, finding a job or schedule. |
+| `operations/<resource>.rs` | One file per resource, each read and change with its preview and audit, independent of HTTP: `jobs`, `pipelines`, `chains`, `runs`, `start` (starting a job or a schedule's job, and the idempotency scope), `schedules`, `calendar`, `overrides`, `pauses`, `backfills`, `queues`, `audit`, `report`. |
+| `store/mod.rs` | The connection pool and its size; intervals; the database clock. `store/` holds every statement the engine runs, filed by table or concern; the rest of the engine decides what should happen and calls it. |
 | `store/migrate.rs` | The engine's migrations, and the check a process set to manual makes instead. |
 | `store/runs.rs` | Creating runs; reading and changing unfinished runs; the reaper's fenced take-back. |
 | `store/claim.rs` | Claiming a run, and every write its worker makes while it holds it, fenced (`Held`). |
-| `store/ending.rs` | The one ending routine, creating children, and marking a failed run as succeeded. |
+| `store/ending.rs` | The one ending routine, the chain lock, creating children, and marking a failed run as succeeded. |
 | `store/cancel.rs` | Cancelling a run or a chain. |
 | `store/history.rs` | Questions about finished runs: last success, needs, expected duration, and the history the views read. |
 | `store/chains.rs` | Reading chains and the runs in them, for the views. |
@@ -136,35 +156,41 @@ message broker; [Scale](scale.md) measures how far that goes.
 | `store/audit.rs` | Audit rows and engine events; the audit list; the watch's lapse checks. |
 | `store/report.rs` | What the daily report reads. |
 | `store/idempotency.rs` | Idempotency keys. |
-| `operations/mod.rs` | What the RPC and the console share: `Operations`, the `Actor` the audit names, `Mode` (preview or apply), `Acted`, the error, paging, finding a job or schedule. |
-| `operations/<resource>.rs` | One file per resource, each read and change with its preview and audit, independent of HTTP: `jobs`, `pipelines`, `chains`, `runs`, `start` (starting a job or a schedule's job), `schedules`, `calendar`, `overrides`, `pauses`, `backfills`, `queues`, `audit`, `report`. |
-| `server/http.rs` | The listener's configuration (`--listen`, `--callers`, `--local`) and the axum router: `/rpc`, health, and the console for every other path. |
-| `server/health.rs` | `/healthz` and `/readyz`. |
-| `rpc/mod.rs` | The public RPC: `Request`, `Code`, `Client`, `JobDeclaration`, `LOCAL_DEVELOPMENT_KEY`. |
-| `rpc/request.rs` | `Request`: one variant per method, with its params. |
-| `rpc/server.rs` | `POST /rpc`: the key check, the envelope, dispatch to `operations`, error mapping. |
-| `rpc/callers.rs` | The callers file, `keygen`'s keys, the refusal of the old format. |
-| `rpc/client.rs`, `rpc/job_declaration.rs` | `Client` and `declare_job!`. |
-| `rpc/types/` | Every param and result type (`downbeat::rpc::types`): `runs.rs`, `jobs.rs`, `schedules.rs`, `operations.rs`, `report.rs`, `requests.rs`, `queries.rs`, `codes.rs`. |
-| `console/mod.rs` | The Topcoat router, the security layer (CSP, the `--local` host guard), the sections. |
-| `console/config.rs` | The console file. |
-| `console/sign_in.rs`, `console/session.rs` | OpenID Connect sign-in and sign-out; sessions in private cookies; CSRF. |
+| `console/mod.rs` | The Topcoat router, the security layer (CSP, the `--local` host guard), `Access` (`--local` or sign-in). |
+| `console/config.rs` | The console's settings from `DOWNBEAT_CONSOLE_URL` and the variables beside it, with both secrets read from the environment only. |
+| `console/sign_in.rs`, `console/session.rs` | OpenID Connect discovery, sign-in and sign-out, with the accepted signature algorithms; sessions in private cookies; CSRF. |
+| `console/provider_http.rs` | The HTTP client the console calls the identity provider with: downbeat's own reqwest, following no redirects. |
 | `console/layout.rs`, `console/components.rs` | The frame, error pages, and the pieces every page uses. |
 | `console/forms/` | Posted forms: the preview-then-confirm flow (`action.rs`), the start form built from a job's input shape (`input.rs`, `shape_form.rs`), and the pause form (`pause.rs`). |
 | `console/pages/` | One file (or folder) per screen, each registering its pages and actions. |
 | `console/assets.rs`, `console/assets/` | The stylesheet and htmx, built into the binary; htmx's licence beside it, and its release and hash checked by a test. |
 
-### Other crates
+### `crates/downbeat-client`
 
-| Crate | Owns |
+| Module | Owns |
 | --- | --- |
-| `downbeat-macros` | `job.rs` (`#[job]`: signature checks, the handle, `.test`), `program.rs` (`#[program]`'s signature and parts), `policy.rs` (attribute parsing), `data.rs` (`#[derive(JobData)]`). |
+| `lib.rs` | The crate's re-exports and `Code`, a JSON-RPC error code. |
+| `request.rs` | `Request`: one variant per method, with its params, and every method's name. |
+| `client.rs` | `Client`, `ClientStart` and `Error`: calling a server over HTTPS with a key. |
+| `job_declaration.rs` | `JobDeclaration` and `declare_job!`. |
+| `start_setters.rs` | `start_setters!`, the start options' setters, which `StartRequest`, `ClientStart`, `InAppClient` and `run.start` all expand, so every way of starting offers the same options. |
+| `types/` | Every param and result type (`downbeat::rpc::types`): `runs.rs`, `jobs.rs`, `schedules.rs`, `operations.rs`, `report.rs`, `requests.rs`, `queries.rs`, and `codes.rs`, the closed sets of words. The `sqlx` feature, which only `downbeat` turns on, stores the words as Postgres text. |
+
+### `crates/downbeat-macros`
+
+| Module | Owns |
+| --- | --- |
+| `job.rs` | `#[job]`: signature checks, the handle, `.test`, and the `serves` check. |
+| `program.rs` | `#[program]`'s signature and parts. |
+| `policy.rs` | Parsing the policy attributes both take. |
+| `data.rs` | `#[derive(JobData)]`. |
+| `doc.rs` | A function's or field's doc comment, as the console shows it. |
 
 ## Data model
 
 Every engine table is in schema `downbeat`, created by the migrations in
-[`crates/downbeat/migrations/`](../crates/downbeat/migrations) (one migration before 0.1) and
-tracked in `downbeat.migration`. All times are compared with the database's `now()`.
+[`crates/downbeat/migrations/`](../../crates/downbeat/migrations) and tracked in
+`downbeat.migration`. All times are compared with the database's `now()`.
 
 | Table | Holds | Written by | Read by |
 | --- | --- | --- | --- |
@@ -173,14 +199,14 @@ tracked in `downbeat.migration`. All times are compared with the database's `now
 | `run_history` | Finished runs with status, reasons, output, error chain, stderr tail, warnings, and who marked a run as succeeded and when. | The ending routine, mark as succeeded | Needs, `if_changed`, children's input, RPC and console, callbacks, pruning |
 | `run_delivery` | The finished runs waiting for `on_event`, and when each is next due. | The ending routine and mark as succeeded, when there is an `on_event` | Callback delivery, which deletes a row once delivered; pruning |
 | `joined_request` | Scheduled requests that joined a queued run: schedule, due time, the run joined, when. Kept two days. | Firing | Calendar, pruning |
-| `schedule_state` | Per schedule: watermark, next due time, first and last registration, times hash. | Scheduler registration and firing, override changes | Firing, job and schedule views |
+| `schedule_state` | Per schedule: watermark, next due time, first and last registration, times hash. | Server registration and firing, override changes | Firing, job and schedule views |
 | `schedule_override` | Dated overrides. Unique per schedule and date. | RPC and console | Firing, calendar, previews |
 | `pause` | Active pauses of schedules, jobs and queues, and of everything (`kind = 'all'`). | RPC and console | Claim, firing, views, overdue check |
 | `worker` | One row per worker process: queues, jobs in its build, build, last seen. | Worker heartbeats | `job_not_registered` sweep, queue views, `no_free_worker` reasons, `health` |
-| `backfill` | Backfills of a dated job: range, the other input or the schedule it comes from, progress. Finished ones kept 30 days. | RPC and console, backfill driver | Backfill driver, RPC and console, pruning |
-| `idempotency` | Idempotency keys and the run each produced. | `starting::start` | `starting::start` |
-| `used_token` | No longer written, since requests carry keys instead of signed tokens. Kept until a later migration drops it; pruning still deletes its expired rows. | Nothing | Pruning |
-| `audit` | What people and callers did, and the engine's events (`actor = 'engine'`, `action = 'event'`). | RPC and console, reaper, scheduler, worker | `audit.list` and the Audit screen, event delivery, overdue check |
+| `backfill` | Backfills of a dated job: range, the input or the schedule it comes from, progress. Finished ones kept 30 days. | RPC and console, backfill driver | Backfill driver, RPC and console, pruning |
+| `idempotency` | Idempotency keys, by scope, job and key, and the run each produced. | `starting::start` | `starting::start`, pruning |
+| `used_token` | Nothing the engine writes. | Nothing | Pruning, which deletes expired rows |
+| `audit` | What people and API keys did, and the engine's events (`actor = 'engine'`, `action = 'event'`). | RPC and console, reaper, server, worker | `audit.list` and the Audit screen, event delivery, overdue check |
 | `event_delivery` | The engine's events waiting for `on_event`, and when each is next due. | `store::audit::event`, with its audit row | Callback delivery, which deletes a row once delivered; pruning |
 | `migration` | Applied migrations, with a breaking flag. | `store::migrate` | `store::migrate` |
 
@@ -188,9 +214,10 @@ Indexes and what uses them:
 
 | Index | Serves |
 | --- | --- |
-| `run_claim` on `run (queue, priority DESC, run_at, job_name) WHERE status = 'queued'` | The claim, which passes over paused and unserved jobs' runs inside it ([decision 97](decisions.md#97-the-claim-passes-over-paused-and-unserved-jobs-inside-its-index)) |
-| `run_running` on `run (run_id) WHERE status = 'running'` | The reaper's lost leases; the watch's slow runs ([decision 98](decisions.md#98-the-reapers-sweeps-read-only-the-runs-they-may-act-on)) |
-| `run_expiring` on `run (expires_at) WHERE status = 'queued' AND expires_at IS NOT NULL` | The reaper's expiry ([decision 106](decisions.md#106-deadlines-count-from-when-work-may-start)) |
+| `chain_pipeline_newest` on `chain (pipeline, started_at DESC)` | Each pipeline's newest chains, one lookup per pipeline, because numbering every chain to keep the newest few scans them all |
+| `run_claim` on `run (queue, priority DESC, run_at, job_name) WHERE status = 'queued'` | The claim, which passes over paused and unserved jobs' runs inside the index, because the index holds the job, so a claim never reads those runs one by one |
+| `run_running` on `run (run_id) WHERE status = 'running'` | The reaper's lost leases; the watch's slow runs |
+| `run_expiring` on `run (expires_at) WHERE status = 'queued' AND expires_at IS NOT NULL` | The reaper's expiry |
 | `run_waiting` on `run (created_at) WHERE status = 'queued'` | The reaper's give-up duty; the list of unfinished runs by age |
 | `run_same_work` unique on `run (job_name, for_date, input_hash) NULLS NOT DISTINCT WHERE calls = 0 AND joins_queued_work` | Rule 1 (the insert's `ON CONFLICT`) |
 | `run_turn` unique on `run (turn_key) WHERE calls > 0` | Rule 2 (the function-start write fails on it) |
@@ -199,12 +226,12 @@ Indexes and what uses them:
 | `run_history_job` on `(job_name, finished_at DESC)` | A job's runs; last success for needs, `if_changed`, overdue |
 | `run_history_finished` on `(finished_at DESC)` | The runs list |
 | `run_history_chain` on `(chain_id)` | Reading a chain; parents' endings; pruning |
-| `run_history_attention` on `(finished_at DESC) WHERE status = 'failed' OR warnings IS NOT NULL` | Failure lists; the report's warned runs ([decision 151](decisions.md#151-a-run-can-succeed-with-warnings)) |
+| `run_history_attention` on `(finished_at DESC) WHERE status = 'failed' OR warnings IS NOT NULL` | Failure lists; the report's warned runs |
 | `run_history_schedule` on `(schedule, due_at) WHERE schedule IS NOT NULL` | The calendar |
-| `run_history_dated` on `(job_name, for_date, finished_at DESC) WHERE for_date IS NOT NULL` | A dated job's last 30 dates; `if_changed` and `done_on_same_date` for a date; the Runs filter by date ([decision 107](decisions.md#107-dated-jobs)) |
+| `run_history_dated` on `(job_name, for_date, finished_at DESC) WHERE for_date IS NOT NULL` | A dated job's last 30 dates; `if_changed` and `done_on_same_date` for a date; the Runs filter by date |
 | `joined_request` primary key `(schedule, due_at)` | The calendar |
 | `audit_at` on `audit (at DESC)` | Pruning's delete of entries older than a year |
-| `audit_lapses` on `audit (job_name, schedule, at)` for the `job_overdue`, `job_recovered` and `schedule_failed` events | The watch's overdue and recovered checks; the schedules list's failing schedules ([decision 108](decisions.md#108-events-say-when-they-need-attention-and-failing-schedules-show)) |
+| `audit_lapses` on `audit (job_name, schedule, at)` for the `job_overdue`, `job_recovered` and `schedule_failed` events | The watch's overdue and recovered checks; the schedules list's failing schedules |
 
 There is deliberately no index on `lease_expires_at`, `progress` or `checkpoint`, so a heartbeat
 changes no indexed column and Postgres can update the row in place. The reaper finds the
@@ -221,7 +248,7 @@ the log. Times show in the definition's zone.
 
 ```mermaid
 sequenceDiagram
-    participant S as Scheduler
+    participant S as Server
     participant P as Postgres
     participant W as Worker slot
     participant C as Child process
@@ -239,20 +266,21 @@ sequenceDiagram
     C-->>W: Ended, with the call's warnings
     W->>C: kill the process group, start the next spare
     W->>P: end the run: history row and children, under the chain lock
-    S->>P: read the new history row
+    S->>P: claim the run's delivery row
     S->>S: on_event(Finished)
 ```
 
-1. **Register.** At start and every minute, `server::fire::register` upserts each schedule's
-   `schedule_state` row.
+1. **Register.** At start and every minute, `server::fire::register` upserts every schedule's
+   `schedule_state` row in one statement.
 2. **Fire.** Every `poll`, `fire_due` locks a batch of due rows (`FOR UPDATE SKIP LOCKED`) with
    the database's `now()`, reads the batch's overrides and schedule pauses in one statement each,
    and for each schedule in a savepoint: computes the occurrences since the watermark
    (`schedule::plan`, `schedule::times`), and calls `create_run` for the latest. `create_run`
-   computes the input in the scheduler process, normalises and hashes it, and calls
+   computes the input in the server process, normalises and hashes it, and calls
    `store::runs::create`, whose one statement either creates the run and its chain or joins a
-   queued one (`INSERT … ON CONFLICT` on the same work, with the chain inserted only for a
-   created run). The watermark and next due time are updated in the same transaction.
+   queued one (`INSERT … ON CONFLICT` on the same work, with the chain inserted only for a created
+   run). The watermark and next due time are updated in the same transaction. A full batch is
+   followed at once by the next.
 3. **Claim.** A worker slot's `store::claim::claim` takes the most urgent claimable run, raising
    its fence.
 4. **Prepare.** `worker::prepare` runs `evaluate::evaluate` on a blocking thread, which builds the
@@ -263,53 +291,53 @@ sequenceDiagram
 5. **Start.** `claim::function_started` raises `calls`, which takes the turn (or fails on
    `run_turn`, and the run is requeued as `waiting_turn`).
 6. **Call.** The slot takes its spare child process (`worker::child_handle::Spare`), and
-   `worker::call::function` sends it `Go`; it sent `Ready` when it started. The child process
-   calls the function and sends `Progress`, `Checkpoint` and `Start` messages, and finally
-   `Ended`, with what the call warned about (`run.warn`). Meanwhile `worker::lease` heartbeats, and `call` watches the timeout, memory, lease
-   and shutdown. The child process is then killed with its process group, and the slot starts its next spare. A
-   command instead goes through `worker::call::command`: the worker calls its function, starts
-   the program and checks its output file, with no child process.
+   `worker::call::function` sends it `Go`; it sent `Ready` when it started. The child calls the
+   function and sends `Progress`, `Checkpoint` and `Start` messages, and finally `Ended`, with what
+   the call warned about (`run.warn`). Meanwhile `worker::lease` heartbeats, and `call` watches the
+   timeout, memory, lease and shutdown. The child is then killed with its process group, and the
+   slot starts its next spare. A program job instead goes through `worker::call::program`: the
+   worker calls its function, starts the program and checks its output file, with no child.
 7. **Decide and record.** `worker::decide` maps the ending to a `Decision`: `End`, `Requeue`, or
    `Nothing` when the worker no longer holds the run. An `End` keeps the call's warnings; a
-   `Requeue` drops them.
-   `worker::record` writes it: `store::ending::end` for an ending, `claim::requeue` otherwise.
+   `Requeue` drops them. `worker::record` writes it: `store::ending::end` for an ending,
+   `claim::requeue` otherwise.
 8. **Deliver.** When the product has an `on_event`, the ending also added the run's
-   `run_delivery` row. The scheduler's
-   `delivery::deliver` claims it, calls `on_event` with `Event::Finished`, and deletes it.
+   `run_delivery` row. The server's `delivery::deliver` claims it, calls `on_event` with
+   `Event::Finished`, and deletes it.
 
 ### A linked child
 
 1. In the parent's ending transaction (`store::ending::end_locked`), under the chain's lock, which
    read whether the chain is cancelled, `create_children` looks up the parent job's children in
    the registry. For each, one statement says whether the child has a run in the chain and how
-   each parent last ended there, and the child is created when every parent's latest ending
-   fits the link. If so it inserts the child with
-   `started_by = link`, its parents' run ids, no input and no turn key.
-2. When a worker claims the child, `worker::prepare::handed_over` reads the parents' history rows
-   and shapes each per link kind. `evaluate::evaluate` applies the link's adapter (`.map`), and the
-   rest is the same as any run. The child's turn key is set when it is prepared.
+   each parent last ended there, and the child is created when every parent's latest ending fits
+   the link: with `started_by = link`, its parents' run ids, no input and no turn key.
+2. When a worker claims the child, `worker::prepare` reads the parents' history rows and shapes
+   each per link kind. `evaluate::evaluate` applies the link's adapter (`.map`), and the rest is
+   the same as any run. The child's turn key is set when it is prepared.
 
 ### An action in the console
 
 1. The browser posts the action's form, such as a run's retry, with its session cookie and the
    `csrf` field.
-2. `session::signed_in` opens the session cookie with the cookie key, checks idle and absolute
+2. `session::signed_in` opens the session cookie with the cookie key, and checks idle and absolute
    expiry and the CSRF field.
 3. `forms::action::act` calls `operations::runs::retry` in `Mode::Preview` and renders the
    effects with a Confirm button that posts the same form again.
 4. On Confirm, the same call runs in `Mode::Apply`: it takes the chain lock, creates the run, and
    writes an audit row naming the person's email.
 
-A program's `runs.retry` through `POST /rpc` takes the same path from step 3 on, after
-`rpc::server` finds the caller by its key; the audit names the caller.
+A service's `runs.retry` through `POST /rpc` takes the same path from step 3 on, after
+`rpc::server` finds the key's name by its hash; the audit names the key.
 
 ### Shutdown
 
-1. `cli::wait_for_signal` cancels `stop_claiming` and `stop_server` on SIGTERM or Ctrl-C. The
-   scheduler tasks, the reaper and the listener stop.
-2. `worker::serve` waits up to `Settings::drain` (`stop_within - kill_grace - 5 s`) for its slots. If some are still busy, it cancels
-   `stop_running`. Each busy `call` sends `Cancel` to its child process (or SIGTERM to its program), waits
-   `kill_grace`, and kills it; the run is requeued with `interruptions + 1`.
+1. `cli::wait_for_signal` cancels `stop_claiming` and the server's stop on SIGTERM or Ctrl-C. The
+   server's tasks, the reaper and the listener stop.
+2. `worker::serve` waits up to `Settings::drain` (`stop_within - kill_grace - 5 s`) for its slots.
+   If some are still busy, it cancels `stop_running`. Each busy call sends `Cancel` to its child
+   process (or SIGTERM to its program), waits `kill_grace`, and kills it; the run is requeued with
+   `interruptions + 1`.
 3. The worker waits up to `kill_grace + 5 s` for the slots, deletes its `worker` row, and the
    process exits. Each slot's idle spare is killed when the slot stops.
 
@@ -332,51 +360,59 @@ A program's `runs.retry` through `POST /rpc` takes the same path from step 3 on,
   lock does not block; pruning locks candidate chains `FOR UPDATE … SKIP LOCKED`, which passes
   over a chain that is locked or being written to.
 - **Unique indexes, not checks.** Rule 1 and rule 2 are enforced by partial unique indexes, so
-  concurrent schedulers, workers and RPC calls cannot break them.
+  concurrent servers, workers and API calls cannot break them.
 - **Database clock.** Leases, due times, delays and expiry use `now()`. A process's own clock is
   used only to time its own heartbeats.
-- **Bounded waits.** Every wait on a child process, and on product code the worker runs on a blocking
-  thread, is bounded by the run's timeout and its lease, and (except a command's output check,
-  which finishes during a shutdown) by shutdown. A wait that ends leaves that thread running.
-  Database calls made for a running function have deadlines, and every connection has a 60-second
-  statement timeout.
-- **Isolation.** Job functions run in child processes, one per run, so a crash, a memory kill or a hang
-  costs only that run, and nothing a function leaves behind reaches the next. Shorter app code runs guarded in the worker (conditions, adapters, the input type, command
-  functions and output checks, `redact`) or in the scheduler (schedule inputs, day rules,
+- **Bounded waits.** Every wait on a child process, and on product code the worker runs on a
+  blocking thread, is bounded by the run's timeout and its lease, and (except a program's output
+  check, which finishes during a shutdown) by shutdown. A wait that ends leaves that thread
+  running. Database calls made for a running function have deadlines, and every connection has a
+  60-second statement timeout.
+- **Isolation.** Job functions run in child processes, one per run, so a crash, a memory kill or
+  a hang costs only that run, and nothing a function leaves behind reaches the next. Shorter
+  product code runs guarded in the worker (conditions, adapters, the input type, program job
+  functions and output checks, `redact`) or in the server (schedule inputs, day rules,
   callbacks): a panic costs that call, but a hang holds a thread and an abort stops the process.
   Children never write to the engine's tables.
 - **Callbacks.** Waiting rows are pushed five minutes ahead and committed before the callback
   runs, so a crash or a failing callback means another delivery, never a lost one. They live in
   narrow tables of their own (`run_delivery`, `event_delivery`), so delivering rewrites no history
   or audit row.
+- **Connections.** A process's engine pool holds 8 connections plus one for every two slots, at
+  most 40, because the pool keeps every connection it opens while slots poll. A worker's
+  heartbeats use a pool of two of their own, so a busy pool cannot let a lease lapse.
 - **Migrations.** Serialised by an advisory lock; additive; a newer breaking schema stops an
   older engine. With `Migrations::Manual` a process only checks, and a schema that is behind
   stops it.
 
 ## Where to start reading
 
-1. [`crates/downbeat/examples/market/main.rs`](../crates/downbeat/examples/market/main.rs): what a product writes.
-2. [`crates/downbeat/src/lib.rs`](../crates/downbeat/src/lib.rs) and `cli.rs`: how it starts.
+1. [`crates/downbeat/examples/market/main.rs`](../../crates/downbeat/examples/market/main.rs): what a product writes.
+2. [`crates/downbeat/src/lib.rs`](../../crates/downbeat/src/lib.rs) and `cli.rs`: how it starts.
 3. `registry/mod.rs`: what a definition becomes.
 4. `worker/mod.rs` (`drive`) and `worker/decide.rs` (`decide`): the life of a run.
 5. `store/runs.rs`, `store/claim.rs` and `store/ending.rs`: every statement that moves a run.
 6. `server/fire.rs`: how schedules become runs.
-7. `server/http.rs`'s router, `rpc/server.rs` and `operations/`: the RPC; `console/mod.rs`: the console.
+7. `server/http.rs`'s router, `rpc/server.rs` and `operations/`: the RPC; `console/mod.rs`: the
+   console; [`crates/downbeat-client/src/request.rs`](../../crates/downbeat-client/src/request.rs):
+   every method.
 
 ## Tests
 
 Each layer of tests, and when to use it, is listed in
-[CONTRIBUTING.md](../CONTRIBUTING.md#how-the-tests-run). In short: unit tests beside the code for
+[CONTRIBUTING.md](../../CONTRIBUTING.md#how-the-tests-run). In short: unit tests beside the code for
 pure calculation; `crates/downbeat/tests` for the product-facing API, `check` and compile errors
 (`trybuild` cases in `compile_fail/`), none of which need Postgres; and end-to-end tests in
-[`tests/e2e`](../tests/e2e) that run a test product ([`src/lib.rs`](../tests/e2e/src/lib.rs)) as
-real scheduler and worker processes, calling them through the RPC and the console's pages. The end-to-end tests, and the engine steps against
+[`tests/e2e`](../../tests/e2e) that run a test product
+([`src/lib.rs`](../../tests/e2e/src/lib.rs)) as real server and worker processes, calling them
+through the API and the console's pages. The end-to-end tests, and the engine steps against
 Postgres, build as one test binary, `e2e`, with one folder module per subject.
 
-[`mise-tasks/test-rust`](../mise-tasks/test-rust) starts a throwaway Postgres in a podman
-container (through [`mise-tasks/postgres.sh`](../mise-tasks/postgres.sh)), builds every binary, and runs `cargo test --workspace`. Each end-to-end
-test creates its own database in that cluster, so tests run in parallel. The test product uses
-short timings (one-second heartbeats, three-second leases).
+[`mise-tasks/test-rust`](../../mise-tasks/test-rust) starts a throwaway Postgres in a podman
+container (through [`mise-tasks/postgres.sh`](../../mise-tasks/postgres.sh)), builds every binary,
+and runs `cargo test --workspace`. Each end-to-end test creates its own database in that cluster,
+so tests run in parallel. The test product uses short timings (one-second heartbeats, three-second
+leases).
 
 Behaviour tests that drive real processes are preferred over unit tests; unit tests are for pure
-calculation and parsing. How to run them is in [CONTRIBUTING.md](../CONTRIBUTING.md).
+calculation and parsing.

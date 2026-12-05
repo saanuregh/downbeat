@@ -1,38 +1,56 @@
 # downbeat documentation
 
-Start with the guide if you are adopting downbeat. Read the specification when you need the exact
-rule, and the architecture when you change the engine.
+Every page, grouped by reader. Each page opens with who it is for and what it gives.
 
-## User guide
+## Build: product developers writing jobs
 
-| Document | What it covers |
+| Page | Gives you |
 | --- | --- |
-| [1. Getting started](guide/01-getting-started.md) | Add the crate, write a first job and a definition, run it on your machine. |
-| [2. Jobs](guide/02-jobs.md) | Job functions, inputs and outputs, how a function ends, policies and presets, commands, dependencies, tests. |
-| [3. Pipelines](guide/03-pipelines.md) | Links, `.map`, joins, failure links, needs, conditions, `if_changed`, chains, the same-work rules. |
-| [4. Schedules](guide/04-schedules.md) | `daily_at`, `every`, windows, day rules, overrides, expiry, environments, zones, deploys. |
-| [5. Running in production](guide/05-running.md) | Roles, the command line, queues and slots, memory, shutdown, health checks, migrations, CI checks. |
-| [6. The console](guide/06-console.md) | Serving the console from the scheduler, OpenID Connect sign-in, local mode, the screens. |
-| [7. The API and the client](guide/07-api-and-client.md) | The JSON-RPC with bearer keys, `downbeat::rpc::Client`, `InAppClient`, idempotency, previews. |
-| [8. Operations](guide/08-operations.md) | Reading reasons, pausing, overrides, backfills, retrying and starting again, callbacks, alerting. |
+| [Quick start](build/quick-start.md) | The crate, a first job, a pipeline and a definition, running on your machine. |
+| [Jobs](build/jobs.md) | The job function, `JobData`, how a function ends, policies, dated jobs, program jobs, dependencies. |
+| [Pipelines](build/pipelines.md) | Links, joins, chains, `only_if`, needs, `if_changed`, and the same-work rules. |
+| [Schedules](build/schedules.md) | `daily_at`, `every`, day rules, zones, environments, late occurrences, deploys. |
+| [Testing](build/testing.md) | Testing jobs and schedules without a database, `check`, and schedule snapshots in CI. |
 
-## Reference
+## Run: operators deploying the product
 
-| Document | What it covers |
+| Page | Gives you |
 | --- | --- |
-| [Command line](reference/cli.md) | Every command, flag and environment variable of a product binary. |
-| [Configuration](reference/configuration.md) | The callers file and the console file, field by field. |
-| [RPC](reference/rpc.md) | Every JSON-RPC method, with its params, result, preview support and errors, and the Rust `Client`. |
+| [Deploy](run/deploy.md) | Roles, processes, service files, TLS at the proxy, shutdown timing, health checks. |
+| [Console](run/console.md) | Serving the console and setting up OpenID Connect sign-in. |
+| [Sizing](run/sizing.md) | Queues, slots, connections and memory limits. |
+| [Upgrades](run/upgrades.md) | Migrations and rolling deploys. |
+| [Monitoring](run/monitoring.md) | Callbacks, events, logs, and what to alert on. |
 
-## For contributors
+## Operate: people handling runs
 
-| Document | What it covers |
+| Page | Gives you |
 | --- | --- |
-| [Specification](spec.md) | The behavioural rules, stated normatively and tied to the modules that implement them. |
-| [Architecture](architecture.md) | Processes, crates and modules, the data model, the main flows, failure handling, tests. |
-| [Decisions](decisions.md) | Choices made while building, with their reasons. |
+| [Runs](operate/runs.md) | Reading a run's status and its reason. |
+| [Actions](operate/actions.md) | Pausing, overrides, backfills, retrying, starting again, marking as succeeded. |
+| [Screens](operate/screens.md) | What each console screen shows and offers. |
+
+## Integrate: other services
+
+| Page | Gives you |
+| --- | --- |
+| [The API](integrate/api.md) | Calling downbeat from any language: keys, start options, idempotency, previews. |
+| [The Rust client](integrate/rust-client.md) | The `downbeat-client` crate, typed job declarations, and `InAppClient`. |
+
+## Reference: looking something up
+
+| Page | Gives you |
+| --- | --- |
+| [Command line](reference/cli.md) | Every command and flag of a product binary. |
+| [Environment](reference/environment.md) | Every environment variable downbeat reads. |
+| [API](reference/api.md) | Every API method, with its params, result, preview support and errors. |
+
+## Engine: contributors
+
+| Page | Gives you |
+| --- | --- |
+| [Specification](engine/spec.md) | The rules the engine keeps, numbered, with a reason where a rule needs one. |
+| [Architecture](engine/architecture.md) | Processes, crates and modules, the data model, the main flows, failure handling, tests. |
+| [Performance](engine/performance.md) | What the hot paths cost, how the engine scales, and how to measure them again. |
 | [Contributing](../CONTRIBUTING.md) | Setup, checks, tests, code style, migrations. |
-| [Security policy](../SECURITY.md) | Threat model summary and how to report a vulnerability. |
-| [Changelog](../CHANGELOG.md) | What each release contains. |
-| [Performance](performance.md) | What the hot paths cost, measured, and how to measure them again. |
-| [Scale](scale.md) | How the engine behaves with many workers, slots and schedules, and the limits found. |
+| [Security policy](../SECURITY.md) | The threat model and how to report a vulnerability. |

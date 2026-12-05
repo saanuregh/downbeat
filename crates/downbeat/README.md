@@ -12,6 +12,6 @@ async fn send_report(run: Run, day: NaiveDate) -> JobResult<()> {
 }
 ```
 
-Start with the [user guide](https://github.com/downbeat-rs/downbeat/blob/main/docs/guide/01-getting-started.md).
+Start with the [quick start](https://github.com/downbeat-rs/downbeat/blob/main/docs/build/quick-start.md); the [docs map](https://github.com/downbeat-rs/downbeat/blob/main/docs/README.md) lists every page.
 
 Licensed under the MIT license.

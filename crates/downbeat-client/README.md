@@ -1,6 +1,6 @@
 # downbeat-client
 
-The client of a [downbeat](https://github.com/downbeat-rs/downbeat) server's RPC: start jobs and read runs, pipelines and schedules from a Rust service, without depending on the engine.
+The client of a [downbeat](https://github.com/downbeat-rs/downbeat) server's API: start jobs and read runs, pipelines and schedules from a Rust service, without depending on the engine.
 
 ```rust
 use downbeat_client::{Client, declare_job};
@@ -13,6 +13,6 @@ async fn start(client: &Client) -> Result<(), downbeat_client::Error> {
 }
 ```
 
-The `downbeat` crate re-exports it at `downbeat::rpc`. See the [RPC reference](https://github.com/downbeat-rs/downbeat/blob/main/docs/reference/rpc.md).
+The `downbeat` crate re-exports it at `downbeat::rpc`. See [the Rust client](https://github.com/downbeat-rs/downbeat/blob/main/docs/integrate/rust-client.md) for a guide and the [API reference](https://github.com/downbeat-rs/downbeat/blob/main/docs/reference/api.md) for every method.
 
 Licensed under the MIT license.

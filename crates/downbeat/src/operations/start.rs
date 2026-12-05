@@ -27,9 +27,8 @@ pub(crate) struct Idempotency {
 }
 
 impl Idempotency {
-    /// `actor`'s key `key`, unique to that actor. The scope is written as the REST API of earlier
-    /// versions wrote it, `<caller>/<actor>`, so a key used there still repeats its start: a
-    /// caller acted as itself, and a person through the console's caller, `console`.
+    /// `actor`'s key `key`, unique to that actor. The scope is `<name>/<name>` for an API key
+    /// and `console/<email>` for a person.
     pub(crate) fn of(actor: &Actor, key: String) -> Idempotency {
         let scope = match actor {
             Actor::Client { name } => format!("{name}/{name}"),

@@ -1,4 +1,4 @@
-//! Measurements of the engine at increasing scale against a real Postgres, for `docs/scale.md`.
+//! Measurements of the engine at increasing scale against a real Postgres, for `docs/engine/performance.md`.
 //! Each ladder doubles its load until throughput stops growing. They are slow and need a cluster
 //! with `pg_stat_statements` loaded and thousands of connections, so they run on purpose only:
 //! `mise run measure-scale`. With `MEASURE_SCALE_QUICK` set, each ladder runs its first step only,

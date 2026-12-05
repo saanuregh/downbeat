@@ -1,6 +1,6 @@
 [package]
 name = "downbeat-guide-check"
-description = "Compiles every Rust sample in the README and the user guide, so the docs cannot drift from the API."
+description = "Compiles every Rust sample in the README and the docs, so the docs cannot drift from the API."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -9,6 +9,7 @@ build = "build.rs"
 
 [dependencies]
 downbeat.workspace = true
+downbeat-client.workspace = true
 anyhow.workspace = true
 chrono.workspace = true
 serde.workspace = true

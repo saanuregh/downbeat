@@ -1,4 +1,4 @@
-//! Running a schedule now (`schedules.run_now`, decision 96): the job starts with
+//! Running a schedule now (`schedules.run_now`): the job starts with
 //! the input the schedule gives an occurrence now, for a dated job for the date it gives one, the
 //! run names the schedule, and the start follows the same rules as any other.
 

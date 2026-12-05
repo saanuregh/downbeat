@@ -48,7 +48,7 @@ pub(crate) async fn open(url: &str, connections: u32) -> Result<PgPool, crate::E
 /// The engine pool's size for a process with this many slots: eight for the reaper, the
 /// server and the API, and one for every two slots, at most 40. The pool keeps every
 /// connection it opens while slots poll, so one per slot would hold a connection per slot for
-/// good; short runs measured no slower with half (see `docs/scale.md`).
+/// good; short runs measured no slower with half (see `docs/engine/performance.md`).
 pub(crate) fn engine_connections(slots: u32) -> u32 {
     (8 + slots.div_ceil(2)).min(40)
 }

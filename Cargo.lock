@@ -886,6 +886,7 @@ dependencies = [
  "anyhow",
  "chrono",
  "downbeat",
+ "downbeat-client",
  "serde",
  "sqlx",
  "syn 3.0.10",

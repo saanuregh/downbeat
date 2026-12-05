@@ -103,7 +103,7 @@ pub(crate) type StateRow = (DateTime<Utc>, Option<String>, Option<DateTime<Utc>>
 ///
 /// One row at least, so the database's now comes back with no schedule state too. A schedule
 /// cannot fire while it has `schedule_failed` events after its watermark, which only a fire that
-/// succeeds moves (decision 108); each lookup reads one entry of the `audit_lapses` index.
+/// succeeds moves; each lookup reads one entry of the `audit_lapses` index.
 pub(crate) async fn states(
     executor: impl sqlx::PgExecutor<'_>,
     names: &[&str],

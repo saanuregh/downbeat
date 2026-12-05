@@ -1,0 +1,215 @@
+# Testing
+
+For product developers testing their jobs, schedules and definition. Everything here runs in
+`cargo test`, with no database and no waiting: the test chooses the clock.
+
+## Testing a job
+
+`#[job]` adds a `.test(…)` method to the handle. It calls the function directly, in the test's
+process, with a `downbeat::testing::TestRun` and the dependencies passed as ordinary arguments.
+Afterwards the same `TestRun` says what the function did.
+
+```rust
+use downbeat::testing::{Schedules, TestRun};
+
+#[tokio::test]
+async fn skips_when_nothing_is_published() {
+    use chrono::TimeZone;
+    // Before the open: 08:30 in Mumbai is 03:00 UTC.
+    let before_open = chrono::Utc.with_ymd_and_hms(2026, 11, 20, 3, 0, 0).unwrap();
+    let run = TestRun::new().now(before_open).for_date(NaiveDate::from_ymd_opt(2026, 11, 20).unwrap());
+    let outcome = fetch_prices.test(&run, &Exchange).await;
+    assert_eq!(outcome, Outcome::Skipped("the exchange has published nothing yet".into()));
+    assert_eq!(run.progress_lines(), ["asking the exchange"]);
+}
+```
+
+`.test(&run, input, dependencies…)` returns `Outcome::Succeeded(output)`, `Skipped(reason)`,
+`NotReady(reason)` or `Failed(error)`.
+
+### Setting up the run
+
+`TestRun::new()` is attempt 1, due now, on the real clock in UTC, never cancelled, with no date.
+Builders change that:
+
+| Builder | What the function sees |
+| --- | --- |
+| `.for_date(date)` | The date a dated job's run is for. Testing a dated job or program job without it panics. Jobs the function starts are started for this date too. |
+| `.due(instant)` | `run.due_at()`. It does not move the clock. |
+| `.now(instant)` | `run.now()` and `run.today()` read this instant. It does not change the due time. |
+| `.in_zone("Asia/Kolkata")` | The zone `run.today()` uses (UTC otherwise). |
+| `.attempt(n)` | `run.attempt()`. |
+| `.cancelled()` | A run already asked to stop. |
+| `.dry_run()` | `run.is_dry_run()` is true. |
+| `.checkpoint(&state)` | `run.last_checkpoint()` returns this state. |
+| `.program_output(&output)` | The output of the next program step; one per step, in order. |
+
+### Reading what the function did
+
+Each `.test` with the same `TestRun` adds to its records:
+
+| Reader | Returns |
+| --- | --- |
+| `run.started(job)` | The starts of one job, in order, as `RecordedStart`s: the `input`, decoded through the job's input type, and each [start option](../integrate/api.md#start-options) as a field, such as `priority`, `not_before` or `for_date`. |
+| `run.started_all()` | Every start, of any job, in order, with the job's name in `job` and the input as JSON. |
+| `run.progress_lines()` | The progress lines, in order. |
+| `run.warnings()` | What the function passed to `run.warn`, every call in order, uncut. |
+| `run.checkpoints::<S>()` | The checkpoints saved, in order, decoded as `S`. |
+| `run.programs()` | The `ProgramSpec` of each step the function asked to run. |
+
+A job function receives a `Run`, which has none of these, so only the test reads them.
+
+### Values a child or a callback receives
+
+- `Failure::for_test(job, FailedBecause::Timeout, reason)` is what an `.after_any(…)` child
+  receives in `Ended::Failed`.
+- `RunView::for_test(job, RunStatus::Failed)` is what an `on_event` callback receives inside
+  `Event::Finished`. Set any other field on the value.
+- Both have nil ids, as a test run does.
+
+```rust
+#[tokio::test]
+async fn pages_when_the_refresh_fails() {
+    let failure = Failure::for_test("refresh_tokens", FailedBecause::Timeout, "ran past its timeout");
+    let outcome = page_oncall.test(&TestRun::new(), Ended::Failed(failure)).await;
+    assert_eq!(outcome, Outcome::Succeeded(()));
+}
+```
+
+### Program jobs
+
+For a program job, `.test(&run, input)` (`.test(&run)` for one without input) returns the
+`ProgramSpec` it would start. Read it through `program()`, `args()`, `env()`, `pass_env()`,
+`pass_secret_env()` and `dir()`. A dated program job takes its date from the `TestRun`. Only the
+engine starts a `ProgramSpec`.
+
+```rust
+#[test]
+fn exports_every_row() {
+    let candles = Candles { date: NaiveDate::from_ymd_opt(2026, 11, 20).unwrap(), rows: 40 };
+    let program = export_csv.test(&TestRun::new(), candles);
+    assert_eq!(program.program(), "./export");
+    assert_eq!(program.args(), ["40"]);
+}
+```
+
+### Program steps
+
+A test run starts no program. `run.run_program(…)` returns the outputs given with
+`.program_output(&output)`, one per step in order, and fails when none is left. Read what the job
+asked to run with `run.programs()`.
+
+## Testing schedules
+
+`downbeat::testing::Schedules` answers questions about a definition's schedules for any date or
+instant:
+
+| Method | Answers |
+| --- | --- |
+| `Schedules::of(definition(), Some("production"))` | Builds the definition as a role in that environment would (`None`: every schedule), or returns `check`'s problems. |
+| `.names()` | The schedules this environment has, sorted. |
+| `.day(date).await` | Every occurrence of every schedule on a local date, sorted by instant and then schedule name. Each `Firing` has the `schedule`, `job`, `occurrence`, `input` and `for_date`, and `repeats`, true for an `every(…)` schedule, so a test can summarise frequent ones. |
+| `.on(schedule, date).await` | The occurrences on a local date, after the job's dates and the day rule. Dated overrides live in the database and are not applied. |
+| `.next_after(schedule, instant).await` | The first occurrence after an instant. |
+| `.between(schedule, after, until).await` | What a server that was down in between would find missed. |
+| `.input_for(schedule, &occurrence)` | The input a run for that occurrence receives, as JSON. |
+| `.date_for(schedule, &occurrence).await` | The date a run for that occurrence is for: `None` for an undated job, the occurrence's date, or with `.for_previous_date()` the job's latest date before it. |
+
+In a `#[tokio::test]`:
+
+```rust
+let schedules = Schedules::of(definition(), Some("production")).unwrap();
+let monday = NaiveDate::from_ymd_opt(2026, 11, 23).unwrap();
+let times = schedules.on("fetch_prices", monday).await.unwrap();
+assert_eq!(times.first().map(|occurrence| occurrence.local().time()), chrono::NaiveTime::from_hms_opt(9, 15, 0));
+```
+
+The methods that name a schedule fail with `ScheduleLookup`:
+
+| Variant | When |
+| --- | --- |
+| `Unknown` | No schedule has the name. |
+| `NotInEnvironment` | The schedule is limited to other environments. |
+| `Failed` | Its day rule, input function or dates failed. |
+
+So a typo in a test fails, instead of looking like a schedule that is off in this environment.
+
+The [market example's tests](../../crates/downbeat/examples/market/tests.rs) use it: fetches every
+half hour of a trading day, a trading day and a Saturday at a glance, the next fetch after a Friday
+evening, and two missed during an hour's outage.
+
+## Check
+
+`<binary> check` builds the definition as a real start would, with every schedule of every
+environment, without connecting to anything. It prints every pipeline and fails, naming the job and
+the fix, on:
+
+- two pipelines or two schedules with the same name, or a job named in two pipelines;
+- two jobs compiled into the binary with the same name (give one another with `name = "…"`);
+- a `#[job]` or `#[program]` compiled into the binary that no pipeline names;
+- a dependency a job or a rule takes that the definition does not provide;
+- a link to a job no pipeline names, a parent listed twice, a cycle, or a join whose parents share
+  no first job;
+- a dated join without `.dates` whose dated parents follow different dates rules;
+- `.if_changed()` on a job with no input, `.for_previous_date()` on a job that is not dated,
+  `done_on_same_date()` unless both jobs are dated, `done_for` on a needed job with no input, a job
+  that needs itself;
+- `retry_on` or `backoff` on a job with one attempt, where they do nothing;
+- a missing or unknown zone, an environment the definition does not list, an empty environment,
+  weekday or day-of-month list, a time that does not parse, an interval under one second or over
+  one day, a day of the month outside 1 to 31, an `expire_after` under one minute, a second
+  schedule with no name, `daily_at` with no times, `.between` on `daily_at`, `.shifted` on
+  `every`, `.stretched` on `daily_at`;
+- a variant that changes more than when the schedule fires, or names an environment twice or one
+  the schedule does not exist in;
+- a day rule, `.dates` rule or `.not_before` rule written as a closure;
+- settings whose shutdown steps do not fit in `stop_within`, a lease shorter than two heartbeats,
+  or a zero `poll` or `heartbeat`.
+
+It warns, without failing, about:
+
+- each job that takes turns with `one_at_a_time` or `one_per`;
+- each job whose `.needs` is written before an `.only_if`, which is always tested first;
+- each dated job without a dates rule, its own or its parents', whose schedule has a day rule,
+  weekdays or days of the month, because those turn off occurrences, not dates;
+- each schedule of such a job that has none of those, since it fires every day, days off included;
+  give the job the rule its dates follow, or `.dates(every_day)` when every day is meant;
+- each schedule with both a day rule and a weekday or day-of-month filter;
+- each job whose own `kill_grace` is longer than `stop_within`, which a deploy cannot give it;
+- each program job whose program gets no passed variable (its own or the definition's) and no
+  `.env(…)`, so it starts with an empty environment. `check` calls the job's function to see its
+  program, so it can only look at a program job that takes no input.
+
+### In a test
+
+| Function | Does |
+| --- | --- |
+| `downbeat::testing::check_problems(definition())` | What `check` would report. Empty when the definition is sound. |
+| `downbeat::testing::warnings(definition())` | The warnings `check` prints, or its problems. |
+| `downbeat::testing::snapshot(definition())` | The text `check --snapshot` writes, or the problems. |
+| `downbeat::testing::verify_snapshot(definition(), path)` | Fails as `check --verify-snapshot` does when the committed snapshot is stale or missing. |
+
+A test binary holds only the jobs it compiles, so a job outside every pipeline is reported there
+too. In a `#[test]`:
+
+```rust
+assert_eq!(downbeat::testing::check_problems(definition()), Vec::<String>::new());
+assert_eq!(downbeat::testing::warnings(definition()), Ok(Vec::new()));
+downbeat::testing::verify_snapshot(definition(), "schedules.snapshot").unwrap();
+```
+
+The [authoring tests](../../crates/downbeat/tests/authoring.rs) show these in use.
+
+### Snapshots in CI
+
+Commit a snapshot of your schedules and fail CI when it is stale:
+
+```sh
+<binary> check --snapshot schedules.snapshot          # write it
+<binary> check --verify-snapshot schedules.snapshot   # fail when it differs
+```
+
+A pull request that moves a time, changes a policy, renames a job, adds a link or changes which
+dates a job is for then shows it as a readable diff. `verify_snapshot` in a test does the same
+without a CI step of its own. The market example's snapshot is
+[`crates/downbeat/examples/market/schedules.snapshot`](../../crates/downbeat/examples/market/schedules.snapshot).

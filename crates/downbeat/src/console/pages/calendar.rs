@@ -1,5 +1,5 @@
 //! What runs on a date, and what ran: every occurrence of every schedule in time order, with days
-//! off, dated overrides and pauses, as tables (decision 2: no date strip). A schedule that fires
+//! off, dated overrides and pauses, as tables. A schedule that fires
 //! more than once in the day is one row, counting what its occurrences became; `?schedule=` lists
 //! that schedule's occurrences one by one. Turning a date off for
 //! some schedules, and removing such an override, go through the preview and confirm of

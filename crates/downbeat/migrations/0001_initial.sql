@@ -254,7 +254,7 @@ CREATE TABLE downbeat.audit (
 -- table. The audit list orders by audit_id and does not use it.
 CREATE INDEX audit_at ON downbeat.audit (at DESC);
 -- The few events that open or close a lapse: the watch's overdue and recovered checks (schedule is
--- null) and the schedules list's failing schedules read one entry each (decision 108).
+-- null) and the schedules list's failing schedules read one entry each.
 CREATE INDEX audit_lapses ON downbeat.audit (job_name, schedule, at)
     WHERE action = 'event' AND detail->>'event' IN ('job_overdue', 'job_recovered', 'schedule_failed');
 

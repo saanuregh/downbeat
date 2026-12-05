@@ -1,8 +1,9 @@
 # Contributing to downbeat
 
 Thank you for helping. This page says how to set up, how to check your change, and the rules the
-code follows. Read [docs/architecture.md](docs/architecture.md) first if you are changing the
-engine, and [docs/spec.md](docs/spec.md) for the rules it must keep.
+code follows. Read [docs/engine/architecture.md](docs/engine/architecture.md) first if you are
+changing the engine, and [docs/engine/spec.md](docs/engine/spec.md) for the rules it must keep. The
+[docs map](docs/README.md) lists every page by reader.
 
 ## Setup
 
@@ -34,8 +35,8 @@ mise run check
 | `mise run fmt` | Format the Rust code. |
 | `mise run test-rust [args]` | Every Rust test against a throwaway Postgres; arguments go to `cargo test`. |
 | `mise run demo` | Run the example product, with its console, locally, with a throwaway database and no sign-in. |
-| `mise run measure` | Measure the engine's hot paths in a release build, against Postgres with its data on disk and `fsync=on` ([docs/performance.md](docs/performance.md)). |
-| `mise run measure-scale` | Measure the engine at increasing scale, in a release build ([docs/scale.md](docs/scale.md)). |
+| `mise run measure` | Measure the engine's hot paths in a release build, against Postgres with its data on disk and `fsync=on` ([hot paths](docs/engine/performance.md#hot-paths)). |
+| `mise run measure-scale` | Measure the engine at increasing scale, in a release build ([at scale](docs/engine/performance.md#at-scale)). |
 | `mise run vendor-htmx <version> <sha256>` | Replace the console's copy of htmx with a release, refusing a download whose SHA-256 differs; a test then checks the file against the recorded hash. |
 
 CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) does not use mise. It installs its own
@@ -58,17 +59,17 @@ mise run test-rust -p downbeat schedule            # unit tests whose name match
 | Layer | Where | Use it for |
 | --- | --- | --- |
 | Unit | `#[cfg(test)] mod tests` beside the code | Pure calculation and parsing with many edge cases: schedule times, hashes, the API keys, the console's input forms and times. |
-| Authoring | `crates/downbeat/tests/authoring.rs` | The product-facing API compiles and behaves as the guide says. |
+| Authoring | `crates/downbeat/tests/authoring.rs` | The product-facing API compiles and behaves as the docs say. |
 | Check | `crates/downbeat/tests/check.rs`, `registry_problems.rs` | `check` names each mistake. |
-| Compile errors | `crates/downbeat/tests/macro_signatures.rs` with `compile_fail/` | `trybuild` cases: a wrong job or command signature does not compile, with a clear message. Keep only cases whose compiler output lists no engine internals. |
+| Compile errors | `crates/downbeat/tests/macro_signatures.rs` with `compile_fail/` | `trybuild` cases: a wrong `#[job]` or `#[program]` signature does not compile, with a clear message. Keep only cases whose compiler output lists no engine internals. |
 | Engine steps | `tests/e2e/tests/pruning/old_chains.rs` and others that use `downbeat::measure` | One engine step against the throwaway cluster, run through `mise run test-rust`. |
 | End to end | `tests/e2e/tests/` | One test binary, `e2e`: `main.rs` declares one folder module per subject (`chains/`, `lifecycle/`, `rpc/`, …), each test in the file for its subject, with shared helpers in `support/`. Behaviour through real processes: a test product (`tests/e2e/src/lib.rs`) as server and workers, used only as callers and people use it: the RPC through `downbeat::rpc::Client` (`support/rpc.rs`), `InAppClient`, and the console (`support/console.rs`). |
 | Console | `tests/e2e/tests/console/` | The console as a person uses it, with no browser: pages fetched over HTTP and read with [`scraper`](https://docs.rs/scraper) through their `data-test` hooks, and actions posted as the real forms, preview then confirm. Give every element a test reads a `data-test` attribute. |
 | Real sign-in | `tests/e2e/tests/sign_in/dex.rs` | The console signing a person in through Dex. Needs `TESTS_DEX` naming a `dex` binary; `mise-tasks/test-rust` sets it when `dex` is on `PATH` (for example `nix shell nixpkgs#dex-oidc`). Otherwise it reports itself skipped. CI always runs it. |
-| Docs | `tests/guide` | Every Rust sample in the README and the user guide compiles; samples written with "…" are syntax templates and are skipped. A sample may use the names in `tests/guide/src/scaffold.rs`. |
+| Docs | `tests/guide` | Every `rust` block in the README and in every page under `docs/` compiles, one module per page, so a later sample may use what an earlier one on the same page defined. Blocks written with "…" are syntax templates and are skipped; mark every other block with its language (`sh`, `json`, `toml`, `text`). A sample may use the names in `tests/guide/src/scaffold.rs`, `downbeat` and `downbeat_client`. |
 | Example | `crates/downbeat/examples/market/tests.rs` | The test kit (`downbeat::testing`) on a real definition: schedules on any date, and a job run with a `TestRun`, with no database. |
-| Measurement | `tests/e2e/tests/measure.rs` | Opt-in (`-- --ignored`): the numbers in [docs/performance.md](docs/performance.md). |
-| Measurement at scale | `tests/e2e/tests/measure_at_scale.rs` | Opt-in, slow, and needs `pg_stat_statements` and thousands of connections: `mise run measure-scale`, the numbers in [docs/scale.md](docs/scale.md). |
+| Measurement | `tests/e2e/tests/measure.rs` | Opt-in (`-- --ignored`): `mise run measure`, the numbers in [hot paths](docs/engine/performance.md#hot-paths). |
+| Measurement at scale | `tests/e2e/tests/measure_at_scale.rs` | Opt-in, slow, and needs `pg_stat_statements` and thousands of connections: `mise run measure-scale`, the numbers in [at scale](docs/engine/performance.md#at-scale). |
 
 Prefer an end-to-end test that drives the public API through a realistic scenario. Each test gets
 its own database (`Database::fresh()`), so tests run in parallel. Add a job to the test product
@@ -93,7 +94,8 @@ cargo run -q -p downbeat --example market -- check --snapshot crates/downbeat/ex
 The code follows these rules; review applies them.
 
 - **Plain, self-describing names.** `queued_because`, `start_next_date`, `take_back_lost`. Use the
-  domain's own words (run, chain, turn, fence, occurrence) as the guide defines them.
+  domain's own words (run, chain, turn, fence, occurrence) as the
+  [specification's terms](docs/engine/spec.md) define them.
 - **Comments say why, not what.** A comment explains a non-obvious reason, an invariant or an
   intent. Do not restate the code.
 - **Every module starts with a `//!` doc** saying what it owns. Public items have `///` docs.
@@ -104,13 +106,15 @@ The code follows these rules; review applies them.
   through `store::ending`; every cancel through `store::cancel`; starting through `starting.rs`.
 - **Errors keep their source.** Add context; never swallow or replace an error.
 - **Typed errors in the libraries.** The library crates use `thiserror` enums and never `anyhow`
-  ([decision 69](docs/decisions.md)).
+  because callers match on their variants.
 - **Dependencies.** Justify a new dependency against the standard library and what the workspace
   already uses, in the pull request. Versions are set once in the workspace `Cargo.toml`.
-- **Decisions.** When the code must choose something the design leaves open, or departs from it,
-  add a numbered entry to [docs/decisions.md](docs/decisions.md) with the reason.
-- **Docs.** A change to behaviour updates the guide, the reference and the specification in the
-  same pull request.
+- **Reasons.** When a rule needs its reason, write it as one "because" clause beside the rule in
+  the specification or the architecture page.
+- **Docs.** A change to behaviour updates, in the same pull request, the page for each reader it
+  affects (`docs/build`, `docs/run`, `docs/operate`, `docs/integrate`), the reference and the
+  specification. Docs describe the current design only, with no history; git keeps that. A
+  remeasured number in `docs/engine/performance.md` replaces the old one, with its date and setup.
 
 ## Adding a migration
 
@@ -129,12 +133,13 @@ The engine's schema is versioned in
 
 ## Releasing
 
-1. Give the changelog's section for the version its date, and set the workspace's `version` in
-   `Cargo.toml`.
-2. Publish the crates to crates.io in dependency order: `downbeat-macros`, `downbeat-client`,
-   then `downbeat`. The
-   console is part of `downbeat`, so there is nothing else to build or attach.
-3. Push a tag `v<version>`.
+1. Set the workspace's `version` in `Cargo.toml`, and the same `version` on the three path
+   dependencies in its `[workspace.dependencies]`.
+2. Run `mise run check`.
+3. Publish the crates to crates.io in dependency order: `downbeat-macros`, `downbeat-client`,
+   then `downbeat`. `tests/e2e` and `tests/guide` are not published. The console is part of
+   `downbeat`, so there is nothing else to build or attach.
+4. Push a tag `v<version>`.
 
 ## Pull requests
 

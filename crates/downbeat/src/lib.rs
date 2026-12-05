@@ -1,7 +1,7 @@
 //! downbeat: schedule, chain, retry and observe jobs written as typed Rust functions, with
 //! Postgres as the only dependency.
 //!
-//! See the user guide in `docs/` for a tour. In short: write each job as a function with
+//! See the docs in `docs/` for a tour. In short: write each job as a function with
 //! `#[job(…)]`, say when it runs in a pipeline function, describe the product in a
 //! [`Definition`], and start it with [`run`].
 

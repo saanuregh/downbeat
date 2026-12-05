@@ -70,7 +70,7 @@ async fn old_chains_go_unless_they_are_unfinished_awaiting_a_callback_or_a_lates
     assert_eq!(first_rows, 0, "a pruned chain's history goes with it");
 }
 
-// Decision 61: the latest success is dated by when it was marked, if later, and a dry run is none.
+// The latest success is dated by when it was marked, if later, and a dry run is none.
 #[tokio::test]
 async fn the_latest_success_kept_is_the_one_overdue_checks_read() {
     let database = Database::fresh().await;

@@ -1,4 +1,4 @@
-//! One pipeline: its jobs and their links as a table (decision 2: no drawing), each job's status in
+//! One pipeline: its jobs and their links as a table, each job's status in
 //! the newest chain that ran it, and its recent chains.
 
 use crate::rpc::types::LinkKind;

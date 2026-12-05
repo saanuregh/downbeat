@@ -1,33 +1,25 @@
 # downbeat
 
-downbeat schedules, chains, retries and observes jobs that you write as typed async Rust
-functions. You embed it as a library in your own binary, and it needs only your existing
-Postgres. Each run happens in a child process that the worker supervises. Every state comes with
-one plain sentence that says why. A web console and a JSON-RPC API, both served by the scheduler,
-let people and programs see and act on everything.
+downbeat schedules, chains, retries and observes jobs that you write as typed async Rust functions.
+You embed it as a library in your own binary, and it needs only your existing Postgres.
 
-## Why downbeat
-
-- **Postgres is the only dependency.** It needs no broker, no leader election and no extra
-  service. Runs, schedules, leases and history live in a `downbeat` schema in your database.
-- **Jobs are typed.** A job is an `async fn` with `#[job]`. Its input and output are Rust types.
-  A link from one job to another fails to compile when the types do not fit.
-- **Every outcome has a reason.** Every queued, skipped, failed or expired run, and every
-  occurrence that did not run, carries a sentence such as "Skipped: input unchanged since the run
-  at 19:15."
-- **Child processes keep failures contained.** A function that panics, aborts, leaks memory or
-  hangs breaks only its own run. The worker kills the child, records what happened and goes on.
-  Leases and fencing (a counter that locks out a worker that lost its run) make sure a run is
-  recorded as ended exactly once.
-- **The console is built in.** The scheduler serves it: server-rendered pages, a preview before
-  every action, and sign-in with OpenID Connect. It keeps no database of its own.
-- **Programs use JSON-RPC.** One method for every operation the console offers, on `POST /rpc`,
-  with a bearer key per caller. The scheduler holds only the keys' hashes.
+- **Postgres is the only dependency.** No broker, no leader election, no extra service. Runs,
+  schedules, leases and history live in a `downbeat` schema in your database.
+- **Jobs are typed.** A job is an `async fn` with `#[job]`. Its input and output are Rust types, and
+  a link between jobs whose types do not fit fails to compile.
+- **Every outcome has a reason.** Every queued, skipped, failed or expired run, and every occurrence
+  that did not run, carries a sentence such as "Skipped: input unchanged since the run at 19:15."
+- **Child processes contain failures.** Each run happens in a child process the worker supervises.
+  A function that panics, leaks memory or hangs breaks only its own run. Leases and fencing make
+  sure a run is recorded as ended exactly once.
+- **The console and the API are built in.** The server serves both: server-rendered pages with a
+  preview before every action and OpenID Connect sign-in, and an HTTP API with a bearer key per
+  caller.
 
 ## A taste
 
-This code is taken from [`examples/market`](crates/downbeat/examples/market/main.rs). Every half hour during
-market hours the product fetches prices. Whenever they changed, it builds candles.
+From the [market example](crates/downbeat/examples/market/main.rs): every half hour during market
+hours the product fetches prices; whenever they changed, it builds candles.
 
 ```rust
 #[job(attempts = 3, backoff = 10.seconds()..=2.minutes(), keep_runs_at_most = 50)]
@@ -66,24 +58,23 @@ fn market_hours(pipeline: &mut Pipeline) {
 }
 ```
 
-Each job's policies (`attempts`, `timeout`, `max_memory`) are written on the job itself. When it
-runs and what it follows are written in the pipeline function.
+How a job runs (`attempts`, `timeout`, `max_memory`) is written on the job. When it runs and what
+it follows are written in the pipeline.
 
 ## Quick start
 
-You need Linux and the Rust toolchain named in [`rust-toolchain.toml`](rust-toolchain.toml).
+You need Linux and the Rust toolchain in [`rust-toolchain.toml`](rust-toolchain.toml).
 
 With [mise](https://mise.jdx.dev), which installs the other pinned tools, and
-[podman](https://podman.io), which runs the throwaway Postgres:
+[podman](https://podman.io), which runs a throwaway Postgres:
 
 ```sh
 mise install
 mise run demo
 ```
 
-This starts a throwaway Postgres and runs the example product as scheduler and worker, with its
-console and no sign-in. Open the address it prints. Ctrl-C stops everything and removes the
-database.
+This runs the example product as server and worker, with its console and no sign-in. Open the
+address it prints. Ctrl-C stops everything and removes the database.
 
 Without mise, with a running Postgres:
 
@@ -96,39 +87,41 @@ cargo run -p downbeat --example market -- server worker --queues default=4,heavy
 
 Then open <http://127.0.0.1:7400>.
 
-To add downbeat to your own product, read [Getting started](docs/guide/01-getting-started.md).
+## Pick your path
+
+| You are | Start with |
+| --- | --- |
+| A product developer writing jobs | [Build](docs/build/quick-start.md): quick start, jobs, pipelines, schedules, testing |
+| An operator deploying the product | [Run](docs/run/deploy.md): deploy, console setup, sizing, upgrades, monitoring |
+| Someone handling runs day to day | [Operate](docs/operate/runs.md): reading runs, actions, console screens |
+| Another service that starts or reads jobs | [Integrate](docs/integrate/api.md): the API and the Rust client |
+| Looking up a command, variable or method | [Reference](docs/reference/cli.md): command line, environment, API |
+| A contributor changing the engine | [Engine](docs/engine/spec.md): specification, architecture, performance |
+
+The [documentation map](docs/README.md) lists every page.
 
 ## Crates
 
 | Crate | What it is |
 | --- | --- |
-| [`downbeat`](crates/downbeat) | The engine: jobs, pipelines, schedules, the scheduler and worker roles, the console, and the RPC with its Rust client (`downbeat::rpc`). Your product depends on this one. |
+| [`downbeat`](crates/downbeat) | The engine: jobs, pipelines, schedules, the server and worker roles, the console and the API. Your product depends on this one. |
+| [`downbeat-client`](crates/downbeat-client) | The API client, for services that only call downbeat. `downbeat` re-exports it as `downbeat::rpc`. |
 | [`downbeat-macros`](crates/downbeat-macros) | `#[job]`, `#[program]` and `#[derive(JobData)]`. Re-exported by `downbeat`. |
 | [`crates/downbeat/examples/market`](crates/downbeat/examples/market) | A small, complete example product. |
 | [`tests/e2e`](tests/e2e) | End-to-end tests that run a test product as real processes. |
-| [`tests/guide`](tests/guide) | Compiles every Rust sample in this README and the user guide. |
-
-## Documentation
-
-- [Documentation index](docs/README.md)
-- [User guide](docs/guide/01-getting-started.md): how to write jobs, pipelines and schedules, and
-  how to run them
-- [Behavioural specification](docs/spec.md): the exact rules
-- [Architecture](docs/architecture.md): for contributors
-- [Reference](docs/reference/cli.md): command line, configuration, [RPC](docs/reference/rpc.md)
+| [`tests/guide`](tests/guide) | Compiles every Rust sample in this README and in `docs/`. |
 
 ## Status
 
-downbeat is at version 0.1 and has not been released yet. Its APIs, its database schema and its
-RPC may change before 1.0. The crates need the Rust version in the workspace's `rust-version`
-([`Cargo.toml`](Cargo.toml)) or newer. It runs on Linux only, because it relies on process groups,
-the parent-death signal and `/proc`. See [CHANGELOG.md](CHANGELOG.md) for what 0.1 contains, and
-the guide for [known limits](docs/guide/05-running.md#known-limits).
+downbeat has not been released yet. Its Rust interfaces, its database schema and the API may
+change before 1.0. The crates need the Rust version in the workspace's `rust-version` ([`Cargo.toml`](Cargo.toml))
+or newer. It runs on Linux only, because the worker relies on process groups, the parent-death
+signal and `/proc`.
 
 ## Contributing and security
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) and the [code of conduct](CODE_OF_CONDUCT.md). Please
-report vulnerabilities as described in [SECURITY.md](SECURITY.md), not in a public issue.
+See [CONTRIBUTING.md](CONTRIBUTING.md) and the [code of conduct](CODE_OF_CONDUCT.md). Report
+vulnerabilities as described in [SECURITY.md](SECURITY.md), not in a public issue.
 
 ## License
 

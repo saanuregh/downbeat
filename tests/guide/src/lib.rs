@@ -1,4 +1,4 @@
-//! Compiles every Rust sample in the README and the user guide (see `build.rs`). There is nothing
+//! Compiles every Rust sample in the README and the docs (see `build.rs`). There is nothing
 //! to run: if this crate builds, every sample compiles against the current API.
 
 pub mod scaffold;

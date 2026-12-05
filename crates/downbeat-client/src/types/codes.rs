@@ -113,8 +113,7 @@ macro_rules! words {
 
         // Stored as text and written with `as_str`; `Unknown` is never written. A stored word
         // outside the set reads as `Unknown`, not as an error: during a rolling deploy an older
-        // node reads rows a newer one wrote, and one new reason word must not fail a whole list
-        // (decision 72).
+        // node reads rows a newer one wrote, and one new reason word must not fail a whole list.
         #[cfg(feature = "sqlx")]
         impl sqlx::Type<sqlx::Postgres> for $name {
             fn type_info() -> sqlx::postgres::PgTypeInfo {

@@ -12,7 +12,7 @@ use crate::registry::{Problems, RegisteredJob, Registry};
 use crate::schedule::{CompiledSchedule, Day, DayRule, Occurrence};
 
 /// A dated follower without `.dates` takes its dated parents' rule, so a backfill of it alone
-/// passes over the dates its parents do not have (decision 130). Resolved once every pipeline is
+/// passes over the dates its parents do not have. Resolved once every pipeline is
 /// read, since a parent may be named after its child; a follower's follower takes it too. A rule
 /// that takes the input is not taken: the follower's input is another type.
 pub(crate) fn inherit_dates(jobs: &mut BTreeMap<&'static str, RegisteredJob>, problems: &mut Problems) {

@@ -1,4 +1,4 @@
-//! Migrations on start or as a separate step (decision 100): by default every process brings the
+//! Migrations on start or as a separate step: by default every process brings the
 //! `downbeat` schema up to date when it connects; a definition set to manual migrates nothing and
 //! refuses a schema that is behind; `migrate` brings it up to date once, however many run at once,
 //! and refuses a schema with a newer breaking migration.

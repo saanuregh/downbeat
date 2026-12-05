@@ -19,8 +19,7 @@ const BATCH: i64 = 500;
 const PASS_BUDGET: Duration = Duration::from_secs(300);
 
 pub(crate) async fn prune(pool: &PgPool, registry: &Registry) -> sqlx::Result<()> {
-    // Tokens earlier versions recorded for signed requests; nothing writes them now. Pruning empties
-    // the table until a later migration drops it.
+    // Nothing writes `used_token`; pruning keeps it empty.
     sqlx::query("DELETE FROM downbeat.used_token WHERE expires_at < now()").execute(pool).await?;
     sqlx::query("DELETE FROM downbeat.backfill WHERE state <> 'running' AND created_at < now() - interval '30 days'")
         .execute(pool)
@@ -56,7 +55,7 @@ pub(crate) async fn prune(pool: &PgPool, registry: &Registry) -> sqlx::Result<()
 
 /// The chains a job started that may go: nothing in them is unfinished, nothing in them is waiting
 /// for a callback, and none holds a job's latest success, by the rule `expect_success_every` reads
-/// (`store::history::waits_for_success`, decision 61). The latest end and the latest mark are
+/// (`store::history::waits_for_success`). The latest end and the latest mark are
 /// compared apart: the first reads the index by job and end, and only a success at least that late
 /// pays for the second, which has no index.
 const PRUNABLE: &str = "

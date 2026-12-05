@@ -1,0 +1,277 @@
+# Deploy
+
+For operators who deploy and run a downbeat product. It covers the roles, the processes to run,
+TLS at the proxy, shutdown timing, health checks, example service files and the known limits.
+
+The product's own binary runs every part of downbeat, the console included. The command line
+picks what each process does. Every command and flag is in the [command line reference](../reference/cli.md);
+every variable is in the [environment reference](../reference/environment.md).
+
+## Roles
+
+| Role | Started with | Does |
+| --- | --- | --- |
+| Server | `<binary> server` | Fires schedules, drives backfills, delivers finished runs and events to `on_event`, and watches for slow and overdue jobs. With `--listen` it also serves the API, the health checks and the console. |
+| Worker | `<binary> worker --queues default=8,heavy=1` | Claims runs from the named queues and runs each in a child process, with that many slots per queue. |
+| Both | `<binary> server worker --queues default=4` | Both roles in one process. Good for development and small setups. |
+
+- Every process with a role also runs the **reaper**. It takes back runs from workers that died,
+  ends runs that expired, gave up waiting or belong to no deployed job, and prunes history. Several
+  reapers at once are safe, so recovery never depends on one process.
+- Run any number of servers and workers against one database. There is no leader: servers share
+  due schedules through row locks that skip each other's rows.
+- Run at least one server when the product has schedules, backfills or an `on_event` callback,
+  because nothing else fires them. Run at least one worker for each queue.
+- `--local` is for trying things out only. It trusts a published key and skips sign-in.
+
+Each process needs:
+
+- `DOWNBEAT_DATABASE_URL`: the product's Postgres, version 15 or newer. The engine keeps its
+  tables in a `downbeat` schema.
+- `DOWNBEAT_ENVIRONMENT`, when the definition lists environments. It selects the schedules, and a
+  server or worker refuses to start without it, because otherwise every schedule would register,
+  production's included.
+
+Every command refuses to start when the environment holds a `DOWNBEAT_` variable downbeat does not
+read, so a misspelt setting fails at start instead of being ignored.
+
+## The listener and TLS
+
+A server started with `--listen <address>` serves, on that one address:
+
+- the API, `POST /rpc` (see [the API reference](../reference/api.md));
+- `GET /healthz` and `GET /readyz`;
+- the console, on every other path, when it is turned on ([Console](console.md)).
+
+`--listen` needs API keys (`DOWNBEAT_API_KEYS`) or the console, or the server refuses to start.
+
+The listener speaks **plain HTTP**. Put a reverse proxy or load balancer in front of it that
+terminates TLS, because API keys and session cookies would otherwise cross the network in clear
+text. Keep the server's port on a private network that only the proxy reaches.
+
+On the proxy:
+
+- Serve TLS 1.3, and put the hybrid key exchange `X25519MLKEM768` first in its groups, because it
+  keeps recorded traffic safe even against a future quantum computer.
+- Check that a client negotiates it:
+
+  ```sh
+  openssl s_client -connect <host>:443 -groups X25519MLKEM768 </dev/null 2>&1 | grep 'Negotiated TLS1.3 group'
+  ```
+
+  It prints `Negotiated TLS1.3 group: X25519MLKEM768` when the proxy offers it. It needs an
+  `openssl` that knows the group.
+- People reach the console through the same proxy, at `DOWNBEAT_CONSOLE_URL`.
+
+## Shutdown and deploy timing
+
+On SIGTERM or Ctrl-C:
+
+1. The worker stops claiming. The server, the reaper and the listener stop at once.
+2. The worker waits for running functions to end on their own, for what steps 3 and 4 leave of
+   `stop_within`: `stop_within - kill_grace - 5 s`.
+3. It asks the functions still running to stop (`run.is_cancelled()` turns true), waits
+   `kill_grace`, then kills their process groups.
+4. It releases each remaining run straight back to the queue, so another worker can claim it
+   without waiting for its lease. The run's history shows the call as interrupted. An
+   interruption never counts as a failed attempt.
+
+All four steps must fit in the time your platform allows between SIGTERM and SIGKILL. Tell
+downbeat that time as `stop_within`. Every role refuses to start, and `check` fails, when
+`stop_within` leaves no time for step 2.
+
+```rust
+// Waits up to 60 s for running functions: 125 s less a 60 s grace and 5 s to release runs.
+definition.settings(downbeat::Settings {
+    stop_within: std::time::Duration::from_secs(125),
+    kill_grace: std::time::Duration::from_secs(60),
+    ..downbeat::Settings::default()
+});
+```
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `heartbeat` | 15 s | How often a worker renews the leases of its runs. |
+| `lease` | 3 min | How long a run stays owned without a renewal. At least two heartbeats, or `check` fails. |
+| `kill_grace` | 10 s | How long a function has to stop after it is asked to, before it is killed. A job may set its own with `#[job(kill_grace = …)]`; a shutdown still gives it at most this one. |
+| `stop_within` | 30 s | The time the platform allows between SIGTERM and SIGKILL. |
+| `poll` | 1 s | How often servers and worker slots look for work. |
+
+The settings apply to every queue.
+
+### Long jobs and deploys
+
+A long job cannot finish inside a short stop window, so every deploy of its worker interrupts
+it. That is cheap when the job saves checkpoints: the run goes back to the queue, a new worker
+claims it, and the function continues from `run.last_checkpoint()`. `on_event` receives
+`RunInterrupted` at a run's third interruption and at each one after it, so a job that never gets
+to finish is noticed. You can also deploy the workers of heavy queues less often.
+
+### A worker that dies
+
+When a worker dies without a clean shutdown, its runs wait until their lease has expired, plus the
+longest `kill_grace` of any job, plus ten seconds; then the reaper takes them back. A run whose
+function had started counts the lost call as a crash: it gets another attempt only when its job's
+`retry_on` lists `Crash` and attempts remain, and otherwise fails as `crash`. With the default
+policy (one attempt), the first lost worker fails the run. `on_event` receives `WorkerLost`.
+
+## Health checks
+
+| Check | How |
+| --- | --- |
+| Server alive | `GET /healthz` on the server's `--listen` address. Answers `{"ok": true}`. Needs no key. |
+| Server ready | `GET /readyz`. Answers `{"ok": true}` while the database answers; otherwise 503 with `{"error": "database", "message": …}`, or 500 with `internal` for an error retrying cannot help. |
+| Worker alive | `<binary> health`, run on the worker's machine or in its container. It succeeds when a worker on this host has refreshed its row within two heartbeats. It needs `DOWNBEAT_DATABASE_URL`. |
+
+Workers serve no HTTP.
+
+## Example service files
+
+### systemd
+
+A product binary named `market`, run as one server, which also serves the console, and one
+worker. Adapt the paths, users and queues.
+
+```ini
+# /etc/systemd/system/market-server.service
+[Unit]
+Description=market: downbeat server
+After=network-online.target
+
+[Service]
+User=market
+# DOWNBEAT_DATABASE_URL, DOWNBEAT_ENVIRONMENT, DOWNBEAT_API_KEYS and the console's variables,
+# with its two secrets, DOWNBEAT_OIDC_CLIENT_SECRET and DOWNBEAT_COOKIE_KEY.
+EnvironmentFile=/etc/market/server.env
+ExecStart=/usr/local/bin/market server --listen 10.0.0.5:7400
+Restart=always
+
+[Install]
+WantedBy=multi-user.target
+```
+
+```ini
+# /etc/systemd/system/market-worker.service
+[Unit]
+Description=market: downbeat worker
+After=network-online.target
+
+[Service]
+User=market
+# DOWNBEAT_DATABASE_URL and DOWNBEAT_ENVIRONMENT.
+EnvironmentFile=/etc/market/worker.env
+ExecStart=/usr/local/bin/market worker --queues default=8,heavy=1
+# Only the worker gets SIGTERM, so it drains and stops its runs itself; anything still alive
+# after the timeout is killed. The timeout must exceed the definition's stop_within (30 s).
+KillMode=mixed
+TimeoutStopSec=40
+Restart=always
+
+[Install]
+WantedBy=multi-user.target
+```
+
+Keep the environment files readable by the service's user only, because they hold the console's
+secrets.
+
+### Docker Compose
+
+One server and two workers from the same `market` image: one worker for the `default` queue, one
+sized for the `heavy` queue. Postgres is included so the file runs on its own; in production,
+drop it and point `DOWNBEAT_DATABASE_URL` at your database.
+
+```yaml
+# compose.yaml
+services:
+  postgres:
+    image: postgres:18
+    environment:
+      POSTGRES_USER: market
+      POSTGRES_PASSWORD: market
+    volumes: [postgres:/var/lib/postgresql]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "market"]
+      interval: 2s
+
+  server:
+    image: market:latest
+    command: ["server", "--listen", "0.0.0.0:7400"]
+    environment:
+      DOWNBEAT_DATABASE_URL: postgres://market:market@postgres/market
+      DOWNBEAT_ENVIRONMENT: production
+      # name=<sha256> items, as `market keygen --name <name>` prints them.
+      DOWNBEAT_API_KEYS: ${DOWNBEAT_API_KEYS}
+    depends_on:
+      postgres: { condition: service_healthy }
+    restart: always
+
+  worker:
+    image: market:latest
+    command: ["worker", "--queues", "default=8"]
+    environment: &worker
+      DOWNBEAT_DATABASE_URL: postgres://market:market@postgres/market
+      DOWNBEAT_ENVIRONMENT: production
+    # Reaps the processes that programs leave behind.
+    init: true
+    # Compose sends SIGTERM to the worker only; it drains and stops its runs itself. The grace
+    # period must exceed the definition's stop_within (30 s).
+    stop_grace_period: 40s
+    healthcheck:
+      test: ["CMD", "market", "health"]
+      interval: 30s
+    depends_on:
+      postgres: { condition: service_healthy }
+    restart: always
+
+  worker-heavy:
+    image: market:latest
+    command: ["worker", "--queues", "heavy=1"]
+    environment: *worker
+    init: true
+    stop_grace_period: 40s
+    # One slot, so this limit is the job's own memory and CPU.
+    mem_limit: 4g
+    cpus: 2
+    healthcheck:
+      test: ["CMD", "market", "health"]
+      interval: 30s
+    depends_on:
+      postgres: { condition: service_healthy }
+    restart: always
+
+volumes:
+  postgres:
+```
+
+- Every service runs the same binary; only the command picks the role. Each role migrates the
+  schema when it starts, unless the definition leaves that to a [separate step](upgrades.md), so
+  the order they start in does not matter.
+- Add workers with `docker compose up --scale worker=3`; they share the queue's runs. Run a
+  second server the same way when one should survive the other's restart.
+- The server's port is not published. Reach it through a proxy that terminates TLS
+  ([above](#the-listener-and-tls)).
+
+### Kubernetes
+
+- Set `terminationGracePeriodSeconds` above `stop_within`.
+- Give workers an exec liveness probe that runs `market health`.
+- Point the server's readiness probe at `GET /readyz` and its liveness probe at `GET /healthz`.
+
+## Known limits
+
+- **Linux only**, because workers rely on process groups, the parent-death signal and `/proc`.
+- **What a function leaves running ends with its run.** Every function run has a child process of
+  its own, killed with its process group when the run ends, so tasks, threads and processes the
+  function left behind cannot touch the next run. A function should still await what it spawns,
+  because what is left is killed, not finished.
+- **A program's background processes** are killed when the program exits only if they stayed in
+  its process group. A program that detaches them is not contained; run such a worker in a
+  container whose teardown kills everything inside.
+- **Only job functions run in children.** Preparing a run (a link's `map`, the input type,
+  `only_if` tests and needs) and a program job's function and output check run in the worker
+  itself, guarded and bounded by the run's timeout. A panic there fails the run as `panic`. Code
+  that hangs fails the run at its timeout but holds a worker thread until it returns. Code that
+  aborts the process, such as a stack overflow, stops the worker; the reaper then takes its runs
+  back. Keep that code short and pure.
+- **No sandbox.** Every child runs as the same operating-system user, with the same credentials.
+- **No CPU limit**, and memory sampling has gaps; see [Sizing](sizing.md#memory-limits).

@@ -110,7 +110,7 @@ impl FieldShape {
 }
 
 /// The JSON Schema of a Rust type, written as `type_name` gives it. The console's start form takes
-/// each field's kind from it (decision 128).
+/// each field's kind from it.
 fn schema_of(type_name: &str) -> Value {
     use serde_json::json;
     let name = type_name.replace(' ', "");

@@ -1,4 +1,4 @@
-//! The preview-then-confirm flow every action page uses (decision 4).
+//! The preview-then-confirm flow every action page uses.
 //!
 //! An action page is a `#[page(POST "…")]` that hands its posted [`Fields`] and its operation to
 //! [`act`]:
