@@ -316,6 +316,29 @@ fn an_only_if_test_written_as_a_closure_is_reported() {
     assert!(!problems.iter().any(|problem| problem.contains("is a closure")), "a named test is fine: {problems:#?}");
 }
 
+fn is_nonzero<N: PartialEq + Default>(number: &N) -> bool {
+    *number != N::default()
+}
+
+fn pointer_condition(pipeline: &mut Pipeline) {
+    pipeline.job(plain);
+    pipeline.job(takes_number).after(plain).only_if(is_positive as fn(&u32) -> bool);
+}
+
+fn generic_condition(pipeline: &mut Pipeline) {
+    pipeline.job(plain);
+    pipeline.job(takes_number).after(plain).only_if(is_nonzero::<u32>);
+}
+
+#[test]
+fn an_only_if_test_without_a_name_is_reported_and_a_generic_one_is_named() {
+    let problems = problems_of(&[("p", pointer_condition)]);
+    assert_reported(&problems, "takes_number: its only_if test is not a named function; write it as a named function");
+
+    let problems = problems_of(&[("p", generic_condition)]);
+    assert!(!problems.iter().any(|problem| problem.contains("only_if")), "a generic function is named: {problems:#?}");
+}
+
 fn other_rule(_date: NaiveDate, _holidays: &Holidays) -> DateIs {
     DateIs::Open
 }

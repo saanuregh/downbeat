@@ -138,8 +138,9 @@ impl Definition {
     /// Runs over each line of every program's standard output and standard error, program jobs'
     /// and steps' alike, without its line ending and after the secret variables' values are
     /// hidden, before the line reaches the worker's log or the tail stored with a failed run. A
-    /// line that is not UTF-8 arrives with its invalid bytes replaced. If the function panics, the
-    /// line is withheld.
+    /// line that is not UTF-8 arrives with its invalid bytes replaced. A line over 64 KiB arrives
+    /// in pieces of about 64 KiB, so text split between two pieces is not seen whole. If the
+    /// function panics, the line is withheld.
     pub fn redact<F>(&mut self, redact: F)
     where
         F: Fn(&str) -> String + Send + Sync + 'static,

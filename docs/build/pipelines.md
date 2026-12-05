@@ -153,8 +153,10 @@ pipeline.job(notify_users).after(refresh_tokens).only_if(some_refreshes_failed);
 ```
 
 - The condition is a named function of the input, `fn(&Input) -> bool`. Its name is the
-  condition's name, so `check`, the console and the skip reason can show it. A closure is a
-  `check` problem, as it is for a date rule.
+  condition's name, so `check`, the console and the skip reason can show it. A closure or a
+  function pointer (`is_positive as fn(&u32) -> bool`) is a `check` problem, as it is for a date
+  rule. A generic function is named without its type arguments: `is_nonzero::<u32>` is
+  `is_nonzero`.
 - The skipped run's reason names the condition: "condition 'some_refreshes_failed' was false".
 - Two children with opposite conditions make an if and an else.
 - The test runs in the worker process itself, like a link's `map`, so it must be quick and depend

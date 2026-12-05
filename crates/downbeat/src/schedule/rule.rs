@@ -13,6 +13,7 @@ use serde_json::Value;
 use super::{DateIs, Day};
 use crate::dependencies::{Dependencies, Dependency};
 use crate::job::{JobData, decode};
+use crate::registry::NAMED_RULE;
 
 /// A rule about a job's dates, as `#[job(dates = …, not_before = …)]` takes it: a function of the
 /// date and a value the definition provides, `fn(NaiveDate, &C) -> Out`, or of the date, the
@@ -172,11 +173,6 @@ impl<Out: Send + 'static> Rule<Out> {
         self.function == other.function
     }
 
-    /// Whether the rule is a closure, whose type has no name to show: `check` refuses one.
-    pub(crate) fn is_closure(&self) -> bool {
-        self.name == CLOSURE_NAME
-    }
-
     /// What the rule says about a date for this input, guarded: a panic, a value that fails to
     /// load, or an input that does not fit is an error naming the rule. A rule that takes the
     /// input fails without one; callers that may not know it check [`Rule::uses_input`] first.
@@ -202,7 +198,50 @@ impl DayRule {
 /// What [`rule_name`] gives for a closure, which has no name to show.
 pub(crate) const CLOSURE_NAME: &str = "{{closure}}";
 
-/// A function's own name, from the path `type_name` gives for its type.
+/// A function's own name, from the path `type_name` gives for its type, without generic
+/// arguments, which may hold paths of their own. The `>` of a `->` closes nothing.
 pub(crate) fn rule_name(type_name: &str) -> String {
-    type_name.rsplit("::").next().unwrap_or(type_name).to_owned()
+    let mut path = String::with_capacity(type_name.len());
+    let mut depth = 0_usize;
+    let mut previous = ' ';
+    for character in type_name.chars() {
+        match character {
+            '<' => depth += 1,
+            '>' if previous != '-' && depth > 0 => depth -= 1,
+            _ if depth == 0 => path.push(character),
+            _ => {}
+        }
+        previous = character;
+    }
+    path.rsplit("::").next().unwrap_or(&path).to_owned()
+}
+
+/// Why `check` refuses a rule or test of this name, if it does: a closure or a function pointer
+/// has no name to show. `what` is the rule's kind, such as "day rule".
+pub(crate) fn unnamed(what: &str, name: &str) -> Option<String> {
+    let mut characters = name.chars();
+    let is_identifier = characters.next().is_some_and(|first| first.is_alphabetic() || first == '_')
+        && characters.all(|character| character.is_alphanumeric() || character == '_');
+    if is_identifier {
+        return None;
+    }
+    let is = if name == CLOSURE_NAME { "a closure" } else { "not a named function" };
+    Some(format!("its {what} is {is}; {NAMED_RULE}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_rule_is_named_by_its_function_without_its_path_or_generic_arguments() {
+        assert_eq!(rule_name("market::calendar::is_open"), "is_open");
+        assert_eq!(rule_name("market::is_nonzero<u32>"), "is_nonzero");
+        assert_eq!(rule_name("market::is_nonzero<alloc::vec::Vec<market::Row>>"), "is_nonzero");
+        assert_eq!(rule_name("<market::Calendar as market::Days>::is_open"), "is_open");
+        assert_eq!(rule_name("market::Calendar<u8>::is_open"), "is_open");
+        assert_eq!(rule_name("market::f::{{closure}}"), CLOSURE_NAME);
+        assert_eq!(rule_name("fn(&'_ market::Row) -> bool"), "Row) -> bool");
+        assert_eq!(rule_name("market::takes<fn() -> u8>"), "takes");
+    }
 }

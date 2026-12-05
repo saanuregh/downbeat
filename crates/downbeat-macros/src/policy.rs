@@ -2,15 +2,19 @@
 //! `declare_job!` declaration it serves.
 
 use proc_macro2::TokenStream;
-use quote::quote;
+use quote::{quote, quote_spanned};
 use syn::punctuated::Punctuated;
+use syn::spanned::Spanned;
 use syn::{Expr, Ident, LitStr, Meta, Token};
 
 /// What the attribute says.
+#[derive(Default)]
 pub(crate) struct Arguments {
     pub(crate) name: Option<LitStr>,
     /// For `one_per = field`: the field.
     pub(crate) one_per: Option<Ident>,
+    /// `one_per` or `one_at_a_time` chooses the turn, which the preset then must leave alone.
+    pub(crate) sets_turn: bool,
     /// Statements that set the policies on `policy`.
     pub(crate) settings: Vec<TokenStream>,
     pub(crate) preset: Option<Expr>,
@@ -52,17 +56,7 @@ const VALUES: &[&str] = &[
 
 pub(crate) fn parse(attribute: TokenStream) -> syn::Result<Arguments> {
     let metas = syn::parse::Parser::parse2(Punctuated::<Meta, Token![,]>::parse_terminated, attribute)?;
-    let mut arguments = Arguments {
-        name: None,
-        one_per: None,
-        settings: Vec::new(),
-        preset: None,
-        serves: None,
-        latest_date_only: None,
-        dates: None,
-        not_before: None,
-        if_changed: None,
-    };
+    let mut arguments = Arguments::default();
     let mut seen = Vec::new();
     for meta in metas {
         let key = meta.path().get_ident().map_or_default(ToString::to_string);
@@ -84,6 +78,7 @@ pub(crate) fn parse(attribute: TokenStream) -> syn::Result<Arguments> {
                     "supports_dry_run" => quote!(policy.supports_dry_run = true;),
                     "one_at_a_time" => {
                         refuse_both_turns(&path, &seen)?;
+                        arguments.sets_turn = true;
                         quote!(policy.turn = ::downbeat::Turn::OneAtATime;)
                     }
                     _ => return Err(unknown(&path, &key)),
@@ -126,6 +121,7 @@ pub(crate) fn parse(attribute: TokenStream) -> syn::Result<Arguments> {
                         })?;
                         let text = field.to_string();
                         arguments.one_per = Some(field);
+                        arguments.sets_turn = true;
                         quote!(policy.turn = ::downbeat::Turn::OnePer(::downbeat::__private::one_per_field(#text));)
                     }
                     "queue" => quote!(policy.queue = #value;),
@@ -197,12 +193,24 @@ fn unknown(path: &syn::Path, key: &str) -> syn::Error {
     )
 }
 
-/// The function that builds the job's policy.
+/// The function that builds the job's policy. When the attribute chooses the turn and names a
+/// preset, the preset must leave the turn at its default, checked as the crate compiles, because
+/// the attribute's turn would otherwise silently replace the preset's.
 pub(crate) fn policy_function(arguments: &Arguments) -> TokenStream {
     let base = arguments.preset.as_ref().map_or_else(|| quote!(::downbeat::Policy::DEFAULT), |preset| quote!(#preset));
     let settings = &arguments.settings;
+    let preset_leaves_the_turn = match &arguments.preset {
+        Some(preset) if arguments.sets_turn => quote_spanned! {preset.span()=>
+            const _: () = ::core::assert!(
+                ::core::matches!((#preset).turn, ::downbeat::Turn::SameWork),
+                "the preset already sets the turn, which one_per or one_at_a_time would replace: set the turn in one place"
+            );
+        },
+        _ => TokenStream::new(),
+    };
     quote! {
         fn __policy() -> ::downbeat::Policy {
+            #preset_leaves_the_turn
             #[allow(unused_imports)]
             use ::downbeat::{BytesExt as _, DurationExt as _};
             #[allow(unused_mut)]

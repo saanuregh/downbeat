@@ -293,6 +293,18 @@ pub async fn checkpoints_then_fails(run: Run) -> JobResult<Text> {
     Err(JobError::msg("fails on purpose after saving a checkpoint"))
 }
 
+/// Leaves `a` for the next heartbeat, saves `b` at once and fails, before any heartbeat; may be
+/// tried twice. A call that finds a checkpoint returns it.
+#[job(attempts = 2, backoff = 1.seconds())]
+pub async fn checkpoints_twice_then_fails(run: Run) -> JobResult<Text> {
+    if let Some(text) = run.last_checkpoint::<String>() {
+        return Ok(Text { text });
+    }
+    run.checkpoint(&"a")?;
+    run.checkpoint_now(&"b").await?;
+    Err(JobError::msg("fails on purpose after saving two checkpoints"))
+}
+
 /// Fails with `fail`, though attempts remain and `retry_on` lists every retryable kind.
 #[job(attempts = 3, backoff = 1.seconds(), retry_on = [Error, Timeout, Crash, OutOfMemory])]
 pub async fn fails_for_good(_run: Run) -> JobResult<()> {
@@ -408,6 +420,7 @@ pub(crate) fn runtime_rules_jobs(pipeline: &mut Pipeline) {
     pipeline.job(program_is_missing);
     pipeline.job(checkpoints_then_naps);
     pipeline.job(checkpoints_then_fails);
+    pipeline.job(checkpoints_twice_then_fails);
     pipeline.job(fails_for_good);
     pipeline.job(records_its_span);
     pipeline.job(ends_as_told);

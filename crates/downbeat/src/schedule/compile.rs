@@ -8,8 +8,8 @@ use chrono::TimeDelta;
 use chrono_tz::Tz;
 
 use super::times::parse_time;
-use super::{CompiledSchedule, DayRule, ScheduleForm, ScheduleSpec, Times, Varied};
-use crate::registry::{NAMED_RULE, Problems, parse_zone};
+use super::{CompiledSchedule, ScheduleForm, ScheduleSpec, Times, Varied, unnamed};
+use crate::registry::{Problems, parse_zone};
 
 /// The schedule's name: its own or the job's, ending with the input's text from
 /// `.for_each_input(…)`.
@@ -52,6 +52,13 @@ pub(crate) fn check_variants(name: &str, spec: &ScheduleSpec, known: &[String], 
                 }
                 _ => {}
             }
+        }
+        if variant.built_anew {
+            problems.add(
+                name,
+                "a variant builds a new schedule; change the one it is given, such as |s| s.every(5.minutes()), so it keeps the schedule's other settings",
+            );
+            continue;
         }
         for what in &variant.refused_changes {
             problems.add(
@@ -187,8 +194,8 @@ fn compile_one(
             "expire_after is under one minute, so an occurrence can expire before the server fires it; give it a minute or more",
         );
     }
-    if spec.day_rule.as_ref().is_some_and(DayRule::is_closure) {
-        problems.add(name, format!("its day rule is a closure; {NAMED_RULE}"));
+    if let Some(problem) = spec.day_rule.as_ref().and_then(|rule| unnamed("day rule", &rule.name)) {
+        problems.add(name, problem);
     }
     Some(CompiledSchedule {
         name: name.to_owned(),

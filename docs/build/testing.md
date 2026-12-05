@@ -63,7 +63,7 @@ Each `.test` with the same `TestRun` adds to its records:
 | `run.progress_lines()` | The progress lines, in order. |
 | `run.warnings()` | What the function passed to `run.warn`, every call in order, uncut. |
 | `run.checkpoints::<S>()` | The checkpoints saved, in order, decoded as `S`. |
-| `run.programs()` | The `ProgramSpec` of each step the function asked to run. |
+| `run.programs()` | The `ProgramSpec` of each step the function asked to run, except on a run already cancelled, which starts none. |
 
 A job function receives a `Run`, which has none of these, so only the test reads them.
 
@@ -184,7 +184,8 @@ the fix, on:
   schedule with no name, `daily_at` with no times, `.shifted` by a day or more, `.stretched(0)`;
 - a variant that changes more than when the schedule fires, or names an environment twice or one
   the schedule does not exist in;
-- a day rule, `dates` rule, `not_before` rule or `.only_if` test written as a closure;
+- a day rule, `dates` rule, `not_before` rule or `.only_if` test written as a closure or a function
+  pointer;
 - settings whose shutdown steps do not fit in `stop_within`, a lease shorter than two heartbeats,
   or a zero `poll` or `heartbeat`.
 

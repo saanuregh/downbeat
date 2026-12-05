@@ -87,6 +87,20 @@ async fn a_checkpoint_saved_just_before_a_failed_call_is_read_by_the_next_attemp
     assert_eq!(done.calls, 2);
 }
 
+// 9.1: a checkpoint saved at once replaces one left for the next heartbeat, so the older one is not
+// stored over it when the run goes back to the queue.
+#[tokio::test]
+async fn a_checkpoint_saved_at_once_is_not_replaced_by_an_older_pending_one() {
+    let database = Database::fresh().await;
+    let client = InAppClient::connect(definition, &database.url).await.unwrap();
+    let _app = App::start(&database);
+
+    let run = client.start(checkpoints_twice_then_fails, ()).await.unwrap().run_id();
+    let done = finished(&database.pool, run, SOON).await;
+    assert_eq!(done.status, "succeeded", "{}", done.reason);
+    assert_eq!(done.output, Some(serde_json::json!({ "text": "b" })));
+}
+
 // 4.2: `fail` ends the run as `job_failed` on its first call, whatever `attempts` and `retry_on` say.
 #[tokio::test]
 async fn fail_ends_the_run_at_once_though_attempts_remain() {

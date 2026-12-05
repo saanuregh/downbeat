@@ -59,14 +59,18 @@ pub(crate) enum JobEnding {
 }
 
 impl<E: Into<Box<dyn std::error::Error + Send + Sync>>> From<E> for JobError {
-    /// The error and each of its `source()` causes, joined with `: `.
+    /// The error and each of its `source()` causes, joined with `: `. A cause the text already
+    /// ends with is not repeated, as when an error's message includes its source's.
     fn from(error: E) -> Self {
         let error: Box<dyn std::error::Error + Send + Sync> = error.into();
         let mut text = error.to_string();
         let mut cause = error.source();
         while let Some(source) = cause {
-            text.push_str(": ");
-            text.push_str(&source.to_string());
+            let said = source.to_string();
+            if !text.ends_with(&said) {
+                text.push_str(": ");
+                text.push_str(&said);
+            }
             cause = source.source();
         }
         JobError(JobEnding::Error(text))
@@ -178,6 +182,20 @@ mod tests {
     #[test]
     fn question_mark_keeps_the_whole_source_chain() {
         assert_eq!(Outcome::from(fails()), Outcome::Failed("the ledger could not be read: disk full".into()));
+    }
+
+    /// An error that names its cause in its own text and through `source()`, as thiserror's
+    /// `"…: {0}"` with `#[from]` does.
+    #[derive(Debug, thiserror::Error)]
+    #[error("the ledger could not be read: {0}")]
+    struct NamesItsCause(#[from] std::io::Error);
+
+    #[test]
+    fn a_cause_already_in_the_text_is_not_repeated() {
+        fn fails() -> JobResult<()> {
+            Err(NamesItsCause::from(std::io::Error::other("disk full")))?
+        }
+        assert_eq!(fails().unwrap_err().message(), "the ledger could not be read: disk full");
     }
 
     #[test]

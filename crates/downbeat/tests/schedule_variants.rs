@@ -183,6 +183,45 @@ async fn a_variant_keeps_the_input_given_before_or_after_it() {
     }
 }
 
+fn other_kind(pipeline: &mut Pipeline) {
+    the_rest(pipeline, &["expire_tokens", "token_refresh"]);
+    pipeline.job(expire_tokens).schedule(
+        daily_at(["04:19"])
+            .input(|_| Broker::Zerodha)
+            .on_weekdays([chrono::Weekday::Mon])
+            .varies_in(["uat1"], |s| s.every(6.hours())),
+    );
+    pipeline
+        .job(token_refresh)
+        .schedule(every(5.minutes()).between("09:00", "10:00").varies_in(["uat1"], |s| s.daily_at(["11:00"])));
+}
+
+#[tokio::test]
+async fn a_variant_of_the_other_kind_keeps_the_schedule_s_input_and_days() {
+    let schedules = Schedules::of(definition(other_kind), Some("uat1")).unwrap();
+    let firings: Vec<_> = schedules
+        .day(monday())
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|firing| (firing.schedule, firing.occurrence.local().format("%H:%M").to_string(), firing.input))
+        .collect();
+    let zerodha = |at: &str| ("expire_tokens".to_owned(), at.to_owned(), json!("Zerodha"));
+    assert_eq!(
+        firings,
+        [
+            zerodha("00:00"),
+            zerodha("06:00"),
+            ("token_refresh".to_owned(), "11:00".to_owned(), json!(null)),
+            zerodha("12:00"),
+            zerodha("18:00"),
+        ]
+    );
+    let tuesday = monday().succ_opt().unwrap();
+    assert_eq!(schedules.on("expire_tokens", tuesday).await.unwrap(), Vec::new(), "only on Mondays");
+    assert_eq!(problems(other_kind), Vec::<String>::new());
+}
+
 fn per_broker(pipeline: &mut Pipeline) {
     the_rest(pipeline, &["expire_tokens", "intraday"]);
     pipeline.job(expire_tokens).schedules(daily_at(["04:19"]).for_each_input([
@@ -284,9 +323,8 @@ fn misuses(pipeline: &mut Pipeline) {
                 .named("nested")
                 .varies_in(["uat1"], |s| s.varies_in(["uat2"], |s| s.shifted(1.minutes()))),
         )
-        .schedule(
-            daily_at(["07:00"]).named("no_environment").varies_in(Vec::<&str>::new(), |s| s.shifted(1.minutes())),
-        );
+        .schedule(daily_at(["07:00"]).named("no_environment").varies_in(Vec::<&str>::new(), |s| s.shifted(1.minutes())))
+        .schedule(daily_at(["07:00"]).named("built_anew").varies_in(["uat1"], |_| every(5.minutes())));
     pipeline.job(previous_day).schedule(daily_at(["03:00"]).varies_in(["uat1"], Schedule::for_previous_date));
     pipeline.job(expire_tokens).schedules(daily_at(["04:19"]).for_each_input([Broker::Zerodha, Broker::Zerodha]));
     pipeline.job(intraday).schedules(daily_at(["21:45"]).for_each_input([market("", "")]));
@@ -306,6 +344,7 @@ fn check_refuses_each_misuse_of_variants_shifts_stretches_and_inputs() {
         "new_input: a variant changes its input; a variant changes only when the schedule fires, so change that on the schedule itself",
         "nested: a variant has variants of its own; a variant changes only when the schedule fires, so change that on the schedule itself",
         "no_environment: a variant names no environment; name one or remove it",
+        "built_anew: a variant builds a new schedule; change the one it is given, such as |s| s.every(5.minutes()), so it keeps the schedule's other settings",
         "previous_day: a variant changes its .for_previous_date(); a variant changes only when the schedule fires, so change that on the schedule itself",
         "expire_tokens_zerodha: for_each_input gave two inputs this name; each input's text must differ",
         "intraday: for_each_input gave an input with no letters or digits to name its schedule by; give its type a Display that has some",

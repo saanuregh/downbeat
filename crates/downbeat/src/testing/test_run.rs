@@ -223,7 +223,7 @@ impl TestRun {
     }
 
     /// The programs the function asked to run with [`Run::run_program`], in order, as a
-    /// program job's `.test(…)` returns them.
+    /// program job's `.test(…)` returns them. A run already cancelled starts, so records, none.
     pub fn programs(&self) -> Vec<ProgramSpec> {
         lock(&self.records.programs).clone()
     }
@@ -322,15 +322,17 @@ impl RunLink for Records {
         run: &'a Run,
         program: ProgramSpec,
     ) -> Pin<Box<dyn Future<Output = JobResult<Value>> + Send + 'a>> {
+        // As in production, a cancelled run starts nothing, so nothing is recorded.
         let ending = if run.is_cancelled() {
             Err(JobError(JobEnding::StepCancelled(format!(
                 "{} was not started: the run was asked to stop",
                 program.program
             ))))
         } else {
-            step_ending(&program.program, lock(&self.program_outputs).pop_front())
+            let ending = step_ending(&program.program, lock(&self.program_outputs).pop_front());
+            lock(&self.programs).push(program);
+            ending
         };
-        lock(&self.programs).push(program);
         Box::pin(async move { ending })
     }
 }

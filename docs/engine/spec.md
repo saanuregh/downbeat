@@ -79,8 +79,10 @@ Modules: `job/`, `definition.rs`, `registry/`, `check.rs`, `env.rs`, `cli.rs`, `
    given or the default date, and neither skips an off date nor waits for a ready time.
 10. A job's `dates` rule (returning `DateIs`) and `not_before` rule are each a named function of
     the date and a provided value, `fn(NaiveDate, &C)`, or of the date, the job's input and a
-    provided value, `fn(NaiveDate, &Input, &C)`; building the registry must fail on a closure, as
-    it must for a schedule's day rule and an `.only_if` test, because each is shown by its name.
+    provided value, `fn(NaiveDate, &Input, &C)`; building the registry must fail on a closure or
+    any other function whose name is not an identifier, such as a function pointer, as it must for
+    a schedule's day rule and an `.only_if` test, because each is shown by its name. A generic
+    function's name leaves out its type arguments.
     A dates rule cannot move times, so it returns `DateIs`, not a schedule's `Day`. Undated jobs may
     have both; an undated run's date for them is the date it was due, in its schedule's zone for a
     run a schedule created and in the definition's zone otherwise. Where a rule that takes the
@@ -263,7 +265,9 @@ and their input hashes are equal.
 
    `#[job]` must refuse `one_per` with `one_at_a_time` at compile time, and only `one_per` may
    build a field turn (`Turn::OnePer` holds a `OnePerField` that only the macro makes), because
-   the field's value comes from a function the macro generates beside it.
+   the field's value comes from a function the macro generates beside it. With a `preset`,
+   `one_per` or `one_at_a_time` must fail to compile unless the preset's turn is `SameWork`,
+   because the attribute's turn would silently replace the preset's.
 
 8. At most one run with a given turn key and `calls > 0` may exist (a unique index). Because
    `calls` never decreases, a run holds its turn from its first call until it leaves
@@ -480,11 +484,14 @@ statement:
     schedule's own name, input, environments and `.for_previous_date()`. In any other
     environment, and in `check`, it is the schedule as written. A schedule's kind (`every` or
     `daily_at`) is a type, so `.between(…)` and `.stretched(…)` exist only on `every` and
-    `.shifted(…)` only on `daily_at`, and a variant may return a schedule of the other kind.
+    `.shifted(…)` only on `daily_at`. `.every(…)` and `.daily_at(…)` on a schedule make it that
+    kind, keeping every setting but its times, interval, window, shift and stretch, so a variant
+    of the other kind keeps the schedule's input, days, day rule, zone and expiry.
 23. Building the registry must fail when a variant names no environment, an environment the
     schedule does not exist in (outside its `.in_environments`, or the definition's list), or
     an environment another variant names; when it changes the name, the environments, the input
-    or `.for_previous_date()`, or has variants of its own; on `.shifted(…)` by a day or more; and
+    or `.for_previous_date()`, has variants of its own, or returns a schedule it built anew rather
+    than the one it was given, because a new one silently drops the schedule's other settings; on `.shifted(…)` by a day or more; and
     on `.stretched(0)`. It checks every variant in every environment.
 24. `.for_each_input(values)` must make one schedule per value with that value as its input,
     named `<name>_<text>`, where the name is the schedule's or the job's and the text is the
@@ -524,8 +531,11 @@ sequenceDiagram
    `cancel_requested_by`. `heartbeat` and `lease` are the definition's `Settings`, the same for
    every queue. When the call ends and the run goes back to the queue, the worker must stop the
    heartbeats and store the progress and checkpoint still pending, fenced, before the requeue,
-   because the requeue raises the fence and the next attempt reads the checkpoint. A run that
-   ends stores none, since the history keeps neither.
+   because the requeue raises the fence and the next attempt reads the checkpoint. A heartbeat
+   being sent must finish first, because an older value it carries must not land after that
+   write; each wait is at most 5 s, and nothing is stored once the lease has run out.
+   A run that ends stores none, since the history keeps neither. A checkpoint saved at once
+   (`checkpoint_now`) must drop the one pending, which is older.
 2. A heartbeat that changes no row must stop the call (stop reason *lost*). A cancel requested
    must stop the call (reason *cancel*).
 3. When no heartbeat has succeeded for a whole `lease`, timed by the worker's own monotonic clock
@@ -629,14 +639,18 @@ Modules: `process.rs`, `worker/child_handle.rs`, `worker/call.rs`, `child_proces
    log) or the kept tail, and before the tail
    is cut to 16 KiB: the value (4 bytes or longer) of every `pass_secret_env` variable is replaced
    with `[redacted]`, then the definition's `redact` hook runs over the line without its line
-   ending; a line is read as at most 64 KiB. With nothing to hide, what is read passes on at once,
-   a partial line included. Neither stream may reach the worker's log unredacted, because a
+   ending; a line is read as at most 64 KiB. A longer line's piece keeps back its last bytes that
+   could begin a secret value until the next piece is read, so a value split between two pieces is
+   still hidden; the hook sees each piece on its own. With nothing to hide, what is read passes on
+   at once, a partial line included. Neither stream may reach the worker's log unredacted, because a
    program prints what it is given.
 8. A program job's exit status 0 means success: an empty output file is `null`, a file over 64 KiB
    fails as `output_too_large`, and a file that is not JSON (including one that is not UTF-8) or
    does not fit the output type fails as `bad_output`. Status 75 (`EXIT_NOT_READY`) means not ready
    and status 76 (`EXIT_SKIP`) skips the run (`job_skipped`), each with the last line of standard
-   error as its reason. Any other ending fails as `exit_code` or `signal`, with the last 16 KiB of
+   error as its reason. They are sysexits' `EX_TEMPFAIL` and `EX_PROTOCOL`, so a program that wraps
+   a third-party tool must map the tool's exit statuses, because a tool that exits 75 or 76 would
+   otherwise wait or skip. Any other ending fails as `exit_code` or `signal`, with the last 16 KiB of
    standard error stored, redacted as rule 7 says; when a process the program left running holds
    standard output or error open, the tail is what was read within two seconds of the exit. A program that cannot be started fails as `error`,
    with the reason naming why.

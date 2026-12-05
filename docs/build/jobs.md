@@ -91,7 +91,8 @@ receive it, and a child's `if_changed` compares it.
 
 - `skip`, `not_ready` and `fail` return `JobResult`, so they sit beside `?`.
 - `?` takes any standard error, an `anyhow::Error`, a `String` or a `&str`. The stored message is
-  the error and each of its causes (`source()`), joined with `: `.
+  the error and each of its causes (`source()`), joined with `: `. A cause the message already ends
+  with, as thiserror's `"…: {0}"` with `#[from]` writes, is not repeated.
 - For an error without an error value, use `JobError::msg("…")`.
 - `error.outcome()` says how a `JobError` would end the run, such as the `not_ready` of a
   [program step](#a-program-as-one-step-of-a-job), so the function can handle one ending itself
@@ -211,7 +212,9 @@ async fn rebuild_index(run: Run) -> JobResult<()> { Ok(()) }
 ```
 
 A preset cannot take turns per field: write `one_per` on the job, because only the attribute
-generates the code that reads the field from each input.
+generates the code that reads the field from each input. A preset may set
+`turn: Turn::OneAtATime`; a job that names it cannot also write `one_per` or `one_at_a_time`,
+which fails to compile, because one turn would silently replace the other.
 
 A start may give one run another timeout with `.timeout(…)` or `.no_timeout()`. That is the only
 way a run's policy differs from the job's.
@@ -224,7 +227,7 @@ way a run's policy differs from the job's.
 | `run.progress("41 of 200")` | A line for people, shown with the run. Each call replaces the last. Cut at 64 KiB. Saved with the next heartbeat, or when the call ends and the run goes back to the queue. |
 | `run.warn("12 rows had no price; left out")` | Something people should look at although the run succeeds. See [warnings](#warnings). |
 | `run.checkpoint(&state)?` | State a later call of the same run reads to continue. At most 64 KiB. Saved with the next heartbeat, or when the call ends and the run goes back to the queue, so the next attempt reads it. |
-| `run.checkpoint_now(&state).await?` | The same, stored before it returns. |
+| `run.checkpoint_now(&state).await?` | The same, stored before it returns. It replaces a checkpoint still waiting for a heartbeat. |
 | `run.last_checkpoint::<S>()` | What an earlier call of this run last saved. A checkpoint that no longer decodes as `S` reads as none, so the run starts over. |
 | `run.run_program(program).await?` | Run a program as one step of this job. See [a program as one step](#a-program-as-one-step-of-a-job). |
 | `run.start(job, input).await?` | Start another job. See [starting other jobs](#starting-other-jobs). |
@@ -353,7 +356,8 @@ fn closing(pipeline: &mut Pipeline) {
 ```
 
 Write each rule as a named function, because `check`, the calendar and the console show its name.
-A rule written as a closure is a `check` problem.
+A rule written as a closure or a function pointer is a `check` problem. A generic function is named
+without its type arguments.
 
 ### A follower has its parent's dates
 
@@ -428,10 +432,10 @@ so it must be quick.
 | Arguments | `.args([…])` takes fixed words and options, written in the code: it accepts only string literals (`&'static str`), so a value cannot pass through it unchecked. `.arg(value)` takes exactly one value, whatever it contains. There is no shell. A value that begins with `-` fails the run (`bad_input`), unless the program calls `.values_may_be_options()`, so a value cannot smuggle in an option. |
 | Environment | The program starts with an empty environment. It gets only: the variables named in `.pass_env([…])` or `.pass_secret_env([…])`, copied from the worker when set there; those the definition names for every program with `pass_env` or `pass_secret_env`; `.env(name, value)`; and `JOB_RUN_ID`, `JOB_ATTEMPT`, `JOB_DRY_RUN` (`1` or `0`), `JOB_DATE` for a dated run, and `JOB_OUTPUT_FILE`. With none of the first three it has no `PATH`; `check` warns about such a program job when it takes no input. |
 | Input | The whole input is written as JSON to its standard input. |
-| Ending | Exit status 0 is success. Status 75 (`EXIT_NOT_READY`) means not ready, and status 76 (`EXIT_SKIP`) skips the run (`job_skipped`); the last line of standard error is the reason for either. Any other status fails the run as `exit_code`, or `signal` when a signal killed it. A program that cannot start fails as `error`. Each is retried like an `Error`. |
+| Ending | Exit status 0 is success. Status 75 (`EXIT_NOT_READY`) means not ready, and status 76 (`EXIT_SKIP`) skips the run (`job_skipped`); the last line of standard error is the reason for either. 75 and 76 are sysexits' `EX_TEMPFAIL` and `EX_PROTOCOL`, so a program that wraps a third-party tool should map the tool's exit statuses. Any other status fails the run as `exit_code`, or `signal` when a signal killed it. A program that cannot start fails as `error`. Each is retried like an `Error`. |
 | Output | `Program<T>` declares the output type. JSON the program writes to `JOB_OUTPUT_FILE` (an empty file readable only by the worker's user) is the output. An empty file is `null`, which fits `Program<()>`. Output that is not JSON or does not fit `T` fails as `bad_output`; output over 64 KiB as `output_too_large`. |
 | Standard streams | Standard output passes on to the worker's and is never stored. Standard error passes on to the worker's too, and its last 16 KiB is stored with a failed run. Both are redacted first, as the next row says. |
-| Secrets | Each line of standard output and standard error is redacted before it reaches the worker's log or the stored tail: the value of every secret variable (`pass_secret_env`, the program's or the definition's) is replaced with `[redacted]`, then the definition's `redact` function runs over the line. A line the function panics on is withheld. Values under 4 bytes are not hidden. A line over 64 KiB is redacted in 64 KiB pieces. |
+| Secrets | Each line of standard output and standard error is redacted before it reaches the worker's log or the stored tail: the value of every secret variable (`pass_secret_env`, the program's or the definition's) is replaced with `[redacted]`, then the definition's `redact` function runs over the line. A line the function panics on is withheld. Values under 4 bytes are not hidden. A line over 64 KiB reaches the `redact` function in pieces of about 64 KiB, so it cannot see text split between two pieces; secret variables' values are hidden even across pieces. |
 | Stopping | At a timeout or a cancel, the program's process group gets SIGTERM, then SIGKILL after the grace period. Anything it leaves running in its process group is killed when it exits. |
 | Not available | Progress, warnings, checkpoints and `run.start`. Another attempt starts the program again. |
 

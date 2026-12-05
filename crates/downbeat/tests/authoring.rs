@@ -82,7 +82,7 @@ async fn snapshot_tomorrow(run: Run, day: TradingDay) -> JobResult<()> {
     Ok(())
 }
 
-#[job(one_at_a_time, keep_runs_at_most = 20)]
+#[job(preset = HEAVY, one_at_a_time, keep_runs_at_most = 20)]
 async fn token_refresh(_run: Run) -> JobResult<()> {
     Ok(())
 }
@@ -240,6 +240,8 @@ fn policies_come_from_the_attribute() {
     assert_eq!(policy.queue, "heavy");
     assert_eq!(policy.timeout, 3.hours());
     assert_eq!(policy.max_memory, Some(8.gib()));
+    // A preset that leaves the turn alone takes the attribute's.
+    assert_eq!(token_refresh::__policy().turn, downbeat::Turn::OneAtATime);
 }
 
 #[test]

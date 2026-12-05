@@ -11,7 +11,7 @@ use crate::dependencies::Dependencies;
 use crate::job::{JobSpec, ProgramEnv};
 use crate::pipeline::{Condition, Entry, LinkSpec, NeedSpec, Pipeline};
 use crate::schedule::compile;
-use crate::schedule::{CompiledSchedule, DatesRule, NotBeforeRule};
+use crate::schedule::{CompiledSchedule, DatesRule, unnamed};
 
 mod checks;
 mod dates;
@@ -304,14 +304,13 @@ fn register(
     if entry.needs.iter().any(|need| need.job == job_name) {
         problems.add(job_name, "a job cannot need itself");
     }
-    if entry.job.dates.as_ref().is_some_and(DatesRule::is_closure) {
-        problems.add(job_name, format!("its dates rule is a closure; {NAMED_RULE}"));
-    }
-    if entry.job.not_before.as_ref().is_some_and(NotBeforeRule::is_closure) {
-        problems.add(job_name, format!("its not_before rule is a closure; {NAMED_RULE}"));
-    }
-    if entry.conditions.iter().any(|condition| condition.name == crate::schedule::CLOSURE_NAME) {
-        problems.add(job_name, format!("its only_if test is a closure; {NAMED_RULE}"));
+    let dates = ("dates rule", entry.job.dates.as_ref().map(|rule| &rule.name));
+    let not_before = ("not_before rule", entry.job.not_before.as_ref().map(|rule| &rule.name));
+    let tests = entry.conditions.iter().map(|condition| ("only_if test", Some(&condition.name)));
+    for (what, name) in [dates, not_before].into_iter().chain(tests) {
+        if let Some(problem) = name.and_then(|name| unnamed(what, name)) {
+            problems.add(job_name, problem);
+        }
     }
     for problem in entry.job.policy.problems() {
         problems.add(job_name, problem);

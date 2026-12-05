@@ -94,7 +94,7 @@ fn market_hours(pipeline: &mut Pipeline) {
     // something to watch.
     pipeline
         .job(fetch_prices)
-        .schedule(every(30.minutes()).between("09:15", "15:30").varies_in(["dev"], |_| every(5.minutes())));
+        .schedule(every(30.minutes()).between("09:15", "15:30").varies_in(["dev"], |s| s.every(5.minutes())));
     pipeline.job(build_candles).after(fetch_prices);
     pipeline.job(export_csv).after(build_candles);
 }

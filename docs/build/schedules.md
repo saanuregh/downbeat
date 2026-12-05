@@ -182,8 +182,8 @@ definition.provide(|| async { Ok::<_, std::convert::Infallible>(ShortDays(load_h
 - `by` is a `Duration`, written as `.shifted(…)` takes it, such as `Day::Earlier(90.minutes())`.
 - The rule runs in every server, often. It must be quick and give the same answer for the same
   date everywhere: read a calendar the product has loaded, never the clock or the network.
-- Write it as a named function, because its name is shown wherever the day is. A closure is a
-  `check` problem.
+- Write it as a named function, because its name is shown wherever the day is. A closure or a
+  function pointer is a `check` problem. A generic function is named without its type arguments.
 - `check` fails when the definition does not provide the rule's value. A rule that needs no value
   takes `&()`, which is always provided.
 - The reason of an `Off` day is shown wherever the gap is shown.
@@ -268,10 +268,11 @@ is with `DOWNBEAT_ENVIRONMENT` or `--environment`.
 ### One schedule, other times per environment
 
 `.varies_in(environments, |s| …)` gives the schedule other times in the environments it names. The
-closure gets the schedule as written so far and returns it changed, or returns a schedule of the
-other kind, such as `|_| every(5.minutes())` for a daily schedule. Elsewhere the schedule fires as
-written. It stays one schedule, with one name and one input, so a pause, an override or a runbook
-names it the same way everywhere.
+closure gets the schedule as written so far and returns it changed. `|s| s.every(5.minutes())` or
+`|s| s.daily_at(["07:00"])` makes it the other kind, keeping its input, weekdays, days of the
+month, day rule, zone and expiry, and dropping its times, interval, window, shift and stretch.
+Elsewhere the schedule fires as written. It stays one schedule, with one name and one input, so a
+pause, an override or a runbook names it the same way everywhere.
 
 ```rust
 // Shared API keys: each test environment calls a minute after the one before.
@@ -289,7 +290,8 @@ pipeline
 
 - A variant may change only when the schedule fires: its times or interval, window, weekdays, days
   of the month, day rule, zone and expiry. `check` fails on a variant that changes the name, the
-  environments, the input or `.for_previous_date()`.
+  environments, the input or `.for_previous_date()`, and on one that returns a schedule it built
+  anew, such as `|_| every(5.minutes())`, because that drops every other setting.
 - Each environment a variant names must be one the schedule exists in (its `.in_environments`, or
   the definition's list), and at most one variant may name it.
 - `.varies_in(…)` copies the schedule as it is at that point, so write it after everything every

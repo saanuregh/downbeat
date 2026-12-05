@@ -175,10 +175,12 @@ pub fn program_spec<Out>(program: Program<Out>) -> ProgramSpec {
     program.into_spec()
 }
 
-/// The exit status a program uses to say "not ready", like `not_ready(…)`.
+/// The exit status a program uses to say "not ready", like `not_ready(…)`. It is sysexits'
+/// `EX_TEMPFAIL`, so a program that wraps a third-party tool should map the tool's exit statuses.
 pub const EXIT_NOT_READY: i32 = 75;
 
-/// The exit status a program uses to say "nothing to do", like `skip(…)`.
+/// The exit status a program uses to say "nothing to do", like `skip(…)`. It is sysexits'
+/// `EX_PROTOCOL`, so a program that wraps a third-party tool should map the tool's exit statuses.
 pub const EXIT_SKIP: i32 = 76;
 
 /// The variables the engine itself sets for a program job.

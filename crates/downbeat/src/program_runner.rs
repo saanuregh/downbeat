@@ -24,7 +24,8 @@ use crate::process::{self, Group, Launch, Process, Spawner};
 /// How much of a failed program's standard error is kept.
 const STDERR_TAIL: usize = 16 * 1024;
 
-/// The longest line hidden as one piece; a longer line is redacted in pieces of this size.
+/// The longest line redacted as one piece. A longer line is read in pieces of this size; a secret
+/// value is still hidden across two pieces, but the `redact` hook sees each piece on its own.
 const LONGEST_LINE: u64 = 64 * 1024;
 
 /// What is hidden in each line of a program's standard output and standard error, before the line
@@ -67,10 +68,34 @@ impl Redaction {
         self.secrets.is_empty() && self.hook.is_none()
     }
 
-    /// One line, with its line ending, as it may be shown. The hook is product code, so it is
-    /// guarded: if it panics, the line is withheld, since what it should have hidden cannot be known.
-    fn line(&self, line: &[u8], stream: Stream) -> Vec<u8> {
-        let hidden = self.secrets.iter().fold(line.to_vec(), |text, secret| replace_all(&text, secret, b"[redacted]"));
+    /// How many bytes at the end of a piece of a line may begin a secret that the next piece ends.
+    fn overlap(&self) -> usize {
+        self.secrets.first().map_or(0, |longest| longest.len() - 1)
+    }
+
+    /// `text` with every secret value replaced, the longest that starts at each byte first, up to
+    /// its last `keep` bytes, which are returned apart to be read again with the next piece: a
+    /// secret that begins there may end in it. A secret that begins before them ends inside `text`.
+    fn hide_secrets(&self, text: &[u8], keep: usize) -> (Vec<u8>, Vec<u8>) {
+        let cut = text.len().saturating_sub(keep);
+        let mut shown = Vec::with_capacity(cut);
+        let mut at = 0;
+        while at < cut {
+            if let Some(secret) = self.secrets.iter().find(|secret| text[at..].starts_with(secret)) {
+                shown.extend_from_slice(b"[redacted]");
+                at += secret.len();
+            } else {
+                shown.push(text[at]);
+                at += 1;
+            }
+        }
+        (shown, text[at..].to_vec())
+    }
+
+    /// A line or a piece of one, its secrets hidden, as it may be shown. The hook is product code,
+    /// so it is guarded: if it panics, the text is withheld, since what it should have hidden cannot
+    /// be known.
+    fn hook(&self, hidden: Vec<u8>, stream: Stream) -> Vec<u8> {
         let Some(hook) = &self.hook else { return hidden };
         let (body, ending) = match hidden.strip_suffix(b"\n") {
             Some(body) => (body, "\n"),
@@ -98,21 +123,6 @@ impl Stream {
             Stream::Error => "standard error",
         }
     }
-}
-
-fn replace_all(text: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(text.len());
-    let mut at = 0;
-    while at < text.len() {
-        if text[at..].starts_with(from) {
-            out.extend_from_slice(to);
-            at += from.len();
-        } else {
-            out.push(text[at]);
-            at += 1;
-        }
-    }
-    out
 }
 
 /// What a program learns about its run through `JOB_*` variables.
@@ -319,8 +329,9 @@ fn keep_tail(stderr: std::process::ChildStderr, tail: &Tail, redaction: &Redacti
 
 /// Reads one of a program's streams to its end and hands what may be shown to `pass`. With
 /// anything to hide it reads whole lines (at most `LONGEST_LINE` at a time) and redacts each, so
-/// nothing past it sees a secret; without, it passes what it reads at once, as a partial line such
-/// as a progress bar needs.
+/// nothing past it sees a secret; a longer line's last bytes that could begin a secret wait for its
+/// next piece. Without, it passes what it reads at once, as a partial line such as a progress bar
+/// needs.
 fn pass_on(stream: impl Read, redaction: &Redaction, which: Stream, mut pass: impl FnMut(&[u8])) {
     if redaction.hides_nothing() {
         let mut stream = stream;
@@ -334,13 +345,19 @@ fn pass_on(stream: impl Read, redaction: &Redaction, which: Stream, mut pass: im
         return;
     }
     let mut reader = std::io::BufReader::new(stream);
-    let mut line = Vec::new();
+    let mut text = Vec::new();
     loop {
-        line.clear();
-        match (&mut reader).take(LONGEST_LINE).read_until(b'\n', &mut line) {
-            Ok(0) | Err(_) => break,
-            Ok(_) => pass(&redaction.line(&line, which)),
+        let read = (&mut reader).take(LONGEST_LINE).read_until(b'\n', &mut text);
+        let at_end = matches!(read, Ok(0) | Err(_));
+        let keep = if at_end || text.ends_with(b"\n") { 0 } else { redaction.overlap() };
+        let (hidden, rest) = redaction.hide_secrets(&text, keep);
+        if !hidden.is_empty() {
+            pass(&redaction.hook(hidden, which));
         }
+        if at_end {
+            break;
+        }
+        text = rest;
     }
 }
 
@@ -471,4 +488,31 @@ fn step_output_file(run_id: Uuid) -> PathBuf {
 
 fn not_started(error: &str) -> JobError {
     JobError::msg(format!("the program could not be started ({error})"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn shown(text: &[u8], redaction: &Redaction) -> Vec<u8> {
+        let mut shown = Vec::new();
+        pass_on(text, redaction, Stream::Output, |bytes| shown.extend_from_slice(bytes));
+        shown
+    }
+
+    #[test]
+    fn a_secret_across_a_piece_boundary_of_a_long_line_is_hidden() {
+        let secret = b"s3cret-value".to_vec();
+        let redaction = Redaction { secrets: vec![secret.clone()], hook: None };
+        let before = usize::try_from(LONGEST_LINE).unwrap() - 5;
+        let mut line = vec![b'x'; before];
+        line.extend_from_slice(&secret);
+        line.extend_from_slice(b"yyy\n");
+
+        let shown = shown(&line, &redaction);
+
+        let (start, end) = shown.split_at(before);
+        assert!(start.iter().all(|byte| *byte == b'x'));
+        assert_eq!(String::from_utf8_lossy(end), "[redacted]yyy\n");
+    }
 }
