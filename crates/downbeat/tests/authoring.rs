@@ -186,8 +186,7 @@ fn definition() -> Definition {
 
 #[test]
 fn the_definition_is_described_without_problems() {
-    let problems = downbeat::testing::check_problems(definition());
-    assert!(problems.is_empty(), "{problems:#?}");
+    downbeat::testing::check_problems(definition()).unwrap();
 }
 
 #[tokio::test]
@@ -240,8 +239,8 @@ fn policies_come_from_the_attribute() {
 
 #[test]
 fn a_program_job_describes_its_program() {
-    let program = eod_ohlc
-        .test(&TestRun::new(), OhlcInput { date: NaiveDate::from_ymd_opt(2026, 11, 20).unwrap(), broker_id: 7 });
+    let input = OhlcInput { date: NaiveDate::from_ymd_opt(2026, 11, 20).unwrap(), broker_id: 7 };
+    let Outcome::Succeeded(program) = eod_ohlc.test(&TestRun::new(), input) else { panic!("the program is named") };
     assert_eq!(program.program(), "./compute");
     assert_eq!(program.args(), ["eod-ohlc", "--date", "2026-11-20"]);
     assert_eq!(program.env()["BROKER_ID"], "7");
@@ -484,7 +483,9 @@ async fn a_dated_job_s_test_without_a_date_panics() {
 #[test]
 fn a_dated_program_job_describes_its_program_for_a_date() {
     let day = NaiveDate::from_ymd_opt(2026, 11, 20).unwrap();
-    let program = export_statement.test(&TestRun::new().for_date(day), 7);
+    let Outcome::Succeeded(program) = export_statement.test(&TestRun::new().for_date(day), 7) else {
+        panic!("the program is named")
+    };
     assert_eq!(program.args(), ["7", "2026-11-20"]);
 }
 

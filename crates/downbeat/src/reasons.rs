@@ -156,7 +156,7 @@ pub(crate) fn bad_input(error: &str) -> String {
     format!("Failed: the input does not fit the job: {}.", first_line(error))
 }
 
-/// A program step's output did not decode; `error` names the step's program.
+/// A program's output was not JSON or did not fit its type; `error` says which program's.
 pub(crate) fn bad_output(error: &str) -> String {
     format!("Failed: {}.", first_line(error))
 }

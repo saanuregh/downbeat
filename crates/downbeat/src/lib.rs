@@ -132,6 +132,8 @@ pub mod __private {
     pub use serde_json::{Value, to_value};
     pub use std::sync::Arc;
 
+    pub use crate::testing::test_call::{test_call, test_program};
+
     /// The run a job's generated `.test(…)` calls its function with.
     pub fn test_run(run: &crate::testing::TestRun) -> crate::Run {
         run.to_run()

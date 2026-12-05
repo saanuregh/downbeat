@@ -103,7 +103,7 @@ async fn fetching_skips_until_the_exchange_has_published() {
     let monday = date(2026, 11, 23);
     // 09:15 in Mumbai, the open, is 03:45 UTC.
     let open = Utc.with_ymd_and_hms(2026, 11, 23, 3, 45, 0).unwrap();
-    let run = TestRun::new().due(open).now(open).for_date(monday);
+    let run = TestRun::new().due(open).clock_at(open).for_date(monday);
     let outcome = fetch_prices.test(&run, &Exchange).await;
     assert_eq!(outcome, Outcome::Skipped("the exchange has published nothing yet".into()));
     assert_eq!(run.progress_lines(), ["asking the exchange"]);
@@ -113,7 +113,8 @@ async fn fetching_skips_until_the_exchange_has_published() {
 async fn fetching_finds_more_prices_as_the_day_goes_on() {
     let monday = date(2026, 11, 23);
     let fetch_at = |hour, minute| {
-        let run = TestRun::new().now(Utc.with_ymd_and_hms(2026, 11, 23, hour, minute, 0).unwrap()).for_date(monday);
+        let run =
+            TestRun::new().clock_at(Utc.with_ymd_and_hms(2026, 11, 23, hour, minute, 0).unwrap()).for_date(monday);
         async move {
             let outcome = fetch_prices.test(&run, &Exchange).await;
             let Outcome::Succeeded(prices) = outcome else { panic!("the fetch succeeds: {outcome:?}") };
@@ -130,7 +131,7 @@ async fn fetching_finds_more_prices_as_the_day_goes_on() {
 
 #[test]
 fn the_definition_has_no_problems() {
-    assert_eq!(downbeat::testing::check_problems(definition()), Vec::<String>::new());
+    assert_eq!(downbeat::testing::check_problems(definition()), Ok(()));
 }
 
 #[tokio::test]
@@ -149,7 +150,7 @@ fn passwords_are_hidden_in_what_programs_print() {
 
 #[test]
 fn the_only_warnings_are_the_jobs_that_take_turns() {
-    let warnings = downbeat::testing::warnings(definition()).unwrap();
+    let warnings = downbeat::testing::check_warnings(definition()).unwrap();
     let jobs: Vec<&str> = warnings.iter().filter_map(|warning| warning.split(':').next()).collect();
     assert_eq!(jobs, ["housekeeping", "sync_account"], "{warnings:#?}");
 }

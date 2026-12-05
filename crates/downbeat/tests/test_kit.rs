@@ -35,8 +35,8 @@ async fn seed(_run: Run) -> JobResult<()> {
 async fn fan_out(run: Run) -> JobResult<()> {
     run.start(fetch, 1).await?;
     let at = Utc.with_ymd_and_hms(2026, 11, 24, 3, 0, 0).unwrap();
-    run.start(fetch, 2).priority(5).not_before(at).without_children().even_if_queued().await?;
-    run.start(ping, ()).await?;
+    run.start(fetch, 2).priority(5).not_before(at).without_children().even_if_queued().timeout(90.seconds()).await?;
+    run.start(ping, ()).no_timeout().await?;
     Ok(())
 }
 
@@ -154,14 +154,15 @@ async fn a_test_reads_a_jobs_starts_through_its_input_type() {
 
     let started: Vec<RecordedStart<u32>> = run.started(fetch);
     assert_eq!(started.iter().map(|start| start.input).collect::<Vec<_>>(), [1, 2]);
-    assert_eq!(started[0].priority, None);
+    assert_eq!((started[0].priority, started[0].timeout), (None, None));
     let second = &started[1];
     assert_eq!(second.priority, Some(5));
     assert_eq!(second.not_before, Some(Utc.with_ymd_and_hms(2026, 11, 24, 3, 0, 0).unwrap()));
     assert!(second.without_children && second.even_if_queued && !second.dry_run && !second.ignore_conditions);
     assert_eq!(second.for_date, Some(monday()));
+    assert_eq!(second.timeout, Some(std::time::Duration::from_secs(90)));
 
-    assert_eq!(run.started(ping).len(), 1);
+    assert_eq!(run.started(ping)[0].timeout, Some(std::time::Duration::ZERO), "zero is no timeout");
     let order: Vec<String> = run.started_all().into_iter().map(|start| start.job).collect();
     assert_eq!(order, ["fetch", "fetch", "ping"], "started_all keeps every start, in order");
 }
@@ -171,11 +172,11 @@ async fn a_test_run_reads_the_time_and_date_it_is_given() {
     // 20:00 UTC on Monday is 01:30 on Tuesday in Kolkata.
     let instant = Utc.with_ymd_and_hms(2026, 11, 23, 20, 0, 0).unwrap();
     let due = Utc.with_ymd_and_hms(2026, 11, 23, 3, 45, 0).unwrap();
-    let run = TestRun::new().due(due).now(instant).in_zone("Asia/Kolkata");
+    let run = TestRun::new().due(due).clock_at(instant).in_zone("Asia/Kolkata");
     let Outcome::Succeeded((now, today, due_at)) = read_clock.test(&run).await else { panic!("the clock reads") };
     assert_eq!((now, today), (instant, NaiveDate::from_ymd_opt(2026, 11, 24).unwrap()));
     assert_eq!(due_at, due, "the clock does not move the due time");
-    let Outcome::Succeeded((_, today, _)) = read_clock.test(&TestRun::new().now(instant)).await else {
+    let Outcome::Succeeded((_, today, _)) = read_clock.test(&TestRun::new().clock_at(instant)).await else {
         panic!("the clock reads")
     };
     assert_eq!(today, monday(), "a test run's zone is UTC unless given");
@@ -190,7 +191,7 @@ async fn a_test_run_without_a_time_reads_the_real_clock() {
 
 #[tokio::test]
 async fn a_test_run_continues_from_a_checkpoint_and_records_the_ones_saved() {
-    let run = TestRun::new().checkpoint(&40_u32);
+    let run = TestRun::new().last_checkpoint(&40_u32);
     assert_eq!(count_up.test(&run, 2).await, Outcome::Succeeded(42));
     assert_eq!(run.checkpoints::<u32>(), [41, 42]);
     assert_eq!(run.progress_lines(), ["at 41", "at 42"]);
@@ -198,7 +199,7 @@ async fn a_test_run_continues_from_a_checkpoint_and_records_the_ones_saved() {
 
 #[tokio::test]
 async fn a_cancelled_test_run_is_asked_to_stop() {
-    let run = TestRun::new().cancelled();
+    let run = TestRun::new().already_cancelled();
     assert_eq!(count_up.test(&run, 2).await, Outcome::NotReady("asked to stop".into()));
     assert!(run.checkpoints::<u32>().is_empty());
 }

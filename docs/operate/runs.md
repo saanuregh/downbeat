@@ -81,8 +81,8 @@ stored when the run was queued.
 | `timeout` | The function ran past its timeout. Also preparing the run, or a program job's function or output check, taking longer than the timeout. | Only with `Timeout` in `retry_on` |
 | `exit_code` | A program exited with a status other than 0, 75 or 76. The run's page shows the end of its standard error. | Like `error` |
 | `signal` | A program was killed by a signal the worker did not send. | Like `error` |
-| `bad_input` | The input did not fit the job's type, a link's data did not fit, a program's argument looked like an option, or a program job's output did not fit its type. | Never |
-| `bad_output` | A program step's output (`run.run_program`) was not JSON or did not fit the step's type. | Never |
+| `bad_input` | The input did not fit the job's type, a link's data did not fit, or a program's argument looked like an option. | Never |
+| `bad_output` | A program's output was not JSON or did not fit its type: a program job's, or a program step's (`run.run_program`). | Never |
 | `output_too_large` | The output was over 64 KiB. | Never |
 | `job_failed` | The function returned `fail("…")`; the reason is its message. | Never, whatever `retry_on` says |
 | `need_not_met` | A need written with `.or_fail()` was not met. | Never |

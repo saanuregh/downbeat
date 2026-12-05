@@ -3,6 +3,7 @@
 use chrono::{DateTime, NaiveDate, Utc};
 use serde_json::Value;
 
+use super::Problems;
 use crate::definition::Definition;
 use crate::registry::Registry;
 use crate::schedule::{CompiledSchedule, Occurrence, Times, plan};
@@ -14,12 +15,15 @@ pub struct Schedules {
 }
 
 impl Schedules {
-    /// Builds the definition as a role would in `environment` (`None`: every schedule). Fails with
-    /// the problems `check` would report.
-    pub fn of(definition: Definition, environment: Option<&str>) -> Result<Schedules, Vec<String>> {
+    /// Builds the definition as a role would in `environment` (`None`: every schedule).
+    ///
+    /// # Errors
+    ///
+    /// The problems `check` would report.
+    pub fn of(definition: Definition, environment: Option<&str>) -> Result<Schedules, Problems> {
         Registry::build(definition, environment)
             .map(|registry| Schedules { registry })
-            .map_err(|problems| problems.iter().map(ToString::to_string).collect())
+            .map_err(|problems| Problems::of_build(&problems))
     }
 
     /// The schedules this environment has, sorted by name.

@@ -18,7 +18,7 @@ Terms:
 
 ## 1. Jobs and the definition
 
-Modules: `job/`, `definition.rs`, `registry/`, `check.rs`, `env.rs`, `cli.rs`, `downbeat-macros`.
+Modules: `job/`, `definition.rs`, `registry/`, `check.rs`, `env.rs`, `cli.rs`, `testing/`, `downbeat-macros`.
 
 1. A job's name is its function's name, or the `name` given in its attribute. Names must be unique
    across the definition.
@@ -88,6 +88,12 @@ Modules: `job/`, `definition.rs`, `registry/`, `check.rs`, `env.rs`, `cli.rs`, `
     either way, and the flag wins; the console's client secret (`DOWNBEAT_OIDC_CLIENT_SECRET`) and
     cookie key (`DOWNBEAT_COOKIE_KEY`) are read only from the environment and never shown. A job
     function's child process must not inherit either, because job code has no use for them.
+12. A job's generated `.test(…)` (`testing/test_call.rs`) must hold its values to production's
+    checks, because a test that passes must not hide a run that fails: the input goes through
+    JSON as a start stores it (rule 8) and the child decodes it, and the output is encoded, held
+    to rule 6 and decoded back into its type, each failure returned as `Outcome::Failed`. An input
+    a start would refuse panics. A program job's `.test` returns `Outcome<ProgramSpec>` and
+    refuses a value that looks like an option as section 10, rule 7 does.
 
 ## 2. Runs and statuses
 
@@ -163,7 +169,7 @@ Modules: `worker/mod.rs`, `worker/prepare.rs`, `evaluate.rs`, `worker/call.rs`, 
    | Panic | `failed` (`panic`) |
    | Output over 64 KiB | `failed` (`output_too_large`) |
    | Input did not decode | `failed` (`bad_input`) |
-   | A program step's output did not decode, returned | `failed` (`bad_output`) |
+   | A program job's output did not decode, or a program step's, returned | `failed` (`bad_output`) |
    | Child exited or was killed by a signal the worker did not send, or sent a message the worker could not read | `crash`: another attempt or `failed` |
    | Over `max_memory` | `out_of_memory`: another attempt or `failed` |
    | Past the timeout | `timeout`: another attempt or `failed` |
@@ -614,7 +620,7 @@ Modules: `process.rs`, `worker/child_handle.rs`, `worker/call.rs`, `child_proces
    program prints what it is given.
 8. A program job's exit status 0 means success: an empty output file is `null`, a file over 64 KiB
    fails as `output_too_large`, and a file that is not JSON (including one that is not UTF-8) or
-   does not fit the output type fails as `bad_input`. Status 75 (`EXIT_NOT_READY`) means not ready
+   does not fit the output type fails as `bad_output`. Status 75 (`EXIT_NOT_READY`) means not ready
    and status 76 (`EXIT_SKIP`) skips the run (`job_skipped`), each with the last line of standard
    error as its reason. Any other ending fails as `exit_code` or `signal`, with the last 16 KiB of
    standard error stored, redacted as rule 7 says; when a process the program left running holds
@@ -637,7 +643,9 @@ Modules: `process.rs`, `worker/child_handle.rs`, `worker/call.rs`, `child_proces
    an error that leaves the stop to decide the ending, so a step stopped by a shutdown counts as
    interrupted (11.2). A step whose program exits once the run has been asked to stop returns
    that same error, and a step called after it starts nothing. The program's leftovers end with the run's group. A test run
-   (`downbeat::testing::TestRun`) starts nothing: it records the program and returns the output the test gave.
+   (`downbeat::testing::TestRun`) starts nothing: it records the program and ends the step as the
+   test said (an output, not ready, skip or a failure), with the same refusal once the run is asked
+   to stop and the same 64 KiB limit.
 
 ## 11. Shutdown
 

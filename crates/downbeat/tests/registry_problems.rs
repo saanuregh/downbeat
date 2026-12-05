@@ -40,7 +40,7 @@ fn problems_of(pipelines: &[NamedPipeline<'_>]) -> Vec<String> {
     for (name, pipeline) in pipelines {
         definition.pipeline(name, *pipeline);
     }
-    downbeat::testing::check_problems(definition)
+    downbeat::testing::check_problems(definition).map_or_else(|problems| problems.lines().to_vec(), |()| Vec::new())
 }
 
 fn assert_reported(problems: &[String], expected: &str) {
@@ -206,7 +206,7 @@ fn an_unknown_zone_is_reported_for_a_schedule_and_for_the_definition() {
     definition.zone("Mars/Olympus_Mons");
     definition.pipeline("p", only_plain);
     assert_reported(
-        &downbeat::testing::check_problems(definition),
+        downbeat::testing::check_problems(definition).unwrap_err().lines(),
         "definition: 'Mars/Olympus_Mons' is not a time zone",
     );
 }

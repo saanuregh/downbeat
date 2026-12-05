@@ -89,7 +89,7 @@ pub(crate) enum ChildEnding {
     OutputTooLarge(usize),
     /// The input did not decode into the job's type.
     BadInput(String),
-    /// A program step's output did not decode into the step's type.
+    /// A program's output was not JSON or did not fit its type: a program job's or a program step's.
     BadOutput(String),
     /// A program step was stopped because the run was asked to stop.
     StepCancelled(String),

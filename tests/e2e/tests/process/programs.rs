@@ -104,7 +104,7 @@ async fn a_program_output_file_is_read_as_its_output() {
     assert_eq!(skip_key.status, "succeeded", "{}", skip_key.reason);
     assert_eq!(skip_key.output, Some(json!({ "skip": "nothing new" })));
 
-    for (kind, because) in [("huge", "output_too_large"), ("not_json", "bad_input"), ("not_utf8", "bad_input")] {
+    for (kind, because) in [("huge", "output_too_large"), ("not_json", "bad_output"), ("not_utf8", "bad_output")] {
         let done = ended(kind).await;
         assert_eq!(
             (done.status.as_str(), done.failed_because.as_deref()),
@@ -222,7 +222,7 @@ async fn a_program_finds_its_output_file_made_and_private_to_its_user() {
 }
 
 #[tokio::test]
-async fn an_output_that_does_not_fit_the_type_fails_as_bad_input() {
+async fn an_output_that_does_not_fit_the_type_fails_as_bad_output() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
     let _app = App::start(&database);
@@ -232,7 +232,7 @@ async fn an_output_that_does_not_fit_the_type_fails_as_bad_input() {
     let done = finished(&database.pool, run, SOON).await;
     assert_eq!(
         (done.status.as_str(), done.failed_because.as_deref()),
-        ("failed", Some("bad_input")),
+        ("failed", Some("bad_output")),
         "{}",
         done.reason
     );

@@ -4,6 +4,7 @@ use std::collections::VecDeque;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 
 use chrono::{DateTime, NaiveDate, Utc};
 use chrono_tz::Tz;
@@ -12,7 +13,10 @@ use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use crate::job::{Job, JobError, JobResult, ProgramSpec, Run, RunLink, RunStartRequest, Started, decode};
+use crate::job::{
+    Job, JobEnding, JobError, JobResult, MAX_VALUE_BYTES, Outcome, ProgramSpec, Run, RunLink, RunStartRequest, Started,
+    decode,
+};
 
 /// A run for a job's test: give it to the job's generated `.test(&run, …)`, then read what the
 /// function did through it. Attempt 1, due now, on the real clock in UTC, never cancelled, with
@@ -61,7 +65,7 @@ impl TestRun {
     }
 
     /// Due at this instant, which [`Run::due_at`] returns. It does not set [`Run::now`]; see
-    /// [`TestRun::now`].
+    /// [`TestRun::clock_at`].
     #[must_use]
     pub fn due(mut self, at: DateTime<Utc>) -> Self {
         self.due_at = at;
@@ -71,7 +75,7 @@ impl TestRun {
     /// With its clock stopped at this instant: [`Run::now`] returns it and [`Run::today`] its
     /// date. It does not set [`Run::due_at`]; see [`TestRun::due`].
     #[must_use]
-    pub fn now(mut self, at: DateTime<Utc>) -> Self {
+    pub fn clock_at(mut self, at: DateTime<Utc>) -> Self {
         self.clock = Some(at);
         self
     }
@@ -97,7 +101,7 @@ impl TestRun {
 
     /// Already asked to stop: for a job that must notice.
     #[must_use]
-    pub fn cancelled(self) -> Self {
+    pub fn already_cancelled(self) -> Self {
         self.cancelled.cancel();
         self
     }
@@ -115,21 +119,30 @@ impl TestRun {
     ///
     /// When the checkpoint cannot be encoded as JSON.
     #[must_use]
-    pub fn checkpoint<S: Serialize>(mut self, saved: &S) -> Self {
+    pub fn last_checkpoint<S: Serialize>(mut self, saved: &S) -> Self {
         self.last_checkpoint = Some(serde_json::to_value(saved).expect("a checkpoint encodes as JSON"));
         self
     }
 
-    /// With the output the next program step returns. Call it once for each step, in order. A
-    /// step with no output left fails.
+    /// With how the next program step ends: `Outcome::Succeeded(output)` for its output, or
+    /// not ready, skipped or failed, as its exit status would say. Call it once for each step, in
+    /// order. A step with no ending left fails. As in production, a step of a run already asked to
+    /// stop is not started, and an output over the stored value limit fails.
     ///
     /// # Panics
     ///
     /// When the output cannot be encoded as JSON.
     #[must_use]
-    pub fn program_output<O: Serialize>(self, output: &O) -> Self {
-        let output = serde_json::to_value(output).expect("a program output encodes as JSON");
-        lock(&self.records.program_outputs).push_back(output);
+    pub fn program_output<O: Serialize>(self, ending: Outcome<O>) -> Self {
+        let ending = match ending {
+            Outcome::Succeeded(output) => {
+                Outcome::Succeeded(serde_json::to_value(&output).expect("a program output encodes as JSON"))
+            }
+            Outcome::Skipped(reason) => Outcome::Skipped(reason),
+            Outcome::NotReady(reason) => Outcome::NotReady(reason),
+            Outcome::Failed(reason) => Outcome::Failed(reason),
+        };
+        lock(&self.records.program_outputs).push_back(ending);
         self
     }
 
@@ -154,7 +167,7 @@ impl TestRun {
                 without_children: start.without_children,
                 even_if_queued: start.even_if_queued,
                 ignore_conditions: start.ignore_conditions,
-                timeout_seconds: start.timeout_seconds,
+                timeout: start.timeout,
                 for_date: start.for_date,
             })
             .collect()
@@ -175,7 +188,7 @@ impl TestRun {
                     without_children: request.without_children,
                     even_if_queued: request.even_if_queued,
                     ignore_conditions: request.ignore_conditions,
-                    timeout_seconds: request.timeout_seconds,
+                    timeout: request.timeout_seconds.map(Duration::from_secs),
                     for_date: request.for_date,
                 }
             })
@@ -188,7 +201,7 @@ impl TestRun {
     }
 
     /// What the function warned about with [`Run::warn`], every call in order, uncut. Not to be
-    /// confused with [`warnings`](super::warnings), what `check` says about a definition.
+    /// confused with [`check_warnings`](super::check_warnings), what `check` says about a definition.
     pub fn warnings(&self) -> Vec<String> {
         lock(&self.records.warnings).clone()
     }
@@ -254,8 +267,8 @@ pub struct RecordedStart<I> {
     pub without_children: bool,
     pub even_if_queued: bool,
     pub ignore_conditions: bool,
-    /// A timeout for this run only, in seconds; 0 for none.
-    pub timeout_seconds: Option<u64>,
+    /// A timeout for this run only, in whole seconds: `None` for the job's own, zero for none.
+    pub timeout: Option<Duration>,
     pub for_date: Option<NaiveDate>,
 }
 
@@ -267,7 +280,7 @@ struct Records {
     warnings: Mutex<Vec<String>>,
     checkpoints: Mutex<Vec<Value>>,
     programs: Mutex<Vec<ProgramSpec>>,
-    program_outputs: Mutex<VecDeque<Value>>,
+    program_outputs: Mutex<VecDeque<Outcome<Value>>>,
 }
 
 fn lock<T>(record: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -299,16 +312,45 @@ impl RunLink for Records {
 
     fn run_program<'a>(
         &'a self,
-        _run: &'a Run,
+        run: &'a Run,
         program: ProgramSpec,
     ) -> Pin<Box<dyn Future<Output = JobResult<Value>> + Send + 'a>> {
-        let output = lock(&self.program_outputs).pop_front().ok_or_else(|| {
-            JobError::msg(format!(
-                "a test run does not start programs; give the output of {} with TestRun::program_output",
+        let ending = if run.is_cancelled() {
+            Err(JobError(JobEnding::StepCancelled(format!(
+                "{} was not started: the run was asked to stop",
                 program.program
-            ))
-        });
+            ))))
+        } else {
+            step_ending(&program.program, lock(&self.program_outputs).pop_front())
+        };
         lock(&self.programs).push(program);
-        Box::pin(async move { output })
+        Box::pin(async move { ending })
+    }
+}
+
+/// How a test run's program step ends, from the ending the test gave, as `run_step` would end it.
+fn step_ending(program: &str, given: Option<Outcome<Value>>) -> JobResult<Value> {
+    match given {
+        None => Err(JobError::msg(format!(
+            "a test run does not start programs; give the ending of {program} with TestRun::program_output"
+        ))),
+        Some(Outcome::Succeeded(output)) => {
+            let bytes = output.to_string().len();
+            if bytes > MAX_VALUE_BYTES {
+                return Err(JobError(JobEnding::OutputTooLarge {
+                    message: format!(
+                        "the output of {program} is {bytes} bytes; the limit is {} KiB",
+                        MAX_VALUE_BYTES / 1024
+                    ),
+                    bytes,
+                }));
+            }
+            Ok(output)
+        }
+        Some(Outcome::Skipped(reason)) => Err(JobError(JobEnding::Skip(reason))),
+        Some(Outcome::NotReady(reason)) => Err(JobError(JobEnding::NotReady(reason))),
+        Some(Outcome::Failed(message)) => {
+            Err(JobError(JobEnding::ProgramFailed { message, code: None, signal: None, stderr_tail: String::new() }))
+        }
     }
 }

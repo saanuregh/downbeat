@@ -390,12 +390,12 @@ async fn read_output(
     let written = match program_runner::read_output(output_file) {
         Ok(written) => written,
         Err(Unreadable::TooLarge(bytes)) => return CallEnding::Ended(ChildEnding::OutputTooLarge(bytes)),
-        Err(Unreadable::Refused(error)) => return CallEnding::Ended(ChildEnding::BadInput(error)),
+        Err(Unreadable::Refused(error)) => return CallEnding::Ended(ChildEnding::BadOutput(error)),
     };
     let what = format!("the output type of {}", run.job_name);
     match in_worker(&what, lease, limits.deadline, None, move || check(written)).await {
         Ok(Ok(output)) => CallEnding::Ended(ChildEnding::Output(output)),
-        Ok(Err(error)) => CallEnding::Ended(ChildEnding::BadInput(crate::reasons::output_does_not_fit(&error))),
+        Ok(Err(error)) => CallEnding::Ended(ChildEnding::BadOutput(crate::reasons::output_does_not_fit(&error))),
         Err(unfinished) => unfinished.into(),
     }
 }

@@ -174,7 +174,7 @@ impl Run {
     /// The program runs in the run's process, and in its process group, so the job's `max_memory`
     /// and timeout cover it. A test run ([`TestRun`](crate::testing::TestRun)) starts nothing: it
     /// records the program, which [`TestRun::programs`](crate::testing::TestRun::programs) lists,
-    /// and returns the output given with
+    /// and ends the step as given with
     /// [`TestRun::program_output`](crate::testing::TestRun::program_output).
     pub async fn run_program<Out: DeserializeOwned>(&self, program: Program<Out>) -> JobResult<Out> {
         let spec = program.into_spec();
@@ -199,8 +199,8 @@ impl Run {
     }
 
     /// The current time: the real clock, or in a test the time given to
-    /// [`TestRun::now`](crate::testing::TestRun::now). Read it here rather than from `Utc::now()`, so
-    /// a test can choose it.
+    /// [`TestRun::clock_at`](crate::testing::TestRun::clock_at). Read it here rather than from
+    /// `Utc::now()`, so a test can choose it.
     pub fn now(&self) -> DateTime<Utc> {
         self.clock.unwrap_or_else(Utc::now)
     }

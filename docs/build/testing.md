@@ -17,7 +17,7 @@ async fn skips_when_nothing_is_published() {
     use chrono::TimeZone;
     // Before the open: 08:30 in Mumbai is 03:00 UTC.
     let before_open = chrono::Utc.with_ymd_and_hms(2026, 11, 20, 3, 0, 0).unwrap();
-    let run = TestRun::new().now(before_open).for_date(NaiveDate::from_ymd_opt(2026, 11, 20).unwrap());
+    let run = TestRun::new().clock_at(before_open).for_date(NaiveDate::from_ymd_opt(2026, 11, 20).unwrap());
     let outcome = fetch_prices.test(&run, &Exchange).await;
     assert_eq!(outcome, Outcome::Skipped("the exchange has published nothing yet".into()));
     assert_eq!(run.progress_lines(), ["asking the exchange"]);
@@ -26,6 +26,14 @@ async fn skips_when_nothing_is_published() {
 
 `.test(&run, input, dependencies…)` returns `Outcome::Succeeded(output)`, `Skipped(reason)`,
 `NotReady(reason)` or `Failed(error)`; `fail(reason)` is `Failed(reason)`.
+
+The input and output go through JSON as in production, so a test fails where a run would:
+
+- An output over 64 KiB is `Failed`.
+- An output that does not decode back into its type is `Failed`, because every reader of the
+  stored output would fail. Examples: an `f64::NAN` field, which JSON writes as `null`; a field
+  with `skip_serializing_if` but no `#[serde(default)]`.
+- An input that a start would refuse panics, because no run could have it.
 
 ### Setting up the run
 
@@ -36,13 +44,13 @@ Builders change that:
 | --- | --- |
 | `.for_date(date)` | The date a dated job's run is for. Testing a dated job or program job without it panics. Jobs the function starts are started for this date too. |
 | `.due(instant)` | `run.due_at()`. It does not move the clock. |
-| `.now(instant)` | `run.now()` and `run.today()` read this instant. It does not change the due time. |
+| `.clock_at(instant)` | `run.now()` and `run.today()` read this instant. It does not change the due time. |
 | `.in_zone("Asia/Kolkata")` | The zone `run.today()` uses (UTC otherwise). |
 | `.attempt(n)` | `run.attempt()`. |
-| `.cancelled()` | A run already asked to stop. |
+| `.already_cancelled()` | A run already asked to stop. |
 | `.dry_run()` | `run.is_dry_run()` is true. |
-| `.checkpoint(&state)` | `run.last_checkpoint()` returns this state. |
-| `.program_output(&output)` | The output of the next program step; one per step, in order. |
+| `.last_checkpoint(&state)` | `run.last_checkpoint()` returns this state. |
+| `.program_output(outcome)` | How the next program step ends; one per step, in order. See [Program steps](#program-steps). |
 
 ### Reading what the function did
 
@@ -50,7 +58,7 @@ Each `.test` with the same `TestRun` adds to its records:
 
 | Reader | Returns |
 | --- | --- |
-| `run.started(job)` | The starts of one job, in order, as `RecordedStart`s: the `input`, decoded through the job's input type, and each [start option](../integrate/api.md#start-options) as a field, such as `priority`, `not_before` or `for_date`. |
+| `run.started(job)` | The starts of one job, in order, as `RecordedStart`s: the `input`, decoded through the job's input type, and each [start option](../integrate/api.md#start-options) as a field, such as `priority`, `not_before` or `for_date`. `timeout` is `None` for the job's own, or a `Duration`, zero for `.no_timeout()`. |
 | `run.started_all()` | Every start, of any job, in order, with the job's name in `job` and the input as JSON. |
 | `run.progress_lines()` | The progress lines, in order. |
 | `run.warnings()` | What the function passed to `run.warn`, every call in order, uncut. |
@@ -78,16 +86,19 @@ async fn pages_when_the_refresh_fails() {
 
 ### Program jobs
 
-For a program job, `.test(&run, input)` (`.test(&run)` for one without input) returns the
-`ProgramSpec` it would start. Read it through `program()`, `args()`, `env()`, `pass_env()`,
-`pass_secret_env()` and `dir()`. A dated program job takes its date from the `TestRun`. Only the
-engine starts a `ProgramSpec`.
+For a program job, `.test(&run, input)` (`.test(&run)` for one without input) returns
+`Outcome::Succeeded` with the `ProgramSpec` it would start. Read it through `program()`, `args()`,
+`env()`, `pass_env()`, `pass_secret_env()` and `dir()`. A dated program job takes its date from the
+`TestRun`. Only the engine starts a `ProgramSpec`.
+
+As in production, the input goes through JSON, and a value passed with `.arg(…)` that begins with
+`-` is `Failed`, unless the program calls `.values_may_be_options()`.
 
 ```rust
 #[test]
 fn exports_every_row() {
     let candles = Candles { date: NaiveDate::from_ymd_opt(2026, 11, 20).unwrap(), rows: 40 };
-    let program = export_csv.test(&TestRun::new(), candles);
+    let Outcome::Succeeded(program) = export_csv.test(&TestRun::new(), candles) else { panic!("refused") };
     assert_eq!(program.program(), "./export");
     assert_eq!(program.args(), ["40"]);
 }
@@ -95,9 +106,18 @@ fn exports_every_row() {
 
 ### Program steps
 
-A test run starts no program. `run.run_program(…)` returns the outputs given with
-`.program_output(&output)`, one per step in order, and fails when none is left. Read what the job
-asked to run with `run.programs()`.
+A test run starts no program. Each `run.run_program(…)` ends as the next
+`.program_output(outcome)` says, in order, and fails when none is left:
+
+| Given | The step returns |
+| --- | --- |
+| `Outcome::Succeeded(output)` | The output. Over 64 KiB, an error that fails the run as `output_too_large` would. |
+| `Outcome::NotReady(reason)` | `not_ready`, as exit status 75 does. |
+| `Outcome::Skipped(reason)` | `skip`, as exit status 76 does. |
+| `Outcome::Failed(error)` | An error, as another failure status does. |
+
+A run already asked to stop does not start the step: it fails, and its ending is kept for the next
+step. Read what the job asked to run with `run.programs()`.
 
 ## Testing schedules
 
@@ -106,7 +126,7 @@ instant:
 
 | Method | Answers |
 | --- | --- |
-| `Schedules::of(definition(), Some("production"))` | Builds the definition as a role in that environment would (`None`: every schedule), or returns `check`'s problems. |
+| `Schedules::of(definition(), Some("production"))` | Builds the definition as a role in that environment would (`None`: every schedule), or fails with `check`'s problems. |
 | `.names()` | The schedules this environment has, sorted. |
 | `.day(date).await` | Every occurrence of every schedule on a local date, sorted by instant and then schedule name. Each `Firing` has the `schedule`, `job`, `occurrence`, `input` and `for_date`, and `repeats`, true for an `every(…)` schedule, so a test can summarise frequent ones. |
 | `.on(schedule, date).await` | The occurrences on a local date, after the job's dates and the day rule. Dated overrides live in the database and are not applied. |
@@ -184,17 +204,20 @@ It warns, without failing, about:
 
 | Function | Does |
 | --- | --- |
-| `downbeat::testing::check_problems(definition())` | What `check` would report. Empty when the definition is sound. |
-| `downbeat::testing::warnings(definition())` | The warnings `check` prints, or its problems. |
-| `downbeat::testing::snapshot(definition())` | The text `check --snapshot` writes, or the problems. |
+| `downbeat::testing::check_problems(definition())` | `Ok(())` when `check` would pass. |
+| `downbeat::testing::check_warnings(definition())` | The warnings `check` prints. |
+| `downbeat::testing::snapshot(definition())` | The text `check --snapshot` writes. |
 | `downbeat::testing::verify_snapshot(definition(), path)` | Fails as `check --verify-snapshot` does when the committed snapshot is stale or missing. |
+
+Each fails, as `Schedules::of` does, with `Problems`: an error whose text is one problem per line,
+also given by `.lines()`.
 
 A test binary holds only the jobs it compiles, so a job outside every pipeline is reported there
 too. In a `#[test]`:
 
 ```rust
-assert_eq!(downbeat::testing::check_problems(definition()), Vec::<String>::new());
-assert_eq!(downbeat::testing::warnings(definition()), Ok(Vec::new()));
+downbeat::testing::check_problems(definition()).unwrap();
+assert_eq!(downbeat::testing::check_warnings(definition()), Ok(Vec::new()));
 downbeat::testing::verify_snapshot(definition(), "schedules.snapshot").unwrap();
 ```
 

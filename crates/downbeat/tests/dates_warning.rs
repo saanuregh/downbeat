@@ -36,7 +36,7 @@ fn definition() -> Definition {
 
 #[test]
 fn a_scheduled_dated_job_without_a_dates_rule_is_warned_about() {
-    let warnings = downbeat::testing::warnings(definition()).unwrap();
+    let warnings = downbeat::testing::check_warnings(definition()).unwrap();
     assert_eq!(warnings.len(), 1, "{warnings:?}");
     assert!(warnings[0].starts_with("session_report: "), "{warnings:?}");
     assert!(warnings[0].contains(".dates(every_day)"), "{warnings:?}");

@@ -251,7 +251,7 @@ async fn each_schedule_of_for_each_input_keeps_the_variants() {
 }
 
 fn problems(pipeline: fn(&mut Pipeline)) -> Vec<String> {
-    check_problems(definition(pipeline))
+    check_problems(definition(pipeline)).map_or_else(|problems| problems.lines().to_vec(), |()| Vec::new())
 }
 
 fn assert_reported(problems: &[String], expected: &str) {

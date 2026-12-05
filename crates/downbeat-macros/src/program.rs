@@ -61,18 +61,30 @@ pub(crate) fn program_parts(
     } else {
         (quote!(let _ = run;), quote!(let _ = __date;), quote!())
     };
+    let (test_input_value, test_input_parameter) =
+        if signature.input.is_some() { (quote!(&input), quote!(input)) } else { (quote!(&()), quote!(_)) };
     let test_documentation = if signature.dated {
-        "The program this job would start for an input on the date of `run`, for a test. Give \
-         the run its date with `TestRun::new().for_date(…)`; without one this panics."
+        "The program this job would start for an input on the date of `run`, for a test, or how \
+         the run would fail before starting it, as in production: an input goes through JSON, and \
+         a value that looks like an option is refused. Give the run its date with \
+         `TestRun::new().for_date(…)`; without one this panics."
     } else {
-        "The program this job would start for an input, for a test."
+        "The program this job would start for an input, for a test, or how the run would fail \
+         before starting it, as in production: an input goes through JSON, and a value that looks \
+         like an option is refused."
     };
     quote! {
         impl #handle {
             #[doc = #test_documentation]
-            #visibility fn test(self, run: &::downbeat::testing::TestRun, #parameter) -> ::downbeat::ProgramSpec {
+            #visibility fn test(
+                self,
+                run: &::downbeat::testing::TestRun,
+                #parameter
+            ) -> ::downbeat::Outcome<::downbeat::ProgramSpec> {
                 #test_date
-                ::downbeat::__private::program_spec(Self::call(#date_argument #argument))
+                ::downbeat::__private::test_program(#test_input_value, |#test_input_parameter| {
+                    Self::call(#date_argument #argument)
+                })
             }
 
             fn __program(

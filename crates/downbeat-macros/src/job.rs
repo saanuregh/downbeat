@@ -288,7 +288,12 @@ fn function_parts(
     } else {
         (quote!(let _ = __input;), quote!(), quote!())
     };
-    let test_input = if signature.input.is_some() { quote!(input,) } else { quote!() };
+    // `.test` hands the input to `test_call`, which gives it back as the run would receive it.
+    let (test_input, test_input_value, test_input_parameter) = if signature.input.is_some() {
+        (quote!(input,), quote!(&input), quote!(input))
+    } else {
+        (quote!(), quote!(&()), quote!(_))
+    };
     let (test_date, run_date, date_argument) = if signature.dated {
         (
             quote!(let __date = ::downbeat::__private::test_date(run);),
@@ -300,11 +305,13 @@ fn function_parts(
     };
     let test_documentation = if signature.dated {
         "Calls the function directly, in this process, for a test, with the settings of `run`, \
-         and returns how it ended. Read what the function did from `run` afterwards. Give the run \
-         its date with `TestRun::new().for_date(…)`; without one this panics."
+         and returns how the run would end. The input and output go through JSON and the stored \
+         value limit as in production. Read what the function did from `run` afterwards. Give the \
+         run its date with `TestRun::new().for_date(…)`; without one this panics."
     } else {
         "Calls the function directly, in this process, for a test, with the settings of `run`, \
-         and returns how it ended. Read what the function did from `run` afterwards."
+         and returns how the run would end. The input and output go through JSON and the stored \
+         value limit as in production. Read what the function did from `run` afterwards."
     };
 
     quote! {
@@ -318,7 +325,10 @@ fn function_parts(
             ) -> ::downbeat::Outcome<#output_type> {
                 #test_date
                 let run = ::downbeat::__private::test_run(run);
-                ::downbeat::Outcome::from(Self::call(run, #date_argument #test_input #(#test_dependency_names),*).await)
+                ::downbeat::__private::test_call(#test_input_value, |#test_input_parameter| {
+                    Self::call(run, #date_argument #test_input #(#test_dependency_names),*)
+                })
+                .await
             }
 
             fn __execute(

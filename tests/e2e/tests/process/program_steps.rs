@@ -182,7 +182,7 @@ async fn a_step_whose_child_eats_memory_fails_the_run_as_out_of_memory() {
 
 #[tokio::test]
 async fn a_test_run_records_the_step_and_returns_the_output_the_test_gave() {
-    let run = TestRun::new().program_output(&Text { text: "given".into() });
+    let run = TestRun::new().program_output(Outcome::Succeeded(Text { text: "given".into() }));
     let outcome = runs_a_step.test(&run, Text { text: "candles".into() }).await;
     assert_eq!(outcome, Outcome::Succeeded(Text { text: "given (used)".into() }));
     let programs = run.programs();

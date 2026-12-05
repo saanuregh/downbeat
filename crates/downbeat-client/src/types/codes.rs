@@ -249,7 +249,7 @@ words! {
         ExitCode => "exit_code",
         Signal => "signal",
         BadInput => "bad_input",
-        /// A program step's output did not decode into the step's type.
+        /// A program's output was not JSON or did not fit its type: a program job's or a program step's.
         BadOutput => "bad_output",
         OutputTooLarge => "output_too_large",
         /// The function returned `fail(…)`: never tried again.
