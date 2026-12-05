@@ -233,6 +233,15 @@ time".
   and so does one still waiting then for another attempt or a recheck. A call already running is
   never stopped for its expiry.
 
+`.expire_after(…)` and the job's [`give_up_after`](jobs.md#policies) both end a run that waits too
+long, for different reasons. `expire_after` belongs to one schedule and says a late occurrence is
+worthless: its run ends as `expired`, which is not a failure, and `Event::needs_attention` does
+not flag it. `give_up_after` belongs to the job and covers every run however it was started: a run
+still queued that long after it was created and due fails as `gave_up`, and is flagged. Use
+`expire_after` when a late run is pointless, such as a morning report at noon; rely on
+`give_up_after` when a run that never starts means something is wrong. A scheduled run ends at
+whichever it reaches first.
+
 ## Pausing
 
 A paused schedule creates nothing, and its position still moves forward, so resuming never

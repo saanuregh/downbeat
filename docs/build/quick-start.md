@@ -54,7 +54,7 @@ async fn nightly_report(run: Run, date: ForDate) -> JobResult<Report> {
     if lines == 0 {
         return skip("nothing happened that day");
     }
-    Ok(Report { date: date.date(), lines })
+    Ok(Report { date: *date, lines })
 }
 ```
 

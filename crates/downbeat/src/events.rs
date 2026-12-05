@@ -20,24 +20,83 @@ pub enum Event {
     /// A run finished, or a failed run was marked as succeeded. Joined runs are not delivered.
     Finished(RunView),
     /// A worker stopped responding while a run's function was executing.
-    WorkerLost { run_id: Uuid, job: String, worker: String },
+    WorkerLost {
+        /// The run that was executing.
+        run_id: Uuid,
+        /// The run's job.
+        job: String,
+        /// The worker that stopped responding.
+        worker: String,
+    },
     /// A run has been interrupted by deploys this many times.
-    RunInterrupted { run_id: Uuid, job: String, times: i32 },
+    RunInterrupted {
+        /// The interrupted run.
+        run_id: Uuid,
+        /// The run's job.
+        job: String,
+        /// How many times it has been interrupted.
+        times: i32,
+    },
     /// A run has gone much longer than usual.
-    RunSlow { run_id: Uuid, job: String, running_seconds: i64, expected_seconds: i64 },
+    RunSlow {
+        /// The slow run.
+        run_id: Uuid,
+        /// The run's job.
+        job: String,
+        /// How long it has been running, in seconds.
+        running_seconds: i64,
+        /// How long the job's runs usually take, in seconds.
+        expected_seconds: i64,
+    },
     /// A job has not succeeded within its `expect_success_every`.
-    JobOverdue { job: String, last_success: Option<DateTime<Utc>> },
-    /// A job told overdue has succeeded again; `overdue_since` is when it was told overdue.
-    JobRecovered { job: String, overdue_since: DateTime<Utc> },
+    JobOverdue {
+        /// The overdue job.
+        job: String,
+        /// When it last succeeded, if ever.
+        last_success: Option<DateTime<Utc>>,
+    },
+    /// A job told overdue has succeeded again.
+    JobRecovered {
+        /// The job that succeeded again.
+        job: String,
+        /// When it was told overdue.
+        overdue_since: DateTime<Utc>,
+    },
     /// Occurrences of a schedule were dropped because no server ran in time.
-    OccurrencesDropped { schedule: String, count: i64, first: DateTime<Utc>, last: DateTime<Utc> },
+    OccurrencesDropped {
+        /// The schedule whose occurrences were dropped.
+        schedule: String,
+        /// How many were dropped.
+        count: i64,
+        /// The first dropped occurrence.
+        first: DateTime<Utc>,
+        /// The last dropped occurrence.
+        last: DateTime<Utc>,
+    },
     /// Creating a schedule's run failed; it is tried again a minute later.
-    ScheduleFailed { schedule: String, error: String },
+    ScheduleFailed {
+        /// The schedule whose run could not be created.
+        schedule: String,
+        /// Why it failed.
+        error: String,
+    },
     /// The database could not be reached for longer than a lease; running functions were stopped.
-    DatabaseUnreachable { worker: String },
+    DatabaseUnreachable {
+        /// The worker that lost the database.
+        worker: String,
+    },
     /// Requests to the REST API of earlier versions were refused: this many since the last report.
     /// No longer recorded; kept so such events recorded before an upgrade are still delivered.
-    RequestRefused { caller: Option<String>, status: u16, count: i64, reason: String },
+    RequestRefused {
+        /// Who sent the requests, when known.
+        caller: Option<String>,
+        /// The HTTP status they were refused with.
+        status: u16,
+        /// How many were refused.
+        count: i64,
+        /// Why they were refused.
+        reason: String,
+    },
 }
 
 impl Event {
@@ -110,11 +169,13 @@ pub struct EventDelivery {
     /// Stable across repeated deliveries: the run id for [`Event::Finished`] (`<run id>:marked` for
     /// its delivery after being marked as succeeded), the event's record number otherwise.
     pub id: String,
+    /// When the event happened.
     pub at: DateTime<Utc>,
     /// The environment of the server that delivers it, so a callback can choose where to send
     /// it; `None` when the server runs without one, which only a definition that lists no
     /// environments allows.
     pub environment: Option<String>,
+    /// What happened.
     pub event: Event,
 }
 

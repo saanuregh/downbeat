@@ -171,7 +171,7 @@ the fix, on:
 - a link to a job no pipeline names, a parent listed twice, a cycle, or a join whose parents share
   no first job;
 - a dated join without a dates rule whose dated parents follow different dates rules;
-- `if_changed` on a job with no input, `.for_previous_date()` on a job that is not dated,
+- `if_changed` on a job whose input type is `()`, `.for_previous_date()` on a job that is not dated,
   `done_on_same_date()` unless both jobs are dated, `done_for` on a needed job with no input, a job
   that needs itself;
 - `retry_on` or `backoff` on a job with one attempt, where they do nothing; `attempts = 0`; a

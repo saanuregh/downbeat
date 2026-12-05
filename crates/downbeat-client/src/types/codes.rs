@@ -19,6 +19,7 @@ use super::PauseKind;
 pub struct UnknownWord {
     /// The set's name, such as `RunStatus`.
     pub set: &'static str,
+    /// The word that was read.
     pub word: String,
     /// The set's words.
     pub expected: &'static [&'static str],
@@ -161,12 +162,19 @@ macro_rules! words {
 words! {
     /// Where a run is: waiting, executing, or how it ended.
     RunStatus {
+        /// Waiting to be claimed; `queued_because` says why.
         Queued => "queued",
+        /// Claimed by a worker: being prepared, or its function is running.
         Running => "running",
+        /// The function returned an output, or a person marked the run as succeeded.
         Succeeded => "succeeded",
+        /// It did not do its work; `skipped_because` says why.
         Skipped => "skipped",
+        /// It failed for good; `failed_because` says how.
         Failed => "failed",
+        /// Someone cancelled it, or its chain or backfill.
         Cancelled => "cancelled",
+        /// A scheduled or backfill run that was not started before its occurrence expired.
         Expired => "expired",
     }
 }
@@ -202,12 +210,19 @@ words! {
 words! {
     /// Why a queued run is not running.
     QueuedBecause {
+        /// Due, and waiting for a free slot on its queue.
         NoFreeWorker => "no_free_worker",
+        /// Another run holds its turn: the same work, `one_at_a_time` or `one_per`.
         WaitingTurn => "waiting_turn",
+        /// Its job or queue is paused, or everything is.
         Paused => "paused",
+        /// A need written with `.or_wait()` is not met yet.
         NeedNotMet => "need_not_met",
+        /// The function returned `not_ready`, or the program exited with status 75.
         NotReady => "not_ready",
+        /// A call failed, and the next attempt waits for its backoff.
         BackingOff => "backing_off",
+        /// Its `not_before` time, or its date's `not_before` rule, has not come yet.
         ScheduledLater => "scheduled_later",
     }
 }
@@ -227,9 +242,13 @@ impl QueuedBecause {
 words! {
     /// Why a run was skipped.
     SkippedBecause {
+        /// The function returned `skip(…)`, or the program exited with status 76.
         JobSkipped => "job_skipped",
+        /// An `only_if` condition was false.
         ConditionFalse => "condition_false",
+        /// A need that does not wait was not met.
         NeedNotMet => "need_not_met",
+        /// `if_changed`: the input equals the input of the job's last success.
         InputUnchanged => "input_unchanged",
         /// A `latest_date_only` job's run for a date older than the latest.
         NotLatestDate => "not_latest_date",
@@ -241,21 +260,33 @@ words! {
 words! {
     /// How a run failed.
     FailedBecause {
+        /// The function returned an error, or a program could not be started.
         Error => "error",
+        /// The function, or code the worker called for the run, panicked.
         Panic => "panic",
+        /// The child process died without the worker killing it, or its worker was lost.
         Crash => "crash",
+        /// The worker killed the run above the job's `max_memory`.
         OutOfMemory => "out_of_memory",
+        /// The run went past its timeout.
         Timeout => "timeout",
+        /// A program exited with a status other than 0, 75 or 76.
         ExitCode => "exit_code",
+        /// A program was killed by a signal the worker did not send.
         Signal => "signal",
+        /// The input or a link's data did not fit, or a program's argument looked like an option.
         BadInput => "bad_input",
         /// A program's output was not JSON or did not fit its type: a program job's or a program step's.
         BadOutput => "bad_output",
+        /// The output was over 64 KiB.
         OutputTooLarge => "output_too_large",
         /// The function returned `fail(…)`: never tried again.
         JobFailed => "job_failed",
+        /// A need written with `.or_fail()` was not met.
         NeedNotMet => "need_not_met",
+        /// Still queued `give_up_after` after it was created and due.
         GaveUp => "gave_up",
+        /// No running worker has had the job in its build for an hour.
         JobNotRegistered => "job_not_registered",
     }
 }
@@ -263,22 +294,39 @@ words! {
 words! {
     /// How one call of a run's function ended.
     CallEnded {
+        /// The call returned an output.
         Succeeded => "succeeded",
+        /// The call skipped the run.
         Skipped => "skipped",
+        /// The call said the run is not ready yet.
         NotReady => "not_ready",
+        /// The run was cancelled during the call.
         Cancelled => "cancelled",
+        /// A worker's shutdown interrupted the call.
         Interrupted => "interrupted",
+        /// The worker stopped renewing its lease during the call.
         WorkerLost => "worker_lost",
+        /// As [`FailedBecause::Error`].
         Error => "error",
+        /// As [`FailedBecause::Panic`].
         Panic => "panic",
+        /// As [`FailedBecause::Crash`].
         Crash => "crash",
+        /// As [`FailedBecause::OutOfMemory`].
         OutOfMemory => "out_of_memory",
+        /// As [`FailedBecause::Timeout`].
         Timeout => "timeout",
+        /// As [`FailedBecause::ExitCode`].
         ExitCode => "exit_code",
+        /// As [`FailedBecause::Signal`].
         Signal => "signal",
+        /// As [`FailedBecause::BadInput`].
         BadInput => "bad_input",
+        /// As [`FailedBecause::BadOutput`].
         BadOutput => "bad_output",
+        /// As [`FailedBecause::OutputTooLarge`].
         OutputTooLarge => "output_too_large",
+        /// As [`FailedBecause::JobFailed`].
         JobFailed => "job_failed",
     }
 }
@@ -296,14 +344,18 @@ words! {
 words! {
     /// Where one date of a dated job stands: its latest run's outcome, or why it has none.
     DateState {
+        /// Its latest run succeeded.
         Succeeded => "succeeded",
+        /// Its latest run failed.
         Failed => "failed",
         /// A date of the job with no run that did or decided its work (a cancelled or expired one
         /// counts as none).
         Missing => "missing",
         /// Its latest run was skipped (a condition, `if_changed`, or the job itself said so).
         Skipped => "skipped",
+        /// A run for the date is running.
         Running => "running",
+        /// A run for the date is queued.
         Queued => "queued",
         /// Not one of the job's dates: its `dates` rule turns it off.
         Off => "off",
@@ -313,9 +365,13 @@ words! {
 words! {
     /// Where a backfill is.
     BackfillState {
+        /// It is working through its dates.
         Running => "running",
+        /// Every date has run.
         Done => "done",
+        /// A date's run failed and it stops at a failure, or a date's run could not be started.
         Failed => "failed",
+        /// Someone cancelled it.
         Cancelled => "cancelled",
     }
 }
@@ -323,12 +379,19 @@ words! {
 words! {
     /// What kind of error a call failed with, as an RPC error answer's `data.code` says it.
     ErrorCode {
+        /// The call's params are not valid for it.
         BadRequest => "bad_request",
+        /// The caller's key is missing or not valid.
         Unauthenticated => "unauthenticated",
+        /// What the call names does not exist.
         NotFound => "not_found",
+        /// What the call names is not in a state the call can act on.
         Conflict => "conflict",
+        /// The request is larger than the server accepts.
         TooLarge => "too_large",
+        /// An input or output does not fit the job's type.
         BadInput => "bad_input",
+        /// The server failed; its log says why.
         Internal => "internal",
         /// A day rule, `dates` or `not_before` rule of the product failed: its value did not
         /// load, the input did not fit it, or it panicked. The product's code failed, not the
@@ -352,26 +415,45 @@ words! {
 words! {
     /// What someone did, as the audit trail records it; `event` is one of the engine's own events.
     AuditAction {
+        /// Someone started a job, or ran a schedule now.
         Start => "start",
         /// A start that joined the same work, already queued.
         StartJoined => "start_joined",
+        /// Paused a schedule.
         PauseSchedule => "pause_schedule",
+        /// Paused a job.
         PauseJob => "pause_job",
+        /// Paused a queue.
         PauseQueue => "pause_queue",
+        /// Paused everything.
         PauseAll => "pause_all",
+        /// Resumed a schedule.
         ResumeSchedule => "resume_schedule",
+        /// Resumed a job.
         ResumeJob => "resume_job",
+        /// Resumed a queue.
         ResumeQueue => "resume_queue",
+        /// Resumed everything.
         ResumeAll => "resume_all",
+        /// Turned a date of a schedule off.
         AddOverride => "add_override",
+        /// Removed a dated override.
         RemoveOverride => "remove_override",
+        /// Started a backfill.
         StartBackfill => "start_backfill",
+        /// Cancelled a backfill.
         CancelBackfill => "cancel_backfill",
+        /// Cancelled a run.
         CancelRun => "cancel_run",
+        /// Cancelled a chain.
         CancelChain => "cancel_chain",
+        /// Retried a run.
         Retry => "retry",
+        /// Marked a failed run as succeeded.
         MarkSucceeded => "mark_succeeded",
+        /// Asked for a waiting run to be checked at once.
         CheckNow => "check_now",
+        /// One of the engine's own events, in `detail`.
         Event => "event",
     }
 }

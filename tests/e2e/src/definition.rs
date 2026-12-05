@@ -81,7 +81,7 @@ pub fn definition_without_callbacks() -> Definition {
     }
     // The measurements at scale run with the engine's own defaults, as a product would.
     definition.settings(if std::env::var_os(DEFAULT_SETTINGS).is_some() {
-        Settings::default()
+        Settings::DEFAULT
     } else {
         Settings {
             heartbeat: Duration::from_secs(1),

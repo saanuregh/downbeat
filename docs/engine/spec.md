@@ -30,7 +30,8 @@ Modules: `job/`, `definition.rs`, `registry/`, `check.rs`, `env.rs`, `cli.rs`, `
    anything else at compile time. What a job is on its own (its policies, `dates`, `not_before`,
    `latest_date_only` and `if_changed`) is written in its attribute; a pipeline says only what
    starts it and what it follows (schedules, links, needs, `only_if`), because those facts hold
-   however the job is started.
+   however the job is started. The macros must refuse `latest_date_only` on a function that is not
+   dated and `if_changed` on one with no input, because neither can do anything there.
 3. Every job compiled into the binary must be named in exactly one pipeline. Building the registry
    (which every role, `check`, `run-once`, `InAppClient` and every child process do) must fail on
    any problem listed in [Testing](../build/testing.md#check), and a role
@@ -618,9 +619,10 @@ Modules: `process.rs`, `worker/child_handle.rs`, `worker/call.rs`, `child_proces
    `JOB_RUN_ID`, `JOB_ATTEMPT`, `JOB_DRY_RUN`, `JOB_DATE` for a dated run, and `JOB_OUTPUT_FILE`,
    a file the worker creates empty first, readable only by its user (a program that cannot have
    it fails as not started); its input as JSON on standard
-   input; and arguments passed directly, without a shell. An argument from `.arg(…)` that begins
-   with `-` must fail the run as `bad_input` unless the program calls `.values_may_be_options()`,
-   because a value must not add an option. When the program
+   input; and arguments passed directly, without a shell. `.args(…)` must take only `&'static str`
+   items, so only words written in the code skip the next check. An argument from `.arg(…)` that
+   begins with `-` must fail the run as `bad_input` unless the program calls
+   `.values_may_be_options()`, because a value must not add an option. When the program
    exits, its process group must be killed. At a stop, the group gets SIGTERM, then SIGKILL after
    `kill_grace`. Standard output and standard error must be piped, and each line of either redacted
    before it reaches the same stream of the process that started the program (so the worker's

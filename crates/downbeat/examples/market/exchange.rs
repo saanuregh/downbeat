@@ -7,16 +7,23 @@ use downbeat::prelude::*;
 /// What a fetch found: how many prices, and a hash that changes when they do.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JobData)]
 pub struct Prices {
+    /// The trading day the prices are for.
     pub date: NaiveDate,
+    /// How many prices the exchange has published.
     pub count: u32,
+    /// Changes whenever the prices do.
     pub digest: String,
+    /// When they were fetched; not compared, so a refetch of the same prices is no change.
     #[job_data(not_compared)]
     pub fetched_at: String,
 }
 
+/// The day's candles, built from its prices.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JobData)]
 pub struct Candles {
+    /// The trading day the candles are for.
     pub date: NaiveDate,
+    /// How many candle rows were built.
     pub rows: u32,
 }
 

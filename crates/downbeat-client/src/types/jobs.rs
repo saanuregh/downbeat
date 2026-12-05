@@ -16,13 +16,17 @@ use super::runs::RunSummary;
 // Independent yes-or-no facts about the job, read by the console as they are.
 #[allow(clippy::struct_excessive_bools)]
 pub struct JobView {
+    /// The job's name.
     pub name: String,
     /// The job function's doc comment, as written: lines joined with newlines.
     pub description: Option<String>,
+    /// The pipeline that names the job.
     pub pipeline: String,
     /// The jobs it follows (`.after(…)`), in the order written; empty for a job with no link.
     pub parents: Vec<String>,
+    /// Whether a Rust function or a program does the work.
     pub kind: JobKind,
+    /// The queue its runs wait in.
     pub queue: String,
     /// What starts it and on what conditions, in words.
     pub triggers: Vec<String>,
@@ -38,12 +42,17 @@ pub struct JobView {
     /// Draft 2020-12. A type downbeat does not recognise accepts any value there, but the server
     /// still checks the real type.
     pub input_schema: Value,
+    /// Whether the job accepts a dry run (`supports_dry_run`).
     pub supports_dry_run: bool,
+    /// Its newest run, if any.
     pub last_run: Option<RunSummary>,
     /// The soonest next occurrence of the job's schedules in this environment, within a year.
     pub next_occurrence: Option<DateTime<Utc>>,
+    /// How long a success usually takes: the median of the last twenty, once there are five.
     pub expected_seconds: Option<i64>,
+    /// The job's pause, when it is paused.
     pub paused: Option<PauseView>,
+    /// Whether it has not succeeded within its `expect_success_every`.
     pub overdue: bool,
     /// Whether each run is for a date (the function takes a `ForDate`).
     pub dated: bool,
@@ -60,7 +69,9 @@ pub struct JobView {
 /// One date of a dated job and where it stands.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RecentDate {
+    /// The date.
     pub date: NaiveDate,
+    /// Where the date stands.
     pub state: DateState,
     /// The latest run for the date: the unfinished one, or the last to finish.
     pub run_id: Option<Uuid>,
@@ -69,47 +80,67 @@ pub struct RecentDate {
 /// A pipeline: its jobs and links, and its recent chains.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct PipelineView {
+    /// The pipeline's name.
     pub name: String,
+    /// Its jobs, with their links and schedules.
     pub jobs: Vec<PipelineNode>,
     /// The newest chains, newest first: 20 for one pipeline, 5 each in the list.
     pub recent_chains: Vec<ChainSummary>,
 }
 
+/// One job of a pipeline, as the pipeline links it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PipelineNode {
+    /// The job's name.
     pub job: String,
     /// How the job is linked to its parents, when it is.
     pub link: Option<LinkKind>,
+    /// The jobs it follows, in the order written.
     pub parents: Vec<String>,
+    /// The names of its schedules.
     pub schedules: Vec<String>,
 }
 
+/// A chain, as a pipeline lists it: when it started and how each job's run stands.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChainSummary {
+    /// The chain's id.
     pub chain_id: Uuid,
+    /// The job whose run started the chain.
     pub first_job: String,
+    /// When the chain started.
     pub started_at: DateTime<Utc>,
     /// Status of each job that ran, by job name.
     pub statuses: BTreeMap<String, RunStatus>,
+    /// Whether someone cancelled the chain.
     pub cancelled: bool,
 }
 
 /// One chain: every job it could reach, with its run, or why it did not run.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ChainView {
+    /// The chain's id.
     pub chain_id: Uuid,
+    /// The pipeline it belongs to.
     pub pipeline: String,
+    /// The job whose run started the chain.
     pub first_job: String,
+    /// When the chain started.
     pub started_at: DateTime<Utc>,
+    /// When someone cancelled the chain, if anyone did.
     pub cancelled_at: Option<DateTime<Utc>>,
+    /// Who cancelled it.
     pub cancelled_by: Option<String>,
     /// Every job the chain could reach, from its first job.
     pub nodes: Vec<ChainNode>,
 }
 
+/// One job a chain could reach, with its runs in the chain.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ChainNode {
+    /// The job's name.
     pub job: String,
+    /// The jobs it follows, in the order written.
     pub parents: Vec<String>,
     /// Its runs in this chain, newest first (more than one after a retry).
     pub runs: Vec<RunSummary>,

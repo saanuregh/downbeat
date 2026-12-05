@@ -21,8 +21,10 @@ pub struct StartRequest {
     /// Default `null`.
     #[serde(default, skip_serializing_if = "Value::is_null")]
     pub input: Value,
+    /// The run's priority in its queue, in place of the job's; higher runs first.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub priority: Option<i16>,
+    /// The run waits in the queue until this time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub not_before: Option<DateTime<Utc>>,
     /// Default `false`.
@@ -59,6 +61,7 @@ impl StartRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PauseRequest {
+    /// Why, for the people who see the pause.
     pub note: String,
     /// When the pause ends. Required unless `until_resumed`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -97,6 +100,7 @@ pub struct MarkSucceededRequest {
     /// Default `null`.
     #[serde(default, skip_serializing_if = "Value::is_null")]
     pub output: Value,
+    /// Why the run counts as succeeded; it must not be empty.
     pub note: String,
 }
 
@@ -118,11 +122,14 @@ impl MarkSucceededRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OverrideRequest {
+    /// The schedules to change.
     pub schedules: Vec<String>,
+    /// The date it applies to.
     pub date: NaiveDate,
     /// A word this version does not know is refused.
     #[serde(deserialize_with = "super::codes::strict")]
     pub change: OverrideChange,
+    /// Why, for the people who see the override.
     pub note: String,
 }
 
@@ -142,9 +149,12 @@ impl OverrideRequest {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PauseKind {
+    /// One schedule's occurrences.
     Schedule,
+    /// Every run of one job.
     #[default]
     Job,
+    /// Every run on one queue.
     Queue,
     /// Every run of every job; its name is `all`.
     All,
@@ -167,12 +177,15 @@ impl PauseKind {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BackfillRequest {
+    /// The dated job.
     pub job: String,
     /// One of the job's schedules: each date's input comes from it, when `input` is not given.
     /// Backfill runs have no expiry.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub schedule: Option<String>,
+    /// The first date, included.
     pub from: NaiveDate,
+    /// The last date, included.
     pub to: NaiveDate,
     /// Default `false`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

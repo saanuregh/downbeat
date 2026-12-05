@@ -325,7 +325,7 @@ impl RunLink for RunOnceLink {
             &self.program_env,
             self.redact.as_ref(),
             String::new(),
-            crate::Settings::default().kill_grace,
+            crate::Settings::DEFAULT.kill_grace,
         ))
     }
 }

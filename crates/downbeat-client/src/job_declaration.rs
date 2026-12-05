@@ -4,7 +4,9 @@
 /// compiler checks what is sent. Declare them with [`declare_job!`](crate::declare_job) in a small crate the product's
 /// services share; the server still checks every input against the job's real type.
 pub trait JobDeclaration: Copy {
+    /// The job's input type, as the service writes it.
     type Input: serde::Serialize;
+    /// The job's name.
     const NAME: &'static str;
 }
 

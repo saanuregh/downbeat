@@ -171,7 +171,7 @@ pub(crate) async fn run_once(
         None => Value::Null,
     };
     let input = (found.spec.input_ops.normalize)(input, true)
-        .map_err(|error| crate::Error::Input(format!("the input does not fit {job}: {error}")))?;
+        .map_err(|error| crate::Error::input(format!("the input does not fit {job}: {error}")))?;
     if date.is_some() && !found.spec.dated {
         return Err(ProcessError::Refused(format!("{job} is not dated, so it takes no --date; leave it out")));
     }
@@ -189,7 +189,7 @@ pub(crate) async fn run_once(
             .await
         }
         Body::Program { program, output } => {
-            let spec = program(input.clone(), date).map_err(crate::Error::Input)?;
+            let spec = program(input.clone(), date).map_err(crate::Error::input)?;
             println!("starting {} {:?}", spec.program, spec.args);
             // The program starts as a worker would start it, with this process's grace period.
             match crate::program_runner::refused_argument(&spec) {

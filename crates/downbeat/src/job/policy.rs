@@ -1,4 +1,5 @@
-//! Policies: how a run of a job executes. Written only in `#[job(…)]`.
+//! Policies: how a run of a job executes. Written in `#[job(…)]` or `#[program(…)]`, on top of a
+//! preset (a product's own `Policy` constant) when one is named.
 
 use std::ops::RangeInclusive;
 use std::time::Duration;
@@ -178,7 +179,9 @@ impl Policy {
 /// The delay before another attempt: doubling from `first` up to `max`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Backoff {
+    /// The delay before the first retry.
     pub first: Duration,
+    /// The longest delay, which doubling never exceeds.
     pub max: Duration,
 }
 

@@ -85,7 +85,7 @@ downbeat that time as `stop_within`. Every role refuses to start, and `check` fa
 definition.settings(downbeat::Settings {
     stop_within: std::time::Duration::from_secs(125),
     kill_grace: std::time::Duration::from_secs(60),
-    ..downbeat::Settings::default()
+    ..downbeat::Settings::DEFAULT
 });
 ```
 

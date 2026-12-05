@@ -11,6 +11,11 @@ keywords = ["jobs", "scheduler", "cron", "pipeline", "postgres"]
 categories = ["asynchronous", "date-and-time"]
 exclude = ["examples/"]
 
+[features]
+# Hidden entry points that run one engine step against a database, for the end-to-end tests and the
+# measurements. Not part of the API.
+measure = []
+
 [dependencies]
 downbeat-client = { workspace = true, features = ["sqlx"] }
 downbeat-macros.workspace = true

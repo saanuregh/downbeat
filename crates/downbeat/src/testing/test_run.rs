@@ -259,15 +259,23 @@ impl TestRun {
 pub struct RecordedStart<I> {
     /// The started job's name.
     pub job: String,
+    /// The input it was started with.
     pub input: I,
+    /// `.priority(…)`: its priority in its queue, in place of the job's.
     pub priority: Option<i16>,
+    /// `.not_before(…)`: the run waits in the queue until this time.
     pub not_before: Option<DateTime<Utc>>,
+    /// `.dry_run()`.
     pub dry_run: bool,
+    /// `.without_children()`: nothing linked after the job runs.
     pub without_children: bool,
+    /// `.even_if_queued()`: a new run even when the same work is already queued.
     pub even_if_queued: bool,
+    /// `.ignore_conditions()`: the run skips its conditions and date rules.
     pub ignore_conditions: bool,
-    /// A timeout for this run only, in whole seconds: `None` for the job's own, zero for none.
+    /// `.timeout(…)`: a timeout for this run only, `None` for the job's own, zero for none.
     pub timeout: Option<Duration>,
+    /// `.for_date(…)`: the date the run is for.
     pub for_date: Option<NaiveDate>,
 }
 

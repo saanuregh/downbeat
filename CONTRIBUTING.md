@@ -64,7 +64,7 @@ mise run test-rust -p downbeat schedule            # unit tests whose name match
 | Authoring | `crates/downbeat/tests/authoring.rs` | The product-facing API compiles and behaves as the docs say. |
 | Check | `crates/downbeat/tests/check.rs`, `registry_problems.rs` | `check` names each mistake. |
 | Compile errors | `crates/downbeat/tests/macro_signatures.rs` with `compile_fail/` | `trybuild` cases: a wrong `#[job]` or `#[program]` signature does not compile, with a clear message. Keep only cases whose compiler output lists no engine internals. |
-| Engine steps | `tests/e2e/tests/pruning/old_chains.rs` and others that use `downbeat::measure` | One engine step against the throwaway cluster, run through `mise run test-rust`. |
+| Engine steps | `tests/e2e/tests/pruning/old_chains.rs` and others that use `downbeat::measure` | One engine step against the throwaway cluster, run through `mise run test-rust`. `downbeat::measure` exists only with downbeat's `measure` cargo feature, which `tests/e2e` turns on. |
 | End to end | `tests/e2e/tests/` | One test binary, `e2e`: `main.rs` declares one folder module per subject (`chains/`, `lifecycle/`, `rpc/`, …), each test in the file for its subject, with shared helpers in `support/`. Behaviour through real processes: a test product (`tests/e2e/src/lib.rs`) as server and workers, used only as callers and people use it: the RPC through `downbeat::rpc::Client` (`support/rpc.rs`), `InAppClient`, and the console (`support/console.rs`). |
 | Console | `tests/e2e/tests/console/` | The console as a person uses it, with no browser: pages fetched over HTTP and read with [`scraper`](https://docs.rs/scraper) through their `data-test` hooks, and actions posted as the real forms, preview then confirm. Give every element a test reads a `data-test` attribute. |
 | Real sign-in | `tests/e2e/tests/sign_in/dex.rs` | The console signing a person in through Dex. Needs `TESTS_DEX` naming a `dex` binary; `mise-tasks/test-rust` sets it when `dex` is on `PATH` (for example `nix shell nixpkgs#dex-oidc`). Otherwise it reports itself skipped. CI always runs it. |
@@ -100,7 +100,9 @@ The code follows these rules; review applies them.
   [specification's terms](docs/engine/spec.md) define them.
 - **Comments say why, not what.** A comment explains a non-obvious reason, an invariant or an
   intent. Do not restate the code.
-- **Every module starts with a `//!` doc** saying what it owns. Public items have `///` docs.
+- **Every module starts with a `//!` doc** saying what it owns. Public items have `///` docs: the
+  workspace's `missing_docs` lint fails the check without them. The e2e test product allows it,
+  because a doc comment on its data types would change the field descriptions its tests read.
 - **Formatting and lints.** `rustfmt` with [`rustfmt.toml`](rustfmt.toml) (120 columns), and
   Clippy's pedantic set with warnings as errors. `unsafe` is denied except where a process is
   spawned (`process.rs`, `child_process/mod.rs`), and each `unsafe` block has a `SAFETY` comment.

@@ -107,6 +107,7 @@ where
 
 /// `.map(…)` on a job, so its output can be adapted to what a child takes.
 pub trait MapExt: Sized {
+    /// What it hands its children: a job's output, or a tuple of its jobs' outputs.
     type Data: JobData;
     /// Adapt what this hands its children.
     fn map<To, F>(self, map: F) -> Mapped<Self, F, Self::Data>
@@ -136,10 +137,13 @@ tuple_map!(A, B, C, D);
 /// What an `.after_ended(…)` child receives in [`Ended::Failed`]: which run failed, how and why.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Failure {
+    /// The parent job.
     pub job: String,
+    /// The parent's failed run.
     pub run_id: Uuid,
     /// How the parent failed.
     pub failed_because: FailedBecause,
+    /// Why it failed, as its run records it.
     pub reason: String,
 }
 
@@ -161,10 +165,15 @@ impl JobData for Failure {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "ended", content = "value", rename_all = "snake_case")]
 pub enum Ended<T> {
+    /// The parent succeeded with this output.
     Succeeded(T),
+    /// The parent skipped, for this reason.
     Skipped(String),
+    /// The parent failed.
     Failed(Failure),
+    /// The parent was cancelled, for this reason.
     Cancelled(String),
+    /// The parent's schedule run expired before it started, for this reason.
     Expired(String),
 }
 

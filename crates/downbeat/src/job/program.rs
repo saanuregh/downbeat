@@ -5,8 +5,6 @@ use std::fmt::Display;
 use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
 
-use serde::{Deserialize, Serialize};
-
 /// The program a program job starts, with its arguments and environment. `Out` is the type of the
 /// JSON the program writes to `JOB_OUTPUT_FILE`.
 ///
@@ -19,7 +17,7 @@ pub struct Program<Out> {
 
 /// The program, its arguments and environment, as the worker receives it. A test reads what a
 /// program job would start through it; only the engine starts it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProgramSpec {
     pub(crate) program: String,
     pub(crate) args: Vec<String>,
@@ -29,7 +27,6 @@ pub struct ProgramSpec {
     pub(crate) pass_env: Vec<String>,
     /// The same, for variables whose values downbeat hides in the program's standard output and
     /// standard error.
-    #[serde(default)]
     pub(crate) pass_secret_env: Vec<String>,
     pub(crate) dir: Option<PathBuf>,
     /// Positions in `args` of the arguments that came from values, through `.arg(…)`.
@@ -104,14 +101,11 @@ impl<Out> Program<Out> {
         }
     }
 
-    /// Fixed arguments, written in the code.
+    /// Fixed arguments, written in the code as literals. A value built at run time goes through
+    /// [`arg`](Self::arg), which keeps it from being read as an option.
     #[must_use]
-    pub fn args<I, S>(mut self, args: I) -> Self
-    where
-        I: IntoIterator<Item = S>,
-        S: Into<String>,
-    {
-        self.spec.args.extend(args.into_iter().map(Into::into));
+    pub fn args(mut self, args: impl IntoIterator<Item = &'static str>) -> Self {
+        self.spec.args.extend(args.into_iter().map(str::to_owned));
         self
     }
 

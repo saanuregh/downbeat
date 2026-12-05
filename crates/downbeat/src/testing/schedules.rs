@@ -119,8 +119,11 @@ impl Schedules {
 /// One occurrence of one schedule, as [`Schedules::day`] lists it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Firing {
+    /// The schedule's name.
     pub schedule: String,
+    /// The job it starts.
     pub job: String,
+    /// When it fires.
     pub occurrence: Occurrence,
     /// As [`Schedules::input_for`] gives it.
     pub input: Value,
@@ -136,7 +139,12 @@ pub enum ScheduleLookup {
     /// No schedule in the definition has this name.
     Unknown(String),
     /// The schedule exists, but is limited to other environments than the kit's.
-    NotInEnvironment { schedule: String, environment: String },
+    NotInEnvironment {
+        /// The schedule.
+        schedule: String,
+        /// The kit's environment.
+        environment: String,
+    },
     /// The schedule's day rule, input function or dates failed.
     Failed(String),
 }

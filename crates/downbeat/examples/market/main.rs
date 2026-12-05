@@ -115,7 +115,7 @@ pub fn definition() -> Definition {
     definition.settings(downbeat::Settings {
         // Look for work twice a second, so the console shows a start at once.
         poll: std::time::Duration::from_millis(500),
-        ..downbeat::Settings::default()
+        ..downbeat::Settings::DEFAULT
     });
     definition.pass_env(["PATH"]);
     // Any program may connect to the product's database, and its URL holds a password.

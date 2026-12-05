@@ -51,9 +51,7 @@ impl InAppClient {
         InAppStart {
             client: self,
             job: J::NAME,
-            request: serde_json::to_value(&input)
-                .map(crate::rpc::types::StartRequest::new)
-                .map_err(|error| error.to_string()),
+            request: serde_json::to_value(&input).map(crate::rpc::types::StartRequest::new),
             actor: None,
             key: None,
         }
@@ -65,7 +63,7 @@ impl InAppClient {
 pub struct InAppStart<'a> {
     client: &'a InAppClient,
     job: &'static str,
-    request: Result<crate::rpc::types::StartRequest, String>,
+    request: Result<crate::rpc::types::StartRequest, serde_json::Error>,
     actor: Option<String>,
     key: Option<String>,
 }
@@ -99,10 +97,13 @@ impl<'a> IntoFuture for InAppStart<'a> {
     fn into_future(self) -> Self::IntoFuture {
         Box::pin(async move {
             let job = self.client.registry.job(self.job).ok_or_else(|| Error::UnknownJob(self.job.to_owned()))?;
-            let request = self.request.map_err(Error::Input)?;
+            let request = self.request.map_err(|error| Error::Input {
+                message: "the job's input could not be written as JSON".to_owned(),
+                source: Some(error),
+            })?;
             let options = StartOptions::from_request(&request);
             let KeyedInput { input, hash: input_hash, turn_value } =
-                job.spec.input_ops.keyed(self.job, request.input, true).map_err(Error::Input)?;
+                job.spec.input_ops.keyed(self.job, request.input, true).map_err(Error::input)?;
             let actor = self.actor.unwrap_or_else(|| "app".to_owned());
             let request = CheckedStart {
                 job: self.job.to_owned(),

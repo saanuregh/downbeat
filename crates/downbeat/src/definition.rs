@@ -58,7 +58,7 @@ impl Definition {
             log_link: None,
             redact: None,
             program_env: ProgramEnv::default(),
-            settings: Settings::default(),
+            settings: Settings::DEFAULT,
             migrations: Migrations::default(),
         }
     }
@@ -199,17 +199,21 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings {
-            heartbeat: Duration::from_secs(15),
-            lease: Duration::from_secs(180),
-            kill_grace: Duration::from_secs(10),
-            stop_within: Duration::from_secs(30),
-            poll: Duration::from_secs(1),
-        }
+        Settings::DEFAULT
     }
 }
 
 impl Settings {
+    /// The defaults, a constant like [`Policy::DEFAULT`](crate::Policy::DEFAULT), so a product
+    /// changes some timings with `..Settings::DEFAULT`.
+    pub const DEFAULT: Settings = Settings {
+        heartbeat: Duration::from_secs(15),
+        lease: Duration::from_secs(180),
+        kill_grace: Duration::from_secs(10),
+        stop_within: Duration::from_secs(30),
+        poll: Duration::from_secs(1),
+    };
+
     /// Shutdown keeps this long to release runs back to the queue.
     pub(crate) const RELEASE_TIME: Duration = Duration::from_secs(5);
 
@@ -251,8 +255,8 @@ mod tests {
     #[test]
     fn a_lease_shorter_than_two_heartbeats_is_a_problem() {
         let settings =
-            Settings { heartbeat: Duration::from_secs(20), lease: Duration::from_secs(30), ..Settings::default() };
+            Settings { heartbeat: Duration::from_secs(20), lease: Duration::from_secs(30), ..Settings::DEFAULT };
         assert_eq!(settings.timing_problems().len(), 1);
-        assert!(Settings::default().timing_problems().is_empty());
+        assert!(Settings::DEFAULT.timing_problems().is_empty());
     }
 }

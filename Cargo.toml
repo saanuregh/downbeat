@@ -51,6 +51,7 @@ uuid = { version = "1", features = ["v4", "v7", "serde"] }
 unsafe_code = "deny"
 missing_debug_implementations = "warn"
 unreachable_pub = "warn"
+missing_docs = "warn"
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }

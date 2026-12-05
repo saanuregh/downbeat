@@ -22,8 +22,9 @@ pub(crate) struct Arguments {
     pub(crate) dates: Option<Expr>,
     /// `not_before = rule`: the function that says when a date's run may start.
     pub(crate) not_before: Option<Expr>,
-    /// `if_changed`: skip a run whose input is the one the job last succeeded on.
-    pub(crate) if_changed: bool,
+    /// `if_changed`: skip a run whose input is the one the job last succeeded on. Kept with where
+    /// it was written, for an error on a function with no input.
+    pub(crate) if_changed: Option<syn::Path>,
 }
 
 const FLAGS: &[&str] = &["if_changed", "latest_date_only", "one_at_a_time", "supports_dry_run"];
@@ -60,7 +61,7 @@ pub(crate) fn parse(attribute: TokenStream) -> syn::Result<Arguments> {
         latest_date_only: None,
         dates: None,
         not_before: None,
-        if_changed: false,
+        if_changed: None,
     };
     let mut seen = Vec::new();
     for meta in metas {
@@ -77,7 +78,7 @@ pub(crate) fn parse(attribute: TokenStream) -> syn::Result<Arguments> {
                         continue;
                     }
                     "if_changed" => {
-                        arguments.if_changed = true;
+                        arguments.if_changed = Some(path);
                         continue;
                     }
                     "supports_dry_run" => quote!(policy.supports_dry_run = true;),

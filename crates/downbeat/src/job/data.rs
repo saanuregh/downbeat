@@ -39,7 +39,9 @@ pub struct Shape {
 /// One field of a struct's [`Shape`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, serde::Deserialize)]
 pub struct FieldShape {
+    /// The field's name as the JSON input spells it.
     pub name: String,
+    /// The field's Rust type, as written.
     pub type_name: String,
     /// False for a field marked `#[job_data(not_compared)]`.
     pub compared: bool,

@@ -1,0 +1,5 @@
+error: if_changed needs a job that takes an input; with none, every run is the same
+ --> tests/compile_fail/if_changed_needs_an_input.rs:3:7
+  |
+3 | #[job(if_changed)]
+  |       ^^^^^^^^^^

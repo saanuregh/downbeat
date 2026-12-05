@@ -41,6 +41,14 @@ pub(crate) fn expand(attribute: TokenStream, item: TokenStream, kind: Kind) -> s
             "latest_date_only needs a dated job: give the function a `date: ForDate` parameter",
         ));
     }
+    if let Some(path) = &arguments.if_changed
+        && signature.input.is_none()
+    {
+        return Err(syn::Error::new_spanned(
+            path,
+            "if_changed needs a job that takes an input; with none, every run is the same",
+        ));
+    }
 
     let handle = &function.sig.ident;
     let visibility = &function.vis;
@@ -55,9 +63,17 @@ pub(crate) fn expand(attribute: TokenStream, item: TokenStream, kind: Kind) -> s
 
     let mut call = function.clone();
     call.sig.ident = format_ident!("call");
-    call.vis = syn::parse_quote!(pub);
+    call.vis = syn::Visibility::Inherited;
     call.attrs.retain(|attribute| !is(&attribute, &["doc", "cfg", "deprecated"]));
-    call.attrs.push(syn::parse_quote!(#[allow(unknown_lints, clippy::unused_async, clippy::unused_async_trait_impl)]));
+    // The macro fixes the signature (the input by value), and a job no pipeline names leaves its
+    // function unused; `check` reports that instead.
+    call.attrs.push(syn::parse_quote!(#[allow(
+        dead_code,
+        unknown_lints,
+        clippy::needless_pass_by_value,
+        clippy::unused_async,
+        clippy::unused_async_trait_impl
+    )]));
 
     let facts = own_facts(&arguments, signature.dated);
     let erased = match kind {
@@ -81,8 +97,8 @@ pub(crate) fn expand(attribute: TokenStream, item: TokenStream, kind: Kind) -> s
         #(#conditions)*
         #[allow(deprecated)]
         impl #handle {
-            /// The job's function, as written.
-            #[doc(hidden)]
+            /// The job's function, as written. Private, so a product calls it only through the
+            /// engine or `.test`.
             #call
 
             #policy_function
@@ -120,7 +136,7 @@ fn own_facts(arguments: &Arguments, dated: bool) -> TokenStream {
     let dated = dated.then(|| quote!(.dated(#latest_date_only)));
     let dates_rule = arguments.dates.as_ref().map(|rule| quote!(.with_dates::<Self, _>(#rule)));
     let ready_rule = arguments.not_before.as_ref().map(|rule| quote!(.with_not_before::<Self, _>(#rule)));
-    let if_changed = arguments.if_changed.then(|| quote!(.if_changed()));
+    let if_changed = arguments.if_changed.is_some().then(|| quote!(.if_changed()));
     quote!(#dated #dates_rule #ready_rule #if_changed)
 }
 

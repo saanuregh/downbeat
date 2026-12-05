@@ -223,7 +223,8 @@ produced something new".
   field.
 - It applies only to runs a schedule or a link started. A run that a person or program starts,
   retries or backfills does the work.
-- `check` rejects `if_changed` on a job with no input.
+- `if_changed` on a function with no input fails to compile. `check` rejects it on a job whose
+  input type is `()`.
 
 ## The order conditions are checked in
 

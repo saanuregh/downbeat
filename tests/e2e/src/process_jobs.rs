@@ -242,7 +242,7 @@ const OVER_A_MESSAGE: usize = 5 * 1024 * 1024;
 /// Names a program with an argument far longer than Linux accepts, so it cannot be started.
 #[program]
 pub fn names_a_huge_program() -> Program<()> {
-    Program::new("/bin/sh").args(["x".repeat(OVER_A_MESSAGE)])
+    Program::new("/bin/sh").arg("x".repeat(OVER_A_MESSAGE))
 }
 
 /// Reports a progress line too large for one message, then fails with an error as large for the

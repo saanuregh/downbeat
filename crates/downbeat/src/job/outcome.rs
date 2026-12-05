@@ -116,9 +116,13 @@ pub fn fail<T>(reason: impl Into<String>) -> JobResult<T> {
 /// What a call of a job function produced, as seen by a test.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome<T> {
+    /// The call returned this value.
     Succeeded(T),
+    /// The call skipped the run, for this reason.
     Skipped(String),
+    /// The call said the run is not ready yet, for this reason.
     NotReady(String),
+    /// The call failed, with this error text.
     Failed(String),
 }
 

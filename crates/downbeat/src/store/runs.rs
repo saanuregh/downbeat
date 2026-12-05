@@ -327,6 +327,7 @@ pub(crate) async fn get(connection: &mut PgConnection, run_id: Uuid) -> sqlx::Re
 }
 
 /// The chain of an unfinished run.
+#[cfg(feature = "measure")]
 pub(crate) async fn chain_of(executor: impl sqlx::PgExecutor<'_>, run_id: Uuid) -> sqlx::Result<Option<Uuid>> {
     sqlx::query_scalar("SELECT chain_id FROM downbeat.run WHERE run_id = $1")
         .bind(run_id)

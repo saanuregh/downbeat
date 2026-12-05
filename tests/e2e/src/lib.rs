@@ -1,6 +1,10 @@
 //! A small product used by the end-to-end tests: jobs that succeed, fail, panic, crash, hang,
 //! wait and eat memory, so every path through the engine can be exercised with real processes.
 
+// A test fixture, not an API: doc comments on its data types would show as field descriptions in
+// the console and the RPC, which the tests read.
+#![allow(missing_docs)]
+
 use std::time::Duration;
 
 use downbeat::prelude::*;
@@ -304,7 +308,7 @@ pub async fn needs_recent_note(_run: Run) -> JobResult<()> {
 /// `/bin/sh -c script` with the worker's `PATH`. A program's environment starts empty, and some
 /// shells, such as NixOS's, then find no other program.
 fn shell<Out>(script: &str) -> Program<Out> {
-    Program::new("/bin/sh").args(["-c", script]).pass_env(["PATH"])
+    Program::new("/bin/sh").args(["-c"]).arg(script).pass_env(["PATH"])
 }
 
 #[program]

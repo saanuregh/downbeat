@@ -6,7 +6,7 @@ struct Calendar;
 struct Pool;
 
 #[job(if_changed)]
-async fn first(_run: Run) -> JobResult<u32> {
+async fn first(_run: Run, _nothing: ()) -> JobResult<u32> {
     Ok(1)
 }
 
@@ -97,7 +97,7 @@ fn check_refuses_shutdown_timings_that_cannot_fit_in_the_stop_window() {
     let settings = downbeat::Settings {
         kill_grace: std::time::Duration::from_secs(25),
         stop_within: std::time::Duration::from_secs(30),
-        ..downbeat::Settings::default()
+        ..downbeat::Settings::DEFAULT
     };
     let mut definition = Definition::new("UTC");
     definition.settings(settings);

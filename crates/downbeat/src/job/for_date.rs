@@ -10,19 +10,13 @@ use crate::testing::TestRun;
 
 /// The calendar date a run of a dated job is for. A job function that takes `date: ForDate` right
 /// after `run` is dated (a `#[program]` takes it first); the engine gives each of its runs a date,
-/// from its schedule, its parent, the run that started it, or the start request.
+/// from its schedule, its parent, the run that started it, or the start request. It reads as the
+/// `NaiveDate` it holds: `date.year()`, and `*date` for the date itself.
 ///
 /// Only the engine makes one. In a test, give the run a date with
 /// [`TestRun::new().for_date(…)`](crate::testing::TestRun::for_date).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ForDate(NaiveDate);
-
-impl ForDate {
-    /// The date.
-    pub fn date(self) -> NaiveDate {
-        self.0
-    }
-}
 
 impl Deref for ForDate {
     type Target = NaiveDate;

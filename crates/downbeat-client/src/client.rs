@@ -41,6 +41,7 @@ pub enum Error {
     /// The server answered with a JSON-RPC error.
     #[error("{message} (JSON-RPC error {})", code.number())]
     Refused {
+        /// The JSON-RPC error code.
         code: Code,
         /// What went wrong, as a sentence.
         message: String,
@@ -50,7 +51,9 @@ pub enum Error {
     /// The answer is not a JSON-RPC answer to this call.
     #[error("the server's answer is not a JSON-RPC answer to this call (HTTP {status})")]
     NotAnAnswer {
+        /// The answer's HTTP status.
         status: u16,
+        /// The JSON error, when the body did not parse as an answer at all.
         #[source]
         source: Option<serde_json::Error>,
     },

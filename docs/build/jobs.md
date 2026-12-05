@@ -185,6 +185,8 @@ async fn rebuild_history(run: Run, date: ForDate) -> JobResult<()> { Ok(()) }
   [`crates/downbeat/src/job/policy.rs`](../../crates/downbeat/src/job/policy.rs).
 - An unknown policy, or one set twice, fails to compile with the list of valid policies.
 - `one_at_a_time` with `one_per` fails to compile, because each chooses what the job takes turns on.
+- `if_changed` on a function with no input, and `latest_date_only` on one that is not dated, fail
+  to compile, because neither can do anything there.
 - `retry_on` or `backoff` with one attempt is a `check` problem, because they do nothing then.
 - `attempts = 0`, a zero `timeout`, `recheck_every` or `give_up_after`, `keep_runs_at_most = 0`,
   and a backoff whose first delay is above its maximum are `check` problems, because none of them
@@ -278,7 +280,7 @@ async fn summarise_day(run: Run, date: ForDate) -> JobResult<u32> {
 /// Publishes what `summarise_day` made, for the same day.
 #[job]
 async fn publish_summary(run: Run, date: ForDate, rows: u32) -> JobResult<()> {
-    run.progress(format!("publishing {rows} rows for {}", date.date()));
+    run.progress(format!("publishing {rows} rows for {date}"));
     Ok(())
 }
 
@@ -291,7 +293,7 @@ fn summaries(pipeline: &mut Pipeline) {
 }
 ```
 
-`ForDate` reads as the `NaiveDate` it holds: `date.year()`, `*date`, `date.date()`.
+`ForDate` reads as the `NaiveDate` it holds: `date.year()`, and `*date` for the date itself.
 
 ### Which dates a job has
 
@@ -423,7 +425,7 @@ so it must be quick.
 
 | Rule | Detail |
 | --- | --- |
-| Arguments | `.args([…])` takes fixed words and options. `.arg(value)` takes exactly one value, whatever it contains. There is no shell. A value that begins with `-` fails the run (`bad_input`), unless the program calls `.values_may_be_options()`, so a value cannot smuggle in an option. |
+| Arguments | `.args([…])` takes fixed words and options, written in the code: it accepts only string literals (`&'static str`), so a value cannot pass through it unchecked. `.arg(value)` takes exactly one value, whatever it contains. There is no shell. A value that begins with `-` fails the run (`bad_input`), unless the program calls `.values_may_be_options()`, so a value cannot smuggle in an option. |
 | Environment | The program starts with an empty environment. It gets only: the variables named in `.pass_env([…])` or `.pass_secret_env([…])`, copied from the worker when set there; those the definition names for every program with `pass_env` or `pass_secret_env`; `.env(name, value)`; and `JOB_RUN_ID`, `JOB_ATTEMPT`, `JOB_DRY_RUN` (`1` or `0`), `JOB_DATE` for a dated run, and `JOB_OUTPUT_FILE`. With none of the first three it has no `PATH`; `check` warns about such a program job when it takes no input. |
 | Input | The whole input is written as JSON to its standard input. |
 | Ending | Exit status 0 is success. Status 75 (`EXIT_NOT_READY`) means not ready, and status 76 (`EXIT_SKIP`) skips the run (`job_skipped`); the last line of standard error is the reason for either. Any other status fails the run as `exit_code`, or `signal` when a signal killed it. A program that cannot start fails as `error`. Each is retried like an `Error`. |
@@ -457,7 +459,8 @@ async fn read_scripmaster(run: Run, date: ForDate) -> JobResult<u64> {
 
 - The program runs as a program job's does: the same rules for arguments, environment (`JOB_*`
   describe this run), output file, and redacted standard output and error. Its standard input is
-  empty.
+  empty, while a program job's is its input as JSON; pass what a step needs as arguments or
+  variables.
 - It returns what the program wrote, decoded into the `Program`'s type. Exit status 75 returns
   `not_ready`, 76 returns `skip`, and any other failure an error. Returned with `?`, each ends the
   run as a program job's would. The function can also handle them itself; `error.outcome()` tells

@@ -32,6 +32,7 @@ pub use schedules::{CalendarDay, CalendarEntry, DayOff, OverrideView, ScheduleFa
 /// One page of a list, and the cursor for the next.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Page<T> {
+    /// This page's items.
     pub items: Vec<T>,
     /// Pass as `cursor` for the next page; absent on the last.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -56,6 +57,7 @@ pub struct Preview {
 /// What a changing action did.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Done {
+    /// What the action did, in one sentence.
     pub message: String,
     /// Absent when not set.
     #[serde(default, skip_serializing_if = "Option::is_none")]

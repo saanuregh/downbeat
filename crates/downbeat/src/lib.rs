@@ -19,6 +19,7 @@ mod events;
 mod guard;
 mod in_app_client;
 mod job;
+#[cfg(feature = "measure")]
 #[doc(hidden)]
 pub mod measure;
 mod operations;
