@@ -46,8 +46,9 @@ pub use error::{DatabaseError, Error};
 pub use events::{Event, EventDelivery};
 pub use in_app_client::{InAppClient, InAppStart};
 pub use job::{
-    Backoff, EXIT_NOT_READY, FieldShape, ForDate, Job, JobData, JobError, JobResult, MAX_VALUE_BYTES, Outcome, Policy,
-    Program, ProgramSpec, RetryOn, RetryOnSet, Run, Shape, Start, Started, Turn, not_ready, skip,
+    Backoff, EXIT_NOT_READY, EXIT_SKIP, FieldShape, ForDate, Job, JobData, JobError, JobResult, MAX_VALUE_BYTES,
+    Outcome, Policy, Program, ProgramSpec, RetryOn, RetryOnSet, Run, Shape, Start, Started, Turn, fail, not_ready,
+    skip,
 };
 pub use pipeline::{
     Ended, Failure, HasParents, JobBuilder, MapExt, Mapped, Need, NeedOn, NoParents, Parents, Pipeline,
@@ -109,7 +110,7 @@ pub mod prelude {
     pub use crate::{
         BytesExt, Day, Definition, DurationExt, Ended, Event, EventDelivery, FailedBecause, Failure, ForDate, Job,
         JobData, JobError, JobResult, MapExt, NeedOn, Occurrence, Outcome, Pipeline, Program, RetryOn, Run, RunStatus,
-        Schedule, Started, daily_at, every, every_day, job, not_ready, program, skip,
+        Schedule, Started, daily_at, every, every_day, fail, job, not_ready, program, skip,
     };
     pub use chrono::{NaiveDate, Weekday};
     pub use serde::{Deserialize, Serialize};

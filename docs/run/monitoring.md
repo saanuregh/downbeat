@@ -18,7 +18,7 @@ definition.on_event(|delivery: EventDelivery| async move {
 });
 
 definition.log_link("https://logs.example.com/search?run={run_id}");
-definition.redact(|stderr| stderr.replace(&secret_prefix(), "***"));
+definition.redact(|line| line.replace(&secret_prefix(), "***"));
 ```
 
 - `on_event` is called with `Event::Finished` for every finished run. It carries the same
@@ -72,10 +72,11 @@ definition.redact(|stderr| stderr.replace(&secret_prefix(), "***"));
 - `log_link` adds a link to your log system to every run the API and the console show and
   `on_event` receives. `{run_id}` is replaced with the run's id.
 - Every log line a function writes through `tracing` carries its `run_id` and `job`.
-- `redact` runs over a failed program's standard error before its tail is stored. If it panics,
-  the tail is withheld.
+- `redact` runs over each line of every program's standard output and standard error, program
+  jobs' and steps' alike, before the line reaches the worker's log or the tail stored with a failed
+  run. If it panics on a line, that line is withheld.
 - For secrets in environment variables, prefer `pass_secret_env` on a program or the definition:
-  downbeat then hides their values itself, in the worker's log too, which `redact` does not reach.
+  downbeat then hides their values itself, before `redact` runs.
 
 ## Process logs
 

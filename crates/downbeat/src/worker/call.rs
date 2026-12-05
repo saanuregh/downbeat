@@ -13,7 +13,7 @@ use super::{WorkerContext, start_from_job};
 use crate::child_process::protocol::{ChildEnding, FromChild, RunInfo, ToChild};
 use crate::job::{OutputFn, ProgramFn, ProgramSpec};
 use crate::process::{Group, Process, describe_exit};
-use crate::program_runner::{self, ProgramEnding, RunVariables, Running, Unreadable, Written};
+use crate::program_runner::{self, ProgramEnding, Redaction, RunVariables, Running, Unreadable};
 use crate::registry::{RegisteredJob, Registry};
 use crate::store::runs::{RunRow, Timeout};
 
@@ -322,9 +322,9 @@ async fn run_program(
     };
     let env = &context.registry.program_env;
     let command = program_runner::command(spec, env, &variables, output_file);
-    let secrets = program_runner::Secrets::of(spec, env);
+    let redaction = Redaction::of(spec, env, context.registry.redact.as_ref());
     let mut running =
-        match program_runner::start(&context.spawner, command, secrets, Group::Own, input.to_string()).await {
+        match program_runner::start(&context.spawner, command, redaction, Group::Own, input.to_string()).await {
             Ok(running) => running,
             Err(error) => return CallEnding::ProgramNotStarted(format!("{}: {error}", spec.program)),
         };
@@ -363,7 +363,8 @@ async fn run_program(
     }
 }
 
-/// How a program job's program ended, from its exit status and the tail of its standard error.
+/// How a program job's program ended, from its exit status and the tail of its standard error,
+/// already redacted.
 async fn program_ended(running: Running, status: std::io::Result<std::process::ExitStatus>) -> CallEnding {
     // Anything the program left running in the background goes with it, and its standard error
     // closes, so the tail can be read without waiting forever.
@@ -371,6 +372,7 @@ async fn program_ended(running: Running, status: std::io::Result<std::process::E
     match running.ended(status).await {
         ProgramEnding::Succeeded => CallEnding::Ended(ChildEnding::Output(Value::Null)),
         ProgramEnding::NotReady(reason) => CallEnding::Ended(ChildEnding::NotReady(reason)),
+        ProgramEnding::Skip(reason) => CallEnding::Ended(ChildEnding::Skip(reason)),
         ProgramEnding::Failed { code, signal, stderr_tail } => CallEnding::ProgramFailed { code, signal, stderr_tail },
     }
 }
@@ -386,8 +388,7 @@ async fn read_output(
     lease: &mut Lease,
 ) -> CallEnding {
     let written = match program_runner::read_output(output_file) {
-        Ok(Written::Output(written)) => written,
-        Ok(Written::Skip(reason)) => return CallEnding::Ended(ChildEnding::Skip(reason)),
+        Ok(written) => written,
         Err(Unreadable::TooLarge(bytes)) => return CallEnding::Ended(ChildEnding::OutputTooLarge(bytes)),
         Err(Unreadable::Refused(error)) => return CallEnding::Ended(ChildEnding::BadInput(error)),
     };

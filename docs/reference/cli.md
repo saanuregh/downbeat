@@ -89,7 +89,7 @@ limits, no database. It prints the `Outcome`, and exits with failure when the ou
 - A `run.start(…)` in the function fails the run, naming the job, because there is no database to
   start it in.
 - A program job's program starts as a worker would start it, with its input on standard input; its
-  output is read from `JOB_OUTPUT_FILE`, and its standard output goes to the terminal. Exit status 75 prints `NotReady`. It has no timeout or memory limit. A
+  output is read from `JOB_OUTPUT_FILE`, and its standard output and error go to the terminal, redacted as a worker redacts them. Exit status 75 prints `NotReady`, and 76 `Skipped`. It has no timeout or memory limit. A
   program step (`run.run_program`) in a function runs the same way.
 
 ## `migrate`

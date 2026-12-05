@@ -136,7 +136,7 @@ pub(crate) fn import_trades() -> Program<()> {
     Program::new("/bin/sh").args([
         "-c",
         "if [ $(( $(date +%-M) % 2 )) -eq 0 ]; then echo 'the trades file is not here yet' >&2; exit 75; fi; \
-         echo '{\"skip\": \"no trades file today\"}' > \"$JOB_OUTPUT_FILE\"",
+         echo 'no trades file today' >&2; exit 76",
     ])
 }
 

@@ -29,9 +29,9 @@ pub use for_date::ForDate;
 #[doc(hidden)]
 pub use for_date::{program_date, run_date, test_date};
 pub(crate) use outcome::JobEnding;
-pub use outcome::{JobError, JobResult, Outcome, not_ready, skip};
+pub use outcome::{JobError, JobResult, Outcome, fail, not_ready, skip};
 pub use policy::{Backoff, Policy, RetryOn, RetryOnSet, Turn};
-pub use program::{EXIT_NOT_READY, Program, ProgramSpec, program_spec};
+pub use program::{EXIT_NOT_READY, EXIT_SKIP, Program, ProgramSpec, program_spec};
 pub(crate) use program::{ProgramEnv, env_names};
 pub use run::{MAX_VALUE_BYTES, Run, Start};
 pub(crate) use run::{RunLink, RunStartRequest, decode, storable_text, without_nul};

@@ -90,6 +90,32 @@ pub async fn step_looks_for_descriptor_3(run: Run) -> JobResult<Text> {
     .await
 }
 
+/// Its program step says on standard error why there is nothing to do, and exits 76.
+#[job]
+pub async fn step_skips(run: Run) -> JobResult<()> {
+    run.run_program(shell("echo 'no file today' >&2; exit 76")).await
+}
+
+/// Its program step writes its input text as its output, which must decode as a `Text`.
+#[job]
+pub async fn step_output_as_given(run: Run, input: Text) -> JobResult<Text> {
+    run.run_program(shell(r#"printf '%s' "$OUT" > "$JOB_OUTPUT_FILE""#).env("OUT", input.text)).await
+}
+
+/// Its program step prints the value of `E2E_SECRET`, which it passes as a secret, and a password the
+/// test product's `redact` hook hides, to standard output and standard error, and succeeds.
+#[job]
+pub async fn step_prints_secrets(run: Run) -> JobResult<()> {
+    run.run_program(
+        shell(
+            "echo \"step stdout has $E2E_SECRET\"; echo 'step stdout says the password is hunter2'; \
+             echo \"step stderr has $E2E_SECRET\" >&2; echo 'step stderr says the password is hunter2' >&2",
+        )
+        .pass_secret_env(["E2E_SECRET"]),
+    )
+    .await
+}
+
 /// Its program step leaves a helper holding standard error open, then says it is not ready.
 #[job]
 pub async fn step_not_ready_with_a_helper(run: Run) -> JobResult<()> {
@@ -150,6 +176,9 @@ pub(crate) fn program_steps_jobs(pipeline: &mut Pipeline) {
     pipeline.job(runs_a_dated_step);
     pipeline.job(passes_a_value_to_a_step);
     pipeline.job(step_not_ready);
+    pipeline.job(step_skips);
+    pipeline.job(step_output_as_given);
+    pipeline.job(step_prints_secrets);
     pipeline.job(step_fails_with_a_secret);
     pipeline.job(step_sleeps);
     pipeline.job(step_eats_memory);

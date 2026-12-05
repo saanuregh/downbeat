@@ -63,7 +63,7 @@ stored when the run was queued.
 
 | Value | Meaning |
 | --- | --- |
-| `job_skipped` | The function returned `skip("…")`, or a program wrote `{"skip": "…"}`. |
+| `job_skipped` | The function returned `skip("…")`, or a program exited with status 76; the reason is the last line of its standard error. |
 | `condition_false` | An `only_if` condition was false; the reason names it. |
 | `need_not_met` | A need was not met, and the need does not wait. |
 | `input_unchanged` | `.if_changed()`: the input equals the input of the job's last success (for the same date, for a dated job). |
@@ -79,10 +79,12 @@ stored when the run was queued.
 | `crash` | The child process died without the worker killing it: an abort, a signal, the kernel's out-of-memory killer. Also a worker that stopped renewing its lease while the function ran; the reason names the lost worker. | Only with `Crash` in `retry_on` |
 | `out_of_memory` | The worker killed the process group above the job's `max_memory`. | Only with `OutOfMemory` in `retry_on` |
 | `timeout` | The function ran past its timeout. Also preparing the run, or a program job's function or output check, taking longer than the timeout. | Only with `Timeout` in `retry_on` |
-| `exit_code` | A program exited with a status other than 0 or 75. The run's page shows the end of its standard error. | Like `error` |
+| `exit_code` | A program exited with a status other than 0, 75 or 76. The run's page shows the end of its standard error. | Like `error` |
 | `signal` | A program was killed by a signal the worker did not send. | Like `error` |
-| `bad_input` | The input did not fit the job's type, a link's data did not fit, a program's argument looked like an option, or a program's output did not fit its type. | Never |
+| `bad_input` | The input did not fit the job's type, a link's data did not fit, a program's argument looked like an option, or a program job's output did not fit its type. | Never |
+| `bad_output` | A program step's output (`run.run_program`) was not JSON or did not fit the step's type. | Never |
 | `output_too_large` | The output was over 64 KiB. | Never |
+| `job_failed` | The function returned `fail("…")`; the reason is its message. | Never, whatever `retry_on` says |
 | `need_not_met` | A need written with `.or_fail()` was not met. | Never |
 | `gave_up` | Still queued `give_up_after` after it was created and after it was due. The reason ends with the last reason it was queued for. | Never |
 | `job_not_registered` | No running worker has had this job in its build for an hour. Usually a job that was removed or renamed. | Never |

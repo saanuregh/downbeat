@@ -105,7 +105,7 @@ fn main() -> std::process::ExitCode {
 | `pipeline(name, function)` | A pipeline. | [Pipelines](pipelines.md) |
 | `provide(…)` | How to build a value jobs take by reference. | [Jobs](jobs.md#dependencies) |
 | `pass_env([…])`, `pass_secret_env([…])` | Variables every program gets. | [Jobs](jobs.md#program-jobs) |
-| `redact(function)` | Runs over a failed program's standard error before it is stored. | [Jobs](jobs.md#program-jobs) |
+| `redact(function)` | Runs over each line of a program's standard output and standard error before it is logged or stored. | [Jobs](jobs.md#program-jobs) |
 | `on_event(callback)` | Called for every finished run and every event. | [Monitoring](../run/monitoring.md) |
 | `log_link(template)` | A link to your log system per run; `{run_id}` is replaced. | [Monitoring](../run/monitoring.md) |
 | `settings(Settings { … })` | The engine's timings: heartbeat, lease, kill grace, stop within, poll. | [Deploy](../run/deploy.md) |

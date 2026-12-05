@@ -68,11 +68,11 @@ async fn the_scrip_master_count_is_kept_as_a_checkpoint() {
 }
 
 #[test]
-fn import_trades_writes_a_skip_or_exits_not_ready() {
+fn import_trades_exits_skipped_or_not_ready() {
     let spec = import_trades.test(&TestRun::new());
     let script = &spec.args()[1];
     assert!(script.contains("exit 75"), "{script}");
-    assert!(script.contains(r#"{"skip": "no trades file today"}"#), "{script}");
+    assert!(script.contains("exit 76"), "{script}");
 }
 
 #[test]

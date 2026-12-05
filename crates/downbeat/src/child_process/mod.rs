@@ -208,7 +208,9 @@ fn ending_of(result: Result<Value, JobError>) -> ChildEnding {
         }
         Err(JobError(JobEnding::Skip(reason))) => ChildEnding::Skip(cap_text(reason)),
         Err(JobError(JobEnding::NotReady(reason))) => ChildEnding::NotReady(cap_text(reason)),
+        Err(JobError(JobEnding::Fail(reason))) => ChildEnding::Fail(cap_text(reason)),
         Err(JobError(JobEnding::BadInput(error))) => ChildEnding::BadInput(cap_text(error)),
+        Err(JobError(JobEnding::BadOutput(error))) => ChildEnding::BadOutput(cap_text(error)),
         Err(JobError(JobEnding::Error(error))) => ChildEnding::Error(cap_text(error)),
         Err(JobError(JobEnding::StepCancelled(reason))) => ChildEnding::StepCancelled(cap_text(reason)),
         Err(JobError(JobEnding::OutputTooLarge { bytes, .. })) => ChildEnding::OutputTooLarge(bytes),
@@ -320,6 +322,7 @@ impl RunLink for ChildLink {
             run,
             program,
             &self.registry.program_env,
+            self.registry.redact.as_ref(),
             String::new(),
             self.kill_grace,
         ))

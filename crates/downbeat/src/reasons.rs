@@ -102,6 +102,11 @@ pub(crate) fn failed(error: &str, attempt: u32, attempts: u16) -> String {
     }
 }
 
+/// The function returned `fail(reason)`.
+pub(crate) fn job_failed(reason: &str) -> String {
+    format!("Failed: {}.", first_line(reason))
+}
+
 pub(crate) fn panicked(message: &str) -> String {
     format!("Failed: the function panicked: {}.", first_line(message))
 }
@@ -149,6 +154,11 @@ pub(crate) fn output_too_large(bytes: usize) -> String {
 
 pub(crate) fn bad_input(error: &str) -> String {
     format!("Failed: the input does not fit the job: {}.", first_line(error))
+}
+
+/// A program step's output did not decode; `error` names the step's program.
+pub(crate) fn bad_output(error: &str) -> String {
+    format!("Failed: {}.", first_line(error))
 }
 
 pub(crate) fn cancelled(by: &str) -> String {

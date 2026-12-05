@@ -25,7 +25,7 @@ async fn skips_when_nothing_is_published() {
 ```
 
 `.test(&run, input, dependencies…)` returns `Outcome::Succeeded(output)`, `Skipped(reason)`,
-`NotReady(reason)` or `Failed(error)`.
+`NotReady(reason)` or `Failed(error)`; `fail(reason)` is `Failed(reason)`.
 
 ### Setting up the run
 

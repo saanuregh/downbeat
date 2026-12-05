@@ -146,14 +146,16 @@ pub fn takes_an_option(input: Text) -> Program<()> {
     shell("exit 0").args(["sh"]).arg(input.text).values_may_be_options()
 }
 
-/// Writes to its output file as its plan says: `empty`, `skip`, `huge` (a JSON string over
-/// 64 KiB), `not_json` or `not_utf8`.
+/// Writes to its output file as its plan says: `empty`, `skip_key` (an object with a `skip` field),
+/// `huge` (a JSON string over 64 KiB), `not_json` or `not_utf8`; or, for `skip`, says why on
+/// standard error and exits 76.
 #[program]
 pub fn writes_its_output(plan: OutputPlan) -> Program<serde_json::Value> {
     shell(
         r#"case "$KIND" in
   empty) : > "$JOB_OUTPUT_FILE" ;;
-  skip) printf '{"skip": "nothing new"}' > "$JOB_OUTPUT_FILE" ;;
+  skip) echo 'checked the feed' >&2; echo 'nothing new' >&2; exit 76 ;;
+  skip_key) printf '{"skip": "nothing new"}' > "$JOB_OUTPUT_FILE" ;;
   huge) { printf '"'; i=0; while [ "$i" -lt 70 ]; do printf '%1024s' ''; i=$((i+1)); done; printf '"'; } > "$JOB_OUTPUT_FILE" ;;
   not_json) printf 'not json' > "$JOB_OUTPUT_FILE" ;;
   not_utf8) printf '"\377\376"' > "$JOB_OUTPUT_FILE" ;;

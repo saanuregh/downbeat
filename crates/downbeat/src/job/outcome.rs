@@ -1,16 +1,16 @@
-//! How a job function ends: `Ok(output)`, `skip(…)`, `not_ready(…)` or an error.
+//! How a job function ends: `Ok(output)`, `skip(…)`, `not_ready(…)`, `fail(…)` or an error.
 
-use std::fmt::{Debug, Display};
-
-/// The result a job function returns. `?` works on any error that can be printed.
+/// The result a job function returns. `?` works on any standard error, an `anyhow::Error`, a
+/// `String` and a `&str`.
 pub type JobResult<T> = std::result::Result<T, JobError>;
 
 /// Why a job function did not return an output.
 ///
-/// Built by `?` from any printable error, or by [`skip`] and [`not_ready`]. Its text is
-/// [`JobError::message`]. It does not implement `Display` itself: then it would be one of the
-/// printable errors `?` converts, and that conversion would clash with the standard library's
-/// `From<T> for T` (`anyhow::Error` makes the same trade-off).
+/// Built by `?` from any error that converts into `Box<dyn Error + Send + Sync>`, or by [`skip`],
+/// [`not_ready`] and [`fail`]. Its text is [`JobError::message`]: for an error from `?`, the error
+/// and each of its `source()` causes, joined with `: `. It does not implement `Display` or `Error`
+/// itself: then it would be one of the errors `?` converts, and that conversion would clash with
+/// the standard library's `From<T> for T` (`anyhow::Error` makes the same trade-off).
 #[derive(Debug)]
 pub struct JobError(pub(crate) JobEnding);
 
@@ -20,8 +20,10 @@ impl JobError {
         match &self.0 {
             JobEnding::Skip(text)
             | JobEnding::NotReady(text)
+            | JobEnding::Fail(text)
             | JobEnding::Error(text)
             | JobEnding::BadInput(text)
+            | JobEnding::BadOutput(text)
             | JobEnding::StepCancelled(text)
             | JobEnding::ProgramFailed { message: text, .. }
             | JobEnding::OutputTooLarge { message: text, .. } => text,
@@ -33,9 +35,13 @@ impl JobError {
 pub(crate) enum JobEnding {
     Skip(String),
     NotReady(String),
+    /// `fail(…)`: a failure that is never tried again.
+    Fail(String),
     Error(String),
     /// The input did not decode into the job's type.
     BadInput(String),
+    /// A program step's output did not decode into the step's type.
+    BadOutput(String),
     /// A program step (`run.run_program`) was stopped because the run was asked to stop.
     StepCancelled(String),
     /// A program step exited with a failure status: stored as a program job's failure is.
@@ -52,14 +58,38 @@ pub(crate) enum JobEnding {
     },
 }
 
-impl<E: Display + Debug + Send + Sync + 'static> From<E> for JobError {
+impl<E: Into<Box<dyn std::error::Error + Send + Sync>>> From<E> for JobError {
+    /// The error and each of its `source()` causes, joined with `: `.
     fn from(error: E) -> Self {
-        // `{:#}` prints the whole chain for error types that support it, such as anyhow's.
-        JobError(JobEnding::Error(format!("{error:#}")))
+        let error: Box<dyn std::error::Error + Send + Sync> = error.into();
+        let mut text = error.to_string();
+        let mut cause = error.source();
+        while let Some(source) = cause {
+            text.push_str(": ");
+            text.push_str(&source.to_string());
+            cause = source.source();
+        }
+        JobError(JobEnding::Error(text))
     }
 }
 
 impl JobError {
+    /// How the run would end if the function returned this error, such as a program step's
+    /// `not_ready`, so job code can handle one ending and return the others.
+    pub fn outcome(&self) -> Outcome<()> {
+        match &self.0 {
+            JobEnding::Skip(reason) => Outcome::Skipped(reason.clone()),
+            JobEnding::NotReady(reason) => Outcome::NotReady(reason.clone()),
+            JobEnding::Fail(_)
+            | JobEnding::Error(_)
+            | JobEnding::BadInput(_)
+            | JobEnding::BadOutput(_)
+            | JobEnding::StepCancelled(_)
+            | JobEnding::ProgramFailed { .. }
+            | JobEnding::OutputTooLarge { .. } => Outcome::Failed(self.message().to_owned()),
+        }
+    }
+
     /// An error with this message, for when there is no error value to convert.
     pub fn msg(message: impl Into<String>) -> Self {
         JobError(JobEnding::Error(message.into()))
@@ -75,6 +105,12 @@ pub fn skip<T>(reason: impl Into<String>) -> JobResult<T> {
 /// job's `recheck_every`, without spending an attempt.
 pub fn not_ready<T>(reason: impl Into<String>) -> JobResult<T> {
     Err(JobError(JobEnding::NotReady(reason.into())))
+}
+
+/// End the run as failed, without another attempt, whatever the job's `attempts` and `retry_on`
+/// say: retrying cannot help. Children linked with `.after_any` start.
+pub fn fail<T>(reason: impl Into<String>) -> JobResult<T> {
+    Err(JobError(JobEnding::Fail(reason.into())))
 }
 
 /// What a call of a job function produced, as seen by a test.
@@ -94,8 +130,10 @@ impl<T> From<JobResult<T>> for Outcome<T> {
             Err(JobError(JobEnding::Skip(reason))) => Outcome::Skipped(reason),
             Err(JobError(JobEnding::NotReady(reason))) => Outcome::NotReady(reason),
             Err(JobError(
-                JobEnding::Error(error)
+                JobEnding::Fail(error)
+                | JobEnding::Error(error)
                 | JobEnding::BadInput(error)
+                | JobEnding::BadOutput(error)
                 | JobEnding::StepCancelled(error)
                 | JobEnding::ProgramFailed { message: error, .. }
                 | JobEnding::OutputTooLarge { message: error, .. },
@@ -115,22 +153,49 @@ mod tests {
         assert_eq!(skip::<()>("nothing to do").unwrap_err().message(), "nothing to do");
     }
 
+    /// An error that names its cause only through `source()`, as most libraries' errors do.
     #[derive(Debug)]
-    struct NotStdError;
-    impl Display for NotStdError {
+    struct Wrapping(std::io::Error);
+    impl std::fmt::Display for Wrapping {
         fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            f.write_str("the product's own error")
+            f.write_str("the ledger could not be read")
+        }
+    }
+    impl std::error::Error for Wrapping {
+        fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+            Some(&self.0)
         }
     }
 
     fn fails() -> JobResult<()> {
-        Err(NotStdError)?;
+        Err(Wrapping(std::io::Error::other("disk full")))?;
         Ok(())
     }
 
     #[test]
-    fn question_mark_works_on_any_printable_error() {
-        assert_eq!(Outcome::from(fails()), Outcome::Failed("the product's own error".into()));
+    fn question_mark_keeps_the_whole_source_chain() {
+        assert_eq!(Outcome::from(fails()), Outcome::Failed("the ledger could not be read: disk full".into()));
+    }
+
+    #[test]
+    fn question_mark_works_on_text() {
+        fn from_string() -> JobResult<()> {
+            Err(String::from("an owned message"))?
+        }
+        fn from_str() -> JobResult<()> {
+            Err("a fixed message")?
+        }
+        assert_eq!(from_string().unwrap_err().message(), "an owned message");
+        assert_eq!(from_str().unwrap_err().message(), "a fixed message");
+    }
+
+    #[test]
+    fn fail_carries_its_reason_and_an_error_tells_its_outcome() {
+        assert_eq!(Outcome::from(fail::<()>("closed")), Outcome::Failed("closed".into()));
+        assert_eq!(fail::<()>("closed").unwrap_err().outcome(), Outcome::Failed("closed".into()));
+        assert_eq!(not_ready::<()>("later").unwrap_err().outcome(), Outcome::NotReady("later".into()));
+        assert_eq!(skip::<()>("nothing").unwrap_err().outcome(), Outcome::Skipped("nothing".into()));
+        assert_eq!(JobError::msg("broke").outcome(), Outcome::Failed("broke".into()));
     }
 
     #[test]

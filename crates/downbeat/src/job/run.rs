@@ -13,6 +13,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::{Job, JobData, JobEnding, JobError, JobResult, Program, ProgramSpec, Started};
+use crate::definition::Redact;
 use crate::job::ProgramEnv;
 
 /// The run a job function is doing.
@@ -161,10 +162,11 @@ impl Run {
     /// Runs a program as one step of this job and reads the JSON it writes to `JOB_OUTPUT_FILE` as
     /// `Out`, as a `#[program]` runs its program: a cleared environment with its `pass_env` and
     /// `env` variables and the run's `JOB_*` variables, no shell, a value that looks like an option
-    /// refused, and its standard error passed through. Its standard input is empty.
+    /// refused, and its standard output and error passed on redacted. Its standard input is empty.
     ///
-    /// Exit status 75 makes this return `not_ready` with the last line of standard error, and
-    /// `{"skip": "reason"}` as output `skip`; returned with `?`, they end the run that way. Another
+    /// Exit status 75 makes this return `not_ready`, and 76 `skip`, each with the last line of
+    /// standard error; returned with `?`, they end the run that way. An output that is not JSON or
+    /// does not fit `Out` fails the run as `bad_output` when returned. Another
     /// failure status returns an error that, returned with `?`, fails the run as `exit_code` or
     /// `signal` with the end of standard error stored, as a program job's failure is. When the run is
     /// asked to stop, the program gets SIGTERM and, after the grace period, SIGKILL.
@@ -182,7 +184,7 @@ impl Run {
         let name = spec.program.clone();
         let output = self.link.run_program(self, spec).await?;
         serde_json::from_value(output).map_err(|error| {
-            JobError(JobEnding::BadInput(format!("the output of {name} does not fit the step's output type: {error}")))
+            JobError(JobEnding::BadOutput(format!("the output of {name} does not fit the step's output type: {error}")))
         })
     }
 
@@ -221,7 +223,13 @@ impl Run {
 
     /// A run for `run-once`, for this date: attempt 1, due now, and `run.start` fails, because
     /// `run-once` has no database to start another job in.
-    pub(crate) fn for_run_once(for_date: Option<NaiveDate>, zone: Tz, dry_run: bool, program_env: ProgramEnv) -> Self {
+    pub(crate) fn for_run_once(
+        for_date: Option<NaiveDate>,
+        zone: Tz,
+        dry_run: bool,
+        program_env: ProgramEnv,
+        redact: Option<Redact>,
+    ) -> Self {
         Run {
             id: Uuid::nil(),
             attempt: 1,
@@ -232,7 +240,7 @@ impl Run {
             clock: None,
             cancelled: CancellationToken::new(),
             last_checkpoint: None,
-            link: Arc::new(RunOnceLink { program_env }),
+            link: Arc::new(RunOnceLink { program_env, redact }),
         }
     }
 }
@@ -280,9 +288,10 @@ pub(crate) fn decode<T: JobData>(value: Value) -> std::result::Result<T, String>
 }
 
 /// The link of a `run-once` run: progress and checkpoints go nowhere, warnings go to stderr, and
-/// a start fails. Its program steps get the definition's variables.
+/// a start fails. Its program steps get the definition's variables and `redact` hook.
 struct RunOnceLink {
     program_env: ProgramEnv,
+    redact: Option<Redact>,
 }
 
 impl RunLink for RunOnceLink {
@@ -314,6 +323,7 @@ impl RunLink for RunOnceLink {
             run,
             program,
             &self.program_env,
+            self.redact.as_ref(),
             String::new(),
             crate::Settings::default().kill_grace,
         ))

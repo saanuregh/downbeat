@@ -27,7 +27,8 @@ pub struct ProgramSpec {
     pub(crate) env: BTreeMap<String, String>,
     /// Variables copied from the worker's environment, when set there.
     pub(crate) pass_env: Vec<String>,
-    /// The same, for variables whose values downbeat hides in the program's standard error.
+    /// The same, for variables whose values downbeat hides in the program's standard output and
+    /// standard error.
     #[serde(default)]
     pub(crate) pass_secret_env: Vec<String>,
     pub(crate) dir: Option<PathBuf>,
@@ -141,7 +142,8 @@ impl<Out> Program<Out> {
     }
 
     /// Copy these variables from the worker's environment, and hide their values wherever the
-    /// program's standard error goes: the worker's log and the tail kept with a failed run.
+    /// program's standard output and standard error go: the worker's log and the tail kept with a
+    /// failed run.
     #[must_use]
     pub fn pass_secret_env<I, S>(mut self, names: I) -> Self
     where
@@ -181,6 +183,9 @@ pub fn program_spec<Out>(program: Program<Out>) -> ProgramSpec {
 
 /// The exit status a program uses to say "not ready", like `not_ready(…)`.
 pub const EXIT_NOT_READY: i32 = 75;
+
+/// The exit status a program uses to say "nothing to do", like `skip(…)`.
+pub const EXIT_SKIP: i32 = 76;
 
 /// The variables the engine itself sets for a program job.
 pub(crate) mod env_names {

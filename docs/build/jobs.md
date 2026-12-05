@@ -83,12 +83,18 @@ receive it, and `.if_changed()` compares it.
 | Returns `Ok(output)` | `succeeded` | Children linked with `.after` start, with the output. |
 | Returns `skip("reason")` | `skipped` (`job_skipped`) | Nothing that follows success runs. Use it for "there is nothing to do". |
 | Returns `not_ready("reason")` | Back to the queue | Called again after the job's `recheck_every`. Not a failure, and it spends no attempt. Use it for "what I need is not there yet". |
-| Returns an error (`?` on any printable error) | Another attempt after the backoff, while attempts remain; then `failed` (`error`) | Children linked with `.after_any` start once it has failed for good. |
+| Returns `fail("reason")` | `failed` (`job_failed`) | Never tried again, whatever `attempts` and `retry_on` say. Use it when another attempt cannot help, such as a closed account. Children linked with `.after_any` start. |
+| Returns an error (`?` on an error) | Another attempt after the backoff, while attempts remain; then `failed` (`error`) | Children linked with `.after_any` start once it has failed for good. |
 | Panics | `failed` (`panic`) | A panic is never retried. |
 | Crashes, goes over `max_memory`, or runs past its timeout | `failed` (`crash`, `out_of_memory`, `timeout`), or another attempt if `retry_on` lists that kind | |
 
-- `skip` and `not_ready` return `JobResult`, so they sit beside `?`.
+- `skip`, `not_ready` and `fail` return `JobResult`, so they sit beside `?`.
+- `?` takes any standard error, an `anyhow::Error`, a `String` or a `&str`. The stored message is
+  the error and each of its causes (`source()`), joined with `: `.
 - For an error without an error value, use `JobError::msg("…")`.
+- `error.outcome()` says how a `JobError` would end the run, such as the `not_ready` of a
+  [program step](#a-program-as-one-step-of-a-job), so the function can handle one ending itself
+  and return the others.
 - Use `skip` when something else will ask again, such as a schedule that checks every half hour.
 - Use `not_ready` when this run is the only one that will ask, such as a job scheduled once a day.
 
@@ -105,6 +111,23 @@ async fn load_settlement(run: Run, date: ForDate) -> JobResult<u64> {
     }
     run.progress(format!("{rows} rows"));
     Ok(rows)
+}
+```
+
+A failure that another attempt cannot fix, and an error with its cause:
+
+```rust
+#[job(attempts = 3, backoff = 1.minutes())]
+async fn post_statement(_run: Run, input: Statement) -> JobResult<()> {
+    use anyhow::Context;
+    if input.account.id == 0 {
+        return fail("account 0 is closed");
+    }
+    // Stored as "the statement could not be read: …", with the file error's own text.
+    let text = std::fs::read_to_string(format!("/data/{}-{}.txt", input.account.id, input.month))
+        .context("the statement could not be read")?;
+    let _ = text;
+    Ok(())
 }
 ```
 
@@ -185,9 +208,9 @@ way a run's policy differs from the job's.
 | Member | Purpose |
 | --- | --- |
 | `run.is_cancelled()`, `run.cancelled().await` | True, or complete, once this run has been asked to stop: a timeout, a cancel, a lost lease or a shutdown. |
-| `run.progress("41 of 200")` | A line for people, shown with the run. Each call replaces the last. Cut at 64 KiB. Saved with the next heartbeat. |
+| `run.progress("41 of 200")` | A line for people, shown with the run. Each call replaces the last. Cut at 64 KiB. Saved with the next heartbeat, or when the call ends and the run goes back to the queue. |
 | `run.warn("12 rows had no price; left out")` | Something people should look at although the run succeeds. See [warnings](#warnings). |
-| `run.checkpoint(&state)?` | State a later call of the same run reads to continue. At most 64 KiB. Saved with the next heartbeat. |
+| `run.checkpoint(&state)?` | State a later call of the same run reads to continue. At most 64 KiB. Saved with the next heartbeat, or when the call ends and the run goes back to the queue, so the next attempt reads it. |
 | `run.checkpoint_now(&state).await?` | The same, stored before it returns. |
 | `run.last_checkpoint::<S>()` | What an earlier call of this run last saved. A checkpoint that no longer decodes as `S` reads as none, so the run starts over. |
 | `run.run_program(program).await?` | Run a program as one step of this job. See [a program as one step](#a-program-as-one-step-of-a-job). |
@@ -382,10 +405,10 @@ so it must be quick.
 | Arguments | `.args([…])` takes fixed words and options. `.arg(value)` takes exactly one value, whatever it contains. There is no shell. A value that begins with `-` fails the run (`bad_input`), unless the program calls `.values_may_be_options()`, so a value cannot smuggle in an option. |
 | Environment | The program starts with an empty environment. It gets only: the variables named in `.pass_env([…])` or `.pass_secret_env([…])`, copied from the worker when set there; those the definition names for every program with `pass_env` or `pass_secret_env`; `.env(name, value)`; and `JOB_RUN_ID`, `JOB_ATTEMPT`, `JOB_DRY_RUN` (`1` or `0`), `JOB_DATE` for a dated run, and `JOB_OUTPUT_FILE`. With none of the first three it has no `PATH`; `check` warns about such a program job when it takes no input. |
 | Input | The whole input is written as JSON to its standard input. |
-| Ending | Exit status 0 is success. Status 75 (`EXIT_NOT_READY`) means not ready; the last line of standard error is the reason. Any other status fails the run as `exit_code`, or `signal` when a signal killed it. A program that cannot start fails as `error`. Each is retried like an `Error`. |
-| Output | `Program<T>` declares the output type. JSON the program writes to `JOB_OUTPUT_FILE` (an empty file readable only by the worker's user) is the output. An empty file is `null`, which fits `Program<()>`. `{"skip": "reason"}` ends the run as skipped. Output that does not fit `T` fails as `bad_input`; output over 64 KiB as `output_too_large`. |
-| Standard streams | Standard output passes through to the worker's and is never stored. Standard error passes through too, and its last 16 KiB is stored with a failed run, after the definition's `redact` function has run over it. |
-| Secrets | The value of every secret variable (`pass_secret_env`, the program's or the definition's) is replaced with `[redacted]` in each line before it reaches the worker's log or the stored tail. Values under 4 bytes are not hidden. A line over 64 KiB is redacted in 64 KiB pieces. |
+| Ending | Exit status 0 is success. Status 75 (`EXIT_NOT_READY`) means not ready, and status 76 (`EXIT_SKIP`) skips the run (`job_skipped`); the last line of standard error is the reason for either. Any other status fails the run as `exit_code`, or `signal` when a signal killed it. A program that cannot start fails as `error`. Each is retried like an `Error`. |
+| Output | `Program<T>` declares the output type. JSON the program writes to `JOB_OUTPUT_FILE` (an empty file readable only by the worker's user) is the output. An empty file is `null`, which fits `Program<()>`. Output that does not fit `T` fails as `bad_input`; output over 64 KiB as `output_too_large`. |
+| Standard streams | Standard output passes on to the worker's and is never stored. Standard error passes on to the worker's too, and its last 16 KiB is stored with a failed run. Both are redacted first, as the next row says. |
+| Secrets | Each line of standard output and standard error is redacted before it reaches the worker's log or the stored tail: the value of every secret variable (`pass_secret_env`, the program's or the definition's) is replaced with `[redacted]`, then the definition's `redact` function runs over the line. A line the function panics on is withheld. Values under 4 bytes are not hidden. A line over 64 KiB is redacted in 64 KiB pieces. |
 | Stopping | At a timeout or a cancel, the program's process group gets SIGTERM, then SIGKILL after the grace period. Anything it leaves running in its process group is killed when it exits. |
 | Not available | Progress, warnings, checkpoints and `run.start`. Another attempt starts the program again. |
 
@@ -412,10 +435,14 @@ async fn read_scripmaster(run: Run, date: ForDate) -> JobResult<u64> {
 ```
 
 - The program runs as a program job's does: the same rules for arguments, environment (`JOB_*`
-  describe this run), output file and standard error. Its standard input is empty.
+  describe this run), output file, and redacted standard output and error. Its standard input is
+  empty.
 - It returns what the program wrote, decoded into the `Program`'s type. Exit status 75 returns
-  `not_ready`, `{"skip": "reason"}` returns `skip`, and any other failure an error. Returned with
-  `?`, each ends the run as a program job's would. The function can also handle them itself.
+  `not_ready`, 76 returns `skip`, and any other failure an error. Returned with `?`, each ends the
+  run as a program job's would. The function can also handle them itself; `error.outcome()` tells
+  them apart.
+- An output that is not JSON or does not fit the type fails the run as `bad_output` when
+  returned. A value that looks like an option fails it as `bad_input`, as a program job's does.
 - The program runs in the run's process group, so the job's `timeout` and `max_memory` cover it,
   and it is stopped with the run. A step called after the run was asked to stop starts nothing and
   returns an error.

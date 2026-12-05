@@ -121,6 +121,17 @@ pub fn tells_secrets() -> Program<()> {
     .pass_secret_env(["E2E_SECRET"])
 }
 
+/// Prints the value of `E2E_SECRET`, which it passes as a secret, and a password the test product's
+/// `redact` hook hides, to standard output and standard error, and succeeds.
+#[program]
+pub fn prints_secrets() -> Program<()> {
+    shell(
+        "echo \"program stdout has $E2E_SECRET\"; echo 'program stdout says the password is hunter2'; \
+         echo \"program stderr has $E2E_SECRET\" >&2; echo 'program stderr says the password is hunter2' >&2",
+    )
+    .pass_secret_env(["E2E_SECRET"])
+}
+
 /// Times out after a second, then takes two seconds to clean up, writing the file it is given: its
 /// own grace of three seconds lets it finish, where the definition's one second would not.
 #[job(timeout = 1.seconds(), kill_grace = 3.seconds())]
@@ -273,6 +284,7 @@ pub(crate) fn process_rules_jobs(pipeline: &mut Pipeline) {
     pipeline.job(leaves_a_helper);
     pipeline.job(long_stderr);
     pipeline.job(tells_secrets);
+    pipeline.job(prints_secrets);
     pipeline.job(tells_shared);
     pipeline.job(cleans_up_slowly);
     pipeline.job(program_cleans_up_slowly);

@@ -12,6 +12,7 @@ use downbeat::InAppClient;
 use downbeat::rpc::types::StartRequest;
 use downbeat_e2e::condition_jobs::*;
 use downbeat_e2e::process_jobs::{hungry_program, *};
+use downbeat_e2e::program_steps::step_prints_secrets;
 use downbeat_e2e::{DEFINITION_ENV, ExitPlan, Number, Text, child_pid, definition, echo, exits};
 use serde_json::{Value, json};
 use support::rpc::local_rpc;
@@ -93,9 +94,15 @@ async fn a_program_output_file_is_read_as_its_output() {
     assert_eq!(empty.status, "succeeded", "{}", empty.reason);
     assert!(matches!(empty.output, None | Some(Value::Null)), "an empty file is null: {:?}", empty.output);
 
+    // Exit status 76 skips the run, with the last line of standard error as the reason.
     let skipped = ended("skip").await;
     assert_eq!((skipped.status.as_str(), skipped.skipped_because.as_deref()), ("skipped", Some("job_skipped")));
-    assert!(skipped.reason.contains("nothing new"), "{}", skipped.reason);
+    assert_eq!(skipped.reason, "Skipped: nothing new.");
+
+    // An output with a `skip` field is only an output.
+    let skip_key = ended("skip_key").await;
+    assert_eq!(skip_key.status, "succeeded", "{}", skip_key.reason);
+    assert_eq!(skip_key.output, Some(json!({ "skip": "nothing new" })));
 
     for (kind, because) in [("huge", "output_too_large"), ("not_json", "bad_input"), ("not_utf8", "bad_input")] {
         let done = ended(kind).await;
@@ -274,6 +281,40 @@ async fn secret_variables_are_hidden_in_the_worker_log_and_the_kept_tail_even_ac
         assert!(!log.contains(hidden), "the worker's log hides {hidden}");
     }
     assert!(log.contains("the definition's secret is [redacted]"), "the line itself still passes through");
+}
+
+#[tokio::test]
+async fn standard_output_and_error_reach_the_worker_log_redacted_from_a_program_job_and_a_step() {
+    const SECRET: &str = "printed-s3cr3t-0123456789";
+    let database = Database::fresh().await;
+    let client = InAppClient::connect(definition, &database.url).await.unwrap();
+    let app = App::logging_with_env(
+        &database,
+        &["server", "worker", "--queues", "default=2"],
+        "test",
+        &[("E2E_SECRET", SECRET)],
+    );
+
+    let program = client.start(prints_secrets, ()).await.unwrap().run_id();
+    let step = client.start(step_prints_secrets, ()).await.unwrap().run_id();
+    for run in [program, step] {
+        let done = finished(&database.pool, run, SOON).await;
+        assert_eq!(done.status, "succeeded", "{}", done.reason);
+    }
+    let log = std::fs::read_to_string(app.finished_dir.join("app.log")).unwrap();
+    app.stop();
+    for hidden in [SECRET, "hunter2"] {
+        assert!(!log.contains(hidden), "the worker's log hides {hidden}:\n{log}");
+    }
+    for who in ["program", "step"] {
+        for stream in ["stdout", "stderr"] {
+            for line in
+                [format!("{who} {stream} has [redacted]"), format!("{who} {stream} says the password is [redacted]")]
+            {
+                assert!(log.contains(&line), "the line still passes through: {line}\n{log}");
+            }
+        }
+    }
 }
 
 #[tokio::test]

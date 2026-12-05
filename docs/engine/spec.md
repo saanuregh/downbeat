@@ -103,8 +103,8 @@ Modules: `store/runs.rs`, `store/ending.rs`, `views.rs`.
    `skipped_because`: `job_skipped`, `condition_false`, `need_not_met`, `input_unchanged`,
    `not_latest_date` or `date_off`. A
    failed run must have one `failed_because`: `error`, `panic`, `crash`,
-   `out_of_memory`, `timeout`, `exit_code`, `signal`, `bad_input`, `output_too_large`,
-   `need_not_met`, `gave_up` or `job_not_registered`.
+   `out_of_memory`, `timeout`, `exit_code`, `signal`, `bad_input`, `bad_output`,
+   `output_too_large`, `job_failed`, `need_not_met`, `gave_up` or `job_not_registered`.
 5. A queued run must report one `queued_because`, decided in this order when it is read:
    1. `paused`, when an active pause covers everything, its job or its queue;
    2. `waiting_turn`, when another run with `calls > 0` holds its turn key;
@@ -158,10 +158,12 @@ Modules: `worker/mod.rs`, `worker/prepare.rs`, `evaluate.rs`, `worker/call.rs`, 
    | Output, within 64 KiB | `succeeded`, with the output |
    | `skip(reason)` | `skipped` (`job_skipped`) |
    | `not_ready(reason)` | Back to the queue as `not_ready`, after `recheck_every`; nothing counted |
+   | `fail(reason)` | `failed` (`job_failed`), with the reason "Failed: <reason>." |
    | Error | `error`: another attempt or `failed` (section 4) |
    | Panic | `failed` (`panic`) |
    | Output over 64 KiB | `failed` (`output_too_large`) |
    | Input did not decode | `failed` (`bad_input`) |
+   | A program step's output did not decode, returned | `failed` (`bad_output`) |
    | Child exited or was killed by a signal the worker did not send, or sent a message the worker could not read | `crash`: another attempt or `failed` |
    | Over `max_memory` | `out_of_memory`: another attempt or `failed` |
    | Past the timeout | `timeout`: another attempt or `failed` |
@@ -189,7 +191,8 @@ Modules: `job/policy.rs`, `worker/mod.rs`, `worker/decide.rs`, `reaper.rs`.
 2. A failure of kind `Error`, `Timeout`, `Crash` (a crashed child, or a call whose worker was
    lost) or `OutOfMemory` must get another attempt exactly when
    `retry_on` contains the kind and the attempt number is less than `attempts`. Otherwise the run
-   fails. `panic`, `bad_input` and `output_too_large` must never get another attempt. A program
+   fails. `panic`, `bad_input`, `bad_output`, `output_too_large` and `job_failed` must never get
+   another attempt, whatever `retry_on` says. A program
    job's failure (`exit_code`, `signal`, or a program that could not start) is of kind `Error`.
 3. Another attempt must go back to the queue as `backing_off`, with `failures` raised by one,
    after `min(first × 2^(n−2), max)` for attempt `n`, where `first..=max` is the job's backoff.
@@ -500,7 +503,10 @@ sequenceDiagram
 1. While it holds a run, a worker must send a heartbeat every `heartbeat` that sets
    `lease_expires_at = now() + lease`, saves pending progress and checkpoint, and reads
    `cancel_requested_by`. `heartbeat` and `lease` are the definition's `Settings`, the same for
-   every queue.
+   every queue. When the call ends and the run goes back to the queue, the worker must stop the
+   heartbeats and store the progress and checkpoint still pending, fenced, before the requeue,
+   because the requeue raises the fence and the next attempt reads the checkpoint. A run that
+   ends stores none, since the history keeps neither.
 2. A heartbeat that changes no row must stop the call (stop reason *lost*). A cancel requested
    must stop the call (reason *cancel*).
 3. When no heartbeat has succeeded for a whole `lease`, timed by the worker's own monotonic clock
@@ -556,8 +562,9 @@ Modules: `process.rs`, `worker/child_handle.rs`, `worker/call.rs`, `child_proces
      10.8). A
      panic fails the run as `panic`. Code that hangs holds its thread until it returns, while the
      run fails at its timeout; code that aborts the process takes the worker down, and the
-     reaper takes its runs back (section 9). The definition's `redact` hook runs in the worker
-     too: if it panics, the standard error tail is withheld;
+     reaper takes its runs back (section 9). The definition's `redact` hook runs on the thread
+     that reads a program's output stream (rule 10.7), in the worker for a program job and in the
+     run's child for a step: if it panics on a line, that line is withheld;
    - in the server process: a schedule's `.input(…)` function and its day rule
      (section 8); decoding, hashing and reading the `one_per` field of an input before a run is
      created, and decoding an output set by hand; for the preview of a start with
@@ -569,8 +576,8 @@ Modules: `process.rs`, `worker/child_handle.rs`, `worker/call.rs`, `child_proces
    group, with a parent-death signal of SIGKILL and `oom_score_adj` 1000. It must exit at once if
    the worker died before the signal was set. When the thread that waits for the process cannot
    start, the process group must be killed and reaped, and the start fails like any other. When a
-   thread that feeds a program's input or keeps its standard error cannot start, the program must
-   be killed and the call ends as a program that did not start.
+   thread that feeds a program's input or passes on its standard output or standard error cannot
+   start, the program must be killed and the call ends as a program that did not start.
 3. A child must report ready within 60 seconds, and serves one run. Until its run arrives it waits
    on one thread; the function runs on a multi-thread runtime started when the run arrives. Messages are length-framed
    JSON over a Unix socket. A child must not touch the engine's tables. When
@@ -597,26 +604,33 @@ Modules: `process.rs`, `worker/child_handle.rs`, `worker/call.rs`, `child_proces
    with `-` must fail the run as `bad_input` unless the program calls `.values_may_be_options()`,
    because a value must not add an option. When the program
    exits, its process group must be killed. At a stop, the group gets SIGTERM, then SIGKILL after
-   `kill_grace`. The value (4 bytes or longer) of every `pass_secret_env` variable must be replaced
-   with `[redacted]` in each line of standard error before the line reaches the worker's standard
-   error or the kept tail, and before the tail is cut to 16 KiB; a line is read as at most 64 KiB.
-8. A program job's exit status 0 means success: an empty output file is `null`, a JSON object with a
-   string `skip` ends the run as skipped, a file over 64 KiB fails as `output_too_large`, and a
-   file that is not JSON (including one that is not UTF-8) or does not fit the output type fails as
-   `bad_input`. Status 75 means not
-   ready. Any other ending fails as `exit_code` or `signal`, with the last 16 KiB of standard error
-   stored after the definition's `redact` hook; when a process the program left running holds
-   standard error open, the tail is what was read within two seconds of the exit. A program that cannot be started fails as `error`,
+   `kill_grace`. Standard output and standard error must be piped, and each line of either redacted
+   before it reaches the same stream of the process that started the program (so the worker's
+   log) or the kept tail, and before the tail
+   is cut to 16 KiB: the value (4 bytes or longer) of every `pass_secret_env` variable is replaced
+   with `[redacted]`, then the definition's `redact` hook runs over the line without its line
+   ending; a line is read as at most 64 KiB. With nothing to hide, what is read passes on at once,
+   a partial line included. Neither stream may reach the worker's log unredacted, because a
+   program prints what it is given.
+8. A program job's exit status 0 means success: an empty output file is `null`, a file over 64 KiB
+   fails as `output_too_large`, and a file that is not JSON (including one that is not UTF-8) or
+   does not fit the output type fails as `bad_input`. Status 75 (`EXIT_NOT_READY`) means not ready
+   and status 76 (`EXIT_SKIP`) skips the run (`job_skipped`), each with the last line of standard
+   error as its reason. Any other ending fails as `exit_code` or `signal`, with the last 16 KiB of
+   standard error stored, redacted as rule 7 says; when a process the program left running holds
+   standard output or error open, the tail is what was read within two seconds of the exit. A program that cannot be started fails as `error`,
    with the reason naming why.
 9. A job's program step (`run.run_program`) is started by the run's child (or `run-once`), from
    one thread, with rule 2's parent-death signal and `oom_score_adj`, but in the child's process
-   group, so rules 4, 5 and 6 cover it. It must get rule 7's environment, output file and refusal
-   of a value that looks like an option (which returns `bad_input`), and empty standard input. The
+   group, so rules 4, 5 and 6 cover it. It must get rule 7's environment, output file, redaction and
+   refusal of a value that looks like an option (which returns `bad_input`), and empty standard
+   input. The
    child's socket to the worker must be close-on-exec, so a program never inherits it, and the
    output file must be removed however the step ends, even when its future is dropped. It ends as
    rule 8 says, returned to the function rather than ending the run: exit 0 returns the output
-   decoded into the step's type (or `skip`; output over 64 KiB ends the run as
-   `output_too_large` when returned), 75 `not_ready`, and any other status an error
+   decoded into the step's type (output over 64 KiB ends the run as `output_too_large` when
+   returned, and output that is not JSON or does not fit the type as `bad_output`), 75
+   `not_ready`, 76 `skip`, and any other status an error
    that, when the function returns it, fails the run as `exit_code` or `signal` with the standard
    error tail stored as rule 8 says. When the run is asked to stop, the child must catch SIGTERM,
    send it to its process group, and SIGKILL the program after `kill_grace`; the step then returns
@@ -634,7 +648,7 @@ Modules: `cli.rs` (`wait_for_signal`, `serve`), `worker/mod.rs`, `definition.rs`
 2. The worker must wait up to `stop_within - kill_grace - 5 s` for its slots to finish. Then it
    must stop each running call (section 9, step 4). A call that ends by itself during the grace
    period must be recorded as it ended. A program job's program is asked to stop with SIGTERM, so it is recorded as ended only when
-   it exits 0 (its output is then checked as usual) or 75 within the grace period; any other exit
+   it exits 0 (its output is then checked as usual), 75 or 76 within the grace period; any other exit
    counts as stopped. Otherwise the run must go back to the queue at once as `no_free_worker`, with
    `interruptions` raised by one and nothing else counted. A run being prepared goes back to the
    queue at once, as `no_free_worker`, with nothing counted.

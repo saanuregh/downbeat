@@ -130,7 +130,7 @@ impl Definition {
     }
 
     /// The same as [`Definition::pass_env`], for variables whose values downbeat hides wherever a
-    /// program's standard error goes, as `Program::pass_secret_env` does.
+    /// program's standard output and standard error go, as `Program::pass_secret_env` does.
     pub fn pass_secret_env<I, S>(&mut self, names: I)
     where
         I: IntoIterator<Item = S>,
@@ -139,7 +139,11 @@ impl Definition {
         self.program_env.secret.extend(names.into_iter().map(Into::into));
     }
 
-    /// Runs over a failed program's standard error before its tail is stored.
+    /// Runs over each line of every program's standard output and standard error, program jobs'
+    /// and steps' alike, without its line ending and after the secret variables' values are
+    /// hidden, before the line reaches the worker's log or the tail stored with a failed run. A
+    /// line that is not UTF-8 arrives with its invalid bytes replaced. If the function panics, the
+    /// line is withheld.
     pub fn redact<F>(&mut self, redact: F)
     where
         F: Fn(&str) -> String + Send + Sync + 'static,

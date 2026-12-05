@@ -178,6 +178,11 @@ async fn execute(context: &WorkerContext, spare: &mut Spare, mut run: RunRow) {
         },
         None => Decision::child_failed("this worker's build does not have the job"),
     };
+    // A run that goes back keeps its row, so what its call left for the next heartbeat is stored
+    // first; an ending moves the run to the history, which keeps neither.
+    if let Decision::Requeue(_) = decision {
+        lease.store_pending().await;
+    }
     drop(lease);
     record(context, &run, decision).await;
 }

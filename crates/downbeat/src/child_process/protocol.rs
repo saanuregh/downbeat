@@ -81,12 +81,16 @@ pub(crate) enum ChildEnding {
     Output(Value),
     Skip(String),
     NotReady(String),
+    /// `fail(…)`: never tried again.
+    Fail(String),
     Error(String),
     Panic(String),
     /// The output, in bytes, was over the limit.
     OutputTooLarge(usize),
     /// The input did not decode into the job's type.
     BadInput(String),
+    /// A program step's output did not decode into the step's type.
+    BadOutput(String),
     /// A program step was stopped because the run was asked to stop.
     StepCancelled(String),
     /// A program step exited with a failure status, and the end of its standard error.

@@ -123,6 +123,7 @@ pub(crate) struct Process {
 #[derive(Default)]
 pub(crate) struct Pipes {
     pub(crate) stdin: Option<std::process::ChildStdin>,
+    pub(crate) stdout: Option<std::process::ChildStdout>,
     pub(crate) stderr: Option<std::process::ChildStderr>,
 }
 
@@ -131,7 +132,7 @@ impl Process {
     /// process is killed with its group and reaped, so none runs unwatched, and the error returns.
     fn watch(mut child: Child, group: Group) -> io::Result<Process> {
         let pid = i32::try_from(child.id()).expect("a process id fits in i32");
-        let child_pipes = Pipes { stdin: child.stdin.take(), stderr: child.stderr.take() };
+        let child_pipes = Pipes { stdin: child.stdin.take(), stdout: child.stdout.take(), stderr: child.stderr.take() };
         let exited = Arc::new(AtomicBool::new(false));
         let (sender, exit) = oneshot::channel();
         let flag = Arc::clone(&exited);

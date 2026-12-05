@@ -30,8 +30,8 @@ impl App {
         App::spawn(database, args, environment, env, false)
     }
 
-    /// The same as `with`, writing what it logs to a file that `wait_until_logged` reads, instead
-    /// of to the test's output.
+    /// The same as `with`, writing what it logs, and its standard output, to a file that
+    /// `wait_until_logged` reads, instead of to the test's output.
     pub fn logging(database: &Database, args: &[&str], environment: &str) -> App {
         App::spawn(database, args, environment, &[], true)
     }
@@ -55,7 +55,8 @@ impl App {
             .stdin(Stdio::null());
         if to_file {
             // Beside the finished-run files, which `on_event` names by run id or audit id.
-            command.stderr(std::fs::File::create(finished_dir.join("app.log")).unwrap());
+            let log = std::fs::File::create(finished_dir.join("app.log")).unwrap();
+            command.stdout(log.try_clone().unwrap()).stderr(log);
         }
         let process = command.spawn().expect("the test app starts");
         App { process, finished_dir }

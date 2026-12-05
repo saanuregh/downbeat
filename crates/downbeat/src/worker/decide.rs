@@ -79,6 +79,9 @@ fn decide_call(
             let reason = reasons::failed(&error, facts.attempt, policy.attempts);
             facts.fail_or_retry(RetryOn::Error, CallFailure::Error, reason, error)
         }
+        CallEnding::Ended(ChildEnding::Fail(reason)) => {
+            facts.fail(CallFailure::JobFailed, reasons::job_failed(&reason), Some(reason))
+        }
         CallEnding::Ended(ChildEnding::Panic(message)) => {
             facts.fail(CallFailure::Panic, reasons::panicked(&message), Some(message))
         }
@@ -87,6 +90,9 @@ fn decide_call(
         }
         CallEnding::Ended(ChildEnding::BadInput(error)) => {
             facts.fail(CallFailure::BadInput, reasons::bad_input(&error), Some(error))
+        }
+        CallEnding::Ended(ChildEnding::BadOutput(error)) => {
+            facts.fail(CallFailure::BadOutput, reasons::bad_output(&error), Some(error))
         }
         CallEnding::Ended(ChildEnding::ProgramFailed { code, signal, stderr_tail }) => {
             facts.program_failed(code, signal, &stderr_tail)
@@ -148,7 +154,9 @@ pub(super) enum CallFailure {
     ExitCode,
     Signal,
     BadInput,
+    BadOutput,
     OutputTooLarge,
+    JobFailed,
 }
 
 impl CallFailure {
@@ -162,7 +170,9 @@ impl CallFailure {
             CallFailure::ExitCode => FailedBecause::ExitCode,
             CallFailure::Signal => FailedBecause::Signal,
             CallFailure::BadInput => FailedBecause::BadInput,
+            CallFailure::BadOutput => FailedBecause::BadOutput,
             CallFailure::OutputTooLarge => FailedBecause::OutputTooLarge,
+            CallFailure::JobFailed => FailedBecause::JobFailed,
         }
     }
 
@@ -176,7 +186,9 @@ impl CallFailure {
             CallFailure::ExitCode => CallEnded::ExitCode,
             CallFailure::Signal => CallEnded::Signal,
             CallFailure::BadInput => CallEnded::BadInput,
+            CallFailure::BadOutput => CallEnded::BadOutput,
             CallFailure::OutputTooLarge => CallEnded::OutputTooLarge,
+            CallFailure::JobFailed => CallEnded::JobFailed,
         }
     }
 }
@@ -257,21 +269,13 @@ impl<'a> CallFacts<'a> {
         )
     }
 
-    /// A program's standard error after the definition's `redact` hook. The hook is product code
-    /// running in the worker, so it is guarded; if it panics, the tail is withheld, since what it
-    /// should have hidden cannot be known.
-    fn redacted(&self, stderr_tail: &str) -> String {
-        let Some(redact) = self.context.registry.redact.as_ref() else { return stderr_tail.to_owned() };
-        crate::guard::guarded("the redact hook", || Ok(redact(stderr_tail)))
-            .unwrap_or_else(|error| format!("[standard error withheld: {error}]"))
-    }
-
+    /// `stderr_tail` is already redacted, a line at a time, as it was read.
     fn program_failed(&self, code: Option<i32>, signal: Option<i32>, stderr_tail: &str) -> Decision {
         let failure = if signal.is_some() { CallFailure::Signal } else { CallFailure::ExitCode };
         let reason = reasons::command_failed(code, signal);
         match self.fail_or_retry(RetryOn::Error, failure, reason.clone(), reason) {
             Decision::End(mut ending) => {
-                ending.stderr_tail = Some(self.redacted(stderr_tail));
+                ending.stderr_tail = Some(stderr_tail.to_owned());
                 Decision::End(ending)
             }
             other => other,

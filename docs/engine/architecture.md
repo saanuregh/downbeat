@@ -86,7 +86,7 @@ message broker; [Performance](performance.md#at-scale) measures how far that goe
 | `describe.rs` | Jobs and schedules in words, for `check`, the snapshot and the views. |
 | `job/mod.rs` | The `Job` trait and `JobSpec`, a job with its types erased; input normalising and hashing. |
 | `job/data.rs` | `JobData`, shapes, the canonical identity hash. |
-| `job/outcome.rs` | `JobResult`, `JobError`, `skip`, `not_ready`, `Outcome`. |
+| `job/outcome.rs` | `JobResult`, `JobError`, `skip`, `not_ready`, `fail`, `Outcome`. |
 | `job/policy.rs` | `Policy`, its defaults, backoff and retry rules. |
 | `job/program.rs` | `Program`, `ProgramSpec`, `ProgramEnv` (the variables every program gets), the program environment names. |
 | `job/run.rs` | `Run` and `run.start`. |
@@ -112,14 +112,14 @@ message broker; [Performance](performance.md#at-scale) measures how far that goe
 | `error.rs` | `Error`, what `migrate` and `InAppClient` fail with. |
 | `process_error.rs` | `ProcessError` (crate-private), why a role, a command or a child process stopped; printed before the process exits. |
 | `process.rs` | Spawning processes from one thread: process groups (a program step joins its run's), parent-death signal, OOM score, a process group's memory from `/proc`. Used by the worker and by a child process's program steps. Most of the `unsafe` code; the rest is `child_process/mod.rs` taking its descriptor. |
-| `program_runner.rs` | Running a program: a program job's in the worker, and a job's program step (`run.run_program`) in its run's child process; its environment, output file, standard error tail and ending. |
+| `program_runner.rs` | Running a program: a program job's in the worker, and a job's program step (`run.run_program`) in its run's child process; its environment, output file, redaction of standard output and error (secret values and the `redact` hook, a line at a time), standard error tail and ending. |
 | `child_process/mod.rs` | The child process: calling one run's job function. |
 | `child_process/protocol.rs` | The messages between a worker and its child process, and their framing. |
 | `worker/mod.rs` | The worker role: slots, claiming, driving a run (`drive`), recording how a call ended (`record`), shutdown. |
 | `worker/decide.rs` | Deciding how a call ended against the job's policy (`decide`, `CallFacts`): an ending or a re-queue. |
 | `worker/prepare.rs` | Preparing a run: running `evaluate` on a blocking thread, storing the input, checking the job's `.dates` and `.not_before` rules for the run's date, then needs and `if_changed`. |
 | `worker/call.rs` | Calling a function in its child process (`function`), or a program job in the worker (`program`), under its timeout, memory limit, lease and shutdown; product code on blocking threads (`in_worker`). |
-| `worker/lease.rs` | Heartbeats, and noticing when a run must stop. |
+| `worker/lease.rs` | Heartbeats, noticing when a run must stop, and storing the progress and checkpoint still pending before a requeue. |
 | `worker/child_handle.rs` | The worker's handle on a child process, and each slot's `Spare`. |
 | `periodic.rs` | Running a task on an interval, with a failure or panic logged and the task run again: the server's tasks and the reaper's two clocks. |
 | `reaper.rs` | Taking back lost runs; ending expired, cancelled, given-up and unregistered runs; pruning, on a clock of its own. |
@@ -298,7 +298,8 @@ sequenceDiagram
    worker calls its function, starts the program and checks its output file, with no child.
 7. **Decide and record.** `worker::decide` maps the ending to a `Decision`: `End`, `Requeue`, or
    `Nothing` when the worker no longer holds the run. An `End` keeps the call's warnings; a
-   `Requeue` drops them. `worker::record` writes it: `store::ending::end` for an ending,
+   `Requeue` drops them. Before a `Requeue`, the lease stores the progress and checkpoint still
+   waiting for a heartbeat. `worker::record` writes it: `store::ending::end` for an ending,
    `claim::requeue` otherwise.
 8. **Deliver.** When the product has an `on_event`, the ending also added the run's
    `run_delivery` row. The server's `delivery::deliver` claims it, calls `on_event` with
@@ -370,7 +371,7 @@ A service's `runs.retry` through `POST /rpc` takes the same path from step 3 on,
 - **Isolation.** Job functions run in child processes, one per run, so a crash, a memory kill or
   a hang costs only that run, and nothing a function leaves behind reaches the next. Shorter
   product code runs guarded in the worker (conditions, adapters, the input type, program job
-  functions and output checks, `redact`) or in the server (schedule inputs, day rules,
+  functions and output checks, `redact` on a program job's output streams) or in the server (schedule inputs, day rules,
   callbacks): a panic costs that call, but a hang holds a thread and an abort stops the process.
   Children never write to the engine's tables.
 - **Callbacks.** Waiting rows are pushed five minutes ahead and committed before the callback

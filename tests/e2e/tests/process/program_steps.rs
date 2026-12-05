@@ -73,6 +73,45 @@ async fn a_step_that_exits_75_sends_the_run_back_as_not_ready() {
 }
 
 #[tokio::test]
+async fn a_step_that_exits_76_skips_the_run_with_the_last_line_of_stderr() {
+    let database = Database::fresh().await;
+    let client = InAppClient::connect(definition, &database.url).await.unwrap();
+    let _app = App::start(&database);
+
+    let run = client.start(step_skips, ()).await.unwrap().run_id();
+    let done = finished(&database.pool, run, SOON).await;
+    assert_eq!(
+        (done.status.as_str(), done.skipped_because.as_deref()),
+        ("skipped", Some("job_skipped")),
+        "{}",
+        done.reason
+    );
+    assert_eq!(done.reason, "Skipped: no file today.");
+}
+
+#[tokio::test]
+async fn a_step_output_that_does_not_decode_fails_as_bad_output() {
+    let database = Database::fresh().await;
+    let client = InAppClient::connect(definition, &database.url).await.unwrap();
+    let _app = App::start(&database);
+
+    for written in [r#"{"n": 1}"#, "not json"] {
+        let run = client.start(step_output_as_given, Text { text: written.into() }).await.unwrap().run_id();
+        let done = finished(&database.pool, run, SOON).await;
+        assert_eq!(
+            (done.status.as_str(), done.failed_because.as_deref()),
+            ("failed", Some("bad_output")),
+            "{written}: {}",
+            done.reason
+        );
+        assert_eq!(done.calls, 1, "{written}: a bad output is never tried again");
+    }
+    let fits = client.start(step_output_as_given, Text { text: r#"{"text": "fits"}"#.into() }).await.unwrap();
+    let done = finished(&database.pool, fits.run_id(), SOON).await;
+    assert_eq!(done.output, Some(json!({ "text": "fits" })), "{}", done.reason);
+}
+
+#[tokio::test]
 async fn a_failed_step_fails_the_run_with_its_exit_code_and_redacted_stderr() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();

@@ -249,7 +249,11 @@ words! {
         ExitCode => "exit_code",
         Signal => "signal",
         BadInput => "bad_input",
+        /// A program step's output did not decode into the step's type.
+        BadOutput => "bad_output",
         OutputTooLarge => "output_too_large",
+        /// The function returned `fail(…)`: never tried again.
+        JobFailed => "job_failed",
         NeedNotMet => "need_not_met",
         GaveUp => "gave_up",
         JobNotRegistered => "job_not_registered",
@@ -273,7 +277,9 @@ words! {
         ExitCode => "exit_code",
         Signal => "signal",
         BadInput => "bad_input",
+        BadOutput => "bad_output",
         OutputTooLarge => "output_too_large",
+        JobFailed => "job_failed",
     }
 }
 

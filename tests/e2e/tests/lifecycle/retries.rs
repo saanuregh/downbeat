@@ -72,6 +72,40 @@ async fn a_panic_a_bad_input_and_a_too_large_output_never_get_another_attempt() 
     }
 }
 
+// 9.1: a checkpoint left for the next heartbeat is stored when the call ends, before the run goes
+// back to the queue, so the next attempt reads it.
+#[tokio::test]
+async fn a_checkpoint_saved_just_before_a_failed_call_is_read_by_the_next_attempt() {
+    let database = Database::fresh().await;
+    let client = InAppClient::connect(definition, &database.url).await.unwrap();
+    let _app = App::start(&database);
+
+    let run = client.start(checkpoints_then_fails, ()).await.unwrap().run_id();
+    let done = finished(&database.pool, run, SOON).await;
+    assert_eq!(done.status, "succeeded", "{}", done.reason);
+    assert_eq!(done.output, Some(serde_json::json!({ "text": "saved before failing" })));
+    assert_eq!(done.calls, 2);
+}
+
+// 4.2: `fail` ends the run as `job_failed` on its first call, whatever `attempts` and `retry_on` say.
+#[tokio::test]
+async fn fail_ends_the_run_at_once_though_attempts_remain() {
+    let database = Database::fresh().await;
+    let client = InAppClient::connect(definition, &database.url).await.unwrap();
+    let _app = App::start(&database);
+
+    let run = client.start(fails_for_good, ()).await.unwrap().run_id();
+    let done = finished(&database.pool, run, SOON).await;
+    assert_eq!(
+        (done.status.as_str(), done.failed_because.as_deref()),
+        ("failed", Some("job_failed")),
+        "{}",
+        done.reason
+    );
+    assert_eq!(done.reason, "Failed: the account is closed.");
+    assert_eq!((done.calls, done.failures), (1, 1), "{}", done.reason);
+}
+
 #[tokio::test]
 async fn check_now_makes_a_run_backing_off_due_at_once() {
     let database = Database::fresh().await;

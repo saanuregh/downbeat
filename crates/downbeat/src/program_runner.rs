@@ -1,7 +1,7 @@
 //! Running a program: a program job's, which the worker starts in place of a function, and a job's
 //! program step (`run.run_program`), which the run's child starts. Both get the same environment,
-//! output file, standard error tail and reading of how the program ended; each caller decides how
-//! to stop it.
+//! output file, redaction of standard output and error, standard error tail and reading of how the
+//! program ended; each caller decides how to stop it.
 
 use std::collections::VecDeque;
 use std::io::{BufRead, Read, Write};
@@ -15,8 +15,9 @@ use chrono::NaiveDate;
 use serde_json::Value;
 use uuid::Uuid;
 
+use crate::definition::Redact;
 use crate::job::{
-    EXIT_NOT_READY, JobEnding, JobError, JobResult, MAX_VALUE_BYTES, ProgramEnv, ProgramSpec, Run, env_names,
+    EXIT_NOT_READY, EXIT_SKIP, JobEnding, JobError, JobResult, MAX_VALUE_BYTES, ProgramEnv, ProgramSpec, Run, env_names,
 };
 use crate::process::{self, Group, Launch, Process, Spawner};
 
@@ -26,21 +27,24 @@ const STDERR_TAIL: usize = 16 * 1024;
 /// The longest line hidden as one piece; a longer line is redacted in pieces of this size.
 const LONGEST_LINE: u64 = 64 * 1024;
 
-/// The values of the secret variables a program gets, hidden wherever its standard error goes.
-/// Standard error is hidden a line at a time, so a value spanning lines, such as a PEM key, is
-/// hidden line by line. Values or lines shorter than four bytes are not hidden: a secret `1` would
-/// blank every digit.
-#[derive(Debug, Default)]
-pub(crate) struct Secrets(Vec<Vec<u8>>);
+/// What is hidden in each line of a program's standard output and standard error, before the line
+/// reaches this process's own stream or the kept tail: first the values of the secret variables the
+/// program gets, then whatever the definition's `redact` hook replaces. A value spanning lines, such
+/// as a PEM key, is hidden line by line. Values shorter than four bytes are not hidden: a secret `1`
+/// would blank every digit.
+pub(crate) struct Redaction {
+    secrets: Vec<Vec<u8>>,
+    hook: Option<Redact>,
+}
 
-impl Secrets {
+impl Redaction {
     const SHORTEST: usize = 4;
 
     /// The values, in this process's environment, of the definition's and the program's secret
-    /// variables; longest first, so a secret that contains another is hidden whole.
-    pub(crate) fn of(spec: &ProgramSpec, env: &ProgramEnv) -> Secrets {
+    /// variables, longest first, so a secret that contains another is hidden whole; and the hook.
+    pub(crate) fn of(spec: &ProgramSpec, env: &ProgramEnv, hook: Option<&Redact>) -> Redaction {
         use std::os::unix::ffi::OsStringExt;
-        let mut values: Vec<Vec<u8>> = env
+        let mut secrets: Vec<Vec<u8>> = env
             .secret
             .iter()
             .chain(&spec.pass_secret_env)
@@ -54,14 +58,45 @@ impl Secrets {
             })
             .filter(|value| value.len() >= Self::SHORTEST)
             .collect();
-        values.sort_by_key(|value| std::cmp::Reverse(value.len()));
-        values.dedup();
-        Secrets(values)
+        secrets.sort_by_key(|value| std::cmp::Reverse(value.len()));
+        secrets.dedup();
+        Redaction { secrets, hook: hook.cloned() }
     }
 
-    /// `text` with every value replaced by `[redacted]`.
-    fn hide(&self, text: &[u8]) -> Vec<u8> {
-        self.0.iter().fold(text.to_vec(), |text, secret| replace_all(&text, secret, b"[redacted]"))
+    fn hides_nothing(&self) -> bool {
+        self.secrets.is_empty() && self.hook.is_none()
+    }
+
+    /// One line, with its line ending, as it may be shown. The hook is product code, so it is
+    /// guarded: if it panics, the line is withheld, since what it should have hidden cannot be known.
+    fn line(&self, line: &[u8], stream: Stream) -> Vec<u8> {
+        let hidden = self.secrets.iter().fold(line.to_vec(), |text, secret| replace_all(&text, secret, b"[redacted]"));
+        let Some(hook) = &self.hook else { return hidden };
+        let (body, ending) = match hidden.strip_suffix(b"\n") {
+            Some(body) => (body, "\n"),
+            None => (&hidden[..], ""),
+        };
+        let text = String::from_utf8_lossy(body);
+        match crate::guard::guarded("the redact hook", || Ok(hook(&text))) {
+            Ok(redacted) => format!("{redacted}{ending}").into_bytes(),
+            Err(error) => format!("[{} withheld: {error}]{ending}", stream.name()).into_bytes(),
+        }
+    }
+}
+
+/// One of a program's two output streams.
+#[derive(Debug, Clone, Copy)]
+enum Stream {
+    Output,
+    Error,
+}
+
+impl Stream {
+    fn name(self) -> &'static str {
+        match self {
+            Stream::Output => "standard output",
+            Stream::Error => "standard error",
+        }
     }
 }
 
@@ -112,10 +147,10 @@ pub(crate) fn create_output_file(spec: &ProgramSpec, path: &Path) -> Result<(), 
 
 /// The program's command: a cleared environment with the definition's and its own passed
 /// variables, its `env` variables and the run's `JOB_*` variables, its arguments without a shell,
-/// standard input and error piped.
+/// and its standard streams piped.
 pub(crate) fn command(spec: &ProgramSpec, env: &ProgramEnv, run: &RunVariables, output_file: &Path) -> Command {
     let mut command = Command::new(&spec.program);
-    command.args(&spec.args).env_clear().stdin(Stdio::piped()).stdout(Stdio::inherit()).stderr(Stdio::piped());
+    command.args(&spec.args).env_clear().stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     for name in env.pass.iter().chain(&env.secret).chain(&spec.pass_env).chain(&spec.pass_secret_env) {
         if let Ok(value) = std::env::var(name) {
             command.env(name, value);
@@ -139,18 +174,21 @@ pub(crate) fn command(spec: &ProgramSpec, env: &ProgramEnv, run: &RunVariables, 
 /// The end of a program's standard error, as far as it has been read.
 type Tail = Arc<Mutex<VecDeque<u8>>>;
 
-/// A started program, and the thread that keeps the end of its standard error.
+/// A started program, the thread that passes its standard output on, and the one that passes its
+/// standard error on and keeps its end.
 pub(crate) struct Running {
     pub(crate) process: Process,
+    stdout: Option<std::thread::JoinHandle<()>>,
     tail: Option<(std::thread::JoinHandle<()>, Tail)>,
 }
 
-/// Starts a program, writes `input` to its standard input, and keeps the end of its standard
-/// error with `secrets` hidden. A thread the system refuses kills the program and fails the start.
+/// Starts a program and writes `input` to its standard input. Its standard output and error pass on
+/// to this process's, redacted, and the end of its standard error is kept. A thread the system
+/// refuses kills the program and fails the start.
 pub(crate) async fn start(
     spawner: &Spawner,
     command: Command,
-    secrets: Secrets,
+    redaction: Redaction,
     group: Group,
     input: String,
 ) -> std::io::Result<Running> {
@@ -164,12 +202,28 @@ pub(crate) async fn start(
             return Err(error);
         }
     }
+    let redaction = Arc::new(redaction);
+    let stdout = match process.child_pipes.stdout.take() {
+        None => None,
+        Some(stdout) => {
+            let redaction = Arc::clone(&redaction);
+            let passed = std::thread::Builder::new()
+                .spawn(move || pass_on(stdout, &redaction, Stream::Output, |bytes| write_to(std::io::stdout(), bytes)));
+            match passed {
+                Ok(reader) => Some(reader),
+                Err(error) => {
+                    process.kill();
+                    return Err(error);
+                }
+            }
+        }
+    };
     let tail = match process.child_pipes.stderr.take() {
         None => None,
         Some(stderr) => {
             let tail: Tail = Arc::default();
             let kept = Arc::clone(&tail);
-            match std::thread::Builder::new().spawn(move || keep_tail(stderr, &kept, &secrets)) {
+            match std::thread::Builder::new().spawn(move || keep_tail(stderr, &kept, &redaction)) {
                 Ok(reader) => Some((reader, tail)),
                 Err(error) => {
                     process.kill();
@@ -178,7 +232,7 @@ pub(crate) async fn start(
             }
         }
     };
-    Ok(Running { process, tail })
+    Ok(Running { process, stdout, tail })
 }
 
 /// How a program ended.
@@ -186,6 +240,8 @@ pub(crate) enum ProgramEnding {
     Succeeded,
     /// Exit status 75, with the last line of standard error.
     NotReady(String),
+    /// Exit status 76, with the last line of standard error.
+    Skip(String),
     Failed {
         code: Option<i32>,
         signal: Option<i32>,
@@ -195,23 +251,24 @@ pub(crate) enum ProgramEnding {
 
 impl Running {
     /// How the program ended, from its exit status and the end of its standard error. Waits up to
-    /// two seconds for the error stream to close, which a process the program left running can
+    /// two seconds for both output streams to close, which a process the program left running can
     /// hold open; the tail is then what was read by that time.
     pub(crate) async fn ended(self, status: std::io::Result<ExitStatus>) -> ProgramEnding {
-        let stderr_tail = match self.tail {
-            Some((reader, tail)) => {
-                let _ =
-                    tokio::time::timeout(Duration::from_secs(2), tokio::task::spawn_blocking(move || reader.join()))
-                        .await;
-                let tail = tail.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                crate::job::without_nul(String::from_utf8_lossy(&tail.iter().copied().collect::<Vec<_>>()).into_owned())
-            }
-            None => String::new(),
-        };
+        let (tail_reader, tail) = self.tail.map_or((None, None), |(reader, tail)| (Some(reader), Some(tail)));
+        let readers: Vec<_> = self.stdout.into_iter().chain(tail_reader).collect();
+        let joined = tokio::task::spawn_blocking(move || readers.into_iter().for_each(|reader| drop(reader.join())));
+        let _ = tokio::time::timeout(Duration::from_secs(2), joined).await;
+        let stderr_tail = tail.map_or_else(String::new, |tail| {
+            let tail = tail.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            crate::job::without_nul(String::from_utf8_lossy(&tail.iter().copied().collect::<Vec<_>>()).into_owned())
+        });
         match status {
             Ok(status) if status.success() => ProgramEnding::Succeeded,
             Ok(status) if status.code() == Some(EXIT_NOT_READY) => ProgramEnding::NotReady(
                 last_line(&stderr_tail).unwrap_or("the program said it is not ready").to_owned(),
+            ),
+            Ok(status) if status.code() == Some(EXIT_SKIP) => ProgramEnding::Skip(
+                last_line(&stderr_tail).unwrap_or("the program said there is nothing to do").to_owned(),
             ),
             Ok(status) => {
                 let (code, signal) = process::describe_exit(status);
@@ -220,13 +277,6 @@ impl Running {
             Err(error) => ProgramEnding::Failed { code: None, signal: None, stderr_tail: error.to_string() },
         }
     }
-}
-
-/// What a program wrote to its output file.
-pub(crate) enum Written {
-    Output(Value),
-    /// `{"skip": reason}`.
-    Skip(String),
 }
 
 /// Why a program's output file could not be read as output.
@@ -239,7 +289,7 @@ pub(crate) enum Unreadable {
 
 /// Reads what a program wrote to its output file. A program that writes nothing has no output
 /// (`null`); anything it writes must be JSON, so UTF-8.
-pub(crate) fn read_output(output_file: &Path) -> Result<Written, Unreadable> {
+pub(crate) fn read_output(output_file: &Path) -> Result<Value, Unreadable> {
     let size = std::fs::metadata(output_file).map_or(0, |metadata| metadata.len());
     if size > MAX_VALUE_BYTES as u64 {
         return Err(Unreadable::TooLarge(usize::try_from(size).unwrap_or(usize::MAX)));
@@ -249,50 +299,56 @@ pub(crate) fn read_output(output_file: &Path) -> Result<Written, Unreadable> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
         Err(error) => return Err(Unreadable::Refused(format!("the program's output could not be read: {error}"))),
     };
-    let written: Value = if bytes.trim_ascii().is_empty() {
-        Value::Null
-    } else {
-        serde_json::from_slice(&bytes)
-            .map_err(|error| Unreadable::Refused(format!("the program's output is not JSON: {error}")))?
-    };
-    if let Some(reason) = written.get("skip").and_then(Value::as_str) {
-        return Ok(Written::Skip(reason.to_owned()));
+    if bytes.trim_ascii().is_empty() {
+        return Ok(Value::Null);
     }
-    Ok(Written::Output(written))
+    serde_json::from_slice(&bytes)
+        .map_err(|error| Unreadable::Refused(format!("the program's output is not JSON: {error}")))
 }
 
-/// Passes a program's standard error through, keeping its last bytes in `tail` as they are read.
-/// With secrets to hide it reads whole lines (at most `LONGEST_LINE` at a time) and hides them in
-/// each before passing it on or keeping it, so neither the worker's log nor the cut sees a secret;
-/// without, it passes what it reads at once, as a partial line such as a progress bar needs.
-fn keep_tail(stderr: std::process::ChildStderr, tail: &Tail, secrets: &Secrets) {
-    let keep = |bytes: &[u8]| {
-        let _ = std::io::stderr().write_all(bytes);
+/// Passes a program's standard error on, keeping its last bytes in `tail` as they are passed.
+fn keep_tail(stderr: std::process::ChildStderr, tail: &Tail, redaction: &Redaction) {
+    pass_on(stderr, redaction, Stream::Error, |bytes| {
+        write_to(std::io::stderr(), bytes);
         let mut tail = tail.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         tail.extend(bytes);
         let over = tail.len().saturating_sub(STDERR_TAIL);
         tail.drain(..over);
-    };
-    if secrets.0.is_empty() {
-        let mut stderr = stderr;
+    });
+}
+
+/// Reads one of a program's streams to its end and hands what may be shown to `pass`. With
+/// anything to hide it reads whole lines (at most `LONGEST_LINE` at a time) and redacts each, so
+/// nothing past it sees a secret; without, it passes what it reads at once, as a partial line such
+/// as a progress bar needs.
+fn pass_on(stream: impl Read, redaction: &Redaction, which: Stream, mut pass: impl FnMut(&[u8])) {
+    if redaction.hides_nothing() {
+        let mut stream = stream;
         let mut buffer = [0_u8; 8192];
-        while let Ok(read) = stderr.read(&mut buffer) {
+        while let Ok(read) = stream.read(&mut buffer) {
             if read == 0 {
                 break;
             }
-            keep(&buffer[..read]);
+            pass(&buffer[..read]);
         }
         return;
     }
-    let mut reader = std::io::BufReader::new(stderr);
+    let mut reader = std::io::BufReader::new(stream);
     let mut line = Vec::new();
     loop {
         line.clear();
         match (&mut reader).take(LONGEST_LINE).read_until(b'\n', &mut line) {
             Ok(0) | Err(_) => break,
-            Ok(_) => keep(&secrets.hide(&line)),
+            Ok(_) => pass(&redaction.line(&line, which)),
         }
     }
+}
+
+/// Writes to this process's own stream at once, a partial line included.
+fn write_to(stream: impl Write, bytes: &[u8]) {
+    let mut stream = stream;
+    let _ = stream.write_all(bytes);
+    let _ = stream.flush();
 }
 
 fn last_line(text: &str) -> Option<&str> {
@@ -310,11 +366,13 @@ fn step_spawner() -> &'static Spawner {
 /// `run-once`), with `input` on its standard input, and returns what it wrote to its output file.
 /// The program joins this process's group, so the worker's memory limit, timeout and final kill of
 /// the run cover it. When the run is asked to stop, the group gets SIGTERM, and the program SIGKILL
-/// after `kill_grace`. A step called once the run has been asked to stop starts nothing.
+/// after `kill_grace`. A step called once the run has been asked to stop starts nothing. Its
+/// standard output and error are redacted with the definition's `redact` hook.
 pub(crate) async fn run_step(
     run: &Run,
     spec: ProgramSpec,
     env: &ProgramEnv,
+    redact: Option<&Redact>,
     input: String,
     kill_grace: Duration,
 ) -> JobResult<Value> {
@@ -328,10 +386,10 @@ pub(crate) async fn run_step(
     if let Err(error) = create_output_file(&spec, &output_file.0) {
         return Err(not_started(&error));
     }
-    match run_started_step(run, &spec, env, input, &output_file.0, kill_grace).await? {
+    let redaction = Redaction::of(&spec, env, redact);
+    match run_started_step(run, &spec, env, redaction, input, &output_file.0, kill_grace).await? {
         ProgramEnding::Succeeded => match read_output(&output_file.0) {
-            Ok(Written::Output(output)) => Ok(output),
-            Ok(Written::Skip(reason)) => Err(JobError(JobEnding::Skip(reason))),
+            Ok(output) => Ok(output),
             Err(Unreadable::TooLarge(bytes)) => Err(JobError(JobEnding::OutputTooLarge {
                 message: format!(
                     "the output of {} is {bytes} bytes; the limit is {} KiB",
@@ -340,9 +398,10 @@ pub(crate) async fn run_step(
                 ),
                 bytes,
             })),
-            Err(Unreadable::Refused(error)) => Err(JobError(JobEnding::BadInput(error))),
+            Err(Unreadable::Refused(error)) => Err(JobError(JobEnding::BadOutput(error))),
         },
         ProgramEnding::NotReady(reason) => Err(JobError(JobEnding::NotReady(reason))),
+        ProgramEnding::Skip(reason) => Err(JobError(JobEnding::Skip(reason))),
         ProgramEnding::Failed { code, signal, stderr_tail } => {
             let message = match (code, signal) {
                 (_, Some(signal)) => format!("{} was killed by signal {signal}", spec.program),
@@ -367,13 +426,14 @@ async fn run_started_step(
     run: &Run,
     spec: &ProgramSpec,
     env: &ProgramEnv,
+    redaction: Redaction,
     input: String,
     output_file: &Path,
     kill_grace: Duration,
 ) -> Result<ProgramEnding, JobError> {
     let variables = RunVariables { run_id: run.id, attempt: run.attempt, dry_run: run.dry_run, for_date: run.for_date };
     let command = command(spec, env, &variables, output_file);
-    let mut running = match start(step_spawner(), command, Secrets::of(spec, env), Group::Starters, input).await {
+    let mut running = match start(step_spawner(), command, redaction, Group::Starters, input).await {
         Ok(running) => running,
         Err(error) => return Err(not_started(&format!("{}: {error}", spec.program))),
     };
