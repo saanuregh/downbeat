@@ -8,7 +8,7 @@ use chrono_tz::Tz;
 
 use crate::definition::{Definition, Migrations, OnEvent, Redact, Settings};
 use crate::dependencies::Dependencies;
-use crate::job::{JobSpec, Policy, ProgramEnv};
+use crate::job::{JobSpec, ProgramEnv};
 use crate::pipeline::{Condition, Entry, LinkSpec, NeedSpec, Pipeline};
 use crate::schedule::compile;
 use crate::schedule::{CompiledSchedule, DayRule, NotBeforeRule};
@@ -35,8 +35,6 @@ pub(crate) struct RegisteredJob {
     pub(crate) dates_from: Option<&'static str>,
     /// `.not_before(…)`: when a date's run may start; at any time without it.
     pub(crate) not_before: Option<NotBeforeRule>,
-    /// A `.needs` was written before an `.only_if`, which is tested first: `check` warns.
-    pub(crate) needs_before_only_if: bool,
 }
 
 /// Everything an engine process needs from the definition, checked.
@@ -167,6 +165,12 @@ impl Registry {
         }
         for problem in definition.settings.timing_problems() {
             problems.add("settings", problem);
+        }
+        for type_name in definition.dependencies.provided_twice() {
+            problems.add(
+                "definition",
+                format!("{type_name} is provided twice; the last replaces the first, so remove one"),
+            );
         }
 
         if !problems.0.is_empty() {
@@ -309,15 +313,8 @@ fn register(
     if entry.not_before.as_ref().is_some_and(NotBeforeRule::is_closure) {
         problems.add(job_name, format!("its not_before rule is a closure; {NAMED_RULE}"));
     }
-    // Only a second attempt waits a backoff or reads `retry_on`, so with one they do nothing.
-    let policy = &entry.job.policy;
-    if policy.attempts <= 1 {
-        if policy.retry_on != Policy::DEFAULT.retry_on {
-            problems.add(job_name, "retry_on has no effect with one attempt; set attempts to 2 or more");
-        }
-        if policy.backoff != Policy::DEFAULT.backoff {
-            problems.add(job_name, "backoff has no effect with one attempt; set attempts to 2 or more");
-        }
+    for problem in entry.job.policy.problems() {
+        problems.add(job_name, problem);
     }
     RegisteredJob {
         spec: entry.job,
@@ -330,7 +327,6 @@ fn register(
         dates: entry.dates,
         dates_from: None,
         not_before: entry.not_before,
-        needs_before_only_if: entry.needs_before_only_if,
     }
 }
 

@@ -179,7 +179,6 @@ impl<E: Display> CallbackResult for Result<(), E> {
 
 /// Whether processes bring the `downbeat` schema up to date when they connect.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-#[non_exhaustive]
 pub enum Migrations {
     /// Every role and [`crate::InAppClient`] migrates when it connects, under a lock, so processes
     /// starting together are safe.

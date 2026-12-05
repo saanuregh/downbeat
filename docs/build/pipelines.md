@@ -229,8 +229,7 @@ Conditions are checked once, before the function is first called:
 4. Needs, in the order written.
 5. `if_changed`.
 
-- This order holds whatever order the pipeline writes them in. Write `.only_if` before `.needs`;
-  `check` warns when a need comes first.
+- This order holds whatever order the pipeline writes them in.
 - A run started with `ignore_conditions` skips all of them. Its linked children check their own
   conditions, except a dates rule they share with it, so a pipeline forced on a date its calendar
   turns off runs to the end.
@@ -278,7 +277,7 @@ and a request made with `even_if_queued`, `dry_run`, `without_children`, `ignore
 - A run waiting its turn shows `queued_because = waiting_turn`. Waiting counts toward
   `give_up_after`.
 - A run holds its turn while it waits, so a job that returns `not_ready` and takes turns holds back
-  its other runs. `check` warns about every job with `one_at_a_time` or `one_per`.
+  its other runs.
 - Runs waiting their turn have no promised order.
 
 The exact rules are in [section 5 of the specification](../engine/spec.md#5-the-same-work-rules).

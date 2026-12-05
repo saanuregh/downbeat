@@ -135,7 +135,6 @@ tuple_map!(A, B, C, D);
 
 /// What an `.after_any(…)` child receives in [`Ended::Failed`]: which run failed, how and why.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[non_exhaustive]
 pub struct Failure {
     pub job: String,
     pub run_id: Uuid,
@@ -161,7 +160,6 @@ impl JobData for Failure {
 /// What an `.after_any(…)` child receives: how its parent ended.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "ended", content = "value", rename_all = "snake_case")]
-#[non_exhaustive]
 pub enum Ended<T> {
     Succeeded(T),
     Skipped(String),

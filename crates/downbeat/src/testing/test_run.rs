@@ -255,7 +255,6 @@ impl TestRun {
 /// read it: the job, its input and every start option, as the RPC's
 /// [`StartRequest`](crate::rpc::types::StartRequest) names them.
 #[derive(Debug, Clone, PartialEq)]
-#[non_exhaustive]
 #[allow(clippy::struct_excessive_bools)] // The start options, as the RPC's start request has them.
 pub struct RecordedStart<I> {
     /// The started job's name.

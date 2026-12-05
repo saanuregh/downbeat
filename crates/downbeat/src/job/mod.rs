@@ -30,7 +30,7 @@ pub use for_date::ForDate;
 pub use for_date::{program_date, run_date, test_date};
 pub(crate) use outcome::JobEnding;
 pub use outcome::{JobError, JobResult, Outcome, fail, not_ready, skip};
-pub use policy::{Backoff, Policy, RetryOn, RetryOnSet, Turn};
+pub use policy::{Backoff, OnePerField, Policy, RetryOn, RetryOnSet, Turn};
 pub use program::{EXIT_NOT_READY, EXIT_SKIP, Program, ProgramSpec, program_spec};
 pub(crate) use program::{ProgramEnv, env_names};
 pub use run::{MAX_VALUE_BYTES, Run, Start};

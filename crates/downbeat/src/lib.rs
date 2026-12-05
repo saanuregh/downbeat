@@ -47,8 +47,8 @@ pub use events::{Event, EventDelivery};
 pub use in_app_client::{InAppClient, InAppStart};
 pub use job::{
     Backoff, EXIT_NOT_READY, EXIT_SKIP, FieldShape, ForDate, Job, JobData, JobError, JobResult, MAX_VALUE_BYTES,
-    Outcome, Policy, Program, ProgramSpec, RetryOn, RetryOnSet, Run, Shape, Start, Started, Turn, fail, not_ready,
-    skip,
+    OnePerField, Outcome, Policy, Program, ProgramSpec, RetryOn, RetryOnSet, Run, Shape, Start, Started, Turn, fail,
+    not_ready, skip,
 };
 pub use pipeline::{
     Ended, Failure, HasParents, JobBuilder, MapExt, Mapped, Need, NeedOn, NoParents, Parents, Pipeline,
@@ -137,6 +137,11 @@ pub mod __private {
     /// The run a job's generated `.test(…)` calls its function with.
     pub fn test_run(run: &crate::testing::TestRun) -> crate::Run {
         run.to_run()
+    }
+
+    /// The field `#[job(one_per = field)]` names, for its turn.
+    pub const fn one_per_field(name: &'static str) -> crate::OnePerField {
+        crate::OnePerField(name)
     }
 
     /// Whether two names are the same, at compile time, for `serves`.

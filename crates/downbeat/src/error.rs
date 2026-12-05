@@ -2,7 +2,6 @@
 
 /// Why connecting, migrating or starting a job through [`crate::InAppClient`] failed.
 #[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
 pub enum Error {
     /// The definition did not build; `check` lists the same problems.
     #[error("the definition has problems; `check` lists them:\n  {}", problems.join("\n  "))]

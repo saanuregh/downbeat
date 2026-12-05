@@ -254,6 +254,10 @@ and their input hashes are equal.
    | `one_at_a_time` | `<job>:*` |
    | `one_per = field` | `<job>:<field>=<the field's value as JSON>` |
 
+   `#[job]` must refuse `one_per` with `one_at_a_time` at compile time, and only `one_per` may
+   build a field turn (`Turn::OnePer` holds a `OnePerField` that only the macro makes), because
+   the field's value comes from a function the macro generates beside it.
+
 8. At most one run with a given turn key and `calls > 0` may exist (a unique index). Because
    `calls` never decreases, a run holds its turn from its first call until it leaves
    `downbeat.run`, through every requeue, wait, lost worker and interruption.
@@ -272,8 +276,7 @@ Modules: `worker/prepare.rs`, `evaluate.rs`, `store/history.rs`, `pipeline/need.
    so one that fails cannot fail the run.
 3. Order: the job's date rules (rule 9); then `only_if` conditions in the order written; then
    `latest_date_only` (rule 8); then needs in the order written; then `if_changed`. The first that
-   stops the run decides. `check` must warn when a job's `.needs`
-   is written before one of its `.only_if`.
+   stops the run decides.
 4. A false `only_if` must end the run as `skipped` (`condition_false`), naming the condition.
 5. A `done_for` need is met when the needed job has any `succeeded` history row whose input hash
    equals the hash of the input the need's closure returns. A `done_within(d)` need is met when the

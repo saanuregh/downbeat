@@ -65,8 +65,6 @@ definition.redact(|line| line.replace(&secret_prefix(), "***"));
 | `ScheduleFailed` | Creating a schedule's run failed, for example a day rule's dependency could not be built, or the input does not fit the job. It is tried again a minute later; other schedules go on. |
 | `DatabaseUnreachable` | A worker could not renew a lease for a whole lease length and stopped its functions. Sent once the database is back. |
 
-`Event` may gain variants, so a `match` on it needs a `_` arm.
-
 ## Log links and redaction
 
 - `log_link` adds a link to your log system to every run the API and the console show and

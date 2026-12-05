@@ -174,7 +174,10 @@ the fix, on:
 - `.if_changed()` on a job with no input, `.for_previous_date()` on a job that is not dated,
   `done_on_same_date()` unless both jobs are dated, `done_for` on a needed job with no input, a job
   that needs itself;
-- `retry_on` or `backoff` on a job with one attempt, where they do nothing;
+- `retry_on` or `backoff` on a job with one attempt, where they do nothing; `attempts = 0`; a
+  backoff whose first delay is above its maximum; a zero `timeout`, `recheck_every` or
+  `give_up_after`; `keep_runs_at_most = 0`;
+- a type the definition provides twice;
 - a missing or unknown zone, an environment the definition does not list, an empty environment,
   weekday or day-of-month list, a time that does not parse, an interval under one second or over
   one day, a day of the month outside 1 to 31, an `expire_after` under one minute, a second
@@ -188,8 +191,6 @@ the fix, on:
 
 It warns, without failing, about:
 
-- each job that takes turns with `one_at_a_time` or `one_per`;
-- each job whose `.needs` is written before an `.only_if`, which is always tested first;
 - each dated job without a dates rule, its own or its parents', whose schedule has a day rule,
   weekdays or days of the month, because those turn off occurrences, not dates;
 - each schedule of such a job that has none of those, since it fires every day, days off included;

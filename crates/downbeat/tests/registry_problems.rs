@@ -370,3 +370,64 @@ fn a_retry_policy_with_one_attempt_is_reported() {
         "with attempts, retry_on and backoff are fine: {problems:#?}"
     );
 }
+
+#[job(attempts = 0)]
+async fn no_attempts(_run: Run) -> JobResult<()> {
+    Ok(())
+}
+
+#[job(timeout = Duration::ZERO)]
+async fn zero_timeout(_run: Run) -> JobResult<()> {
+    Ok(())
+}
+
+#[job(recheck_every = Duration::ZERO)]
+async fn zero_recheck(_run: Run) -> JobResult<()> {
+    Ok(())
+}
+
+#[job(give_up_after = Duration::ZERO)]
+async fn zero_give_up(_run: Run) -> JobResult<()> {
+    Ok(())
+}
+
+#[job(keep_runs_at_most = 0)]
+async fn keeps_no_runs(_run: Run) -> JobResult<()> {
+    Ok(())
+}
+
+#[job(attempts = 2, backoff = 10.minutes()..=1.minutes())]
+async fn backoff_above_its_max(_run: Run) -> JobResult<()> {
+    Ok(())
+}
+
+fn zero_policies(pipeline: &mut Pipeline) {
+    pipeline.job(no_attempts);
+    pipeline.job(zero_timeout);
+    pipeline.job(zero_recheck);
+    pipeline.job(zero_give_up);
+    pipeline.job(keeps_no_runs);
+    pipeline.job(backoff_above_its_max);
+}
+
+#[test]
+fn a_policy_that_cannot_work_is_reported() {
+    let problems = problems_of(&[("p", zero_policies)]);
+    assert_reported(&problems, "no_attempts: attempts must be 1 or more");
+    assert_reported(&problems, "zero_timeout: timeout must be more than zero");
+    assert_reported(&problems, "zero_recheck: recheck_every must be more than zero");
+    assert_reported(&problems, "zero_give_up: give_up_after must be more than zero");
+    assert_reported(&problems, "keeps_no_runs: keep_runs_at_most must be 1 or more");
+    assert_reported(&problems, "backoff_above_its_max: backoff starts at 10m, above its maximum of 1m");
+}
+
+#[test]
+fn a_type_provided_twice_is_reported() {
+    let mut definition = Definition::new();
+    definition.zone("UTC");
+    definition.pipeline("p", only_plain);
+    definition.provide(|| async { Ok::<_, std::convert::Infallible>(7_u64) });
+    definition.provide(|| async { Ok::<_, std::convert::Infallible>(8_u64) });
+    let problems = downbeat::testing::check_problems(definition).unwrap_err();
+    assert_reported(problems.lines(), "definition: u64 is provided twice");
+}

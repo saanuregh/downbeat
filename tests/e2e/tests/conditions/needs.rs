@@ -136,19 +136,6 @@ async fn a_backfill_run_does_not_meet_a_done_within_need() {
     );
 }
 
-#[test]
-fn check_warns_when_a_need_is_written_before_an_only_if() {
-    let (ok, printed) = support::e2e_app(&["check"]);
-    assert!(ok, "{printed}");
-    assert!(
-        printed.contains(
-            "warning: needs_written_first: .needs(…) is written before .only_if(…), but every only_if is tested first"
-        ),
-        "{printed}"
-    );
-    assert!(!printed.contains("warning: two_needs:"), "needs alone are not warned about: {printed}");
-}
-
 #[tokio::test]
 async fn needs_are_checked_in_the_order_written() {
     let database = Database::fresh().await;

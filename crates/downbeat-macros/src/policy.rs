@@ -66,7 +66,10 @@ pub(crate) fn parse(attribute: TokenStream) -> syn::Result<Arguments> {
                 }
                 let setting = match key.as_str() {
                     "supports_dry_run" => quote!(policy.supports_dry_run = true;),
-                    "one_at_a_time" => quote!(policy.turn = ::downbeat::Turn::OneAtATime;),
+                    "one_at_a_time" => {
+                        refuse_both_turns(&path, &seen)?;
+                        quote!(policy.turn = ::downbeat::Turn::OneAtATime;)
+                    }
                     _ => return Err(unknown(&path, &key)),
                 };
                 arguments.settings.push(setting);
@@ -93,12 +96,13 @@ pub(crate) fn parse(attribute: TokenStream) -> syn::Result<Arguments> {
                         continue;
                     }
                     "one_per" => {
+                        refuse_both_turns(&pair.path, &seen)?;
                         let field: Ident = syn::parse2(quote!(#value)).map_err(|_| {
                             syn::Error::new_spanned(&value, "one_per names a field of the input: `one_per = broker_id`")
                         })?;
                         let text = field.to_string();
                         arguments.one_per = Some(field);
-                        quote!(policy.turn = ::downbeat::Turn::OnePer(#text);)
+                        quote!(policy.turn = ::downbeat::Turn::OnePer(::downbeat::__private::one_per_field(#text));)
                     }
                     "queue" => quote!(policy.queue = #value;),
                     "priority" => quote!(policy.priority = #value;),
@@ -123,6 +127,17 @@ pub(crate) fn parse(attribute: TokenStream) -> syn::Result<Arguments> {
         }
     }
     Ok(arguments)
+}
+
+/// `one_per` and `one_at_a_time` each choose the turn, so with both one would silently lose.
+fn refuse_both_turns(path: &syn::Path, seen: &[String]) -> syn::Result<()> {
+    if seen.iter().any(|key| key == "one_per") && seen.iter().any(|key| key == "one_at_a_time") {
+        return Err(syn::Error::new_spanned(
+            path,
+            "set one_per or one_at_a_time, not both: one_at_a_time already keeps every run of the job apart",
+        ));
+    }
+    Ok(())
 }
 
 /// `retry_on = [Error, Timeout]`.

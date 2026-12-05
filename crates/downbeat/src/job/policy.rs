@@ -31,7 +31,8 @@ pub struct Policy {
     pub recheck_every: Duration,
     /// A run still waiting this long after it was created fails.
     pub give_up_after: Duration,
-    /// What a run takes turns on, beyond "the same work".
+    /// What a run takes turns on, beyond "the same work". A preset can leave it or choose
+    /// `Turn::OneAtATime`; only `one_per = field` builds a [`Turn::OnePer`].
     pub turn: Turn,
     /// The run is killed above this resident memory.
     pub max_memory: Option<Bytes>,
@@ -81,6 +82,44 @@ impl Policy {
     /// or `None` when the run fails for good.
     pub(crate) fn retry_after(&self, kind: RetryOn, attempt: u32) -> Option<Duration> {
         self.retries(kind, u16::try_from(attempt).unwrap_or(u16::MAX)).then(|| self.backoff_before(attempt + 1))
+    }
+
+    /// Why these policies cannot work as written, for `check`.
+    pub(crate) fn problems(&self) -> Vec<String> {
+        let mut problems = Vec::new();
+        if self.attempts == 0 {
+            problems.push("attempts must be 1 or more; a run's first call is its first attempt".to_owned());
+        }
+        // Only a second attempt waits a backoff or reads `retry_on`, so with one they do nothing.
+        if self.attempts <= 1 {
+            if self.retry_on != Policy::DEFAULT.retry_on {
+                problems.push("retry_on has no effect with one attempt; set attempts to 2 or more".to_owned());
+            }
+            if self.backoff != Policy::DEFAULT.backoff {
+                problems.push("backoff has no effect with one attempt; set attempts to 2 or more".to_owned());
+            }
+        }
+        if self.backoff.first > self.backoff.max {
+            problems.push(format!(
+                "backoff starts at {}, above its maximum of {}; write it first..=max",
+                format_duration(self.backoff.first),
+                format_duration(self.backoff.max)
+            ));
+        }
+        // A zero timeout ends every call at once, a zero recheck requeues a waiting run without a
+        // pause, and a zero give-up fails every queued run at once.
+        let zero =
+            [("timeout", self.timeout), ("recheck_every", self.recheck_every), ("give_up_after", self.give_up_after)]
+                .into_iter()
+                .filter(|(_, duration)| duration.is_zero())
+                .map(|(name, _)| format!("{name} must be more than zero"));
+        problems.extend(zero);
+        if self.keep_runs_at_most == Some(0) {
+            problems.push(
+                "keep_runs_at_most must be 1 or more; leave it out to keep runs for keep_runs_for alone".to_owned(),
+            );
+        }
+        problems
     }
 
     /// The policies that differ from the defaults, in words, for `check` and the API.
@@ -158,7 +197,6 @@ impl From<RangeInclusive<Duration>> for Backoff {
 
 /// A kind of failure that may deserve another attempt. A panic never does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
 pub enum RetryOn {
     /// The function returned an error (or a program job's program exited with a failure status).
     Error,
@@ -211,15 +249,19 @@ impl RetryOnSet {
 
 /// What a run takes turns on, so two runs never execute at once.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
 pub enum Turn {
     /// The default: runs for the same work (same input) take turns.
     SameWork,
     /// `one_at_a_time`: no two runs of the job execute at once.
     OneAtATime,
     /// `one_per = field`: no two runs with the same value of that input field execute at once.
-    OnePer(&'static str),
+    OnePer(OnePerField),
 }
+
+/// The input field `one_per` names. Only `#[job(one_per = field)]` builds one, because a turn on a
+/// field needs the function that reads the field's value, which the macro generates beside it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OnePerField(pub(crate) &'static str);
 
 impl Turn {
     /// The turn in words, or `None` for the default.
@@ -227,7 +269,7 @@ impl Turn {
         match self {
             Turn::SameWork => None,
             Turn::OneAtATime => Some("one at a time".to_owned()),
-            Turn::OnePer(field) => Some(format!("one per {field}")),
+            Turn::OnePer(field) => Some(format!("one per {}", field.0)),
         }
     }
 }

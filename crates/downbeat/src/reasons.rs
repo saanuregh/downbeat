@@ -81,7 +81,7 @@ pub(crate) fn waiting_turn(holder: Option<Uuid>, turn: Turn) -> String {
     match turn {
         Turn::SameWork => format!("Queued: waiting for {holder}, which is doing the same work."),
         Turn::OneAtATime => format!("Queued: waiting for {holder}; this job runs one at a time."),
-        Turn::OnePer(field) => format!("Queued: waiting for {holder}; this job runs one at a time per {field}."),
+        Turn::OnePer(field) => format!("Queued: waiting for {holder}; this job runs one at a time per {}.", field.0),
     }
 }
 
@@ -348,13 +348,14 @@ pub(crate) fn backfill_failed(error: &dyn std::fmt::Display) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::job::OnePerField;
 
     #[test]
     fn a_run_waiting_its_turn_says_which_rule_it_waits_under() {
         let holder = Some(Uuid::nil());
         assert!(waiting_turn(holder, Turn::SameWork).ends_with("which is doing the same work."));
         assert!(waiting_turn(holder, Turn::OneAtATime).ends_with("this job runs one at a time."));
-        assert!(waiting_turn(holder, Turn::OnePer("account")).ends_with("one at a time per account."));
+        assert!(waiting_turn(holder, Turn::OnePer(OnePerField("account"))).ends_with("one at a time per account."));
     }
     #[test]
     fn a_warned_run_names_its_first_warning_unless_it_is_blank() {

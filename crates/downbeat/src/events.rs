@@ -14,7 +14,6 @@ use crate::reasons::short;
 /// Something worth knowing about: a finished run, or an event the engine recorded.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
-#[non_exhaustive]
 // Events are few, and a product matches `Finished(run)` directly; a box would only get in its way.
 #[allow(clippy::large_enum_variant)]
 pub enum Event {
@@ -107,7 +106,6 @@ impl Event {
 
 /// One delivery of an event: the event and its de-duplication key.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[non_exhaustive]
 pub struct EventDelivery {
     /// Stable across repeated deliveries: the run id for [`Event::Finished`] (`<run id>:marked` for
     /// its delivery after being marked as succeeded), the event's record number otherwise.

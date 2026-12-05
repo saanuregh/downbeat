@@ -180,7 +180,11 @@ async fn rebuild_history(run: Run, date: ForDate) -> JobResult<()> { Ok(()) }
 - The defaults are `Policy::DEFAULT` in
   [`crates/downbeat/src/job/policy.rs`](../../crates/downbeat/src/job/policy.rs).
 - An unknown policy, or one set twice, fails to compile with the list of valid policies.
+- `one_at_a_time` with `one_per` fails to compile, because each chooses what the job takes turns on.
 - `retry_on` or `backoff` with one attempt is a `check` problem, because they do nothing then.
+- `attempts = 0`, a zero `timeout`, `recheck_every` or `give_up_after`, `keep_runs_at_most = 0`,
+  and a backoff whose first delay is above its maximum are `check` problems, because none of them
+  can work as written.
 - Give a job with `one_at_a_time` or `one_per` a queue of its own when it can build up a backlog of
   thousands, because every claim on its queue reads the runs waiting their turn.
 
@@ -199,6 +203,9 @@ pub const NIGHTLY: downbeat::Policy = downbeat::Policy {
 #[job(preset = NIGHTLY, attempts = 2)]
 async fn rebuild_index(run: Run) -> JobResult<()> { Ok(()) }
 ```
+
+A preset cannot take turns per field: write `one_per` on the job, because only the attribute
+generates the code that reads the field from each input.
 
 A start may give one run another timeout with `.timeout(…)` or `.no_timeout()`. That is the only
 way a run's policy differs from the job's.

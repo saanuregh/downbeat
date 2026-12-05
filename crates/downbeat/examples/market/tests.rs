@@ -149,10 +149,9 @@ fn passwords_are_hidden_in_what_programs_print() {
 }
 
 #[test]
-fn the_only_warnings_are_the_jobs_that_take_turns() {
+fn the_definition_has_no_warnings() {
     let warnings = downbeat::testing::check_warnings(definition()).unwrap();
-    let jobs: Vec<&str> = warnings.iter().filter_map(|warning| warning.split(':').next()).collect();
-    assert_eq!(jobs, ["housekeeping", "sync_account"], "{warnings:#?}");
+    assert!(warnings.is_empty(), "{warnings:#?}");
 }
 
 #[test]

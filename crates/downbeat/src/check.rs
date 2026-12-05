@@ -55,15 +55,6 @@ pub(crate) fn compare_snapshot(text: &str, path: &std::path::Path) -> Result<(),
 
 /// Things that are allowed but worth a second look. They do not fail `check`.
 pub(crate) fn warnings(registry: &Registry) -> Vec<String> {
-    let turns = registry.jobs.values().filter(|job| !matches!(job.spec.policy.turn, crate::job::Turn::SameWork)).map(
-        |job| {
-            format!(
-                "{}: it takes turns ({}); a run that returns not_ready keeps its turn while it waits, holding back the job's other runs",
-                job.spec.name,
-                job.spec.policy.turn.describe().unwrap_or_default()
-            )
-        },
-    );
     // A schedule's day rule, weekdays or days of the month turn occurrences off, not the job's
     // dates: backfills, the default date and `.for_previous_date()` would still count those days.
     // A schedule with none of them, on a dated job with no dates rule of its own or its parents',
@@ -110,13 +101,6 @@ pub(crate) fn warnings(registry: &Registry) -> Vec<String> {
             ))
         })
     });
-    // Every `only_if` is tested before any need (spec 6.3), whatever order the definition writes.
-    let order = registry.jobs.values().filter(|job| job.needs_before_only_if).map(|job| {
-        format!(
-            "{}: .needs(…) is written before .only_if(…), but every only_if is tested first; write them in that order",
-            job.spec.name
-        )
-    });
     // A shutdown cannot wait longer than the platform allows, so such a job is cut short there.
     let grace = registry.jobs.values().filter_map(|job| {
         let grace = job.spec.policy.kill_grace?;
@@ -130,12 +114,10 @@ pub(crate) fn warnings(registry: &Registry) -> Vec<String> {
             )
         })
     });
-    turns
-        .chain(dates)
+    dates
         .chain(grace)
         .chain(filtered)
         .chain(registry.jobs.values().filter_map(|job| passes_no_environment(job, &registry.program_env)))
-        .chain(order)
         .collect()
 }
 

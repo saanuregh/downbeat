@@ -35,6 +35,8 @@ impl Dependency {
 pub struct Dependencies {
     factories: HashMap<TypeId, (Factory, &'static str)>,
     built: HashMap<TypeId, OnceCell<Shared>>,
+    /// Types provided more than once, for `check`: the last replaces the earlier.
+    provided_twice: Vec<&'static str>,
 }
 
 impl std::fmt::Debug for Dependencies {
@@ -59,8 +61,15 @@ impl Dependencies {
             )
         });
         let id = TypeId::of::<T>();
-        self.factories.insert(id, (factory, type_name::<T>()));
+        if self.factories.insert(id, (factory, type_name::<T>())).is_some() {
+            self.provided_twice.push(type_name::<T>());
+        }
         self.built.insert(id, OnceCell::new());
+    }
+
+    /// The types provided more than once.
+    pub(crate) fn provided_twice(&self) -> &[&'static str] {
+        &self.provided_twice
     }
 
     /// `()` is always provided, so a day rule that needs nothing, such as `every_day`, can take it.
