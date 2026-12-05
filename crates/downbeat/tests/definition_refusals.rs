@@ -22,8 +22,7 @@ async fn left_out(_run: Run) -> JobResult<()> {
 }
 
 fn sound() -> Definition {
-    let mut definition = Definition::new();
-    definition.zone("UTC");
+    let mut definition = Definition::new("UTC");
     definition.pipeline("all", |pipeline| {
         pipeline.job(marks);
         pipeline.job(left_out);
@@ -33,8 +32,7 @@ fn sound() -> Definition {
 
 /// `left_out` is named in no pipeline.
 fn broken() -> Definition {
-    let mut definition = Definition::new();
-    definition.zone("UTC");
+    let mut definition = Definition::new("UTC");
     definition.pipeline("all", |pipeline| {
         pipeline.job(marks);
     });

@@ -159,7 +159,7 @@ pub(crate) fn batch(pipeline: &mut Pipeline) {
     pipeline.job(panics_on_purpose);
     pipeline.job(crashes_on_purpose);
     pipeline.job(uses_too_much_memory);
-    pipeline.job(page_oncall).after_any(crashes_on_purpose);
+    pipeline.job(page_oncall).after_ended(crashes_on_purpose);
     pipeline.job(wait_for_upload);
     pipeline.job(fan_out_reports);
     pipeline.job(render_report);

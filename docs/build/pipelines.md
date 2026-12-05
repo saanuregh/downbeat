@@ -8,8 +8,8 @@ what starts it and on what conditions. It reads from top to bottom as the flow.
 
 ```rust
 fn market_hours(pipeline: &mut Pipeline) {
-    pipeline.job(fetch_prices).dates(trading_days).schedule(every(30.minutes()));
-    pipeline.job(build_candles).after(fetch_prices).if_changed();
+    pipeline.job(fetch_prices).schedule(every(30.minutes()));
+    pipeline.job(build_candles).after(fetch_prices);
     pipeline.job(export_csv).after(build_candles);
 }
 
@@ -19,7 +19,9 @@ definition.pipeline("market_hours", market_hours);
 - Every job is named in exactly one pipeline. A job that only people or programs start is named
   too, as a bare `pipeline.job(name);`. `check` fails on a job no pipeline names, and on a job
   named twice.
-- A pipeline says nothing about how a job runs. Policies live on the [job](jobs.md#policies).
+- A pipeline says nothing about what a job is on its own. Its policies, its dates, its ready time
+  and `if_changed` live in its [attribute](jobs.md#policies), because they hold however the job is
+  started.
 - A false condition ends the run as `skipped`, with a sentence that names the condition, so there
   is always a row that says what happened.
 
@@ -27,11 +29,11 @@ definition.pipeline("market_hours", market_hours);
 | --- | --- |
 | A schedule | `.schedule(daily_at([…]))` or `.schedule(every(…))`, or a list with `.schedules(…)`; see [Schedules](schedules.md) |
 | Another job succeeding | `.after(parent)` |
-| Another job ending in any way, such as failing | `.after_any(parent)` |
+| Another job ending in any way, such as failing | `.after_ended(parent)` |
 | Another job having done its part | `.needs(job.done_for(…))`, `.needs(job.done_within(…))`, `.needs(job.done_on_same_date())` |
-| A test of the input | `.only_if("name", \|input\| …)` |
-| An input that changed | `.if_changed()` |
-| The job's own dates, and when each is ready | `.dates(rule)`, `.not_before(rule)`; see [dated jobs](jobs.md#dated-jobs) |
+| A test of the input | `.only_if(test)`, a named `fn(&Input) -> bool` |
+| An input that changed | `#[job(if_changed)]` on the job |
+| The job's own dates, and when each is ready | `#[job(dates = rule, not_before = rule)]` on the job; see [dated jobs](jobs.md#dated-jobs) |
 
 ## Links: data flows from parent to child
 
@@ -46,7 +48,7 @@ pipeline.job(build_candles).after(fetch_prices);
 | Link | The child starts when the parent | The child's input |
 | --- | --- | --- |
 | `.after(parent)` | Succeeded | The parent's output |
-| `.after_any(parent)` | Ended in any way: succeeded, skipped, failed, cancelled, expired | `Ended<T>`: `Succeeded(T)`, `Skipped(reason)`, `Failed(Failure)`, `Cancelled(reason)`, `Expired(reason)` |
+| `.after_ended(parent)` | Ended in any way: succeeded, skipped, failed, cancelled, expired | `Ended<T>`: `Succeeded(T)`, `Skipped(reason)`, `Failed(Failure)`, `Cancelled(reason)`, `Expired(reason)` |
 
 - `Failure` has `job`, `run_id`, `failed_because` (a `FailedBecause` such as `Error`, `Timeout` or
   `Crash`) and `reason`.
@@ -61,7 +63,7 @@ async fn page_oncall(_run: Run, ended: Ended<RefreshReport>) -> JobResult<()> {
     Ok(())
 }
 
-pipeline.job(page_oncall).after_any(refresh_tokens);
+pipeline.job(page_oncall).after_ended(refresh_tokens);
 ```
 
 A job that reacts to the failure of many jobs, such as paging someone, is better written as an
@@ -93,7 +95,7 @@ pipeline.job(day_report).after((fetch_prices, build_candles));
 pipeline.job(day_digest).after((fetch_prices, build_candles).map(|(p, _)| p.date));
 ```
 
-`.after_any` takes one parent.
+`.after_ended` takes one parent.
 
 ## Chains
 
@@ -116,7 +118,7 @@ A **chain** is one starting run and every run it leads to through links.
 Every way a run can end goes through one routine, in one database transaction, under a lock on its
 chain. It records the ending and creates the children that the ending starts:
 
-| Parent ended as | `.after` children | `.after_any` children |
+| Parent ended as | `.after` children | `.after_ended` children |
 | --- | --- | --- |
 | Succeeded | Start, once every parent has succeeded | Start |
 | Skipped | | Start |
@@ -143,13 +145,17 @@ A branch is a named condition on the child. The child is started, tests its inpu
 its work or is skipped with the condition's name.
 
 ```rust
-pipeline
-    .job(notify_users)
-    .after(refresh_tokens)
-    .only_if("some refreshes failed", |report: &RefreshReport| report.failed > 0);
+fn some_refreshes_failed(report: &RefreshReport) -> bool {
+    report.failed > 0
+}
+
+pipeline.job(notify_users).after(refresh_tokens).only_if(some_refreshes_failed);
 ```
 
-- The skipped run's reason names the condition: "condition 'some refreshes failed' was false".
+- The condition is a named function of the input, `fn(&Input) -> bool`. Its name is the
+  condition's name, so `check`, the console and the skip reason can show it. A closure is a
+  `check` problem, as it is for a date rule.
+- The skipped run's reason names the condition: "condition 'some_refreshes_failed' was false".
 - Two children with opposite conditions make an if and an else.
 - The test runs in the worker process itself, like a link's `map`, so it must be quick and depend
   only on the input. A panic fails the run as `panic`. One that hangs fails the run at the job's
@@ -162,11 +168,7 @@ A need says "this job is only worth running if that other job has done its part"
 nothing.
 
 ```rust
-pipeline
-    .job(daily_report)
-    .dates(trading_days)
-    .schedule(daily_at(["16:00"]))
-    .needs(fetch_prices.done_on_same_date().or_wait());
+pipeline.job(daily_report).schedule(daily_at(["16:00"])).needs(fetch_prices.done_on_same_date().or_wait());
 
 pipeline.job(send_statement).needs(sync_account.done_for(|statement: &Statement| statement.account));
 
@@ -201,10 +203,15 @@ If the need is not met:
 ## Only when something changed
 
 ```rust
-pipeline.job(build_candles).after(fetch_prices).if_changed();
+#[job(if_changed)]
+async fn build_candles(_run: Run, prices: Prices) -> JobResult<Candles> {
+    Ok(Candles { date: prices.date, rows: prices.count })
+}
+
+pipeline.job(build_candles).after(fetch_prices);
 ```
 
-`.if_changed()` skips a run whose input equals the input this job last succeeded on, as
+`#[job(if_changed)]` skips a run whose input equals the input this job last succeeded on, as
 `input_unchanged`. Since a child's input is its parent's output, it reads as "only when the parent
 produced something new".
 
@@ -216,14 +223,14 @@ produced something new".
   field.
 - It applies only to runs a schedule or a link started. A run that a person or program starts,
   retries or backfills does the work.
-- `check` rejects `.if_changed()` on a job with no input.
+- `check` rejects `if_changed` on a job with no input.
 
 ## The order conditions are checked in
 
 Conditions are checked once, before the function is first called:
 
-1. The job's own dates: a date its `.dates` rule turns off skips the run (`date_off`); a date its
-   `.not_before` rule says is not ready sends it back to the queue until it is.
+1. The job's own dates: a date its `dates` rule turns off skips the run (`date_off`); a date its
+   `not_before` rule says is not ready sends it back to the queue until it is.
 2. `only_if` conditions, in the order written. The first false one skips the run.
 3. `latest_date_only`, for a dated job.
 4. Needs, in the order written.

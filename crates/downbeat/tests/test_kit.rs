@@ -81,8 +81,7 @@ fn brokers(pipeline: &mut Pipeline) {
 }
 
 fn definition() -> Definition {
-    let mut definition = Definition::new();
-    definition.zone("Asia/Kolkata");
+    let mut definition = Definition::new("Asia/Kolkata");
     definition.environments(["production", "dev"]);
     definition.pipeline("brokers", brokers);
     definition

@@ -18,8 +18,7 @@ fn quotes(pipeline: &mut Pipeline) {
 
 #[tokio::test]
 async fn schedules_adds_each_schedule_of_a_list() {
-    let mut definition = Definition::new();
-    definition.zone("Asia/Kolkata");
+    let mut definition = Definition::new("Asia/Kolkata");
     definition.pipeline("quotes", quotes);
     let schedules = Schedules::of(definition, None).unwrap();
     assert_eq!(schedules.names(), ["quote_3", "quote_7"]);

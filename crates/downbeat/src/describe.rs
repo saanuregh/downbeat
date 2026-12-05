@@ -114,10 +114,10 @@ pub(crate) fn triggers_and_conditions(registry: &Registry, job: &RegisteredJob) 
         let adapted = if link.mapped { ", adapted" } else { "" };
         lines.push(match link.kind {
             LinkKind::After => format!("after {parents}{adapted}"),
-            LinkKind::AfterAny => format!("after {parents} ends in any way"),
+            LinkKind::AfterEnded => format!("after {parents} ends in any way"),
         });
     }
-    if job.if_changed {
+    if job.spec.if_changed {
         lines.push("if its input changed".to_owned());
     }
     for need in &job.needs {
@@ -140,7 +140,7 @@ pub(crate) fn triggers_and_conditions(registry: &Registry, job: &RegisteredJob) 
         lines.push("started only by people and programs".to_owned());
     }
     // What dates it runs for is not a trigger, so it comes after.
-    let ready = job.not_before.as_ref().map_or_default(|rule| format!(", ready by {}", rule.name));
+    let ready = job.spec.not_before.as_ref().map_or_default(|rule| format!(", ready by {}", rule.name));
     if job.spec.dated {
         let from = job.dates_from.map_or_default(|parent| format!(" (from {parent})"));
         let dates =
@@ -149,7 +149,7 @@ pub(crate) fn triggers_and_conditions(registry: &Registry, job: &RegisteredJob) 
         lines.push(format!("for {dates}{latest}{ready}"));
     } else if let Some(rule) = &job.dates {
         lines.push(format!("on dates by {}{ready}", rule.name));
-    } else if let Some(rule) = &job.not_before {
+    } else if let Some(rule) = &job.spec.not_before {
         lines.push(format!("each date ready by {}", rule.name));
     }
     lines
@@ -208,7 +208,7 @@ mod tests {
     }
 
     /// The schedule as the registry compiles it in `environment`.
-    fn compiled(schedule: crate::Schedule<()>, environment: Option<&str>) -> CompiledSchedule {
+    fn compiled<K>(schedule: crate::Schedule<(), K>, environment: Option<&str>) -> CompiledSchedule {
         let mut problems = crate::registry::Problems::default();
         let compiled = crate::schedule::compile::compile(
             "token",

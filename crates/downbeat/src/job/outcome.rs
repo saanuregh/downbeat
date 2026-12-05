@@ -108,7 +108,7 @@ pub fn not_ready<T>(reason: impl Into<String>) -> JobResult<T> {
 }
 
 /// End the run as failed, without another attempt, whatever the job's `attempts` and `retry_on`
-/// say: retrying cannot help. Children linked with `.after_any` start.
+/// say: retrying cannot help. Children linked with `.after_ended` start.
 pub fn fail<T>(reason: impl Into<String>) -> JobResult<T> {
     Err(JobError(JobEnding::Fail(reason.into())))
 }

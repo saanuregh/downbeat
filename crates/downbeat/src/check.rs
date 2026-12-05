@@ -58,7 +58,7 @@ pub(crate) fn warnings(registry: &Registry) -> Vec<String> {
     // A schedule's day rule, weekdays or days of the month turn occurrences off, not the job's
     // dates: backfills, the default date and `.for_previous_date()` would still count those days.
     // A schedule with none of them, on a dated job with no dates rule of its own or its parents',
-    // fires every day, days off included, which is usually a forgotten `.dates`.
+    // fires every day, days off included, which is usually a forgotten `dates` rule.
     let dates = registry.jobs.values().filter(|job| job.spec.dated && job.dates.is_none()).flat_map(|job| {
         job.schedules.iter().filter_map(|name| {
             let schedule = registry.schedules.get(name)?;
@@ -70,14 +70,14 @@ pub(crate) fn warnings(registry: &Registry) -> Vec<String> {
                 "days of the month"
             } else if job.dates_from.is_none() {
                 return Some(format!(
-                    "{}: it is dated but has no .dates(…), so its schedule {name} fires on every day, days off included; give it the rule its dates follow, or .dates(every_day) if every day is meant",
+                    "{}: it is dated but has no dates rule, so its schedule {name} fires on every day, days off included; give it the rule its dates follow, or #[job(dates = every_day)] if every day is meant",
                     job.spec.name
                 ));
             } else {
                 return None;
             };
             Some(format!(
-                "{}: its schedule {name} has {limit}, but the job has no .dates(…); backfills and the default date count every date",
+                "{}: its schedule {name} has {limit}, but the job has no dates rule; backfills and the default date count every date",
                 job.spec.name
             ))
         })

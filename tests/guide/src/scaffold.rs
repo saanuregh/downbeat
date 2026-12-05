@@ -69,14 +69,12 @@ pub fn secret_prefix() -> String {
     "secret".to_owned()
 }
 
-pub fn trading_days(_date: NaiveDate, _holidays: &Holidays) -> Day {
-    Day::Normal
+pub fn trading_days(_date: NaiveDate, _holidays: &Holidays) -> DateIs {
+    DateIs::Open
 }
 
 pub fn definition() -> Definition {
-    let mut definition = Definition::new();
-    definition.zone("UTC");
-    definition
+    Definition::new("UTC")
 }
 
 pub mod alerts {
@@ -90,7 +88,7 @@ pub mod metrics {
 }
 
 /// As in the market example.
-#[job]
+#[job(dates = trading_days)]
 pub async fn fetch_prices(run: Run, date: ForDate, exchange: &Exchange) -> JobResult<Prices> {
     run.progress("asking the exchange");
     let count = exchange.prices_for(*date, run.now());
@@ -100,7 +98,7 @@ pub async fn fetch_prices(run: Run, date: ForDate, exchange: &Exchange) -> JobRe
     Ok(Prices { date: *date, count, digest: String::new(), fetched_at: String::new() })
 }
 
-#[job]
+#[job(if_changed)]
 pub async fn build_candles(_run: Run, prices: Prices) -> JobResult<Candles> {
     Ok(Candles { date: prices.date, rows: prices.count })
 }
@@ -141,7 +139,7 @@ pub async fn page_oncall(_run: Run, ended: Ended<RefreshReport>) -> JobResult<()
     Ok(())
 }
 
-#[job]
+#[job(dates = trading_days)]
 pub async fn daily_report(_run: Run, _date: ForDate) -> JobResult<()> {
     Ok(())
 }

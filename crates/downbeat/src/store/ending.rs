@@ -271,7 +271,7 @@ pub(crate) async fn create_children(
 /// dated run of a chain is for the same date, so that is the ended run's date, or, when it is
 /// undated (an undated parent of a join, or an undated job between two dated ones), the date of
 /// any dated run already in the chain; the child's default date only when the chain has none. A
-/// `.dates` or `.not_before` rule that fails here cannot stop the parent's ending, so the child is
+/// `dates` or `not_before` rule that fails here cannot stop the parent's ending, so the child is
 /// then for today, and the failure is logged.
 async fn child_date(
     connection: &mut PgConnection,

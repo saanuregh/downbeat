@@ -139,9 +139,6 @@ fn compile_one(
     shift_and_stretch_problems(name, &spec, problems);
     let times = match spec.form {
         ScheduleForm::DailyAt(texts) => {
-            if window.is_some() {
-                problems.add(name, ".between(…) is for every(…); daily_at already lists its times");
-            }
             if texts.is_empty() {
                 problems.add(name, "daily_at needs at least one time");
             }
@@ -210,19 +207,9 @@ fn compile_one(
     })
 }
 
-/// `.shifted(…)` is for `daily_at` and `.stretched(…)` for `every`, each within its limits.
+/// `.shifted(…)` and `.stretched(…)` within their limits. Each exists only on its kind of
+/// schedule, so neither can reach the other kind.
 fn shift_and_stretch_problems(name: &str, spec: &ScheduleSpec, problems: &mut Problems) {
-    match spec.form {
-        ScheduleForm::DailyAt(_) if spec.stretch != 1 => problems.add(
-            name,
-            ".stretched(…) multiplies an every(…) interval; daily_at lists its times, so give the variant its own times",
-        ),
-        ScheduleForm::Every(_) if !spec.shift.is_zero() => problems.add(
-            name,
-            ".shifted(…) moves daily_at times; every(…) counts from midnight or from .between(…), so move its window instead",
-        ),
-        _ => {}
-    }
     if spec.stretch == 0 {
         problems.add(name, ".stretched(0) leaves no interval; give a factor of 1 or more");
     }

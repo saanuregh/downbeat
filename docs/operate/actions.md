@@ -70,7 +70,7 @@ schedule gives an occurrence now, such as one broker's read for today.
 - The preview shows the input.
 - Today being off for the schedule, by its day rule or a dated override, does not hold it back,
   and neither does a pause of the schedule; the preview says when either applies.
-- The job's own `.dates` and `.not_before` rules apply, as for any start. On a day that is not one
+- The job's own `dates` and `not_before` rules apply, as for any start. On a day that is not one
   of a dated job's dates, the run is for its latest date, and the preview says so.
 - When the same work is already queued, it joins that run.
 - The run and its audit entry record the schedule's name.
@@ -123,7 +123,7 @@ after its grace period. The run's `.after` children do not run.
 ## Cancel the chain
 
 **Cancel the chain…** cancels everything queued or running in the chain, and nothing more is
-created in it, not even `.after_any` children. The console offers it while the chain has
+created in it, not even `.after_ended` children. The console offers it while the chain has
 unfinished runs.
 
 ## Pause and Resume
@@ -165,9 +165,9 @@ a scheduled job, or one that only follows another.
 
 - Only a dated job can be backfilled, because only its runs do a given date's work. A
   `latest_date_only` job cannot be. The console offers **Backfill…** on every other dated job.
-- The dates are the job's own: a date its `.dates` rule turns off is passed over. A rule that
+- The dates are the job's own: a date its `dates` rule turns off is passed over. A rule that
   takes the input is asked with the input that date would start with. The schedules' day rules and
-  dated overrides do not apply. A date that is not ready yet by the job's `.not_before` rule waits
+  dated overrides do not apply. A date that is not ready yet by the job's `not_before` rule waits
   until it is.
 - The job's other input, such as a market or a broker, is the same for every date. The console
   fills it in from one of the job's schedules. Through the API, send `input`, or name a `schedule`

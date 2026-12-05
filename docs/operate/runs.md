@@ -54,7 +54,7 @@ shuts down, or when its worker is lost and the reaper takes it back. `queued_bec
 | `need_not_met` | A need written with `.or_wait()` is not met yet. It is checked again every `recheck_every`. | Look at the needed job. **Check now** checks again at once. |
 | `not_ready` | The function returned `not_ready`, or the program exited with status 75. The reason gives its message and the next check. | **Check now** checks again at once. |
 | `backing_off` | A call failed and the next attempt waits for its backoff. The reason gives the error and when the next attempt is. | **Check now** runs it at once. |
-| `scheduled_later` | Started with a `not_before` that has not come yet, or its date is not ready yet by the job's `.not_before` rule; the reason says until when. | Nothing; or start it again with **Ignore conditions** to run it now. |
+| `scheduled_later` | Started with a `not_before` that has not come yet, or its date is not ready yet by the job's `not_before` rule; the reason says until when. | Nothing; or start it again with **Ignore conditions** to run it now. |
 
 `paused`, `waiting_turn` and `no_free_worker` are worked out when you read the run. The others were
 stored when the run was queued.
@@ -66,9 +66,9 @@ stored when the run was queued.
 | `job_skipped` | The function returned `skip("…")`, or a program exited with status 76; the reason is the last line of its standard error. |
 | `condition_false` | An `only_if` condition was false; the reason names it. |
 | `need_not_met` | A need was not met, and the need does not wait. |
-| `input_unchanged` | `.if_changed()`: the input equals the input of the job's last success (for the same date, for a dated job). |
+| `input_unchanged` | `if_changed`: the input equals the input of the job's last success (for the same date, for a dated job). |
 | `not_latest_date` | A `latest_date_only` job's run is for a date older than one it has already succeeded for. |
-| `date_off` | The run's date is not one of the job's: its `.dates` rule turns it off, and the reason gives the rule's. An undated job's run is for the date it was created. |
+| `date_off` | The run's date is not one of the job's: its `dates` rule turns it off, and the reason gives the rule's. An undated job's run is for the date it was created. |
 
 ## How a run failed: `failed_because`
 
@@ -122,4 +122,4 @@ The API's `jobs.get` lists a [dated job](../build/jobs.md#dated-jobs)'s last 30 
 | `succeeded`, `failed`, `skipped` | How the latest finished run for the date ended. |
 | `queued`, `running` | A run for the date is unfinished. |
 | `missing` | No run did or decided the date's work; cancelled and expired runs count as none. |
-| `off` | Not one of the job's dates: its `.dates` rule turns it off. |
+| `off` | Not one of the job's dates: its `dates` rule turns it off. |

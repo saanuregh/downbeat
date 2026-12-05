@@ -89,15 +89,15 @@ For example:
   `idempotency_key` was used before.
 - `for_date` names the date a dated job's run is for; default the job's latest date that is ready.
   An undated job refuses it (`bad_request`).
-- Whatever date is asked for, the run is created. When the job's `.dates` rule turns its date off,
-  it ends `skipped` with `date_off`. When its `.not_before` rule says the date is not ready, it
+- Whatever date is asked for, the run is created. When the job's `dates` rule turns its date off,
+  it ends `skipped` with `date_off`. When its `not_before` rule says the date is not ready, it
   waits as `scheduled_later`, unless started with `ignore_conditions`. A preview says either.
 - `StartRequest`'s options are described in [start options](../integrate/api.md#start-options).
 - `schedules.run_now` starts the schedule's job with the input the schedule gives an occurrence at
   the database's now, in the schedule's zone. An `input` in its request is `bad_input`; a schedule
   not registered in this environment is `not_found`; an input function that fails or panics is
   `bad_input`. The schedule's day rule, dated overrides and pause do not hold it back; the job's
-  `.dates` and `.not_before` rules do. The run and its audit entry record the schedule, and its
+  `dates` and `not_before` rules do. The run and its audit entry record the schedule, and its
   `idempotency_key` is scoped to the schedule as well as the job. See [Run now](../operate/actions.md#run-now).
 
 ### Runs and chains
@@ -141,13 +141,13 @@ For example:
 
 - `JobView.parents` names the jobs the job follows, in the order written; empty without a link.
 - `dated` says each run is for a date, `latest_date_only` that only the latest date runs, and
-  `dates` names the rule the job's dates follow: its `.dates` rule, or the one it takes from its
+  `dates` names the rule the job's dates follow: its `dates` rule, or the one it takes from its
   dated parents; null without one.
 - `recent_dates`, only from `jobs.get` and only for a dated job: its 30 dates ending at its default
   date, oldest first, each with `date`, `state` and `run_id`. The states are in
   [Reading runs](../operate/runs.md#a-dated-jobs-dates). At most 200 unfinished runs of the job
-  are read. A `.dates` rule that takes the job's input cannot say here, so every date counts as
-  the job's. Empty when the `.dates` rule fails (logged).
+  are read. A `dates` rule that takes the job's input cannot say here, so every date counts as
+  the job's. Empty when the `dates` rule fails (logged).
 - A schedule with variants (`.varies_in`) is one `ScheduleView`. Its `times`, and its line in
   `JobView.triggers`, describe it as written and then each variant in parentheses, such as
   `Asia/Kolkata daily at 07:33 (uat1: daily at 07:34)`. `next_occurrence` is this environment's.
@@ -204,7 +204,7 @@ A word from a closed set is an enum in Rust, written in JSON as the same text:
 | `DateState` | `RecentDate.state` |
 | `BackfillState` | `BackfillView.state`: `running`, `done`, `failed` or `cancelled` |
 | `CalendarSource` | `CalendarEntry.source`: `normal`, or `rule` when a day rule moved the times |
-| `LinkKind` | `PipelineNode.link`: `after` or `after_any` |
+| `LinkKind` | `PipelineNode.link`: `after`, or `after_any` for a link made with `.after_ended` |
 | `AuditAction` | `AuditEntry.action` |
 | `OverrideChange` | `OverrideView.change` and `OverrideRequest.change`: `off` |
 | `ErrorCode` | An error's `data.code` |
@@ -237,7 +237,7 @@ rows, a word in `data.code`:
 | -32004 | `not_found` | No such job, pipeline, chain, run, schedule, queue, override or backfill. |
 | -32009 | `conflict` | The call does not fit the current state, such as retrying an unfinished run. |
 | -32022 | `bad_input` | The input or output does not fit the job's type, or a dry run of a job that does not support it. |
-| -32000 | `rule_failed` | A day rule, `.dates` or `.not_before` rule of the product failed while the call was answered: a value it reads did not load, or it panicked. The product's code failed, not the call; the message names the rule. |
+| -32000 | `rule_failed` | A day rule, `dates` or `not_before` rule of the product failed while the call was answered: a value it reads did not load, or it panicked. The product's code failed, not the call; the message names the rule. |
 | -32000 | `database` | The server's database could not answer just now: unreachable, a deadlock or serialisation failure, a statement or lock timeout, or a read-only server. Try again. |
 | -32000 | `internal` | The server failed to answer for another reason; its log has the error. |
 

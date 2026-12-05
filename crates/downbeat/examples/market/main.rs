@@ -20,7 +20,7 @@ use chrono::Datelike;
 use downbeat::prelude::*;
 pub use exchange::{Candles, Exchange, Holidays, Prices, ShortDays};
 
-#[job(attempts = 3, backoff = 10.seconds()..=2.minutes(), keep_runs_at_most = 50)]
+#[job(dates = trading_days, attempts = 3, backoff = 10.seconds()..=2.minutes(), keep_runs_at_most = 50)]
 pub async fn fetch_prices(run: Run, date: ForDate, exchange: &Exchange) -> JobResult<Prices> {
     run.progress("asking the exchange");
     let count = exchange.prices_for(*date, run.now());
@@ -35,7 +35,7 @@ pub async fn fetch_prices(run: Run, date: ForDate, exchange: &Exchange) -> JobRe
     })
 }
 
-#[job(queue = "heavy", timeout = 30.minutes(), max_memory = 512.mib())]
+#[job(if_changed, queue = "heavy", timeout = 30.minutes(), max_memory = 512.mib())]
 pub(crate) async fn build_candles(run: Run, prices: Prices) -> JobResult<Candles> {
     let mut built: u32 = run.last_checkpoint().unwrap_or(0);
     while built < prices.count {
@@ -56,7 +56,7 @@ pub(crate) async fn build_candles(run: Run, prices: Prices) -> JobResult<Candles
     Ok(Candles { date: prices.date, rows: built })
 }
 
-#[job(expect_success_every = 26.hours(), supports_dry_run)]
+#[job(dates = trading_days, expect_success_every = 26.hours(), supports_dry_run)]
 async fn daily_report(run: Run, date: ForDate) -> JobResult<String> {
     if run.is_dry_run() {
         return Ok(format!("would write the report for {date}"));
@@ -79,13 +79,13 @@ async fn housekeeping(run: Run) -> JobResult<()> {
     Ok(())
 }
 
-pub(crate) fn trading_days(date: NaiveDate, holidays: &Holidays) -> Day {
+pub(crate) fn trading_days(date: NaiveDate, holidays: &Holidays) -> DateIs {
     if matches!(date.weekday(), Weekday::Sat | Weekday::Sun) {
-        Day::Off("weekend".into())
+        DateIs::Off("weekend".into())
     } else if holidays.0.contains(&date) {
-        Day::Off("exchange holiday".into())
+        DateIs::Off("exchange holiday".into())
     } else {
-        Day::Normal
+        DateIs::Open
     }
 }
 
@@ -94,18 +94,13 @@ fn market_hours(pipeline: &mut Pipeline) {
     // something to watch.
     pipeline
         .job(fetch_prices)
-        .dates(trading_days)
         .schedule(every(30.minutes()).between("09:15", "15:30").varies_in(["dev"], |_| every(5.minutes())));
-    pipeline.job(build_candles).after(fetch_prices).if_changed();
+    pipeline.job(build_candles).after(fetch_prices);
     pipeline.job(export_csv).after(build_candles);
 }
 
 fn after_close(pipeline: &mut Pipeline) {
-    pipeline
-        .job(daily_report)
-        .dates(trading_days)
-        .schedule(daily_at(["16:00"]))
-        .needs(fetch_prices.done_on_same_date().or_wait());
+    pipeline.job(daily_report).schedule(daily_at(["16:00"])).needs(fetch_prices.done_on_same_date().or_wait());
 }
 
 fn upkeep(pipeline: &mut Pipeline) {
@@ -114,8 +109,7 @@ fn upkeep(pipeline: &mut Pipeline) {
 
 /// The product's definition: every role and every child process builds it.
 pub fn definition() -> Definition {
-    let mut definition = Definition::new();
-    definition.zone("Asia/Kolkata");
+    let mut definition = Definition::new("Asia/Kolkata");
     definition.environments(["production", "dev"]);
     definition.provide(|| async { Ok::<_, std::convert::Infallible>(Exchange) });
     definition.settings(downbeat::Settings {

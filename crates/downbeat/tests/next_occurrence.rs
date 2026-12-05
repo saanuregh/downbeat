@@ -10,16 +10,24 @@ use chrono_tz::America::New_York;
 use downbeat::prelude::*;
 use downbeat::testing::Schedules;
 
-/// What the day rule reads; a real product's would hold its holidays.
+/// What the rules read; a real product's would hold its holidays.
 struct Calendar;
 
 /// The weekend is off; the 15th fires 90 minutes early and the 20th three hours late.
 fn sessions(date: NaiveDate, _: &Calendar) -> Day {
     match date.weekday() {
         Weekday::Sat | Weekday::Sun => Day::Off("the weekend".into()),
-        _ if date.day() == 15 => Day::Shifted(TimeDelta::minutes(-90)),
-        _ if date.day() == 20 => Day::Shifted(TimeDelta::hours(3)),
+        _ if date.day() == 15 => Day::Earlier(90.minutes()),
+        _ if date.day() == 20 => Day::Later(3.hours()),
         _ => Day::Normal,
+    }
+}
+
+/// The summary's dates: the weekdays, as `sessions` keeps them.
+fn session_dates(date: NaiveDate, _: &Calendar) -> DateIs {
+    match date.weekday() {
+        Weekday::Sat | Weekday::Sun => DateIs::Off("the weekend".into()),
+        _ => DateIs::Open,
     }
 }
 
@@ -28,7 +36,7 @@ async fn tick(_run: Run) -> JobResult<()> {
     Ok(())
 }
 
-#[job]
+#[job(dates = session_dates)]
 async fn summary(_run: Run, date: ForDate) -> JobResult<()> {
     let _ = date;
     Ok(())
@@ -75,14 +83,12 @@ fn all(pipeline: &mut Pipeline) {
         .schedule(daily_at(["08:00"]).named("shifted_in_uat").varies_in(["uat"], |s| s.shifted(15.minutes())));
     pipeline
         .job(summary)
-        .dates(sessions)
         .schedule(daily_at(["18:00"]).named("summary_evening"))
         .schedule(daily_at(["07:30"]).for_previous_date().named("summary_next_morning"));
 }
 
 fn schedules(environment: &str) -> Schedules {
-    let mut definition = Definition::new();
-    definition.zone("America/New_York");
+    let mut definition = Definition::new("America/New_York");
     definition.environments(["production", "uat"]);
     definition.provide(|| async { Ok::<_, std::convert::Infallible>(Calendar) });
     definition.pipeline("all", all);

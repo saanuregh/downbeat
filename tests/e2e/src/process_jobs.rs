@@ -279,7 +279,7 @@ pub(crate) fn process_rules_jobs(pipeline: &mut Pipeline) {
     pipeline.job(names_its_downbeat_variables);
     pipeline.job(names_its_program_slowly);
     pipeline.job(touchy_output);
-    pipeline.job(panics_when_tested).only_if("calm", calm);
+    pipeline.job(panics_when_tested).only_if(calm);
     pipeline.job(hungry_program);
     pipeline.job(leaves_a_helper);
     pipeline.job(long_stderr);

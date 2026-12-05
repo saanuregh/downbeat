@@ -1,4 +1,4 @@
-//! The arguments of `#[job(…)]` and `#[program(…)]`: policies, the job's name, and the
+//! The arguments of `#[job(…)]` and `#[program(…)]`: policies, the job's name, its dates, and the
 //! `declare_job!` declaration it serves.
 
 use proc_macro2::TokenStream;
@@ -18,10 +18,18 @@ pub(crate) struct Arguments {
     pub(crate) serves: Option<syn::Path>,
     /// `latest_date_only`, with where it was written, for an error on an undated function.
     pub(crate) latest_date_only: Option<syn::Path>,
+    /// `dates = rule`: the function that says which dates the job has.
+    pub(crate) dates: Option<Expr>,
+    /// `not_before = rule`: the function that says when a date's run may start.
+    pub(crate) not_before: Option<Expr>,
+    /// `if_changed`: skip a run whose input is the one the job last succeeded on.
+    pub(crate) if_changed: bool,
 }
 
-const FLAGS: &[&str] = &["latest_date_only", "one_at_a_time", "supports_dry_run"];
+const FLAGS: &[&str] = &["if_changed", "latest_date_only", "one_at_a_time", "supports_dry_run"];
 const VALUES: &[&str] = &[
+    "dates",
+    "not_before",
     "name",
     "preset",
     "serves",
@@ -50,6 +58,9 @@ pub(crate) fn parse(attribute: TokenStream) -> syn::Result<Arguments> {
         preset: None,
         serves: None,
         latest_date_only: None,
+        dates: None,
+        not_before: None,
+        if_changed: false,
     };
     let mut seen = Vec::new();
     for meta in metas {
@@ -60,11 +71,15 @@ pub(crate) fn parse(attribute: TokenStream) -> syn::Result<Arguments> {
         seen.push(key.clone());
         match meta {
             Meta::Path(path) => {
-                if key == "latest_date_only" {
-                    arguments.latest_date_only = Some(path);
-                    continue;
-                }
                 let setting = match key.as_str() {
+                    "latest_date_only" => {
+                        arguments.latest_date_only = Some(path);
+                        continue;
+                    }
+                    "if_changed" => {
+                        arguments.if_changed = true;
+                        continue;
+                    }
                     "supports_dry_run" => quote!(policy.supports_dry_run = true;),
                     "one_at_a_time" => {
                         refuse_both_turns(&path, &seen)?;
@@ -83,6 +98,14 @@ pub(crate) fn parse(attribute: TokenStream) -> syn::Result<Arguments> {
                     }
                     "preset" => {
                         arguments.preset = Some(value);
+                        continue;
+                    }
+                    "dates" => {
+                        arguments.dates = Some(value);
+                        continue;
+                    }
+                    "not_before" => {
+                        arguments.not_before = Some(value);
                         continue;
                     }
                     "serves" => {
@@ -161,7 +184,7 @@ fn retry_on(value: &Expr) -> syn::Result<TokenStream> {
 }
 
 /// The attribute's arguments that say what the job is rather than how it runs.
-const NOT_POLICIES: &[&str] = &["latest_date_only", "name", "preset", "serves"];
+const NOT_POLICIES: &[&str] = &["dates", "if_changed", "latest_date_only", "name", "not_before", "preset", "serves"];
 
 fn unknown(path: &syn::Path, key: &str) -> syn::Error {
     let mut policies: Vec<&str> =

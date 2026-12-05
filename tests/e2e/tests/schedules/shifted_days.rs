@@ -8,7 +8,7 @@ use downbeat::measure;
 use downbeat_e2e::definition;
 use support::Database;
 
-// Rule 4 for a day rule's `Shifted`, and rule 11 for `every` with no `expire_after`.
+// Rule 4 for a day rule's `Later`, and rule 11 for `every` with no `expire_after`.
 #[tokio::test]
 async fn a_shifted_day_moves_the_window_and_an_every_run_expires_after_one_interval() {
     let database = Database::fresh().await;

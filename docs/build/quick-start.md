@@ -33,7 +33,7 @@ serde = { version = "1", features = ["derive"] }
 
 - `serde` is needed because the `Serialize` and `Deserialize` derives name it.
 - Add `chrono` when you use its types beyond `NaiveDate` and `Weekday`, which the prelude
-  re-exports: `DateTime`, `TimeDelta` (for `Day::Shifted`) or `Datelike`.
+  re-exports: `DateTime` or `Datelike`.
 - Add `tokio` when your jobs use it directly.
 
 ## A first job
@@ -47,7 +47,7 @@ pub struct Report {
     pub lines: u32,
 }
 
-#[job(attempts = 3)]
+#[job(dates = every_day, attempts = 3)]
 async fn nightly_report(run: Run, date: ForDate) -> JobResult<Report> {
     run.progress("counting");
     let lines = 42; // your work here
@@ -61,6 +61,8 @@ async fn nightly_report(run: Run, date: ForDate) -> JobResult<Report> {
 - `#[job]` turns the function into a *handle* with the same name. Everything else refers to the
   job through that handle, never through a string.
 - `run: Run` comes first. `date: ForDate` makes the job *dated*: each run is for one date.
+- `dates = every_day` says every calendar date is one of the job's dates. What a job is on its
+  own, such as its dates and its policies, is written in its attribute.
 - Inputs and outputs are `JobData` types. See [Jobs](jobs.md).
 - `skip(…)` ends the run as skipped, with that reason.
 
@@ -68,15 +70,11 @@ async fn nightly_report(run: Run, date: ForDate) -> JobResult<Report> {
 
 ```rust
 fn reports(pipeline: &mut Pipeline) {
-    pipeline
-        .job(nightly_report)
-        .dates(every_day)
-        .schedule(daily_at(["02:30"]).for_previous_date());
+    pipeline.job(nightly_report).schedule(daily_at(["02:30"]).for_previous_date());
 }
 
 fn definition() -> Definition {
-    let mut definition = Definition::new();
-    definition.zone("Europe/London");
+    let mut definition = Definition::new("Europe/London");
     definition.environments(["production", "dev"]);
     definition.pipeline("reports", reports);
     definition
@@ -89,8 +87,7 @@ fn main() -> std::process::ExitCode {
 
 - The pipeline names the job once and says what starts it: every day at 02:30 London time, for
   the day before. See [Pipelines](pipelines.md) and [Schedules](schedules.md).
-- `.dates(every_day)` says every calendar date is one of the job's dates.
-- The definition must set a zone. There is no implicit UTC.
+- `Definition::new` takes the IANA zone schedules are written in. There is no implicit UTC.
 - The engine calls `definition()` in every process it starts, child processes included. Keep it
   free of side effects, and let `main` do nothing but call `downbeat::run`.
 - A product with its own command line calls `downbeat::child_process(definition)` first, then
@@ -100,7 +97,6 @@ fn main() -> std::process::ExitCode {
 
 | Method | Says | More |
 | --- | --- | --- |
-| `zone("Asia/Kolkata")` | The IANA zone schedules are written in. Required. | [Schedules](schedules.md#zones-and-clock-changes) |
 | `environments([…])` | The environments the product uses. | [Schedules](schedules.md#environments) |
 | `pipeline(name, function)` | A pipeline. | [Pipelines](pipelines.md) |
 | `provide(…)` | How to build a value jobs take by reference. | [Jobs](jobs.md#dependencies) |

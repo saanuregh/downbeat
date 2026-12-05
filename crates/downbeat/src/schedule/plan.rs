@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use chrono::{DateTime, NaiveDate, TimeDelta, Utc};
 
 use super::times::dates_covering;
-use super::{CompiledSchedule, Day, DayPlan, Occurrence};
+use super::{CompiledSchedule, DateIs, Day, DayPlan, Occurrence};
 use crate::registry::Registry;
 
 /// A dated override as planning reads it: its schedule is off on that date, for the note's reason.
@@ -22,7 +22,7 @@ pub(crate) enum PlanSource {
     Normal,
     /// The schedule's day rule.
     Rule(String),
-    /// The job's `.dates` rule, which every start obeys.
+    /// The job's `dates` rule, which every start obeys.
     JobDates(String),
     Override,
 }
@@ -49,16 +49,20 @@ pub(crate) async fn plan_for(
         } else {
             None
         };
-        if let Day::Off(reason) = rule.call(date, input.as_ref(), &registry.dependencies).await? {
+        if let DateIs::Off(reason) = rule.call(date, input.as_ref(), &registry.dependencies).await? {
             return Ok((DayPlan::Off(reason), PlanSource::JobDates(rule.name.clone())));
         }
     }
     if let Some(rule) = &schedule.day_rule {
         let day = rule.day(date, &registry.dependencies).await?;
+        // A move too large to represent is the largest there is, which skips the date as any
+        // move too large to apply does.
+        let by = |moved: std::time::Duration| TimeDelta::from_std(moved).unwrap_or(TimeDelta::MAX);
         let plan = match day {
             Day::Normal => DayPlan::Normal,
             Day::Off(reason) => DayPlan::Off(reason),
-            Day::Shifted(by) => DayPlan::Shifted(by),
+            Day::Earlier(moved) => DayPlan::Shifted(-by(moved)),
+            Day::Later(moved) => DayPlan::Shifted(by(moved)),
         };
         let source = if plan == DayPlan::Normal { PlanSource::Normal } else { PlanSource::Rule(rule.name.clone()) };
         return Ok((plan, source));

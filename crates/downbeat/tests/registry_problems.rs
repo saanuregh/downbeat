@@ -35,8 +35,7 @@ async fn never_named(_run: Run) -> JobResult<u32> {
 type NamedPipeline<'a> = (&'a str, fn(&mut Pipeline));
 
 fn problems_of(pipelines: &[NamedPipeline<'_>]) -> Vec<String> {
-    let mut definition = Definition::new();
-    definition.zone("UTC");
+    let mut definition = Definition::new("UTC");
     for (name, pipeline) in pipelines {
         definition.pipeline(name, *pipeline);
     }
@@ -121,7 +120,7 @@ fn an_interval_under_one_second_is_reported() {
 }
 
 fn in_no_environment(pipeline: &mut Pipeline) {
-    pipeline.job(plain).schedule(daily_at(["07:00"]).in_environments([]));
+    pipeline.job(plain).schedule(daily_at(["07:00"]).in_environments(Vec::<&str>::new()));
 }
 
 #[test]
@@ -183,16 +182,6 @@ fn an_empty_daily_at_is_reported() {
     assert_reported(&problems, "plain: daily_at needs at least one time");
 }
 
-fn daily_at_between(pipeline: &mut Pipeline) {
-    pipeline.job(plain).schedule(daily_at(["07:00"]).between("06:00", "08:00"));
-}
-
-#[test]
-fn between_on_daily_at_is_reported() {
-    let problems = problems_of(&[("p", daily_at_between)]);
-    assert_reported(&problems, "plain: .between(…) is for every(…)");
-}
-
 fn unknown_schedule_zone(pipeline: &mut Pipeline) {
     pipeline.job(plain).schedule(daily_at(["07:00"]).in_zone("Mars/Olympus_Mons"));
 }
@@ -202,8 +191,7 @@ fn an_unknown_zone_is_reported_for_a_schedule_and_for_the_definition() {
     let problems = problems_of(&[("p", unknown_schedule_zone)]);
     assert_reported(&problems, "plain: 'Mars/Olympus_Mons' is not a time zone");
 
-    let mut definition = Definition::new();
-    definition.zone("Mars/Olympus_Mons");
+    let mut definition = Definition::new("Mars/Olympus_Mons");
     definition.pipeline("p", only_plain);
     assert_reported(
         downbeat::testing::check_problems(definition).unwrap_err().lines(),
@@ -247,12 +235,30 @@ fn an_expiry_under_one_minute_is_reported() {
 #[derive(Debug)]
 struct Holidays;
 
-fn named_rule(_date: NaiveDate, _holidays: &Holidays) -> Day {
+fn named_rule(_date: NaiveDate, _holidays: &Holidays) -> DateIs {
+    DateIs::Open
+}
+
+fn named_day_rule(_date: NaiveDate, _holidays: &Holidays) -> Day {
     Day::Normal
 }
 
-#[job]
-async fn dated_plain(_run: Run, date: ForDate) -> JobResult<NaiveDate> {
+fn named_ready_rule(_date: NaiveDate, _holidays: &Holidays) -> Option<chrono::DateTime<chrono::Utc>> {
+    None
+}
+
+#[job(dates = |_: NaiveDate, _: &Holidays| DateIs::Open)]
+async fn dated_by_closure(_run: Run, date: ForDate) -> JobResult<NaiveDate> {
+    Ok(*date)
+}
+
+#[job(not_before = |_: NaiveDate, _: &Holidays| -> Option<chrono::DateTime<chrono::Utc>> { None })]
+async fn ready_by_closure(_run: Run, date: ForDate) -> JobResult<NaiveDate> {
+    Ok(*date)
+}
+
+#[job(dates = named_rule, not_before = named_ready_rule)]
+async fn dated_by_named(_run: Run, date: ForDate) -> JobResult<NaiveDate> {
     Ok(*date)
 }
 
@@ -261,25 +267,15 @@ fn closure_day_rule(pipeline: &mut Pipeline) {
 }
 
 fn closure_dates_rule(pipeline: &mut Pipeline) {
-    pipeline.job(dated_plain).dates(|_: NaiveDate, _: &Holidays| Day::Normal);
+    pipeline.job(dated_by_closure);
 }
 
 fn closure_not_before_rule(pipeline: &mut Pipeline) {
-    pipeline
-        .job(dated_plain)
-        .not_before(|_: NaiveDate, _: &Holidays| -> Option<chrono::DateTime<chrono::Utc>> { None });
-}
-
-fn named_ready_rule(_date: NaiveDate, _holidays: &Holidays) -> Option<chrono::DateTime<chrono::Utc>> {
-    None
+    pipeline.job(ready_by_closure);
 }
 
 fn named_rules(pipeline: &mut Pipeline) {
-    pipeline
-        .job(dated_plain)
-        .dates(named_rule)
-        .not_before(named_ready_rule)
-        .schedule(daily_at(["07:00"]).day_rule(named_rule));
+    pipeline.job(dated_by_named).schedule(daily_at(["07:00"]).day_rule(named_day_rule));
 }
 
 #[test]
@@ -287,21 +283,50 @@ fn a_day_rule_written_as_a_closure_is_reported() {
     let problems = problems_of(&[("p", closure_day_rule)]);
     assert_reported(&problems, "plain: its day rule is a closure; write it as a named function");
     let problems = problems_of(&[("p", closure_dates_rule)]);
-    assert_reported(&problems, "dated_plain: its dates rule is a closure; write it as a named function");
+    assert_reported(&problems, "dated_by_closure: its dates rule is a closure; write it as a named function");
     let problems = problems_of(&[("p", closure_not_before_rule)]);
-    assert_reported(&problems, "dated_plain: its not_before rule is a closure; write it as a named function");
+    assert_reported(&problems, "ready_by_closure: its not_before rule is a closure; write it as a named function");
 
     let problems = problems_of(&[("p", named_rules)]);
-    assert!(!problems.iter().any(|problem| problem.contains("closure")), "named rules are fine: {problems:#?}");
-    assert_reported(&problems, "dated_plain: its not_before rule named_ready_rule takes &");
+    assert!(!problems.iter().any(|problem| problem.contains("is a closure")), "named rules are fine: {problems:#?}");
+    assert_reported(&problems, "dated_by_named: its not_before rule named_ready_rule takes &");
 }
 
-fn other_rule(_date: NaiveDate, _holidays: &Holidays) -> Day {
-    Day::Normal
+#[allow(clippy::trivially_copy_pass_by_ref, reason = "an only_if test takes the input by reference")]
+fn is_positive(number: &u32) -> bool {
+    *number > 0
+}
+
+fn closure_condition(pipeline: &mut Pipeline) {
+    pipeline.job(plain);
+    pipeline.job(takes_number).after(plain).only_if(|number: &u32| *number > 0);
+}
+
+fn named_condition(pipeline: &mut Pipeline) {
+    pipeline.job(plain);
+    pipeline.job(takes_number).after(plain).only_if(is_positive);
+}
+
+#[test]
+fn an_only_if_test_written_as_a_closure_is_reported() {
+    let problems = problems_of(&[("p", closure_condition)]);
+    assert_reported(&problems, "takes_number: its only_if test is a closure; write it as a named function");
+
+    let problems = problems_of(&[("p", named_condition)]);
+    assert!(!problems.iter().any(|problem| problem.contains("is a closure")), "a named test is fine: {problems:#?}");
+}
+
+fn other_rule(_date: NaiveDate, _holidays: &Holidays) -> DateIs {
+    DateIs::Open
 }
 
 #[job]
-async fn dated_other(_run: Run, date: ForDate) -> JobResult<NaiveDate> {
+async fn dated_plain(_run: Run, date: ForDate) -> JobResult<NaiveDate> {
+    Ok(*date)
+}
+
+#[job(dates = other_rule)]
+async fn dated_by_other(_run: Run, date: ForDate) -> JobResult<NaiveDate> {
     Ok(*date)
 }
 
@@ -311,22 +336,28 @@ async fn dated_join(_run: Run, date: ForDate, (a, b): (NaiveDate, NaiveDate)) ->
     Ok(a.max(*date))
 }
 
+#[job(dates = named_rule)]
+async fn dated_join_with_its_own(_run: Run, date: ForDate, (a, b): (NaiveDate, NaiveDate)) -> JobResult<NaiveDate> {
+    let _ = b;
+    Ok(a.max(*date))
+}
+
 fn join_of_two_rules(pipeline: &mut Pipeline) {
-    pipeline.job(dated_plain).dates(named_rule);
-    pipeline.job(dated_other).dates(other_rule);
-    pipeline.job(dated_join).after((dated_plain, dated_other));
+    pipeline.job(dated_by_named);
+    pipeline.job(dated_by_other);
+    pipeline.job(dated_join).after((dated_by_named, dated_by_other));
 }
 
 fn join_of_two_rules_with_its_own(pipeline: &mut Pipeline) {
-    pipeline.job(dated_plain).dates(named_rule);
-    pipeline.job(dated_other).dates(other_rule);
-    pipeline.job(dated_join).after((dated_plain, dated_other)).dates(named_rule);
+    pipeline.job(dated_by_named);
+    pipeline.job(dated_by_other);
+    pipeline.job(dated_join_with_its_own).after((dated_by_named, dated_by_other));
 }
 
 fn join_of_one_rule(pipeline: &mut Pipeline) {
-    pipeline.job(dated_plain).dates(named_rule);
-    pipeline.job(dated_other);
-    pipeline.job(dated_join).after((dated_plain, dated_other));
+    pipeline.job(dated_by_named);
+    pipeline.job(dated_plain);
+    pipeline.job(dated_join).after((dated_by_named, dated_plain));
 }
 
 #[test]
@@ -423,8 +454,7 @@ fn a_policy_that_cannot_work_is_reported() {
 
 #[test]
 fn a_type_provided_twice_is_reported() {
-    let mut definition = Definition::new();
-    definition.zone("UTC");
+    let mut definition = Definition::new("UTC");
     definition.pipeline("p", only_plain);
     definition.provide(|| async { Ok::<_, std::convert::Infallible>(7_u64) });
     definition.provide(|| async { Ok::<_, std::convert::Infallible>(8_u64) });

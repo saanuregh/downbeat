@@ -59,14 +59,11 @@ pub(crate) fn expand(attribute: TokenStream, item: TokenStream, kind: Kind) -> s
     call.attrs.retain(|attribute| !is(&attribute, &["doc", "cfg", "deprecated"]));
     call.attrs.push(syn::parse_quote!(#[allow(unknown_lints, clippy::unused_async, clippy::unused_async_trait_impl)]));
 
-    let dated = signature.dated.then(|| {
-        let latest_date_only = arguments.latest_date_only.is_some();
-        quote!(.dated(#latest_date_only))
-    });
+    let facts = own_facts(&arguments, signature.dated);
     let erased = match kind {
-        Kind::Function => function_parts(&function, &signature, &input_type, output_type, &turn_value, dated.as_ref()),
+        Kind::Function => function_parts(&function, &signature, &input_type, output_type, &turn_value, &facts),
         Kind::Program => {
-            crate::program::program_parts(&function, &signature, &input_type, output_type, &turn_value, dated.as_ref())
+            crate::program::program_parts(&function, &signature, &input_type, output_type, &turn_value, &facts)
         }
     };
 
@@ -114,6 +111,17 @@ pub(crate) fn expand(attribute: TokenStream, item: TokenStream, kind: Kind) -> s
             }
         }
     })
+}
+
+/// The calls that give the job's spec what its attribute says the job is: dated, its dates and
+/// ready rules, and `if_changed`.
+fn own_facts(arguments: &Arguments, dated: bool) -> TokenStream {
+    let latest_date_only = arguments.latest_date_only.is_some();
+    let dated = dated.then(|| quote!(.dated(#latest_date_only)));
+    let dates_rule = arguments.dates.as_ref().map(|rule| quote!(.with_dates::<Self, _>(#rule)));
+    let ready_rule = arguments.not_before.as_ref().map(|rule| quote!(.with_not_before::<Self, _>(#rule)));
+    let if_changed = arguments.if_changed.then(|| quote!(.if_changed()));
+    quote!(#dated #dates_rule #ready_rule #if_changed)
 }
 
 /// For `serves = declaration`: fails to compile unless the `declare_job!` declaration has this job's
@@ -270,7 +278,7 @@ fn function_parts(
     input_type: &Type,
     output_type: &Type,
     turn_value: &TokenStream,
-    dated: Option<&TokenStream>,
+    facts: &TokenStream,
 ) -> TokenStream {
     let handle = &function.sig.ident;
     let description = description(function);
@@ -353,7 +361,7 @@ fn function_parts(
                     #turn_value,
                     Self::__execute,
                 )
-                #dated
+                #facts
             }
         }
     }

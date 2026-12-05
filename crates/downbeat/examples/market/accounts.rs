@@ -90,14 +90,14 @@ async fn send_statement(run: Run, statement: Statement) -> JobResult<()> {
 }
 
 /// Expires the day's tokens at a broker after trading ends.
-#[job]
+#[job(dates = trading_days)]
 async fn expire_tokens(run: Run, broker: Broker) -> JobResult<()> {
     run.progress(format!("expiring the tokens at {broker}"));
     Ok(())
 }
 
 /// Settles the day's trades at a broker, once the broker has closed its books.
-#[job]
+#[job(dates = settlement_days, not_before = books_closed)]
 async fn settle_trades(run: Run, date: ForDate, broker: Broker) -> JobResult<()> {
     run.progress(format!("settling the trades of {date} at {broker}"));
     Ok(())
@@ -106,14 +106,14 @@ async fn settle_trades(run: Run, date: ForDate, broker: Broker) -> JobResult<()>
 /// The dates a broker settles: trading days, and for Angel Broking only Mondays, Wednesdays and
 /// Fridays.
 #[allow(clippy::trivially_copy_pass_by_ref, reason = "a rule takes the input by reference")]
-pub(crate) fn settlement_days(date: NaiveDate, broker: &Broker, holidays: &Holidays) -> Day {
+pub(crate) fn settlement_days(date: NaiveDate, broker: &Broker, holidays: &Holidays) -> DateIs {
     match (trading_days(date, holidays), broker) {
-        (Day::Normal, Broker::AngelBroking)
+        (DateIs::Open, Broker::AngelBroking)
             if !matches!(date.weekday(), Weekday::Mon | Weekday::Wed | Weekday::Fri) =>
         {
-            Day::Off("Angel Broking settles on Mondays, Wednesdays and Fridays".into())
+            DateIs::Off("Angel Broking settles on Mondays, Wednesdays and Fridays".into())
         }
-        (day, _) => day,
+        (is, _) => is,
     }
 }
 
@@ -131,7 +131,17 @@ pub(crate) fn books_closed(date: NaiveDate, broker: &Broker, _holidays: &Holiday
 /// On a short trading day the market closes 90 minutes early, so the day's tokens expire 90
 /// minutes early too.
 pub(crate) fn short_days(date: NaiveDate, short: &ShortDays) -> Day {
-    if short.0.contains(&date) { Day::Shifted(chrono::TimeDelta::minutes(-90)) } else { Day::Normal }
+    if short.0.contains(&date) { Day::Earlier(90.minutes()) } else { Day::Normal }
+}
+
+/// Whether some of the morning's token refreshes failed.
+fn some_refreshes_failed(report: &RefreshReport) -> bool {
+    report.failed > 0
+}
+
+/// Whether every one of the morning's token refreshes succeeded.
+fn every_refresh_succeeded(report: &RefreshReport) -> bool {
+    report.failed == 0
 }
 
 pub(crate) fn accounts(pipeline: &mut Pipeline) {
@@ -139,14 +149,8 @@ pub(crate) fn accounts(pipeline: &mut Pipeline) {
     pipeline
         .job(refresh_token)
         .schedule(daily_at(["07:33"]).expire_after(1.hours()).varies_in(["dev"], |s| s.shifted(1.minutes())));
-    pipeline
-        .job(notify_users)
-        .after(refresh_token)
-        .only_if("some refreshes failed", |report: &RefreshReport| report.failed > 0);
-    pipeline
-        .job(confirm_refreshed)
-        .after(refresh_token)
-        .only_if("every refresh succeeded", |report: &RefreshReport| report.failed == 0);
+    pipeline.job(notify_users).after(refresh_token).only_if(some_refreshes_failed);
+    pipeline.job(confirm_refreshed).after(refresh_token).only_if(every_refresh_succeeded);
     pipeline
         .job(sync_account)
         .schedules(ACCOUNT_IDS.map(|id| {
@@ -161,11 +165,8 @@ pub(crate) fn accounts(pipeline: &mut Pipeline) {
     // 17:00 Angel Broking's books are not closed yet: that run waits until 17:30.
     pipeline
         .job(settle_trades)
-        .dates(settlement_days)
-        .not_before(books_closed)
         .schedules(daily_at(["17:00", "20:00"]).for_each_input([Broker::Zerodha, Broker::AngelBroking]));
     pipeline
         .job(expire_tokens)
-        .dates(trading_days)
         .schedules(daily_at(["15:45"]).day_rule(short_days).for_each_input([Broker::Zerodha, Broker::AngelBroking]));
 }

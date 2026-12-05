@@ -21,8 +21,8 @@ use crate::job::{Job, JobData, Shape, decode};
 pub(crate) enum LinkKind {
     /// `.after`: every parent succeeded.
     After,
-    /// `.after_any`: the parent ended in any way.
-    AfterAny,
+    /// `.after_ended`: the parent ended in any way.
+    AfterEnded,
 }
 
 impl LinkKind {
@@ -30,7 +30,7 @@ impl LinkKind {
     pub(crate) fn accepts(self, status: RunStatus) -> bool {
         match self {
             LinkKind::After => status == RunStatus::Succeeded,
-            LinkKind::AfterAny => true,
+            LinkKind::AfterEnded => true,
         }
     }
 }
@@ -133,7 +133,7 @@ tuple_map!(A, B);
 tuple_map!(A, B, C);
 tuple_map!(A, B, C, D);
 
-/// What an `.after_any(…)` child receives in [`Ended::Failed`]: which run failed, how and why.
+/// What an `.after_ended(…)` child receives in [`Ended::Failed`]: which run failed, how and why.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Failure {
     pub job: String,
@@ -144,7 +144,7 @@ pub struct Failure {
 }
 
 impl Failure {
-    /// A failure for testing an `.after_any(…)` child, with a nil run id, as
+    /// A failure for testing an `.after_ended(…)` child, with a nil run id, as
     /// [`TestRun`](crate::testing::TestRun) is a run for testing a job.
     pub fn for_test(job: impl Into<String>, failed_because: FailedBecause, reason: impl Into<String>) -> Self {
         Failure { job: job.into(), run_id: Uuid::nil(), failed_because, reason: reason.into() }
@@ -157,7 +157,7 @@ impl JobData for Failure {
     }
 }
 
-/// What an `.after_any(…)` child receives: how its parent ended.
+/// What an `.after_ended(…)` child receives: how its parent ended.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "ended", content = "value", rename_all = "snake_case")]
 pub enum Ended<T> {

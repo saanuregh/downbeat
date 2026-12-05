@@ -123,7 +123,7 @@ async fn a_linked_run_cancelled_before_it_ran_is_retried_with_its_parents_output
 }
 
 #[tokio::test]
-async fn an_after_any_child_follows_its_parent_however_it_ended() {
+async fn an_after_ended_child_follows_its_parent_however_it_ended() {
     let database = Database::fresh().await;
     let rpc = local_rpc(&database).await;
     let told = |parent: uuid::Uuid| {
@@ -168,7 +168,7 @@ async fn a_cancelled_chain_starts_nothing_more() {
     .fetch_one(&database.pool)
     .await
     .unwrap();
-    assert_eq!(children, 0, "even an .after_any child, which a cancelled parent would otherwise start");
+    assert_eq!(children, 0, "even an .after_ended child, which a cancelled parent would otherwise start");
 }
 
 #[tokio::test]
@@ -214,7 +214,7 @@ async fn a_run_that_would_go_back_to_the_queue_with_a_cancel_pending_ends_cancel
 }
 
 #[tokio::test]
-async fn an_after_any_child_follows_a_cancelled_parent_too() {
+async fn an_after_ended_child_follows_a_cancelled_parent_too() {
     let database = Database::fresh().await;
     let rpc = local_rpc(&database).await;
     hold(&rpc, "empty").await;

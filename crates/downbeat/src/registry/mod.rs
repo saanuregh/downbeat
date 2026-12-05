@@ -11,7 +11,7 @@ use crate::dependencies::Dependencies;
 use crate::job::{JobSpec, ProgramEnv};
 use crate::pipeline::{Condition, Entry, LinkSpec, NeedSpec, Pipeline};
 use crate::schedule::compile;
-use crate::schedule::{CompiledSchedule, DayRule, NotBeforeRule};
+use crate::schedule::{CompiledSchedule, DatesRule, NotBeforeRule};
 
 mod checks;
 mod dates;
@@ -23,18 +23,15 @@ pub(crate) struct RegisteredJob {
     pub(crate) spec: JobSpec,
     pub(crate) pipeline: String,
     pub(crate) link: Option<LinkSpec>,
-    pub(crate) if_changed: bool,
     pub(crate) needs: Vec<NeedSpec>,
     pub(crate) conditions: Vec<Condition>,
     /// The names of its schedules in this environment.
     pub(crate) schedules: Vec<String>,
-    /// Which dates the job has: its `.dates(…)`, or for a dated follower the rule it takes from
-    /// `dates_from`; every date without either.
-    pub(crate) dates: Option<DayRule>,
-    /// The parent whose rule `dates` is, for a dated follower without a `.dates` of its own.
+    /// Which dates the job has: its own `dates` rule, or for a dated follower the rule it takes
+    /// from `dates_from`; every date without either.
+    pub(crate) dates: Option<DatesRule>,
+    /// The parent whose rule `dates` is, for a dated follower without a `dates` rule of its own.
     pub(crate) dates_from: Option<&'static str>,
-    /// `.not_before(…)`: when a date's run may start; at any time without it.
-    pub(crate) not_before: Option<NotBeforeRule>,
 }
 
 /// Everything an engine process needs from the definition, checked.
@@ -239,7 +236,7 @@ impl Problems {
 
 pub(crate) fn parse_zone(zone: &str, subject: &str, problems: &mut Problems) -> Tz {
     if zone.is_empty() {
-        problems.add(subject, "no zone is set; call .zone(\"Area/City\") (there is no implicit UTC)");
+        problems.add(subject, "no zone is set; give Definition::new(\"Area/City\") one (there is no implicit UTC)");
         return chrono_tz::UTC;
     }
     zone.parse().unwrap_or_else(|_| {
@@ -258,8 +255,8 @@ fn register(
     problems: &mut Problems,
 ) -> RegisteredJob {
     let job_name = entry.job.name;
-    if entry.if_changed && !entry.job.takes_input {
-        problems.add(job_name, ".if_changed() needs a job that takes an input; with none, every run is the same");
+    if entry.job.if_changed && !entry.job.takes_input {
+        problems.add(job_name, "if_changed needs a job that takes an input; with none, every run is the same");
     }
     let mut names = Vec::new();
     for (index, schedule) in entry.schedules.into_iter().enumerate() {
@@ -307,31 +304,32 @@ fn register(
     if entry.needs.iter().any(|need| need.job == job_name) {
         problems.add(job_name, "a job cannot need itself");
     }
-    if entry.dates.as_ref().is_some_and(DayRule::is_closure) {
+    if entry.job.dates.as_ref().is_some_and(DatesRule::is_closure) {
         problems.add(job_name, format!("its dates rule is a closure; {NAMED_RULE}"));
     }
-    if entry.not_before.as_ref().is_some_and(NotBeforeRule::is_closure) {
+    if entry.job.not_before.as_ref().is_some_and(NotBeforeRule::is_closure) {
         problems.add(job_name, format!("its not_before rule is a closure; {NAMED_RULE}"));
+    }
+    if entry.conditions.iter().any(|condition| condition.name == crate::schedule::CLOSURE_NAME) {
+        problems.add(job_name, format!("its only_if test is a closure; {NAMED_RULE}"));
     }
     for problem in entry.job.policy.problems() {
         problems.add(job_name, problem);
     }
     RegisteredJob {
+        dates: entry.job.dates.clone(),
         spec: entry.job,
         pipeline: pipeline.to_owned(),
         link: entry.link,
-        if_changed: entry.if_changed,
         needs: entry.needs,
         conditions: entry.conditions,
         schedules: names,
-        dates: entry.dates,
         dates_from: None,
-        not_before: entry.not_before,
     }
 }
 
 /// How a job becomes dated, for the problems that need one.
 const DATED_HOW: &str = "give its function a `date: ForDate` parameter";
 
-/// Why a day rule must be a named function: its name is shown wherever the day is.
+/// Why a rule must be a named function: its name is shown wherever its effect is.
 pub(crate) const NAMED_RULE: &str = "write it as a named function, so check, the calendar and the console can name it";

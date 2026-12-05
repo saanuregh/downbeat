@@ -131,7 +131,7 @@ fn view(parent: &HistoryRow, kind: LinkKind) -> Value {
     };
     match kind {
         LinkKind::After => parent.output.clone().unwrap_or(Value::Null),
-        LinkKind::AfterAny => match parent.status {
+        LinkKind::AfterEnded => match parent.status {
             RunStatus::Succeeded => {
                 json!({ "ended": "succeeded", "value": parent.output.clone().unwrap_or(Value::Null) })
             }
@@ -141,8 +141,8 @@ fn view(parent: &HistoryRow, kind: LinkKind) -> Value {
     }
 }
 
-/// The job's own rules about the run's date, which every start obeys: a date its `.dates` rule
-/// turns off is skipped, and a date its `.not_before` rule says is not ready waits, spending no
+/// The job's own rules about the run's date, which every start obeys: a date its `dates` rule
+/// turns off is skipped, and a date its `not_before` rule says is not ready waits, spending no
 /// attempt. A rule that fails, such as one whose calendar failed to load, is a failed call, tried
 /// again as an error is. A linked run does not check a rule it shares with a parent: the parent's
 /// run settled the date by it, or ran past it with `ignore_conditions`, which then carries the
@@ -155,7 +155,7 @@ async fn check_date(
     input: &Value,
     facts: &super::CallFacts<'_>,
 ) -> Result<(), Decision> {
-    if job.dates.is_none() && job.not_before.is_none() {
+    if job.dates.is_none() && job.spec.not_before.is_none() {
         return Ok(());
     }
     let registry = &context.registry;
@@ -168,7 +168,7 @@ async fn check_date(
         .iter()
         .any(|parent| matches!((&job.dates, &parent.dates), (Some(rule), Some(theirs)) if rule.is_same_rule(theirs)));
     let ready_shared = parents.iter().any(|parent| {
-        matches!((&job.not_before, &parent.not_before), (Some(rule), Some(theirs)) if rule.is_same_rule(theirs))
+        matches!((&job.spec.not_before, &parent.spec.not_before), (Some(rule), Some(theirs)) if rule.is_same_rule(theirs))
     });
     let date = registry.date_of_run(run.for_date, run.due_at, run.schedule.as_deref());
     if !dates_shared && let Some(reason) = registry.date_off(job, date, Some(input)).await.map_err(rule_failed)? {
@@ -179,7 +179,7 @@ async fn check_date(
         && let Some(ready) = registry.not_before_at(job, date, Some(input)).await.map_err(rule_failed)?
         && ready > now
     {
-        let rule = job.not_before.as_ref().map_or("", |rule| rule.name.as_str());
+        let rule = job.spec.not_before.as_ref().map_or("", |rule| rule.name.as_str());
         return Err(Decision::Requeue(Requeue {
             delay: (ready - now).to_std().unwrap_or_default(),
             because: QueuedBecause::ScheduledLater,
@@ -261,7 +261,7 @@ async fn check_conditions(
         });
     }
     let compared = matches!(run.started_by, StartedBy::Schedule | StartedBy::Link);
-    if job.if_changed && compared {
+    if job.spec.if_changed && compared {
         let per_value = matches!(job.spec.policy.turn, crate::job::Turn::OnePer(_)).then_some(turn);
         if let Some((Some(last_hash), at)) =
             history::last_success(pool, &run.job_name, run.for_date, per_value).await.map_err(Decision::database)?

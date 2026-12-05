@@ -96,7 +96,7 @@ async fn start_next_date(
             Some(rule) if rule.uses_input => Some(input_on(date)?),
             _ => None,
         };
-        // A date the job's `.dates` rule turns off is passed over; dated overrides of its schedules
+        // A date the job's `dates` rule turns off is passed over; dated overrides of its schedules
         // do not apply to the past.
         if registry.has_date(job, date, ruled_input.as_ref()).await? {
             let input = match ruled_input {

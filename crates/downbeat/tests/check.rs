@@ -5,7 +5,7 @@ use downbeat::prelude::*;
 struct Calendar;
 struct Pool;
 
-#[job]
+#[job(if_changed)]
 async fn first(_run: Run) -> JobResult<u32> {
     Ok(1)
 }
@@ -50,8 +50,12 @@ fn holidays(_date: NaiveDate, _calendar: &Calendar) -> Day {
     Day::Normal
 }
 
+fn open_days(_date: NaiveDate, _calendar: &Calendar) -> DateIs {
+    DateIs::Open
+}
+
 fn broken(pipeline: &mut Pipeline) {
-    pipeline.job(first).schedule(daily_at(["25:00"])).if_changed();
+    pipeline.job(first).schedule(daily_at(["25:00"]));
     pipeline.job(second).schedule(every(1.hours()).in_environments(["prodution"]).day_rule(holidays));
     pipeline.job(needs_both).after((first, second));
     pipeline.job(loop_a).after(loop_b);
@@ -61,7 +65,7 @@ fn broken(pipeline: &mut Pipeline) {
 }
 
 fn definition() -> Definition {
-    let mut definition = Definition::new();
+    let mut definition = Definition::new("");
     definition.environments(["production"]);
     definition.pipeline("broken", broken);
     definition
@@ -73,7 +77,7 @@ fn check_names_each_problem_and_its_fix() {
     let problems = problems.lines();
     let expect = [
         "definition: no zone is set",
-        "first: .if_changed() needs a job that takes an input",
+        "first: if_changed needs a job that takes an input",
         "first: '25:00' is not a time",
         "second: environment 'prodution' is not one the definition lists",
         "second: its day rule holidays takes &check::Calendar but the definition does not provide one",
@@ -95,8 +99,7 @@ fn check_refuses_shutdown_timings_that_cannot_fit_in_the_stop_window() {
         stop_within: std::time::Duration::from_secs(30),
         ..downbeat::Settings::default()
     };
-    let mut definition = Definition::new();
-    definition.zone("UTC");
+    let mut definition = Definition::new("UTC");
     definition.settings(settings);
     let problems = downbeat::testing::check_problems(definition).unwrap_err();
     let problems = problems.lines();
@@ -106,7 +109,7 @@ fn check_refuses_shutdown_timings_that_cannot_fit_in_the_stop_window() {
     );
 }
 
-#[job]
+#[job(dates = open_days)]
 async fn undated(_run: Run) -> JobResult<()> {
     Ok(())
 }
@@ -129,7 +132,7 @@ async fn undated_needs_dated(_run: Run) -> JobResult<()> {
 }
 
 fn misdated(pipeline: &mut Pipeline) {
-    pipeline.job(undated).dates(holidays).schedule(daily_at(["07:00"]).for_previous_date());
+    pipeline.job(undated).schedule(daily_at(["07:00"]).for_previous_date());
     pipeline.job(dated);
     pipeline.job(dated_needs_undated).needs(undated.done_on_same_date());
     pipeline.job(undated_needs_dated).needs(dated.done_on_same_date());
@@ -137,8 +140,7 @@ fn misdated(pipeline: &mut Pipeline) {
 
 #[test]
 fn check_names_each_misuse_of_dates() {
-    let mut definition = Definition::new();
-    definition.zone("UTC");
+    let mut definition = Definition::new("UTC");
     definition.provide(|| async { Ok::<_, std::convert::Infallible>(Calendar) });
     definition.pipeline("misdated", misdated);
     let problems = downbeat::testing::check_problems(definition).unwrap_err();
@@ -152,7 +154,7 @@ fn check_names_each_misuse_of_dates() {
         assert!(problems.contains(&expected.to_owned()), "missing {expected:?} in {problems:#?}");
     }
     assert!(
-        !problems.iter().any(|problem| problem.contains(".dates(…)")),
+        !problems.iter().any(|problem| problem.starts_with("undated:") && problem.contains("dates")),
         "an undated job may have dates: {problems:#?}"
     );
 }

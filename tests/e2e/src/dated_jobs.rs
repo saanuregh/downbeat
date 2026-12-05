@@ -12,8 +12,8 @@ use crate::scheduling_jobs::DayRules;
 pub const CHECK_ONLY: &str = "check_only";
 
 /// A date is valid on odd days of the month only.
-pub fn odd_days(date: NaiveDate, _rules: &DayRules) -> Day {
-    if chrono::Datelike::day(&date).is_multiple_of(2) { Day::Off("even days are off".into()) } else { Day::Normal }
+pub fn odd_days(date: NaiveDate, _rules: &DayRules) -> DateIs {
+    if chrono::Datelike::day(&date).is_multiple_of(2) { DateIs::Off("even days are off".into()) } else { DateIs::Open }
 }
 
 fn always_normal(_date: NaiveDate, _rules: &DayRules) -> Day {
@@ -22,13 +22,13 @@ fn always_normal(_date: NaiveDate, _rules: &DayRules) -> Day {
 
 /// Every date but yesterday is valid: today always is, and the date before today is not, so a
 /// schedule for the date before must pass over one.
-fn all_but_yesterday(date: NaiveDate, _rules: &DayRules) -> Day {
+fn all_but_yesterday(date: NaiveDate, _rules: &DayRules) -> DateIs {
     let yesterday = chrono::Utc::now().date_naive().pred_opt().unwrap_or(date);
-    if date == yesterday { Day::Off("yesterday is off".into()) } else { Day::Normal }
+    if date == yesterday { DateIs::Off("yesterday is off".into()) } else { DateIs::Open }
 }
 
 /// Started by two schedules: one for its occurrence's date, one for the valid date before it.
-#[job]
+#[job(dates = all_but_yesterday)]
 pub async fn dated_clock(_run: Run, date: ForDate) -> JobResult<NaiveDate> {
     Ok(*date)
 }
@@ -40,13 +40,13 @@ pub async fn dated_parent(_run: Run, date: ForDate, input: Text) -> JobResult<Te
 }
 
 /// Follows `dated_parent`; only odd dates are valid for it.
-#[job]
+#[job(dates = odd_days)]
 pub async fn dated_child(_run: Run, date: ForDate, input: Text) -> JobResult<Text> {
     Ok(Text { text: format!("{} then {date}", input.text) })
 }
 
 /// Follows `dated_parent`, skipped when its input is the one it last succeeded on for the date.
-#[job]
+#[job(if_changed)]
 pub async fn dated_if_changed(_run: Run, date: ForDate, input: Text) -> JobResult<Text> {
     let _ = date;
     Ok(input)
@@ -112,7 +112,7 @@ pub fn dated_program(date: ForDate) -> Program<Text> {
         .env("FROM_FUNCTION", date)
 }
 
-/// Dated, with schedules whose day rule or weekdays turn dates off but no `.dates` of its own:
+/// Dated, with schedules whose day rule or weekdays turn dates off but no `dates` rule of its own:
 /// `check` warns about each.
 #[job]
 pub async fn dated_by_its_schedule_only(_run: Run, date: ForDate) -> JobResult<NaiveDate> {
@@ -120,54 +120,54 @@ pub async fn dated_by_its_schedule_only(_run: Run, date: ForDate) -> JobResult<N
 }
 
 /// Every date before today is valid, so today never is.
-fn before_today(date: NaiveDate, _rules: &DayRules) -> Day {
-    if date < chrono::Utc::now().date_naive() { Day::Normal } else { Day::Off("not before today".into()) }
+fn before_today(date: NaiveDate, _rules: &DayRules) -> DateIs {
+    if date < chrono::Utc::now().date_naive() { DateIs::Open } else { DateIs::Off("not before today".into()) }
 }
 
 /// Dated, with no date of today: running its schedule now is for its latest date, yesterday.
-#[job]
+#[job(dates = before_today)]
 pub async fn yesterday_at_most(_run: Run, date: ForDate) -> JobResult<NaiveDate> {
     Ok(*date)
 }
 
-/// The root of a chain whose followers name no `.dates`: only odd dates are its.
-#[job]
+/// The root of a chain whose followers name no `dates` rule: only odd dates are its.
+#[job(dates = odd_days)]
 pub async fn odd_root(_run: Run, date: ForDate) -> JobResult<()> {
     let _ = date;
     Ok(())
 }
 
-/// Follows `odd_root` with no `.dates`, so it has the root's odd dates.
+/// Follows `odd_root` with no `dates` rule, so it has the root's odd dates.
 #[job]
 pub async fn odd_follower(_run: Run, date: ForDate) -> JobResult<()> {
     let _ = date;
     Ok(())
 }
 
-/// Follows `odd_follower`, with no `.dates` either: it too has the root's odd dates.
+/// Follows `odd_follower`, with no `dates` rule either: it too has the root's odd dates.
 #[job]
 pub async fn odd_last(_run: Run, date: ForDate) -> JobResult<NaiveDate> {
     Ok(*date)
 }
 
 /// Today is off: the date an undated run started now is for.
-fn today_off(date: NaiveDate, _rules: &DayRules) -> Day {
-    if date == chrono::Utc::now().date_naive() { Day::Off("today is off".into()) } else { Day::Normal }
+fn today_off(date: NaiveDate, _rules: &DayRules) -> DateIs {
+    if date == chrono::Utc::now().date_naive() { DateIs::Off("today is off".into()) } else { DateIs::Open }
 }
 
 /// Undated, with dates that leave out today.
-#[job]
+#[job(dates = today_off)]
 pub async fn undated_today_off(_run: Run) -> JobResult<()> {
     Ok(())
 }
 
 /// A market's dates, by its input: the market named `closed` has none.
-fn market_open(_date: NaiveDate, market: &Text, _rules: &DayRules) -> Day {
-    if market.text == "closed" { Day::Off("the market is closed".into()) } else { Day::Normal }
+fn market_open(_date: NaiveDate, market: &Text, _rules: &DayRules) -> DateIs {
+    if market.text == "closed" { DateIs::Off("the market is closed".into()) } else { DateIs::Open }
 }
 
 /// Dated, for one market, with the market's own dates.
-#[job]
+#[job(dates = market_open)]
 pub async fn market_dated(_run: Run, date: ForDate, market: Text) -> JobResult<Text> {
     Ok(Text { text: format!("{} on {date}", market.text) })
 }
@@ -178,7 +178,7 @@ fn ready_in_a_century(date: NaiveDate, _rules: &DayRules) -> Option<chrono::Date
 }
 
 /// Dated, with dates that are never ready.
-#[job]
+#[job(not_before = ready_in_a_century)]
 pub async fn never_ready(_run: Run, date: ForDate) -> JobResult<NaiveDate> {
     Ok(*date)
 }
@@ -189,7 +189,7 @@ fn ready_after_its_day(date: NaiveDate, _rules: &DayRules) -> Option<chrono::Dat
 }
 
 /// Dated, each date ready once it has ended.
-#[job]
+#[job(not_before = ready_after_its_day)]
 pub async fn ready_when_ended(_run: Run, date: ForDate) -> JobResult<NaiveDate> {
     Ok(*date)
 }
@@ -201,25 +201,21 @@ pub async fn needs_odd_root(_run: Run, date: ForDate) -> JobResult<NaiveDate> {
 }
 
 pub(crate) fn dated_rules_jobs(pipeline: &mut Pipeline) {
-    pipeline
-        .job(undated_today_off)
-        .dates(today_off)
-        .schedule(daily_at(["03:00"]).in_environments(["rules"]).named("undated_today_off"));
-    pipeline.job(market_dated).dates(market_open);
-    pipeline.job(never_ready).not_before(ready_in_a_century);
-    pipeline.job(ready_when_ended).not_before(ready_after_its_day);
+    pipeline.job(undated_today_off).schedule(daily_at(["03:00"]).in_environments(["rules"]).named("undated_today_off"));
+    pipeline.job(market_dated);
+    pipeline.job(never_ready);
+    pipeline.job(ready_when_ended);
     pipeline.job(needs_odd_root).needs(odd_root.done_on_same_date());
     pipeline
         .job(dated_clock)
-        .dates(all_but_yesterday)
         .schedule(every(10.minutes()).in_environments(["firing"]).named("dated_today"))
         .schedule(every(10.minutes()).for_previous_date().in_environments(["firing"]).named("dated_previous"));
     pipeline.job(dated_parent);
-    pipeline.job(dated_child).after(dated_parent).dates(odd_days);
-    pipeline.job(odd_root).dates(odd_days);
+    pipeline.job(dated_child).after(dated_parent);
+    pipeline.job(odd_root);
     pipeline.job(odd_follower).after(odd_root);
     pipeline.job(odd_last).after(odd_follower);
-    pipeline.job(dated_if_changed).after(dated_parent).if_changed();
+    pipeline.job(dated_if_changed).after(dated_parent);
     pipeline.job(undated_parent);
     pipeline.job(dated_after_undated).after(undated_parent);
     pipeline.job(undated_middle).after(dated_parent);
@@ -239,8 +235,5 @@ pub(crate) fn dated_rules_jobs(pipeline: &mut Pipeline) {
                 .varies_in([CHECK_ONLY], |s| s.shifted(15.minutes()))
                 .named("varied_times"),
         );
-    pipeline
-        .job(yesterday_at_most)
-        .dates(before_today)
-        .schedule(daily_at(["03:00"]).in_environments(["rules"]).named("yesterday_at_most"));
+    pipeline.job(yesterday_at_most).schedule(daily_at(["03:00"]).in_environments(["rules"]).named("yesterday_at_most"));
 }

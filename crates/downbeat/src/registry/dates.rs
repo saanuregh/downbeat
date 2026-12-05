@@ -1,5 +1,5 @@
-//! A job's dates: which dates it has (its `.dates` rule, or the one a dated follower takes from
-//! its parents), when a date is ready (its `.not_before` rule), and which date a dated run is for
+//! A job's dates: which dates it has (its `dates` rule, or the one a dated follower takes from
+//! its parents), when a date is ready (its `not_before` rule), and which date a dated run is for
 //! when nobody names one (the default date), or when a schedule asks for the date before.
 
 use std::collections::{BTreeMap, HashMap};
@@ -9,9 +9,9 @@ use chrono::{DateTime, NaiveDate, Utc};
 use serde_json::Value;
 
 use crate::registry::{Problems, RegisteredJob, Registry};
-use crate::schedule::{CompiledSchedule, Day, DayRule, Occurrence};
+use crate::schedule::{CompiledSchedule, DateIs, DatesRule, Occurrence};
 
-/// A dated follower without `.dates` takes its dated parents' rule, so a backfill of it alone
+/// A dated follower without a `dates` rule takes its dated parents' rule, so a backfill of it alone
 /// passes over the dates its parents do not have. Resolved once every pipeline is
 /// read, since a parent may be named after its child; a follower's follower takes it too. A rule
 /// that takes the input is not taken: the follower's input is another type.
@@ -29,17 +29,17 @@ pub(crate) fn inherit_dates(jobs: &mut BTreeMap<&'static str, RegisteredJob>, pr
     }
 }
 
-/// The rule a job's dates follow, which its children take: its own `.dates`, or for a dated
+/// The rule a job's dates follow, which its children take: its own `dates` rule, or for a dated
 /// follower without one, the one rule its dated parents follow, with the parent it is from.
 /// Parents with no rule, or one that takes the input, have every date here, so they do not count;
 /// two different rules are a problem.
 fn rule_of(
     name: &'static str,
     jobs: &BTreeMap<&'static str, RegisteredJob>,
-    inherited: &mut HashMap<&'static str, Option<(DayRule, &'static str)>>,
+    inherited: &mut HashMap<&'static str, Option<(DatesRule, &'static str)>>,
     path: &mut Vec<&'static str>,
     problems: &mut Problems,
-) -> Option<DayRule> {
+) -> Option<DatesRule> {
     let job = jobs.get(name).filter(|job| job.spec.dated)?;
     if let Some(own) = &job.dates {
         return (!own.uses_input).then(|| own.clone());
@@ -53,7 +53,7 @@ fn rule_of(
     }
     let link = job.link.as_ref()?;
     path.push(name);
-    let mut rules: Vec<(DayRule, &'static str)> = Vec::new();
+    let mut rules: Vec<(DatesRule, &'static str)> = Vec::new();
     for parent in &link.parents {
         if let Some(rule) = rule_of(parent, jobs, inherited, path, problems)
             && !rules.iter().any(|(seen, _)| seen.is_same_rule(&rule))
@@ -64,8 +64,10 @@ fn rule_of(
     path.pop();
     if rules.len() > 1 {
         let list: Vec<String> = rules.iter().map(|(rule, parent)| format!("{} from {parent}", rule.name)).collect();
-        problems
-            .add(name, format!("follows parents with different dates rules ({}); give it .dates(…)", list.join(", ")));
+        problems.add(
+            name,
+            format!("follows parents with different dates rules ({}); give it #[job(dates = …)]", list.join(", ")),
+        );
         rules.clear();
     }
     let found = rules.pop();
@@ -77,7 +79,7 @@ fn rule_of(
 const LOOK_BACK_DAYS: usize = 31;
 
 impl Registry {
-    /// Why a date is not one of the job's: the reason its `.dates` rule turns it off. `None` when
+    /// Why a date is not one of the job's: the reason its `dates` rule turns it off. `None` when
     /// it is one, and when the rule takes the input and `input` is `None`, not known yet: such a
     /// date counts as the job's until the run is prepared.
     pub(crate) async fn date_off(
@@ -90,12 +92,12 @@ impl Registry {
             return Ok(None);
         };
         match rule.call(date, input, &self.dependencies).await? {
-            Day::Off(reason) => Ok(Some(reason)),
-            Day::Normal | Day::Shifted(_) => Ok(None),
+            DateIs::Off(reason) => Ok(Some(reason)),
+            DateIs::Open => Ok(None),
         }
     }
 
-    /// Whether a date is one of the job's: its `.dates` rule, if it has one, does not turn it off.
+    /// Whether a date is one of the job's: its `dates` rule, if it has one, does not turn it off.
     pub(crate) async fn has_date(
         &self,
         job: &RegisteredJob,
@@ -114,7 +116,7 @@ impl Registry {
         }
     }
 
-    /// The time a run for this date may start, by the job's `.not_before` rule: `None` for any
+    /// The time a run for this date may start, by the job's `not_before` rule: `None` for any
     /// time, and when the rule takes the input and `input` is `None`, not known yet.
     pub(crate) async fn not_before_at(
         &self,
@@ -122,7 +124,7 @@ impl Registry {
         date: NaiveDate,
         input: Option<&Value>,
     ) -> Result<Option<DateTime<Utc>>, String> {
-        match job.not_before.as_ref().filter(|rule| !rule.uses_input || input.is_some()) {
+        match job.spec.not_before.as_ref().filter(|rule| !rule.uses_input || input.is_some()) {
             Some(rule) => rule.call(date, input, &self.dependencies).await,
             None => Ok(None),
         }
@@ -197,7 +199,7 @@ impl Registry {
         }
     }
 
-    /// The date a run's `.dates` and `.not_before` rules look at: a dated run's own, and an
+    /// The date a run's `dates` and `not_before` rules look at: a dated run's own, and an
     /// undated run's due date, in its schedule's zone as the schedule planned it, otherwise in the
     /// definition's. Not its creation date: a schedule that catches up after midnight, or fires in
     /// another zone, creates the run on a different date than the one it planned.

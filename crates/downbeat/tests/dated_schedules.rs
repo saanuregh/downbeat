@@ -5,15 +5,15 @@ use chrono::Datelike;
 use downbeat::prelude::*;
 use downbeat::testing::Schedules;
 
-/// What the day rule reads; a real product's would hold its holidays.
+/// What the dates rules read; a real product's would hold its holidays.
 struct Calendar;
 
 /// Monday to Friday are a session's dates; the weekend is not.
-fn weekdays_only(date: NaiveDate, _: &Calendar) -> Day {
-    if date.weekday().number_from_monday() > 5 { Day::Off("the weekend".into()) } else { Day::Normal }
+fn weekdays_only(date: NaiveDate, _: &Calendar) -> DateIs {
+    if date.weekday().number_from_monday() > 5 { DateIs::Off("the weekend".into()) } else { DateIs::Open }
 }
 
-#[job]
+#[job(dates = weekdays_only)]
 async fn session_summary(_run: Run, date: ForDate) -> JobResult<()> {
     let _ = date;
     Ok(())
@@ -22,15 +22,13 @@ async fn session_summary(_run: Run, date: ForDate) -> JobResult<()> {
 fn sessions(pipeline: &mut Pipeline) {
     pipeline
         .job(session_summary)
-        .dates(weekdays_only)
         .schedule(daily_at(["18:00"]).named("summary_evening"))
         .schedule(daily_at(["07:30"]).named("summary_next_morning").for_previous_date());
 }
 
 /// Every job in this test binary must be in the definition, so both tests share one.
 fn definition() -> Definition {
-    let mut definition = Definition::new();
-    definition.zone("Asia/Kolkata");
+    let mut definition = Definition::new("Asia/Kolkata");
     definition.provide(|| async { Ok::<_, std::convert::Infallible>(Calendar) });
     definition.pipeline("sessions", sessions);
     definition.pipeline("markets", markets);
@@ -52,28 +50,27 @@ async fn a_dated_job_s_schedule_skips_dates_the_job_does_not_have() {
 }
 
 /// Undated: it acts on "today", but only on a session's dates.
-#[job]
+#[job(dates = weekdays_only)]
 async fn session_clear(_run: Run) -> JobResult<()> {
     Ok(())
 }
 
 /// A market's sessions: the closed market has none, any other the weekdays.
-fn market_days(date: NaiveDate, market: &String, calendar: &Calendar) -> Day {
-    if market == "closed" { Day::Off("the market is closed".into()) } else { weekdays_only(date, calendar) }
+fn market_days(date: NaiveDate, market: &String, calendar: &Calendar) -> DateIs {
+    if market == "closed" { DateIs::Off("the market is closed".into()) } else { weekdays_only(date, calendar) }
 }
 
 /// Dated, for one market's session, by the market's own dates.
-#[job]
+#[job(dates = market_days)]
 async fn market_summary(_run: Run, date: ForDate, market: String) -> JobResult<()> {
     let _ = (date, market);
     Ok(())
 }
 
 fn markets(pipeline: &mut Pipeline) {
-    pipeline.job(session_clear).dates(weekdays_only).schedule(daily_at(["08:00"]));
+    pipeline.job(session_clear).schedule(daily_at(["08:00"]));
     pipeline
         .job(market_summary)
-        .dates(market_days)
         .schedules(daily_at(["18:00"]).for_each_input(["open".to_owned(), "closed".to_owned()]));
 }
 

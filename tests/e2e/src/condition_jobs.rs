@@ -94,9 +94,13 @@ pub async fn order_parent(_run: Run, input: OrderCase) -> JobResult<OrderCase> {
     Ok(input)
 }
 
+fn passes(input: &OrderCase) -> bool {
+    input.passes
+}
+
 /// `only_if` passes, a need of `done_recently` within ten seconds (`.or_fail()`), and
 /// `if_changed`, after `order_parent`.
-#[job]
+#[job(if_changed)]
 pub async fn checked_in_order(_run: Run, input: OrderCase) -> JobResult<OrderCase> {
     Ok(input)
 }
@@ -108,7 +112,7 @@ pub async fn keyed_parent(_run: Run, input: Keyed) -> JobResult<Keyed> {
 }
 
 /// One run per key at a time, `if_changed`, after `keyed_parent`; fails when told to.
-#[job(one_per = key)]
+#[job(one_per = key, if_changed)]
 pub async fn changed_per_key(_run: Run, input: Keyed) -> JobResult<Keyed> {
     if input.fail {
         return Err(JobError::msg("told to fail"));
@@ -182,19 +186,15 @@ pub(crate) fn condition_rules_jobs(pipeline: &mut Pipeline) {
     pipeline.job(waits_for_need).needs(needed_for.done_for(|input: &Text| input.clone()).or_wait());
     pipeline.job(fails_without_need).needs(needed_for.done_for(|input: &Text| input.clone()).or_fail());
     pipeline.job(needs_recent_success).needs(done_recently.done_within(4.seconds()).or_fail());
-    pipeline
-        .job(counts_its_tests)
-        .only_if("counted", counted_only_if)
-        .needs(needed_for.done_for(counted_done_for).or_fail());
+    pipeline.job(counts_its_tests).only_if(counted_only_if).needs(needed_for.done_for(counted_done_for).or_fail());
     pipeline.job(order_parent);
     pipeline
         .job(checked_in_order)
         .after(order_parent)
-        .only_if("passes", |input: &OrderCase| input.passes)
-        .needs(done_recently.done_within(10.seconds()).or_fail())
-        .if_changed();
+        .only_if(passes)
+        .needs(done_recently.done_within(10.seconds()).or_fail());
     pipeline.job(keyed_parent);
-    pipeline.job(changed_per_key).after(keyed_parent).if_changed();
+    pipeline.job(changed_per_key).after(keyed_parent);
     pipeline.job(shows_what_it_gets);
     pipeline.job(takes_a_value);
     pipeline.job(takes_an_option);

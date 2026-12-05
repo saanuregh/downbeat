@@ -51,7 +51,7 @@ async fn bhav_archive(run: Run, day: TradingDay, exchange: &Exchange) -> JobResu
 const HEAVY: downbeat::Policy =
     downbeat::Policy { queue: "heavy", timeout: std::time::Duration::from_hours(2), ..downbeat::Policy::DEFAULT };
 
-#[job(preset = HEAVY, timeout = 3.hours(), max_memory = 8.gib())]
+#[job(if_changed, preset = HEAVY, timeout = 3.hours(), max_memory = 8.gib())]
 async fn bhav_candles(_run: Run, archive: Archive) -> JobResult<Candles> {
     Ok(Candles { day: archive.day, rows: archive.count as u64 * 100 })
 }
@@ -119,6 +119,14 @@ fn nse_days(date: NaiveDate, _calendar: &Exchange) -> Day {
     if date.format("%a").to_string() == "Sun" { Day::Off("weekend".into()) } else { Day::Normal }
 }
 
+fn nse_dates(date: NaiveDate, _calendar: &Exchange) -> DateIs {
+    if date.format("%a").to_string() == "Sun" { DateIs::Off("weekend".into()) } else { DateIs::Open }
+}
+
+fn has_files(archive: &Archive) -> bool {
+    archive.count > 0
+}
+
 fn end_of_day(pipeline: &mut Pipeline) {
     pipeline
         .job(bhav_archive)
@@ -127,8 +135,7 @@ fn end_of_day(pipeline: &mut Pipeline) {
     pipeline
         .job(bhav_candles)
         .after(bhav_archive)
-        .if_changed()
-        .only_if("has files", |a: &Archive| a.count > 0)
+        .only_if(has_files)
         .needs(snapshot_candles.done_for(|a: &Archive| a.day));
     pipeline
         .job(snapshot_candles)
@@ -136,13 +143,13 @@ fn end_of_day(pipeline: &mut Pipeline) {
     pipeline.job(eod_ohlc).after(bhav_archive.map(|a: Archive| OhlcInput { date: a.day.0, broker_id: 1 }));
     pipeline.job(eod_report).after(bhav_archive.map(|a: Archive| OhlcInput { date: a.day.0, broker_id: 2 }));
     pipeline.job(day_report).after((bhav_archive, bhav_candles));
-    pipeline.job(page_oncall).after_any(bhav_archive);
-    pipeline.job(audit_trail).after_any(bhav_candles);
+    pipeline.job(page_oncall).after_ended(bhav_archive);
+    pipeline.job(audit_trail).after_ended(bhav_candles);
     pipeline.job(snapshot_tomorrow);
 }
 
 /// A dated job: it works for one date, and takes a broker as its other input.
-#[job]
+#[job(dates = nse_dates)]
 async fn broker_statement(_run: Run, date: ForDate, broker_id: u32) -> JobResult<String> {
     Ok(format!("broker {broker_id} on {date}"))
 }
@@ -157,7 +164,6 @@ fn pre_market(pipeline: &mut Pipeline) {
     pipeline.job(token_refresh).schedule(daily_at(["07:33"]).expire_after(1.hours()));
     pipeline
         .job(broker_statement)
-        .dates(nse_days)
         .schedule(daily_at(["07:00"]).for_previous_date().input(|_| 7))
         .needs(broker_dates.done_on_same_date());
     pipeline.job(export_statement).after(broker_statement.map(|_: String| 7));
@@ -171,8 +177,7 @@ async fn broker_dates(_run: Run, date: ForDate) -> JobResult<()> {
 }
 
 fn definition() -> Definition {
-    let mut definition = Definition::new();
-    definition.zone("Asia/Kolkata");
+    let mut definition = Definition::new("Asia/Kolkata");
     definition.environments(["production", "dev"]);
     definition.provide(|| async { Ok::<_, std::convert::Infallible>(Exchange { files: vec!["a".into()] }) });
     definition.pipeline("end_of_day", end_of_day);

@@ -1,7 +1,8 @@
 # Jobs
 
 For product developers writing jobs. It covers the job function, its inputs and outputs, how it
-ends, its policies, dated jobs, program jobs and dependencies. What starts a job is in
+ends, its policies, dated jobs, program jobs and dependencies. Everything a job is on its own is
+written in its `#[job(…)]` attribute; what starts it and what it follows is in
 [Pipelines](pipelines.md) and [Schedules](schedules.md).
 
 ## The job function
@@ -74,7 +75,7 @@ by hand:
 - An enum with data in a variant, or a field read with `deserialize_with`, stays a JSON box.
 
 An output should say what was produced: counts, ids, a content hash, a pointer to a file. Children
-receive it, and `.if_changed()` compares it.
+receive it, and a child's `if_changed` compares it.
 
 ## How a function ends
 
@@ -83,8 +84,8 @@ receive it, and `.if_changed()` compares it.
 | Returns `Ok(output)` | `succeeded` | Children linked with `.after` start, with the output. |
 | Returns `skip("reason")` | `skipped` (`job_skipped`) | Nothing that follows success runs. Use it for "there is nothing to do". |
 | Returns `not_ready("reason")` | Back to the queue | Called again after the job's `recheck_every`. Not a failure, and it spends no attempt. Use it for "what I need is not there yet". |
-| Returns `fail("reason")` | `failed` (`job_failed`) | Never tried again, whatever `attempts` and `retry_on` say. Use it when another attempt cannot help, such as a closed account. Children linked with `.after_any` start. |
-| Returns an error (`?` on an error) | Another attempt after the backoff, while attempts remain; then `failed` (`error`) | Children linked with `.after_any` start once it has failed for good. |
+| Returns `fail("reason")` | `failed` (`job_failed`) | Never tried again, whatever `attempts` and `retry_on` say. Use it when another attempt cannot help, such as a closed account. Children linked with `.after_ended` start. |
+| Returns an error (`?` on an error) | Another attempt after the backoff, while attempts remain; then `failed` (`error`) | Children linked with `.after_ended` start once it has failed for good. |
 | Panics | `failed` (`panic`) | A panic is never retried. |
 | Crashes, goes over `max_memory`, or runs past its timeout | `failed` (`crash`, `out_of_memory`, `timeout`), or another attempt if `retry_on` lists that kind | |
 
@@ -172,7 +173,10 @@ async fn rebuild_history(run: Run, date: ForDate) -> JobResult<()> { Ok(()) }
 | `keep_runs_at_most = 20` | Also keep only the newest this many chains whose first run did not fail. | No limit |
 | `expect_success_every = 26.hours()` | Tell `on_event` once when the job has not succeeded for this long. Not while it, its queue or everything is paused. Dry runs do not count as successes. | Off |
 | `supports_dry_run` | The job checks `run.is_dry_run()` and writes nothing when it is set. Only such a job accepts a dry run. | Off |
+| `dates = trading_days` | Which dates the job has: see [which dates a job has](#which-dates-a-job-has). | Every date |
+| `not_before = after_close` | When a date's run may start: see [when a date is ready](#when-a-date-is-ready). | Any time |
 | `latest_date_only` | For a dated job: see [dated jobs](#dated-jobs). | Off |
+| `if_changed` | Skip a run whose input is the one the job last succeeded on: see [only when something changed](pipelines.md#only-when-something-changed). | Off |
 | `name = "…"` | The job's name, when it should differ from the function's. | The function's name |
 | `serves = shared::send_report` | The [`declare_job!` declaration](../integrate/rust-client.md) other services start this job by. Fails to compile unless its name and input type are the job's. | None |
 | `preset = NIGHTLY` | Start from one of the product's [presets](#presets), then apply the other policies. | `Policy::DEFAULT` |
@@ -265,7 +269,7 @@ after `run`. Every run of it is then *for* a date, and downbeat carries that dat
 
 ```rust
 /// The day's summary, from that day's candles.
-#[job]
+#[job(dates = trading_days)]
 async fn summarise_day(run: Run, date: ForDate) -> JobResult<u32> {
     run.progress(format!("summarising {date}"));
     Ok(0)
@@ -281,7 +285,6 @@ async fn publish_summary(run: Run, date: ForDate, rows: u32) -> JobResult<()> {
 fn summaries(pipeline: &mut Pipeline) {
     pipeline
         .job(summarise_day)
-        .dates(trading_days)
         .schedule(daily_at(["18:00"]))
         .schedule(daily_at(["07:30"]).named("summarise_day_next_morning").for_previous_date());
     pipeline.job(publish_summary).after(summarise_day);
@@ -292,8 +295,11 @@ fn summaries(pipeline: &mut Pipeline) {
 
 ### Which dates a job has
 
-- `.dates(rule)` takes a [day rule](schedules.md#a-day-rule-in-code). A date the rule turns off is
-  not one of the job's dates. Without a rule, every date is.
+- `#[job(dates = rule)]` names a function of the date and a value the definition provides,
+  `fn(NaiveDate, &C) -> DateIs`. It returns `DateIs::Open` for one of the job's dates and
+  `DateIs::Off(reason)` for any other. Without a rule, every date is.
+- A dates rule only says yes or no, so it returns `DateIs`, not a schedule's `Day`: a day that
+  moves a schedule's times is a [day rule](schedules.md#a-day-rule-in-code) on that schedule.
 - Every start obeys it: a schedule, a link, a person, a program, a backfill, `run.start` or a
   retry. A run for a date the job does not have is skipped as `date_off`, with the rule's reason.
 - Only a start with `ignore_conditions` runs it anyway. Its followers that share the rule run too,
@@ -303,16 +309,17 @@ fn summaries(pipeline: &mut Pipeline) {
   `retry_on`.
 - The job's schedules do not fire on a date it does not have. A schedule with
   `.for_previous_date()` still fires on any day its own rule allows, for the job's date before.
-- A rule may take the job's input too, `fn(NaiveDate, &Input, &C) -> Day`, through the same
-  `.dates`, such as one market's sessions for a job that takes the market. Where the input is not
-  known yet, every date counts; the run is still checked when it is prepared.
-- `.dates(every_day)` says a dated job is meant for every calendar date. Without any rule, `check`
+- A rule may take the job's input too, `fn(NaiveDate, &Input, &C) -> DateIs`, such as one
+  market's sessions for a job that takes the market. Where the input is not known yet, every date
+  counts; the run is still checked when it is prepared.
+- `dates = every_day` says a dated job is meant for every calendar date. Without any rule, `check`
   warns about its schedules, because a dated job with none usually forgot its calendar.
 
 ### When a date is ready
 
-- `.not_before(rule)` says when a date's run may start, such as after its market's close:
-  `fn(NaiveDate, &C) -> Option<DateTime<Utc>>`, or with the input as above. `None` means any time.
+- `#[job(not_before = rule)]` says when a date's run may start, such as after its market's
+  close: `fn(NaiveDate, &C) -> Option<DateTime<Utc>>`, or with the input as above. `None` means
+  any time.
 - A run for a date whose time has not come goes back to the queue as `scheduled_later` until then,
   spending no attempt. `ignore_conditions` runs it at once.
 - A start without a date is for the latest date that is ready, so a start by hand before today's
@@ -324,15 +331,22 @@ fn after_close(date: NaiveDate, _holidays: &Holidays) -> Option<chrono::DateTime
     date.and_hms_opt(10, 0, 0).map(|close| close.and_utc())
 }
 
+/// The day's report, once the market has closed.
+#[job(dates = trading_days, not_before = after_close)]
+async fn daily_report(_run: Run, date: ForDate) -> JobResult<()> {
+    let _ = date;
+    Ok(())
+}
+
 /// Clears the intraday quotes of today, a trading day.
-#[job]
+#[job(dates = trading_days)]
 async fn clear_intraday_quotes(_run: Run) -> JobResult<()> {
     Ok(())
 }
 
 fn closing(pipeline: &mut Pipeline) {
-    pipeline.job(daily_report).dates(trading_days).not_before(after_close);
-    pipeline.job(clear_intraday_quotes).dates(trading_days).schedule(daily_at(["16:00"]));
+    pipeline.job(daily_report);
+    pipeline.job(clear_intraday_quotes).schedule(daily_at(["16:00"]));
 }
 ```
 
@@ -341,12 +355,12 @@ A rule written as a closure is a `check` problem.
 
 ### A follower has its parent's dates
 
-- A dated job linked with `.after` or `.after_any` and no `.dates` of its own, such as
+- A dated job linked with `.after` or `.after_ended` and no `dates` rule of its own, such as
   `publish_summary` above, takes its dated parent's rule. A follower of it takes it in turn.
 - So a backfill of `publish_summary` alone, its default date and its own schedules pass over the
   days `trading_days` turns off.
 - `check` shows the rule as `for dates by trading_days (from summarise_day)`.
-- A job's own `.dates` wins. A rule that takes the input is not passed on.
+- A job's own `dates` rule wins. A rule that takes the input is not passed on.
 - A join whose dated parents follow different rules is a `check` problem until it names its own.
 
 ### Which date a run is for
@@ -359,8 +373,8 @@ A rule written as a closure is a `check` problem.
 | A **Retry this step** or a **Restart from here** | The original run's date. |
 | Any other start | The date it names, or the job's latest date up to today whose ready time has passed. |
 
-- Two runs for different dates are never the same work, and `.if_changed()` compares only within
-  a date.
+- Two runs for different dates are never the same work, and `if_changed` compares only within a
+  date.
 - Any dated job can be [backfilled](../operate/actions.md), including one that only follows
   another.
 - `#[job(latest_date_only)]` is for work that only makes sense for the newest date, such as filling
@@ -371,8 +385,8 @@ A rule written as a closure is a `check` problem.
 
 ### An undated job with dates
 
-An undated job may have `.dates` and `.not_before` too, such as a job that clears today's quotes
-only on a trading day (`clear_intraday_quotes` above).
+An undated job may have `dates` and `not_before` rules too, such as a job that clears today's
+quotes only on a trading day (`clear_intraday_quotes` above).
 
 - Its run's date is the date it was due: in its schedule's zone for a scheduled run, in the
   definition's zone otherwise.

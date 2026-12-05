@@ -22,7 +22,7 @@ From the [market example](crates/downbeat/examples/market/main.rs): every half h
 hours the product fetches prices; whenever they changed, it builds candles.
 
 ```rust
-#[job(attempts = 3, backoff = 10.seconds()..=2.minutes(), keep_runs_at_most = 50)]
+#[job(dates = trading_days, attempts = 3, backoff = 10.seconds()..=2.minutes(), keep_runs_at_most = 50)]
 async fn fetch_prices(run: Run, date: ForDate, exchange: &Exchange) -> JobResult<Prices> {
     run.progress("asking the exchange");
     let count = exchange.prices_for(*date, run.now());
@@ -32,7 +32,7 @@ async fn fetch_prices(run: Run, date: ForDate, exchange: &Exchange) -> JobResult
     Ok(Prices { date: *date, count, digest: format!("{:x}", u64::from(count) * 2_654_435_761), fetched_at: run.now().to_rfc3339() })
 }
 
-#[job(queue = "heavy", timeout = 30.minutes(), max_memory = 512.mib())]
+#[job(if_changed, queue = "heavy", timeout = 30.minutes(), max_memory = 512.mib())]
 async fn build_candles(run: Run, prices: Prices) -> JobResult<Candles> {
     let mut built: u32 = run.last_checkpoint().unwrap_or(0);
     while built < prices.count {
@@ -51,15 +51,15 @@ fn market_hours(pipeline: &mut Pipeline) {
     // In the demo's `dev` environment it fetches every five minutes, all day.
     pipeline
         .job(fetch_prices)
-        .dates(trading_days)
         .schedule(every(30.minutes()).between("09:15", "15:30").varies_in(["dev"], |_| every(5.minutes())));
-    pipeline.job(build_candles).after(fetch_prices).if_changed();
+    pipeline.job(build_candles).after(fetch_prices);
     pipeline.job(export_csv).after(build_candles);
 }
 ```
 
-How a job runs (`attempts`, `timeout`, `max_memory`) is written on the job. When it runs and what
-it follows are written in the pipeline.
+What a job is on its own is written on the job: how it runs (`attempts`, `timeout`,
+`max_memory`), which dates it has (`dates`) and whether an unchanged input skips it (`if_changed`).
+What starts it and what it follows are written in the pipeline.
 
 ## Quick start
 

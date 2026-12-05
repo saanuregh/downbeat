@@ -70,8 +70,7 @@ async fn previous_day(_run: Run, date: ForDate) -> JobResult<()> {
 const ENVIRONMENTS: [&str; 4] = ["production", "uat1", "uat2", "staging"];
 
 fn definition(pipeline: fn(&mut Pipeline)) -> Definition {
-    let mut definition = Definition::new();
-    definition.zone("Asia/Kolkata");
+    let mut definition = Definition::new("Asia/Kolkata");
     definition.environments(ENVIRONMENTS);
     definition.pipeline("all", pipeline);
     definition
@@ -262,8 +261,6 @@ fn misuses(pipeline: &mut Pipeline) {
     the_rest(pipeline, &["expire_tokens", "intraday", "previous_day", "sync_banners"]);
     pipeline
         .job(sync_banners)
-        .schedule(every(5.minutes()).shifted(1.minutes()).named("shifted_every"))
-        .schedule(daily_at(["07:00"]).stretched(3).named("stretched_daily"))
         .schedule(every(5.minutes()).stretched(0).named("stretched_zero"))
         .schedule(daily_at(["07:00"]).shifted(24.hours()).named("shifted_a_day"))
         .schedule(
@@ -287,7 +284,9 @@ fn misuses(pipeline: &mut Pipeline) {
                 .named("nested")
                 .varies_in(["uat1"], |s| s.varies_in(["uat2"], |s| s.shifted(1.minutes()))),
         )
-        .schedule(daily_at(["07:00"]).named("no_environment").varies_in([], |s| s.shifted(1.minutes())));
+        .schedule(
+            daily_at(["07:00"]).named("no_environment").varies_in(Vec::<&str>::new(), |s| s.shifted(1.minutes())),
+        );
     pipeline.job(previous_day).schedule(daily_at(["03:00"]).varies_in(["uat1"], Schedule::for_previous_date));
     pipeline.job(expire_tokens).schedules(daily_at(["04:19"]).for_each_input([Broker::Zerodha, Broker::Zerodha]));
     pipeline.job(intraday).schedules(daily_at(["21:45"]).for_each_input([market("", "")]));
@@ -297,8 +296,6 @@ fn misuses(pipeline: &mut Pipeline) {
 fn check_refuses_each_misuse_of_variants_shifts_stretches_and_inputs() {
     let problems = problems(misuses);
     for expected in [
-        "shifted_every: .shifted(…) moves daily_at times; every(…) counts from midnight or from .between(…), so move its window instead",
-        "stretched_daily: .stretched(…) multiplies an every(…) interval; daily_at lists its times, so give the variant its own times",
         "stretched_zero: .stretched(0) leaves no interval; give a factor of 1 or more",
         "shifted_a_day: .shifted(…) moves times by less than a day; for another day use .on_weekdays(…) or a day rule",
         "outside_its_environments: it varies in uat2, where it does not exist: add uat2 to its .in_environments(…) or remove the variant",

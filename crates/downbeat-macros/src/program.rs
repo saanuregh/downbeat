@@ -38,7 +38,7 @@ pub(crate) fn program_parts(
     input_type: &Type,
     output_type: &Type,
     turn_value: &TokenStream,
-    dated: Option<&TokenStream>,
+    facts: &TokenStream,
 ) -> TokenStream {
     let handle = &function.sig.ident;
     let description = description(function);
@@ -99,7 +99,7 @@ pub(crate) fn program_parts(
 
             fn __spec() -> ::downbeat::__private::JobSpec {
                 ::downbeat::__private::JobSpec::program::<Self>(#description, Self::__policy(), #turn_value, Self::__program)
-                #dated
+                #facts
             }
         }
     }

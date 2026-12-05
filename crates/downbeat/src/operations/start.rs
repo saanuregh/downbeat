@@ -103,7 +103,7 @@ pub(crate) async fn start_schedule(
         let overrides =
             overrides::of_schedule(&ops.pool, name).await?.into_iter().map(ScheduleOverride::from).collect::<Vec<_>>();
         match plan::plan_for(&ops.registry, schedule, &overrides, occurrence.date()).await {
-            // A date the job's own `.dates` rule turns off is the job's to say, below.
+            // A date the job's own `dates` rule turns off is the job's to say, below.
             Ok((DayPlan::Off(_), PlanSource::JobDates(_))) => {}
             Ok((DayPlan::Off(reason), _)) => {
                 effects.push(format!("Today is off for this schedule: {reason}; it would run anyway."));
@@ -267,8 +267,8 @@ async fn false_conditions(
 }
 
 /// What the job's own rules about the date would do to a run for `date` prepared at `at`, as
-/// preparing it would decide: skip a date its `.dates` rule turns off, and wait for a date its
-/// `.not_before` rule says is not ready. `date` is the date the rules look at, from
+/// preparing it would decide: skip a date its `dates` rule turns off, and wait for a date its
+/// `not_before` rule says is not ready. `date` is the date the rules look at, from
 /// `Registry::date_of_run`; an `input` of `None` is not known yet.
 pub(crate) async fn date_effects(
     registry: &Registry,
@@ -278,7 +278,7 @@ pub(crate) async fn date_effects(
     ignore_conditions: bool,
     at: chrono::DateTime<chrono::Utc>,
 ) -> Result<Vec<String>, Error> {
-    if found.dates.is_none() && found.not_before.is_none() {
+    if found.dates.is_none() && found.spec.not_before.is_none() {
         return Ok(Vec::new());
     }
     let name = found.spec.name;
@@ -293,7 +293,7 @@ pub(crate) async fn date_effects(
     if let Some(ready) = registry.not_before_at(found, date, input).await.map_err(Error::RuleFailed)?
         && ready > at
     {
-        let rule = found.not_before.as_ref().map_or("", |rule| rule.name.as_str());
+        let rule = found.spec.not_before.as_ref().map_or("", |rule| rule.name.as_str());
         let until = reasons::local_time(ready, registry.zone);
         return Ok(vec![if ignore_conditions {
             format!("{date}'s run may not start before {until} ({rule}); {anyway}.")

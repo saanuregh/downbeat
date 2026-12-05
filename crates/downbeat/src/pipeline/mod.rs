@@ -1,5 +1,6 @@
 //! Pipelines: when each job runs, after what, and on what conditions, written as one function per
-//! flow that reads from top to bottom.
+//! flow that reads from top to bottom. What a job is on its own (its dates, its ready time,
+//! `if_changed`) is in its `#[job(…)]` attribute instead.
 
 mod link;
 mod need;
@@ -9,10 +10,8 @@ use std::sync::Arc;
 
 use serde_json::Value;
 
-use chrono::{DateTime, Utc};
-
 use crate::job::{Job, JobSpec, decode};
-use crate::schedule::{DateRule, Day, DayRule, NotBeforeRule, Schedule, ScheduleSpec, erase};
+use crate::schedule::{Schedule, ScheduleSpec, rule_name};
 
 pub(crate) use link::LinkKind;
 pub(crate) use link::LinkSpec;
@@ -40,18 +39,14 @@ pub(crate) struct Entry {
     pub(crate) job: JobSpec,
     pub(crate) schedules: Vec<ScheduleSpec>,
     pub(crate) link: Option<LinkSpec>,
-    pub(crate) if_changed: bool,
     pub(crate) needs: Vec<NeedSpec>,
     pub(crate) conditions: Vec<Condition>,
-    /// `.dates(…)`: which dates the job has.
-    pub(crate) dates: Option<DayRule>,
-    /// `.not_before(…)`: when a date's run may start.
-    pub(crate) not_before: Option<NotBeforeRule>,
 }
 
 /// An `.only_if` condition with its types erased.
 #[derive(Clone)]
 pub(crate) struct Condition {
+    /// The test function's name; `{{closure}}` for a closure, which `check` refuses.
     pub(crate) name: String,
     pub(crate) test: ConditionTest,
 }
@@ -69,11 +64,8 @@ impl Pipeline {
             job: J::spec(),
             schedules: Vec::new(),
             link: None,
-            if_changed: false,
             needs: Vec::new(),
             conditions: Vec::new(),
-            dates: None,
-            not_before: None,
         });
         let entry = self.entries.last_mut().expect("just pushed");
         JobBuilder { entry, state: PhantomData }
@@ -102,22 +94,17 @@ impl<J, P> std::fmt::Debug for JobBuilder<'_, J, P> {
 // Each method records its effect at once, so ignoring the returned builder is fine.
 #[allow(clippy::return_self_not_must_use)]
 impl<J: Job, P> JobBuilder<'_, J, P> {
-    /// Start the job at a schedule's times. The schedule must supply the job's input.
-    pub fn schedule(self, schedule: Schedule<J::Input>) -> Self {
+    /// Start the job at a schedule's times, of either kind. The schedule must supply the job's
+    /// input.
+    pub fn schedule<K>(self, schedule: Schedule<J::Input, K>) -> Self {
         self.entry.schedules.push(schedule.spec);
         self
     }
 
     /// Start the job at each of these schedules' times, as [`JobBuilder::schedule`] does for one,
     /// such as one schedule per broker. Every schedule after a job's first needs a name.
-    pub fn schedules(self, schedules: impl IntoIterator<Item = Schedule<J::Input>>) -> Self {
+    pub fn schedules<K>(self, schedules: impl IntoIterator<Item = Schedule<J::Input, K>>) -> Self {
         self.entry.schedules.extend(schedules.into_iter().map(|schedule| schedule.spec));
-        self
-    }
-
-    /// Skip a run whose input is the same as the one this job last succeeded on.
-    pub fn if_changed(self) -> Self {
-        self.entry.if_changed = true;
         self
     }
 
@@ -127,36 +114,16 @@ impl<J: Job, P> JobBuilder<'_, J, P> {
         self
     }
 
-    /// Which dates the job has, by a day rule (a date it turns `Off` is not one; a shifted one
-    /// is): `fn(NaiveDate, &C) -> Day`, or `fn(NaiveDate, &J::Input, &C) -> Day` when the dates
-    /// depend on the input, such as a market's sessions. Every run for a date that is not one is
-    /// skipped, whatever started it, unless started with `ignore_conditions`; an undated job's
-    /// run is for the date it was created. Its schedules do not fire on those dates, backfills
-    /// pass over them, and a start without a date is for the latest one. Without it, a dated job
-    /// linked with `.after` or `.after_any` has its dated parents' dates (unless their rule takes
-    /// the input), and any other job has every date.
-    pub fn dates<M>(self, rule: impl DateRule<J::Input, Day, M>) -> Self {
-        self.entry.dates = Some(erase(rule, "day rule"));
-        self
-    }
-
-    /// When a date's run may start, such as after its market's close: `fn(NaiveDate, &C) ->
-    /// Option<DateTime<Utc>>`, or `fn(NaiveDate, &J::Input, &C) -> Option<DateTime<Utc>>`, with
-    /// `None` for any time. A run for a date whose time has not come goes back to the queue until
-    /// then, spending no attempt, unless started with `ignore_conditions`; and a start without a
-    /// date is for the latest date that is ready.
-    pub fn not_before<M>(self, rule: impl DateRule<J::Input, Option<DateTime<Utc>>, M>) -> Self {
-        self.entry.not_before = Some(erase(rule, "ready rule"));
-        self
-    }
-
-    /// Only run if this named test of the input holds; otherwise the run is skipped with its name.
-    pub fn only_if<F>(self, name: &str, test: F) -> Self
+    /// Only run if this test of the input holds, `fn(&J::Input) -> bool`; otherwise the run is
+    /// skipped with the test's name. Write it as a named function, so `check`, the console and the
+    /// skip reason can name it.
+    pub fn only_if<F>(self, test: F) -> Self
     where
-        F: Fn(&J::Input) -> bool + Send + Sync + 'static,
+        F: Fn(&J::Input) -> bool + Copy + Send + Sync + 'static,
     {
+        let name = rule_name(std::any::type_name::<F>());
         let test = Arc::new(move |input: &Value| decode::<J::Input>(input.clone()).map(|input| test(&input)));
-        self.entry.conditions.push(Condition { name: name.to_owned(), test });
+        self.entry.conditions.push(Condition { name, test });
         self
     }
 }
@@ -169,13 +136,13 @@ impl<'a, J: Job> JobBuilder<'a, J, NoParents> {
         self.link(LinkSpec { kind: LinkKind::After, parents, adapt, mapped })
     }
 
-    /// Start the job when its parent has ended in any way.
-    pub fn after_any<Parent: Job>(self, _parent: Parent) -> JobBuilder<'a, J, HasParents>
+    /// Start the job when its parent has ended in any way, with how it ended as its input.
+    pub fn after_ended<Parent: Job>(self, _parent: Parent) -> JobBuilder<'a, J, HasParents>
     where
         J: Job<Input = Ended<Parent::Output>>,
     {
         self.link(LinkSpec {
-            kind: LinkKind::AfterAny,
+            kind: LinkKind::AfterEnded,
             parents: vec![Parent::NAME],
             adapt: first_value(),
             mapped: false,

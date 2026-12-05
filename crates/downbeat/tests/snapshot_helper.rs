@@ -13,8 +13,7 @@ fn housekeeping(pipeline: &mut Pipeline) {
 }
 
 fn definition() -> Definition {
-    let mut definition = Definition::new();
-    definition.zone("Asia/Kolkata");
+    let mut definition = Definition::new("Asia/Kolkata");
     definition.pipeline("housekeeping", housekeeping);
     definition
 }

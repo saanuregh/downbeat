@@ -22,8 +22,7 @@ fn clock(pipeline: &mut Pipeline) {
 }
 
 fn schedules() -> Schedules {
-    let mut definition = Definition::new();
-    definition.zone("America/New_York");
+    let mut definition = Definition::new("America/New_York");
     definition.pipeline("clock", clock);
     Schedules::of(definition, None).unwrap()
 }

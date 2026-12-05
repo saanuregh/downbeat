@@ -1,6 +1,6 @@
-//! A job's own rules about dates, which every start obeys: a run for a date its `.dates` rule
+//! A job's own rules about dates, which every start obeys: a run for a date its `dates` rule
 //! turns off is skipped (undated jobs too, and by the input when the rule takes it), a run for a
-//! date its `.not_before` rule says is not ready waits, the default date is the latest ready one,
+//! date its `not_before` rule says is not ready waits, the default date is the latest ready one,
 //! and `ignore_conditions` runs it anyway (decisions 152 to 154).
 
 use crate::support;

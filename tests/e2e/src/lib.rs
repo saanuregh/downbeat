@@ -73,7 +73,7 @@ pub async fn both(_run: Run, (quiet, loud): (Text, Text)) -> JobResult<Text> {
     Ok(Text { text: format!("{} {}", quiet.text, loud.text) })
 }
 
-#[job]
+#[job(if_changed)]
 pub async fn after_change(_run: Run, input: Text) -> JobResult<Text> {
     Ok(input)
 }
@@ -82,6 +82,11 @@ pub async fn after_change(_run: Run, input: Text) -> JobResult<Text> {
 pub async fn needs_echo(_run: Run, input: Text) -> JobResult<()> {
     let _ = input;
     Ok(())
+}
+
+/// Whether the number is above zero: the condition of `guarded` and `may_skip`.
+pub(crate) fn positive(input: &Number) -> bool {
+    input.n > 0
 }
 
 #[job]
@@ -97,7 +102,7 @@ pub async fn empty(_run: Run, input: Text) -> JobResult<Text> {
     Ok(input)
 }
 
-/// Says how `empty` ended, which it learns through an `.after_any` link.
+/// Says how `empty` ended, which it learns through an `.after_ended` link.
 #[job]
 pub async fn tells_how_empty_ended(_run: Run, ended: Ended<Text>) -> JobResult<Text> {
     let text = match ended {
@@ -239,6 +244,11 @@ pub async fn rehearses(_run: Run, input: Text) -> JobResult<Text> {
     Ok(input)
 }
 
+/// False only for the start that checks a child does not inherit `ignore_conditions`.
+fn not_told_to_skip(input: &Text) -> bool {
+    input.text != "skip the child"
+}
+
 #[job]
 pub async fn after_rehearses(_run: Run, input: Text) -> JobResult<Text> {
     Ok(input)
@@ -267,13 +277,13 @@ pub async fn files_dated(_run: Run, day: NaiveDate) -> JobResult<NaiveDate> {
 }
 
 /// Weekdays are the dates `dated` has.
-fn weekdays(date: NaiveDate, _rules: &scheduling_jobs::DayRules) -> Day {
+fn weekdays(date: NaiveDate, _rules: &scheduling_jobs::DayRules) -> DateIs {
     use chrono::Datelike as _;
-    if matches!(date.weekday(), Weekday::Sat | Weekday::Sun) { Day::Off("the weekend".into()) } else { Day::Normal }
+    if matches!(date.weekday(), Weekday::Sat | Weekday::Sun) { DateIs::Off("the weekend".into()) } else { DateIs::Open }
 }
 
 /// A dated job, backfilled by date; its dates and its schedule's days are the weekdays.
-#[job]
+#[job(dates = weekdays)]
 pub async fn dated(_run: Run, date: ForDate) -> JobResult<NaiveDate> {
     Ok(*date)
 }
@@ -486,11 +496,11 @@ fn basics(pipeline: &mut Pipeline) {
     pipeline.job(echo);
     pipeline.job(shout).after(echo);
     pipeline.job(both).after((echo, shout));
-    pipeline.job(after_change).after(echo).if_changed();
+    pipeline.job(after_change).after(echo);
     pipeline.job(needs_echo).needs(echo.done_for(|input: &Text| input.clone()));
-    pipeline.job(guarded).only_if("positive", |input: &Number| input.n > 0);
+    pipeline.job(guarded).only_if(positive);
     pipeline.job(empty);
-    pipeline.job(tells_how_empty_ended).after_any(empty);
+    pipeline.job(tells_how_empty_ended).after_ended(empty);
     pipeline.job(starter);
     pipeline.job(starts_later);
     pipeline.job(starts_then_fails);
@@ -502,17 +512,13 @@ fn basics(pipeline: &mut Pipeline) {
     pipeline.job(leaves_a_thread);
     pipeline.job(says_if_dry);
     pipeline.job(rehearses);
-    // False only for the start that checks a child does not inherit `ignore_conditions`.
-    pipeline
-        .job(after_rehearses)
-        .after(rehearses)
-        .only_if("not told to skip", |input: &Text| input.text != "skip the child");
+    pipeline.job(after_rehearses).after(rehearses).only_if(not_told_to_skip);
 }
 
 fn failures(pipeline: &mut Pipeline) {
     pipeline.job(flaky);
     pipeline.job(panics);
-    pipeline.job(on_failure).after_any(panics);
+    pipeline.job(on_failure).after_ended(panics);
     pipeline.job(after_panics).after(panics);
     pipeline.job(aborts);
     pipeline.job(sleeps);
@@ -525,12 +531,12 @@ fn failures(pipeline: &mut Pipeline) {
     pipeline.job(exits);
     pipeline.job(leaves_a_process_behind);
     pipeline.job(times_out_with_a_helper);
-    pipeline.job(panics_while_prepared).only_if("panics", tested_then_panics);
-    pipeline.job(hangs_while_prepared).only_if("hangs", hangs_when_tested);
+    pipeline.job(panics_while_prepared).only_if(tested_then_panics);
+    pipeline.job(hangs_while_prepared).only_if(hangs_when_tested);
     pipeline.job(finishes_when_asked_to_stop);
     pipeline.job(too_big);
-    pipeline.job(times_out_while_prepared).only_if("slow the first time", slow_the_first_time);
-    pipeline.job(slow_to_prepare).only_if("after five seconds", after_five_seconds);
+    pipeline.job(times_out_while_prepared).only_if(slow_the_first_time);
+    pipeline.job(slow_to_prepare).only_if(after_five_seconds);
     pipeline.job(stops_when_asked);
 }
 
@@ -540,7 +546,7 @@ fn links(pipeline: &mut Pipeline) {
     pipeline
         .job(counts_letters)
         .after(starts_line.map(|line: Text| Number { n: i64::try_from(line.text.len()).unwrap_or(0) }));
-    pipeline.job(prepared_once).only_if("counted", counts_conditions);
+    pipeline.job(prepared_once).only_if(counts_conditions);
     pipeline.job(frequent_flop);
     pipeline.job(naps);
     pipeline.job(fails_when_asked_to_stop);
@@ -568,7 +574,7 @@ fn clock(pipeline: &mut Pipeline) {
     pipeline.job(files_dated).after(dated);
     pipeline.job(notes_dated).after(dated.map(|_: NaiveDate| ()));
     pipeline.job(needs_recent_note).needs(notes_dated.done_within(60.seconds()).or_fail());
-    pipeline.job(dated).dates(weekdays).schedule(daily_at(["06:00"]).on_weekdays([
+    pipeline.job(dated).schedule(daily_at(["06:00"]).on_weekdays([
         Weekday::Mon,
         Weekday::Tue,
         Weekday::Wed,

@@ -140,7 +140,7 @@ fn failure_of(parent: &Finished) -> Value {
     })
 }
 
-// Child creation (`.after_any` after `failed`) and child input (`Ended::Failed`).
+// Child creation (`.after_ended` after `failed`) and child input (`Ended::Failed`).
 #[tokio::test]
 async fn children_of_a_failed_parent_are_handed_its_failure() {
     let database = Database::fresh().await;
@@ -153,9 +153,9 @@ async fn children_of_a_failed_parent_are_handed_its_failure() {
     assert_eq!(ended, json!({ "ended": "failed", "value": failure_of(&parent) }));
 }
 
-// Child creation: `.after_any` after `expired`.
+// Child creation: `.after_ended` after `expired`.
 #[tokio::test]
-async fn an_after_any_child_follows_an_expired_parent() {
+async fn an_after_ended_child_follows_an_expired_parent() {
     let database = Database::fresh().await;
     let rpc = local_rpc(&database).await;
     database.hold("may_fail").await;
@@ -172,7 +172,7 @@ async fn an_after_any_child_follows_an_expired_parent() {
     assert_eq!(ended, json!({ "ended": "expired", "value": parent.reason }));
 }
 
-// Child creation: `.after_any` is created when the parent succeeds.
+// Child creation: `.after_ended` is created when the parent succeeds.
 /// How the `acts_on_failure` run after `parent` ended: its status, output and reason.
 async fn acts_on_failure(pool: &PgPool, parent: Uuid) -> (String, Option<Value>, String) {
     let sql = format!(
@@ -189,9 +189,9 @@ async fn acts_on_failure(pool: &PgPool, parent: Uuid) -> (String, Option<Value>,
     .unwrap()
 }
 
-// Child creation: an `.after_any` child that matches `Ended::Failed` acts only on a failure.
+// Child creation: an `.after_ended` child that matches `Ended::Failed` acts only on a failure.
 #[tokio::test]
-async fn an_after_any_child_matching_ended_failed_acts_only_on_failure() {
+async fn an_after_ended_child_matching_ended_failed_acts_only_on_failure() {
     let database = Database::fresh().await;
     let rpc = local_rpc(&database).await;
     let failed = rpc.start_job("may_fail", Text { text: "fail now".into() }).await;
@@ -270,7 +270,7 @@ async fn an_after_child_is_not_created_after_a_parent_that_was_skipped_cancelled
     }
 }
 
-// Section 7, child creation: `.after` needs `succeeded`; `.after_any` follows every ending.
+// Section 7, child creation: `.after` needs `succeeded`; `.after_ended` follows every ending.
 // Children are created in the transaction that ends the parent, so the counts are final once the
 // parent's history row exists.
 #[tokio::test]
@@ -285,19 +285,19 @@ async fn only_the_link_that_fits_the_parents_ending_creates_a_child() {
     let failed = rpc.start("ends_as_told", &Text { text: "fail".into() }).send().await.unwrap().run_id();
     let failed = finished(pool, failed, SOON).await;
     assert_eq!(failed.status, "failed", "{}", failed.reason);
-    assert_eq!(children(failed.chain_id).await, (0, 1), "a failed parent: no `.after` child, one `.after_any`");
+    assert_eq!(children(failed.chain_id).await, (0, 1), "a failed parent: no `.after` child, one `.after_ended`");
 
     let skipped = rpc.start("ends_as_told", &Text { text: "skip".into() }).send().await.unwrap().run_id();
     let skipped = finished(pool, skipped, SOON).await;
     assert_eq!(skipped.status, "skipped", "{}", skipped.reason);
-    assert_eq!(children(skipped.chain_id).await, (0, 1), "a skipped parent: only the `.after_any` child");
+    assert_eq!(children(skipped.chain_id).await, (0, 1), "a skipped parent: only the `.after_ended` child");
 
     database.hold("ends_as_told").await;
     let cancelled = rpc.start("ends_as_told", &Text { text: "cancel".into() }).send().await.unwrap().run_id();
     rpc.client.call_as::<Done>(Request::RunsCancel { id: cancelled, preview: false }).await.unwrap();
     let cancelled = finished(pool, cancelled, SOON).await;
     assert_eq!(cancelled.status, "cancelled", "{}", cancelled.reason);
-    assert_eq!(children(cancelled.chain_id).await, (0, 1), "a cancelled parent: only the `.after_any` child");
+    assert_eq!(children(cancelled.chain_id).await, (0, 1), "a cancelled parent: only the `.after_ended` child");
     database.release().await;
 
     let succeeded = rpc.start("ends_as_told", &Text { text: "fine".into() }).send().await.unwrap().run_id();

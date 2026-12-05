@@ -38,6 +38,7 @@ pub(crate) use run::{RunLink, RunStartRequest, decode, storable_text, without_nu
 pub(crate) use warnings::Warnings;
 
 use crate::dependencies::{Dependencies, Dependency};
+use crate::schedule::{DateIs, DateRule, DatesRule, NotBeforeRule, erase};
 
 /// Every `#[job]` and `#[program]` in the binary registers its name here, so `check` can name a
 /// job that no pipeline uses.
@@ -69,6 +70,7 @@ pub trait Job: Copy + Send + Sync + 'static {
 }
 
 /// What the engine keeps about a job.
+#[expect(clippy::struct_excessive_bools, reason = "independent facts of the job, as its attribute writes them")]
 pub struct JobSpec {
     pub(crate) name: &'static str,
     /// The job function's doc comment.
@@ -82,6 +84,12 @@ pub struct JobSpec {
     /// `latest_date_only`: a run for an older date than the latest is skipped, and it is never
     /// backfilled.
     pub(crate) latest_date_only: bool,
+    /// `dates = rule`: which dates the job has; every date without it.
+    pub(crate) dates: Option<DatesRule>,
+    /// `not_before = rule`: when a date's run may start; at any time without it.
+    pub(crate) not_before: Option<NotBeforeRule>,
+    /// `if_changed`: a run whose input is the one the job last succeeded on is skipped.
+    pub(crate) if_changed: bool,
     pub(crate) dependencies: Vec<Dependency>,
     pub(crate) body: Body,
     pub(crate) input_ops: InputOps,
@@ -193,6 +201,9 @@ impl JobSpec {
             takes_input: TypeId::of::<J::Input>() != TypeId::of::<()>(),
             dated: false,
             latest_date_only: false,
+            dates: None,
+            not_before: None,
+            if_changed: false,
             dependencies,
             body,
             input_ops: InputOps { normalize: normalize::<J::Input>, hash: hash::<J::Input>, turn_value },
@@ -206,6 +217,33 @@ impl JobSpec {
     pub fn dated(mut self, latest_date_only: bool) -> Self {
         self.dated = true;
         self.latest_date_only = latest_date_only;
+        self
+    }
+
+    /// The same job with a `dates` rule. Used by `#[job]` and `#[program]`.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_dates<J: Job, M>(mut self, rule: impl DateRule<J::Input, DateIs, M>) -> Self {
+        self.dates = Some(erase(rule, "dates rule"));
+        self
+    }
+
+    /// The same job with a `not_before` rule. Used by `#[job]` and `#[program]`.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_not_before<J: Job, M>(
+        mut self,
+        rule: impl DateRule<J::Input, Option<chrono::DateTime<chrono::Utc>>, M>,
+    ) -> Self {
+        self.not_before = Some(erase(rule, "ready rule"));
+        self
+    }
+
+    /// The same job, skipping a run whose input has not changed. Used by `#[job]` and `#[program]`.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn if_changed(mut self) -> Self {
+        self.if_changed = true;
         self
     }
 

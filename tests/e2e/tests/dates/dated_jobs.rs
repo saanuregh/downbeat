@@ -382,15 +382,15 @@ fn check_warns_about_a_dated_job_whose_schedule_limits_days_but_the_job_has_no_d
     assert!(ok, "{printed}");
     assert!(
         printed.contains(
-            "warning: dated_by_its_schedule_only: its schedule ruled_dates has a day rule, but the job has no .dates(…)"
+            "warning: dated_by_its_schedule_only: its schedule ruled_dates has a day rule, but the job has no dates rule"
         ),
         "{printed}"
     );
     assert!(
         printed.contains(
-            "warning: dated_by_its_schedule_only: its schedule weekday_dates has weekdays, but the job has no .dates(…)"
+            "warning: dated_by_its_schedule_only: its schedule weekday_dates has weekdays, but the job has no dates rule"
         ),
         "{printed}"
     );
-    assert!(!printed.contains("warning: dated_clock"), "a job with .dates is not warned about: {printed}");
+    assert!(!printed.contains("warning: dated_clock"), "a job with a dates rule is not warned about: {printed}");
 }

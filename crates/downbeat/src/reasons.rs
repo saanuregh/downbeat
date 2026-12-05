@@ -57,7 +57,7 @@ pub(crate) fn date_off(date: NaiveDate, reason: &str) -> String {
     format!("Skipped: {date} is not one of this job's dates ({reason}).")
 }
 
-/// `rule` is the job's `.not_before` rule.
+/// `rule` is the job's `not_before` rule.
 pub(crate) fn waiting_for_date(date: NaiveDate, not_before: DateTime<Utc>, rule: &str, zone: Tz) -> String {
     format!("Waiting until {}, the earliest {date}'s run may start ({rule}).", local_time(not_before, zone))
 }

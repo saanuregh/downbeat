@@ -80,6 +80,6 @@ fn pipeline_view(ops: &Operations, name: &str) -> PipelineView {
 fn wire_link(kind: LinkKind) -> crate::rpc::types::LinkKind {
     match kind {
         LinkKind::After => crate::rpc::types::LinkKind::After,
-        LinkKind::AfterAny => crate::rpc::types::LinkKind::AfterAny,
+        LinkKind::AfterEnded => crate::rpc::types::LinkKind::AfterAny,
     }
 }

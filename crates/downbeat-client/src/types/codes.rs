@@ -233,7 +233,7 @@ words! {
         InputUnchanged => "input_unchanged",
         /// A `latest_date_only` job's run for a date older than the latest.
         NotLatestDate => "not_latest_date",
-        /// A run for a date that is not one of its job's: the job's `.dates` rule turns it off.
+        /// A run for a date that is not one of its job's: the job's `dates` rule turns it off.
         DateOff => "date_off",
     }
 }
@@ -305,7 +305,7 @@ words! {
         Skipped => "skipped",
         Running => "running",
         Queued => "queued",
-        /// Not one of the job's dates: its `.dates` rule turns it off.
+        /// Not one of the job's dates: its `dates` rule turns it off.
         Off => "off",
     }
 }
@@ -330,7 +330,7 @@ words! {
         TooLarge => "too_large",
         BadInput => "bad_input",
         Internal => "internal",
-        /// A day rule, `.dates` or `.not_before` rule of the product failed: its value did not
+        /// A day rule, `dates` or `not_before` rule of the product failed: its value did not
         /// load, the input did not fit it, or it panicked. The product's code failed, not the
         /// request.
         RuleFailed => "rule_failed",
@@ -344,7 +344,7 @@ words! {
     LinkKind {
         /// `.after`: every parent succeeded.
         After => "after",
-        /// `.after_any`: the parent ended in any way.
+        /// `.after_ended`: the parent ended in any way.
         AfterAny => "after_any",
     }
 }

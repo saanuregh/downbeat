@@ -143,7 +143,7 @@ async fn a_callback_that_panics_costs_only_that_delivery() {
     assert!((240.0..=360.0).contains(&event_ahead), "the event comes round again in five minutes: {event_ahead}");
 }
 
-// 10.1: a day rule or `.dates` rule of the product that fails is the product's failure, not the
+// 10.1: a day rule or `dates` rule of the product that fails is the product's failure, not the
 // request's: `rule_failed`, wherever the rule is read.
 #[tokio::test]
 async fn a_failing_day_rule_or_dates_rule_answers_rule_failed() {

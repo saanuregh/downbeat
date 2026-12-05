@@ -46,10 +46,11 @@ impl std::fmt::Debug for Definition {
 }
 
 impl Definition {
-    /// A definition with no zone. Every definition must set one; there is no implicit UTC.
-    pub fn new() -> Self {
+    /// A definition whose schedules are written in this zone, an IANA name such as
+    /// `"Asia/Kolkata"`; there is no implicit UTC. `check` refuses a name that is not a zone.
+    pub fn new(zone: &str) -> Self {
         Definition {
-            zone: String::new(),
+            zone: zone.to_owned(),
             environments: Vec::new(),
             dependencies: Dependencies::default(),
             pipelines: Vec::new(),
@@ -62,14 +63,9 @@ impl Definition {
         }
     }
 
-    /// The zone schedules are written in, such as `"Asia/Kolkata"`.
-    pub fn zone(&mut self, zone: &str) {
-        zone.clone_into(&mut self.zone);
-    }
-
     /// The environments the product uses. A schedule limited to another name fails `check`.
-    pub fn environments<const N: usize>(&mut self, environments: [&str; N]) {
-        self.environments = environments.iter().map(|name| (*name).to_owned()).collect();
+    pub fn environments(&mut self, environments: impl IntoIterator<Item = impl AsRef<str>>) {
+        self.environments = environments.into_iter().map(|name| name.as_ref().to_owned()).collect();
     }
 
     /// The engine's timings, when the defaults do not fit.
@@ -149,12 +145,6 @@ impl Definition {
         F: Fn(&str) -> String + Send + Sync + 'static,
     {
         self.redact = Some(Arc::new(redact));
-    }
-}
-
-impl Default for Definition {
-    fn default() -> Self {
-        Definition::new()
     }
 }
 

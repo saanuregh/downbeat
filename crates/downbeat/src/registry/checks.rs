@@ -134,7 +134,7 @@ pub(super) fn check_dependencies(
                 ),
             );
         }
-        if let Some(rule) = &job.not_before
+        if let Some(rule) = &job.spec.not_before
             && !dependencies.provides(rule.dependency)
         {
             problems.add(

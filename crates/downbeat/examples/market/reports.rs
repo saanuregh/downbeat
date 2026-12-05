@@ -1,6 +1,6 @@
 //! The reports a trading day leads to, and the office's routine jobs around it.
 //!
-//! It shows joins and `.map` on links, the ready time of a date (`.not_before`), a job that only
+//! It shows joins and `.map` on links, the ready time of a date (`not_before`), a job that only
 //! cares about the newest date, a job run twice for one date, and the other forms a schedule can
 //! take: in another zone, on days of the month, in one environment, slower in dev.
 
@@ -15,7 +15,7 @@ pub(crate) fn after_close(date: NaiveDate, _holidays: &Holidays) -> Option<chron
 }
 
 /// The day's report, from its prices and its candles, written once the market has closed.
-#[job]
+#[job(not_before = after_close)]
 pub(crate) async fn day_report(run: Run, date: ForDate, (prices, candles): (Prices, Candles)) -> JobResult<String> {
     run.progress(format!("{} prices, {} candles", prices.count, candles.rows));
     Ok(format!("report for {date}: {} prices in {} candles", prices.count, candles.rows))
@@ -36,7 +36,7 @@ async fn refresh_cache(run: Run, date: ForDate) -> JobResult<()> {
 }
 
 /// The day's summary, written in the evening and again the next morning once late trades are in.
-#[job]
+#[job(dates = trading_days)]
 async fn summarise_day(run: Run, date: ForDate) -> JobResult<u32> {
     run.progress(format!("summarising {date}"));
     Ok(12)
@@ -50,7 +50,7 @@ async fn publish_summary(run: Run, date: ForDate, rows: u32) -> JobResult<()> {
 }
 
 /// Closes the day's ledger at 23:30 UTC, every calendar day, trading or not.
-#[job]
+#[job(dates = every_day)]
 async fn close_ledger(run: Run, date: ForDate) -> JobResult<()> {
     run.progress(format!("closing the ledger of {date}"));
     Ok(())
@@ -101,28 +101,27 @@ pub(crate) async fn poll_feed(run: Run) -> JobResult<u32> {
 }
 
 /// Clears today's intraday quotes after the close, on trading days only.
-#[job]
+#[job(dates = trading_days)]
 async fn clear_intraday_quotes(run: Run) -> JobResult<()> {
     run.progress(format!("clearing the intraday quotes of {}", run.today()));
     Ok(())
 }
 
 pub(crate) fn reports(pipeline: &mut Pipeline) {
-    pipeline.job(day_report).after((fetch_prices, build_candles)).not_before(after_close);
+    pipeline.job(day_report).after((fetch_prices, build_candles));
     pipeline.job(day_digest).after((fetch_prices, build_candles).map(|(prices, _)| prices.count));
     pipeline.job(refresh_cache).after(build_candles.map(|_| ()));
     pipeline
         .job(summarise_day)
-        .dates(trading_days)
         .schedule(daily_at(["18:00"]))
         .schedule(daily_at(["07:30"]).named("summarise_day_next_morning").for_previous_date());
     pipeline.job(publish_summary).after(summarise_day);
-    pipeline.job(close_ledger).dates(every_day).schedule(daily_at(["23:30"]).in_zone("UTC"));
+    pipeline.job(close_ledger).schedule(daily_at(["23:30"]).in_zone("UTC"));
     pipeline.job(export_ledger).after(close_ledger);
     pipeline.job(monthly_invoices).schedule(daily_at(["06:00"]).on_days_of_month([1, 15]));
     pipeline.job(backup_database).schedule(daily_at(["03:00"]).in_environments(["production"]));
     // Fifteen times slower in dev, once per quarter hour when the feed publishes, so the demo's
     // console is not flooded with skips.
     pipeline.job(poll_feed).schedule(every(1.minutes()).varies_in(["dev"], |s| s.stretched(15)));
-    pipeline.job(clear_intraday_quotes).dates(trading_days).schedule(daily_at(["16:00"]));
+    pipeline.job(clear_intraday_quotes).schedule(daily_at(["16:00"]));
 }

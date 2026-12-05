@@ -41,9 +41,13 @@ fn reads_broken_calendar(_date: NaiveDate, _calendar: &BrokenCalendar) -> Day {
     Day::Normal
 }
 
-/// Dated, with a `.dates` rule that reads the calendar that never loads, so its dates cannot be
+fn dates_on_a_broken_calendar(_date: NaiveDate, _calendar: &BrokenCalendar) -> DateIs {
+    DateIs::Open
+}
+
+/// Dated, with a `dates` rule that reads the calendar that never loads, so its dates cannot be
 /// read.
-#[job]
+#[job(dates = dates_on_a_broken_calendar)]
 pub async fn dated_on_a_broken_calendar(_run: Run, date: ForDate) -> JobResult<NaiveDate> {
     Ok(*date)
 }
@@ -61,14 +65,14 @@ pub async fn takes_a_day(_run: Run, day: NaiveDate) -> JobResult<NaiveDate> {
 }
 
 /// Always fails, so a backfill of it stops at its first date. Its dates are the 31sts.
-#[job]
+#[job(dates = only_the_31st)]
 pub async fn fails_on_its_day(_run: Run, date: ForDate) -> JobResult<NaiveDate> {
     Err(JobError::msg(format!("{date} fails on purpose")))
 }
 
 /// A date is valid on the 31st only, so a backfill over a range has few dates.
-pub fn only_the_31st(date: NaiveDate, _rules: &DayRules) -> Day {
-    if chrono::Datelike::day(&date) == 31 { Day::Normal } else { Day::Off("only the 31st".into()) }
+pub fn only_the_31st(date: NaiveDate, _rules: &DayRules) -> DateIs {
+    if chrono::Datelike::day(&date) == 31 { DateIs::Open } else { DateIs::Off("only the 31st".into()) }
 }
 
 pub(crate) fn scheduling_rules_jobs(pipeline: &mut Pipeline) {
@@ -113,10 +117,7 @@ pub(crate) fn scheduling_rules_jobs(pipeline: &mut Pipeline) {
         )
         // Never fires; its input now is today's date.
         .schedule(never().input(Occurrence::date).named("on_a_date"));
-    pipeline.job(dated_on_a_broken_calendar).dates(reads_broken_calendar);
+    pipeline.job(dated_on_a_broken_calendar);
     // Fires on the 31st only, so a backfill over a range has few dates.
-    pipeline
-        .job(fails_on_its_day)
-        .dates(only_the_31st)
-        .schedule(daily_at(["00:00"]).on_days_of_month([31]).in_environments(RULES));
+    pipeline.job(fails_on_its_day).schedule(daily_at(["00:00"]).on_days_of_month([31]).in_environments(RULES));
 }

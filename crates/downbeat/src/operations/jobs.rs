@@ -33,9 +33,9 @@ const RECENT_DATES: u64 = 30;
 /// At most this many of the job's unfinished runs are read for its recent dates.
 const RECENT_UNFINISHED: i64 = 200;
 
-/// A dated job's recent dates, oldest first, each off by its `.dates` rule or with its latest run:
+/// A dated job's recent dates, oldest first, each off by its `dates` rule or with its latest run:
 /// an unfinished one, else the last succeeded, failed or skipped one in the history (a cancelled
-/// or expired run leaves the date missing). One query. Empty for an undated job, and when its `.dates` rule fails, which is
+/// or expired run leaves the date missing). One query. Empty for an undated job, and when its `dates` rule fails, which is
 /// logged, so the job's page still shows.
 async fn recent_dates(ops: &Operations, job: &RegisteredJob) -> Result<Vec<RecentDate>, Error> {
     if !job.spec.dated {

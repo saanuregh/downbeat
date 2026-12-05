@@ -69,7 +69,7 @@ A job function receives a `Run`, which has none of these, so only the test reads
 
 ### Values a child or a callback receives
 
-- `Failure::for_test(job, FailedBecause::Timeout, reason)` is what an `.after_any(…)` child
+- `Failure::for_test(job, FailedBecause::Timeout, reason)` is what an `.after_ended(…)` child
   receives in `Ended::Failed`.
 - `RunView::for_test(job, RunStatus::Failed)` is what an `on_event` callback receives inside
   `Event::Finished`. Set any other field on the value.
@@ -170,22 +170,21 @@ the fix, on:
 - a dependency a job or a rule takes that the definition does not provide;
 - a link to a job no pipeline names, a parent listed twice, a cycle, or a join whose parents share
   no first job;
-- a dated join without `.dates` whose dated parents follow different dates rules;
-- `.if_changed()` on a job with no input, `.for_previous_date()` on a job that is not dated,
+- a dated join without a dates rule whose dated parents follow different dates rules;
+- `if_changed` on a job with no input, `.for_previous_date()` on a job that is not dated,
   `done_on_same_date()` unless both jobs are dated, `done_for` on a needed job with no input, a job
   that needs itself;
 - `retry_on` or `backoff` on a job with one attempt, where they do nothing; `attempts = 0`; a
   backoff whose first delay is above its maximum; a zero `timeout`, `recheck_every` or
   `give_up_after`; `keep_runs_at_most = 0`;
 - a type the definition provides twice;
-- a missing or unknown zone, an environment the definition does not list, an empty environment,
+- an empty or unknown zone, an environment the definition does not list, an empty environment,
   weekday or day-of-month list, a time that does not parse, an interval under one second or over
   one day, a day of the month outside 1 to 31, an `expire_after` under one minute, a second
-  schedule with no name, `daily_at` with no times, `.between` on `daily_at`, `.shifted` on
-  `every`, `.stretched` on `daily_at`;
+  schedule with no name, `daily_at` with no times, `.shifted` by a day or more, `.stretched(0)`;
 - a variant that changes more than when the schedule fires, or names an environment twice or one
   the schedule does not exist in;
-- a day rule, `.dates` rule or `.not_before` rule written as a closure;
+- a day rule, `dates` rule, `not_before` rule or `.only_if` test written as a closure;
 - settings whose shutdown steps do not fit in `stop_within`, a lease shorter than two heartbeats,
   or a zero `poll` or `heartbeat`.
 
@@ -194,7 +193,7 @@ It warns, without failing, about:
 - each dated job without a dates rule, its own or its parents', whose schedule has a day rule,
   weekdays or days of the month, because those turn off occurrences, not dates;
 - each schedule of such a job that has none of those, since it fires every day, days off included;
-  give the job the rule its dates follow, or `.dates(every_day)` when every day is meant;
+  give the job the rule its dates follow, or `#[job(dates = every_day)]` when every day is meant;
 - each schedule with both a day rule and a weekday or day-of-month filter;
 - each job whose own `kill_grace` is longer than `stop_within`, which a deploy cannot give it;
 - each program job whose program gets no passed variable (its own or the definition's) and no

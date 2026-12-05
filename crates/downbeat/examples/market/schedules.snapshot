@@ -1,14 +1,14 @@
 accounts
   confirm_refreshed
     after refresh_token
-    only if 'every refresh succeeded'
+    only if 'every_refresh_succeeded'
   expire_tokens
     schedule (expire_tokens_zerodha): Asia/Kolkata daily at 15:45, day rule short_days
     schedule (expire_tokens_angelbroking): Asia/Kolkata daily at 15:45, day rule short_days
     on dates by trading_days
   notify_users
     after refresh_token
-    only if 'some refreshes failed'
+    only if 'some_refreshes_failed'
   refresh_token
     schedule: Asia/Kolkata daily at 07:33, expires after 1h (dev: daily at 07:34)
   send_statement

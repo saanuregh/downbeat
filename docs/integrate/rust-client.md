@@ -168,6 +168,6 @@ Connecting and starting fail with `downbeat::Error`, so a caller can tell these 
 | `UnknownJob` | The job is not in the definition. |
 | `NoDryRun` | A dry run of a job not marked `supports_dry_run`. |
 | `Input` | The input could not be encoded, or does not fit the job. |
-| `Dates` | The job's `.dates` or `.not_before` rule failed, so the run's date could not be chosen. |
+| `Dates` | The job's `dates` or `not_before` rule failed, so the run's date could not be chosen. |
 
 Match it with a final `_` arm, because a later version may add a variant.

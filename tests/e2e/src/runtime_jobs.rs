@@ -6,7 +6,7 @@ use downbeat::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::scheduling_jobs::never_on;
-use crate::{Number, Text, shell};
+use crate::{Number, Text, positive, shell};
 
 /// Writes `written_only` but never reads it back, so a value it writes itself has a field its
 /// decoder does not know.
@@ -147,6 +147,14 @@ pub async fn waits_its_turn_for_file(_run: Run, input: Text) -> JobResult<()> {
     Ok(())
 }
 
+fn first(input: &Flags) -> bool {
+    input.first
+}
+
+fn second(input: &Flags) -> bool {
+    input.second
+}
+
 /// Two `only_if` conditions, in this order: `first`, then `second`.
 #[job]
 pub async fn two_conditions(_run: Run, input: Flags) -> JobResult<Flags> {
@@ -172,7 +180,7 @@ pub async fn two_needs(_run: Run, input: Text) -> JobResult<Text> {
 }
 
 /// `if_changed`, with no link.
-#[job]
+#[job(if_changed)]
 pub async fn only_when_changed(_run: Run, input: Text) -> JobResult<Text> {
     Ok(input)
 }
@@ -227,7 +235,7 @@ pub async fn reports_progress(run: Run, input: Text) -> JobResult<()> {
 
 /// `if_changed`, on a schedule every second in the `rules` environment that always gives the text
 /// `same`.
-#[job]
+#[job(if_changed)]
 pub async fn ticks_unless_unchanged(_run: Run, input: Text) -> JobResult<Text> {
     Ok(input)
 }
@@ -368,22 +376,19 @@ pub(crate) fn runtime_rules_jobs(pipeline: &mut Pipeline) {
     pipeline.job(fails_then_waits_a_minute);
     pipeline.job(on_an_unserved_queue);
     pipeline.job(waits_its_turn_for_file);
-    pipeline
-        .job(two_conditions)
-        .only_if("first", |input: &Flags| input.first)
-        .only_if("second", |input: &Flags| input.second);
+    pipeline.job(two_conditions).only_if(first).only_if(second);
     pipeline.job(needed_first);
     pipeline.job(needed_second);
     pipeline
         .job(two_needs)
         .needs(needed_first.done_for(|input: &Text| input.clone()).or_fail())
         .needs(needed_second.done_for(|input: &Text| input.clone()).or_fail());
-    pipeline.job(only_when_changed).if_changed();
+    pipeline.job(only_when_changed);
     pipeline.job(starts_only_when_changed);
-    pipeline.job(may_skip).only_if("positive", |input: &Number| input.n > 0);
+    pipeline.job(may_skip).only_if(positive);
     pipeline.job(after_may_skip).after(may_skip);
     pipeline.job(relays);
-    pipeline.job(takes_turns_slowly).after(relays).only_if("counted", crate::counts_conditions);
+    pipeline.job(takes_turns_slowly).after(relays).only_if(crate::counts_conditions);
     pipeline.job(doubles_its_wait);
     pipeline.job(reports_progress);
     pipeline
@@ -395,8 +400,7 @@ pub(crate) fn runtime_rules_jobs(pipeline: &mut Pipeline) {
                 .in_environments(["rules"])
                 .expire_after(1.minutes())
                 .input(|_| Text { text: "same".into() }),
-        )
-        .if_changed();
+        );
     pipeline.job(naps_on_the_quick_queue);
     pipeline.job(exits_by_itself);
     pipeline.job(not_ready_for_two_seconds);
@@ -408,6 +412,6 @@ pub(crate) fn runtime_rules_jobs(pipeline: &mut Pipeline) {
     pipeline.job(records_its_span);
     pipeline.job(ends_as_told);
     pipeline.job(follows_success).after(ends_as_told);
-    pipeline.job(follows_failure).after_any(ends_as_told);
+    pipeline.job(follows_failure).after_ended(ends_as_told);
     pipeline.job(expected_often);
 }

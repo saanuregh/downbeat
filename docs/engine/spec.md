@@ -27,12 +27,16 @@ Modules: `job/`, `definition.rs`, `registry/`, `check.rs`, `env.rs`, `cli.rs`, `
    and return `JobResult<T>` with `T: JobData`.
    A program job's function (`#[program]`) must not be `async`, must take `date: ForDate` first
    if it is dated, then at most its input, and must return `Program<T>`. The macros reject
-   anything else at compile time.
+   anything else at compile time. What a job is on its own (its policies, `dates`, `not_before`,
+   `latest_date_only` and `if_changed`) is written in its attribute; a pipeline says only what
+   starts it and what it follows (schedules, links, needs, `only_if`), because those facts hold
+   however the job is started.
 3. Every job compiled into the binary must be named in exactly one pipeline. Building the registry
    (which every role, `check`, `run-once`, `InAppClient` and every child process do) must fail on
    any problem listed in [Testing](../build/testing.md#check), and a role
    must refuse to start.
-4. The definition must set a zone; there is no default. When a process is given an environment
+4. The definition must be made with a zone (`Definition::new(zone)`); there is no default, and
+   building the registry must fail on an empty or unknown one. When a process is given an environment
    and the definition lists environments, the environment must be one of them. When the
    definition lists environments, the server and worker roles must refuse to start without
    one, because without one every schedule would register, including those limited to
@@ -61,20 +65,22 @@ Modules: `job/`, `definition.rs`, `registry/`, `check.rs`, `env.rs`, `cli.rs`, `
    original date; otherwise the date the start names, or the default date. The default date is
    the latest date on or before today in the definition's zone that is valid and ready, looking
    back at most 31 days (today when none is). A date is valid unless the job's dates rule returns
-   `Day::Off`; without one, every date is, as with the provided rule `every_day`. A date is ready
-   when the job's `.not_before` rule returns `None` or a time not after now; without one, every
-   date is. A day rule or dates rule may take `&()`, which needs nothing provided. A job's dates
-   rule is its `.dates` rule; a dated job linked with `.after` or `.after_any` and without
-   `.dates` must take the rule of its dated parents, through any chain of such followers, and
-   every rule below that names `.dates` reads that rule. Building the registry must fail when
+   `DateIs::Off`; without one, every date is, as with the provided rule `every_day`. A date is
+   ready when the job's `not_before` rule returns `None` or a time not after now; without one,
+   every date is. A day rule or dates rule may take `&()`, which needs nothing provided. A job's
+   dates rule is its own `dates` rule; a dated job linked with `.after` or `.after_ended` and
+   without one must take the rule of its dated parents, through any chain of such followers, and
+   every rule below that names the dates rule reads that rule. Building the registry must fail when
    such a job's dated parents follow different rules; a dated parent without a rule, or with one
    that takes the input, does not count. An undated job's runs carry no date. A run of a dated
    job found with no date (queued before its job became dated) must take the default date, for
    its input when it has one, when a worker claims it. `run-once` calls the function for the date
    given or the default date, and neither skips an off date nor waits for a ready time.
-10. A job's `.dates` and `.not_before` rules are each a named function of the date and a provided
-    value, `fn(NaiveDate, &C)`, or of the date, the job's input and a provided value,
-    `fn(NaiveDate, &Input, &C)`; building the registry must fail on a closure. Undated jobs may
+10. A job's `dates` rule (returning `DateIs`) and `not_before` rule are each a named function of
+    the date and a provided value, `fn(NaiveDate, &C)`, or of the date, the job's input and a
+    provided value, `fn(NaiveDate, &Input, &C)`; building the registry must fail on a closure, as
+    it must for a schedule's day rule and an `.only_if` test, because each is shown by its name.
+    A dates rule cannot move times, so it returns `DateIs`, not a schedule's `Day`. Undated jobs may
     have both; an undated run's date for them is the date it was due, in its schedule's zone for a
     run a schedule created and in the definition's zone otherwise. Where a rule that takes the
     input is asked without it (a linked child's default date when it is created, the console's
@@ -277,7 +283,8 @@ Modules: `worker/prepare.rs`, `evaluate.rs`, `store/history.rs`, `pipeline/need.
 3. Order: the job's date rules (rule 9); then `only_if` conditions in the order written; then
    `latest_date_only` (rule 8); then needs in the order written; then `if_changed`. The first that
    stops the run decides.
-4. A false `only_if` must end the run as `skipped` (`condition_false`), naming the condition.
+4. A false `only_if` must end the run as `skipped` (`condition_false`), naming the condition by
+   its test function's name.
 5. A `done_for` need is met when the needed job has any `succeeded` history row whose input hash
    equals the hash of the input the need's closure returns. A `done_within(d)` need is met when the
    needed job has a `succeeded` row that finished less than `d` ago, in a chain that no backfill
@@ -292,11 +299,11 @@ Modules: `worker/prepare.rs`, `evaluate.rs`, `store/history.rs`, `pipeline/need.
 8. A run of a `latest_date_only` job must be skipped (`not_latest_date`) when the job has a
    `succeeded` run for a newer date.
 9. Whatever started a run, its date (an undated run's due date, rule 1.10) is checked against
-   the job's own rules, with the run's prepared input: a date its `.dates` rule turns off must
-   end the run as `skipped` (`date_off`), with the rule's reason; then a date whose `.not_before`
+   the job's own rules, with the run's prepared input: a date its dates rule turns off must
+   end the run as `skipped` (`date_off`), with the rule's reason; then a date whose `not_before`
    time is still to come must send the run back to the queue as `scheduled_later` until that
    time, with nothing counted. A linked run must not check a rule it shares with one of its
-   parents (an inherited `.dates` rule, or the same function), since the parent's run settled
+   parents (an inherited dates rule, or the same function), since the parent's run settled
    the date by it, so a chain started with `ignore_conditions` runs on past it.
    A date rule is product code of preparation: it runs under the run's timeout, cancel and the
    worker's shutdown. A date rule that fails, here, for a `done_on_same_date()` need, or for the
@@ -333,9 +340,9 @@ all of these hold:
 | The chain is not cancelled | `chain.cancelled_at`, read with the lock, is null |
 | The child is not in the chain yet | No unfinished run, and no history row, of the child's job in this chain |
 | Every parent has finished in the chain | No parent job has an unfinished run in the chain |
-| Every parent's latest ending fits the link | `.after`: `succeeded`; `.after_any`: any status |
+| Every parent's latest ending fits the link | `.after`: `succeeded`; `.after_ended`: any status |
 
-| Parent's latest ending | `.after` | `.after_any` |
+| Parent's latest ending | `.after` | `.after_ended` |
 | --- | --- | --- |
 | `succeeded` | Created (when every parent succeeded) | Created |
 | `skipped` | — | Created |
@@ -350,7 +357,7 @@ queue from its own policy; inherit `dry_run`; not inherit `ignore_conditions`; b
 children, so that flag never reaches one.)
 
 **Child input.** At preparation, the child receives one value per parent, in the link's order:
-for `.after`, the parent's output; for `.after_any`, `Ended<T>`, tagged `ended` with content
+for `.after`, the parent's output; for `.after_ended`, `Ended<T>`, tagged `ended` with content
 `value` (the output for `succeeded`, a `Failure { job, run_id, failed_because, reason }` for
 `failed`, and the reason otherwise).
 A single parent's value is passed as is; several parents' values form a tuple. A `.map` adapter
@@ -385,16 +392,17 @@ Modules: `schedule/` (with `schedule/plan.rs`), `server/fire.rs`, `server/backfi
 **Occurrences of a date.**
 
 1. A date's plan is, in order of precedence: the dated override for that schedule and date
-   (`off`); else, for a schedule of a job with `.dates` (dated or undated) and without
-   `.for_previous_date()`, `Off` when the job's `.dates` rule turns the date off, because the
+   (`off`); else, for a schedule of a job with a dates rule (dated or undated) and without
+   `.for_previous_date()`, `Off` when the job's dates rule turns the date off, because the
    run would only be skipped; asked, when the rule takes the input, with the schedule's input for
    an occurrence at the date's local midnight;
-   else the day rule's answer (`Off`, `Shifted(delta)` or `Normal`); else the normal times.
+   else the day rule's answer (`Off`, `Earlier(d)` or `Later(d)`, both shifted plans, or
+   `Normal`); else the normal times.
 2. Weekday and day-of-month filters must apply only to normal and shifted plans. A date that fails
    a filter has no occurrences, even when the day rule calls it normal, so `check` must warn about
    a schedule that has a filter and a day rule.
 3. `daily_at`: each listed time on the date, moved by the schedule's `.shifted(…)` offset and by
-   `delta` if shifted. A time moved past midnight belongs to the date it was moved from.
+   the day rule's shift if shifted. A time moved past midnight belongs to the date it was moved from.
 4. `every(i)` with a window `start..end`: from `start` on the date, every `i` of elapsed time,
    while at or before `end` (on the next date when `end < start`). Shifted plans move the window.
    Every occurrence belongs to the window's start date.
@@ -453,7 +461,7 @@ statement:
     `expired` or `cancelled` run and `continue_on_failure` is false, the backfill becomes
     `failed`.
 20. Otherwise it creates a run for the next date from `reached` up to `to` that the job's
-    `.dates` rule does not turn off (every date, without one; overrides do not apply; a rule that
+    dates rule does not turn off (every date, without one; overrides do not apply; a rule that
     takes the input is asked with the input that date's run would start with), for that
     date, with the input the backfill was started with, or, when it named a schedule and no
     input, that schedule's `.input` at the date's first occurrence. The run is
@@ -466,16 +474,17 @@ statement:
 **Variants and per-input schedules.**
 
 22. A schedule with `.varies_in(environments, change)` must fire, register and hash, in an
-    environment a variant names, with the variant's times, interval, window, weekdays, days of
-    the month, day rule, zone, expiry, `.shifted(…)` and `.stretched(…)`, and with the
+    environment a variant names, with the variant's kind, times, interval, window, weekdays, days
+    of the month, day rule, zone, expiry, `.shifted(…)` and `.stretched(…)`, and with the
     schedule's own name, input, environments and `.for_previous_date()`. In any other
-    environment, and in `check`, it is the schedule as written.
+    environment, and in `check`, it is the schedule as written. A schedule's kind (`every` or
+    `daily_at`) is a type, so `.between(…)` and `.stretched(…)` exist only on `every` and
+    `.shifted(…)` only on `daily_at`, and a variant may return a schedule of the other kind.
 23. Building the registry must fail when a variant names no environment, an environment the
     schedule does not exist in (outside its `.in_environments`, or the definition's list), or
     an environment another variant names; when it changes the name, the environments, the input
-    or `.for_previous_date()`, or has variants of its own; on `.shifted(…)` of `every`, by a day
-    or more; and on `.stretched(…)` of `daily_at`, or by 0. It checks every variant in every
-    environment.
+    or `.for_previous_date()`, or has variants of its own; on `.shifted(…)` by a day or more; and
+    on `.stretched(0)`. It checks every variant in every environment.
 24. `.for_each_input(values)` must make one schedule per value with that value as its input,
     named `<name>_<text>`, where the name is the schedule's or the job's and the text is the
     value's `Display`, lower-cased, each run of other characters than ASCII letters and digits
@@ -809,7 +818,7 @@ Modules: `server/http.rs` (listener and routes), `rpc/` (`server.rs`, `api_keys.
     active pauses, paged by kind and then name. A pause must have a non-empty note and either a
     future `until` or `until_resumed = true`. A resume of something not paused, or whose pause has
     already ended, is `conflict`.
-12. A day rule or `.dates` rule that fails while a call is answered is the product's failure, not
+12. A day rule or dates rule that fails while a call is answered is the product's failure, not
     the call's: `rule_failed`.
 13. The report must count each job's runs by the calendar day, in the definition's zone, on which
     they finished, from the runs the history still holds, leaving out dry runs. A pruned run
