@@ -232,13 +232,6 @@ CREATE TABLE downbeat.idempotency (
     PRIMARY KEY (actor, job_name, key)
 );
 
-CREATE TABLE downbeat.used_token (
-    caller     text NOT NULL,
-    jti        text NOT NULL,
-    expires_at timestamptz NOT NULL,
-    PRIMARY KEY (caller, jti)
-);
-
 CREATE TABLE downbeat.audit (
     audit_id     bigserial PRIMARY KEY,
     at           timestamptz NOT NULL DEFAULT now(),

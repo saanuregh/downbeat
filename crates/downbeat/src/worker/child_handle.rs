@@ -12,7 +12,7 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
 use crate::child_process::protocol::{self, FromChild, ToChild};
-use crate::env::{CHILD_FD, ENVIRONMENT};
+use crate::env::{CHILD_FD, COOKIE_KEY, ENVIRONMENT, OIDC_CLIENT_SECRET};
 use crate::process::{Group, Launch, Process, Spawner};
 
 /// How long a new child may take to build the definition and say it is ready.
@@ -30,7 +30,9 @@ impl ChildHandle {
     pub(crate) async fn start(spawner: &Spawner, environment: Option<&str>) -> io::Result<ChildHandle> {
         let (ours, theirs) = std::os::unix::net::UnixStream::pair()?;
         let mut command = Command::new(std::env::current_exe()?);
-        command.env(CHILD_FD, "3").stdin(Stdio::null());
+        // Job code has no use for the console's secrets, so the child does not inherit them. It can
+        // still read the worker's environment through /proc; the docs say to keep the console apart.
+        command.env(CHILD_FD, "3").env_remove(COOKIE_KEY).env_remove(OIDC_CLIENT_SECRET).stdin(Stdio::null());
         match environment {
             Some(environment) => command.env(ENVIRONMENT, environment),
             None => command.env_remove(ENVIRONMENT),

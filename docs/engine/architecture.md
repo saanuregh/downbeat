@@ -205,7 +205,6 @@ Every engine table is in schema `downbeat`, created by the migrations in
 | `worker` | One row per worker process: queues, jobs in its build, build, last seen. | Worker heartbeats | `job_not_registered` sweep, queue views, `no_free_worker` reasons, `health` |
 | `backfill` | Backfills of a dated job: range, the input or the schedule it comes from, progress. Finished ones kept 30 days. | RPC and console, backfill driver | Backfill driver, RPC and console, pruning |
 | `idempotency` | Idempotency keys, by scope, job and key, and the run each produced. | `starting::start` | `starting::start`, pruning |
-| `used_token` | Nothing the engine writes. | Nothing | Pruning, which deletes expired rows |
 | `audit` | What people and API keys did, and the engine's events (`actor = 'engine'`, `action = 'event'`). | RPC and console, reaper, server, worker | `audit.list` and the Audit screen, event delivery, overdue check |
 | `event_delivery` | The engine's events waiting for `on_event`, and when each is next due. | `store::audit::event`, with its audit row | Callback delivery, which deletes a row once delivered; pruning |
 | `migration` | Applied migrations, with a breaking flag. | `store::migrate` | `store::migrate` |

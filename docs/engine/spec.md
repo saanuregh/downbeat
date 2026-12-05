@@ -86,7 +86,8 @@ Modules: `job/`, `definition.rs`, `registry/`, `check.rs`, `env.rs`, `cli.rs`, `
     each, because a misspelt setting would otherwise be ignored. Settings come only from the
     command line and the environment, never from a file. Each setting with a flag may be given
     either way, and the flag wins; the console's client secret (`DOWNBEAT_OIDC_CLIENT_SECRET`) and
-    cookie key (`DOWNBEAT_COOKIE_KEY`) are read only from the environment and never shown.
+    cookie key (`DOWNBEAT_COOKIE_KEY`) are read only from the environment and never shown. A job
+    function's child process must not inherit either, because job code has no use for them.
 
 ## 2. Runs and statuses
 
@@ -701,9 +702,7 @@ Modules: `store/pruning.rs`.
    again after the lock is held, in a statement that sees the data as it is then.
 4. Also removed: joined requests after two days; idempotency keys after seven days; overrides 30
    days after their date; delivered audit rows after a year; pauses that have ended; worker rows
-   not seen for a day; `used_token` rows past their expiry (the engine writes none);
-   backfills that are not `running`, 30
-   days after they were created.
+   not seen for a day; backfills that are not `running`, 30 days after they were created.
 
 ## 14. The RPC
 
@@ -821,7 +820,8 @@ operations as the RPC.
    `DOWNBEAT_ALLOWED_GROUPS` names, the CSRF token, `issued_at` and `last_used_at`. A cookie that
    does not open with the key, under that name, must be refused. A session must be refused
    `DOWNBEAT_SESSION_IDLE_HOURS` (default 12) after `last_used_at` or
-   `DOWNBEAT_SESSION_ABSOLUTE_HOURS` (default 168) after `issued_at`; a request on a session whose
+   `DOWNBEAT_SESSION_ABSOLUTE_HOURS` (default 168) after `issued_at`; both must be from 1 to 8760
+   hours (a year), as flag or variable; a request on a session whose
    `last_used_at` is a minute old or more sends it again with the current time. The cookie is
    `HttpOnly; Secure; SameSite=Lax; Path=/`; on a plain `http` loopback public URL it goes
    without `Secure` and so without the `__Host-` prefix. Sign-out is a POST that clears it, and
@@ -857,7 +857,8 @@ operations as the RPC.
     must discover the provider from `<issuer>/.well-known/openid-configuration` and refuse to
     start, naming what the provider lists, when the provider lists none of these algorithms for
     identity tokens. Calls to the provider must not follow redirects, because following them
-    would open the console to request forgery.
+    would open the console to request forgery, and each must fail after 30 seconds, because a
+    provider that never answers would otherwise hold start-up or a sign-in forever.
 12. `DOWNBEAT_CONSOLE_URL` turns the console on. Any other console setting given without it must
     be refused, and so must the console without `--listen`, with `--local`, without
     `DOWNBEAT_OIDC_ISSUER` or `DOWNBEAT_OIDC_CLIENT_ID`, without both secrets of rule 1.11, or

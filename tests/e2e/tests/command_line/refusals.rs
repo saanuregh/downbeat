@@ -2,13 +2,12 @@
 //! definition does not list (in `run-once` and a child process too), an RPC with no API keys or open
 //! beyond this machine in `--local` mode, API keys that are malformed or listed twice, and a console
 //! setting without the console.
-//! `scheduler` starts the server too, as an alias the help does not list.
 
 use crate::support;
 
 use std::process::{Command, Output, Stdio};
 
-use support::{App, Database, free_port};
+use support::{Database, free_port};
 
 /// What a refused start printed, after checking it exited with a failure.
 fn refused(database: &Database, args: &[&str], environment: &str) -> String {
@@ -70,17 +69,6 @@ async fn a_server_or_worker_without_an_environment_is_refused() {
 }
 
 #[tokio::test]
-async fn the_hidden_scheduler_alias_starts_the_server() {
-    let database = Database::fresh().await;
-    let app = App::logging(&database, &["scheduler"], "test");
-    app.wait_until_logged("server started").await;
-
-    let help = Command::new(env!("CARGO_BIN_EXE_e2e-app")).arg("--help").output().unwrap();
-    let help = String::from_utf8(help.stdout).unwrap();
-    assert!(help.contains("server") && !help.contains("scheduler"), "{help}");
-}
-
-#[tokio::test]
 async fn listen_without_api_keys_is_refused() {
     let database = Database::fresh().await;
     let listen = format!("127.0.0.1:{}", free_port());
@@ -122,7 +110,7 @@ async fn a_malformed_api_keys_item_is_refused_without_echoing_it() {
     // A key pasted where its hash belongs is a secret: the refusal must not show it.
     let stderr = refused_listening_with(&database, &[("DOWNBEAT_API_KEYS", &format!("billing={hash},{key}"))]);
     assert!(stderr.contains("DOWNBEAT_API_KEYS") && stderr.contains("name=<sha256>"), "{stderr}");
-    assert!(stderr.contains("callers file is gone"), "{stderr}");
+    assert!(stderr.contains("keygen --name <name>"), "{stderr}");
     assert!(!stderr.contains(&key), "the refusal shows the item: {stderr}");
     let secret = format!("{key}-a-secret");
     let stderr = refused_listening_with(&database, &[("DOWNBEAT_API_KEYS", &format!("billing={secret}"))]);

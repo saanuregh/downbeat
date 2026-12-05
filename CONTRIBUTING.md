@@ -14,6 +14,7 @@ You need:
 - [mise](https://mise.jdx.dev), which installs the tools pinned in [`mise.toml`](mise.toml) and
   locked in [`mise.lock`](mise.lock): actionlint and shellcheck. The Rust toolchain is pinned in
   [`rust-toolchain.toml`](rust-toolchain.toml) and installed by rustup.
+- python3, which `mise run check-links` uses (CI's runner has it).
 - [Podman](https://podman.io), which runs the tests' throwaway Postgres in a container. The tests
   need no running database and no credentials.
 
@@ -31,8 +32,9 @@ mise run check
 
 | Command | What it does |
 | --- | --- |
-| `mise run check` | Every check, in [`mise-tasks/check`](mise-tasks/check): `cargo fmt --check`; Clippy with warnings as errors; shellcheck and actionlint; the API docs with warnings as errors; the example's schedule snapshot; and `test-rust`. Run it before you open a pull request. |
+| `mise run check` | Every check, in [`mise-tasks/check`](mise-tasks/check): `cargo fmt --check`; Clippy with warnings as errors; shellcheck and actionlint; the API docs with warnings as errors; the example's schedule snapshot; `check-links`; and `test-rust`. Run it before you open a pull request. |
 | `mise run fmt` | Format the Rust code. |
+| `mise run check-links` | Check the relative links and their anchors in the READMEs, `AGENTS.md`, `CONTRIBUTING.md`, `SECURITY.md`, `docs/` and `.github/`, with python3. |
 | `mise run test-rust [args]` | Every Rust test against a throwaway Postgres; arguments go to `cargo test`. |
 | `mise run demo` | Run the example product, with its console, locally, with a throwaway database and no sign-in. |
 | `mise run measure` | Measure the engine's hot paths in a release build, against Postgres with its data on disk and `fsync=on` ([hot paths](docs/engine/performance.md#hot-paths)). |

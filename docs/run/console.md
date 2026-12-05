@@ -78,6 +78,11 @@ The server checks all of this at start and refuses to start, naming the problem,
 - `DOWNBEAT_OIDC_CLIENT_SECRET` and `DOWNBEAT_COOKIE_KEY` are read only from the environment.
   They have no flag, because a flag's value shows in the process list.
 - A refusal names the variable but never shows its value.
+- The child process that runs a job function does not get either variable. This stops
+  accidental leaks only: job code runs as the same user and can read the worker's own
+  environment, and conditions, links' `map` and `on_event` run inside the worker. To keep the
+  secrets from job code, run the console in a `server` process and the jobs in separate `worker`
+  processes started without the console's variables.
 - Every server behind one console URL needs the same cookie key, because each must open the
   cookies the others wrote.
 - Changing the cookie key signs everyone out.
@@ -101,6 +106,8 @@ The console uses OpenID Connect with the authorization-code flow, PKCE (`S256`),
   lists.
 - It does not follow redirects when it calls the provider, because following them would let the
   console be used for request forgery.
+- Each call to the provider fails after 30 seconds without an answer: at start the server then
+  refuses to start, and during a sign-in that sign-in fails.
 - The identity token must carry an `email` the provider has verified, because the audit names
   people by it.
 - A person may sign in when their email's domain is in `DOWNBEAT_ALLOWED_DOMAINS` (in any case),
@@ -119,7 +126,8 @@ The console uses OpenID Connect with the authorization-code flow, PKCE (`S256`),
 - On a loopback `http` URL the cookies go without `Secure` and therefore without the `__Host-`
   prefix.
 - A session ends after `DOWNBEAT_SESSION_IDLE_HOURS` without use (default 12) or
-  `DOWNBEAT_SESSION_ABSOLUTE_HOURS` after sign-in (default 168).
+  `DOWNBEAT_SESSION_ABSOLUTE_HOURS` after sign-in (default 168). Each must be from 1 to 8760
+  hours (a year).
 - A person's groups are those at sign-in.
 - Signing out clears the browser's cookie. The console keeps no list of sessions, so a copy of the
   cookie taken earlier works until its limits run out. To end every session at once, change the

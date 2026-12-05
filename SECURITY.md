@@ -51,13 +51,18 @@ What downbeat protects against:
   Identity tokens must be signed with RS256, RS384, RS512, PS256, PS384, PS512 or ES384; the
   server refuses to start when the provider lists none of them. The email must be verified by the
   provider, and its domain or one of the person's groups allowed. Calls to the provider follow no
-  redirects.
+  redirects and fail after 30 seconds.
 - **Console sessions.** The session is an encrypted, authenticated `HttpOnly; Secure;
   SameSite=Lax` cookie with the `__Host-` prefix, limited by idle and absolute lifetimes; the
   console keeps no session store. Every change needs the session's CSRF token, and every page
   sends a strict Content Security Policy and refuses framing.
 - **Secrets in settings.** Settings come from flags and environment variables, never from files.
-  The console's client secret and cookie key are read only from the environment and never shown.
+  The console's client secret and cookie key are read only from the environment and never shown,
+  and the child process that runs a job function does not get them. This stops
+  accidental leaks only: job code runs as the same user and can read the worker's own
+  environment, and conditions, links' `map` and `on_event` run inside the worker. To keep the
+  secrets from job code, run the console in a `server` process and the jobs in separate `worker`
+  processes started without the console's variables.
   A `DOWNBEAT_` variable the binary does not read stops it at start, so a misspelt setting is not
   silently ignored. The value of every secret variable passed to a program is replaced with
   `[redacted]` in its standard error before it is logged or stored.

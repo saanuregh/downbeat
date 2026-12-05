@@ -68,7 +68,7 @@ pub(crate) fn parse(text: &str) -> Result<ApiKeys, String> {
         let Some((name, hex)) = item.split_once('=') else {
             return Err(refused(format!(
                 "item {number} is not name=<sha256>; list each API key as name=<64 hex digits>, separated by commas, \
-                 as `keygen --name <name>` prints it. The callers file is gone: each of its entries is one item here"
+                 as `keygen --name <name>` prints it"
             )));
         };
         let (name, hex) = (name.trim(), hex.trim());

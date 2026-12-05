@@ -252,8 +252,20 @@ pub async fn tells_its_runtime(_run: Run) -> JobResult<Text> {
     Ok(Text { text: flavor })
 }
 
+/// The names of the `DOWNBEAT_` variables its process sees, sorted and comma-separated.
+#[job]
+pub async fn names_its_downbeat_variables(_run: Run) -> JobResult<Text> {
+    let mut names: Vec<String> = std::env::vars_os()
+        .map(|(name, _)| name.to_string_lossy().into_owned())
+        .filter(|name| name.starts_with("DOWNBEAT_"))
+        .collect();
+    names.sort();
+    Ok(Text { text: names.join(",") })
+}
+
 pub(crate) fn process_rules_jobs(pipeline: &mut Pipeline) {
     pipeline.job(tells_its_runtime);
+    pipeline.job(names_its_downbeat_variables);
     pipeline.job(names_its_program_slowly);
     pipeline.job(touchy_output);
     pipeline.job(panics_when_tested).only_if("calm", calm);

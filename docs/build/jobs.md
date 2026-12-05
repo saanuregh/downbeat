@@ -440,7 +440,8 @@ definition.provide(|| async { Ok::<_, std::convert::Infallible>(Exchange) });
   never share a pool. A dependency that is slow to build costs that time on every run.
 - Size pools small, because a worker has one busy child per slot.
 - `check` fails when a job or a rule takes a type the definition does not provide.
-- A child inherits the worker's environment, so a builder can read credentials from it.
+- A child inherits the worker's environment, except `DOWNBEAT_COOKIE_KEY` and
+  `DOWNBEAT_OIDC_CLIENT_SECRET`, so a builder can read credentials from it.
 - Start anything that needs the async runtime (a connection, a background task) in a builder, not
   in your definition function, because a child builds the definition before the runtime its
   function runs on starts.

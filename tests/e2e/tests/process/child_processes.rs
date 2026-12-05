@@ -180,6 +180,24 @@ async fn a_function_runs_on_a_multi_thread_runtime() {
     assert_eq!(ended.output, Some(serde_json::json!({ "text": "MultiThread" })));
 }
 
+#[tokio::test]
+async fn a_function_does_not_see_the_console_secrets() {
+    let database = Database::fresh().await;
+    let client = InAppClient::connect(definition, &database.url).await.unwrap();
+    let (_provider, _console) = crate::fake_provider::setup(&database, crate::fake_provider::BY_DOMAIN).await;
+    let run = client.start(names_its_downbeat_variables, ()).await.unwrap().run_id();
+    let ended = finished(&database.pool, run, SOON).await;
+    assert_eq!(ended.status, "succeeded", "{ended:?}");
+    let seen = ended.output.as_ref().and_then(|output| output["text"].as_str()).unwrap_or_default().to_owned();
+    let seen: Vec<&str> = seen.split(',').collect();
+    for secret in ["DOWNBEAT_COOKIE_KEY", "DOWNBEAT_OIDC_CLIENT_SECRET"] {
+        assert!(!seen.contains(&secret), "the function sees {secret}: {seen:?}");
+    }
+    for kept in ["DOWNBEAT_DATABASE_URL", "DOWNBEAT_ENVIRONMENT", "DOWNBEAT_OIDC_CLIENT_ID", "DOWNBEAT_CHILD_FD"] {
+        assert!(seen.contains(&kept), "the function no longer sees {kept}: {seen:?}");
+    }
+}
+
 // 3.5: a child that exits with a status of its own while its function runs.
 #[tokio::test]
 async fn a_child_that_exits_by_itself_fails_the_run_as_a_crash() {

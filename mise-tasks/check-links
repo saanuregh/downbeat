@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+#MISE description="Check the relative links and anchors in the README, docs/ and the other Markdown files"
+# Plain bash, so CI runs it without mise.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+python3 -I mise-tasks/check_links.py "$PWD"

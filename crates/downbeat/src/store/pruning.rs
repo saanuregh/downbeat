@@ -19,8 +19,6 @@ const BATCH: i64 = 500;
 const PASS_BUDGET: Duration = Duration::from_secs(300);
 
 pub(crate) async fn prune(pool: &PgPool, registry: &Registry) -> sqlx::Result<()> {
-    // Nothing writes `used_token`; pruning keeps it empty.
-    sqlx::query("DELETE FROM downbeat.used_token WHERE expires_at < now()").execute(pool).await?;
     sqlx::query("DELETE FROM downbeat.backfill WHERE state <> 'running' AND created_at < now() - interval '30 days'")
         .execute(pool)
         .await?;

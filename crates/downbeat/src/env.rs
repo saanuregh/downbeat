@@ -62,19 +62,6 @@ pub(crate) const ALL: &[&str] = &[
     CHILD_FD,
 ];
 
-/// Variables of earlier versions, and what replaces each.
-const RETIRED: &[(&str, &str)] = &[
-    (
-        "DOWNBEAT_CALLERS",
-        "the callers file is gone: list the API keys in DOWNBEAT_API_KEYS as name=<sha256>,…, as `keygen --name <name>` prints them",
-    ),
-    (
-        "DOWNBEAT_CONSOLE",
-        "the console file is gone: set DOWNBEAT_CONSOLE_URL, DOWNBEAT_OIDC_ISSUER, DOWNBEAT_OIDC_CLIENT_ID, \
-         DOWNBEAT_OIDC_CLIENT_SECRET, DOWNBEAT_COOKIE_KEY and DOWNBEAT_ALLOWED_DOMAINS or DOWNBEAT_ALLOWED_GROUPS",
-    ),
-];
-
 /// The refusal of the `DOWNBEAT_` variables among `names` that downbeat does not read, naming each,
 /// or `None` when there are none.
 pub(crate) fn unknown_variables(names: impl IntoIterator<Item = OsString>) -> Option<String> {
@@ -90,10 +77,7 @@ pub(crate) fn unknown_variables(names: impl IntoIterator<Item = OsString>) -> Op
     unknown.sort();
     let lines: Vec<String> = unknown
         .iter()
-        .map(|name| match RETIRED.iter().find(|(retired, _)| retired == name) {
-            Some((_, instead)) => format!("{name} is not a variable downbeat reads: {instead}"),
-            None => format!("{name} is not a variable downbeat reads; remove it, or correct its name"),
-        })
+        .map(|name| format!("{name} is not a variable downbeat reads; remove it, or correct its name"))
         .collect();
     Some(lines.join("\n"))
 }

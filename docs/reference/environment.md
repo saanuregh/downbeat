@@ -53,13 +53,13 @@ variable here is refused without it. Setup and sign-in rules are in [Console set
 | `DOWNBEAT_CONSOLE_URL` | `--console-url` | Yes | | The address people reach the console at. Sign-in redirects back to `<url>/auth/callback`. A trailing `/` is removed. Must be `https`, or `http` on a loopback host such as `127.0.0.1` or `localhost`. Conflicts with `--local`. |
 | `DOWNBEAT_OIDC_ISSUER` | `--oidc-issuer` | Yes | | The OpenID Connect issuer. Its configuration is discovered from `<issuer>/.well-known/openid-configuration` at start. |
 | `DOWNBEAT_OIDC_CLIENT_ID` | `--oidc-client-id` | Yes | | The console's client ID at the provider. |
-| `DOWNBEAT_OIDC_CLIENT_SECRET` | None | Yes | | The client secret. Environment only, and never shown. |
-| `DOWNBEAT_COOKIE_KEY` | None | Yes | | The key the session and sign-in cookies are encrypted with: 64 random bytes in base64, such as `openssl rand -base64 64` prints. Environment only, and never shown. Every server behind one console URL needs the same key. Changing it ends every session. |
+| `DOWNBEAT_OIDC_CLIENT_SECRET` | None | Yes | | The client secret. Environment only, and never shown; a job function's child process does not get it. |
+| `DOWNBEAT_COOKIE_KEY` | None | Yes | | The key the session and sign-in cookies are encrypted with: 64 random bytes in base64, such as `openssl rand -base64 64` prints. Environment only, and never shown; a job function's child process does not get it. Every server behind one console URL needs the same key. Changing it ends every session. |
 | `DOWNBEAT_ALLOWED_DOMAINS` | `--allowed-domains` | This or the next | | People whose email is in one of these domains may sign in. Comma-separated; case does not matter. |
 | `DOWNBEAT_ALLOWED_GROUPS` | `--allowed-groups` | This or the one above | | People in one of these provider groups may sign in. Comma-separated. |
 | `DOWNBEAT_GROUPS_CLAIM` | `--groups-claim` | No | `groups` | The identity token's claim that lists a person's groups, as an array of strings. |
-| `DOWNBEAT_SESSION_IDLE_HOURS` | `--session-idle-hours` | No | `12` | A session ends after this long without use. |
-| `DOWNBEAT_SESSION_ABSOLUTE_HOURS` | `--session-absolute-hours` | No | `168` (7 days) | A session ends this long after sign-in, whatever its use. |
+| `DOWNBEAT_SESSION_IDLE_HOURS` | `--session-idle-hours` | No | `12` | A session ends after this many hours without use. From 1 to 8760 (a year). |
+| `DOWNBEAT_SESSION_ABSOLUTE_HOURS` | `--session-absolute-hours` | No | `168` (7 days) | A session ends this many hours after sign-in, whatever its use. From 1 to 8760 (a year). |
 
 ## Workers
 

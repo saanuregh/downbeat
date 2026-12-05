@@ -28,7 +28,6 @@ struct Cli {
 enum Command {
     /// Fire schedules, drive backfills, deliver callbacks and serve the RPC and the console. Write
     /// `server worker` to run jobs in the same process.
-    #[command(alias = "scheduler")]
     Server {
         /// `worker`, to also run the worker role in this process.
         #[arg(value_parser = ["worker"])]
@@ -166,12 +165,17 @@ pub(crate) struct ConsoleArgs {
     /// The identity token's claim that lists a person's groups. Default: `groups`.
     #[arg(long, env = env::GROUPS_CLAIM)]
     pub(crate) groups_claim: Option<String>,
-    /// Hours an unused session lasts. Default: 12.
-    #[arg(long, env = env::SESSION_IDLE_HOURS)]
+    /// Hours an unused session lasts, from 1 to 8760. Default: 12.
+    #[arg(long, env = env::SESSION_IDLE_HOURS, value_parser = session_hours())]
     pub(crate) session_idle_hours: Option<u64>,
-    /// Hours any session lasts. Default: 168.
-    #[arg(long, env = env::SESSION_ABSOLUTE_HOURS)]
+    /// Hours any session lasts, from 1 to 8760. Default: 168.
+    #[arg(long, env = env::SESSION_ABSOLUTE_HOURS, value_parser = session_hours())]
     pub(crate) session_absolute_hours: Option<u64>,
+}
+
+/// A session lasts from an hour to a year.
+fn session_hours() -> clap::builder::RangedU64ValueParser<u64> {
+    clap::value_parser!(u64).range(1..=8760)
 }
 
 fn parse_queues(text: &str) -> Result<Queues, String> {

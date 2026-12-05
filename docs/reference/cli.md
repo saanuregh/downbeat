@@ -26,7 +26,7 @@ environment variable is in the [environment reference](environment.md).
 
 Fires schedules, drives backfills, delivers `on_event`, watches for slow and overdue jobs, and
 runs the reaper. With `--listen` or `--local` it also serves the API, the health checks and the
-console. Runs until SIGTERM or Ctrl-C. `scheduler` is accepted as another name for it.
+console. Runs until SIGTERM or Ctrl-C.
 
 | Argument | Environment | Default | Meaning |
 | --- | --- | --- | --- |
@@ -41,8 +41,8 @@ console. Runs until SIGTERM or Ctrl-C. `scheduler` is accepted as another name f
 | `--allowed-domains <a,b>` | `DOWNBEAT_ALLOWED_DOMAINS` | | Email domains whose people may sign in. |
 | `--allowed-groups <a,b>` | `DOWNBEAT_ALLOWED_GROUPS` | | Provider groups whose members may sign in. |
 | `--groups-claim <claim>` | `DOWNBEAT_GROUPS_CLAIM` | `groups` | The identity token's claim that lists a person's groups. |
-| `--session-idle-hours <n>` | `DOWNBEAT_SESSION_IDLE_HOURS` | `12` | Hours an unused session lasts. |
-| `--session-absolute-hours <n>` | `DOWNBEAT_SESSION_ABSOLUTE_HOURS` | `168` | Hours any session lasts. |
+| `--session-idle-hours <n>` | `DOWNBEAT_SESSION_IDLE_HOURS` | `12` | Hours an unused session lasts, from 1 to 8760. |
+| `--session-absolute-hours <n>` | `DOWNBEAT_SESSION_ABSOLUTE_HOURS` | `168` | Hours any session lasts, from 1 to 8760. |
 | `--connections <n>` | `DOWNBEAT_CONNECTIONS` | 8, plus one for every two slots, at most 40 | The most connections the engine's pool opens. With `worker`, heartbeats use two more of their own. |
 | `--database-url <url>` | `DOWNBEAT_DATABASE_URL` | Required | The product's Postgres. |
 | `--environment <name>` | `DOWNBEAT_ENVIRONMENT` | None | Which of the definition's environments this is. Required when the definition lists environments. |
