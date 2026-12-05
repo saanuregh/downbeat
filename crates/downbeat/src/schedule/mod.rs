@@ -24,7 +24,7 @@ pub(crate) use times::{CompiledSchedule, DayPlan, Times, Varied};
 /// Fire every day at these wall-clock times, such as `daily_at(["07:33", "08:01"])`. Any list of
 /// strings works, so computed times need no conversion.
 pub fn daily_at(times: impl IntoIterator<Item = impl AsRef<str>>) -> Schedule<(), Daily> {
-    Schedule::new(ScheduleForm::DailyAt(times.into_iter().map(|time| time.as_ref().to_owned()).collect()))
+    Schedule::new(ScheduleForm::daily_at(times))
 }
 
 /// Fire every interval, counted from local midnight, or from the start of a window when it has
@@ -129,6 +129,12 @@ pub fn every_day(_date: NaiveDate, _nothing: &()) -> DateIs {
 pub(crate) enum ScheduleForm {
     DailyAt(Vec<String>),
     Every(Duration),
+}
+
+impl ScheduleForm {
+    fn daily_at(times: impl IntoIterator<Item = impl AsRef<str>>) -> Self {
+        ScheduleForm::DailyAt(times.into_iter().map(|time| time.as_ref().to_owned()).collect())
+    }
 }
 
 pub(crate) type InputFn = Arc<dyn Fn(&Occurrence) -> Result<Value, String> + Send + Sync>;
@@ -273,7 +279,7 @@ impl<I, K> Schedule<I, K> {
     /// It keeps what [`Schedule::every`] keeps, and drops its interval, window, stretch and shift.
     #[must_use]
     pub fn daily_at(self, times: impl IntoIterator<Item = impl AsRef<str>>) -> Schedule<I, Daily> {
-        self.with_form(ScheduleForm::DailyAt(times.into_iter().map(|time| time.as_ref().to_owned()).collect()))
+        self.with_form(ScheduleForm::daily_at(times))
     }
 
     fn with_form<New>(self, form: ScheduleForm) -> Schedule<I, New> {
