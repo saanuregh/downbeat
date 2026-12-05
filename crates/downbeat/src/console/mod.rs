@@ -16,6 +16,7 @@ mod config;
 mod forms;
 mod layout;
 mod pages;
+mod provider_http;
 mod session;
 mod sign_in;
 

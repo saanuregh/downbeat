@@ -1,12 +1,13 @@
 //! What the console refuses at sign-in, and that each refusal is logged: spoiled identity tokens,
-//! tokens signed with a shared secret or an algorithm the provider does not list, a token with no
-//! email, a session too large for a cookie, people outside the allowed domains, and a sign-in the
-//! identity provider itself refused.
+//! tokens signed with a shared secret, with ES256 or EdDSA, or with an algorithm the provider does
+//! not list, a token with no email, a session too large for a cookie, people outside the allowed
+//! domains, and a sign-in the identity provider itself refused. A provider that signs only with
+//! algorithms the console refuses stops the server from starting.
 
 use crate::fake_provider;
 use crate::support;
 
-use fake_provider::{BY_DOMAIN, SIGN_IN, Spoil, setup, setup_listing, sign_in};
+use fake_provider::{BY_DOMAIN, SIGN_IN, Spoil, refusal_listing, setup, setup_listing, sign_in};
 use support::Database;
 use support::console::set_cookies;
 
@@ -62,20 +63,45 @@ async fn a_refused_sign_in_is_logged_and_explained() {
 
 #[tokio::test]
 async fn an_identity_token_signed_with_a_shared_secret_is_refused() {
+    // HS256 under the client secret.
+    refused_although_listed(Spoil::SharedSecret).await;
+}
+
+/// A token signed with `spoil`'s algorithm is refused, though the provider's discovery document
+/// lists that algorithm.
+async fn refused_although_listed(spoil: Spoil) {
     let database = Database::fresh().await;
-    let (provider, console) = setup(&database, BY_DOMAIN).await;
+    let (provider, console) = setup_listing(&database, BY_DOMAIN, &["RS256", "HS256", "ES256", "EdDSA"]).await;
     *provider.next_email.lock().unwrap() = "asha@example.com".into();
 
-    *provider.next_spoil.lock().unwrap() = Some(Spoil::SharedSecret);
-    assert_eq!(sign_in(&console.base).await, Err(401), "HS256 under the client secret");
-    assert!(sign_in(&console.base).await.is_ok(), "the same person with an EdDSA token signs in");
+    *provider.next_spoil.lock().unwrap() = Some(spoil);
+    assert_eq!(sign_in(&console.base).await, Err(401), "{spoil:?}");
+    assert!(sign_in(&console.base).await.is_ok(), "the same person with an RS256 token signs in");
+}
+
+#[tokio::test]
+async fn an_identity_token_signed_with_es256_is_refused() {
+    refused_although_listed(Spoil::Es256).await;
+}
+
+#[tokio::test]
+async fn an_identity_token_signed_with_eddsa_is_refused() {
+    // The provider publishes the Ed25519 key that signed it, so only the console's list refuses it.
+    refused_although_listed(Spoil::EdDsa).await;
+}
+
+#[tokio::test]
+async fn a_provider_that_signs_only_with_es256_or_eddsa_stops_the_server_from_starting() {
+    let database = Database::fresh().await;
+    let refusal = refusal_listing(&database, &["ES256", "EdDSA"]).await;
+    assert!(refusal.contains("no algorithm the console accepts") && refusal.contains("ES256, EdDSA"), "{refusal}");
 }
 
 #[tokio::test]
 async fn an_identity_token_signed_with_an_algorithm_the_provider_does_not_list_is_refused() {
     let database = Database::fresh().await;
-    // The provider publishes its Ed25519 key and signs with it, but lists only RS256.
-    let (provider, console) = setup_listing(&database, BY_DOMAIN, &["RS256"]).await;
+    // The provider publishes its RSA key and signs RS256 with it, but lists only RS512.
+    let (provider, console) = setup_listing(&database, BY_DOMAIN, &["RS512"]).await;
     *provider.next_email.lock().unwrap() = "asha@example.com".into();
 
     assert_eq!(sign_in(&console.base).await, Err(401));

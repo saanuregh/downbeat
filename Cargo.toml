@@ -24,9 +24,8 @@ cookie = { version = "0.18", features = ["private"] }
 futures = "0.3"
 hex = "0.4"
 inventory = "0.3"
-openidconnect = { version = "4", default-features = false, features = ["reqwest", "rustls-tls"] }
+openidconnect = { version = "4", default-features = false }
 scraper = "0.29"
-ed25519-dalek = { version = "3", features = ["pem", "rand_core"] }
 libc = "0.2"
 proc-macro2 = "1"
 quote = "1"

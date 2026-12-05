@@ -1,5 +1,5 @@
-//! A small fake OpenID Connect provider that checks PKCE and signs identity tokens with Ed25519,
-//! and the server serving the console configured to sign people in through it.
+//! A small fake OpenID Connect provider that checks PKCE and signs identity tokens with RS256, and
+//! the server serving the console configured to sign people in through it.
 
 #![allow(dead_code, unreachable_pub)]
 
@@ -14,7 +14,8 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use ed25519_dalek::{Signer, SigningKey};
+use openidconnect::core::{CoreEdDsaPrivateSigningKey, CoreJwsSigningAlgorithm, CoreRsaPrivateSigningKey};
+use openidconnect::{JsonWebKeyId, PrivateSigningKey};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -39,6 +40,10 @@ pub enum Spoil {
     Expired,
     /// Signed with HMAC-SHA256 under the client secret, which the console also knows.
     SharedSecret,
+    /// Claims ES256 in its header, with a signature no key checks.
+    Es256,
+    /// Signed with EdDSA by the Ed25519 key the provider publishes.
+    EdDsa,
     /// No `email` claim at all.
     NoEmail,
     /// A display name too long for a session cookie.
@@ -50,7 +55,7 @@ pub enum Spoil {
 #[derive(Clone)]
 pub struct Provider {
     pub base: String,
-    key: SigningKey,
+    keys: Arc<Keys>,
     pub next_email: Arc<Mutex<String>>,
     pub next_spoil: Arc<Mutex<Option<Spoil>>>,
     /// The signature algorithms the discovery document lists.
@@ -71,11 +76,38 @@ async fn discovery(State(provider): State<Provider>) -> Json<Value> {
     }))
 }
 
+/// The provider's signing keys, fixed so that no test generates a key. They sign only test tokens,
+/// so committing them is safe.
+struct Keys {
+    /// Signs every token, as `k1`.
+    rsa: CoreRsaPrivateSigningKey,
+    /// Signs the tokens spoiled with [`Spoil::OtherKey`]; never published.
+    other_rsa: CoreRsaPrivateSigningKey,
+    /// Signs the tokens spoiled with [`Spoil::EdDsa`], as `k2`.
+    ed25519: CoreEdDsaPrivateSigningKey,
+}
+
+impl Keys {
+    fn load() -> Keys {
+        let rsa =
+            |pem, kid: &str| CoreRsaPrivateSigningKey::from_pem(pem, Some(JsonWebKeyId::new(kid.into()))).unwrap();
+        Keys {
+            rsa: rsa(include_str!("rsa_test_key.pem"), "k1"),
+            other_rsa: rsa(include_str!("other_rsa_test_key.pem"), "k1"),
+            ed25519: CoreEdDsaPrivateSigningKey::from_ed25519_pem(
+                include_str!("ed25519_test_key.pem"),
+                Some(JsonWebKeyId::new("k2".into())),
+            )
+            .unwrap(),
+        }
+    }
+}
+
 async fn jwks(State(provider): State<Provider>) -> Json<Value> {
-    let x = URL_SAFE_NO_PAD.encode(provider.key.verifying_key().as_bytes());
-    // No `alg` on the key: which algorithms count is then decided only by the discovery document's
-    // list, which is what the console must check.
-    Json(json!({ "keys": [{ "kty": "OKP", "crv": "Ed25519", "x": x, "kid": "k1", "use": "sig" }] }))
+    // No `alg` on the keys: which algorithms count is then decided only by the discovery
+    // document's list, which is what the console must check.
+    let keys = [provider.keys.rsa.as_verification_key(), provider.keys.ed25519.as_verification_key()];
+    Json(json!({ "keys": keys }))
 }
 
 /// Signs in whoever is next at once, and sends the browser back with a code.
@@ -109,12 +141,12 @@ async fn token(
         "iss": provider.base, "sub": format!("subject-{email}"), "aud": "console", "iat": now, "exp": now + 300,
         "nonce": nonce, "email": email, "email_verified": verified, "name": "Test Person", "groups": ["operators"],
     });
-    let mut key = provider.key.clone();
-    let mut algorithm = "EdDSA";
+    let (mut algorithm, mut kid) = ("RS256", "k1");
     match spoil {
-        None => {}
+        None | Some(Spoil::OtherKey) => {}
         Some(Spoil::SharedSecret) => algorithm = "HS256",
-        Some(Spoil::OtherKey) => key = SigningKey::from_bytes(&[9; 32]),
+        Some(Spoil::Es256) => algorithm = "ES256",
+        Some(Spoil::EdDsa) => (algorithm, kid) = ("EdDSA", "k2"),
         Some(Spoil::OtherIssuer) => claims["iss"] = json!("https://other-issuer.example"),
         Some(Spoil::OtherAudience) => claims["aud"] = json!("another-client"),
         Some(Spoil::WrongNonce) => claims["nonce"] = json!("not-the-nonce-the-console-sent"),
@@ -127,12 +159,17 @@ async fn token(
             claims["exp"] = json!(now - 3600);
         }
     }
-    let header = URL_SAFE_NO_PAD.encode(json!({ "alg": algorithm, "kid": "k1", "typ": "JWT" }).to_string());
+    let header = URL_SAFE_NO_PAD.encode(json!({ "alg": algorithm, "kid": kid, "typ": "JWT" }).to_string());
     let payload = URL_SAFE_NO_PAD.encode(claims.to_string());
     let signed = format!("{header}.{payload}");
+    let message = signed.as_bytes();
+    let keys = &provider.keys;
     let signature = match spoil {
-        Some(Spoil::SharedSecret) => hmac_sha256(CLIENT_SECRET.as_bytes(), signed.as_bytes()).to_vec(),
-        _ => key.sign(signed.as_bytes()).to_bytes().to_vec(),
+        Some(Spoil::SharedSecret) => hmac_sha256(CLIENT_SECRET.as_bytes(), message).to_vec(),
+        Some(Spoil::Es256) => vec![1; 64],
+        Some(Spoil::EdDsa) => keys.ed25519.sign(&CoreJwsSigningAlgorithm::EdDsa, message).unwrap(),
+        Some(Spoil::OtherKey) => keys.other_rsa.sign(&CoreJwsSigningAlgorithm::RsaSsaPkcs1V15Sha256, message).unwrap(),
+        _ => keys.rsa.sign(&CoreJwsSigningAlgorithm::RsaSsaPkcs1V15Sha256, message).unwrap(),
     };
     let id_token = format!("{signed}.{}", URL_SAFE_NO_PAD.encode(signature));
     Ok(Json(json!({ "access_token": "access", "token_type": "Bearer", "expires_in": 300, "id_token": id_token })))
@@ -160,7 +197,7 @@ async fn start_provider(listed: &[&str]) -> Provider {
     let base = format!("http://{}", listener.local_addr().unwrap());
     let provider = Provider {
         base,
-        key: SigningKey::from_bytes(&[7; 32]),
+        keys: Arc::new(Keys::load()),
         next_email: Arc::new(Mutex::new(String::new())),
         next_spoil: Arc::default(),
         listed: listed.iter().map(|algorithm| (*algorithm).to_owned()).collect(),
@@ -209,32 +246,67 @@ impl ConsoleUnderTest {
     /// Starts another server with the same console settings and this cookie key (unset when
     /// `None`), expecting it to refuse to start; returns what it wrote.
     pub fn refusal(&self, cookie_key: Option<&str>) -> String {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_e2e-app"));
-        let listen = format!("127.0.0.1:{}", support::free_port());
-        command
-            .args(["server", "--listen", &listen])
-            .envs(self.variables.iter().map(|(name, value)| (name, value)))
-            .env("DOWNBEAT_DATABASE_URL", &self.database_url)
-            .env("DOWNBEAT_ENVIRONMENT", "test")
-            .env("RUST_LOG", "warn");
-        match cookie_key {
-            Some(key) => command.env("DOWNBEAT_COOKIE_KEY", key),
-            None => command.env_remove("DOWNBEAT_COOKIE_KEY"),
-        };
-        let (status, stderr) = support::run_to_exit(command, "the server started with a bad cookie key");
-        assert!(!status.success(), "{stderr}");
-        stderr
+        refused_start(&self.variables, &self.database_url, cookie_key, "the server started with a bad cookie key")
     }
+}
+
+/// Starts a server with these console variables and cookie key (unset when `None`), expecting it to
+/// refuse to start; returns what it wrote.
+fn refused_start(variables: &[(String, String)], database_url: &str, cookie_key: Option<&str>, stuck: &str) -> String {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_e2e-app"));
+    let listen = format!("127.0.0.1:{}", support::free_port());
+    command
+        .args(["server", "--listen", &listen])
+        .envs(variables.iter().map(|(name, value)| (name, value)))
+        .env("DOWNBEAT_DATABASE_URL", database_url)
+        .env("DOWNBEAT_ENVIRONMENT", "test")
+        .env("RUST_LOG", "warn");
+    match cookie_key {
+        Some(key) => command.env("DOWNBEAT_COOKIE_KEY", key),
+        None => command.env_remove("DOWNBEAT_COOKIE_KEY"),
+    };
+    let (status, stderr) = support::run_to_exit(command, stuck);
+    assert!(!status.success(), "{stderr}");
+    stderr
+}
+
+/// Starts a server whose provider's discovery document lists these signature algorithms,
+/// expecting it to refuse to start; returns what it wrote.
+pub async fn refusal_listing(database: &Database, listed: &[&str]) -> String {
+    let provider = start_provider(listed).await;
+    let public_url = format!("http://127.0.0.1:{}", support::free_port());
+    let variables = console_variables(&provider, &public_url, BY_DOMAIN);
+    let key = base64::engine::general_purpose::STANDARD.encode([7_u8; 64]);
+    let database_url = database.url.clone();
+    // The server discovers the provider, which answers on this runtime, so wait elsewhere.
+    tokio::task::spawn_blocking(move || {
+        refused_start(&variables, &database_url, Some(&key), "the server started with a provider it should refuse")
+    })
+    .await
+    .unwrap()
+}
+
+/// The console's variables for a server at `public_url` signing in through this provider, all
+/// but the cookie key.
+fn console_variables(provider: &Provider, public_url: &str, who_may_sign_in: &[(&str, &str)]) -> Vec<(String, String)> {
+    let mut variables: Vec<(String, String)> = vec![
+        ("DOWNBEAT_CONSOLE_URL".into(), public_url.into()),
+        ("DOWNBEAT_OIDC_ISSUER".into(), provider.base.clone()),
+        ("DOWNBEAT_OIDC_CLIENT_ID".into(), "console".into()),
+        ("DOWNBEAT_OIDC_CLIENT_SECRET".into(), CLIENT_SECRET.into()),
+    ];
+    variables.extend(who_may_sign_in.iter().map(|(name, value)| ((*name).to_owned(), (*value).to_owned())));
+    variables
 }
 
 /// The server serving the console, the fake provider, with `who_may_sign_in` as the
 /// console's allowed domains and groups variables.
 pub async fn setup(database: &Database, who_may_sign_in: &[(&str, &str)]) -> (Provider, ConsoleUnderTest) {
-    start(database, who_may_sign_in, &["EdDSA"], None).await
+    start(database, who_may_sign_in, &["RS256"], None).await
 }
 
 /// The same, with a provider whose discovery document lists these signature algorithms (it still
-/// signs with EdDSA).
+/// signs with RS256).
 pub async fn setup_listing(
     database: &Database,
     who_may_sign_in: &[(&str, &str)],
@@ -245,7 +317,7 @@ pub async fn setup_listing(
 
 /// The same as `setup`, with `DOWNBEAT_CONSOLE_URL` set to this instead of its own address.
 pub async fn setup_at(database: &Database, public_url: &str) -> (Provider, ConsoleUnderTest) {
-    start(database, BY_DOMAIN, &["EdDSA"], Some(public_url)).await
+    start(database, BY_DOMAIN, &["RS256"], Some(public_url)).await
 }
 
 async fn start(
@@ -257,13 +329,7 @@ async fn start(
     let provider = start_provider(listed).await;
     let port = support::free_port();
     let base = format!("http://127.0.0.1:{port}");
-    let mut variables: Vec<(String, String)> = vec![
-        ("DOWNBEAT_CONSOLE_URL".into(), public_url.unwrap_or(&base).into()),
-        ("DOWNBEAT_OIDC_ISSUER".into(), provider.base.clone()),
-        ("DOWNBEAT_OIDC_CLIENT_ID".into(), "console".into()),
-        ("DOWNBEAT_OIDC_CLIENT_SECRET".into(), CLIENT_SECRET.into()),
-    ];
-    variables.extend(who_may_sign_in.iter().map(|(name, value)| ((*name).to_owned(), (*value).to_owned())));
+    let variables = console_variables(&provider, public_url.unwrap_or(&base), who_may_sign_in);
     // Four random UUIDs make the 64 bytes; a test key needs no better randomness.
     let cookie_key: Vec<u8> = (0..4).flat_map(|_| *uuid::Uuid::new_v4().as_bytes()).collect();
     let key = base64::engine::general_purpose::STANDARD.encode(&cookie_key);

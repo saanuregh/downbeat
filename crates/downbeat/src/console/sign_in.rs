@@ -20,11 +20,24 @@ use topcoat::router::{StatusCode, query_params, route};
 
 use super::config::{Config, SignIn};
 use super::forms::Fields;
+use super::provider_http::ProviderHttp;
 use super::session::{self, CSRF_FIELD, SESSION, SIGN_IN, SessionCookie, now, random_token};
 use super::{Access, Console, Error, components};
 
 /// How long a sign-in may take, in seconds.
 const SIGN_IN_LIFETIME: i64 = 600;
+
+/// The algorithms an identity token may be signed with. ES256 and EdDSA are left out as suspect,
+/// shared-secret and unsigned tokens as forgeable, and ES512 because openidconnect cannot check it.
+const ACCEPTED_ALGORITHMS: [CoreJwsSigningAlgorithm; 7] = [
+    CoreJwsSigningAlgorithm::RsaSsaPkcs1V15Sha256,
+    CoreJwsSigningAlgorithm::RsaSsaPkcs1V15Sha384,
+    CoreJwsSigningAlgorithm::RsaSsaPkcs1V15Sha512,
+    CoreJwsSigningAlgorithm::RsaSsaPssSha256,
+    CoreJwsSigningAlgorithm::RsaSsaPssSha384,
+    CoreJwsSigningAlgorithm::RsaSsaPssSha512,
+    CoreJwsSigningAlgorithm::EcdsaP384Sha384,
+];
 
 /// What the sign-in cookie holds until the callback.
 #[derive(Debug, Serialize, Deserialize)]
@@ -40,10 +53,10 @@ struct SignInCookie {
 /// The identity provider, discovered at start, and the console's settings.
 pub(crate) struct Provider {
     metadata: CoreProviderMetadata,
-    /// The signature algorithms the provider says it signs identity tokens with, less any that
-    /// are unsigned or use a shared secret.
+    /// The signature algorithms the provider says it signs identity tokens with that the console
+    /// accepts.
     algorithms: Vec<CoreJwsSigningAlgorithm>,
-    http: openidconnect::reqwest::Client,
+    http: ProviderHttp,
     config: Config,
 }
 
@@ -66,30 +79,22 @@ impl Provider {
             issuer: sign_in.issuer.clone(),
             source,
         };
-        let http = openidconnect::reqwest::ClientBuilder::new()
-            // Following redirects would open the console up to request forgery.
-            .redirect(openidconnect::reqwest::redirect::Policy::none())
-            .build()
-            .map_err(|error| discovery(error.into()))?;
+        let http = ProviderHttp::new().map_err(|error| discovery(error.into()))?;
         let issuer = IssuerUrl::new(sign_in.issuer.clone()).map_err(|error| discovery(error.into()))?;
         let metadata =
             CoreProviderMetadata::discover_async(issuer, &http).await.map_err(|error| discovery(error.into()))?;
-        let algorithms: Vec<CoreJwsSigningAlgorithm> = metadata
-            .id_token_signing_alg_values_supported()
-            .iter()
-            .filter(|algorithm| {
-                !matches!(
-                    algorithm,
-                    CoreJwsSigningAlgorithm::None
-                        | CoreJwsSigningAlgorithm::HmacSha256
-                        | CoreJwsSigningAlgorithm::HmacSha384
-                        | CoreJwsSigningAlgorithm::HmacSha512
-                )
-            })
-            .cloned()
-            .collect();
+        let listed = metadata.id_token_signing_alg_values_supported();
+        let algorithms: Vec<CoreJwsSigningAlgorithm> =
+            listed.iter().filter(|algorithm| ACCEPTED_ALGORITHMS.contains(*algorithm)).cloned().collect();
         if algorithms.is_empty() {
-            return Err(discovery("it signs identity tokens with no algorithm the console accepts".into()));
+            let names: Vec<String> = listed.iter().map(algorithm_name).collect();
+            return Err(discovery(
+                format!(
+                    "it signs identity tokens with no algorithm the console accepts: it lists {}",
+                    names.join(", ")
+                )
+                .into(),
+            ));
         }
         Ok(Provider { metadata, algorithms, http, config })
     }
@@ -108,6 +113,11 @@ impl Provider {
         )
         .set_redirect_uri(redirect))
     }
+}
+
+/// An algorithm's name as a JWS header gives it, such as `RS256`.
+fn algorithm_name(algorithm: &CoreJwsSigningAlgorithm) -> String {
+    serde_json::to_value(algorithm).ok().and_then(|name| name.as_str().map(str::to_owned)).unwrap_or_default()
 }
 
 /// A refused sign-in: the answer's status and a sentence for the person.

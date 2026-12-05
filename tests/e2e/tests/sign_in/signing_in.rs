@@ -1,5 +1,5 @@
 //! Signing in to the console through OpenID Connect, against a small fake identity provider that
-//! checks PKCE and signs identity tokens with Ed25519; who the sign-in admits; where it returns to;
+//! checks PKCE and signs identity tokens with RS256; who the sign-in admits; where it returns to;
 //! and signing out.
 
 use crate::fake_provider;
