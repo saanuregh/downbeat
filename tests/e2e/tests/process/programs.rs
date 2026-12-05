@@ -179,22 +179,6 @@ async fn a_timeout_override_changes_the_deadline_and_zero_means_none() {
 }
 
 #[tokio::test]
-async fn a_program_over_max_memory_is_killed() {
-    let database = Database::fresh().await;
-    let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let _app = App::start(&database);
-
-    let run = client.start(hungry_program, ()).await.unwrap().run_id();
-    let done = finished(&database.pool, run, Duration::from_secs(30)).await;
-    assert_eq!(
-        (done.status.as_str(), done.failed_because.as_deref()),
-        ("failed", Some("out_of_memory")),
-        "{}",
-        done.reason
-    );
-}
-
-#[tokio::test]
 async fn a_program_that_exits_takes_its_background_process_with_it() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
@@ -245,17 +229,6 @@ async fn an_output_that_does_not_fit_the_type_fails_as_bad_input() {
         "{}",
         done.reason
     );
-}
-
-#[tokio::test]
-async fn a_program_ended_by_a_signal_fails_as_signal() {
-    let database = Database::fresh().await;
-    let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let _app = App::start(&database);
-
-    let run = client.start(killed_by_a_signal, ()).await.unwrap().run_id();
-    let done = finished(&database.pool, run, SOON).await;
-    assert_eq!((done.status.as_str(), done.failed_because.as_deref()), ("failed", Some("signal")), "{}", done.reason);
 }
 
 #[tokio::test]

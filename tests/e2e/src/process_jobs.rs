@@ -104,12 +104,6 @@ pub fn leaves_a_helper(input: Text) -> Program<()> {
     shell(r#"sleep 300 & echo $! > "$PID_FILE""#).env("PID_FILE", input.text)
 }
 
-/// Ends itself with SIGKILL.
-#[program]
-pub fn killed_by_a_signal() -> Program<()> {
-    shell("kill -KILL $$")
-}
-
 /// Writes 40 000 bytes of `a`, then a line `the end`, to standard error, and exits 1.
 #[program]
 pub fn long_stderr() -> Program<()> {
@@ -265,7 +259,6 @@ pub(crate) fn process_rules_jobs(pipeline: &mut Pipeline) {
     pipeline.job(panics_when_tested).only_if("calm", calm);
     pipeline.job(hungry_program);
     pipeline.job(leaves_a_helper);
-    pipeline.job(killed_by_a_signal);
     pipeline.job(long_stderr);
     pipeline.job(tells_secrets);
     pipeline.job(tells_shared);

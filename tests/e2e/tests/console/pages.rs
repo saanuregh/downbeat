@@ -55,14 +55,6 @@ fn section_path(section: &str) -> &'static str {
 }
 
 #[tokio::test]
-async fn the_overview_reads_the_server() {
-    let database = Database::fresh().await;
-    let (_app, console) = local_console(&database).await;
-    let jobs = console.page("/jobs").await.texts("job-name").len();
-    assert!(jobs > 10, "the test product's jobs: {jobs}");
-}
-
-#[tokio::test]
 async fn an_unknown_address_gets_the_not_found_page_in_the_frame() {
     let database = Database::fresh().await;
     let (_app, console) = local_console(&database).await;

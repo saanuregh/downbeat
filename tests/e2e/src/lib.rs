@@ -562,7 +562,9 @@ fn links(pipeline: &mut Pipeline) {
 }
 
 fn clock(pipeline: &mut Pipeline) {
-    pipeline.job(ticker).schedule(every(1.seconds()).in_environments(["schedules"]));
+    // An hour's expiry, not the default one interval: a held run would otherwise expire just as
+    // the next occurrence falls due, and a reaper sweep before that firing replaces it.
+    pipeline.job(ticker).schedule(every(1.seconds()).expire_after(1.hours()).in_environments(["schedules"]));
     pipeline.job(report).schedule(daily_at(["09:00", "17:00"]));
     pipeline.job(files_dated).after(dated);
     pipeline.job(notes_dated).after(dated.map(|_: NaiveDate| ()));

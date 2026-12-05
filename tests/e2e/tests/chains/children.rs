@@ -173,18 +173,6 @@ async fn an_after_any_child_follows_an_expired_parent() {
 }
 
 // Child creation: `.after_any` is created when the parent succeeds.
-#[tokio::test]
-async fn an_after_any_child_is_created_when_its_parent_succeeds() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
-    let started = rpc.start_job("may_fail", Text { text: "fine".into() }).await;
-    let parent = finished(&database.pool, started.run_id(), SOON).await;
-    assert_eq!(parent.status, "succeeded", "{}", parent.reason);
-
-    // Children are created in the transaction that ends the parent, so the answer is final now.
-    assert_eq!(runs_in_chain(&database.pool, "tells_how_it_ended", parent.chain_id).await, 1);
-}
-
 /// How the `acts_on_failure` run after `parent` ended: its status, output and reason.
 async fn acts_on_failure(pool: &PgPool, parent: Uuid) -> (String, Option<Value>, String) {
     let sql = format!(

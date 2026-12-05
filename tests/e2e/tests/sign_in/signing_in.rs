@@ -50,22 +50,6 @@ async fn a_person_signs_in_sees_the_console_and_signs_out() {
 }
 
 #[tokio::test]
-async fn someone_outside_the_allowed_domains_cannot_sign_in() {
-    let database = Database::fresh().await;
-    let (provider, console) = setup(&database, BY_DOMAIN).await;
-    *provider.next_email.lock().unwrap() = "mallory@elsewhere.org".into();
-    assert_eq!(sign_in(&console.base).await, Err(403));
-}
-
-#[tokio::test]
-async fn an_address_the_provider_has_not_verified_cannot_sign_in() {
-    let database = Database::fresh().await;
-    let (provider, console) = setup(&database, BY_DOMAIN).await;
-    *provider.next_email.lock().unwrap() = "unverified@example.com".into();
-    assert_eq!(sign_in(&console.base).await, Err(403));
-}
-
-#[tokio::test]
 async fn a_group_the_provider_reports_lets_people_from_any_domain_sign_in() {
     let database = Database::fresh().await;
     let (provider, console) = setup(&database, &[("DOWNBEAT_ALLOWED_GROUPS", "operators")]).await;

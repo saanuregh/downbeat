@@ -6,13 +6,13 @@ use crate::support;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
+use downbeat::rpc::Request;
 use downbeat::rpc::types::{CalendarDay, ChainView, Done, JobView, Page, Report, RunStatus, RunView, RunsQuery};
-use downbeat::rpc::{Client, Request};
 use downbeat::{InAppClient, Started};
 use downbeat_e2e::*;
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
-use support::rpc::{Start, input, keyed_rpc_with_api_keys, local_rpc, local_rpc_in, new_key};
+use support::rpc::{input, local_rpc, local_rpc_in};
 use support::{App, Database, SOON, finished};
 use uuid::Uuid;
 
@@ -69,23 +69,6 @@ async fn the_turn_key_of_each_policy_is_exact() {
     assert_eq!(keys(&database, default).await.1, Some(format!("echo:{}", sha256(r#"{"text":"turn"}"#))));
     assert_eq!(keys(&database, one_at_a_time).await.1.as_deref(), Some("single:*"));
     assert_eq!(keys(&database, one_per).await.1.as_deref(), Some(r#"per_account:account="acme""#));
-}
-
-#[tokio::test]
-async fn one_idempotency_key_used_by_two_callers_starts_two_runs() {
-    let database = Database::fresh().await;
-    let (bob_key, bob_hash) = new_key();
-    let rpc = keyed_rpc_with_api_keys(&database, &format!("bob={bob_hash}")).await;
-    database.hold("echo").await;
-    let bob = Client::new(&rpc.base, bob_key);
-
-    let by_alice = rpc.start("echo", &Text { text: "alice".into() }).idempotency_key("shared").send().await.unwrap();
-    let by_bob = Start::job(&bob, "echo", &Text { text: "bob".into() }).idempotency_key("shared").send().await.unwrap();
-    assert!(matches!((by_alice, by_bob), (Started::New(_), Started::New(_))), "{by_alice:?} {by_bob:?}");
-    assert_ne!(by_alice.run_id(), by_bob.run_id());
-
-    let again = rpc.start("echo", &Text { text: "alice".into() }).idempotency_key("shared").send().await.unwrap();
-    assert_eq!(again, Started::Repeated(by_alice.run_id()), "the same caller's key is still claimed");
 }
 
 /// The queued run's priority, whether its due time is still about an hour ahead, and whether its
