@@ -131,7 +131,8 @@ The engine's schema is versioned in
 
 1. Give the changelog's section for the version its date, and set the workspace's `version` in
    `Cargo.toml`.
-2. Publish the crates to crates.io in dependency order: `downbeat-macros`, then `downbeat`. The
+2. Publish the crates to crates.io in dependency order: `downbeat-macros`, `downbeat-client`,
+   then `downbeat`. The
    console is part of `downbeat`, so there is nothing else to build or attach.
 3. Push a tag `v<version>`.
 

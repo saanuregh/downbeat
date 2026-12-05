@@ -1,8 +1,9 @@
 //! What the RPC's methods take and answer.
 //!
-//! Every type is `#[non_exhaustive]`, so a later version can add a field without breaking a caller.
-//! An answer can still be built, for a test, from `Default` by setting its fields; a request is
-//! built with its `new(…)` and setters.
+//! A new field or method comes with a new minor version of this crate. On the wire, serde ignores
+//! a field an answer does not know, so an older client still reads a newer server's answers; a
+//! request refuses one instead (see `requests`). An answer can be built from its fields, or from
+//! `Default` by setting them; a request is built with its `new(…)` and setters.
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -30,7 +31,6 @@ pub use schedules::{CalendarDay, CalendarEntry, DayOff, OverrideView, ScheduleFa
 
 /// One page of a list, and the cursor for the next.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[non_exhaustive]
 pub struct Page<T> {
     pub items: Vec<T>,
     /// Pass as `cursor` for the next page; absent on the last.
@@ -46,7 +46,6 @@ impl<T> Default for Page<T> {
 
 /// What an action would do, from a call with `preview: true`. Nothing is changed.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[non_exhaustive]
 pub struct Preview {
     /// One sentence per effect.
     pub effects: Vec<String>,
@@ -56,7 +55,6 @@ pub struct Preview {
 
 /// What a changing action did.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[non_exhaustive]
 pub struct Done {
     pub message: String,
     /// Absent when not set.

@@ -9,7 +9,6 @@ use super::codes::{CallEnded, FailedBecause, QueuedBecause, RunStatus, SkippedBe
 
 /// One run, queued, running or finished.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[non_exhaustive]
 pub struct RunView {
     pub run_id: Uuid,
     pub job: String,
@@ -78,7 +77,6 @@ impl RunView {
 
 /// What only the single-run view returns.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[non_exhaustive]
 pub struct RunDetail {
     pub error_chain: Vec<String>,
     pub stderr_tail: Option<String>,
@@ -94,7 +92,6 @@ pub struct RunDetail {
 
 /// One call of a run's function.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[non_exhaustive]
 pub struct CallView {
     pub worker: String,
     pub build: String,
@@ -105,7 +102,6 @@ pub struct CallView {
 
 /// A run in a few fields, for lists inside other views.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[non_exhaustive]
 pub struct RunSummary {
     pub run_id: Uuid,
     pub status: RunStatus,
@@ -119,7 +115,6 @@ pub struct RunSummary {
 /// the RPC.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "result", content = "run_id", rename_all = "snake_case")]
-#[non_exhaustive]
 pub enum Started {
     /// A new run was created.
     New(Uuid),

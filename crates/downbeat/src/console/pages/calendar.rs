@@ -367,7 +367,7 @@ impl Entry {
 fn change_text(change: OverrideChange) -> &'static str {
     match change {
         OverrideChange::Off => "no runs",
-        _ => change.as_str(),
+        OverrideChange::Unknown => change.as_str(),
     }
 }
 

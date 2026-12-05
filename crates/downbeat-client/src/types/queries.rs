@@ -7,7 +7,6 @@ use super::codes::{FailedBecause, QueuedBecause, RunStatus, SkippedBecause, Star
 
 /// Which page of a list to ask for: the first, or the one after a page's `next_cursor`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-#[non_exhaustive]
 pub struct PageRequest {
     /// How many items, at most; the server's default (50) when not set, and never over 200.
     pub limit: Option<u32>,
@@ -42,7 +41,6 @@ impl PageRequest {
 /// A parameter it does not take, a word outside its set and an `input` without `=` are refused.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(try_from = "RunsParameters")]
-#[non_exhaustive]
 pub struct RunsQuery {
     /// Only this job's runs.
     pub job: Option<String>,

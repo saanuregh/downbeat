@@ -13,7 +13,6 @@ use super::runs::RunSummary;
 
 /// A job: what it is, what starts it, how it runs, and how it has been doing.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[non_exhaustive]
 // Independent yes-or-no facts about the job, read by the console as they are.
 #[allow(clippy::struct_excessive_bools)]
 pub struct JobView {
@@ -60,7 +59,6 @@ pub struct JobView {
 
 /// One date of a dated job and where it stands.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[non_exhaustive]
 pub struct RecentDate {
     pub date: NaiveDate,
     pub state: DateState,
@@ -70,7 +68,6 @@ pub struct RecentDate {
 
 /// A pipeline: its jobs and links, and its recent chains.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[non_exhaustive]
 pub struct PipelineView {
     pub name: String,
     pub jobs: Vec<PipelineNode>,
@@ -79,7 +76,6 @@ pub struct PipelineView {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[non_exhaustive]
 pub struct PipelineNode {
     pub job: String,
     /// How the job is linked to its parents, when it is.
@@ -89,7 +85,6 @@ pub struct PipelineNode {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[non_exhaustive]
 pub struct ChainSummary {
     pub chain_id: Uuid,
     pub first_job: String,
@@ -101,7 +96,6 @@ pub struct ChainSummary {
 
 /// One chain: every job it could reach, with its run, or why it did not run.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[non_exhaustive]
 pub struct ChainView {
     pub chain_id: Uuid,
     pub pipeline: String,
@@ -114,7 +108,6 @@ pub struct ChainView {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[non_exhaustive]
 pub struct ChainNode {
     pub job: String,
     pub parents: Vec<String>,

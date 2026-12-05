@@ -11,7 +11,6 @@ use super::codes::{AuditAction, BackfillState, QueuedBecause};
 use super::requests::PauseKind;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[non_exhaustive]
 pub struct PauseView {
     pub paused_by: String,
     pub note: String,
@@ -21,7 +20,6 @@ pub struct PauseView {
 
 /// One active pause, as `pauses.list` lists it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[non_exhaustive]
 pub struct ActivePause {
     pub kind: PauseKind,
     /// The schedule, job or queue; `all` for a pause of everything.
@@ -31,7 +29,6 @@ pub struct ActivePause {
 
 /// A queue: what is waiting and why, and who serves it.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[non_exhaustive]
 pub struct QueueView {
     pub name: String,
     pub queued: i64,
@@ -45,7 +42,6 @@ pub struct QueueView {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[non_exhaustive]
 pub struct WorkerView {
     pub worker_id: String,
     pub slots: i64,
@@ -54,7 +50,6 @@ pub struct WorkerView {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[non_exhaustive]
 pub struct BackfillView {
     pub backfill_id: i64,
     pub job: String,
@@ -75,7 +70,6 @@ pub struct BackfillView {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[non_exhaustive]
 pub struct AuditEntry {
     pub audit_id: i64,
     pub at: DateTime<Utc>,

@@ -10,7 +10,6 @@ use super::runs::RunSummary;
 
 /// A schedule: its times in words, its next occurrence, its pause.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[non_exhaustive]
 pub struct ScheduleView {
     pub name: String,
     pub job: String,
@@ -29,7 +28,6 @@ pub struct ScheduleView {
 
 /// A schedule that cannot fire: since its first failure after it last fired, with the latest error.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[non_exhaustive]
 pub struct ScheduleFailing {
     pub since: DateTime<Utc>,
     pub error: String,
@@ -37,7 +35,6 @@ pub struct ScheduleFailing {
 
 /// Every occurrence of every schedule on one date.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[non_exhaustive]
 pub struct CalendarDay {
     pub date: NaiveDate,
     /// In time order.
@@ -47,7 +44,6 @@ pub struct CalendarDay {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[non_exhaustive]
 pub struct CalendarEntry {
     pub schedule: String,
     pub job: String,
@@ -60,14 +56,12 @@ pub struct CalendarEntry {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[non_exhaustive]
 pub struct DayOff {
     pub schedule: String,
     pub reason: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[non_exhaustive]
 pub struct OverrideView {
     pub override_id: i64,
     pub schedule: String,

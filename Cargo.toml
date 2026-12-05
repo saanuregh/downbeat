@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/downbeat", "crates/downbeat-macros", "tests/e2e", "tests/guide"]
+members = ["crates/downbeat", "crates/downbeat-client", "crates/downbeat-macros", "tests/e2e", "tests/guide"]
 
 [workspace.package]
 version = "0.1.0"
@@ -13,6 +13,7 @@ authors = ["The downbeat authors"]
 [workspace.dependencies]
 downbeat = { path = "crates/downbeat", version = "0.1.0" }
 downbeat-macros = { path = "crates/downbeat-macros", version = "0.1.0" }
+downbeat-client = { path = "crates/downbeat-client", version = "0.1.0" }
 
 anyhow = "1"
 axum = { version = "0.8", features = ["macros"] }

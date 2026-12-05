@@ -9,7 +9,6 @@ use super::codes::FailedBecause;
 /// `report.get`: each job's recent days, and yesterday's failures and warned runs. Days are
 /// calendar days in the definition's zone.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[non_exhaustive]
 pub struct Report {
     pub zone: String,
     /// Oldest first; the last is today, so far.
@@ -25,7 +24,6 @@ pub struct Report {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[non_exhaustive]
 pub struct JobReport {
     pub job: String,
     /// One per day of [`Report::days`], in the same order.
@@ -34,7 +32,6 @@ pub struct JobReport {
 
 /// One job's runs that finished on one day. Dry runs and joined requests are not counted.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[non_exhaustive]
 pub struct DayReport {
     pub date: NaiveDate,
     pub succeeded: i64,
@@ -54,7 +51,6 @@ pub struct DayReport {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[non_exhaustive]
 pub struct FailedRun {
     pub run_id: Uuid,
     pub job: String,
@@ -65,7 +61,6 @@ pub struct FailedRun {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[non_exhaustive]
 pub struct WarnedRun {
     pub run_id: Uuid,
     pub job: String,

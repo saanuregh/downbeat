@@ -1,5 +1,6 @@
-//! What the RPC's changing methods take. Each request is built with `new(…)` from its required
-//! fields and a setter for each optional one, so adding an optional field later breaks no caller.
+//! What the RPC's changing methods take. Each request has `new(…)` for its required fields and a
+//! setter for each optional one; build requests that way, because a struct literal breaks when a
+//! field is added.
 //!
 //! The server refuses a field a request does not have, so a typo or a field it does not know
 //! yet cannot silently change what an action does. In turn a request leaves out every optional
@@ -16,7 +17,6 @@ use super::OverrideChange;
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[allow(clippy::struct_excessive_bools)]
-#[non_exhaustive]
 pub struct StartRequest {
     /// Default `null`.
     #[serde(default, skip_serializing_if = "Value::is_null")]
@@ -52,13 +52,12 @@ impl StartRequest {
         StartRequest { input, ..StartRequest::default() }
     }
 
-    crate::start_options::start_setters!(|this| Some(this));
+    crate::start_setters!(|this| Some(this));
 }
 
 /// `pauses.add`. Unknown fields are refused.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[non_exhaustive]
 pub struct PauseRequest {
     pub note: String,
     /// When the pause ends. Required unless `until_resumed`.
@@ -94,7 +93,6 @@ impl PauseRequest {
 /// `runs.mark_succeeded`. Unknown fields are refused.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[non_exhaustive]
 pub struct MarkSucceededRequest {
     /// Default `null`.
     #[serde(default, skip_serializing_if = "Value::is_null")]
@@ -119,7 +117,6 @@ impl MarkSucceededRequest {
 /// `overrides.add`. Unknown fields are refused.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[non_exhaustive]
 pub struct OverrideRequest {
     pub schedules: Vec<String>,
     pub date: NaiveDate,
@@ -144,7 +141,6 @@ impl OverrideRequest {
 /// run of every job. A word this version does not know is refused.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-#[non_exhaustive]
 pub enum PauseKind {
     Schedule,
     #[default]
@@ -170,7 +166,6 @@ impl PauseKind {
 /// refused.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[non_exhaustive]
 pub struct BackfillRequest {
     pub job: String,
     /// One of the job's schedules: each date's input comes from it, when `input` is not given.

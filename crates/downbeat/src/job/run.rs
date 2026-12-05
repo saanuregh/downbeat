@@ -252,7 +252,7 @@ impl fmt::Debug for Start<'_> {
 }
 
 impl Start<'_> {
-    crate::start_options::start_setters!(|this| this.request.as_mut().ok().map(|start| &mut start.request));
+    downbeat_client::start_setters!(|this| this.request.as_mut().ok().map(|start| &mut start.request));
 }
 
 impl<'a> IntoFuture for Start<'a> {

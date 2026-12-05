@@ -56,6 +56,7 @@ pub use schedule::{DateRule, Day, Occurrence, Schedule, daily_at, every, every_d
 pub use units::{Bytes, BytesExt, DurationExt};
 
 pub use crate::rpc::types::{FailedBecause, RunStatus, RunView, SkippedBecause, StartRequest, StartedBy};
+pub use downbeat_client::declare_job;
 pub use downbeat_macros::{JobData, job, program};
 
 /// Runs the product: parses the command line (`server`, `worker`, `check`, `run-once`,

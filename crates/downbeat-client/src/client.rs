@@ -6,12 +6,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use crate::rpc::types::{ErrorCode, StartRequest, Started};
+use crate::types::{ErrorCode, StartRequest, Started};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
-use super::{Code, JobDeclaration, Request};
+use crate::{Code, JobDeclaration, Request};
 
 /// How long a call may take before it fails, so a server that never answers cannot hold the
 /// caller forever.
@@ -34,7 +34,6 @@ impl std::fmt::Debug for Client {
 
 /// Why a call did not answer a result.
 #[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
 pub enum Error {
     /// The call did not reach the server, or its answer did not arrive.
     #[error("the server could not be reached")]
@@ -165,7 +164,7 @@ pub struct ClientStart<'a> {
 }
 
 impl ClientStart<'_> {
-    crate::start_options::start_setters!(|this| this.request.as_mut().ok());
+    crate::start_setters!(|this| this.request.as_mut().ok());
 
     /// A key that makes repeating this start, by the same caller, answer the run it first made.
     pub fn idempotency_key(mut self, key: impl Into<String>) -> Self {

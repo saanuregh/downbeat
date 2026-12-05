@@ -1,6 +1,6 @@
 //! The RPC's methods: one [`Request`] variant per operation, with the params it takes.
 
-use crate::rpc::types::{
+use crate::types::{
     BackfillRequest, MarkSucceededRequest, OverrideRequest, PauseKind, PauseRequest, RunsQuery, StartRequest,
 };
 use chrono::NaiveDate;
@@ -18,7 +18,6 @@ macro_rules! methods {
         /// with `true` it changes nothing and answers a `Preview` of what it would do.
         #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
         #[serde(tag = "method", content = "params", deny_unknown_fields)]
-        #[non_exhaustive]
         pub enum Request {
             $(
                 $(#[$attribute])*
@@ -223,7 +222,7 @@ fn runs_query<S: Serializer>(query: &RunsQuery, serializer: S) -> Result<S::Ok, 
 
 #[cfg(test)]
 mod tests {
-    use crate::rpc::types::RunStatus;
+    use crate::types::RunStatus;
     use serde_json::json;
 
     use super::*;

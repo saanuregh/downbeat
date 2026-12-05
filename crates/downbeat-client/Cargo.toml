@@ -1,0 +1,26 @@
+[package]
+name = "downbeat-client"
+description = "Call a downbeat server's RPC from a Rust service: start jobs and read runs, without the engine."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+keywords = ["jobs", "scheduler", "rpc", "client"]
+categories = ["asynchronous", "api-bindings"]
+
+[features]
+sqlx = ["dep:sqlx"]
+
+[dependencies]
+chrono.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sqlx = { workspace = true, optional = true }
+thiserror.workspace = true
+uuid.workspace = true
+
+[lints]
+workspace = true

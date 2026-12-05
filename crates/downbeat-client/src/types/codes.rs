@@ -57,14 +57,13 @@ pub(crate) fn strict_option<'de, D: Deserializer<'de>, T: Word>(deserializer: D)
     strict(deserializer).map(Some)
 }
 
-/// Declares a closed set of words: the enum, its text, its strict reading from text, and its column
-/// type in Postgres. A variant may add older words after `|`, which reading from text also accepts
-/// but nothing writes.
+/// Declares a closed set of words: the enum, its text, its strict reading from text, and, with the
+/// `sqlx` feature, its column type in Postgres. A variant may add older words after `|`, which
+/// reading from text also accepts but nothing writes.
 macro_rules! words {
     ($(#[doc = $doc:literal])* $name:ident { $($(#[doc = $variant_doc:literal])* $variant:ident => $text:literal $(| $older:literal)*,)* }) => {
         $(#[doc = $doc])*
         #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-        #[non_exhaustive]
         pub enum $name {
             $(
                 $(#[doc = $variant_doc])*
@@ -116,6 +115,7 @@ macro_rules! words {
         // outside the set reads as `Unknown`, not as an error: during a rolling deploy an older
         // node reads rows a newer one wrote, and one new reason word must not fail a whole list
         // (decision 72).
+        #[cfg(feature = "sqlx")]
         impl sqlx::Type<sqlx::Postgres> for $name {
             fn type_info() -> sqlx::postgres::PgTypeInfo {
                 <&str as sqlx::Type<sqlx::Postgres>>::type_info()
@@ -126,6 +126,7 @@ macro_rules! words {
             }
         }
 
+        #[cfg(feature = "sqlx")]
         impl sqlx::postgres::PgHasArrayType for $name {
             fn array_type_info() -> sqlx::postgres::PgTypeInfo {
                 <&str as sqlx::postgres::PgHasArrayType>::array_type_info()
@@ -136,6 +137,7 @@ macro_rules! words {
             }
         }
 
+        #[cfg(feature = "sqlx")]
         impl sqlx::Encode<'_, sqlx::Postgres> for $name {
             fn encode_by_ref(
                 &self,
@@ -148,6 +150,7 @@ macro_rules! words {
             }
         }
 
+        #[cfg(feature = "sqlx")]
         impl<'r> sqlx::Decode<'r, sqlx::Postgres> for $name {
             fn decode(value: sqlx::postgres::PgValueRef<'r>) -> Result<Self, sqlx::error::BoxDynError> {
                 Ok(<&str as sqlx::Decode<sqlx::Postgres>>::decode(value)?.parse().unwrap_or($name::Unknown))

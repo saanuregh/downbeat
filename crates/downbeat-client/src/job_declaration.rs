@@ -17,7 +17,7 @@ macro_rules! declare_job {
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
         $vis struct $name;
 
-        impl $crate::rpc::JobDeclaration for $name {
+        impl $crate::JobDeclaration for $name {
             type Input = $input;
             const NAME: &'static str = stringify!($name);
         }

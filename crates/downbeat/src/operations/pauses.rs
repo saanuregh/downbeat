@@ -56,7 +56,7 @@ pub(crate) async fn pause(
             PauseKind::All => format!(
                 "Would hold every run of every job {until_text}. Running ones continue; schedules still create runs, which wait."
             ),
-            _ => format!("Would hold every run on queue {name} {until_text}. Running ones continue."),
+            PauseKind::Queue => format!("Would hold every run on queue {name} {until_text}. Running ones continue."),
         };
         return Ok(Acted::preview(vec![effect], Vec::new()));
     }

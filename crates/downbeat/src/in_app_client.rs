@@ -77,7 +77,7 @@ impl fmt::Debug for InAppStart<'_> {
 }
 
 impl InAppStart<'_> {
-    crate::start_options::start_setters!(|this| this.request.as_mut().ok());
+    downbeat_client::start_setters!(|this| this.request.as_mut().ok());
 
     /// Who is asking, for the audit trail. Default: `app`.
     pub fn actor(mut self, actor: impl Into<String>) -> Self {

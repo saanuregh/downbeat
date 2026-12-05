@@ -12,6 +12,7 @@ categories = ["asynchronous", "date-and-time"]
 exclude = ["examples/"]
 
 [dependencies]
+downbeat-client = { workspace = true, features = ["sqlx"] }
 downbeat-macros.workspace = true
 axum.workspace = true
 base64.workspace = true
