@@ -67,7 +67,7 @@ variable here is refused without it. Setup and sign-in rules are in [Console set
 | `DOWNBEAT_COOKIE_KEY` | None | Yes | | The key the session and sign-in cookies are encrypted with: 64 random bytes in base64, such as `openssl rand -base64 64` prints. Environment only, and never shown; a job function's child process does not get it. Every server behind one console URL needs the same key. Changing it ends every session. |
 | `DOWNBEAT_ALLOWED_DOMAINS` | `--allowed-domains` | This or the next | | People whose email is in one of these domains may sign in. Comma-separated; case does not matter. |
 | `DOWNBEAT_ALLOWED_GROUPS` | `--allowed-groups` | This or the one above | | People in one of these provider groups may sign in. Comma-separated. |
-| `DOWNBEAT_GROUPS_CLAIM` | `--groups-claim` | No | `groups` | The identity token's claim that lists a person's groups, as an array of strings. |
+| `DOWNBEAT_GROUPS_CLAIM` | `--groups-claim` | No | `groups` | The identity token's claim that lists a person's groups, as an array of strings or one string (such as Google's `hd`). |
 | `DOWNBEAT_SESSION_IDLE_HOURS` | `--session-idle-hours` | No | `12` | A session ends after this many hours without use. From 1 to 8760 (a year). |
 | `DOWNBEAT_SESSION_ABSOLUTE_HOURS` | `--session-absolute-hours` | No | `168` (7 days) | A session ends this many hours after sign-in, whatever its use. From 1 to 8760 (a year). |
 

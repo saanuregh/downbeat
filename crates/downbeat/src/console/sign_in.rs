@@ -366,14 +366,18 @@ fn allowed_groups(sign_in: &SignIn, groups: Vec<String>) -> Vec<String> {
     groups.into_iter().filter(|group| sign_in.allowed_groups.contains(group)).collect()
 }
 
-/// The groups claim, read from the identity token's payload once its signature has been checked.
+/// The groups claim, read from the identity token's payload once its signature has been checked:
+/// an array of strings, or one string, such as Google's Workspace domain claim `hd`.
 fn groups_of(id_token: &str, claim: &str) -> Vec<String> {
     let payload = id_token.split('.').nth(1).and_then(|part| URL_SAFE_NO_PAD.decode(part).ok());
     let claims: serde_json::Value = payload.and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
-    claims
-        .get(claim)
-        .and_then(serde_json::Value::as_array)
-        .map_or_default(|groups| groups.iter().filter_map(|group| group.as_str().map(str::to_owned)).collect())
+    match claims.get(claim) {
+        Some(serde_json::Value::String(group)) => vec![group.clone()],
+        Some(serde_json::Value::Array(groups)) => {
+            groups.iter().filter_map(|group| group.as_str().map(str::to_owned)).collect()
+        }
+        _ => Vec::new(),
+    }
 }
 
 /// The page that says why a sign-in was refused, with its status.
@@ -442,5 +446,18 @@ mod tests {
         assert_eq!(groups, ["operators"], "only the groups the console lists are kept");
         assert!(may_sign_in(&sign_in, "contractor@elsewhere.org", &groups));
         assert!(!may_sign_in(&sign_in, "contractor@elsewhere.org", &allowed_groups(&sign_in, vec!["admins".into()])));
+    }
+
+    #[test]
+    fn the_groups_claim_is_an_array_or_one_string() {
+        let token =
+            |claims: serde_json::Value| format!("header.{}.signature", URL_SAFE_NO_PAD.encode(claims.to_string()));
+        let groups = token(serde_json::json!({"groups": ["operators", 7, "admins"]}));
+        assert_eq!(groups_of(&groups, "groups"), ["operators", "admins"], "non-strings are skipped");
+        let workspace = token(serde_json::json!({"hd": "example.com"}));
+        assert_eq!(groups_of(&workspace, "hd"), ["example.com"]);
+        assert!(groups_of(&workspace, "groups").is_empty(), "a missing claim is no groups");
+        assert!(groups_of(&token(serde_json::json!({"hd": 1})), "hd").is_empty(), "nor is another type");
+        assert!(groups_of("not a token", "groups").is_empty());
     }
 }

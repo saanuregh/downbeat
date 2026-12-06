@@ -112,7 +112,12 @@ The console uses OpenID Connect with the authorization-code flow, PKCE (`S256`),
   people by it.
 - A person may sign in when their email's domain is in `DOWNBEAT_ALLOWED_DOMAINS` (in any case),
   or one of their groups is in `DOWNBEAT_ALLOWED_GROUPS`. Groups are read from the claim
-  `DOWNBEAT_GROUPS_CLAIM` names, default `groups`, as an array of strings.
+  `DOWNBEAT_GROUPS_CLAIM` names, default `groups`, as an array of strings or one string.
+- **With Google**, admit your Workspace by its `hd` claim, not by email domain: anyone can
+  create a personal Google account with an existing address at your domain, and Google reports
+  it as verified, while only accounts your Workspace manages carry `hd`. Set the issuer to
+  `https://accounts.google.com`, `DOWNBEAT_GROUPS_CLAIM=hd`,
+  `DOWNBEAT_ALLOWED_GROUPS=yourcompany.com`, and no `DOWNBEAT_ALLOWED_DOMAINS`.
 - **Whoever may sign in may do everything.** There are no roles or access lists; the identity
   provider decides who gets in. Keep the allowed domains and groups to the people who run jobs.
 

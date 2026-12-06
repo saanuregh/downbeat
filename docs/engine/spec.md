@@ -911,7 +911,8 @@ operations as the RPC.
    rule 11 that the provider lists, issuer, audience, expiry, nonce), carries an email the provider
    has verified (`email_verified` is true), because the audit names people by it, and the
    email's domain is in `DOWNBEAT_ALLOWED_DOMAINS` (in any case) or one of the token's groups, read
-   from the claim `DOWNBEAT_GROUPS_CLAIM` names (default `groups`), is in
+   from the claim `DOWNBEAT_GROUPS_CLAIM` names (default `groups`; an array of strings or one
+   string), is in
    `DOWNBEAT_ALLOWED_GROUPS`. The callback must carry the `state` of a sign-in
    cookie this console set less than ten minutes before, and must clear that cookie whatever its
    answer. The return path after sign-in must be a path on the console: starting with one `/`,
