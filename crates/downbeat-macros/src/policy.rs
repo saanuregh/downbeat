@@ -26,6 +26,8 @@ pub(crate) struct Arguments {
     pub(crate) dates: Option<Expr>,
     /// `not_before = rule`: the function that says when a date's run may start.
     pub(crate) not_before: Option<Expr>,
+    /// `not_after = rule`: the function that says by when a date's runs must start.
+    pub(crate) not_after: Option<Expr>,
     /// `environments = ["production"]`, or a constant list: the only environments the job exists in.
     pub(crate) environments: Option<Expr>,
     /// `if_changed`: skip a run whose input is the one the job last succeeded on. Kept with where
@@ -37,6 +39,7 @@ const FLAGS: &[&str] = &["if_changed", "latest_date_only", "one_at_a_time", "sup
 const VALUES: &[&str] = &[
     "dates",
     "not_before",
+    "not_after",
     "environments",
     "name",
     "preset",
@@ -105,6 +108,10 @@ pub(crate) fn parse(attribute: TokenStream) -> syn::Result<Arguments> {
                     }
                     "not_before" => {
                         arguments.not_before = Some(value);
+                        continue;
+                    }
+                    "not_after" => {
+                        arguments.not_after = Some(value);
                         continue;
                     }
                     "environments" => {
@@ -201,7 +208,7 @@ fn retry_on(value: &Expr) -> syn::Result<TokenStream> {
 
 /// The attribute's arguments that say what the job is rather than how it runs.
 const NOT_POLICIES: &[&str] =
-    &["dates", "environments", "if_changed", "latest_date_only", "name", "not_before", "preset", "serves"];
+    &["dates", "environments", "if_changed", "latest_date_only", "name", "not_after", "not_before", "preset", "serves"];
 
 fn unknown(path: &syn::Path, key: &str) -> syn::Error {
     let mut policies: Vec<&str> =

@@ -257,7 +257,12 @@ async fn ready_by_closure(_run: Run, date: ForDate) -> JobResult<NaiveDate> {
     Ok(*date)
 }
 
-#[job(dates = named_rule, not_before = named_ready_rule)]
+#[job(not_after = |_: NaiveDate, _: &Holidays| -> Option<chrono::DateTime<chrono::Utc>> { None })]
+async fn deadline_by_closure(_run: Run, date: ForDate) -> JobResult<NaiveDate> {
+    Ok(*date)
+}
+
+#[job(dates = named_rule, not_before = named_ready_rule, not_after = named_ready_rule)]
 async fn dated_by_named(_run: Run, date: ForDate) -> JobResult<NaiveDate> {
     Ok(*date)
 }
@@ -274,6 +279,10 @@ fn closure_not_before_rule(pipeline: &mut Pipeline) {
     pipeline.job(ready_by_closure);
 }
 
+fn closure_not_after_rule(pipeline: &mut Pipeline) {
+    pipeline.job(deadline_by_closure);
+}
+
 fn named_rules(pipeline: &mut Pipeline) {
     pipeline.job(dated_by_named).schedule(daily_at(["07:00"]).day_rule(named_day_rule));
 }
@@ -286,10 +295,13 @@ fn a_day_rule_written_as_a_closure_is_reported() {
     assert_reported(&problems, "dated_by_closure: its dates rule is a closure; write it as a named function");
     let problems = problems_of(&[("p", closure_not_before_rule)]);
     assert_reported(&problems, "ready_by_closure: its not_before rule is a closure; write it as a named function");
+    let problems = problems_of(&[("p", closure_not_after_rule)]);
+    assert_reported(&problems, "deadline_by_closure: its not_after rule is a closure; write it as a named function");
 
     let problems = problems_of(&[("p", named_rules)]);
     assert!(!problems.iter().any(|problem| problem.contains("is a closure")), "named rules are fine: {problems:#?}");
     assert_reported(&problems, "dated_by_named: its not_before rule named_ready_rule takes &");
+    assert_reported(&problems, "dated_by_named: its not_after rule named_ready_rule takes &");
 }
 
 #[allow(clippy::trivially_copy_pass_by_ref, reason = "an only_if test takes the input by reference")]

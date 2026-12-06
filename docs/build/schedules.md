@@ -244,6 +244,12 @@ still queued that long after it was created and due fails as `gave_up`, and is f
 `give_up_after` when a run that never starts means something is wrong. A scheduled run ends at
 whichever it reaches first.
 
+A job's [`not_after`](jobs.md#when-a-dates-chance-has-passed) rule also ends a run as `expired`,
+but it belongs to the job and its date: no call of a run for that date starts after the rule's
+time, whether a schedule, a person, a retry or a backfill started it. Use `expire_after` when one
+occurrence is worthless once late; use `not_after` when the date's work is worthless after a time,
+however it is started.
+
 ## Pausing
 
 A paused schedule creates nothing, and its position still moves forward, so resuming never

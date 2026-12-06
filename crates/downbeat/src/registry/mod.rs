@@ -328,8 +328,9 @@ fn register(
     }
     let dates = ("dates rule", entry.job.dates.as_ref().map(|rule| &rule.name));
     let not_before = ("not_before rule", entry.job.not_before.as_ref().map(|rule| &rule.name));
+    let not_after = ("not_after rule", entry.job.not_after.as_ref().map(|rule| &rule.name));
     let tests = entry.conditions.iter().map(|condition| ("only_if test", Some(&condition.name)));
-    for (what, name) in [dates, not_before].into_iter().chain(tests) {
+    for (what, name) in [dates, not_before, not_after].into_iter().chain(tests) {
         if let Some(problem) = name.and_then(|name| unnamed(what, name)) {
             problems.add(job_name, problem);
         }

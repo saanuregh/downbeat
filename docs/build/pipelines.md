@@ -33,7 +33,7 @@ definition.pipeline("market_hours", market_hours);
 | Another job having done its part | `.needs(job.done_for(…))`, `.needs(job.done_within(…))`, `.needs(job.done_on_same_date())` |
 | A test of the input | `.only_if(test)`, a named `fn(&Input) -> bool` |
 | An input that changed | `#[job(if_changed)]` on the job |
-| The job's own dates, and when each is ready | `#[job(dates = rule, not_before = rule)]` on the job; see [dated jobs](jobs.md#dated-jobs) |
+| The job's own dates, when each is ready, and its latest start | `#[job(dates = rule, not_before = rule, not_after = rule)]` on the job; see [dated jobs](jobs.md#dated-jobs) |
 
 ## Links: data flows from parent to child
 
@@ -232,8 +232,10 @@ produced something new".
 
 Conditions are checked once, before the function is first called:
 
-1. The job's own dates: a date its `dates` rule turns off skips the run (`date_off`); a date its
-   `not_before` rule says is not ready sends it back to the queue until it is.
+1. The job's own dates: a date its `dates` rule turns off skips the run (`date_off`); a date whose
+   latest start by its `not_after` rule has passed ends it as `expired`, and that is checked again
+   before every later call; a date its `not_before` rule says is not ready sends it back to the
+   queue until it is.
 2. `only_if` conditions, in the order written. The first false one skips the run.
 3. `latest_date_only`, for a dated job.
 4. Needs, in the order written.

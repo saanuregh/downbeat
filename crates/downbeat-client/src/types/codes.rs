@@ -174,7 +174,8 @@ words! {
         Failed => "failed",
         /// Someone cancelled it, or its chain or backfill.
         Cancelled => "cancelled",
-        /// A scheduled or backfill run that was not started before its occurrence expired.
+        /// It did not start in time: its occurrence expired before it started, or its date's
+        /// latest start (`not_after`) passed before a call of it.
         Expired => "expired",
     }
 }
@@ -394,9 +395,9 @@ words! {
         BadInput => "bad_input",
         /// The server failed; its log says why.
         Internal => "internal",
-        /// A day rule, `dates` or `not_before` rule of the product failed: its value did not
-        /// load, the input did not fit it, or it panicked. The product's code failed, not the
-        /// request.
+        /// A day rule, or a `dates`, `not_before` or `not_after` rule, of the product failed: its
+        /// value did not load, the input did not fit it, or it panicked. The product's code
+        /// failed, not the request.
         RuleFailed => "rule_failed",
         /// The database could not answer just now; try again.
         Database => "database",

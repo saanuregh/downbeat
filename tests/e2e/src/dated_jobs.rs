@@ -200,11 +200,68 @@ pub async fn needs_odd_root(_run: Run, date: ForDate) -> JobResult<NaiveDate> {
     Ok(*date)
 }
 
+/// A date's runs start by its first instant: today's latest start has passed, a later date's has not.
+fn by_its_midnight(date: NaiveDate, _rules: &DayRules) -> Option<chrono::DateTime<chrono::Utc>> {
+    date.and_hms_opt(0, 0, 0).map(|midnight| midnight.and_utc())
+}
+
+/// Dated, with runs that may start no later than their date's midnight.
+#[job(not_after = by_its_midnight)]
+pub async fn starts_by_midnight(_run: Run, date: ForDate) -> JobResult<()> {
+    let _ = date;
+    Ok(())
+}
+
+/// Follows `starts_by_midnight` with the same latest start.
+#[job(not_after = by_its_midnight)]
+pub async fn follows_by_midnight(_run: Run, date: ForDate) -> JobResult<NaiveDate> {
+    Ok(*date)
+}
+
+/// The same latest start as `by_its_midnight`, by another rule.
+fn by_its_own_midnight(date: NaiveDate, rules: &DayRules) -> Option<chrono::DateTime<chrono::Utc>> {
+    by_its_midnight(date, rules)
+}
+
+/// Follows `starts_by_midnight` with a latest start of its own.
+#[job(not_after = by_its_own_midnight)]
+pub async fn follows_by_own_midnight(_run: Run, date: ForDate) -> JobResult<NaiveDate> {
+    Ok(*date)
+}
+
+/// The time by which a run of `deadline_in_input` must start, if any.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, JobData)]
+pub struct Deadline {
+    pub at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+/// The latest start its input names, whatever the date.
+fn by_the_input(_date: NaiveDate, deadline: &Deadline, _rules: &DayRules) -> Option<chrono::DateTime<chrono::Utc>> {
+    deadline.at
+}
+
+/// Undated; its first call outlasts its latest start and fails, so its second may not start.
+#[job(not_after = by_the_input, attempts = 2, backoff = 1.seconds())]
+pub async fn deadline_in_input(run: Run, deadline: Deadline) -> JobResult<()> {
+    if run.attempt() == 1 {
+        let left = deadline.at.map_or_default(|at| (at - chrono::Utc::now()).to_std().unwrap_or_default());
+        tokio::time::sleep(left + std::time::Duration::from_millis(200)).await;
+        return Err(JobError::msg("fails on purpose after its latest start"));
+    }
+    Ok(())
+}
+
 pub(crate) fn dated_rules_jobs(pipeline: &mut Pipeline) {
     pipeline.job(undated_today_off).schedule(daily_at(["03:00"]).in_environments(["rules"]).named("undated_today_off"));
     pipeline.job(market_dated);
     pipeline.job(never_ready);
     pipeline.job(ready_when_ended);
+    pipeline
+        .job(starts_by_midnight)
+        .schedule(every(10.minutes()).in_environments(["firing"]).named("starts_by_midnight_today"));
+    pipeline.job(follows_by_midnight).after(starts_by_midnight);
+    pipeline.job(follows_by_own_midnight).after(starts_by_midnight);
+    pipeline.job(deadline_in_input);
     pipeline.job(needs_odd_root).needs(odd_root.done_on_same_date());
     pipeline
         .job(dated_clock)

@@ -134,16 +134,19 @@ pub(super) fn check_dependencies(
                 ),
             );
         }
-        if let Some(rule) = &job.spec.not_before
-            && !dependencies.provides(rule.dependency)
-        {
-            problems.add(
-                *name,
-                format!(
-                    "its not_before rule {} takes &{} but the definition does not provide one",
-                    rule.name, rule.dependency.type_name
-                ),
-            );
+        let time_rules = [("not_before", &job.spec.not_before), ("not_after", &job.spec.not_after)];
+        for (what, rule) in time_rules {
+            if let Some(rule) = rule
+                && !dependencies.provides(rule.dependency)
+            {
+                problems.add(
+                    *name,
+                    format!(
+                        "its {what} rule {} takes &{} but the definition does not provide one",
+                        rule.name, rule.dependency.type_name
+                    ),
+                );
+            }
         }
         for dependency in &job.spec.dependencies {
             if !dependencies.provides(*dependency) {

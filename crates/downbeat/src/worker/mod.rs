@@ -218,7 +218,11 @@ async fn drive(
     lease: &mut Lease,
 ) -> Decision {
     let input = if run.has_begun() {
-        run.input.clone().unwrap_or(serde_json::Value::Null)
+        let input = run.input.clone().unwrap_or(serde_json::Value::Null);
+        if let Err(decision) = prepare::check_latest_start_again(context, run, job, &input, lease).await {
+            return decision;
+        }
+        input
     } else {
         match prepare::prepare(context, run, job, lease).await {
             Ok(input) => input,

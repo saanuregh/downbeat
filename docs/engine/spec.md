@@ -68,7 +68,9 @@ Modules: `job/`, `definition.rs`, `registry/`, `check.rs`, `env.rs`, `cli.rs`, `
    back at most 31 days (today when none is). A date is valid unless the job's dates rule returns
    `DateIs::Off`; without one, every date is, as with the provided rule `every_day`. A date is
    ready when the job's `not_before` rule returns `None` or a time not after now; without one,
-   every date is. A day rule or dates rule may take `&()`, which needs nothing provided. A job's
+   every date is. A date's latest start is the time the job's `not_after` rule returns; without
+   one, or when it returns `None`, the date has none. The default date does not look at the
+   latest start, so it may be a date whose runs then expire (rule 6.9). A day rule or dates rule may take `&()`, which needs nothing provided. A job's
    dates rule is its own `dates` rule; a dated job linked with `.after` or `.after_ended` and
    without one must take the rule of its dated parents, through any chain of such followers, and
    every rule below that names the dates rule reads that rule. Building the registry must fail when
@@ -76,9 +78,10 @@ Modules: `job/`, `definition.rs`, `registry/`, `check.rs`, `env.rs`, `cli.rs`, `
    that takes the input, does not count. An undated job's runs carry no date. A run of a dated
    job found with no date (queued before its job became dated) must take the default date, for
    its input when it has one, when a worker claims it. `run-once` calls the function for the date
-   given or the default date, and neither skips an off date nor waits for a ready time.
-10. A job's `dates` rule (returning `DateIs`) and `not_before` rule are each a named function of
-    the date and a provided value, `fn(NaiveDate, &C)`, or of the date, the job's input and a
+   given or the default date, and neither skips an off date, waits for a ready time, nor expires
+   past a latest start.
+10. A job's `dates` rule (returning `DateIs`), `not_before` rule and `not_after` rule (each
+    returning `Option<DateTime<Utc>>`) are each a named function of the date and a provided value, `fn(NaiveDate, &C)`, or of the date, the job's input and a
     provided value, `fn(NaiveDate, &Input, &C)`; building the registry must fail on a closure or
     any other function whose name is not an identifier, such as a function pointer, as it must for
     a schedule's day rule and an `.only_if` test, because each is shown by its name. A generic
@@ -87,7 +90,8 @@ Modules: `job/`, `definition.rs`, `registry/`, `check.rs`, `env.rs`, `cli.rs`, `
     have both; an undated run's date for them is the date it was due, in its schedule's zone for a
     run a schedule created and in the definition's zone otherwise. Where a rule that takes the
     input is asked without it (a linked child's default date when it is created, the console's
-    recent dates, another job's `done_on_same_date()` need), every date is valid and ready. A rule
+    recent dates, another job's `done_on_same_date()` need), every date is valid and ready and has
+    no latest start. A rule
     that panics, whose provided value fails to load, or whose input does not decode, fails naming
     the rule.
 11. Every command of the product binary must refuse to start when the environment holds a
@@ -124,7 +128,9 @@ Modules: `job/`, `definition.rs`, `registry/`, `check.rs`, `env.rs`, `cli.rs`, `
 Modules: `store/runs.rs`, `store/ending.rs`, `views.rs`.
 
 1. An unfinished run's state is `queued` or `running`. A finished run's status is one of
-   `succeeded`, `skipped`, `failed`, `cancelled`, `expired`.
+   `succeeded`, `skipped`, `failed`, `cancelled`, `expired`. A run is `expired` when it did not
+   start in time: a call of it was not started before its `expires_at` (rule 9.7), or before its
+   date's latest start (rule 6.9).
 2. The API must present both as one `status`: `queued`, `running`, or the finished status.
 3. `started_by` is one of `schedule`, `link`, `person`, `client`, `backfill`, `job`. Through the
    RPC, a key's holder starts runs as `client`; in the console, a person starts them as `person`.
@@ -173,7 +179,8 @@ Modules: `worker/mod.rs`, `worker/prepare.rs`, `evaluate.rs`, `worker/call.rs`, 
    preparing is a failed call: it gets another attempt when `retry_on` lists it and attempts
    remain (section 4). A panic while preparing fails the run as `panic`, with no other attempt.
    An input that does not fit fails it as `bad_input`. A run with `calls > 0` must never be
-   prepared again.
+   prepared again; only its date's latest start is checked again before each later call
+   (rule 6.9).
 3. **Function start.** The worker must record `calls = calls + 1`,
    `function_started_at = now()` and a renewed lease, fenced. On the run's first call this write
    takes the run's turn (section 5). If another run holds the turn, the write must fail, and the
@@ -233,6 +240,8 @@ Modules: `job/policy.rs`, `worker/mod.rs`, `worker/decide.rs`, `reaper.rs`.
    (`gave_up`), whatever it is waiting for, with a reason that ends with its last stored queued
    reason (without that reason's final full stop), if it has one. A scheduled run is due at its
    occurrence, a start with `not_before` at that time, and any other run when it is created.
+   `give_up_after` bounds how long any run waits in the queue and fails it; a job's `not_after`
+   rule (rule 6.9) bounds when a date's runs may start, by the clock, and expires them.
 6. "Check now" must make a queued run due at once only when its stored `queued_because` is
    `not_ready`, `need_not_met` or `backing_off`.
 
@@ -297,10 +306,12 @@ Modules: `worker/prepare.rs`, `evaluate.rs`, `store/history.rs`, `pipeline/need.
 
 1. Conditions must be evaluated only while the run has not begun (`calls = 0`), and must be
    skipped entirely when the run was started with `ignore_conditions`. The job's own date rules
-   (rule 9) count as conditions here.
+   (rule 9) count as conditions here; of them, only the latest start is also checked before each
+   later call of a run that has begun.
 2. With `ignore_conditions`, the worker must not call any `only_if` test or `done_for` closure,
    so one that fails cannot fail the run.
-3. Order: the job's date rules (rule 9); then `only_if` conditions in the order written; then
+3. Order: the job's date rules (rule 9: dates, then the latest start, then the ready time); then
+   `only_if` conditions in the order written; then
    `latest_date_only` (rule 8); then needs in the order written; then `if_changed`. The first that
    stops the run decides.
 4. A false `only_if` must end the run as `skipped` (`condition_false`), naming the condition by
@@ -320,9 +331,16 @@ Modules: `worker/prepare.rs`, `evaluate.rs`, `store/history.rs`, `pipeline/need.
    `succeeded` run for a newer date.
 9. Whatever started a run, its date (an undated run's due date, rule 1.10) is checked against
    the job's own rules, with the run's prepared input: a date its dates rule turns off must
-   end the run as `skipped` (`date_off`), with the rule's reason; then a date whose `not_before`
+   end the run as `skipped` (`date_off`), with the rule's reason; then a date whose latest start
+   (its `not_after` time) is before now must end the run as `expired`, with the reason "Expired:
+   its latest start for <date> was <time> (<rule>)."; then a date whose `not_before`
    time is still to come must send the run back to the queue as `scheduled_later` until that
-   time, with nothing counted. A linked run must not check a rule it shares with one of its
+   time, with nothing counted. The latest start is checked again before every later call of the
+   run (another attempt, a recheck, a run taken back from a lost worker or a shutdown), with its
+   stored input, because no call of a run for a date may start after it; a call already running
+   is never stopped for it. It sets no `expires_at`, so a run past it ends only when a worker
+   claims it. A `not_after` time not after the `not_before` time leaves the date no time to start:
+   its runs expire. A linked run must not check a rule it shares with one of its
    parents (an inherited dates rule, or the same function), since the parent's run settled
    the date by it, so a chain started with `ignore_conditions` runs on past it.
    A date rule is product code of preparation: it runs under the run's timeout, cancel and the
@@ -459,7 +477,10 @@ Modules: `schedule/` (with `schedule/plan.rs`), `server/fire.rs`, `server/backfi
     `next_due_at` must become now + 60 seconds and a `ScheduleFailed` event recorded. Other
     schedules fire.
 11. A scheduled run has `due_at` = the occurrence, and `expires_at` = occurrence + expiry, where
-    expiry is `expire_after`, or one interval for `every`, or none for `daily_at`.
+    expiry is `expire_after`, or one interval for `every`, or none for `daily_at`. The expiry
+    belongs to one occurrence of one schedule; a job's `not_after` rule (rule 6.9) holds for every
+    run of a date, however started, because a deadline of the work's own date must not depend on
+    which start made the run.
 12. A watermark must never move backwards.
 
 **Registration.** At start and every minute, each server must register its schedules, all in one
@@ -860,8 +881,8 @@ Modules: `server/http.rs` (listener and routes), `rpc/` (`server.rs`, `api_keys.
     active pauses, paged by kind and then name. A pause must have a non-empty note and either a
     future `until` or `until_resumed = true`. A resume of something not paused, or whose pause has
     already ended, is `conflict`.
-12. A day rule or dates rule that fails while a call is answered is the product's failure, not
-    the call's: `rule_failed`.
+12. A day rule, or a dates, `not_before` or `not_after` rule, that fails while a call is answered
+    is the product's failure, not the call's: `rule_failed`.
 13. The report must count each job's runs by the calendar day, in the definition's zone, on which
     they finished, from the runs the history still holds, leaving out dry runs. A pruned run
     (section 13) is no longer counted. Its days must run from `days − 1` days ago to today by the

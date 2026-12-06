@@ -3,5 +3,6 @@
 
 mod dated_jobs;
 mod job_dates;
+mod latest_start;
 mod views;
 mod zones;

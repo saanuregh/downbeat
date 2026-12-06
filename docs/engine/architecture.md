@@ -82,9 +82,9 @@ message broker; [Performance](performance.md#at-scale) measures how far that goe
 | `measure.rs` | Hidden entry points that run one engine step (claim, prune, deliver, fire, sweep, watch) for the measurements and tests; built only with the `measure` cargo feature, which `tests/e2e` turns on, so a product cannot reach them. |
 | `check.rs` | `check` (print, snapshot, verify, warnings) and `run-once`. |
 | `registry/mod.rs` | Running the pipeline functions and checking the result: the `Registry` every process uses. Every `check` problem is found here, in `registry/checks.rs` (links, needs, cycles, joins, dependencies) or in `schedule/compile.rs`, which it calls. |
-| `registry/dates.rs` | A job's valid dates (its `dates` rule, or the one a dated follower takes from its parents), when a date is ready (its `not_before` rule), the default date, the previous valid date, the date of a start, and an undated run's date. |
+| `registry/dates.rs` | A job's valid dates (its `dates` rule, or the one a dated follower takes from its parents), when a date is ready (its `not_before` rule), a date's latest start (its `not_after` rule), the default date, the previous valid date, the date of a start, and an undated run's date. |
 | `describe.rs` | Jobs and schedules in words, for `check`, the snapshot and the views. |
-| `job/mod.rs` | The `Job` trait and `JobSpec`, a job with its types erased, including the facts its attribute gives (`dates`, `not_before`, `if_changed`, `latest_date_only`); input normalising and hashing. |
+| `job/mod.rs` | The `Job` trait and `JobSpec`, a job with its types erased, including the facts its attribute gives (`dates`, `not_before`, `not_after`, `if_changed`, `latest_date_only`); input normalising and hashing. |
 | `job/data.rs` | `JobData`, shapes, the canonical identity hash. |
 | `job/outcome.rs` | `JobResult`, `JobError`, `skip`, `not_ready`, `fail`, `Outcome`. |
 | `job/policy.rs` | `Policy`, its defaults, backoff and retry rules. |
@@ -98,7 +98,7 @@ message broker; [Performance](performance.md#at-scale) measures how far that goe
 | `pipeline/need.rs` | `done_for`, `done_within`, `done_on_same_date`, `or_wait`, `or_fail`. |
 | `schedule/mod.rs` | `daily_at`, `every`, the schedule builder `Schedule<I, K>`, whose kind `K` (`Every` or `Daily`) decides which of `between`, `stretched` and `shifted` it has (`varies_in` may return either kind), `for_each_input`, `Occurrence`, a schedule's `Day` and a job's `DateIs`. |
 | `schedule/compile.rs` | A schedule as one environment runs it: its name, its variant for the environment, and the problems of its variants. |
-| `schedule/rule.rs` | Rules about dates written by the product: a schedule's day rule and a job's `dates` and `not_before` rules, the public `DateRule` trait that takes them with or without the job's input, the type-erased `Rule`, and the name a rule or an `.only_if` test is shown by. |
+| `schedule/rule.rs` | Rules about dates written by the product: a schedule's day rule and a job's `dates`, `not_before` and `not_after` rules, the public `DateRule` trait that takes them with or without the job's input, the type-erased `Rule`, and the name a rule or an `.only_if` test is shown by. |
 | `schedule/times.rs` | Turning a schedule and a date into occurrences; zone resolution. Pure. |
 | `schedule/plan.rs` | A date's plan: override, the job's dates, day rule or normal times; occurrences between two instants; next occurrence; the times hash and an occurrence's expiry. No database: the caller reads the overrides. |
 | `dependencies.rs` | Lazily built, per-process values jobs take by reference. |
@@ -117,7 +117,7 @@ message broker; [Performance](performance.md#at-scale) measures how far that goe
 | `child_process/protocol.rs` | The messages between a worker and its child process, and their framing. |
 | `worker/mod.rs` | The worker role: slots, claiming, driving a run (`drive`), recording how a call ended (`record`), shutdown. |
 | `worker/decide.rs` | Deciding how a call ended against the job's policy (`decide`, `CallFacts`): an ending or a re-queue. |
-| `worker/prepare.rs` | Preparing a run: running `evaluate` on a blocking thread, storing the input, checking the job's `dates` and `not_before` rules for the run's date, then needs and `if_changed`. |
+| `worker/prepare.rs` | Preparing a run: running `evaluate` on a blocking thread, storing the input, checking the job's `dates`, `not_after` and `not_before` rules for the run's date, then needs and `if_changed`; and checking the `not_after` rule again before each later call of a run that has begun. |
 | `worker/call.rs` | Calling a function in its child process (`function`), or a program job in the worker (`program`), under its timeout, memory limit, lease and shutdown; product code on blocking threads (`in_worker`). |
 | `worker/lease.rs` | Heartbeats, noticing when a run must stop, and storing the progress and checkpoint still pending before a requeue. |
 | `worker/child_handle.rs` | The worker's handle on a child process, and each slot's `Spare`. |
@@ -182,7 +182,7 @@ message broker; [Performance](performance.md#at-scale) measures how far that goe
 | --- | --- |
 | `job.rs` | `#[job]`: signature checks, the handle, `.test`, and the `serves` check. |
 | `program.rs` | `#[program]`'s signature and parts. |
-| `policy.rs` | Parsing the arguments both attributes take: policies, the name, `serves`, and the job's own facts (`dates`, `not_before`, `latest_date_only`, `if_changed`). |
+| `policy.rs` | Parsing the arguments both attributes take: policies, the name, `serves`, and the job's own facts (`dates`, `not_before`, `not_after`, `latest_date_only`, `if_changed`). |
 | `data.rs` | `#[derive(JobData)]`. |
 | `doc.rs` | A function's or field's doc comment, as the console shows it. |
 
@@ -284,9 +284,10 @@ sequenceDiagram
    its fence.
 4. **Prepare.** `worker::prepare` runs `evaluate::evaluate` on a blocking thread, which builds the
    input, hash, turn value, condition result and need hashes. The worker stores them
-   (`claim::prepared`) when they differ from the row's, checks the job's `dates` and `not_before`
-   rules for the run's date (skipped as `date_off`, or back to the queue as `scheduled_later`),
-   and checks needs and `if_changed` against `run_history`.
+   (`claim::prepared`) when they differ from the row's, checks the job's `dates`, `not_after` and
+   `not_before` rules for the run's date (skipped as `date_off`, ended as `expired`, or back to the
+   queue as `scheduled_later`), and checks needs and `if_changed` against `run_history`. A run
+   that has begun is not prepared again; only its `not_after` rule is checked before its next call.
 5. **Start.** `claim::function_started` raises `calls`, which takes the turn (or fails on
    `run_turn`, and the run is requeued as `waiting_turn`).
 6. **Call.** The slot takes its spare child process (`worker::child_handle::Spare`), and

@@ -18,7 +18,7 @@ use crate::job::JobData;
 
 pub use rule::DateRule;
 pub(crate) use rule::DatesRule;
-pub(crate) use rule::{DayRule, NotBeforeRule, erase, rule_name, unnamed};
+pub(crate) use rule::{DayRule, NotAfterRule, NotBeforeRule, erase, rule_name, unnamed};
 pub(crate) use times::{CompiledSchedule, DayPlan, Times, Varied};
 
 /// Fire every day at these wall-clock times, such as `daily_at(["07:33", "08:01"])`. Any list of

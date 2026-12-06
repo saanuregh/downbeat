@@ -1,5 +1,5 @@
-//! Rules about dates written by the product: a schedule's day rule, a job's `dates` rule and its
-//! `not_before` rule. Each is a named function of the date and a value the definition provides,
+//! Rules about dates written by the product: a schedule's day rule, a job's `dates` rule, and its
+//! `not_before` and `not_after` rules. Each is a named function of the date and a value the definition provides,
 //! and a job's rules may take the job's input too; [`DateRule`] accepts both shapes, and [`Rule`]
 //! is either with its types erased.
 
@@ -15,10 +15,10 @@ use crate::dependencies::{Dependencies, Dependency};
 use crate::job::{JobData, decode};
 use crate::registry::NAMED_RULE;
 
-/// A rule about a job's dates, as `#[job(dates = …, not_before = …)]` takes it: a function of the
-/// date and a value the definition provides, `fn(NaiveDate, &C) -> Out`, or of the date, the
-/// job's input and that value, `fn(NaiveDate, &I, &C) -> Out`. `Out` is [`DateIs`] for `dates`
-/// and `Option<DateTime<Utc>>` for `not_before`. `M` tells the two shapes apart and is always
+/// A rule about a job's dates, as `#[job(dates = …, not_before = …, not_after = …)]` takes it: a
+/// function of the date and a value the definition provides, `fn(NaiveDate, &C) -> Out`, or of the
+/// date, the job's input and that value, `fn(NaiveDate, &I, &C) -> Out`. `Out` is [`DateIs`] for
+/// `dates` and `Option<DateTime<Utc>>` for `not_before` and `not_after`. `M` tells the two shapes apart and is always
 /// inferred. Write it as a named function, so `check`, the calendar and the console can name it.
 ///
 /// ```
@@ -108,7 +108,8 @@ where
     }
 }
 
-/// Erases a rule written in either shape, as a rule of this kind ("dates rule", "ready rule").
+/// Erases a rule written in either shape, as a rule of this kind ("dates rule", "ready rule",
+/// "latest start rule").
 pub(crate) fn erase<I, Out, M>(rule: impl DateRule<I, Out, M>, kind: &'static str) -> Rule<Out> {
     sealed::Erase::erase(rule, kind).0
 }
@@ -119,7 +120,8 @@ type RuleCall<Out> =
 /// A rule with its types erased.
 pub(crate) struct Rule<Out> {
     pub(crate) name: String,
-    /// What the rule is, to name it in an error: "day rule", "dates rule" or "ready rule".
+    /// What the rule is, to name it in an error: "day rule", "dates rule", "ready rule" or "latest
+    /// start rule".
     kind: &'static str,
     /// The rule function's type, which tells two rules with one name apart.
     function: TypeId,
@@ -137,6 +139,9 @@ pub(crate) type DatesRule = Rule<DateIs>;
 
 /// A job's `not_before` rule: the time a date's run may start, if it must wait.
 pub(crate) type NotBeforeRule = Rule<Option<DateTime<Utc>>>;
+
+/// A job's `not_after` rule: the latest time a date's runs may start, if they have one.
+pub(crate) type NotAfterRule = Rule<Option<DateTime<Utc>>>;
 
 impl<Out> Clone for Rule<Out> {
     fn clone(&self) -> Self {

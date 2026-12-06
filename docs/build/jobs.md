@@ -176,6 +176,7 @@ async fn rebuild_history(run: Run, date: ForDate) -> JobResult<()> { Ok(()) }
 | `supports_dry_run` | The job checks `run.is_dry_run()` and writes nothing when it is set. Only such a job accepts a dry run. | Off |
 | `dates = trading_days` | Which dates the job has: see [which dates a job has](#which-dates-a-job-has). | Every date |
 | `not_before = after_close` | When a date's run may start: see [when a date is ready](#when-a-date-is-ready). | Any time |
+| `not_after = before_open` | The latest time a date's runs may start: see [when a date's chance has passed](#when-a-dates-chance-has-passed). | No latest time |
 | `latest_date_only` | For a dated job: see [dated jobs](#dated-jobs). | Off |
 | `if_changed` | Skip a run whose input is the one the job last succeeded on: see [only when something changed](pipelines.md#only-when-something-changed). | Off |
 | `environments = ["production"]` | The only environments the job exists in: see [a job in some environments only](#a-job-in-some-environments-only). | Every environment |
@@ -383,6 +384,46 @@ fn closing(pipeline: &mut Pipeline) {
 }
 ```
 
+### When a date's chance has passed
+
+- `#[job(not_after = rule)]` says the latest time a date's runs may start, such as before the
+  market opens: `fn(NaiveDate, &C) -> Option<DateTime<Utc>>`, or with the input, as for
+  `not_before`. `None` means no latest time for that date.
+- Every call of a run for the date obeys it, whatever started the run: a schedule, a link, a
+  person, a program, a backfill, `run.start`, a retry, and the run's own next attempt. A call due
+  after that time does not start, and the run ends as `expired`, with the reason "Expired: its
+  latest start for <date> was <time> (<rule>)." A call already running is not stopped.
+- The time is checked when a worker picks the run up, so a run past it waits in the queue until
+  then.
+- Only a start with `ignore_conditions` runs it anyway. Its followers that share the rule run too;
+  a follower with a rule of its own checks it.
+- A start without a date is still for the latest ready date, whose latest start may have passed:
+  the run then expires. Name the date to run another one.
+- With `not_before` too, a date's runs start between the two times. A latest start not after the
+  ready time leaves no time, so the date's runs expire.
+- A rule that fails is a failed call, tried again under `retry_on`.
+- `not_after` holds for every start of a date. A schedule's
+  [`expire_after`](schedules.md#late-and-missed-occurrences) holds for one occurrence.
+
+```rust
+/// A session's reused tokens must be expired before the market opens, at 09:15 in Mumbai
+/// (03:45 UTC).
+fn before_open(date: NaiveDate, _holidays: &Holidays) -> Option<chrono::DateTime<chrono::Utc>> {
+    date.and_hms_opt(3, 45, 0).map(|open| open.and_utc())
+}
+
+/// Expires the tokens a broker reused for the session; worthless once the session has opened.
+#[job(dates = trading_days, not_after = before_open)]
+async fn expire_reused_tokens(_run: Run, date: ForDate) -> JobResult<()> {
+    let _ = date;
+    Ok(())
+}
+
+fn opening(pipeline: &mut Pipeline) {
+    pipeline.job(expire_reused_tokens).schedule(daily_at(["08:00"]));
+}
+```
+
 Write each rule as a named function, because `check`, the calendar and the console show its name.
 A rule written as a closure or a function pointer is a `check` problem. A generic function is named
 without its type arguments.
@@ -419,7 +460,7 @@ without its type arguments.
 
 ### An undated job with dates
 
-An undated job may have `dates` and `not_before` rules too, such as a job that clears today's
+An undated job may have `dates`, `not_before` and `not_after` rules too, such as a job that clears today's
 quotes only on a trading day (`clear_intraday_quotes` above).
 
 - Its run's date is the date it was due: in its schedule's zone for a scheduled run, in the

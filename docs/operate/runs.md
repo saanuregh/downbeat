@@ -18,7 +18,7 @@ what is happening or what happened, and why, such as "Skipped: input unchanged s
 | `skipped` | It did not do its work; `skipped_because` says why. |
 | `failed` | It failed for good; `failed_because` says how. |
 | `cancelled` | Someone cancelled it, or its chain or backfill. |
-| `expired` | A scheduled or backfill run that was not started before its occurrence expired. |
+| `expired` | It did not start in time: its schedule's occurrence expired first, or its date's latest start (the job's `not_after` rule) had passed when a worker picked it up. The reason says which. |
 
 ```mermaid
 stateDiagram-v2
@@ -30,6 +30,7 @@ stateDiagram-v2
     running --> skipped
     running --> failed
     running --> cancelled
+    running --> expired: past its date's latest start
     queued --> cancelled: cancelled
     queued --> expired: past its expiry, never called
     queued --> failed: gave up, or no worker has its job

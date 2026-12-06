@@ -91,7 +91,7 @@ schedule gives an occurrence now, such as one broker's read for today.
 - The preview shows the input.
 - Today being off for the schedule, by its day rule or a dated override, does not hold it back,
   and neither does a pause of the schedule; the preview says when either applies.
-- The job's own `dates` and `not_before` rules apply, as for any start. On a day that is not one
+- The job's own `dates`, `not_before` and `not_after` rules apply, as for any start. On a day that is not one
   of a dated job's dates, the run is for its latest date, and the preview says so.
 - When the same work is already queued, it joins that run.
 - The run and its audit entry record the schedule's name.
@@ -189,7 +189,7 @@ a scheduled job, or one that only follows another.
 - The dates are the job's own: a date its `dates` rule turns off is passed over. A rule that
   takes the input is asked with the input that date would start with. The schedules' day rules and
   dated overrides do not apply. A date that is not ready yet by the job's `not_before` rule waits
-  until it is.
+  until it is, and a date whose latest start by its `not_after` rule has passed ends `expired`.
 - The job's other input, such as a market or a broker, is the same for every date. The console
   fills it in from one of the job's schedules. Through the API, send `input`, or name a `schedule`
   to take each date's input from it, as that schedule would have given it on the date.

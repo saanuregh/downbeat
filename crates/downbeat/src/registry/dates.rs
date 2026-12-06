@@ -1,6 +1,7 @@
 //! A job's dates: which dates it has (its `dates` rule, or the one a dated follower takes from
-//! its parents), when a date is ready (its `not_before` rule), and which date a dated run is for
-//! when nobody names one (the default date), or when a schedule asks for the date before.
+//! its parents), when a date is ready (its `not_before` rule), by when its runs must start (its
+//! `not_after` rule), and which date a dated run is for when nobody names one (the default date),
+//! or when a schedule asks for the date before.
 
 use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
@@ -130,6 +131,20 @@ impl Registry {
         }
     }
 
+    /// The latest time a run for this date may start, by the job's `not_after` rule: `None` for
+    /// no latest time, and when the rule takes the input and `input` is `None`, not known yet.
+    pub(crate) async fn not_after_at(
+        &self,
+        job: &RegisteredJob,
+        date: NaiveDate,
+        input: Option<&Value>,
+    ) -> Result<Option<DateTime<Utc>>, String> {
+        match job.spec.not_after.as_ref().filter(|rule| !rule.uses_input || input.is_some()) {
+            Some(rule) => rule.call(date, input, &self.dependencies).await,
+            None => Ok(None),
+        }
+    }
+
     /// The date a run that names none is for: the latest of the job's dates on or before today, in
     /// the definition's zone, that is ready by `now`.
     pub(crate) async fn default_date(
@@ -199,7 +214,7 @@ impl Registry {
         }
     }
 
-    /// The date a run's `dates` and `not_before` rules look at: a dated run's own, and an
+    /// The date a run's `dates`, `not_before` and `not_after` rules look at: a dated run's own, and an
     /// undated run's due date, in its schedule's zone as the schedule planned it, otherwise in the
     /// definition's. Not its creation date: a schedule that catches up after midnight, or fires in
     /// another zone, creates the run on a different date than the one it planned.

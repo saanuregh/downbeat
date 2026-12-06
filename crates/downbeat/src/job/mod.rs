@@ -38,7 +38,7 @@ pub(crate) use run::{RunLink, RunStartRequest, decode, storable_text, without_nu
 pub(crate) use warnings::Warnings;
 
 use crate::dependencies::{Dependencies, Dependency};
-use crate::schedule::{DateIs, DateRule, DatesRule, NotBeforeRule, erase};
+use crate::schedule::{DateIs, DateRule, DatesRule, NotAfterRule, NotBeforeRule, erase};
 
 /// Every `#[job]` and `#[program]` in the binary registers its name here, so `check` can name a
 /// job that no pipeline uses.
@@ -88,6 +88,8 @@ pub struct JobSpec {
     pub(crate) dates: Option<DatesRule>,
     /// `not_before = rule`: when a date's run may start; at any time without it.
     pub(crate) not_before: Option<NotBeforeRule>,
+    /// `not_after = rule`: by when a date's runs must start; at any time without it.
+    pub(crate) not_after: Option<NotAfterRule>,
     /// `if_changed`: a run whose input is the one the job last succeeded on is skipped.
     pub(crate) if_changed: bool,
     /// `environments = [..]`: the only environments the job exists in; every environment without it.
@@ -205,6 +207,7 @@ impl JobSpec {
             latest_date_only: false,
             dates: None,
             not_before: None,
+            not_after: None,
             if_changed: false,
             environments: None,
             dependencies,
@@ -239,6 +242,17 @@ impl JobSpec {
         rule: impl DateRule<J::Input, Option<chrono::DateTime<chrono::Utc>>, M>,
     ) -> Self {
         self.not_before = Some(erase(rule, "ready rule"));
+        self
+    }
+
+    /// The same job with a `not_after` rule. Used by `#[job]` and `#[program]`.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_not_after<J: Job, M>(
+        mut self,
+        rule: impl DateRule<J::Input, Option<chrono::DateTime<chrono::Utc>>, M>,
+    ) -> Self {
+        self.not_after = Some(erase(rule, "latest start rule"));
         self
     }
 

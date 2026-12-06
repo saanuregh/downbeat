@@ -188,8 +188,8 @@ the fix, on:
   the schedule does not exist in;
 - a job's `environments` list that is empty or names an environment the definition does not list,
   and a schedule of that job limited to an environment outside the list;
-- a day rule, `dates` rule, `not_before` rule or `.only_if` test written as a closure or a function
-  pointer;
+- a day rule, `dates` rule, `not_before` rule, `not_after` rule or `.only_if` test written as a
+  closure or a function pointer;
 - settings whose shutdown steps do not fit in `stop_within`, a lease shorter than two heartbeats,
   or a zero `poll` or `heartbeat`.
 

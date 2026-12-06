@@ -68,6 +68,11 @@ pub(crate) fn waiting_for_date(date: NaiveDate, not_before: DateTime<Utc>, rule:
     format!("Waiting until {}, the earliest {date}'s run may start ({rule}).", local_time(not_before, zone))
 }
 
+/// A run that would start after its date's latest start. `rule` is the job's `not_after` rule.
+pub(crate) fn past_latest_start(date: NaiveDate, latest: DateTime<Utc>, rule: &str, zone: Tz) -> String {
+    format!("Expired: its latest start for {date} was {} ({rule}).", local_time(latest, zone))
+}
+
 /// A date and time in `zone`, for a time that may be on another day.
 pub(crate) fn local_time(at: DateTime<Utc>, zone: Tz) -> String {
     at.with_timezone(&zone).format("%Y-%m-%d %H:%M").to_string()

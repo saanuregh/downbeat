@@ -141,7 +141,8 @@ pub(crate) fn triggers_and_conditions(registry: &Registry, job: &RegisteredJob) 
         lines.push("started only by people and programs".to_owned());
     }
     // What dates it runs for is not a trigger, so it comes after.
-    let ready = job.spec.not_before.as_ref().map_or_default(|rule| format!(", ready by {}", rule.name));
+    let latest_start = job.spec.not_after.as_ref().map_or_default(|rule| format!(", latest start by {}", rule.name));
+    let ready = job.spec.not_before.as_ref().map_or_default(|rule| format!(", ready by {}", rule.name)) + &latest_start;
     if job.spec.dated {
         let from = job.dates_from.map_or_default(|parent| format!(" (from {parent})"));
         let dates =
@@ -151,7 +152,9 @@ pub(crate) fn triggers_and_conditions(registry: &Registry, job: &RegisteredJob) 
     } else if let Some(rule) = &job.dates {
         lines.push(format!("on dates by {}{ready}", rule.name));
     } else if let Some(rule) = &job.spec.not_before {
-        lines.push(format!("each date ready by {}", rule.name));
+        lines.push(format!("each date ready by {}{latest_start}", rule.name));
+    } else if job.spec.not_after.is_some() {
+        lines.push(format!("each date{latest_start}"));
     }
     if let Some(environments) = job.spec.environments {
         lines.push(format!("in {}", environments.join(", ")));

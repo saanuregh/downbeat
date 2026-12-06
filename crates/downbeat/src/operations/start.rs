@@ -272,8 +272,9 @@ async fn false_conditions(
 }
 
 /// What the job's own rules about the date would do to a run for `date` prepared at `at`, as
-/// preparing it would decide: skip a date its `dates` rule turns off, and wait for a date its
-/// `not_before` rule says is not ready. `date` is the date the rules look at, from
+/// preparing it would decide: skip a date its `dates` rule turns off, wait for a date its
+/// `not_before` rule says is not ready, and expire a run whose latest start, by its `not_after`
+/// rule, has passed by the time it may start. `date` is the date the rules look at, from
 /// `Registry::date_of_run`; an `input` of `None` is not known yet.
 pub(crate) async fn date_effects(
     registry: &Registry,
@@ -283,7 +284,7 @@ pub(crate) async fn date_effects(
     ignore_conditions: bool,
     at: chrono::DateTime<chrono::Utc>,
 ) -> Result<Vec<String>, Error> {
-    if found.dates.is_none() && found.spec.not_before.is_none() {
+    if found.dates.is_none() && found.spec.not_before.is_none() && found.spec.not_after.is_none() {
         return Ok(Vec::new());
     }
     let name = found.spec.name;
@@ -295,16 +296,30 @@ pub(crate) async fn date_effects(
             format!("{date} is not one of {name}'s dates; the run would be skipped ({reason}).")
         }]);
     }
+    let mut effects = Vec::new();
+    let mut starts_at = at;
     if let Some(ready) = registry.not_before_at(found, date, input).await.map_err(Error::RuleFailed)?
         && ready > at
     {
         let rule = found.spec.not_before.as_ref().map_or("", |rule| rule.name.as_str());
         let until = reasons::local_time(ready, registry.zone);
-        return Ok(vec![if ignore_conditions {
+        effects.push(if ignore_conditions {
             format!("{date}'s run may not start before {until} ({rule}); {anyway}.")
         } else {
+            starts_at = ready;
             format!("{date}'s run may not start yet; it would wait until {until} ({rule}).")
-        }]);
+        });
     }
-    Ok(Vec::new())
+    if let Some(latest) = registry.not_after_at(found, date, input).await.map_err(Error::RuleFailed)?
+        && starts_at > latest
+    {
+        let rule = found.spec.not_after.as_ref().map_or("", |rule| rule.name.as_str());
+        let latest = reasons::local_time(latest, registry.zone);
+        effects.push(if ignore_conditions {
+            format!("{date}'s latest start was {latest} ({rule}); {anyway}.")
+        } else {
+            format!("Would end as expired: its latest start was {latest} ({rule}).")
+        });
+    }
+    Ok(effects)
 }

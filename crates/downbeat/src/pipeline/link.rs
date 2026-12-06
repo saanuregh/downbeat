@@ -173,7 +173,8 @@ pub enum Ended<T> {
     Failed(Failure),
     /// The parent was cancelled, for this reason.
     Cancelled(String),
-    /// The parent's schedule run expired before it started, for this reason.
+    /// The parent did not start in time, for this reason: its occurrence expired, or its date's
+    /// latest start passed.
     Expired(String),
 }
 
