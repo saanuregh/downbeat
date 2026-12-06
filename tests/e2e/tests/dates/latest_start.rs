@@ -101,6 +101,19 @@ async fn ignore_conditions_runs_it_anyway_and_only_a_follower_that_shares_the_ru
 }
 
 #[tokio::test]
+async fn a_child_that_shares_the_rule_of_a_parent_that_expired_expires_too() {
+    let database = Database::fresh().await;
+    let rpc = local_rpc(&database).await;
+
+    let root = rpc.start("starts_by_midnight", &()).for_date(today()).send().await.unwrap();
+    let (status, reason) = ended(&database, root.run_id()).await;
+    assert_eq!(status, "expired", "{reason}");
+    let child = finished_job(&database.pool, "ends_after_by_midnight", SOON).await;
+    assert_eq!(child.status, "expired", "its parent never ran, so it did not carry the date: {}", child.reason);
+    assert_eq!(child.reason, past_midnight(today()));
+}
+
+#[tokio::test]
 async fn a_retry_after_the_latest_start_expires() {
     let database = Database::fresh().await;
     let rpc = local_rpc(&database).await;

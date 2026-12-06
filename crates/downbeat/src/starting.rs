@@ -58,19 +58,24 @@ pub(crate) fn refuse_dry_run(job: &RegisteredJob, dry_run: bool) -> Result<(), E
 }
 
 /// Refuses any start of a job that does not exist in this environment with
-/// [`Error::NotInEnvironment`], before a run exists.
+/// [`Error::NotInEnvironment`], before a run exists. A process with no environment refuses a job
+/// limited to some with [`Error::NoEnvironment`], because it cannot tell where it is.
 pub(crate) fn refuse_absent(registry: &Registry, job: &RegisteredJob) -> Result<(), Error> {
-    match (job.present_here, job.spec.environments, &registry.environment) {
-        (false, Some(listed), Some(environment)) => Err(Error::NotInEnvironment {
+    let Some(listed) = job.spec.environments else { return Ok(()) };
+    let environments = || listed.iter().map(|e| (*e).to_owned()).collect();
+    match &registry.environment {
+        None => Err(Error::NoEnvironment { job: job.spec.name.to_owned(), environments: environments() }),
+        Some(_) if job.present_here => Ok(()),
+        Some(environment) => Err(Error::NotInEnvironment {
             job: job.spec.name.to_owned(),
-            environments: listed.iter().map(|e| (*e).to_owned()).collect(),
+            environments: environments(),
             environment: environment.clone(),
         }),
-        _ => Ok(()),
     }
 }
 
 /// Starts a run, or refuses with [`Error::UnknownJob`], [`Error::NotInEnvironment`],
+/// [`Error::NoEnvironment`],
 /// [`Error::NoDryRun`], [`Error::Dates`] or [`Error::Database`].
 pub(crate) async fn start(pool: &PgPool, registry: &Registry, request: CheckedStart) -> Result<Started, Error> {
     let job = registry.job(&request.job).ok_or_else(|| Error::UnknownJob(request.job.clone()))?;

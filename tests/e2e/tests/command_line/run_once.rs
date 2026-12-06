@@ -31,6 +31,20 @@ fn run_once_refuses_to_start_other_jobs() {
 }
 
 #[test]
+fn run_once_without_an_environment_refuses_a_job_limited_to_some() {
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_e2e-app"))
+        .args(["run-once", "only_in_production"])
+        .env_remove("DOWNBEAT_ENVIRONMENT")
+        .env("RUST_LOG", "warn")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    let printed = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{printed}");
+    assert!(printed.contains("only_in_production runs only in production; set DOWNBEAT_ENVIRONMENT"), "{printed}");
+}
+
+#[test]
 fn run_once_refuses_a_job_that_does_not_exist_in_its_environment() {
     let (ok, printed) = support::e2e_app(&["run-once", "only_in_production"]);
     assert!(!ok, "{printed}");

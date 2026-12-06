@@ -120,8 +120,12 @@ Modules: `job/`, `definition.rs`, `registry/`, `check.rs`, `env.rs`, `cli.rs`, `
     `.in_environments(…)` takes the job's list, because the job is then the one place that says
     where it runs. Building the registry must fail on an empty list, a name the definition does not
     list, and a schedule whose own `.in_environments(…)` names an environment outside the job's.
-    With no environment (`check`, the test kit) the job exists. `check`, the snapshot and the
-    API's job description end with `in <environments>`.
+    A Run now of one of its schedules finds no schedule (`not_found`), since the schedule is not
+    registered. With no environment the job exists for `check` and the test kit, but a direct
+    start of it must be refused (`<job> runs only in <environments>; set DOWNBEAT_ENVIRONMENT to
+    say which environment this is`), because a process that cannot tell where it is must not
+    run a job limited to some environments. `check`, the snapshot and the API's job description
+    end with `in <environments>`.
 
 ## 2. Runs and statuses
 
@@ -337,12 +341,14 @@ Modules: `worker/prepare.rs`, `evaluate.rs`, `store/history.rs`, `pipeline/need.
    time is still to come must send the run back to the queue as `scheduled_later` until that
    time, with nothing counted. The latest start is checked again before every later call of the
    run (another attempt, a recheck, a run taken back from a lost worker or a shutdown), with its
-   stored input, because no call of a run for a date may start after it; a call already running
+   stored input, because no call of a run for a date may start after it, except a linked run that
+   shares the rule as below; a call already running
    is never stopped for it. It sets no `expires_at`, so a run past it ends only when a worker
    claims it. A `not_after` time not after the `not_before` time leaves the date no time to start:
    its runs expire. A linked run must not check a rule it shares with one of its
    parents (an inherited dates rule, or the same function), since the parent's run settled
-   the date by it, so a chain started with `ignore_conditions` runs on past it.
+   the date by it, so a chain started with `ignore_conditions` runs on past it; but a run whose
+   parent ended `expired` checks the latest start, because that parent never ran.
    A date rule is product code of preparation: it runs under the run's timeout, cancel and the
    worker's shutdown. A date rule that fails, here, for a `done_on_same_date()` need, or for the
    default date of a run found with no date, is a failed call (`error`), tried again under the

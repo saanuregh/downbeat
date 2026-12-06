@@ -59,6 +59,15 @@ pub enum Error {
         /// This process's environment.
         environment: String,
     },
+    /// The job exists only in some environments (`#[job(environments = […])]`), and this process
+    /// was not told which environment it is, so it cannot start the job.
+    #[error("{job} runs only in {}; set DOWNBEAT_ENVIRONMENT to say which environment this is", environments.join(", "))]
+    NoEnvironment {
+        /// The job.
+        job: String,
+        /// The environments it exists in.
+        environments: Vec<String>,
+    },
     /// A dated job's `dates` or `not_before` rule failed, so the date of its run could not be
     /// chosen.
     #[error("the date of a run of {job} could not be chosen: {error}")]

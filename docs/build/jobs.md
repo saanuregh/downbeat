@@ -218,6 +218,11 @@ In any other environment (the process's `DOWNBEAT_ENVIRONMENT`):
   list, so the job is the one place to say it. A schedule's own list must stay inside the job's.
 - `ignore_conditions` does not change this, because the job does not exist there.
 
+A process with no `DOWNBEAT_ENVIRONMENT`, such as an `InAppClient` or `run-once` without one,
+refuses to start the job too, with `<job> runs only in production; set DOWNBEAT_ENVIRONMENT to
+say which environment this is`, because it cannot tell where it is. `check` and the test kit still
+see the job.
+
 `check`, the schedule snapshot and the API describe it as `in production`. `check` fails on an
 empty list, a name the definition does not list, and a schedule limited to an environment outside
 the job's. Where no environment is given (`check`, the test kit), the job exists.
@@ -390,13 +395,17 @@ fn closing(pipeline: &mut Pipeline) {
   market opens: `fn(NaiveDate, &C) -> Option<DateTime<Utc>>`, or with the input, as for
   `not_before`. `None` means no latest time for that date.
 - Every call of a run for the date obeys it, whatever started the run: a schedule, a link, a
-  person, a program, a backfill, `run.start`, a retry, and the run's own next attempt. A call due
+  person, a program, a backfill, `run.start`, a retry, and the run's own next attempt. The one
+  exception is below: a follower that shares the rule with its parent. A call due
   after that time does not start, and the run ends as `expired`, with the reason "Expired: its
   latest start for <date> was <time> (<rule>)." A call already running is not stopped.
 - The time is checked when a worker picks the run up, so a run past it waits in the queue until
   then.
-- Only a start with `ignore_conditions` runs it anyway. Its followers that share the rule run too;
-  a follower with a rule of its own checks it.
+- Only a start with `ignore_conditions` runs it anyway.
+- A follower that shares the rule with its parent does not check it, because its parent's run
+  started in time and carries the chain, even when the parent ran with `ignore_conditions`. A
+  follower with a rule of its own checks it, and so does a follower of a parent that expired,
+  because that parent never ran.
 - A start without a date is still for the latest ready date, whose latest start may have passed:
   the run then expires. Name the date to run another one.
 - With `not_before` too, a date's runs start between the two times. A latest start not after the

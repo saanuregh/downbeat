@@ -171,7 +171,7 @@ async fn check_date(
     if !dates_shared && let Some(reason) = registry.date_off(job, date, Some(input)).await.map_err(rule_failed)? {
         return Err(Decision::End(Ending::skipped(SkippedBecause::DateOff, reasons::date_off(date, &reason))));
     }
-    check_latest_start(context, run, job, input, facts).await?;
+    check_latest_start(context, run, job, &parents, date, input, facts).await?;
     let now = chrono::Utc::now();
     if !ready_shared
         && let Some(ready) = registry.not_before_at(job, date, Some(input)).await.map_err(rule_failed)?
@@ -200,24 +200,25 @@ fn linked_parents<'a>(context: &'a WorkerContext, run: &RunRow, job: &Registered
 /// A run whose date's latest start, by the job's `not_after` rule, has passed expires before its
 /// call starts. Checked before every call, retries of a run that has begun included, because no
 /// call of a run for a date may start after that time. A linked run skips a rule it shares with a
-/// parent, as [`check_date`] says.
+/// parent, as [`check_date`] says, unless a parent expired by it: that parent never ran, so it did
+/// not carry the chain past the time.
 #[allow(clippy::result_large_err)]
 async fn check_latest_start(
     context: &WorkerContext,
     run: &RunRow,
     job: &RegisteredJob,
+    parents: &[&RegisteredJob],
+    date: chrono::NaiveDate,
     input: &Value,
     facts: &super::CallFacts<'_>,
 ) -> Result<(), Decision> {
     let Some(rule) = &job.spec.not_after else { return Ok(()) };
-    let shared = linked_parents(context, run, job)
-        .iter()
-        .any(|parent| parent.spec.not_after.as_ref().is_some_and(|theirs| rule.is_same_rule(theirs)));
-    if shared {
+    let shared =
+        parents.iter().any(|parent| parent.spec.not_after.as_ref().is_some_and(|theirs| rule.is_same_rule(theirs)));
+    if shared && !a_parent_expired(context, run).await? {
         return Ok(());
     }
     let registry = &context.registry;
-    let date = registry.date_of_run(run.for_date, run.due_at, run.schedule.as_deref());
     let latest = registry.not_after_at(job, date, Some(input)).await.map_err(|error| facts.date_rule_failed(&error))?;
     match latest {
         Some(latest) if chrono::Utc::now() > latest => Err(Decision::End(Ending::new(
@@ -244,8 +245,19 @@ pub(crate) async fn check_latest_start_again(
     let deadline = Limits::of(run, job, &context.registry).deadline;
     let facts = super::CallFacts::new(context, job, run, chrono::Utc::now());
     let stop = Some(&context.shutdown.stop_running);
-    let checked = watched(lease, deadline, stop, check_latest_start(context, run, job, input, &facts)).await;
+    let registry = &context.registry;
+    let parents = linked_parents(context, run, job);
+    let date = registry.date_of_run(run.for_date, run.due_at, run.schedule.as_deref());
+    let check = check_latest_start(context, run, job, &parents, date, input, &facts);
+    let checked = watched(lease, deadline, stop, check).await;
     checked.map_err(|unfinished| cut_short(context, run, &facts, unfinished))?
+}
+
+/// Whether a parent of this linked run ended `expired`, so never ran.
+#[allow(clippy::result_large_err)]
+async fn a_parent_expired(context: &WorkerContext, run: &RunRow) -> Result<bool, Decision> {
+    let parents = history::by_ids(&context.pool, &run.parents).await.map_err(Decision::database)?;
+    Ok(parents.iter().any(|parent| parent.status == RunStatus::Expired))
 }
 
 #[allow(clippy::result_large_err)]

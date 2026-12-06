@@ -76,7 +76,6 @@ pub(crate) async fn start_schedule(
         return Err(Error::BadInput(format!("schedule {name} supplies the input; leave `input` out")));
     }
     let found = job(&ops.registry, schedule.job)?;
-    refuse_absent(&ops.registry, found)?;
     refuse_date_of_undated(found, request)?;
     let now = crate::store::database_now(&ops.pool).await?;
     let occurrence = Occurrence::at_instant(now, schedule.zone);
@@ -196,7 +195,9 @@ async fn start_asked(
     let started = starting::start(&ops.pool, &ops.registry, request).await.map_err(|error| match error {
         StartError::Database(DatabaseError(error)) => Error::Database(error),
         dates @ StartError::Dates { .. } => Error::RuleFailed(dates.to_string()),
-        absent @ StartError::NotInEnvironment { .. } => Error::Conflict(absent.to_string()),
+        absent @ (StartError::NotInEnvironment { .. } | StartError::NoEnvironment { .. }) => {
+            Error::Conflict(absent.to_string())
+        }
         other => Error::BadInput(other.to_string()),
     })?;
     Ok(Acted::Done(started))

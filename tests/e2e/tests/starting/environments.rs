@@ -61,3 +61,14 @@ async fn a_run_made_where_the_job_exists_is_not_retried_where_it_does_not() {
     }
     assert_eq!(runs_of_the_job(&database).await, 1, "only the run made in production");
 }
+
+#[tokio::test]
+async fn an_in_app_start_without_an_environment_is_refused() {
+    let database = Database::fresh().await;
+    // The test process sets no DOWNBEAT_ENVIRONMENT, so the client cannot tell where it is.
+    let client = downbeat::InAppClient::connect(downbeat_e2e::definition, &database.url).await.unwrap();
+
+    let refused = client.start(downbeat_e2e::only_in_production, ()).await.unwrap_err();
+    assert!(matches!(refused, downbeat::Error::NoEnvironment { .. }), "{refused}");
+    assert_eq!(runs_of_the_job(&database).await, 0);
+}
