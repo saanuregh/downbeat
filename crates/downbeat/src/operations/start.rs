@@ -5,7 +5,7 @@ use crate::rpc::types::{StartRequest, Started};
 use chrono::NaiveDate;
 use serde_json::Value;
 
-use super::{Acted, Actor, Error, Mode, Operations, job, known_schedule};
+use super::{Acted, Actor, Error, Mode, Operations, job, known_schedule, refuse_absent};
 use crate::evaluate;
 use crate::job::KeyedInput;
 use crate::pipeline::NeedTest;
@@ -48,6 +48,7 @@ pub(crate) async fn start(
     idempotency: Option<Idempotency>,
 ) -> Result<Acted<Started>, Error> {
     let found = job(&ops.registry, name)?;
+    refuse_absent(&ops.registry, found)?;
     refuse_date_of_undated(found, request)?;
     let asked = Asked {
         job: found,
@@ -75,6 +76,7 @@ pub(crate) async fn start_schedule(
         return Err(Error::BadInput(format!("schedule {name} supplies the input; leave `input` out")));
     }
     let found = job(&ops.registry, schedule.job)?;
+    refuse_absent(&ops.registry, found)?;
     refuse_date_of_undated(found, request)?;
     let now = crate::store::database_now(&ops.pool).await?;
     let occurrence = Occurrence::at_instant(now, schedule.zone);
@@ -194,6 +196,7 @@ async fn start_asked(
     let started = starting::start(&ops.pool, &ops.registry, request).await.map_err(|error| match error {
         StartError::Database(DatabaseError(error)) => Error::Database(error),
         dates @ StartError::Dates { .. } => Error::RuleFailed(dates.to_string()),
+        absent @ StartError::NotInEnvironment { .. } => Error::Conflict(absent.to_string()),
         other => Error::BadInput(other.to_string()),
     })?;
     Ok(Acted::Done(started))
@@ -221,7 +224,8 @@ async fn preview_start(
         }
         _ => effects.push(format!("Would create a run of {name} on queue {}.", found.spec.policy.queue)),
     }
-    let children = ops.registry.children.get(name).cloned().unwrap_or_default();
+    let mut children = ops.registry.children.get(name).cloned().unwrap_or_default();
+    children.retain(|child| ops.registry.job(child).is_some_and(|child| child.present_here));
     if options.without_children || children.is_empty() {
         effects.push("Nothing would follow it.".to_owned());
     } else {

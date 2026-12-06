@@ -29,3 +29,10 @@ fn run_once_refuses_to_start_other_jobs() {
     assert!(!output.status.success(), "{printed}");
     assert!(printed.contains("run-once cannot start other jobs: echo"), "{printed}");
 }
+
+#[test]
+fn run_once_refuses_a_job_that_does_not_exist_in_its_environment() {
+    let (ok, printed) = support::e2e_app(&["run-once", "only_in_production"]);
+    assert!(!ok, "{printed}");
+    assert!(printed.contains("only_in_production runs only in production; this is test"), "{printed}");
+}

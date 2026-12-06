@@ -304,3 +304,22 @@ async fn only_the_link_that_fits_the_parents_ending_creates_a_child() {
     let succeeded = finished(pool, succeeded, SOON).await;
     assert_eq!(children(succeeded.chain_id).await, (1, 1), "a succeeded parent: both children");
 }
+
+#[tokio::test]
+async fn a_child_that_does_not_exist_here_is_not_created_and_its_parent_succeeds() {
+    let database = Database::fresh().await;
+    let rpc = local_rpc(&database).await;
+    let parent = rpc.start_job("before_production_only", ()).await.run_id();
+
+    assert_eq!(finished(&database.pool, parent, SOON).await.status, "succeeded");
+    let chain = chain_of(&database, parent).await;
+    let in_chain: i64 = sqlx::query_scalar(
+        "SELECT (SELECT count(*) FROM downbeat.run WHERE chain_id = $1)
+              + (SELECT count(*) FROM downbeat.run_history WHERE chain_id = $1)",
+    )
+    .bind(chain)
+    .fetch_one(&database.pool)
+    .await
+    .unwrap();
+    assert_eq!(in_chain, 1, "only the parent: only_in_production runs only in production");
+}

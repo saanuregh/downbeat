@@ -257,6 +257,9 @@ is with `DOWNBEAT_ENVIRONMENT` or `--environment`.
 
 - A schedule with `.in_environments([…])` exists only in those environments. Elsewhere it is not
   registered at all and never fires.
+- A schedule of a job with `#[job(environments = […])]` exists only where the job does: without
+  `.in_environments(…)` it takes the job's list, and with it, `check` fails on a name outside the
+  job's list. See [a job in some environments only](jobs.md#a-job-in-some-environments-only).
 - `check`, the schedule snapshot and the API name the environments after its times, as in
   `daily at 06:03, in production`.
 - `check` fails on an environment name the definition does not list, and on an empty list, so a

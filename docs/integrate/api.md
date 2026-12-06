@@ -134,6 +134,10 @@ itself, a word in `data.code`:
 - A call without a valid key gets HTTP 401 with error `-32001`. Every other answer is HTTP 200.
 - Branch on `data.code` (`not_found`, `conflict`, `bad_input`, `bad_request`, …), not on the
   sentence. The [error table](../reference/api.md#errors) lists every code.
+- A start, retry or backfill of a job that
+  [exists only in other environments](../build/jobs.md#a-job-in-some-environments-only) is
+  `conflict`, `<job> runs only in production; this is staging`: no run is created, so do not retry
+  it.
 - `database` means the server's database could not answer just now: try again. Retry a start only
   with an idempotency key, so a start that did happen is not made twice.
 - An answer may carry a word a newer server added, in a status, a reason code or `data.code`.

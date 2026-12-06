@@ -89,6 +89,8 @@ For example:
   `idempotency_key` was used before.
 - `for_date` names the date a dated job's run is for; default the job's latest date that is ready.
   An undated job refuses it (`bad_request`).
+- A job that [exists only in other environments](../build/jobs.md#a-job-in-some-environments-only)
+  is `conflict`, `<job> runs only in <environments>; this is <environment>`, preview included.
 - Whatever date is asked for, the run is created. When the job's `dates` rule turns its date off,
   it ends `skipped` with `date_off`. When its `not_before` rule says the date is not ready, it
   waits as `scheduled_later`, unless started with `ignore_conditions`. A preview says either.
@@ -105,7 +107,7 @@ For example:
 - **`runs.cancel`** is `conflict` for a finished run. A running run is asked to stop at its next
   heartbeat, and the answer says so.
 - **`runs.retry`** needs a finished run (`conflict` otherwise), and is `conflict` in a cancelled
-  chain. To start a new chain from a run instead, start its job with the run's `input` and
+  chain, or for a job that exists only in other environments. To start a new chain from a run instead, start its job with the run's `input` and
   `even_if_queued: true`.
 - **`runs.mark_succeeded`** needs a `failed` run (`conflict` otherwise) and a `note` that is not
   empty (`bad_request`). The `output` must fit the job's output type (`bad_input`).
@@ -129,7 +131,7 @@ For example:
 ### Backfills
 
 - Only a dated job can be backfilled; an undated job, or one that runs for its latest date only, is
-  `bad_request`.
+  `bad_request`. A job that exists only in other environments is `conflict`.
 - `input` is the job's input for every date. Without it, `schedule` gives each date's input, as
   that schedule would have at the date's first occurrence. A job that takes an input needs one of
   them, and a `schedule` must be one of the job's (`bad_request`). An `input` that does not fit the

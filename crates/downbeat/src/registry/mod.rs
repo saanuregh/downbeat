@@ -11,7 +11,7 @@ use crate::dependencies::Dependencies;
 use crate::job::{JobSpec, ProgramEnv};
 use crate::pipeline::{Condition, Entry, LinkSpec, NeedSpec, Pipeline};
 use crate::schedule::compile;
-use crate::schedule::{CompiledSchedule, DatesRule, unnamed};
+use crate::schedule::{CompiledSchedule, DatesRule, ScheduleSpec, unnamed};
 
 mod checks;
 mod dates;
@@ -32,6 +32,9 @@ pub(crate) struct RegisteredJob {
     pub(crate) dates: Option<DatesRule>,
     /// The parent whose rule `dates` is, for a dated follower without a `dates` rule of its own.
     pub(crate) dates_from: Option<&'static str>,
+    /// The job exists in this environment: it has no `environments`, they name this one, or the
+    /// registry is built for no environment (`check`, the test kit).
+    pub(crate) present_here: bool,
 }
 
 /// Everything an engine process needs from the definition, checked.
@@ -260,8 +263,14 @@ fn register(
     if entry.job.if_changed && !entry.job.takes_input {
         problems.add(job_name, "if_changed needs a job that takes an input; with none, every run is the same");
     }
+    let job_environments = entry.job.environments;
+    check_job_environments(job_name, job_environments, &definition.environments, problems);
+    let present_here = match (job_environments, environment) {
+        (Some(listed), Some(current)) => listed.contains(&current),
+        _ => true,
+    };
     let mut names = Vec::new();
-    for (index, schedule) in entry.schedules.into_iter().enumerate() {
+    for (index, mut schedule) in entry.schedules.into_iter().enumerate() {
         let name = compile::name_of(&schedule, job_name, problems);
         if index > 0 && schedule.name.is_none() && schedule.name_suffix.is_none() {
             problems.add(job_name, "a job's second schedule needs a name: add .named(\"…\")");
@@ -279,6 +288,9 @@ fn register(
                     "its schedule {name} has .only_after_job_dates(), which needs .for_previous_date(): add it, so each run is for the day before"
                 ),
             );
+        }
+        if let Some(listed) = job_environments {
+            keep_inside_job_environments(&name, &mut schedule, listed, problems);
         }
         compile::check_variants(&name, &schedule, &definition.environments, problems);
         if let Some(environments) = &schedule.environments {
@@ -334,6 +346,42 @@ fn register(
         conditions: entry.conditions,
         schedules: names,
         dates_from: None,
+        present_here,
+    }
+}
+
+/// A schedule of a job with `environments` exists only where its job does: without a list of its
+/// own it takes the job's, and its own list must stay inside the job's.
+fn keep_inside_job_environments(name: &str, schedule: &mut ScheduleSpec, listed: &[&str], problems: &mut Problems) {
+    match &schedule.environments {
+        Some(own) => {
+            for outside in own.iter().filter(|e| !listed.contains(&e.as_str())) {
+                problems.add(
+                    name,
+                    format!(
+                        "it is limited to {outside}, where its job does not exist: remove {outside} from its .in_environments(…) or add it to the job's environments"
+                    ),
+                );
+            }
+        }
+        None if !listed.is_empty() => {
+            schedule.environments = Some(listed.iter().map(|e| (*e).to_owned()).collect());
+        }
+        None => {}
+    }
+}
+
+/// A job's `environments` must name at least one environment, each one the definition lists.
+fn check_job_environments(job: &str, listed: Option<&[&str]>, known: &[String], problems: &mut Problems) {
+    let Some(listed) = listed else { return };
+    if listed.is_empty() {
+        problems.add(
+            job,
+            "its environments list is empty, so the job exists nowhere: name environments or remove the option",
+        );
+    }
+    for unknown in listed.iter().filter(|e| !known.iter().any(|known| known == *e)) {
+        problems.add(job, format!("environment '{unknown}' is not one the definition lists"));
     }
 }
 

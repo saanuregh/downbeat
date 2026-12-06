@@ -49,6 +49,9 @@ run. A link per schedule fills it with the input that schedule gives a run now.
   date up to today. Its children run for the same date.
 - Times are read in the definition's zone.
 - A value that cannot be read shows its error beside the field, and the form keeps what was typed.
+- A job that [exists only in some environments](../build/jobs.md#a-job-in-some-environments-only)
+  says so under what starts it, as `in production`. Elsewhere its Start…, Retry this step… and
+  Backfill… are refused, `<job> runs only in production; this is staging`, and nothing is created.
 
 The console offers these options:
 

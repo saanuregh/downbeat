@@ -178,6 +178,7 @@ async fn rebuild_history(run: Run, date: ForDate) -> JobResult<()> { Ok(()) }
 | `not_before = after_close` | When a date's run may start: see [when a date is ready](#when-a-date-is-ready). | Any time |
 | `latest_date_only` | For a dated job: see [dated jobs](#dated-jobs). | Off |
 | `if_changed` | Skip a run whose input is the one the job last succeeded on: see [only when something changed](pipelines.md#only-when-something-changed). | Off |
+| `environments = ["production"]` | The only environments the job exists in: see [a job in some environments only](#a-job-in-some-environments-only). | Every environment |
 | `name = "…"` | The job's name, when it should differ from the function's. | The function's name |
 | `serves = shared::send_report` | The [`declare_job!` declaration](../integrate/rust-client.md) other services start this job by. Fails to compile unless its name and input type are the job's. | None |
 | `preset = NIGHTLY` | Start from one of the product's [presets](#presets), then apply the other policies. | `Policy::DEFAULT` |
@@ -194,6 +195,31 @@ async fn rebuild_history(run: Run, date: ForDate) -> JobResult<()> { Ok(()) }
   can work as written.
 - Give a job with `one_at_a_time` or `one_per` a queue of its own when it can build up a backlog of
   thousands, because every claim on its queue reads the runs waiting their turn.
+
+### A job in some environments only
+
+`environments = ["production"]` makes a job exist only in the environments it names, such as a
+backup that must never run in staging. A constant of type `&[&str]` works too:
+`environments = NOT_PRODUCTION`.
+
+```rust
+#[job(environments = ["production"])]
+async fn back_up_database(_run: Run) -> JobResult<()> { Ok(()) }
+```
+
+In any other environment (the process's `DOWNBEAT_ENVIRONMENT`):
+
+- every start is refused before a run exists, with `<job> runs only in production; this is
+  staging`. That covers the API and the console, `start` and `run-once`, `run.start`,
+  `InAppClient`, retry and backfills. The API answers `conflict`.
+- a link to it creates no child, and its parent ends as it would anyway.
+- its schedules are not registered. A schedule without `.in_environments(…)` takes the job's
+  list, so the job is the one place to say it. A schedule's own list must stay inside the job's.
+- `ignore_conditions` does not change this, because the job does not exist there.
+
+`check`, the schedule snapshot and the API describe it as `in production`. `check` fails on an
+empty list, a name the definition does not list, and a schedule limited to an environment outside
+the job's. Where no environment is given (`check`, the test kit), the job exists.
 
 ### Presets
 

@@ -484,3 +484,44 @@ fn a_type_provided_twice_is_reported() {
     let problems = downbeat::testing::check_problems(definition).unwrap_err();
     assert_reported(problems.lines(), "definition: u64 is provided twice");
 }
+
+#[job(environments = [])]
+async fn exists_nowhere(_run: Run) -> JobResult<()> {
+    Ok(())
+}
+
+#[job(environments = ["production", "prodution"])]
+async fn misspelt_environment(_run: Run) -> JobResult<()> {
+    Ok(())
+}
+
+#[job(environments = ["production"])]
+async fn production_only(_run: Run) -> JobResult<()> {
+    Ok(())
+}
+
+fn job_environments(pipeline: &mut Pipeline) {
+    pipeline.job(exists_nowhere);
+    pipeline.job(misspelt_environment);
+    pipeline.job(production_only).schedule(daily_at(["02:00"]).in_environments(["production", "staging"]));
+}
+
+/// A definition that lists `production` and `staging`, with these pipelines.
+fn in_two_environments(pipeline: fn(&mut Pipeline)) -> Definition {
+    let mut definition = Definition::new("UTC");
+    definition.environments(["production", "staging"]);
+    definition.pipeline("p", pipeline);
+    definition
+}
+
+#[test]
+fn a_job_s_empty_or_unknown_environments_and_a_schedule_outside_them_are_reported() {
+    let problems = downbeat::testing::check_problems(in_two_environments(job_environments)).unwrap_err();
+    let problems = problems.lines();
+    assert_reported(problems, "exists_nowhere: its environments list is empty, so the job exists nowhere");
+    assert_reported(problems, "misspelt_environment: environment 'prodution' is not one the definition lists");
+    assert_reported(
+        problems,
+        "production_only: it is limited to staging, where its job does not exist: remove staging from its .in_environments(…) or add it to the job's environments",
+    );
+}

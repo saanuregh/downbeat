@@ -47,3 +47,40 @@ fn a_disabled_job_is_not_registered() {
     assert!(names.contains(&"double"));
     assert!(!names.contains(&"never_compiled"));
 }
+
+/// The environments a job written with a constant exists in.
+const NOT_PRODUCTION: &[&str] = &["staging", "dev"];
+
+#[job(environments = ["production"])]
+async fn backs_up(_run: Run) -> JobResult<()> {
+    Ok(())
+}
+
+#[job(environments = NOT_PRODUCTION)]
+async fn cleans_up(_run: Run) -> JobResult<()> {
+    Ok(())
+}
+
+#[expect(deprecated, reason = "naming the deprecated job in its pipeline warns")]
+fn every_job(pipeline: &mut Pipeline) {
+    pipeline.job(double);
+    pipeline.job(old_double);
+    pipeline.job(backs_up).schedule(daily_at(["02:00"]));
+    pipeline.job(cleans_up);
+}
+
+#[test]
+fn the_snapshot_names_the_environments_a_job_exists_in() {
+    let mut definition = Definition::new("UTC");
+    definition.environments(["production", "staging", "dev"]);
+    definition.pipeline("all", every_job);
+    let snapshot = downbeat::testing::snapshot(definition).unwrap();
+    assert!(
+        snapshot.contains("  backs_up\n    schedule: UTC daily at 02:00, in production\n    in production\n"),
+        "{snapshot}"
+    );
+    assert!(
+        snapshot.contains("  cleans_up\n    started only by people and programs\n    in staging, dev\n"),
+        "{snapshot}"
+    );
+}

@@ -28,7 +28,7 @@ Modules: `job/`, `definition.rs`, `registry/`, `check.rs`, `env.rs`, `cli.rs`, `
    A program job's function (`#[program]`) must not be `async`, must take `date: ForDate` first
    if it is dated, then at most its input, and must return `Program<T>`. The macros reject
    anything else at compile time. What a job is on its own (its policies, `dates`, `not_before`,
-   `latest_date_only` and `if_changed`) is written in its attribute; a pipeline says only what
+   `latest_date_only`, `if_changed` and `environments`) is written in its attribute; a pipeline says only what
    starts it and what it follows (schedules, links, needs, `only_if`), because those facts hold
    however the job is started. The macros must refuse `latest_date_only` on a function that is not
    dated and `if_changed` on one with no input, because neither can do anything there.
@@ -41,7 +41,7 @@ Modules: `job/`, `definition.rs`, `registry/`, `check.rs`, `env.rs`, `cli.rs`, `
    and the definition lists environments, the environment must be one of them. When the
    definition lists environments, the server and worker roles must refuse to start without
    one, because without one every schedule would register, including those limited to
-   production.
+   production. A job limited to some environments follows rule 13.
 5. A dependency must be built at most once per process, on first use, by the definition's
    builder. A failed build must fail the call that needed it, as an `error`.
 6. A value (input, output, checkpoint) must be at most 64 KiB as JSON (`MAX_VALUE_BYTES`).
@@ -106,6 +106,18 @@ Modules: `job/`, `definition.rs`, `registry/`, `check.rs`, `env.rs`, `cli.rs`, `
     to rule 6 and decoded back into its type, each failure returned as `Outcome::Failed`. An input
     a start would refuse panics. A program job's `.test` returns `Outcome<ProgramSpec>` and
     refuses a value that looks like an option as section 10, rule 7 does.
+13. A job with `environments = [..]` in its attribute exists only in the environments it names.
+    In any other environment (the process's `DOWNBEAT_ENVIRONMENT`), every direct start of it (the
+    API and the console, `start`, `run.start`, `InAppClient`, retry, backfill creation and
+    `run-once`) must be refused before a run exists, previews included, as `conflict` with the
+    sentence `<job> runs only in <environments>; this is <environment>`, and `ignore_conditions`
+    does not change that; a link must not create it as a child, and its parent's ending is
+    otherwise unchanged; and its schedules must not register. A schedule of the job without
+    `.in_environments(…)` takes the job's list, because the job is then the one place that says
+    where it runs. Building the registry must fail on an empty list, a name the definition does not
+    list, and a schedule whose own `.in_environments(…)` names an environment outside the job's.
+    With no environment (`check`, the test kit) the job exists. `check`, the snapshot and the
+    API's job description end with `in <environments>`.
 
 ## 2. Runs and statuses
 
@@ -349,6 +361,7 @@ all of these hold:
 | The child is not in the chain yet | No unfinished run, and no history row, of the child's job in this chain |
 | Every parent has finished in the chain | No parent job has an unfinished run in the chain |
 | Every parent's latest ending fits the link | `.after`: `succeeded`; `.after_ended`: any status |
+| The child exists in this environment | Its job has no `environments`, or they name this one (rule 1.13) |
 
 | Parent's latest ending | `.after` | `.after_ended` |
 | --- | --- | --- |
@@ -376,7 +389,8 @@ is applied last. A value that does not fit must fail the child as `bad_input`.
 1. *Retry* must create a new run of the same job, with the same input, parents and `dry_run`, in
    the same chain. A `link` run that ended before it was prepared has no input of its own, so its
    retry is a `link` run again and builds its input from its parents. Retry works under the chain
-   lock and must be refused (409) in a cancelled chain. It is not covered by rule 1. Because
+   lock and must be refused (409) in a cancelled chain, and for a job that does not exist in this
+   environment (rule 1.13). It is not covered by rule 1. Because
    children already in the chain are not created again, only children that have not run follow
    it.
 2. *Starting again from a run* is a start of its job with the run's input and `even_if_queued`,
@@ -481,8 +495,9 @@ statement:
     `started_by = backfill`, due now, with no expiry (a person asked for the date, so a named
     schedule's expiry does not apply; `give_up_after` does), never joined, in a new chain marked with the backfill's id. When no date is left, the
     backfill becomes `done`. An error makes it `failed`.
-21. A backfill must start only for a dated job that is not `latest_date_only`; a job that takes
-    an input needs an `input` or a schedule to take it from.
+21. A backfill must start only for a dated job that is not `latest_date_only` and exists in this
+    environment (rule 1.13); a job that takes an input needs an `input` or a schedule to take it
+    from.
 
 **Variants and per-input schedules.**
 
@@ -497,7 +512,8 @@ statement:
     kind, keeping every setting but its times, interval, window, shift and stretch, so a variant
     of the other kind keeps the schedule's input, days, day rule, zone and expiry.
 23. Building the registry must fail when a variant names no environment, an environment the
-    schedule does not exist in (outside its `.in_environments`, or the definition's list), or
+    schedule does not exist in (outside its `.in_environments`, or its job's `environments` when
+    it has none of its own, rule 1.13, or the definition's list), or
     an environment another variant names; when it changes the name, the environments, the input,
     `.for_previous_date()` or `.only_after_job_dates()`, has variants of its own, or returns a
     schedule it built anew rather than the one it was given, because a new one silently drops the schedule's other settings; on `.shifted(…)` by a day or more; and
@@ -807,7 +823,8 @@ Modules: `server/http.rs` (listener and routes), `rpc/` (`server.rs`, `api_keys.
 7. A start's input must be decoded strictly into the job's input type; failure is `bad_input`. A
    dry run of a job without `supports_dry_run` is `bad_input`. An unknown job is `not_found`. A
    `for_date` for an undated job must be refused as `bad_request`, naming the field; only
-   `run.start` and `InAppClient` ignore it. A word outside its set in a filter of `runs.list`
+   `run.start` and `InAppClient` ignore it. A start of a job that does not exist in this
+   environment is `conflict` (rule 1.13). A word outside its set in a filter of `runs.list`
    (`unknown` included) must be refused as `bad_request` naming the words it takes; a stored word
    outside its set (written by a newer server) reads as `unknown`, because during a rolling
    deploy an older server reads what a newer one wrote. Running a

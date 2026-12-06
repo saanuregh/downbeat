@@ -48,6 +48,17 @@ pub enum Error {
         #[source]
         source: Option<serde_json::Error>,
     },
+    /// The job exists only in other environments (`#[job(environments = […])]`), so it cannot be
+    /// started in this one.
+    #[error("{job} runs only in {}; this is {environment}", environments.join(", "))]
+    NotInEnvironment {
+        /// The job.
+        job: String,
+        /// The environments it exists in.
+        environments: Vec<String>,
+        /// This process's environment.
+        environment: String,
+    },
     /// A dated job's `dates` or `not_before` rule failed, so the date of its run could not be
     /// chosen.
     #[error("the date of a run of {job} could not be chosen: {error}")]

@@ -88,6 +88,8 @@ limits, no database. It prints the `Outcome`, and exits with failure when the ou
 | `--dry-run` | | A dry run. Refused for a job not marked `supports_dry_run`. |
 | `--environment <name>` | `DOWNBEAT_ENVIRONMENT` | Which of the definition's environments this is. |
 
+- A job that [exists only in other environments](../build/jobs.md#a-job-in-some-environments-only)
+  is refused, `<job> runs only in <environments>; this is <environment>`.
 - A `run.start(…)` in the function fails the run, naming the job, because there is no database to
   start it in.
 - A program job's program starts as a worker would start it, with its input on standard input; its
@@ -121,7 +123,8 @@ It prints one line:
 
 With `--preview` it prints each effect on its own line, then `false now: <condition>` for each
 false condition. A refused call, such as an unknown job on the server, an input that does not
-fit, or a key the server does not trust, exits with failure and the server's message.
+fit, a job that exists only in other environments than the server's, or a key the server does not
+trust, exits with failure and the server's message.
 
 ## `migrate`
 

@@ -106,7 +106,7 @@ message broker; [Performance](performance.md#at-scale) measures how far that goe
 | `reasons.rs` | Every reason sentence, in one place. |
 | `views.rs` | Rows into API views, with reasons for unstored states; the RPC, the console and callback delivery use it. |
 | `events.rs` | `Event`, `EventDelivery`. |
-| `starting.rs` | Starting a job on request (RPC, console, `run.start`, `InAppClient`): idempotency, rule 1, the turn key, audit. |
+| `starting.rs` | Starting a job on request (RPC, console, `run.start`, `InAppClient`): idempotency, rule 1, the turn key, audit; and the refusal of a job that does not exist in this environment, which retry, backfills and `run-once` share. |
 | `start_options.rs` | `StartOptions`, what a start request asks for as the engine reads it, and which options make a start deliberate. |
 | `in_app_client.rs` | `InAppClient`. |
 | `error.rs` | `Error`, what `migrate` and `InAppClient` fail with. |

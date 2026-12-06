@@ -166,6 +166,7 @@ Connecting and starting fail with `downbeat::Error`, so a caller can tell these 
 | `NewerSchema` | The schema has a breaking migration newer than this build knows. |
 | `OlderSchema` | The schema is behind, and the definition leaves migrating to a separate step. |
 | `UnknownJob` | The job is not in the definition. |
+| `NotInEnvironment` | The job [exists only in other environments](../build/jobs.md#a-job-in-some-environments-only) than `DOWNBEAT_ENVIRONMENT`; nothing was created. |
 | `NoDryRun` | A dry run of a job not marked `supports_dry_run`. |
 | `Input` | The input could not be encoded, or does not fit the job. |
 | `Dates` | The job's `dates` or `not_before` rule failed, so the run's date could not be chosen. |

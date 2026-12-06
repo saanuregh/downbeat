@@ -568,6 +568,8 @@ fn links(pipeline: &mut Pipeline) {
     pipeline.job(warns_then_times_out);
     pipeline.job(warns_with_a_nul);
     pipeline.job(fails_with_a_nul);
+    pipeline.job(before_production_only);
+    pipeline.job(only_in_production).after(before_production_only);
 }
 
 fn clock(pipeline: &mut Pipeline) {

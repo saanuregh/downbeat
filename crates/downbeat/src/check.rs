@@ -165,6 +165,7 @@ pub(crate) async fn run_once(
     let registry = Registry::build_or_explain(definition, environment)?;
     let registry = Arc::new(registry);
     let found = registry.job(job).ok_or_else(|| crate::Error::UnknownJob(job.to_owned()))?;
+    crate::starting::refuse_absent(&registry, found)?;
     crate::starting::refuse_dry_run(found, dry_run)?;
     let input: Value = match input {
         Some(text) => serde_json::from_str(text)?,

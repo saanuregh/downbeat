@@ -71,10 +71,20 @@ pub fn definition_with_manual_migrations() -> Definition {
 pub fn definition_without_callbacks() -> Definition {
     // `rules` is for tests of schedules that must not fire in any other test; `shifting` holds a
     // schedule that fires every hour, for the one test that needs it; `measured` holds the many
-    // schedules of the firing measurements; `check_only` holds schedules only `check` sees.
+    // schedules of the firing measurements; `check_only` holds schedules only `check` sees;
+    // `production` holds the job that exists only there.
     // `tests/dates/zones.rs` sets E2E_ZONE to run the product outside UTC.
     let mut definition = Definition::new(&std::env::var("E2E_ZONE").unwrap_or_else(|_| "UTC".into()));
-    definition.environments(["test", "schedules", "rules", "firing", "shifting", "measured", dated_jobs::CHECK_ONLY]);
+    definition.environments([
+        "test",
+        "schedules",
+        "rules",
+        "firing",
+        "shifting",
+        "measured",
+        "production",
+        dated_jobs::CHECK_ONLY,
+    ]);
     // `tests/command_line/migrations.rs` sets E2E_MIGRATIONS to `manual` to start the product without migrating.
     if std::env::var("E2E_MIGRATIONS").as_deref() == Ok("manual") {
         definition.migrations(Migrations::Manual);

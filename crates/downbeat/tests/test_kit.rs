@@ -1,6 +1,6 @@
 //! The test kit's whole-day view and typed answers: every schedule's firings on a date, the
-//! schedules an environment has, a lookup error that tells a typo from another environment's
-//! schedule, and a test run: its settings as a job function reads them, and what the function did,
+//! schedules an environment has (a job's own environments included), a lookup error that tells a
+//! typo from another environment's schedule, and a test run: its settings as a job function reads them, and what the function did,
 //! such as the starts it made, decoded through the started job's input.
 
 use chrono::{DateTime, NaiveTime, TimeZone, Utc};
@@ -27,6 +27,12 @@ async fn ping(_run: Run) -> JobResult<()> {
 
 #[job]
 async fn seed(_run: Run) -> JobResult<()> {
+    Ok(())
+}
+
+/// Exists only in production, so its schedule does too.
+#[job(environments = ["production"])]
+async fn back_up(_run: Run) -> JobResult<()> {
     Ok(())
 }
 
@@ -74,6 +80,7 @@ fn brokers(pipeline: &mut Pipeline) {
         .schedule(daily_at(["07:00"]).named("fetch_morning").in_environments(["production"]).input(|_| 3));
     pipeline.job(ping).schedule(every(1.hours()).between("09:00", "11:00").named("hourly_ping"));
     pipeline.job(seed).schedule(daily_at(["06:00"]).named("seed_dev").in_environments(["dev"]));
+    pipeline.job(back_up).schedule(daily_at(["23:00"]).named("nightly_backup"));
     pipeline.job(fan_out);
     pipeline.job(read_clock);
     pipeline.job(count_up);
@@ -94,9 +101,20 @@ fn monday() -> NaiveDate {
 #[test]
 fn names_lists_the_schedules_of_the_environment() {
     let production = Schedules::of(definition(), Some("production")).unwrap();
-    assert_eq!(production.names(), ["fetch_morning", "hourly_ping", "statement_morning"]);
+    assert_eq!(production.names(), ["fetch_morning", "hourly_ping", "nightly_backup", "statement_morning"]);
     let every = Schedules::of(definition(), None).unwrap();
-    assert_eq!(every.names(), ["fetch_morning", "hourly_ping", "seed_dev", "statement_morning"]);
+    assert_eq!(every.names(), ["fetch_morning", "hourly_ping", "nightly_backup", "seed_dev", "statement_morning"]);
+}
+
+#[tokio::test]
+async fn a_schedule_without_environments_exists_only_where_its_job_does() {
+    let dev = Schedules::of(definition(), Some("dev")).unwrap();
+    assert_eq!(dev.names(), ["hourly_ping", "seed_dev", "statement_morning"]);
+    let elsewhere = dev.on("nightly_backup", monday()).await.unwrap_err();
+    assert_eq!(
+        elsewhere,
+        ScheduleLookup::NotInEnvironment { schedule: "nightly_backup".into(), environment: "dev".into() }
+    );
 }
 
 #[tokio::test]

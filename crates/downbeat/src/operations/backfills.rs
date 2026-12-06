@@ -5,7 +5,7 @@ use crate::rpc::types::{AuditAction, BackfillRequest, BackfillView, Page};
 use serde::Deserialize;
 use serde_json::json;
 
-use super::{Acted, Actor, Error, Mode, Operations, id_cursor, job, page_of, page_size};
+use super::{Acted, Actor, Error, Mode, Operations, id_cursor, job, page_of, page_size, refuse_absent};
 use crate::reasons;
 use crate::store::backfills::{self, BackfillRow, NewBackfill};
 use crate::store::ending::lock_chain;
@@ -61,6 +61,7 @@ pub(crate) async fn start_backfill(
     request: BackfillRequest,
 ) -> Result<Acted, Error> {
     let found = job(&ops.registry, &request.job)?;
+    refuse_absent(&ops.registry, found)?;
     let name = &request.job;
     if !found.spec.dated {
         return Err(Error::BadRequest(format!("{name} is not dated: give its function a `date: ForDate` parameter")));

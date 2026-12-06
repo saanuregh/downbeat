@@ -129,3 +129,17 @@ pub async fn warns_with_a_nul(run: Run) -> JobResult<()> {
 pub async fn fails_with_a_nul(_run: Run) -> JobResult<()> {
     Err(JobError::msg("bad row a\0b"))
 }
+
+/// Exists only in `production`, where no test server runs, so every start of it is refused and no
+/// link creates it.
+#[job(environments = ["production"])]
+pub async fn only_in_production(_run: Run, date: ForDate) -> JobResult<()> {
+    let _ = date;
+    Ok(())
+}
+
+/// Linked before `only_in_production`, so its ending would create a child but for the environment.
+#[job]
+pub async fn before_production_only(_run: Run) -> JobResult<()> {
+    Ok(())
+}

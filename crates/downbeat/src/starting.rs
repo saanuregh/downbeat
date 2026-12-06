@@ -57,10 +57,24 @@ pub(crate) fn refuse_dry_run(job: &RegisteredJob, dry_run: bool) -> Result<(), E
     if dry_run && !job.spec.policy.supports_dry_run { Err(Error::NoDryRun(job.spec.name.to_owned())) } else { Ok(()) }
 }
 
-/// Starts a run, or refuses with [`Error::UnknownJob`], [`Error::NoDryRun`], [`Error::Dates`] or
-/// [`Error::Database`].
+/// Refuses any start of a job that does not exist in this environment with
+/// [`Error::NotInEnvironment`], before a run exists.
+pub(crate) fn refuse_absent(registry: &Registry, job: &RegisteredJob) -> Result<(), Error> {
+    match (job.present_here, job.spec.environments, &registry.environment) {
+        (false, Some(listed), Some(environment)) => Err(Error::NotInEnvironment {
+            job: job.spec.name.to_owned(),
+            environments: listed.iter().map(|e| (*e).to_owned()).collect(),
+            environment: environment.clone(),
+        }),
+        _ => Ok(()),
+    }
+}
+
+/// Starts a run, or refuses with [`Error::UnknownJob`], [`Error::NotInEnvironment`],
+/// [`Error::NoDryRun`], [`Error::Dates`] or [`Error::Database`].
 pub(crate) async fn start(pool: &PgPool, registry: &Registry, request: CheckedStart) -> Result<Started, Error> {
     let job = registry.job(&request.job).ok_or_else(|| Error::UnknownJob(request.job.clone()))?;
+    refuse_absent(registry, job)?;
     refuse_dry_run(job, request.options.dry_run)?;
     let date = registry
         .start_date(job, request.for_date, Some(&request.input), Utc::now())

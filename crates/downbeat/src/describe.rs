@@ -153,6 +153,9 @@ pub(crate) fn triggers_and_conditions(registry: &Registry, job: &RegisteredJob) 
     } else if let Some(rule) = &job.spec.not_before {
         lines.push(format!("each date ready by {}", rule.name));
     }
+    if let Some(environments) = job.spec.environments {
+        lines.push(format!("in {}", environments.join(", ")));
+    }
     lines
 }
 

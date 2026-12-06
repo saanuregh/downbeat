@@ -130,14 +130,15 @@ pub(crate) fn expand(attribute: TokenStream, item: TokenStream, kind: Kind) -> s
 }
 
 /// The calls that give the job's spec what its attribute says the job is: dated, its dates and
-/// ready rules, and `if_changed`.
+/// ready rules, `if_changed`, and the environments it exists in.
 fn own_facts(arguments: &Arguments, dated: bool) -> TokenStream {
     let latest_date_only = arguments.latest_date_only.is_some();
     let dated = dated.then(|| quote!(.dated(#latest_date_only)));
     let dates_rule = arguments.dates.as_ref().map(|rule| quote!(.with_dates::<Self, _>(#rule)));
     let ready_rule = arguments.not_before.as_ref().map(|rule| quote!(.with_not_before::<Self, _>(#rule)));
     let if_changed = arguments.if_changed.is_some().then(|| quote!(.if_changed()));
-    quote!(#dated #dates_rule #ready_rule #if_changed)
+    let environments = arguments.environments.as_ref().map(|list| quote!(.with_environments(#list)));
+    quote!(#dated #dates_rule #ready_rule #if_changed #environments)
 }
 
 /// For `serves = declaration`: fails to compile unless the `declare_job!` declaration has this job's

@@ -90,6 +90,8 @@ pub struct JobSpec {
     pub(crate) not_before: Option<NotBeforeRule>,
     /// `if_changed`: a run whose input is the one the job last succeeded on is skipped.
     pub(crate) if_changed: bool,
+    /// `environments = [..]`: the only environments the job exists in; every environment without it.
+    pub(crate) environments: Option<&'static [&'static str]>,
     pub(crate) dependencies: Vec<Dependency>,
     pub(crate) body: Body,
     pub(crate) input_ops: InputOps,
@@ -204,6 +206,7 @@ impl JobSpec {
             dates: None,
             not_before: None,
             if_changed: false,
+            environments: None,
             dependencies,
             body,
             input_ops: InputOps { normalize: normalize::<J::Input>, hash: hash::<J::Input>, turn_value },
@@ -244,6 +247,14 @@ impl JobSpec {
     #[must_use]
     pub fn if_changed(mut self) -> Self {
         self.if_changed = true;
+        self
+    }
+
+    /// The same job, existing only in these environments. Used by `#[job]` and `#[program]`.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_environments(mut self, environments: &'static [&'static str]) -> Self {
+        self.environments = Some(environments);
         self
     }
 
