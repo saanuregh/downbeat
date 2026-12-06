@@ -841,6 +841,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "trybuild",
+ "url",
  "uuid",
 ]
 

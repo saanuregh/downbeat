@@ -9,11 +9,11 @@ pub(crate) mod shape_form;
 
 use chrono::NaiveDateTime;
 
-use openidconnect::url::form_urlencoded;
 use topcoat::context::Cx;
 use topcoat::router::Body;
 use topcoat::router::content::RawForm;
 use topcoat::router::request::FromRequest;
+use url::form_urlencoded;
 
 /// A posted form's fields, in order, a name repeated once per value (as a group of checkboxes
 /// posts). A page takes it as its body parameter: `async fn page(cx: &Cx, fields: Fields)`.

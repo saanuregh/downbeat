@@ -174,7 +174,7 @@ pub(super) async fn signed_in(cx: &Cx, body: Body, next: Next<'_>) -> topcoat::R
         body
     } else {
         let bytes = to_bytes(body, body_limit(cx)).await?;
-        let sent = openidconnect::url::form_urlencoded::parse(&bytes)
+        let sent = url::form_urlencoded::parse(&bytes)
             .find(|(name, _)| name == CSRF_FIELD)
             .map(|(_, value)| value.into_owned());
         if sent.as_deref() != Some(session.csrf_token.as_str()) {
@@ -212,6 +212,6 @@ fn sign_in_address(cx: &Cx) -> String {
         &Method::GET => uri.path_and_query().map_or("/", |path| path.as_str()),
         _ => "/",
     };
-    let back: String = openidconnect::url::form_urlencoded::byte_serialize(here.as_bytes()).collect();
+    let back: String = url::form_urlencoded::byte_serialize(here.as_bytes()).collect();
     format!("/auth/sign-in?return={back}")
 }

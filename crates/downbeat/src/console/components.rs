@@ -5,11 +5,11 @@
 use crate::rpc::types::RunStatus;
 use chrono::{DateTime, Datelike, NaiveDate, Utc};
 use chrono_tz::Tz;
-use openidconnect::url::form_urlencoded;
 use topcoat::Result;
 use topcoat::context::Cx;
 use topcoat::router::{StatusCode, request};
 use topcoat::view::{Child, View, ViewExt, ViewHandle, component, view};
+use url::form_urlencoded;
 
 use super::session::{self, CSRF_FIELD};
 use crate::operations::Error;

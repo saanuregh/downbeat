@@ -85,7 +85,7 @@ impl Config {
                 env::CONSOLE_URL
             )));
         };
-        let public_url = openidconnect::url::Url::parse(&url)
+        let public_url = url::Url::parse(&url)
             .map_err(|error| Error::Refused(format!("{} {url} is not a URL: {error}", env::CONSOLE_URL)))?;
         let loopback = public_url.host_str().is_some_and(|host| {
             host == "localhost"

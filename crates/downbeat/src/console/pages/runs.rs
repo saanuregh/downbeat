@@ -7,10 +7,10 @@ use std::fmt::Write as _;
 use crate::rpc::types::{FailedBecause, QueuedBecause, RunStatus, RunView, RunsQuery, SkippedBecause, StartedBy};
 use chrono::{DateTime, NaiveDate, Utc};
 use chrono_tz::Tz;
-use openidconnect::url::form_urlencoded;
 use topcoat::context::Cx;
 use topcoat::router::{RouterBuilder, page, request};
 use topcoat::view::{View, component, view};
+use url::form_urlencoded;
 
 use super::humanize;
 use crate::console::components::{
