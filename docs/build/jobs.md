@@ -266,6 +266,7 @@ way a run's policy differs from the job's.
 | `run.is_dry_run()` | True when a dry run was asked for. |
 | `run.due_at()`, `run.attempt()`, `run.id()` | When the run was due; which attempt this is (1 for the first, counting failed calls); its id. |
 | `run.now()`, `run.today()` | The current time, and its date in the definition's zone. Read them instead of `Utc::now()`, so a test can set the time. |
+| `run.due_date()` | The date `run.due_at()` falls on in the definition's zone: the date an undated job's `dates` rule judged the run by, when its schedule is in that zone. Read it for "the day the run was due", because `run.today()` moves on when a run is late or retried after midnight. |
 
 ### Warnings
 

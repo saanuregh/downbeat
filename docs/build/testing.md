@@ -43,9 +43,9 @@ Builders change that:
 | Builder | What the function sees |
 | --- | --- |
 | `.for_date(date)` | The date a dated job's run is for. Testing a dated job or program job without it panics. Jobs the function starts are started for this date too. |
-| `.due(instant)` | `run.due_at()`. It does not move the clock. |
+| `.due(instant)` | `run.due_at()`, and so `run.due_date()`. It does not move the clock. |
 | `.clock_at(instant)` | `run.now()` and `run.today()` read this instant. It does not change the due time. |
-| `.in_zone("Asia/Kolkata")` | The zone `run.today()` uses (UTC otherwise). |
+| `.in_zone("Asia/Kolkata")` | The zone `run.today()` and `run.due_date()` use (UTC otherwise). |
 | `.attempt(n)` | `run.attempt()`. |
 | `.already_cancelled()` | A run already asked to stop. |
 | `.dry_run()` | `run.is_dry_run()` is true. |

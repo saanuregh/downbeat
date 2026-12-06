@@ -211,6 +211,15 @@ impl Run {
         self.now().with_timezone(&self.zone).date_naive()
     }
 
+    /// The date of [`Run::due_at`] in the definition's zone (in a test, the zone given to
+    /// [`TestRun::in_zone`](crate::testing::TestRun::in_zone), or UTC). An undated job's `dates`
+    /// rule judged the run by this date when its schedule is in the definition's zone, so work for
+    /// "the day it was due" reads it, not
+    /// [`Run::today`], which moves on when the run is late or retried after midnight.
+    pub fn due_date(&self) -> NaiveDate {
+        self.due_at.with_timezone(&self.zone).date_naive()
+    }
+
     /// Which attempt this is, counting failed calls: 1 for the first.
     pub fn attempt(&self) -> u32 {
         self.attempt
