@@ -7,7 +7,7 @@ use std::time::Duration;
 use chrono::{DateTime, Datelike, LocalResult, NaiveDate, NaiveDateTime, NaiveTime, TimeDelta, TimeZone, Utc, Weekday};
 use chrono_tz::Tz;
 
-use super::{DayRule, InputFn, Occurrence};
+use super::{InputFn, Occurrence};
 
 /// A schedule's times, checked.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -25,7 +25,6 @@ pub(crate) struct CompiledSchedule {
     pub(crate) zone: Tz,
     pub(crate) weekdays: Option<Vec<Weekday>>,
     pub(crate) month_days: Option<Vec<u32>>,
-    pub(crate) day_rule: Option<DayRule>,
     pub(crate) input: Option<InputFn>,
     /// The environments it is limited to, as written; `None` for every environment.
     pub(crate) environments: Option<Vec<String>>,
@@ -48,12 +47,11 @@ pub(crate) struct Varied {
     pub(crate) variants: Vec<(Vec<String>, CompiledSchedule)>,
 }
 
-/// What happens on one date, after dated overrides and the day rule.
+/// What happens on one date, after dated overrides and the job's dates rule.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum DayPlan {
     Normal,
     Off(String),
-    Shifted(TimeDelta),
 }
 
 impl CompiledSchedule {
@@ -89,29 +87,25 @@ impl CompiledSchedule {
         plan: &DayPlan,
         after: Option<DateTime<Utc>>,
     ) -> impl Iterator<Item = Occurrence> + '_ {
-        let shift = match plan {
-            DayPlan::Off(_) => None,
-            _ if !self.runs_on(date) => None,
-            DayPlan::Shifted(by) => Some(*by),
-            DayPlan::Normal => Some(TimeDelta::zero()),
-        };
-        let instants: Box<dyn Iterator<Item = DateTime<Utc>>> = match (shift, &self.times) {
-            (None, _) => Box::new(std::iter::empty()),
-            (Some(shift), Times::DailyAt(times)) => {
-                // A day rule's shift too large to apply skips the date rather than part of it.
-                let mut instants: Vec<DateTime<Utc>> = shift
-                    .checked_add(&self.shift)
-                    .and_then(|shift| times.iter().map(|time| self.instant(date, *time, shift)).collect::<Option<_>>())
+        let fires = *plan == DayPlan::Normal && self.runs_on(date);
+        let instants: Box<dyn Iterator<Item = DateTime<Utc>>> = match &self.times {
+            _ if !fires => Box::new(std::iter::empty()),
+            Times::DailyAt(times) => {
+                // A shift too large to apply skips the date rather than part of it.
+                let mut instants: Vec<DateTime<Utc>> = times
+                    .iter()
+                    .map(|time| self.instant(date, *time, self.shift))
+                    .collect::<Option<_>>()
                     .unwrap_or_default();
                 instants.sort();
                 instants.dedup();
                 instants.retain(|at| after.is_none_or(|after| *at > after));
                 Box::new(instants.into_iter())
             }
-            (Some(shift), Times::Every { interval, window: Some((start, end)) }) => {
-                self.window(date, *interval, (*start, *end), shift, after)
+            Times::Every { interval, window: Some((start, end)) } => {
+                self.window(date, *interval, (*start, *end), after)
             }
-            (Some(_), Times::Every { interval, window: None }) => self.all_day(date, *interval, after),
+            Times::Every { interval, window: None } => self.all_day(date, *interval, after),
         };
         instants.map(move |at| Occurrence { at, local: at.with_timezone(&self.zone).naive_local(), date })
     }
@@ -132,13 +126,11 @@ impl CompiledSchedule {
         date: NaiveDate,
         interval: Duration,
         (start, end): (NaiveTime, NaiveTime),
-        shift: TimeDelta,
         after: Option<DateTime<Utc>>,
     ) -> Box<dyn Iterator<Item = DateTime<Utc>>> {
         let end_date = if end < start { date.succ_opt().unwrap_or(date) } else { date };
-        let (Some(first), Some(last)) = (self.instant(date, start, shift), self.instant(end_date, end, shift)) else {
-            return Box::new(std::iter::empty());
-        };
+        let first = resolve(self.zone, date.and_time(start));
+        let last = resolve(self.zone, end_date.and_time(end));
         Box::new(steps(first, interval, after).take_while(move |at| *at <= last))
     }
 
@@ -224,7 +216,6 @@ mod tests {
             zone,
             weekdays: None,
             month_days: None,
-            day_rule: None,
             input: None,
             environments: None,
             expire_after: None,
@@ -335,11 +326,9 @@ mod tests {
     }
 
     #[test]
-    fn day_rules_turn_off_and_shift() {
+    fn a_date_that_is_off_has_no_occurrences() {
         let s = schedule(Times::DailyAt(vec![parse_time("17:00").unwrap()]), chrono_tz::UTC);
         assert!(s.occurrences_on(date("2026-11-20"), &DayPlan::Off("holiday".into())).is_empty());
-        let shifted = s.occurrences_on(date("2026-11-20"), &DayPlan::Shifted(TimeDelta::hours(-1)));
-        assert_eq!(local_times(&shifted), ["11-20 16:00"]);
     }
 
     #[test]
@@ -366,14 +355,6 @@ mod tests {
     }
 
     #[test]
-    fn a_shift_has_no_effect_on_every_with_no_window() {
-        let s = schedule(Times::Every { interval: 6.hours(), window: None }, chrono_tz::UTC);
-        let normal = s.occurrences_on(date("2026-11-20"), &DayPlan::Normal);
-        let shifted = s.occurrences_on(date("2026-11-20"), &DayPlan::Shifted(TimeDelta::minutes(-90)));
-        assert_eq!(shifted, normal);
-    }
-
-    #[test]
     fn a_time_that_happens_twice_resolves_to_the_earlier_instant() {
         // Clocks in New York moved back from 02:00 EDT to 01:00 EST on 2026-11-01, so 01:30 happened
         // at 05:30 UTC and again at 06:30 UTC.
@@ -383,31 +364,31 @@ mod tests {
         assert_eq!(occurrences[0].at.to_rfc3339(), "2026-11-01T05:30:00+00:00");
     }
 
-    // Spec 8.2: the filters apply to a shifted plan as they do to a normal one.
     #[test]
-    fn weekday_and_day_of_month_filters_apply_to_a_shifted_plan() {
-        let shift = DayPlan::Shifted(TimeDelta::minutes(30));
+    fn weekday_and_day_of_month_filters_pick_the_dates() {
         let mut by_weekday = schedule(Times::DailyAt(vec![parse_time("09:00").unwrap()]), chrono_tz::UTC);
         by_weekday.weekdays = Some(vec![Weekday::Mon]);
+        by_weekday.shift = TimeDelta::minutes(30);
         // 2026-11-21 is a Saturday, 2026-11-23 a Monday.
-        assert!(by_weekday.occurrences_on(date("2026-11-21"), &shift).is_empty());
-        assert_eq!(local_times(&by_weekday.occurrences_on(date("2026-11-23"), &shift)), ["11-23 09:30"]);
+        assert!(by_weekday.occurrences_on(date("2026-11-21"), &DayPlan::Normal).is_empty());
+        assert_eq!(local_times(&by_weekday.occurrences_on(date("2026-11-23"), &DayPlan::Normal)), ["11-23 09:30"]);
 
         let window = Some((parse_time("09:00").unwrap(), parse_time("10:00").unwrap()));
         let mut by_day = schedule(Times::Every { interval: 1.hours(), window }, chrono_tz::UTC);
         by_day.month_days = Some(vec![20]);
-        assert!(by_day.occurrences_on(date("2026-11-21"), &shift).is_empty());
-        assert_eq!(local_times(&by_day.occurrences_on(date("2026-11-20"), &shift)), ["11-20 09:30", "11-20 10:30"]);
+        assert!(by_day.occurrences_on(date("2026-11-21"), &DayPlan::Normal).is_empty());
+        assert_eq!(
+            local_times(&by_day.occurrences_on(date("2026-11-20"), &DayPlan::Normal)),
+            ["11-20 09:00", "11-20 10:00"]
+        );
     }
 
     #[test]
     fn a_shift_too_large_to_apply_skips_the_date() {
-        let daily = schedule(Times::DailyAt(vec![parse_time("09:00").unwrap()]), chrono_tz::UTC);
-        let window = Some((parse_time("09:00").unwrap(), parse_time("10:00").unwrap()));
-        let every = schedule(Times::Every { interval: 1.hours(), window }, chrono_tz::UTC);
-        for s in [daily, every] {
-            assert!(s.occurrences_on(date("2026-11-20"), &DayPlan::Shifted(TimeDelta::MAX)).is_empty());
-            assert!(s.occurrences_on(date("2026-11-20"), &DayPlan::Shifted(TimeDelta::MIN)).is_empty());
+        let mut daily = schedule(Times::DailyAt(vec![parse_time("09:00").unwrap()]), chrono_tz::UTC);
+        for shift in [TimeDelta::MAX, TimeDelta::MIN] {
+            daily.shift = shift;
+            assert!(daily.occurrences_on(date("2026-11-20"), &DayPlan::Normal).is_empty());
         }
     }
 
@@ -434,23 +415,18 @@ mod tests {
             let step = TimeDelta::from_std(interval.max(Duration::from_secs(1))).unwrap_or(TimeDelta::MAX);
             std::iter::successors(Some(first), move |at| at.checked_add_signed(step))
         };
-        let shift = match plan {
-            DayPlan::Off(_) => return Vec::new(),
-            _ if !s.runs_on(date) => return Vec::new(),
-            DayPlan::Shifted(by) => *by,
-            DayPlan::Normal => TimeDelta::zero(),
-        };
+        if *plan != DayPlan::Normal || !s.runs_on(date) {
+            return Vec::new();
+        }
         let instants: Vec<DateTime<Utc>> = match &s.times {
-            Times::DailyAt(times) => shift
-                .checked_add(&s.shift)
-                .and_then(|shift| times.iter().map(|time| s.instant(date, *time, shift)).collect::<Option<_>>())
-                .unwrap_or_default(),
+            Times::DailyAt(times) => {
+                times.iter().map(|time| s.instant(date, *time, s.shift)).collect::<Option<_>>().unwrap_or_default()
+            }
             Times::Every { interval, window: Some((start, end)) } => {
                 let end_date = if end < start { date.succ_opt().unwrap_or(date) } else { date };
-                match (s.instant(date, *start, shift), s.instant(end_date, *end, shift)) {
-                    (Some(first), Some(last)) => steps(first, *interval).take_while(|at| *at <= last).collect(),
-                    _ => Vec::new(),
-                }
+                let first = resolve(s.zone, date.and_time(*start));
+                let last = resolve(s.zone, end_date.and_time(*end));
+                steps(first, *interval).take_while(|at| *at <= last).collect()
             }
             Times::Every { interval, window: None } => {
                 let midnight = resolve(s.zone, date.and_time(NaiveTime::MIN));
@@ -497,13 +473,7 @@ mod tests {
             weekdays,
             month_days,
         ];
-        let plans = [
-            DayPlan::Normal,
-            DayPlan::Off("holiday".into()),
-            DayPlan::Shifted(TimeDelta::minutes(-90)),
-            DayPlan::Shifted(TimeDelta::hours(3)),
-            DayPlan::Shifted(TimeDelta::MAX),
-        ];
+        let plans = [DayPlan::Normal, DayPlan::Off("holiday".into())];
         // New York's clock changes, a Monday, the first of a month.
         let dates = ["2026-03-08", "2026-11-01", "2026-11-02", "2026-12-01"].map(date);
         for s in &schedules {

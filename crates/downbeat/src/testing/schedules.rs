@@ -52,8 +52,8 @@ impl Schedules {
         Ok(firings)
     }
 
-    /// The schedule's occurrences on a local date, after its day rule. Dated overrides live in the
-    /// database and are not applied.
+    /// The schedule's occurrences on a local date, after its job's dates rule. Dated overrides live
+    /// in the database and are not applied.
     pub async fn on(&self, schedule: &str, date: NaiveDate) -> Result<Vec<Occurrence>, ScheduleLookup> {
         let compiled = self.schedule(schedule)?;
         let (day, _) = plan::plan_for(&self.registry, compiled, &[], date).await.map_err(ScheduleLookup::Failed)?;
@@ -145,7 +145,7 @@ pub enum ScheduleLookup {
         /// The kit's environment.
         environment: String,
     },
-    /// The schedule's day rule, input function or dates failed.
+    /// The schedule's input function or its job's dates rule failed.
     Failed(String),
 }
 

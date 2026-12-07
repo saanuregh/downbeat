@@ -45,7 +45,6 @@ struct Parts {
     times: String,
     weekdays: String,
     month_days: String,
-    day_rule: String,
     expiry: String,
 }
 
@@ -79,7 +78,6 @@ impl Parts {
                 " on day ",
                 " of the month",
             ),
-            day_rule: schedule.day_rule.as_ref().map_or_default(|rule| format!(", day rule {}", rule.name)),
             expiry: schedule
                 .expire_after
                 .map_or_default(|expire| format!(", expires after {}", format_duration(expire))),
@@ -88,7 +86,7 @@ impl Parts {
 
     /// Everything after the times, in the order written.
     fn filters(&self) -> impl Iterator<Item = &str> {
-        [&self.weekdays, &self.month_days, &self.day_rule, &self.expiry].into_iter().map(String::as_str)
+        [&self.weekdays, &self.month_days, &self.expiry].into_iter().map(String::as_str)
     }
 }
 
@@ -197,7 +195,6 @@ mod tests {
             zone: chrono_tz::Asia::Kolkata,
             weekdays: None,
             month_days: None,
-            day_rule: None,
             input: None,
             environments,
             expire_after: None,
@@ -244,19 +241,13 @@ mod tests {
             assert_eq!(schedule(&compiled(staggered(), environment)), expected, "in {environment:?}");
         }
         let stretched = crate::every(5.minutes())
-            .day_rule(trading_days)
+            .on_days_of_month([1, 15])
             .varies_in(["staging", "staging4"], |s| s.stretched(3).in_zone("UTC"));
         assert_eq!(
             schedule(&compiled(stretched, None)),
-            "Asia/Kolkata every 5m, day rule trading_days (staging, staging4: UTC every 15m)"
+            "Asia/Kolkata every 5m on day 1, 15 of the month (staging, staging4: UTC every 15m)"
         );
         let late = crate::daily_at(["23:50"]).varies_in(["uat1"], |s| s.shifted(30.minutes()));
         assert_eq!(schedule(&compiled(late, None)), "Asia/Kolkata daily at 23:50 (uat1: daily at 00:20 the next day)");
-    }
-
-    struct Calendar;
-
-    fn trading_days(_date: chrono::NaiveDate, _calendar: &Calendar) -> crate::Day {
-        crate::Day::Normal
     }
 }

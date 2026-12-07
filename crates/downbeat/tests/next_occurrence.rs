@@ -13,17 +13,7 @@ use downbeat::testing::Schedules;
 /// What the rules read; a real product's would hold its holidays.
 struct Calendar;
 
-/// The weekend is off; the 15th fires 90 minutes early and the 20th three hours late.
-fn sessions(date: NaiveDate, _: &Calendar) -> Day {
-    match date.weekday() {
-        Weekday::Sat | Weekday::Sun => Day::Off("the weekend".into()),
-        _ if date.day() == 15 => Day::Earlier(90.minutes()),
-        _ if date.day() == 20 => Day::Later(3.hours()),
-        _ => Day::Normal,
-    }
-}
-
-/// The summary's dates: the weekdays, as `sessions` keeps them.
+/// The summary's dates: the weekdays.
 fn session_dates(date: NaiveDate, _: &Calendar) -> DateIs {
     match date.weekday() {
         Weekday::Sat | Weekday::Sun => DateIs::Off("the weekend".into()),
@@ -43,7 +33,7 @@ async fn summary(_run: Run, date: ForDate) -> JobResult<()> {
 }
 
 /// Every schedule's name, as the reference needs them.
-const NAMES: [&str; 17] = [
+const NAMES: [&str; 16] = [
     "every_second",
     "every_seven_seconds",
     "every_ninety_minutes",
@@ -56,7 +46,6 @@ const NAMES: [&str; 17] = [
     "mondays_and_thursdays",
     "first_and_last_of_the_month",
     "evening_on_sessions",
-    "late_past_the_next_morning",
     "stretched_in_uat",
     "shifted_in_uat",
     "summary_evening",
@@ -72,17 +61,16 @@ fn all(pipeline: &mut Pipeline) {
         .schedule(every(5.hours()).named("every_five_hours"))
         .schedule(every(30.minutes()).between("00:30", "03:30").named("window_over_the_changes"))
         .schedule(every(7.minutes()).between("23:00", "01:00").named("window_over_midnight"))
-        .schedule(every(10.minutes()).between("09:15", "15:30").day_rule(sessions).named("window_on_sessions"))
         .schedule(daily_at(["01:30", "02:30", "02:45", "23:59"]).named("times_over_the_changes"))
         .schedule(daily_at(["07:33"]).shifted(17.hours()).named("shifted_past_midnight"))
         .schedule(daily_at(["09:00"]).on_weekdays([Weekday::Mon, Weekday::Thu]).named("mondays_and_thursdays"))
         .schedule(daily_at(["06:00"]).on_days_of_month([1, 31]).named("first_and_last_of_the_month"))
-        .schedule(daily_at(["18:00", "23:30"]).day_rule(sessions).named("evening_on_sessions"))
-        .schedule(daily_at(["00:15", "23:30"]).day_rule(sessions).named("late_past_the_next_morning"))
         .schedule(every(1.hours()).named("stretched_in_uat").varies_in(["uat"], |s| s.stretched(3)))
         .schedule(daily_at(["08:00"]).named("shifted_in_uat").varies_in(["uat"], |s| s.shifted(15.minutes())));
     pipeline
         .job(summary)
+        .schedule(every(10.minutes()).between("09:15", "15:30").named("window_on_sessions"))
+        .schedule(daily_at(["18:00", "23:30"]).named("evening_on_sessions"))
         .schedule(daily_at(["18:00"]).named("summary_evening"))
         .schedule(daily_at(["07:30"]).for_previous_date().named("summary_next_morning"));
 }
@@ -149,8 +137,8 @@ impl<'a> Plainly<'a> {
     }
 }
 
-/// Instants around New York's clock changes (2026-03-08 and 2026-11-01), the turn of a month, a
-/// weekend and the day rule's shifted days, on and just off the schedules' times.
+/// Instants around New York's clock changes (2026-03-08 and 2026-11-01), the turn of a month and a
+/// weekend, on and just off the schedules' times.
 fn instants() -> Vec<DateTime<Utc>> {
     let days = [(3, 6), (3, 7), (3, 8), (3, 9), (3, 15), (3, 20), (10, 30), (10, 31), (11, 1), (11, 2), (12, 31)];
     let mut instants = Vec::new();
@@ -198,13 +186,4 @@ async fn the_missed_occurrences_are_every_occurrence_in_the_span() {
             }
         }
     }
-}
-
-/// The 20th's 23:30 moves three hours late, past the 21st's 00:15, which comes first.
-#[tokio::test]
-async fn a_time_moved_past_the_next_dates_first_time_does_not_hide_it() {
-    let schedules = schedules("production");
-    let local = |day, hour, minute| New_York.with_ymd_and_hms(2026, 10, day, hour, minute, 0).unwrap().to_utc();
-    let next = schedules.next_after("late_past_the_next_morning", local(20, 23, 45)).await.unwrap();
-    assert_eq!(next, Some(local(21, 0, 15)));
 }

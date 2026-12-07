@@ -336,8 +336,10 @@ fn summaries(pipeline: &mut Pipeline) {
 - `#[job(dates = rule)]` names a function of the date and a value the definition provides,
   `fn(NaiveDate, &C) -> DateIs`. It returns `DateIs::Open` for one of the job's dates and
   `DateIs::Off(reason)` for any other. Without a rule, every date is.
-- A dates rule only says yes or no, so it returns `DateIs`, not a schedule's `Day`: a day that
-  moves a schedule's times is a [day rule](schedules.md#a-day-rule-in-code) on that schedule.
+- The rule runs in every server, often. It must be quick and give the same answer for the same
+  date everywhere: read a calendar the product has loaded, never the clock or the network.
+- `check` fails when the definition does not provide the rule's value. A rule that needs no value
+  takes `&()`, which is always provided.
 - Every start obeys it: a schedule, a link, a person, a program, a backfill, `run.start` or a
   retry. A run for a date the job does not have is skipped as `date_off`, with the rule's reason.
 - Only a start with `ignore_conditions` runs it anyway. Its followers that share the rule run too,
@@ -346,7 +348,7 @@ fn summaries(pipeline: &mut Pipeline) {
 - A rule that fails, such as a calendar that did not load, is a failed call, tried again under
   `retry_on`.
 - The job's schedules do not fire on a date it does not have. A schedule with
-  `.for_previous_date()` still fires on any day its own rule allows, for the job's date before,
+  `.for_previous_date()` still fires on any day its own weekdays and days of the month allow, for the job's date before,
   so after a day off it runs that date again. Add `.only_after_job_dates()` to fire only on a day
   after one of the job's dates, so each date runs once.
 - A rule may take the job's input too, `fn(NaiveDate, &Input, &C) -> DateIs`, such as one

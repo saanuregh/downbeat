@@ -115,10 +115,6 @@ fn eod_ohlc(input: OhlcInput) -> Program<Candles> {
         .pass_env(["DATABASE_URL"])
 }
 
-fn nse_days(date: NaiveDate, _calendar: &Exchange) -> Day {
-    if date.format("%a").to_string() == "Sun" { Day::Off("weekend".into()) } else { Day::Normal }
-}
-
 fn nse_dates(date: NaiveDate, _calendar: &Exchange) -> DateIs {
     if date.format("%a").to_string() == "Sun" { DateIs::Off("weekend".into()) } else { DateIs::Open }
 }
@@ -130,7 +126,7 @@ fn has_files(archive: &Archive) -> bool {
 fn end_of_day(pipeline: &mut Pipeline) {
     pipeline
         .job(bhav_archive)
-        .schedule(every(30.minutes()).between("18:45", "22:30").day_rule(nse_days).input(|o| TradingDay(o.date())))
+        .schedule(every(30.minutes()).between("18:45", "22:30").input(|o| TradingDay(o.date())))
         .schedule(daily_at(["07:30"]).named("morning").input(|o| TradingDay(o.date())));
     pipeline
         .job(bhav_candles)

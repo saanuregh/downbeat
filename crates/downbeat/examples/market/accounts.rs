@@ -1,11 +1,11 @@
 //! The brokers' accounts: a morning token refresh that branches on how it went, account syncs with
 //! one schedule per account that need a fresh token, statements people ask for, which need their
-//! account synced, and token expiry per broker, earlier on a short trading day.
+//! account synced, and token expiry per broker on trading days.
 
 use chrono::{DateTime, Datelike, Utc};
 use downbeat::prelude::*;
 
-use crate::{Holidays, ShortDays, trading_days};
+use crate::{Holidays, trading_days};
 
 /// A broker the product holds accounts with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JobData)]
@@ -126,12 +126,6 @@ pub(crate) fn books_closed(date: NaiveDate, broker: &Broker, _holidays: &Holiday
     date.and_hms_opt(utc_hour, 0, 0).map(|closed| closed.and_utc())
 }
 
-/// On a short trading day the market closes 90 minutes early, so the day's tokens expire 90
-/// minutes early too.
-pub(crate) fn short_days(date: NaiveDate, short: &ShortDays) -> Day {
-    if short.0.contains(&date) { Day::Earlier(90.minutes()) } else { Day::Normal }
-}
-
 /// Whether some of the morning's token refreshes failed.
 fn some_refreshes_failed(report: &RefreshReport) -> bool {
     report.failed > 0
@@ -162,7 +156,5 @@ pub(crate) fn accounts(pipeline: &mut Pipeline) {
     // Each broker's dates and ready time depend on the broker, so the rules take the input. At
     // 17:00 South's books are not closed yet: that run waits until 17:30.
     pipeline.job(settle_trades).schedules(daily_at(["17:00", "20:00"]).for_each_input([Broker::North, Broker::South]));
-    pipeline
-        .job(expire_tokens)
-        .schedules(daily_at(["15:45"]).day_rule(short_days).for_each_input([Broker::North, Broker::South]));
+    pipeline.job(expire_tokens).schedules(daily_at(["15:45"]).for_each_input([Broker::North, Broker::South]));
 }

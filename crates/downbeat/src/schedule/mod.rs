@@ -18,7 +18,7 @@ use crate::job::JobData;
 
 pub use rule::DateRule;
 pub(crate) use rule::DatesRule;
-pub(crate) use rule::{DayRule, NotAfterRule, NotBeforeRule, erase, rule_name, unnamed};
+pub(crate) use rule::{NotAfterRule, NotBeforeRule, erase, rule_name, unnamed};
 pub(crate) use times::{CompiledSchedule, DayPlan, Times, Varied};
 
 /// Fire every day at these wall-clock times, such as `daily_at(["07:33", "08:01"])`. Any list of
@@ -95,20 +95,6 @@ impl Occurrence {
     }
 }
 
-/// What a schedule's day rule says about one date.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Day {
-    /// The schedule's normal times.
-    Normal,
-    /// No occurrences, with the reason shown wherever the gap is shown.
-    Off(String),
-    /// Every time (or the window) fires this much earlier, such as `Day::Earlier(90.minutes())`
-    /// on a short trading day. No effect on an all-day `every`.
-    Earlier(Duration),
-    /// Every time (or the window) fires this much later. No effect on an all-day `every`.
-    Later(Duration),
-}
-
 /// What a job's dates rule says about one date: whether it is one of the job's dates.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DateIs {
@@ -147,7 +133,6 @@ pub(crate) struct ScheduleSpec {
     pub(crate) window: Option<(String, String)>,
     pub(crate) weekdays: Option<Vec<Weekday>>,
     pub(crate) month_days: Option<Vec<u32>>,
-    pub(crate) day_rule: Option<DayRule>,
     pub(crate) input: Option<InputFn>,
     pub(crate) zone: Option<String>,
     pub(crate) environments: Option<Vec<String>>,
@@ -190,7 +175,6 @@ impl<K> Schedule<(), K> {
                 window: None,
                 weekdays: None,
                 month_days: None,
-                day_rule: None,
                 input: None,
                 zone: None,
                 environments: None,
@@ -270,7 +254,7 @@ impl<I> Schedule<I, Daily> {
 
 impl<I, K> Schedule<I, K> {
     /// This schedule, firing every interval all day instead, as [`every`] would. It keeps its
-    /// name, input, environments, weekdays, days of the month, day rule, zone, expiry,
+    /// name, input, environments, weekdays, days of the month, zone, expiry,
     /// `.for_previous_date()` and `.only_after_job_dates()`, and drops its times, window, stretch and shift. For a variant of the
     /// other kind: `.varies_in(["dev"], |s| s.every(5.minutes()))`.
     #[must_use]
@@ -301,18 +285,6 @@ impl<I, K> Schedule<I, K> {
     #[must_use]
     pub fn on_days_of_month(mut self, days: impl IntoIterator<Item = u32>) -> Self {
         self.spec.month_days = Some(days.into_iter().collect());
-        self
-    }
-
-    /// A day rule that can turn a day off or move its times. It runs in the server, so it must
-    /// be quick and read only what the product has loaded, never the clock or the network.
-    #[must_use]
-    pub fn day_rule<C, R>(mut self, rule: R) -> Self
-    where
-        C: Send + Sync + 'static,
-        R: Fn(NaiveDate, &C) -> Day + Copy + Send + Sync + 'static,
-    {
-        self.spec.day_rule = Some(DayRule::of("day rule", rule));
         self
     }
 
@@ -366,7 +338,7 @@ impl<I, K> Schedule<I, K> {
 
     /// In these environments, the schedule as `change` leaves it: the same schedule, with the same
     /// name and input, firing at other times there. `change` may alter only when it fires (times,
-    /// interval, window, weekdays, days of the month, day rule, zone, expiry), such as
+    /// interval, window, weekdays, days of the month, zone, expiry), such as
     /// `|s| s.shifted(15.minutes())` or `|s| s.stretched(3)`, or make it the other kind with
     /// `|s| s.every(5.minutes())` or `|s| s.daily_at(["07:00"])`. It must change the schedule it
     /// is given: one it builds anew is a `check` problem. Each environment must be one the

@@ -8,7 +8,7 @@ use chrono::TimeDelta;
 use chrono_tz::Tz;
 
 use super::times::parse_time;
-use super::{CompiledSchedule, ScheduleForm, ScheduleSpec, Times, Varied, unnamed};
+use super::{CompiledSchedule, ScheduleForm, ScheduleSpec, Times, Varied};
 use crate::registry::{Problems, parse_zone};
 
 /// The schedule's name: its own or the job's, ending with the input's text from
@@ -195,9 +195,6 @@ fn compile_one(
             "expire_after is under one minute, so an occurrence can expire before the server fires it; give it a minute or more",
         );
     }
-    if let Some(problem) = spec.day_rule.as_ref().and_then(|rule| unnamed("day rule", &rule.name)) {
-        problems.add(name, problem);
-    }
     Some(CompiledSchedule {
         name: name.to_owned(),
         job,
@@ -205,7 +202,6 @@ fn compile_one(
         zone,
         weekdays: spec.weekdays,
         month_days: spec.month_days,
-        day_rule: spec.day_rule,
         input: spec.input,
         environments: spec.environments,
         expire_after: spec.expire_after,
@@ -223,7 +219,6 @@ fn shift_and_stretch_problems(name: &str, spec: &ScheduleSpec, problems: &mut Pr
         problems.add(name, ".stretched(0) leaves no interval; give a factor of 1 or more");
     }
     if spec.shift >= std::time::Duration::from_hours(24) {
-        problems
-            .add(name, ".shifted(…) moves times by less than a day; for another day use .on_weekdays(…) or a day rule");
+        problems.add(name, ".shifted(…) moves times by less than a day; for another day use .on_weekdays(…)");
     }
 }

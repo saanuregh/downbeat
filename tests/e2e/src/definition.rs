@@ -69,7 +69,7 @@ pub fn definition_with_manual_migrations() -> Definition {
 
 /// The same pipelines and settings, with no `on_event`.
 pub fn definition_without_callbacks() -> Definition {
-    // `rules` is for tests of schedules that must not fire in any other test; `shifting` holds a
+    // `rules` is for tests of schedules that must not fire in any other test; `hourly` holds a
     // schedule that fires every hour, for the one test that needs it; `measured` holds the many
     // schedules of the firing measurements; `check_only` holds schedules only `check` sees;
     // `production` holds the job that exists only there.
@@ -80,7 +80,7 @@ pub fn definition_without_callbacks() -> Definition {
         "schedules",
         "rules",
         "firing",
-        "shifting",
+        "hourly",
         "measured",
         "production",
         dated_jobs::CHECK_ONLY,
@@ -115,7 +115,7 @@ pub fn definition_without_callbacks() -> Definition {
     definition.pipeline("program_steps", program_steps::program_steps_jobs);
     definition.pipeline("measured", measured::measured_jobs);
     definition.provide(|| async { Err::<Warehouse, _>("the warehouse is closed") });
-    // The values the scheduling rules' day rules read; the calendar never loads.
+    // The values the scheduling rules read; the calendar never loads.
     definition.provide(|| async { Ok::<_, std::convert::Infallible>(scheduling_jobs::DayRules) });
     definition.provide(|| async { Err::<scheduling_jobs::BrokenCalendar, _>("the calendar did not load") });
     if std::env::var_os(DEFINITION_ENV).is_some() {

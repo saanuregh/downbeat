@@ -89,7 +89,7 @@ export DOWNBEAT_SERVER_URL=https://downbeat.internal DOWNBEAT_API_KEY=<a key fro
 schedule gives an occurrence now, such as one broker's read for today.
 
 - The preview shows the input.
-- Today being off for the schedule, by its day rule or a dated override, does not hold it back,
+- Today being off for the schedule by a dated override does not hold it back,
   and neither does a pause of the schedule; the preview says when either applies.
 - The job's own `dates`, `not_before` and `not_after` rules apply, as for any start. On a day that is not one
   of a dated job's dates, the run is for its latest date, and the preview says so.
@@ -177,7 +177,7 @@ preview: the preview says how many occurrences the day loses.
 - One override per schedule and date; a second replaces the first.
 - **Remove…** beside an override on the Calendar takes it away.
 - Overrides do not hold back **Run now** or a backfill.
-- How overrides fit with day rules is in [Schedules](../build/schedules.md#a-dated-override-at-runtime).
+- How overrides fit with the job's dates rule is in [Schedules](../build/schedules.md#a-dated-override-at-runtime).
 
 ## Backfill
 
@@ -187,8 +187,8 @@ a scheduled job, or one that only follows another.
 - Only a dated job can be backfilled, because only its runs do a given date's work. A
   `latest_date_only` job cannot be. The console offers **Backfill…** on every other dated job.
 - The dates are the job's own: a date its `dates` rule turns off is passed over. A rule that
-  takes the input is asked with the input that date would start with. The schedules' day rules and
-  dated overrides do not apply. A date that is not ready yet by the job's `not_before` rule waits
+  takes the input is asked with the input that date would start with. Dated overrides do not
+  apply. A date that is not ready yet by the job's `not_before` rule waits
   until it is, and a date whose latest start by its `not_after` rule has passed ends `expired`.
 - The job's other input, such as a market or a broker, is the same for every date. The console
   fills it in from one of the job's schedules. Through the API, send `input`, or name a `schedule`

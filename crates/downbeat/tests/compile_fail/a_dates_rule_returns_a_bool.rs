@@ -1,8 +1,8 @@
 use downbeat::prelude::*;
 
-/// A schedule's day rule: it can move times, which a job's dates cannot.
-fn weekdays(_date: NaiveDate, _nothing: &()) -> Day {
-    Day::Normal
+/// Says whether a date is open but not why it is off, which a job's dates rule must.
+fn weekdays(_date: NaiveDate, _nothing: &()) -> bool {
+    true
 }
 
 #[job(dates = weekdays)]

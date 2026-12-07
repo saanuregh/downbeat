@@ -161,7 +161,7 @@ impl Registry {
         dates::inherit_dates(&mut jobs, &mut problems);
         // Only once the dates are inherited is it known which jobs have none.
         check_only_after_job_dates(&jobs, &schedules, &mut problems);
-        check_dependencies(&jobs, &schedules, &definition.dependencies, &mut problems);
+        check_dependencies(&jobs, &definition.dependencies, &mut problems);
         if let Some(problem) = definition.settings.shutdown_problem() {
             problems.add("settings", problem);
         }

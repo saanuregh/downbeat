@@ -101,7 +101,7 @@ async fn an_input_the_schedule_builds_is_read_as_firing_reads_it() {
 async fn an_idempotency_key_is_scoped_to_the_schedule() {
     let database = Database::fresh().await;
     let rpc = local_rpc_in(&database, "rules").await;
-    rpc.pause_until_resumed(PauseKind::Job, "on_the_clock", "keep it queued").await;
+    rpc.pause_until_resumed(PauseKind::Job, "never_on_the_clock", "keep it queued").await;
 
     let first = run_now_once(&rpc, "never_fires", "2026-12-01").await;
     let second = run_now_once(&rpc, "all_day_every", "2026-12-01").await;

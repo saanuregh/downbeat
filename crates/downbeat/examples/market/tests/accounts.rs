@@ -56,9 +56,9 @@ async fn each_account_schedule_syncs_its_own_account() {
 }
 
 #[tokio::test]
-async fn tokens_expire_90_minutes_early_on_a_short_day() {
-    assert_eq!(times("production", "expire_tokens_north", date(2026, 12, 24)).await, [time(14, 15)]);
-    assert_eq!(times("production", "expire_tokens_south", date(2026, 12, 23)).await, [time(15, 45)]);
+async fn tokens_expire_after_trading_on_trading_days_only() {
+    assert_eq!(times("production", "expire_tokens_north", date(2026, 12, 24)).await, [time(15, 45)]);
+    assert!(times("production", "expire_tokens_south", date(2026, 12, 25)).await.is_empty(), "not on a holiday");
 }
 
 #[tokio::test]

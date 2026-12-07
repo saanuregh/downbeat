@@ -72,7 +72,7 @@ impl Dependencies {
         &self.provided_twice
     }
 
-    /// `()` is always provided, so a day rule that needs nothing, such as `every_day`, can take it.
+    /// `()` is always provided, so a rule that needs nothing, such as `every_day`, can take it.
     pub(crate) fn provides(&self, dependency: Dependency) -> bool {
         dependency.type_id == TypeId::of::<()>() || self.factories.contains_key(&dependency.type_id)
     }

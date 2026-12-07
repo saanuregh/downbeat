@@ -70,7 +70,7 @@ Modules: `job/`, `definition.rs`, `registry/`, `check.rs`, `env.rs`, `cli.rs`, `
    ready when the job's `not_before` rule returns `None` or a time not after now; without one,
    every date is. A date's latest start is the time the job's `not_after` rule returns; without
    one, or when it returns `None`, the date has none. The default date does not look at the
-   latest start, so it may be a date whose runs then expire (rule 6.9). A day rule or dates rule may take `&()`, which needs nothing provided. A job's
+   latest start, so it may be a date whose runs then expire (rule 6.9). A rule may take `&()`, which needs nothing provided. A job's
    dates rule is its own `dates` rule; a dated job linked with `.after` or `.after_ended` and
    without one must take the rule of its dated parents, through any chain of such followers, and
    every rule below that names the dates rule reads that rule. Building the registry must fail when
@@ -84,10 +84,10 @@ Modules: `job/`, `definition.rs`, `registry/`, `check.rs`, `env.rs`, `cli.rs`, `
     returning `Option<DateTime<Utc>>`) are each a named function of the date and a provided value, `fn(NaiveDate, &C)`, or of the date, the job's input and a
     provided value, `fn(NaiveDate, &Input, &C)`; building the registry must fail on a closure or
     any other function whose name is not an identifier, such as a function pointer, as it must for
-    a schedule's day rule and an `.only_if` test, because each is shown by its name. A generic
+    an `.only_if` test, because each is shown by its name. A generic
     function's name leaves out its type arguments.
-    A dates rule cannot move times, so it returns `DateIs`, not a schedule's `Day`. Undated jobs may
-    have both; an undated run's date for them is the date it was due, in its schedule's zone for a
+    Undated jobs may
+    have these rules too; an undated run's date for them is the date it was due, in its schedule's zone for a
     run a schedule created and in the definition's zone otherwise. Where a rule that takes the
     input is asked without it (a linked child's default date when it is created, the console's
     recent dates, another job's `done_on_same_date()` need), every date is valid and ready and has
@@ -444,21 +444,19 @@ Modules: `schedule/` (with `schedule/plan.rs`), `server/fire.rs`, `server/backfi
    an occurrence at the date's local midnight; else, for a schedule with `.only_after_job_dates()`,
    `Off` when the job's dates rule (its own or inherited) turns the day before off, asked with the
    same input, because its run would be for the same latest date as the morning before;
-   else the day rule's answer (`Off`, `Earlier(d)` or `Later(d)`, both shifted plans, or
-   `Normal`); else the normal times. Building the registry must fail on `.only_after_job_dates()`
+   else the normal times. Building the registry must fail on `.only_after_job_dates()`
    without `.for_previous_date()`, or on a job with no dates rule of its own or its parents',
    because without the first the run is not for the day before, and without a rule every day is
    one of the job's dates.
-2. Weekday and day-of-month filters must apply only to normal and shifted plans. A date that fails
-   a filter has no occurrences, even when the day rule calls it normal, so `check` must warn about
-   a schedule that has a filter and a day rule.
-3. `daily_at`: each listed time on the date, moved by the schedule's `.shifted(…)` offset and by
-   the day rule's shift if shifted. A time moved past midnight belongs to the date it was moved from.
+2. Weekday and day-of-month filters must apply to the normal times: a date that fails a filter
+   has no occurrences.
+3. `daily_at`: each listed time on the date, moved by the schedule's `.shifted(…)` offset. A time
+   moved past midnight belongs to the date it was moved from.
 4. `every(i)` with a window `start..end`: from `start` on the date, every `i` of elapsed time,
-   while at or before `end` (on the next date when `end < start`). Shifted plans move the window.
-   Every occurrence belongs to the window's start date.
+   while at or before `end` (on the next date when `end < start`). Every occurrence belongs to
+   the window's start date.
 5. `every(i)` with no window: from local midnight, every `i`, while before the next local
-   midnight. A shift has no effect. In both forms `i` must be from one second to one day;
+   midnight. In both forms `i` must be from one second to one day;
    building the registry must fail otherwise, because a longer interval would still fire once a
    day.
 6. Wall-clock times must be resolved in the schedule's zone. A time that does not exist must
@@ -530,14 +528,14 @@ statement:
 
 22. A schedule with `.varies_in(environments, change)` must fire, register and hash, in an
     environment a variant names, with the variant's kind, times, interval, window, weekdays, days
-    of the month, day rule, zone, expiry, `.shifted(…)` and `.stretched(…)`, and with the
+    of the month, zone, expiry, `.shifted(…)` and `.stretched(…)`, and with the
     schedule's own name, input, environments, `.for_previous_date()` and
     `.only_after_job_dates()`. In any other
     environment, and in `check`, it is the schedule as written. A schedule's kind (`every` or
     `daily_at`) is a type, so `.between(…)` and `.stretched(…)` exist only on `every` and
     `.shifted(…)` only on `daily_at`. `.every(…)` and `.daily_at(…)` on a schedule make it that
     kind, keeping every setting but its times, interval, window, shift and stretch, so a variant
-    of the other kind keeps the schedule's input, days, day rule, zone and expiry.
+    of the other kind keeps the schedule's input, days, zone and expiry.
 23. Building the registry must fail when a variant names no environment, an environment the
     schedule does not exist in (outside its `.in_environments`, or its job's `environments` when
     it has none of its own, rule 1.13, or the definition's list), or
@@ -552,7 +550,7 @@ statement:
     text is empty.
 25. `check` and the API's schedule and job descriptions must print a schedule with
     variants as written, then, in parentheses, each variant's environments and times, with the
-    zone and each later part (weekdays, days of the month, day rule, expiry) only where it
+    zone and each later part (weekdays, days of the month, expiry) only where it
     differs.
 
 ## 9. Leases, fencing, lost workers and the reaper
@@ -646,7 +644,7 @@ Modules: `process.rs`, `worker/child_handle.rs`, `worker/call.rs`, `child_proces
      reaper takes its runs back (section 9). The definition's `redact` hook runs on the thread
      that reads a program's output stream (rule 10.7), in the worker for a program job and in the
      run's child for a step: if it panics on a line, that line is withheld;
-   - in the server process: a schedule's `.input(…)` function and its day rule
+   - in the server process: a schedule's `.input(…)` function and its job's dates rule
      (section 8); decoding, hashing and reading the `one_per` field of an input before a run is
      created, and decoding an output set by hand; for the preview of a start with
      `ignore_conditions` (14.17), the job's `only_if` tests and `done_for` closures, where a panic
@@ -857,8 +855,8 @@ Modules: `server/http.rs` (listener and routes), `rpc/` (`server.rs`, `api_keys.
    deploy an older server reads what a newer one wrote. Running a
    schedule now must take its input from the schedule's input for an occurrence at the database's
    now in the schedule's zone, decoded as firing decodes it; refuse an `input` in the request
-   (`bad_input`); answer `not_found` for a schedule not registered here; ignore the day rule,
-   dated overrides and a pause of the schedule; for a dated job, take the date an occurrence now
+   (`bad_input`); answer `not_found` for a schedule not registered here; ignore dated
+   overrides and a pause of the schedule; for a dated job, take the date an occurrence now
    would have, or the default date when the job does not have that date, while a
    date the request names is kept and the run is then skipped when the job does not have it (rule
    6.9); record the schedule on the run and its audit row; and claim an idempotency key for the
@@ -887,7 +885,7 @@ Modules: `server/http.rs` (listener and routes), `rpc/` (`server.rs`, `api_keys.
     active pauses, paged by kind and then name. A pause must have a non-empty note and either a
     future `until` or `until_resumed = true`. A resume of something not paused, or whose pause has
     already ended, is `conflict`.
-12. A day rule, or a dates, `not_before` or `not_after` rule, that fails while a call is answered
+12. A dates, `not_before` or `not_after` rule that fails while a call is answered
     is the product's failure, not the call's: `rule_failed`.
 13. The report must count each job's runs by the calendar day, in the definition's zone, on which
     they finished, from the runs the history still holds, leaving out dry runs. A pruned run

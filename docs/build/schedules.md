@@ -1,6 +1,6 @@
 # Schedules
 
-For product developers saying when jobs start. It covers `daily_at` and `every`, day rules, zones,
+For product developers saying when jobs start. It covers `daily_at` and `every`, special days, zones,
 environments, late occurrences, and what deploys do to schedules.
 
 Two words used here:
@@ -36,7 +36,6 @@ belongs to the other kind, such as `.shifted(…)` on `every(…)`, does not com
 | `.between("18:45", "22:30")` | `every` only: a window. It fires at the first time, then every interval, up to and including the second time. A window may cross midnight; it then belongs to the date it started on. | All day |
 | `.on_weekdays([Weekday::Mon, Weekday::Tue, …])` | Only on these weekdays (`chrono::Weekday`, in the prelude). | Every day |
 | `.on_days_of_month([1, 15])` | Only on these days of the month, 1 to 31. | Every day |
-| `.day_rule(rule)` | A day rule that can turn a day off or move its times; see [special days](#special-days). | None |
 | `.input(\|occurrence\| …)` | The input of each run, computed from the `&Occurrence`. Required when the job takes an input: without it, the code does not compile. A fixed value is `\|_\| value`. | None |
 | `.in_zone("UTC")` | A zone for this schedule only. | The definition's zone |
 | `.in_environments(["production"])` | The schedule exists only in these environments. | Every environment |
@@ -107,7 +106,7 @@ async fn expire_tokens(_run: Run, broker: Broker) -> JobResult<()> {
 fn tokens(pipeline: &mut Pipeline) {
     // Schedules expire_tokens_north and expire_tokens_south.
     pipeline.job(expire_tokens).schedules(
-        daily_at(["04:19", "06:19"]).day_rule(short_days).for_each_input([Broker::North, Broker::South]),
+        daily_at(["04:19", "06:19"]).for_each_input([Broker::North, Broker::South]),
     );
 }
 ```
@@ -142,54 +141,15 @@ Wall-clock times are resolved in the zone and stored in UTC:
 
 Two layers handle days that differ from the usual:
 
-- a **day rule** in code, for what your product's calendar knows;
+- the job's **dates rule** in code, for what your product's calendar knows;
 - a **dated override** at runtime, for a day nobody put in the calendar.
 
-Put the calendar on the job with `#[job(dates = rule)]`, not on its schedules, because the job's
-dates rule is the one rule every start obeys (a schedule, a start by hand, Run now, a backfill, a
-link, a retry), while a schedule's `.day_rule(…)` only decides when that schedule fires. A dates
-rule returns `DateIs` (`Open` or `Off`); see [which dates a job has](jobs.md#which-dates-a-job-has).
-Keep a schedule's day rule for what only that schedule means:
-
-- times moved earlier or later on a short day;
-- a schedule for the date before that fires on other days than the job's dates;
-- days off for an undated job's schedule that has no dates rule.
-
-A job's dates rule may take the job's input, such as a market; a schedule's day rule cannot.
-
-### A day rule, in code
-
-A day rule is a named function of the date and one value the definition provides, returning a
-`Day`:
-
-```rust
-/// The days the exchange closes early.
-struct ShortDays(Vec<NaiveDate>);
-
-/// On a short day the close is 90 minutes early, so the schedule's times are too.
-fn short_days(date: NaiveDate, short: &ShortDays) -> Day {
-    if short.0.contains(&date) { Day::Earlier(90.minutes()) } else { Day::Normal }
-}
-
-definition.provide(|| async { Ok::<_, std::convert::Infallible>(ShortDays(load_holidays())) });
-```
-
-| `Day` | On `daily_at` | On `every(…).between(…)` | On `every(…)` all day |
-| --- | --- | --- | --- |
-| `Normal` | The usual times | The usual window | The usual times |
-| `Off(reason)` | No occurrences | No occurrences | No occurrences |
-| `Earlier(by)`, `Later(by)` | Every time moves by `by` | The window moves by `by` | No effect |
-
-- `by` is a `Duration`, written as `.shifted(…)` takes it, such as `Day::Earlier(90.minutes())`.
-- The rule runs in every server, often. It must be quick and give the same answer for the same
-  date everywhere: read a calendar the product has loaded, never the clock or the network.
-- Write it as a named function, because its name is shown wherever the day is. A closure or a
-  function pointer is a `check` problem. A generic function is named without its type arguments.
-- `check` fails when the definition does not provide the rule's value. A rule that needs no value
-  takes `&()`, which is always provided.
-- The reason of an `Off` day is shown wherever the gap is shown.
-- Weekday and day-of-month filters apply after a day rule, and remove days it calls normal, such as
-  a special Saturday session. `check` warns when a schedule has both: let the rule choose the days.
+Put the calendar on the job with `#[job(dates = rule)]`. It is the one rule every start obeys (a
+schedule, a start by hand, Run now, a backfill, a link, a retry), and the job's schedules do not
+fire on a date it turns off. It returns `DateIs` (`Open` or `Off`), may take the job's input, such
+as a market, and works on undated jobs too; see
+[which dates a job has](jobs.md#which-dates-a-job-has). A schedule's `.on_weekdays(…)` and
+`.on_days_of_month(…)` limit only that schedule.
 
 ### A dated override, at runtime
 
@@ -202,14 +162,13 @@ For a given schedule and date, the first of these that applies wins:
 1. a dated override;
 2. the job's dates rule turning the date off (unless the schedule is `.for_previous_date()`), or,
    with `.only_after_job_dates()`, turning the day before off;
-3. the schedule's day rule;
-4. the normal times.
+3. the normal times, on the schedule's weekdays and days of the month.
 
 - An override only turns a date off. To run a job at another time, start it with `not_before`.
 - It never fires the past. An occurrence that already fired is not undone, and removing an
   override does not fire the times that passed while it applied.
 - Overrides are deleted 30 days after their date.
-- Backfills ignore overrides and schedules' day rules. They follow the job's dates rule.
+- Backfills ignore overrides. They follow the job's dates rule.
 - The test kit's `Schedules` does not apply overrides, because they live in the database.
 
 ## Late and missed occurrences
@@ -281,7 +240,7 @@ is with `DOWNBEAT_ENVIRONMENT` or `--environment`.
 `.varies_in(environments, |s| …)` gives the schedule other times in the environments it names. The
 closure gets the schedule as written so far and returns it changed. `|s| s.every(5.minutes())` or
 `|s| s.daily_at(["07:00"])` makes it the other kind, keeping its input, weekdays, days of the
-month, day rule, zone and expiry, and dropping its times, interval, window, shift and stretch.
+month, zone and expiry, and dropping its times, interval, window, shift and stretch.
 Elsewhere the schedule fires as written. It stays one schedule, with one name and one input, so a
 pause, an override or a runbook names it the same way everywhere.
 
@@ -300,7 +259,7 @@ pipeline
 ```
 
 - A variant may change only when the schedule fires: its times or interval, window, weekdays, days
-  of the month, day rule, zone and expiry. `check` fails on a variant that changes the name, the
+  of the month, zone and expiry. `check` fails on a variant that changes the name, the
   environments, the input, `.for_previous_date()` or `.only_after_job_dates()`, and on one that returns a schedule it built
   anew, such as `|_| every(5.minutes())`, because that drops every other setting.
 - Each environment a variant names must be one the schedule exists in (its `.in_environments`, or

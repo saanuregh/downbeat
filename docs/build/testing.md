@@ -129,7 +129,7 @@ instant:
 | `Schedules::of(definition(), Some("production"))` | Builds the definition as a role in that environment would (`None`: every schedule), or fails with `check`'s problems. |
 | `.names()` | The schedules this environment has, sorted. |
 | `.day(date).await` | Every occurrence of every schedule on a local date, sorted by instant and then schedule name. Each `Firing` has the `schedule`, `job`, `occurrence`, `input` and `for_date`, and `repeats`, true for an `every(…)` schedule, so a test can summarise frequent ones. |
-| `.on(schedule, date).await` | The occurrences on a local date, after the job's dates and the day rule. Dated overrides live in the database and are not applied. |
+| `.on(schedule, date).await` | The occurrences on a local date, after the job's dates. Dated overrides live in the database and are not applied. |
 | `.next_after(schedule, instant).await` | The first occurrence after an instant. |
 | `.between(schedule, after, until).await` | What a server that was down in between would find missed. |
 | `.input_for(schedule, &occurrence)` | The input a run for that occurrence receives, as JSON. |
@@ -150,7 +150,7 @@ The methods that name a schedule fail with `ScheduleLookup`:
 | --- | --- |
 | `Unknown` | No schedule has the name. |
 | `NotInEnvironment` | The schedule is limited to other environments. |
-| `Failed` | Its day rule, input function or dates failed. |
+| `Failed` | Its input function or its job's dates rule failed. |
 
 So a typo in a test fails, instead of looking like a schedule that is off in this environment.
 
@@ -188,18 +188,17 @@ the fix, on:
   the schedule does not exist in;
 - a job's `environments` list that is empty or names an environment the definition does not list,
   and a schedule of that job limited to an environment outside the list;
-- a day rule, `dates` rule, `not_before` rule, `not_after` rule or `.only_if` test written as a
+- a `dates` rule, `not_before` rule, `not_after` rule or `.only_if` test written as a
   closure or a function pointer;
 - settings whose shutdown steps do not fit in `stop_within`, a lease shorter than two heartbeats,
   or a zero `poll` or `heartbeat`.
 
 It warns, without failing, about:
 
-- each dated job without a dates rule, its own or its parents', whose schedule has a day rule,
-  weekdays or days of the month, because those turn off occurrences, not dates;
+- each dated job without a dates rule, its own or its parents', whose schedule has weekdays or
+  days of the month, because those turn off occurrences, not dates;
 - each schedule of such a job that has none of those, since it fires every day, days off included;
   give the job the rule its dates follow, or `#[job(dates = every_day)]` when every day is meant;
-- each schedule with both a day rule and a weekday or day-of-month filter;
 - each job whose own `kill_grace` is longer than `stop_within`, which a deploy cannot give it;
 - each program job whose program gets no passed variable (its own or the definition's) and no
   `.env(…)`, so it starts with an empty environment. `check` calls the job's function to see its

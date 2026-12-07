@@ -239,10 +239,6 @@ fn named_rule(_date: NaiveDate, _holidays: &Holidays) -> DateIs {
     DateIs::Open
 }
 
-fn named_day_rule(_date: NaiveDate, _holidays: &Holidays) -> Day {
-    Day::Normal
-}
-
 fn named_ready_rule(_date: NaiveDate, _holidays: &Holidays) -> Option<chrono::DateTime<chrono::Utc>> {
     None
 }
@@ -267,10 +263,6 @@ async fn dated_by_named(_run: Run, date: ForDate) -> JobResult<NaiveDate> {
     Ok(*date)
 }
 
-fn closure_day_rule(pipeline: &mut Pipeline) {
-    pipeline.job(plain).schedule(daily_at(["07:00"]).day_rule(|_: NaiveDate, _: &Holidays| Day::Normal));
-}
-
 fn closure_dates_rule(pipeline: &mut Pipeline) {
     pipeline.job(dated_by_closure);
 }
@@ -284,13 +276,11 @@ fn closure_not_after_rule(pipeline: &mut Pipeline) {
 }
 
 fn named_rules(pipeline: &mut Pipeline) {
-    pipeline.job(dated_by_named).schedule(daily_at(["07:00"]).day_rule(named_day_rule));
+    pipeline.job(dated_by_named).schedule(daily_at(["07:00"]));
 }
 
 #[test]
-fn a_day_rule_written_as_a_closure_is_reported() {
-    let problems = problems_of(&[("p", closure_day_rule)]);
-    assert_reported(&problems, "plain: its day rule is a closure; write it as a named function");
+fn a_rule_written_as_a_closure_is_reported() {
     let problems = problems_of(&[("p", closure_dates_rule)]);
     assert_reported(&problems, "dated_by_closure: its dates rule is a closure; write it as a named function");
     let problems = problems_of(&[("p", closure_not_before_rule)]);

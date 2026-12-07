@@ -1,5 +1,5 @@
-//! Calling the product's code outside a child: in the server role a schedule's input, a day rule, a
-//! callback; in the worker a run's conditions, link adapter, program function and output check. A
+//! Calling the product's code outside a child: in the server role a schedule's input, a dates rule,
+//! a callback; in the worker a run's conditions, link adapter, program function and output check. A
 //! panic there must cost that one call, never the process, so each call is guarded.
 
 use std::future::Future;
@@ -45,7 +45,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_panic_in_a_future_becomes_an_error() {
-        let result: Result<(), String> = guarded_async("a day rule", async { panic!("bang") }).await;
-        assert_eq!(result, Err("a day rule panicked: bang".to_owned()));
+        let result: Result<(), String> = guarded_async("a dates rule", async { panic!("bang") }).await;
+        assert_eq!(result, Err("a dates rule panicked: bang".to_owned()));
     }
 }

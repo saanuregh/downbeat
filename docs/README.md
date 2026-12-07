@@ -9,7 +9,7 @@ Every page, grouped by reader. Each page opens with who it is for and what it gi
 | [Quick start](build/quick-start.md) | The crate, a first job, a pipeline and a definition, running on your machine. |
 | [Jobs](build/jobs.md) | The job function, `JobData`, how a function ends, policies, dated jobs, program jobs, dependencies. |
 | [Pipelines](build/pipelines.md) | Links, joins, chains, `only_if`, needs, `if_changed`, and the same-work rules. |
-| [Schedules](build/schedules.md) | `daily_at`, `every`, day rules, zones, environments, late occurrences, deploys. |
+| [Schedules](build/schedules.md) | `daily_at`, `every`, special days, zones, environments, late occurrences, deploys. |
 | [Testing](build/testing.md) | Testing jobs and schedules without a database, and `check`. |
 
 ## Run: operators deploying the product

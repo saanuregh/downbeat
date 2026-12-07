@@ -113,7 +113,7 @@ pub(crate) enum Error {
     /// the job's output type.
     #[error("{0}")]
     BadInput(String),
-    /// A day rule, or a `dates`, `not_before` or `not_after` rule, of the product failed: the
+    /// A `dates`, `not_before` or `not_after` rule of the product failed: the
     /// product's code failed, not the request. Holds the rule's failure.
     #[error("a rule of the product failed, not the request: {0}")]
     RuleFailed(String),

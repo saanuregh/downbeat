@@ -117,7 +117,6 @@ fn if_an_input(job: &RegisteredJob, dependency: &crate::dependencies::Dependency
 
 pub(super) fn check_dependencies(
     jobs: &BTreeMap<&'static str, RegisteredJob>,
-    schedules: &BTreeMap<String, CompiledSchedule>,
     dependencies: &Dependencies,
     problems: &mut Problems,
 ) {
@@ -159,19 +158,6 @@ pub(super) fn check_dependencies(
                     ),
                 );
             }
-        }
-    }
-    for (name, schedule) in schedules {
-        if let Some(rule) = &schedule.day_rule
-            && !dependencies.provides(rule.dependency)
-        {
-            problems.add(
-                name,
-                format!(
-                    "its day rule {} takes &{} but the definition does not provide one",
-                    rule.name, rule.dependency.type_name
-                ),
-            );
         }
     }
 }

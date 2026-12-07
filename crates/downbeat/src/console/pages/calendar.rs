@@ -131,7 +131,7 @@ async fn calendar(cx: &Cx) -> topcoat::Result<impl View> {
     })
 }
 
-/// One occurrence: when, what it became, and its notes.
+/// One occurrence: when, and what it became.
 #[topcoat::view::component]
 async fn entry_row(cx: &Cx, entry: Entry) -> topcoat::Result<impl View> {
     Ok(view! {
@@ -151,8 +151,7 @@ async fn entry_row(cx: &Cx, entry: Entry) -> topcoat::Result<impl View> {
                 }
             </td>
             <td class="text">
-                if entry.paused { <span class="badge wait">"paused"</span>" " }
-                if let Some(note) = entry.note { (note) }
+                if entry.paused { <span class="badge wait">"paused"</span> }
             </td>
         </tr>
     })
@@ -164,7 +163,6 @@ async fn entry_row(cx: &Cx, entry: Entry) -> topcoat::Result<impl View> {
 async fn repeated_row(cx: &Cx, repeated: Repeated, date: NaiveDate) -> topcoat::Result<impl View> {
     let each = with_query(&day_address(date), SCHEDULE_FIELD, Some(&repeated.schedule));
     let times = format!("{} times", repeated.count);
-    let notes = repeated.notes.join("; ");
     let runs_shown = !repeated.runs.is_empty();
     Ok(view! {
         <tr data-test="entry">
@@ -191,8 +189,7 @@ async fn repeated_row(cx: &Cx, repeated: Repeated, date: NaiveDate) -> topcoat::
                 " · " <a href=(each) data-test="show-each">"Show each"</a>
             </td>
             <td class="text">
-                if repeated.paused { <span class="badge wait">"paused"</span>" " }
-                (notes)
+                if repeated.paused { <span class="badge wait">"paused"</span> }
             </td>
         </tr>
     })
@@ -261,8 +258,6 @@ struct Repeated {
     /// The latest occurrence's run.
     last_run: Option<uuid::Uuid>,
     paused: bool,
-    /// Each different note, in time order.
-    notes: Vec<String>,
 }
 
 /// The day's occurrences as rows in time order: a schedule that fires once as its occurrence,
@@ -304,7 +299,6 @@ impl Repeated {
             upcoming: 0,
             last_run: None,
             paused: false,
-            notes: Vec::new(),
         };
         for occurrence in occurrences {
             match occurrence.run {
@@ -316,9 +310,6 @@ impl Repeated {
                 None => repeated.nothing += 1,
             }
             repeated.paused |= occurrence.paused;
-            if let Some(note) = occurrence.note.filter(|note| !repeated.notes.contains(note)) {
-                repeated.notes.push(note);
-            }
         }
         repeated
     }
@@ -331,7 +322,6 @@ struct Entry {
     job: String,
     became: Became,
     paused: bool,
-    note: Option<String>,
 }
 
 /// What an occurrence became.
@@ -359,7 +349,6 @@ impl Entry {
             job: entry.job,
             became,
             paused: entry.paused,
-            note: entry.note,
         }
     }
 }

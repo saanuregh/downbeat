@@ -1,13 +1,13 @@
 //! What a schedule does on a date: its dated override, else the job's dates rule (off on a date it
 //! turns off, or with `.only_after_job_dates()` on a day whose day before it turns off), else its
-//! day rule, else its normal times.
+//! normal times.
 
 use std::collections::HashMap;
 
 use chrono::{DateTime, NaiveDate, TimeDelta, Utc};
 
 use super::times::dates_covering;
-use super::{CompiledSchedule, DateIs, DatesRule, Day, DayPlan, Occurrence};
+use super::{CompiledSchedule, DateIs, DatesRule, DayPlan, Occurrence};
 use crate::registry::Registry;
 
 /// A dated override as planning reads it: its schedule is off on that date, for the note's reason.
@@ -22,8 +22,6 @@ pub(crate) struct ScheduleOverride {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum PlanSource {
     Normal,
-    /// The schedule's day rule.
-    Rule(String),
     /// The job's `dates` rule, which every start obeys.
     JobDates(String),
     Override,
@@ -58,20 +56,6 @@ pub(crate) async fn plan_for(
     {
         let reason = crate::reasons::day_before_not_a_date(day_before, &reason);
         return Ok((DayPlan::Off(reason), PlanSource::JobDates(rule.name.clone())));
-    }
-    if let Some(rule) = &schedule.day_rule {
-        let day = rule.day(date, &registry.dependencies).await?;
-        // A move too large to represent is the largest there is, which skips the date as any
-        // move too large to apply does.
-        let by = |moved: std::time::Duration| TimeDelta::from_std(moved).unwrap_or(TimeDelta::MAX);
-        let plan = match day {
-            Day::Normal => DayPlan::Normal,
-            Day::Off(reason) => DayPlan::Off(reason),
-            Day::Earlier(moved) => DayPlan::Shifted(-by(moved)),
-            Day::Later(moved) => DayPlan::Shifted(by(moved)),
-        };
-        let source = if plan == DayPlan::Normal { PlanSource::Normal } else { PlanSource::Rule(rule.name.clone()) };
-        return Ok((plan, source));
     }
     Ok((DayPlan::Normal, PlanSource::Normal))
 }
@@ -128,8 +112,8 @@ pub(crate) async fn count_between(
 }
 
 /// The first occurrence after `after`, looking ahead at most a year and a few days. A date's times
-/// can be moved past the next date's first, so the two dates after the first date with an
-/// occurrence are checked too; a move of two days or more is not looked for.
+/// can fall on the next date (a window across midnight, or a time shifted past it), so the two
+/// dates after the first date with an occurrence are checked too.
 pub(crate) async fn next_after(
     registry: &Registry,
     schedule: &CompiledSchedule,
@@ -154,7 +138,7 @@ pub(crate) async fn next_after(
 
 /// The next occurrence of each of these schedules after `after`, for the lists, from the overrides
 /// of all of them in the year ahead ([`crate::store::overrides::in_year_ahead`]). A schedule with no
-/// occurrence in that year, or whose day rule fails, has none.
+/// occurrence in that year, or whose dates rule or input fails, has none.
 pub(crate) async fn next_occurrences(
     registry: &Registry,
     schedules: &[&CompiledSchedule],

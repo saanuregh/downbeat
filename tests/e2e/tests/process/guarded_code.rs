@@ -143,10 +143,10 @@ async fn a_callback_that_panics_costs_only_that_delivery() {
     assert!((240.0..=360.0).contains(&event_ahead), "the event comes round again in five minutes: {event_ahead}");
 }
 
-// 10.1: a day rule or `dates` rule of the product that fails is the product's failure, not the
-// request's: `rule_failed`, wherever the rule is read.
+// 10.1: a `dates` rule of the product that fails is the product's failure, not the request's:
+// `rule_failed`, wherever the rule is read.
 #[tokio::test]
-async fn a_failing_day_rule_or_dates_rule_answers_rule_failed() {
+async fn a_failing_dates_rule_answers_rule_failed() {
     let database = Database::fresh().await;
     let rpc = local_rpc_in(&database, "rules").await;
     let until = chrono::Utc::now() + chrono::TimeDelta::days(2);
@@ -161,12 +161,12 @@ async fn a_failing_day_rule_or_dates_rule_answers_rule_failed() {
         start(false),
         start(true),
         Request::OverridesAdd {
-            request: OverrideRequest::new(["day_rule_fails"], date, OverrideChange::Off, "n"),
+            request: OverrideRequest::new(["dates_rule_fails"], date, OverrideChange::Off, "n"),
             preview: true,
         },
         Request::PausesAdd {
             kind: PauseKind::Schedule,
-            name: Some("day_rule_fails".into()),
+            name: Some("dates_rule_fails".into()),
             request: PauseRequest::new("n").until(until),
             preview: true,
         },

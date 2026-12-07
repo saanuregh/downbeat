@@ -199,16 +199,6 @@ words! {
 }
 
 words! {
-    /// Where a calendar occurrence's times came from.
-    CalendarSource {
-        /// The schedule's own times.
-        Normal => "normal",
-        /// A day rule moved them.
-        Rule => "rule",
-    }
-}
-
-words! {
     /// Why a queued run is not running.
     QueuedBecause {
         /// Due, and waiting for a free slot on its queue.
@@ -395,7 +385,7 @@ words! {
         BadInput => "bad_input",
         /// The server failed; its log says why.
         Internal => "internal",
-        /// A day rule, or a `dates`, `not_before` or `not_after` rule, of the product failed: its
+        /// A `dates`, `not_before` or `not_after` rule of the product failed: its
         /// value did not load, the input did not fit it, or it panicked. The product's code
         /// failed, not the request.
         RuleFailed => "rule_failed",

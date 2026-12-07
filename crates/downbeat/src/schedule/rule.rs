@@ -1,5 +1,5 @@
-//! Rules about dates written by the product: a schedule's day rule, a job's `dates` rule, and its
-//! `not_before` and `not_after` rules. Each is a named function of the date and a value the definition provides,
+//! Rules about dates written by the product: a job's `dates` rule, and its `not_before` and
+//! `not_after` rules. Each is a named function of the date and a value the definition provides,
 //! and a job's rules may take the job's input too; [`DateRule`] accepts both shapes, and [`Rule`]
 //! is either with its types erased.
 
@@ -10,7 +10,7 @@ use chrono::{DateTime, NaiveDate, Utc};
 use futures::future::BoxFuture;
 use serde_json::Value;
 
-use super::{DateIs, Day};
+use super::DateIs;
 use crate::dependencies::{Dependencies, Dependency};
 use crate::job::{JobData, decode};
 use crate::registry::NAMED_RULE;
@@ -45,7 +45,7 @@ use crate::registry::NAMED_RULE;
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not a date rule that returns `{Out}`",
     label = "not a `fn(NaiveDate, &C) -> {Out}` or `fn(NaiveDate, &Input, &C) -> {Out}`",
-    note = "a job's `dates` rule returns `DateIs` (`Open` or `Off`); a schedule's `.day_rule(…)` returns `Day`"
+    note = "a job's `dates` rule returns `DateIs` (`Open` or `Off`)"
 )]
 pub trait DateRule<I, Out, M>: sealed::Erase<I, Out, M> {}
 
@@ -120,8 +120,7 @@ type RuleCall<Out> =
 /// A rule with its types erased.
 pub(crate) struct Rule<Out> {
     pub(crate) name: String,
-    /// What the rule is, to name it in an error: "day rule", "dates rule", "ready rule" or "latest
-    /// start rule".
+    /// What the rule is, to name it in an error: "dates rule", "ready rule" or "latest start rule".
     kind: &'static str,
     /// The rule function's type, which tells two rules with one name apart.
     function: TypeId,
@@ -130,9 +129,6 @@ pub(crate) struct Rule<Out> {
     pub(crate) uses_input: bool,
     call: RuleCall<Out>,
 }
-
-/// A schedule's day rule: what the schedule does on a date.
-pub(crate) type DayRule = Rule<Day>;
 
 /// A job's `dates` rule: whether a date is one of the job's.
 pub(crate) type DatesRule = Rule<DateIs>;
@@ -193,13 +189,6 @@ impl<Out: Send + 'static> Rule<Out> {
     }
 }
 
-impl DayRule {
-    /// What a rule that takes no input says about a date.
-    pub(crate) async fn day(&self, date: NaiveDate, dependencies: &Arc<Dependencies>) -> Result<Day, String> {
-        self.call(date, None, dependencies).await
-    }
-}
-
 /// What [`rule_name`] gives for a closure, which has no name to show.
 pub(crate) const CLOSURE_NAME: &str = "{{closure}}";
 
@@ -222,7 +211,7 @@ pub(crate) fn rule_name(type_name: &str) -> String {
 }
 
 /// Why `check` refuses a rule or test of this name, if it does: a closure or a function pointer
-/// has no name to show. `what` is the rule's kind, such as "day rule".
+/// has no name to show. `what` is the rule's kind, such as "dates rule".
 pub(crate) fn unnamed(what: &str, name: &str) -> Option<String> {
     let mut characters = name.chars();
     let is_identifier = characters.next().is_some_and(|first| first.is_alphabetic() || first == '_')

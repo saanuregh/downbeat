@@ -54,7 +54,7 @@ pub use job::{
 pub use pipeline::{
     Ended, Failure, HasParents, JobBuilder, MapExt, Mapped, Need, NeedOn, NoParents, Parents, Pipeline,
 };
-pub use schedule::{Daily, DateIs, DateRule, Day, Every, Occurrence, Schedule, daily_at, every, every_day};
+pub use schedule::{Daily, DateIs, DateRule, Every, Occurrence, Schedule, daily_at, every, every_day};
 pub use units::{Bytes, BytesExt, DurationExt};
 
 pub use crate::rpc::types::{FailedBecause, RunStatus, RunView, SkippedBecause, StartRequest, StartedBy};
@@ -109,9 +109,9 @@ pub async fn migrate(database_url: &str) -> std::result::Result<(), Error> {
 /// Everything a product's job and pipeline code uses, in one import.
 pub mod prelude {
     pub use crate::{
-        BytesExt, DateIs, Day, Definition, DurationExt, Ended, Event, EventDelivery, FailedBecause, Failure, ForDate,
-        Job, JobData, JobError, JobResult, MapExt, NeedOn, Occurrence, Outcome, Pipeline, Program, RetryOn, Run,
-        RunStatus, Schedule, Started, daily_at, every, every_day, fail, job, not_ready, program, skip,
+        BytesExt, DateIs, Definition, DurationExt, Ended, Event, EventDelivery, FailedBecause, Failure, ForDate, Job,
+        JobData, JobError, JobResult, MapExt, NeedOn, Occurrence, Outcome, Pipeline, Program, RetryOn, Run, RunStatus,
+        Schedule, Started, daily_at, every, every_day, fail, job, not_ready, program, skip,
     };
     pub use chrono::{NaiveDate, Weekday};
     pub use serde::{Deserialize, Serialize};

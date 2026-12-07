@@ -337,7 +337,7 @@ fn check_refuses_each_misuse_of_variants_shifts_stretches_and_inputs() {
     let problems = problems(misuses);
     for expected in [
         "stretched_zero: .stretched(0) leaves no interval; give a factor of 1 or more",
-        "shifted_a_day: .shifted(…) moves times by less than a day; for another day use .on_weekdays(…) or a day rule",
+        "shifted_a_day: .shifted(…) moves times by less than a day; for another day use .on_weekdays(…)",
         "outside_its_environments: it varies in uat2, where it does not exist: add uat2 to its .in_environments(…) or remove the variant",
         "unknown_environment: environment 'qa' is not one the definition lists",
         "twice_for_one_environment: two variants name uat2; give each environment one",

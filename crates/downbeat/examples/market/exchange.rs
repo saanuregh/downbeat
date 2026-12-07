@@ -51,15 +51,7 @@ impl Exchange {
 #[derive(Debug)]
 pub struct Holidays(pub Vec<NaiveDate>);
 
-/// The days the exchange closes early: a calendar the app loads once.
-#[derive(Debug)]
-pub struct ShortDays(pub Vec<NaiveDate>);
-
 /// What the exchange's calendar says this year: here, written in.
 pub(crate) fn holidays() -> Vec<NaiveDate> {
     vec![NaiveDate::from_ymd_opt(2026, 12, 25).expect("a valid date")]
-}
-
-pub(crate) fn short_days() -> Vec<NaiveDate> {
-    vec![NaiveDate::from_ymd_opt(2026, 12, 24).expect("a valid date")]
 }

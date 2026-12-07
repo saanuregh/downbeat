@@ -7,8 +7,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, Datelike, NaiveDate, Utc};
 use downbeat::rpc::types::{
-    BackfillRequest, BackfillView, CalendarDay, CalendarSource, Done, ErrorCode, OverrideChange, OverrideRequest,
-    OverrideView, Page,
+    BackfillRequest, BackfillView, CalendarDay, Done, ErrorCode, OverrideChange, OverrideRequest, OverrideView, Page,
 };
 use downbeat::rpc::{Code, Request};
 use support::rpc::{Rpc, local_rpc_in, refusal};
@@ -66,17 +65,16 @@ async fn an_off_override_lists_the_date_as_a_day_off() {
     let database = Database::fresh().await;
     let rpc = local_rpc_in(&database, "rules").await;
     let day = date("2030-01-31");
-    let times = |calendar: &CalendarDay| -> Vec<(String, CalendarSource)> {
+    let times = |calendar: &CalendarDay| -> Vec<String> {
         calendar
             .entries
             .iter()
             .filter(|entry| entry.schedule == "replaced_window")
-            .map(|entry| (entry.at.format("%H:%M").to_string(), entry.source))
+            .map(|entry| entry.at.format("%H:%M").to_string())
             .collect()
     };
     let normal = rpc.call::<CalendarDay>(Request::CalendarGet { date: Some(day) }).await;
-    let normal_source = |time: &str| (time.to_owned(), CalendarSource::Normal);
-    assert_eq!(times(&normal), [normal_source("09:00"), normal_source("09:30"), normal_source("10:00")]);
+    assert_eq!(times(&normal), ["09:00", "09:30", "10:00"]);
 
     add_override(&rpc, &request("replaced_window", day, "exchange holiday")).await;
     let off = rpc.call::<CalendarDay>(Request::CalendarGet { date: Some(day) }).await;
@@ -193,16 +191,16 @@ async fn a_backfill_fails_at_a_failed_date_unless_it_continues_on_failure() {
 }
 
 #[tokio::test]
-async fn the_calendar_lists_a_schedule_whose_day_rule_fails_as_off_and_shows_the_others() {
+async fn the_calendar_lists_a_schedule_whose_dates_rule_fails_as_off_and_shows_the_others() {
     let database = Database::fresh().await;
     let rpc = local_rpc_in(&database, "rules").await;
     let day = date("2030-01-31");
-    // One failing day rule does not fail the calendar.
+    // One failing dates rule does not fail the calendar.
     let calendar: CalendarDay = rpc.call(Request::CalendarGet { date: Some(day) }).await;
 
-    for failing in ["day_rule_panics", "day_rule_fails"] {
+    for failing in ["dates_rule_panics", "dates_rule_fails"] {
         let off = calendar.days_off.iter().find(|off| off.schedule == failing).expect(failing);
-        assert!(off.reason.starts_with("Its day rule failed"), "{failing}: {}", off.reason);
+        assert!(off.reason.starts_with("Its day could not be planned"), "{failing}: {}", off.reason);
     }
     assert!(calendar.entries.iter().any(|entry| entry.schedule == "replaced_window"), "other schedules still show");
 }

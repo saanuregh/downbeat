@@ -46,9 +46,9 @@ pub async fn backfill_cannot_start(_run: Run, date: ForDate, input: Text) -> Job
     Ok(input)
 }
 
-/// Started by `shifted_window`, an hourly schedule its day rule moves by half an hour.
+/// Started by `hourly_window`, an hourly schedule with a window and no `expire_after`.
 #[job]
-pub async fn on_a_shifted_window(_run: Run) -> JobResult<()> {
+pub async fn on_an_hourly_window(_run: Run) -> JobResult<()> {
     Ok(())
 }
 
@@ -59,14 +59,10 @@ pub async fn keeps_three(_run: Run) -> JobResult<()> {
 }
 
 /// Backfilled by date: its dates are the 1st and the 3rd of each month, and its schedule fires on
-/// the 1st to the 3rd with a day rule that turns the 2nd off.
+/// the 1st to the 3rd.
 #[job(dates = the_first_and_the_third)]
 pub async fn backfilled_early_day(_run: Run, date: ForDate) -> JobResult<NaiveDate> {
     Ok(*date)
-}
-
-fn off_on_the_second(date: NaiveDate, _rules: &DayRules) -> Day {
-    if chrono::Datelike::day(&date) == 2 { Day::Off("the 2nd is off".into()) } else { Day::Normal }
 }
 
 fn the_first_and_the_third(date: NaiveDate, _rules: &DayRules) -> DateIs {
@@ -74,10 +70,6 @@ fn the_first_and_the_third(date: NaiveDate, _rules: &DayRules) -> DateIs {
         1 | 3 => DateIs::Open,
         _ => DateIs::Off("only the 1st and the 3rd".into()),
     }
-}
-
-fn half_an_hour_later(_date: NaiveDate, _rules: &DayRules) -> Day {
-    Day::Later(30.minutes())
 }
 
 pub(crate) fn chain_rules_jobs(pipeline: &mut Pipeline) {
@@ -98,19 +90,11 @@ pub(crate) fn chain_rules_jobs(pipeline: &mut Pipeline) {
             .in_environments(["rules"])
             .named("backfill_input_panics"),
     );
-    pipeline.job(on_a_shifted_window).schedule(
-        every(1.hours())
-            .between("00:00", "23:00")
-            .day_rule(half_an_hour_later)
-            .in_environments(["shifting"])
-            .named("shifted_window"),
-    );
+    pipeline
+        .job(on_an_hourly_window)
+        .schedule(every(1.hours()).between("00:00", "23:00").in_environments(["hourly"]).named("hourly_window"));
     pipeline.job(keeps_three);
     pipeline.job(backfilled_early_day).schedule(
-        daily_at(["00:00"])
-            .on_days_of_month([1, 2, 3])
-            .day_rule(off_on_the_second)
-            .in_environments(["rules"])
-            .named("early_days_but_the_second"),
+        daily_at(["00:00"]).on_days_of_month([1, 2, 3]).in_environments(["rules"]).named("early_days_but_the_second"),
     );
 }

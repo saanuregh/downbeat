@@ -1,4 +1,4 @@
-//! Firing and registering schedules (spec section 8, rules 1 and 7–18, and 10.1), one engine step
+//! Firing and registering schedules (spec section 8, rules 7–18, and 10.1), one engine step
 //! at a time against a real database, with no app running, in the `firing` environment. A test
 //! moves a schedule's watermark into the past to stand for missed time, then fires once.
 
@@ -128,23 +128,6 @@ fn close_to(seconds: Option<f64>, expected: f64) -> bool {
     seconds.is_some_and(|seconds| (seconds - expected).abs() < 3.0)
 }
 
-// Rule 1.
-#[tokio::test]
-async fn an_override_takes_precedence_over_a_day_rule() {
-    let database = registered().await;
-    let pool = &database.pool;
-    let watermark = ago(60);
-    due_only(pool, &["ruled_normal"], watermark).await;
-    turn_off(pool, "ruled_normal", &[watermark.date_naive(), Utc::now().date_naive()]).await;
-    fire(pool).await;
-    assert!(runs(pool, "ruled_normal").await.is_empty(), "the override turns off what the day rule keeps");
-
-    sqlx::query("DELETE FROM downbeat.schedule_override").execute(pool).await.unwrap();
-    due_only(pool, &["ruled_normal"], ago(60)).await;
-    fire(pool).await;
-    assert_eq!(runs(pool, "ruled_normal").await.len(), 1, "without the override the day rule's day is normal");
-}
-
 // Rule 18.
 #[tokio::test]
 async fn removing_an_override_never_fires_a_time_before_the_watermark() {
@@ -263,32 +246,32 @@ async fn the_watermark_never_moves_backwards() {
     assert_eq!(state(pool, "never_fires").await.0, ahead, "registering a stale, changed schedule");
 }
 
-// Rule 10, for a day rule.
+// Rule 10, for a dates rule.
 #[tokio::test]
-async fn a_failing_day_rule_raises_schedule_failed_and_is_tried_again_a_minute_later() {
+async fn a_failing_dates_rule_raises_schedule_failed_and_is_tried_again_a_minute_later() {
     let database = registered().await;
     let pool = &database.pool;
     let watermark = ago(60);
-    due_only(pool, &["day_rule_fails"], watermark).await;
+    due_only(pool, &["dates_rule_fails"], watermark).await;
     fire(pool).await;
 
-    let failed = events(pool, "day_rule_fails", "schedule_failed").await;
+    let failed = events(pool, "dates_rule_fails", "schedule_failed").await;
     assert_eq!(failed.len(), 1, "{failed:?}");
     assert!(failed[0]["error"].as_str().unwrap().contains("did not load"), "{failed:?}");
-    assert!(close_to(seconds_from_now(pool, "day_rule_fails", "next_due_at").await, 60.0));
-    assert_eq!(state(pool, "day_rule_fails").await.0, watermark, "the failed firing is rolled back");
+    assert!(close_to(seconds_from_now(pool, "dates_rule_fails", "next_due_at").await, 60.0));
+    assert_eq!(state(pool, "dates_rule_fails").await.0, watermark, "the failed firing is rolled back");
 }
 
-// Rules 10 and 10.1, for a schedule input and a day rule that panic.
+// Rules 10 and 10.1, for a schedule input and a dates rule that panic.
 #[tokio::test]
-async fn a_panicking_input_or_day_rule_costs_only_its_own_schedule() {
+async fn a_panicking_input_or_dates_rule_costs_only_its_own_schedule() {
     let database = registered().await;
     let pool = &database.pool;
-    due_only(pool, &["input_panics", "day_rule_panics", "every_ten_minutes"], ago(60)).await;
+    due_only(pool, &["input_panics", "dates_rule_panics", "every_ten_minutes"], ago(60)).await;
     fire(pool).await;
 
     assert_eq!(runs(pool, "every_ten_minutes").await.len(), 1, "the other schedule still fires");
-    for schedule in ["input_panics", "day_rule_panics"] {
+    for schedule in ["input_panics", "dates_rule_panics"] {
         assert!(runs(pool, schedule).await.is_empty(), "{schedule}");
         let failed = events(pool, schedule, "schedule_failed").await;
         assert_eq!(failed.len(), 1, "{schedule}: {failed:?}");

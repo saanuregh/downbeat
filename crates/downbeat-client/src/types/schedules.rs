@@ -4,7 +4,7 @@ use chrono::{DateTime, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::codes::{CalendarSource, OverrideChange};
+use super::codes::OverrideChange;
 use super::operations::PauseView;
 use super::runs::RunSummary;
 
@@ -17,8 +17,8 @@ pub struct ScheduleView {
     pub job: String,
     /// In words.
     pub times: String,
-    /// The schedule's next occurrence after now, from its times, day rule and dated overrides,
-    /// within a year; none when it has none, or its day rule fails. A pause does not move it.
+    /// The schedule's next occurrence after now, from its times, its job's dates rule and dated
+    /// overrides, within a year; none when it has none, or the rule fails. A pause does not move it.
     pub next_occurrence: Option<DateTime<Utc>>,
     /// The schedule's pause, when it is paused.
     pub paused: Option<PauseView>,
@@ -58,10 +58,6 @@ pub struct CalendarEntry {
     pub job: String,
     /// When it fires.
     pub at: DateTime<Utc>,
-    /// Whether a day rule moved its times.
-    pub source: CalendarSource,
-    /// Which rule moved its times, when one did.
-    pub note: Option<String>,
     /// Whether the schedule is paused.
     pub paused: bool,
     /// For a past occurrence: its run, if it had one.

@@ -76,7 +76,7 @@ message broker; [Performance](performance.md#at-scale) measures how far that goe
 | `definition.rs` | `Definition` (zone, environments, dependencies, pipelines, callbacks) and `Settings` (timings), with the shutdown-fit check. |
 | `cli.rs` | The product binary's command line; the unknown-variable check; starting roles; signal handling; the `start`, `health` and `keygen` commands. |
 | `env.rs` | The name of every `DOWNBEAT_*` environment variable downbeat reads or sets, and the refusal of any other. |
-| `guard.rs` | Calls into product code outside a child process (schedule inputs, day rules, callbacks, `redact`, evaluating a run, a program job's function and output check), with a panic turned into an error that costs only that call. |
+| `guard.rs` | Calls into product code outside a child process (schedule inputs, dates rules, callbacks, `redact`, evaluating a run, a program job's function and output check), with a panic turned into an error that costs only that call. |
 | `evaluate.rs` | Building a run's input, keying it, and evaluating its `only_if` conditions and `done_for` hashes, guarded; used by the worker and by a start preview. |
 | `testing/` | The test kit: `TestRun` (`test_run.rs`), the run a job's `.test(…)` takes and the record of what the function did; `check_problems`, `check_warnings` and `check_output`, which fail with one `Problems` error (`mod.rs`); `test_call` and `test_program` (`test_call.rs`), which the generated `.test(…)` calls so a test applies production's JSON, size and argument checks; `Schedules` (`schedules.rs`), a definition's schedules on any date or instant, with no database. |
 | `measure.rs` | Hidden entry points that run one engine step (claim, prune, deliver, fire, sweep, watch) for the measurements and tests; built only with the `measure` cargo feature, which `tests/e2e` turns on, so a product cannot reach them. |
@@ -96,11 +96,11 @@ message broker; [Performance](performance.md#at-scale) measures how far that goe
 | `pipeline/mod.rs` | `Pipeline` and `JobBuilder`: what starts a job and on what conditions (schedules of either kind, links, needs, `only_if`). A job's own facts are in its attribute, so a pipeline holds only relations. |
 | `pipeline/link.rs` | `.after` parents, tuples, `.map`, `Failure`, `Ended`. |
 | `pipeline/need.rs` | `done_for`, `done_within`, `done_on_same_date`, `or_wait`, `or_fail`. |
-| `schedule/mod.rs` | `daily_at`, `every`, the schedule builder `Schedule<I, K>`, whose kind `K` (`Every` or `Daily`) decides which of `between`, `stretched` and `shifted` it has (`varies_in` may return either kind), `for_each_input`, `Occurrence`, a schedule's `Day` and a job's `DateIs`. |
+| `schedule/mod.rs` | `daily_at`, `every`, the schedule builder `Schedule<I, K>`, whose kind `K` (`Every` or `Daily`) decides which of `between`, `stretched` and `shifted` it has (`varies_in` may return either kind), `for_each_input`, `Occurrence` and a job's `DateIs`. |
 | `schedule/compile.rs` | A schedule as one environment runs it: its name, its variant for the environment, and the problems of its variants. |
-| `schedule/rule.rs` | Rules about dates written by the product: a schedule's day rule and a job's `dates`, `not_before` and `not_after` rules, the public `DateRule` trait that takes them with or without the job's input, the type-erased `Rule`, and the name a rule or an `.only_if` test is shown by. |
+| `schedule/rule.rs` | Rules about dates written by the product: a job's `dates`, `not_before` and `not_after` rules, the public `DateRule` trait that takes them with or without the job's input, the type-erased `Rule`, and the name a rule or an `.only_if` test is shown by. |
 | `schedule/times.rs` | Turning a schedule and a date into occurrences; zone resolution. Pure. |
-| `schedule/plan.rs` | A date's plan: override, the job's dates, day rule or normal times; occurrences between two instants; next occurrence; the times hash and an occurrence's expiry. No database: the caller reads the overrides. |
+| `schedule/plan.rs` | A date's plan: override, the job's dates or normal times; occurrences between two instants; next occurrence; the times hash and an occurrence's expiry. No database: the caller reads the overrides. |
 | `dependencies.rs` | Lazily built, per-process values jobs take by reference. |
 | `units.rs` | `30.minutes()`, `8.gib()`, and compact duration text. |
 | `reasons.rs` | Every reason sentence, in one place. |
@@ -372,7 +372,7 @@ A service's `runs.retry` through `POST /rpc` takes the same path from step 3 on,
 - **Isolation.** Job functions run in child processes, one per run, so a crash, a memory kill or
   a hang costs only that run, and nothing a function leaves behind reaches the next. Shorter
   product code runs guarded in the worker (conditions, adapters, the input type, program job
-  functions and output checks, `redact` on a program job's output streams) or in the server (schedule inputs, day rules,
+  functions and output checks, `redact` on a program job's output streams) or in the server (schedule inputs, dates rules,
   callbacks): a panic costs that call, but a hang holds a thread and an abort stops the process.
   Children never write to the engine's tables.
 - **Callbacks.** Waiting rows are pushed five minutes ahead and committed before the callback

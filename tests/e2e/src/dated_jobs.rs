@@ -16,10 +16,6 @@ pub fn odd_days(date: NaiveDate, _rules: &DayRules) -> DateIs {
     if chrono::Datelike::day(&date).is_multiple_of(2) { DateIs::Off("even days are off".into()) } else { DateIs::Open }
 }
 
-fn always_normal(_date: NaiveDate, _rules: &DayRules) -> Day {
-    Day::Normal
-}
-
 /// Every date but yesterday is valid: today always is, and the date before today is not, so a
 /// schedule for the date before must pass over one.
 fn all_but_yesterday(date: NaiveDate, _rules: &DayRules) -> DateIs {
@@ -112,8 +108,8 @@ pub fn dated_program(date: ForDate) -> Program<Text> {
         .env("FROM_FUNCTION", date)
 }
 
-/// Dated, with schedules whose day rule or weekdays turn dates off but no `dates` rule of its own:
-/// `check` warns about each.
+/// Dated, with schedules but no `dates` rule of its own, one of them limited to a weekday: `check`
+/// warns about each.
 #[job]
 pub async fn dated_by_its_schedule_only(_run: Run, date: ForDate) -> JobResult<NaiveDate> {
     Ok(*date)
@@ -291,7 +287,6 @@ pub(crate) fn dated_rules_jobs(pipeline: &mut Pipeline) {
     pipeline.job(dated_program);
     pipeline
         .job(dated_by_its_schedule_only)
-        .schedule(daily_at(["03:00"]).day_rule(always_normal).in_environments([CHECK_ONLY]).named("ruled_dates"))
         .schedule(daily_at(["04:00"]).on_weekdays([Weekday::Sat]).in_environments([CHECK_ONLY]).named("weekday_dates"))
         .schedule(
             daily_at(["05:00"])

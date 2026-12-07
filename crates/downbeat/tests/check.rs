@@ -46,17 +46,13 @@ async fn forgotten(_run: Run) -> JobResult<()> {
     Ok(())
 }
 
-fn holidays(_date: NaiveDate, _calendar: &Calendar) -> Day {
-    Day::Normal
-}
-
 fn open_days(_date: NaiveDate, _calendar: &Calendar) -> DateIs {
     DateIs::Open
 }
 
 fn broken(pipeline: &mut Pipeline) {
     pipeline.job(first).schedule(daily_at(["25:00"]));
-    pipeline.job(second).schedule(every(1.hours()).in_environments(["prodution"]).day_rule(holidays));
+    pipeline.job(second).schedule(every(1.hours()).in_environments(["prodution"]));
     pipeline.job(needs_both).after((first, second));
     pipeline.job(loop_a).after(loop_b);
     pipeline.job(loop_b).after(loop_a);
@@ -80,7 +76,6 @@ fn check_names_each_problem_and_its_fix() {
         "first: if_changed needs a job that takes an input",
         "first: '25:00' is not a time",
         "second: environment 'prodution' is not one the definition lists",
-        "second: its day rule holidays takes &check::Calendar but the definition does not provide one",
         "needs_both: its parents can never end in the same chain",
         "loop_a: its links form a cycle",
         "uses_pool: it takes &check::Pool but the definition does not provide one; add definition.provide(…), or if it is the job's input, take it by value: `check::Pool`, not `&check::Pool`",

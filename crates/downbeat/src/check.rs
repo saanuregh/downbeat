@@ -31,16 +31,13 @@ pub(crate) fn run(definition: Definition) -> ExitCode {
 
 /// Things that are allowed but worth a second look. They do not fail `check`.
 pub(crate) fn warnings(registry: &Registry) -> Vec<String> {
-    // A schedule's day rule, weekdays or days of the month turn occurrences off, not the job's
-    // dates: backfills, the default date and `.for_previous_date()` would still count those days.
+    // A schedule's weekdays or days of the month turn occurrences off, not the job's dates: backfills, the default date and `.for_previous_date()` would still count those days.
     // A schedule with none of them, on a dated job with no dates rule of its own or its parents',
     // fires every day, days off included, which is usually a forgotten `dates` rule.
     let dates = registry.jobs.values().filter(|job| job.spec.dated && job.dates.is_none()).flat_map(|job| {
         job.schedules.iter().filter_map(|name| {
             let schedule = registry.schedules.get(name)?;
-            let limit = if schedule.day_rule.is_some() {
-                "a day rule"
-            } else if schedule.weekdays.is_some() {
+            let limit = if schedule.weekdays.is_some() {
                 "weekdays"
             } else if schedule.month_days.is_some() {
                 "days of the month"
@@ -54,25 +51,6 @@ pub(crate) fn warnings(registry: &Registry) -> Vec<String> {
             };
             Some(format!(
                 "{}: its schedule {name} has {limit}, but the job has no dates rule; backfills and the default date count every date",
-                job.spec.name
-            ))
-        })
-    });
-    // Weekday and day-of-month filters apply after the day rule, so they remove days the rule
-    // calls normal, such as a special Saturday session.
-    let filtered = registry.jobs.values().flat_map(|job| {
-        job.schedules.iter().filter_map(|name| {
-            let schedule = registry.schedules.get(name)?;
-            schedule.day_rule.as_ref()?;
-            let filter = if schedule.weekdays.is_some() {
-                "weekdays"
-            } else if schedule.month_days.is_some() {
-                "days of the month"
-            } else {
-                return None;
-            };
-            Some(format!(
-                "{}: its schedule {name} has {filter} and a day rule; the filter still removes days the rule calls normal, so let the rule choose the days",
                 job.spec.name
             ))
         })
@@ -92,7 +70,6 @@ pub(crate) fn warnings(registry: &Registry) -> Vec<String> {
     });
     dates
         .chain(grace)
-        .chain(filtered)
         .chain(registry.jobs.values().filter_map(|job| passes_no_environment(job, &registry.program_env)))
         .collect()
 }

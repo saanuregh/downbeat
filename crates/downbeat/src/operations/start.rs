@@ -61,8 +61,8 @@ pub(crate) async fn start(
     start_asked(ops, actor, mode, asked, request, idempotency).await
 }
 
-/// Starts schedule `name`'s job now, with the input the schedule gives an occurrence now. The day
-/// rule and dated overrides do not hold it back; the preview says when today is off.
+/// Starts schedule `name`'s job now, with the input the schedule gives an occurrence now. Dated
+/// overrides do not hold it back; the preview says when today is off.
 pub(crate) async fn start_schedule(
     ops: &Operations,
     actor: &Actor,

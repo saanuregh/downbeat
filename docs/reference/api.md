@@ -100,7 +100,7 @@ For example:
 - `schedules.run_now` starts the schedule's job with the input the schedule gives an occurrence at
   the database's now, in the schedule's zone. An `input` in its request is `bad_input`; a schedule
   not registered in this environment is `not_found`; an input function that fails or panics is
-  `bad_input`. The schedule's day rule, dated overrides and pause do not hold it back; the job's
+  `bad_input`. Dated overrides and a pause of the schedule do not hold it back; the job's
   `dates`, `not_before` and `not_after` rules do. The run and its audit entry record the schedule, and its
   `idempotency_key` is scoped to the schedule as well as the job. See [Run now](../operate/actions.md#run-now).
 
@@ -207,7 +207,6 @@ A word from a closed set is an enum in Rust, written in JSON as the same text:
 | `JobKind` | `JobView.kind`: `function` or `program` |
 | `DateState` | `RecentDate.state` |
 | `BackfillState` | `BackfillView.state`: `running`, `done`, `failed` or `cancelled` |
-| `CalendarSource` | `CalendarEntry.source`: `normal`, or `rule` when a day rule moved the times |
 | `LinkKind` | `PipelineNode.link`: `after`, or `after_any` for a link made with `.after_ended` |
 | `AuditAction` | `AuditEntry.action` |
 | `OverrideChange` | `OverrideView.change` and `OverrideRequest.change`: `off` |
@@ -241,7 +240,7 @@ rows, a word in `data.code`:
 | -32004 | `not_found` | No such job, pipeline, chain, run, schedule, queue, override or backfill. |
 | -32009 | `conflict` | The call does not fit the current state, such as retrying an unfinished run. |
 | -32022 | `bad_input` | The input or output does not fit the job's type, or a dry run of a job that does not support it. |
-| -32000 | `rule_failed` | A day rule, or a `dates`, `not_before` or `not_after` rule, of the product failed while the call was answered: a value it reads did not load, or it panicked. The product's code failed, not the call; the message names the rule. |
+| -32000 | `rule_failed` | A `dates`, `not_before` or `not_after` rule of the product failed while the call was answered: a value it reads did not load, or it panicked. The product's code failed, not the call; the message names the rule. |
 | -32000 | `database` | The server's database could not answer just now: unreachable, a deadlock or serialisation failure, a statement or lock timeout, or a read-only server. Try again. |
 | -32000 | `internal` | The server failed to answer for another reason; its log has the error. |
 
