@@ -117,7 +117,7 @@ fn passes_no_environment(task: &crate::registry::RegisteredTask, env: &crate::ta
         return None;
     }
     let date = task.spec.dated.then(|| chrono::Utc::now().date_naive());
-    // A panic only means no warning here; `check` runs nothing else that could panic meanwhile.
+    // A panic only means no warning here.
     let spec = crate::guard::without_panic_messages(|| {
         crate::guard::guarded(&format!("the program function of {}", task.spec.name), || program(Value::Null, date))
     })

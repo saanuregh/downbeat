@@ -262,7 +262,8 @@ How long an occurrence stays worth running is built in:
   has expired, which does not.
 - The others the rule would have run are dropped. Those more than ten seconds late, and an expired
   one where the walk stopped, are reported to `on_event` as `OccurrencesDropped`, with the count.
-  Counting stops after 1,000 calls of the rule; the event then has `at_least: true`.
+  Counting stops after 1,000 calls of the rule, and leaves out an occurrence whose rule fails; the
+  event then has `at_least: true`.
 - The expiry is the deadline for starting any call: a run not started by then ends as `expired`,
   and so does one still waiting then for another attempt or a recheck. A call already running is
   never stopped for its expiry.

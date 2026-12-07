@@ -119,7 +119,8 @@ pub(crate) struct CaughtUp {
     pub(crate) runs: Option<NextRun>,
     /// The occurrences the rule would have run that do not, newest first.
     pub(crate) dropped: Vec<Occurrence>,
-    /// Whether counting stopped at [`MOST_CALLS_PER_FIRING`], so more may have been dropped.
+    /// Whether counting stopped at [`MOST_CALLS_PER_FIRING`] or passed over a rule that failed, so
+    /// more may have been dropped.
     pub(crate) dropped_at_least: bool,
 }
 
@@ -128,7 +129,9 @@ pub(crate) struct CaughtUp {
 /// expired by `now`. Of the rest, those the rule would have run are dropped: the expired one where
 /// the walk stopped, and the others more than [`REPORT_DROPPED_AFTER`] old. The walk itself is not
 /// capped, since an `every` schedule's occurrences expire after one interval and a `daily_at`
-/// schedule has a few a day; counting the dropped ones stops after [`MOST_CALLS_PER_FIRING`] calls.
+/// schedule has a few a day; counting the dropped ones stops after [`MOST_CALLS_PER_FIRING`] calls
+/// of its own. A rule that fails while counting leaves that occurrence out, so counting never
+/// keeps the run from being created; the count is then a lower bound.
 pub(crate) fn catch_up(
     missed: &[Occurrence],
     now: DateTime<Utc>,
@@ -136,7 +139,6 @@ pub(crate) fn catch_up(
     mut decide: impl FnMut(&Occurrence) -> Result<Decision, String>,
 ) -> Result<CaughtUp, String> {
     let mut caught_up = CaughtUp::default();
-    let mut calls = 0;
     let mut newest_first = missed.iter().rev();
     let mut stopped_at_expired = None;
     for occurrence in newest_first.by_ref() {
@@ -144,21 +146,21 @@ pub(crate) fn catch_up(
             stopped_at_expired = Some(occurrence);
             break;
         }
-        calls += 1;
         if let Decision::Run { for_date, delay } = decide(occurrence)? {
             caught_up.runs = Some((occurrence.clone(), for_date, delay));
             break;
         }
     }
     let reported = |occurrence: &&Occurrence| now - occurrence.at > REPORT_DROPPED_AFTER;
-    for occurrence in stopped_at_expired.into_iter().chain(newest_first.filter(reported)) {
+    for (calls, occurrence) in stopped_at_expired.into_iter().chain(newest_first.filter(reported)).enumerate() {
         if calls >= MOST_CALLS_PER_FIRING {
             caught_up.dropped_at_least = true;
             break;
         }
-        calls += 1;
-        if decide(occurrence)?.runs() {
-            caught_up.dropped.push(occurrence.clone());
+        match decide(occurrence) {
+            Ok(decision) if decision.runs() => caught_up.dropped.push(occurrence.clone()),
+            Ok(_) => {}
+            Err(_) => caught_up.dropped_at_least = true,
         }
     }
     Ok(caught_up)
@@ -380,10 +382,29 @@ mod tests {
     fn counting_the_dropped_stops_after_a_thousand_rule_calls_and_says_so() {
         let missed = minutes(1500);
         let caught_up = caught_up(&missed, 1501, |_| true);
-        assert_eq!(caught_up.dropped.len(), MOST_CALLS_PER_FIRING - 1, "one call found the run");
+        assert_eq!(caught_up.dropped.len(), MOST_CALLS_PER_FIRING, "the walk's call is not counted");
         assert!(caught_up.dropped_at_least);
         let few = minutes(10);
         assert!(!caught_up_at(&few, at(11)).dropped_at_least);
+    }
+
+    #[test]
+    fn counting_has_its_own_thousand_calls_after_a_long_walk() {
+        let missed = minutes(1500);
+        let caught_up = caught_up(&missed, 1501, |minute| minute <= 400);
+        assert_eq!(caught_up.runs.map(|(o, ..)| o.at), Some(at(400)), "1,100 skips walked first");
+        assert_eq!(caught_up.dropped.len(), 400);
+        assert!(!caught_up.dropped_at_least);
+    }
+
+    #[test]
+    fn a_rule_that_fails_while_counting_leaves_that_occurrence_out_and_the_run_still_runs() {
+        let missed = minutes(3);
+        let decide = |o: &Occurrence| if o.at == at(1) { Err("the rule panicked".to_owned()) } else { Ok(run()) };
+        let caught_up = catch_up(&missed, at(4), |_| None, decide).unwrap();
+        assert_eq!(caught_up.runs.map(|(o, ..)| o.at), Some(at(3)));
+        assert_eq!(caught_up.dropped.iter().map(|o| o.at).collect::<Vec<_>>(), [at(2), at(0)]);
+        assert!(caught_up.dropped_at_least, "the count is a lower bound");
     }
 
     #[test]

@@ -23,15 +23,34 @@ pub(crate) async fn guarded_async<T>(what: &str, call: impl Future<Output = Resu
     AssertUnwindSafe(call).catch_unwind().await.unwrap_or_else(|panic| Err(panicked(what, &*panic)))
 }
 
-/// Calls `call` with the panic hook silenced, for a caller that reports a panic itself, so its
-/// default message would only repeat it. Nothing else may panic meanwhile, since its message is
-/// lost too.
+thread_local! {
+    /// Whether this thread's panics print nothing, while [`without_panic_messages`] runs.
+    static SILENCED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Calls `call` with this thread's panic messages hidden, for a caller that reports a panic
+/// itself, so its default message would only repeat it. The hook that hides them wraps the
+/// process's hook once and asks a flag of the thread, because swapping the process's hook for
+/// each call loses other threads' messages, and two calls at once can leave it silent for good.
 pub(crate) fn without_panic_messages<T>(call: impl FnOnce() -> T) -> T {
-    let printing = std::panic::take_hook();
-    std::panic::set_hook(Box::new(|_| {}));
-    let result = call();
-    std::panic::set_hook(printing);
-    result
+    /// Puts the thread's flag back as it was, even when `call` panics.
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            SILENCED.set(self.0);
+        }
+    }
+    static WRAPPED: std::sync::Once = std::sync::Once::new();
+    WRAPPED.call_once(|| {
+        let printing = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            if !SILENCED.get() {
+                printing(info);
+            }
+        }));
+    });
+    let _restore = Restore(SILENCED.replace(true));
+    call()
 }
 
 /// The text of a panic in the code `what` names.

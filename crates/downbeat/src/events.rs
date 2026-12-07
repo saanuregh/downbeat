@@ -49,8 +49,8 @@ pub enum Event {
         schedule: String,
         /// How many were dropped.
         count: i64,
-        /// True when counting stopped at a cap of rule calls, so `count` is a lower bound and `first`
-        /// is the oldest one counted.
+        /// True when counting stopped at a cap of rule calls, or left out an occurrence whose rule
+        /// failed, so `count` is a lower bound and `first` is the oldest one counted.
         #[serde(default)]
         at_least: bool,
         /// The first dropped occurrence.

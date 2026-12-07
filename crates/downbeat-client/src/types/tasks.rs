@@ -47,7 +47,8 @@ pub struct TaskView {
     pub supports_dry_run: bool,
     /// Its newest run, if any.
     pub last_run: Option<RunSummary>,
-    /// The soonest next occurrence of the task's schedules, within a year.
+    /// The soonest next occurrence of the task's schedules, as each schedule's `next_occurrence`
+    /// finds it.
     pub next_occurrence: Option<DateTime<Utc>>,
     /// How long a success usually takes: the median of the last twenty, once there are five.
     pub expected_seconds: Option<i64>,

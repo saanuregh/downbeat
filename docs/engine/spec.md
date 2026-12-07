@@ -138,7 +138,8 @@ Modules: `task/`, `definition.rs`, `registry/`, `check.rs`, `year_ahead.rs`, `en
     (`every`, at most 100,000 occurrences per schedule) is decided as firing decides it, calling its
     rule and its task's `dates` rule. They must fail on a rule that panics or fails, naming the
     schedule and the date; on a `.delayed` at or past the gap to that schedule's next occurrence;
-    and on a schedule input its task's `accepts` rule rejects. They must warn, not fail, about a
+    on a schedule input its task's `accepts` rule rejects; and on a date of a run that its task's
+    `dates` rule gives an `until` before its `from`. They must warn, not fail, about a
     schedule whose rule's `.for_date` its task's `dates` rule turns off on every occurrence of the
     window, because a task whose dates begin later is right to have none. Building the registry
     must never run the pass, because every role and child process builds it and must start
@@ -335,7 +336,8 @@ Modules: `worker/prepare.rs`, `evaluate.rs`, `store/history.rs`, `pipeline/need.
 3. Order: for a linked run, its link's `.when`; then the task's `dates` rule (rule 9:
    off, then the latest start, then the ready time); then its `accepts` rule; then
    `latest_date_only` (rule 8); then needs in the order written; then `if_changed`. The first that
-   stops the run decides.
+   stops the run decides. An `accepts` rule that panics or fails stops the run in its own place, so
+   a date off still skips the run, because the date decides before the input is judged.
 4. An input the task's `accepts` rule does not accept must end the run as `skipped`
    (`not_accepted`), naming the rule by its function's name. It binds every start of the task,
    because it is the task's own.
@@ -505,7 +507,9 @@ Modules: `schedule/` (with `schedule/plan.rs`), `server/fire.rs`, `server/backfi
    after another is never wanted. The other occurrences the rule would have run are dropped:
    those more than ten seconds old, and an expired one where the walk stopped, must be reported as
    one `OccurrencesDropped` event. Counting them calls the rule at most 1,000 times in a firing,
-   walk included; past that the count is a lower bound, and the event says `at_least`.
+   after the walk, and leaves out an occurrence whose rule fails, because counting must never keep
+   the run from being created; either way the count is then a lower bound, and the event says
+   `at_least`.
 9. Then the watermark must become `max(watermark, now)` and `next_due_at` the first occurrence
    after now within about a year (null if none).
 10. When firing one schedule returns an error, only its savepoint must be rolled back; its

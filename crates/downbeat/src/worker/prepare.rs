@@ -13,7 +13,7 @@ use super::call::{Limits, Unfinished, in_worker};
 use super::lease::{Lease, StopReason};
 use super::{CallFailure, Decision, WorkerContext};
 use crate::dates::DateIs;
-use crate::evaluate::{self, Evaluated, HandedOver, NotEvaluated};
+use crate::evaluate::{self, Evaluated, HandedOver, NotAccepted, NotEvaluated};
 use crate::pipeline::NeedTest;
 use crate::reasons;
 use crate::registry::RegisteredTask;
@@ -54,16 +54,7 @@ pub(crate) async fn prepare(
     let facts = super::CallFacts::new(context, task, run, started_at);
     let prepared = match prepared {
         Ok(Ok(prepared)) => prepared,
-        Ok(Err(NotEvaluated::BadInput(error))) => {
-            return Err(Decision::End(Ending::failed(FailedBecause::BadInput, reasons::bad_input(&error))));
-        }
-        Ok(Err(NotEvaluated::Panic(message))) => {
-            return Err(facts.fail(CallFailure::Panic, reasons::code_panicked(&message), Some(message)));
-        }
-        Ok(Err(NotEvaluated::LinkNotTaken { after, rule })) => {
-            let reason = reasons::link_not_taken(&after, &rule);
-            return Err(Decision::End(Ending::skipped(SkippedBecause::LinkNotTaken, reason)));
-        }
+        Ok(Err(error)) => return Err(not_evaluated(&facts, error)),
         Err(unfinished) => return Err(cut_short(context, run, &facts, unfinished)),
     };
 
@@ -88,6 +79,19 @@ pub(crate) async fn prepare(
         check_conditions(context, run, task, &prepared, &turn, &facts).await?;
     }
     Ok(prepared.input)
+}
+
+/// How a run ends when its preparation called product code that stopped it.
+fn not_evaluated(facts: &super::CallFacts<'_>, error: NotEvaluated) -> Decision {
+    match error {
+        NotEvaluated::BadInput(error) => {
+            Decision::End(Ending::failed(FailedBecause::BadInput, reasons::bad_input(&error)))
+        }
+        NotEvaluated::Panic(message) => facts.fail(CallFailure::Panic, reasons::code_panicked(&message), Some(message)),
+        NotEvaluated::LinkNotTaken { after, rule } => {
+            Decision::End(Ending::skipped(SkippedBecause::LinkNotTaken, reasons::link_not_taken(&after, &rule)))
+        }
+    }
 }
 
 /// What to do with a run whose preparation was cut short.
@@ -229,8 +233,12 @@ async fn check_conditions(
     turn: &str,
     facts: &super::CallFacts<'_>,
 ) -> Result<(), Decision> {
-    if let Some(name) = prepared.not_accepted_by {
-        return Err(Decision::End(Ending::skipped(SkippedBecause::NotAccepted, reasons::not_accepted(name))));
+    match &prepared.not_accepted {
+        None => {}
+        Some(NotAccepted::By(name)) => {
+            return Err(Decision::End(Ending::skipped(SkippedBecause::NotAccepted, reasons::not_accepted(name))));
+        }
+        Some(NotAccepted::Failed(error)) => return Err(not_evaluated(facts, error.clone())),
     }
     // "Latest" means no newer date has run: older results must never overwrite newer ones. Not
     // "older than today", which would skip a previous-date schedule's runs and runs that waited

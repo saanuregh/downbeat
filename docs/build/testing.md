@@ -193,7 +193,9 @@ task's `dates` rule: 366 days of a `daily_at` schedule, and 7 days of an `every`
 - a rule or `dates` rule that panics, with the date;
 - a `.delayed` at or past the gap to the schedule's next occurrence;
 - a schedule's `.input` that its task's `accepts` rule rejects, so every run it creates would be
-  skipped.
+  skipped;
+- a `dates` rule that gives a run's date an `until` before its `from`, so every run for the date
+  would wait and then expire.
 
 Only `check` runs the pass: a role builds the definition without it.
 

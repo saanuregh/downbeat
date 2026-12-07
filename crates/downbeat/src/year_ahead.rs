@@ -1,6 +1,7 @@
 //! `check`'s year-ahead pass: every schedule's rule and its task's `dates` rule, called for each
 //! occurrence from today, so a rule that panics on some date, a delay that reaches the next
-//! occurrence, or a schedule input its task rejects shows before a deploy rather than at fire time.
+//! occurrence, a schedule input its task rejects, or a date that closes before it opens shows
+//! before a deploy rather than at fire time.
 //! Only `check` and `testing::check` run it, never [`Registry::build`], because every role and
 //! child builds the definition and must start quickly.
 
@@ -43,6 +44,20 @@ pub(crate) fn check(registry: &Registry, today: NaiveDate) -> Found {
     found
 }
 
+/// Whether the task's `dates` rule gives `date` an `until` before its `from`, so every run for the
+/// date would wait for the `from` and then expire.
+fn closes_before_it_opens(registry: &Registry, schedule: &CompiledSchedule, date: NaiveDate) -> Option<String> {
+    let rule = registry.task(schedule.task)?.spec.dates.as_ref()?;
+    let is = rule.call(date, Some(&schedule.input)).ok()?;
+    let (from, until) = (is.ready_at()?, is.latest_start()?);
+    (until < from).then(|| {
+        format!(
+            "on {date}, {}'s dates rule {} gives an until, {until}, before its from, {from}, so every run for the date would wait and then expire",
+            schedule.task, rule.name
+        )
+    })
+}
+
 fn problem(found: &mut Found, schedule: &CompiledSchedule, message: String) {
     found.problems.push(Problem { subject: schedule.name.clone(), message });
 }
@@ -80,6 +95,7 @@ fn check_occurrences(registry: &Registry, schedule: &CompiledSchedule, today: Na
     let mut runs = false;
     let mut off_on_chosen_date = None;
     let mut delayed: Option<(crate::schedule::Occurrence, Duration)> = None;
+    let mut window_checked = None;
     for date in today.iter_days().take_while(|date| *date <= last) {
         let plan = match plan::plan_for(registry, schedule, &[], date) {
             Ok((plan, _)) => plan,
@@ -107,8 +123,15 @@ fn check_occurrences(registry: &Registry, schedule: &CompiledSchedule, today: Na
             }
             calls += 1;
             match plan::decide(registry, schedule, &occurrence) {
-                Ok(Decision::Run { delay, .. }) => {
+                Ok(Decision::Run { for_date, delay }) => {
                     runs = true;
+                    let chosen = for_date.unwrap_or(occurrence.date);
+                    if window_checked != Some(chosen) {
+                        window_checked = Some(chosen);
+                        if let Some(message) = closes_before_it_opens(registry, schedule, chosen) {
+                            return problem(found, schedule, message);
+                        }
+                    }
                     if !delay.is_zero() {
                         delayed = Some((occurrence, delay));
                     }

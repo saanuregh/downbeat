@@ -58,6 +58,16 @@ async fn a_start_for_a_date_the_task_does_not_have_is_skipped_unless_conditions_
 }
 
 #[tokio::test]
+async fn a_date_off_skips_the_run_before_its_accepts_rule_is_asked() {
+    let database = Database::fresh().await;
+    let rpc = local_rpc(&database).await;
+
+    let run = rpc.start("today_off_accepts_panics", &market("nse")).send().await.unwrap().run_id();
+    let (status, because, reason) = ended(&database, run).await;
+    assert_eq!((status.as_str(), because.as_deref()), ("skipped", Some("date_off")), "{reason}");
+}
+
+#[tokio::test]
 async fn an_undated_task_s_dates_hold_for_the_date_its_run_was_due() {
     let database = Database::fresh().await;
     let rpc = local_rpc(&database).await;

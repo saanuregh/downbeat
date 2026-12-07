@@ -157,6 +157,18 @@ pub async fn undated_today_off(_run: Run) -> TaskResult<()> {
     Ok(())
 }
 
+/// An `accepts` rule that panics, to show that the `dates` rule is asked first.
+fn panics_when_asked(_market: &Text) -> bool {
+    panic!("accepts was asked before the dates rule")
+}
+
+/// Undated, with dates that leave out today, and an `accepts` rule that panics.
+#[task(dates = today_off, accepts = panics_when_asked)]
+pub async fn today_off_accepts_panics(_run: Run, market: Text) -> TaskResult<()> {
+    let _ = market;
+    Ok(())
+}
+
 /// A market's dates, by its input: the market named `closed` has none.
 fn market_open(_date: NaiveDate, market: &Text) -> DateIs {
     if market.text == "closed" { DateIs::off("the market is closed") } else { DateIs::open() }
@@ -281,6 +293,7 @@ pub(crate) fn dated_rules_tasks(pipeline: &mut Pipeline<AppState>, schedules: Sc
     pipeline
         .task(undated_today_off)
         .schedules(schedules.when_in(RULES, daily_at([time!("03:00")]).named("undated_today_off")));
+    pipeline.task(today_off_accepts_panics);
     pipeline.task(market_dated);
     pipeline.task(never_ready);
     pipeline.task(ready_when_ended);

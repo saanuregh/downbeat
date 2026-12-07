@@ -16,12 +16,22 @@ pub(crate) struct Evaluated {
     pub(crate) input_hash: String,
     /// For `one_per`: the field's value.
     pub(crate) turn_value: Option<String>,
-    /// The name of the task's `accepts` rule, when it does not accept the input.
-    pub(crate) not_accepted_by: Option<&'static str>,
+    /// What the task's `accepts` rule found against the input, if anything. It is acted on only
+    /// after the task's `dates` rule, because a date off decides first (spec 6.3).
+    pub(crate) not_accepted: Option<NotAccepted>,
+}
+
+/// Why the task's `accepts` rule did not accept a run's input.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum NotAccepted {
+    /// The rule, by this name, returned false.
+    By(&'static str),
+    /// The rule could not test the input: it panicked, or the input did not fit.
+    Failed(NotEvaluated),
 }
 
 /// Why a run could not be evaluated.
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum NotEvaluated {
     /// The input, or what the parents handed over, does not fit: an error the product's code gave.
     BadInput(String),
@@ -69,13 +79,15 @@ pub(crate) fn evaluate(
     let KeyedInput { input, hash: input_hash, turn_value } =
         caught_as_not_evaluated(&format!("the input type of {name}"), || task.spec.input_ops.key(input, false))?
             .map_err(NotEvaluated::BadInput)?;
-    let mut prepared = Evaluated { input, input_hash, turn_value, not_accepted_by: None };
+    let mut prepared = Evaluated { input, input_hash, turn_value, not_accepted: None };
     if ignore_conditions {
         return Ok(prepared);
     }
-    if !accepts(task, &prepared.input)? {
-        prepared.not_accepted_by = task.spec.accepts.as_ref().map(|rule| rule.name);
-    }
+    prepared.not_accepted = match accepts(task, &prepared.input) {
+        Ok(true) => None,
+        Ok(false) => task.spec.accepts.as_ref().map(|rule| NotAccepted::By(rule.name)),
+        Err(error) => Some(NotAccepted::Failed(error)),
+    };
     Ok(prepared)
 }
 

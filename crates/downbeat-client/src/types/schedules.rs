@@ -16,9 +16,9 @@ pub struct ScheduleView {
     pub task: String,
     /// In words.
     pub times: String,
-    /// The schedule's next occurrence after now, from its times, dated overrides and, for a
-    /// schedule with no rule, its task's dates rule, within a year; none when it has none, or the
-    /// dates rule fails. The schedule's own rule is not asked. A pause does not move it.
+    /// The first occurrence after now that runs, after dated overrides, through the schedule's
+    /// rule and its task's dates rule; none when none runs within 1,000 occurrences or 400 days, or
+    /// when a rule fails. A pause does not move it.
     pub next_occurrence: Option<DateTime<Utc>>,
     /// The schedule's pause, when it is paused.
     pub paused: Option<PauseView>,
