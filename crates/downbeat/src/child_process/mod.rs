@@ -240,12 +240,8 @@ impl RunLink for ChildLink {
         self.warnings.lock().expect("warnings").push(text);
     }
 
-    fn checkpoint(&self, state: Value) {
-        let _ = self.outgoing.send(FromChild::Checkpoint { state, request: None });
-    }
-
-    fn checkpoint_now(&self, state: Value) -> Pin<Box<dyn Future<Output = crate::job::JobResult<()>> + Send + '_>> {
-        let answer = self.ask(|request| FromChild::Checkpoint { state, request: Some(request) });
+    fn checkpoint(&self, state: Value) -> Pin<Box<dyn Future<Output = crate::job::JobResult<()>> + Send + '_>> {
+        let answer = self.ask(|request| FromChild::Checkpoint { state, request });
         Box::pin(async move {
             match answer.await {
                 Ok(Ok(_)) => Ok(()),

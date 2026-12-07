@@ -48,10 +48,8 @@ async fn a_checkpoint_over_64_kib_is_refused() {
     let run = client.start(checkpoints_too_much, ()).await.unwrap();
     let done = finished(&database.pool, run.run_id(), SOON).await;
     assert_eq!(done.status, "succeeded", "{}", done.reason);
-    let answers = done.output.unwrap()["text"].as_str().unwrap().to_owned();
-    let (later, now) = answers.split_once('\n').unwrap();
-    assert!(later.contains("the limit is 65536"), "checkpoint: {later}");
-    assert!(now.contains("the limit is 65536"), "checkpoint_now: {now}");
+    let answer = done.output.unwrap()["text"].as_str().unwrap().to_owned();
+    assert!(answer.contains("the limit is 65536"), "{answer}");
 }
 
 #[tokio::test]

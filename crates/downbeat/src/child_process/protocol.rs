@@ -32,7 +32,7 @@ pub(crate) enum ToChild {
     Go { run: RunInfo, input: Value, checkpoint: Option<Value> },
     /// Ask the running function to stop.
     Cancel,
-    /// The answer to a `Start` or a `Checkpoint` that asked for one.
+    /// The answer to a `Start` or a `Checkpoint`.
     Answer { request: u64, result: Result<Option<Started>, String> },
 }
 
@@ -47,10 +47,10 @@ pub(crate) enum FromChild {
     Progress {
         text: String,
     },
-    /// A checkpoint; with a request number when the function waits for it to be stored.
+    /// A checkpoint to store; the function waits for the answer.
     Checkpoint {
+        request: u64,
         state: Value,
-        request: Option<u64>,
     },
     /// `run.start(…)`, with the input already checked and hashed.
     Start {

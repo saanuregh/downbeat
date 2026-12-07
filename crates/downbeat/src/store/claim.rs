@@ -125,18 +125,17 @@ pub(crate) async fn function_started(pool: &PgPool, held: Held, lease: Duration)
     }
 }
 
-/// Extends the lease, saves progress and checkpoint, and reads who asked for a cancel, if anyone.
-/// `None` means the worker no longer holds the run.
+/// Extends the lease, saves progress, and reads who asked for a cancel, if anyone. `None` means the
+/// worker no longer holds the run.
 pub(crate) async fn heartbeat(
     pool: &PgPool,
     held: Held,
     lease: Duration,
     progress: Option<&str>,
-    checkpoint: Option<&Value>,
 ) -> sqlx::Result<Option<Option<String>>> {
     sqlx::query_scalar(
         "UPDATE downbeat.run
-            SET lease_expires_at = now() + $3, progress = COALESCE($4, progress), checkpoint = COALESCE($5, checkpoint)
+            SET lease_expires_at = now() + $3, progress = COALESCE($4, progress)
           WHERE run_id = $1 AND fence = $2
         RETURNING cancel_requested_by",
     )
@@ -144,9 +143,19 @@ pub(crate) async fn heartbeat(
     .bind(held.fence)
     .bind(interval(lease))
     .bind(progress)
-    .bind(checkpoint)
     .fetch_optional(pool)
     .await
+}
+
+/// Stores a run's checkpoint. False when the worker no longer holds the run.
+pub(crate) async fn store_checkpoint(pool: &PgPool, held: Held, state: &Value) -> sqlx::Result<bool> {
+    let stored = sqlx::query("UPDATE downbeat.run SET checkpoint = $3 WHERE run_id = $1 AND fence = $2")
+        .bind(held.run_id)
+        .bind(held.fence)
+        .bind(state)
+        .execute(pool)
+        .await?;
+    Ok(stored.rows_affected() == 1)
 }
 
 /// Why a run goes back to the queue.

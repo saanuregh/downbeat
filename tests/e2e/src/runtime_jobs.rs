@@ -76,13 +76,12 @@ pub async fn starts_lopsided(run: Run) -> JobResult<Text> {
     Ok(Text { text })
 }
 
-/// Tries to save a checkpoint over 64 KiB, both ways, and returns what each answered.
+/// Tries to save a checkpoint over 64 KiB, and returns what it answered.
 #[job]
 pub async fn checkpoints_too_much(run: Run) -> JobResult<Text> {
     let huge = "x".repeat(70 * 1024);
-    let later = run.checkpoint(&huge).map_or_else(|error| format!("{error:?}"), |()| "saved".into());
-    let now = run.checkpoint_now(&huge).await.map_or_else(|error| format!("{error:?}"), |()| "stored".into());
-    Ok(Text { text: format!("{later}\n{now}") })
+    let text = run.checkpoint(&huge).await.map_or_else(|error| format!("{error:?}"), |()| "stored".into());
+    Ok(Text { text })
 }
 
 /// Kills its own shell with SIGKILL; may be tried twice.
@@ -268,10 +267,12 @@ pub fn program_is_missing() -> Program {
     Program::new("/nonexistent/downbeat-no-such-program")
 }
 
-/// Leaves its text as a pending checkpoint (saved by the next heartbeat), then takes four seconds.
+/// Saves the checkpoint `stored at once`, then creates the file its input names, then takes four
+/// seconds.
 #[job]
-pub async fn checkpoints_then_naps(run: Run, input: Text) -> JobResult<()> {
-    run.checkpoint(&input.text)?;
+pub async fn checkpoints_then_marks(run: Run, input: Text) -> JobResult<()> {
+    run.checkpoint(&"stored at once").await?;
+    std::fs::write(&input.text, "")?;
     tokio::time::sleep(Duration::from_secs(4)).await;
     Ok(())
 }
@@ -283,20 +284,8 @@ pub async fn checkpoints_then_fails(run: Run) -> JobResult<Text> {
     if let Some(text) = run.last_checkpoint::<String>() {
         return Ok(Text { text });
     }
-    run.checkpoint(&"saved before failing")?;
+    run.checkpoint(&"saved before failing").await?;
     Err(JobError::msg("fails on purpose after saving a checkpoint"))
-}
-
-/// Leaves `a` for the next heartbeat, saves `b` at once and fails, before any heartbeat; may be
-/// tried twice. A call that finds a checkpoint returns it.
-#[job(attempts = 2, backoff = 1.seconds())]
-pub async fn checkpoints_twice_then_fails(run: Run) -> JobResult<Text> {
-    if let Some(text) = run.last_checkpoint::<String>() {
-        return Ok(Text { text });
-    }
-    run.checkpoint(&"a")?;
-    run.checkpoint_now(&"b").await?;
-    Err(JobError::msg("fails on purpose after saving two checkpoints"))
 }
 
 /// Fails with `fail`, though attempts remain and `retry_on` lists every retryable kind.
@@ -404,9 +393,8 @@ pub(crate) fn runtime_rules_jobs(pipeline: &mut Pipeline) {
     pipeline.job(not_ready_for_two_seconds);
     pipeline.job(exits_not_ready_for_two_seconds);
     pipeline.job(program_is_missing);
-    pipeline.job(checkpoints_then_naps);
+    pipeline.job(checkpoints_then_marks);
     pipeline.job(checkpoints_then_fails);
-    pipeline.job(checkpoints_twice_then_fails);
     pipeline.job(fails_for_good);
     pipeline.job(records_its_span);
     pipeline.job(ends_as_told);

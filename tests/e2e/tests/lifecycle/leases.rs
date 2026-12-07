@@ -169,9 +169,9 @@ async fn a_slow_heartbeat_reply_does_not_stretch_the_lease() {
     .await;
 }
 
-// 9.1: every heartbeat moves the lease forward, and saves a checkpoint left with `run.checkpoint`.
+// 9.1: every heartbeat moves the lease forward.
 #[tokio::test]
-async fn a_heartbeat_moves_the_lease_forward_and_saves_the_pending_checkpoint() {
+async fn every_heartbeat_moves_the_lease_forward() {
     let database = Database::fresh().await;
     for statement in [
         "CREATE TABLE public.renewals (earlier timestamptz, later timestamptz)",
@@ -190,16 +190,7 @@ async fn a_heartbeat_moves_the_lease_forward_and_saves_the_pending_checkpoint() 
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
     let _app = App::start(&database);
 
-    let run = client.start(checkpoints_then_naps, Text { text: "left for later".into() }).await.unwrap().run_id();
-    eventually(
-        &database.pool,
-        &format!(
-            "SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE run_id = '{run}' AND status = 'running'
-               AND checkpoint = '\"left for later\"'::jsonb)"
-        ),
-        SOON,
-    )
-    .await;
+    let run = client.start(reports_progress, Text { text: "renewing".into() }).await.unwrap().run_id();
     assert_eq!(finished(&database.pool, run, SOON).await.status, "succeeded");
 
     let renewals: Vec<(f64,)> =
@@ -211,6 +202,31 @@ async fn a_heartbeat_moves_the_lease_forward_and_saves_the_pending_checkpoint() 
     for (moved,) in &renewals {
         assert!(*moved > 0.0, "a heartbeat moved the lease by {moved} s: {renewals:?}");
     }
+}
+
+// 9.1: a checkpoint is in the run's row once `run.checkpoint(..).await` returns, not left for a
+// heartbeat: the job creates its marker right after, and the row is read the moment it appears.
+#[tokio::test]
+async fn a_checkpoint_is_stored_before_the_call_returns() {
+    let database = Database::fresh().await;
+    let client = InAppClient::connect(definition, &database.url).await.unwrap();
+    let _app = App::start(&database);
+    let marker = std::env::temp_dir().join(format!("checkpointed-{}", Uuid::new_v4()));
+
+    let run = client.start(checkpoints_then_marks, Text { text: marker.display().to_string() }).await.unwrap().run_id();
+    let deadline = Instant::now() + SOON;
+    while !marker.exists() {
+        assert!(Instant::now() < deadline, "the job never returned from its checkpoint");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let stored: Option<serde_json::Value> = sqlx::query_scalar("SELECT checkpoint FROM downbeat.run WHERE run_id = $1")
+        .bind(run)
+        .fetch_one(&database.pool)
+        .await
+        .unwrap();
+    let _ = std::fs::remove_file(&marker);
+    assert_eq!(stored, Some(serde_json::json!("stored at once")));
+    assert_eq!(finished(&database.pool, run, SOON).await.status, "succeeded");
 }
 
 #[tokio::test]

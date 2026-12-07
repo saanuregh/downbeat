@@ -146,7 +146,7 @@ pub async fn counts(run: Run, input: Seconds) -> JobResult<u64> {
     while done < input.seconds {
         tokio::time::sleep(Duration::from_secs(1)).await;
         done += 1;
-        run.checkpoint_now(&done).await?;
+        run.checkpoint(&done).await?;
         run.progress(format!("{done} of {}", input.seconds));
     }
     Ok(done)

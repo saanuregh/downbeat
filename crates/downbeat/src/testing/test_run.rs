@@ -193,8 +193,7 @@ impl TestRun {
         lock(&self.records.warnings).clone()
     }
 
-    /// The checkpoints the function saved with [`Run::checkpoint`] or [`Run::checkpoint_now`], in
-    /// order, each decoded as `S`.
+    /// The checkpoints the function saved with [`Run::checkpoint`], in order, each decoded as `S`.
     ///
     /// # Panics
     ///
@@ -290,12 +289,8 @@ impl RunLink for Records {
         lock(&self.warnings).push(text);
     }
 
-    fn checkpoint(&self, state: Value) {
+    fn checkpoint(&self, state: Value) -> Pin<Box<dyn Future<Output = JobResult<()>> + Send + '_>> {
         lock(&self.checkpoints).push(state);
-    }
-
-    fn checkpoint_now(&self, state: Value) -> Pin<Box<dyn Future<Output = JobResult<()>> + Send + '_>> {
-        self.checkpoint(state);
         Box::pin(async { Ok(()) })
     }
 

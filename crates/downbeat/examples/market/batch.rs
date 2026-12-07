@@ -94,7 +94,7 @@ pub(crate) async fn render_report(run: Run, broker: Broker) -> JobResult<()> {
 pub(crate) async fn read_instruments(run: Run) -> JobResult<()> {
     if run.last_checkpoint::<bool>().is_none() {
         run.run_program(Program::new("/bin/sh").args(["-c", "echo 'refreshing the scrip master'"])).await?;
-        run.checkpoint_now(&true).await?;
+        run.checkpoint(&true).await?;
     }
     run.progress("reading the instruments");
     Ok(())

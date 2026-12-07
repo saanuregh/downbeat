@@ -73,7 +73,7 @@ impl Engine {
 /// One heartbeat of a claimed run, as a worker's lease keeper sends it.
 pub async fn heartbeat(pool: &PgPool, run_id: Uuid, fence: i64) -> sqlx::Result<bool> {
     let held = Held { run_id, fence };
-    Ok(claim::heartbeat(pool, held, Duration::from_secs(180), Some("measuring"), None).await?.is_some())
+    Ok(claim::heartbeat(pool, held, Duration::from_secs(180), Some("measuring")).await?.is_some())
 }
 
 /// Sends a claimed run back to the queue, as a worker does when its function is not ready. False

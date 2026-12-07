@@ -231,10 +231,9 @@ way a run's policy differs from the job's.
 | Member | Purpose |
 | --- | --- |
 | `run.is_cancelled()`, `run.cancelled().await` | True, or complete, once this run has been asked to stop: a timeout, a cancel or a shutdown. |
-| `run.progress("41 of 200")` | A line for people, shown with the run. Each call replaces the last. Cut at 64 KiB. Saved with the next heartbeat, or when the call ends and the run goes back to the queue. |
+| `run.progress("41 of 200")` | A line for people, shown with the run. Each call replaces the last. Cut at 64 KiB. Saved with the next heartbeat, so a line reported just before the call ends may not be saved. |
 | `run.warn("12 rows had no price; left out")` | Something people should look at although the run succeeds. See [warnings](#warnings). |
-| `run.checkpoint(&state)?` | State a later call of the same run reads to continue. At most 64 KiB. Saved with the next heartbeat, or when the call ends and the run goes back to the queue, so the next attempt reads it. |
-| `run.checkpoint_now(&state).await?` | The same, stored before it returns. It replaces a checkpoint still waiting for a heartbeat. |
+| `run.checkpoint(&state).await?` | State a later call of the same run reads to continue. At most 64 KiB. Stored before it returns, in place of the last one. An error when this worker no longer holds the run. Each call is a database write, so save one per step of real work, not per row. |
 | `run.last_checkpoint::<S>()` | What an earlier call of this run last saved. A checkpoint that no longer decodes as `S` reads as none, so the run starts over. |
 | `run.run_program(program).await?` | Run a program as one step of this job. See [a program as one step](#a-program-as-one-step-of-a-job). |
 | `run.start(job, input).await?` | Start another job. See [starting other jobs](#starting-other-jobs). |

@@ -210,18 +210,15 @@ pub(crate) async fn function(
 async fn answer(context: &WorkerContext, child: &mut ChildHandle, run: &RunRow, lease: &Lease, message: FromChild) {
     match message {
         FromChild::Progress { text, .. } => lease.progress(text),
-        FromChild::Checkpoint { state, request } => match request {
-            None => lease.checkpoint(state),
-            Some(request) => {
-                let result = match tokio::time::timeout(ANSWER_WITHIN, lease.checkpoint_now(state)).await {
-                    Ok(Ok(true)) => Ok(None),
-                    Ok(Ok(false)) => Err("this worker no longer holds the run".to_owned()),
-                    Ok(Err(error)) => Err(error.to_string()),
-                    Err(_) => Err("storing the checkpoint took too long".to_owned()),
-                };
-                let _ = child.send(&ToChild::Answer { request, result }).await;
-            }
-        },
+        FromChild::Checkpoint { request, state } => {
+            let result = match tokio::time::timeout(ANSWER_WITHIN, lease.checkpoint(&state)).await {
+                Ok(Ok(true)) => Ok(None),
+                Ok(Ok(false)) => Err("this worker no longer holds the run".to_owned()),
+                Ok(Err(error)) => Err(error.to_string()),
+                Err(_) => Err("storing the checkpoint took too long".to_owned()),
+            };
+            let _ = child.send(&ToChild::Answer { request, result }).await;
+        }
         FromChild::Start { request, start } => {
             let result = match tokio::time::timeout(ANSWER_WITHIN, start_from_job(context, run, start)).await {
                 Ok(result) => result.map(Some),

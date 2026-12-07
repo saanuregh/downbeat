@@ -54,8 +54,7 @@ impl fmt::Debug for Run {
 pub(crate) trait RunLink: Send + Sync {
     fn progress(&self, text: String);
     fn warn(&self, text: String);
-    fn checkpoint(&self, state: Value);
-    fn checkpoint_now(&self, state: Value) -> Pin<Box<dyn Future<Output = JobResult<()>> + Send + '_>>;
+    fn checkpoint(&self, state: Value) -> Pin<Box<dyn Future<Output = JobResult<()>> + Send + '_>>;
     fn start(&self, request: RunStartRequest) -> Pin<Box<dyn Future<Output = JobResult<Started>> + Send + '_>>;
 
     /// Runs a program step of `run` to its exit. A test run records it instead.
@@ -121,15 +120,10 @@ impl Run {
     }
 
     /// State a later call of this run reads with [`Run::last_checkpoint`] to continue where this one
-    /// stopped. Saved with the next heartbeat.
-    pub fn checkpoint<S: Serialize>(&self, state: &S) -> JobResult<()> {
-        self.link.checkpoint(encode_small(state, "checkpoint")?);
-        Ok(())
-    }
-
-    /// The same as [`Run::checkpoint`], stored before this returns.
-    pub async fn checkpoint_now<S: Serialize>(&self, state: &S) -> JobResult<()> {
-        self.link.checkpoint_now(encode_small(state, "checkpoint")?).await
+    /// stopped. Stored before this returns, in place of the last one. An error when this worker no
+    /// longer holds the run, so nothing was stored.
+    pub async fn checkpoint<S: Serialize>(&self, state: &S) -> JobResult<()> {
+        self.link.checkpoint(encode_small(state, "checkpoint")?).await
     }
 
     /// What an earlier call of this run last saved, if anything. A checkpoint that no longer
@@ -295,9 +289,7 @@ impl RunLink for RunOnceLink {
         eprintln!("warning: {text}");
     }
 
-    fn checkpoint(&self, _state: Value) {}
-
-    fn checkpoint_now(&self, _state: Value) -> Pin<Box<dyn Future<Output = JobResult<()>> + Send + '_>> {
+    fn checkpoint(&self, _state: Value) -> Pin<Box<dyn Future<Output = JobResult<()>> + Send + '_>> {
         Box::pin(async { Ok(()) })
     }
 

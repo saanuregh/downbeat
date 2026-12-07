@@ -41,7 +41,7 @@ pub(crate) async fn build_candles(run: Run, prices: Prices) -> JobResult<Candles
     while built < prices.count {
         built = (built + 10).min(prices.count);
         run.progress(format!("{built} of {} candles", prices.count));
-        run.checkpoint(&built)?;
+        run.checkpoint(&built).await?;
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
         if run.is_cancelled() {
             return Err(JobError::msg("stopped on request"));

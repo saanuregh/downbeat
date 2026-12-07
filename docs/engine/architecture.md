@@ -117,7 +117,7 @@ message broker; [Performance](performance.md#at-scale) measures how far that goe
 | `worker/decide.rs` | Deciding how a call ended against the job's policy (`decide`, `CallFacts`): an ending or a re-queue. |
 | `worker/prepare.rs` | Preparing a run: running `evaluate` on a blocking thread, storing the input, checking the job's `dates`, `not_after` and `not_before` rules for the run's date, then needs and `if_changed`; and checking the `not_after` rule again before each later call of a run that has begun. |
 | `worker/call.rs` | Calling a function in its child process (`function`), or a program job in the worker (`program`), under its timeout, lease and shutdown; product code on blocking threads (`in_worker`). |
-| `worker/lease.rs` | Heartbeats, noticing when a run must stop, and storing the progress and checkpoint still pending before a requeue. |
+| `worker/lease.rs` | Heartbeats carrying the latest progress, noticing when a run must stop, and storing checkpoints, fenced. |
 | `worker/child_handle.rs` | The worker's handle on a child process: starting it and waiting for its `Ready`. |
 | `periodic.rs` | Running a task on an interval, with a failure or panic logged and the task run again: the server's tasks and the reaper's two clocks. |
 | `reaper.rs` | Taking back lost runs; ending expired, cancelled and given-up runs (a job missing from the build gives up after the default wait); pruning, on a clock of its own. |
@@ -230,8 +230,8 @@ Indexes and what uses them:
 | `audit_at` on `audit (at DESC)` | Pruning's delete of entries older than a year |
 | `audit_lapses` on `audit (job_name, schedule, at)` for the `job_overdue`, `job_recovered` and `schedule_failed` events | The watch's overdue and recovered checks; the schedules list's failing schedules |
 
-There is deliberately no index on `lease_expires_at`, `progress` or `checkpoint`, so a heartbeat
-changes no indexed column and Postgres can update the row in place. The reaper finds the
+There is deliberately no index on `lease_expires_at`, `progress` or `checkpoint`, so a heartbeat or
+a checkpoint changes no indexed column and Postgres can update the row in place. The reaper finds the
 `running` rows through `run_running` and checks their leases one by one; there are only as many
 as busy slots.
 
@@ -294,13 +294,13 @@ sequenceDiagram
    unused child is killed, and the run is requeued as `waiting_turn`).
 6. **Call.** `worker::call::function` sends the child `Go`. The child calls the
    function and sends `Progress`, `Checkpoint` and `Start` messages, and finally `Ended`, with what
-   the call warned about (`run.warn`). Meanwhile `worker::lease` heartbeats, and `call` watches the
-   timeout, lease and shutdown. The child is then killed with its process group. A program job instead goes through `worker::call::program`: the
+   the call warned about (`run.warn`). The worker stores a `Checkpoint` at once and answers it, as
+   it answers a `Start`. Meanwhile `worker::lease` heartbeats with the latest progress, and `call`
+   watches the timeout, lease and shutdown. The child is then killed with its process group. A program job instead goes through `worker::call::program`: the
    worker calls its function, starts the program and reads its exit status, with no child.
 7. **Decide and record.** `worker::decide` maps the ending to a `Decision`: `End`, `Requeue`, or
    `Nothing` when the worker no longer holds the run. An `End` keeps the call's warnings; a
-   `Requeue` drops them. Before a `Requeue`, the lease stores the progress and checkpoint still
-   waiting for a heartbeat. `worker::record` writes it: `store::ending::end` for an ending,
+   `Requeue` drops them. `worker::record` writes it: `store::ending::end` for an ending,
    `claim::requeue` otherwise.
 8. **Deliver.** When the product has an `on_event`, the ending also added the run's
    `run_delivery` row. The server's `delivery::deliver` claims it, calls `on_event` with

@@ -558,15 +558,11 @@ sequenceDiagram
 ```
 
 1. While it holds a run, a worker must send a heartbeat every `heartbeat` that sets
-   `lease_expires_at = now() + lease`, saves pending progress and checkpoint, and reads
+   `lease_expires_at = now() + lease`, saves the latest progress not yet saved, and reads
    `cancel_requested_by`. `heartbeat` and `lease` are the definition's `Settings`, the same for
-   every queue. When the call ends and the run goes back to the queue, the worker must stop the
-   heartbeats and store the progress and checkpoint still pending, fenced, before the requeue,
-   because the requeue raises the fence and the next attempt reads the checkpoint. A heartbeat
-   being sent must finish first, because an older value it carries must not land after that
-   write; each wait is at most 5 s, and nothing is stored once the lease has run out.
-   A run that ends stores none, since the history keeps neither. A checkpoint saved at once
-   (`checkpoint_now`) must drop the one pending, which is older.
+   every queue. Progress reported after a call's last heartbeat is not saved. A checkpoint must be
+   stored, fenced, before `run.checkpoint` returns, and the call must get an error when the fence
+   has changed, because the function goes on as if the next attempt will continue from it.
 2. A heartbeat that changes no row must stop the call (stop reason *lost*). A cancel requested
    must stop the call (reason *cancel*).
 3. When no heartbeat has succeeded for a whole `lease`, timed by the worker's own monotonic clock

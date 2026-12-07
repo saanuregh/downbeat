@@ -67,7 +67,7 @@ async fn count_up(run: Run, steps: u32) -> JobResult<u32> {
             return not_ready("asked to stop");
         }
         count += 1;
-        run.checkpoint(&count)?;
+        run.checkpoint(&count).await?;
         run.progress(format!("at {count}"));
     }
     Ok(count)
