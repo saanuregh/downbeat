@@ -36,6 +36,11 @@ impl Failure {
         Failure { code, message: message.into(), word: Some(word) }
     }
 
+    /// An application error: code -32000, named by its word.
+    fn application(word: ErrorCode, message: impl Into<String>) -> Failure {
+        Failure::with_word(Code::Application, word, message)
+    }
+
     fn into_answer(self, id: &Value) -> Value {
         let mut error = json!({ "code": self.code.number(), "message": self.message });
         if let Some(word) = self.word {
@@ -60,7 +65,7 @@ pub(crate) async fn handle(Extract(state): Extract<State>, request: HttpRequest)
         Ok(caller) => caller.to_owned(),
         Err(message) => {
             tracing::warn!(reason = message, "an RPC call was refused");
-            let failure = Failure::with_word(Code::Unauthenticated, ErrorCode::Unauthenticated, message);
+            let failure = Failure::application(ErrorCode::Unauthenticated, message);
             return (StatusCode::UNAUTHORIZED, Json(failure.into_answer(&Value::Null))).into_response();
         }
     };
@@ -176,10 +181,7 @@ async fn run(ops: &Operations, actor: Actor, call: Request) -> Result<Value, Fai
             acted(start::start_schedule(ops, actor, mode(preview), &name, &request, idempotency).await)
         }
         Request::QueuesList {} => value(queues::queues(ops).await),
-        Request::PausesList { limit, cursor } => {
-            let query = pauses::PausesQuery { limit, cursor };
-            value(pauses::pauses(ops, &query).await)
-        }
+        Request::PausesList { page } => value(pauses::pauses(ops, &page).await),
         Request::PausesAdd { kind, name, request, preview } => {
             let name = pause_name(kind, name)?;
             acted(pauses::pause(ops, actor, mode(preview), kind, &name, request).await)
@@ -188,23 +190,17 @@ async fn run(ops: &Operations, actor: Actor, call: Request) -> Result<Value, Fai
             let name = pause_name(kind, name)?;
             value(pauses::resume(ops, actor, kind, &name).await)
         }
-        Request::OverridesList { date, limit, cursor } => {
-            let query = overrides::OverridesQuery { date, limit, cursor };
-            value(overrides::overrides(ops, &query).await)
-        }
+        Request::OverridesList { date, page } => value(overrides::overrides(ops, date, &page).await),
         Request::OverridesAdd { request, preview } => {
             acted(overrides::add_override(ops, actor, mode(preview), request).await)
         }
         Request::OverridesRemove { id } => value(overrides::remove_override(ops, actor, id).await),
-        Request::BackfillsList { job, limit, cursor } => {
-            let query = backfills::BackfillsQuery { job, limit, cursor };
-            value(backfills::backfills(ops, &query).await)
-        }
+        Request::BackfillsList { job, page } => value(backfills::backfills(ops, job.as_deref(), &page).await),
         Request::BackfillsStart { request, preview } => {
             acted(backfills::start_backfill(ops, actor, mode(preview), request).await)
         }
         Request::BackfillsCancel { id } => value(backfills::cancel_backfill(ops, actor, id).await),
-        Request::AuditList { limit, cursor } => value(audit::audit(ops, limit, cursor.as_deref()).await),
+        Request::AuditList { page } => value(audit::audit(ops, &page).await),
         Request::ReportGet { days } => value(report::report(ops, days).await),
     }
 }
@@ -240,7 +236,7 @@ fn value<T: Serialize>(answer: Result<T, operations::Error>) -> Result<Value, Fa
     let answer = answer.map_err(failure)?;
     serde_json::to_value(answer).map_err(|error| {
         tracing::error!(%error, "an RPC result could not be written as JSON");
-        Failure::with_word(Code::Failed, ErrorCode::Internal, "the server failed to answer this call")
+        Failure::application(ErrorCode::Internal, "the server failed to answer this call")
     })
 }
 
@@ -255,23 +251,23 @@ fn acted<T: Serialize>(answer: Result<Acted<T>, operations::Error>) -> Result<Va
 /// The JSON-RPC error for an operation's error: its code, its error word and its sentence.
 fn failure(error: operations::Error) -> Failure {
     match error {
-        operations::Error::NotFound(message) => Failure::with_word(Code::NotFound, ErrorCode::NotFound, message),
+        operations::Error::NotFound(message) => Failure::application(ErrorCode::NotFound, message),
         operations::Error::BadRequest(message) => {
             Failure::with_word(Code::InvalidParams, ErrorCode::BadRequest, message)
         }
-        operations::Error::Conflict(message) => Failure::with_word(Code::Conflict, ErrorCode::Conflict, message),
-        operations::Error::BadInput(message) => Failure::with_word(Code::BadInput, ErrorCode::BadInput, message),
+        operations::Error::Conflict(message) => Failure::application(ErrorCode::Conflict, message),
+        operations::Error::BadInput(message) => Failure::application(ErrorCode::BadInput, message),
         operations::Error::RuleFailed(_) => {
             tracing::error!(%error, "a rule of the product failed in an RPC call");
-            Failure::with_word(Code::Failed, ErrorCode::RuleFailed, error.to_string())
+            Failure::application(ErrorCode::RuleFailed, error.to_string())
         }
         operations::Error::Database(error) => {
             tracing::error!(%error, "a database error in an RPC call");
             if is_passing(&error) {
                 let message = "the server's database could not answer just now; try again";
-                Failure::with_word(Code::Failed, ErrorCode::Database, message)
+                Failure::application(ErrorCode::Database, message)
             } else {
-                Failure::with_word(Code::Failed, ErrorCode::Internal, "the server failed to answer this call")
+                Failure::application(ErrorCode::Internal, "the server failed to answer this call")
             }
         }
     }

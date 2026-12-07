@@ -42,7 +42,7 @@ async fn a_chain_is_cancelled_once() {
     let _: Done = rpc.call(Request::ChainsCancel { id: chain, preview: false }).await;
     assert_eq!(finished(&database.pool, started.run_id(), SOON).await.status, "cancelled");
     let again = rpc.refused(Request::ChainsCancel { id: chain, preview: false }).await;
-    assert_eq!(refusal(&again), (Code::Conflict, Some(ErrorCode::Conflict)), "{again}");
+    assert_eq!(refusal(&again), (Code::Application, Some(ErrorCode::Conflict)), "{again}");
 }
 
 #[tokio::test]
@@ -55,7 +55,7 @@ async fn a_failed_run_in_a_cancelled_chain_cannot_be_retried() {
 
     let _: Done = rpc.call(Request::ChainsCancel { id: failed.chain_id, preview: false }).await;
     let retry = rpc.refused(Request::RunsRetry { id: failed.run_id, preview: false }).await;
-    assert_eq!(refusal(&retry), (Code::Conflict, Some(ErrorCode::Conflict)), "{retry}");
+    assert_eq!(refusal(&retry), (Code::Application, Some(ErrorCode::Conflict)), "{retry}");
 }
 
 #[tokio::test]
@@ -311,7 +311,7 @@ async fn marking_as_succeeded_refuses_an_output_with_an_unknown_field() {
     let request = MarkSucceededRequest::new("by hand").output(json!({ "text": "fine", "surplus": 1 }));
     let refused =
         rpc.client.call(Request::RunsMarkSucceeded { id: failed, request, preview: false }).await.unwrap_err();
-    assert_eq!(refusal(&refused), (Code::BadInput, Some(ErrorCode::BadInput)), "{refused}");
+    assert_eq!(refusal(&refused), (Code::Application, Some(ErrorCode::BadInput)), "{refused}");
     assert!(refused.to_string().contains("surplus"), "the refusal names the unknown field: {refused}");
     let still: String = sqlx::query_scalar("SELECT status FROM downbeat.run_history WHERE run_id = $1")
         .bind(failed)

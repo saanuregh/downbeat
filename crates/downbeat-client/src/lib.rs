@@ -37,8 +37,10 @@ pub use job_declaration::JobDeclaration;
 pub use request::Request;
 
 /// What a JSON-RPC error answer's `code` says went wrong. Every error answer also has a sentence in
-/// `message`, and an application error has the API's error word (such as `not_found`) in
-/// `data.code`.
+/// `message`. The four standard codes refuse the call itself; [`Code::Application`] is every other
+/// refusal or failure, and its word in `data.code` (an [`ErrorCode`](types::ErrorCode) such as
+/// `not_found`) says which, so a caller branches on that word. Two standard codes carry a word too:
+/// `bad_request` with invalid params, and `too_large` with an invalid request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Code {
     /// -32700: the body is not JSON.
@@ -49,16 +51,8 @@ pub enum Code {
     MethodNotFound,
     /// -32602: the params do not fit the method, or the operation found the request malformed.
     InvalidParams,
-    /// -32001: the call has no key, or one the server does not trust.
-    Unauthenticated,
-    /// -32004: what the call names does not exist.
-    NotFound,
-    /// -32009: the state the call acts on does not allow it now.
-    Conflict,
-    /// -32022: a value does not fit what it is for, such as an input of the wrong type.
-    BadInput,
-    /// -32000: the server failed: its database, or a rule of the product.
-    Failed,
+    /// -32000: an application error, named by the word in `data.code`.
+    Application,
     /// A code this version does not know.
     Other(i64),
 }
@@ -71,30 +65,16 @@ impl Code {
             Code::InvalidRequest => -32600,
             Code::MethodNotFound => -32601,
             Code::InvalidParams => -32602,
-            Code::Unauthenticated => -32001,
-            Code::NotFound => -32004,
-            Code::Conflict => -32009,
-            Code::BadInput => -32022,
-            Code::Failed => -32000,
+            Code::Application => -32000,
             Code::Other(number) => number,
         }
     }
 
     /// The code a number stands for.
     pub fn from_number(number: i64) -> Code {
-        [
-            Code::ParseError,
-            Code::InvalidRequest,
-            Code::MethodNotFound,
-            Code::InvalidParams,
-            Code::Unauthenticated,
-            Code::NotFound,
-            Code::Conflict,
-            Code::BadInput,
-            Code::Failed,
-        ]
-        .into_iter()
-        .find(|code| code.number() == number)
-        .unwrap_or(Code::Other(number))
+        [Code::ParseError, Code::InvalidRequest, Code::MethodNotFound, Code::InvalidParams, Code::Application]
+            .into_iter()
+            .find(|code| code.number() == number)
+            .unwrap_or(Code::Other(number))
     }
 }

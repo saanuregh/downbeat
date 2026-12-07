@@ -1,8 +1,7 @@
 //! Backfills: a dated job run for each of its dates in a range. The list, starting one and
 //! cancelling one.
 
-use crate::rpc::types::{AuditAction, BackfillRequest, BackfillView, Done, Page};
-use serde::Deserialize;
+use crate::rpc::types::{AuditAction, BackfillRequest, BackfillView, Done, Page, PageRequest};
 use serde_json::json;
 
 use super::{Acted, Actor, Error, Mode, Operations, done, id_cursor, job, page_of, page_size, refuse_absent};
@@ -11,21 +10,17 @@ use crate::store::backfills::{self, BackfillRow, NewBackfill};
 use crate::store::ending::lock_chain;
 use crate::store::{audit, cancel};
 
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct BackfillsQuery {
-    /// Only this job's backfills.
-    pub(crate) job: Option<String>,
-    pub(crate) limit: Option<i64>,
-    pub(crate) cursor: Option<String>,
-}
-
 /// Newest first, by id. The primary key serves the order and the cursor; the job filter is checked
-/// on the way, and backfills are made by people, so there are few to pass over.
-pub(crate) async fn backfills(ops: &Operations, query: &BackfillsQuery) -> Result<Page<BackfillView>, Error> {
-    let size = page_size(query.limit);
-    let before = query.cursor.as_deref().map(id_cursor).transpose()?;
-    let rows = backfills::page(&ops.pool, query.job.as_deref(), before, size + 1).await?;
+/// on the way, and backfills are made by people, so there are few to pass over. With `job`, only
+/// that job's backfills.
+pub(crate) async fn backfills(
+    ops: &Operations,
+    job: Option<&str>,
+    page: &PageRequest,
+) -> Result<Page<BackfillView>, Error> {
+    let size = page_size(page);
+    let before = page.cursor.as_deref().map(id_cursor).transpose()?;
+    let rows = backfills::page(&ops.pool, job, before, size + 1).await?;
     let items = rows.into_iter().map(backfill_view).collect();
     Ok(page_of(items, size, |backfill| backfill.backfill_id.to_string()))
 }

@@ -32,12 +32,12 @@ async fn inputs_are_checked_strictly_and_for_size() {
     // An unknown field inside a nested value is found and named.
     let nested = json!([{ "text": "a" }, { "text": "b", "typo": 1 }]);
     let refused = rpc.refused(start_call("both", input(&nested))).await;
-    assert_eq!(refusal(&refused), (Code::BadInput, Some(ErrorCode::BadInput)), "{refused}");
+    assert_eq!(refusal(&refused), (Code::Application, Some(ErrorCode::BadInput)), "{refused}");
     assert!(refusal_message(&refused).contains("1.typo"), "{refused}");
 
     let huge = Text { text: "x".repeat(70 * 1024) };
     let too_large = rpc.refused(start_call("echo", input(&huge))).await;
-    assert_eq!(refusal(&too_large), (Code::BadInput, Some(ErrorCode::BadInput)), "{too_large}");
+    assert_eq!(refusal(&too_large), (Code::Application, Some(ErrorCode::BadInput)), "{too_large}");
 }
 
 #[tokio::test]
@@ -89,7 +89,7 @@ async fn a_name_with_a_space_or_a_slash_is_looked_up_as_it_is() {
     let rpc = local_rpc(&database).await;
     for name in ["no such job", "no/such?job"] {
         let refused = rpc.refused(Request::JobsGet { name: name.into() }).await;
-        assert_eq!(refusal(&refused), (Code::NotFound, Some(ErrorCode::NotFound)), "{name}: {refused}");
+        assert_eq!(refusal(&refused), (Code::Application, Some(ErrorCode::NotFound)), "{name}: {refused}");
         assert!(refused.to_string().contains(name), "{refused}");
     }
 }

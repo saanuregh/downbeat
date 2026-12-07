@@ -127,16 +127,18 @@ always do one fixed thing, so they take no `preview`.
 ## Errors
 
 An error answer has a numeric `code`, a sentence in `message` and, for a refusal by the operation
-itself, a word in `data.code`:
+itself, a word in `data.code`. `code` is one of JSON-RPC's standard codes for a malformed call, or
+`-32000` for every other error:
 
 ```json
 { "jsonrpc": "2.0", "id": 1,
-  "error": { "code": -32009, "message": "the run has already finished", "data": { "code": "conflict" } } }
+  "error": { "code": -32000, "message": "the run has already finished", "data": { "code": "conflict" } } }
 ```
 
-- A call without a valid key gets HTTP 401 with error `-32001`. Every other answer is HTTP 200.
-- Branch on `data.code` (`not_found`, `conflict`, `bad_input`, `bad_request`, …), not on the
-  sentence. The [error table](../reference/api.md#errors) lists every code.
+- A call without a valid key gets HTTP 401 with error `-32000` and `data.code` `unauthenticated`.
+  Every other answer is HTTP 200.
+- Branch on `data.code` (`not_found`, `conflict`, `bad_input`, `bad_request`, …), not on `code` or
+  the sentence. The [error table](../reference/api.md#errors) lists every word.
 - A start, retry or backfill of a job that
   [exists only in other environments](../build/jobs.md#a-job-in-some-environments-only) is
   `conflict`, `<job> runs only in production; this is staging`: no run is created, so do not retry

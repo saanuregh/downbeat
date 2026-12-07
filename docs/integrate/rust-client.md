@@ -67,7 +67,7 @@ println!("{}", started.run_id());
 
 | `downbeat_client::Error` | Means |
 | --- | --- |
-| `Refused { code, message, error_code }` | The server answered with an error: the error's numeric `code` as a `Code`, the sentence, and the error word as an `ErrorCode` when the operation refused. |
+| `Refused { code, message, error_code }` | The server answered with an error: its JSON-RPC `code` as a `Code` (`Code::Application` for every application error), the sentence, and the error word as an `ErrorCode` when the operation refused. Branch on `error_code`. Printed, it shows the sentence and the word. |
 | `Unreachable` | The call did not reach the server, or its answer did not arrive. The HTTP library's error is its `source()`. |
 | `NotAnAnswer { status, .. }` | The answer was not an API answer to this call, such as a proxy's error page. |
 | `UnexpectedResult` | The result did not decode as the type asked for. |

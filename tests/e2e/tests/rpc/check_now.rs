@@ -56,7 +56,7 @@ async fn check_now_makes_a_run_backing_off_due_and_refuses_any_other_run() {
     assert!(due, "the run is due at once");
 
     let later = start_later(&rpc, "echo", json!({ "text": "later" })).await;
-    let conflict = (Code::Conflict, Some(ErrorCode::Conflict));
+    let conflict = (Code::Application, Some(ErrorCode::Conflict));
     let refused = rpc.refused(Request::RunsCheckNow { id: later }).await;
     assert_eq!(refusal(&refused), conflict, "a run scheduled later: {refused}");
 

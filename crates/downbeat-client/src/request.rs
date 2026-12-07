@@ -1,11 +1,11 @@
 //! The RPC's methods: one [`Request`] variant per operation, with the params it takes.
 
 use crate::types::{
-    BackfillRequest, MarkSucceededRequest, OverrideRequest, PauseKind, PauseRequest, RunsQuery, StartRequest,
+    BackfillRequest, MarkSucceededRequest, OverrideRequest, PageRequest, PauseKind, PauseRequest, RunsQuery,
+    StartRequest,
 };
 use chrono::NaiveDate;
-use serde::ser::SerializeMap;
-use serde::{Deserialize, Serialize, Serializer};
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 /// Declares [`Request`] and the list of its method names from one table, so a name is written once.
@@ -86,7 +86,6 @@ methods! {
     },
     /// A page of runs, unfinished first, each part newest first: `Page<RunView>`. The params are
     /// the query's own fields (`status`, `job`, `limit`, `cursor`, …).
-    #[serde(serialize_with = "runs_query")]
     "runs.list" => RunsList(RunsQuery),
     /// One run: `RunView`.
     "runs.get" => RunsGet {
@@ -154,12 +153,9 @@ methods! {
     "queues.list" => QueuesList {},
     /// The active pauses, the pause of everything first: `Page<ActivePause>`.
     "pauses.list" => PausesList {
-        /// The most items on the page.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        limit: Option<i64>,
-        /// Where the previous page ended, from its `next_cursor`.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        cursor: Option<String>,
+        /// Which page: `limit` and `cursor`.
+        #[serde(flatten)]
+        page: PageRequest,
     },
     /// Pauses a schedule, job or queue, named by `name`, or everything (`kind` `all`, no
     /// `name`): `Done`.
@@ -188,12 +184,9 @@ methods! {
         /// Only the overrides of this date.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         date: Option<NaiveDate>,
-        /// The most items on the page.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        limit: Option<i64>,
-        /// Where the previous page ended, from its `next_cursor`.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        cursor: Option<String>,
+        /// Which page: `limit` and `cursor`.
+        #[serde(flatten)]
+        page: PageRequest,
     },
     /// Turns one date of some schedules off: `Done`, with the new overrides' ids.
     "overrides.add" => OverridesAdd {
@@ -213,12 +206,9 @@ methods! {
         /// Only this job's backfills.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         job: Option<String>,
-        /// The most items on the page.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        limit: Option<i64>,
-        /// Where the previous page ended, from its `next_cursor`.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        cursor: Option<String>,
+        /// Which page: `limit` and `cursor`.
+        #[serde(flatten)]
+        page: PageRequest,
     },
     /// A dated job run for each of its dates in a range: `Done`, with the backfill's id.
     "backfills.start" => BackfillsStart {
@@ -235,12 +225,9 @@ methods! {
     },
     /// The audit trail, newest first: `Page<AuditEntry>`.
     "audit.list" => AuditList {
-        /// The most items on the page.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        limit: Option<i64>,
-        /// Where the previous page ended, from its `next_cursor`.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        cursor: Option<String>,
+        /// Which page: `limit` and `cursor`.
+        #[serde(flatten)]
+        page: PageRequest,
     },
     /// The daily report over the last `days` days: `Report`.
     "report.get" => ReportGet {
@@ -248,22 +235,6 @@ methods! {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         days: Option<u32>,
     },
-}
-
-/// Writes a [`RunsQuery`] as the params `runs.list` reads: its filters, `limit` and `cursor`.
-fn runs_query<S: Serializer>(query: &RunsQuery, serializer: S) -> Result<S::Ok, S::Error> {
-    let filters = query.filters();
-    let mut map = serializer.serialize_map(None)?;
-    for (name, value) in &filters {
-        map.serialize_entry(name, value)?;
-    }
-    if let Some(limit) = query.page.limit {
-        map.serialize_entry("limit", &limit)?;
-    }
-    if let Some(cursor) = &query.page.cursor {
-        map.serialize_entry("cursor", cursor)?;
-    }
-    map.end()
 }
 
 #[cfg(test)]
@@ -284,6 +255,46 @@ mod tests {
             } })
         );
         assert_eq!(serde_json::from_value::<Request>(written).unwrap(), Request::RunsList(query));
+
+        let at = chrono::DateTime::from_timestamp(1_800_000_000, 0).unwrap();
+        let written = serde_json::to_value(Request::RunsList(RunsQuery::new().from(at))).unwrap();
+        assert_eq!(written["params"], json!({ "from": "2027-01-15T08:00:00Z" }));
+    }
+
+    #[test]
+    fn every_list_writes_limit_and_cursor_among_its_params() {
+        let page = PageRequest::new().limit(5).cursor("12");
+        let lists = [
+            (Request::PausesList { page: page.clone() }, json!({ "limit": 5, "cursor": "12" })),
+            (
+                Request::OverridesList { date: NaiveDate::from_ymd_opt(2030, 1, 7), page: page.clone() },
+                json!({ "date": "2030-01-07", "limit": 5, "cursor": "12" }),
+            ),
+            (
+                Request::BackfillsList { job: Some("report".into()), page: page.clone() },
+                json!({ "job": "report", "limit": 5, "cursor": "12" }),
+            ),
+            (Request::AuditList { page }, json!({ "limit": 5, "cursor": "12" })),
+            (Request::AuditList { page: PageRequest::new() }, json!({})),
+        ];
+        for (request, params) in lists {
+            let written = serde_json::to_value(&request).unwrap();
+            assert_eq!(written["params"], params, "{}", request.method());
+            assert_eq!(serde_json::from_value::<Request>(written).unwrap(), request);
+        }
+    }
+
+    #[test]
+    fn a_list_refuses_a_param_it_does_not_take_and_reads_any_whole_limit() {
+        let read = |params: serde_json::Value| {
+            serde_json::from_value::<Request>(json!({ "method": "audit.list", "params": params }))
+        };
+        assert!(read(json!({ "before": 5 })).is_err());
+        assert!(read(json!({ "limit": 1.5 })).is_err());
+        assert_eq!(read(json!({ "limit": -3 })).unwrap(), Request::AuditList { page: PageRequest::new().limit(0) });
+        assert_eq!(read(json!({ "limit": null })).unwrap(), Request::AuditList { page: PageRequest::new() });
+        let huge = read(json!({ "limit": 10_000_000_000_i64 })).unwrap();
+        assert_eq!(huge, Request::AuditList { page: PageRequest::new().limit(u32::MAX) });
     }
 
     #[test]

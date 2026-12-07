@@ -33,13 +33,13 @@ async fn a_start_or_backfill_of_a_job_from_another_environment_is_refused_as_a_c
     let started = rpc.start("only_in_production", &()).send().await.unwrap_err();
     let previewed = rpc.start("only_in_production", &()).for_date(day()).preview().await.unwrap_err();
     for refused in [started, previewed] {
-        assert_eq!(refusal(&refused), (Code::Conflict, Some(ErrorCode::Conflict)), "{refused}");
+        assert_eq!(refusal(&refused), (Code::Application, Some(ErrorCode::Conflict)), "{refused}");
         assert_eq!(refusal_message(&refused), REFUSED);
     }
     for preview in [false, true] {
         let request = BackfillRequest::new("only_in_production", day(), day());
         let refused = rpc.client.call_as::<Done>(Request::BackfillsStart { request, preview }).await.unwrap_err();
-        assert_eq!(refusal(&refused), (Code::Conflict, Some(ErrorCode::Conflict)), "{refused}");
+        assert_eq!(refusal(&refused), (Code::Application, Some(ErrorCode::Conflict)), "{refused}");
         assert_eq!(refusal_message(&refused), REFUSED);
     }
     assert_eq!(runs_of_the_job(&database).await, 0, "nothing refused was created");
@@ -56,7 +56,7 @@ async fn a_run_made_where_the_job_exists_is_not_retried_where_it_does_not() {
 
     let rpc = local_rpc(&database).await;
     for refused in [rpc.retry(run).await.unwrap_err(), rpc.retry_preview(run).await.unwrap_err()] {
-        assert_eq!(refusal(&refused), (Code::Conflict, Some(ErrorCode::Conflict)), "{refused}");
+        assert_eq!(refusal(&refused), (Code::Application, Some(ErrorCode::Conflict)), "{refused}");
         assert_eq!(refusal_message(&refused), REFUSED);
     }
     assert_eq!(runs_of_the_job(&database).await, 1, "only the run made in production");

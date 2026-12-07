@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, Datelike, NaiveDate, Utc};
 use downbeat::rpc::types::{
-    BackfillRequest, BackfillView, CalendarDay, Done, ErrorCode, OverrideRequest, OverrideView, Page,
+    BackfillRequest, BackfillView, CalendarDay, Done, ErrorCode, OverrideRequest, OverrideView, Page, PageRequest,
 };
 use downbeat::rpc::{Code, Request};
 use support::rpc::{Rpc, local_rpc_in, refusal};
@@ -22,18 +22,18 @@ async fn add_override(rpc: &Rpc, request: &OverrideRequest) -> Vec<i64> {
 async fn overrides(
     rpc: &Rpc,
     date: Option<NaiveDate>,
-    limit: Option<i64>,
+    limit: Option<u32>,
     cursor: Option<String>,
 ) -> Page<OverrideView> {
-    rpc.call(Request::OverridesList { date, limit, cursor }).await
+    rpc.call(Request::OverridesList { date, page: PageRequest { limit, cursor } }).await
 }
 
 /// A page of backfills, of one job or all.
-fn backfills_call(job: Option<&str>, limit: Option<i64>, cursor: Option<String>) -> Request {
-    Request::BackfillsList { job: job.map(str::to_owned), limit, cursor }
+fn backfills_call(job: Option<&str>, limit: Option<u32>, cursor: Option<String>) -> Request {
+    Request::BackfillsList { job: job.map(str::to_owned), page: PageRequest { limit, cursor } }
 }
 
-async fn backfills(rpc: &Rpc, job: Option<&str>, limit: Option<i64>, cursor: Option<String>) -> Page<BackfillView> {
+async fn backfills(rpc: &Rpc, job: Option<&str>, limit: Option<u32>, cursor: Option<String>) -> Page<BackfillView> {
     rpc.call(backfills_call(job, limit, cursor)).await
 }
 

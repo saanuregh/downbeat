@@ -1,9 +1,8 @@
 //! Dated overrides of schedules: the list, adding one date's override to some schedules, and
 //! removing one.
 
-use crate::rpc::types::{AuditAction, Done, OverrideRequest, OverrideView, Page};
+use crate::rpc::types::{AuditAction, Done, OverrideRequest, OverrideView, Page, PageRequest};
 use chrono::NaiveDate;
-use serde::Deserialize;
 use serde_json::json;
 
 use super::{Acted, Actor, Error, Mode, Operations, bad_cursor, done, known_schedule, page_of, page_size};
@@ -12,23 +11,18 @@ use crate::schedule::{DayPlan, plan};
 use crate::store::overrides::{self, OverrideRow};
 use crate::store::{audit, schedules};
 
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct OverridesQuery {
-    /// Only the overrides of this date.
-    pub(crate) date: Option<NaiveDate>,
-    pub(crate) limit: Option<i64>,
-    pub(crate) cursor: Option<String>,
-}
-
 /// From 30 days ago on, by date and then schedule, which is unique. The unique index on (schedule,
 /// date) finds each visible schedule's rows; overrides are made by people, so sorting the few found
-/// is cheap.
-pub(crate) async fn overrides(ops: &Operations, query: &OverridesQuery) -> Result<Page<OverrideView>, Error> {
+/// is cheap. With `date`, only the overrides of that date.
+pub(crate) async fn overrides(
+    ops: &Operations,
+    date: Option<NaiveDate>,
+    page: &PageRequest,
+) -> Result<Page<OverrideView>, Error> {
     let visible: Vec<&str> = ops.registry.schedules.values().map(|schedule| schedule.name.as_str()).collect();
-    let size = page_size(query.limit);
-    let after = query.cursor.as_deref().map(override_cursor).transpose()?;
-    let rows = overrides::page(&ops.pool, &visible, query.date, after.as_ref(), size + 1).await?;
+    let size = page_size(page);
+    let after = page.cursor.as_deref().map(override_cursor).transpose()?;
+    let rows = overrides::page(&ops.pool, &visible, date, after.as_ref(), size + 1).await?;
     let items = rows.into_iter().map(override_view).collect();
     Ok(page_of(items, size, |view: &OverrideView| format!("{}/{}", view.date, view.schedule)))
 }

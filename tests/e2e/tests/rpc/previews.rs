@@ -24,7 +24,7 @@ async fn both_refusals(rpc: &Rpc, request: impl Fn(bool) -> Request) -> (Refusal
     (preview, real)
 }
 
-const BAD_INPUT: Refusal = (Code::BadInput, Some(ErrorCode::BadInput));
+const BAD_INPUT: Refusal = (Code::Application, Some(ErrorCode::BadInput));
 
 #[tokio::test]
 async fn a_start_preview_refuses_an_input_that_does_not_decode() {
@@ -163,7 +163,7 @@ async fn a_preview_refuses_what_the_action_would_refuse() {
         done.run_id(),
     )
     .await;
-    let conflict = (Code::Conflict, Some(ErrorCode::Conflict));
+    let conflict = (Code::Application, Some(ErrorCode::Conflict));
     for preview in [false, true] {
         let retry = rpc.refused(Request::RunsRetry { id: done.run_id(), preview }).await;
         assert_eq!(refusal(&retry), conflict, "a cancelled chain is not retried, nor previewed: {retry}");

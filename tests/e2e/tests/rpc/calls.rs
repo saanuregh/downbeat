@@ -7,8 +7,8 @@ use crate::support;
 use chrono::NaiveDate;
 use downbeat::rpc::types::{
     ActivePause, AuditEntry, BackfillRequest, BackfillView, CalendarDay, ChainView, Done, ErrorCode, JobView,
-    MarkSucceededRequest, OverrideRequest, OverrideView, Page, PauseKind, PauseRequest, PipelineView, Preview,
-    QueueView, Report, RunStatus, RunView, RunsQuery, ScheduleView, StartRequest, Started,
+    MarkSucceededRequest, OverrideRequest, OverrideView, Page, PageRequest, PauseKind, PauseRequest, PipelineView,
+    Preview, QueueView, Report, RunStatus, RunView, RunsQuery, ScheduleView, StartRequest, Started,
 };
 use downbeat::rpc::{Client, Code, Request};
 use downbeat_e2e::Text;
@@ -86,14 +86,14 @@ async fn a_call_without_a_listed_key_is_refused_with_401() {
     for (key, what) in [(None, "no key"), (Some("not-a-listed-key"), "a wrong key")] {
         let (status, answer) = rpc.post(body, key).await;
         assert_eq!(status, 401, "{what}");
-        assert_eq!(answer["error"]["code"], -32_001, "{what}: {answer}");
+        assert_eq!(answer["error"]["code"], -32_000, "{what}: {answer}");
         assert_eq!(answer["error"]["data"]["code"], "unauthenticated", "{what}: {answer}");
         assert!(answer.get("result").is_none(), "{what}: {answer}");
     }
 
     let stranger = Client::new(&rpc.base, "not-a-listed-key");
     let refused = stranger.call(Request::JobsList {}).await.unwrap_err();
-    assert_eq!(refusal(&refused), (Code::Unauthenticated, Some(ErrorCode::Unauthenticated)), "{refused}");
+    assert_eq!(refusal(&refused), (Code::Application, Some(ErrorCode::Unauthenticated)), "{refused}");
 
     let health = reqwest::get(format!("{}/healthz", rpc.base)).await.unwrap();
     assert_eq!(health.status(), 200, "the health check needs no key");
@@ -139,9 +139,9 @@ async fn jobs_and_pipelines_are_read_and_a_start_with_an_idempotency_key_creates
         preview: false,
     };
     let refused = rpc.refused(mistyped).await;
-    assert_eq!(refusal(&refused), (Code::BadInput, Some(ErrorCode::BadInput)), "{refused}");
+    assert_eq!(refusal(&refused), (Code::Application, Some(ErrorCode::BadInput)), "{refused}");
     let unknown = rpc.refused(Request::JobsGet { name: "nope".into() }).await;
-    assert_eq!(refusal(&unknown), (Code::NotFound, Some(ErrorCode::NotFound)), "{unknown}");
+    assert_eq!(refusal(&unknown), (Code::Application, Some(ErrorCode::NotFound)), "{unknown}");
     assert!(unknown.to_string().starts_with("there is no job named nope"), "{unknown}");
 }
 
@@ -165,7 +165,7 @@ async fn a_preview_writes_nothing_and_a_change_is_audited_under_the_caller() {
     assert_eq!(cancelled.status, RunStatus::Cancelled);
     assert_eq!(audit_rows_of(&database, CALLER).await, audited + 1, "the cancel is audited");
 
-    let audit: Page<AuditEntry> = rpc.call(Request::AuditList { limit: Some(1), cursor: None }).await;
+    let audit: Page<AuditEntry> = rpc.call(Request::AuditList { page: PageRequest::new().limit(1) }).await;
     let newest = &audit.items[0];
     assert_eq!((newest.actor.as_str(), newest.run_id), (CALLER, Some(run)), "{newest:?}");
     assert!(audit.next_cursor.is_some(), "a page of one has a next page");
@@ -186,7 +186,7 @@ async fn runs_and_chains_are_listed_and_acted_on() {
     let not_failed =
         Request::RunsMarkSucceeded { id: run, request: MarkSucceededRequest::new("fixed"), preview: false };
     let refused = rpc.refused(not_failed).await;
-    assert_eq!(refusal(&refused), (Code::Conflict, Some(ErrorCode::Conflict)), "{refused}");
+    assert_eq!(refusal(&refused), (Code::Application, Some(ErrorCode::Conflict)), "{refused}");
 
     let chain_id = listed.items[0].chain_id;
     let chain: ChainView = rpc.call(Request::ChainsGet { id: chain_id }).await;
@@ -224,7 +224,7 @@ async fn schedules_the_calendar_and_overrides_are_read_and_changed() {
     assert_eq!(preview.effects, ["report on 2030-01-07: 0 occurrence(s) instead of 2."]);
     let added: Done = rpc.call(Request::OverridesAdd { request, preview: false }).await;
     let listed: Page<OverrideView> =
-        rpc.call(Request::OverridesList { date: Some(day), limit: None, cursor: None }).await;
+        rpc.call(Request::OverridesList { date: Some(day), page: PageRequest::new() }).await;
     assert_eq!(listed.items.len(), 1);
     assert_eq!((listed.items[0].override_id, listed.items[0].created_by.as_str()), (added.ids[0], CALLER));
     let off: CalendarDay = rpc.call(Request::CalendarGet { date: Some(day) }).await;
@@ -233,7 +233,7 @@ async fn schedules_the_calendar_and_overrides_are_read_and_changed() {
 
     let _: Done = rpc.call(Request::OverridesRemove { id: added.ids[0] }).await;
     let listed: Page<OverrideView> =
-        rpc.call(Request::OverridesList { date: Some(day), limit: None, cursor: None }).await;
+        rpc.call(Request::OverridesList { date: Some(day), page: PageRequest::new() }).await;
     assert!(listed.items.is_empty());
 }
 
@@ -249,13 +249,13 @@ async fn pauses_queues_backfills_and_the_report_are_read_and_changed() {
         preview: false,
     };
     let _: Done = rpc.call(pause).await;
-    let pauses: Page<ActivePause> = rpc.call(Request::PausesList { limit: None, cursor: None }).await;
+    let pauses: Page<ActivePause> = rpc.call(Request::PausesList { page: PageRequest::new() }).await;
     assert_eq!(
         pauses.items.iter().map(|item| (item.kind, item.name.as_str())).collect::<Vec<_>>(),
         [(PauseKind::Job, "echo")]
     );
     let _: Done = rpc.call(Request::PausesRemove { kind: PauseKind::Job, name: Some("echo".into()) }).await;
-    let pauses: Page<ActivePause> = rpc.call(Request::PausesList { limit: None, cursor: None }).await;
+    let pauses: Page<ActivePause> = rpc.call(Request::PausesList { page: PageRequest::new() }).await;
     assert!(pauses.items.is_empty());
     let unnamed = rpc.refused(Request::PausesRemove { kind: PauseKind::Job, name: None }).await;
     assert_eq!(refusal(&unnamed).0, Code::InvalidParams, "{unnamed}");
@@ -279,7 +279,7 @@ async fn pauses_queues_backfills_and_the_report_are_read_and_changed() {
         rpc.call(Request::BackfillsStart { request: BackfillRequest::new("dated", day, day), preview: false }).await;
     let backfill_id = started.id.unwrap();
     let listed: Page<BackfillView> =
-        rpc.call(Request::BackfillsList { job: Some("dated".into()), limit: None, cursor: None }).await;
+        rpc.call(Request::BackfillsList { job: Some("dated".into()), page: PageRequest::new() }).await;
     assert_eq!(listed.items.iter().map(|item| item.backfill_id).collect::<Vec<_>>(), [backfill_id]);
     let _: Done = rpc.call(Request::BackfillsCancel { id: backfill_id }).await;
 
@@ -333,5 +333,6 @@ async fn keygen_prints_a_key_and_the_api_keys_item_that_trusts_it() {
     assert!(!jobs.is_empty());
     let (other, _) = support::rpc::new_key();
     let refused = Client::new(&base, other).call(Request::JobsList {}).await.unwrap_err();
-    assert_eq!(refusal(&refused).0, Code::Unauthenticated, "another key is refused: {refused}");
+    let unauthenticated = (Code::Application, Some(ErrorCode::Unauthenticated));
+    assert_eq!(refusal(&refused), unauthenticated, "another key is refused: {refused}");
 }

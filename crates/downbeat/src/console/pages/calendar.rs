@@ -8,7 +8,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::rpc::types::{CalendarEntry, OverrideRequest, RunStatus};
+use crate::rpc::types::{CalendarEntry, OverrideRequest, PageRequest, RunStatus};
 use chrono::{DateTime, Days, NaiveDate, Utc};
 use topcoat::context::Cx;
 use topcoat::router::{RouterBuilder, page, path_param, query_params};
@@ -21,7 +21,7 @@ use crate::console::forms::Fields;
 use crate::console::forms::action::{Action, NOTE_FIELD, Note, Tone, act, confirm_then_act};
 use crate::console::{Section, operations, session, zone};
 use crate::operations::Error;
-use crate::operations::overrides::{self, OverridesQuery};
+use crate::operations::overrides;
 
 pub(super) fn register(router: RouterBuilder) -> RouterBuilder {
     router.page(calendar).page(add_override).page(remove_override)
@@ -48,9 +48,11 @@ async fn calendar(cx: &Cx) -> topcoat::Result<impl View> {
     let ops = operations(cx);
     let today = Utc::now().with_timezone(&zone(cx)).date_naive();
     let date = query.date.unwrap_or(today);
-    let listed = OverridesQuery { date: Some(date), limit: None, cursor: query.cursor.clone() };
-    let (day, overrides) =
-        tokio::join!(crate::operations::calendar::calendar(ops, Some(date)), overrides::overrides(ops, &listed));
+    let listed = PageRequest { limit: None, cursor: query.cursor.clone() };
+    let (day, overrides) = tokio::join!(
+        crate::operations::calendar::calendar(ops, Some(date)),
+        overrides::overrides(ops, Some(date), &listed)
+    );
     let (day, overrides) = (day?, overrides?);
     let (clock, now) = (Clock::of(cx), Utc::now());
     let schedules: BTreeSet<String> = day.entries.iter().map(|entry| entry.schedule.clone()).collect();

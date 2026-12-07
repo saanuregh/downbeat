@@ -1,17 +1,28 @@
 //! What a list asks for: which page, and for `runs.list`, which runs.
 
 use chrono::{DateTime, NaiveDate, Utc};
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer, Serialize};
 
 use super::codes::{FailedBecause, QueuedBecause, RunStatus, SkippedBecause, StartedBy, strict_option};
 
-/// Which page of a list to ask for: the first, or the one after a page's `next_cursor`.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// Which page of a list to ask for: the first, or the one after a page's `next_cursor`. Every list
+/// request holds one, written as its own `limit` and `cursor` params.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PageRequest {
     /// How many items, at most; the server's default (50) when not set, and never over 200.
+    /// Any whole number is read, and the server keeps the page between 1 and 200.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "any_whole_number")]
     pub limit: Option<u32>,
     /// The `next_cursor` of the page before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cursor: Option<String>,
+}
+
+/// Reads a whole number of any size, or null, as a `u32`: a negative one as 0 and a larger one as
+/// the largest `u32`.
+fn any_whole_number<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<u32>, D::Error> {
+    let number = Option::<i64>::deserialize(deserializer)?;
+    Ok(number.map(|number| u32::try_from(number.max(0)).unwrap_or(u32::MAX)))
 }
 
 impl PageRequest {
@@ -37,37 +48,76 @@ impl PageRequest {
 
 /// Which runs `runs.list` lists: each filter that is set must hold, and `page` says which page.
 ///
-/// It reads from the params [`RunsQuery::filters`] writes, with `limit` and `cursor`.
-/// A parameter it does not take, a word outside its set and an `input` without `=` are refused.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
-#[serde(try_from = "RunsParameters")]
+/// It is written as `runs.list`'s params: each filter that is set under its own name, `input` as
+/// `field=value`, and `limit` and `cursor`. A parameter it does not take, a word outside its set
+/// and an `input` without `=` are refused.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RunsQuery {
     /// Only this job's runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub job: Option<String>,
     /// Only runs of jobs in this pipeline.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pipeline: Option<String>,
     /// Only runs with this status.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "strict_option")]
     pub status: Option<RunStatus>,
     /// Only queued runs waiting for this reason.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "strict_option")]
     pub queued_because: Option<QueuedBecause>,
     /// Only runs skipped for this reason.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "strict_option")]
     pub skipped_because: Option<SkippedBecause>,
     /// Only runs that failed this way.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "strict_option")]
     pub failed_because: Option<FailedBecause>,
     /// Only runs started this way.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "strict_option")]
     pub started_by: Option<StartedBy>,
     /// Only runs on this queue.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub queue: Option<String>,
     /// An unfinished run's creation time, or a finished run's finish time, is at or after this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from: Option<DateTime<Utc>>,
     /// An unfinished run's creation time, or a finished run's finish time, is before this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub to: Option<DateTime<Utc>>,
     /// A top-level field of the input and the value it must equal, as text.
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "input_filter")]
     pub input: Option<(String, String)>,
     /// Only runs for this date, of a dated job; needs `job`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub for_date: Option<NaiveDate>,
     /// Which page of the runs the filters keep.
+    #[serde(flatten)]
     pub page: PageRequest,
+}
+
+/// `runs.list`'s `input` filter, written `field=value`.
+mod input_filter {
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    #[allow(clippy::ref_option, reason = "serde's `with` passes the field by reference")]
+    pub(super) fn serialize<S: Serializer>(
+        filter: &Option<(String, String)>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        match filter {
+            Some((field, value)) => serializer.collect_str(&format_args!("{field}={value}")),
+            None => serializer.serialize_none(),
+        }
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<(String, String)>, D::Error> {
+        let Some(filter) = Option::<String>::deserialize(deserializer)? else { return Ok(None) };
+        let (field, value) =
+            filter.split_once('=').ok_or_else(|| serde::de::Error::custom("filter by input as field=value"))?;
+        Ok(Some((field.to_owned(), value.to_owned())))
+    }
 }
 
 impl RunsQuery {
@@ -174,92 +224,6 @@ impl RunsQuery {
     pub fn cursor(mut self, cursor: impl Into<String>) -> Self {
         self.page.cursor = Some(cursor.into());
         self
-    }
-
-    /// The filters that are set, as the params `runs.list` takes, each written as text.
-    pub fn filters(&self) -> Vec<(&'static str, String)> {
-        let words = [
-            ("status", self.status.map(RunStatus::as_str)),
-            ("queued_because", self.queued_because.map(QueuedBecause::as_str)),
-            ("skipped_because", self.skipped_because.map(SkippedBecause::as_str)),
-            ("failed_because", self.failed_because.map(FailedBecause::as_str)),
-            ("started_by", self.started_by.map(StartedBy::as_str)),
-        ];
-        let names = [("job", &self.job), ("pipeline", &self.pipeline), ("queue", &self.queue)];
-        let times = [("from", self.from), ("to", self.to)];
-        names
-            .into_iter()
-            .filter_map(|(name, value)| value.clone().map(|value| (name, value)))
-            .chain(words.into_iter().filter_map(|(name, value)| value.map(|value| (name, value.to_owned()))))
-            .chain(
-                times.into_iter().filter_map(|(name, at)| {
-                    at.map(|at| (name, at.to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true)))
-                }),
-            )
-            .chain(self.input.iter().map(|(field, value)| ("input", format!("{field}={value}"))))
-            .chain(self.for_date.map(|date| ("for_date", date.to_string())))
-            .collect()
-    }
-}
-
-/// `runs.list`'s params, as they are written.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RunsParameters {
-    job: Option<String>,
-    pipeline: Option<String>,
-    #[serde(default, deserialize_with = "strict_option")]
-    status: Option<RunStatus>,
-    #[serde(default, deserialize_with = "strict_option")]
-    queued_because: Option<QueuedBecause>,
-    #[serde(default, deserialize_with = "strict_option")]
-    skipped_because: Option<SkippedBecause>,
-    #[serde(default, deserialize_with = "strict_option")]
-    failed_because: Option<FailedBecause>,
-    #[serde(default, deserialize_with = "strict_option")]
-    started_by: Option<StartedBy>,
-    queue: Option<String>,
-    from: Option<DateTime<Utc>>,
-    to: Option<DateTime<Utc>>,
-    /// `field=value`.
-    input: Option<String>,
-    for_date: Option<NaiveDate>,
-    /// Any whole number; the server keeps the page between 1 and 200.
-    limit: Option<i64>,
-    cursor: Option<String>,
-}
-
-impl TryFrom<RunsParameters> for RunsQuery {
-    type Error = &'static str;
-
-    fn try_from(parameters: RunsParameters) -> Result<Self, Self::Error> {
-        let input = parameters
-            .input
-            .map(|filter| {
-                filter
-                    .split_once('=')
-                    .map(|(field, value)| (field.to_owned(), value.to_owned()))
-                    .ok_or("filter by input as field=value")
-            })
-            .transpose()?;
-        Ok(RunsQuery {
-            job: parameters.job,
-            pipeline: parameters.pipeline,
-            status: parameters.status,
-            queued_because: parameters.queued_because,
-            skipped_because: parameters.skipped_because,
-            failed_because: parameters.failed_because,
-            started_by: parameters.started_by,
-            queue: parameters.queue,
-            from: parameters.from,
-            to: parameters.to,
-            input,
-            for_date: parameters.for_date,
-            page: PageRequest {
-                limit: parameters.limit.map(|limit| u32::try_from(limit.max(0)).unwrap_or(u32::MAX)),
-                cursor: parameters.cursor,
-            },
-        })
     }
 }
 

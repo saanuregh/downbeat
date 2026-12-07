@@ -46,7 +46,7 @@ impl Cursor {
 
 /// One list of runs: unfinished ones first, newest first, then finished ones, newest first.
 pub(crate) async fn runs(ops: &Operations, query: &RunsQuery) -> Result<Page<RunView>, Error> {
-    let limit = page_size(query.page.limit.map(i64::from));
+    let limit = page_size(&query.page);
     let cursor = query.page.cursor.as_deref().map(Cursor::parse).transpose()?;
     if query.for_date.is_some() && query.job.is_none() {
         return Err(Error::BadRequest("filter by for_date only together with job".to_owned()));

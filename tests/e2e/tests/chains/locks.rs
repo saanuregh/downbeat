@@ -134,7 +134,7 @@ async fn endings_racing_chain_cancels_and_pruning_lose_no_run() {
             match rpc.client.call_as::<Done>(Request::ChainsCancel { id: *chain, preview: false }).await {
                 // Cancelled, whether its run had ended or not; or pruned already.
                 Ok(_) => {}
-                Err(error) if refusal(&error) == (Code::NotFound, Some(ErrorCode::NotFound)) => {}
+                Err(error) if refusal(&error) == (Code::Application, Some(ErrorCode::NotFound)) => {}
                 Err(error) => panic!("cancelling chain {chain}: {error}"),
             }
         }

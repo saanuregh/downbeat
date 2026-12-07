@@ -773,15 +773,16 @@ Modules: `server/http.rs` (listener and routes), `rpc/` (`server.rs`, `api_keys.
 
 3. Every call is one JSON-RPC 2.0 request on `POST /rpc` with `Authorization: Bearer <key>`. A
    missing key, or one whose SHA-256 no item of `DOWNBEAT_API_KEYS` lists, must be answered HTTP 401 with JSON-RPC
-   error `-32001` and be logged at `warn`. Every other answer is HTTP 200.
+   error `-32000`, `data.code = unauthenticated`, and be logged at `warn`. Every other answer is HTTP 200.
 4. The body is read up to 256 KiB; a body that declares a longer length is `-32600` with
    `data.code = too_large`, and one that cannot be read whole is `-32600`. A body
    that is not JSON is `-32700`; one that is not a single request object is `-32600`; an
    unknown method is `-32601`; params that are not an object or do not decode into the method's
    params, with a field they do not have, are `-32602` with `data.code = bad_request`. Batches and notifications are refused.
 5. An operation's refusal is a JSON-RPC error with the operation's word in `data.code`:
-   `not_found` `-32004`; `bad_request` `-32602`; `conflict` `-32009`; `bad_input` `-32022`;
-   `rule_failed`, `database` and `internal` `-32000`. `database` is for a failure that may pass
+   `bad_request` is `-32602`, and every other word (`not_found`, `conflict`, `bad_input`,
+   `rule_failed`, `database`, `internal`) is `-32000`, because callers branch on the word and one
+   application code keeps a single taxonomy. `database` is for a failure that may pass
    (the database unreachable, a timeout, a serialisation failure); `internal` for any other.
 6. Any key may call every method. The actor every change records is the key's name.
 

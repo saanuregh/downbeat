@@ -4,7 +4,7 @@
 //! [`act`](crate::console::forms::action::act), and every resume through the confirm of
 //! [`confirm_then_act`](crate::console::forms::action::confirm_then_act).
 
-use crate::rpc::types::{PauseKind, PauseView, QueueView};
+use crate::rpc::types::{PageRequest, PauseKind, PauseView, QueueView};
 use topcoat::context::Cx;
 use topcoat::router::{RouterBuilder, page, path_param};
 use topcoat::view::{View, view};
@@ -18,7 +18,7 @@ use crate::console::forms::action::{Action, Note, Tone, act, confirm_then_act};
 use crate::console::forms::pause::{pause_form, pause_request, resume_effect};
 use crate::console::session;
 use crate::console::{Section, operations, zone};
-use crate::operations::pauses::{self, PausesQuery};
+use crate::operations::pauses;
 use crate::operations::{Error, Operations};
 
 pub(super) fn register(router: RouterBuilder) -> RouterBuilder {
@@ -161,7 +161,7 @@ impl Shown {
 /// The pause of everything, if there is one.
 pub(super) async fn pause_of_everything(ops: &Operations) -> Result<Option<PauseView>, Error> {
     // The pause of everything sorts first, so the first active pause says whether there is one.
-    let first = pauses::pauses(ops, &PausesQuery { limit: Some(1), cursor: None }).await?;
+    let first = pauses::pauses(ops, &PageRequest::new().limit(1)).await?;
     Ok(first.items.into_iter().find(|item| item.kind == PauseKind::All).map(|item| item.pause))
 }
 

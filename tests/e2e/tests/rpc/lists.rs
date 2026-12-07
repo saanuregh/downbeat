@@ -5,14 +5,14 @@ use crate::support;
 
 use downbeat::rpc::Request;
 use downbeat::rpc::types::{
-    ActivePause, AuditEntry, Done, Page, PauseKind, PauseRequest, RunStatus, RunView, RunsQuery,
+    ActivePause, AuditEntry, Done, Page, PageRequest, PauseKind, PauseRequest, RunStatus, RunView, RunsQuery,
 };
 use downbeat_e2e::*;
 use support::rpc::{LOCAL, Rpc, local_rpc, pause, resume};
 use support::{Database, SOON, finished};
 
-async fn pauses(rpc: &Rpc, limit: Option<i64>, cursor: Option<String>) -> Page<ActivePause> {
-    rpc.call(Request::PausesList { limit, cursor }).await
+async fn pauses(rpc: &Rpc, limit: Option<u32>, cursor: Option<String>) -> Page<ActivePause> {
+    rpc.call(Request::PausesList { page: PageRequest { limit, cursor } }).await
 }
 
 #[tokio::test]
@@ -65,8 +65,9 @@ async fn the_audit_list_pages_by_cursor() {
     let _: Done = rpc.call(pause(PauseKind::All, None, request)).await;
     let _: Done = rpc.call(resume(PauseKind::All, None)).await;
 
-    let first: Page<AuditEntry> = rpc.call(Request::AuditList { limit: Some(1), cursor: None }).await;
+    let first: Page<AuditEntry> = rpc.call(Request::AuditList { page: PageRequest::new().limit(1) }).await;
     let next = first.next_cursor.clone().expect("a second page");
-    let by_cursor: Page<AuditEntry> = rpc.call(Request::AuditList { limit: Some(1), cursor: Some(next) }).await;
+    let by_cursor: Page<AuditEntry> =
+        rpc.call(Request::AuditList { page: PageRequest { limit: Some(1), cursor: Some(next) } }).await;
     assert_ne!(by_cursor.items[0].audit_id, first.items[0].audit_id);
 }

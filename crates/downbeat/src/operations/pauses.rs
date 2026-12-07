@@ -1,7 +1,6 @@
 //! Pausing and resuming schedules, jobs, queues and everything, and the list of active pauses.
 
-use crate::rpc::types::{ActivePause, AuditAction, Page, PauseKind, PauseRequest};
-use serde::Deserialize;
+use crate::rpc::types::{ActivePause, AuditAction, Page, PageRequest, PauseKind, PauseRequest};
 use serde_json::json;
 
 use super::{Acted, Actor, Error, Mode, Operations, bad_cursor, done, job, known_schedule, page_of, page_size};
@@ -111,18 +110,11 @@ pub(crate) fn known_target(ops: &Operations, kind: PauseKind, name: &str) -> Res
     }
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct PausesQuery {
-    pub(crate) limit: Option<i64>,
-    pub(crate) cursor: Option<String>,
-}
-
 /// The active pauses, by kind and then name, which the primary key orders, so the pause of
 /// everything comes first.
-pub(crate) async fn pauses(ops: &Operations, query: &PausesQuery) -> Result<Page<ActivePause>, Error> {
-    let size = page_size(query.limit);
-    let after = query.cursor.as_deref().map(|text| text.split_once('/').ok_or_else(bad_cursor)).transpose()?;
+pub(crate) async fn pauses(ops: &Operations, page: &PageRequest) -> Result<Page<ActivePause>, Error> {
+    let size = page_size(page);
+    let after = page.cursor.as_deref().map(|text| text.split_once('/').ok_or_else(bad_cursor)).transpose()?;
     let rows = pauses::active_page(&ops.pool, after, size + 1).await?;
     let items = rows
         .into_iter()

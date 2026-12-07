@@ -4,7 +4,7 @@
 use crate::support;
 
 use downbeat::rpc::types::{
-    Done, ErrorCode, JobView, Page, PauseKind, PauseRequest, Preview, QueueView, QueuedBecause,
+    Done, ErrorCode, JobView, Page, PageRequest, PauseKind, PauseRequest, Preview, QueueView, QueuedBecause,
 };
 use downbeat::rpc::{Code, Request};
 use downbeat_e2e::*;
@@ -37,7 +37,7 @@ async fn a_caller_pauses_and_resumes_everything_and_a_queue() {
     let _: Preview = rpc.call(preview).await;
     let _: Done = rpc.call(pause(PauseKind::All, None, maintenance())).await;
     let _: Done = rpc.call(pause(PauseKind::Queue, Some("default"), maintenance())).await;
-    let listed: Page<Value> = rpc.call(Request::PausesList { limit: None, cursor: None }).await;
+    let listed: Page<Value> = rpc.call(Request::PausesList { page: PageRequest::new() }).await;
     let kinds: Vec<&Value> = listed.items.iter().map(|item| &item["kind"]).collect();
     assert_eq!(kinds, [&json!("all"), &json!("queue")]);
     let _: Done = rpc.call(resume(PauseKind::All, None)).await;
@@ -72,7 +72,7 @@ async fn a_pause_with_an_empty_note_or_an_end_in_the_past_is_refused() {
 async fn pauses_are_one_resource() {
     let database = Database::fresh().await;
     let rpc = local_rpc(&database).await;
-    let list = |limit, cursor| Request::PausesList { limit, cursor };
+    let list = |limit, cursor| Request::PausesList { page: PageRequest { limit, cursor } };
 
     for (kind, name) in TARGETS {
         let name = name.map(String::from);
@@ -114,7 +114,7 @@ async fn pauses_are_one_resource() {
     for (kind, name) in TARGETS {
         let _: Done = rpc.call(resume(kind, name)).await;
         let again = rpc.refused(resume(kind, name)).await;
-        assert_eq!(refusal(&again), (Code::Conflict, Some(ErrorCode::Conflict)), "{kind:?} again: {again}");
+        assert_eq!(refusal(&again), (Code::Application, Some(ErrorCode::Conflict)), "{kind:?} again: {again}");
     }
     let after_resuming: Page<Value> = rpc.call(list(None, None)).await;
     assert!(after_resuming.items.is_empty(), "every pause was lifted: {after_resuming:?}");
@@ -222,5 +222,5 @@ async fn resuming_a_pause_that_has_ended_is_a_conflict() {
     .await
     .unwrap();
     let refused = rpc.refused(Request::PausesRemove { kind: PauseKind::Job, name: Some("echo".into()) }).await;
-    assert_eq!(refusal(&refused), (Code::Conflict, Some(ErrorCode::Conflict)), "{refused}");
+    assert_eq!(refusal(&refused), (Code::Application, Some(ErrorCode::Conflict)), "{refused}");
 }

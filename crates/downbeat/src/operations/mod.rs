@@ -24,7 +24,7 @@ pub(crate) mod start;
 
 use std::sync::Arc;
 
-use crate::rpc::types::{Done, Page, Preview, StartedBy};
+use crate::rpc::types::{Done, Page, PageRequest, Preview, StartedBy};
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -133,9 +133,9 @@ const MAX_PAGE: i64 = 200;
 /// How many items a page holds when the caller does not say.
 const DEFAULT_PAGE: i64 = 50;
 
-/// How many items a page holds: `limit`, or [`DEFAULT_PAGE`], and never more than [`MAX_PAGE`].
-pub(crate) fn page_size(limit: Option<i64>) -> i64 {
-    limit.unwrap_or(DEFAULT_PAGE).clamp(1, MAX_PAGE)
+/// How many items a page holds: its `limit`, or [`DEFAULT_PAGE`], and never more than [`MAX_PAGE`].
+pub(crate) fn page_size(page: &PageRequest) -> i64 {
+    page.limit.map_or(DEFAULT_PAGE, i64::from).clamp(1, MAX_PAGE)
 }
 
 /// A page of `items`, which were fetched with one more than `size` so that the extra one says

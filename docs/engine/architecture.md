@@ -167,12 +167,12 @@ message broker; [Performance](performance.md#at-scale) measures how far that goe
 
 | Module | Owns |
 | --- | --- |
-| `lib.rs` | The crate's re-exports and `Code`, a JSON-RPC error code. |
+| `lib.rs` | The crate's re-exports and `Code`, a JSON-RPC error code: the standard ones, and `Application` (-32000) for every error named by its word. |
 | `request.rs` | `Request`: one variant per method, with its params, and every method's name. |
 | `client.rs` | `Client`, `ClientStart` and `Error`: calling a server over HTTPS with a key. |
 | `job_declaration.rs` | `JobDeclaration` and `declare_job!`. |
 | `start_setters.rs` | `start_setters!`, the start options' setters, which `StartRequest`, `ClientStart`, `InAppClient` and `run.start` all expand, so every way of starting offers the same options. |
-| `types/` | Every param and result type (`downbeat::rpc::types`): `runs.rs`, `jobs.rs`, `schedules.rs`, `operations.rs`, `report.rs`, `requests.rs`, `queries.rs`, and `codes.rs`, the closed sets of words. The `sqlx` feature, which only `downbeat` turns on, stores the words as Postgres text. |
+| `types/` | Every param and result type (`downbeat::rpc::types`): `runs.rs`, `jobs.rs`, `schedules.rs`, `operations.rs`, `report.rs`, `requests.rs`, `queries.rs` (`PageRequest`, which every list request flattens into its params, and `RunsQuery`), and `codes.rs`, the closed sets of words. The `sqlx` feature, which only `downbeat` turns on, stores the words as Postgres text. |
 
 ### `crates/downbeat-macros`
 

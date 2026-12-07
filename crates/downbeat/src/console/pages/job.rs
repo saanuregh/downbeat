@@ -7,7 +7,9 @@ mod backfill;
 mod pause;
 mod start;
 
-use crate::rpc::types::{BackfillState, BackfillView, JobKind, JobView, RunStatus, RunsQuery, ScheduleView};
+use crate::rpc::types::{
+    BackfillState, BackfillView, JobKind, JobView, PageRequest, RunStatus, RunsQuery, ScheduleView,
+};
 use chrono::Utc;
 use serde_json::Value;
 use topcoat::context::Cx;
@@ -22,8 +24,7 @@ use crate::console::components::{
     with_query,
 };
 use crate::console::{Section, operations};
-use crate::operations::backfills::{self, BackfillsQuery};
-use crate::operations::{jobs, runs, schedules};
+use crate::operations::{backfills, jobs, runs, schedules};
 
 pub(super) fn register(router: RouterBuilder) -> RouterBuilder {
     let router = router.page(job);
@@ -37,7 +38,7 @@ path_param!(name);
 /// The most recent runs the job's page lists; a link leads to all of them.
 const RECENT_RUNS: u32 = 20;
 /// The backfills one page of the job's page lists.
-const BACKFILLS_SHOWN: i64 = 10;
+const BACKFILLS_SHOWN: u32 = 10;
 
 /// The job's page.
 fn job_path(name: &str) -> String {
@@ -54,16 +55,13 @@ async fn job(cx: &Cx) -> topcoat::Result<impl View> {
     let name = name(cx).to_owned();
     let ops = operations(cx);
     let runs_query = RunsQuery::new().job(&name).limit(RECENT_RUNS);
-    let backfills_query = BackfillsQuery {
-        job: Some(name.clone()),
-        limit: Some(BACKFILLS_SHOWN),
-        cursor: query_params::<JobQuery>(cx)?.cursor.clone(),
-    };
+    let backfills_page =
+        PageRequest { limit: Some(BACKFILLS_SHOWN), cursor: query_params::<JobQuery>(cx)?.cursor.clone() };
     let (shown, schedules, runs, backfills, everything) = tokio::try_join!(
         jobs::job(ops, &name),
         schedules::schedules(ops, Some(&name)),
         runs::runs(ops, &runs_query),
-        backfills::backfills(ops, &backfills_query),
+        backfills::backfills(ops, Some(&name), &backfills_page),
         pause_of_everything(ops),
     )?;
     let unfinished = runs.items.iter().any(|run| matches!(run.status, RunStatus::Queued | RunStatus::Running))
@@ -71,7 +69,7 @@ async fn job(cx: &Cx) -> topcoat::Result<impl View> {
     let (clock, now) = (Clock::of(cx), Utc::now());
     let subtitle = subtitle(&shown);
     let path = job_path(&name);
-    let show_backfills = !backfills.items.is_empty() || backfills_query.cursor.is_some();
+    let show_backfills = !backfills.items.is_empty() || backfills_page.cursor.is_some();
     let next_cursor = backfills.next_cursor.clone();
     let everything = everything.map(|pause| everything_paused(&pause, clock));
     let card = format!("status-card tone-{}", shown.last_run.as_ref().map_or("none", |last| tone(last.status)));

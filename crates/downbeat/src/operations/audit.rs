@@ -1,18 +1,14 @@
 //! The audit trail.
 
-use crate::rpc::types::{AuditEntry, Page};
+use crate::rpc::types::{AuditEntry, Page, PageRequest};
 
 use super::{Error, Operations, id_cursor, page_of, page_size};
 use crate::store::audit;
 
-/// A page of the audit, newest first; `cursor` is the previous page's `next_cursor`.
-pub(crate) async fn audit(
-    ops: &Operations,
-    limit: Option<i64>,
-    cursor: Option<&str>,
-) -> Result<Page<AuditEntry>, Error> {
-    let size = page_size(limit);
-    let before = cursor.map(id_cursor).transpose()?;
+/// A page of the audit, newest first.
+pub(crate) async fn audit(ops: &Operations, page: &PageRequest) -> Result<Page<AuditEntry>, Error> {
+    let size = page_size(page);
+    let before = page.cursor.as_deref().map(id_cursor).transpose()?;
     let rows = audit::page(&ops.pool, before, size + 1).await?;
     let items: Vec<AuditEntry> = rows
         .into_iter()

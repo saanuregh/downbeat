@@ -6,8 +6,8 @@ use crate::support;
 
 use chrono::{NaiveDate, Utc};
 use downbeat::rpc::types::{
-    AuditEntry, Done, ErrorCode, OverrideRequest, Page, PauseKind, Preview, RunView, RunsQuery, ScheduleView,
-    StartRequest, Started,
+    AuditEntry, Done, ErrorCode, OverrideRequest, Page, PageRequest, PauseKind, Preview, RunView, RunsQuery,
+    ScheduleView, StartRequest, Started,
 };
 use downbeat::rpc::{Code, Request};
 use serde_json::json;
@@ -57,7 +57,7 @@ async fn a_schedule_runs_now_for_today() {
     assert!([Some(before), Some(after)].contains(&date), "{date:?}");
     assert_eq!(view.schedule.as_deref(), Some("fails_on_its_day"));
     assert_eq!(view.started_by.as_str(), "client");
-    let audit: Page<AuditEntry> = rpc.call(Request::AuditList { limit: None, cursor: None }).await;
+    let audit: Page<AuditEntry> = rpc.call(Request::AuditList { page: PageRequest::new() }).await;
     let entry = audit.items.iter().find(|entry| entry.run_id == Some(run)).expect("the start is audited");
     assert_eq!(entry.schedule.as_deref(), Some("fails_on_its_day"));
 
@@ -145,10 +145,10 @@ async fn an_input_or_an_unknown_schedule_is_refused() {
     let rpc = local_rpc_in(&database, "rules").await;
 
     let with_input = rpc.refused(run_now_call("fails_on_its_day", StartRequest::new(json!("2030-01-31")))).await;
-    assert_eq!(refusal(&with_input), (Code::BadInput, Some(ErrorCode::BadInput)), "{with_input}");
+    assert_eq!(refusal(&with_input), (Code::Application, Some(ErrorCode::BadInput)), "{with_input}");
 
     let unknown = rpc.refused(run_now_call("no_such_schedule", StartRequest::default())).await;
-    assert_eq!(refusal(&unknown), (Code::NotFound, Some(ErrorCode::NotFound)), "{unknown}");
+    assert_eq!(refusal(&unknown), (Code::Application, Some(ErrorCode::NotFound)), "{unknown}");
 }
 
 #[tokio::test]
@@ -180,7 +180,7 @@ async fn an_input_that_panics_is_refused() {
 
     let refused = rpc.refused(run_now_call("input_panics", StartRequest::default())).await;
 
-    assert_eq!(refusal(&refused), (Code::BadInput, Some(ErrorCode::BadInput)), "{refused}");
+    assert_eq!(refusal(&refused), (Code::Application, Some(ErrorCode::BadInput)), "{refused}");
     assert!(refusal_message(&refused).contains("input_panics"), "{refused}");
 }
 

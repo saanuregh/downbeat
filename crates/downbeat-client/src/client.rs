@@ -38,14 +38,16 @@ pub enum Error {
     /// The call did not reach the server, or its answer did not arrive.
     #[error("the server could not be reached")]
     Unreachable(#[source] reqwest::Error),
-    /// The server answered with a JSON-RPC error.
-    #[error("{message} (JSON-RPC error {})", code.number())]
+    /// The server answered with a JSON-RPC error. It prints its message and its error word, or its
+    /// code when it has no word.
+    #[error("{message} ({})", what_refused(*code, *error_code))]
     Refused {
         /// The JSON-RPC error code.
         code: Code,
         /// What went wrong, as a sentence.
         message: String,
-        /// The API's error word, such as `not_found`, for an error of the operation itself.
+        /// The API's error word, such as `not_found`: what a caller branches on. Every
+        /// [`Code::Application`] error has one.
         error_code: Option<ErrorCode>,
     },
     /// The answer is not a JSON-RPC answer to this call.
@@ -63,6 +65,11 @@ pub enum Error {
     /// The input of a [`Client::start`] could not be written as JSON; nothing was sent.
     #[error("the job's input could not be written as JSON")]
     Input(#[source] serde_json::Error),
+}
+
+/// A refusal's error word, or its JSON-RPC code when it has no word.
+fn what_refused(code: Code, word: Option<ErrorCode>) -> String {
+    word.map_or_else(|| format!("JSON-RPC error {}", code.number()), |word| word.as_str().to_owned())
 }
 
 /// A JSON-RPC answer, as the server writes it.

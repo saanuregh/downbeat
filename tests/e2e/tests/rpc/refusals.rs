@@ -34,10 +34,34 @@ async fn a_dry_run_of_a_job_without_dry_run_support_or_a_start_of_an_unknown_job
     let database = Database::fresh().await;
     let rpc = keyed_rpc(&database).await;
     let dry = StartRequest::new(json!({ "text": "x" })).dry_run();
-    assert_eq!(refusal(&rpc.refused(start("echo", dry)).await), (Code::BadInput, Some(ErrorCode::BadInput)));
+    assert_eq!(refusal(&rpc.refused(start("echo", dry)).await), (Code::Application, Some(ErrorCode::BadInput)));
     let plain = StartRequest::new(json!({ "text": "x" }));
     let unknown = rpc.refused(start("no_such_job", plain)).await;
-    assert_eq!(refusal(&unknown), (Code::NotFound, Some(ErrorCode::NotFound)));
+    assert_eq!(refusal(&unknown), (Code::Application, Some(ErrorCode::NotFound)));
+}
+
+// Every application error has JSON-RPC code -32000; the word in `data.code` says which it is.
+#[tokio::test]
+async fn every_application_error_has_code_32000_and_its_own_word() {
+    let database = Database::fresh().await;
+    let rpc = keyed_rpc(&database).await;
+    let call = |method: &str, params: Value| {
+        json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params }).to_string()
+    };
+    let (status, unauthenticated) = rpc.post(&call("jobs.list", json!({})), None).await;
+    assert_eq!(status, 401, "a missing key stays HTTP 401");
+    let dry = json!({ "name": "echo", "request": { "input": { "text": "x" }, "dry_run": true } });
+    let not_paused = json!({ "kind": "job", "name": "echo" });
+    let answers = [
+        ("unauthenticated", unauthenticated),
+        ("not_found", rpc.post_as_caller(&call("jobs.get", json!({ "name": "no_such_job" }))).await.1),
+        ("conflict", rpc.post_as_caller(&call("pauses.remove", not_paused)).await.1),
+        ("bad_input", rpc.post_as_caller(&call("jobs.start", dry)).await.1),
+    ];
+    for (word, answer) in answers {
+        assert_eq!(answer["error"]["code"], -32_000, "{word}: {answer}");
+        assert_eq!(answer["error"]["data"]["code"], word, "{word}: {answer}");
+    }
 }
 
 #[tokio::test]
@@ -48,12 +72,12 @@ async fn mark_as_succeeded_needs_a_failed_run_and_an_output_of_the_jobs_type() {
     let succeeded = started(&rpc, "echo", json!({ "text": "fine" })).await;
     assert_eq!(finished(&database.pool, succeeded, SOON).await.status, "succeeded");
     let refused = rpc.refused(mark_succeeded(succeeded, json!({ "text": "fine" }))).await;
-    assert_eq!(refusal(&refused), (Code::Conflict, Some(ErrorCode::Conflict)), "a run that did not fail");
+    assert_eq!(refusal(&refused), (Code::Application, Some(ErrorCode::Conflict)), "a run that did not fail");
 
     let failed = started(&rpc, "fails_with_a_text_output", json!(null)).await;
     assert_eq!(finished(&database.pool, failed, SOON).await.status, "failed");
     let refused = rpc.refused(mark_succeeded(failed, json!(5))).await;
-    assert_eq!(refusal(&refused), (Code::BadInput, Some(ErrorCode::BadInput)), "an output that is not a Text");
+    assert_eq!(refusal(&refused), (Code::Application, Some(ErrorCode::BadInput)), "an output that is not a Text");
     let still_failed: String = sqlx::query_scalar("SELECT status FROM downbeat.run_history WHERE run_id = $1")
         .bind(failed)
         .fetch_one(&database.pool)

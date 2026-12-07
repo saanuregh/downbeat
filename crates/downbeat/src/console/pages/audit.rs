@@ -1,7 +1,7 @@
 //! Who did what to jobs on this server, newest first, a page at a time. The console's own
 //! events (sign-ins, sign-outs, refusals) are in its log, not here.
 
-use crate::rpc::types::AuditEntry;
+use crate::rpc::types::{AuditEntry, PageRequest};
 use serde_json::Value;
 use topcoat::context::Cx;
 use topcoat::router::{RouterBuilder, page, query_params};
@@ -23,7 +23,7 @@ struct AuditQuery {
 #[page("/(console)/audit", with(Section::Audit))]
 async fn audit(cx: &Cx) -> topcoat::Result<impl View> {
     let cursor = query_params::<AuditQuery>(cx)?.cursor.clone();
-    let page = crate::operations::audit::audit(operations(cx), None, cursor.as_deref()).await?;
+    let page = crate::operations::audit::audit(operations(cx), &PageRequest { limit: None, cursor }).await?;
     let clock = Clock::of(cx);
     let rows: Vec<Row> = page.items.into_iter().map(|entry| Row::new(entry, clock)).collect();
     let next = page.next_cursor;

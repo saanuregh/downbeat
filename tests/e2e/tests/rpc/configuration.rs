@@ -79,7 +79,7 @@ async fn a_call_with_no_key_is_unauthorized_whatever_the_size_of_its_body() {
     let listen = rpc.base.trim_start_matches("http://");
     let (status, answer) = rpc.post(r#"{"jsonrpc":"2.0","id":1,"method":"jobs.list"}"#, None).await;
     assert_eq!(status, 401, "{answer}");
-    assert_eq!(answer["error"]["code"], -32_001, "{answer}");
+    assert_eq!(answer["error"]["data"]["code"], "unauthenticated", "{answer}");
     for length in [300 * 1024, 64 << 20] {
         assert_eq!(status_before_the_body(listen, length).await, 401, "a body of {length} bytes announced");
     }
@@ -98,5 +98,5 @@ async fn a_database_error_is_answered_as_internal() {
         preview: false,
     };
     let refused = rpc.refused(start).await;
-    assert_eq!(refusal(&refused), (Code::Failed, Some(ErrorCode::Internal)), "{refused}");
+    assert_eq!(refusal(&refused), (Code::Application, Some(ErrorCode::Internal)), "{refused}");
 }

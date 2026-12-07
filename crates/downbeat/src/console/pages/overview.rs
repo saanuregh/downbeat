@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 
-use crate::rpc::types::{ActivePause, JobView, PauseKind, RunStatus, RunView, RunsQuery, ScheduleView};
+use crate::rpc::types::{ActivePause, JobView, PageRequest, PauseKind, RunStatus, RunView, RunsQuery, ScheduleView};
 use chrono::Utc;
 use topcoat::context::Cx;
 use topcoat::router::{RouterBuilder, page};
@@ -13,7 +13,6 @@ use topcoat::view::{View, component, view};
 use super::queues::everything_paused;
 use crate::console::components::{Clock, data_table, duration, heading, live, live_mark, path_segment, status_badge};
 use crate::console::{Section, operations};
-use crate::operations::pauses::PausesQuery;
 use crate::operations::{jobs, pauses, queues, runs, schedules};
 use crate::reasons;
 
@@ -28,13 +27,13 @@ pub(super) fn register(router: RouterBuilder) -> RouterBuilder {
 async fn overview(cx: &Cx) -> topcoat::Result<impl View> {
     let ops = operations(cx);
     let running_query = RunsQuery::new().status(RunStatus::Running).limit(SHOWN);
-    let pauses_query = PausesQuery { limit: Some(i64::from(SHOWN)), cursor: None };
+    let pauses_page = PageRequest::new().limit(SHOWN);
     let (jobs, schedules, queues, running, pauses) = tokio::try_join!(
         jobs::jobs(ops),
         schedules::schedules(ops, None),
         queues::queues(ops),
         runs::runs(ops, &running_query),
-        pauses::pauses(ops, &pauses_query),
+        pauses::pauses(ops, &pauses_page),
     )?;
     let (clock, now) = (Clock::of(cx), Utc::now());
     let running_count: i64 = queues.iter().map(|queue| queue.running).sum();

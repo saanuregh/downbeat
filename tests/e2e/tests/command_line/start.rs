@@ -95,7 +95,7 @@ async fn start_refuses_an_unknown_job_or_bad_json_locally_and_shows_the_server_s
 
     let bad_input = start(&rpc.base, &rpc.key, &["echo", "--input", r#"{"wrong":1}"#]);
     assert_eq!(bad_input.status, Some(1), "{}", bad_input.stderr);
-    assert!(bad_input.stderr.contains("JSON-RPC error -32022"), "the server's refusal: {}", bad_input.stderr);
+    assert!(bad_input.stderr.contains("(bad_input)"), "the server's refusal: {}", bad_input.stderr);
 
     assert!(runs_of(&rpc, "echo").await.is_empty(), "nothing refused was started");
 }
@@ -107,7 +107,7 @@ async fn start_shows_the_server_s_refusal_of_a_job_from_another_environment() {
 
     let printed = start(&rpc.base, &rpc.key, &["only_in_production"]);
     assert_eq!(printed.status, Some(1), "{}", printed.stderr);
-    assert!(printed.stderr.contains("JSON-RPC error -32009"), "{}", printed.stderr);
+    assert!(printed.stderr.contains("(conflict)"), "{}", printed.stderr);
     assert!(printed.stderr.contains("only_in_production runs only in production; this is test"), "{}", printed.stderr);
     assert!(runs_of(&rpc, "only_in_production").await.is_empty(), "nothing was started");
 }

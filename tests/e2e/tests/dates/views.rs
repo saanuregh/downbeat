@@ -5,7 +5,8 @@ use crate::support;
 
 use chrono::{Days, NaiveDate, Utc};
 use downbeat::rpc::types::{
-    BackfillRequest, BackfillView, DateState, Done, ErrorCode, JobView, Page, Preview, RunStatus, RunView, RunsQuery,
+    BackfillRequest, BackfillView, DateState, Done, ErrorCode, JobView, Page, PageRequest, Preview, RunStatus, RunView,
+    RunsQuery,
 };
 use downbeat::rpc::{Code, Request};
 use serde_json::json;
@@ -150,7 +151,7 @@ async fn a_backfill_without_a_schedule_shows_none_and_its_input() {
     let id = started.id.expect("a backfill's id");
 
     let page: Page<BackfillView> =
-        rpc.call(Request::BackfillsList { job: Some("dated_child".into()), limit: None, cursor: None }).await;
+        rpc.call(Request::BackfillsList { job: Some("dated_child".into()), page: PageRequest::new() }).await;
     let backfill = page.items.iter().find(|backfill| backfill.backfill_id == id).unwrap();
     assert_eq!((backfill.schedule.as_deref(), backfill.input.clone()), (None, Some(json!({ "text": "x" }))));
 }

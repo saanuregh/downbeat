@@ -40,7 +40,7 @@ async fn an_output_that_panics_when_marked_as_succeeded_is_refused_cleanly() {
     };
 
     let refused = rpc.client.call(mark("panic")).await.unwrap_err();
-    assert_eq!(refusal(&refused), (Code::BadInput, Some(ErrorCode::BadInput)), "{refused}");
+    assert_eq!(refusal(&refused), (Code::Application, Some(ErrorCode::BadInput)), "{refused}");
     assert!(refused.to_string().contains("panicked"), "the refusal says the decoding panicked: {refused}");
     let still: String = sqlx::query_scalar("SELECT status FROM downbeat.run_history WHERE run_id = $1")
         .bind(failed)
@@ -62,7 +62,7 @@ async fn a_panic_while_an_input_is_started_is_an_error_and_the_server_keeps_work
     for stage in ["decode", "identity", "one_per"] {
         let refused = rpc.start("takes_fragile", &json!({ "stage": stage, "account": stage })).send().await;
         let refused = refused.unwrap_err();
-        assert_eq!(refusal(&refused), (Code::BadInput, Some(ErrorCode::BadInput)), "{stage}: {refused}");
+        assert_eq!(refusal(&refused), (Code::Application, Some(ErrorCode::BadInput)), "{stage}: {refused}");
         assert!(
             refused.to_string().contains("panicked"),
             "{stage}: the answer says the input's code panicked: {refused}"
@@ -140,7 +140,7 @@ async fn a_panicking_dates_rule_answers_rule_failed() {
     for request in requests {
         let method = request.method();
         let error = rpc.client.call(request).await.unwrap_err();
-        assert_eq!(refusal(&error), (Code::Failed, Some(ErrorCode::RuleFailed)), "{method}: {error}");
+        assert_eq!(refusal(&error), (Code::Application, Some(ErrorCode::RuleFailed)), "{method}: {error}");
         assert!(error.to_string().contains("panicked"), "{method}: {error}");
     }
 }

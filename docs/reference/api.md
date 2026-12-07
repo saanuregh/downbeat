@@ -224,7 +224,7 @@ rows, a word in `data.code`:
 
 ```json
 { "jsonrpc": "2.0", "id": 1,
-  "error": { "code": -32009, "message": "the run has already finished", "data": { "code": "conflict" } } }
+  "error": { "code": -32000, "message": "the run has already finished", "data": { "code": "conflict" } } }
 ```
 
 | `code` | `data.code` | When |
@@ -234,12 +234,13 @@ rows, a word in `data.code`:
 | -32601 | | No method of that name. |
 | -32600 | `too_large` | The body is over 256 KiB. |
 | -32602 | `bad_request` | The params do not fit the method: not an object, a missing or unknown field, a word outside its set, a pause `name` that does not fit its `kind`. Or a rule about the call is broken: a pause with no note or no end, an override with no note or no schedule, a bad cursor, `for_date` without `job`, a `for_date` in a start of an undated job, a backfill the [notes](#backfills) refuse, `days` outside 1 to 30. |
-| -32001 | `unauthenticated` | No key, or one `DOWNBEAT_API_KEYS` does not list. HTTP 401. |
-| -32004 | `not_found` | No such job, pipeline, chain, run, schedule, queue, override or backfill. |
-| -32009 | `conflict` | The call does not fit the current state, such as retrying an unfinished run. |
-| -32022 | `bad_input` | The input or output does not fit the job's type, or a dry run of a job that does not support it. |
+| -32000 | `unauthenticated` | No key, or one `DOWNBEAT_API_KEYS` does not list. HTTP 401. |
+| -32000 | `not_found` | No such job, pipeline, chain, run, schedule, queue, override or backfill. |
+| -32000 | `conflict` | The call does not fit the current state, such as retrying an unfinished run. |
+| -32000 | `bad_input` | The input or output does not fit the job's type, or a dry run of a job that does not support it. |
 | -32000 | `rule_failed` | A `dates`, `not_before` or `not_after` rule of the product failed while the call was answered: it panicked, or the input does not fit it. The product's code failed, not the call; the message names the rule. |
 | -32000 | `database` | The server's database could not answer just now: unreachable, a deadlock or serialisation failure, a statement or lock timeout, or a read-only server. Try again. |
 | -32000 | `internal` | The server failed to answer for another reason; its log has the error. |
 
-In Rust, `code` is a `downbeat::rpc::Code` and `data.code` an `ErrorCode`.
+`-32000` is every application error; branch on its `data.code`. In Rust, `code` is a
+`downbeat::rpc::Code` (`Code::Application` for `-32000`) and `data.code` an `ErrorCode`.
