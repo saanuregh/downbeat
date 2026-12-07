@@ -143,7 +143,7 @@ Modules: `store/runs.rs`, `store/ending.rs`, `views.rs`.
    `skipped_because`: `job_skipped`, `condition_false`, `need_not_met`, `input_unchanged`,
    `not_latest_date` or `date_off`. A
    failed run must have one `failed_because`: `error`, `panic`, `crash`,
-   `out_of_memory`, `timeout`, `exit_code`, `signal`, `bad_input`, `bad_output`,
+   `timeout`, `exit_code`, `signal`, `bad_input`, `bad_output`,
    `output_too_large`, `job_failed`, `need_not_met`, `gave_up` or `job_not_registered`.
 5. A queued run must report one `queued_because`, decided in this order when it is read:
    1. `paused`, when an active pause covers everything, its job or its queue;
@@ -154,7 +154,7 @@ Modules: `store/runs.rs`, `store/ending.rs`, `views.rs`.
       serves the queue.
 6. A finished run must keep the warnings (`run.warn`) of the call that ended it, and only those:
    a call that is requeued (not ready, retried, interrupted) loses its warnings, and a call that
-   crashes, times out, runs out of memory or is stopped has none, even when its function returns
+   crashes, times out or is stopped has none, even when its function returns
    in its grace period. At most 20 are kept, each cut to 1,000 bytes with a NUL character replaced
    by U+FFFD, then one line counting the rest. A run with none stores none. A succeeded run
    with warnings must have the reason "Succeeded with a warning: <first>." or "Succeeded with N
@@ -191,7 +191,7 @@ Modules: `worker/mod.rs`, `worker/prepare.rs`, `evaluate.rs`, `worker/call.rs`, 
    run must go back to the queue as `waiting_turn` with no delay and nothing counted; it is then
    prepared again on its next claim.
 4. **Call.** The function runs in a child process (section 10), a program job's program in a
-   process of its own, under the run's timeout, memory limit, lease and the worker's shutdown.
+   process of its own, under the run's timeout, lease and the worker's shutdown.
 5. **Decide.** How the call ended decides what is recorded:
 
    | Call ended | Recorded |
@@ -206,7 +206,6 @@ Modules: `worker/mod.rs`, `worker/prepare.rs`, `evaluate.rs`, `worker/call.rs`, 
    | Input did not decode | `failed` (`bad_input`) |
    | A program job's output did not decode, or a program step's, returned | `failed` (`bad_output`) |
    | Child exited or was killed by a signal the worker did not send, or sent a message the worker could not read | `crash`: another attempt or `failed` |
-   | Over `max_memory` | `out_of_memory`: another attempt or `failed` |
    | Past the timeout | `timeout`: another attempt or `failed` |
    | Cancel requested | `cancelled`, naming who asked |
    | Lease lost, or no heartbeat succeeded for a whole lease | Nothing; the reaper handles the run (section 9) |
@@ -229,8 +228,8 @@ Modules: `job/policy.rs`, `worker/mod.rs`, `worker/decide.rs`, `reaper.rs`.
 1. A run's attempt number is `failures + 1`, where `failures` counts calls that ended in a
    failure. A call whose worker was lost is such a call (section 9). Waits and interruptions must
    not change it.
-2. A failure of kind `Error`, `Timeout`, `Crash` (a crashed child, or a call whose worker was
-   lost) or `OutOfMemory` must get another attempt exactly when
+2. A failure of kind `Error`, `Timeout` or `Crash` (a crashed child, or a call whose worker was
+   lost) must get another attempt exactly when
    `retry_on` contains the kind and the attempt number is less than `attempts`. Otherwise the run
    fails. `panic`, `bad_input`, `bad_output`, `output_too_large` and `job_failed` must never get
    another attempt, whatever `retry_on` says. A program
@@ -669,9 +668,9 @@ Modules: `process.rs`, `worker/child_handle.rs`, `worker/call.rs`, `child_proces
    kills its unused child. A program job's run uses no child.
 5. The timeout clock starts when the call starts. The timeout is the run's override when a person
    set one (`0` meaning none), else the job's `timeout`.
-6. With `max_memory`, the resident memory of the child's (or the program job's program's) whole process
-   group, summed over its processes, must be sampled every two seconds from `/proc`, and the
-   process group killed above the limit.
+6. The worker must not limit a run's memory itself. A child or program the kernel kills for
+   memory ends as any other crash (`crash` for a child, `signal` for a program job's program),
+   because a container's memory limit is exact where sampling from `/proc` had gaps.
 7. A program job's program must get a cleared environment plus the definition's and its own
    `pass_env` and `pass_secret_env` variables, its `env` variables,
    `JOB_RUN_ID`, `JOB_ATTEMPT`, `JOB_DRY_RUN`, `JOB_DATE` for a dated run, and `JOB_OUTPUT_FILE`,

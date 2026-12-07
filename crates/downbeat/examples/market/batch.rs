@@ -1,8 +1,8 @@
 //! The `batch` pipeline: jobs started by hand in the console that show policies, failures and
-//! programs. Some fail on purpose, so the console has a retry that recovers, a timeout, a panic, a
-//! crash and a run over its memory limit to show. Others show a preset, a job that waits for its
-//! input to arrive, runs started from a job, a program run as one step, a program job that skips or is
-//! not ready, and a secret hidden in a failed program's output.
+//! programs. Some fail on purpose, so the console has a retry that recovers, a timeout, a panic and
+//! a crash to show. Others show a preset, a job that waits for its input to arrive, runs started
+//! from a job, a program run as one step, a program job that skips or is not ready, and a secret
+//! hidden in a failed program's output.
 
 use downbeat::prelude::*;
 
@@ -54,17 +54,6 @@ async fn panics_on_purpose(_run: Run) -> JobResult<()> {
 #[job]
 pub(crate) async fn crashes_on_purpose(_run: Run) -> JobResult<()> {
     std::process::abort();
-}
-
-/// Exists to show the memory limit in the demo: it fills 256 MiB under a 64 MiB limit, and holds
-/// it long enough for the worker to notice.
-#[job(max_memory = 64.mib())]
-async fn uses_too_much_memory(run: Run) -> JobResult<()> {
-    run.progress("filling 256 MiB");
-    let filled = std::hint::black_box(vec![1u8; 256 << 20]);
-    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
-    drop(filled);
-    Ok(())
 }
 
 /// Pages whoever is on call when `crashes_on_purpose` fails for good, and skips otherwise.
@@ -158,7 +147,6 @@ pub(crate) fn batch(pipeline: &mut Pipeline) {
     pipeline.job(times_out_once);
     pipeline.job(panics_on_purpose);
     pipeline.job(crashes_on_purpose);
-    pipeline.job(uses_too_much_memory);
     pipeline.job(page_oncall).after_ended(crashes_on_purpose);
     pipeline.job(wait_for_upload);
     pipeline.job(fan_out_reports);

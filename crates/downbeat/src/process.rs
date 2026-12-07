@@ -195,36 +195,6 @@ impl Process {
     pub(crate) fn kill(&self) {
         self.signal_group(libc::SIGKILL);
     }
-
-    /// The resident memory of the process's whole group, in bytes, from `/proc`: the process and
-    /// everything it started that is still in its group. Pages two processes share count for
-    /// each. `None` when the group has no process left. It reads every process's status, which
-    /// can take tens of milliseconds on a busy host, so it runs on a blocking thread.
-    pub(crate) async fn resident_bytes(&self) -> Option<u64> {
-        let leader = self.pid;
-        tokio::task::spawn_blocking(move || group_resident_bytes(leader)).await.ok()?
-    }
-}
-
-/// The resident memory, in bytes, of every process in the group `leader` leads.
-fn group_resident_bytes(leader: i32) -> Option<u64> {
-    let mut pages = None;
-    for entry in std::fs::read_dir("/proc").ok()?.flatten() {
-        let name = entry.file_name();
-        let Some(name) = name.to_str().filter(|name| name.bytes().all(|byte| byte.is_ascii_digit())) else {
-            continue;
-        };
-        // A process that exited since the directory was read is skipped.
-        let Ok(stat) = std::fs::read_to_string(format!("/proc/{name}/stat")) else { continue };
-        if let Some((group, resident)) = group_and_resident_pages(&stat)
-            && group == leader
-        {
-            pages = Some(pages.unwrap_or(0) + resident);
-        }
-    }
-    // SAFETY: sysconf reads a constant of the running system.
-    let page_size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
-    pages.map(|pages: u64| pages * u64::try_from(page_size).unwrap_or(4096))
 }
 
 impl Drop for Process {
@@ -243,32 +213,8 @@ pub(crate) fn terminate_own_group() {
     }
 }
 
-/// A process's group and resident pages, from its `/proc/<pid>/stat` line. The fields after the
-/// command name, which is in parentheses and may hold anything, start with the state; the group
-/// is the third of them and the resident pages the twenty-second.
-fn group_and_resident_pages(stat: &str) -> Option<(i32, u64)> {
-    let (_, fields) = stat.rsplit_once(')')?;
-    let mut fields = fields.split_whitespace();
-    let group = fields.nth(2)?.parse().ok()?;
-    let resident = fields.nth(18)?.parse().ok()?;
-    Some((group, resident))
-}
-
 /// How a process ended, in the words the engine records.
 pub(crate) fn describe_exit(status: ExitStatus) -> (Option<i32>, Option<i32>) {
     use std::os::unix::process::ExitStatusExt;
     (status.code(), status.signal())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_stat_line_gives_its_group_and_resident_pages_whatever_the_command_name_holds() {
-        let stat = "4242 (a (b) c) S 1 4200 4200 0 -1 4194560 120 0 0 0 1 2 0 0 20 0 1 0 100 9000000 731 \
-                    18446744073709551615 1 1 0 0 0 0 0 0 0 0 0 0 17 3 0 0 0 0 0";
-        assert_eq!(group_and_resident_pages(stat), Some((4200, 731)));
-        assert_eq!(group_and_resident_pages("4242 (cut"), None);
-    }
 }

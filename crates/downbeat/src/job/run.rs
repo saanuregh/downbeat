@@ -171,8 +171,8 @@ impl Run {
     /// `signal` with the end of standard error stored, as a program job's failure is. When the run is
     /// asked to stop, the program gets SIGTERM and, after the grace period, SIGKILL.
     ///
-    /// The program runs in the run's process, and in its process group, so the job's `max_memory`
-    /// and timeout cover it. A test run ([`TestRun`](crate::testing::TestRun)) starts nothing: it
+    /// The program runs in the run's process, and in its process group, so the job's timeout
+    /// covers it. A test run ([`TestRun`](crate::testing::TestRun)) starts nothing: it
     /// records the program, which [`TestRun::programs`](crate::testing::TestRun::programs) lists,
     /// and ends the step as given with
     /// [`TestRun::program_output`](crate::testing::TestRun::program_output).

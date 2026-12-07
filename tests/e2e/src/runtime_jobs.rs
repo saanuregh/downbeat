@@ -97,31 +97,20 @@ pub fn exits_with_three() -> Program<()> {
     shell("exit 3")
 }
 
-/// Goes past its 64 MiB limit; another attempt follows an out-of-memory failure.
-#[job(max_memory = 64.mib(), timeout = 30.seconds(), attempts = 2, backoff = 1.seconds(), retry_on = [OutOfMemory])]
-pub async fn eats_memory(_run: Run) -> JobResult<()> {
-    let mut hoard: Vec<Vec<u8>> = Vec::new();
-    for _ in 0..64 {
-        hoard.push(vec![1_u8; 16 << 20]);
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    Ok(())
-}
-
 /// Panics, though every retryable kind is listed and attempts remain.
-#[job(attempts = 3, backoff = 1.seconds(), retry_on = [Error, Timeout, Crash, OutOfMemory])]
+#[job(attempts = 3, backoff = 1.seconds(), retry_on = [Error, Timeout, Crash])]
 pub async fn panics_with_attempts(_run: Run) -> JobResult<()> {
     panic!("this job panics on purpose");
 }
 
 /// Returns more than 64 KiB, though every retryable kind is listed and attempts remain.
-#[job(attempts = 3, backoff = 1.seconds(), retry_on = [Error, Timeout, Crash, OutOfMemory])]
+#[job(attempts = 3, backoff = 1.seconds(), retry_on = [Error, Timeout, Crash])]
 pub async fn too_big_with_attempts(_run: Run) -> JobResult<String> {
     Ok("x".repeat(70 * 1024))
 }
 
 /// Takes a number; a test stores an input that does not decode.
-#[job(attempts = 3, backoff = 1.seconds(), retry_on = [Error, Timeout, Crash, OutOfMemory])]
+#[job(attempts = 3, backoff = 1.seconds(), retry_on = [Error, Timeout, Crash])]
 pub async fn bad_input_with_attempts(_run: Run, input: Number) -> JobResult<Number> {
     Ok(input)
 }
@@ -306,7 +295,7 @@ pub async fn checkpoints_twice_then_fails(run: Run) -> JobResult<Text> {
 }
 
 /// Fails with `fail`, though attempts remain and `retry_on` lists every retryable kind.
-#[job(attempts = 3, backoff = 1.seconds(), retry_on = [Error, Timeout, Crash, OutOfMemory])]
+#[job(attempts = 3, backoff = 1.seconds(), retry_on = [Error, Timeout, Crash])]
 pub async fn fails_for_good(_run: Run) -> JobResult<()> {
     fail("the account is closed")
 }
@@ -382,7 +371,6 @@ pub(crate) fn runtime_rules_jobs(pipeline: &mut Pipeline) {
     pipeline.job(checkpoints_too_much);
     pipeline.job(kills_itself);
     pipeline.job(exits_with_three);
-    pipeline.job(eats_memory);
     pipeline.job(panics_with_attempts);
     pipeline.job(too_big_with_attempts);
     pipeline.job(bad_input_with_attempts);

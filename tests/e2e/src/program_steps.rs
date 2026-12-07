@@ -1,20 +1,9 @@
-//! Jobs for tests of programs: a program run as one step of a job (`run.run_program`), a run's
-//! whole process group measured against `max_memory`, and `check`'s warning about a program that
-//! passes no environment.
+//! Jobs for tests of programs: a program run as one step of a job (`run.run_program`), and
+//! `check`'s warning about a program that passes no environment.
 
 use downbeat::prelude::*;
 
 use crate::{Text, shell};
-
-/// Builds a string of about 64 MiB and then spins.
-const EAT_64_MIB: &str = r#"awk 'BEGIN { s = "x"; while (length(s) < 67108864) s = s s; while (1) {} }'"#;
-
-/// A program whose shell stays small while a child it starts holds about 64 MiB, over the
-/// program job's 32 MB limit. The shell waits for the child, so it is not replaced by it.
-#[program(max_memory = 32.mib(), timeout = 20.seconds())]
-pub fn hungry_helper() -> Program<()> {
-    shell(&format!("{EAT_64_MIB}; exit 0"))
-}
 
 /// Names no `pass_env` and no `env`, so `check` warns that its program starts with an empty
 /// environment.
@@ -72,13 +61,6 @@ pub async fn step_sleeps(run: Run, input: Text) -> JobResult<()> {
             .env("DIR", input.text),
     )
     .await
-}
-
-/// Its program step's shell stays small while a child it starts holds about 64 MiB, over the
-/// job's 32 MB limit.
-#[job(max_memory = 32.mib(), timeout = 20.seconds())]
-pub async fn step_eats_memory(run: Run) -> JobResult<()> {
-    run.run_program(shell(&format!("{EAT_64_MIB}; exit 0"))).await
 }
 
 /// Its program step writes whether descriptor 3 (the child's socket to the worker) is open in it.
@@ -170,7 +152,6 @@ pub(crate) fn program_steps_jobs(pipeline: &mut Pipeline) {
     pipeline.job(step_after_stop);
     pipeline.job(step_writes_too_much);
     pipeline.job(program_function_panics);
-    pipeline.job(hungry_helper);
     pipeline.job(passes_no_environment);
     pipeline.job(runs_a_step);
     pipeline.job(runs_a_dated_step);
@@ -181,5 +162,4 @@ pub(crate) fn program_steps_jobs(pipeline: &mut Pipeline) {
     pipeline.job(step_prints_secrets);
     pipeline.job(step_fails_with_a_secret);
     pipeline.job(step_sleeps);
-    pipeline.job(step_eats_memory);
 }

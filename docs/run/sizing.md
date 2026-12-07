@@ -43,22 +43,15 @@ A **queue** is a lane runs wait in, named by the job's `queue` policy (default `
 
 ## Memory limits
 
-There are three layers, and none needs any privilege:
+downbeat sets no memory limit of its own. Two things keep a job's memory in bounds, and neither
+needs any privilege:
 
 | Layer | What it does | Active |
 | --- | --- | --- |
-| 1. Protect the worker | Each child is the kernel's preferred victim (`oom_score_adj` 1000), so when the machine or container runs out of memory, the kernel kills a job and not the worker. | Always |
-| 2. Sampling | Every two seconds the worker adds up, from `/proc`, the resident memory of every process in each run's process group: the child or program and everything it started. Above the job's `max_memory` it kills the group, and the run fails as `out_of_memory`. | When the job sets `max_memory` |
-| 3. One slot per container | The container's memory limit is the job's limit, and its CPU is the job's CPU. | When you deploy a queue that way: `--queues heavy=1` in a container sized for the job |
+| 1. Protect the worker | Each child is the kernel's preferred victim (`oom_score_adj` 1000), so when the machine or container runs out of memory, the kernel kills a job and not the worker. The run fails as `crash`, like any other crash. | Always |
+| 2. One slot per container | The container's memory limit is the job's limit, and its CPU is the job's CPU. | When you deploy a queue that way: `--queues heavy=1` in a container sized for the job |
 
-Sampling has gaps:
-
-- A process that allocates fast can pass its limit between two samples.
-- A process that leaves its group (with `setsid`, as a daemon does) is not counted.
-- Memory that processes share counts once for each.
-
-Use layer 3 when a job needs an exact limit. downbeat has no CPU limit; a job that needs one runs
-on a one-slot worker in a container with a CPU limit.
+Use layer 2 when a job needs a memory or CPU limit.
 
 ## What the database keeps
 

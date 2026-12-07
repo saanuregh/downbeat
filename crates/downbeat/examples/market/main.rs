@@ -35,7 +35,7 @@ pub async fn fetch_prices(run: Run, date: ForDate, exchange: &Exchange) -> JobRe
     })
 }
 
-#[job(if_changed, queue = "heavy", timeout = 30.minutes(), max_memory = 512.mib())]
+#[job(if_changed, queue = "heavy", timeout = 30.minutes())]
 pub(crate) async fn build_candles(run: Run, prices: Prices) -> JobResult<Candles> {
     let mut built: u32 = run.last_checkpoint().unwrap_or(0);
     while built < prices.count {

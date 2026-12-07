@@ -54,7 +54,6 @@ const VALUES: &[&str] = &[
     "recheck_every",
     "give_up_after",
     "one_per",
-    "max_memory",
     "keep_runs_for",
     "keep_runs_at_most",
     "expect_success_every",
@@ -147,7 +146,6 @@ pub(crate) fn parse(attribute: TokenStream) -> syn::Result<Arguments> {
                     "retry_on" => retry_on(&value)?,
                     "recheck_every" => quote!(policy.recheck_every = #value;),
                     "give_up_after" => quote!(policy.give_up_after = #value;),
-                    "max_memory" => quote!(policy.max_memory = ::core::option::Option::Some(#value);),
                     "keep_runs_for" => quote!(policy.keep_runs_for = #value;),
                     "keep_runs_at_most" => quote!(policy.keep_runs_at_most = ::core::option::Option::Some(#value);),
                     "expect_success_every" => {
@@ -194,11 +192,11 @@ fn retry_on(value: &Expr) -> syn::Result<TokenStream> {
     let mut kinds = Vec::new();
     for element in &array.elems {
         let kind: Ident = syn::parse2(quote!(#element))
-            .map_err(|_| syn::Error::new_spanned(element, "retry_on lists Error, Timeout, Crash or OutOfMemory"))?;
-        if !["Error", "Timeout", "Crash", "OutOfMemory"].contains(&kind.to_string().as_str()) {
+            .map_err(|_| syn::Error::new_spanned(element, "retry_on lists Error, Timeout or Crash"))?;
+        if !["Error", "Timeout", "Crash"].contains(&kind.to_string().as_str()) {
             return Err(syn::Error::new_spanned(
                 element,
-                "retry_on lists Error, Timeout, Crash or OutOfMemory; a panic is never retried",
+                "retry_on lists Error, Timeout or Crash; a panic is never retried",
             ));
         }
         kinds.push(quote!(::downbeat::RetryOn::#kind));
@@ -239,7 +237,7 @@ pub(crate) fn policy_function(arguments: &Arguments) -> TokenStream {
         fn __policy() -> ::downbeat::Policy {
             #preset_leaves_the_turn
             #[allow(unused_imports)]
-            use ::downbeat::{BytesExt as _, DurationExt as _};
+            use ::downbeat::DurationExt as _;
             #[allow(unused_mut)]
             let mut policy: ::downbeat::Policy = #base;
             #(#settings)*

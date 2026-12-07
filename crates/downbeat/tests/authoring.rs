@@ -51,7 +51,7 @@ async fn bhav_archive(run: Run, day: TradingDay, exchange: &Exchange) -> JobResu
 const HEAVY: downbeat::Policy =
     downbeat::Policy { queue: "heavy", timeout: std::time::Duration::from_hours(2), ..downbeat::Policy::DEFAULT };
 
-#[job(if_changed, preset = HEAVY, timeout = 3.hours(), max_memory = 8.gib())]
+#[job(if_changed, preset = HEAVY, timeout = 3.hours())]
 async fn bhav_candles(_run: Run, archive: Archive) -> JobResult<Candles> {
     Ok(Candles { day: archive.day, rows: archive.count as u64 * 100 })
 }
@@ -235,7 +235,6 @@ fn policies_come_from_the_attribute() {
     let policy = bhav_candles::__policy();
     assert_eq!(policy.queue, "heavy");
     assert_eq!(policy.timeout, 3.hours());
-    assert_eq!(policy.max_memory, Some(8.gib()));
     // A preset that leaves the turn alone takes the attribute's.
     assert_eq!(token_refresh::__policy().turn, downbeat::Turn::OneAtATime);
 }

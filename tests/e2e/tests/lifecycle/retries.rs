@@ -13,18 +13,6 @@ use support::{App, Database, SOON, eventually, execute, finished};
 use uuid::Uuid;
 
 #[tokio::test]
-async fn running_out_of_memory_gets_another_attempt_when_retry_on_lists_memory() {
-    let database = Database::fresh().await;
-    let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let _app = App::start(&database);
-
-    let run = client.start(eats_memory, ()).await.unwrap();
-    let done = finished(&database.pool, run.run_id(), SOON).await;
-    assert_eq!(done.failed_because.as_deref(), Some("out_of_memory"), "{}", done.reason);
-    assert_eq!(done.calls, 2, "the first out-of-memory failure was tried again");
-}
-
-#[tokio::test]
 async fn a_program_that_exits_with_a_failure_is_tried_again_as_an_error() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();

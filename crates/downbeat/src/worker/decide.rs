@@ -114,10 +114,6 @@ fn decide_call(
                 format!("timed out after {}", crate::units::format_duration(timeout)),
             )
         }
-        CallEnding::OutOfMemory { limit_mib } => {
-            let reason = reasons::out_of_memory(limit_mib);
-            facts.fail_or_retry(RetryOn::OutOfMemory, CallFailure::OutOfMemory, reason.clone(), reason)
-        }
         CallEnding::Panicked(message) => {
             facts.fail(CallFailure::Panic, reasons::code_panicked(&message), Some(message))
         }
@@ -149,7 +145,6 @@ pub(super) enum CallFailure {
     Error,
     Panic,
     Crash,
-    OutOfMemory,
     Timeout,
     ExitCode,
     Signal,
@@ -165,7 +160,6 @@ impl CallFailure {
             CallFailure::Error => FailedBecause::Error,
             CallFailure::Panic => FailedBecause::Panic,
             CallFailure::Crash => FailedBecause::Crash,
-            CallFailure::OutOfMemory => FailedBecause::OutOfMemory,
             CallFailure::Timeout => FailedBecause::Timeout,
             CallFailure::ExitCode => FailedBecause::ExitCode,
             CallFailure::Signal => FailedBecause::Signal,
@@ -181,7 +175,6 @@ impl CallFailure {
             CallFailure::Error => CallEnded::Error,
             CallFailure::Panic => CallEnded::Panic,
             CallFailure::Crash => CallEnded::Crash,
-            CallFailure::OutOfMemory => CallEnded::OutOfMemory,
             CallFailure::Timeout => CallEnded::Timeout,
             CallFailure::ExitCode => CallEnded::ExitCode,
             CallFailure::Signal => CallEnded::Signal,

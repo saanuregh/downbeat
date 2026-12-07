@@ -30,7 +30,7 @@ product's environment, not for tenants who distrust each other. The full set of 
 What downbeat protects against:
 
 - **One run harming others.** Every function run has a child process of its own, killed with its
-  process group at its timeout, memory limit, cancel, a lost lease or the end of the run. Children
+  process group at its timeout, cancel, a lost lease or the end of the run. Children
   never write to the engine's tables, and a child dies with its worker (parent-death signal).
 - **A worker that lost its run still writing.** Every write carries a fencing counter; once a run
   is taken back, the old worker's writes change nothing.

@@ -274,4 +274,4 @@ volumes:
   aborts the process, such as a stack overflow, stops the worker; the reaper then takes its runs
   back. Keep that code short and pure.
 - **No sandbox.** Every child runs as the same operating-system user, with the same credentials.
-- **No CPU limit**, and memory sampling has gaps; see [Sizing](sizing.md#memory-limits).
+- **No per-job memory or CPU limit** inside a worker; see [Sizing](sizing.md#memory-limits).

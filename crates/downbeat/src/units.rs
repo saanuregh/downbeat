@@ -1,4 +1,4 @@
-//! `30.minutes()` and `8.gib()`: the one notation for durations and sizes in policies and schedules.
+//! `30.minutes()`: the one notation for durations in policies and schedules.
 
 use std::time::Duration;
 
@@ -29,32 +29,6 @@ impl DurationExt for u64 {
     }
 }
 
-/// A size in bytes, written as `512.mib()` or `8.gib()`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub struct Bytes(pub u64);
-
-/// Sizes written as `512.mib()` or `8.gib()` (powers of 1024).
-pub trait BytesExt {
-    /// This many kibibytes (1024 bytes).
-    fn kib(self) -> Bytes;
-    /// This many mebibytes (1024 KiB).
-    fn mib(self) -> Bytes;
-    /// This many gibibytes (1024 MiB).
-    fn gib(self) -> Bytes;
-}
-
-impl BytesExt for u64 {
-    fn kib(self) -> Bytes {
-        Bytes(self << 10)
-    }
-    fn mib(self) -> Bytes {
-        Bytes(self << 20)
-    }
-    fn gib(self) -> Bytes {
-        Bytes(self << 30)
-    }
-}
-
 /// Short human form used in `check`, descriptions and reasons: `90s`, `30m`, `2h`, `1d`, `1h30m`.
 pub(crate) fn format_duration(duration: Duration) -> String {
     let mut seconds = duration.as_secs();
@@ -82,11 +56,5 @@ mod tests {
         assert_eq!(format_duration(2.hours()), "2h");
         assert_eq!(format_duration(26.hours()), "1d2h");
         assert_eq!(format_duration(Duration::ZERO), "0s");
-    }
-
-    #[test]
-    fn sizes_are_powers_of_1024() {
-        assert_eq!(1.kib(), Bytes(1024));
-        assert_eq!(8.gib(), Bytes(8 * 1024 * 1024 * 1024));
     }
 }

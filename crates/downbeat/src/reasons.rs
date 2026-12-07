@@ -143,10 +143,6 @@ pub(crate) fn crashed(code: Option<i32>, signal: Option<i32>, after: Duration) -
     }
 }
 
-pub(crate) fn out_of_memory(limit_mib: u64) -> String {
-    format!("Failed: the process went over its memory limit of {limit_mib} MiB.")
-}
-
 pub(crate) fn command_failed(code: Option<i32>, signal: Option<i32>) -> String {
     match (code, signal) {
         (_, Some(signal)) => format!("Failed: the program was killed by signal {signal}."),

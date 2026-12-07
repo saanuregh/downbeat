@@ -1,5 +1,5 @@
-//! Tests of the `batch` pipeline's jobs. The panic, crash and memory jobs are not run here: they
-//! would panic, abort or fill the test process.
+//! Tests of the `batch` pipeline's jobs. The panic and crash jobs are not run here: they would
+//! panic or abort the test process.
 
 use crate::accounts::Broker;
 use crate::batch::{

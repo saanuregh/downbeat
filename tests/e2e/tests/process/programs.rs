@@ -1,6 +1,6 @@
 //! Program jobs (spec 10.6 to 10.8, 11.2): what a program receives, how its output file is read,
-//! its standard error kept and redacted, its memory limit and process group, how it ends, and a
-//! person's timeout override.
+//! its standard error kept and redacted, its process group, how it ends, and a person's timeout
+//! override.
 
 use crate::support;
 
@@ -11,7 +11,7 @@ use std::time::Duration;
 use downbeat::InAppClient;
 use downbeat::rpc::types::StartRequest;
 use downbeat_e2e::condition_jobs::*;
-use downbeat_e2e::process_jobs::{hungry_program, *};
+use downbeat_e2e::process_jobs::*;
 use downbeat_e2e::program_steps::step_prints_secrets;
 use downbeat_e2e::{DEFINITION_ENV, ExitPlan, Number, Text, child_pid, definition, echo, exits};
 use serde_json::{Value, json};
@@ -390,25 +390,4 @@ async fn a_program_too_large_to_start_fails_as_not_started() {
 
     let next = client.start(child_pid, Number { n: 1 }).await.unwrap().run_id();
     assert_eq!(finished(&database.pool, next, SOON).await.status, "succeeded", "the slot is free again");
-}
-
-// 10.6: memory is sampled every two seconds, so a program over its limit goes within a few.
-#[tokio::test]
-async fn a_program_over_its_memory_limit_is_killed_within_seconds() {
-    let database = Database::fresh().await;
-    let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let _app = App::start(&database);
-
-    let run = client.start(hungry_program, ()).await.unwrap().run_id();
-    let done = finished(&database.pool, run, Duration::from_secs(30)).await;
-    assert_eq!(done.failed_because.as_deref(), Some("out_of_memory"), "{}", done.reason);
-    let ran_for: f64 = sqlx::query_scalar(
-        "SELECT extract(epoch FROM finished_at - started_at)::float8 FROM downbeat.run_history WHERE run_id = $1",
-    )
-    .bind(run)
-    .fetch_one(&database.pool)
-    .await
-    .unwrap();
-    // Two seconds between samples, plus the time to fill the memory, on a busy machine.
-    assert!(ran_for < 8.0, "killed {ran_for} s after it started, against a 30 s timeout");
 }

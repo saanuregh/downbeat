@@ -1,10 +1,10 @@
 //! Calling a run's function in a child, or a program job's function and program in the worker, under
-//! the run's timeout, memory limit, cancellation and the worker's shutdown.
+//! the run's timeout, cancellation and the worker's shutdown.
 
 use std::time::Duration;
 
 use serde_json::Value;
-use tokio::time::{Instant, MissedTickBehavior, sleep_until};
+use tokio::time::{Instant, sleep_until};
 use tokio_util::sync::CancellationToken;
 
 use super::child_handle::ChildHandle;
@@ -12,13 +12,10 @@ use super::lease::{Lease, StopReason};
 use super::{WorkerContext, start_from_job};
 use crate::child_process::protocol::{ChildEnding, FromChild, RunInfo, ToChild};
 use crate::job::{OutputFn, ProgramFn, ProgramSpec};
-use crate::process::{Group, Process, describe_exit};
+use crate::process::{Group, describe_exit};
 use crate::program_runner::{self, ProgramEnding, Redaction, RunVariables, Running, Unreadable};
 use crate::registry::{RegisteredJob, Registry};
 use crate::store::runs::{RunRow, Timeout};
-
-/// How often a process group's memory is sampled.
-const MEMORY_SAMPLE: Duration = Duration::from_secs(2);
 
 /// How product code the worker runs on a blocking thread was cut short.
 #[derive(Debug)]
@@ -97,9 +94,6 @@ pub(crate) enum CallEnding {
         signal: Option<i32>,
     },
     TimedOut,
-    OutOfMemory {
-        limit_mib: u64,
-    },
     /// The lease said stop.
     Stopped(StopReason),
     /// The worker is shutting down.
@@ -120,7 +114,6 @@ pub(crate) enum CallEnding {
 /// What may stop a call, and when.
 pub(crate) struct Limits {
     pub(crate) deadline: Option<Instant>,
-    max_memory: Option<u64>,
     kill_grace: Duration,
 }
 
@@ -131,11 +124,7 @@ impl Limits {
             Some(Timeout::After(timeout)) => Some(timeout),
             None => Some(job.spec.policy.timeout),
         };
-        Limits {
-            deadline: timeout.map(|timeout| Instant::now() + timeout),
-            max_memory: job.spec.policy.max_memory.map(|bytes| bytes.0),
-            kill_grace: registry.kill_grace(job),
-        }
+        Limits { deadline: timeout.map(|timeout| Instant::now() + timeout), kill_grace: registry.kill_grace(job) }
     }
 
     /// The grace a stopped call gets: the job's, but at a shutdown no longer than the
@@ -146,12 +135,6 @@ impl Limits {
         } else {
             self.kill_grace
         }
-    }
-
-    async fn over_memory(&self, process: &Process) -> Option<u64> {
-        let limit = self.max_memory?;
-        let used = process.resident_bytes().await?;
-        (used > limit).then_some(limit >> 20)
     }
 }
 
@@ -176,8 +159,6 @@ pub(crate) async fn function(
     if child.send(&go).await.is_err() {
         return (crashed(child).await, Vec::new());
     }
-    let mut memory = tokio::time::interval(MEMORY_SAMPLE);
-    memory.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let stop = loop {
         tokio::select! {
             message = child.next() => match message {
@@ -188,10 +169,6 @@ pub(crate) async fn function(
             () = deadline(limits.deadline) => break CallEnding::TimedOut,
             _ = lease.stop.changed() => break CallEnding::Stopped(lease.stopped().unwrap_or(StopReason::Lost)),
             () = context.shutdown.stop_running.cancelled() => break CallEnding::Interrupted,
-            _ = memory.tick() => if let Some(limit_mib) = limits.over_memory(&child.process).await {
-                child.process.kill();
-                return (CallEnding::OutOfMemory { limit_mib }, Vec::new());
-            },
         }
     };
     // Ask the function to stop, give it the grace period, then kill its process group.
@@ -329,19 +306,11 @@ async fn run_program(
             Err(error) => return CallEnding::ProgramNotStarted(format!("{}: {error}", spec.program)),
         };
 
-    let mut memory = tokio::time::interval(MEMORY_SAMPLE);
-    memory.set_missed_tick_behavior(MissedTickBehavior::Skip);
-    let stop = loop {
-        tokio::select! {
-            status = running.process.wait() => return program_ended(running, status).await,
-            () = deadline(limits.deadline) => break CallEnding::TimedOut,
-            _ = lease.stop.changed() => break CallEnding::Stopped(lease.stopped().unwrap_or(StopReason::Lost)),
-            () = context.shutdown.stop_running.cancelled() => break CallEnding::Interrupted,
-            _ = memory.tick() => if let Some(limit_mib) = limits.over_memory(&running.process).await {
-                running.process.kill();
-                return CallEnding::OutOfMemory { limit_mib };
-            },
-        }
+    let stop = tokio::select! {
+        status = running.process.wait() => return program_ended(running, status).await,
+        () = deadline(limits.deadline) => CallEnding::TimedOut,
+        _ = lease.stop.changed() => CallEnding::Stopped(lease.stopped().unwrap_or(StopReason::Lost)),
+        () = context.shutdown.stop_running.cancelled() => CallEnding::Interrupted,
     };
     running.process.signal_group(libc::SIGTERM);
     match tokio::time::timeout(limits.grace(&stop, &context.registry), running.process.wait()).await {

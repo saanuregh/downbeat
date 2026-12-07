@@ -1,5 +1,5 @@
-//! A small product used by the end-to-end tests: jobs that succeed, fail, panic, crash, hang,
-//! wait and eat memory, so every path through the engine can be exercised with real processes.
+//! A small product used by the end-to-end tests: jobs that succeed, fail, panic, crash, hang
+//! and wait, so every path through the engine can be exercised with real processes.
 
 // A test fixture, not an API: doc comments on its data types would show as field descriptions in
 // the console and the RPC, which the tests read.
@@ -187,16 +187,6 @@ pub async fn not_ready_when_told(_run: Run, input: Text) -> JobResult<()> {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     not_ready("told to wait")
-}
-
-#[job(max_memory = 64.mib(), timeout = 30.seconds())]
-pub async fn hungry(_run: Run) -> JobResult<()> {
-    let mut hoard: Vec<Vec<u8>> = Vec::new();
-    for _ in 0..64 {
-        hoard.push(vec![1_u8; 16 << 20]);
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    Ok(())
 }
 
 #[job(one_at_a_time, attempts = 2, backoff = 1.seconds(), retry_on = [Error, Crash])]
@@ -529,7 +519,6 @@ fn failures(pipeline: &mut Pipeline) {
     pipeline.job(counts);
     pipeline.job(waits_for_file);
     pipeline.job(not_ready_when_told);
-    pipeline.job(hungry);
     pipeline.job(single);
     pipeline.job(per_account);
     pipeline.job(exits);

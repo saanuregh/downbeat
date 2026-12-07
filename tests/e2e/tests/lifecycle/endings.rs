@@ -179,17 +179,6 @@ async fn a_function_past_its_timeout_is_stopped() {
 }
 
 #[tokio::test]
-async fn a_function_over_its_memory_limit_is_killed() {
-    let database = Database::fresh().await;
-    let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let _app = App::start(&database);
-
-    let run = client.start(hungry, ()).await.unwrap();
-    let done = finished(&database.pool, run.run_id(), SOON).await;
-    assert_eq!(done.failed_because.as_deref(), Some("out_of_memory"));
-}
-
-#[tokio::test]
 async fn a_run_that_is_not_ready_waits_without_spending_an_attempt() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();

@@ -1,6 +1,5 @@
-//! Programs (spec 10.6 to 10.9): a program run as one step of a job (`run.run_program`), a whole
-//! process group measured against `max_memory`, and `check`'s warning about a program job whose program
-//! passes no environment.
+//! Programs (spec 10.6 to 10.9): a program run as one step of a job (`run.run_program`), and
+//! `check`'s warning about a program job whose program passes no environment.
 
 use crate::support;
 
@@ -165,22 +164,6 @@ async fn a_cancel_stops_a_step_with_sigterm_and_leaves_none_of_its_group() {
 }
 
 #[tokio::test]
-async fn a_step_whose_child_eats_memory_fails_the_run_as_out_of_memory() {
-    let database = Database::fresh().await;
-    let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let _app = App::start(&database);
-
-    let run = client.start(step_eats_memory, ()).await.unwrap().run_id();
-    let done = finished(&database.pool, run, Duration::from_secs(30)).await;
-    assert_eq!(
-        (done.status.as_str(), done.failed_because.as_deref()),
-        ("failed", Some("out_of_memory")),
-        "{}",
-        done.reason
-    );
-}
-
-#[tokio::test]
 async fn a_test_run_records_the_step_and_returns_the_output_the_test_gave() {
     let run = TestRun::new().program_output(Outcome::Succeeded(Text { text: "given".into() }));
     let outcome = runs_a_step.test(&run, Text { text: "candles".into() }).await;
@@ -201,22 +184,6 @@ fn run_once_runs_a_step_for_real() {
     assert!(printed.contains("once 00000000-0000-0000-0000-000000000000 1 unset (used)"), "{printed}");
 }
 
-#[tokio::test]
-async fn a_program_whose_child_eats_memory_is_killed_with_its_group() {
-    let database = Database::fresh().await;
-    let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let _app = App::start(&database);
-
-    let run = client.start(hungry_helper, ()).await.unwrap().run_id();
-    let done = finished(&database.pool, run, Duration::from_secs(30)).await;
-    assert_eq!(
-        (done.status.as_str(), done.failed_because.as_deref()),
-        ("failed", Some("out_of_memory")),
-        "{}",
-        done.reason
-    );
-}
-
 #[test]
 fn check_warns_about_a_program_job_whose_program_passes_no_environment() {
     let (ok, printed) = e2e_app(&["check"]);
@@ -225,7 +192,7 @@ fn check_warns_about_a_program_job_whose_program_passes_no_environment() {
         printed.contains("warning: passes_no_environment: its program gets no .pass_env(…) and no .env(…)"),
         "{printed}"
     );
-    assert!(!printed.contains("warning: hungry_helper"), "a program that passes PATH is not warned about: {printed}");
+    assert!(!printed.contains("warning: exits:"), "a program that passes PATH is not warned about: {printed}");
 }
 
 #[tokio::test]

@@ -169,8 +169,8 @@ impl<Out> Program<Out> {
 }
 
 /// What a program job's generated code turns its function's `Program` into. Not public, so a product
-/// runs a program only through the engine (a program job, or `run.run_program`), which stops it,
-/// limits its memory and checks its arguments.
+/// runs a program only through the engine (a program job, or `run.run_program`), which stops it
+/// and checks its arguments.
 pub fn program_spec<Out>(program: Program<Out>) -> ProgramSpec {
     program.into_spec()
 }

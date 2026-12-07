@@ -257,8 +257,6 @@ words! {
         Panic => "panic",
         /// The child process died without the worker killing it, or its worker was lost.
         Crash => "crash",
-        /// The worker killed the run above the job's `max_memory`.
-        OutOfMemory => "out_of_memory",
         /// The run went past its timeout.
         Timeout => "timeout",
         /// A program exited with a status other than 0, 75 or 76.
@@ -303,8 +301,6 @@ words! {
         Panic => "panic",
         /// As [`FailedBecause::Crash`].
         Crash => "crash",
-        /// As [`FailedBecause::OutOfMemory`].
-        OutOfMemory => "out_of_memory",
         /// As [`FailedBecause::Timeout`].
         Timeout => "timeout",
         /// As [`FailedBecause::ExitCode`].
@@ -491,7 +487,7 @@ mod tests {
         assert_eq!(serde_json::to_value(RunStatus::Succeeded).unwrap(), json!("succeeded"));
         assert_eq!(serde_json::to_value(CallEnded::NotReady).unwrap(), json!("not_ready"));
         assert_eq!(serde_json::to_value(CallEnded::WorkerLost).unwrap(), json!("worker_lost"));
-        assert_eq!(serde_json::to_value(FailedBecause::OutOfMemory).unwrap(), json!("out_of_memory"));
+        assert_eq!(serde_json::to_value(FailedBecause::OutputTooLarge).unwrap(), json!("output_too_large"));
         assert_eq!(serde_json::from_value::<ErrorCode>(json!("rule_failed")).unwrap(), ErrorCode::RuleFailed);
         assert_eq!(BackfillState::Done.to_string(), "done");
         assert_eq!(serde_json::to_value(AuditAction::pause(PauseKind::All)).unwrap(), json!("pause_all"));

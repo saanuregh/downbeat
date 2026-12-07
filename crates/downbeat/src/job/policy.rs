@@ -4,7 +4,7 @@
 use std::ops::RangeInclusive;
 use std::time::Duration;
 
-use crate::units::{Bytes, format_duration};
+use crate::units::format_duration;
 
 /// Every policy a job can set, with the defaults from the design.
 ///
@@ -35,8 +35,6 @@ pub struct Policy {
     /// What a run takes turns on, beyond "the same work". A preset can leave it or choose
     /// `Turn::OneAtATime`; only `one_per = field` builds a [`Turn::OnePer`].
     pub turn: Turn,
-    /// The run is killed above this resident memory.
-    pub max_memory: Option<Bytes>,
     /// How long finished runs stay in the history.
     pub keep_runs_for: Duration,
     /// Also keep only this many of the newest runs that did not fail.
@@ -60,7 +58,6 @@ impl Policy {
         recheck_every: Duration::from_mins(1),
         give_up_after: Duration::from_hours(24),
         turn: Turn::SameWork,
-        max_memory: None,
         keep_runs_for: Duration::from_hours(30 * 24),
         keep_runs_at_most: None,
         expect_success_every: None,
@@ -157,9 +154,6 @@ impl Policy {
             lines.push(format!("give up after {}", format_duration(self.give_up_after)));
         }
         lines.extend(self.turn.describe());
-        if let Some(Bytes(bytes)) = self.max_memory {
-            lines.push(format!("max memory {} MiB", bytes >> 20));
-        }
         if self.keep_runs_for != default.keep_runs_for {
             lines.push(format!("keep runs for {}", format_duration(self.keep_runs_for)));
         }
@@ -207,8 +201,6 @@ pub enum RetryOn {
     Timeout,
     /// The child process crashed.
     Crash,
-    /// The child process went over its memory limit.
-    OutOfMemory,
 }
 
 /// A set of [`RetryOn`] kinds, written `retry_on = [Error, Timeout]`.
@@ -236,14 +228,13 @@ impl RetryOnSet {
     }
 
     fn describe(self) -> String {
-        [RetryOn::Error, RetryOn::Timeout, RetryOn::Crash, RetryOn::OutOfMemory]
+        [RetryOn::Error, RetryOn::Timeout, RetryOn::Crash]
             .into_iter()
             .filter(|kind| self.contains(*kind))
             .map(|kind| match kind {
                 RetryOn::Error => "error",
                 RetryOn::Timeout => "timeout",
                 RetryOn::Crash => "crash",
-                RetryOn::OutOfMemory => "out of memory",
             })
             .collect::<Vec<_>>()
             .join(", ")

@@ -87,7 +87,7 @@ receive it, and a child's `if_changed` compares it.
 | Returns `fail("reason")` | `failed` (`job_failed`) | Never tried again, whatever `attempts` and `retry_on` say. Use it when another attempt cannot help, such as a closed account. Children linked with `.after_ended` start. |
 | Returns an error (`?` on an error) | Another attempt after the backoff, while attempts remain; then `failed` (`error`) | Children linked with `.after_ended` start once it has failed for good. |
 | Panics | `failed` (`panic`) | A panic is never retried. |
-| Crashes, goes over `max_memory`, or runs past its timeout | `failed` (`crash`, `out_of_memory`, `timeout`), or another attempt if `retry_on` lists that kind | |
+| Crashes (including a kill by the kernel when memory runs out), or runs past its timeout | `failed` (`crash`, `timeout`), or another attempt if `retry_on` lists that kind | |
 
 - `skip`, `not_ready` and `fail` return `JobResult`, so they sit beside `?`.
 - `?` takes any standard error, an `anyhow::Error`, a `String` or a `&str`. The stored message is
@@ -148,11 +148,10 @@ async fn post_statement(_run: Run, input: Statement) -> JobResult<()> {
 
 Policies say how a run of the job executes. They are written in `#[job(…)]` and nowhere else. None
 is required. Values are Rust expressions: `30.seconds()`, `5.minutes()`, `2.hours()` and
-`30.days()` come from `DurationExt`, and `512.mib()` and `8.gib()` from `BytesExt`.
+`30.days()` come from `DurationExt`.
 
 ```rust
-#[job(queue = "heavy", timeout = 3.hours(), attempts = 3, backoff = 1.minutes()..=10.minutes(),
-      max_memory = 8.gib())]
+#[job(queue = "heavy", timeout = 3.hours(), attempts = 3, backoff = 1.minutes()..=10.minutes())]
 async fn rebuild_history(run: Run, date: ForDate) -> JobResult<()> { Ok(()) }
 ```
 
@@ -164,12 +163,11 @@ async fn rebuild_history(run: Run, date: ForDate) -> JobResult<()> { Ok(()) }
 | `kill_grace = 10.minutes()` | How long the function or program has to stop once asked, before it is killed. At a worker's shutdown it gets at most the definition's `kill_grace`, so a deploy fits in `stop_within`; `check` warns when it is longer than `stop_within`. | The definition's `kill_grace` |
 | `attempts = 3` | How many failed calls a run may have before it fails for good. | 1 |
 | `backoff = 1.minutes()..=10.minutes()` | The delay before the next attempt. It doubles from the first value up to the second. A single duration is a constant delay. | 30 seconds up to 10 minutes |
-| `retry_on = [Error, Timeout]` | Which failures get another attempt: `Error`, `Timeout`, `Crash`, `OutOfMemory`. A panic never does. | `[Error]` |
+| `retry_on = [Error, Timeout]` | Which failures get another attempt: `Error`, `Timeout`, `Crash`. A panic never does. | `[Error]` |
 | `recheck_every = 5.minutes()` | How soon a waiting run is looked at again: after `not_ready`, or a need with `.or_wait()`. | 1 minute |
 | `give_up_after = 4.hours()` | A run still queued this long after it was created, and after it was due, fails as `gave_up`. A start with `not_before` is due at that time, so a run booked days ahead does not give up early. | 24 hours |
 | `one_at_a_time` | No two runs of this job execute at once, whatever their input. | Off |
 | `one_per = field` | No two runs with the same value of this input field execute at once. | Off |
-| `max_memory = 8.gib()` | The run is killed when its process's resident memory goes above this. | No limit |
 | `keep_runs_for = 30.days()` | How long finished runs stay in the history. For a chain, the first job's setting decides. | 30 days |
 | `keep_runs_at_most = 20` | Also keep only the newest this many chains whose first run did not fail. | No limit |
 | `expect_success_every = 26.hours()` | Tell `on_event` once when the job has not succeeded for this long. Not while it, its queue or everything is paused. Dry runs do not count as successes. | Off |
@@ -552,7 +550,7 @@ async fn read_instruments(run: Run, date: ForDate) -> JobResult<u64> {
   them apart.
 - An output that is not JSON or does not fit the type fails the run as `bad_output` when
   returned. A value that looks like an option fails it as `bad_input`, as a program job's does.
-- The program runs in the run's process group, so the job's `timeout` and `max_memory` cover it,
+- The program runs in the run's process group, so the job's `timeout` covers it,
   and it is stopped with the run. A step called after the run was asked to stop starts nothing and
   returns an error.
 - `run-once` runs it for real. A test run does not; see [Testing](testing.md#program-steps).

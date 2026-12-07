@@ -56,7 +56,7 @@ async fn report_counts_each_day_and_lists_yesterdays_failures() {
     assert!(echo[6].median_seconds.is_some() && echo[6].longest_seconds.is_some());
     assert_eq!(echo[4].failure_rate, None, "a day without runs has no rate");
 
-    let idle = summary.jobs.iter().find(|job| job.job == "hungry").expect("a registered job with no runs is listed");
+    let idle = summary.jobs.iter().find(|job| job.job == "single").expect("a registered job with no runs is listed");
     assert!(idle.days.iter().all(|day| day.succeeded + day.failed == 0));
 
     let failures: Vec<Uuid> = summary.failed_yesterday.iter().map(|run| run.run_id).collect();

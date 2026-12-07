@@ -61,12 +61,6 @@ fn calm(input: &Text) -> bool {
     true
 }
 
-/// A program that holds about 64 MiB, over its 32 MB limit, and then spins.
-#[program(max_memory = 32.mib(), timeout = 30.seconds())]
-pub fn hungry_program() -> Program<()> {
-    shell(r#"exec awk 'BEGIN { s = "x"; while (length(s) < 67108864) s = s s; while (1) {} }'"#)
-}
-
 /// Returns its input; its link to `keeps_its_number` maps it to the id of the process the
 /// adapter runs in.
 #[job]
@@ -280,7 +274,6 @@ pub(crate) fn process_rules_jobs(pipeline: &mut Pipeline) {
     pipeline.job(names_its_program_slowly);
     pipeline.job(touchy_output);
     pipeline.job(panics_when_tested).only_if(calm);
-    pipeline.job(hungry_program);
     pipeline.job(leaves_a_helper);
     pipeline.job(long_stderr);
     pipeline.job(tells_secrets);

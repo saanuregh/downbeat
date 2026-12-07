@@ -101,7 +101,7 @@ message broker; [Performance](performance.md#at-scale) measures how far that goe
 | `schedule/times.rs` | Turning a schedule and a date into occurrences; zone resolution. Pure. |
 | `schedule/plan.rs` | A date's plan: override, the job's dates or normal times; occurrences between two instants; next occurrence; the times hash and an occurrence's expiry. No database: the caller reads the overrides. |
 | `dependencies.rs` | Lazily built, per-process values jobs take by reference. |
-| `units.rs` | `30.minutes()`, `8.gib()`, and compact duration text. |
+| `units.rs` | `30.minutes()` and compact duration text. |
 | `reasons.rs` | Every reason sentence, in one place. |
 | `views.rs` | Rows into API views, with reasons for unstored states; the RPC, the console and callback delivery use it. |
 | `events.rs` | `Event`, `EventDelivery`. |
@@ -110,14 +110,14 @@ message broker; [Performance](performance.md#at-scale) measures how far that goe
 | `in_app_client.rs` | `InAppClient`. |
 | `error.rs` | `Error`, what `migrate` and `InAppClient` fail with. |
 | `process_error.rs` | `ProcessError` (crate-private), why a role, a command or a child process stopped; printed before the process exits. |
-| `process.rs` | Spawning processes from one thread: process groups (a program step joins its run's), parent-death signal, OOM score, a process group's memory from `/proc`. Used by the worker and by a child process's program steps. Most of the `unsafe` code; the rest is `child_process/mod.rs` taking its descriptor. |
+| `process.rs` | Spawning processes from one thread: process groups (a program step joins its run's), parent-death signal, OOM score. Used by the worker and by a child process's program steps. Most of the `unsafe` code; the rest is `child_process/mod.rs` taking its descriptor. |
 | `program_runner.rs` | Running a program: a program job's in the worker, and a job's program step (`run.run_program`) in its run's child process; its environment, output file, redaction of standard output and error (secret values and the `redact` hook, a line at a time), standard error tail and ending. |
 | `child_process/mod.rs` | The child process: calling one run's job function. |
 | `child_process/protocol.rs` | The messages between a worker and its child process, and their framing. |
 | `worker/mod.rs` | The worker role: slots, claiming, driving a run (`drive`), recording how a call ended (`record`), shutdown. |
 | `worker/decide.rs` | Deciding how a call ended against the job's policy (`decide`, `CallFacts`): an ending or a re-queue. |
 | `worker/prepare.rs` | Preparing a run: running `evaluate` on a blocking thread, storing the input, checking the job's `dates`, `not_after` and `not_before` rules for the run's date, then needs and `if_changed`; and checking the `not_after` rule again before each later call of a run that has begun. |
-| `worker/call.rs` | Calling a function in its child process (`function`), or a program job in the worker (`program`), under its timeout, memory limit, lease and shutdown; product code on blocking threads (`in_worker`). |
+| `worker/call.rs` | Calling a function in its child process (`function`), or a program job in the worker (`program`), under its timeout, lease and shutdown; product code on blocking threads (`in_worker`). |
 | `worker/lease.rs` | Heartbeats, noticing when a run must stop, and storing the progress and checkpoint still pending before a requeue. |
 | `worker/child_handle.rs` | The worker's handle on a child process: starting it and waiting for its `Ready`. |
 | `periodic.rs` | Running a task on an interval, with a failure or panic logged and the task run again: the server's tasks and the reaper's two clocks. |
@@ -296,7 +296,7 @@ sequenceDiagram
 6. **Call.** `worker::call::function` sends the child `Go`. The child calls the
    function and sends `Progress`, `Checkpoint` and `Start` messages, and finally `Ended`, with what
    the call warned about (`run.warn`). Meanwhile `worker::lease` heartbeats, and `call` watches the
-   timeout, memory, lease and shutdown. The child is then killed with its process group. A program job instead goes through `worker::call::program`: the
+   timeout, lease and shutdown. The child is then killed with its process group. A program job instead goes through `worker::call::program`: the
    worker calls its function, starts the program and checks its output file, with no child.
 7. **Decide and record.** `worker::decide` maps the ending to a `Decision`: `End`, `Requeue`, or
    `Nothing` when the worker no longer holds the run. An `End` keeps the call's warnings; a
@@ -370,7 +370,7 @@ A service's `runs.retry` through `POST /rpc` takes the same path from step 3 on,
   check, which finishes during a shutdown) by shutdown. A wait that ends leaves that thread
   running. Database calls made for a running function have deadlines, and every connection has a
   60-second statement timeout.
-- **Isolation.** Job functions run in child processes, one per run, so a crash, a memory kill or
+- **Isolation.** Job functions run in child processes, one per run, so a crash, a kernel's memory kill or
   a hang costs only that run, and nothing a function leaves behind reaches the next. Shorter
   product code runs guarded in the worker (conditions, adapters, the input type, program job
   functions and output checks, `redact` on a program job's output streams) or in the server (schedule inputs, dates rules,

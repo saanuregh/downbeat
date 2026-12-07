@@ -381,7 +381,7 @@ fn step_spawner() -> &'static Spawner {
 
 /// Runs a program as one step of a job, in the process the job runs in (its run's child, or
 /// `run-once`), with `input` on its standard input, and returns what it wrote to its output file.
-/// The program joins this process's group, so the worker's memory limit, timeout and final kill of
+/// The program joins this process's group, so the worker's timeout and final kill of
 /// the run cover it. When the run is asked to stop, the group gets SIGTERM, and the program SIGKILL
 /// after `kill_grace`. A step called once the run has been asked to stop starts nothing. Its
 /// standard output and error are redacted with the definition's `redact` hook.
