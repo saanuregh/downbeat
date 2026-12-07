@@ -6,21 +6,19 @@ use std::future::{Future, IntoFuture};
 use std::pin::Pin;
 use std::sync::Arc;
 
-use crate::rpc::types::StartedBy;
-use sqlx::PgPool;
-
 use crate::Error;
 use crate::definition::Definition;
-use crate::job::{Job, KeyedInput, Started};
+use crate::job::{Job, Started};
+use crate::operations::start::Idempotency;
+use crate::operations::{self, Acted, Actor, Mode, Operations};
 use crate::registry::Registry;
-use crate::start_options::StartOptions;
-use crate::starting::{self, CheckedStart};
+use crate::starting;
 use crate::store::Store;
 
 /// Starts jobs from inside the product's binary.
 #[derive(Clone)]
 pub struct InAppClient {
-    pool: PgPool,
+    operations: Operations,
     registry: Arc<Registry>,
 }
 
@@ -41,11 +39,12 @@ impl InAppClient {
         let environment = std::env::var(crate::env::ENVIRONMENT).ok();
         let registry = Registry::build_or_explain(definition(), environment.as_deref())?;
         let store = Store::connect(database_url, 4, registry.migrations).await?;
-        Ok(InAppClient { pool: store.pool, registry: Arc::new(registry) })
+        let registry = Arc::new(registry);
+        Ok(InAppClient { operations: Operations::new(store.pool, Arc::clone(&registry)), registry })
     }
 
     /// Start a job. Await the result, optionally after setting the start's options, such as
-    /// `.priority(…)` or `.not_before(…)`, and `.actor(…)` or `.idempotency_key(…)`.
+    /// `.priority(…)` or `.wait_until(…)`, and `.actor(…)` or `.idempotency_key(…)`.
     #[allow(clippy::needless_pass_by_value)] // By value, as `run.start` takes it.
     pub fn start<J: Job>(&self, _job: J, input: J::Input) -> InAppStart<'_> {
         InAppStart {
@@ -96,28 +95,35 @@ impl<'a> IntoFuture for InAppStart<'a> {
 
     fn into_future(self) -> Self::IntoFuture {
         Box::pin(async move {
-            let job = self.client.registry.job(self.job).ok_or_else(|| Error::UnknownJob(self.job.to_owned()))?;
-            let request = self.request.map_err(|error| Error::Input {
+            let InAppStart { client, job: name, request, actor, key } = self;
+            let request = request.map_err(|error| Error::Input {
                 message: "the job's input could not be written as JSON".to_owned(),
                 source: Some(error),
             })?;
-            let options = StartOptions::from_request(&request);
-            let KeyedInput { input, hash: input_hash, turn_value } =
-                job.spec.input_ops.keyed(self.job, request.input, true).map_err(Error::input)?;
-            let actor = self.actor.unwrap_or_else(|| "app".to_owned());
-            let request = CheckedStart {
-                job: self.job.to_owned(),
-                input,
-                input_hash,
-                turn_value,
-                options,
-                started_by: StartedBy::Client,
-                idempotency: self.key.map(|key| (actor.clone(), key)),
-                actor: Some(actor),
-                schedule: None,
-                for_date: request.for_date,
-            };
-            starting::start(&self.client.pool, &self.client.registry, request).await
+            // The refusals `Error` names by variant are checked first, so a caller can match them;
+            // `operations::start` then applies every check the RPC applies.
+            let job = client.registry.job(name).ok_or_else(|| Error::UnknownJob(name.to_owned()))?;
+            starting::refuse_absent(&client.registry, job)?;
+            starting::refuse_dry_run(job, request.dry_run)?;
+            let actor = actor.unwrap_or_else(|| "app".to_owned());
+            // Keys are unique per actor name, as they always were for in-app starts.
+            let idempotency = key.map(|key| Idempotency { scope: actor.clone(), key });
+            let actor = Actor::Client { name: actor };
+            let acted = operations::start::start(&client.operations, &actor, Mode::Apply, name, &request, idempotency)
+                .await
+                .map_err(|error| match error {
+                    operations::Error::NotFound(_) => Error::UnknownJob(name.to_owned()),
+                    operations::Error::BadRequest(message) | operations::Error::Conflict(message) => {
+                        Error::Refused(message)
+                    }
+                    operations::Error::BadInput(message) => Error::input(message),
+                    operations::Error::RuleFailed(error) => Error::Dates { job: name.to_owned(), error },
+                    operations::Error::Database(error) => Error::database(error),
+                })?;
+            match acted {
+                Acted::Done(started) => Ok(started),
+                Acted::Previewed(_) => unreachable!("an applied start answers its run"),
+            }
         })
     }
 }

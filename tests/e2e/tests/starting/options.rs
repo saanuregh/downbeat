@@ -18,7 +18,7 @@ async fn an_in_app_start_can_wait_until_later() {
     let jobs = InAppClient::connect(definition, &database.url).await.unwrap();
 
     let later = chrono::Utc::now() + chrono::TimeDelta::hours(1);
-    let started = jobs.start(echo, Text { text: "later".into() }).not_before(later).await.unwrap();
+    let started = jobs.start(echo, Text { text: "later".into() }).wait_until(later).await.unwrap();
 
     let view = rpc.call::<RunView>(Request::RunsGet { id: started.run_id() }).await;
     assert_eq!((view.status, view.queued_because), (RunStatus::Queued, Some(QueuedBecause::ScheduledLater)));
@@ -45,4 +45,18 @@ async fn an_in_app_dry_run_of_a_job_without_support_is_refused() {
 
     let refused = jobs.start(echo, Text { text: "dry".into() }).dry_run().await.unwrap_err();
     assert!(matches!(&refused, Error::NoDryRun(job) if job == "echo"), "{refused}");
+}
+
+#[tokio::test]
+async fn an_in_app_start_refuses_a_date_for_an_undated_job_as_the_rpc_does() {
+    let database = Database::fresh().await;
+    let jobs = InAppClient::connect(definition, &database.url).await.unwrap();
+    let day = chrono::NaiveDate::from_ymd_opt(2030, 1, 7).unwrap();
+
+    let refused = jobs.start(echo, Text { text: "dated".into() }).for_date(day).await;
+    let refused = refused.expect_err("an undated job takes no date");
+    assert!(matches!(refused, Error::Refused(_)), "{refused}");
+    assert_eq!(refused.to_string(), "echo is not dated, so it takes no `for_date`; leave it out");
+    let runs: i64 = sqlx::query_scalar("SELECT count(*) FROM downbeat.run").fetch_one(&database.pool).await.unwrap();
+    assert_eq!(runs, 0, "nothing refused was created");
 }

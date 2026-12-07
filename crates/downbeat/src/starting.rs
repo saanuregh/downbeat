@@ -8,6 +8,7 @@ use sqlx::PgPool;
 
 use crate::Error;
 use crate::job::{Policy, Started, Turn};
+use crate::operations;
 use crate::registry::{RegisteredJob, Registry};
 use crate::start_options::StartOptions;
 use crate::store::idempotency;
@@ -73,17 +74,20 @@ pub(crate) fn refuse_absent(registry: &Registry, job: &RegisteredJob) -> Result<
     }
 }
 
-/// Starts a run, or refuses with [`Error::UnknownJob`], [`Error::NotInEnvironment`],
-/// [`Error::NoEnvironment`],
-/// [`Error::NoDryRun`], [`Error::Dates`] or [`Error::Database`].
-pub(crate) async fn start(pool: &PgPool, registry: &Registry, request: CheckedStart) -> Result<Started, Error> {
-    let job = registry.job(&request.job).ok_or_else(|| Error::UnknownJob(request.job.clone()))?;
-    refuse_absent(registry, job)?;
-    refuse_dry_run(job, request.options.dry_run)?;
+/// Starts a run, or refuses as an operation does: a job not in the definition or not in this
+/// environment, a dry run the job does not support, or a `dates` or `not_before` rule that failed.
+pub(crate) async fn start(
+    pool: &PgPool,
+    registry: &Registry,
+    request: CheckedStart,
+) -> Result<Started, operations::Error> {
+    let job = operations::job(registry, &request.job)?;
+    operations::refuse_absent(registry, job)?;
+    refuse_dry_run(job, request.options.dry_run).map_err(|error| operations::Error::BadInput(error.to_string()))?;
     let date = registry
         .start_date(job, request.for_date, Some(&request.input), Utc::now())
-        .map_err(|error| Error::Dates { job: request.job.clone(), error })?;
-    create_started(pool, job, &request, date).await.map_err(Error::database)
+        .map_err(operations::Error::RuleFailed)?;
+    Ok(create_started(pool, job, &request, date).await?)
 }
 
 /// `for_date` is the run's date, from [`Registry::start_date`]. A date never makes a start
@@ -113,7 +117,7 @@ async fn create_started(
         for_date,
         turn_key: Some(turn_key(&request.job, policy, for_date, &request.input_hash, request.turn_value.as_deref())),
         joins_queued_work: !options.deliberate(),
-        not_before: options.not_before,
+        not_before: options.wait_until,
         dry_run: options.dry_run,
         ignore_conditions: options.ignore_conditions,
         without_children: options.without_children,

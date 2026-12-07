@@ -209,7 +209,7 @@ words! {
         NotReady => "not_ready",
         /// A call failed, and the next attempt waits for its backoff.
         BackingOff => "backing_off",
-        /// Its `not_before` time, or its date's `not_before` rule, has not come yet.
+        /// Its `wait_until` time, or its date's `not_before` rule, has not come yet.
         ScheduledLater => "scheduled_later",
     }
 }

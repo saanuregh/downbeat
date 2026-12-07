@@ -166,7 +166,7 @@ async fn rebuild_history(run: Run, date: ForDate) -> JobResult<()> { Ok(()) }
 | `backoff = 1.minutes()..=10.minutes()` | The delay before the next attempt. It doubles from the first value up to the second. A single duration is a constant delay. | 30 seconds up to 10 minutes |
 | `retry_on = [Error, Timeout]` | Which failures get another attempt: `Error`, `Timeout`, `Crash`. A panic never does. | `[Error]` |
 | `recheck_every = 5.minutes()` | How soon a waiting run is looked at again after `not_ready`. | 1 minute |
-| `give_up_after = 4.hours()` | A run still queued this long after it was created, and after it was due, fails as `gave_up`. A start with `not_before` is due at that time, so a run booked days ahead does not give up early. | 24 hours |
+| `give_up_after = 4.hours()` | A run still queued this long after it was created, and after it was due, fails as `gave_up`. A start with `wait_until` is due at that time, so a run booked days ahead does not give up early. | 24 hours |
 | `one_per = field` | No two runs with the same value of this input field execute at once. | Off |
 | `keep_runs_for = 30.days()` | How long finished runs stay in the history. For a chain, the first job's setting decides. | 30 days |
 | `keep_runs_at_most = 20` | Also keep only the newest this many chains whose first run did not fail. | No limit |
@@ -272,7 +272,7 @@ async fn sync_all_accounts(run: Run) -> JobResult<()> {
 - The started runs begin chains of their own, so they cannot be joined on.
 - A dated job is started for the calling run's date, unless `.for_date(date)` names another.
 - Set any [start option](../integrate/api.md#start-options), such as `.priority(n)` or
-  `.not_before(at)`, before awaiting.
+  `.wait_until(at)`, before awaiting.
 
 ## Dated jobs
 

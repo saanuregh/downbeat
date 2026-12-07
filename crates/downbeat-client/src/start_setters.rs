@@ -20,10 +20,10 @@ macro_rules! start_setters {
 
         /// The run waits in the queue until this time.
         #[must_use]
-        pub fn not_before(mut self, at: ::chrono::DateTime<::chrono::Utc>) -> Self {
+        pub fn wait_until(mut self, at: ::chrono::DateTime<::chrono::Utc>) -> Self {
             let $this = &mut self;
             if let Some(request) = $request {
-                request.not_before = Some(at);
+                request.wait_until = Some(at);
             }
             self
         }
@@ -89,8 +89,8 @@ macro_rules! start_setters {
         }
 
         /// For a dated job: the date the run is for, in place of the default (the latest valid
-        /// date, or the date of the run that starts it). The RPC refuses it for an undated
-        /// job; `run.start` and `InAppClient` ignore it there.
+        /// date, or the date of the run that starts it). The RPC and `InAppClient` refuse it for
+        /// an undated job; `run.start` ignores it there.
         #[must_use]
         pub fn for_date(mut self, date: ::chrono::NaiveDate) -> Self {
             let $this = &mut self;

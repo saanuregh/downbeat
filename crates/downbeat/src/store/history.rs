@@ -148,7 +148,7 @@ pub(crate) struct Watched<'a> {
 ///
 /// A dry run does no work, so it is not a success here. A run a person marked as succeeded counts
 /// from when it was marked. A run still waiting to start counts from when it may first start, so a
-/// run started with `not_before` is not overdue before it was due, and one still queued or running
+/// run started with `wait_until` is not overdue before it was due, and one still queued or running
 /// counts at all, so a job whose runs never finish is overdue too.
 pub(crate) async fn waits_for_success(pool: &PgPool, watched: &[Watched<'_>]) -> sqlx::Result<HashMap<String, Wait>> {
     if watched.is_empty() {

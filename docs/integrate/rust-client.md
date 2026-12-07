@@ -155,7 +155,8 @@ match started {
 - Its runs are `started_by = client`. `.actor(name)` names who asked, for the audit (default
   `app`). Idempotency keys are separate per actor and per job.
 - Beside the [start options](api.md#start-options) it takes `.actor(name)` and
-  `.idempotency_key(key)`. `.for_date(date)` is ignored for an undated job.
+  `.idempotency_key(key)`. It applies every check `jobs.start` applies, so `.for_date(date)` for an
+  undated job is refused.
 
 Connecting and starting fail with `downbeat::Error`, so a caller can tell these apart:
 
@@ -170,6 +171,7 @@ Connecting and starting fail with `downbeat::Error`, so a caller can tell these 
 | `NoEnvironment` | The job exists only in some environments and `DOWNBEAT_ENVIRONMENT` is not set; nothing was created. |
 | `NoDryRun` | A dry run of a job not marked `supports_dry_run`. |
 | `Input` | The input could not be encoded, or does not fit the job. |
+| `Refused` | The start was refused for another reason, such as a date for an undated job; nothing was created. |
 | `Dates` | The job's `dates` or `not_before` rule failed, so the run's date could not be chosen. |
 
 Match it with a final `_` arm, because a later version may add a variant.

@@ -198,7 +198,7 @@ pub async fn starts_then_fails(run: Run) -> JobResult<Text> {
 #[job]
 pub async fn starts_later(run: Run) -> JobResult<Text> {
     let at = run.due_at() + chrono::TimeDelta::hours(1);
-    let started = run.start(echo, Text { text: "for later".into() }).not_before(at).await?;
+    let started = run.start(echo, Text { text: "for later".into() }).wait_until(at).await?;
     Ok(Text { text: started.run_id().to_string() })
 }
 

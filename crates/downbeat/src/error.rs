@@ -69,6 +69,10 @@ pub enum Error {
         /// The environments it exists in.
         environments: Vec<String>,
     },
+    /// The start was refused for a reason the variants above do not name, such as a date given
+    /// for an undated job; nothing was created.
+    #[error("{0}")]
+    Refused(String),
     /// A dated job's `dates` or `not_before` rule failed, so the date of its run could not be
     /// chosen.
     #[error("the date of a run of {job} could not be chosen: {error}")]

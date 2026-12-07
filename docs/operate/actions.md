@@ -66,7 +66,7 @@ The console offers these options:
 | Even if the same work is already queued | Otherwise a start with the same input joins the run already queued. |
 | Ignore conditions | Run even when `only_if`, a need, `if_changed` or `latest_date_only` would skip it, and even when the date is not ready. |
 
-Through the API a start also takes a priority, a `not_before` time and a timeout for this run;
+Through the API a start also takes a priority, a `wait_until` time and a timeout for this run;
 see [start options](../integrate/api.md#start-options).
 
 ### From a terminal

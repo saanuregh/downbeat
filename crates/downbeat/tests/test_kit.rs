@@ -41,7 +41,7 @@ async fn back_up(_run: Run) -> JobResult<()> {
 async fn fan_out(run: Run) -> JobResult<()> {
     run.start(fetch, 1).await?;
     let at = Utc.with_ymd_and_hms(2026, 11, 24, 3, 0, 0).unwrap();
-    run.start(fetch, 2).priority(5).not_before(at).without_children().even_if_queued().timeout(90.seconds()).await?;
+    run.start(fetch, 2).priority(5).wait_until(at).without_children().even_if_queued().timeout(90.seconds()).await?;
     run.start(ping, ()).no_timeout().await?;
     Ok(())
 }
@@ -184,7 +184,7 @@ async fn a_test_reads_a_jobs_starts_through_its_input_type() {
     assert_eq!((started[0].priority, started[0].timeout), (None, None));
     let second = &started[1];
     assert_eq!(second.priority, Some(5));
-    assert_eq!(second.not_before, Some(Utc.with_ymd_and_hms(2026, 11, 24, 3, 0, 0).unwrap()));
+    assert_eq!(second.wait_until, Some(Utc.with_ymd_and_hms(2026, 11, 24, 3, 0, 0).unwrap()));
     assert!(second.without_children && second.even_if_queued && !second.dry_run && !second.ignore_conditions);
     assert_eq!(second.for_date, Some(monday()));
     assert_eq!(second.timeout, Some(std::time::Duration::from_secs(90)));

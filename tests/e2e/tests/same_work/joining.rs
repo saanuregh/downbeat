@@ -357,12 +357,12 @@ async fn each_deliberate_request_creates_a_run_instead_of_joining() {
         let again = rpc.start_job_with(job, same()).await;
         assert_eq!(again, Started::Joined(first.run_id()), "a plain request for {job} joins");
     }
-    let not_before = chrono::Utc::now() + chrono::TimeDelta::hours(1);
+    let later = chrono::Utc::now() + chrono::TimeDelta::hours(1);
     let deliberate = [
         ("rehearses", "dry_run", same().dry_run()),
         ("echo", "without_children", same().without_children()),
         ("echo", "ignore_conditions", same().ignore_conditions()),
-        ("echo", "not_before", same().not_before(not_before)),
+        ("echo", "wait_until", same().wait_until(later)),
         ("echo", "timeout_seconds", same().timeout(std::time::Duration::from_secs(30))),
     ];
     for (job, flag, request) in deliberate {

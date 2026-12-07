@@ -242,7 +242,7 @@ Modules: `job/policy.rs`, `worker/mod.rs`, `worker/decide.rs`, `reaper.rs`.
    must end as `failed`
    (`gave_up`), whatever it is waiting for, with a reason that ends with its last stored queued
    reason (without that reason's final full stop), if it has one. A scheduled run is due at its
-   occurrence, a start with `not_before` at that time, and any other run when it is created.
+   occurrence, a start with `wait_until` at that time, and any other run when it is created.
    `give_up_after` bounds how long any run waits in the queue and fails it; a job's `not_after`
    rule (rule 6.9) bounds when a date's runs may start, by the clock, and expires them.
 6. "Check now" must make a queued run due at once only when its stored `queued_because` is
@@ -271,7 +271,7 @@ and their input hashes are equal.
 3. Rule 1 covers: runs created by a schedule; and runs started by a person, a program or
    `run.start`, unless the request is *deliberate*.
 4. A request is deliberate when it sets any of `even_if_queued`, `dry_run`, `without_children`,
-   `ignore_conditions`, `not_before` or a timeout. Rule 1 must not cover deliberate requests,
+   `ignore_conditions`, `wait_until` or a timeout. Rule 1 must not cover deliberate requests,
    linked children, backfill runs or retries.
 5. A scheduled request that joins must write a `joined_request` row naming its schedule, its
    occurrence's due time and the run it joined, and no run or history row. The calendar must show
@@ -789,8 +789,9 @@ Modules: `server/http.rs` (listener and routes), `rpc/` (`server.rs`, `api_keys.
 
 7. A start's input must be decoded strictly into the job's input type; failure is `bad_input`. A
    dry run of a job without `supports_dry_run` is `bad_input`. An unknown job is `not_found`. A
-   `for_date` for an undated job must be refused as `bad_request`, naming the field; only
-   `run.start` and `InAppClient` ignore it. A start of a job that does not exist in this
+   `for_date` for an undated job must be refused as `bad_request`, naming the field, and by
+   `InAppClient` as `Refused`; only `run.start` ignores it, because a dated run's children may be
+   undated. A start of a job that does not exist in this
    environment is `conflict` (rule 1.13). A word outside its set in a filter of `runs.list`
    (`unknown` included) must be refused as `bad_request` naming the words it takes; a stored word
    outside its set (written by a newer server) reads as `unknown`, because during a rolling

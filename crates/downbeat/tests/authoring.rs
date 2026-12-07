@@ -68,7 +68,7 @@ async fn snapshot_candles(_run: Run, day: TradingDay) -> JobResult<Candles> {
 async fn snapshot_tomorrow(run: Run, day: TradingDay) -> JobResult<()> {
     let tomorrow = TradingDay(day.0.succ_opt().unwrap());
     let at = run.due_at() + chrono::TimeDelta::days(1);
-    run.start(snapshot_candles, tomorrow).not_before(at).without_children().await?;
+    run.start(snapshot_candles, tomorrow).wait_until(at).without_children().await?;
     Ok(())
 }
 
@@ -230,7 +230,7 @@ async fn a_test_sees_the_options_a_job_started_with() {
     let start = &started[0];
     assert_eq!(start.job, "snapshot_candles");
     assert_eq!(start.input, serde_json::json!("2026-11-21"));
-    assert_eq!(start.not_before, Some(due + chrono::TimeDelta::days(1)));
+    assert_eq!(start.wait_until, Some(due + chrono::TimeDelta::days(1)));
     assert!(start.without_children && !start.even_if_queued);
 }
 

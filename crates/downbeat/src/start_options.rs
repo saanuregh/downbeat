@@ -10,7 +10,7 @@ use crate::store::runs::Timeout;
 #[allow(clippy::struct_excessive_bools)]
 pub(crate) struct StartOptions {
     pub(crate) priority: Option<i16>,
-    pub(crate) not_before: Option<DateTime<Utc>>,
+    pub(crate) wait_until: Option<DateTime<Utc>>,
     pub(crate) dry_run: bool,
     pub(crate) without_children: bool,
     pub(crate) even_if_queued: bool,
@@ -24,7 +24,7 @@ impl StartOptions {
     pub(crate) fn from_request(request: &crate::rpc::types::StartRequest) -> Self {
         StartOptions {
             priority: request.priority,
-            not_before: request.not_before,
+            wait_until: request.wait_until,
             dry_run: request.dry_run,
             without_children: request.without_children,
             even_if_queued: request.even_if_queued,
@@ -41,8 +41,8 @@ impl StartOptions {
         if let Some(priority) = self.priority {
             chosen.insert("priority".into(), priority.into());
         }
-        if let Some(not_before) = self.not_before {
-            chosen.insert("not_before".into(), not_before.to_rfc3339().into());
+        if let Some(wait_until) = self.wait_until {
+            chosen.insert("wait_until".into(), wait_until.to_rfc3339().into());
         }
         for (name, set) in [
             ("dry_run", self.dry_run),
@@ -72,7 +72,7 @@ impl StartOptions {
             || self.dry_run
             || self.without_children
             || self.ignore_conditions
-            || self.not_before.is_some()
+            || self.wait_until.is_some()
             || self.timeout.is_some()
     }
 }

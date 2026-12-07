@@ -58,7 +58,7 @@ Each `.test` with the same `TestRun` adds to its records:
 
 | Reader | Returns |
 | --- | --- |
-| `run.started(job)` | The starts of one job, in order, as `RecordedStart`s: the `input`, decoded through the job's input type, and each [start option](../integrate/api.md#start-options) as a field, such as `priority`, `not_before` or `for_date`. `timeout` is `None` for the job's own, or a `Duration`, zero for `.no_timeout()`. |
+| `run.started(job)` | The starts of one job, in order, as `RecordedStart`s: the `input`, decoded through the job's input type, and each [start option](../integrate/api.md#start-options) as a field, such as `priority`, `wait_until` or `for_date`. `timeout` is `None` for the job's own, or a `Duration`, zero for `.no_timeout()`. |
 | `run.started_all()` | Every start, of any job, in order, with the job's name in `job` and the input as JSON. |
 | `run.progress_lines()` | The progress lines, in order. |
 | `run.warnings()` | What the function passed to `run.warn`, every call in order, uncut. |

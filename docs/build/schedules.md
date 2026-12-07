@@ -155,7 +155,7 @@ For a given schedule and date, the first of these that applies wins:
    with `.only_after_job_dates()`, turning the day before off;
 3. the normal times, on the schedule's weekdays and days of the month.
 
-- An override only turns a date off. To run a job at another time, start it with `not_before`.
+- An override only turns a date off. To run a job at another time, start it with `wait_until`.
 - It never fires the past. An occurrence that already fired is not undone, and removing an
   override does not fire the times that passed while it applied.
 - Overrides are deleted 30 days after their date.

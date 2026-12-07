@@ -149,7 +149,7 @@ impl TestRun {
                     .unwrap_or_else(|error| panic!("a start of {} did not decode: {error}", J::NAME)),
                 job: start.job,
                 priority: start.priority,
-                not_before: start.not_before,
+                wait_until: start.wait_until,
                 dry_run: start.dry_run,
                 without_children: start.without_children,
                 even_if_queued: start.even_if_queued,
@@ -170,7 +170,7 @@ impl TestRun {
                     job: start.job.clone(),
                     input: request.input,
                     priority: request.priority,
-                    not_before: request.not_before,
+                    wait_until: request.wait_until,
                     dry_run: request.dry_run,
                     without_children: request.without_children,
                     even_if_queued: request.even_if_queued,
@@ -249,8 +249,8 @@ pub struct RecordedStart<I> {
     pub input: I,
     /// `.priority(…)`: its priority in its queue, in place of the job's.
     pub priority: Option<i16>,
-    /// `.not_before(…)`: the run waits in the queue until this time.
-    pub not_before: Option<DateTime<Utc>>,
+    /// `.wait_until(…)`: the run waits in the queue until this time.
+    pub wait_until: Option<DateTime<Utc>>,
     /// `.dry_run()`.
     pub dry_run: bool,
     /// `.without_children()`: nothing linked after the job runs.

@@ -75,7 +75,7 @@ async fn a_start_due_later_than_give_up_after_waits_until_due() {
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
     let later = chrono::Utc::now() + chrono::TimeDelta::hours(25);
     let run =
-        client.start(echo, Text { text: "the day after tomorrow".into() }).not_before(later).await.unwrap().run_id();
+        client.start(echo, Text { text: "the day after tomorrow".into() }).wait_until(later).await.unwrap().run_id();
     sql(&database, "UPDATE downbeat.run SET created_at = now() - interval '25 hours' WHERE run_id = $1", run).await;
 
     let engine = downbeat::measure::Engine::new(definition(), Some("test")).unwrap();

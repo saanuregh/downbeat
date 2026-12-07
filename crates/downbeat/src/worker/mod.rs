@@ -19,6 +19,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::child_process::protocol::ChildStart;
 use crate::job::{Body, ProgramFn, Started};
+use crate::operations;
 use crate::process::Spawner;
 use crate::reasons;
 use crate::registry::{RegisteredJob, Registry};
@@ -315,7 +316,11 @@ async fn start_from_job(context: &WorkerContext, run: &RunRow, start: ChildStart
         schedule: None,
         for_date: start.request.for_date,
     };
-    starting::start(&context.pool, &context.registry, request).await.map_err(|error| error.to_string())
+    starting::start(&context.pool, &context.registry, request).await.map_err(|error| match error {
+        // The job is told the database's own failure, not only that it failed.
+        operations::Error::Database(error) => error.to_string(),
+        refused => refused.to_string(),
+    })
 }
 
 /// `<host>-<process id>-<4 hex digits>`; `health` reads the host back out of it.

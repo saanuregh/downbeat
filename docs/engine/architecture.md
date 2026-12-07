@@ -106,8 +106,8 @@ message broker; [Performance](performance.md#at-scale) measures how far that goe
 | `events.rs` | `Event`, `EventDelivery`. |
 | `starting.rs` | Starting a job on request (RPC, console, `run.start`, `InAppClient`): idempotency, rule 1, the turn key, audit; and the refusal of a job that does not exist in this environment, which retry, backfills and `run-once` share. |
 | `start_options.rs` | `StartOptions`, what a start request asks for as the engine reads it, and which options make a start deliberate. |
-| `in_app_client.rs` | `InAppClient`. |
-| `error.rs` | `Error`, what `migrate` and `InAppClient` fail with. |
+| `in_app_client.rs` | `InAppClient`. It starts through `operations::start`, so it applies every check the RPC's `jobs.start` applies, and turns that operation's error into `Error`. |
+| `error.rs` | `Error`, what `migrate`, `InAppClient` and `run-once` fail with. |
 | `process_error.rs` | `ProcessError` (crate-private), why a role, a command or a child process stopped; printed before the process exits. |
 | `process.rs` | Spawning processes from one thread: process groups (a program step joins its run's), parent-death signal, OOM score. Used by the worker and by a child process's program steps. Most of the `unsafe` code; the rest is `child_process/mod.rs` taking its descriptor. |
 | `program_runner.rs` | Running a program: a program job's in the worker, and a job's program step (`run.run_program`) in its run's child process; its environment, redaction of standard output and error (secret values, a line at a time), standard error tail and ending. |

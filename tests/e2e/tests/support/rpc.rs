@@ -276,10 +276,10 @@ impl Start {
     }
 }
 
-/// Starts a job with a `not_before` an hour from now.
+/// Starts a job with a `wait_until` an hour from now.
 pub async fn start_later(rpc: &Rpc, job: &str, value: serde_json::Value) -> Uuid {
     let later = Utc::now() + chrono::TimeDelta::hours(1);
-    rpc.start_job_with(job, input(value).not_before(later)).await.run_id()
+    rpc.start_job_with(job, input(value).wait_until(later)).await.run_id()
 }
 
 /// Why a queued run waits, as its word; empty when it does not.

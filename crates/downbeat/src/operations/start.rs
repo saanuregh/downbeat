@@ -16,7 +16,6 @@ use crate::schedule::{DayPlan, Occurrence, plan};
 use crate::start_options::StartOptions;
 use crate::starting::{self, CheckedStart};
 use crate::store::{history, overrides, pauses, runs};
-use crate::{DatabaseError, Error as StartError};
 
 /// An idempotency key and the scope it is unique in. A start with the key of an earlier one in the
 /// same scope answers that start's run.
@@ -167,7 +166,7 @@ async fn start_asked(
         let now = chrono::Utc::now();
         let date = registry.start_date(found, for_date, Some(&input), now).map_err(Error::RuleFailed)?;
         // The run is prepared once it is due, and an undated run's date is the date it is due.
-        let due = options.not_before.map_or(now, |at| at.max(now));
+        let due = options.wait_until.map_or(now, |at| at.max(now));
         let rules_date = registry.date_of_run(date, due);
         let ignore = options.ignore_conditions;
         effects.extend(date_effects(registry, found, Some(&input), rules_date, ignore, due)?);
@@ -192,14 +191,7 @@ async fn start_asked(
         schedule,
         for_date,
     };
-    let started = starting::start(&ops.pool, &ops.registry, request).await.map_err(|error| match error {
-        StartError::Database(DatabaseError(error)) => Error::Database(error),
-        dates @ StartError::Dates { .. } => Error::RuleFailed(dates.to_string()),
-        absent @ (StartError::NotInEnvironment { .. } | StartError::NoEnvironment { .. }) => {
-            Error::Conflict(absent.to_string())
-        }
-        other => Error::BadInput(other.to_string()),
-    })?;
+    let started = starting::start(&ops.pool, &ops.registry, request).await?;
     Ok(Acted::Done(started))
 }
 

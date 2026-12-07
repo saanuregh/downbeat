@@ -24,7 +24,7 @@ pub struct StartRequest {
     pub priority: Option<i16>,
     /// The run waits in the queue until this time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub not_before: Option<DateTime<Utc>>,
+    pub wait_until: Option<DateTime<Utc>>,
     /// Default `false`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub dry_run: bool,

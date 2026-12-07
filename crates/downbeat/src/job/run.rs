@@ -235,7 +235,7 @@ impl Run {
 }
 
 /// A pending `run.start(…)`. Await it, optionally after setting the start's options, such as
-/// `.priority(…)`, `.not_before(…)` or `.without_children()`.
+/// `.priority(…)`, `.wait_until(…)` or `.without_children()`.
 #[must_use = "a start request does nothing until it is awaited"]
 pub struct Start<'a> {
     run: &'a Run,
