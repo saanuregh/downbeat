@@ -80,11 +80,11 @@ async fn a_function_that_ends_during_the_grace_period_is_recorded_as_it_ended() 
 async fn a_program_that_fails_because_it_was_asked_to_stop_counts_as_stopped() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let app = App::start(&database);
+    let app = App::logging(&database, &["server", "worker", "--queues", "default=2"], "test");
 
     let run = client.start(fails_when_asked_to_stop, ()).await.unwrap().run_id();
     eventually(&database.pool, &running_function(run), SOON).await;
-    app.stop();
+    let log = app.stop_and_read_log();
 
     let (state, because, failures, interruptions): (String, Option<String>, i16, i16) =
         sqlx::query_as("SELECT status, queued_because, failures, interruptions FROM downbeat.run WHERE run_id = $1")
@@ -93,7 +93,7 @@ async fn a_program_that_fails_because_it_was_asked_to_stop_counts_as_stopped() {
             .await
             .unwrap()
             .expect("the run is not in the history: exit 3 after SIGTERM must not end it");
-    assert_eq!(state, "queued");
+    assert_eq!(state, "queued", "the app logged:\n{log}");
     assert_eq!(because.as_deref(), Some("no_free_worker"));
     assert_eq!((failures, interruptions), (0, 1), "a stop, not a failure");
 }
@@ -102,7 +102,7 @@ async fn a_program_that_fails_because_it_was_asked_to_stop_counts_as_stopped() {
 async fn a_jobs_own_kill_grace_lets_a_timed_out_function_and_program_finish_cleaning_up() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let app = App::start(&database);
+    let app = App::logging(&database, &["server", "worker", "--queues", "default=2"], "test");
     let function_file = app.finished_dir.join("function-cleaned-up");
     let program_file = app.finished_dir.join("program-cleaned-up");
 
@@ -116,7 +116,12 @@ async fn a_jobs_own_kill_grace_lets_a_timed_out_function_and_program_finish_clea
     for (run, file) in [(function, &function_file), (program, &program_file)] {
         let done = finished(&database.pool, run, SOON).await;
         assert_eq!(done.failed_because.as_deref(), Some("timeout"), "{}", done.reason);
-        assert!(file.exists(), "{} finished cleaning up inside its own grace", file.display());
+        assert!(
+            file.exists(),
+            "{} finished cleaning up inside its own grace; the app logged:\n{}",
+            file.display(),
+            app.log()
+        );
     }
     app.stop();
 }

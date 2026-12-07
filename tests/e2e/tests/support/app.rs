@@ -110,6 +110,21 @@ impl App {
         let _ = self.process.wait();
     }
 
+    /// What a process started with `logging` has logged so far.
+    pub fn log(&self) -> String {
+        std::fs::read_to_string(self.finished_dir.join("app.log")).unwrap_or_default()
+    }
+
+    /// `stop`, answering what the process logged, for a test that reports it on failure.
+    pub fn stop_and_read_log(self) -> String {
+        let log_file = self.finished_dir.join("app.log");
+        let pid = self.process.id().to_string();
+        Command::new("kill").args(["-TERM", &pid]).status().unwrap();
+        let mut app = self;
+        let _ = app.process.wait();
+        std::fs::read_to_string(log_file).unwrap_or_default()
+    }
+
     /// Kills the process outright, as a crash or a lost machine would.
     pub fn kill(mut self) {
         let _ = self.process.kill();
