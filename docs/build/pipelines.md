@@ -2,7 +2,7 @@
 
 For product developers wiring tasks together. It covers links, joins, several links with
 `.or_after`, `.when` and branches, chains, needs, `if_changed`, and the rules that keep
-the same work from running twice.
+the same work from running twice. Its words are defined in the [glossary](../reference/glossary.md).
 
 A pipeline is a function that names a group of tasks belonging to one flow, and says for each task
 what starts it and on what conditions. It reads from top to bottom as the flow. It may also be a
@@ -310,7 +310,13 @@ every task, with nothing to write:
    the same work waits its turn.
 
 Together they give what a request during a run should get: one more run, after the current one.
+That is downbeat's [overlap policy](../reference/glossary.md#what-happens), the same for every task.
 Requests with different inputs do not affect each other.
+
+The same work merges only while it is queued, not once ever: a request after its run has begun
+makes one more run. To do something once for a key, start it with an
+[idempotency key](../integrate/api.md#idempotency); to skip an input that has not changed since
+the last success, use [`if_changed`](#only-when-something-changed).
 
 | Task | What happens |
 | --- | --- |

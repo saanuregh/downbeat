@@ -41,6 +41,7 @@ Every page, grouped by reader. Each page opens with who it is for and what it gi
 
 | Page | Gives you |
 | --- | --- |
+| [Glossary](reference/glossary.md) | Every word downbeat uses, with its one meaning. |
 | [Command line](reference/cli.md) | Every command of a product binary and its arguments. |
 | [Environment](reference/environment.md) | Every setting downbeat reads. |
 | [API](reference/api.md) | Every API method, with its params, result, preview support and errors. |

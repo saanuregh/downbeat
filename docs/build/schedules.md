@@ -4,7 +4,7 @@ For product developers saying when tasks start. It covers `daily_at` and `every`
 rule, special days, zones, deployments with different schedules, late occurrences, and what
 deploys do to schedules.
 
-Two words used here:
+Two words used here, with the rest in the [glossary](../reference/glossary.md):
 
 - An **occurrence** is one moment a schedule fires.
 - A run's **due time** is the occurrence that created it.
@@ -359,6 +359,7 @@ is next due. That makes deploys predictable:
 | A schedule that no server has registered for ten minutes comes back | It starts from now. |
 | Its times or the definition's zone change | It starts again from a few seconds before now, so a new time earlier today does not fire. |
 | Its rule changes | Nothing starts again: the new rule decides from the next occurrence. |
+| It is renamed | It is a new schedule: it starts from now. Its pauses, overrides and calendar history stay under the old name. |
 | It is removed | Runs it already created still run. |
 | A task is removed | Its queued runs fail as `task_not_registered` once they have waited 24 hours (the default `give_up_after`). |
 | A rolling deploy adds a task | Old workers do not claim its runs; new workers pick them up. |

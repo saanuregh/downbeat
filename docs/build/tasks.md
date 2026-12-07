@@ -3,7 +3,8 @@
 For product developers writing tasks. It covers the task function, its inputs and outputs, how it
 ends, its limits, dated tasks, program tasks and the state tasks share. Everything a task is on its own is
 written in its `#[task(…)]` attribute; what starts it and what it follows is in
-[Pipelines](pipelines.md) and [Schedules](schedules.md).
+[Pipelines](pipelines.md) and [Schedules](schedules.md). Its words are defined in the
+[glossary](../reference/glossary.md).
 
 ## The task function
 

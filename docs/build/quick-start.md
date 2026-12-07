@@ -15,6 +15,8 @@ task that runs on a schedule on your machine.
 | Server | The role that fires schedules and serves the API and the console. |
 | Worker | The role that runs tasks, each run in a child process. |
 
+Every other word is in the [glossary](../reference/glossary.md).
+
 ## Requirements
 
 - Linux, because the worker relies on process groups, the parent-death signal and `/proc`.

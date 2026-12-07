@@ -2,7 +2,7 @@
 
 For people who handle runs day to day. It explains a run's status, the reason codes beside it,
 and what to do about each. What you can do to a run is in [Actions](actions.md); where the console
-shows it is in [Screens](screens.md).
+shows it is in [Screens](screens.md). Its words are defined in the [glossary](../reference/glossary.md).
 
 Every run, and every gap where a run might have been, has a `reason`: one plain sentence that says
 what is happening or what happened, and why, such as "Skipped: input unchanged since the run at
