@@ -52,8 +52,9 @@ pub use in_app_client::{InAppClient, InAppStart};
 pub use pipeline::{HasParents, MapExt, Mapped, Need, NeedOn, NoParents, Parents, Pipeline, TaskBuilder};
 pub use schedule::{DateRule, Occurrence, Schedule, daily_at, every};
 pub use task::{
-    EXIT_NOT_READY, EXIT_SKIP, FieldShape, ForDate, MAX_VALUE_BYTES, Outcome, Program, ProgramSpec, RetryOn, Run,
-    RunsWith, Shape, Start, Started, Task, TaskData, TaskError, TaskResult, fail, not_ready, skip,
+    DateKind, Dated, DatedTask, EXIT_NOT_READY, EXIT_SKIP, FieldShape, ForDate, MAX_VALUE_BYTES, Outcome, Program,
+    ProgramSpec, Queue, RetryOn, Run, RunsWith, Shape, Start, Started, SupportsDryRun, Task, TaskData, TaskError,
+    TaskResult, Undated, UndatedTask, fail, not_ready, skip,
 };
 pub use units::DurationExt;
 
@@ -110,8 +111,8 @@ pub async fn migrate(database_url: &str) -> std::result::Result<(), Error> {
 pub mod prelude {
     pub use crate::{
         DateIs, Definition, DurationExt, Event, EventDelivery, FailedBecause, ForDate, MapExt, NeedOn, Occurrence,
-        Outcome, Pipeline, Program, RetryOn, Run, RunStatus, RunsWith, Schedule, Started, Task, TaskData, TaskError,
-        TaskResult, daily_at, date, every, fail, not_ready, program, skip, task,
+        Outcome, Pipeline, Program, Queue, RetryOn, Run, RunStatus, RunsWith, Schedule, Started, Task, TaskData,
+        TaskError, TaskResult, daily_at, date, every, fail, not_ready, program, skip, task,
     };
     pub use chrono::{NaiveDate, Weekday};
     pub use serde::{Deserialize, Serialize};
@@ -137,13 +138,13 @@ pub mod __private {
     pub use crate::testing::test_call::{test_call, test_program};
 
     /// The run a task's generated `.test(…)` calls its function with.
-    pub fn test_run<S>(run: &crate::testing::TestRun<S>) -> crate::Run {
+    pub fn test_run<J: crate::Task, S>(run: &crate::testing::TestRun<J, S>) -> crate::Run {
         run.to_run()
     }
 
-    /// The state a task's generated `.test(…)` gives its function: the one given with
+    /// What a task's generated `.test(…)` holds as the state: the one given with
     /// `TestRun::with_state`.
-    pub fn test_state<S>(run: &crate::testing::TestRun<S>) -> &S {
+    pub fn test_state<J: crate::Task, S>(run: &crate::testing::TestRun<J, S>) -> &S {
         run.state()
     }
 

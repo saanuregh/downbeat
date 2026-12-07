@@ -79,24 +79,26 @@ message broker; [Performance](performance.md#at-scale) measures how far that goe
 | `evaluate.rs` | Building a run's input, keying it, and testing it with the task's `accepts` rule, guarded; used by the worker and by a start preview. |
 | `dates.rs` | The public `DateIs` (opaque: `open`, `off`, `open_if`, `.from`, `.until`), the helpers `dates::is_open` and `dates::latest_open_before`, the 31-day look-back they share with `registry/dates.rs`, and `date!` with the `const fn` that parses its literal. |
 | `time.rs` | The public `time::at`: a local time on a date as an instant, by `schedule/times.rs`'s clock-change rule. |
-| `testing/` | The test kit: `TestRun` (`test_run.rs`), the run a task's `.test(…)` takes and the record of what the function did; `check`, which returns the pipelines and warnings `check` prints or fails with one `Problems` error (`mod.rs`); `test_call` and `test_program` (`test_call.rs`), which the generated `.test(…)` calls so a test applies production's JSON, size and argument checks; `Schedules` (`schedules.rs`), a definition's schedules on any date or instant, with no database. |
+| `testing/` | The test kit: `TestRun<J, S>` (`test_run.rs`), the run a task's `.test(…)` takes, made for the task `J` (`new` when undated, `dated` when dated) and holding its state `S`, and the record of what the function did; `check`, which returns the pipelines and warnings `check` prints or fails with one `Problems` error (`mod.rs`); `test_call` and `test_program` (`test_call.rs`), which the generated `.test(…)` calls so a test applies production's JSON, size and argument checks; `Schedules` (`schedules.rs`), a definition's schedules on any date or instant, with no database. |
 | `measure.rs` | Hidden entry points that run one engine step (claim, prune, deliver, fire, sweep, watch) for the measurements and tests; built only with the `measure` cargo feature, which `tests/e2e` turns on, so a product cannot reach them. |
 | `check.rs` | `check` (print, warnings) and `run-once`. |
 | `registry/mod.rs` | Running the pipeline functions and checking the result: the `Registry` every process uses. Every `check` problem is found here, in `registry/checks.rs` (links, needs, cycles, joins) or in `schedule/compile.rs`, which it calls. |
 | `registry/dates.rs` | What a task's one `dates` rule says about a date (every date, at any time, without one): its valid dates, when a date is ready (`from`), its latest start (`until`), the default date, the previous valid date, the date of a start, and an undated run's date. |
 | `describe.rs` | Tasks and schedules in words, for `check` and the views. |
-| `task/mod.rs` | The `Task` trait; `RunsWith<S>`, which `#[task]` implements for the state a task takes and `Pipeline<S>::task` requires; and `TaskSpec`, a task with its types erased (its body holds the definition's lazy state when it takes it, so the registry is not generic), including the facts its attribute gives (`dates`, `accepts`, `if_changed`, `latest_date_only`); input normalising and hashing. |
+| `task/mod.rs` | The `Task` trait, with its date kind `Task::Date`; `SupportsDryRun`, which `#[task(supports_dry_run)]` implements and a typed start's `.dry_run()` requires; `RunsWith<S>`, which `#[task]` implements for the state a task takes and `Pipeline<S>::task` requires; and `TaskSpec`, a task with its types erased (its body holds the definition's lazy state when it takes it, so the registry is not generic), including the facts its attribute gives (`dates`, `accepts`, `if_changed`, `latest_date_only`); input normalising and hashing. |
 | `task/data.rs` | `TaskData`, shapes, the canonical identity hash. |
 | `task/outcome.rs` | `TaskResult`, `TaskError`, `skip`, `not_ready`, `fail`, `Outcome`. |
 | `task/limits.rs` | `Limits`, its defaults, backoff and retry rules; the macros' generated code reaches it through `__private`. |
+| `task/queue.rs` | `Queue`, a queue named once as a const, its name checked when the const is built. |
+| `task/date_kind.rs` | The sealed `DateKind` (`Dated`, `Undated`), and `DatedTask` and `UndatedTask`, which the macros implement, so what only a dated task has (`.for_date`, `done_on_same_date`, `TestRun::dated`) does not compile for another. |
 | `task/program.rs` | `Program`, `ProgramSpec`, `ProgramEnv` (the variables every program gets), the program environment names. |
-| `task/run.rs` | `Run` and `run.start`. |
+| `task/run.rs` | `Run`, and `run.start` with its `Start<'_, J>`, typed by the started task. |
 | `task/warnings.rs` | A call's `run.warn` warnings, bounded. |
 | `task/for_date.rs` | `ForDate`, the date a dated task's run is for. |
 | `task/choices.rs` | The values a person can pick for a field: an enum's unit variants, read from its serde code. |
 | `pipeline/mod.rs` | `Pipeline<S>` and `TaskBuilder`: what starts a task and on what conditions (schedules, links, needs). A task's own facts, `accepts` among them, are in its attribute, so a pipeline holds only relations. |
 | `pipeline/link.rs` | `.after` parents, tuples, `.map`. |
-| `pipeline/need.rs` | `done_within`, `done_on_same_date`. |
+| `pipeline/need.rs` | `done_within`, `done_on_same_date`; a `Need` carries the needing task, so `done_on_same_date` requires both tasks dated. |
 | `schedule/mod.rs` | `daily_at`, `every`, the schedule builder `Schedule<I>`, `for_each_input` and `Occurrence`. |
 | `schedule/compile.rs` | A schedule ready to fire: its name, and its times checked. |
 | `schedule/rule.rs` | A task's `dates` rule as the product writes it: the public `DateRule` trait that takes it with or without the task's input, and the type-erased `DatesRule`, named by the attribute and compared by its function for followers. |
@@ -116,7 +118,7 @@ message broker; [Performance](performance.md#at-scale) measures how far that goe
 | `program_runner.rs` | Running a program: a program task's in the worker, and a task's program step (`run.run_program`) in its run's child process; its environment, redaction of standard output and error (secret values, a line at a time), standard error tail and ending. |
 | `child_process/mod.rs` | The child process: calling one run's task function. |
 | `child_process/protocol.rs` | The messages between a worker and its child process, and their framing. |
-| `worker/mod.rs` | The worker role: slots, claiming, driving a run (`drive`), recording how a call ended (`record`), shutdown. |
+| `worker/mod.rs` | The worker role: the warning about a queue no task uses, slots, claiming, driving a run (`drive`), recording how a call ended (`record`), shutdown. |
 | `worker/decide.rs` | Deciding how a call ended against the task's limits (`decide`, `CallFacts`): an ending or a re-queue. |
 | `worker/prepare.rs` | Preparing a run: running `evaluate` on a blocking thread, storing the input, checking the task's `dates` rule for the run's date (off, then `until`, then `from`), then `accepts`, `latest_date_only`, needs and `if_changed`; and checking the date's `until` again before each later call of a run that has begun. |
 | `worker/call.rs` | Calling a function in its child process (`function`), or a program task in the worker (`program`), under its timeout, lease and shutdown; product code on blocking threads (`in_worker`). |
@@ -174,7 +176,7 @@ message broker; [Performance](performance.md#at-scale) measures how far that goe
 | `request.rs` | `Request`: one variant per method, with its params, and every method's name. |
 | `client.rs` | `Client`, `ClientStart` and `Error`: calling a server over HTTPS with a key. |
 | `task_declaration.rs` | `TaskDeclaration` and `declare_task!`. |
-| `start_setters.rs` | `start_setters!`, the start options' setters, which `StartRequest`, `ClientStart`, `InAppClient` and `run.start` all expand, so every way of starting offers the same options. |
+| `start_setters.rs` | `start_setters!`, the start options' setters, which `StartRequest`, `ClientStart`, `InAppClient` and `run.start` all expand, so every way of starting offers the same options. A start by name gets `.dry_run()` and `.for_date(…)` from it, checked by the server; a typed start (`Start<'_, J>` in `task/run.rs`, `InAppStart<'_, J>`) gets the others from its `common` form and writes those two itself, only for the tasks that take them (`J: SupportsDryRun`, `J: DatedTask`). |
 | `types/` | Every param and result type (`downbeat::rpc::types`): `runs.rs`, `tasks.rs`, `schedules.rs`, `operations.rs`, `report.rs`, `requests.rs`, `queries.rs` (`PageRequest`, which every list request flattens into its params, and `RunsQuery`), and `codes.rs`, the closed sets of words. The `sqlx` feature, which only `downbeat` turns on, stores the words as Postgres text. |
 
 ### `crates/downbeat-macros`

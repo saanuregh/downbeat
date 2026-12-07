@@ -52,47 +52,51 @@ async fn counts_rows(run: Run) -> TaskResult<()> {
 
 #[tokio::test]
 async fn an_output_that_does_not_round_trip_through_json_fails() {
-    let Outcome::Failed(error) = reads_nan.test(&TestRun::new()).await else { panic!("NaN is not JSON") };
+    let Outcome::Failed(error) = reads_nan.test(&TestRun::new(reads_nan)).await else { panic!("NaN is not JSON") };
     assert!(error.contains("does not decode"), "{error}");
 
-    let Outcome::Failed(error) = tags_nothing.test(&TestRun::new()).await else { panic!("the field is missing") };
+    let Outcome::Failed(error) = tags_nothing.test(&TestRun::new(tags_nothing)).await else {
+        panic!("the field is missing")
+    };
     assert!(error.contains("missing field `tags`"), "{error}");
-    let tagged = tags_one.test(&TestRun::new()).await;
+    let tagged = tags_one.test(&TestRun::new(tags_one)).await;
     assert_eq!(tagged, Outcome::Succeeded(Tagged { tags: vec!["daily".into()] }));
 }
 
 #[tokio::test]
 async fn an_output_over_the_limit_fails() {
-    let Outcome::Failed(error) = writes_too_much.test(&TestRun::new()).await else { panic!("too large") };
+    let Outcome::Failed(error) = writes_too_much.test(&TestRun::new(writes_too_much)).await else {
+        panic!("too large")
+    };
     assert!(error.contains("the limit is 64 KiB"), "{error}");
 }
 
 #[test]
 fn a_program_task_refuses_a_value_that_looks_like_an_option() {
-    let Outcome::Failed(error) = searches.test(&TestRun::new(), "-v".into()) else { panic!("refused") };
+    let Outcome::Failed(error) = searches.test(&TestRun::new(searches), "-v".into()) else { panic!("refused") };
     assert!(error.contains("looks like an option"), "{error}");
-    let Outcome::Succeeded(spec) = searches.test(&TestRun::new(), "error".into()) else { panic!("accepted") };
+    let Outcome::Succeeded(spec) = searches.test(&TestRun::new(searches), "error".into()) else { panic!("accepted") };
     assert_eq!(spec.args(), ["error"]);
 }
 
 #[tokio::test]
 async fn a_program_step_ends_as_the_test_says() {
-    let run = TestRun::new().program_ending(Outcome::Succeeded(()));
+    let run = TestRun::new(counts_rows).program_ending(Outcome::Succeeded(()));
     assert_eq!(counts_rows.test(&run).await, Outcome::Succeeded(()));
 
-    let run = TestRun::new().program_ending(Outcome::NotReady("the file is not there".into()));
+    let run = TestRun::new(counts_rows).program_ending(Outcome::NotReady("the file is not there".into()));
     assert_eq!(counts_rows.test(&run).await, Outcome::NotReady("the file is not there".into()));
 
-    let run = TestRun::new().program_ending(Outcome::Skipped("nothing new".into()));
+    let run = TestRun::new(counts_rows).program_ending(Outcome::Skipped("nothing new".into()));
     assert_eq!(counts_rows.test(&run).await, Outcome::Skipped("nothing new".into()));
 
-    let run = TestRun::new().program_ending(Outcome::Failed("wc exited with status 1".into()));
+    let run = TestRun::new(counts_rows).program_ending(Outcome::Failed("wc exited with status 1".into()));
     assert_eq!(counts_rows.test(&run).await, Outcome::Failed("wc exited with status 1".into()));
 }
 
 #[tokio::test]
 async fn a_cancelled_run_does_not_start_its_program_step() {
-    let run = TestRun::new().already_cancelled().program_ending(Outcome::Succeeded(()));
+    let run = TestRun::new(counts_rows).already_cancelled().program_ending(Outcome::Succeeded(()));
     let Outcome::Failed(error) = counts_rows.test(&run).await else { panic!("not started") };
     assert!(error.contains("was not started"), "{error}");
     assert!(run.programs().is_empty(), "a program that was not started is not recorded");

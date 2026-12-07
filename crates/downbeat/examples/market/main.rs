@@ -20,6 +20,9 @@ use chrono::Datelike;
 use downbeat::prelude::*;
 pub use exchange::{Candles, Exchange, Prices};
 
+/// The queue of the tasks that take long or use much memory, served by a worker of its own.
+pub const HEAVY: Queue = Queue::named("heavy");
+
 /// The market's state: what its tasks share, built once in each process that runs one of them.
 #[derive(Debug)]
 pub struct Market {
@@ -42,7 +45,7 @@ pub async fn fetch_prices(run: Run, date: ForDate, market: &Market) -> TaskResul
     })
 }
 
-#[task(if_changed, queue = "heavy", timeout = 30.minutes())]
+#[task(if_changed, queue = HEAVY, timeout = 30.minutes())]
 pub(crate) async fn build_candles(run: Run, prices: Prices) -> TaskResult<Candles> {
     let mut built: u32 = run.last_checkpoint().unwrap_or(0);
     while built < prices.count {

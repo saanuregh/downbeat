@@ -8,10 +8,12 @@
 
 mod choices;
 mod data;
+mod date_kind;
 mod for_date;
 mod limits;
 mod outcome;
 mod program;
+mod queue;
 mod run;
 mod warnings;
 
@@ -25,6 +27,7 @@ pub use crate::rpc::types::Started;
 pub use choices::{Choices, choices};
 pub use data::{FieldShape, Shape, TaskData, without_fields};
 pub(crate) use data::{ScalarType, decode_strict, identity_hash};
+pub use date_kind::{DateKind, Dated, DatedTask, Undated, UndatedTask};
 pub use for_date::ForDate;
 #[doc(hidden)]
 pub use for_date::{program_date, run_date, test_date};
@@ -33,6 +36,7 @@ pub(crate) use outcome::TaskEnding;
 pub use outcome::{Outcome, TaskError, TaskResult, fail, not_ready, skip};
 pub use program::{EXIT_NOT_READY, EXIT_SKIP, Program, ProgramSpec, program_spec};
 pub(crate) use program::{ProgramEnv, env_names};
+pub use queue::Queue;
 pub use run::{MAX_VALUE_BYTES, Run, Start};
 pub(crate) use run::{RunLink, RunStartRequest, decode, storable_text, without_nul};
 pub(crate) use warnings::Warnings;
@@ -61,9 +65,20 @@ pub trait Task: Copy + Send + Sync + 'static {
     type Input: TaskData;
     /// What the function returns, and what its children receive.
     type Output: TaskData;
+    /// [`Dated`] when the function takes `date: ForDate`, [`Undated`] otherwise.
+    type Date: DateKind;
     /// The task's name, stored with every run.
     const NAME: &'static str;
 }
+
+/// A task that honours `run.is_dry_run()`. `#[task]` and `#[program]` implement it for a task
+/// marked `supports_dry_run`; a typed start's `.dry_run()` and `TestRun::dry_run` ask for it.
+#[diagnostic::on_unimplemented(
+    message = "the task `{Self}` does not support dry runs",
+    label = "this needs a task marked `supports_dry_run`",
+    note = "mark the task `#[task(supports_dry_run)]` once its function honours `run.is_dry_run()`, or start it without `.dry_run()`"
+)]
+pub trait SupportsDryRun: Task {}
 
 /// A task that runs in a definition whose state is `S`: `#[task]` implements it for every `S` when
 /// the function takes no state, and for `S` alone when it takes `state: &S`. A pipeline of a
@@ -216,7 +231,7 @@ impl TaskSpec {
             input: J::Input::shape(),
             output: J::Output::shape(),
             takes_input: TypeId::of::<J::Input>() != TypeId::of::<()>(),
-            dated: false,
+            dated: J::Date::IS_DATED,
             latest_date_only: false,
             dates: None,
             accepts: None,
@@ -227,12 +242,11 @@ impl TaskSpec {
         }
     }
 
-    /// The same task, dated: its function takes `date: ForDate`. Used by `#[task]` and `#[program]`.
+    /// The same task, `latest_date_only`. Used by `#[task]` and `#[program]` on a dated task.
     #[doc(hidden)]
     #[must_use]
-    pub fn dated(mut self, latest_date_only: bool) -> Self {
-        self.dated = true;
-        self.latest_date_only = latest_date_only;
+    pub fn latest_date_only(mut self) -> Self {
+        self.latest_date_only = true;
         self
     }
 

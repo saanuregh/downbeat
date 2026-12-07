@@ -1,16 +1,16 @@
-error[E0308]: mismatched types
+error[E0277]: this test run has no `AppState`, the state the task takes
   --> tests/compile_fail/a_test_run_of_a_task_with_state_needs_it.rs:15:31
    |
 15 |     let _ = counts_lines.test(&run).await;
-   |                          ---- ^^^^ expected `&TestRun<AppState>`, found `&TestRun`
+   |                          ---- ^^^^ the task takes `&AppState`
    |                          |
-   |                          arguments to this method are incorrect
+   |                          required by a bound introduced by this call
    |
-   = note: expected reference `&TestRun<AppState>`
-              found reference `&TestRun<()>`
-note: method defined here
+   = help: the trait `TestState<AppState>` is not implemented for `()`
+   = note: give the run the state with `.with_state(state)`, such as `TestRun::new(task).with_state(state)`
+note: required by a bound in `counts_lines::test`
   --> tests/compile_fail/a_test_run_of_a_task_with_state_needs_it.rs:8:1
    |
  8 | #[task]
-   | ^^^^^^^
+   | ^^^^^^^ required by this bound in `counts_lines::test`
    = note: this error originates in the attribute macro `task` (in Nightly builds, run with -Z macro-backtrace for more info)

@@ -14,7 +14,7 @@ pub async fn starts_line(_run: Run, input: Text) -> TaskResult<Text> {
 }
 
 /// On its own queue (served by no worker in the tests) and priority, after `starts_line`.
-#[task(queue = "quick", priority = 5)]
+#[task(queue = crate::QUICK, priority = 5)]
 pub async fn on_its_own_queue(_run: Run, input: Text) -> TaskResult<Text> {
     Ok(input)
 }

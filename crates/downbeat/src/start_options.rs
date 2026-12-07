@@ -1,5 +1,6 @@
 //! The options a start request asks for, as the engine reads them. Their setters, which every way
-//! of starting a task offers, are `downbeat_client::start_setters!`.
+//! of starting a task offers, are `downbeat_client::start_setters!`; a typed start (`run.start`,
+//! `InAppClient`) writes its own `.dry_run()` and `.for_date(…)`, for the tasks that take them.
 
 use chrono::{DateTime, Utc};
 

@@ -7,6 +7,8 @@ use downbeat::{FieldShape, Shape};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+const HEAVY: Queue = Queue::named("heavy");
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TaskData)]
 struct TradingDay(NaiveDate);
 
@@ -53,7 +55,7 @@ async fn bhav_archive(run: Run, day: TradingDay, market: &Market) -> TaskResult<
     Ok(Archive { day, sha256: exchange.files.join(","), count: exchange.files.len(), fetched_at: "now".into() })
 }
 
-#[task(accepts = has_files, if_changed, queue = "heavy", timeout = 3.hours())]
+#[task(accepts = has_files, if_changed, queue = HEAVY, timeout = 3.hours())]
 async fn bhav_candles(_run: Run, archive: Archive) -> TaskResult<Candles> {
     Ok(Candles { day: archive.day, rows: archive.count as u64 * 100 })
 }
@@ -78,7 +80,7 @@ async fn snapshot_tomorrow(run: Run, day: TradingDay) -> TaskResult<()> {
     Ok(())
 }
 
-#[task(queue = "heavy", keep_runs_at_most = 20)]
+#[task(queue = HEAVY, keep_runs_at_most = 20)]
 async fn token_refresh(_run: Run) -> TaskResult<()> {
     Ok(())
 }
@@ -89,7 +91,7 @@ async fn day_report(_run: Run, (archive, candles): (Archive, Candles)) -> TaskRe
     Ok(())
 }
 
-#[program(queue = "heavy", timeout = 2.hours())]
+#[program(queue = HEAVY, timeout = 2.hours())]
 fn eod_ohlc(input: OhlcInput) -> Program {
     Program::new("./compute")
         .args(["eod-ohlc", "--date"])
@@ -197,7 +199,7 @@ fn an_on_event_closure_may_capture_values() {
 #[tokio::test]
 async fn a_task_function_can_be_called_directly() {
     let day = TradingDay(downbeat::date!("2026-11-20"));
-    let run = TestRun::new().with_state(Market { exchange: Exchange { files: vec![] } });
+    let run = TestRun::new(bhav_archive).with_state(Market { exchange: Exchange { files: vec![] } });
     let outcome = bhav_archive.test(&run, day).await;
     assert_eq!(outcome, Outcome::Skipped("the exchange has not published yet".into()));
     assert_eq!(run.progress_lines(), ["downloading"]);
@@ -206,7 +208,8 @@ async fn a_task_function_can_be_called_directly() {
 #[tokio::test]
 async fn a_test_run_records_what_the_function_warned_about() {
     let day = TradingDay(downbeat::date!("2026-11-20"));
-    let run = TestRun::new().with_state(Market { exchange: Exchange { files: vec!["a".into(), String::new()] } });
+    let run =
+        TestRun::new(bhav_archive).with_state(Market { exchange: Exchange { files: vec!["a".into(), String::new()] } });
     let outcome = bhav_archive.test(&run, day).await;
     assert!(matches!(outcome, Outcome::Succeeded(_)), "a run that warns still succeeds: {outcome:?}");
     assert_eq!(run.warnings(), ["the exchange listed an empty file; it is left out"]);
@@ -228,7 +231,7 @@ fn a_finished_run_can_be_made_up_for_a_callback_test() {
 fn limits_come_from_the_attribute() {
     // The attribute writes the limits into a hidden function on the task's handle.
     let limits = bhav_candles::__limits();
-    assert_eq!(limits.queue, "heavy");
+    assert_eq!(limits.queue, HEAVY);
     assert_eq!(limits.timeout, 3.hours());
     assert_eq!(token_refresh::__limits().keep_runs_at_most, Some(20));
 }
@@ -236,7 +239,9 @@ fn limits_come_from_the_attribute() {
 #[test]
 fn a_program_task_describes_its_program() {
     let input = OhlcInput { date: downbeat::date!("2026-11-20"), broker_id: 7 };
-    let Outcome::Succeeded(program) = eod_ohlc.test(&TestRun::new(), input) else { panic!("the program is named") };
+    let Outcome::Succeeded(program) = eod_ohlc.test(&TestRun::new(eod_ohlc), input) else {
+        panic!("the program is named")
+    };
     assert_eq!(program.program(), "./compute");
     assert_eq!(program.args(), ["eod-ohlc", "--date", "2026-11-20"]);
     assert_eq!(program.env()["BROKER_ID"], "7");
@@ -255,7 +260,7 @@ fn not_compared_fields_do_not_change_identity() {
 #[tokio::test]
 async fn a_test_sees_the_options_a_task_started_with() {
     let due = chrono::TimeZone::with_ymd_and_hms(&chrono::Utc, 2026, 11, 20, 12, 0, 0).unwrap();
-    let run = TestRun::new().due(due);
+    let run = TestRun::new(snapshot_tomorrow).due(due);
     let day = TradingDay(downbeat::date!("2026-11-20"));
     assert_eq!(snapshot_tomorrow.test(&run, day).await, Outcome::Succeeded(()));
 
@@ -466,20 +471,14 @@ fn a_not_compared_field_of_a_renamed_struct_does_not_change_identity() {
 #[tokio::test]
 async fn a_dated_task_is_tested_on_a_date() {
     let day = downbeat::date!("2026-11-20");
-    let outcome = broker_statement.test(&TestRun::new().for_date(day), 7).await;
+    let outcome = broker_statement.test(&TestRun::dated(broker_statement, day), 7).await;
     assert_eq!(outcome, Outcome::Succeeded("broker 7 on 2026-11-20".into()));
-}
-
-#[tokio::test]
-#[should_panic(expected = "a dated task's test needs TestRun::new().for_date(date)")]
-async fn a_dated_task_s_test_without_a_date_panics() {
-    let _ = broker_statement.test(&TestRun::new(), 7).await;
 }
 
 #[test]
 fn a_dated_program_task_describes_its_program_for_a_date() {
     let day = downbeat::date!("2026-11-20");
-    let Outcome::Succeeded(program) = export_statement.test(&TestRun::new().for_date(day), 7) else {
+    let Outcome::Succeeded(program) = export_statement.test(&TestRun::dated(export_statement, day), 7) else {
         panic!("the program is named")
     };
     assert_eq!(program.args(), ["7", "2026-11-20"]);

@@ -103,7 +103,7 @@ pub(crate) fn known_target(ops: &Operations, kind: PauseKind, name: &str) -> Res
         PauseKind::Schedule => known_schedule(&ops.registry, name).map(|_| ()),
         PauseKind::Task => task(&ops.registry, name).map(|_| ()),
         PauseKind::Queue => {
-            let known = ops.registry.tasks.values().any(|task| task.spec.limits.queue == name);
+            let known = ops.registry.tasks.values().any(|task| task.spec.limits.queue.name() == name);
             if known { Ok(()) } else { Err(Error::NotFound(format!("no task in this build uses queue {name}"))) }
         }
         PauseKind::All => Ok(()),

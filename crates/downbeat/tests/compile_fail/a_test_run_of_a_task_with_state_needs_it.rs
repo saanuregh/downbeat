@@ -11,7 +11,7 @@ async fn counts_lines(_run: Run, state: &AppState) -> TaskResult<u32> {
 }
 
 async fn a_test() {
-    let run = TestRun::new();
+    let run = TestRun::new(counts_lines);
     let _ = counts_lines.test(&run).await;
 }
 

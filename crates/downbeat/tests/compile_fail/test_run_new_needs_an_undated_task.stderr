@@ -1,0 +1,22 @@
+error[E0277]: the task `daily_report` is dated
+  --> tests/compile_fail/test_run_new_needs_an_undated_task.rs:10:28
+   |
+10 |     let run = TestRun::new(daily_report);
+   |               ------------ ^^^^^^^^^^^^ this needs an undated task
+   |               |
+   |               required by a bound introduced by this call
+   |
+help: the trait `UndatedTask` is not implemented for `daily_report`
+  --> tests/compile_fail/test_run_new_needs_an_undated_task.rs:4:1
+   |
+ 4 | #[task]
+   | ^^^^^^^
+   = note: test a dated task with `TestRun::dated(task, date)`, which gives the run its date
+note: required by a bound in `TestRun::<J>::new`
+  --> src/testing/test_run.rs
+   |
+   | impl<J: UndatedTask> TestRun<J> {
+   |         ^^^^^^^^^^^ required by this bound in `TestRun::<J>::new`
+...
+   |     pub fn new(task: J) -> Self {
+   = note: this error originates in the attribute macro `task` (in Nightly builds, run with -Z macro-backtrace for more info)

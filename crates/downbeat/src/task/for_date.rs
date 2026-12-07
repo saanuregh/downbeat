@@ -5,7 +5,7 @@ use std::ops::Deref;
 
 use chrono::NaiveDate;
 
-use super::{Run, TaskEnding, TaskError, TaskResult};
+use super::{DatedTask, Run, TaskEnding, TaskError, TaskResult};
 use crate::testing::TestRun;
 
 /// The calendar date a run of a dated task is for. A task function that takes `date: ForDate` right
@@ -14,7 +14,7 @@ use crate::testing::TestRun;
 /// `NaiveDate` it holds: `date.year()`, and `*date` for the date itself.
 ///
 /// Only the engine makes one. In a test, give the run a date with
-/// [`TestRun::new().for_date(…)`](crate::testing::TestRun::for_date).
+/// [`TestRun::dated(task, date)`](crate::testing::TestRun::dated).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ForDate(NaiveDate);
 
@@ -46,10 +46,10 @@ pub fn run_date(run: &Run) -> TaskResult<ForDate> {
 ///
 /// # Panics
 ///
-/// When the test run has no date.
+/// Never: only [`TestRun::dated`] makes a dated task's run, and it gives the date.
 #[doc(hidden)]
-pub fn test_date<S>(run: &TestRun<S>) -> ForDate {
-    ForDate(run.date().expect("a dated task's test needs TestRun::new().for_date(date)"))
+pub fn test_date<J: DatedTask, S>(run: &TestRun<J, S>) -> ForDate {
+    ForDate(run.date().expect("TestRun::dated gives a dated task's run its date"))
 }
 
 /// The date of a dated program task's run, for the code `#[program]` generates.

@@ -22,7 +22,7 @@ async fn old_double(_run: Run, value: u32) -> TaskResult<u32> {
 #[tokio::test]
 #[expect(deprecated, reason = "the handle carries the deprecation, so naming it warns")]
 async fn a_deprecated_task_warns_where_its_handle_is_used() {
-    assert_eq!(old_double.test(&TestRun::new(), 2).await, Outcome::Succeeded(4));
+    assert_eq!(old_double.test(&TestRun::new(old_double), 2).await, Outcome::Succeeded(4));
 }
 
 // `#[cfg]` after `#[task]`, so the macro sees it rather than the compiler removing the function first.
@@ -34,7 +34,7 @@ async fn never_compiled(_run: Run) -> TaskResult<()> {
 
 #[tokio::test]
 async fn attributes_stay_on_the_function() {
-    let outcome = double.test(&TestRun::new(), 21).await;
+    let outcome = double.test(&TestRun::new(double), 21).await;
     assert_eq!(outcome, Outcome::Succeeded(42));
 }
 

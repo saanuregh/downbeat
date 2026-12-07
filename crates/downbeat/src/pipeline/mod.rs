@@ -91,7 +91,7 @@ impl<J: Task, P> TaskBuilder<'_, J, P> {
     }
 
     /// Only run if another task has done its part.
-    pub fn needs(self, need: Need<J::Input>) -> Self {
+    pub fn needs(self, need: Need<J>) -> Self {
         self.entry.needs.push(need.spec);
         self
     }

@@ -14,7 +14,9 @@ use proc_macro::TokenStream;
 /// Turns an async function into a task: a handle of the same name that pipelines refer to.
 ///
 /// ```ignore
-/// #[task(queue = "heavy", timeout = 2.hours(), attempts = 3)]
+/// const HEAVY: Queue = Queue::named("heavy");
+///
+/// #[task(queue = HEAVY, timeout = 2.hours(), attempts = 3)]
 /// async fn build_candles(run: Run, prices: Prices, state: &AppState) -> TaskResult<Candles> { todo!() }
 /// ```
 #[proc_macro_attribute]
@@ -27,7 +29,7 @@ pub fn task(attribute: TokenStream, item: TokenStream) -> TokenStream {
 /// Turns a function that returns a `downbeat::Program` into a task done by that program.
 ///
 /// ```ignore
-/// #[program(queue = "heavy")]
+/// #[program(queue = HEAVY)]
 /// fn export_csv(input: Candles) -> Program { Program::new("./export").arg(input.day) }
 /// ```
 #[proc_macro_attribute]

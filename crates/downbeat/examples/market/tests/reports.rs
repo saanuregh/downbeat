@@ -22,7 +22,7 @@ fn a_session_is_ready_at_the_close_in_mumbai() {
 #[tokio::test]
 async fn the_day_report_joins_prices_and_candles() {
     let monday = date(2026, 11, 23);
-    let run = TestRun::new().for_date(monday);
+    let run = TestRun::dated(day_report, monday);
     let prices = Prices { date: monday, count: 3_750, digest: "x".into(), fetched_at: String::new() };
     let outcome = day_report.test(&run, (prices, Candles { date: monday, rows: 3_750 })).await;
     assert_eq!(outcome, Outcome::Succeeded("report for 2026-11-23: 3750 prices in 3750 candles".into()));
@@ -31,7 +31,7 @@ async fn the_day_report_joins_prices_and_candles() {
 
 #[tokio::test]
 async fn the_feed_is_only_read_just_after_it_publishes() {
-    let at = |minute| TestRun::new().clock_at(Utc.with_ymd_and_hms(2026, 11, 23, 4, minute, 0).unwrap());
+    let at = |minute| TestRun::new(poll_feed).clock_at(Utc.with_ymd_and_hms(2026, 11, 23, 4, minute, 0).unwrap());
     assert_eq!(poll_feed.test(&at(31)).await, Outcome::Succeeded(2));
     assert_eq!(poll_feed.test(&at(40)).await, Outcome::Skipped("nothing new on the feed".into()));
 }
@@ -89,7 +89,7 @@ fn intraday_quotes_are_cleared_on_trading_days_only() {
 
 #[test]
 fn the_ledger_export_passes_the_date_to_its_program() {
-    let run = TestRun::new().for_date(date(2026, 11, 23));
+    let run = TestRun::dated(crate::reports::export_ledger, date(2026, 11, 23));
     let Outcome::Succeeded(spec) = crate::reports::export_ledger.test(&run) else { panic!("the program is named") };
     assert_eq!(spec.program(), "/bin/sh");
     assert_eq!(spec.args().last().map(String::as_str), Some("2026-11-23"));

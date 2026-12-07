@@ -116,7 +116,7 @@ async fn task_views(ops: &Operations, tasks: &[&RegisteredTask]) -> Result<Vec<T
             pipeline: task.pipeline.clone(),
             parents: super::parents(task),
             kind: if task.spec.is_program() { TaskKind::Program } else { TaskKind::Function },
-            queue: task.spec.limits.queue.to_owned(),
+            queue: task.spec.limits.queue.name().to_owned(),
             triggers: crate::describe::triggers_and_conditions(&ops.registry, task),
             limits: task.spec.limits.describe(),
             input_shape: serde_json::to_value(&task.spec.input).unwrap_or_default(),

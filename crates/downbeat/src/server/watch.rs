@@ -25,7 +25,7 @@ async fn overdue_tasks(pool: &PgPool, registry: &Registry) -> sqlx::Result<()> {
     for (name, task) in &registry.tasks {
         let Some(&wait) = waits.get(*name) else { continue };
         if wait.overdue {
-            report_overdue(pool, name, task.spec.limits.queue, wait).await?;
+            report_overdue(pool, name, task.spec.limits.queue.name(), wait).await?;
         } else if let Some(last_success) = wait.last_success {
             report_recovered(pool, name, last_success).await?;
         }

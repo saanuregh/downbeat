@@ -160,8 +160,9 @@ pipeline.task(sync_accounts).needs(refresh_token.done_within(18.hours()));
 | `task.done_within(duration)` | takes no input | It has succeeded within that time, outside a backfill. A run in a backfill's chain does not count, because a backfill redoes past dates. |
 
 - `done_within` compiles only for a task with no input.
-- `done_on_same_date` on a task that is not dated, or on a need for one, is a `check` problem.
-- A task cannot need itself.
+- `done_on_same_date` compiles only when both tasks are dated; otherwise the error names the task
+  that is not.
+- A task cannot need itself; `check` reports it.
 
 | Situation | Use |
 | --- | --- |

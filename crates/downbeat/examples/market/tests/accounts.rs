@@ -22,13 +22,13 @@ fn times(deployment: Deployment, schedule: &str, on: NaiveDate) -> Vec<NaiveTime
 
 #[tokio::test]
 async fn a_refresh_on_an_odd_day_has_one_failure() {
-    let run = TestRun::new().clock_at(Utc.with_ymd_and_hms(2026, 11, 23, 2, 3, 0).unwrap());
+    let run = TestRun::new(refresh_token).clock_at(Utc.with_ymd_and_hms(2026, 11, 23, 2, 3, 0).unwrap());
     assert_eq!(refresh_token.test(&run).await, Outcome::Succeeded(RefreshReport { refreshed: 2, failed: 1 }));
 }
 
 #[tokio::test]
 async fn a_refresh_on_an_even_day_refreshes_every_token() {
-    let run = TestRun::new().clock_at(Utc.with_ymd_and_hms(2026, 11, 24, 2, 3, 0).unwrap());
+    let run = TestRun::new(refresh_token).clock_at(Utc.with_ymd_and_hms(2026, 11, 24, 2, 3, 0).unwrap());
     assert_eq!(refresh_token.test(&run).await, Outcome::Succeeded(RefreshReport { refreshed: 3, failed: 0 }));
 }
 

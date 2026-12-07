@@ -155,8 +155,9 @@ match started {
 - Its runs are `started_by = client`. `.actor(name)` names who asked, for the audit (default
   `app`). Idempotency keys are separate per actor and per task.
 - Beside the [start options](api.md#start-options) it takes `.actor(name)` and
-  `.idempotency_key(key)`. It applies every check `tasks.start` applies, so `.for_date(date)` for an
-  undated task is refused.
+  `.idempotency_key(key)`. It applies every check `tasks.start` applies. It is typed by the task, so
+  `.for_date(date)` exists only for a dated task and `.dry_run()` only for a task marked
+  `supports_dry_run`; either one on another task fails to compile.
 
 Connecting and starting fail with `downbeat::Error`, so a caller can tell these apart:
 
@@ -167,9 +168,9 @@ Connecting and starting fail with `downbeat::Error`, so a caller can tell these 
 | `NewerSchema` | The schema has a breaking migration newer than this build knows. |
 | `OlderSchema` | The schema is behind, and the definition leaves migrating to a separate step. |
 | `UnknownTask` | The task is not in the definition. |
-| `NoDryRun` | A dry run of a task not marked `supports_dry_run`. |
+| `NoDryRun` | A dry run of a task not marked `supports_dry_run`. The typed `.dry_run()` exists only for such a task, so `start` does not return it. |
 | `Input` | The input could not be encoded, or does not fit the task. |
-| `Refused` | The start was refused for another reason, such as a date for an undated task; nothing was created. |
+| `Refused` | The start was refused for another reason; nothing was created. |
 | `Dates` | The task's `dates` rule failed, so the run's date could not be chosen. |
 
 Match it with a final `_` arm, because a later version may add a variant.

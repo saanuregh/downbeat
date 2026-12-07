@@ -40,7 +40,11 @@ Modules: `task/`, `definition.rs`, `registry/`, `check.rs`, `env.rs`, `cli.rs`, 
    `keep_runs_for` or `expect_success_every`; `keep_runs_at_most = 0`; `retry_on` or `backoff`
    with `attempts` left out or `1`; a backoff range whose first value is above its maximum),
    because a mistake caught at compile time never reaches a deployment. A value that is not a
-   literal, such as a const, is left to building the registry.
+   literal, such as a const, is left to building the registry. `queue` must be the path of a
+   `Queue` const; the macros refuse a string, and `Queue::named` refuses, in a const at compile
+   time, a name that is empty or has a character other than an ASCII letter, a digit, `_` or `-`,
+   because a misspelt queue is one no worker serves. A task with `supports_dry_run` implements
+   `SupportsDryRun`.
 3. Every task compiled into the binary must be named in exactly one pipeline. Building the registry
    (which every role, `check`, `run-once`, `InAppClient` and every child process do) must fail on
    any problem listed in [Testing](../build/testing.md#check), and a role
@@ -85,7 +89,11 @@ Modules: `task/`, `definition.rs`, `registry/`, `check.rs`, `env.rs`, `cli.rs`, 
    worker claims it, before its function is called, because the date it was meant for is unknown.
    `run-once` calls the function for the date
    given or the default date, and neither skips an off date, waits for a ready time, nor expires
-   past a latest start.
+   past a latest start. Whether a task is dated is its type's `Task::Date`, `Dated` or `Undated`,
+   so `done_on_same_date()` must compile only between two dated tasks, a typed start's
+   `.for_date` only for a dated task, `TestRun::dated` only for a dated task and `TestRun::new`
+   only for an undated one, because a date a task cannot take, or one a dated task's test leaves
+   out, is a mistake the compiler can see.
 10. A task's `dates` rule, returning `DateIs`, is a named function of the date, `fn(NaiveDate)`,
     or of the date and the task's input, `fn(NaiveDate, &Input)`, called synchronously; a rule
     reads no state, so planning a schedule never builds the definition's state. A task's `accepts`
@@ -167,6 +175,9 @@ Modules: `worker/mod.rs`, `worker/prepare.rs`, `evaluate.rs`, `worker/call.rs`, 
 
 1. **Claim.** One statement must mark the most urgent claimable run `running`, raise its fence,
    set its lease owner and `lease_expires_at = now() + lease`, and clear `function_started_at`.
+   A worker serves every queue `DOWNBEAT_QUEUES` names, and must log a warning at start naming
+   those that no task in its build uses, without refusing them, because during a rollback or a
+   rolling deploy another build's tasks may use them.
    A run is claimable when it is `queued`, on the worker's queue, its `run_at` has passed, its
    task is in the worker's build, no active pause covers everything, its task or queue, and no other
    run with `calls > 0` holds its turn key (a null turn key never blocks). A queued run never has
@@ -789,9 +800,10 @@ Modules: `server/http.rs` (listener and routes), `rpc/` (`server.rs`, `api_keys.
 
 7. A start's input must be decoded strictly into the task's input type; failure is `bad_input`. A
    dry run of a task without `supports_dry_run` is `bad_input`. An unknown task is `not_found`. A
-   `for_date` for an undated task must be refused as `bad_request`, naming the field, and by
-   `InAppClient` as `Refused`; only `run.start` ignores it, because a dated run's children may be
-   undated. A word outside its set in a filter of `runs.list`
+   `for_date` for an undated task must be refused as `bad_request`, naming the field. The typed
+   starts (`run.start`, `InAppClient`) must offer `.for_date` only for a dated task and `.dry_run()`
+   only for a task marked `supports_dry_run`, so neither mistake compiles there; `run.start` gives
+   the calling run's date only to a dated task, because a dated run's children may be undated. A word outside its set in a filter of `runs.list`
    (`unknown` included) must be refused as `bad_request` naming the words it takes; a stored word
    outside its set (written by a newer server) reads as `unknown`, because during a rolling
    deploy an older server reads what a newer one wrote. Running a

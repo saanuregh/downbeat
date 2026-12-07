@@ -28,6 +28,9 @@ pub use definition::{
 };
 pub use misc_tasks::*;
 
+/// The queue of a few tasks with a lane of their own; only tests that ask for it serve it.
+pub const QUICK: Queue = Queue::named("quick");
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TaskData)]
 pub struct Text {
     pub text: String,

@@ -152,13 +152,15 @@ is required. Values are Rust expressions: `30.seconds()`, `5.minutes()`, `2.hour
 `30.days()` come from `DurationExt`.
 
 ```rust
-#[task(queue = "heavy", timeout = 3.hours(), attempts = 3, backoff = 1.minutes()..=10.minutes())]
+const HEAVY: Queue = Queue::named("heavy");
+
+#[task(queue = HEAVY, timeout = 3.hours(), attempts = 3, backoff = 1.minutes()..=10.minutes())]
 async fn rebuild_history(run: Run, date: ForDate) -> TaskResult<()> { Ok(()) }
 ```
 
 | Limit | Meaning | Default |
 | --- | --- | --- |
-| `queue = "heavy"` | The queue the run waits in. A worker serves the queues it is told to. | `"default"` |
+| `queue = HEAVY` | The queue the run waits in, a `Queue` const: see [queues](#queues). | `Queue::DEFAULT`, named `default` |
 | `priority = 10` | Higher is claimed first within a queue (an `i16`). | `0` |
 | `timeout = 2.hours()` | The function is asked to stop, then killed, after this long. The clock starts when the function is called. Preparing the run (building its input, testing its conditions) has a timeout of the same length. | 5 minutes |
 | `kill_grace = 10.minutes()` | How long the function or program has to stop once asked, before it is killed. At a worker's shutdown it gets at most the definition's `kill_grace`, so a deploy fits in `stop_within`; `check` warns when it is longer than `stop_within`. | The definition's `kill_grace` |
@@ -171,7 +173,7 @@ async fn rebuild_history(run: Run, date: ForDate) -> TaskResult<()> { Ok(()) }
 | `keep_runs_for = 30.days()` | How long finished runs stay in the history. For a chain, the first task's setting decides. | 30 days |
 | `keep_runs_at_most = 20` | Also keep only the newest this many chains whose first run did not fail. | No limit |
 | `expect_success_every = 26.hours()` | Tell `on_event` once when the task has not succeeded for this long. Not while it, its queue or everything is paused. Dry runs do not count as successes. | Off |
-| `supports_dry_run` | The task checks `run.is_dry_run()` and writes nothing when it is set. Only such a task accepts a dry run. | Off |
+| `supports_dry_run` | The task checks `run.is_dry_run()` and writes nothing when it is set. Only such a task accepts a dry run: `.dry_run()` on a typed start of another task (`run.start`, `InAppClient`, `TestRun`) fails to compile, and the API refuses it. | Off |
 | `dates = trading_days` | Which dates the task has, when each date's run may start, and by when: see [a task's dates](#a-tasks-dates). | Every date, at any time |
 | `accepts = is_nse_or_bse` | Which inputs the task accepts: see [accepting an input](#accepting-an-input). | Every input |
 | `latest_date_only` | For a dated task: see [dated tasks](#dated-tasks). | Off |
@@ -200,6 +202,18 @@ async fn rebuild_history(run: Run, date: ForDate) -> TaskResult<()> { Ok(()) }
   zero `kill_grace`, `keep_runs_for` or `expect_success_every`, which nothing checks.
 - Give a task with `one_per` a queue of its own when it can build up a backlog of
   thousands, because every claim on its queue reads the runs waiting their turn.
+
+### Queues
+
+- Name each queue once, as a `Queue` const, and give the const to the tasks that use it:
+  `const HEAVY: Queue = Queue::named("heavy");` then `#[task(queue = HEAVY)]`. A misspelt const
+  fails to compile, because a misspelt name would make a queue no worker serves, whose runs wait
+  until `give_up_after`.
+- `queue = "heavy"` fails to compile, and the error shows the const to write.
+- A queue name has ASCII letters, digits, `_` and `-`, at least one. Another character fails to
+  compile.
+- A worker serves the queues `DOWNBEAT_QUEUES` names ([environment](../reference/environment.md)).
+  It warns about a name that no task in its build uses, and still serves it.
 
 ### A task in some deployments only
 
@@ -289,7 +303,9 @@ async fn sync_all_accounts(run: Run) -> TaskResult<()> {
 - The started runs begin chains of their own, so they cannot be joined on.
 - A dated task is started for the calling run's date, unless `.for_date(date)` names another.
 - Set any [start option](../integrate/api.md#start-options), such as `.priority(n)` or
-  `.wait_until(at)`, before awaiting.
+  `.wait_until(at)`, before awaiting. `.for_date(date)` exists only on a start of a dated task, and
+  `.dry_run()` only on a start of a task marked `supports_dry_run`; either one on another task
+  fails to compile. `InAppClient::start` is typed the same way.
 
 ## Dated tasks
 
@@ -468,6 +484,9 @@ let open = downbeat::dates::is_open(trading_days, christmas);
   `not_latest_date`, so older results never overwrite newer ones. Such a task cannot be backfilled.
 - Making a task dated needs no other step: a run of it queued before the deploy takes the default
   date when a worker picks it up.
+- Only a dated task has `.for_date(date)` on a typed start, the `done_on_same_date()`
+  [need](pipelines.md#needs-preconditions), and `TestRun::dated`. Using one on an undated task fails to compile,
+  with an error that says the task is not dated.
 
 ### An undated task with dates
 
@@ -488,7 +507,7 @@ exit status, so a program task's output is `()`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TaskData)]
 pub struct Export { pub date: NaiveDate, pub region: String }
 
-#[program(queue = "heavy")]
+#[program(queue = HEAVY)]
 fn export_ledger(input: Export) -> Program {
     Program::new("./bin/ledger")
         .args(["export", "--date"])

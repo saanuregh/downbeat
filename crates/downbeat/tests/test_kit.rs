@@ -36,9 +36,9 @@ async fn back_up(_run: Run) -> TaskResult<()> {
     Ok(())
 }
 
-/// Starts `fetch` twice: once plainly, once with options.
+/// Starts `fetch` twice: once plainly, once with options. Dated, so its starts carry its date.
 #[task]
-async fn fan_out(run: Run) -> TaskResult<()> {
+async fn fan_out(run: Run, _date: ForDate) -> TaskResult<()> {
     run.start(fetch, 1).await?;
     let at = Utc.with_ymd_and_hms(2026, 11, 24, 3, 0, 0).unwrap();
     run.start(fetch, 2).priority(5).wait_until(at).without_children().even_if_queued().timeout(90.seconds()).await?;
@@ -175,7 +175,7 @@ fn a_lookup_names_a_schedule_the_definition_does_not_have() {
 
 #[tokio::test]
 async fn a_test_reads_a_tasks_starts_through_its_input_type() {
-    let run = TestRun::new().for_date(monday());
+    let run = TestRun::dated(fan_out, monday());
     assert_eq!(fan_out.test(&run).await, Outcome::Succeeded(()));
 
     let started: Vec<RecordedStart<u32>> = run.started(fetch);
@@ -198,11 +198,11 @@ async fn a_test_run_reads_the_time_and_date_it_is_given() {
     // 20:00 UTC on Monday is 01:30 on Tuesday in Kolkata.
     let instant = Utc.with_ymd_and_hms(2026, 11, 23, 20, 0, 0).unwrap();
     let due = Utc.with_ymd_and_hms(2026, 11, 23, 3, 45, 0).unwrap();
-    let run = TestRun::new().due(due).clock_at(instant).in_zone("Asia/Kolkata");
+    let run = TestRun::new(read_clock).due(due).clock_at(instant).in_zone(chrono_tz::Asia::Kolkata);
     let Outcome::Succeeded((now, today, due_at)) = read_clock.test(&run).await else { panic!("the clock reads") };
     assert_eq!((now, today), (instant, downbeat::date!("2026-11-24")));
     assert_eq!(due_at, due, "the clock does not move the due time");
-    let Outcome::Succeeded((_, today, _)) = read_clock.test(&TestRun::new().clock_at(instant)).await else {
+    let Outcome::Succeeded((_, today, _)) = read_clock.test(&TestRun::new(read_clock).clock_at(instant)).await else {
         panic!("the clock reads")
     };
     assert_eq!(today, monday(), "a test run's zone is UTC unless given");
@@ -213,7 +213,7 @@ async fn a_run_due_before_midnight_and_called_after_it_keeps_its_due_date() {
     // 18:20 UTC on Monday is 23:50 in Kolkata; 18:32 UTC is 00:02 on Tuesday there.
     let due = Utc.with_ymd_and_hms(2026, 11, 23, 18, 20, 0).unwrap();
     let late = Utc.with_ymd_and_hms(2026, 11, 23, 18, 32, 0).unwrap();
-    let run = TestRun::new().due(due).clock_at(late).in_zone("Asia/Kolkata");
+    let run = TestRun::new(read_dates).due(due).clock_at(late).in_zone(chrono_tz::Asia::Kolkata);
     let Outcome::Succeeded((due_date, today)) = read_dates.test(&run).await else { panic!("the dates read") };
     assert_eq!((due_date, today), (monday(), downbeat::date!("2026-11-24")));
 }
@@ -221,13 +221,15 @@ async fn a_run_due_before_midnight_and_called_after_it_keeps_its_due_date() {
 #[tokio::test]
 async fn a_test_run_without_a_time_reads_the_real_clock() {
     let before = Utc::now();
-    let Outcome::Succeeded((now, _, _)) = read_clock.test(&TestRun::new()).await else { panic!("the clock reads") };
+    let Outcome::Succeeded((now, _, _)) = read_clock.test(&TestRun::new(read_clock)).await else {
+        panic!("the clock reads")
+    };
     assert!(before <= now && now <= Utc::now());
 }
 
 #[tokio::test]
 async fn a_test_run_continues_from_a_checkpoint_and_records_the_ones_saved() {
-    let run = TestRun::new().last_checkpoint(&40_u32);
+    let run = TestRun::new(count_up).last_checkpoint(&40_u32);
     assert_eq!(count_up.test(&run, 2).await, Outcome::Succeeded(42));
     assert_eq!(run.checkpoints::<u32>(), [41, 42]);
     assert_eq!(run.progress_lines(), ["at 41", "at 42"]);
@@ -235,13 +237,16 @@ async fn a_test_run_continues_from_a_checkpoint_and_records_the_ones_saved() {
 
 #[tokio::test]
 async fn a_cancelled_test_run_is_asked_to_stop() {
-    let run = TestRun::new().already_cancelled();
+    let run = TestRun::new(count_up).already_cancelled();
     assert_eq!(count_up.test(&run, 2).await, Outcome::NotReady("asked to stop".into()));
     assert!(run.checkpoints::<u32>().is_empty());
 }
 
 #[tokio::test]
 async fn a_dry_test_run_is_a_dry_run() {
-    assert_eq!(write_report.test(&TestRun::new().dry_run()).await, Outcome::Succeeded("would write".into()));
-    assert_eq!(write_report.test(&TestRun::new()).await, Outcome::Succeeded("written".into()));
+    assert_eq!(
+        write_report.test(&TestRun::new(write_report).dry_run()).await,
+        Outcome::Succeeded("would write".into())
+    );
+    assert_eq!(write_report.test(&TestRun::new(write_report)).await, Outcome::Succeeded("written".into()));
 }

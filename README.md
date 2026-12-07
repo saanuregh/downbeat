@@ -32,7 +32,9 @@ async fn fetch_prices(run: Run, date: ForDate, market: &Market) -> TaskResult<Pr
     Ok(Prices { date: *date, count, digest: format!("{:x}", u64::from(count) * 2_654_435_761), fetched_at: run.now().to_rfc3339() })
 }
 
-#[task(if_changed, queue = "heavy", timeout = 30.minutes())]
+const HEAVY: Queue = Queue::named("heavy");
+
+#[task(if_changed, queue = HEAVY, timeout = 30.minutes())]
 async fn build_candles(run: Run, prices: Prices) -> TaskResult<Candles> {
     let mut built: u32 = run.last_checkpoint().unwrap_or(0);
     while built < prices.count {

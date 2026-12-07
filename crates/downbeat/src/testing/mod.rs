@@ -14,7 +14,7 @@ pub(crate) mod test_call;
 mod test_run;
 
 pub use schedules::{Firing, ScheduleLookup, Schedules};
-pub use test_run::{RecordedStart, TestRun};
+pub use test_run::{RecordedStart, TestRun, TestState};
 
 use crate::definition::Definition;
 use crate::registry::Registry;

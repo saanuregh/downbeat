@@ -102,17 +102,6 @@ async fn dated(_run: Run, date: ForDate) -> TaskResult<()> {
     Ok(())
 }
 
-#[task]
-async fn dated_needs_undated(_run: Run, date: ForDate) -> TaskResult<()> {
-    let _ = date;
-    Ok(())
-}
-
-#[task]
-async fn undated_needs_dated(_run: Run) -> TaskResult<()> {
-    Ok(())
-}
-
 /// Dated, with every date open.
 #[task(dates = open_days)]
 async fn after_open_days(_run: Run, date: ForDate) -> TaskResult<()> {
@@ -124,8 +113,6 @@ fn misdated(pipeline: &mut Pipeline) {
     pipeline.task(undated).schedule(daily_at(["07:00"]).for_previous_date());
     pipeline.task(dated).schedule(daily_at(["07:00"]).for_previous_date().only_after_task_dates());
     pipeline.task(after_open_days).schedule(daily_at(["07:00"]).only_after_task_dates());
-    pipeline.task(dated_needs_undated).needs(undated.done_on_same_date());
-    pipeline.task(undated_needs_dated).needs(dated.done_on_same_date());
 }
 
 #[test]
@@ -136,8 +123,6 @@ fn check_names_each_misuse_of_dates() {
     let problems = problems.lines();
     let expect = [
         "undated: its schedule undated has .for_previous_date(), which needs a dated task: give its function a `date: ForDate` parameter",
-        "dated_needs_undated: done_on_same_date() needs both tasks dated, and undated is not",
-        "undated_needs_dated: done_on_same_date() needs both tasks dated, and undated_needs_dated is not",
         "dated: its schedule dated has .only_after_task_dates(), but the task has no dates rule, so every day is one of its dates: give it a dates rule, or remove the option",
         "after_open_days: its schedule after_open_days has .only_after_task_dates(), which needs .for_previous_date(): add it, so each run is for the day before",
     ];

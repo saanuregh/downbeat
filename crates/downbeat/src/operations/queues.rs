@@ -13,7 +13,8 @@ use crate::views;
 
 /// Every queue a task uses, by name.
 pub(crate) async fn queues(ops: &Operations) -> Result<Vec<QueueView>, Error> {
-    let mut names: Vec<String> = ops.registry.tasks.values().map(|task| task.spec.limits.queue.to_owned()).collect();
+    let mut names: Vec<String> =
+        ops.registry.tasks.values().map(|task| task.spec.limits.queue.name().to_owned()).collect();
     names.sort();
     names.dedup();
     let workers = workers::running(&ops.pool).await?;

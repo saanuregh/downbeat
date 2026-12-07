@@ -99,6 +99,7 @@ pub(crate) async fn serve(
         shutdown: shutdown.clone(),
         registry,
     });
+    warn_of_unused_queues(&context.registry, &queues);
     register(&context, &queues).await?;
     tracing::info!(worker = %context.id, ?queues, "worker started");
 
@@ -125,6 +126,24 @@ pub(crate) async fn serve(
     workers::remove(&pool, &context.id).await?;
     tracing::info!(worker = %context.id, "worker stopped");
     Ok(())
+}
+
+/// Warns about the queues in `DOWNBEAT_QUEUES` that no task in this build uses, such as a
+/// misspelt one. The worker still serves them, because during a rollback or a rolling deploy
+/// another build's tasks may use them.
+fn warn_of_unused_queues(registry: &Registry, queues: &[(String, u32)]) {
+    let unused: Vec<&str> = queues
+        .iter()
+        .map(|(name, _)| name.as_str())
+        .filter(|name| !registry.tasks.values().any(|task| task.spec.limits.queue.name() == *name))
+        .collect();
+    if !unused.is_empty() {
+        tracing::warn!(
+            "DOWNBEAT_QUEUES names queues that no task in this build uses: {}; check their names, or remove them \
+             once no build uses them",
+            unused.join(", ")
+        );
+    }
 }
 
 async fn register(context: &WorkerContext, queues: &[(String, u32)]) -> sqlx::Result<()> {

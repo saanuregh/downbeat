@@ -83,7 +83,9 @@ pub(crate) fn expand(attribute: TokenStream, item: TokenStream, kind: Kind) -> s
         clippy::unused_async_trait_impl
     )]));
 
-    let facts = own_facts(&arguments, signature.dated);
+    let facts = own_facts(&arguments);
+    let date_kind = if signature.dated { quote!(::downbeat::Dated) } else { quote!(::downbeat::Undated) };
+    let marker_impls = marker_impls(handle, &conditions, signature.dated, arguments.supports_dry_run);
     let erased = match kind {
         Kind::Function => function_parts(&function, &signature, &input_type, output_type, &turn_value, &facts),
         Kind::Program => crate::program::program_parts(&function, &signature, &input_type, &turn_value, &facts),
@@ -127,21 +129,49 @@ pub(crate) fn expand(attribute: TokenStream, item: TokenStream, kind: Kind) -> s
         impl ::downbeat::Task for #handle {
             type Input = #input_type;
             type Output = #output_type;
+            type Date = #date_kind;
             const NAME: &'static str = #name;
         }
+
+        #marker_impls
     })
 }
 
-/// The calls that give the task's spec what its attribute says the task is: dated, its `dates`
-/// and `accepts` rules, each with its name, and `if_changed`.
-fn own_facts(arguments: &Arguments, dated: bool) -> TokenStream {
-    let latest_date_only = arguments.latest_date_only.is_some();
-    let dated = dated.then(|| quote!(.dated(#latest_date_only)));
+/// The marker traits the typed starts and `TestRun` ask for: `DatedTask` or `UndatedTask`, and
+/// `SupportsDryRun` for a task marked `supports_dry_run`.
+fn marker_impls(
+    handle: &syn::Ident,
+    conditions: &[&syn::Attribute],
+    dated: bool,
+    supports_dry_run: bool,
+) -> TokenStream {
+    let date_kind = if dated { quote!(::downbeat::DatedTask) } else { quote!(::downbeat::UndatedTask) };
+    let dry_run = supports_dry_run.then(|| {
+        quote! {
+            #(#conditions)*
+            #[allow(deprecated)]
+            impl ::downbeat::SupportsDryRun for #handle {}
+        }
+    });
+    quote! {
+        #(#conditions)*
+        #[allow(deprecated)]
+        impl #date_kind for #handle {}
+
+        #dry_run
+    }
+}
+
+/// The calls that give the task's spec what its attribute says the task is: `latest_date_only`,
+/// its `dates` and `accepts` rules, each with its name, and `if_changed`. Whether it is dated comes
+/// from its `Task::Date`.
+fn own_facts(arguments: &Arguments) -> TokenStream {
+    let latest_date_only = arguments.latest_date_only.is_some().then(|| quote!(.latest_date_only()));
     let dates_rule = arguments.dates.as_ref().map(|Rule { path, name }| quote!(.with_dates::<Self, _>(#path, #name)));
     let accepts_rule =
         arguments.accepts.as_ref().map(|(_, Rule { path, name })| quote!(.with_accepts::<Self>(#path, #name)));
     let if_changed = arguments.if_changed.is_some().then(|| quote!(.if_changed()));
-    quote!(#dated #dates_rule #accepts_rule #if_changed)
+    quote!(#latest_date_only #dates_rule #accepts_rule #if_changed)
 }
 
 /// Where a dated task's `date: ForDate` goes, said wherever another place is used.
@@ -350,24 +380,25 @@ fn function_parts(
     } else {
         (quote!(), quote!(), quote!())
     };
-    // A task that takes `&S` is tested with a `TestRun<S>` holding it; one that takes none, with any.
-    let (test_generics, test_state_type, test_state, state_parameter, state_get, state_argument) =
-        match &signature.state {
-            Some(state) => (
-                quote!(),
-                quote!(#state),
-                quote!(let __state = ::downbeat::__private::test_state(run);),
-                quote!(__state: ::downbeat::__private::Arc<::downbeat::__private::LazyState<#state>>,),
-                quote!(let __state = __state.get().await?;),
-                quote!(__state),
-            ),
-            None => (quote!(<__S>), quote!(__S), quote!(), quote!(), quote!(), quote!()),
-        };
+    // A task that takes `&S` is tested with a `TestRun` holding an `S`; one that takes none, with any.
+    let (test_generics, test_state_type, test_state, state_parameter, state_get, state_argument) = match &signature
+        .state
+    {
+        Some(state) => (
+            quote!(<__S: ::downbeat::testing::TestState<#state>>),
+            quote!(__S),
+            quote!(let __state = ::downbeat::testing::TestState::<#state>::state(::downbeat::__private::test_state(run));),
+            quote!(__state: ::downbeat::__private::Arc<::downbeat::__private::LazyState<#state>>,),
+            quote!(let __state = __state.get().await?;),
+            quote!(__state),
+        ),
+        None => (quote!(<__S>), quote!(__S), quote!(), quote!(), quote!(), quote!()),
+    };
     let test_documentation = if signature.dated {
         "Calls the function directly, in this process, for a test, with the settings of `run`, \
          and returns how the run would end. The input and output go through JSON and the stored \
-         value limit as in production. Read what the function did from `run` afterwards. Give the \
-         run its date with `TestRun::new().for_date(…)`; without one this panics."
+         value limit as in production. Read what the function did from `run`, made with \
+         `TestRun::dated(task, date)`, afterwards."
     } else {
         "Calls the function directly, in this process, for a test, with the settings of `run`, \
          and returns how the run would end. The input and output go through JSON and the stored \
@@ -376,19 +407,23 @@ fn function_parts(
 
     quote! {
         impl #handle {
+            // A boxed future, not an `async fn`, so a missing state is reported once, at the call:
+            // an `async fn`'s future carries the bound and repeats the error at the `.await`.
             #[doc = #test_documentation]
-            #visibility async fn test #test_generics (
+            #visibility fn test #test_generics (
                 self,
-                run: &::downbeat::testing::TestRun<#test_state_type>,
+                run: &::downbeat::testing::TestRun<Self, #test_state_type>,
                 #input_parameter
-            ) -> ::downbeat::Outcome<#output_type> {
+            ) -> ::core::pin::Pin<::std::boxed::Box<dyn ::core::future::Future<Output = ::downbeat::Outcome<#output_type>> + '_>> {
                 #test_date
                 #test_state
                 let run = ::downbeat::__private::test_run(run);
-                ::downbeat::__private::test_call(#test_input_value, |#test_input_parameter| {
-                    Self::call(run, #date_argument #test_input #state_argument)
+                ::std::boxed::Box::pin(async move {
+                    ::downbeat::__private::test_call(#test_input_value, |#test_input_parameter| {
+                        Self::call(run, #date_argument #test_input #state_argument)
+                    })
+                    .await
                 })
-                .await
             }
 
             fn __execute(

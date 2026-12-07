@@ -5,7 +5,7 @@
 use std::marker::PhantomData;
 use std::time::Duration;
 
-use crate::task::Task;
+use crate::task::{DatedTask, Task};
 
 /// When a need is met. Each variant is named after the method that makes it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,14 +24,14 @@ pub(crate) struct NeedSpec {
     pub(crate) test: NeedTest,
 }
 
-/// A need on another task, for a task whose input is `In`. Made by `task.done_within(…)` or
-/// `task.done_on_same_date()`.
-pub struct Need<In> {
+/// A need of the task `For` on another task. Made by `task.done_within(…)` or
+/// `task.done_on_same_date()`; `For` is the task given to `.needs(…)`.
+pub struct Need<For> {
     pub(crate) spec: NeedSpec,
-    input: PhantomData<fn(&In)>,
+    needing: PhantomData<fn(For)>,
 }
 
-impl<In> std::fmt::Debug for Need<In> {
+impl<For> std::fmt::Debug for Need<For> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Need").field("task", &self.spec.task).finish()
     }
@@ -40,16 +40,20 @@ impl<In> std::fmt::Debug for Need<In> {
 /// The needs another task can have on a task: `task.done_within(…)` and `task.done_on_same_date()`.
 pub trait NeedOn: Task {
     /// Met when this task has succeeded within this long. Only for a task that takes no input.
-    fn done_within<In>(self, within: Duration) -> Need<In>
+    fn done_within<For: Task>(self, within: Duration) -> Need<For>
     where
         Self: Task<Input = ()>,
     {
-        Need { spec: NeedSpec { task: Self::NAME, test: NeedTest::DoneWithin(within) }, input: PhantomData }
+        Need { spec: NeedSpec { task: Self::NAME, test: NeedTest::DoneWithin(within) }, needing: PhantomData }
     }
 
-    /// Met when this task has succeeded for the needing run's date. Both tasks must be dated.
-    fn done_on_same_date<In>(self) -> Need<In> {
-        Need { spec: NeedSpec { task: Self::NAME, test: NeedTest::DoneOnSameDate }, input: PhantomData }
+    /// Met when this task has succeeded for the needing run's date. Both tasks are dated, or it
+    /// does not compile.
+    fn done_on_same_date<For: DatedTask>(self) -> Need<For>
+    where
+        Self: DatedTask,
+    {
+        Need { spec: NeedSpec { task: Self::NAME, test: NeedTest::DoneOnSameDate }, needing: PhantomData }
     }
 }
 

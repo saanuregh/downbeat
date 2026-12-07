@@ -1,12 +1,42 @@
 /// Writes the start options' setters on a type, given `|this| <expression>` that yields an
 /// `Option<&mut StartRequest>` from `this: &mut Self` (`None` when the request could not be built,
-/// so the setters do nothing). `run.start`, `InAppClient` and `StartRequest` itself all use it, so
-/// every way of starting a task offers the same options under the same names. Only this crate and
-/// `downbeat` expand it, so it names `::chrono` directly.
+/// so the setters do nothing). Every way of starting a task expands it, so each offers the same
+/// options under the same names. Only this crate and `downbeat` expand it, so it names `::chrono`
+/// directly.
+///
+/// - `start_setters!(|this| …)`, for a start by name (`StartRequest`, `ClientStart`): every option,
+///   with `.dry_run()` and `.for_date(…)` checked by the server.
+/// - `start_setters!(common, |this| …)`, for a typed start (`run.start`, `InAppClient`): every option
+///   but those two, which the typed start writes for the tasks that take them.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! start_setters {
     (|$this:ident| $request:expr) => {
+        $crate::start_setters!(common, |$this| $request);
+
+        /// A dry run, for a task marked `supports_dry_run`; the server refuses it for any other
+        /// task.
+        #[must_use]
+        pub fn dry_run(mut self) -> Self {
+            let $this = &mut self;
+            if let Some(request) = $request {
+                request.dry_run = true;
+            }
+            self
+        }
+
+        /// For a dated task: the date the run is for, in place of the default (the latest valid
+        /// date). The server refuses it for an undated task.
+        #[must_use]
+        pub fn for_date(mut self, date: ::chrono::NaiveDate) -> Self {
+            let $this = &mut self;
+            if let Some(request) = $request {
+                request.for_date = Some(date);
+            }
+            self
+        }
+    };
+    (common, |$this:ident| $request:expr) => {
         /// The run's priority in its queue, any `i16`, in place of the task's limits; higher runs
         /// first. If the same work is already queued, that run keeps the higher of the two.
         #[must_use]
@@ -24,16 +54,6 @@ macro_rules! start_setters {
             let $this = &mut self;
             if let Some(request) = $request {
                 request.wait_until = Some(at);
-            }
-            self
-        }
-
-        /// A dry run, for a task marked `supports_dry_run`; any other task refuses it.
-        #[must_use]
-        pub fn dry_run(mut self) -> Self {
-            let $this = &mut self;
-            if let Some(request) = $request {
-                request.dry_run = true;
             }
             self
         }
@@ -84,18 +104,6 @@ macro_rules! start_setters {
             let $this = &mut self;
             if let Some(request) = $request {
                 request.timeout_seconds = Some(0);
-            }
-            self
-        }
-
-        /// For a dated task: the date the run is for, in place of the default (the latest valid
-        /// date, or the date of the run that starts it). The RPC and `InAppClient` refuse it for
-        /// an undated task; `run.start` ignores it there.
-        #[must_use]
-        pub fn for_date(mut self, date: ::chrono::NaiveDate) -> Self {
-            let $this = &mut self;
-            if let Some(request) = $request {
-                request.for_date = Some(date);
             }
             self
         }

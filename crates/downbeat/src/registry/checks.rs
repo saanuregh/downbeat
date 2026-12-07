@@ -3,7 +3,6 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use crate::pipeline::NeedTest;
 use crate::schedule::CompiledSchedule;
 
 use super::{Problems, RegisteredTask};
@@ -34,10 +33,6 @@ pub(super) fn check_graph(
         for need in &task.needs {
             if !tasks.contains_key(need.task) {
                 problems.add(*name, format!("it needs '{}', which is named in no pipeline", need.task));
-            } else if matches!(need.test, NeedTest::DoneOnSameDate)
-                && let Some(undated) = [*name, need.task].into_iter().find(|task| !tasks[task].spec.dated)
-            {
-                problems.add(*name, format!("done_on_same_date() needs both tasks dated, and {undated} is not"));
             }
         }
     }

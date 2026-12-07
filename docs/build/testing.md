@@ -6,8 +6,8 @@ For product developers testing their tasks, schedules and definition. Everything
 ## Testing a task
 
 `#[task]` adds a `.test(…)` method to the handle. It calls the function directly, in the test's
-process, with a `downbeat::testing::TestRun`, which also holds the state for a task that takes
-one. Afterwards the same `TestRun` says what the function did.
+process, with a `downbeat::testing::TestRun` made for that task, which also holds the state for a
+task that takes one. Afterwards the same `TestRun` says what the function did.
 
 ```rust
 use downbeat::testing::{Schedules, TestRun};
@@ -17,9 +17,8 @@ async fn skips_when_nothing_is_published() {
     use chrono::TimeZone;
     // Before the open: 08:30 in Mumbai is 03:00 UTC.
     let before_open = chrono::Utc.with_ymd_and_hms(2026, 11, 20, 3, 0, 0).unwrap();
-    let run = TestRun::new()
+    let run = TestRun::dated(fetch_prices, downbeat::date!("2026-11-20"))
         .clock_at(before_open)
-        .for_date(NaiveDate::from_ymd_opt(2026, 11, 20).unwrap())
         .with_state(Market { exchange: Exchange });
     let outcome = fetch_prices.test(&run).await;
     assert_eq!(outcome, Outcome::Skipped("the exchange has published nothing yet".into()));
@@ -40,25 +39,33 @@ The input and output go through JSON as in production, so a test fails where a r
 
 ### Setting up the run
 
-`TestRun::new()` is attempt 1, due now, on the real clock in UTC, never cancelled, with no date.
-Builders change that:
+A `TestRun` is made for the task it tests, and its date kind decides how:
+
+| Constructor | For |
+| --- | --- |
+| `TestRun::new(task)` | An undated task. |
+| `TestRun::dated(task, date)` | A dated task or program task: the date its run is for, which it gets as its `ForDate`. Tasks the function starts are started for this date too. |
+
+Either one on the other kind of task fails to compile, so a dated task's test cannot leave its date
+out. The run is attempt 1, due now, on the real clock in UTC and never cancelled. Builders change
+that:
 
 | Builder | What the function sees |
 | --- | --- |
-| `.for_date(date)` | The date a dated task's run is for. Testing a dated task or program task without it panics. Tasks the function starts are started for this date too. |
 | `.due(instant)` | `run.due_at()`, and so `run.due_date()`. It does not move the clock. |
 | `.clock_at(instant)` | `run.now()` and `run.today()` read this instant. It does not change the due time. |
-| `.in_zone("Asia/Kolkata")` | The zone `run.today()` and `run.due_date()` use (UTC otherwise). |
+| `.in_zone(chrono_tz::Asia::Kolkata)` | The zone `run.today()` and `run.due_date()` use (UTC otherwise). |
 | `.attempt(n)` | `run.attempt()`. |
 | `.already_cancelled()` | A run already asked to stop. |
-| `.dry_run()` | `run.is_dry_run()` is true. |
+| `.dry_run()` | `run.is_dry_run()` is true. Only for a task marked `supports_dry_run`; on another task it fails to compile. |
 | `.last_checkpoint(&state)` | `run.last_checkpoint()` returns this state. |
 | `.program_ending(outcome)` | How the next program step ends; one per step, in order. See [Program steps](#program-steps). |
-| `.with_state(state)` | The `&S` a task that takes the definition's [state](tasks.md#state) gets. It makes a `TestRun<S>`. The test of a task that takes `&S` takes only a `TestRun<S>`, so leaving it out does not compile; a task with no state takes any `TestRun`. |
+| `.with_state(state)` | The `&S` a task that takes the definition's [state](tasks.md#state) gets. The test of a task that takes `&S` takes only a run holding an `S`, so leaving it out fails to compile, with an error that names `.with_state`; a task with no state takes a run with any state. |
 
 ### Reading what the function did
 
-Each `.test` with the same `TestRun` adds to its records:
+Each `.test` with the same `TestRun` adds to its records. A `TestRun` belongs to one task, so a
+test of another task makes its own:
 
 | Reader | Returns |
 | --- | --- |
@@ -81,7 +88,7 @@ A task function receives a `Run`, which has none of these, so only the test read
 For a program task, `.test(&run, input)` (`.test(&run)` for one without input) returns
 `Outcome::Succeeded` with the `ProgramSpec` it would start. Read it through `program()`, `args()`,
 `env()`, `pass_env()`, `pass_secret_env()` and `dir()`. A dated program task takes its date from the
-`TestRun`. Only the engine starts a `ProgramSpec`.
+`TestRun`, made with `TestRun::dated`. Only the engine starts a `ProgramSpec`.
 
 As in production, the input goes through JSON, and a value passed with `.arg(…)` that begins with
 `-` is `Failed`, unless the program calls `.values_may_be_options()`.
@@ -90,7 +97,7 @@ As in production, the input goes through JSON, and a value passed with `.arg(…
 #[test]
 fn exports_every_row() {
     let candles = Candles { date: NaiveDate::from_ymd_opt(2026, 11, 20).unwrap(), rows: 40 };
-    let Outcome::Succeeded(program) = export_csv.test(&TestRun::new(), candles) else { panic!("refused") };
+    let Outcome::Succeeded(program) = export_csv.test(&TestRun::new(export_csv), candles) else { panic!("refused") };
     assert_eq!(program.program(), "./export");
     assert_eq!(program.args(), ["40"]);
 }
@@ -160,8 +167,8 @@ the fix, on:
 - a link to a task no pipeline names, a parent listed twice, a cycle, or a join whose parents share
   no first task;
 - `if_changed` on a task whose input type is `()`, `.for_previous_date()` on a task that is not dated,
-  `.only_after_task_dates()` without `.for_previous_date()` or on a task with no dates rule,
-  `done_on_same_date()` unless both tasks are dated, a task that needs itself;
+  `.only_after_task_dates()` without `.for_previous_date()` or on a task with no dates rule, a task
+  that needs itself;
 - limits that cannot work, when written as a const or another expression rather than a literal,
   which fails to compile instead (see [limits](tasks.md#limits)): `retry_on` or `backoff` on a
   task with one attempt, where they do nothing; `attempts = 0`; a backoff whose first delay is

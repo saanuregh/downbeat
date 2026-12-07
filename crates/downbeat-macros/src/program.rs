@@ -83,8 +83,7 @@ pub(crate) fn program_parts(
     let test_documentation = if signature.dated {
         "The program this task would start for an input on the date of `run`, for a test, or how \
          the run would fail before starting it, as in production: an input goes through JSON, and \
-         a value that looks like an option is refused. Give the run its date with \
-         `TestRun::new().for_date(…)`; without one this panics."
+         a value that looks like an option is refused. Make `run` with `TestRun::dated(task, date)`."
     } else {
         "The program this task would start for an input, for a test, or how the run would fail \
          before starting it, as in production: an input goes through JSON, and a value that looks \
@@ -95,7 +94,7 @@ pub(crate) fn program_parts(
             #[doc = #test_documentation]
             #visibility fn test<__S>(
                 self,
-                run: &::downbeat::testing::TestRun<__S>,
+                run: &::downbeat::testing::TestRun<Self, __S>,
                 #parameter
             ) -> ::downbeat::Outcome<::downbeat::ProgramSpec> {
                 #test_date

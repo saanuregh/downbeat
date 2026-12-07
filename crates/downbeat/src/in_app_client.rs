@@ -3,6 +3,7 @@
 
 use std::fmt;
 use std::future::{Future, IntoFuture};
+use std::marker::PhantomData;
 use std::pin::Pin;
 use std::sync::Arc;
 
@@ -13,7 +14,7 @@ use crate::operations::{self, Acted, Actor, Mode, Operations};
 use crate::registry::Registry;
 use crate::starting;
 use crate::store::Store;
-use crate::task::{Started, Task};
+use crate::task::{DatedTask, Started, SupportsDryRun, Task};
 
 /// Starts tasks from inside the product's binary.
 #[derive(Clone)]
@@ -45,8 +46,9 @@ impl InAppClient {
     /// Start a task. Await the result, optionally after setting the start's options, such as
     /// `.priority(…)` or `.wait_until(…)`, and `.actor(…)` or `.idempotency_key(…)`.
     #[allow(clippy::needless_pass_by_value)] // By value, as `run.start` takes it.
-    pub fn start<J: Task>(&self, _task: J, input: J::Input) -> InAppStart<'_> {
+    pub fn start<J: Task>(&self, _task: J, input: J::Input) -> InAppStart<'_, J> {
         InAppStart {
+            task_type: PhantomData,
             client: self,
             task: J::NAME,
             request: serde_json::to_value(&input).map(crate::rpc::types::StartRequest::new),
@@ -56,24 +58,49 @@ impl InAppClient {
     }
 }
 
-/// A pending start; await it.
+/// A pending start of the task `J`; await it. `.dry_run()` is only for a task marked
+/// `supports_dry_run`, and `.for_date(…)` only for a dated task.
 #[must_use = "a start does nothing until it is awaited"]
-pub struct InAppStart<'a> {
+pub struct InAppStart<'a, J> {
     client: &'a InAppClient,
     task: &'static str,
     request: Result<crate::rpc::types::StartRequest, serde_json::Error>,
     actor: Option<String>,
     key: Option<String>,
+    task_type: PhantomData<fn() -> J>,
 }
 
-impl fmt::Debug for InAppStart<'_> {
+impl<J> fmt::Debug for InAppStart<'_, J> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("InAppStart").field("task", &self.task).finish_non_exhaustive()
     }
 }
 
-impl InAppStart<'_> {
-    downbeat_client::start_setters!(|this| this.request.as_mut().ok());
+impl<J: Task> InAppStart<'_, J> {
+    downbeat_client::start_setters!(common, |this| this.request.as_mut().ok());
+
+    /// A dry run: the run's `run.is_dry_run()` is true. Only for a task marked `supports_dry_run`.
+    pub fn dry_run(mut self) -> Self
+    where
+        J: SupportsDryRun,
+    {
+        if let Ok(request) = &mut self.request {
+            request.dry_run = true;
+        }
+        self
+    }
+
+    /// The date the run is for, in place of the default (the task's latest ready date). Only for a
+    /// dated task.
+    pub fn for_date(mut self, date: chrono::NaiveDate) -> Self
+    where
+        J: DatedTask,
+    {
+        if let Ok(request) = &mut self.request {
+            request.for_date = Some(date);
+        }
+        self
+    }
 
     /// Who is asking, for the audit trail. Default: `app`.
     pub fn actor(mut self, actor: impl Into<String>) -> Self {
@@ -88,13 +115,13 @@ impl InAppStart<'_> {
     }
 }
 
-impl<'a> IntoFuture for InAppStart<'a> {
+impl<'a, J> IntoFuture for InAppStart<'a, J> {
     type Output = Result<Started, Error>;
     type IntoFuture = Pin<Box<dyn Future<Output = Result<Started, Error>> + Send + 'a>>;
 
     fn into_future(self) -> Self::IntoFuture {
         Box::pin(async move {
-            let InAppStart { client, task: name, request, actor, key } = self;
+            let InAppStart { client, task: name, request, actor, key, task_type: _ } = self;
             let request = request.map_err(|error| Error::Input {
                 message: "the task's input could not be written as JSON".to_owned(),
                 source: Some(error),

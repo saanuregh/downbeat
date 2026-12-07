@@ -5,6 +5,7 @@
 use std::ops::RangeInclusive;
 use std::time::Duration;
 
+use super::Queue;
 use crate::units::format_duration;
 
 /// Every limit a task can set, with the defaults from the design. `#[task(…)]` builds one of these
@@ -12,7 +13,7 @@ use crate::units::format_duration;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Limits {
     /// The lane the run waits in. A worker serves chosen queues.
-    pub queue: &'static str,
+    pub queue: Queue,
     /// Higher is picked first within a queue.
     pub priority: i16,
     /// The function is cancelled, then killed, after this long.
@@ -46,7 +47,7 @@ pub struct Limits {
 impl Limits {
     /// The defaults every task starts from.
     pub const DEFAULT: Limits = Limits {
-        queue: "default",
+        queue: Queue::DEFAULT,
         priority: 0,
         timeout: Duration::from_mins(5),
         kill_grace: None,
@@ -289,7 +290,7 @@ mod tests {
     #[test]
     fn describes_only_what_differs() {
         assert!(Limits::DEFAULT.describe().is_empty());
-        let heavy = Limits { queue: "heavy", timeout: Duration::from_hours(2), ..Limits::DEFAULT };
+        let heavy = Limits { queue: super::Queue::named("heavy"), timeout: Duration::from_hours(2), ..Limits::DEFAULT };
         assert_eq!(heavy.describe(), vec!["queue heavy", "timeout 2h"]);
     }
 }

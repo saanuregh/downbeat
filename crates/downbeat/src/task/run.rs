@@ -2,6 +2,7 @@
 
 use std::fmt;
 use std::future::{Future, IntoFuture};
+use std::marker::PhantomData;
 use std::pin::Pin;
 use std::sync::Arc;
 
@@ -12,7 +13,9 @@ use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use super::{Program, ProgramSpec, Started, Task, TaskData, TaskEnding, TaskError, TaskResult};
+use super::{
+    DatedTask, Program, ProgramSpec, Started, SupportsDryRun, Task, TaskData, TaskEnding, TaskError, TaskResult,
+};
 use crate::task::ProgramEnv;
 
 /// The run a task function is doing.
@@ -137,9 +140,10 @@ impl Run {
     /// run: the engine keys the request on this run and the position of the call. A dated task is
     /// started for this run's date, unless `.for_date(…)` names another.
     #[allow(clippy::needless_pass_by_value)] // The input is the request's: passing it is handing it over.
-    pub fn start<J: Task>(&self, task: J, input: J::Input) -> Start<'_> {
+    pub fn start<J: Task>(&self, task: J, input: J::Input) -> Start<'_, J> {
         let _ = task;
         Start {
+            task: PhantomData,
             run: self,
             request: serde_json::to_value(&input)
                 .map_err(|error| TaskError::msg(format!("the input to {} could not be encoded: {error}", J::NAME)))
@@ -234,25 +238,49 @@ impl Run {
     }
 }
 
-/// A pending `run.start(…)`. Await it, optionally after setting the start's options, such as
-/// `.priority(…)`, `.wait_until(…)` or `.without_children()`.
+/// A pending `run.start(…)` of the task `J`. Await it, optionally after setting the start's
+/// options, such as `.priority(…)`, `.wait_until(…)` or `.without_children()`; `.dry_run()` only
+/// for a task marked `supports_dry_run`, and `.for_date(…)` only for a dated task.
 #[must_use = "a start request does nothing until it is awaited"]
-pub struct Start<'a> {
+pub struct Start<'a, J> {
     run: &'a Run,
     request: TaskResult<RunStartRequest>,
+    task: PhantomData<fn() -> J>,
 }
 
-impl fmt::Debug for Start<'_> {
+impl<J> fmt::Debug for Start<'_, J> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Start").field("request", &self.request).finish_non_exhaustive()
     }
 }
 
-impl Start<'_> {
-    downbeat_client::start_setters!(|this| this.request.as_mut().ok().map(|start| &mut start.request));
+impl<J: Task> Start<'_, J> {
+    downbeat_client::start_setters!(common, |this| this.request.as_mut().ok().map(|start| &mut start.request));
+
+    /// A dry run: the run's `run.is_dry_run()` is true. Only for a task marked `supports_dry_run`.
+    pub fn dry_run(mut self) -> Self
+    where
+        J: SupportsDryRun,
+    {
+        if let Ok(start) = &mut self.request {
+            start.request.dry_run = true;
+        }
+        self
+    }
+
+    /// The date the run is for, in place of this run's date. Only for a dated task.
+    pub fn for_date(mut self, date: NaiveDate) -> Self
+    where
+        J: DatedTask,
+    {
+        if let Ok(start) = &mut self.request {
+            start.request.for_date = Some(date);
+        }
+        self
+    }
 }
 
-impl<'a> IntoFuture for Start<'a> {
+impl<'a, J> IntoFuture for Start<'a, J> {
     type Output = TaskResult<Started>;
     type IntoFuture = Pin<Box<dyn Future<Output = TaskResult<Started>> + Send + 'a>>;
 

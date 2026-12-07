@@ -108,7 +108,7 @@ async fn fetching_skips_until_the_exchange_has_published() {
     let monday = date(2026, 11, 23);
     // 09:15 in Mumbai, the open, is 03:45 UTC.
     let open = Utc.with_ymd_and_hms(2026, 11, 23, 3, 45, 0).unwrap();
-    let run = TestRun::new().due(open).clock_at(open).for_date(monday).with_state(Market { exchange: Exchange });
+    let run = TestRun::dated(fetch_prices, monday).due(open).clock_at(open).with_state(Market { exchange: Exchange });
     let outcome = fetch_prices.test(&run).await;
     assert_eq!(outcome, Outcome::Skipped("the exchange has published nothing yet".into()));
     assert_eq!(run.progress_lines(), ["asking the exchange"]);
@@ -118,9 +118,8 @@ async fn fetching_skips_until_the_exchange_has_published() {
 async fn fetching_finds_more_prices_as_the_day_goes_on() {
     let monday = date(2026, 11, 23);
     let fetch_at = |hour, minute| {
-        let run = TestRun::new()
+        let run = TestRun::dated(fetch_prices, monday)
             .clock_at(Utc.with_ymd_and_hms(2026, 11, 23, hour, minute, 0).unwrap())
-            .for_date(monday)
             .with_state(Market { exchange: Exchange });
         async move {
             let outcome = fetch_prices.test(&run).await;

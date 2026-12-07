@@ -1,0 +1,57 @@
+error[E0277]: the task `undated_target` is not dated
+  --> tests/compile_fail/for_date_needs_a_dated_task.rs:11:35
+   |
+11 |     run.start(undated_target, ()).for_date(*date).await?;
+   |                                   ^^^^^^^^ this needs a dated task
+   |
+help: the trait `DatedTask` is not implemented for `undated_target`
+  --> tests/compile_fail/for_date_needs_a_dated_task.rs:4:1
+   |
+ 4 | #[task]
+   | ^^^^^^^
+   = note: a dated task's function takes `date: ForDate` right after `run: Run` (a `#[program]` takes it first)
+   = note: only a dated task has `.for_date(…)` on a start, `done_on_same_date()` and `TestRun::dated`; test an undated task with `TestRun::new(task)`
+help: the trait `DatedTask` is implemented for `starts_it`
+  --> tests/compile_fail/for_date_needs_a_dated_task.rs:9:1
+   |
+ 9 | #[task]
+   | ^^^^^^^
+note: required by a bound in `downbeat::Start::<'_, J>::for_date`
+  --> src/task/run.rs
+   |
+   | impl<J: Task> Start<'_, J> {
+...
+   |     pub fn for_date(mut self, date: NaiveDate) -> Self
+   |     where
+   |         J: DatedTask,
+   |            ^^^^^^^^^ required by this bound in `Start::<'_, J>::for_date`
+   = note: this error originates in the attribute macro `task` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: the task `undated_target` is not dated
+  --> tests/compile_fail/for_date_needs_a_dated_task.rs:16:46
+   |
+16 |     let _ = client.start(undated_target, ()).for_date(day).await;
+   |                                              ^^^^^^^^ this needs a dated task
+   |
+help: the trait `DatedTask` is not implemented for `undated_target`
+  --> tests/compile_fail/for_date_needs_a_dated_task.rs:4:1
+   |
+ 4 | #[task]
+   | ^^^^^^^
+   = note: a dated task's function takes `date: ForDate` right after `run: Run` (a `#[program]` takes it first)
+   = note: only a dated task has `.for_date(…)` on a start, `done_on_same_date()` and `TestRun::dated`; test an undated task with `TestRun::new(task)`
+help: the trait `DatedTask` is implemented for `starts_it`
+  --> tests/compile_fail/for_date_needs_a_dated_task.rs:9:1
+   |
+ 9 | #[task]
+   | ^^^^^^^
+note: required by a bound in `InAppStart::<'_, J>::for_date`
+  --> src/in_app_client.rs
+   |
+   | impl<J: Task> InAppStart<'_, J> {
+...
+   |     pub fn for_date(mut self, date: chrono::NaiveDate) -> Self
+   |     where
+   |         J: DatedTask,
+   |            ^^^^^^^^^ required by this bound in `InAppStart::<'_, J>::for_date`
+   = note: this error originates in the attribute macro `task` (in Nightly builds, run with -Z macro-backtrace for more info)

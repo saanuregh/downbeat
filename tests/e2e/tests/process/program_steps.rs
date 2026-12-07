@@ -155,14 +155,15 @@ async fn a_cancel_stops_a_step_with_sigterm_and_leaves_none_of_its_group() {
 
 #[tokio::test]
 async fn a_test_run_records_the_step_and_ends_it_as_the_test_says() {
-    let run = TestRun::new().program_ending(Outcome::Succeeded(()));
+    let run = TestRun::new(passes_a_value_to_a_step).program_ending(Outcome::Succeeded(()));
     let outcome = passes_a_value_to_a_step.test(&run, Text { text: "candles".into() }).await;
     assert_eq!(outcome, Outcome::Succeeded(()));
     let programs = run.programs();
     assert_eq!(programs.len(), 1);
     assert_eq!(programs[0].args().last().map(String::as_str), Some("candles"));
 
-    let outcome = passes_a_value_to_a_step.test(&TestRun::new(), Text { text: "candles".into() }).await;
+    let outcome =
+        passes_a_value_to_a_step.test(&TestRun::new(passes_a_value_to_a_step), Text { text: "candles".into() }).await;
     let Outcome::Failed(error) = outcome else { panic!("a step with no ending given fails: {outcome:?}") };
     assert!(error.contains("TestRun::program_ending"), "{error}");
 }

@@ -25,6 +25,8 @@ pub(crate) struct Arguments {
     /// `if_changed`: skip a run whose input is the one the task last succeeded on. Kept with where
     /// it was written, for an error on a function with no input.
     pub(crate) if_changed: Option<syn::Path>,
+    /// `supports_dry_run`: the task implements `SupportsDryRun`.
+    pub(crate) supports_dry_run: bool,
 }
 
 /// A rule the attribute names: the path of a function, and that function's own name, which is
@@ -76,7 +78,10 @@ pub(crate) fn parse(attribute: TokenStream) -> syn::Result<Arguments> {
                         arguments.if_changed = Some(path);
                         continue;
                     }
-                    "supports_dry_run" => quote!(limits.supports_dry_run = true;),
+                    "supports_dry_run" => {
+                        arguments.supports_dry_run = true;
+                        quote!(limits.supports_dry_run = true;)
+                    }
                     _ => return Err(unknown(&path, &key)),
                 };
                 arguments.settings.push(setting);
@@ -118,7 +123,7 @@ pub(crate) fn parse(attribute: TokenStream) -> syn::Result<Arguments> {
 /// The statement that sets one limit, refusing a literal value that cannot work.
 fn limit(key: &str, value: &Expr, path: &syn::Path, literals: &mut Literals) -> syn::Result<TokenStream> {
     Ok(match key {
-        "queue" => quote!(limits.queue = #value;),
+        "queue" => queue(value)?,
         "priority" => quote!(limits.priority = #value;),
         "timeout" => {
             refuse_zero_duration(value, key)?;
@@ -175,6 +180,35 @@ fn limit(key: &str, value: &Expr, path: &syn::Path, literals: &mut Literals) -> 
         }
         _ => return Err(unknown(path, key)),
     })
+}
+
+/// `queue = HEAVY`: the path of a `Queue` const, read in a const so a bad name fails to compile.
+/// A string is refused, because a typo in one would make a queue that no worker serves.
+fn queue(value: &Expr) -> syn::Result<TokenStream> {
+    match value {
+        Expr::Path(path) if path.qself.is_none() => Ok(quote! {
+            limits.queue = {
+                const QUEUE: ::downbeat::Queue = #path;
+                QUEUE
+            };
+        }),
+        Expr::Lit(syn::ExprLit { lit: syn::Lit::Str(name), .. }) => {
+            let name = name.value();
+            let constant = name.to_uppercase().replace(|character: char| !character.is_ascii_alphanumeric(), "_");
+            Err(syn::Error::new_spanned(
+                value,
+                format!(
+                    "write queue as a `Queue` const, named once so a typo does not compile: \
+                     `const {constant}: Queue = Queue::named(\"{name}\");` then `queue = {constant}`"
+                ),
+            ))
+        }
+        _ => Err(syn::Error::new_spanned(
+            value,
+            "write queue as the path of a `Queue` const: `const HEAVY: Queue = Queue::named(\"heavy\");` then \
+             `queue = HEAVY`",
+        )),
+    }
 }
 
 /// A rule's value: the path of a named function, whose last segment is the rule's name.

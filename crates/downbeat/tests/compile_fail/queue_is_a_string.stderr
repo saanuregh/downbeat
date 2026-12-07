@@ -1,0 +1,5 @@
+error: write queue as a `Queue` const, named once so a typo does not compile: `const HEAVY: Queue = Queue::named("heavy");` then `queue = HEAVY`
+ --> tests/compile_fail/queue_is_a_string.rs:3:16
+  |
+3 | #[task(queue = "heavy")]
+  |                ^^^^^^^

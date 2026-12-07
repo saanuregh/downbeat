@@ -2,6 +2,7 @@
 
 use std::collections::VecDeque;
 use std::future::Future;
+use std::marker::PhantomData;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -14,17 +15,21 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::task::{
-    Outcome, ProgramSpec, Run, RunLink, RunStartRequest, Started, Task, TaskEnding, TaskError, TaskResult, decode,
+    DatedTask, Outcome, ProgramSpec, Run, RunLink, RunStartRequest, Started, SupportsDryRun, Task, TaskEnding,
+    TaskError, TaskResult, UndatedTask, decode,
 };
 
-/// A run for a task's test: give it to the task's generated `.test(&run, …)`, then read what the
-/// function did through it. Attempt 1, due now, on the real clock in UTC, never cancelled, with
-/// no date. Each `.test` call with the same `TestRun` adds to the same records.
+/// A run for a task's test: make it for the task, give it to the task's generated
+/// `.test(&run, …)`, then read what the function did through it. Attempt 1, due now, on the real
+/// clock in UTC, never cancelled. Each `.test` call with the same `TestRun` adds to the same
+/// records.
 ///
-/// `S` is the state the function is given, set with [`TestRun::with_state`]; `()` without one. The
-/// test of a task that takes `&S` takes only a `TestRun<S>`, so leaving the state out does not
-/// compile.
-pub struct TestRun<S = ()> {
+/// `J` is the task it tests: [`TestRun::new`] makes one for an undated task, and
+/// [`TestRun::dated`] one for a dated task, with its date, so a dated task's test cannot leave the
+/// date out. `S` is the state the function is given, set with [`TestRun::with_state`]; `()`
+/// without one. The test of a task that takes `&S` takes only a `TestRun` holding an `S`, so leaving
+/// the state out does not compile.
+pub struct TestRun<J, S = ()> {
     attempt: u32,
     due_at: DateTime<Utc>,
     for_date: Option<NaiveDate>,
@@ -35,11 +40,13 @@ pub struct TestRun<S = ()> {
     last_checkpoint: Option<Value>,
     records: Arc<Records>,
     state: S,
+    task: PhantomData<fn() -> J>,
 }
 
-impl<S> std::fmt::Debug for TestRun<S> {
+impl<J: Task, S> std::fmt::Debug for TestRun<J, S> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("TestRun")
+            .field("task", &J::NAME)
             .field("attempt", &self.attempt)
             .field("due_at", &self.due_at)
             .field("for_date", &self.for_date)
@@ -54,19 +61,31 @@ impl<S> std::fmt::Debug for TestRun<S> {
     }
 }
 
-impl Default for TestRun {
-    fn default() -> Self {
-        TestRun::new()
+impl<J: UndatedTask> TestRun<J> {
+    /// A run of an undated task, on attempt 1, due now, on the real clock in UTC, never cancelled.
+    /// A dated task's run is made with [`TestRun::dated`].
+    pub fn new(task: J) -> Self {
+        let _ = task;
+        TestRun::with_date(None)
     }
 }
 
-impl TestRun {
-    /// A run on attempt 1, due now, on the real clock in UTC, never cancelled, with no date.
-    pub fn new() -> Self {
+impl<J: DatedTask> TestRun<J> {
+    /// A run of a dated task for this date, which the function gets as its `ForDate`, on attempt
+    /// 1, due now, on the real clock in UTC, never cancelled. The dated tasks the function starts
+    /// are started for this date too, as in production.
+    pub fn dated(task: J, date: NaiveDate) -> Self {
+        let _ = task;
+        TestRun::with_date(Some(date))
+    }
+}
+
+impl<J: Task> TestRun<J> {
+    fn with_date(for_date: Option<NaiveDate>) -> Self {
         TestRun {
             attempt: 1,
             due_at: Utc::now(),
-            for_date: None,
+            for_date,
             dry_run: false,
             zone: Tz::UTC,
             clock: None,
@@ -74,12 +93,13 @@ impl TestRun {
             last_checkpoint: None,
             records: Arc::new(Records::default()),
             state: (),
+            task: PhantomData,
         }
     }
 
     /// With this state, which the function gets as its `&S`, as the definition's state would be
     /// built in production. A task that takes `&S` is tested only with it.
-    pub fn with_state<S>(self, state: S) -> TestRun<S> {
+    pub fn with_state<S>(self, state: S) -> TestRun<J, S> {
         TestRun {
             attempt: self.attempt,
             due_at: self.due_at,
@@ -91,19 +111,30 @@ impl TestRun {
             last_checkpoint: self.last_checkpoint,
             records: self.records,
             state,
+            task: PhantomData,
         }
     }
 }
 
-impl<S> TestRun<S> {
-    /// For this date: what a dated task's or program task's test needs. A dated task's test without it
-    /// panics. The tasks the function starts are started for this date too.
-    #[must_use]
-    pub fn for_date(mut self, date: NaiveDate) -> Self {
-        self.for_date = Some(date);
+/// What a test run holds for a task that takes `&S`: an `S`, given with [`TestRun::with_state`].
+/// The generated `.test` of such a task asks for it, so a run without the state does not compile.
+#[diagnostic::on_unimplemented(
+    message = "this test run has no `{S}`, the state the task takes",
+    label = "the task takes `&{S}`",
+    note = "give the run the state with `.with_state(state)`, such as `TestRun::new(task).with_state(state)`"
+)]
+pub trait TestState<S> {
+    /// The state the function is given.
+    fn state(&self) -> &S;
+}
+
+impl<S> TestState<S> for S {
+    fn state(&self) -> &S {
         self
     }
+}
 
+impl<J: Task, S> TestRun<J, S> {
     /// Due at this instant, which [`Run::due_at`] returns. It does not set [`Run::now`]; see
     /// [`TestRun::clock_at`].
     #[must_use]
@@ -120,15 +151,21 @@ impl<S> TestRun<S> {
         self
     }
 
-    /// With [`Run::today`] read in this zone, such as `"Asia/Kolkata"`, as the definition's zone
-    /// would be.
-    ///
-    /// # Panics
-    ///
-    /// When the zone is not an IANA name.
+    /// With [`Run::today`] read in this zone, such as `chrono_tz::Asia::Kolkata`, as the
+    /// definition's zone would be.
     #[must_use]
-    pub fn in_zone(mut self, zone: &str) -> Self {
-        self.zone = zone.parse().unwrap_or_else(|_| panic!("'{zone}' is not a time zone; use an IANA name"));
+    pub fn in_zone(mut self, zone: Tz) -> Self {
+        self.zone = zone;
+        self
+    }
+
+    /// As a dry run: [`Run::is_dry_run`] is true. Only for a task marked `supports_dry_run`.
+    #[must_use]
+    pub fn dry_run(mut self) -> Self
+    where
+        J: SupportsDryRun,
+    {
+        self.dry_run = true;
         self
     }
 
@@ -143,13 +180,6 @@ impl<S> TestRun<S> {
     #[must_use]
     pub fn already_cancelled(self) -> Self {
         self.cancelled.cancel();
-        self
-    }
-
-    /// As a dry run.
-    #[must_use]
-    pub fn dry_run(mut self) -> Self {
-        self.dry_run = true;
         self
     }
 
@@ -180,14 +210,14 @@ impl<S> TestRun<S> {
     /// # Panics
     ///
     /// When a recorded input does not decode, which a start through `run.start` cannot record.
-    pub fn started<J: Task>(&self, task: J) -> Vec<RecordedStart<J::Input>> {
+    pub fn started<T: Task>(&self, task: T) -> Vec<RecordedStart<T::Input>> {
         let _ = task;
         self.started_all()
             .into_iter()
-            .filter(|start| start.task == J::NAME)
+            .filter(|start| start.task == T::NAME)
             .map(|start| RecordedStart {
                 input: decode(start.input)
-                    .unwrap_or_else(|error| panic!("a start of {} did not decode: {error}", J::NAME)),
+                    .unwrap_or_else(|error| panic!("a start of {} did not decode: {error}", T::NAME)),
                 task: start.task,
                 priority: start.priority,
                 wait_until: start.wait_until,
@@ -260,7 +290,7 @@ impl<S> TestRun<S> {
         &self.state
     }
 
-    /// The date given with [`TestRun::for_date`], for a dated task's test.
+    /// The date given with [`TestRun::dated`]; `None` for an undated task's run.
     pub(crate) fn date(&self) -> Option<NaiveDate> {
         self.for_date
     }

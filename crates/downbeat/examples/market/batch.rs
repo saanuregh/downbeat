@@ -6,11 +6,11 @@
 
 use downbeat::prelude::*;
 
-use crate::Market;
 use crate::accounts::Broker;
+use crate::{HEAVY, Market};
 
 /// Rebuilds the search index, on the heavy queue with an hour to finish, under a name of its own.
-#[task(name = "rebuild_index", queue = "heavy", timeout = 1.hours(), attempts = 2)]
+#[task(name = "rebuild_index", queue = HEAVY, timeout = 1.hours(), attempts = 2)]
 async fn rebuild_search_index(run: Run) -> TaskResult<()> {
     run.progress("rebuilding the search index");
     Ok(())

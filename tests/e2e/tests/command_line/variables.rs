@@ -87,3 +87,27 @@ async fn downbeat_queues_sets_the_queues_a_worker_claims_from() {
         sqlx::query_scalar("SELECT queues FROM downbeat.worker").fetch_one(&database.pool).await.unwrap();
     assert_eq!(queues, serde_json::json!({"quick": 1}));
 }
+
+#[tokio::test]
+async fn a_queue_no_task_uses_is_warned_about_and_the_others_are_still_served() {
+    let database = support::Database::fresh().await;
+    let client = downbeat::InAppClient::connect(downbeat_e2e::definition, &database.url).await.unwrap();
+    let app = support::App::logging_with_env(
+        &database,
+        &["worker"],
+        ScheduleGroup::Base,
+        &[("DOWNBEAT_QUEUES", "quick=1,quik=1")],
+    );
+
+    app.wait_until_logged("DOWNBEAT_QUEUES names queues that no task in this build uses: quik").await;
+    let run = client
+        .start(downbeat_e2e::runtime_tasks::naps_on_the_quick_queue, downbeat_e2e::Number { n: 1 })
+        .await
+        .unwrap()
+        .run_id();
+    let done = support::finished_or_explain(&database.pool, run, support::SOON, || app.log()).await;
+    assert_eq!(done.status, "succeeded", "{}", done.reason);
+    let queues: serde_json::Value =
+        sqlx::query_scalar("SELECT queues FROM downbeat.worker").fetch_one(&database.pool).await.unwrap();
+    assert_eq!(queues, serde_json::json!({"quick": 1, "quik": 1}), "the worker still serves every queue it was given");
+}

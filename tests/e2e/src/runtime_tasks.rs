@@ -113,8 +113,11 @@ pub async fn fails_then_waits_a_minute(_run: Run) -> TaskResult<()> {
     Err(TaskError::msg("fails on purpose"))
 }
 
+/// A queue no worker in the tests serves.
+pub const NOBODY_SERVES: Queue = Queue::named("nobody_serves");
+
 /// On a queue no worker in the tests serves.
-#[task(queue = "nobody_serves")]
+#[task(queue = NOBODY_SERVES)]
 pub async fn on_an_unserved_queue(_run: Run) -> TaskResult<()> {
     Ok(())
 }
@@ -214,7 +217,7 @@ pub async fn ticks_unless_unchanged(_run: Run, input: Text) -> TaskResult<Text> 
 }
 
 /// Sleeps this many milliseconds on the `quick` queue.
-#[task(queue = "quick", attempts = 2, backoff = 1.seconds(), retry_on = [Error, Crash])]
+#[task(queue = crate::QUICK, attempts = 2, backoff = 1.seconds(), retry_on = [Error, Crash])]
 pub async fn naps_on_the_quick_queue(_run: Run, input: crate::Number) -> TaskResult<()> {
     tokio::time::sleep(std::time::Duration::from_millis(u64::try_from(input.n).unwrap_or(0))).await;
     Ok(())

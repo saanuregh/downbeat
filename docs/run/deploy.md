@@ -13,7 +13,7 @@ the [command line reference](../reference/cli.md); every setting is in the
 | Role | Started with | Does |
 | --- | --- | --- |
 | Server | `<binary> server` | Fires schedules, drives backfills, delivers finished runs and events to `on_event`, and watches for overdue tasks. With `DOWNBEAT_LISTEN` it also serves the API, the health checks and the console. |
-| Worker | `<binary> worker`, with `DOWNBEAT_QUEUES=default=8,heavy=1` | Claims runs from the queues in `DOWNBEAT_QUEUES` and runs each in a child process, with that many slots per queue. |
+| Worker | `<binary> worker`, with `DOWNBEAT_QUEUES=default=8,heavy=1` | Claims runs from the queues in `DOWNBEAT_QUEUES` and runs each in a child process, with that many slots per queue. It warns at start about a queue that no task in its build uses, and still serves it. |
 | Both | `<binary> server worker` | Both roles in one process. Good for development and small setups. |
 
 - Every process with a role also runs the **reaper**. It takes back runs from workers that died,

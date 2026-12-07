@@ -128,7 +128,7 @@ impl NewRun {
     pub(crate) fn new(task: &str, limits: &Limits, started_by: StartedBy, place: Place) -> NewRun {
         NewRun {
             task: task.to_owned(),
-            queue: limits.queue.to_owned(),
+            queue: limits.queue.name().to_owned(),
             priority: limits.priority,
             input: None,
             input_hash: None,
