@@ -23,7 +23,7 @@ const REGISTER_EVERY: Duration = Duration::from_secs(60);
 
 pub(crate) async fn serve(pool: PgPool, registry: Arc<Registry>, stop: CancellationToken) -> sqlx::Result<()> {
     fire::register(&pool, &registry).await?;
-    tracing::info!(schedules = registry.schedules.len(), environment = ?registry.environment, "server started");
+    tracing::info!(schedules = registry.schedules.len(), "server started");
 
     let tick = registry.settings.poll;
     let steps: [(Duration, Step); 5] = [

@@ -1,6 +1,6 @@
 //! The test kit's whole-day view and typed answers: every schedule's firings on a date, the
-//! schedules an environment has (a task's own environments included), a lookup error that tells a
-//! typo from another environment's schedule, and a test run: its settings as a task function reads them, and what the function did,
+//! schedules each deployment's definition has, a lookup error that names an unknown schedule, and
+//! a test run: its settings as a task function reads them, and what the function did,
 //! such as the starts it made, decoded through the started task's input.
 
 use chrono::{DateTime, NaiveTime, TimeZone, Utc};
@@ -30,8 +30,8 @@ async fn seed(_run: Run) -> TaskResult<()> {
     Ok(())
 }
 
-/// Exists only in production, so its schedule does too.
-#[task(environments = ["production"])]
+/// Scheduled only in production.
+#[task]
 async fn back_up(_run: Run) -> TaskResult<()> {
     Ok(())
 }
@@ -79,14 +79,29 @@ async fn write_report(run: Run) -> TaskResult<String> {
     Ok(if run.is_dry_run() { "would write".into() } else { "written".into() })
 }
 
-fn brokers(pipeline: &mut Pipeline) {
+/// The deployments the product's definition is built for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Deployment {
+    Production,
+    Dev,
+}
+
+fn brokers(pipeline: &mut Pipeline, deployment: Deployment) {
     pipeline.task(statement).schedule(daily_at(["07:00"]).named("statement_morning").input(|_| 7));
-    pipeline
-        .task(fetch)
-        .schedule(daily_at(["07:00"]).named("fetch_morning").in_environments(["production"]).input(|_| 3));
+    let production = deployment == Deployment::Production;
+    let fetches = pipeline.task(fetch);
+    if production {
+        fetches.schedule(daily_at(["07:00"]).named("fetch_morning").input(|_| 3));
+    }
+    let back_ups = pipeline.task(back_up);
+    if production {
+        back_ups.schedule(daily_at(["23:00"]).named("nightly_backup"));
+    }
+    let seeds = pipeline.task(seed);
+    if !production {
+        seeds.schedule(daily_at(["06:00"]).named("seed_dev"));
+    }
     pipeline.task(ping).schedule(every(1.hours()).named("hourly_ping"));
-    pipeline.task(seed).schedule(daily_at(["06:00"]).named("seed_dev").in_environments(["dev"]));
-    pipeline.task(back_up).schedule(daily_at(["23:00"]).named("nightly_backup"));
     pipeline.task(fan_out);
     pipeline.task(read_clock);
     pipeline.task(read_dates);
@@ -94,10 +109,9 @@ fn brokers(pipeline: &mut Pipeline) {
     pipeline.task(write_report);
 }
 
-fn definition() -> Definition {
+fn definition_for(deployment: Deployment) -> Definition {
     let mut definition = Definition::new("Asia/Kolkata");
-    definition.environments(["production", "dev"]);
-    definition.pipeline("brokers", brokers);
+    definition.pipeline("brokers", move |pipeline| brokers(pipeline, deployment));
     definition
 }
 
@@ -106,27 +120,16 @@ fn monday() -> NaiveDate {
 }
 
 #[test]
-fn names_lists_the_schedules_of_the_environment() {
-    let production = Schedules::of(definition(), Some("production")).unwrap();
+fn names_lists_the_schedules_of_each_deployment_s_definition() {
+    let production = Schedules::of(definition_for(Deployment::Production)).unwrap();
     assert_eq!(production.names(), ["fetch_morning", "hourly_ping", "nightly_backup", "statement_morning"]);
-    let every = Schedules::of(definition(), None).unwrap();
-    assert_eq!(every.names(), ["fetch_morning", "hourly_ping", "nightly_backup", "seed_dev", "statement_morning"]);
-}
-
-#[test]
-fn a_schedule_without_environments_exists_only_where_its_task_does() {
-    let dev = Schedules::of(definition(), Some("dev")).unwrap();
+    let dev = Schedules::of(definition_for(Deployment::Dev)).unwrap();
     assert_eq!(dev.names(), ["hourly_ping", "seed_dev", "statement_morning"]);
-    let elsewhere = dev.on("nightly_backup", monday()).unwrap_err();
-    assert_eq!(
-        elsewhere,
-        ScheduleLookup::NotInEnvironment { schedule: "nightly_backup".into(), environment: "dev".into() }
-    );
 }
 
 #[test]
 fn a_day_lists_every_firing_by_time_then_name() {
-    let schedules = Schedules::of(definition(), Some("production")).unwrap();
+    let schedules = Schedules::of(definition_for(Deployment::Production)).unwrap();
     let day: Vec<Firing> = schedules.day(monday()).unwrap();
 
     let order: Vec<(NaiveTime, &str)> =
@@ -160,18 +163,14 @@ fn a_day_lists_every_firing_by_time_then_name() {
 }
 
 #[test]
-fn a_lookup_tells_a_typo_from_another_environments_schedule() {
-    let schedules = Schedules::of(definition(), Some("production")).unwrap();
+fn a_lookup_names_a_schedule_the_definition_does_not_have() {
+    let schedules = Schedules::of(definition_for(Deployment::Production)).unwrap();
     let typo = schedules.on("fetch_mornin", monday()).unwrap_err();
     assert_eq!(typo, ScheduleLookup::Unknown("fetch_mornin".into()));
     assert_eq!(typo.to_string(), "there is no schedule named fetch_mornin");
 
-    let elsewhere = schedules.on("seed_dev", monday()).unwrap_err();
-    assert_eq!(
-        elsewhere,
-        ScheduleLookup::NotInEnvironment { schedule: "seed_dev".into(), environment: "production".into() }
-    );
-    assert_eq!(elsewhere.to_string(), "the schedule seed_dev is not in the environment production");
+    let in_dev_only = schedules.on("seed_dev", monday()).unwrap_err();
+    assert_eq!(in_dev_only, ScheduleLookup::Unknown("seed_dev".into()));
 }
 
 #[tokio::test]

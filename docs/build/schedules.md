@@ -1,7 +1,7 @@
 # Schedules
 
 For product developers saying when tasks start. It covers `daily_at` and `every`, special days, zones,
-environments, late occurrences, and what deploys do to schedules.
+deployments with different schedules, late occurrences, and what deploys do to schedules.
 
 Two words used here:
 
@@ -33,7 +33,6 @@ fire only on its dates, and a run started any other way for a date that does not
 | `.on_weekdays([Weekday::Mon, Weekday::Tue, …])` | Only on these weekdays (`chrono::Weekday`, in the prelude). | Every day |
 | `.on_days_of_month([1, 15])` | Only on these days of the month, 1 to 31. | Every day |
 | `.input(\|occurrence\| …)` | The input of each run, computed from the `&Occurrence`. Required when the task takes an input: without it, the code does not compile. A fixed value is `\|_\| value`. | None |
-| `.in_environments(["production"])` | The schedule exists only in these environments; see [other times per environment](#other-times-per-environment). | Every environment |
 | `.expire_after(1.hours())` | An occurrence is only worth running within this long of its time; see [late and missed occurrences](#late-and-missed-occurrences). At least one minute, because firing comes at least a poll after the time. | `every`: one interval. `daily_at`: no limit. |
 | `.named("morning")` | The schedule's name. A task's second schedule needs one. | The task's name |
 | `.for_previous_date()` | For a [dated task](tasks.md#dated-tasks): each run is for the latest of the task's dates before the occurrence's date, such as a morning run that redoes last evening's session. It fires on every day its own times allow, so after a day off it runs the same date again. | The occurrence's date |
@@ -206,48 +205,66 @@ A paused schedule creates nothing, and its position still moves forward, so resu
 releases a backlog. The task can still be started by hand. Pausing a *task* is stronger: it holds
 every run of the task, however it was started. See [Actions](../operate/actions.md).
 
-## Environments
+## Different deployments
 
-`definition.environments([…])` lists the names your product uses. Each process says which one it
-is with `DOWNBEAT_ENVIRONMENT`.
-
-- A schedule with `.in_environments([…])` exists only in those environments. Elsewhere it is not
-  registered at all and never fires.
-- A schedule of a task with `#[task(environments = […])]` exists only where the task does: without
-  `.in_environments(…)` it takes the task's list, and with it, `check` fails on a name outside the
-  task's list. See [a task in some environments only](tasks.md#a-task-in-some-environments-only).
-- `check` and the API name the environments after its times, as in
-  `daily at 06:03, in production`.
-- `check` fails on an environment name the definition does not list, and on an empty list, so a
-  typo cannot silently turn a schedule off.
-- When the definition lists environments, a process started with another name refuses to start.
-  So does a server or worker started with none, because it would register every schedule,
-  production's included.
-
-### Other times per environment
-
-A task that fires at other times in some environments has one schedule per set of times, each with
-its own name and `.in_environments(…)`, on lists that do not overlap. Each environment then
-registers only its own.
+A product often runs in several deployments, such as production, staging and a developer's
+machine, with different schedules in each. The product builds one definition per deployment:
+`definition_for(env)` takes the deployment, a pipeline is a closure that captures it, and a
+schedule that belongs to some deployments only is added with an `if` or a `match`.
 
 ```rust
-// Shared API keys: each test environment calls a minute after the one before.
-pipeline
-    .task(refresh_token)
-    .schedule(daily_at(["07:33"]).expire_after(1.hours()).in_environments(["production"]))
-    .schedule(daily_at(["07:34"]).expire_after(1.hours()).named("refresh_token_uat1").in_environments(["uat1"]))
-    .schedule(daily_at(["07:35"]).expire_after(1.hours()).named("refresh_token_uat2").in_environments(["uat2"]));
-// Three times slower outside production.
-pipeline
-    .task(refresh_cache)
-    .schedule(every(5.minutes()).in_environments(["production"]))
-    .schedule(every(15.minutes()).named("refresh_cache_slow").in_environments(["staging", "development"]));
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum AppEnv {
+    Production,
+    Staging,
+}
+
+impl AppEnv {
+    /// Read from the product's own variable, which every process of a deployment has.
+    pub fn current() -> AppEnv {
+        match std::env::var("APP_ENV").as_deref() {
+            Ok("staging") => AppEnv::Staging,
+            _ => AppEnv::Production,
+        }
+    }
+}
+
+pub fn definition() -> Definition {
+    definition_for(AppEnv::current())
+}
+
+pub fn definition_for(env: AppEnv) -> Definition {
+    let mut definition = Definition::new("Asia/Kolkata");
+    definition.pipeline("upkeep", move |pipeline| upkeep(pipeline, env));
+    definition
+}
+
+fn upkeep(pipeline: &mut Pipeline, env: AppEnv) {
+    // Shared API keys: staging calls a minute after production.
+    let refresh = pipeline.task(refresh_token);
+    match env {
+        AppEnv::Production => refresh.schedule(daily_at(["07:33"]).expire_after(1.hours())),
+        AppEnv::Staging => refresh.schedule(daily_at(["07:34"]).expire_after(1.hours()).named("refresh_token_staging")),
+    };
+    // Every five minutes in production; staging has no schedule for it.
+    let cache = pipeline.task(refresh_cache);
+    if env == AppEnv::Production {
+        cache.schedule(every(5.minutes()));
+    }
+}
 ```
 
-- Each schedule is paused, overridden and run now by its own name, so a runbook names the one of
-  the environment it is about.
-- `check` lists every schedule, each with its environments; the API and the console list this
-  environment's.
+- Whatever the definition reads must give the same answer in every process of a deployment,
+  because the server, each worker and each run's child process build it. A child inherits the
+  worker's environment, except three secrets, so a variable such as `APP_ENV` set on the worker
+  reaches it.
+- Every task exists in every deployment. A task with no schedule in one deployment still runs
+  there when a person, a program or a link starts it; a task that must never run somewhere checks
+  that in its own code.
+- Name a schedule that exists in some deployments only, such as `refresh_token_staging`, so a
+  pause, an override or a runbook names the one it is about.
+- `check` and the [test kit](testing.md#checking-each-deployment) see the definition they are
+  given: check each deployment's.
 
 ## Across deploys
 

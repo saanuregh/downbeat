@@ -3,6 +3,7 @@
 
 use crate::support;
 
+use downbeat_e2e::ScheduleGroup;
 use std::time::Duration;
 
 use chrono::{DateTime, Datelike as _, Utc};
@@ -16,8 +17,9 @@ use uuid::Uuid;
 #[tokio::test]
 async fn two_servers_fire_each_occurrence_once() {
     let database = Database::fresh().await;
-    let _one = App::with_env(&database, &["server", "worker"], "schedules", &[("DOWNBEAT_QUEUES", "default=2")]);
-    let _two = App::with(&database, &["server"], "schedules");
+    let _one =
+        App::with_env(&database, &["server", "worker"], ScheduleGroup::Ticker, &[("DOWNBEAT_QUEUES", "default=2")]);
+    let _two = App::with(&database, &["server"], ScheduleGroup::Ticker);
 
     eventually(
         &database.pool,
@@ -35,7 +37,7 @@ async fn two_servers_fire_each_occurrence_once() {
 }
 
 #[tokio::test]
-async fn a_schedule_limited_to_another_environment_does_not_fire() {
+async fn a_schedule_the_definition_leaves_out_does_not_fire() {
     let database = Database::fresh().await;
     let _app = App::start(&database);
     tokio::time::sleep(Duration::from_secs(3)).await;
@@ -47,9 +49,9 @@ async fn a_schedule_limited_to_another_environment_does_not_fire() {
 }
 
 #[tokio::test]
-async fn the_schedules_list_shows_this_environments_schedules_with_their_next_time_and_pause() {
+async fn the_schedules_list_shows_the_definition_s_schedules_with_their_next_time_and_pause() {
     let database = Database::fresh().await;
-    let rpc = local_rpc_in(&database, "rules").await;
+    let rpc = local_rpc_in(&database, ScheduleGroup::Rules).await;
     rpc.pause_until_resumed(PauseKind::Schedule, "never_fires", "not today").await;
 
     let schedules = rpc.call::<Vec<ScheduleView>>(Request::SchedulesList { task: None }).await;
@@ -57,7 +59,7 @@ async fn the_schedules_list_shows_this_environments_schedules_with_their_next_ti
     let names: Vec<&str> = schedules.iter().map(|schedule| schedule.name.as_str()).collect();
     assert!(names.is_sorted(), "by name: {names:?}");
     assert!(names.contains(&"crowd_00"), "{names:?}");
-    assert!(!names.contains(&"every_second"), "only this environment's schedules: {names:?}");
+    assert!(!names.contains(&"every_second"), "only this definition's schedules: {names:?}");
     let view = |name: &str| schedules.iter().find(|schedule| schedule.name == name).unwrap();
     assert_eq!(view("never_fires").paused.as_ref().map(|pause| pause.note.as_str()), Some("not today"));
     assert_eq!(view("crowd_00").paused, None);
@@ -68,7 +70,7 @@ async fn the_schedules_list_shows_this_environments_schedules_with_their_next_ti
 #[tokio::test]
 async fn the_schedules_list_keeps_one_task_s_schedules_when_asked() {
     let database = Database::fresh().await;
-    let rpc = local_rpc_in(&database, "rules").await;
+    let rpc = local_rpc_in(&database, ScheduleGroup::Rules).await;
     let all = rpc.call::<Vec<ScheduleView>>(Request::SchedulesList { task: None }).await;
 
     let own: Vec<ScheduleView> = rpc.call(Request::SchedulesList { task: Some("never_on_the_clock".into()) }).await;
@@ -106,7 +108,7 @@ fn next_time_on_the_31st(after: DateTime<Utc>) -> DateTime<Utc> {
 #[tokio::test]
 async fn the_next_occurrence_is_the_schedules_next_time_even_after_a_failed_fire() {
     let database = Database::fresh().await;
-    let rpc = local_rpc_in(&database, "rules").await;
+    let rpc = local_rpc_in(&database, ScheduleGroup::Rules).await;
     let registered = "SELECT EXISTS (SELECT 1 FROM downbeat.schedule_state WHERE schedule = 'three_times_on_the_31st')";
     eventually(&database.pool, registered, SOON).await;
     // What a failed fire leaves behind: the server tries again in a minute.
@@ -130,7 +132,7 @@ async fn the_next_occurrence_is_the_schedules_next_time_even_after_a_failed_fire
 #[tokio::test]
 async fn the_calendar_shows_each_occurrences_finished_run_and_whether_its_schedule_is_paused() {
     let database = Database::fresh().await;
-    let rpc = local_rpc_in(&database, "schedules").await;
+    let rpc = local_rpc_in(&database, ScheduleGroup::Ticker).await;
     let finished = "SELECT count(*) >= 2 FROM downbeat.run_history WHERE schedule = 'ticker' AND status = 'succeeded'";
     eventually(&database.pool, finished, support::SOON).await;
     rpc.pause_until_resumed(PauseKind::Schedule, "ticker", "enough").await;
@@ -168,7 +170,7 @@ async fn the_calendar_shows_each_occurrences_finished_run_and_whether_its_schedu
 #[tokio::test]
 async fn the_schedules_list_shows_a_schedule_that_cannot_fire_until_it_fires_again() {
     let database = Database::fresh().await;
-    let rpc = local_rpc_in(&database, "rules").await;
+    let rpc = local_rpc_in(&database, ScheduleGroup::Rules).await;
     eventually(
         &database.pool,
         "SELECT EXISTS (SELECT 1 FROM downbeat.schedule_state WHERE schedule = 'dates_rule_panics')",

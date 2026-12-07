@@ -75,7 +75,6 @@ fn reports(pipeline: &mut Pipeline) {
 
 fn definition() -> Definition {
     let mut definition = Definition::new("Europe/London");
-    definition.environments(["production", "dev"]);
     definition.pipeline("reports", reports);
     definition
 }
@@ -97,8 +96,7 @@ fn main() -> std::process::ExitCode {
 
 | Method | Says | More |
 | --- | --- | --- |
-| `environments([…])` | The environments the product uses. | [Schedules](schedules.md#environments) |
-| `pipeline(name, function)` | A pipeline. | [Pipelines](pipelines.md) |
+| `pipeline(name, function)` | A pipeline, written as a function or as a closure, such as one that captures the deployment. | [Pipelines](pipelines.md), [different deployments](schedules.md#different-deployments) |
 | `provide(…)` | How to build a value tasks take by reference. | [Tasks](tasks.md#dependencies) |
 | `pass_env([…])`, `pass_secret_env([…])` | Variables every program gets. | [Tasks](tasks.md#program-tasks) |
 | `on_event(callback)` | Called for every finished run and every event. | [Monitoring](../run/monitoring.md) |
@@ -122,7 +120,6 @@ Point the product at a Postgres database and start both roles in one process:
 
 ```sh
 export DOWNBEAT_DATABASE_URL=postgres://localhost/myproduct
-export DOWNBEAT_ENVIRONMENT=dev
 export DOWNBEAT_QUEUES=default=4
 export DOWNBEAT_LOCAL=true
 cargo run -- server worker

@@ -3,6 +3,7 @@
 
 use crate::support;
 
+use downbeat_e2e::ScheduleGroup;
 use std::time::Duration;
 
 use downbeat::InAppClient;
@@ -23,7 +24,7 @@ async fn a_program_gets_a_cleared_environment_with_its_variables_and_its_input_o
     let _app = App::with_env(
         &database,
         &["server", "worker"],
-        "test",
+        ScheduleGroup::Base,
         &[("DOWNBEAT_QUEUES", "default=2"), ("E2E_PASSED", "passed on"), ("E2E_NOT_PASSED", "kept back")],
     );
     let dir = std::env::temp_dir().join(format!("program-{}", Uuid::new_v4()));
@@ -81,7 +82,7 @@ async fn a_failed_program_keeps_its_stderr_tail_redacted() {
     let _app = App::with_env(
         &database,
         &["server", "worker"],
-        "test",
+        ScheduleGroup::Base,
         &[("DOWNBEAT_QUEUES", "default=2"), ("E2E_SECRET", "hunter2")],
     );
 
@@ -183,7 +184,7 @@ async fn secret_variables_are_hidden_in_the_worker_log_and_the_kept_tail_even_ac
     let app = App::logging_with_env(
         &database,
         &["server", "worker"],
-        "test",
+        ScheduleGroup::Base,
         &[
             ("DOWNBEAT_QUEUES", "default=2"),
             (DEFINITION_ENV, "1"),
@@ -213,7 +214,7 @@ async fn standard_output_and_error_reach_the_worker_log_redacted_from_a_program_
     let app = App::logging_with_env(
         &database,
         &["server", "worker"],
-        "test",
+        ScheduleGroup::Base,
         &[("DOWNBEAT_QUEUES", "default=2"), ("E2E_SECRET", SECRET)],
     );
 
@@ -241,7 +242,7 @@ async fn a_definition_wide_variable_reaches_every_program() {
     let app = App::with_env(
         &database,
         &["server", "worker"],
-        "test",
+        ScheduleGroup::Base,
         &[("DOWNBEAT_QUEUES", "default=2"), (DEFINITION_ENV, "1"), ("E2E_SHARED", "shared")],
     );
     let run = client.start(tells_shared, ()).await.unwrap().run_id();

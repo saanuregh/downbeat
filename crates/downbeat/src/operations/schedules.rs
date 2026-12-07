@@ -11,7 +11,7 @@ use crate::schedule::{CompiledSchedule, Occurrence};
 use crate::store::{overrides, schedules};
 use crate::views;
 
-/// Every schedule in this environment, or only `task`'s (none for a task that is not in the
+/// Every schedule, or only `task`'s (none for a task that is not in the
 /// definition), chosen from the registry before anything is read or any input function runs.
 pub(crate) async fn schedules(ops: &Operations, task: Option<&str>) -> Result<Vec<ScheduleView>, Error> {
     let chosen: Vec<&CompiledSchedule> =

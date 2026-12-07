@@ -141,10 +141,6 @@ pub struct EventDelivery {
     pub id: String,
     /// When the event happened.
     pub at: DateTime<Utc>,
-    /// The environment of the server that delivers it, so a callback can choose where to send
-    /// it; `None` when the server runs without one, which only a definition that lists no
-    /// environments allows.
-    pub environment: Option<String>,
     /// What happened.
     pub event: Event,
 }

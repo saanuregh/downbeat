@@ -166,11 +166,6 @@ pub(crate) fn task<'a>(registry: &'a Registry, name: &str) -> Result<&'a Registe
     registry.task(name).ok_or_else(|| Error::NotFound(format!("there is no task named {name}")))
 }
 
-/// A task that does not exist in this environment cannot be started, retried or backfilled here.
-pub(crate) fn refuse_absent(registry: &Registry, task: &RegisteredTask) -> Result<(), Error> {
-    crate::starting::refuse_absent(registry, task).map_err(|absent| Error::Conflict(absent.to_string()))
-}
-
 pub(crate) fn known_schedule<'a>(registry: &'a Registry, name: &str) -> Result<&'a CompiledSchedule, Error> {
     registry.schedules.get(name).ok_or_else(|| Error::NotFound(format!("there is no schedule named {name}")))
 }

@@ -36,8 +36,7 @@ impl InAppClient {
     /// When the definition has problems `check` would report, the URL is not a Postgres URL, the
     /// database cannot be reached, or its `downbeat` schema cannot be brought up to date.
     pub async fn connect(definition: fn() -> Definition, database_url: &str) -> Result<InAppClient, Error> {
-        let environment = std::env::var(crate::env::ENVIRONMENT).ok();
-        let registry = Registry::build_or_explain(definition(), environment.as_deref())?;
+        let registry = Registry::build_or_explain(definition())?;
         let store = Store::connect(database_url, 4, registry.migrations).await?;
         let registry = Arc::new(registry);
         Ok(InAppClient { operations: Operations::new(store.pool, Arc::clone(&registry)), registry })
@@ -103,7 +102,6 @@ impl<'a> IntoFuture for InAppStart<'a> {
             // The refusals `Error` names by variant are checked first, so a caller can match them;
             // `operations::start` then applies every check the RPC applies.
             let task = client.registry.task(name).ok_or_else(|| Error::UnknownTask(name.to_owned()))?;
-            starting::refuse_absent(&client.registry, task)?;
             starting::refuse_dry_run(task, request.dry_run)?;
             let actor = actor.unwrap_or_else(|| "app".to_owned());
             // Keys are unique per actor name, as they always were for in-app starts.

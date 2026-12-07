@@ -114,8 +114,8 @@ instant:
 
 | Method | Answers |
 | --- | --- |
-| `Schedules::of(definition(), Some("production"))` | Builds the definition as a role in that environment would (`None`: every schedule), or fails with `check`'s problems. |
-| `.names()` | The schedules this environment has, sorted. |
+| `Schedules::of(definition())` | Builds the definition as a role would, or fails with `check`'s problems. |
+| `.names()` | The definition's schedules, sorted. |
 | `.day(date)` | Every occurrence of every schedule on a local date, sorted by instant and then schedule name. Each `Firing` has the `schedule`, `task`, `occurrence`, `input` and `for_date`, and `repeats`, true for an `every(…)` schedule, so a test can summarise frequent ones. |
 | `.on(schedule, date)` | The occurrences on a local date, after the task's dates. Dated overrides live in the database and are not applied. |
 | `.next_after(schedule, instant)` | The first occurrence after an instant. |
@@ -126,7 +126,7 @@ instant:
 In a test:
 
 ```rust
-let schedules = Schedules::of(definition(), Some("production")).unwrap();
+let schedules = Schedules::of(definition_for(AppEnv::Production)).unwrap();
 let monday = NaiveDate::from_ymd_opt(2026, 11, 23).unwrap();
 let times = schedules.on("fetch_prices", monday).unwrap();
 assert_eq!(times.first().map(|occurrence| occurrence.local().time()), chrono::NaiveTime::from_hms_opt(9, 15, 0));
@@ -137,10 +137,9 @@ The methods that name a schedule fail with `ScheduleLookup`:
 | Variant | When |
 | --- | --- |
 | `Unknown` | No schedule has the name. |
-| `NotInEnvironment` | The schedule is limited to other environments. |
 | `Failed` | Its input function or its task's dates rule panicked, or the input does not fit the rule. |
 
-So a typo in a test fails, instead of looking like a schedule that is off in this environment.
+So a typo in a test fails, instead of looking like a schedule that is off.
 
 The [market example's tests](../../crates/downbeat/examples/market/tests.rs) use it: fetches every
 half hour of a trading day, a trading day and a Saturday at a glance, the next fetch after a Friday
@@ -148,8 +147,7 @@ evening, and two missed during an hour's outage.
 
 ## Check
 
-`<binary> check` builds the definition as a real start would, with every schedule of every
-environment, without connecting to anything. It prints every pipeline and fails, naming the task and
+`<binary> check` builds the definition as a real start would, without connecting to anything. It prints every pipeline and fails, naming the task and
 the fix, on:
 
 - two pipelines or two schedules with the same name, or a task named in two pipelines;
@@ -165,12 +163,9 @@ the fix, on:
   backoff whose first delay is above its maximum; a zero `timeout`, `recheck_every` or
   `give_up_after`; `keep_runs_at_most = 0`;
 - a type the definition provides twice;
-- an empty or unknown zone, an environment the definition does not list, an empty environment,
-  weekday or day-of-month list, a time that does not parse, an interval under one second or over
+- an empty or unknown zone, an empty weekday or day-of-month list, a time that does not parse, an interval under one second or over
   one day, a day of the month outside 1 to 31, an `expire_after` under one minute, a second
   schedule with no name, `daily_at` with no times;
-- a task's `environments` list that is empty or names an environment the definition does not list,
-  and a schedule of that task limited to an environment outside the list;
 - a `dates` rule, `not_before` rule, `not_after` rule or `.only_if` test written as a
   closure or a function pointer;
 - settings whose shutdown steps do not fit in `stop_within`, a lease shorter than two heartbeats,
@@ -201,3 +196,20 @@ assert_eq!(checked.warnings, Vec::<String>::new());
 ```
 
 The [authoring tests](../../crates/downbeat/tests/authoring.rs) show these in use.
+
+## Checking each deployment
+
+A product whose [deployments have different schedules](schedules.md#different-deployments) builds
+one definition per deployment, and `check` and `Schedules` see only the definition they are given.
+So check every deployment's, and test each one's schedules:
+
+```rust
+for env in [AppEnv::Production, AppEnv::Staging] {
+    downbeat::testing::check(definition_for(env)).unwrap();
+}
+let staging = Schedules::of(definition_for(AppEnv::Staging)).unwrap();
+assert!(!staging.names().contains(&"refresh_cache".to_owned()), "staging does not refresh the cache");
+```
+
+`<binary> check` builds the definition of the deployment its process is in, so run it once per
+deployment, such as `APP_ENV=staging <binary> check`.

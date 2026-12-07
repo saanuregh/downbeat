@@ -34,7 +34,7 @@ async fn a_one_second_heartbeat_renews_the_lease_once_a_second() {
     .await
     .unwrap();
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let _app = App::with_env(&database, &["server", "worker"], "test", &[("DOWNBEAT_QUEUES", "quick=1")]);
+    let _app = App::with_env(&database, &["server", "worker"], ScheduleGroup::Base, &[("DOWNBEAT_QUEUES", "quick=1")]);
 
     // The test product's heartbeat is one second and its lease three seconds.
     let run = client.start(naps_on_the_quick_queue, Number { n: 4000 }).await.unwrap().run_id();
@@ -103,7 +103,7 @@ async fn lock_row(connection: &mut PgConnection, run: Uuid) {
 async fn a_slow_heartbeat_reply_does_not_stretch_the_lease() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let _app = App::with_env(&database, &["worker"], "test", &[("DOWNBEAT_QUEUES", "quick=1")]);
+    let _app = App::with_env(&database, &["worker"], ScheduleGroup::Base, &[("DOWNBEAT_QUEUES", "quick=1")]);
     let run = client.start(naps_on_the_quick_queue, Number { n: 16000 }).await.unwrap().run_id();
     eventually(
         &database.pool,

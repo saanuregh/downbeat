@@ -1,6 +1,5 @@
-//! The test product's command line refuses a start it cannot serve safely: an environment the
-//! definition does not list (in `run-once` and a child process too), an RPC with no API keys or open
-//! beyond this machine in `DOWNBEAT_LOCAL` mode, API keys that are malformed or listed twice, and a console
+//! The test product's command line refuses a start it cannot serve safely: an RPC with no API keys
+//! or open beyond this machine in `DOWNBEAT_LOCAL` mode, API keys that are malformed or listed twice, and a console
 //! setting without the console.
 
 use crate::support;
@@ -10,24 +9,14 @@ use std::process::{Command, Output, Stdio};
 use support::{Database, free_port};
 
 /// What a refused start printed, after checking it exited with a failure.
-fn refused(database: &Database, args: &[&str], environment: &str, variables: &[(&str, &str)]) -> String {
-    refused_in(database, args, Some(environment), variables)
-}
-
-/// The same, with no environment when `environment` is `None`.
-fn refused_in(database: &Database, args: &[&str], environment: Option<&str>, variables: &[(&str, &str)]) -> String {
+fn refused(database: &Database, args: &[&str], variables: &[(&str, &str)]) -> String {
     let mut command = Command::new(env!("CARGO_BIN_EXE_e2e-app"));
     command
         .args(args)
         .envs(variables.iter().copied())
         .env("DOWNBEAT_DATABASE_URL", &database.url)
         .env("RUST_LOG", "warn");
-    match environment {
-        Some(environment) => command.env("DOWNBEAT_ENVIRONMENT", environment),
-        None => command.env_remove("DOWNBEAT_ENVIRONMENT"),
-    };
-    let (status, stderr) =
-        support::run_to_exit(command, &format!("the app started with {args:?} in {environment:?} instead of refusing"));
+    let (status, stderr) = support::run_to_exit(command, &format!("the app started with {args:?} instead of refusing"));
     assert!(!status.success(), "{args:?} exited successfully: {stderr}");
     stderr
 }
@@ -41,7 +30,6 @@ fn refused_listening_with(database: &Database, variables: &[(&str, &str)]) -> St
         .env("DOWNBEAT_LISTEN", &listen)
         .envs(variables.iter().copied())
         .env("DOWNBEAT_DATABASE_URL", &database.url)
-        .env("DOWNBEAT_ENVIRONMENT", "test")
         .env("RUST_LOG", "warn");
     let (status, stderr) = support::run_to_exit(command, &format!("the server started with {variables:?}"));
     assert!(!status.success(), "the server started with {variables:?}: {stderr}");
@@ -54,26 +42,10 @@ fn refused_api_keys(database: &Database, api_keys: &str) -> String {
 }
 
 #[tokio::test]
-async fn an_environment_the_definition_does_not_list_is_refused_at_start() {
-    let database = Database::fresh().await;
-    let stderr = refused(&database, &["server", "worker"], "nowhere", &[("DOWNBEAT_QUEUES", "default=1")]);
-    assert!(stderr.contains("environment 'nowhere' is not one the definition lists"), "{stderr}");
-}
-
-#[tokio::test]
-async fn a_server_or_worker_without_an_environment_is_refused() {
-    let database = Database::fresh().await;
-    for args in [&["server"][..], &["worker"], &["server", "worker"]] {
-        let stderr = refused_in(&database, args, None, &[("DOWNBEAT_QUEUES", "default=1")]);
-        assert!(stderr.contains("say which environment this is with DOWNBEAT_ENVIRONMENT;"), "{args:?}: {stderr}");
-    }
-}
-
-#[tokio::test]
 async fn listen_without_api_keys_is_refused() {
     let database = Database::fresh().await;
     let listen = format!("127.0.0.1:{}", free_port());
-    let stderr = refused(&database, &["server"], "test", &[("DOWNBEAT_LISTEN", &listen)]);
+    let stderr = refused(&database, &["server"], &[("DOWNBEAT_LISTEN", &listen)]);
     assert!(stderr.contains("DOWNBEAT_LISTEN needs API keys in DOWNBEAT_API_KEYS"), "{stderr}");
     let stderr = refused_api_keys(&database, " , ");
     assert!(stderr.contains("DOWNBEAT_LISTEN needs API keys in DOWNBEAT_API_KEYS"), "an empty list: {stderr}");
@@ -83,7 +55,7 @@ async fn listen_without_api_keys_is_refused() {
 async fn local_with_an_address_beyond_this_machine_is_refused() {
     let database = Database::fresh().await;
     let listen = format!("0.0.0.0:{}", free_port());
-    let stderr = refused(&database, &["server"], "test", &[("DOWNBEAT_LOCAL", "true"), ("DOWNBEAT_LISTEN", &listen)]);
+    let stderr = refused(&database, &["server"], &[("DOWNBEAT_LOCAL", "true"), ("DOWNBEAT_LISTEN", &listen)]);
     assert!(stderr.contains("is not a loopback address"), "{stderr}");
 }
 
@@ -151,35 +123,8 @@ fn text(bytes: &[u8]) -> String {
 }
 
 #[test]
-fn run_once_refuses_an_environment_the_definition_does_not_list() {
-    let output = app(&["run-once", "counts_letters", "--input", r#"{"n":3}"#], &[("DOWNBEAT_ENVIRONMENT", "nowhere")]);
-    let stderr = text(&output.stderr);
-    assert!(!output.status.success(), "run-once succeeded: {stderr}");
-    assert!(stderr.contains("the definition has problems"), "{stderr}");
-    assert!(stderr.contains("environment 'nowhere' is not one the definition lists"), "{stderr}");
-    assert!(text(&output.stdout).is_empty(), "the task ran: {}", text(&output.stdout));
-}
-
-#[test]
-fn run_once_runs_the_task_in_a_listed_environment() {
-    let output = app(&["run-once", "counts_letters", "--input", r#"{"n":3}"#], &[("DOWNBEAT_ENVIRONMENT", "test")]);
+fn run_once_runs_the_task() {
+    let output = app(&["run-once", "counts_letters", "--input", r#"{"n":3}"#], &[]);
     assert!(output.status.success(), "{}", text(&output.stderr));
     assert!(text(&output.stdout).contains('3'), "{}", text(&output.stdout));
-}
-
-/// A child builds the definition before it touches its socket, so a descriptor that names no
-/// socket is never used here.
-#[test]
-fn a_child_process_refuses_an_environment_the_definition_does_not_list() {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_e2e-app"));
-    command
-        .env("DOWNBEAT_CHILD_FD", "1000")
-        .env("DOWNBEAT_ENVIRONMENT", "nowhere")
-        .env("RUST_LOG", "warn")
-        .stdin(Stdio::null());
-    let output = command.output().expect("the test app runs");
-    let stderr = text(&output.stderr);
-    assert!(!output.status.success(), "the child started: {stderr}");
-    assert!(stderr.contains("downbeat child: the definition has problems"), "{stderr}");
-    assert!(stderr.contains("environment 'nowhere' is not one the definition lists"), "{stderr}");
 }

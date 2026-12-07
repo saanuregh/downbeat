@@ -177,7 +177,6 @@ async fn rebuild_history(run: Run, date: ForDate) -> TaskResult<()> { Ok(()) }
 | `not_after = before_open` | The latest time a date's runs may start: see [when a date's chance has passed](#when-a-dates-chance-has-passed). | No latest time |
 | `latest_date_only` | For a dated task: see [dated tasks](#dated-tasks). | Off |
 | `if_changed` | Skip a run whose input is the one the task last succeeded on: see [only when something changed](pipelines.md#only-when-something-changed). | Off |
-| `environments = ["production"]` | The only environments the task exists in: see [a task in some environments only](#a-task-in-some-environments-only). | Every environment |
 | `name = "…"` | The task's name, when it should differ from the function's. | The function's name |
 
 - The table's last column gives each default. Tasks that share limits repeat them in each
@@ -193,35 +192,12 @@ async fn rebuild_history(run: Run, date: ForDate) -> TaskResult<()> { Ok(()) }
 - Give a task with `one_per` a queue of its own when it can build up a backlog of
   thousands, because every claim on its queue reads the runs waiting their turn.
 
-### A task in some environments only
+### A task in some deployments only
 
-`environments = ["production"]` makes a task exist only in the environments it names, such as a
-backup that must never run in staging. A constant of type `&[&str]` works too:
-`environments = NOT_PRODUCTION`.
-
-```rust
-#[task(environments = ["production"])]
-async fn back_up_database(_run: Run) -> TaskResult<()> { Ok(()) }
-```
-
-In any other environment (the process's `DOWNBEAT_ENVIRONMENT`):
-
-- every start is refused before a run exists, with `<task> runs only in production; this is
-  staging`. That covers the API and the console, `start` and `run-once`, `run.start`,
-  `InAppClient`, retry and backfills. The API answers `conflict`.
-- a link to it creates no child, and its parent ends as it would anyway.
-- its schedules are not registered. A schedule without `.in_environments(…)` takes the task's
-  list, so the task is the one place to say it. A schedule's own list must stay inside the task's.
-- `ignore_conditions` does not change this, because the task does not exist there.
-
-A process with no `DOWNBEAT_ENVIRONMENT`, such as an `InAppClient` or `run-once` without one,
-refuses to start the task too, with `<task> runs only in production; set DOWNBEAT_ENVIRONMENT to
-say which environment this is`, because it cannot tell where it is. `check` and the test kit still
-see the task.
-
-`check` and the API describe it as `in production`. `check` fails on an
-empty list, a name the definition does not list, and a schedule limited to an environment outside
-the task's. Where no environment is given (`check`, the test kit), the task exists.
+Every task exists in every deployment. To run a task on a schedule in some deployments only, add
+its schedule only in their definitions: see [different deployments](schedules.md#different-deployments).
+A task that must never run in some deployment, such as a cleanup that deletes data, checks that in
+its own code, because a person, a program or a link can still start it there.
 
 A start may give one run another timeout with `.timeout(…)` or `.no_timeout()`. That is the only
 way a run's limits differs from the task's.

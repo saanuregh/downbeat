@@ -22,8 +22,8 @@ pub mod runtime_tasks;
 pub mod scheduling_tasks;
 
 pub use definition::{
-    DEFAULT_SETTINGS, DEFINITION_ENV, FINISHED_DIR, WITHOUT_ON_EVENT, definition, definition_with_manual_migrations,
-    definition_without_callbacks,
+    DEFAULT_SETTINGS, DEFINITION_ENV, FINISHED_DIR, SCHEDULES, ScheduleGroup, WITHOUT_ON_EVENT, definition,
+    definition_for, definition_with_manual_migrations, definition_without_callbacks,
 };
 pub use misc_tasks::*;
 
@@ -543,14 +543,14 @@ fn links(pipeline: &mut Pipeline) {
     pipeline.task(warns_then_times_out);
     pipeline.task(warns_with_a_nul);
     pipeline.task(fails_with_a_nul);
-    pipeline.task(before_production_only);
-    pipeline.task(only_in_production).after(before_production_only);
 }
 
-fn clock(pipeline: &mut Pipeline) {
+fn clock(pipeline: &mut Pipeline, schedules: ScheduleGroup) {
     // An hour's expiry, not the default one interval: a held run would otherwise expire just as
     // the next occurrence falls due, and a reaper sweep before that firing replaces it.
-    pipeline.task(ticker).schedule(every(1.seconds()).expire_after(1.hours()).in_environments(["schedules"]));
+    pipeline
+        .task(ticker)
+        .schedules(schedules.when_in(&[ScheduleGroup::Ticker], every(1.seconds()).expire_after(1.hours())));
     pipeline.task(report).schedule(daily_at(["09:00", "17:00"]));
     pipeline.task(files_dated).after(dated);
     pipeline.task(notes_dated).after(dated.map(|_: NaiveDate| ()));

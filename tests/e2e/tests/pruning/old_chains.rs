@@ -347,7 +347,7 @@ async fn an_app_with_only_the_worker_role_prunes() {
     let old = finished_chain(pool, "basics", "echo", &[60 * 24 * 365], false).await;
     let latest = finished_chain(pool, "basics", "echo", &[1], false).await;
 
-    let _app = App::with_env(&database, &["worker"], "test", &[("DOWNBEAT_QUEUES", "default=1")]);
+    let _app = App::with_env(&database, &["worker"], ScheduleGroup::Base, &[("DOWNBEAT_QUEUES", "default=1")]);
     eventually(pool, &format!("SELECT NOT EXISTS (SELECT 1 FROM downbeat.chain WHERE chain_id = '{old}')"), SOON).await;
     assert!(chains(pool).await.contains(&latest));
 }

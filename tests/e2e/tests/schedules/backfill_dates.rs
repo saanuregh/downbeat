@@ -3,6 +3,7 @@
 
 use crate::support;
 
+use downbeat_e2e::ScheduleGroup;
 use std::time::Duration;
 
 use chrono::NaiveDate;
@@ -42,9 +43,14 @@ async fn wait_done(pool: &PgPool, id: i64) {
 async fn two_servers_driving_one_backfill_start_each_date_once() {
     let database = Database::fresh().await;
     let pool = &database.pool;
-    let first = local_rpc_in(&database, "rules").await;
-    let second = App::logging_with_env(&database, &["server", "worker"], "rules", &[("DOWNBEAT_QUEUES", "default=2")]);
-    let third = App::logging(&database, &["server"], "rules");
+    let first = local_rpc_in(&database, ScheduleGroup::Rules).await;
+    let second = App::logging_with_env(
+        &database,
+        &["server", "worker"],
+        ScheduleGroup::Rules,
+        &[("DOWNBEAT_QUEUES", "default=2")],
+    );
+    let third = App::logging(&database, &["server"], ScheduleGroup::Rules);
     second.wait_until_logged("server started").await;
     third.wait_until_logged("server started").await;
 
@@ -73,7 +79,7 @@ async fn a_backfill_ignores_overrides_and_passes_over_a_date_the_task_s_rule_tur
     .execute(pool)
     .await
     .unwrap();
-    let rpc = local_rpc_in(&database, "rules").await;
+    let rpc = local_rpc_in(&database, ScheduleGroup::Rules).await;
 
     let id = start_backfill(&rpc, "backfilled_early_day", "2030-01-01", "2030-01-06").await;
     wait_done(pool, id).await;

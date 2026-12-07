@@ -1,5 +1,5 @@
 //! Tasks for tests of schedules: registration, firing, overrides and backfills. Schedules here
-//! run only in the `rules` and `firing` environments, so they fire in no other test.
+//! exist only in the `Rules` and `Firing` schedule groups, so they fire in no other test.
 //!
 //! Most schedules here start `never_on_the_clock`, whose dates rule `never_a_date` turns every
 //! date off, so they never fire. The ones that fire all day are only in `firing`, which tests use
@@ -7,8 +7,12 @@
 
 use downbeat::prelude::*;
 
-/// The environments of the schedules that do not fire by themselves.
-const RULES: [&str; 2] = ["rules", "firing"];
+use crate::ScheduleGroup;
+
+/// The groups of the schedules that do not fire by themselves.
+const RULES: &[ScheduleGroup] = &[ScheduleGroup::Rules, ScheduleGroup::Firing];
+/// The group of the schedules that fire all day.
+const FIRING: &[ScheduleGroup] = &[ScheduleGroup::Firing];
 
 /// More schedules than one poll handles.
 pub const CROWD: usize = 55;
@@ -58,39 +62,40 @@ pub fn only_the_31st(date: NaiveDate) -> DateIs {
     if chrono::Datelike::day(&date) == 31 { DateIs::Open } else { DateIs::Off("only the 31st".into()) }
 }
 
-pub(crate) fn scheduling_rules_tasks(pipeline: &mut Pipeline) {
-    let at_three = || daily_at(["03:00"]).in_environments(RULES);
-    let all_day = || every(10.minutes()).in_environments(["firing"]);
+pub(crate) fn scheduling_rules_tasks(pipeline: &mut Pipeline, schedules: ScheduleGroup) {
+    let at_three = || daily_at(["03:00"]);
+    let all_day = || every(10.minutes());
     pipeline
         .task(on_the_clock)
-        .schedule(all_day().expire_after(1.hours()).named("every_ten_minutes"))
-        .schedule(all_day().expire_after(1.minutes()).named("missed_and_expired"))
-        .schedule(every(1.seconds()).expire_after(1.hours()).in_environments(["firing"]).named("every_second"))
+        .schedules(schedules.when_in(FIRING, all_day().expire_after(1.hours()).named("every_ten_minutes")))
+        .schedules(schedules.when_in(FIRING, all_day().expire_after(1.minutes()).named("missed_and_expired")))
+        .schedules(schedules.when_in(FIRING, every(1.seconds()).expire_after(1.hours()).named("every_second")))
         // Fires on the 31st only, so the calendar of 2030-01-31 shows its normal times.
-        .schedule(
-            daily_at(["09:00", "09:30", "10:00"])
-                .on_days_of_month([31])
-                .in_environments(RULES)
-                .named("three_times_on_the_31st"),
-        );
+        .schedules(schedules.when_in(
+            RULES,
+            daily_at(["09:00", "09:30", "10:00"]).on_days_of_month([31]).named("three_times_on_the_31st"),
+        ));
     let mut never = pipeline
         .task(never_on_the_clock)
-        .schedule(at_three().named("never_fires"))
-        .schedule(daily_at(["03:00"]).expire_after(1.hours()).in_environments(RULES).named("missed_at_three"))
-        .schedule(every(1.hours()).in_environments(RULES).named("all_day_every"));
+        .schedules(schedules.when_in(RULES, at_three().named("never_fires")))
+        .schedules(schedules.when_in(RULES, daily_at(["03:00"]).expire_after(1.hours()).named("missed_at_three")))
+        .schedules(schedules.when_in(RULES, every(1.hours()).named("all_day_every")));
     for index in 0..CROWD {
-        never = never.schedule(at_three().named(&format!("crowd_{index:02}")));
+        never = never.schedules(schedules.when_in(RULES, at_three().named(&format!("crowd_{index:02}"))));
     }
-    pipeline.task(on_a_panicking_rule).schedule(at_three().named("dates_rule_panics"));
+    pipeline.task(on_a_panicking_rule).schedules(schedules.when_in(RULES, at_three().named("dates_rule_panics")));
     pipeline
         .task(takes_a_day)
-        .schedule(
-            all_day()
-                .named("input_panics")
-                .input(|_: &Occurrence| -> NaiveDate { panic!("the input panics on purpose") }),
+        .schedules(
+            schedules.when_in(
+                FIRING,
+                all_day()
+                    .named("input_panics")
+                    .input(|_: &Occurrence| -> NaiveDate { panic!("the input panics on purpose") }),
+            ),
         )
         // Fires at 03:00 only, which no test waits for; its input now is today's date.
-        .schedule(at_three().input(Occurrence::date).named("on_a_date"));
+        .schedules(schedules.when_in(RULES, at_three().input(Occurrence::date).named("on_a_date")));
     // Fires on the 31st only, so a backfill over a range has few dates.
-    pipeline.task(fails_on_its_day).schedule(daily_at(["00:00"]).on_days_of_month([31]).in_environments(RULES));
+    pipeline.task(fails_on_its_day).schedules(schedules.when_in(RULES, daily_at(["00:00"]).on_days_of_month([31])));
 }

@@ -3,6 +3,7 @@
 
 use crate::support;
 
+use downbeat_e2e::ScheduleGroup;
 use serde_json::json;
 use support::Database;
 use support::rpc::local_rpc_in;
@@ -10,7 +11,7 @@ use support::rpc::local_rpc_in;
 #[tokio::test]
 async fn a_task_publishes_its_doc_comments_and_an_enum_fields_values() {
     let database = Database::fresh().await;
-    let rpc = local_rpc_in(&database, "rules").await;
+    let rpc = local_rpc_in(&database, ScheduleGroup::Rules).await;
 
     let task = rpc.task("reads_a_market").await;
     assert_eq!(

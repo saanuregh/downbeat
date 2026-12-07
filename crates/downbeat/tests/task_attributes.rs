@@ -48,44 +48,18 @@ fn a_disabled_task_is_not_registered() {
     assert!(!names.contains(&"never_compiled"));
 }
 
-/// The environments a task written with a constant exists in.
-const NOT_PRODUCTION: &[&str] = &["staging", "dev"];
-
-#[task(environments = ["production"])]
-async fn backs_up(_run: Run) -> TaskResult<()> {
-    Ok(())
-}
-
-#[task(environments = NOT_PRODUCTION)]
-async fn cleans_up(_run: Run) -> TaskResult<()> {
-    Ok(())
-}
-
 #[expect(deprecated, reason = "naming the deprecated task in its pipeline warns")]
 fn every_task(pipeline: &mut Pipeline) {
     pipeline.task(double);
     pipeline.task(old_double);
-    pipeline.task(backs_up).schedule(daily_at(["02:00"]));
-    pipeline.task(cleans_up);
 }
 
 /// What `check` prints for a definition that names every task here, as `check` requires.
 fn check_output_of_every_task() -> String {
     let mut definition = Definition::new("UTC");
-    definition.environments(["production", "staging", "dev"]);
     definition.pipeline("all", every_task);
     definition.pipeline("deadlines", deadline_tasks);
     downbeat::testing::check(definition).unwrap().pipelines
-}
-
-#[test]
-fn check_names_the_environments_a_task_exists_in() {
-    let output = check_output_of_every_task();
-    assert!(
-        output.contains("  backs_up\n    schedule: UTC daily at 02:00, in production\n    in production\n"),
-        "{output}"
-    );
-    assert!(output.contains("  cleans_up\n    started only by people and programs\n    in staging, dev\n"), "{output}");
 }
 
 /// A date's runs start by its noon, UTC.

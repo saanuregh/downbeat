@@ -35,7 +35,7 @@ fn definition() -> Definition {
 
 #[test]
 fn a_dated_task_s_schedule_skips_dates_the_task_does_not_have() {
-    let schedules = Schedules::of(definition(), None).unwrap();
+    let schedules = Schedules::of(definition()).unwrap();
     let friday = NaiveDate::from_ymd_opt(2026, 11, 27).unwrap();
     let saturday = friday.succ_opt().unwrap();
 
@@ -54,7 +54,7 @@ fn a_dated_task_s_schedule_skips_dates_the_task_does_not_have() {
 #[test]
 fn a_schedule_only_after_the_task_s_dates_fires_the_morning_after_each_session_once() {
     use chrono::Weekday::{Fri, Mon, Sat, Thu, Tue, Wed};
-    let schedules = Schedules::of(definition(), None).unwrap();
+    let schedules = Schedules::of(definition()).unwrap();
     let monday = NaiveDate::from_ymd_opt(2026, 11, 23).unwrap();
     let mut fired = Vec::new();
     for day in monday.iter_days().take(8) {
@@ -104,7 +104,7 @@ fn markets(pipeline: &mut Pipeline) {
 
 #[test]
 fn an_undated_task_s_dates_and_an_input_aware_rule_leave_out_dates_from_its_schedules() {
-    let schedules = Schedules::of(definition(), None).unwrap();
+    let schedules = Schedules::of(definition()).unwrap();
     let friday = NaiveDate::from_ymd_opt(2026, 11, 27).unwrap();
     let saturday = friday.succ_opt().unwrap();
 

@@ -83,7 +83,7 @@ async fn a_callback_that_panics_costs_only_that_delivery() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
     // No server role, so nothing delivers the row before the test does.
-    let app = App::with_env(&database, &["worker"], "test", &[("DOWNBEAT_QUEUES", "default=2")]);
+    let app = App::with_env(&database, &["worker"], ScheduleGroup::Base, &[("DOWNBEAT_QUEUES", "default=2")]);
     let run = client.start(echo, Text { text: "delivered".into() }).await.unwrap().run_id();
     finished(&database.pool, run, SOON).await;
     app.stop();
@@ -124,7 +124,7 @@ async fn a_callback_that_panics_costs_only_that_delivery() {
 #[tokio::test]
 async fn a_panicking_dates_rule_answers_rule_failed() {
     let database = Database::fresh().await;
-    let rpc = local_rpc_in(&database, "rules").await;
+    let rpc = local_rpc_in(&database, ScheduleGroup::Rules).await;
     let date = chrono::NaiveDate::from_ymd_opt(2030, 1, 7).unwrap();
     let start = |preview| Request::TasksStart {
         name: "on_a_panicking_rule".into(),

@@ -34,7 +34,7 @@ async fn sigint_stops_the_worker_server_and_api_as_sigterm_does() {
     let pool = &database.pool;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
     // `schedules` turns on a schedule that fires every second.
-    let Rpc { app, base, .. } = local_rpc_in(&database, "schedules").await;
+    let Rpc { app, base, .. } = local_rpc_in(&database, ScheduleGroup::Ticker).await;
     finished_task(pool, "ticker", SOON).await;
     let run = client.start(counts, Seconds { seconds: 30 }).await.unwrap().run_id();
     wait_started(pool, run, 0).await;

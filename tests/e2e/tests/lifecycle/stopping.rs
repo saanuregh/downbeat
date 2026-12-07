@@ -72,7 +72,12 @@ async fn a_run_being_prepared_at_shutdown_goes_back_to_the_queue_uncounted() {
 async fn a_run_interrupted_after_storing_its_first_checkpoint_says_it_continues_from_it() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let app = App::logging_with_env(&database, &["server", "worker"], "test", &[("DOWNBEAT_QUEUES", "default=2")]);
+    let app = App::logging_with_env(
+        &database,
+        &["server", "worker"],
+        ScheduleGroup::Base,
+        &[("DOWNBEAT_QUEUES", "default=2")],
+    );
     let marker = app.finished_dir.join("checkpointed");
 
     let run =

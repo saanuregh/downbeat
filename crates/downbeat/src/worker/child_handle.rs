@@ -10,7 +10,7 @@ use tokio::net::unix::OwnedWriteHalf;
 use tokio::sync::mpsc;
 
 use crate::child_process::protocol::{self, FromChild, ToChild};
-use crate::env::{API_KEY, CHILD_FD, COOKIE_KEY, ENVIRONMENT, OIDC_CLIENT_SECRET};
+use crate::env::{API_KEY, CHILD_FD, COOKIE_KEY, OIDC_CLIENT_SECRET};
 use crate::process::{Group, Launch, Process, Spawner};
 
 /// How long a new child may take to build the definition and say it is ready.
@@ -25,7 +25,7 @@ pub(crate) struct ChildHandle {
 
 impl ChildHandle {
     /// Starts a child from the worker's own binary and waits until it is ready.
-    pub(crate) async fn start(spawner: &Spawner, environment: Option<&str>) -> io::Result<ChildHandle> {
+    pub(crate) async fn start(spawner: &Spawner) -> io::Result<ChildHandle> {
         let (ours, theirs) = std::os::unix::net::UnixStream::pair()?;
         let mut command = Command::new(std::env::current_exe()?);
         // Task code has no use for the console's secrets or an operator's API key, so the child does
@@ -37,10 +37,6 @@ impl ChildHandle {
             .env_remove(OIDC_CLIENT_SECRET)
             .env_remove(API_KEY)
             .stdin(Stdio::null());
-        match environment {
-            Some(environment) => command.env(ENVIRONMENT, environment),
-            None => command.env_remove(ENVIRONMENT),
-        };
         let process = spawner.spawn(Launch { command, socket: Some(OwnedFd::from(theirs)), group: Group::Own }).await?;
 
         ours.set_nonblocking(true)?;

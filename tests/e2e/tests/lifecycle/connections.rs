@@ -2,6 +2,7 @@
 
 use crate::support;
 
+use downbeat_e2e::ScheduleGroup;
 use support::{App, Database, SOON, eventually};
 
 /// Runs 200 queued runs on a worker with 64 slots and these variables; returns the engine
@@ -11,7 +12,7 @@ async fn connections_after_200_runs(variables: &[(&str, &str)]) -> i64 {
     support::seed_queued(&database, "noop", 200).await;
     let mut variables = variables.to_vec();
     variables.push(("DOWNBEAT_QUEUES", "default=64"));
-    let _app = App::with_env(&database, &["worker"], "test", &variables);
+    let _app = App::with_env(&database, &["worker"], ScheduleGroup::Base, &variables);
     eventually(&database.pool, "SELECT count(*) = 200 FROM downbeat.run_history", SOON).await;
     sqlx::query_scalar(
         "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND application_name = 'downbeat'",

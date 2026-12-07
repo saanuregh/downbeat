@@ -10,7 +10,7 @@ use downbeat::measure;
 use downbeat::rpc::Request;
 use downbeat::rpc::types::{BackfillRequest, Done};
 use downbeat_e2e::dated_tasks::Deadline;
-use downbeat_e2e::definition;
+use downbeat_e2e::{ScheduleGroup, definition_for};
 use serde_json::json;
 use support::rpc::{local_rpc, local_rpc_in};
 use support::{Database, SOON, eventually, finished, finished_task};
@@ -74,7 +74,7 @@ async fn a_start_preview_says_a_run_past_its_latest_start_would_expire_or_run_wh
 #[tokio::test]
 async fn a_schedule_run_now_preview_says_a_run_past_its_latest_start_would_expire() {
     let database = Database::fresh().await;
-    let rpc = local_rpc_in(&database, "firing").await;
+    let rpc = local_rpc_in(&database, ScheduleGroup::Firing).await;
 
     let preview = rpc.start_schedule("starts_by_midnight_today").preview().await.unwrap();
     let expected = format!("Would end as expired: its latest start was {} 00:00 (by_its_midnight).", today());
@@ -161,7 +161,7 @@ async fn a_backfill_past_the_latest_start_expires_each_date() {
 async fn a_scheduled_run_past_its_latest_start_expires() {
     let database = Database::fresh().await;
     let pool = &database.pool;
-    measure::register_schedules(pool, definition(), "firing").await.unwrap();
+    measure::register_schedules(pool, definition_for(ScheduleGroup::Firing)).await.unwrap();
     let schedule = "starts_by_midnight_today";
     sqlx::query("UPDATE downbeat.schedule_state SET next_due_at = NULL WHERE schedule <> $1")
         .bind(schedule)
@@ -176,7 +176,7 @@ async fn a_scheduled_run_past_its_latest_start_expires() {
     .execute(pool)
     .await
     .unwrap();
-    measure::fire_due_schedules(pool, definition(), "firing").await.unwrap();
+    measure::fire_due_schedules(pool, definition_for(ScheduleGroup::Firing)).await.unwrap();
     let (run, date): (Uuid, Option<NaiveDate>) =
         sqlx::query_as("SELECT run_id, for_date FROM downbeat.run WHERE schedule = $1")
             .bind(schedule)

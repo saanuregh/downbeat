@@ -1,7 +1,7 @@
 //! How a product tests its tasks and its schedules: functions are called directly, and schedules
 //! are asked about any date, with no database and no waiting.
 
-use crate::{Exchange, definition, fetch_prices};
+use crate::{Deployment, Exchange, definition_for, fetch_prices};
 use chrono::{NaiveDate, NaiveTime, TimeZone, Utc};
 use downbeat::Outcome;
 use downbeat::testing::{Firing, Schedules, TestRun};
@@ -16,7 +16,7 @@ fn date(year: i32, month: u32, day: u32) -> NaiveDate {
 
 #[test]
 fn prices_are_fetched_every_half_hour_of_a_trading_day() {
-    let schedules = Schedules::of(definition(), Some("production")).unwrap();
+    let schedules = Schedules::of(definition_for(Deployment::Production)).unwrap();
     let monday = schedules.on("fetch_prices", date(2026, 11, 23)).unwrap();
     let times: Vec<NaiveTime> = monday.iter().map(|occurrence| occurrence.local().time()).collect();
     assert_eq!(times.first(), Some(&NaiveTime::from_hms_opt(9, 15, 0).unwrap()));
@@ -28,7 +28,7 @@ fn prices_are_fetched_every_half_hour_of_a_trading_day() {
 
 #[test]
 fn a_trading_day_and_a_saturday_at_a_glance() {
-    let schedules = Schedules::of(definition(), Some("production")).unwrap();
+    let schedules = Schedules::of(definition_for(Deployment::Production)).unwrap();
     // Each schedule that fires more than twice a day as one line with its count, then every other
     // firing in order.
     let summary = |firings: Vec<Firing>| -> Vec<String> {
@@ -88,7 +88,7 @@ fn a_trading_day_and_a_saturday_at_a_glance() {
 
 #[test]
 fn after_a_friday_evening_the_next_fetch_is_monday_morning() {
-    let schedules = Schedules::of(definition(), Some("production")).unwrap();
+    let schedules = Schedules::of(definition_for(Deployment::Production)).unwrap();
     let friday_evening = Utc.with_ymd_and_hms(2026, 11, 20, 14, 0, 0).unwrap();
     let next = schedules.next_after("fetch_prices", friday_evening).unwrap().unwrap();
     // 09:15 in Kolkata is 03:45 UTC.
@@ -97,7 +97,7 @@ fn after_a_friday_evening_the_next_fetch_is_monday_morning() {
 
 #[test]
 fn a_server_down_for_an_hour_finds_two_missed_fetches() {
-    let schedules = Schedules::of(definition(), Some("production")).unwrap();
+    let schedules = Schedules::of(definition_for(Deployment::Production)).unwrap();
     let down = Utc.with_ymd_and_hms(2026, 11, 23, 4, 0, 0).unwrap();
     let back = Utc.with_ymd_and_hms(2026, 11, 23, 5, 0, 0).unwrap();
     assert_eq!(schedules.between("fetch_prices", down, back).unwrap().len(), 2);
@@ -135,18 +135,22 @@ async fn fetching_finds_more_prices_as_the_day_goes_on() {
 }
 
 #[test]
-fn the_definition_has_no_problems() {
-    assert!(downbeat::testing::check(definition()).is_ok());
+fn each_deployment_s_definition_has_no_problems() {
+    for deployment in [Deployment::Production, Deployment::Dev] {
+        assert!(downbeat::testing::check(definition_for(deployment)).is_ok(), "{deployment:?}");
+    }
 }
 
 #[test]
 fn in_dev_prices_are_fetched_every_five_minutes_all_day() {
-    let schedules = Schedules::of(definition(), Some("dev")).unwrap();
+    let schedules = Schedules::of(definition_for(Deployment::Dev)).unwrap();
     assert_eq!(schedules.on("fetch_prices_dev", date(2026, 11, 23)).unwrap().len(), 288);
 }
 
 #[test]
-fn the_definition_has_no_warnings() {
-    let warnings = downbeat::testing::check(definition()).unwrap().warnings;
-    assert!(warnings.is_empty(), "{warnings:#?}");
+fn each_deployment_s_definition_has_no_warnings() {
+    for deployment in [Deployment::Production, Deployment::Dev] {
+        let warnings = downbeat::testing::check(definition_for(deployment)).unwrap().warnings;
+        assert!(warnings.is_empty(), "{deployment:?}: {warnings:#?}");
+    }
 }

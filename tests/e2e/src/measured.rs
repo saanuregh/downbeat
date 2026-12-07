@@ -6,13 +6,13 @@ use std::time::Duration;
 use downbeat::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use crate::Number;
+use crate::{Number, ScheduleGroup};
 
-/// How many schedules `on_many_schedules` gets, each every minute, in the `measured` environment
-/// only. A pipeline is a plain function, so it reads this; it is 0 except in the schedule measurement.
+/// How many schedules `on_many_schedules` gets, each every minute, in the `Measured` schedule group
+/// only. The pipeline reads this; it is 0 except in the schedule measurement.
 pub static MEASURED_SCHEDULES: AtomicUsize = AtomicUsize::new(0);
 
-/// How many schedules `on_slow_schedules` gets, each every second, in the `measured` environment
+/// How many schedules `on_slow_schedules` gets, each every second, in the `Measured` schedule group
 /// only, each taking 30 ms to work out its input, so firing them all takes over a second. It is 0
 /// except in the test that a firing pass ends.
 pub static SLOW_SCHEDULES: AtomicUsize = AtomicUsize::new(0);
@@ -43,29 +43,27 @@ pub async fn on_slow_schedules(_run: Run, input: Number) -> TaskResult<()> {
     Ok(())
 }
 
-pub fn measured_tasks(pipeline: &mut Pipeline) {
+pub fn measured_tasks(pipeline: &mut Pipeline, group: ScheduleGroup) {
+    const MEASURED: &[ScheduleGroup] = &[ScheduleGroup::Measured];
     pipeline.task(holds);
     let mut scheduled = pipeline.task(on_many_schedules);
     for index in 0..MEASURED_SCHEDULES.load(Ordering::Relaxed) {
         // A distinct input per schedule, so their runs are not joined as the same work.
         let n = i64::try_from(index).unwrap_or(i64::MAX);
-        scheduled = scheduled.schedule(
-            every(1.minutes())
-                .named(&format!("every_minute_{index}"))
-                .in_environments(["measured"])
-                .input(move |_| Number { n }),
-        );
+        scheduled = scheduled.schedules(group.when_in(
+            MEASURED,
+            every(1.minutes()).named(&format!("every_minute_{index}")).input(move |_| Number { n }),
+        ));
     }
     let mut slow = pipeline.task(on_slow_schedules);
     for index in 0..SLOW_SCHEDULES.load(Ordering::Relaxed) {
         let n = i64::try_from(index).unwrap_or(i64::MAX);
-        slow = slow.schedule(
-            every(1.seconds()).named(&format!("slow_every_second_{index}")).in_environments(["measured"]).input(
-                move |_| {
-                    std::thread::sleep(Duration::from_millis(30));
-                    Number { n }
-                },
-            ),
-        );
+        slow = slow.schedules(group.when_in(
+            MEASURED,
+            every(1.seconds()).named(&format!("slow_every_second_{index}")).input(move |_| {
+                std::thread::sleep(Duration::from_millis(30));
+                Number { n }
+            }),
+        ));
     }
 }

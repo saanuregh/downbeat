@@ -91,8 +91,6 @@ For example:
   `idempotency_key` was used before.
 - `for_date` names the date a dated task's run is for; default the task's latest date that is ready.
   An undated task refuses it (`bad_request`).
-- A task that [exists only in other environments](../build/tasks.md#a-task-in-some-environments-only)
-  is `conflict`, `<task> runs only in <environments>; this is <environment>`, preview included.
 - Whatever date is asked for, the run is created. When the task's `dates` rule turns its date off,
   it ends `skipped` with `date_off`. When its `not_before` rule says the date is not ready, it
   waits as `scheduled_later`. When its `not_after` rule's latest start for the date has passed by
@@ -101,7 +99,7 @@ For example:
 - `StartRequest`'s options are described in [start options](../integrate/api.md#start-options).
 - `schedules.run_now` starts the schedule's task with the input the schedule gives an occurrence at
   the database's now, in the definition's zone. An `input` in its request is `bad_input`; a schedule
-  not registered in this environment is `not_found`; an input function that fails or panics is
+  the server's definition does not have is `not_found`; an input function that fails or panics is
   `bad_input`. Dated overrides and a pause of the schedule do not hold it back; the task's
   `dates`, `not_before` and `not_after` rules do. The run and its audit entry record the schedule, and its
   `idempotency_key` is scoped to the schedule as well as the task. See [Run now](../operate/actions.md#run-now).
@@ -111,7 +109,7 @@ For example:
 - **`runs.cancel`** is `conflict` for a finished run. A running run is asked to stop at its next
   heartbeat, and the answer says so.
 - **`runs.retry`** needs a finished run (`conflict` otherwise), and is `conflict` in a cancelled
-  chain, or for a task that exists only in other environments. To start a new chain from a run instead, start its task with the run's `input` and
+  chain. To start a new chain from a run instead, start its task with the run's `input` and
   `even_if_queued: true`.
 - **`runs.mark_succeeded`** needs a `failed` run (`conflict` otherwise) and a `note` that is not
   empty (`bad_request`). The `output` must fit the task's output type (`bad_input`).
@@ -136,7 +134,7 @@ For example:
 ### Backfills
 
 - Only a dated task can be backfilled; an undated task, or one that runs for its latest date only, is
-  `bad_request`. A task that exists only in other environments is `conflict`.
+  `bad_request`.
 - `input` is the task's input for every date. Without it, `schedule` gives each date's input, as
   that schedule would have at the date's first occurrence. A task that takes an input needs one of
   them, and a `schedule` must be one of the task's (`bad_request`). An `input` that does not fit the

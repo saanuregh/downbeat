@@ -8,7 +8,8 @@ use chrono::{NaiveDate, Utc};
 use downbeat::measure;
 use downbeat::rpc::types::{BackfillRequest, Done, ErrorCode, Started};
 use downbeat::rpc::{Code, Request};
-use downbeat_e2e::{Text, definition};
+use downbeat_e2e::Text;
+use downbeat_e2e::{ScheduleGroup, definition_for};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use support::rpc::{input, local_rpc, refusal, start_call};
@@ -46,7 +47,7 @@ fn text(value: &str) -> Text {
 async fn a_scheduled_run_is_for_its_occurrence_s_date_or_the_valid_date_before_it() {
     let database = Database::fresh().await;
     let pool = &database.pool;
-    measure::register_schedules(pool, definition(), "firing").await.unwrap();
+    measure::register_schedules(pool, definition_for(ScheduleGroup::Firing)).await.unwrap();
     let schedules = ["dated_today", "dated_previous"];
     sqlx::query("UPDATE downbeat.schedule_state SET next_due_at = NULL WHERE schedule <> ALL($1)")
         .bind(&schedules[..])
@@ -61,7 +62,7 @@ async fn a_scheduled_run_is_for_its_occurrence_s_date_or_the_valid_date_before_i
     .execute(pool)
     .await
     .unwrap();
-    measure::fire_due_schedules(pool, definition(), "firing").await.unwrap();
+    measure::fire_due_schedules(pool, definition_for(ScheduleGroup::Firing)).await.unwrap();
 
     let runs: Vec<(String, Option<NaiveDate>, bool)> = sqlx::query_as(
         "SELECT schedule, for_date, joins_queued_work FROM downbeat.run WHERE task_name = 'dated_clock' ORDER BY schedule",
@@ -363,7 +364,7 @@ fn run_once_refuses_a_date_for_an_undated_task() {
 
 #[test]
 fn check_warns_about_a_dated_task_whose_schedule_limits_days_but_the_task_has_no_dates() {
-    let (ok, printed) = e2e_app(&["check"]);
+    let (ok, printed) = support::e2e_app_with(&["check"], &[(downbeat_e2e::SCHEDULES, "check_only")]);
     assert!(ok, "{printed}");
     assert!(
         printed.contains(

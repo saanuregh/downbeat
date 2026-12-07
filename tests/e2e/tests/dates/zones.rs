@@ -8,6 +8,7 @@ use chrono::{NaiveDate, Timelike, Utc};
 use downbeat::InAppClient;
 use downbeat::rpc::Request;
 use downbeat::rpc::types::{CalendarDay, Report, StartRequest};
+use downbeat_e2e::ScheduleGroup;
 use downbeat_e2e::{definition, tells_today};
 use support::rpc::{Rpc, local_rpc_with};
 use support::{App, Database, SOON, finished};
@@ -19,9 +20,9 @@ fn zone_off_utcs_date() -> &'static str {
     if Utc::now().hour() >= 10 { "Pacific/Kiritimati" } else { "Pacific/Pago_Pago" }
 }
 
-/// The product without a worker, in this environment and zone.
-async fn in_zone(database: &Database, environment: &str, zone: &str) -> Rpc {
-    local_rpc_with(database, &["server"], environment, &[("E2E_ZONE", zone)]).await
+/// The product without a worker, with this group's schedules, in this zone.
+async fn in_zone(database: &Database, schedules: ScheduleGroup, zone: &str) -> Rpc {
+    local_rpc_with(database, &["server"], schedules, &[("E2E_ZONE", zone)]).await
 }
 
 async fn local_today(database: &Database, zone: &str) -> NaiveDate {
@@ -53,7 +54,7 @@ async fn the_report_counts_runs_by_local_day() {
     for _ in 0..2 {
         let zone = zone_off_utcs_date();
         let database = Database::fresh().await;
-        let rpc = in_zone(&database, "test", zone).await;
+        let rpc = in_zone(&database, ScheduleGroup::Base, zone).await;
         let today = local_today(&database, zone).await;
         let yesterday = today.pred_opt().unwrap();
         // More than ten hours from UTC, these fall in other UTC dates' groups, so counting by UTC
@@ -79,7 +80,7 @@ async fn the_report_counts_runs_by_local_day() {
 async fn the_calendar_defaults_to_today_in_the_definitions_zone() {
     let zone = zone_off_utcs_date();
     let database = Database::fresh().await;
-    let rpc = in_zone(&database, "test", zone).await;
+    let rpc = in_zone(&database, ScheduleGroup::Base, zone).await;
     for _ in 0..2 {
         let today = local_today(&database, zone).await;
         let day: CalendarDay = rpc.call(Request::CalendarGet { date: None }).await;
@@ -98,7 +99,7 @@ async fn run_now_takes_the_date_in_the_schedules_zone() {
     let database = Database::fresh().await;
     // `fails_on_its_day` is dated, for its occurrence's date, and has no zone of its own, so it is
     // in the definition's; it fires only in `rules`, and without a worker the run stays queued.
-    let rpc = in_zone(&database, "rules", zone).await;
+    let rpc = in_zone(&database, ScheduleGroup::Rules, zone).await;
     for _ in 0..2 {
         let today = local_today(&database, zone).await;
         let run = rpc.run_now("fails_on_its_day", StartRequest::default()).await.run_id();
@@ -120,7 +121,12 @@ async fn run_now_takes_the_date_in_the_schedules_zone() {
 async fn a_run_reads_today_in_the_definitions_zone() {
     let zone = zone_off_utcs_date();
     let database = Database::fresh().await;
-    let _app = App::with_env(&database, &["worker"], "test", &[("DOWNBEAT_QUEUES", "default=1"), ("E2E_ZONE", zone)]);
+    let _app = App::with_env(
+        &database,
+        &["worker"],
+        ScheduleGroup::Base,
+        &[("DOWNBEAT_QUEUES", "default=1"), ("E2E_ZONE", zone)],
+    );
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
     for _ in 0..2 {
         let today = local_today(&database, zone).await;

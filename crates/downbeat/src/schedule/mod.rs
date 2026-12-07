@@ -114,7 +114,6 @@ pub(crate) struct ScheduleSpec {
     pub(crate) weekdays: Option<Vec<Weekday>>,
     pub(crate) month_days: Option<Vec<u32>>,
     pub(crate) input: Option<InputFn>,
-    pub(crate) environments: Option<Vec<String>>,
     pub(crate) expire_after: Option<Duration>,
     pub(crate) for_previous_date: bool,
     /// `.only_after_task_dates()`: no occurrences on a day after one that is not the task's date.
@@ -132,7 +131,6 @@ impl Schedule<()> {
                 weekdays: None,
                 month_days: None,
                 input: None,
-                environments: None,
                 expire_after: None,
                 for_previous_date: false,
                 only_after_task_dates: false,
@@ -186,15 +184,6 @@ impl<I> Schedule<I> {
     #[must_use]
     pub fn on_days_of_month(mut self, days: impl IntoIterator<Item = u32>) -> Self {
         self.spec.month_days = Some(days.into_iter().collect());
-        self
-    }
-
-    /// The schedule exists only in these environments. For other times elsewhere, give the task a
-    /// second schedule with its own name, such as
-    /// `every(15.minutes()).named("poll_slow").in_environments(["dev"])`.
-    #[must_use]
-    pub fn in_environments(mut self, environments: impl IntoIterator<Item = impl AsRef<str>>) -> Self {
-        self.spec.environments = Some(environments.into_iter().map(|name| name.as_ref().to_owned()).collect());
         self
     }
 

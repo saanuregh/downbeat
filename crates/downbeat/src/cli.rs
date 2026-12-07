@@ -98,16 +98,11 @@ struct StartArgs {
 struct Common {
     /// The product's Postgres; the engine's tables are in its `downbeat` schema.
     database_url: String,
-    /// Which of the definition's environments this is; it selects the schedules.
-    environment: Option<String>,
 }
 
 impl Common {
     fn read() -> Result<Common, ProcessError> {
-        Ok(Common {
-            database_url: database_url()?,
-            environment: env::text(env::ENVIRONMENT).map_err(ProcessError::Refused)?,
-        })
+        Ok(Common { database_url: database_url()? })
     }
 }
 
@@ -216,8 +211,7 @@ async fn dispatch(command: Command, definition: fn() -> Definition) -> Result<Ex
     match command {
         Command::Check => Ok(crate::check::run(definition())),
         Command::RunOnce { task, input, date, dry_run } => {
-            let environment = env::text(env::ENVIRONMENT).map_err(ProcessError::Refused)?;
-            crate::check::run_once(definition(), environment.as_deref(), &task, input.as_deref(), date, dry_run).await
+            crate::check::run_once(definition(), &task, input.as_deref(), date, dry_run).await
         }
         Command::Migrate => {
             crate::migrate(&database_url()?).await?;
@@ -242,8 +236,8 @@ async fn dispatch(command: Command, definition: fn() -> Definition) -> Result<Ex
     }
 }
 
-fn build_registry(definition: Definition, environment: Option<&str>) -> Result<Arc<Registry>, crate::Error> {
-    Ok(Arc::new(Registry::build_or_explain(definition, environment)?))
+fn build_registry(definition: Definition) -> Result<Arc<Registry>, crate::Error> {
+    Ok(Arc::new(Registry::build_or_explain(definition)?))
 }
 
 /// Starts the server role, the worker role, or both, until SIGTERM or Ctrl-C.
@@ -254,16 +248,7 @@ async fn serve(
 ) -> Result<ExitCode, ProcessError> {
     let common = Common::read()?;
     let connections = connections()?;
-    let definition = definition();
-    // Without an environment every schedule registers, including those limited to production.
-    if common.environment.is_none() && !definition.environments.is_empty() {
-        return Err(ProcessError::Refused(format!(
-            "say which environment this is with {}; the definition lists {}",
-            env::ENVIRONMENT,
-            definition.environments.join(", ")
-        )));
-    }
-    let registry = build_registry(definition, common.environment.as_deref())?;
+    let registry = build_registry(definition())?;
     // Every setting is read and checked before the database is reached.
     let listening = listen.as_ref().map(listening).transpose()?;
     let slots: u32 = queues.iter().flatten().map(|(_, slots)| *slots).sum();
@@ -349,7 +334,7 @@ async fn start(args: StartArgs, definition: Definition) -> Result<ExitCode, Proc
     use crate::rpc::types::{Preview, StartRequest, Started};
     use crate::rpc::{Client, Request};
 
-    let registry = Registry::build_or_explain(definition, None)?;
+    let registry = Registry::build_or_explain(definition)?;
     if registry.task(&args.task).is_none() {
         return Err(crate::Error::UnknownTask(args.task).into());
     }
@@ -424,7 +409,7 @@ fn server_and_key(server_url: Option<String>, local: bool) -> Result<(String, St
 }
 
 async fn health(common: &Common, definition: Definition) -> Result<ExitCode, ProcessError> {
-    let registry = build_registry(definition, common.environment.as_deref())?;
+    let registry = build_registry(definition)?;
     let options: sqlx::postgres::PgConnectOptions = common.database_url.parse()?;
     let pool = sqlx::postgres::PgPoolOptions::new().max_connections(1).connect_with(options).await?;
     // Seen within two heartbeats: one late heartbeat is not a failed check.

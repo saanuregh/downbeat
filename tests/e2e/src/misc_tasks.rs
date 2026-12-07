@@ -129,17 +129,3 @@ pub async fn warns_with_a_nul(run: Run) -> TaskResult<()> {
 pub async fn fails_with_a_nul(_run: Run) -> TaskResult<()> {
     Err(TaskError::msg("bad row a\0b"))
 }
-
-/// Exists only in `production`, where no test server runs, so every start of it is refused and no
-/// link creates it.
-#[task(environments = ["production"])]
-pub async fn only_in_production(_run: Run, date: ForDate) -> TaskResult<()> {
-    let _ = date;
-    Ok(())
-}
-
-/// Linked before `only_in_production`, so its ending would create a child but for the environment.
-#[task]
-pub async fn before_production_only(_run: Run) -> TaskResult<()> {
-    Ok(())
-}

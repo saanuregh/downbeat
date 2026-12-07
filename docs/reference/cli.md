@@ -46,7 +46,7 @@ arguments and reads the [every-role](environment.md#every-role) and
 
 ## `check`
 
-Builds the definition as a real start would, with every schedule of every environment, prints
+Builds the definition as a real start would, prints
 every pipeline, and exits with failure when the definition has problems. Warnings go to standard
 error and do not fail it. It needs no database. What it reports is in [Testing](../build/testing.md#check).
 
@@ -62,10 +62,6 @@ limits, no database. It prints the `Outcome`, and exits with failure when the ou
 | `--date <YYYY-MM-DD>` | For a [dated task](../build/tasks.md#dated-tasks), the date the run is for. Default: its latest date. Refused for an undated task. |
 | `--dry-run` | A dry run. Refused for a task not marked `supports_dry_run`. |
 
-It reads `DOWNBEAT_ENVIRONMENT`.
-
-- A task that [exists only in other environments](../build/tasks.md#a-task-in-some-environments-only)
-  is refused, `<task> runs only in <environments>; this is <environment>`.
 - A `run.start(…)` in the function fails the run, naming the task, because there is no database to
   start it in.
 - A program task's program starts as a worker would start it, with its input on standard input,
@@ -100,8 +96,7 @@ It prints one line:
 
 With `--preview` it prints each effect on its own line, then `false now: <condition>` for each
 false condition. A refused call, such as an unknown task on the server, an input that does not
-fit, a task that exists only in other environments than the server's, or a key the server does not
-trust, exits with failure and the server's message.
+fit, or a key the server does not trust, exits with failure and the server's message.
 
 ## `migrate`
 
@@ -113,8 +108,7 @@ once are safe, and running it again changes nothing. It reads `DOWNBEAT_DATABASE
 
 Exits with success when a worker on this host, matched by the host name in its worker id, has
 refreshed its row within two heartbeats; otherwise with failure. Run it as a worker's health
-check ([Deploy](../run/deploy.md#health-checks)). It reads `DOWNBEAT_DATABASE_URL` and
-`DOWNBEAT_ENVIRONMENT`.
+check ([Deploy](../run/deploy.md#health-checks)). It reads `DOWNBEAT_DATABASE_URL`.
 
 ## `keygen`
 

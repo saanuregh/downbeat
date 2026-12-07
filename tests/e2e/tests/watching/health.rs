@@ -3,6 +3,7 @@
 
 use crate::support;
 
+use downbeat_e2e::ScheduleGroup;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
@@ -27,8 +28,12 @@ async fn health_answers_without_a_key() {
 async fn ready_only_while_the_database_answers() {
     let database = Database::fresh().await;
     let listen = format!("127.0.0.1:{}", free_port());
-    let _app =
-        App::with_env(&database, &["server"], "test", &[("DOWNBEAT_LOCAL", "true"), ("DOWNBEAT_LISTEN", &listen)]);
+    let _app = App::with_env(
+        &database,
+        &["server"],
+        ScheduleGroup::Base,
+        &[("DOWNBEAT_LOCAL", "true"), ("DOWNBEAT_LISTEN", &listen)],
+    );
     let ready = format!("http://{listen}/readyz");
     let deadline = tokio::time::Instant::now() + SOON;
     while reqwest::get(&ready).await.is_err() {
@@ -76,7 +81,6 @@ fn health(database: &Database) -> bool {
     Command::new(env!("CARGO_BIN_EXE_e2e-app"))
         .arg("health")
         .env("DOWNBEAT_DATABASE_URL", &database.url)
-        .env("DOWNBEAT_ENVIRONMENT", "test")
         .env("RUST_LOG", "warn")
         .stdin(Stdio::null())
         .status()
@@ -119,7 +123,7 @@ async fn health_follows_the_workers_on_this_host() {
 #[tokio::test]
 async fn health_fails_with_only_a_server() {
     let database = Database::fresh().await;
-    let _app = App::with(&database, &["server"], "test");
+    let _app = App::with(&database, &["server"], ScheduleGroup::Base);
     support::eventually(&database.pool, "SELECT EXISTS (SELECT 1 FROM downbeat.schedule_state)", SOON).await;
     assert!(!health(&database));
 }

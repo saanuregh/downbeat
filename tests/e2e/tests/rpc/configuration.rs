@@ -3,6 +3,7 @@
 
 use crate::support;
 
+use downbeat_e2e::ScheduleGroup;
 use std::time::Duration;
 
 use downbeat::rpc::types::{ErrorCode, StartRequest, TaskView};
@@ -31,14 +32,14 @@ async fn the_api_is_off_without_listen_or_local_and_local_defaults_to_port_7400(
     }
 
     let database = Database::fresh().await;
-    let without = App::with(&database, &["server"], "test");
+    let without = App::with(&database, &["server"], ScheduleGroup::Base);
     server_started(&database).await;
     tokio::time::sleep(Duration::from_secs(1)).await;
     assert!(!accepts_connections(LOCAL_DEFAULT), "a server without DOWNBEAT_LISTEN or DOWNBEAT_LOCAL listens nowhere");
     without.stop();
 
     let database = Database::fresh().await;
-    let _local = App::with_env(&database, &["server"], "test", &[("DOWNBEAT_LOCAL", "true")]);
+    let _local = App::with_env(&database, &["server"], ScheduleGroup::Base, &[("DOWNBEAT_LOCAL", "true")]);
     let base = format!("http://{LOCAL_DEFAULT}");
     let deadline = tokio::time::Instant::now() + SOON;
     while reqwest::get(format!("{base}/healthz")).await.is_err() {

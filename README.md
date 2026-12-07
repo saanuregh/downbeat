@@ -54,11 +54,7 @@ fn half_hours_of_the_session() -> Vec<String> {
 }
 
 fn market_hours(pipeline: &mut Pipeline) {
-    // In the demo's `dev` environment a second schedule fetches every five minutes, all day.
-    pipeline
-        .task(fetch_prices)
-        .schedule(daily_at(half_hours_of_the_session()).expire_after(30.minutes()).in_environments(["production"]))
-        .schedule(every(5.minutes()).named("fetch_prices_dev").in_environments(["dev"]));
+    pipeline.task(fetch_prices).schedule(daily_at(half_hours_of_the_session()).expire_after(30.minutes()));
     pipeline.task(build_candles).after(fetch_prices);
     pipeline.task(export_csv).after(build_candles);
 }
@@ -88,7 +84,7 @@ Without mise, with a running Postgres:
 ```sh
 createdb downbeat_demo
 export DOWNBEAT_DATABASE_URL=postgres://localhost/downbeat_demo
-export DOWNBEAT_ENVIRONMENT=dev
+export MARKET_ENV=dev
 export DOWNBEAT_QUEUES=default=4,heavy=1
 export DOWNBEAT_LOCAL=true
 cargo run -p downbeat --example market -- server worker

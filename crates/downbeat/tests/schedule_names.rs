@@ -1,6 +1,6 @@
 //! How schedules are named: one schedule per input value (`.for_each_input`), and other times in
-//! other environments as a second schedule with its own name, as the test kit sees them in each
-//! environment and as `check` refuses their misuse.
+//! another deployment as a schedule the definition adds only there, as the test kit sees each
+//! deployment's definition and as `check` refuses their misuse.
 
 use std::fmt;
 
@@ -55,11 +55,8 @@ async fn intraday(_run: Run, market: Market) -> TaskResult<()> {
     Ok(())
 }
 
-const ENVIRONMENTS: [&str; 4] = ["production", "uat1", "uat2", "staging"];
-
 fn definition(pipeline: fn(&mut Pipeline)) -> Definition {
     let mut definition = Definition::new("Asia/Kolkata");
-    definition.environments(ENVIRONMENTS);
     definition.pipeline("all", pipeline);
     definition
 }
@@ -82,39 +79,46 @@ fn monday() -> NaiveDate {
     NaiveDate::from_ymd_opt(2026, 11, 23).unwrap()
 }
 
-fn times_in(pipeline: fn(&mut Pipeline), environment: &str, schedule: &str) -> Vec<String> {
-    let schedules = Schedules::of(definition(pipeline), Some(environment)).unwrap();
-    let occurrences = schedules.on(schedule, monday()).unwrap();
-    occurrences.iter().map(|occurrence| occurrence.local().format("%H:%M").to_string()).collect()
+/// The deployments a product's definition is built for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Deployment {
+    Production,
+    Staging,
 }
 
-/// Every five minutes in production, every fifteen elsewhere: two schedules named apart, on
-/// environment lists that do not overlap.
-fn slower_outside_production(pipeline: &mut Pipeline) {
-    the_rest(pipeline, &["sync_banners"]);
-    pipeline
-        .task(sync_banners)
-        .schedule(every(5.minutes()).in_environments(["production"]))
-        .schedule(every(15.minutes()).named("sync_banners_slow").in_environments(["uat1", "uat2", "staging"]));
+/// Every five minutes in production, every fifteen elsewhere: the pipeline captures the
+/// deployment and adds the schedule that fits it, named apart so the two never share a name.
+fn definition_for(deployment: Deployment) -> Definition {
+    let mut definition = Definition::new("Asia/Kolkata");
+    definition.pipeline("all", move |pipeline| {
+        the_rest(pipeline, &["sync_banners"]);
+        let banners = pipeline.task(sync_banners);
+        if deployment == Deployment::Production {
+            banners.schedule(every(5.minutes()));
+        } else {
+            banners.schedule(every(15.minutes()).named("sync_banners_slow"));
+        }
+    });
+    definition
+}
+
+fn times_of(schedules: &Schedules, schedule: &str) -> usize {
+    schedules.on(schedule, monday()).unwrap().len()
 }
 
 #[test]
-fn schedules_named_apart_on_other_environments_each_fire_only_in_their_own() {
-    assert_eq!(problems(slower_outside_production), Vec::<String>::new());
-    let everywhere = Schedules::of(definition(slower_outside_production), None).unwrap();
-    assert_eq!(everywhere.names(), ["sync_banners", "sync_banners_slow"], "both register");
-
-    let production = Schedules::of(definition(slower_outside_production), Some("production")).unwrap();
-    assert_eq!(production.names(), ["sync_banners"]);
-    assert_eq!(times_in(slower_outside_production, "production", "sync_banners").len(), 288);
-    assert!(matches!(production.on("sync_banners_slow", monday()), Err(ScheduleLookup::NotInEnvironment { .. })));
-
-    for environment in ["uat1", "uat2", "staging"] {
-        let elsewhere = Schedules::of(definition(slower_outside_production), Some(environment)).unwrap();
-        assert_eq!(elsewhere.names(), ["sync_banners_slow"], "in {environment}");
-        assert_eq!(times_in(slower_outside_production, environment, "sync_banners_slow").len(), 96);
-        assert!(matches!(elsewhere.on("sync_banners", monday()), Err(ScheduleLookup::NotInEnvironment { .. })));
+fn each_deployment_s_definition_has_only_its_own_schedule() {
+    for deployment in [Deployment::Production, Deployment::Staging] {
+        check(definition_for(deployment)).unwrap();
     }
+    let production = Schedules::of(definition_for(Deployment::Production)).unwrap();
+    assert_eq!(production.names(), ["sync_banners"]);
+    assert_eq!(times_of(&production, "sync_banners"), 288);
+    assert_eq!(production.on("sync_banners_slow", monday()), Err(ScheduleLookup::Unknown("sync_banners_slow".into())));
+
+    let staging = Schedules::of(definition_for(Deployment::Staging)).unwrap();
+    assert_eq!(staging.names(), ["sync_banners_slow"]);
+    assert_eq!(times_of(&staging, "sync_banners_slow"), 96);
 }
 
 fn per_broker(pipeline: &mut Pipeline) {
@@ -133,7 +137,7 @@ fn per_broker(pipeline: &mut Pipeline) {
 
 #[test]
 fn for_each_input_makes_one_schedule_per_value_named_after_it() {
-    let schedules = Schedules::of(definition(per_broker), Some("production")).unwrap();
+    let schedules = Schedules::of(definition(per_broker)).unwrap();
     assert_eq!(
         schedules.names(),
         [

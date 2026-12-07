@@ -14,12 +14,7 @@ use support::Database;
 /// Runs the test product with these arguments until it exits; its exit status and standard error.
 fn run_product(database: &Database, args: &[&str], env: &[(&str, &str)]) -> (ExitStatus, String) {
     let mut command = Command::new(env!("CARGO_BIN_EXE_e2e-app"));
-    command
-        .args(args)
-        .envs(env.iter().copied())
-        .env("DOWNBEAT_DATABASE_URL", &database.url)
-        .env("DOWNBEAT_ENVIRONMENT", "test")
-        .env("RUST_LOG", "warn");
+    command.args(args).envs(env.iter().copied()).env("DOWNBEAT_DATABASE_URL", &database.url).env("RUST_LOG", "warn");
     support::run_to_exit(command, &format!("{args:?} did not exit"))
 }
 

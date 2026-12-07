@@ -51,7 +51,7 @@ fn open_days(_date: NaiveDate) -> DateIs {
 
 fn broken(pipeline: &mut Pipeline) {
     pipeline.task(first).schedule(daily_at(["25:00"]));
-    pipeline.task(second).schedule(every(1.hours()).in_environments(["prodution"]));
+    pipeline.task(second).schedule(every(1.hours()));
     pipeline.task(needs_both).after((first, second));
     pipeline.task(loop_a).after(loop_b);
     pipeline.task(loop_b).after(loop_a);
@@ -61,7 +61,6 @@ fn broken(pipeline: &mut Pipeline) {
 
 fn definition() -> Definition {
     let mut definition = Definition::new("");
-    definition.environments(["production"]);
     definition.pipeline("broken", broken);
     definition
 }
@@ -74,7 +73,6 @@ fn check_names_each_problem_and_its_fix() {
         "definition: no zone is set",
         "first: if_changed needs a task that takes an input",
         "first: '25:00' is not a time",
-        "second: environment 'prodution' is not one the definition lists",
         "needs_both: its parents can never end in the same chain",
         "loop_a: its links form a cycle",
         "uses_pool: it takes &check::Pool but the definition does not provide one; add definition.provide(…), or if it is the task's input, take it by value: `check::Pool`, not `&check::Pool`",

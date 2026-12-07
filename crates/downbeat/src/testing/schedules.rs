@@ -15,23 +15,24 @@ pub struct Schedules {
 }
 
 impl Schedules {
-    /// Builds the definition as a role would in `environment` (`None`: every schedule).
+    /// Builds the definition as a role would. To see another deployment's schedules, build that
+    /// deployment's definition.
     ///
     /// # Errors
     ///
     /// The problems `check` would report.
-    pub fn of(definition: Definition, environment: Option<&str>) -> Result<Schedules, Problems> {
-        Registry::build(definition, environment)
+    pub fn of(definition: Definition) -> Result<Schedules, Problems> {
+        Registry::build(definition)
             .map(|registry| Schedules { registry })
             .map_err(|problems| Problems::of_build(&problems))
     }
 
-    /// The schedules this environment has, sorted by name.
+    /// The definition's schedules, sorted by name.
     pub fn names(&self) -> Vec<String> {
         self.registry.schedules.keys().cloned().collect()
     }
 
-    /// Every occurrence of every schedule in this environment on a local date, sorted by time and
+    /// Every occurrence of every schedule on a local date, sorted by time and
     /// then by schedule name, each with the input and date a run created for it would receive.
     pub fn day(&self, date: NaiveDate) -> Result<Vec<Firing>, ScheduleLookup> {
         let mut firings = Vec::new();
@@ -99,15 +100,7 @@ impl Schedules {
     }
 
     fn schedule(&self, name: &str) -> Result<&CompiledSchedule, ScheduleLookup> {
-        if let Some(compiled) = self.registry.schedules.get(name) {
-            return Ok(compiled);
-        }
-        match &self.registry.environment {
-            Some(environment) if self.registry.schedules_elsewhere.contains(name) => {
-                Err(ScheduleLookup::NotInEnvironment { schedule: name.to_owned(), environment: environment.clone() })
-            }
-            _ => Err(ScheduleLookup::Unknown(name.to_owned())),
-        }
+        self.registry.schedules.get(name).ok_or_else(|| ScheduleLookup::Unknown(name.to_owned()))
     }
 }
 
@@ -133,13 +126,6 @@ pub struct Firing {
 pub enum ScheduleLookup {
     /// No schedule in the definition has this name.
     Unknown(String),
-    /// The schedule exists, but is limited to other environments than the kit's.
-    NotInEnvironment {
-        /// The schedule.
-        schedule: String,
-        /// The kit's environment.
-        environment: String,
-    },
     /// The schedule's input function or its task's dates rule failed.
     Failed(String),
 }
@@ -148,9 +134,6 @@ impl std::fmt::Display for ScheduleLookup {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             ScheduleLookup::Unknown(name) => write!(f, "there is no schedule named {name}"),
-            ScheduleLookup::NotInEnvironment { schedule, environment } => {
-                write!(f, "the schedule {schedule} is not in the environment {environment}")
-            }
             ScheduleLookup::Failed(message) => f.write_str(message),
         }
     }

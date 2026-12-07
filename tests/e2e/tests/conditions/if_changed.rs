@@ -23,11 +23,11 @@ async fn if_changed_skips_a_scheduled_run_whose_input_already_succeeded() {
     let earlier = client.start(ticks_unless_unchanged, Text { text: "same".into() }).await.unwrap().run_id();
     assert_eq!(finished(&database.pool, earlier, SOON).await.status, "succeeded");
 
-    downbeat::measure::register_schedules(&database.pool, definition(), "rules").await.unwrap();
+    downbeat::measure::register_schedules(&database.pool, definition_for(ScheduleGroup::Rules)).await.unwrap();
     tokio::time::sleep(Duration::from_millis(1100)).await;
-    // The `rules` environment has more due schedules than one pass fires.
+    // The `Rules` schedule group has more due schedules than one pass fires.
     for _ in 0..4 {
-        downbeat::measure::fire_due_schedules(&database.pool, definition(), "rules").await.unwrap();
+        downbeat::measure::fire_due_schedules(&database.pool, definition_for(ScheduleGroup::Rules)).await.unwrap();
     }
     let scheduled: Uuid = sqlx::query_scalar(
         "SELECT run_id FROM downbeat.run WHERE task_name = 'ticks_unless_unchanged' AND started_by = 'schedule'

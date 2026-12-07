@@ -1,10 +1,10 @@
-//! Tasks for tests of chains, backfills, delivery and retention. Schedules here run only in the
-//! `rules` environment, so they fire in no other test.
+//! Tasks for tests of chains, backfills, delivery and retention. Schedules here exist only in
+//! the `Rules` and `Hourly` schedule groups, so they fire in no other test.
 
 use downbeat::prelude::*;
 
-use crate::Text;
 use crate::scheduling_tasks::only_the_31st;
+use crate::{ScheduleGroup, Text};
 
 /// Fails when its text starts with `fail`, so a test chooses how it ends.
 #[task]
@@ -62,26 +62,28 @@ fn the_first_and_the_third(date: NaiveDate) -> DateIs {
     }
 }
 
-pub(crate) fn chain_rules_tasks(pipeline: &mut Pipeline) {
+pub(crate) fn chain_rules_tasks(pipeline: &mut Pipeline, schedules: ScheduleGroup) {
+    const RULES: &[ScheduleGroup] = &[ScheduleGroup::Rules];
     pipeline.task(may_fail);
     pipeline.task(after_may_fail).after(may_fail);
-    pipeline.task(backfilled_day).schedule(
-        daily_at(["00:00"])
-            .on_days_of_month([31])
-            .expire_after(1.hours())
-            .in_environments(["rules"])
-            .named("backfilled_on_the_31st"),
+    pipeline.task(backfilled_day).schedules(schedules.when_in(
+        RULES,
+        daily_at(["00:00"]).on_days_of_month([31]).expire_after(1.hours()).named("backfilled_on_the_31st"),
+    ));
+    pipeline.task(backfill_cannot_start).schedules(
+        schedules.when_in(
+            RULES,
+            daily_at(["00:00"])
+                .on_days_of_month([31])
+                .input(|_: &Occurrence| -> Text { panic!("the backfill's input panics on purpose") })
+                .named("backfill_input_panics"),
+        ),
     );
-    pipeline.task(backfill_cannot_start).schedule(
-        daily_at(["00:00"])
-            .on_days_of_month([31])
-            .input(|_: &Occurrence| -> Text { panic!("the backfill's input panics on purpose") })
-            .in_environments(["rules"])
-            .named("backfill_input_panics"),
-    );
-    pipeline.task(every_hour_all_day).schedule(every(1.hours()).in_environments(["hourly"]).named("every_hour"));
+    pipeline
+        .task(every_hour_all_day)
+        .schedules(schedules.when_in(&[ScheduleGroup::Hourly], every(1.hours()).named("every_hour")));
     pipeline.task(keeps_three);
-    pipeline.task(backfilled_early_day).schedule(
-        daily_at(["00:00"]).on_days_of_month([1, 2, 3]).in_environments(["rules"]).named("early_days_but_the_second"),
+    pipeline.task(backfilled_early_day).schedules(
+        schedules.when_in(RULES, daily_at(["00:00"]).on_days_of_month([1, 2, 3]).named("early_days_but_the_second")),
     );
 }

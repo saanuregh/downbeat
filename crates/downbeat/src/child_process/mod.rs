@@ -25,7 +25,6 @@ use tracing::Instrument;
 
 use self::protocol::{ChildEnding, ChildStart, FromChild, RunInfo, ToChild};
 use crate::definition::Definition;
-use crate::env;
 use crate::registry::Registry;
 use crate::task::{
     Body, KeyedInput, MAX_VALUE_BYTES, ProgramSpec, Run, RunLink, RunStartRequest, Started, TaskEnding, TaskError,
@@ -53,8 +52,7 @@ pub(crate) fn main(definition: fn() -> Definition, descriptor: &str) -> std::pro
 /// closes the socket, which it may do before the run, when the run loses its turn.
 async fn serve(definition: fn() -> Definition, descriptor: &str) -> Result<(), ProcessError> {
     let descriptor: i32 = descriptor.parse().map_err(|_| ProcessError::Descriptor(descriptor.to_owned()))?;
-    let environment = std::env::var(env::ENVIRONMENT).ok();
-    let registry = Registry::build_or_explain(definition(), environment.as_deref())?;
+    let registry = Registry::build_or_explain(definition())?;
     let registry = Arc::new(registry);
 
     // SAFETY: the worker started this process with its end of a socket pair on this descriptor,

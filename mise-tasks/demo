@@ -11,7 +11,7 @@ cargo build -p downbeat --example market
 target=$(cargo metadata --format-version 1 --no-deps | grep -o '"target_directory":"[^"]*"' | cut -d'"' -f4)
 
 export DOWNBEAT_DATABASE_URL="$DEV_PG_URL"
-export DOWNBEAT_ENVIRONMENT=dev
+export MARKET_ENV=dev
 export DOWNBEAT_QUEUES=default=4,heavy=1
 export DOWNBEAT_LOCAL=true
 # A made-up value for the task that shows how secrets are hidden.

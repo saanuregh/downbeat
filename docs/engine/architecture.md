@@ -72,7 +72,7 @@ message broker; [Performance](performance.md#at-scale) measures how far that goe
 | Module | Owns |
 | --- | --- |
 | `lib.rs` | The public API: re-exports, `run`, `run_as`, `child_process`, `migrate`, the prelude. |
-| `definition.rs` | `Definition` (zone, environments, dependencies, pipelines, callbacks) and `Settings` (timings), with the shutdown-fit check. |
+| `definition.rs` | `Definition` (zone, dependencies, pipelines, callbacks) and `Settings` (timings), with the shutdown-fit check. |
 | `cli.rs` | The product binary's command line; the unknown-variable check; reading the roles' settings; starting roles; signal handling; the `start`, `health` and `keygen` commands. |
 | `env.rs` | The name of every `DOWNBEAT_*` environment variable downbeat reads or sets, how a setting is read from one, and the refusal of any other. |
 | `guard.rs` | Calls into product code outside a child process (schedule inputs, dates rules, callbacks, evaluating a run, a program task's function), with a panic turned into an error that costs only that call. |
@@ -105,7 +105,7 @@ message broker; [Performance](performance.md#at-scale) measures how far that goe
 | `reasons.rs` | Every reason sentence, in one place. |
 | `views.rs` | Rows into API views, with reasons for unstored states and whether a running run is slow; the RPC, the console and callback delivery use it. |
 | `events.rs` | `Event`, `EventDelivery`. |
-| `starting.rs` | Starting a task on request (RPC, console, `run.start`, `InAppClient`): idempotency, rule 1, the turn key, audit; and the refusal of a task that does not exist in this environment, which retry, backfills and `run-once` share. |
+| `starting.rs` | Starting a task on request (RPC, console, `run.start`, `InAppClient`): idempotency, rule 1, the turn key, audit; and the refusal of a dry run a task does not support, which `run-once` shares. |
 | `start_options.rs` | `StartOptions`, what a start request asks for as the engine reads it, and which options make a start deliberate. |
 | `in_app_client.rs` | `InAppClient`. It starts through `operations::start`, so it applies every check the RPC's `tasks.start` applies, and turns that operation's error into `Error`. |
 | `error.rs` | `Error`, what `migrate`, `InAppClient` and `run-once` fail with. |

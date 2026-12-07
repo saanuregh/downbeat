@@ -29,9 +29,9 @@ Each process needs:
 
 - `DOWNBEAT_DATABASE_URL`: the product's Postgres, version 15 or newer. The engine keeps its
   tables in a `downbeat` schema.
-- `DOWNBEAT_ENVIRONMENT`, when the definition lists environments. It selects the schedules, and a
-  server or worker refuses to start without it, because otherwise every schedule would register,
-  production's included.
+- Your product's own deployment variable, such as `APP_ENV`, when its definition differs by
+  deployment ([different deployments](../build/schedules.md#different-deployments)). Give the
+  server and every worker the same value, because each builds the definition.
 
 Every command refuses to start when the environment holds a `DOWNBEAT_` variable downbeat does not
 read, so a misspelt setting fails at start instead of being ignored.
@@ -141,7 +141,7 @@ After=network-online.target
 
 [Service]
 User=market
-# DOWNBEAT_DATABASE_URL, DOWNBEAT_ENVIRONMENT, DOWNBEAT_LISTEN=10.0.0.5:7400, DOWNBEAT_API_KEYS
+# DOWNBEAT_DATABASE_URL, APP_ENV, DOWNBEAT_LISTEN=10.0.0.5:7400, DOWNBEAT_API_KEYS
 # and the console's variables, with its two secrets, DOWNBEAT_OIDC_CLIENT_SECRET and
 # DOWNBEAT_COOKIE_KEY.
 EnvironmentFile=/etc/market/server.env
@@ -160,7 +160,7 @@ After=network-online.target
 
 [Service]
 User=market
-# DOWNBEAT_DATABASE_URL, DOWNBEAT_ENVIRONMENT and DOWNBEAT_QUEUES=default=8,heavy=1.
+# DOWNBEAT_DATABASE_URL, APP_ENV and DOWNBEAT_QUEUES=default=8,heavy=1.
 EnvironmentFile=/etc/market/worker.env
 ExecStart=/usr/local/bin/market worker
 # Only the worker gets SIGTERM, so it drains and stops its runs itself; anything still alive
@@ -200,7 +200,7 @@ services:
     command: ["server"]
     environment:
       DOWNBEAT_DATABASE_URL: postgres://market:market@postgres/market
-      DOWNBEAT_ENVIRONMENT: production
+      APP_ENV: production
       DOWNBEAT_LISTEN: 0.0.0.0:7400
       # name=<sha256> items, as `market keygen --name <name>` prints them.
       DOWNBEAT_API_KEYS: ${DOWNBEAT_API_KEYS}
@@ -213,7 +213,7 @@ services:
     command: ["worker"]
     environment:
       DOWNBEAT_DATABASE_URL: postgres://market:market@postgres/market
-      DOWNBEAT_ENVIRONMENT: production
+      APP_ENV: production
       DOWNBEAT_QUEUES: default=8
     # Reaps the processes that programs leave behind.
     init: true
@@ -232,7 +232,7 @@ services:
     command: ["worker"]
     environment:
       DOWNBEAT_DATABASE_URL: postgres://market:market@postgres/market
-      DOWNBEAT_ENVIRONMENT: production
+      APP_ENV: production
       DOWNBEAT_QUEUES: heavy=1
     init: true
     stop_grace_period: 40s

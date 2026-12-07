@@ -201,7 +201,6 @@ async fn every_refused_request_is_logged() {
         .env("DOWNBEAT_API_KEYS", format!("reader={hash}"))
         .env(FINISHED_DIR, &dir)
         .env("DOWNBEAT_DATABASE_URL", &database.url)
-        .env("DOWNBEAT_ENVIRONMENT", "test")
         .env("RUST_LOG", "warn,downbeat=info")
         .env("NO_COLOR", "1")
         .stdin(Stdio::null())

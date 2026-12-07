@@ -30,9 +30,9 @@ definition.log_link("https://logs.example.com/search?run={run_id}");
 - `event.needs_attention()` says whether to tell someone now ([What to alert on](#what-to-alert-on)).
 - `event.summary()` is one plain sentence for the alert: the task, schedule or worker and what
   happened, ending with the run's reason for a finished run.
-- `delivery.environment` names the server's `DOWNBEAT_ENVIRONMENT`, so a callback can send
-  staging's alerts somewhere other than production's. It is `None` when the server runs without
-  one, which only a definition that lists no environments allows.
+- The callback is a closure, so it can capture the deployment the definition is built for
+  ([different deployments](../build/schedules.md#different-deployments)) and send staging's alerts
+  somewhere other than production's.
 - The callback returns nothing when it cannot fail, or a `Result` whose error is any `Display`
   type.
 - Test a callback with `RunView::for_test(task, status)`; see [Testing](../build/testing.md).

@@ -108,16 +108,6 @@ fn an_interval_under_one_second_is_reported() {
     assert_reported(&problems, "plain: the shortest interval is one second");
 }
 
-fn in_no_environment(pipeline: &mut Pipeline) {
-    pipeline.task(plain).schedule(daily_at(["07:00"]).in_environments(Vec::<&str>::new()));
-}
-
-#[test]
-fn an_empty_environment_list_is_reported() {
-    let problems = problems_of(&[("p", in_no_environment)]);
-    assert_reported(&problems, "plain: its environment list is empty, so it never fires");
-}
-
 fn weekly_interval(pipeline: &mut Pipeline) {
     pipeline.task(plain).schedule(every(7.days()));
 }
@@ -408,45 +398,4 @@ fn a_type_provided_twice_is_reported() {
     definition.provide(|| async { Ok::<_, std::convert::Infallible>(8_u64) });
     let problems = downbeat::testing::check(definition).unwrap_err();
     assert_reported(problems.lines(), "definition: u64 is provided twice");
-}
-
-#[task(environments = [])]
-async fn exists_nowhere(_run: Run) -> TaskResult<()> {
-    Ok(())
-}
-
-#[task(environments = ["production", "prodution"])]
-async fn misspelt_environment(_run: Run) -> TaskResult<()> {
-    Ok(())
-}
-
-#[task(environments = ["production"])]
-async fn production_only(_run: Run) -> TaskResult<()> {
-    Ok(())
-}
-
-fn task_environments(pipeline: &mut Pipeline) {
-    pipeline.task(exists_nowhere);
-    pipeline.task(misspelt_environment);
-    pipeline.task(production_only).schedule(daily_at(["02:00"]).in_environments(["production", "staging"]));
-}
-
-/// A definition that lists `production` and `staging`, with these pipelines.
-fn in_two_environments(pipeline: fn(&mut Pipeline)) -> Definition {
-    let mut definition = Definition::new("UTC");
-    definition.environments(["production", "staging"]);
-    definition.pipeline("p", pipeline);
-    definition
-}
-
-#[test]
-fn a_task_s_empty_or_unknown_environments_and_a_schedule_outside_them_are_reported() {
-    let problems = downbeat::testing::check(in_two_environments(task_environments)).unwrap_err();
-    let problems = problems.lines();
-    assert_reported(problems, "exists_nowhere: its environments list is empty, so the task exists nowhere");
-    assert_reported(problems, "misspelt_environment: environment 'prodution' is not one the definition lists");
-    assert_reported(
-        problems,
-        "production_only: it is limited to staging, where its task does not exist: remove staging from its .in_environments(…) or add it to the task's environments",
-    );
 }

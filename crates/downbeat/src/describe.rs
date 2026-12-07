@@ -28,9 +28,6 @@ pub(crate) fn schedule(schedule: &CompiledSchedule) -> String {
     if let Some(expire) = schedule.expire_after {
         write!(text, ", expires after {}", format_duration(expire)).ok();
     }
-    if let Some(environments) = &schedule.environments {
-        write!(text, ", in {}", list(environments)).ok();
-    }
     text
 }
 
@@ -82,9 +79,6 @@ pub(crate) fn triggers_and_conditions(registry: &Registry, task: &RegisteredTask
     } else if task.spec.not_after.is_some() {
         lines.push(format!("each date{latest_start}"));
     }
-    if let Some(environments) = task.spec.environments {
-        lines.push(format!("in {}", environments.join(", ")));
-    }
     lines
 }
 
@@ -115,7 +109,7 @@ mod tests {
     use super::*;
     use crate::schedule::times::parse_time;
 
-    fn at_seven(environments: Option<Vec<String>>) -> CompiledSchedule {
+    fn at_seven() -> CompiledSchedule {
         CompiledSchedule {
             name: "report".into(),
             task: "report",
@@ -124,7 +118,6 @@ mod tests {
             weekdays: None,
             month_days: None,
             input: None,
-            environments,
             expire_after: None,
             for_previous_date: false,
             only_after_task_dates: false,
@@ -132,16 +125,9 @@ mod tests {
     }
 
     #[test]
-    fn a_schedule_names_the_environments_it_is_limited_to() {
-        let limited = at_seven(Some(vec!["production".into(), "staging".into()]));
-        assert_eq!(schedule(&limited), "Asia/Kolkata daily at 07:00, in production, staging");
-        assert_eq!(schedule(&at_seven(None)), "Asia/Kolkata daily at 07:00");
-    }
-
-    #[test]
     fn a_schedule_writes_its_days_and_expiry_after_its_times() {
         use crate::units::DurationExt;
-        let mut every = at_seven(None);
+        let mut every = at_seven();
         every.times = Times::Every { interval: 5.minutes() };
         every.weekdays = Some(vec![chrono::Weekday::Mon, chrono::Weekday::Tue]);
         every.month_days = Some(vec![1, 15]);

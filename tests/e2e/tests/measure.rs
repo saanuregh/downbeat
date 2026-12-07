@@ -107,7 +107,7 @@ async fn a_sweep_and_a_watch_pass_over_a_long_backlog() {
     start_first_runs(&database, 64).await;
     worker_serving(&database).await;
     sqlx::query("VACUUM ANALYZE downbeat.run").execute(&database.pool).await.unwrap();
-    let engine = downbeat::measure::Engine::new(definition(), None).unwrap();
+    let engine = downbeat::measure::Engine::new(definition()).unwrap();
     let name = "a reaper sweep, 300,000 runs queued two hours ago and 64 running";
     measure_calls(&database, name, 50, async || assert_eq!(engine.sweep(&database.pool).await, Vec::<String>::new()))
         .await;
@@ -146,7 +146,7 @@ async fn throughput_and_one_run_start_to_end() {
     let database = Database::fresh().await;
     seed_queued(&database, "noop", 2000).await;
     let started = Instant::now();
-    let app = App::with_env(&database, &["worker"], "test", &[("DOWNBEAT_QUEUES", "default=8")]);
+    let app = App::with_env(&database, &["worker"], ScheduleGroup::Base, &[("DOWNBEAT_QUEUES", "default=8")]);
     eventually(&database.pool, "SELECT count(*) = 2000 FROM downbeat.run_history", Duration::from_secs(300)).await;
     let elapsed = started.elapsed();
     let succeeded: i64 = sqlx::query_scalar("SELECT count(*) FROM downbeat.run_history WHERE status = 'succeeded'")
@@ -158,7 +158,7 @@ async fn throughput_and_one_run_start_to_end() {
     drop(app);
 
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let _app = App::with_env(&database, &["worker"], "test", &[("DOWNBEAT_QUEUES", "default=1")]);
+    let _app = App::with_env(&database, &["worker"], ScheduleGroup::Base, &[("DOWNBEAT_QUEUES", "default=1")]);
     let mut samples = Vec::new();
     for n in 0..20 {
         let started = Instant::now();
@@ -199,7 +199,9 @@ async fn with_measured_schedules(count: usize) -> (Database, Rpc) {
     let database = Database::fresh().await;
     let _ = sqlx::query("CREATE EXTENSION IF NOT EXISTS pg_stat_statements").execute(&database.pool).await;
     let schedules = count.to_string();
-    let rpc = local_rpc_with(&database, &["server"], "measured", &[("E2E_MEASURED_SCHEDULES", &schedules)]).await;
+    let rpc =
+        local_rpc_with(&database, &["server"], ScheduleGroup::Measured, &[("E2E_MEASURED_SCHEDULES", &schedules)])
+            .await;
     // Written directly: one statement, rather than a call per pause.
     sqlx::query(
         "INSERT INTO downbeat.pause (kind, name, paused_by, note)
@@ -412,7 +414,7 @@ async fn worker_after_its_first_prune(database: &Database, env: &[(&str, &str)])
     let before = passes().await;
     let mut env = env.to_vec();
     env.push(("DOWNBEAT_QUEUES", "default=1"));
-    let app = App::with_env(database, &["worker"], "test", &env);
+    let app = App::with_env(database, &["worker"], ScheduleGroup::Base, &env);
     let deadline = Instant::now() + Duration::from_secs(60);
     while passes().await == before {
         assert!(Instant::now() < deadline, "the worker's first pruning pass did not end");

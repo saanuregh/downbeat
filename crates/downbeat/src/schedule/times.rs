@@ -25,8 +25,6 @@ pub(crate) struct CompiledSchedule {
     pub(crate) weekdays: Option<Vec<Weekday>>,
     pub(crate) month_days: Option<Vec<u32>>,
     pub(crate) input: Option<InputFn>,
-    /// The environments it is limited to, as written; `None` for every environment.
-    pub(crate) environments: Option<Vec<String>>,
     pub(crate) expire_after: Option<Duration>,
     /// `.for_previous_date()`: a dated task's run is for the valid date before the occurrence's.
     pub(crate) for_previous_date: bool,
@@ -179,7 +177,6 @@ mod tests {
             weekdays: None,
             month_days: None,
             input: None,
-            environments: None,
             expire_after: None,
             for_previous_date: false,
             only_after_task_dates: false,

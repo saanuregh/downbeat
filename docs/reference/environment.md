@@ -18,7 +18,6 @@ with them is in [Deploy](../run/deploy.md) and [Console setup](../run/console.md
 | Variable | Read by | Default | Meaning |
 | --- | --- | --- | --- |
 | `DOWNBEAT_DATABASE_URL` | `server`, `worker`, `migrate`, `health` | Required | The product's Postgres ([version](../run/deploy.md#roles)). The engine's tables are in its `downbeat` schema. |
-| `DOWNBEAT_ENVIRONMENT` | `server`, `worker`, `run-once`, `health`, `InAppClient` | None | Which of the definition's environments this is. It selects the schedules. A worker passes it on to its child processes. `server` and `worker` require it when the definition lists environments. |
 | `DOWNBEAT_CONNECTIONS` | `server`, `worker` | 8, plus one for every two slots, at most 40 | The most connections the engine's pool opens; at least 1. A worker's heartbeats use two more of their own. See [Sizing](../run/sizing.md#connections). |
 | `DOWNBEAT_LOG_FORMAT` | every command | Text | `json` for JSON log lines. Logs go to standard error; `RUST_LOG` filters them (default `info,sqlx=warn`). |
 

@@ -96,13 +96,18 @@ fn half_hours_of_the_session() -> Vec<String> {
     (0..13).map(|step| (open + chrono::TimeDelta::minutes(30 * step)).format("%H:%M").to_string()).collect()
 }
 
-fn market_hours(pipeline: &mut Pipeline) {
-    // In the demo's `dev` environment a second schedule, with its own name, fetches every five
-    // minutes all day, so there is always something to watch.
-    pipeline
-        .task(fetch_prices)
-        .schedule(daily_at(half_hours_of_the_session()).expire_after(30.minutes()).in_environments(["production"]))
-        .schedule(every(5.minutes()).named("fetch_prices_dev").in_environments(["dev"]));
+fn market_hours(pipeline: &mut Pipeline, deployment: Deployment) {
+    // In the demo's dev deployment a schedule with its own name fetches every five minutes all
+    // day, so there is always something to watch.
+    let fetches = pipeline.task(fetch_prices);
+    match deployment {
+        Deployment::Production => {
+            fetches.schedule(daily_at(half_hours_of_the_session()).expire_after(30.minutes()));
+        }
+        Deployment::Dev => {
+            fetches.schedule(every(5.minutes()).named("fetch_prices_dev"));
+        }
+    }
     pipeline.task(build_candles).after(fetch_prices);
     pipeline.task(export_csv).after(build_candles);
 }
@@ -115,10 +120,36 @@ fn upkeep(pipeline: &mut Pipeline) {
     pipeline.task(housekeeping).schedule(daily_at(["02:00"]));
 }
 
-/// The product's definition: every role and every child process builds it.
+/// Where the product runs. Each deployment's definition has its own schedules.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Deployment {
+    /// The real market.
+    Production,
+    /// A developer's machine, as `mise run demo` starts it.
+    Dev,
+}
+
+impl Deployment {
+    /// The deployment `MARKET_ENV` names: `dev`, or production when it is unset. The server, its
+    /// workers and their children all read the same variable, so they build the same definition.
+    fn current() -> Deployment {
+        match std::env::var("MARKET_ENV").as_deref() {
+            Ok("dev") => Deployment::Dev,
+            Ok("production") | Err(std::env::VarError::NotPresent) => Deployment::Production,
+            _ => panic!("MARKET_ENV should be production or dev"),
+        }
+    }
+}
+
+/// The product's definition for the deployment this process runs in: every role and every child
+/// process builds it.
 pub fn definition() -> Definition {
+    definition_for(Deployment::current())
+}
+
+/// The product's definition in one deployment, so a test can check each.
+pub fn definition_for(deployment: Deployment) -> Definition {
     let mut definition = Definition::new("Asia/Kolkata");
-    definition.environments(["production", "dev"]);
     definition.provide(|| async { Ok::<_, std::convert::Infallible>(Exchange) });
     definition.settings(downbeat::Settings {
         // Look for work twice a second, so the console shows a start at once.
@@ -128,11 +159,11 @@ pub fn definition() -> Definition {
     definition.pass_env(["PATH"]);
     // Any program may connect to the product's database, and its URL holds a password.
     definition.pass_secret_env(["DATABASE_URL"]);
-    definition.pipeline("market_hours", market_hours);
+    definition.pipeline("market_hours", move |pipeline| market_hours(pipeline, deployment));
     definition.pipeline("after_close", after_close);
     definition.pipeline("upkeep", upkeep);
-    definition.pipeline("accounts", accounts::accounts);
-    definition.pipeline("reports", reports::reports);
+    definition.pipeline("accounts", move |pipeline| accounts::accounts(pipeline, deployment));
+    definition.pipeline("reports", move |pipeline| reports::reports(pipeline, deployment));
     definition.pipeline("batch", batch::batch);
     definition.on_event(|delivery: EventDelivery| async move {
         if delivery.event.needs_attention() {

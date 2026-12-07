@@ -92,8 +92,6 @@ pub struct TaskSpec {
     pub(crate) not_after: Option<NotAfterRule>,
     /// `if_changed`: a run whose input is the one the task last succeeded on is skipped.
     pub(crate) if_changed: bool,
-    /// `environments = [..]`: the only environments the task exists in; every environment without it.
-    pub(crate) environments: Option<&'static [&'static str]>,
     pub(crate) dependencies: Vec<Dependency>,
     pub(crate) body: Body,
     pub(crate) input_ops: InputOps,
@@ -204,7 +202,6 @@ impl TaskSpec {
             not_before: None,
             not_after: None,
             if_changed: false,
-            environments: None,
             dependencies,
             body,
             input_ops: InputOps { normalize: normalize::<J::Input>, hash: hash::<J::Input>, turn_value },
@@ -256,14 +253,6 @@ impl TaskSpec {
     #[must_use]
     pub fn if_changed(mut self) -> Self {
         self.if_changed = true;
-        self
-    }
-
-    /// The same task, existing only in these environments. Used by `#[task]` and `#[program]`.
-    #[doc(hidden)]
-    #[must_use]
-    pub fn with_environments(mut self, environments: &'static [&'static str]) -> Self {
-        self.environments = Some(environments);
         self
     }
 

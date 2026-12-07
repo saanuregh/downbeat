@@ -357,8 +357,8 @@ words! {
         Unauthenticated => "unauthenticated",
         /// What the call names does not exist.
         NotFound => "not_found",
-        /// What the call names is not in a state the call can act on, such as a task that exists
-        /// only in other environments than the server's.
+        /// What the call names is not in a state the call can act on, such as a run that has
+        /// already finished.
         Conflict => "conflict",
         /// The request is larger than the server accepts.
         TooLarge => "too_large",

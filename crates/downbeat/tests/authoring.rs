@@ -127,8 +127,8 @@ fn export_statement(date: ForDate, broker_id: u32) -> Program {
     Program::new("/bin/export").arg(broker_id).arg(date)
 }
 
-fn pre_market(pipeline: &mut Pipeline) {
-    pipeline.task(token_refresh).schedule(daily_at(["07:33"]).expire_after(1.hours()));
+fn pre_market(pipeline: &mut Pipeline, refresh_at: &str) {
+    pipeline.task(token_refresh).schedule(daily_at([refresh_at]).expire_after(1.hours()));
     pipeline
         .task(broker_statement)
         .schedule(daily_at(["07:00"]).for_previous_date().input(|_| 7))
@@ -144,11 +144,16 @@ async fn broker_dates(_run: Run, date: ForDate) -> TaskResult<()> {
 }
 
 fn definition() -> Definition {
+    definition_refreshing_at("07:33")
+}
+
+/// The definition, with the token refreshed at this time: a value its pipeline captures.
+fn definition_refreshing_at(refresh_at: &str) -> Definition {
+    let refresh_at = refresh_at.to_owned();
     let mut definition = Definition::new("Asia/Kolkata");
-    definition.environments(["production", "dev"]);
     definition.provide(|| async { Ok::<_, std::convert::Infallible>(Exchange { files: vec!["a".into()] }) });
     definition.pipeline("end_of_day", end_of_day);
-    definition.pipeline("pre_market", pre_market);
+    definition.pipeline("pre_market", move |pipeline| pre_market(pipeline, &refresh_at));
     // A callback that cannot fail returns nothing; one that can returns a `Result`.
     definition.on_event(|delivery: downbeat::EventDelivery| async move {
         let _ = delivery.event;
@@ -159,6 +164,27 @@ fn definition() -> Definition {
 #[test]
 fn the_definition_is_described_without_problems() {
     downbeat::testing::check(definition()).unwrap();
+}
+
+#[test]
+fn a_pipeline_closure_uses_what_it_captures() {
+    let schedules = downbeat::testing::Schedules::of(definition_refreshing_at("06:15")).unwrap();
+    let day = NaiveDate::from_ymd_opt(2026, 11, 20).unwrap();
+    let times: Vec<_> = schedules.on("token_refresh", day).unwrap().iter().map(downbeat::Occurrence::local).collect();
+    assert_eq!(times, [day.and_hms_opt(6, 15, 0).unwrap()]);
+}
+
+#[test]
+fn an_on_event_closure_may_capture_values() {
+    let alerts_channel = String::from("#markets");
+    let mut definition = definition();
+    definition.on_event(move |delivery: downbeat::EventDelivery| {
+        let channel = alerts_channel.clone();
+        async move {
+            let _ = (channel, delivery.event);
+        }
+    });
+    downbeat::testing::check(definition).unwrap();
 }
 
 #[tokio::test]
@@ -454,7 +480,7 @@ fn a_dated_program_task_describes_its_program_for_a_date() {
 
 #[test]
 fn the_schedule_test_kit_says_which_date_a_run_is_for() {
-    let schedules = downbeat::testing::Schedules::of(definition(), None).unwrap();
+    let schedules = downbeat::testing::Schedules::of(definition()).unwrap();
     let monday = NaiveDate::from_ymd_opt(2026, 11, 23).unwrap();
 
     let morning = schedules.on("broker_statement", monday).unwrap();

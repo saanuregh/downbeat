@@ -65,7 +65,7 @@ fn all(pipeline: &mut Pipeline) {
 fn schedules() -> Schedules {
     let mut definition = Definition::new("America/New_York");
     definition.pipeline("all", all);
-    Schedules::of(definition, None).unwrap()
+    Schedules::of(definition).unwrap()
 }
 
 /// The reference, worked out the plain way: each local date's occurrences, materialised once and

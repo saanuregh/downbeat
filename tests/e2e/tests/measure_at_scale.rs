@@ -171,7 +171,14 @@ async fn measured_database() -> Database {
 /// `count` worker processes, each with these queues, running with the engine's default settings.
 fn workers(database: &Database, count: usize, queues: &str) -> Vec<App> {
     (0..count)
-        .map(|_| App::with_env(database, &["worker"], "test", &[("DOWNBEAT_QUEUES", queues), (DEFAULT_SETTINGS, "1")]))
+        .map(|_| {
+            App::with_env(
+                database,
+                &["worker"],
+                ScheduleGroup::Base,
+                &[("DOWNBEAT_QUEUES", queues), (DEFAULT_SETTINGS, "1")],
+            )
+        })
         .collect()
 }
 
@@ -198,7 +205,7 @@ async fn claim_with_a_million_queued_runs() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 #[ignore = "a measurement, not a test: run it on purpose"]
 async fn concurrent_claimers_without_children() {
-    let engine = Arc::new(downbeat::measure::Engine::new(definition(), None).unwrap());
+    let engine = Arc::new(downbeat::measure::Engine::new(definition()).unwrap());
     let tasks = Arc::new(vec!["noop".to_owned()]);
     let mut previous: Option<f64> = None;
     for claimers in ladder(&[8, 16, 32, 64, 128, 256, 512, 1024]) {
@@ -377,7 +384,7 @@ async fn firing_many_schedules() {
         MEASURED_SCHEDULES.store(count, Ordering::Relaxed);
         let database = measured_database().await;
         let started = Instant::now();
-        downbeat::measure::register_schedules(&database.pool, definition(), "measured").await.unwrap();
+        downbeat::measure::register_schedules(&database.pool, definition_for(ScheduleGroup::Measured)).await.unwrap();
         let registering = started.elapsed();
         // One occurrence of every schedule is due now.
         sqlx::query(
@@ -386,7 +393,7 @@ async fn firing_many_schedules() {
         .execute(&database.pool)
         .await
         .unwrap();
-        let engine = downbeat::measure::Engine::new(definition(), Some("measured")).unwrap();
+        let engine = downbeat::measure::Engine::new(definition_for(ScheduleGroup::Measured)).unwrap();
         let started = Instant::now();
         let mut passes = 0;
         loop {

@@ -5,7 +5,7 @@
 use chrono::{DateTime, Datelike, Utc};
 use downbeat::prelude::*;
 
-use crate::trading_days;
+use crate::{Deployment, trading_days};
 
 /// A broker the product holds accounts with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TaskData)]
@@ -137,12 +137,17 @@ fn every_refresh_succeeded(report: &RefreshReport) -> bool {
     report.failed == 0
 }
 
-pub(crate) fn accounts(pipeline: &mut Pipeline) {
-    // The brokers share API keys between environments, so dev refreshes a minute after production.
-    pipeline
-        .task(refresh_token)
-        .schedule(daily_at(["07:33"]).expire_after(1.hours()).in_environments(["production"]))
-        .schedule(daily_at(["07:34"]).expire_after(1.hours()).named("refresh_token_dev").in_environments(["dev"]));
+pub(crate) fn accounts(pipeline: &mut Pipeline, deployment: Deployment) {
+    // The brokers share API keys between deployments, so dev refreshes a minute after production.
+    let refreshes = pipeline.task(refresh_token);
+    match deployment {
+        Deployment::Production => {
+            refreshes.schedule(daily_at(["07:33"]).expire_after(1.hours()));
+        }
+        Deployment::Dev => {
+            refreshes.schedule(daily_at(["07:34"]).expire_after(1.hours()).named("refresh_token_dev"));
+        }
+    }
     pipeline.task(notify_users).after(refresh_token).only_if(some_refreshes_failed);
     pipeline.task(confirm_refreshed).after(refresh_token).only_if(every_refresh_succeeded);
     pipeline

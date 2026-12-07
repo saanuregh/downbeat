@@ -33,7 +33,7 @@ async fn the_reaper_raises_the_fence_and_logs_a_worker_lost_call() {
         sqlx::query_scalar("SELECT fence FROM downbeat.run WHERE run_id = $1").bind(run).fetch_one(pool).await.unwrap();
 
     // A server alone: the reaper runs, but no worker takes the run again.
-    let _app = App::with(&database, &["server"], "test");
+    let _app = App::with(&database, &["server"], ScheduleGroup::Base);
     let lost = format!("SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE run_id = '{run}' AND failures = 1)");
     eventually(pool, &lost, SOON).await;
 

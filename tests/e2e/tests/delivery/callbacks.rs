@@ -14,17 +14,6 @@ use support::{App, Database, SOON, delivered, eventually, finished};
 use uuid::Uuid;
 
 #[tokio::test]
-async fn a_delivery_names_the_environment_the_server_runs_in() {
-    let database = Database::fresh().await;
-    let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let app = App::start(&database);
-    let run = client.start(echo, Text { text: "where".into() }).await.unwrap().run_id();
-    let environment = delivered(&app.finished_dir.join(format!("{run}.environment")), SOON).await;
-    app.stop();
-    assert_eq!(environment, "test");
-}
-
-#[tokio::test]
 async fn a_row_is_pushed_five_minutes_ahead_while_its_callback_runs() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
@@ -198,7 +187,7 @@ async fn without_on_event_pending_rows_are_marked_delivered() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
     // A worker alone delivers no callbacks, so the history row stays pending.
-    let app = App::with_env(&database, &["worker"], "test", &[("DOWNBEAT_QUEUES", "default=1")]);
+    let app = App::with_env(&database, &["worker"], ScheduleGroup::Base, &[("DOWNBEAT_QUEUES", "default=1")]);
     let run = client.start(echo, Text { text: "pending".into() }).await.unwrap().run_id();
     finished(&database.pool, run, SOON).await;
     app.stop();
@@ -240,8 +229,12 @@ async fn without_on_event_pending_rows_are_marked_delivered() {
 async fn without_on_event_an_ending_leaves_nothing_waiting() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition_without_callbacks, &database.url).await.unwrap();
-    let app =
-        App::with_env(&database, &["worker"], "test", &[("DOWNBEAT_QUEUES", "default=1"), (WITHOUT_ON_EVENT, "1")]);
+    let app = App::with_env(
+        &database,
+        &["worker"],
+        ScheduleGroup::Base,
+        &[("DOWNBEAT_QUEUES", "default=1"), (WITHOUT_ON_EVENT, "1")],
+    );
     let run = client.start(echo, Text { text: "nobody listens".into() }).await.unwrap().run_id();
     finished(&database.pool, run, SOON).await;
     app.stop();
@@ -260,7 +253,7 @@ async fn no_transaction_is_open_while_on_event_runs_for_a_finished_run() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
     // A worker alone delivers no callbacks, so the history row stays pending.
-    let app = App::with_env(&database, &["worker"], "test", &[("DOWNBEAT_QUEUES", "default=1")]);
+    let app = App::with_env(&database, &["worker"], ScheduleGroup::Base, &[("DOWNBEAT_QUEUES", "default=1")]);
     let run = client.start(echo, Text { text: "delivered".into() }).await.unwrap().run_id();
     finished(&database.pool, run, SOON).await;
     app.stop();

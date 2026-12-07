@@ -6,10 +6,10 @@ use downbeat::testing::{ScheduleLookup, Schedules, TestRun};
 
 use super::date;
 use crate::reports::{after_close, day_report, poll_feed};
-use crate::{Candles, Prices, definition};
+use crate::{Candles, Deployment, Prices, definition_for};
 
 fn production() -> Schedules {
-    Schedules::of(definition(), Some("production")).unwrap()
+    Schedules::of(definition_for(Deployment::Production)).unwrap()
 }
 
 #[test]
@@ -68,14 +68,14 @@ fn invoices_go_out_on_the_first_and_the_fifteenth() {
 #[test]
 fn the_database_is_backed_up_only_in_production() {
     assert_eq!(production().on("backup_database", date(2026, 11, 23)).unwrap().len(), 1);
-    let dev = Schedules::of(definition(), Some("dev")).unwrap();
-    assert!(matches!(dev.on("backup_database", date(2026, 11, 23)), Err(ScheduleLookup::NotInEnvironment { .. })));
+    let dev = Schedules::of(definition_for(Deployment::Dev)).unwrap();
+    assert_eq!(dev.on("backup_database", date(2026, 11, 23)), Err(ScheduleLookup::Unknown("backup_database".into())));
 }
 
 #[test]
 fn in_dev_the_feed_is_polled_every_quarter_hour() {
     assert_eq!(production().on("poll_feed", date(2026, 11, 23)).unwrap().len(), 1_440);
-    let dev = Schedules::of(definition(), Some("dev")).unwrap();
+    let dev = Schedules::of(definition_for(Deployment::Dev)).unwrap();
     assert_eq!(dev.on("poll_feed_dev", date(2026, 11, 23)).unwrap().len(), 96);
 }
 

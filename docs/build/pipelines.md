@@ -4,7 +4,9 @@ For product developers wiring tasks together. It covers links, joins, chains, co
 `if_changed`, and the rules that keep the same work from running twice.
 
 A pipeline is a function that names a group of tasks belonging to one flow, and says for each task
-what starts it and on what conditions. It reads from top to bottom as the flow.
+what starts it and on what conditions. It reads from top to bottom as the flow. It may also be a
+closure, which can capture a value such as the
+[deployment](schedules.md#different-deployments).
 
 ```rust
 fn market_hours(pipeline: &mut Pipeline) {

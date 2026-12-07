@@ -10,7 +10,7 @@ use crate::definition::{Definition, Migrations, OnEvent, Settings};
 use crate::dependencies::Dependencies;
 use crate::pipeline::{Condition, Entry, LinkSpec, NeedSpec, Pipeline};
 use crate::schedule::compile;
-use crate::schedule::{CompiledSchedule, ScheduleSpec, unnamed};
+use crate::schedule::{CompiledSchedule, unnamed};
 use crate::task::{ProgramEnv, TaskSpec};
 
 mod checks;
@@ -25,22 +25,16 @@ pub(crate) struct RegisteredTask {
     pub(crate) link: Option<LinkSpec>,
     pub(crate) needs: Vec<NeedSpec>,
     pub(crate) conditions: Vec<Condition>,
-    /// The names of its schedules in this environment.
+    /// The names of its schedules.
     pub(crate) schedules: Vec<String>,
-    /// The task exists in this environment: it has no `environments`, they name this one, or the
-    /// registry is built for no environment (`check`, the test kit).
-    pub(crate) present_here: bool,
 }
 
 /// Everything an engine process needs from the definition, checked.
 pub(crate) struct Registry {
     pub(crate) zone: Tz,
-    pub(crate) environment: Option<String>,
     pub(crate) tasks: BTreeMap<&'static str, RegisteredTask>,
-    /// Schedules active in this environment, by name.
+    /// Every schedule, by name.
     pub(crate) schedules: BTreeMap<String, CompiledSchedule>,
-    /// Schedules limited to other environments, by name: the test kit tells them from a typo.
-    pub(crate) schedules_elsewhere: BTreeSet<String>,
     /// For each task, the tasks linked after it.
     pub(crate) children: HashMap<&'static str, Vec<&'static str>>,
     /// Each pipeline's tasks, in the order its function names them.
@@ -57,7 +51,6 @@ impl std::fmt::Debug for Registry {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Registry")
             .field("zone", &self.zone)
-            .field("environment", &self.environment)
             .field("tasks", &self.tasks.keys().collect::<Vec<_>>())
             .field("schedules", &self.schedules.keys().collect::<Vec<_>>())
             .finish_non_exhaustive()
@@ -78,33 +71,22 @@ impl std::fmt::Display for Problem {
 }
 
 impl Registry {
-    /// Runs the definition's pipelines and checks the result. `environment` selects which
-    /// schedules exist; `None` keeps every schedule (for `check`).
     /// [`Registry::build`], with the problems as one readable error, as every entry point that
     /// cannot go on without a registry reports them.
-    pub(crate) fn build_or_explain(
-        definition: Definition,
-        environment: Option<&str>,
-    ) -> Result<Registry, crate::Error> {
-        Registry::build(definition, environment).map_err(|problems| crate::Error::Definition {
+    pub(crate) fn build_or_explain(definition: Definition) -> Result<Registry, crate::Error> {
+        Registry::build(definition).map_err(|problems| crate::Error::Definition {
             problems: problems.iter().map(ToString::to_string).collect(),
         })
     }
 
-    pub(crate) fn build(definition: Definition, environment: Option<&str>) -> Result<Registry, Vec<Problem>> {
+    /// Runs the definition's pipelines and checks the result.
+    pub(crate) fn build(definition: Definition) -> Result<Registry, Vec<Problem>> {
         let mut problems = Problems::default();
         let zone = parse_zone(&definition.zone, "definition", &mut problems);
-        if let Some(environment) = environment
-            && !definition.environments.iter().any(|known| known == environment)
-            && !definition.environments.is_empty()
-        {
-            problems.add("definition", format!("environment '{environment}' is not one the definition lists"));
-        }
 
         let mut tasks: BTreeMap<&'static str, RegisteredTask> = BTreeMap::new();
         let mut pipelines = BTreeMap::new();
         let mut schedules = BTreeMap::new();
-        let mut schedules_elsewhere = BTreeSet::new();
         for (name, describe) in &definition.pipelines {
             let mut pipeline = Pipeline::new(name);
             describe(&mut pipeline);
@@ -125,15 +107,7 @@ impl Registry {
                     );
                     continue;
                 }
-                let registered = register(
-                    entry,
-                    name,
-                    zone,
-                    &definition,
-                    environment,
-                    (&mut schedules, &mut schedules_elsewhere),
-                    &mut problems,
-                );
+                let registered = register(entry, name, zone, &mut schedules, &mut problems);
                 tasks.insert(task_name, registered);
             }
             pipelines.insert(name.clone(), names);
@@ -174,10 +148,8 @@ impl Registry {
         }
         Ok(Registry {
             zone,
-            environment: environment.map(str::to_owned),
             tasks,
             schedules,
-            schedules_elsewhere,
             children,
             pipelines,
             dependencies: Arc::new(definition.dependencies),
@@ -238,23 +210,15 @@ fn register(
     entry: Entry,
     pipeline: &str,
     zone: Tz,
-    definition: &Definition,
-    environment: Option<&str>,
-    (schedules, schedules_elsewhere): (&mut BTreeMap<String, CompiledSchedule>, &mut BTreeSet<String>),
+    schedules: &mut BTreeMap<String, CompiledSchedule>,
     problems: &mut Problems,
 ) -> RegisteredTask {
     let task_name = entry.task.name;
     if entry.task.if_changed && !entry.task.takes_input {
         problems.add(task_name, "if_changed needs a task that takes an input; with none, every run is the same");
     }
-    let task_environments = entry.task.environments;
-    check_task_environments(task_name, task_environments, &definition.environments, problems);
-    let present_here = match (task_environments, environment) {
-        (Some(listed), Some(current)) => listed.contains(&current),
-        _ => true,
-    };
     let mut names = Vec::new();
-    for (index, mut schedule) in entry.schedules.into_iter().enumerate() {
+    for (index, schedule) in entry.schedules.into_iter().enumerate() {
         let name = compile::name_of(&schedule, task_name, problems);
         if index > 0 && schedule.name.is_none() && schedule.name_suffix.is_none() {
             problems.add(task_name, "a task's second schedule needs a name: add .named(\"…\")");
@@ -272,24 +236,6 @@ fn register(
                     "its schedule {name} has .only_after_task_dates(), which needs .for_previous_date(): add it, so each run is for the day before"
                 ),
             );
-        }
-        if let Some(listed) = task_environments {
-            keep_inside_task_environments(&name, &mut schedule, listed, problems);
-        }
-        if let Some(environments) = &schedule.environments {
-            if environments.is_empty() {
-                problems.add(
-                    &name,
-                    "its environment list is empty, so it never fires: name environments or remove the schedule",
-                );
-            }
-            for unknown in environments.iter().filter(|e| !definition.environments.contains(e)) {
-                problems.add(&name, format!("environment '{unknown}' is not one the definition lists"));
-            }
-            if environment.is_some_and(|current| !environments.iter().any(|e| e == current)) {
-                schedules_elsewhere.insert(name);
-                continue;
-            }
         }
         let from_inputs = schedule.name_suffix.is_some();
         let compiled = compile::compile(&name, task_name, schedule, zone, problems);
@@ -327,42 +273,6 @@ fn register(
         needs: entry.needs,
         conditions: entry.conditions,
         schedules: names,
-        present_here,
-    }
-}
-
-/// A schedule of a task with `environments` exists only where its task does: without a list of its
-/// own it takes the task's, and its own list must stay inside the task's.
-fn keep_inside_task_environments(name: &str, schedule: &mut ScheduleSpec, listed: &[&str], problems: &mut Problems) {
-    match &schedule.environments {
-        Some(own) => {
-            for outside in own.iter().filter(|e| !listed.contains(&e.as_str())) {
-                problems.add(
-                    name,
-                    format!(
-                        "it is limited to {outside}, where its task does not exist: remove {outside} from its .in_environments(…) or add it to the task's environments"
-                    ),
-                );
-            }
-        }
-        None if !listed.is_empty() => {
-            schedule.environments = Some(listed.iter().map(|e| (*e).to_owned()).collect());
-        }
-        None => {}
-    }
-}
-
-/// A task's `environments` must name at least one environment, each one the definition lists.
-fn check_task_environments(task: &str, listed: Option<&[&str]>, known: &[String], problems: &mut Problems) {
-    let Some(listed) = listed else { return };
-    if listed.is_empty() {
-        problems.add(
-            task,
-            "its environments list is empty, so the task exists nowhere: name environments or remove the option",
-        );
-    }
-    for unknown in listed.iter().filter(|e| !known.iter().any(|known| known == *e)) {
-        problems.add(task, format!("environment '{unknown}' is not one the definition lists"));
     }
 }
 

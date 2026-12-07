@@ -204,14 +204,12 @@ async fn drive(context: &WorkerContext, run: &RunRow, task: &RegisteredTask, lea
     // holds its turn without having been called.
     let call_in = match &task.spec.body {
         Body::Program(program) => CallIn::Worker(*program),
-        Body::Function(_) => {
-            match ChildHandle::start(&context.spawner, context.registry.environment.as_deref()).await {
-                Ok(child) => CallIn::Child(child),
-                Err(error) => {
-                    return Decision::child_failed(&format!("the worker could not start a child process ({error})"));
-                }
+        Body::Function(_) => match ChildHandle::start(&context.spawner).await {
+            Ok(child) => CallIn::Child(child),
+            Err(error) => {
+                return Decision::child_failed(&format!("the worker could not start a child process ({error})"));
             }
-        }
+        },
     };
 
     // A run that lost its turn drops its unused child here, which kills it.

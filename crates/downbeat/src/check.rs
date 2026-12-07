@@ -12,7 +12,7 @@ use crate::task::{Body, Outcome, Run, TaskEnding, TaskError};
 
 /// Builds the definition with every schedule and prints it.
 pub(crate) fn run(definition: Definition) -> ExitCode {
-    let registry = match Registry::build(definition, None) {
+    let registry = match Registry::build(definition) {
         Ok(registry) => registry,
         Err(problems) => {
             eprintln!("The definition has {} problem(s):", problems.len());
@@ -103,16 +103,14 @@ fn passes_no_environment(task: &crate::registry::RegisteredTask, env: &crate::ta
 /// Calls one task's function here, in the foreground.
 pub(crate) async fn run_once(
     definition: Definition,
-    environment: Option<&str>,
     task: &str,
     input: Option<&str>,
     date: Option<chrono::NaiveDate>,
     dry_run: bool,
 ) -> Result<ExitCode, ProcessError> {
-    let registry = Registry::build_or_explain(definition, environment)?;
+    let registry = Registry::build_or_explain(definition)?;
     let registry = Arc::new(registry);
     let found = registry.task(task).ok_or_else(|| crate::Error::UnknownTask(task.to_owned()))?;
-    crate::starting::refuse_absent(&registry, found)?;
     crate::starting::refuse_dry_run(found, dry_run)?;
     let input: Value = match input {
         Some(text) => serde_json::from_str(text)?,

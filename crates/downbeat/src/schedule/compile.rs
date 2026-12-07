@@ -70,7 +70,7 @@ pub(crate) fn compile(
     {
         problems.add(name, "days of the month run from 1 to 31");
     }
-    // As with an empty environment list, so a slip cannot silently turn a schedule off.
+    // An empty list is refused, so a slip cannot silently turn a schedule off.
     if spec.weekdays.as_ref().is_some_and(Vec::is_empty) {
         problems.add(name, "its weekday list is empty, so it never fires: name weekdays or remove the schedule");
     }
@@ -92,7 +92,6 @@ pub(crate) fn compile(
         weekdays: spec.weekdays,
         month_days: spec.month_days,
         input: spec.input,
-        environments: spec.environments,
         expire_after: spec.expire_after,
         for_previous_date: spec.for_previous_date,
         only_after_task_dates: spec.only_after_task_dates,

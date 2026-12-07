@@ -6,7 +6,7 @@ use downbeat::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::scheduling_tasks::never_a_date;
-use crate::{InLane, Number, Text, positive, shell};
+use crate::{InLane, Number, ScheduleGroup, Text, positive, shell};
 
 /// Writes `written_only` but never reads it back, so a value it writes itself has a field its
 /// decoder does not know.
@@ -226,7 +226,7 @@ pub async fn reports_progress(run: Run, input: Text) -> TaskResult<()> {
     Ok(())
 }
 
-/// `if_changed`, on a schedule every second in the `rules` environment that always gives the text
+/// `if_changed`, on a schedule every second in the `Rules` schedule group that always gives the text
 /// `same`.
 #[task(if_changed)]
 pub async fn ticks_unless_unchanged(_run: Run, input: Text) -> TaskResult<Text> {
@@ -346,23 +346,24 @@ pub async fn expected_but_never_fires(_run: Run) -> TaskResult<()> {
     Ok(())
 }
 
-pub(crate) fn runtime_rules_tasks(pipeline: &mut Pipeline) {
+pub(crate) fn runtime_rules_tasks(pipeline: &mut Pipeline, schedules: ScheduleGroup) {
+    const RULES: &[ScheduleGroup] = &[ScheduleGroup::Rules];
     pipeline.task(expected_but_never_fires).schedule(daily_at(["03:00"]));
     // Fires at 03:00 only, which no test waits for; run now builds its input, which has a field the
     // decoder does not read back.
-    pipeline.task(takes_lopsided).schedule(
-        daily_at(["03:00"])
-            .in_environments(["rules"])
-            .input(|_| Wrapped { inner: Lopsided { kept: "a".into(), written_only: "b".into() } }),
-    );
+    pipeline.task(takes_lopsided).schedules(schedules.when_in(
+        RULES,
+        daily_at(["03:00"]).input(|_| Wrapped { inner: Lopsided { kept: "a".into(), written_only: "b".into() } }),
+    ));
     // Fires at 03:00 only, which no test waits for; its input shows in the console's start form.
-    pipeline.task(reads_a_market).schedule(
-        daily_at(["03:00"]).in_environments(["rules"]).named("reads_bse").input(|_| MarketDay {
+    pipeline.task(reads_a_market).schedules(schedules.when_in(
+        RULES,
+        daily_at(["03:00"]).named("reads_bse").input(|_| MarketDay {
             market: Market::Bse,
             compare_with: None,
             holidays_of: vec![Market::Nse],
         }),
-    );
+    ));
     pipeline.task(starts_lopsided);
     pipeline.task(checkpoints_too_much);
     pipeline.task(kills_itself);
@@ -392,11 +393,9 @@ pub(crate) fn runtime_rules_tasks(pipeline: &mut Pipeline) {
         .task(ticks_unless_unchanged)
         // A minute's expiry, not the interval's second: under a loaded test run a worker may take
         // longer than a second to claim the run, which would expire it instead of skipping it.
-        .schedule(
-            every(1.seconds())
-                .in_environments(["rules"])
-                .expire_after(1.minutes())
-                .input(|_| Text { text: "same".into() }),
+        .schedules(
+            schedules
+                .when_in(RULES, every(1.seconds()).expire_after(1.minutes()).input(|_| Text { text: "same".into() })),
         );
     pipeline.task(naps_on_the_quick_queue);
     pipeline.task(exits_by_itself);

@@ -6,8 +6,6 @@ use std::ffi::OsString;
 
 /// The engine's Postgres database.
 pub(crate) const DATABASE_URL: &str = "DOWNBEAT_DATABASE_URL";
-/// The environment whose schedules apply; a worker passes it on to its children.
-pub(crate) const ENVIRONMENT: &str = "DOWNBEAT_ENVIRONMENT";
 /// A worker's queues and their slots: `name=slots,…`.
 pub(crate) const QUEUES: &str = "DOWNBEAT_QUEUES";
 /// The size of the engine's connection pool.
@@ -53,7 +51,6 @@ pub(crate) const CHILD_FD: &str = "DOWNBEAT_CHILD_FD";
 /// Every name above.
 pub(crate) const ALL: &[&str] = &[
     DATABASE_URL,
-    ENVIRONMENT,
     QUEUES,
     CONNECTIONS,
     LISTEN,

@@ -48,26 +48,6 @@ pub enum Error {
         #[source]
         source: Option<serde_json::Error>,
     },
-    /// The task exists only in other environments (`#[task(environments = […])]`), so it cannot be
-    /// started in this one.
-    #[error("{task} runs only in {}; this is {environment}", environments.join(", "))]
-    NotInEnvironment {
-        /// The task.
-        task: String,
-        /// The environments it exists in.
-        environments: Vec<String>,
-        /// This process's environment.
-        environment: String,
-    },
-    /// The task exists only in some environments (`#[task(environments = […])]`), and this process
-    /// was not told which environment it is, so it cannot start the task.
-    #[error("{task} runs only in {}; set DOWNBEAT_ENVIRONMENT to say which environment this is", environments.join(", "))]
-    NoEnvironment {
-        /// The task.
-        task: String,
-        /// The environments it exists in.
-        environments: Vec<String>,
-    },
     /// The start was refused for a reason the variants above do not name, such as a date given
     /// for an undated task; nothing was created.
     #[error("{0}")]

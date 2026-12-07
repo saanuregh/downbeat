@@ -21,8 +21,6 @@ pub(crate) struct Arguments {
     pub(crate) not_before: Option<Expr>,
     /// `not_after = rule`: the function that says by when a date's runs must start.
     pub(crate) not_after: Option<Expr>,
-    /// `environments = ["production"]`, or a constant list: the only environments the task exists in.
-    pub(crate) environments: Option<Expr>,
     /// `if_changed`: skip a run whose input is the one the task last succeeded on. Kept with where
     /// it was written, for an error on a function with no input.
     pub(crate) if_changed: Option<syn::Path>,
@@ -33,7 +31,6 @@ const VALUES: &[&str] = &[
     "dates",
     "not_before",
     "not_after",
-    "environments",
     "name",
     "queue",
     "priority",
@@ -95,10 +92,6 @@ pub(crate) fn parse(attribute: TokenStream) -> syn::Result<Arguments> {
                         arguments.not_after = Some(value);
                         continue;
                     }
-                    "environments" => {
-                        arguments.environments = Some(environments(value)?);
-                        continue;
-                    }
                     "one_per" => {
                         let field: Ident = syn::parse2(quote!(#value)).map_err(|_| {
                             syn::Error::new_spanned(&value, "one_per names a field of the input: `one_per = broker_id`")
@@ -131,18 +124,6 @@ pub(crate) fn parse(attribute: TokenStream) -> syn::Result<Arguments> {
     Ok(arguments)
 }
 
-/// `environments = ["production", "staging"]`, or a constant such as `NOT_PRODUCTION` of type
-/// `&'static [&'static str]`. A list written in place is borrowed, so both give the spec a slice.
-fn environments(value: Expr) -> syn::Result<Expr> {
-    match value {
-        Expr::Array(_) => Ok(syn::parse_quote!(&#value)),
-        Expr::Lit(_) => {
-            Err(syn::Error::new_spanned(&value, "environments is a list of names: `environments = [\"production\"]`"))
-        }
-        other => Ok(other),
-    }
-}
-
 /// `retry_on = [Error, Timeout]`.
 fn retry_on(value: &Expr) -> syn::Result<TokenStream> {
     let Expr::Array(array) = value else {
@@ -164,8 +145,7 @@ fn retry_on(value: &Expr) -> syn::Result<TokenStream> {
 }
 
 /// The attribute's arguments that say what the task is rather than how it runs.
-const NOT_LIMITS: &[&str] =
-    &["dates", "environments", "if_changed", "latest_date_only", "name", "not_after", "not_before"];
+const NOT_LIMITS: &[&str] = &["dates", "if_changed", "latest_date_only", "name", "not_after", "not_before"];
 
 fn unknown(path: &syn::Path, key: &str) -> syn::Error {
     let mut limits: Vec<&str> =

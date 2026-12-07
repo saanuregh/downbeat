@@ -1,33 +1,36 @@
 //! Firing and registering schedules (spec section 8, rules 7–18, and 10.1), one engine step
-//! at a time against a real database, with no app running, in the `firing` environment. A test
+//! at a time against a real database, with no app running, with the `Firing` schedule group. A test
 //! moves a schedule's watermark into the past to stand for missed time, then fires once.
 
 use crate::support;
 
+use downbeat_e2e::{ScheduleGroup, definition_for};
 use std::time::Duration;
 
 use chrono::{DateTime, NaiveDate, TimeDelta, Timelike, Utc};
 use downbeat::measure;
-use downbeat_e2e::definition;
 use downbeat_e2e::scheduling_tasks::CROWD;
 use serde_json::Value;
 use sqlx::PgPool;
 use support::Database;
 
-const ENVIRONMENT: &str = "firing";
+/// The test product with the schedules that fire all day.
+fn firing() -> downbeat::Definition {
+    definition_for(ScheduleGroup::Firing)
+}
 
 async fn registered() -> Database {
     let database = Database::fresh().await;
-    measure::register_schedules(&database.pool, definition(), ENVIRONMENT).await.unwrap();
+    measure::register_schedules(&database.pool, firing()).await.unwrap();
     database
 }
 
 async fn register(pool: &PgPool) {
-    measure::register_schedules(pool, definition(), ENVIRONMENT).await.unwrap();
+    measure::register_schedules(pool, firing()).await.unwrap();
 }
 
 async fn fire(pool: &PgPool) {
-    measure::fire_due_schedules(pool, definition(), ENVIRONMENT).await.unwrap();
+    measure::fire_due_schedules(pool, firing()).await.unwrap();
 }
 
 /// Makes only these schedules due, each with this watermark.
@@ -351,7 +354,7 @@ async fn a_firing_pass_ends_even_when_firing_takes_longer_than_the_schedules_int
     // ones fired are due again before the pass reaches the last.
     downbeat_e2e::measured::SLOW_SCHEDULES.store(60, Ordering::Relaxed);
     let database = Database::fresh().await;
-    measure::register_schedules(&database.pool, definition(), "measured").await.unwrap();
+    measure::register_schedules(&database.pool, definition_for(ScheduleGroup::Measured)).await.unwrap();
     sqlx::query(
         "UPDATE downbeat.schedule_state SET watermark = now() - interval '2 seconds', next_due_at = now() - interval '1 second'
           WHERE schedule LIKE 'slow_every_second_%'",
@@ -359,7 +362,7 @@ async fn a_firing_pass_ends_even_when_firing_takes_longer_than_the_schedules_int
     .execute(&database.pool)
     .await
     .unwrap();
-    let pass = measure::fire_due_schedules(&database.pool, definition(), "measured");
+    let pass = measure::fire_due_schedules(&database.pool, definition_for(ScheduleGroup::Measured));
     tokio::time::timeout(std::time::Duration::from_secs(30), pass).await.expect("one firing pass ends").unwrap();
     let fired: i64 =
         sqlx::query_scalar("SELECT count(DISTINCT schedule) FROM downbeat.run WHERE task_name = 'on_slow_schedules'")
@@ -373,7 +376,7 @@ async fn a_firing_pass_ends_even_when_firing_takes_longer_than_the_schedules_int
 #[tokio::test]
 async fn a_schedule_locked_by_another_transaction_is_skipped_not_waited_on() {
     let database = Database::fresh().await;
-    measure::register_schedules(&database.pool, definition(), "rules").await.unwrap();
+    measure::register_schedules(&database.pool, definition_for(ScheduleGroup::Rules)).await.unwrap();
     for statement in [
         "UPDATE downbeat.schedule_state SET next_due_at = NULL WHERE schedule <> 'ticks_unless_unchanged'",
         "UPDATE downbeat.schedule_state SET next_due_at = now(), watermark = now() - interval '3 seconds'
@@ -399,7 +402,7 @@ async fn a_schedule_locked_by_another_transaction_is_skipped_not_waited_on() {
         .unwrap();
     let fired = tokio::time::timeout(
         Duration::from_secs(5),
-        measure::fire_due_schedules(&database.pool, definition(), "rules"),
+        measure::fire_due_schedules(&database.pool, definition_for(ScheduleGroup::Rules)),
     )
     .await;
     assert!(fired.is_ok(), "firing returned without waiting for the lock");
@@ -407,7 +410,7 @@ async fn a_schedule_locked_by_another_transaction_is_skipped_not_waited_on() {
     assert_eq!(state().await, before, "the locked schedule was left alone");
 
     holder.rollback().await.unwrap();
-    measure::fire_due_schedules(&database.pool, definition(), "rules").await.unwrap();
+    measure::fire_due_schedules(&database.pool, definition_for(ScheduleGroup::Rules)).await.unwrap();
     assert_eq!(state().await.0, 1, "once free, the schedule fires");
 }
 
@@ -421,7 +424,7 @@ fn seconds_ago(seconds: i64) -> DateTime<Utc> {
 async fn missed_occurrences_under_ten_seconds_old_are_not_reported_dropped() {
     let database = Database::fresh().await;
     let pool = &database.pool;
-    measure::register_schedules(pool, definition(), "firing").await.unwrap();
+    measure::register_schedules(pool, definition_for(ScheduleGroup::Firing)).await.unwrap();
     sqlx::query("UPDATE downbeat.schedule_state SET next_due_at = NULL WHERE schedule <> 'every_second'")
         .execute(pool)
         .await
@@ -434,7 +437,7 @@ async fn missed_occurrences_under_ten_seconds_old_are_not_reported_dropped() {
     .execute(pool)
     .await
     .unwrap();
-    measure::fire_due_schedules(pool, definition(), "firing").await.unwrap();
+    measure::fire_due_schedules(pool, definition_for(ScheduleGroup::Firing)).await.unwrap();
 
     let due: Vec<DateTime<Utc>> = sqlx::query_scalar("SELECT due_at FROM downbeat.run WHERE schedule = 'every_second'")
         .fetch_all(pool)

@@ -80,7 +80,12 @@ async fn the_reaper_waits_ten_seconds_after_a_lease_expires_whatever_the_tasks_g
 async fn a_call_whose_lease_is_lost_or_unreachable_is_killed_with_no_grace() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let app = App::logging_with_env(&database, &["server", "worker"], "test", &[("DOWNBEAT_QUEUES", "default=2")]);
+    let app = App::logging_with_env(
+        &database,
+        &["server", "worker"],
+        ScheduleGroup::Base,
+        &[("DOWNBEAT_QUEUES", "default=2")],
+    );
     let function_file = app.finished_dir.join("function-cleaned-up");
     let program_file = app.finished_dir.join("program-cleaned-up");
 
@@ -134,7 +139,12 @@ async fn hold_row(database: &Database, run: Uuid) -> sqlx::Transaction<'static, 
 async fn a_call_whose_lease_is_lost_or_unreachable_during_its_grace_is_killed_at_once() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let app = App::logging_with_env(&database, &["server", "worker"], "test", &[("DOWNBEAT_QUEUES", "default=2")]);
+    let app = App::logging_with_env(
+        &database,
+        &["server", "worker"],
+        ScheduleGroup::Base,
+        &[("DOWNBEAT_QUEUES", "default=2")],
+    );
     let function_file = app.finished_dir.join("function-cleaned-up");
     let program_file = app.finished_dir.join("program-cleaned-up");
 
@@ -172,7 +182,12 @@ async fn a_call_whose_lease_is_lost_or_unreachable_during_its_grace_is_killed_at
 async fn a_call_waiting_for_its_checkpoint_is_killed_when_its_lease_becomes_unreachable() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let app = App::logging_with_env(&database, &["server", "worker"], "test", &[("DOWNBEAT_QUEUES", "default=2")]);
+    let app = App::logging_with_env(
+        &database,
+        &["server", "worker"],
+        ScheduleGroup::Base,
+        &[("DOWNBEAT_QUEUES", "default=2")],
+    );
     let count_file = app.finished_dir.join("count");
     let row_held = app.finished_dir.join("row held");
 
@@ -213,7 +228,12 @@ async fn a_function_that_ends_during_the_grace_period_is_recorded_as_it_ended() 
 async fn a_program_that_fails_because_it_was_asked_to_stop_counts_as_stopped() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let app = App::logging_with_env(&database, &["server", "worker"], "test", &[("DOWNBEAT_QUEUES", "default=2")]);
+    let app = App::logging_with_env(
+        &database,
+        &["server", "worker"],
+        ScheduleGroup::Base,
+        &[("DOWNBEAT_QUEUES", "default=2")],
+    );
 
     let run = client.start(fails_when_asked_to_stop, ()).await.unwrap().run_id();
     eventually(&database.pool, &running_function(run), SOON).await;
@@ -235,7 +255,12 @@ async fn a_program_that_fails_because_it_was_asked_to_stop_counts_as_stopped() {
 async fn a_tasks_own_kill_grace_lets_a_timed_out_function_and_program_finish_cleaning_up() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let app = App::logging_with_env(&database, &["server", "worker"], "test", &[("DOWNBEAT_QUEUES", "default=2")]);
+    let app = App::logging_with_env(
+        &database,
+        &["server", "worker"],
+        ScheduleGroup::Base,
+        &[("DOWNBEAT_QUEUES", "default=2")],
+    );
     let function_file = app.finished_dir.join("function-cleaned-up");
     let program_file = app.finished_dir.join("program-cleaned-up");
 

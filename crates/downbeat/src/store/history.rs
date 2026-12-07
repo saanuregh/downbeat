@@ -133,7 +133,7 @@ pub(crate) struct Wait {
     pub(crate) overdue: bool,
 }
 
-/// A task `expect_success_every` watches: its name, its schedules in this environment and how long
+/// A task `expect_success_every` watches: its name, its schedules and how long
 /// it may go without a success.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Watched<'a> {

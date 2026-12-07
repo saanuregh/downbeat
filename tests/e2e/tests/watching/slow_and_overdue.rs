@@ -4,6 +4,7 @@
 
 use crate::support;
 
+use downbeat_e2e::ScheduleGroup;
 use std::time::Duration;
 
 use downbeat::rpc::Request;
@@ -28,7 +29,7 @@ async fn events(pool: &PgPool, event: &str, task: &str) -> Vec<Value> {
 }
 
 async fn watch(pool: &PgPool) {
-    downbeat::measure::Engine::new(downbeat_e2e::definition(), None).unwrap().watch(pool).await.unwrap();
+    downbeat::measure::Engine::new(downbeat_e2e::definition()).unwrap().watch(pool).await.unwrap();
 }
 
 async fn new_chain(pool: &PgPool, task: &str) -> Uuid {
@@ -88,7 +89,8 @@ async fn running_run(pool: &PgPool, task: &str, ago: f64) -> Uuid {
 #[tokio::test]
 async fn the_server_watches_by_itself() {
     let database = Database::fresh().await;
-    let _app = App::with_env(&database, &["server", "worker"], "test", &[("DOWNBEAT_QUEUES", "default=1")]);
+    let _app =
+        App::with_env(&database, &["server", "worker"], ScheduleGroup::Base, &[("DOWNBEAT_QUEUES", "default=1")]);
     support::eventually(&database.pool, "SELECT EXISTS (SELECT 1 FROM downbeat.schedule_state)", SOON).await;
     // Past the pass the server makes as it starts, so only a later pass can report this.
     tokio::time::sleep(Duration::from_secs(2)).await;
@@ -210,12 +212,12 @@ async fn a_scheduled_task_that_never_ran_is_overdue_from_its_schedules_registrat
     watch(&database.pool).await;
     assert!(events(&database.pool, "task_overdue", task).await.is_empty(), "its schedule is not registered yet");
 
-    downbeat::measure::register_schedules(&database.pool, downbeat_e2e::definition(), "test").await.unwrap();
+    downbeat::measure::register_schedules(&database.pool, downbeat_e2e::definition()).await.unwrap();
     watch(&database.pool).await;
     assert!(events(&database.pool, "task_overdue", task).await.is_empty(), "its schedule was registered just now");
 
     tokio::time::sleep(Duration::from_millis(2500)).await;
-    downbeat::measure::register_schedules(&database.pool, downbeat_e2e::definition(), "test").await.unwrap();
+    downbeat::measure::register_schedules(&database.pool, downbeat_e2e::definition()).await.unwrap();
     watch(&database.pool).await;
     let told = events(&database.pool, "task_overdue", task).await;
     assert_eq!(told.len(), 1, "registering again does not restart the wait: {told:?}");

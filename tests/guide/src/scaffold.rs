@@ -74,6 +74,17 @@ pub fn definition() -> Definition {
     Definition::new("UTC")
 }
 
+/// A product's deployments, as the schedules page writes them.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum AppEnv {
+    Production,
+    Staging,
+}
+
+pub fn definition_for(_env: AppEnv) -> Definition {
+    Definition::new("UTC")
+}
+
 pub mod alerts {
     pub async fn page(_key: &str, _summary: &str) -> anyhow::Result<()> {
         Ok(())

@@ -2,12 +2,12 @@
 //!
 //! It shows joins and `.map` on links, the ready time of a date (`not_before`), a task that only
 //! cares about the newest date, a task run twice for one date, and the other forms a schedule can
-//! take: in another zone, on days of the month, in one environment, slower in dev.
+//! take: in another zone, on days of the month, in production only, slower in dev.
 
 use chrono::Timelike;
 use downbeat::prelude::*;
 
-use crate::{Candles, Prices, build_candles, fetch_prices, trading_days};
+use crate::{Candles, Deployment, Prices, build_candles, fetch_prices, trading_days};
 
 /// A session is ready once the market closes, at 15:30 in Mumbai (10:00 UTC).
 pub(crate) fn after_close(date: NaiveDate) -> Option<chrono::DateTime<chrono::Utc>> {
@@ -73,7 +73,7 @@ async fn monthly_invoices(run: Run) -> TaskResult<u32> {
     Ok(3)
 }
 
-/// Backs up the production database; other environments have nothing worth keeping.
+/// Backs up the production database; other deployments have nothing worth keeping.
 #[task]
 async fn backup_database(run: Run) -> TaskResult<()> {
     run.progress("dumping the database");
@@ -100,7 +100,7 @@ async fn clear_intraday_quotes(run: Run) -> TaskResult<()> {
     Ok(())
 }
 
-pub(crate) fn reports(pipeline: &mut Pipeline) {
+pub(crate) fn reports(pipeline: &mut Pipeline, deployment: Deployment) {
     pipeline.task(day_report).after((fetch_prices, build_candles));
     pipeline.task(day_digest).after((fetch_prices, build_candles).map(|(prices, _)| prices.count));
     pipeline.task(refresh_cache).after(build_candles.map(|_| ()));
@@ -112,12 +112,16 @@ pub(crate) fn reports(pipeline: &mut Pipeline) {
     pipeline.task(close_ledger).schedule(daily_at(["23:30"]));
     pipeline.task(export_ledger).after(close_ledger);
     pipeline.task(monthly_invoices).schedule(daily_at(["06:00"]).on_days_of_month([1, 15]));
-    pipeline.task(backup_database).schedule(daily_at(["03:00"]).in_environments(["production"]));
-    // In dev, once per quarter hour when the feed publishes, so the demo's console is not flooded
-    // with skips.
-    pipeline
-        .task(poll_feed)
-        .schedule(every(1.minutes()).in_environments(["production"]))
-        .schedule(every(15.minutes()).named("poll_feed_dev").in_environments(["dev"]));
+    // In dev, the database is not backed up, and the feed is polled once per quarter hour when it
+    // publishes, so the demo's console is not flooded with skips.
+    let backups = pipeline.task(backup_database);
+    if deployment == Deployment::Production {
+        backups.schedule(daily_at(["03:00"]));
+    }
+    let polls = pipeline.task(poll_feed);
+    match deployment {
+        Deployment::Production => polls.schedule(every(1.minutes())),
+        Deployment::Dev => polls.schedule(every(15.minutes()).named("poll_feed_dev")),
+    };
     pipeline.task(clear_intraday_quotes).schedule(daily_at(["16:00"]));
 }

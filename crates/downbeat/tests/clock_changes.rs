@@ -24,7 +24,7 @@ fn clock(pipeline: &mut Pipeline) {
 fn schedules() -> Schedules {
     let mut definition = Definition::new("America/New_York");
     definition.pipeline("clock", clock);
-    Schedules::of(definition, None).unwrap()
+    Schedules::of(definition).unwrap()
 }
 
 fn utc(month: u32, day: u32, hour: u32, minute: u32) -> DateTime<Utc> {

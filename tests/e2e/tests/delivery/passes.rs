@@ -80,7 +80,6 @@ async fn dropping_a_stale_delivery_logs_an_error() {
         .arg("server")
         .env(FINISHED_DIR, &dir)
         .env("DOWNBEAT_DATABASE_URL", &database.url)
-        .env("DOWNBEAT_ENVIRONMENT", "test")
         .env("RUST_LOG", "warn,downbeat=info")
         .env("NO_COLOR", "1")
         .stdin(Stdio::null())
@@ -194,7 +193,7 @@ async fn an_app_with_only_the_worker_role_delivers_no_callbacks() {
     let database = Database::fresh().await;
     let pool = &database.pool;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let app = App::with_env(&database, &["worker"], "test", &[("DOWNBEAT_QUEUES", "default=1")]);
+    let app = App::with_env(&database, &["worker"], ScheduleGroup::Base, &[("DOWNBEAT_QUEUES", "default=1")]);
     let event = pending_event(pool).await;
     let run = queued_echo(&client, "nobody tells").await;
     finished(pool, run, SOON).await;

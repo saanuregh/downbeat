@@ -29,7 +29,7 @@ Modules: `task/`, `definition.rs`, `registry/`, `check.rs`, `env.rs`, `cli.rs`, 
    if it is dated, then at most its input, and must return `Program`; its output is `()`, because
    a program reports only its exit status. The macros reject
    anything else at compile time. What a task is on its own (its limits, `dates`, `not_before`,
-   `latest_date_only`, `if_changed` and `environments`) is written in its attribute; a pipeline says only what
+   `latest_date_only` and `if_changed`) is written in its attribute; a pipeline says only what
    starts it and what it follows (schedules, links, needs, `only_if`), because those facts hold
    however the task is started. The macros must refuse `latest_date_only` on a function that is not
    dated and `if_changed` on one with no input, because neither can do anything there.
@@ -38,11 +38,7 @@ Modules: `task/`, `definition.rs`, `registry/`, `check.rs`, `env.rs`, `cli.rs`, 
    any problem listed in [Testing](../build/testing.md#check), and a role
    must refuse to start.
 4. The definition must be made with a zone (`Definition::new(zone)`); there is no default, and
-   building the registry must fail on an empty or unknown one. When a process is given an environment
-   and the definition lists environments, the environment must be one of them. When the
-   definition lists environments, the server and worker roles must refuse to start without
-   one, because without one every schedule would register, including those limited to
-   production. A task limited to some environments follows rule 13.
+   building the registry must fail on an empty or unknown one.
 5. A dependency must be built at most once per process, on first use, by the definition's
    builder. A failed build must fail the call that needed it, as an `error`.
 6. A value (input, output, checkpoint) must be at most 64 KiB as JSON (`MAX_VALUE_BYTES`).
@@ -112,22 +108,13 @@ Modules: `task/`, `definition.rs`, `registry/`, `check.rs`, `env.rs`, `cli.rs`, 
     to rule 6 and decoded back into its type, each failure returned as `Outcome::Failed`. An input
     a start would refuse panics. A program task's `.test` returns `Outcome<ProgramSpec>` and
     refuses a value that looks like an option as section 10, rule 7 does.
-13. A task with `environments = [..]` in its attribute exists only in the environments it names.
-    In any other environment (the process's `DOWNBEAT_ENVIRONMENT`), every direct start of it (the
-    API and the console, `start`, `run.start`, `InAppClient`, retry, backfill creation and
-    `run-once`) must be refused before a run exists, previews included, as `conflict` with the
-    sentence `<task> runs only in <environments>; this is <environment>`, and `ignore_conditions`
-    does not change that; a link must not create it as a child, and its parent's ending is
-    otherwise unchanged; and its schedules must not register. A schedule of the task without
-    `.in_environments(…)` takes the task's list, because the task is then the one place that says
-    where it runs. Building the registry must fail on an empty list, a name the definition does not
-    list, and a schedule whose own `.in_environments(…)` names an environment outside the task's.
-    A Run now of one of its schedules finds no schedule (`not_found`), since the schedule is not
-    registered. With no environment the task exists for `check` and the test kit, but a direct
-    start of it must be refused (`<task> runs only in <environments>; set DOWNBEAT_ENVIRONMENT to
-    say which environment this is`), because a process that cannot tell where it is must not
-    run a task limited to some environments. `check` and the API's task description end with
-    `in <environments>`.
+13. The engine has no notion of a deployment: every task exists wherever the definition is
+    built, and any way of starting may start it. A product whose deployments differ builds one
+    definition per deployment, adding a schedule only in the deployments that have it, and
+    whatever the definition reads must give the same answer in every process of a deployment,
+    because the server, each worker and each run's child process build it. A pipeline and
+    `on_event` may be closures that capture such a value. `DOWNBEAT_ENVIRONMENT` is not a variable
+    downbeat reads, so rule 11 refuses it.
 
 ## 2. Runs and statuses
 
@@ -378,7 +365,6 @@ all of these hold:
 | The child is not in the chain yet | No unfinished run, and no history row, of the child's task in this chain |
 | Every parent has finished in the chain | No parent task has an unfinished run in the chain |
 | Every parent's latest ending is `succeeded` | A skipped, failed, cancelled or expired parent creates no child |
-| The child exists in this environment | Its task has no `environments`, or they name this one (rule 1.13) |
 
 A created child must: belong to the chain; record its parents' run ids; take its priority and
 queue from its own limits; inherit `dry_run`; not inherit `ignore_conditions`; be
@@ -395,8 +381,7 @@ is applied last. A value that does not fit must fail the child as `bad_input`.
 1. *Retry* must create a new run of the same task, with the same input, parents and `dry_run`, in
    the same chain. A `link` run that ended before it was prepared has no input of its own, so its
    retry is a `link` run again and builds its input from its parents. Retry works under the chain
-   lock and must be refused (409) in a cancelled chain, and for a task that does not exist in this
-   environment (rule 1.13). It is not covered by rule 1. Because
+   lock and must be refused (409) in a cancelled chain. It is not covered by rule 1. Because
    children already in the chain are not created again, only children that have not run follow
    it.
 2. *Starting again from a run* is a start of its task with the run's input and `even_if_queued`,
@@ -498,15 +483,14 @@ statement:
     `started_by = backfill`, due now, with no expiry (a person asked for the date, so a named
     schedule's expiry does not apply; `give_up_after` does), never joined, in a new chain marked with the backfill's id. When no date is left, the
     backfill becomes `done`. An error makes it `failed`.
-21. A backfill must start only for a dated task that is not `latest_date_only` and exists in this
-    environment (rule 1.13); a task that takes an input needs an `input` or a schedule to take it
+21. A backfill must start only for a dated task that is not `latest_date_only`; a task that takes an input needs an `input` or a schedule to take it
     from.
 
-**Per-environment and per-input schedules.**
+**Per-deployment and per-input schedules.**
 
-22. A task that fires at other times in some environments has one schedule per set of times, each
-    with its own name and `.in_environments(…)`. `check` builds every schedule of every
-    environment and must fail when two share a name, because a pause, an override or a runbook
+22. A task that fires at other times in some deployments has one schedule per set of times, each
+    with its own name, added only in the definitions of its deployments (rule 1.13). Building the
+    registry must fail when two schedules share a name, because a pause, an override or a runbook
     names one schedule.
 23. `.for_each_input(values)` must make one schedule per value with that value as its input,
     named `<name>_<text>`, where the name is the schedule's or the task's and the text is the
@@ -715,8 +699,7 @@ are not rewritten by delivery.
 6. An event row that does not decode into a known `Event` must be marked delivered and skipped.
 7. Delivery is at least once. `EventDelivery.id` is a stable key for de-duplication: the run id
    for a finished run, `<run id>:marked` for its delivery after being marked as succeeded, the
-   audit id for any other event. `EventDelivery.environment` is the delivering server's
-   environment.
+   audit id for any other event.
 8. Each call must be bounded at 10 seconds; a call that takes longer counts as an error (rule 3).
    Ten seconds keeps a batch of 20 inside the five minutes its rows are pushed ahead.
 9. A finished run is delivered as `Event::Finished(RunView)`, the list view `runs.list`
@@ -795,8 +778,7 @@ Modules: `server/http.rs` (listener and routes), `rpc/` (`server.rs`, `api_keys.
    dry run of a task without `supports_dry_run` is `bad_input`. An unknown task is `not_found`. A
    `for_date` for an undated task must be refused as `bad_request`, naming the field, and by
    `InAppClient` as `Refused`; only `run.start` ignores it, because a dated run's children may be
-   undated. A start of a task that does not exist in this
-   environment is `conflict` (rule 1.13). A word outside its set in a filter of `runs.list`
+   undated. A word outside its set in a filter of `runs.list`
    (`unknown` included) must be refused as `bad_request` naming the words it takes; a stored word
    outside its set (written by a newer server) reads as `unknown`, because during a rolling
    deploy an older server reads what a newer one wrote. Running a

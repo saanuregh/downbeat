@@ -142,7 +142,12 @@ async fn a_crash_is_recorded_and_harms_nothing_else() {
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
     // It once failed under the full suite with a run still running after 20 s; the app's log is
     // printed if it does again.
-    let app = App::logging_with_env(&database, &["server", "worker"], "test", &[("DOWNBEAT_QUEUES", "default=2")]);
+    let app = App::logging_with_env(
+        &database,
+        &["server", "worker"],
+        ScheduleGroup::Base,
+        &[("DOWNBEAT_QUEUES", "default=2")],
+    );
     let log = || format!("the app logged:\n{}", app.log());
 
     let crash = client.start(aborts, ()).await.unwrap();
@@ -291,7 +296,8 @@ async fn with_one_slot_the_highest_priority_run_is_claimed_first() {
     for (text, priority) in [("low", 1), ("middle", 5), ("high", 9)] {
         runs.push(client.start(echo, Text { text: text.into() }).priority(priority).await.unwrap().run_id());
     }
-    let _app = App::with_env(&database, &["server", "worker"], "test", &[("DOWNBEAT_QUEUES", "default=1")]);
+    let _app =
+        App::with_env(&database, &["server", "worker"], ScheduleGroup::Base, &[("DOWNBEAT_QUEUES", "default=1")]);
     database.release().await;
     for run in &runs {
         assert_eq!(finished(&database.pool, *run, SOON).await.status, "succeeded");

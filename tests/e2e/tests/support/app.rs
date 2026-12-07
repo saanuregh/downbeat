@@ -4,6 +4,7 @@
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
+use downbeat_e2e::ScheduleGroup;
 use uuid::Uuid;
 
 use super::{Database, SOON, free_port};
@@ -16,32 +17,33 @@ pub struct App {
 }
 
 impl App {
-    /// `server worker` with `DOWNBEAT_QUEUES=default=2` in environment `test`.
+    /// `server worker` with `DOWNBEAT_QUEUES=default=2` and the base schedules.
     pub fn start(database: &Database) -> App {
-        App::with_env(database, &["server", "worker"], "test", &[("DOWNBEAT_QUEUES", "default=2")])
+        App::with_env(database, &["server", "worker"], ScheduleGroup::Base, &[("DOWNBEAT_QUEUES", "default=2")])
     }
 
-    pub fn with(database: &Database, args: &[&str], environment: &str) -> App {
-        App::with_env(database, args, environment, &[])
+    /// The roles in `args`, with the base schedules and those of `schedules`.
+    pub fn with(database: &Database, args: &[&str], schedules: ScheduleGroup) -> App {
+        App::with_env(database, args, schedules, &[])
     }
 
     /// The same, with extra environment variables for the test product.
-    pub fn with_env(database: &Database, args: &[&str], environment: &str, env: &[(&str, &str)]) -> App {
-        App::spawn(database, args, environment, env, false)
+    pub fn with_env(database: &Database, args: &[&str], schedules: ScheduleGroup, env: &[(&str, &str)]) -> App {
+        App::spawn(database, args, schedules, env, false)
     }
 
     /// The same as `with`, writing what it logs, and its standard output, to a file that
     /// `wait_until_logged` reads, instead of to the test's output.
-    pub fn logging(database: &Database, args: &[&str], environment: &str) -> App {
-        App::spawn(database, args, environment, &[], true)
+    pub fn logging(database: &Database, args: &[&str], schedules: ScheduleGroup) -> App {
+        App::spawn(database, args, schedules, &[], true)
     }
 
     /// `logging`, with extra variables in the process's environment.
-    pub fn logging_with_env(database: &Database, args: &[&str], environment: &str, env: &[(&str, &str)]) -> App {
-        App::spawn(database, args, environment, env, true)
+    pub fn logging_with_env(database: &Database, args: &[&str], schedules: ScheduleGroup, env: &[(&str, &str)]) -> App {
+        App::spawn(database, args, schedules, env, true)
     }
 
-    fn spawn(database: &Database, args: &[&str], environment: &str, env: &[(&str, &str)], to_file: bool) -> App {
+    fn spawn(database: &Database, args: &[&str], schedules: ScheduleGroup, env: &[(&str, &str)], to_file: bool) -> App {
         let finished_dir = std::env::temp_dir().join(format!("finished-{}", Uuid::new_v4()));
         std::fs::create_dir_all(&finished_dir).unwrap();
         let mut command = Command::new(env!("CARGO_BIN_EXE_e2e-app"));
@@ -50,9 +52,11 @@ impl App {
             .envs(env.iter().copied())
             .env(downbeat_e2e::FINISHED_DIR, &finished_dir)
             .env("DOWNBEAT_DATABASE_URL", &database.url)
-            .env("DOWNBEAT_ENVIRONMENT", environment)
             .env("RUST_LOG", "warn,downbeat=info")
             .stdin(Stdio::null());
+        if let Some(name) = schedules.name() {
+            command.env(downbeat_e2e::SCHEDULES, name);
+        }
         if to_file {
             // Beside the finished-run files, which `on_event` names by run id or audit id.
             let log = std::fs::File::create(finished_dir.join("app.log")).unwrap();
@@ -140,7 +144,7 @@ pub async fn with_api_keys(database: &Database, api_keys: &str) -> (App, String)
     let app = App::with_env(
         database,
         &["server", "worker"],
-        "test",
+        ScheduleGroup::Base,
         &[("DOWNBEAT_QUEUES", "default=2"), ("DOWNBEAT_LISTEN", &listen), ("DOWNBEAT_API_KEYS", api_keys)],
     );
     let base = format!("http://{listen}");
@@ -148,12 +152,17 @@ pub async fn with_api_keys(database: &Database, api_keys: &str) -> (App, String)
     (app, base)
 }
 
-/// Runs the test app with these arguments in the `test` environment, to its end: whether it
+/// Runs the test app with these arguments, to its end: whether it
 /// succeeded, and what it printed on standard output and error.
 pub fn e2e_app(args: &[&str]) -> (bool, String) {
+    e2e_app_with(args, &[])
+}
+
+/// `e2e_app`, with these variables in the app's environment.
+pub fn e2e_app_with(args: &[&str], variables: &[(&str, &str)]) -> (bool, String) {
     let output = Command::new(env!("CARGO_BIN_EXE_e2e-app"))
         .args(args)
-        .env("DOWNBEAT_ENVIRONMENT", "test")
+        .envs(variables.iter().copied())
         .env("RUST_LOG", "warn")
         .stdin(Stdio::null())
         .output()
@@ -162,7 +171,7 @@ pub fn e2e_app(args: &[&str]) -> (bool, String) {
     (output.status.success(), printed)
 }
 
-/// The test product as server and worker with one slot, in environment `test`.
+/// The test product as server and worker with one slot.
 pub fn one_slot(database: &Database) -> App {
-    App::with_env(database, &["server", "worker"], "test", &[("DOWNBEAT_QUEUES", "default=1")])
+    App::with_env(database, &["server", "worker"], ScheduleGroup::Base, &[("DOWNBEAT_QUEUES", "default=1")])
 }

@@ -10,6 +10,7 @@ use downbeat::rpc::types::{
     ErrorCode, PauseKind, PauseRequest, Preview, QueuedBecause, RunView, StartRequest, Started, TaskView,
 };
 use downbeat::rpc::{Client, Code, Error, LOCAL_DEVELOPMENT_KEY, Request};
+use downbeat_e2e::ScheduleGroup;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -34,30 +35,36 @@ pub struct Rpc {
     pub key: String,
 }
 
-/// `server worker` with `DOWNBEAT_QUEUES=default=2` and `DOWNBEAT_LOCAL=true` in environment `test`.
+/// `server worker` with `DOWNBEAT_QUEUES=default=2` and `DOWNBEAT_LOCAL=true`, with the base
+/// schedules.
 pub async fn local_rpc(database: &Database) -> Rpc {
-    local_rpc_in(database, "test").await
+    local_rpc_in(database, ScheduleGroup::Base).await
 }
 
-/// The same, in this environment (`schedules` turns on the every-second schedule, `rules` the rule
-/// schedules).
-pub async fn local_rpc_in(database: &Database, environment: &str) -> Rpc {
-    local_rpc_with(database, &["server", "worker"], environment, &[("DOWNBEAT_QUEUES", "default=2")]).await
+/// The same, with this group's schedules too (`Ticker` turns on the every-second schedule, `Rules`
+/// the rule schedules).
+pub async fn local_rpc_in(database: &Database, schedules: ScheduleGroup) -> Rpc {
+    local_rpc_with(database, &["server", "worker"], schedules, &[("DOWNBEAT_QUEUES", "default=2")]).await
 }
 
 /// A server with `DOWNBEAT_LOCAL=true` and no worker, so runs stay queued.
 pub async fn local_rpc_without_worker(database: &Database) -> Rpc {
-    local_rpc_with(database, &["server"], "test", &[]).await
+    local_rpc_with(database, &["server"], ScheduleGroup::Base, &[]).await
 }
 
-/// The test product with these roles and `DOWNBEAT_LOCAL=true` on a free port, in this environment
-/// and with extra environment variables, calling with the development key.
-pub async fn local_rpc_with(database: &Database, roles: &[&str], environment: &str, env: &[(&str, &str)]) -> Rpc {
+/// The test product with these roles and `DOWNBEAT_LOCAL=true` on a free port, with this group's
+/// schedules and extra environment variables, calling with the development key.
+pub async fn local_rpc_with(
+    database: &Database,
+    roles: &[&str],
+    schedules: ScheduleGroup,
+    env: &[(&str, &str)],
+) -> Rpc {
     let listen = format!("127.0.0.1:{}", free_port());
     let base = format!("http://{listen}");
     let mut env = env.to_vec();
     env.extend([("DOWNBEAT_LOCAL", "true"), ("DOWNBEAT_LISTEN", &listen)]);
-    let app = App::with_env(database, roles, environment, &env);
+    let app = App::with_env(database, roles, schedules, &env);
     super::wait_until_up(&base).await;
     let client = Client::new(&base, LOCAL_DEVELOPMENT_KEY);
     Rpc { app, client, base, key: LOCAL_DEVELOPMENT_KEY.to_owned() }

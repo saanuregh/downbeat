@@ -1,8 +1,9 @@
 //! Dated overrides and backfills through the RPC (spec section 8, rules 3, 16, 17 and 19),
-//! with the test app running in the `rules` environment.
+//! with the test app running with the `Rules` schedule group.
 
 use crate::support;
 
+use downbeat_e2e::ScheduleGroup;
 use std::time::Duration;
 
 use chrono::{DateTime, Datelike, NaiveDate, Utc};
@@ -63,7 +64,7 @@ fn next_31st_after(after: DateTime<Utc>) -> NaiveDate {
 #[tokio::test]
 async fn an_off_override_lists_the_date_as_a_day_off() {
     let database = Database::fresh().await;
-    let rpc = local_rpc_in(&database, "rules").await;
+    let rpc = local_rpc_in(&database, ScheduleGroup::Rules).await;
     let day = date("2030-01-31");
     let times = |calendar: &CalendarDay| -> Vec<String> {
         calendar
@@ -92,7 +93,7 @@ async fn an_off_override_lists_the_date_as_a_day_off() {
 #[tokio::test]
 async fn an_override_is_refused_without_a_note_or_a_schedule() {
     let database = Database::fresh().await;
-    let rpc = local_rpc_in(&database, "rules").await;
+    let rpc = local_rpc_in(&database, ScheduleGroup::Rules).await;
     let day = date("2030-01-07");
     let refused = [request("never_fires", day, " "), OverrideRequest::new([] as [&str; 0], day, "n")];
     for refused in &refused {
@@ -109,7 +110,7 @@ async fn an_override_is_refused_without_a_note_or_a_schedule() {
 #[tokio::test]
 async fn a_second_override_for_the_same_schedule_and_date_replaces_the_first() {
     let database = Database::fresh().await;
-    let rpc = local_rpc_in(&database, "rules").await;
+    let rpc = local_rpc_in(&database, ScheduleGroup::Rules).await;
     let day = date("2030-01-07");
     add_override(&rpc, &request("never_fires", day, "first")).await;
     add_override(&rpc, &request("never_fires", day, "second")).await;
@@ -125,7 +126,7 @@ async fn a_second_override_for_the_same_schedule_and_date_replaces_the_first() {
 #[tokio::test]
 async fn saving_or_removing_an_override_works_out_the_next_time_at_once() {
     let database = Database::fresh().await;
-    let rpc = local_rpc_in(&database, "rules").await;
+    let rpc = local_rpc_in(&database, ScheduleGroup::Rules).await;
     let pool = &database.pool;
     let next_due_is = |at: DateTime<Utc>| {
         format!(
@@ -161,7 +162,7 @@ async fn saving_or_removing_an_override_works_out_the_next_time_at_once() {
 #[tokio::test]
 async fn a_backfill_fails_at_a_failed_date_unless_it_continues_on_failure() {
     let database = Database::fresh().await;
-    let rpc = local_rpc_in(&database, "rules").await;
+    let rpc = local_rpc_in(&database, ScheduleGroup::Rules).await;
     let pool = &database.pool;
     // The schedule fires on the 31st only: 2030-01-31 and 2030-03-31 in this range.
     let backfill = |continue_on_failure| {
@@ -198,7 +199,7 @@ async fn a_backfill_fails_at_a_failed_date_unless_it_continues_on_failure() {
 #[tokio::test]
 async fn the_calendar_lists_a_schedule_whose_dates_rule_fails_as_off_and_shows_the_others() {
     let database = Database::fresh().await;
-    let rpc = local_rpc_in(&database, "rules").await;
+    let rpc = local_rpc_in(&database, ScheduleGroup::Rules).await;
     let day = date("2030-01-31");
     // One failing dates rule does not fail the calendar.
     let calendar: CalendarDay = rpc.call(Request::CalendarGet { date: Some(day) }).await;
@@ -214,7 +215,7 @@ async fn the_calendar_lists_a_schedule_whose_dates_rule_fails_as_off_and_shows_t
 #[tokio::test]
 async fn overrides_of_unknown_schedules_do_not_crowd_out_the_list() {
     let database = Database::fresh().await;
-    let rpc = local_rpc_in(&database, "rules").await;
+    let rpc = local_rpc_in(&database, ScheduleGroup::Rules).await;
     sqlx::query(
         "INSERT INTO downbeat.schedule_override (schedule, date, note, created_by)
          SELECT 'removed_schedule', current_date + day, 'old', 'test' FROM generate_series(0, 499) AS day",
@@ -232,7 +233,7 @@ async fn overrides_of_unknown_schedules_do_not_crowd_out_the_list() {
 #[tokio::test]
 async fn a_task_filter_finds_its_backfills_behind_many_others() {
     let database = Database::fresh().await;
-    let rpc = local_rpc_in(&database, "rules").await;
+    let rpc = local_rpc_in(&database, ScheduleGroup::Rules).await;
     sqlx::query(
         "INSERT INTO downbeat.backfill (task_name, schedule, from_date, to_date, reached, state, created_by, created_at)
          SELECT task, 'never_fires', current_date, current_date, current_date, 'done', 'test', now() - make_interval(secs => n)
@@ -251,7 +252,7 @@ async fn a_task_filter_finds_its_backfills_behind_many_others() {
 #[tokio::test]
 async fn backfills_and_overrides_come_a_page_at_a_time() {
     let database = Database::fresh().await;
-    let rpc = local_rpc_in(&database, "rules").await;
+    let rpc = local_rpc_in(&database, ScheduleGroup::Rules).await;
     sqlx::query(
         "INSERT INTO downbeat.schedule_override (schedule, date, note, created_by) VALUES
            ('never_fires', '2030-01-09', 'n', 't'), ('never_fires', '2030-01-08', 'n', 't'),
@@ -305,7 +306,7 @@ async fn backfills_and_overrides_come_a_page_at_a_time() {
 #[tokio::test]
 async fn an_override_for_several_schedules_answers_every_id() {
     let database = Database::fresh().await;
-    let rpc = local_rpc_in(&database, "rules").await;
+    let rpc = local_rpc_in(&database, ScheduleGroup::Rules).await;
     let both = OverrideRequest::new(["missed_at_three", "never_fires"], date("2030-01-07"), "two at once");
 
     let ids = add_override(&rpc, &both).await;

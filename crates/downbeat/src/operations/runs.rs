@@ -6,7 +6,7 @@ use chrono::{DateTime, Utc};
 use serde_json::json;
 use uuid::Uuid;
 
-use super::{Acted, Actor, Error, Mode, Operations, bad_cursor, done, page_size, refuse_absent, task};
+use super::{Acted, Actor, Error, Mode, Operations, bad_cursor, done, page_size, task};
 use crate::reasons;
 use crate::store::cancel::{self, Cancelled};
 use crate::store::ending::{self, HistoryRow, lock_chain};
@@ -207,7 +207,6 @@ pub(crate) async fn retry(ops: &Operations, actor: &Actor, mode: Mode, id: Uuid)
         return Err(Error::Conflict("the run has not finished; cancel it first or wait".to_owned()));
     };
     let found = task(&ops.registry, &row.task_name)?;
-    refuse_absent(&ops.registry, found)?;
     if mode == Mode::Preview {
         if chains::cancelled(&ops.pool, row.chain_id).await? {
             return Err(chain_cancelled());

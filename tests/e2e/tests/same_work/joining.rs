@@ -116,8 +116,8 @@ async fn a_plain_request_that_joins_keeps_the_higher_priority_and_the_later_due_
 #[tokio::test]
 async fn a_scheduled_request_that_joins_lowers_neither_priority_nor_due_time_nor_expiry() {
     let database = Database::fresh().await;
-    downbeat::measure::register_schedules(&database.pool, definition(), "schedules").await.unwrap();
-    let fire = || downbeat::measure::fire_due_schedules(&database.pool, definition(), "schedules");
+    downbeat::measure::register_schedules(&database.pool, definition_for(ScheduleGroup::Ticker)).await.unwrap();
+    let fire = || downbeat::measure::fire_due_schedules(&database.pool, definition_for(ScheduleGroup::Ticker));
     tokio::time::sleep(Duration::from_millis(1100)).await;
     fire().await.unwrap();
     let first: Uuid = sqlx::query_scalar("SELECT run_id FROM downbeat.run WHERE task_name = 'ticker'")
@@ -144,8 +144,8 @@ async fn a_scheduled_request_that_joins_lowers_neither_priority_nor_due_time_nor
 async fn a_scheduled_run_that_joins_keeps_the_later_expiry() {
     let database = Database::fresh().await;
     database.hold("ticker").await;
-    downbeat::measure::register_schedules(&database.pool, definition(), "schedules").await.unwrap();
-    let fire = || downbeat::measure::fire_due_schedules(&database.pool, definition(), "schedules");
+    downbeat::measure::register_schedules(&database.pool, definition_for(ScheduleGroup::Ticker)).await.unwrap();
+    let fire = || downbeat::measure::fire_due_schedules(&database.pool, definition_for(ScheduleGroup::Ticker));
     let expiry = || async {
         sqlx::query_as::<_, (i64, Option<DateTime<Utc>>)>(
             "SELECT count(*), max(expires_at) FROM downbeat.run WHERE task_name = 'ticker'",
@@ -231,7 +231,7 @@ async fn a_start_a_task_made_on_an_earlier_attempt_answers_repeated() {
 async fn a_joined_scheduled_request_shows_only_in_the_calendar_and_goes_after_two_days() {
     let database = Database::fresh().await;
     database.hold("ticker").await;
-    let rpc = local_rpc_in(&database, "schedules").await;
+    let rpc = local_rpc_in(&database, ScheduleGroup::Ticker).await;
 
     // Each second the schedule asks for the same work again, and joins the one held run.
     let joined = "SELECT count(*) >= 2 FROM downbeat.joined_request WHERE schedule = 'ticker'";

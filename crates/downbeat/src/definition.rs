@@ -13,16 +13,15 @@ use crate::pipeline::Pipeline;
 use crate::task::ProgramEnv;
 
 pub(crate) type OnEvent = Arc<dyn Fn(EventDelivery) -> BoxFuture<'static, Result<(), String>> + Send + Sync>;
-pub(crate) type PipelineFn = fn(&mut Pipeline);
+pub(crate) type PipelineFn = Arc<dyn Fn(&mut Pipeline) + Send + Sync>;
 
-/// The complete description of one product's task system: its zone, its environments, how to build
-/// each dependency, its pipelines and through them every task, and its callbacks.
+/// The complete description of one product's task system: its zone, how to build each dependency,
+/// its pipelines and through them every task, and its callbacks.
 ///
 /// It describes; it does not run, and it holds no state. The engine calls the product's
 /// describing function in every process it starts, so that function must have no effects of its own.
 pub struct Definition {
     pub(crate) zone: String,
-    pub(crate) environments: Vec<String>,
     pub(crate) dependencies: Dependencies,
     pub(crate) pipelines: Vec<(String, PipelineFn)>,
     pub(crate) on_event: Option<OnEvent>,
@@ -35,11 +34,7 @@ pub struct Definition {
 impl std::fmt::Debug for Definition {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let pipelines: Vec<&str> = self.pipelines.iter().map(|(name, _)| name.as_str()).collect();
-        f.debug_struct("Definition")
-            .field("zone", &self.zone)
-            .field("environments", &self.environments)
-            .field("pipelines", &pipelines)
-            .finish_non_exhaustive()
+        f.debug_struct("Definition").field("zone", &self.zone).field("pipelines", &pipelines).finish_non_exhaustive()
     }
 }
 
@@ -49,7 +44,6 @@ impl Definition {
     pub fn new(zone: &str) -> Self {
         Definition {
             zone: zone.to_owned(),
-            environments: Vec::new(),
             dependencies: Dependencies::default(),
             pipelines: Vec::new(),
             on_event: None,
@@ -58,11 +52,6 @@ impl Definition {
             settings: Settings::DEFAULT,
             migrations: Migrations::default(),
         }
-    }
-
-    /// The environments the product uses. A schedule limited to another name fails `check`.
-    pub fn environments(&mut self, environments: impl IntoIterator<Item = impl AsRef<str>>) {
-        self.environments = environments.into_iter().map(|name| name.as_ref().to_owned()).collect();
     }
 
     /// The engine's timings, when the defaults do not fit.
@@ -87,9 +76,10 @@ impl Definition {
         self.dependencies.provide(build);
     }
 
-    /// A pipeline: a named group of tasks written in one function.
-    pub fn pipeline(&mut self, name: &str, pipeline: fn(&mut Pipeline)) {
-        self.pipelines.push((name.to_owned(), pipeline));
+    /// A pipeline: a named group of tasks written in one function, or in a closure that captures
+    /// what the product's deployment needs, such as which schedules it has.
+    pub fn pipeline(&mut self, name: &str, pipeline: impl Fn(&mut Pipeline) + Send + Sync + 'static) {
+        self.pipelines.push((name.to_owned(), Arc::new(pipeline)));
     }
 
     /// Called for every finished run and every event (a lost worker, an overdue task, dropped

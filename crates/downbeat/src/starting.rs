@@ -57,32 +57,13 @@ pub(crate) fn refuse_dry_run(task: &RegisteredTask, dry_run: bool) -> Result<(),
     if dry_run && !task.spec.limits.supports_dry_run { Err(Error::NoDryRun(task.spec.name.to_owned())) } else { Ok(()) }
 }
 
-/// Refuses any start of a task that does not exist in this environment with
-/// [`Error::NotInEnvironment`], before a run exists. A process with no environment refuses a task
-/// limited to some with [`Error::NoEnvironment`], because it cannot tell where it is.
-pub(crate) fn refuse_absent(registry: &Registry, task: &RegisteredTask) -> Result<(), Error> {
-    let Some(listed) = task.spec.environments else { return Ok(()) };
-    let environments = || listed.iter().map(|e| (*e).to_owned()).collect();
-    match &registry.environment {
-        None => Err(Error::NoEnvironment { task: task.spec.name.to_owned(), environments: environments() }),
-        Some(_) if task.present_here => Ok(()),
-        Some(environment) => Err(Error::NotInEnvironment {
-            task: task.spec.name.to_owned(),
-            environments: environments(),
-            environment: environment.clone(),
-        }),
-    }
-}
-
-/// Starts a run, or refuses as an operation does: a task not in the definition or not in this
-/// environment, a dry run the task does not support, or a `dates` or `not_before` rule that failed.
+/// Starts a run, or refuses as an operation does: a task not in the definition, a dry run the task does not support, or a `dates` or `not_before` rule that failed.
 pub(crate) async fn start(
     pool: &PgPool,
     registry: &Registry,
     request: CheckedStart,
 ) -> Result<Started, operations::Error> {
     let task = operations::task(registry, &request.task)?;
-    operations::refuse_absent(registry, task)?;
     refuse_dry_run(task, request.options.dry_run).map_err(|error| operations::Error::BadInput(error.to_string()))?;
     let date = registry
         .start_date(task, request.for_date, Some(&request.input), Utc::now())

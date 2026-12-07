@@ -1,11 +1,11 @@
 //! An `every` occurrence expires after one interval (spec section 8, rule 11), with a schedule that
-//! runs only in the `hourly` environment.
+//! exists only in the `Hourly` schedule group.
 
 use crate::support;
 
 use chrono::{DateTime, TimeDelta, Timelike, Utc};
 use downbeat::measure;
-use downbeat_e2e::definition;
+use downbeat_e2e::{ScheduleGroup, definition_for};
 use support::Database;
 
 // Rule 11 for `every` with no `expire_after`.
@@ -13,7 +13,7 @@ use support::Database;
 async fn an_every_run_expires_after_one_interval() {
     let database = Database::fresh().await;
     let pool = &database.pool;
-    measure::register_schedules(pool, definition(), "hourly").await.unwrap();
+    measure::register_schedules(pool, definition_for(ScheduleGroup::Hourly)).await.unwrap();
     // Only `every_hour` is due, as if it had missed the last ninety minutes.
     let watermark = Utc::now() - TimeDelta::minutes(90);
     sqlx::query("UPDATE downbeat.schedule_state SET next_due_at = NULL WHERE schedule <> 'every_hour'")
@@ -25,7 +25,7 @@ async fn an_every_run_expires_after_one_interval() {
         .execute(pool)
         .await
         .unwrap();
-    measure::fire_due_schedules(pool, definition(), "hourly").await.unwrap();
+    measure::fire_due_schedules(pool, definition_for(ScheduleGroup::Hourly)).await.unwrap();
 
     let runs: Vec<(DateTime<Utc>, Option<DateTime<Utc>>)> =
         sqlx::query_as("SELECT due_at, expires_at FROM downbeat.run WHERE schedule = 'every_hour'")

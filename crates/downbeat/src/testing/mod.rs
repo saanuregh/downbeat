@@ -57,7 +57,7 @@ pub struct Checked {
 ///
 /// The problems `check` would report.
 pub fn check(definition: Definition) -> Result<Checked, Problems> {
-    Registry::build(definition, None)
+    Registry::build(definition)
         .map(|registry| Checked {
             pipelines: crate::describe::pipelines(&registry),
             warnings: crate::check::warnings(&registry),

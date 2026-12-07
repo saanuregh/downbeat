@@ -3,6 +3,7 @@
 
 #![allow(dead_code, unreachable_pub)]
 
+use downbeat_e2e::ScheduleGroup;
 use std::collections::HashMap;
 use std::process::Command;
 use std::sync::{Arc, Mutex};
@@ -228,7 +229,6 @@ fn refused_start(variables: &[(String, String)], database_url: &str, cookie_key:
         .env("DOWNBEAT_LISTEN", &listen)
         .envs(variables.iter().map(|(name, value)| (name, value)))
         .env("DOWNBEAT_DATABASE_URL", database_url)
-        .env("DOWNBEAT_ENVIRONMENT", "test")
         .env("RUST_LOG", "warn");
     match cookie_key {
         Some(key) => command.env("DOWNBEAT_COOKIE_KEY", key),
@@ -309,7 +309,7 @@ async fn start(
         ("DOWNBEAT_QUEUES", "default=2"),
         ("DOWNBEAT_LISTEN", &address),
     ]);
-    let app = support::App::logging_with_env(database, &["server", "worker"], "test", &env);
+    let app = support::App::logging_with_env(database, &["server", "worker"], ScheduleGroup::Base, &env);
     let deadline = tokio::time::Instant::now() + SOON;
     while reqwest::get(format!("{base}/healthz")).await.is_err() {
         let log = std::fs::read_to_string(app.finished_dir.join("app.log")).unwrap_or_default();

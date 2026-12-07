@@ -1,14 +1,11 @@
 //! Tasks for tests of dated tasks: the date a run is for, how children and `run.start` inherit it,
 //! which dates a task has (undated tasks too), when a date is ready, and the rules that read it. The
-//! schedules here run only in `firing`, which tests use one engine step at a time, `rules`, where
-//! they never fire, and `check_only`, which no test starts.
+//! schedules here exist only in the `Firing` schedule group, which tests drive one engine step at a
+//! time, `Rules`, where they never fire, and `CheckOnly`, which no test starts.
 
 use downbeat::prelude::*;
 
-use crate::Text;
-
-/// The environment of schedules that only `check` sees: no test starts it, so they never fire.
-pub const CHECK_ONLY: &str = "check_only";
+use crate::{ScheduleGroup, Text};
 
 /// A date is valid on odd days of the month only.
 pub fn odd_days(date: NaiveDate) -> DateIs {
@@ -255,24 +252,26 @@ pub async fn deadline_in_input(run: Run, deadline: Deadline) -> TaskResult<()> {
     Ok(())
 }
 
-pub(crate) fn dated_rules_tasks(pipeline: &mut Pipeline) {
+pub(crate) fn dated_rules_tasks(pipeline: &mut Pipeline, schedules: ScheduleGroup) {
+    const RULES: &[ScheduleGroup] = &[ScheduleGroup::Rules];
+    const FIRING: &[ScheduleGroup] = &[ScheduleGroup::Firing];
     pipeline
         .task(undated_today_off)
-        .schedule(daily_at(["03:00"]).in_environments(["rules"]).named("undated_today_off"));
+        .schedules(schedules.when_in(RULES, daily_at(["03:00"]).named("undated_today_off")));
     pipeline.task(market_dated);
     pipeline.task(never_ready);
     pipeline.task(ready_when_ended);
     pipeline
         .task(starts_by_midnight)
-        .schedule(every(10.minutes()).in_environments(["firing"]).named("starts_by_midnight_today"));
+        .schedules(schedules.when_in(FIRING, every(10.minutes()).named("starts_by_midnight_today")));
     pipeline.task(follows_by_midnight).after(starts_by_midnight);
     pipeline.task(follows_by_own_midnight).after(starts_by_midnight);
     pipeline.task(deadline_in_input);
     pipeline.task(needs_odd_root).needs(odd_root.done_on_same_date());
     pipeline
         .task(dated_clock)
-        .schedule(every(10.minutes()).in_environments(["firing"]).named("dated_today"))
-        .schedule(every(10.minutes()).for_previous_date().in_environments(["firing"]).named("dated_previous"));
+        .schedules(schedules.when_in(FIRING, every(10.minutes()).named("dated_today")))
+        .schedules(schedules.when_in(FIRING, every(10.minutes()).for_previous_date().named("dated_previous")));
     pipeline.task(dated_parent);
     pipeline.task(dated_child).after(dated_parent);
     pipeline.task(odd_root);
@@ -289,10 +288,13 @@ pub(crate) fn dated_rules_tasks(pipeline: &mut Pipeline) {
     pipeline.task(needs_same_date).needs(dated_parent.done_on_same_date());
     pipeline.task(latest_only);
     pipeline.task(dated_program);
-    pipeline
-        .task(dated_by_its_schedule_only)
-        .schedule(daily_at(["04:00"]).on_weekdays([Weekday::Sat]).in_environments([CHECK_ONLY]).named("weekday_dates"));
+    pipeline.task(dated_by_its_schedule_only).schedules(
+        schedules.when_in(
+            &[ScheduleGroup::CheckOnly],
+            daily_at(["04:00"]).on_weekdays([Weekday::Sat]).named("weekday_dates"),
+        ),
+    );
     pipeline
         .task(yesterday_at_most)
-        .schedule(daily_at(["03:00"]).in_environments(["rules"]).named("yesterday_at_most"));
+        .schedules(schedules.when_in(RULES, daily_at(["03:00"]).named("yesterday_at_most")));
 }

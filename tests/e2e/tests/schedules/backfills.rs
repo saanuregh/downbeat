@@ -3,6 +3,7 @@
 
 use crate::support;
 
+use downbeat_e2e::ScheduleGroup;
 use std::time::Duration;
 
 use chrono::{DateTime, NaiveDate, TimeDelta, Utc};
@@ -59,7 +60,7 @@ async fn a_backfill_run_is_due_now_never_expires_and_never_joins_queued_work() {
     let database = Database::fresh().await;
     let pool = &database.pool;
     database.hold("backfilled_day").await;
-    let rpc = local_rpc_in(&database, "rules").await;
+    let rpc = local_rpc_in(&database, ScheduleGroup::Rules).await;
     let queued = rpc.start_task_with("backfilled_day", input(()).for_date(date("2030-01-31"))).await;
     assert!(matches!(queued, Started::New(_)), "{queued:?}");
 
@@ -101,7 +102,7 @@ async fn a_backfill_stops_when_a_date_s_run_expires() {
     let database = Database::fresh().await;
     let pool = &database.pool;
     database.hold("backfilled_day").await;
-    let rpc = local_rpc_in(&database, "rules").await;
+    let rpc = local_rpc_in(&database, ScheduleGroup::Rules).await;
     let id = start_backfill(&rpc, BACKFILLED_DAY, "2030-01-31", "2030-03-31", false).await;
     let run = backfill_run(pool).await;
     sqlx::query("UPDATE downbeat.run SET expires_at = now() - interval '1 minute' WHERE run_id = $1")
@@ -127,7 +128,7 @@ async fn a_backfill_stops_when_a_date_s_run_expires() {
 async fn an_error_starting_a_date_fails_the_backfill() {
     let database = Database::fresh().await;
     let pool = &database.pool;
-    let rpc = local_rpc_in(&database, "rules").await;
+    let rpc = local_rpc_in(&database, ScheduleGroup::Rules).await;
     let id = start_backfill(&rpc, ("backfill_cannot_start", "backfill_input_panics"), "2030-01-01", "2030-12-31", true)
         .await;
 
@@ -150,7 +151,7 @@ async fn an_error_starting_a_date_fails_the_backfill() {
 async fn a_backfill_moves_on_at_most_every_poll() {
     let database = Database::fresh().await;
     let pool = &database.pool;
-    let rpc = local_rpc_in(&database, "rules").await;
+    let rpc = local_rpc_in(&database, ScheduleGroup::Rules).await;
     // The 31sts of 2030: seven dates.
     let id = start_backfill(&rpc, BACKFILLED_DAY, "2030-01-01", "2030-12-31", false).await;
     eventually(

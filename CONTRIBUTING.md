@@ -76,8 +76,9 @@ Prefer an end-to-end test that drives the public API through a realistic scenari
 its own database (`Database::fresh()`), so tests run in parallel. Add a task to the test product
 when a scenario needs one: general tasks in `tests/e2e/src/lib.rs`, and tasks for one area's rules in
 its `tests/e2e/src/*_tasks.rs` module (`misc_tasks.rs` for the rest). A schedule that must not fire
-in other tests belongs in the `rules` environment (or one of its own), which only tests that ask
-for it start. To see the RPC's raw HTTP answers (status codes, error bodies), post to `/rpc` with
+in other tests belongs in a schedule group, such as `ScheduleGroup::Rules` (or one of its own):
+the test product adds it only when `E2E_SCHEDULES` names that group, which only tests that ask for
+it set. To see the RPC's raw HTTP answers (status codes, error bodies), post to `/rpc` with
 `reqwest` as [`tests/e2e/tests/rpc/calls.rs`](tests/e2e/tests/rpc/calls.rs) does.
 
 Worktrees of this repository share one Cargo build folder, so end-to-end runs in two worktrees at

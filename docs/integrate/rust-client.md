@@ -148,7 +148,7 @@ match started {
 }
 ```
 
-- `connect` builds the definition for the environment in `DOWNBEAT_ENVIRONMENT`, opens a pool of
+- `connect` builds the definition, opens a pool of
   four connections, and migrates the schema, or with `Migrations::Manual` checks that it is up to
   date ([Upgrades](../run/upgrades.md)).
 - It connects by URL, so it works whatever `sqlx` version the product uses.
@@ -167,8 +167,6 @@ Connecting and starting fail with `downbeat::Error`, so a caller can tell these 
 | `NewerSchema` | The schema has a breaking migration newer than this build knows. |
 | `OlderSchema` | The schema is behind, and the definition leaves migrating to a separate step. |
 | `UnknownTask` | The task is not in the definition. |
-| `NotInEnvironment` | The task [exists only in other environments](../build/tasks.md#a-task-in-some-environments-only) than `DOWNBEAT_ENVIRONMENT`; nothing was created. |
-| `NoEnvironment` | The task exists only in some environments and `DOWNBEAT_ENVIRONMENT` is not set; nothing was created. |
 | `NoDryRun` | A dry run of a task not marked `supports_dry_run`. |
 | `Input` | The input could not be encoded, or does not fit the task. |
 | `Refused` | The start was refused for another reason, such as a date for an undated task; nothing was created. |

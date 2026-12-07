@@ -10,6 +10,7 @@ use downbeat::rpc::types::{
     ScheduleView, StartRequest, Started,
 };
 use downbeat::rpc::{Code, Request};
+use downbeat_e2e::ScheduleGroup;
 use serde_json::json;
 use support::Database;
 use support::rpc::{Rpc, input, local_rpc_in, refusal, refusal_message, run_now_call};
@@ -44,7 +45,7 @@ async fn for_date(database: &Database, run: uuid::Uuid) -> Option<NaiveDate> {
 #[tokio::test]
 async fn a_schedule_runs_now_for_today() {
     let database = Database::fresh().await;
-    let rpc = local_rpc_in(&database, "rules").await;
+    let rpc = local_rpc_in(&database, ScheduleGroup::Rules).await;
 
     let before = Utc::now().date_naive();
     let run = rpc.run_now("fails_on_its_day", StartRequest::default()).await.run_id();
@@ -73,7 +74,7 @@ async fn a_schedule_runs_now_for_today() {
 #[tokio::test]
 async fn a_dated_task_s_schedule_run_now_on_a_date_it_does_not_have_is_for_its_latest_date() {
     let database = Database::fresh().await;
-    let rpc = local_rpc_in(&database, "rules").await;
+    let rpc = local_rpc_in(&database, ScheduleGroup::Rules).await;
 
     let preview = preview_run_now(&rpc, "yesterday_at_most").await;
     let yesterday = Utc::now().date_naive().pred_opt().unwrap();
@@ -90,7 +91,7 @@ async fn a_dated_task_s_schedule_run_now_on_a_date_it_does_not_have_is_for_its_l
 #[tokio::test]
 async fn an_input_the_schedule_builds_is_read_as_firing_reads_it() {
     let database = Database::fresh().await;
-    let rpc = local_rpc_in(&database, "rules").await;
+    let rpc = local_rpc_in(&database, ScheduleGroup::Rules).await;
 
     let started = rpc.client.call(run_now_call("takes_lopsided", StartRequest::default())).await;
 
@@ -100,7 +101,7 @@ async fn an_input_the_schedule_builds_is_read_as_firing_reads_it() {
 #[tokio::test]
 async fn an_idempotency_key_is_scoped_to_the_schedule() {
     let database = Database::fresh().await;
-    let rpc = local_rpc_in(&database, "rules").await;
+    let rpc = local_rpc_in(&database, ScheduleGroup::Rules).await;
     rpc.pause_until_resumed(PauseKind::Task, "never_on_the_clock", "keep it queued").await;
 
     let first = run_now_once(&rpc, "never_fires", "2026-12-01").await;
@@ -117,7 +118,7 @@ async fn an_idempotency_key_is_scoped_to_the_schedule() {
 #[tokio::test]
 async fn the_preview_says_when_the_schedule_is_paused() {
     let database = Database::fresh().await;
-    let rpc = local_rpc_in(&database, "rules").await;
+    let rpc = local_rpc_in(&database, ScheduleGroup::Rules).await;
     rpc.pause_until_resumed(PauseKind::Schedule, "fails_on_its_day", "not today").await;
 
     let preview = preview_run_now(&rpc, "fails_on_its_day").await;
@@ -129,7 +130,7 @@ async fn the_preview_says_when_the_schedule_is_paused() {
 #[tokio::test]
 async fn a_second_run_now_joins_the_queued_one() {
     let database = Database::fresh().await;
-    let rpc = local_rpc_in(&database, "rules").await;
+    let rpc = local_rpc_in(&database, ScheduleGroup::Rules).await;
     rpc.pause_until_resumed(PauseKind::Task, "fails_on_its_day", "keep it queued").await;
 
     let first = rpc.run_now("fails_on_its_day", StartRequest::default()).await;
@@ -142,7 +143,7 @@ async fn a_second_run_now_joins_the_queued_one() {
 #[tokio::test]
 async fn an_input_or_an_unknown_schedule_is_refused() {
     let database = Database::fresh().await;
-    let rpc = local_rpc_in(&database, "rules").await;
+    let rpc = local_rpc_in(&database, ScheduleGroup::Rules).await;
 
     let with_input = rpc.refused(run_now_call("fails_on_its_day", StartRequest::new(json!("2030-01-31")))).await;
     assert_eq!(refusal(&with_input), (Code::Application, Some(ErrorCode::BadInput)), "{with_input}");
@@ -154,7 +155,7 @@ async fn an_input_or_an_unknown_schedule_is_refused() {
 #[tokio::test]
 async fn the_preview_shows_the_date_and_a_day_off() {
     let database = Database::fresh().await;
-    let rpc = local_rpc_in(&database, "rules").await;
+    let rpc = local_rpc_in(&database, ScheduleGroup::Rules).await;
     // Tomorrow too, in case midnight passes before the preview reads the date.
     let today = Utc::now().date_naive();
     let tomorrow = today.succ_opt().unwrap();
@@ -176,7 +177,7 @@ async fn the_preview_shows_the_date_and_a_day_off() {
 #[tokio::test]
 async fn an_input_that_panics_is_refused() {
     let database = Database::fresh().await;
-    let rpc = local_rpc_in(&database, "firing").await;
+    let rpc = local_rpc_in(&database, ScheduleGroup::Firing).await;
 
     let refused = rpc.refused(run_now_call("input_panics", StartRequest::default())).await;
 
@@ -187,7 +188,7 @@ async fn an_input_that_panics_is_refused() {
 #[tokio::test]
 async fn a_schedule_shows_the_input_run_now_would_take() {
     let database = Database::fresh().await;
-    let rpc = local_rpc_in(&database, "rules").await;
+    let rpc = local_rpc_in(&database, ScheduleGroup::Rules).await;
 
     let before = Utc::now().date_naive();
     let schedules = rpc.call::<Vec<ScheduleView>>(Request::SchedulesList { task: None }).await;

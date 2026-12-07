@@ -1,10 +1,79 @@
-//! The test product's definition: its pipelines, settings, providers and hooks.
+//! The test product's definition: its pipelines, settings, providers and hooks, and the group of
+//! test-only schedules each process has.
 
 use std::time::Duration;
 
-use downbeat::{Definition, Migrations, Settings};
+use downbeat::{Definition, Migrations, Schedule, Settings};
 
 use super::*;
+
+/// The environment variable naming the group of test-only schedules the product has, as
+/// [`ScheduleGroup::name`] gives it. Unset, it has none of them.
+pub const SCHEDULES: &str = "E2E_SCHEDULES";
+
+/// A group of the test product's schedules that only the tests asking for it have, so those
+/// schedules fire in no other test. The server, its workers, their children and the test process
+/// each build the definition, so a test gives them all the same group.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScheduleGroup {
+    /// None of the groups: only the schedules every test has.
+    Base,
+    /// `ticker`, every second.
+    Ticker,
+    /// Schedules for tests of schedule rules, which never fire by themselves.
+    Rules,
+    /// The `Rules` schedules and those that fire all day, which tests drive one engine step at a
+    /// time with no app running.
+    Firing,
+    /// A schedule that fires every hour.
+    Hourly,
+    /// The many schedules of the firing measurements.
+    Measured,
+    /// Schedules only `check` sees.
+    CheckOnly,
+}
+
+impl ScheduleGroup {
+    const NAMED: [ScheduleGroup; 6] = [
+        ScheduleGroup::Ticker,
+        ScheduleGroup::Rules,
+        ScheduleGroup::Firing,
+        ScheduleGroup::Hourly,
+        ScheduleGroup::Measured,
+        ScheduleGroup::CheckOnly,
+    ];
+
+    /// Its value of `E2E_SCHEDULES`; `None` for `Base`, which leaves the variable unset.
+    pub fn name(self) -> Option<&'static str> {
+        match self {
+            ScheduleGroup::Base => None,
+            ScheduleGroup::Ticker => Some("ticker"),
+            ScheduleGroup::Rules => Some("rules"),
+            ScheduleGroup::Firing => Some("firing"),
+            ScheduleGroup::Hourly => Some("hourly"),
+            ScheduleGroup::Measured => Some("measured"),
+            ScheduleGroup::CheckOnly => Some("check_only"),
+        }
+    }
+
+    /// The group `E2E_SCHEDULES` names in this process.
+    ///
+    /// # Panics
+    ///
+    /// When it names no group, so a misspelt name never silently turns schedules off.
+    pub fn current() -> ScheduleGroup {
+        let Ok(name) = std::env::var(SCHEDULES) else { return ScheduleGroup::Base };
+        Self::NAMED
+            .into_iter()
+            .find(|group| group.name() == Some(name.as_str()))
+            .unwrap_or_else(|| panic!("{SCHEDULES}={name} names no schedule group"))
+    }
+
+    /// `schedule`, when this group is one of `groups`, for `.schedules(…)` to add.
+    pub fn when_in<I>(self, groups: &[ScheduleGroup], schedule: Schedule<I>) -> Option<Schedule<I>> {
+        groups.contains(&self).then_some(schedule)
+    }
+}
 
 /// The environment variable naming the directory `on_event` writes to.
 pub const FINISHED_DIR: &str = "E2E_FINISHED_DIR";
@@ -20,44 +89,53 @@ pub const DEFINITION_ENV: &str = "E2E_DEFINITION_ENV";
 /// When set, the test product runs with the engine's default settings instead of the fast test ones.
 pub const DEFAULT_SETTINGS: &str = "E2E_DEFAULT_SETTINGS";
 
-/// The test product's definition, with short timings so tests run quickly.
+/// The test product's definition, with short timings so tests run quickly, and the schedules of
+/// the group `E2E_SCHEDULES` names.
 pub fn definition() -> Definition {
-    let mut definition = definition_without_callbacks();
+    definition_for(ScheduleGroup::current())
+}
+
+/// The test product's definition with the schedules of this group.
+pub fn definition_for(schedules: ScheduleGroup) -> Definition {
+    let mut definition = without_callbacks_for(schedules);
     // Each finished run is written to a file named by its id in this directory, when it is set,
-    // holding its status, to `<id>.json`, holding the delivered view, and to `<id>.environment`,
-    // holding the delivery's environment; each other event to
+    // holding its status, and to `<id>.json`, holding the delivered view; each other event to
     // `event-<id>`, holding its name. A test can make a finished run's delivery slow (a `slow`
     // file: wait three seconds first) or fail (a `refuse` file) to see how the server handles a
     // callback that is running or returns an error. A `hang` file makes every call wait a minute
     // first, longer than the server waits for one, after leaving a `hanging-<id>` file so a test
     // knows the call is waiting.
-    definition.on_event(|delivery: downbeat::EventDelivery| async move {
-        let Some(dir) = std::env::var_os(FINISHED_DIR) else { return Ok(()) };
-        let dir = std::path::Path::new(&dir);
-        if dir.join("hang").exists() {
-            std::fs::write(dir.join(format!("hanging-{}", delivery.id)), "")?;
-            tokio::time::sleep(Duration::from_secs(60)).await;
-        }
-        if let downbeat::Event::Finished(finished) = &delivery.event {
-            if dir.join("slow").exists() {
-                tokio::time::sleep(Duration::from_secs(3)).await;
-            }
-            if dir.join("refuse").exists() {
-                return Err(std::io::Error::other("the test refuses this delivery"));
-            }
-            let environment = delivery.environment.as_deref().unwrap_or("none");
-            std::fs::write(dir.join(format!("{}.environment", delivery.id)), environment)?;
-            let view = serde_json::to_vec(finished).map_err(std::io::Error::other)?;
-            std::fs::write(dir.join(format!("{}.json", delivery.id)), view)?;
-            return std::fs::write(dir.join(&delivery.id), finished.status.as_str());
-        }
-        let name = serde_json::to_value(&delivery.event)
-            .ok()
-            .and_then(|event| event["event"].as_str().map(str::to_owned))
-            .unwrap_or_default();
-        std::fs::write(dir.join(format!("event-{}", delivery.id)), name)
+    let finished_dir = std::env::var_os(FINISHED_DIR).map(std::path::PathBuf::from);
+    definition.on_event(move |delivery: downbeat::EventDelivery| {
+        let finished_dir = finished_dir.clone();
+        async move { write_delivery(finished_dir.as_deref(), delivery).await }
     });
     definition
+}
+
+/// What `on_event` writes for one delivery into `dir`, when there is one.
+async fn write_delivery(dir: Option<&std::path::Path>, delivery: downbeat::EventDelivery) -> std::io::Result<()> {
+    let Some(dir) = dir else { return Ok(()) };
+    if dir.join("hang").exists() {
+        std::fs::write(dir.join(format!("hanging-{}", delivery.id)), "")?;
+        tokio::time::sleep(Duration::from_secs(60)).await;
+    }
+    if let downbeat::Event::Finished(finished) = &delivery.event {
+        if dir.join("slow").exists() {
+            tokio::time::sleep(Duration::from_secs(3)).await;
+        }
+        if dir.join("refuse").exists() {
+            return Err(std::io::Error::other("the test refuses this delivery"));
+        }
+        let view = serde_json::to_vec(finished).map_err(std::io::Error::other)?;
+        std::fs::write(dir.join(format!("{}.json", delivery.id)), view)?;
+        return std::fs::write(dir.join(&delivery.id), finished.status.as_str());
+    }
+    let name = serde_json::to_value(&delivery.event)
+        .ok()
+        .and_then(|event| event["event"].as_str().map(str::to_owned))
+        .unwrap_or_default();
+    std::fs::write(dir.join(format!("event-{}", delivery.id)), name)
 }
 
 /// The test product, set to leave migrating to a separate step.
@@ -69,22 +147,12 @@ pub fn definition_with_manual_migrations() -> Definition {
 
 /// The same pipelines and settings, with no `on_event`.
 pub fn definition_without_callbacks() -> Definition {
-    // `rules` is for tests of schedules that must not fire in any other test; `hourly` holds a
-    // schedule that fires every hour, for the one test that needs it; `measured` holds the many
-    // schedules of the firing measurements; `check_only` holds schedules only `check` sees;
-    // `production` holds the task that exists only there.
+    without_callbacks_for(ScheduleGroup::current())
+}
+
+fn without_callbacks_for(schedules: ScheduleGroup) -> Definition {
     // `tests/dates/zones.rs` sets E2E_ZONE to run the product outside UTC.
     let mut definition = Definition::new(&std::env::var("E2E_ZONE").unwrap_or_else(|_| "UTC".into()));
-    definition.environments([
-        "test",
-        "schedules",
-        "rules",
-        "firing",
-        "hourly",
-        "measured",
-        "production",
-        dated_tasks::CHECK_ONLY,
-    ]);
     // `tests/command_line/migrations.rs` sets E2E_MIGRATIONS to `manual` to start the product without migrating.
     if std::env::var("E2E_MIGRATIONS").as_deref() == Ok("manual") {
         definition.migrations(Migrations::Manual);
@@ -104,16 +172,17 @@ pub fn definition_without_callbacks() -> Definition {
     });
     definition.pipeline("basics", basics);
     definition.pipeline("failures", failures);
-    definition.pipeline("clock", clock);
+    definition.pipeline("clock", move |pipeline| clock(pipeline, schedules));
     definition.pipeline("links", links);
-    definition.pipeline("scheduling_rules", scheduling_tasks::scheduling_rules_tasks);
+    definition
+        .pipeline("scheduling_rules", move |pipeline| scheduling_tasks::scheduling_rules_tasks(pipeline, schedules));
     definition.pipeline("condition_rules", condition_tasks::condition_rules_tasks);
-    definition.pipeline("runtime_rules", runtime_tasks::runtime_rules_tasks);
-    definition.pipeline("chain_rules", chain_tasks::chain_rules_tasks);
-    definition.pipeline("dated_rules", dated_tasks::dated_rules_tasks);
+    definition.pipeline("runtime_rules", move |pipeline| runtime_tasks::runtime_rules_tasks(pipeline, schedules));
+    definition.pipeline("chain_rules", move |pipeline| chain_tasks::chain_rules_tasks(pipeline, schedules));
+    definition.pipeline("dated_rules", move |pipeline| dated_tasks::dated_rules_tasks(pipeline, schedules));
     definition.pipeline("process_rules", process_tasks::process_rules_tasks);
     definition.pipeline("program_steps", program_steps::program_steps_tasks);
-    definition.pipeline("measured", measured::measured_tasks);
+    definition.pipeline("measured", move |pipeline| measured::measured_tasks(pipeline, schedules));
     definition.provide(|| async { Err::<Warehouse, _>("the warehouse is closed") });
     if std::env::var_os(DEFINITION_ENV).is_some() {
         definition.pass_env(["E2E_SHARED"]);

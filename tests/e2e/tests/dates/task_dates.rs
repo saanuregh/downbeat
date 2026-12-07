@@ -7,6 +7,7 @@ use crate::support;
 
 use chrono::{NaiveDate, Utc};
 use downbeat::rpc::types::Started;
+use downbeat_e2e::ScheduleGroup;
 use downbeat_e2e::Text;
 use serde_json::json;
 use support::rpc::{local_rpc, local_rpc_in};
@@ -86,7 +87,7 @@ async fn an_undated_task_s_dates_hold_for_the_date_its_run_was_due() {
 #[tokio::test]
 async fn a_schedule_run_now_preview_leaves_a_date_the_task_does_not_have_to_the_task() {
     let database = Database::fresh().await;
-    let rpc = local_rpc_in(&database, "rules").await;
+    let rpc = local_rpc_in(&database, ScheduleGroup::Rules).await;
 
     let preview = rpc.start_schedule("undated_today_off").preview().await.unwrap();
     let expected =
@@ -217,7 +218,7 @@ async fn a_start_preview_says_a_date_off_would_be_skipped_or_run_when_conditions
 #[tokio::test]
 async fn a_schedule_run_now_for_a_date_the_task_does_not_have_is_skipped() {
     let database = Database::fresh().await;
-    let rpc = local_rpc_in(&database, "rules").await;
+    let rpc = local_rpc_in(&database, ScheduleGroup::Rules).await;
 
     // `yesterday_at_most` has no date of today.
     let run = rpc.start_schedule("yesterday_at_most").for_date(today()).send().await.unwrap().run_id();

@@ -78,7 +78,7 @@ async fn a_start_due_later_than_give_up_after_waits_until_due() {
         client.start(echo, Text { text: "the day after tomorrow".into() }).wait_until(later).await.unwrap().run_id();
     sql(&database, "UPDATE downbeat.run SET created_at = now() - interval '25 hours' WHERE run_id = $1", run).await;
 
-    let engine = downbeat::measure::Engine::new(definition(), Some("test")).unwrap();
+    let engine = downbeat::measure::Engine::new(definition()).unwrap();
     assert_eq!(engine.sweep(&database.pool).await, Vec::<String>::new());
 
     let (state, due_at): (String, chrono::DateTime<chrono::Utc>) =
@@ -115,7 +115,7 @@ async fn a_run_of_a_task_this_build_does_not_have_is_given_up_after_the_default_
     )
     .await;
 
-    let engine = downbeat::measure::Engine::new(definition(), Some("test")).unwrap();
+    let engine = downbeat::measure::Engine::new(definition()).unwrap();
     assert_eq!(engine.sweep(&database.pool).await, Vec::<String>::new());
 
     let done = finished(&database.pool, old, SOON).await;
@@ -151,7 +151,7 @@ async fn a_lost_worker_is_a_crash_retried_while_attempts_remain_and_failed_after
     lost_an_hour_ago(&database, failed).await;
 
     // A server alone: the reaper runs, but no worker takes the run again.
-    let _app = App::with(&database, &["server"], "test");
+    let _app = App::with(&database, &["server"], ScheduleGroup::Base);
     let backing_off = format!(
         "SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE run_id = '{retried}' AND queued_because = 'backing_off')"
     );
@@ -297,7 +297,7 @@ async fn the_reaper_skips_a_lost_run_whose_row_is_locked() {
         .unwrap();
 
     // A server alone runs the reaper and claims nothing.
-    let _reaper = App::with(&database, &["server"], "test");
+    let _reaper = App::with(&database, &["server"], ScheduleGroup::Base);
     let taken_back = format!("SELECT status = 'queued' FROM downbeat.run WHERE run_id = '{free}'");
     eventually(pool, &taken_back, SOON).await;
     // A sweep every five seconds: at least one more passes while the row is held.
@@ -346,7 +346,7 @@ async fn a_run_that_cannot_be_ended_holds_up_no_other_sweep() {
     .unwrap();
 
     // A server alone runs the reaper and claims nothing.
-    let _reaper = App::with(&database, &["server"], "test");
+    let _reaper = App::with(&database, &["server"], ScheduleGroup::Base);
     assert_eq!(finished(pool, expired, SOON).await.status, "expired");
     assert_eq!(finished(pool, gave_up, SOON).await.status, "failed");
     let left: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE run_id = $1)")
@@ -396,7 +396,7 @@ async fn more_failing_runs_than_a_batch_hold_up_no_later_run() {
         .unwrap();
 
     // A server alone runs the reaper and claims nothing.
-    let _reaper = App::with(&database, &["server"], "test");
+    let _reaper = App::with(&database, &["server"], ScheduleGroup::Base);
     assert_eq!(finished(pool, good, SOON).await.status, "expired");
 }
 
@@ -432,7 +432,7 @@ async fn a_sweep_and_a_watch_pass_read_no_backlog_they_leave_alone() {
     start_first_runs(&database, 5).await;
     seed_backlog(&database, Backlog::at_priority("echo", 5, 0)).await;
 
-    let engine = downbeat::measure::Engine::new(definition(), None).unwrap();
+    let engine = downbeat::measure::Engine::new(definition()).unwrap();
     let before = reads_of_runs(&database.pool).await;
     assert_eq!(engine.sweep(&database.pool).await, Vec::<String>::new());
     engine.watch(&database.pool).await.unwrap();

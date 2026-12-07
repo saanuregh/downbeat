@@ -3,6 +3,7 @@
 
 use crate::support;
 
+use downbeat_e2e::ScheduleGroup;
 use std::time::Duration;
 
 use chrono::NaiveDate;
@@ -103,7 +104,7 @@ async fn a_failed_step_fails_the_run_with_its_exit_code_and_redacted_stderr() {
     let _app = App::with_env(
         &database,
         &["server", "worker"],
-        "test",
+        ScheduleGroup::Base,
         &[("DOWNBEAT_QUEUES", "default=2"), ("E2E_SECRET", "hunter2")],
     );
 

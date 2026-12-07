@@ -5,7 +5,7 @@ use crate::rpc::types::{StartRequest, Started};
 use chrono::NaiveDate;
 use serde_json::Value;
 
-use super::{Acted, Actor, Error, Mode, Operations, known_schedule, refuse_absent, task};
+use super::{Acted, Actor, Error, Mode, Operations, known_schedule, task};
 use crate::evaluate;
 use crate::pipeline::NeedTest;
 use crate::reasons;
@@ -47,7 +47,6 @@ pub(crate) async fn start(
     idempotency: Option<Idempotency>,
 ) -> Result<Acted<Started>, Error> {
     let found = task(&ops.registry, name)?;
-    refuse_absent(&ops.registry, found)?;
     refuse_date_of_undated(found, request)?;
     let asked = Asked {
         task: found,
@@ -217,8 +216,7 @@ async fn preview_start(
         }
         _ => effects.push(format!("Would create a run of {name} on queue {}.", found.spec.limits.queue)),
     }
-    let mut children = ops.registry.children.get(name).cloned().unwrap_or_default();
-    children.retain(|child| ops.registry.task(child).is_some_and(|child| child.present_here));
+    let children = ops.registry.children.get(name).cloned().unwrap_or_default();
     if options.without_children || children.is_empty() {
         effects.push("Nothing would follow it.".to_owned());
     } else {

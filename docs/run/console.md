@@ -14,13 +14,12 @@ is nothing else to install.
   what the API does.
 - It keeps no tables of its own: a session is an encrypted cookie, and the audit names each person
   by email.
-- A console shows the database and environment of the server that serves it.
+- A console shows the database and the definition of the server that serves it.
 
 ## Try it locally
 
 ```sh
 export DOWNBEAT_DATABASE_URL=postgres://localhost/myproduct
-export DOWNBEAT_ENVIRONMENT=dev
 export DOWNBEAT_LOCAL=true
 <binary> server worker
 ```

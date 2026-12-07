@@ -88,7 +88,6 @@ async fn run_start_from_a_task_decodes_strictly_and_names_the_unknown_field() {
 fn run_once_decodes_strictly_and_names_the_unknown_field() {
     let output = Command::new(env!("CARGO_BIN_EXE_e2e-app"))
         .args(["run-once", "takes_lopsided", "--input", r#"{"inner":{"kept":"a","written_only":"b"}}"#])
-        .env("DOWNBEAT_ENVIRONMENT", "test")
         .env("RUST_LOG", "warn")
         .stdin(Stdio::null())
         .output()
@@ -99,7 +98,6 @@ fn run_once_decodes_strictly_and_names_the_unknown_field() {
 
     let accepted = Command::new(env!("CARGO_BIN_EXE_e2e-app"))
         .args(["run-once", "takes_lopsided", "--input", r#"{"inner":{"kept":"a"}}"#])
-        .env("DOWNBEAT_ENVIRONMENT", "test")
         .env("RUST_LOG", "warn")
         .stdin(Stdio::null())
         .output()

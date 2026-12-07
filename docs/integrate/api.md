@@ -139,10 +139,6 @@ itself, a word in `data.code`. `code` is one of JSON-RPC's standard codes for a 
   Every other answer is HTTP 200.
 - Branch on `data.code` (`not_found`, `conflict`, `bad_input`, `bad_request`, …), not on `code` or
   the sentence. The [error table](../reference/api.md#errors) lists every word.
-- A start, retry or backfill of a task that
-  [exists only in other environments](../build/tasks.md#a-task-in-some-environments-only) is
-  `conflict`, `<task> runs only in production; this is staging`: no run is created, so do not retry
-  it.
 - `database` means the server's database could not answer just now: try again. Retry a start only
   with an idempotency key, so a start that did happen is not made twice.
 - An answer may carry a word a newer server added, in a status, a reason code or `data.code`.

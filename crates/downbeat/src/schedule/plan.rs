@@ -145,7 +145,7 @@ pub(crate) fn by_schedule(rows: Vec<ScheduleOverride>) -> HashMap<String, Vec<Sc
     grouped
 }
 
-/// A hash of a schedule's times in this environment, so a changed schedule starts again from now.
+/// A hash of a schedule's times, so a changed schedule starts again from now.
 /// `every` is written as it was when it had an optional window, so its stored hash still matches
 /// and a deploy does not start it again.
 pub(crate) fn times_hash(schedule: &CompiledSchedule) -> String {
