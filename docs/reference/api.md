@@ -97,10 +97,12 @@ For example:
   ends `expired`. When the task's `accepts` rule does not accept the input, it ends `skipped` with
   `not_accepted`. `ignore_conditions` runs it anyway. A preview says each.
 - `StartRequest`'s options are described in [start options](../integrate/api.md#start-options).
-- `schedules.run_now` starts the schedule's task with the input the schedule gives an occurrence at
-  the database's now, in the definition's zone. An `input` in its request is `bad_input`; a schedule
-  the server's definition does not have is `not_found`; an input function that fails or panics is
-  `bad_input`. Dated overrides and a pause of the schedule do not hold it back; the task's
+- `schedules.run_now` starts the schedule's task with the schedule's input, for an occurrence at
+  the database's now, in the definition's zone. The schedule's rule is asked about that occurrence:
+  a skip is `conflict`, with the rule's reason, and the preview is refused the same way; a run is
+  for the date the rule gives and starts at once, whatever its delay. An `input` in its request is
+  `bad_input`; a schedule the server's definition does not have is `not_found`; a rule that panics
+  is `rule_failed`. Dated overrides and a pause of the schedule do not hold it back; the task's
   `dates` and `accepts` rules do. The run and its audit entry record the schedule, and its
   `idempotency_key` is scoped to the schedule as well as the task. See [Run now](../operate/actions.md#run-now).
 
@@ -152,8 +154,10 @@ For example:
   [Reading runs](../operate/runs.md#a-dated-tasks-dates). At most 200 unfinished runs of the task
   are read. A `dates` rule that takes the task's input cannot say here, so every date counts as
   the task's. Empty when the `dates` rule fails (logged).
-- `ScheduleView.input_now` is the input Run now would use; null when the schedule gives none or
-  its input function fails.
+- `ScheduleView.input_now` is the input Run now would use, read as the task's input type reads it;
+  null when the schedule gives none.
+- `ScheduleView.next_occurrence` is the next of the schedule's times after dated overrides; its
+  rule is not asked.
 - `ScheduleView.failing` is `{ since, error }` while the schedule's run could not be created since
   it last fired: `since` is the first failure since then, `error` the latest. It is null once a
   fire succeeds.
@@ -236,7 +240,7 @@ rows, a word in `data.code`:
 | -32000 | `not_found` | No such task, pipeline, chain, run, schedule, queue, override or backfill. |
 | -32000 | `conflict` | The call does not fit the current state, such as retrying an unfinished run. |
 | -32000 | `bad_input` | The input or output does not fit the task's type, or a dry run of a task that does not support it. |
-| -32000 | `rule_failed` | A `dates` rule of the product failed while the call was answered: it panicked, or the input does not fit it. The product's code failed, not the call; the message names the rule. |
+| -32000 | `rule_failed` | A rule of the product, a `dates` rule or a schedule's rule, failed while the call was answered: it panicked, or the input does not fit it. The product's code failed, not the call; the message names the rule. |
 | -32000 | `database` | The server's database could not answer just now: unreachable, a deadlock or serialisation failure, a statement or lock timeout, or a read-only server. Try again. |
 | -32000 | `internal` | The server failed to answer for another reason; its log has the error. |
 

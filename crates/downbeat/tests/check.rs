@@ -43,7 +43,7 @@ fn open_days(_date: NaiveDate) -> DateIs {
 }
 
 fn broken(pipeline: &mut Pipeline) {
-    pipeline.task(first).schedule(daily_at(["25:00"]));
+    pipeline.task(first).schedule(daily_at([time!("07:00")]));
     pipeline.task(second).schedule(every(1.hours()));
     pipeline.task(needs_both).after((first, second));
     pipeline.task(loop_a).after(loop_b);
@@ -63,7 +63,6 @@ fn check_names_each_problem_and_its_fix() {
     let problems = problems.lines();
     let expect = [
         "first: if_changed needs a task that takes an input",
-        "first: '25:00' is not a time",
         "needs_both: its parents can never end in the same chain",
         "loop_a: its links form a cycle",
         "forgotten: no pipeline names this task",
@@ -96,41 +95,15 @@ async fn undated(_run: Run) -> TaskResult<()> {
     Ok(())
 }
 
-#[task]
-async fn dated(_run: Run, date: ForDate) -> TaskResult<()> {
-    let _ = date;
-    Ok(())
-}
-
-/// Dated, with every date open.
-#[task(dates = open_days)]
-async fn after_open_days(_run: Run, date: ForDate) -> TaskResult<()> {
-    let _ = date;
-    Ok(())
-}
-
-fn misdated(pipeline: &mut Pipeline) {
-    pipeline.task(undated).schedule(daily_at(["07:00"]).for_previous_date());
-    pipeline.task(dated).schedule(daily_at(["07:00"]).for_previous_date().only_after_task_dates());
-    pipeline.task(after_open_days).schedule(daily_at(["07:00"]).only_after_task_dates());
+fn undated_with_dates(pipeline: &mut Pipeline) {
+    pipeline.task(undated).schedule(daily_at([time!("07:00")]));
 }
 
 #[test]
-fn check_names_each_misuse_of_dates() {
+fn an_undated_task_may_have_a_dates_rule() {
     let mut definition = Definition::without_state(chrono_tz::UTC);
-    definition.pipeline("misdated", misdated);
+    definition.pipeline("undated", undated_with_dates);
     let problems = downbeat::testing::check(definition).unwrap_err();
     let problems = problems.lines();
-    let expect = [
-        "undated: its schedule undated has .for_previous_date(), which needs a dated task: give its function a `date: ForDate` parameter",
-        "dated: its schedule dated has .only_after_task_dates(), but the task has no dates rule, so every day is one of its dates: give it a dates rule, or remove the option",
-        "after_open_days: its schedule after_open_days has .only_after_task_dates(), which needs .for_previous_date(): add it, so each run is for the day before",
-    ];
-    for expected in expect {
-        assert!(problems.contains(&expected.to_owned()), "missing {expected:?} in {problems:#?}");
-    }
-    assert!(
-        !problems.iter().any(|problem| problem.starts_with("undated:") && problem.contains("dates")),
-        "an undated task may have dates: {problems:#?}"
-    );
+    assert!(!problems.iter().any(|problem| problem.starts_with("undated:")), "{problems:#?}");
 }

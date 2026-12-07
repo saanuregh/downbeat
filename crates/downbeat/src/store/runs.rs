@@ -166,7 +166,9 @@ impl Created {
     }
 }
 
-/// Creates a run, applying rule 1 of "the same work is done once" in the same statement. A run
+/// Creates a run, applying rule 1 of "the same work is done once" in the same statement: a request
+/// that joins queued work starts it no later than the request would have started, with that
+/// request's reason for waiting, so a start that joins a delayed run ends its delay. A run
 /// that begins a new chain creates the chain in that statement too, only when the run is created:
 /// a run that joins queued work leaves no chain behind. The run's reference to its chain is checked
 /// at the end of the statement, when the chain row exists.
@@ -190,6 +192,11 @@ pub(crate) async fn create(connection: &mut PgConnection, run: &NewRun) -> sqlx:
             ON CONFLICT (task_name, for_date, input_hash) WHERE calls = 0 AND joins_queued_work
             DO UPDATE SET priority = GREATEST(r.priority, EXCLUDED.priority),
                           due_at = GREATEST(r.due_at, EXCLUDED.due_at),
+                          run_at = LEAST(r.run_at, EXCLUDED.run_at),
+                          queued_because = CASE WHEN EXCLUDED.run_at < r.run_at THEN EXCLUDED.queued_because
+                                                ELSE r.queued_because END,
+                          queued_reason = CASE WHEN EXCLUDED.run_at < r.run_at THEN EXCLUDED.queued_reason
+                                               ELSE r.queued_reason END,
                           expires_at = CASE WHEN r.expires_at IS NULL OR EXCLUDED.expires_at IS NULL THEN NULL
                                             ELSE GREATEST(r.expires_at, EXCLUDED.expires_at) END
             RETURNING r.run_id, (xmax = 0) AS created, r.chain_id),

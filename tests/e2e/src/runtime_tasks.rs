@@ -331,17 +331,17 @@ pub async fn expected_but_never_fires(_run: Run) -> TaskResult<()> {
 
 pub(crate) fn runtime_rules_tasks(pipeline: &mut Pipeline<AppState>, schedules: ScheduleGroup) {
     const RULES: &[ScheduleGroup] = &[ScheduleGroup::Rules];
-    pipeline.task(expected_but_never_fires).schedule(daily_at(["03:00"]));
+    pipeline.task(expected_but_never_fires).schedule(daily_at([time!("03:00")]));
     // Fires at 03:00 only, which no test waits for; run now builds its input, which has a field the
     // decoder does not read back.
     pipeline.task(takes_lopsided).schedules(schedules.when_in(
         RULES,
-        daily_at(["03:00"]).input(|_| Wrapped { inner: Lopsided { kept: "a".into(), written_only: "b".into() } }),
+        daily_at([time!("03:00")]).input(Wrapped { inner: Lopsided { kept: "a".into(), written_only: "b".into() } }),
     ));
     // Fires at 03:00 only, which no test waits for; its input shows in the console's start form.
     pipeline.task(reads_a_market).schedules(schedules.when_in(
         RULES,
-        daily_at(["03:00"]).named("reads_bse").input(|_| MarketDay {
+        daily_at([time!("03:00")]).named("reads_bse").input(MarketDay {
             market: Market::Bse,
             compare_with: None,
             holidays_of: vec![Market::Nse],
@@ -364,8 +364,7 @@ pub(crate) fn runtime_rules_tasks(pipeline: &mut Pipeline<AppState>, schedules: 
     pipeline.task(starts_only_when_changed);
     // Its input is zero, which `positive` does not accept, so every run it starts is skipped.
     pipeline.task(may_skip).schedules(
-        schedules
-            .when_in(&[ScheduleGroup::Firing], every(10.minutes()).named("may_skip_zero").input(|_| Number { n: 0 })),
+        schedules.when_in(&[ScheduleGroup::Firing], every(10.minutes()).named("may_skip_zero").input(Number { n: 0 })),
     );
     pipeline.task(after_may_skip).after(may_skip);
     pipeline.task(relays);
@@ -376,12 +375,9 @@ pub(crate) fn runtime_rules_tasks(pipeline: &mut Pipeline<AppState>, schedules: 
     pipeline.task(reports_progress);
     pipeline
         .task(ticks_unless_unchanged)
-        // A minute's expiry, not the interval's second: under a loaded test run a worker may take
-        // longer than a second to claim the run, which would expire it instead of skipping it.
-        .schedules(
-            schedules
-                .when_in(RULES, every(1.seconds()).expire_after(1.minutes()).input(|_| Text { text: "same".into() })),
-        );
+        // Daily, so its runs never expire: under a loaded test run a worker may take longer than a
+        // second to claim a run, which would expire one from a schedule every second.
+        .schedules(schedules.when_in(RULES, daily_at([time!("00:00")]).input(Text { text: "same".into() })));
     pipeline.task(naps_on_the_quick_queue);
     pipeline.task(exits_by_itself);
     pipeline.task(not_ready_for_two_seconds);

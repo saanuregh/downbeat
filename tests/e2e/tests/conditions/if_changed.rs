@@ -3,8 +3,6 @@
 
 use crate::support;
 
-use std::time::Duration;
-
 use downbeat::InAppClient;
 use downbeat_e2e::condition_tasks::*;
 use downbeat_e2e::runtime_tasks::*;
@@ -24,7 +22,14 @@ async fn if_changed_skips_a_scheduled_run_whose_input_already_succeeded() {
     assert_eq!(finished(&database.pool, earlier, SOON).await.status, "succeeded");
 
     downbeat::measure::register_schedules(&database.pool, definition_for(ScheduleGroup::Rules)).await.unwrap();
-    tokio::time::sleep(Duration::from_millis(1100)).await;
+    // Its schedule is daily at midnight: as if it had missed the last one.
+    sqlx::query(
+        "UPDATE downbeat.schedule_state SET watermark = now() - interval '25 hours', next_due_at = now()
+          WHERE schedule = 'ticks_unless_unchanged'",
+    )
+    .execute(&database.pool)
+    .await
+    .unwrap();
     // The `Rules` schedule group has more due schedules than one pass fires.
     for _ in 0..4 {
         downbeat::measure::fire_due_schedules(&database.pool, definition_for(ScheduleGroup::Rules)).await.unwrap();

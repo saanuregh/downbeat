@@ -14,7 +14,7 @@ use crate::task::{ProgramEnv, TaskSpec};
 mod checks;
 mod dates;
 
-use checks::{check_graph, check_only_after_task_dates};
+use checks::check_graph;
 
 /// A task with everything the pipelines say about it.
 pub(crate) struct RegisteredTask {
@@ -123,7 +123,6 @@ impl Registry {
             }
         }
         let children = check_graph(&tasks, &mut problems);
-        check_only_after_task_dates(&tasks, &schedules, &mut problems);
         if let Some(problem) = definition.settings.shutdown_problem() {
             problems.add("settings", problem);
         }
@@ -197,35 +196,13 @@ fn register(
     }
     let mut names = Vec::new();
     for (index, schedule) in entry.schedules.into_iter().enumerate() {
-        let name = compile::name_of(&schedule, task_name, problems);
-        if index > 0 && schedule.name.is_none() && schedule.name_suffix.is_none() {
+        let name = compile::name_of(&schedule, task_name);
+        if index > 0 && schedule.name.is_none() {
             problems.add(task_name, "a task's second schedule needs a name: add .named(\"…\")");
         }
-        if schedule.for_previous_date && !entry.task.dated {
-            problems.add(
-                task_name,
-                format!("its schedule {name} has .for_previous_date(), which needs a dated task: {DATED_HOW}"),
-            );
-        }
-        if schedule.only_after_task_dates && !schedule.for_previous_date {
-            problems.add(
-                task_name,
-                format!(
-                    "its schedule {name} has .only_after_task_dates(), which needs .for_previous_date(): add it, so each run is for the day before"
-                ),
-            );
-        }
-        let from_inputs = schedule.name_suffix.is_some();
         let compiled = compile::compile(&name, task_name, schedule, zone, problems);
         if schedules.insert(name.clone(), compiled).is_some() {
-            problems.add(
-                &name,
-                if from_inputs {
-                    "for_each_input gave two inputs this name; each input's text must differ"
-                } else {
-                    "two schedules have this name"
-                },
-            );
+            problems.add(&name, "two schedules have this name");
         }
         names.push(name);
     }
@@ -243,6 +220,3 @@ fn register(
         schedules: names,
     }
 }
-
-/// How a task becomes dated, for the problems that need one.
-const DATED_HOW: &str = "give its function a `date: ForDate` parameter";

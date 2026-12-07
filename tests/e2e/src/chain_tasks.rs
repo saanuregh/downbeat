@@ -21,22 +21,13 @@ pub async fn after_may_fail(_run: Run, input: Text) -> TaskResult<Text> {
     Ok(input)
 }
 
-/// Backfilled by date: only the 31st is a date it has, and its schedule fires on the 31st and gives
-/// each run an hour.
+/// Backfilled by date: only the 31st is a date it has, so its schedule fires on the 31st only.
 #[task(dates = only_the_31st)]
 pub async fn backfilled_day(_run: Run, date: ForDate) -> TaskResult<NaiveDate> {
     Ok(*date)
 }
 
-/// Its schedule's input panics, so a backfill that takes its input from that schedule cannot start
-/// a date.
-#[task]
-pub async fn backfill_cannot_start(_run: Run, date: ForDate, input: Text) -> TaskResult<Text> {
-    let _ = date;
-    Ok(input)
-}
-
-/// Started by `every_hour`, an hourly schedule with no `expire_after`.
+/// Started by `every_hour`, an hourly schedule.
 #[task]
 pub async fn every_hour_all_day(_run: Run) -> TaskResult<()> {
     Ok(())
@@ -66,24 +57,19 @@ pub(crate) fn chain_rules_tasks(pipeline: &mut Pipeline<AppState>, schedules: Sc
     const RULES: &[ScheduleGroup] = &[ScheduleGroup::Rules];
     pipeline.task(may_fail);
     pipeline.task(after_may_fail).after(may_fail);
-    pipeline.task(backfilled_day).schedules(schedules.when_in(
-        RULES,
-        daily_at(["00:00"]).on_days_of_month([31]).expire_after(1.hours()).named("backfilled_on_the_31st"),
-    ));
-    pipeline.task(backfill_cannot_start).schedules(
-        schedules.when_in(
-            RULES,
-            daily_at(["00:00"])
-                .on_days_of_month([31])
-                .input(|_: &Occurrence| -> Text { panic!("the backfill's input panics on purpose") })
-                .named("backfill_input_panics"),
-        ),
-    );
+    pipeline
+        .task(backfilled_day)
+        .schedules(schedules.when_in(RULES, daily_at([time!("00:00")]).named("backfilled_on_the_31st")));
     pipeline
         .task(every_hour_all_day)
         .schedules(schedules.when_in(&[ScheduleGroup::Hourly], every(1.hours()).named("every_hour")));
     pipeline.task(keeps_three);
     pipeline.task(backfilled_early_day).schedules(
-        schedules.when_in(RULES, daily_at(["00:00"]).on_days_of_month([1, 2, 3]).named("early_days_but_the_second")),
+        schedules.when_in(
+            RULES,
+            daily_at([time!("00:00")]).named("early_days_but_the_second").decide(|o| {
+                Fire::run_if(chrono::Datelike::day(&o.date()) <= 3, "only the first three days of a month")
+            }),
+        ),
     );
 }

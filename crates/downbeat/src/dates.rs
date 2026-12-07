@@ -138,13 +138,11 @@ pub(crate) fn latest_on_or_before<E>(
 #[macro_export]
 macro_rules! date {
     ($text:literal) => {{
-        const DATE: $crate::__private::NaiveDate = {
-            let (year, month, day) = $crate::__private::parse_date($text);
-            match $crate::__private::NaiveDate::from_ymd_opt(year, month, day) {
-                ::core::option::Option::Some(date) => date,
-                ::core::option::Option::None => ::core::panic!("date! names a day that does not exist"),
-            }
-        };
+        // No bindings here: a binding's name could be a unit struct at the call site, such as a task.
+        const PARTS: (i32, u32, u32) = $crate::__private::parse_date($text);
+        const DATE: $crate::__private::NaiveDate =
+            $crate::__private::NaiveDate::from_ymd_opt(PARTS.0, PARTS.1, PARTS.2)
+                .expect("date! names a day that does not exist");
         DATE
     }};
 }
@@ -170,6 +168,18 @@ const fn digit(bytes: &[u8], index: usize) -> u32 {
 
 #[cfg(test)]
 mod tests {
+
+    /// A task is a unit struct, so a name the macro used at the call site could be one.
+    #[test]
+    fn date_works_beside_unit_structs_named_like_its_parts() {
+        #[expect(non_camel_case_types, reason = "named like a task, which is a unit struct")]
+        struct year;
+        #[expect(non_camel_case_types, reason = "named like a task, which is a unit struct")]
+        struct day;
+        let _ = (year, day);
+        assert_eq!(crate::date!("2030-01-07"), chrono::NaiveDate::from_ymd_opt(2030, 1, 7).unwrap());
+    }
+
     use super::*;
     use chrono::{Datelike as _, Weekday};
 

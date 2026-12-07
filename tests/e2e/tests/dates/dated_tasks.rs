@@ -44,7 +44,7 @@ fn text(value: &str) -> Text {
 }
 
 #[tokio::test]
-async fn a_scheduled_run_is_for_its_occurrence_s_date_or_the_valid_date_before_it() {
+async fn a_scheduled_run_is_for_its_occurrence_s_date_or_the_date_its_rule_chooses() {
     let database = Database::fresh().await;
     let pool = &database.pool;
     measure::register_schedules(pool, definition_for(ScheduleGroup::Firing)).await.unwrap();
@@ -70,7 +70,8 @@ async fn a_scheduled_run_is_for_its_occurrence_s_date_or_the_valid_date_before_i
     .fetch_all(pool)
     .await
     .unwrap();
-    // Yesterday is not one of the task's dates, so the date before today is the day before that.
+    // Yesterday is not one of the task's dates, so the rule's valid date before today is the day
+    // before that.
     let previous = today() - chrono::TimeDelta::days(2);
     assert_eq!(runs.len(), 2, "the same input on two dates is not joined: {runs:?}");
     assert_eq!((runs[0].0.as_str(), runs[0].1), ("dated_previous", Some(previous)), "{runs:?}");
@@ -360,17 +361,4 @@ fn run_once_refuses_a_date_for_an_undated_task() {
     let (ok, printed) = e2e_app(&["run-once", "echo", "--input", r#"{"text":"a"}"#, "--date", "2030-01-03"]);
     assert!(!ok, "{printed}");
     assert!(printed.contains("echo is not dated, so it takes no --date"), "{printed}");
-}
-
-#[test]
-fn check_warns_about_a_dated_task_whose_schedule_limits_days_but_the_task_has_no_dates() {
-    let (ok, printed) = support::e2e_app_with(&["check"], &[(downbeat_e2e::SCHEDULES, "check_only")]);
-    assert!(ok, "{printed}");
-    assert!(
-        printed.contains(
-            "warning: dated_by_its_schedule_only: its schedule weekday_dates has weekdays, but the task has no dates rule"
-        ),
-        "{printed}"
-    );
-    assert!(!printed.contains("warning: dated_clock"), "a task with a dates rule is not warned about: {printed}");
 }

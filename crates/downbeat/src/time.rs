@@ -1,4 +1,5 @@
-//! Wall-clock times on dates, read the way the engine reads a schedule's times.
+//! Wall-clock times: [`time!`](crate::time!), a time checked when the code is built, and times on
+//! dates, read the way the engine reads a schedule's times.
 
 use chrono::{DateTime, NaiveDate, NaiveTime, Utc};
 
@@ -9,9 +10,45 @@ pub fn at(date: NaiveDate, time: NaiveTime, zone: chrono_tz::Tz) -> DateTime<Utc
     crate::schedule::times::resolve(zone, date.and_time(time))
 }
 
+/// [`time!`](crate::time!), under its own name: `#[macro_export]` puts a macro at the crate root,
+/// where the name `time` would be the `time` module's, and the prelude takes only the macro.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __time {
+    ($text:literal) => {{
+        // No bindings here: a binding's name could be a unit struct at the call site, such as a task.
+        const PARTS: (u32, u32, u32) = $crate::__private::parse_time($text);
+        const TIME: $crate::__private::NaiveTime =
+            $crate::__private::NaiveTime::from_hms_opt(PARTS.0, PARTS.1, PARTS.2)
+                .expect("time! names a time that does not exist");
+        TIME
+    }};
+}
+
+/// The hour, minute and second of an `"HH:MM"` or `"HH:MM:SS"` text, for [`time!`](crate::time!),
+/// evaluated when the code is built.
+#[doc(hidden)]
+pub const fn parse_time(text: &str) -> (u32, u32, u32) {
+    let bytes = text.as_bytes();
+    assert!(
+        (bytes.len() == 5 || bytes.len() == 8 && bytes[5] == b':') && bytes[2] == b':',
+        "time! takes a time written HH:MM or HH:MM:SS"
+    );
+    let hour = digit(bytes, 0) * 10 + digit(bytes, 1);
+    let minute = digit(bytes, 3) * 10 + digit(bytes, 4);
+    let second = if bytes.len() == 8 { digit(bytes, 6) * 10 + digit(bytes, 7) } else { 0 };
+    (hour, minute, second)
+}
+
+const fn digit(bytes: &[u8], index: usize) -> u32 {
+    let byte = bytes[index];
+    assert!(byte.is_ascii_digit(), "time! takes a time written HH:MM or HH:MM:SS, with digits only");
+    (byte - b'0') as u32
+}
+
 #[cfg(test)]
 mod tests {
-    use super::at;
+    use super::{at, parse_time};
     use chrono::{DateTime, NaiveTime, Utc};
     use chrono_tz::America::New_York;
 
@@ -21,6 +58,14 @@ mod tests {
 
     fn utc(text: &str) -> DateTime<Utc> {
         DateTime::parse_from_rfc3339(text).unwrap().to_utc()
+    }
+
+    #[test]
+    fn time_reads_the_literal_with_or_without_seconds() {
+        assert_eq!(crate::time!("17:00"), time(17, 0));
+        assert_eq!(crate::time!("23:59:58"), NaiveTime::from_hms_opt(23, 59, 58).unwrap());
+        assert_eq!(parse_time("00:00"), (0, 0, 0));
+        assert_eq!(parse_time("24:00"), (24, 0, 0), "parsed; the macro then refuses it as no time");
     }
 
     #[test]

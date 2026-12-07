@@ -30,18 +30,15 @@ pub enum ScheduleGroup {
     Hourly,
     /// The many schedules of the firing measurements.
     Measured,
-    /// Schedules only `check` sees.
-    CheckOnly,
 }
 
 impl ScheduleGroup {
-    const NAMED: [ScheduleGroup; 6] = [
+    const NAMED: [ScheduleGroup; 5] = [
         ScheduleGroup::Ticker,
         ScheduleGroup::Rules,
         ScheduleGroup::Firing,
         ScheduleGroup::Hourly,
         ScheduleGroup::Measured,
-        ScheduleGroup::CheckOnly,
     ];
 
     /// Its value of `E2E_SCHEDULES`; `None` for `Base`, which leaves the variable unset.
@@ -53,7 +50,6 @@ impl ScheduleGroup {
             ScheduleGroup::Firing => Some("firing"),
             ScheduleGroup::Hourly => Some("hourly"),
             ScheduleGroup::Measured => Some("measured"),
-            ScheduleGroup::CheckOnly => Some("check_only"),
         }
     }
 
@@ -71,7 +67,7 @@ impl ScheduleGroup {
     }
 
     /// `schedule`, when this group is one of `groups`, for `.schedules(…)` to add.
-    pub fn when_in<I>(self, groups: &[ScheduleGroup], schedule: Schedule<I>) -> Option<Schedule<I>> {
+    pub fn when_in<I, D>(self, groups: &[ScheduleGroup], schedule: Schedule<I, D>) -> Option<Schedule<I, D>> {
         groups.contains(&self).then_some(schedule)
     }
 }

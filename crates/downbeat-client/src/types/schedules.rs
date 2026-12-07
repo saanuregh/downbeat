@@ -16,13 +16,14 @@ pub struct ScheduleView {
     pub task: String,
     /// In words.
     pub times: String,
-    /// The schedule's next occurrence after now, from its times, its task's dates rule and dated
-    /// overrides, within a year; none when it has none, or the rule fails. A pause does not move it.
+    /// The schedule's next occurrence after now, from its times, dated overrides and, for a
+    /// schedule with no rule, its task's dates rule, within a year; none when it has none, or the
+    /// dates rule fails. The schedule's own rule is not asked. A pause does not move it.
     pub next_occurrence: Option<DateTime<Utc>>,
     /// The schedule's pause, when it is paused.
     pub paused: Option<PauseView>,
-    /// The input the schedule gives an occurrence now, in its zone: what Run now would start the
-    /// task with. Null when it gives no input or its input function fails.
+    /// The schedule's input, read as the task's input type reads it: what Run now would start the
+    /// task with. Null when it gives no input.
     pub input_now: Option<Value>,
     /// Set while the schedule cannot fire: its run could not be created since it last fired.
     pub failing: Option<ScheduleFailing>,

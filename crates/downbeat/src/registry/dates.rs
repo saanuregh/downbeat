@@ -1,13 +1,13 @@
 //! A task's dates, all by its one `dates` rule (every date, at any time, without one): which dates
-//! it has, when a date's run may start and by when, which date a dated run is for when nobody names
-//! one (the default date), or when a schedule asks for the date before.
+//! it has, when a date's run may start and by when, and which date a dated run is for when nobody
+//! names one (the default date).
 
 use chrono::{DateTime, NaiveDate, Utc};
 use serde_json::Value;
 
 use crate::dates::latest_on_or_before;
 use crate::registry::{RegisteredTask, Registry};
-use crate::schedule::{CompiledSchedule, DateIs, Occurrence};
+use crate::schedule::DateIs;
 
 impl RegisteredTask {
     /// What the task's `dates` rule says about a date. `None` without a rule, and when the rule
@@ -29,32 +29,6 @@ impl RegisteredTask {
     /// Whether a date is one of the task's: its `dates` rule, if it has one, does not turn it off.
     pub(crate) fn has_date(&self, date: NaiveDate, input: Option<&Value>) -> Result<bool, String> {
         Ok(self.date_off(date, input)?.is_none())
-    }
-
-    /// The date a schedule's run for this occurrence is for: `None` for an undated task, otherwise
-    /// the occurrence's date, or with `.for_previous_date()` the task's date before it, for the
-    /// input the schedule gives the occurrence.
-    pub(crate) fn occurrence_date(
-        &self,
-        schedule: &CompiledSchedule,
-        occurrence: &Occurrence,
-    ) -> Result<Option<NaiveDate>, String> {
-        if !self.spec.dated {
-            return Ok(None);
-        }
-        if schedule.for_previous_date {
-            let input = match &self.spec.dates {
-                Some(rule) if rule.uses_input => Some(schedule.input_for(occurrence)?),
-                _ => None,
-            };
-            return self.previous_date(occurrence.date(), input.as_ref()).map(Some);
-        }
-        Ok(Some(occurrence.date()))
-    }
-
-    /// For `.for_previous_date()`: the latest of the task's dates before this one, ready or not.
-    fn previous_date(&self, date: NaiveDate, input: Option<&Value>) -> Result<NaiveDate, String> {
-        latest_date(date.pred_opt().unwrap_or(date), |date| self.has_date(date, input))
     }
 }
 
@@ -108,7 +82,7 @@ impl Registry {
 
 /// The latest date on or before `from` that `date_is` says is open, with a `from` (if any) not
 /// after `now`; `None` from `date_is` counts as open at any time. `from` itself when none of them
-/// is, as [`latest_date`].
+/// is, looking back [`LOOK_BACK_DAYS`](crate::dates::LOOK_BACK_DAYS) days.
 fn latest_ready_date(
     from: NaiveDate,
     now: DateTime<Utc>,
@@ -118,46 +92,14 @@ fn latest_ready_date(
     Ok(found.unwrap_or(from))
 }
 
-/// The latest date on or before `from` that `valid` accepts, looking back
-/// [`LOOK_BACK_DAYS`](crate::dates::LOOK_BACK_DAYS) days; `from` itself when none of them is.
-fn latest_date(from: NaiveDate, valid: impl FnMut(NaiveDate) -> Result<bool, String>) -> Result<NaiveDate, String> {
-    Ok(latest_on_or_before(from, valid)?.unwrap_or(from))
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{latest_date, latest_ready_date};
+    use super::latest_ready_date;
     use crate::dates::DateIs;
     use chrono::{DateTime, Datelike as _, NaiveDate, Utc, Weekday};
 
     fn date(text: &str) -> NaiveDate {
         NaiveDate::parse_from_str(text, "%Y-%m-%d").unwrap()
-    }
-
-    fn latest(from: &str, valid: impl Fn(NaiveDate) -> bool) -> NaiveDate {
-        latest_date(date(from), |day| Ok(valid(day))).unwrap()
-    }
-
-    #[test]
-    fn the_latest_date_is_the_first_valid_one_looking_back() {
-        let weekdays = |day: NaiveDate| !matches!(day.weekday(), Weekday::Sat | Weekday::Sun);
-        assert_eq!(latest("2030-01-07", weekdays), date("2030-01-07"), "a Monday is its own");
-        assert_eq!(latest("2030-01-06", weekdays), date("2030-01-04"), "a Sunday goes back to Friday");
-        assert_eq!(latest("2030-03-01", |day| day.day() == 31), date("2030-01-31"), "across months");
-    }
-
-    #[test]
-    fn with_no_valid_date_in_the_look_back_the_start_date_stands() {
-        assert_eq!(latest("2030-01-07", |_| false), date("2030-01-07"));
-        // 31 days back is still looked at; 32 is not.
-        assert_eq!(latest("2030-02-01", |day| day == date("2030-01-01")), date("2030-01-01"));
-        assert_eq!(latest("2030-02-02", |day| day == date("2030-01-01")), date("2030-02-02"));
-    }
-
-    #[test]
-    fn a_failing_rule_is_an_error() {
-        let failed = latest_date(date("2030-01-07"), |_| Err("a dates rule panicked".to_owned()));
-        assert_eq!(failed, Err("a dates rule panicked".to_owned()));
     }
 
     /// A date is ready at 18:00 UTC on itself, as a session after its close.

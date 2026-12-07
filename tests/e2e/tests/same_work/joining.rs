@@ -231,16 +231,21 @@ async fn a_start_a_task_made_on_an_earlier_attempt_answers_repeated() {
 async fn a_joined_scheduled_request_shows_only_in_the_calendar_and_goes_after_two_days() {
     let database = Database::fresh().await;
     database.hold("ticker").await;
+    // Started by hand first, so the held run never expires: a scheduled run expires after one
+    // interval, and the reaper could end it between two occurrences. A join keeps no expiry.
+    let client = InAppClient::connect(definition, &database.url).await.unwrap();
+    let held = client.start(ticker, ()).await.unwrap().run_id();
     let rpc = local_rpc_in(&database, ScheduleGroup::Ticker).await;
 
     // Each second the schedule asks for the same work again, and joins the one held run.
     let joined = "SELECT count(*) >= 2 FROM downbeat.joined_request WHERE schedule = 'ticker'";
     support::eventually(&database.pool, joined, SOON).await;
-    let (held, chain): (Uuid, Uuid) =
+    let (only, chain): (Uuid, Uuid) =
         sqlx::query_as("SELECT run_id, chain_id FROM downbeat.run WHERE task_name = 'ticker'")
             .fetch_one(&database.pool)
             .await
             .unwrap();
+    assert_eq!(only, held, "every occurrence joined the run started by hand");
     let requests: Vec<(DateTime<Utc>, Uuid)> = sqlx::query_as(
         "SELECT due_at, joined_run_id FROM downbeat.joined_request WHERE schedule = 'ticker' ORDER BY due_at",
     )

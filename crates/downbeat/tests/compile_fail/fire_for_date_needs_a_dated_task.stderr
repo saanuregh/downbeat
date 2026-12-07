@@ -1,0 +1,22 @@
+error[E0277]: this schedule's task is not dated, so its rule cannot choose a date
+  --> tests/compile_fail/fire_for_date_needs_a_dated_task.rs:10:99
+   |
+10 |     pipeline.task(undated_target).schedule(daily_at([time!("07:00")]).decide(move |_| Fire::run().for_date(day)));
+   |                                                                                                   ^^^^^^^^ only a dated task's schedule has `.for_date(…)`
+   |
+   = help: the trait `ChoosesDate` is not implemented for `Undated`
+   = note: a dated task's function takes `date: ForDate` right after `run: Run`; an undated task's runs have no date
+help: the trait `ChoosesDate` is implemented for `Dated`
+  --> src/schedule/decide.rs
+   |
+   | impl ChoosesDate for Dated {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^
+note: required by a bound in `downbeat::Fire::<D>::for_date`
+  --> src/schedule/decide.rs
+   |
+   | impl<D: DateKind> Fire<D> {
+...
+   |     pub fn for_date(mut self, date: NaiveDate) -> Fire<D>
+   |     where
+   |         D: ChoosesDate,
+   |            ^^^^^^^^^^^ required by this bound in `Fire::<D>::for_date`

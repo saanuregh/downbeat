@@ -143,10 +143,10 @@ pub(crate) fn accounts(pipeline: &mut Pipeline<Market>, deployment: Deployment) 
     let refreshes = pipeline.task(refresh_token);
     match deployment {
         Deployment::Production => {
-            refreshes.schedule(daily_at(["07:33"]).expire_after(1.hours()));
+            refreshes.schedule(daily_at([time!("07:33")]));
         }
         Deployment::Dev => {
-            refreshes.schedule(daily_at(["07:34"]).expire_after(1.hours()).named("refresh_token_dev"));
+            refreshes.schedule(daily_at([time!("07:34")]).named("refresh_token_dev"));
         }
     }
     pipeline.task(notify_users).after(refresh_token);
@@ -154,15 +154,20 @@ pub(crate) fn accounts(pipeline: &mut Pipeline<Market>, deployment: Deployment) 
     pipeline
         .task(sync_account)
         .schedules(ACCOUNT_IDS.map(|id| {
-            daily_at(["08:00"])
-                .on_weekdays([Weekday::Mon, Weekday::Tue, Weekday::Wed, Weekday::Thu, Weekday::Fri])
+            daily_at([time!("08:00")])
+                .input(Account { broker: if id == 3 { Broker::South } else { Broker::North }, id })
                 .named(&format!("sync_account_{id}"))
-                .input(move |_| Account { broker: if id == 3 { Broker::South } else { Broker::North }, id })
+                .decide(|o| Fire::run_if(!matches!(o.weekday(), Weekday::Sat | Weekday::Sun), "the weekend"))
         }))
         .needs(refresh_token.done_within(18.hours()));
     pipeline.task(send_statement);
     // Each broker's dates and ready time depend on the broker, so the rules take the input. At
     // 17:00 South's books are not closed yet: that run waits until 17:30.
-    pipeline.task(settle_trades).schedules(daily_at(["17:00", "20:00"]).for_each_input([Broker::North, Broker::South]));
-    pipeline.task(expire_tokens).schedules(daily_at(["15:45"]).for_each_input([Broker::North, Broker::South]));
+    let brokers = [(Broker::North, "north"), (Broker::South, "south")];
+    pipeline.task(settle_trades).schedules(brokers.map(|(broker, name)| {
+        daily_at([time!("17:00"), time!("20:00")]).input(broker).named(&format!("settle_trades_{name}"))
+    }));
+    pipeline.task(expire_tokens).schedules(
+        brokers.map(|(broker, name)| daily_at([time!("15:45")]).input(broker).named(&format!("expire_tokens_{name}"))),
+    );
 }

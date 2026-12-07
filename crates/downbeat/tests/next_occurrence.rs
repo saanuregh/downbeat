@@ -1,7 +1,8 @@
 //! A schedule's next occurrence, as the lists and a firing server work it out, against the plain
 //! way it was first worked out: plan each local date from the one before the instant's, materialise
 //! every occurrence of the date, and take the first after the instant. The two must agree for every
-//! kind of schedule, so `next_occurrence` and `next_due_at` did not change when the work did.
+//! kind of schedule, so `next_occurrence` and `next_due_at` did not change when the work did. A
+//! schedule's rule is not asked when planning, so the schedules here have none.
 
 use std::collections::HashMap;
 
@@ -30,18 +31,15 @@ async fn summary(_run: Run, date: ForDate) -> TaskResult<()> {
 }
 
 /// Every schedule's name, as the reference needs them.
-const NAMES: [&str; 11] = [
+const NAMES: [&str; 8] = [
     "every_second",
     "every_seven_seconds",
     "every_ninety_minutes",
     "every_five_hours",
     "every_ten_minutes_on_sessions",
     "times_over_the_changes",
-    "mondays_and_thursdays",
-    "first_and_last_of_the_month",
     "evening_on_sessions",
     "summary_evening",
-    "summary_next_morning",
 ];
 
 fn all(pipeline: &mut Pipeline) {
@@ -51,15 +49,14 @@ fn all(pipeline: &mut Pipeline) {
         .schedule(every(7.seconds()).named("every_seven_seconds"))
         .schedule(every(90.minutes()).named("every_ninety_minutes"))
         .schedule(every(5.hours()).named("every_five_hours"))
-        .schedule(daily_at(["01:30", "02:30", "02:45", "23:59"]).named("times_over_the_changes"))
-        .schedule(daily_at(["09:00"]).on_weekdays([Weekday::Mon, Weekday::Thu]).named("mondays_and_thursdays"))
-        .schedule(daily_at(["06:00"]).on_days_of_month([1, 31]).named("first_and_last_of_the_month"));
+        .schedule(
+            daily_at([time!("01:30"), time!("02:30"), time!("02:45"), time!("23:59")]).named("times_over_the_changes"),
+        );
     pipeline
         .task(summary)
         .schedule(every(10.minutes()).named("every_ten_minutes_on_sessions"))
-        .schedule(daily_at(["18:00", "23:30"]).named("evening_on_sessions"))
-        .schedule(daily_at(["18:00"]).named("summary_evening"))
-        .schedule(daily_at(["07:30"]).for_previous_date().named("summary_next_morning"));
+        .schedule(daily_at([time!("18:00"), time!("23:30")]).named("evening_on_sessions"))
+        .schedule(daily_at([time!("18:00")]).named("summary_evening"));
 }
 
 fn schedules() -> Schedules {

@@ -1,0 +1,7 @@
+error[E0080]: evaluation panicked: time! names a time that does not exist
+ --> tests/compile_fail/a_time_that_does_not_exist.rs:2:13
+  |
+2 |     let _ = downbeat::time!("25:00");
+  |             ^^^^^^^^^^^^^^^^^^^^^^^^ evaluation of `main::TIME` failed here
+  |
+  = note: this error originates in the macro `downbeat::time` (in Nightly builds, run with -Z macro-backtrace for more info)

@@ -75,10 +75,10 @@ message broker; [Performance](performance.md#at-scale) measures how far that goe
 | `definition.rs` | `Definition<S>` (zone, how to build the state `S`, pipelines, callbacks) and `Settings` (timings), with the shutdown-fit check. |
 | `cli.rs` | The product binary's command line; the unknown-variable check; reading the roles' settings; starting roles; signal handling; the `start`, `health` and `keygen` commands. |
 | `env.rs` | The name of every `DOWNBEAT_*` environment variable downbeat reads or sets, how a setting is read from one, and the refusal of any other. |
-| `guard.rs` | Calls into product code outside a child process (schedule inputs, dates rules, callbacks, evaluating a run, a program task's function), with a panic turned into an error that costs only that call. |
+| `guard.rs` | Calls into product code outside a child process (schedules' rules, dates rules, callbacks, evaluating a run, a program task's function), with a panic turned into an error that costs only that call. |
 | `evaluate.rs` | Building a run's input, keying it, and testing it with the task's `accepts` rule, guarded; used by the worker and by a start preview. |
 | `dates.rs` | The public `DateIs` (opaque: `open`, `off`, `open_if`, `.from`, `.until`), the helpers `dates::is_open` and `dates::latest_open_before`, the 31-day look-back they share with `registry/dates.rs`, and `date!` with the `const fn` that parses its literal. |
-| `time.rs` | The public `time::at`: a local time on a date as an instant, by `schedule/times.rs`'s clock-change rule. |
+| `time.rs` | The public `time::at`: a local time on a date as an instant, by `schedule/times.rs`'s clock-change rule; and `time!`, a `NaiveTime` checked when the code is built, as `dates.rs` has `date!`. |
 | `testing/` | The test kit: `TestRun<J, S>` (`test_run.rs`), the run a task's `.test(…)` takes, made for the task `J` (`new` when undated, `dated` when dated) and holding its state `S`, and the record of what the function did; `check`, which returns the pipelines and warnings `check` prints or fails with one `Problems` error (`mod.rs`); `test_call` and `test_program` (`test_call.rs`), which the generated `.test(…)` calls so a test applies production's JSON, size and argument checks; `Schedules` (`schedules.rs`), a definition's schedules on any date or instant, with no database. |
 | `measure.rs` | Hidden entry points that run one engine step (claim, prune, deliver, fire, sweep, watch) for the measurements and tests; built only with the `measure` cargo feature, which `tests/e2e` turns on, so a product cannot reach them. |
 | `check.rs` | `check` (print, warnings) and `run-once`. |
@@ -99,11 +99,12 @@ message broker; [Performance](performance.md#at-scale) measures how far that goe
 | `pipeline/mod.rs` | `Pipeline<S>` and `TaskBuilder`: what starts a task and on what conditions (schedules, links, needs). A task's own facts, `accepts` among them, are in its attribute, so a pipeline holds only relations. |
 | `pipeline/link.rs` | `.after` parents, tuples, `.map`. |
 | `pipeline/need.rs` | `done_within`, `done_on_same_date`; a `Need` carries the needing task, so `done_on_same_date` requires both tasks dated. |
-| `schedule/mod.rs` | `daily_at`, `every`, the schedule builder `Schedule<I>`, `for_each_input` and `Occurrence`. |
+| `schedule/mod.rs` | `daily_at`, `every`, the schedule builder `Schedule<I, D>` (its input `.input(value)`, `.named`, `.decide`) and `Occurrence`. `D` is the task's date kind, so only a dated task's rule can choose a date. |
+| `schedule/decide.rs` | A schedule's rule: the public `Fire<D>` it returns, and its erased form, `Verdict`, that firing acts on. |
 | `schedule/compile.rs` | A schedule ready to fire: its name, and its times checked. |
 | `schedule/rule.rs` | A task's `dates` rule as the product writes it: the public `DateRule` trait that takes it with or without the task's input, and the type-erased `DatesRule`, named by the attribute and compared by its function for followers. |
 | `schedule/times.rs` | Turning a schedule and a date into occurrences; zone resolution. Pure. |
-| `schedule/plan.rs` | A date's plan: override, the task's dates or normal times; occurrences between two instants; next occurrence; the times hash and an occurrence's expiry. No database: the caller reads the overrides. |
+| `schedule/plan.rs` | A date's plan: override, the task's dates (for a schedule with no rule) or normal times; occurrences between two instants; next occurrence; deciding one occurrence (the rule, then the task's dates on the run's date); the catch-up walk over missed occurrences and the dropped ones; the times hash and an occurrence's expiry. No database: the caller reads the overrides. Planning never calls a schedule's rule, because it may choose another date; firing, Run now, the calendar and the test kit decide each occurrence through `plan::decide`. |
 | `state.rs` | `LazyState<S>`: the definition's state, built at most once per process, on the first call of a task that takes it. |
 | `units.rs` | `30.minutes()` and compact duration text. |
 | `reasons.rs` | Every reason sentence, in one place. |
@@ -127,7 +128,7 @@ message broker; [Performance](performance.md#at-scale) measures how far that goe
 | `periodic.rs` | Running a loop on an interval, with a failure or panic logged and the loop run again: the server's loops and the reaper's two clocks. |
 | `reaper.rs` | Taking back lost runs; ending expired, cancelled and given-up runs (a task missing from the build gives up after the default wait); pruning, on a clock of its own. |
 | `server/mod.rs` | The server role's periodic loops. |
-| `server/fire.rs` | Registering and firing schedules; creating scheduled runs. |
+| `server/fire.rs` | Registering and firing schedules; creating scheduled runs, a delayed one with its later `run_at`. |
 | `server/backfill.rs` | Driving backfills. |
 | `server/delivery.rs` | Delivering finished runs and events to `on_event`. |
 | `server/watch.rs` | Overdue and recovered tasks. |
@@ -379,7 +380,7 @@ A service's `runs.retry` through `POST /rpc` takes the same path from step 3 on,
 - **Isolation.** Task functions run in child processes, one per run, so a crash, a kernel's memory kill or
   a hang costs only that run, and nothing a function leaves behind reaches the next. Shorter
   product code runs guarded in the worker (conditions, adapters, the input type, program task
-  functions) or in the server (schedule inputs, dates rules,
+  functions) or in the server (schedules' rules, dates rules,
   callbacks): a panic costs that call, but a hang holds a thread and an abort stops the process.
   Children never write to the engine's tables.
 - **Callbacks.** Waiting rows are pushed five minutes ahead and committed before the callback

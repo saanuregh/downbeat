@@ -58,8 +58,8 @@ definition.log_link("https://logs.example.com/search?run={run_id}");
 | `WorkerLost` | A worker stopped renewing while a run's function executed. The run got another attempt or failed as `crash`. |
 | `TaskOverdue` | A task with `expect_success_every` has not succeeded for that long. A task that has never run counts from its first run or from when its first schedule was first registered, so a schedule that never fires is reported. Once per lapse, and not while the task, its queue or everything is paused. |
 | `TaskRecovered` | A task told `TaskOverdue` has succeeded again, with when it was told overdue. Once per lapse. |
-| `OccurrencesDropped` | A schedule's missed occurrences were dropped because no server ran in time, with the count and the first and last. |
-| `ScheduleFailed` | Creating a schedule's run failed, for example its task's dates rule panicked, or the input does not fit the task. It is tried again a minute later; other schedules go on. |
+| `OccurrencesDropped` | A schedule's missed occurrences that its rule would have run were dropped because no server ran in time, with the count and the first and last; `at_least` is true when counting stopped at 1,000 rule calls. |
+| `ScheduleFailed` | Creating a schedule's run failed, for example its rule or its task's dates rule panicked, or the input does not fit the task. It is tried again a minute later; other schedules go on. |
 | `DatabaseUnreachable` | A worker could not renew a lease for a whole lease length and stopped its functions. Sent once the database is back. |
 
 ## Log links and redaction
@@ -101,7 +101,7 @@ morning look.
 | A run succeeded with warnings | `Finished` with `status == RunStatus::Succeeded` and `warnings` not empty, not a dry run and not marked by a person | yes | Its work is done and its children ran; someone should fix what it warned about. Give it an alert title of its own per task, so a task that warns on every run adds to one incident. |
 | A task is overdue | `TaskOverdue` | yes | Set `expect_success_every` on every task whose absence matters. This catches schedules that stopped, schedule pauses left on, and chains that skip. `TaskRecovered` resolves it. |
 | Occurrences dropped | `OccurrencesDropped` | yes | No server was running; check the server deployments. |
-| A schedule cannot fire | `ScheduleFailed`; `ScheduleView.failing` and the console's Overview while it lasts | yes | A bug in the schedule's input or its task's dates rule. |
+| A schedule cannot fire | `ScheduleFailed`; `ScheduleView.failing` and the console's Overview while it lasts | yes | A bug in the schedule's rule or its task's dates rule. |
 | A worker was lost | `WorkerLost` | yes | Look for crashes or kills of worker machines. |
 | The database was unreachable | `DatabaseUnreachable` | yes | Look at the database and the network. |
 | A task was removed while runs waited | `Finished` with `failed_because` `task_not_registered` | yes (it failed) | Start the runs again under the task's new name, or let them go. |

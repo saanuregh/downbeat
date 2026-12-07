@@ -77,15 +77,16 @@ impl<J, P> std::fmt::Debug for TaskBuilder<'_, J, P> {
 // Each method records its effect at once, so ignoring the returned builder is fine.
 #[allow(clippy::return_self_not_must_use)]
 impl<J: Task, P> TaskBuilder<'_, J, P> {
-    /// Start the task at a schedule's times. The schedule must supply the task's input.
-    pub fn schedule(self, schedule: Schedule<J::Input>) -> Self {
+    /// Start the task at a schedule's times. The schedule must supply the task's input, and its
+    /// rule's date kind is the task's.
+    pub fn schedule(self, schedule: Schedule<J::Input, J::Date>) -> Self {
         self.entry.schedules.push(schedule.spec);
         self
     }
 
     /// Start the task at each of these schedules' times, as [`TaskBuilder::schedule`] does for one,
     /// such as one schedule per broker. Every schedule after a task's first needs a name.
-    pub fn schedules(self, schedules: impl IntoIterator<Item = Schedule<J::Input>>) -> Self {
+    pub fn schedules(self, schedules: impl IntoIterator<Item = Schedule<J::Input, J::Date>>) -> Self {
         self.entry.schedules.extend(schedules.into_iter().map(|schedule| schedule.spec));
         self
     }

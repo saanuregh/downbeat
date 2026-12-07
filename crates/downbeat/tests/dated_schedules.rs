@@ -1,8 +1,9 @@
-//! A task's schedules fire only on the task's own dates, except a dated task's schedule for the date
-//! before, which with `.only_after_task_dates()` fires only on the day after one of them; a rule
-//! that takes the input is asked with the input each schedule gives.
+//! A task's schedules fire only on the task's own dates; a schedule's rule may choose the date
+//! before, and may run only on the day after one of the task's dates; a dates rule that takes the
+//! input is asked with the input each schedule gives.
 
 use chrono::Datelike;
+use downbeat::dates::{is_open, latest_open_before};
 use downbeat::prelude::*;
 use downbeat::testing::Schedules;
 
@@ -17,12 +18,26 @@ async fn session_summary(_run: Run, date: ForDate) -> TaskResult<()> {
     Ok(())
 }
 
+/// For the latest session before the occurrence's date.
+fn the_session_before(o: &Occurrence) -> Fire<Dated> {
+    match latest_open_before(weekdays_only, o.date()) {
+        Some(date) => Fire::run().for_date(date),
+        None => Fire::skip("no session in the month before"),
+    }
+}
+
+/// For the day before, only when it was a session, so each session runs once, the morning after.
+fn after_a_session(o: &Occurrence) -> Fire<Dated> {
+    let day_before = o.date().pred_opt().unwrap();
+    Fire::run_if(is_open(weekdays_only, day_before), "the day before was not a session").for_date(day_before)
+}
+
 fn sessions(pipeline: &mut Pipeline) {
     pipeline
         .task(session_summary)
-        .schedule(daily_at(["18:00"]).named("summary_evening"))
-        .schedule(daily_at(["07:30"]).named("summary_next_morning").for_previous_date())
-        .schedule(daily_at(["06:00"]).named("summary_after_a_session").for_previous_date().only_after_task_dates());
+        .schedule(daily_at([time!("18:00")]).named("summary_evening"))
+        .schedule(daily_at([time!("07:30")]).named("summary_next_morning").decide(the_session_before))
+        .schedule(daily_at([time!("06:00")]).named("summary_after_a_session").decide(after_a_session));
 }
 
 /// Every task in this test binary must be in the definition, so both tests share one.
@@ -52,7 +67,7 @@ fn a_dated_task_s_schedule_skips_dates_the_task_does_not_have() {
 }
 
 #[test]
-fn a_schedule_only_after_the_task_s_dates_fires_the_morning_after_each_session_once() {
+fn a_rule_can_run_only_the_morning_after_each_session() {
     use chrono::Weekday::{Fri, Mon, Sat, Thu, Tue, Wed};
     let schedules = Schedules::of(definition()).unwrap();
     let monday = downbeat::date!("2026-11-23");
@@ -65,7 +80,8 @@ fn a_schedule_only_after_the_task_s_dates_fires_the_morning_after_each_session_o
     }
     // Not Monday (after Sunday) nor Sunday (after Saturday): Friday's session is processed once.
     assert_eq!(fired, [(Tue, Some(Mon)), (Wed, Some(Tue)), (Thu, Some(Wed)), (Fri, Some(Thu)), (Sat, Some(Fri))]);
-    // Without the option, the same schedule repeats Friday on Sunday and Monday.
+    // For the session before, without asking about the day before, Friday repeats on Sunday and
+    // Monday.
     let sunday = downbeat::date!("2026-11-29");
     assert_eq!(schedules.on("summary_next_morning", sunday).unwrap().len(), 1);
 }
@@ -89,17 +105,22 @@ async fn market_summary(_run: Run, date: ForDate, market: String) -> TaskResult<
 }
 
 fn markets(pipeline: &mut Pipeline) {
-    pipeline.task(session_clear).schedule(daily_at(["08:00"]));
-    pipeline
-        .task(market_summary)
-        .schedules(daily_at(["18:00"]).for_each_input(["open".to_owned(), "closed".to_owned()]))
-        .schedules(
-            daily_at(["06:00"])
-                .named("market_morning")
-                .for_previous_date()
-                .only_after_task_dates()
-                .for_each_input(["open".to_owned(), "closed".to_owned()]),
-        );
+    pipeline.task(session_clear).schedule(daily_at([time!("08:00")]));
+    let mut summary = pipeline.task(market_summary);
+    for market in ["open", "closed"] {
+        let input = market.to_owned();
+        summary = summary
+            .schedule(daily_at([time!("18:00")]).input(input.clone()).named(&format!("market_summary_{market}")))
+            .schedule(
+                daily_at([time!("06:00")]).input(input.clone()).named(&format!("market_morning_{market}")).decide(
+                    move |o| {
+                        let day_before = o.date().pred_opt().unwrap();
+                        let open = is_open(|date| market_days(date, &input), day_before);
+                        Fire::run_if(open, "the day before was not a session").for_date(day_before)
+                    },
+                ),
+            );
+    }
 }
 
 #[test]

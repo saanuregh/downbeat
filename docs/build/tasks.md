@@ -330,8 +330,13 @@ async fn publish_summary(run: Run, date: ForDate, rows: u32) -> TaskResult<()> {
 fn summaries(pipeline: &mut Pipeline) {
     pipeline
         .task(summarise_day)
-        .schedule(daily_at(["18:00"]))
-        .schedule(daily_at(["07:30"]).named("summarise_day_next_morning").for_previous_date());
+        .schedule(daily_at([time!("18:00")]))
+        .schedule(daily_at([time!("07:30")]).named("summarise_day_next_morning").decide(|o| {
+            match downbeat::dates::latest_open_before(trading_days, o.date()) {
+                Some(date) => Fire::run().for_date(date),
+                None => Fire::skip("no trading day in the month before"),
+            }
+        }));
     pipeline.task(publish_summary).after(summarise_day);
 }
 ```
@@ -375,7 +380,7 @@ rule, every date is, at any time.
 - A start without a date is for the latest date whose `from` has passed, whose `until` may have
   passed too: the run then expires. Name the date to run another one.
 - `until` holds for every start of a date. A schedule's
-  [`expire_after`](schedules.md#late-and-missed-occurrences) holds for one occurrence.
+  [expiry](schedules.md#late-and-missed-occurrences) holds for one occurrence.
 - Only a start with `ignore_conditions` runs it anyway.
 - A linked run whose task names the same rule as its parent's does not check it at all, because
   its parent's run settled the date by it, or ran past it with `ignore_conditions`, which then
@@ -383,10 +388,10 @@ rule, every date is, at any time.
   gives the same times.
 - A rule that panics, such as one whose calendar did not load, is a failed call, tried again under
   `retry_on`.
-- The task's schedules do not fire on a date it does not have. A schedule with
-  `.for_previous_date()` still fires on any day its own weekdays and days of the month allow, for the task's date before,
-  so after a day off it runs that date again. Add `.only_after_task_dates()` to fire only on a day
-  after one of the task's dates, so each date runs once.
+- The task's schedules create no run for a date it does not have. A schedule whose
+  [rule](schedules.md#deciding-each-occurrence) gives another date, such as the date before, is
+  checked on that date, so it fires on a day off too. A rule that runs only when the day before
+  is one of the task's dates runs each date once, the morning after.
 - A rule may take the task's input too, `fn(NaiveDate, &Input) -> DateIs`, such as one market's
   sessions for a task that takes the market. Where the input is not known yet, every date counts,
   at any time; the run is still checked when it is prepared.
@@ -442,8 +447,8 @@ async fn clear_intraday_quotes(_run: Run) -> TaskResult<()> {
 
 fn sessions(pipeline: &mut Pipeline) {
     pipeline.task(daily_report);
-    pipeline.task(sync_accounts).schedule(daily_at(["08:00"]));
-    pipeline.task(clear_intraday_quotes).schedule(daily_at(["16:00"]));
+    pipeline.task(sync_accounts).schedule(daily_at([time!("08:00")]));
+    pipeline.task(clear_intraday_quotes).schedule(daily_at([time!("16:00")]));
 }
 ```
 
@@ -469,7 +474,7 @@ let open = downbeat::dates::is_open(trading_days, christmas);
 
 | The run | Its date |
 | --- | --- |
-| A scheduled run | Its occurrence's date; with `.for_previous_date()`, the task's latest date before it. |
+| A scheduled run | Its occurrence's date, or the date the schedule's [rule](schedules.md#deciding-each-occurrence) gives with `.for_date`. |
 | A linked child | Its chain's date, even through an undated task in between. |
 | `run.start(task, input)` | The calling run's date, unless `.for_date(date)` names another. |
 | A **Retry this step** or a **Restart from here** | The original run's date. |
@@ -590,7 +595,7 @@ async fn count_orders(_run: Run, state: &AppState) -> TaskResult<i64> {
 }
 
 fn orders(pipeline: &mut Pipeline<AppState>) {
-    pipeline.task(count_orders).schedule(daily_at(["06:00"]));
+    pipeline.task(count_orders).schedule(daily_at([time!("06:00")]));
 }
 
 fn app_definition() -> Definition<AppState> {

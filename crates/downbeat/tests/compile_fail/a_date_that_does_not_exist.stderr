@@ -4,4 +4,4 @@ error[E0080]: evaluation panicked: date! names a day that does not exist
 2 |     let _ = downbeat::date!("2030-02-30");
   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ evaluation of `main::DATE` failed here
   |
-  = note: this error originates in the macro `$crate::panic::panic_2021` which comes from the expansion of the macro `downbeat::date` (in Nightly builds, run with -Z macro-backtrace for more info)
+  = note: this error originates in the macro `downbeat::date` (in Nightly builds, run with -Z macro-backtrace for more info)

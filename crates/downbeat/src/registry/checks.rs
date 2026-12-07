@@ -1,9 +1,6 @@
-//! The checks of a whole definition once every pipeline is read: links, needs, cycles, joins, and
-//! the schedule options that need a dates rule.
+//! The checks of a whole definition once every pipeline is read: links, needs, cycles and joins.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-
-use crate::schedule::CompiledSchedule;
 
 use super::{Problems, RegisteredTask};
 
@@ -95,22 +92,4 @@ fn ancestors_and_self<'a>(name: &'a str, parents_of: &impl Fn(&str) -> Vec<&'sta
         }
     }
     seen
-}
-
-/// `.only_after_task_dates()` needs a task with a dates rule.
-pub(super) fn check_only_after_task_dates(
-    tasks: &BTreeMap<&'static str, RegisteredTask>,
-    schedules: &BTreeMap<String, CompiledSchedule>,
-    problems: &mut Problems,
-) {
-    for (name, schedule) in schedules.iter().filter(|(_, schedule)| schedule.only_after_task_dates) {
-        if tasks.get(schedule.task).is_some_and(|task| task.spec.dates.is_none()) {
-            problems.add(
-                schedule.task,
-                format!(
-                    "its schedule {name} has .only_after_task_dates(), but the task has no dates rule, so every day is one of its dates: give it a dates rule, or remove the option"
-                ),
-            );
-        }
-    }
 }

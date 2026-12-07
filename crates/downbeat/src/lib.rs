@@ -50,13 +50,23 @@ pub use error::{DatabaseError, Error};
 pub use events::{Event, EventDelivery};
 pub use in_app_client::{InAppClient, InAppStart};
 pub use pipeline::{HasParents, MapExt, Mapped, Need, NeedOn, NoParents, Parents, Pipeline, TaskBuilder};
-pub use schedule::{DateRule, Occurrence, Schedule, daily_at, every};
+pub use schedule::{ChoosesDate, DateRule, Fire, Occurrence, Schedule, daily_at, every};
 pub use task::{
     DateKind, Dated, DatedTask, EXIT_NOT_READY, EXIT_SKIP, FieldShape, ForDate, MAX_VALUE_BYTES, Outcome, Program,
     ProgramSpec, Queue, RetryOn, Run, RunsWith, Shape, Start, Started, SupportsDryRun, Task, TaskData, TaskError,
     TaskResult, Undated, UndatedTask, fail, not_ready, skip,
 };
 pub use units::DurationExt;
+
+/// A `NaiveTime` from an `"HH:MM"` or `"HH:MM:SS"` literal, checked when the code is built: a
+/// malformed or impossible time, such as `time!("25:00")`, fails `cargo check`. `daily_at` takes
+/// its times this way: `daily_at([time!("09:15"), time!("15:30")])`.
+///
+/// ```
+/// assert_eq!(downbeat::time!("15:30").to_string(), "15:30:00");
+/// ```
+#[doc(inline)]
+pub use __time as time;
 
 pub use crate::rpc::types::{FailedBecause, RunStatus, RunView, SkippedBecause, StartRequest, StartedBy};
 pub use downbeat_client::declare_task;
@@ -110,10 +120,13 @@ pub async fn migrate(database_url: &str) -> std::result::Result<(), Error> {
 /// Everything a product's task and pipeline code uses, in one import.
 pub mod prelude {
     pub use crate::{
-        DateIs, Definition, DurationExt, Event, EventDelivery, FailedBecause, ForDate, MapExt, NeedOn, Occurrence,
-        Outcome, Pipeline, Program, Queue, RetryOn, Run, RunStatus, RunsWith, Schedule, Started, Task, TaskData,
-        TaskError, TaskResult, daily_at, date, every, fail, not_ready, program, skip, task,
+        DateIs, Dated, Definition, DurationExt, Event, EventDelivery, FailedBecause, Fire, ForDate, MapExt, NeedOn,
+        Occurrence, Outcome, Pipeline, Program, Queue, RetryOn, Run, RunStatus, RunsWith, Schedule, Started, Task,
+        TaskData, TaskError, TaskResult, Undated, daily_at, date, every, fail, not_ready, program, skip, task,
     };
+    // Only the macro: the `time` module stays out of the prelude, so it cannot clash with a `time`
+    // crate.
+    pub use crate::__time as time;
     pub use chrono::{NaiveDate, Weekday};
     pub use serde::{Deserialize, Serialize};
 }
@@ -129,7 +142,8 @@ pub mod __private {
         program_spec, run_date, test_date, without_fields,
     };
     pub use crate::task::{CompiledTask, FunctionBody, TaskSpec};
-    pub use chrono::NaiveDate;
+    pub use crate::time::parse_time;
+    pub use chrono::{NaiveDate, NaiveTime};
     pub use futures::future::BoxFuture;
     pub use inventory;
     pub use serde_json::{Value, to_value};

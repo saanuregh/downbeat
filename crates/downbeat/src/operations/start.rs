@@ -11,11 +11,12 @@ use crate::pipeline::NeedTest;
 use crate::reasons;
 use crate::registry::{RegisteredTask, Registry};
 use crate::schedule::plan::{PlanSource, ScheduleOverride};
-use crate::schedule::{DayPlan, Occurrence, plan};
+use crate::schedule::{DayPlan, Occurrence, Verdict, plan};
 use crate::start_options::StartOptions;
 use crate::starting::{self, CheckedStart};
 use crate::store::{history, overrides, pauses, runs};
 use crate::task::KeyedInput;
+use crate::units::format_duration;
 
 /// An idempotency key and the scope it is unique in. A start with the key of an earlier one in the
 /// same scope answers that start's run.
@@ -59,8 +60,11 @@ pub(crate) async fn start(
     start_asked(ops, actor, mode, asked, request, idempotency).await
 }
 
-/// Starts schedule `name`'s task now, with the input the schedule gives an occurrence now. Dated
-/// overrides do not hold it back; the preview says when today is off.
+/// Starts schedule `name`'s task now, with the schedule's input, as an occurrence now would: its
+/// rule is asked, and a skip is refused with the rule's reason, since the person can start the task
+/// itself instead. A run is for the date the rule gives, or the occurrence's own, and starts at
+/// once, whatever delay the rule gives. Dated overrides do not hold it back; the preview says when
+/// today is off.
 pub(crate) async fn start_schedule(
     ops: &Operations,
     actor: &Actor,
@@ -77,14 +81,21 @@ pub(crate) async fn start_schedule(
     refuse_date_of_undated(found, request)?;
     let now = crate::store::database_now(&ops.pool).await?;
     let occurrence = Occurrence::at_instant(now, schedule.zone);
-    let input = schedule.input_for(&occurrence).map_err(Error::BadInput)?;
+    let (chosen, delay) = match schedule.decide(&occurrence).map_err(Error::RuleFailed)? {
+        Verdict::Skip(reason) => return Err(Error::Conflict(reasons::run_now_skipped(name, &reason, found.spec.name))),
+        Verdict::Run { for_date, delay } => (for_date, delay),
+    };
+    let input = schedule.input.clone();
     // Run now is for the date the schedule would give an occurrence now, unless the request names
     // one. On a date the task does not have, it is for the task's latest date, as any start is.
     let mut effects = vec![format!("Would take the input {input} from schedule {name}.")];
     let for_date = match request.for_date {
         Some(date) => Some(date),
-        None => match found.occurrence_date(schedule, &occurrence).map_err(Error::RuleFailed)? {
-            Some(date) if !found.has_date(date, Some(&input)).map_err(Error::RuleFailed)? => {
+        None if found.spec.dated => {
+            let date = chosen.unwrap_or(occurrence.date());
+            if found.has_date(date, Some(&input)).map_err(Error::RuleFailed)? {
+                Some(date)
+            } else {
                 let latest = ops.registry.default_date(found, Some(&input), now).map_err(Error::RuleFailed)?;
                 effects.push(format!(
                     "{date} is not one of {}'s dates; the run is for {latest}, its latest.",
@@ -92,22 +103,26 @@ pub(crate) async fn start_schedule(
                 ));
                 Some(latest)
             }
-            date => date,
-        },
+        }
+        None => None,
     };
     if mode == Mode::Preview {
+        if !delay.is_zero() {
+            effects.push(format!(
+                "The schedule's rule would start an occurrence's run {} late; running it now starts it at once.",
+                format_duration(delay)
+            ));
+        }
         if pauses::schedule_paused(&ops.pool, name).await? {
             effects.push("This schedule is paused; running it now does not resume it.".to_owned());
         }
         let overrides =
             overrides::of_schedule(&ops.pool, name).await?.into_iter().map(ScheduleOverride::from).collect::<Vec<_>>();
         match plan::plan_for(&ops.registry, schedule, &overrides, occurrence.date()) {
-            // A date the task's own `dates` rule turns off is the task's to say, below. A schedule for
-            // the date before is off only by `.only_after_task_dates()`, and its run would still run.
-            Ok((DayPlan::Off(_), PlanSource::TaskDates(_))) if !schedule.for_previous_date => {}
-            Ok((DayPlan::Off(reason), _)) => {
+            Ok((DayPlan::Off(reason), PlanSource::Override)) => {
                 effects.push(format!("Today is off for this schedule: {reason}; it would run anyway."));
             }
+            // A date the task's own `dates` rule turns off is the task's to say, below.
             Ok(_) => {}
             Err(error) => effects.push(format!("Today's plan for this schedule could not be read: {error}.")),
         }

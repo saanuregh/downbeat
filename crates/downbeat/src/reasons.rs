@@ -58,10 +58,11 @@ pub(crate) fn date_off(date: NaiveDate, reason: &str) -> String {
     format!("Skipped: {date} is not one of this task's dates ({reason}).")
 }
 
-/// Why a schedule with `.only_after_task_dates()` has no occurrences on a day: `reason` is the
-/// task's dates rule's, for the day before.
-pub(crate) fn day_before_not_a_date(day_before: NaiveDate, reason: &str) -> String {
-    format!("the day before, {day_before}, is not one of the task's dates ({reason})")
+/// Why Run now on schedule `schedule` is refused: its rule skips an occurrence now, for `reason`.
+pub(crate) fn run_now_skipped(schedule: &str, reason: &str, task: &str) -> String {
+    format!(
+        "schedule {schedule}'s rule skips an occurrence now: {reason}. To run {task} anyway, start the task itself."
+    )
 }
 
 /// A run that waits for its date's `from`. `rule` is the task's `dates` rule.

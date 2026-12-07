@@ -8,7 +8,7 @@ use crate::registry::{RegisteredTask, Registry};
 use crate::schedule::{CompiledSchedule, Times};
 use crate::units::format_duration;
 
-/// A schedule's times in words: `Asia/Kolkata every 30m on Mon, Tue, in production`.
+/// A schedule's times in words: `Asia/Kolkata daily at 17:00, decided by a rule`.
 pub(crate) fn schedule(schedule: &CompiledSchedule) -> String {
     let times = match &schedule.times {
         Times::DailyAt(times) => {
@@ -17,18 +17,8 @@ pub(crate) fn schedule(schedule: &CompiledSchedule) -> String {
         }
         Times::Every { interval } => format!("every {}", format_duration(*interval)),
     };
-    let mut text = format!("{} {times}", schedule.zone);
-    let list = |values: &[String]| values.join(", ");
-    if let Some(days) = &schedule.weekdays {
-        write!(text, " on {}", list(&days.iter().map(ToString::to_string).collect::<Vec<_>>())).ok();
-    }
-    if let Some(days) = &schedule.month_days {
-        write!(text, " on day {} of the month", list(&days.iter().map(ToString::to_string).collect::<Vec<_>>())).ok();
-    }
-    if let Some(expire) = schedule.expire_after {
-        write!(text, ", expires after {}", format_duration(expire)).ok();
-    }
-    text
+    let rule = if schedule.rule.is_some() { ", decided by a rule" } else { "" };
+    format!("{} {times}{rule}", schedule.zone)
 }
 
 /// What starts a task and on what conditions, one phrase each.
@@ -37,9 +27,7 @@ pub(crate) fn triggers_and_conditions(registry: &Registry, task: &RegisteredTask
     for name in &task.schedules {
         if let Some(compiled) = registry.schedules.get(name) {
             let label = if name == task.spec.name { String::new() } else { format!(" ({name})") };
-            let previous = if compiled.for_previous_date { ", for the previous date" } else { "" };
-            let after = if compiled.only_after_task_dates { ", only after the task's dates" } else { "" };
-            lines.push(format!("schedule{label}: {}{previous}{after}", schedule(compiled)));
+            lines.push(format!("schedule{label}: {}", schedule(compiled)));
         }
     }
     if let Some(link) = &task.link {
@@ -100,31 +88,26 @@ pub(crate) fn pipelines(registry: &Registry) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::schedule::times::parse_time;
+    use crate::schedule::Verdict;
 
     fn at_seven() -> CompiledSchedule {
         CompiledSchedule {
             name: "report".into(),
             task: "report",
-            times: Times::DailyAt(vec![parse_time("07:00").unwrap()]),
+            times: Times::DailyAt(vec![crate::time!("07:00"), crate::time!("17:30")]),
             zone: chrono_tz::Asia::Kolkata,
-            weekdays: None,
-            month_days: None,
-            input: None,
-            expire_after: None,
-            for_previous_date: false,
-            only_after_task_dates: false,
+            input: serde_json::Value::Null,
+            rule: None,
         }
     }
 
     #[test]
-    fn a_schedule_writes_its_days_and_expiry_after_its_times() {
+    fn a_schedule_writes_its_zone_and_times_and_whether_a_rule_decides() {
         use crate::units::DurationExt;
+        assert_eq!(schedule(&at_seven()), "Asia/Kolkata daily at 07:00, 17:30");
         let mut every = at_seven();
         every.times = Times::Every { interval: 5.minutes() };
-        every.weekdays = Some(vec![chrono::Weekday::Mon, chrono::Weekday::Tue]);
-        every.month_days = Some(vec![1, 15]);
-        every.expire_after = Some(1.hours());
-        assert_eq!(schedule(&every), "Asia/Kolkata every 5m on Mon, Tue on day 1, 15 of the month, expires after 1h");
+        every.rule = Some(std::sync::Arc::new(|_: &crate::schedule::Occurrence| Verdict::RUN));
+        assert_eq!(schedule(&every), "Asia/Kolkata every 5m, decided by a rule");
     }
 }

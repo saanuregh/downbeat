@@ -1,8 +1,9 @@
 //! Tasks for tests of dated tasks: the date a run is for, how children and `run.start` inherit it,
 //! which dates a task has (undated tasks too), when a date is ready, and the rules that read it. The
 //! schedules here exist only in the `Firing` schedule group, which tests drive one engine step at a
-//! time, `Rules`, where they never fire, and `CheckOnly`, which no test starts.
+//! time, and `Rules`, where they never fire.
 
+use downbeat::dates::latest_open_before;
 use downbeat::prelude::*;
 
 use crate::{AppState, ScheduleGroup, Text};
@@ -19,7 +20,8 @@ fn all_but_yesterday(date: NaiveDate) -> DateIs {
     if date == yesterday { DateIs::off("yesterday is off") } else { DateIs::open() }
 }
 
-/// Started by two schedules: one for its occurrence's date, one for the valid date before it.
+/// Started by two schedules: one for its occurrence's date, one whose rule chooses the valid date
+/// before it.
 #[task(dates = all_but_yesterday)]
 pub async fn dated_clock(_run: Run, date: ForDate) -> TaskResult<NaiveDate> {
     Ok(*date)
@@ -105,13 +107,6 @@ pub fn dated_program(date: ForDate) -> Program {
         r#"echo "$TASK_DATE $FROM_FUNCTION"; [ "$TASK_DATE" = "$FROM_FUNCTION" ] || { echo "TASK_DATE is '$TASK_DATE'" >&2; exit 1; }"#,
     )
     .env("FROM_FUNCTION", date)
-}
-
-/// Dated, with schedules but no `dates` rule of its own, one of them limited to a weekday: `check`
-/// warns about each.
-#[task]
-pub async fn dated_by_its_schedule_only(_run: Run, date: ForDate) -> TaskResult<NaiveDate> {
-    Ok(*date)
 }
 
 /// Every date before today is valid, so today never is.
@@ -285,7 +280,7 @@ pub(crate) fn dated_rules_tasks(pipeline: &mut Pipeline<AppState>, schedules: Sc
     const FIRING: &[ScheduleGroup] = &[ScheduleGroup::Firing];
     pipeline
         .task(undated_today_off)
-        .schedules(schedules.when_in(RULES, daily_at(["03:00"]).named("undated_today_off")));
+        .schedules(schedules.when_in(RULES, daily_at([time!("03:00")]).named("undated_today_off")));
     pipeline.task(market_dated);
     pipeline.task(never_ready);
     pipeline.task(ready_when_ended);
@@ -300,7 +295,15 @@ pub(crate) fn dated_rules_tasks(pipeline: &mut Pipeline<AppState>, schedules: Sc
     pipeline
         .task(dated_clock)
         .schedules(schedules.when_in(FIRING, every(10.minutes()).named("dated_today")))
-        .schedules(schedules.when_in(FIRING, every(10.minutes()).for_previous_date().named("dated_previous")));
+        .schedules(schedules.when_in(
+            FIRING,
+            every(10.minutes()).named("dated_previous").decide(|o| {
+                match latest_open_before(all_but_yesterday, o.date()) {
+                    Some(date) => Fire::run().for_date(date),
+                    None => Fire::skip("no date in the month before"),
+                }
+            }),
+        ));
     pipeline.task(dated_parent);
     pipeline.task(dated_child).after(dated_parent);
     pipeline.task(odd_root);
@@ -317,13 +320,7 @@ pub(crate) fn dated_rules_tasks(pipeline: &mut Pipeline<AppState>, schedules: Sc
     pipeline.task(needs_same_date).needs(dated_parent.done_on_same_date());
     pipeline.task(latest_only);
     pipeline.task(dated_program);
-    pipeline.task(dated_by_its_schedule_only).schedules(
-        schedules.when_in(
-            &[ScheduleGroup::CheckOnly],
-            daily_at(["04:00"]).on_weekdays([Weekday::Sat]).named("weekday_dates"),
-        ),
-    );
     pipeline
         .task(yesterday_at_most)
-        .schedules(schedules.when_in(RULES, daily_at(["03:00"]).named("yesterday_at_most")));
+        .schedules(schedules.when_in(RULES, daily_at([time!("03:00")]).named("yesterday_at_most")));
 }

@@ -71,7 +71,7 @@ Modules: `task/`, `definition.rs`, `registry/`, `check.rs`, `env.rs`, `cli.rs`, 
    leniently.
 9. A task or program task whose function takes a `ForDate` is *dated*. Every run of a dated task
    carries the date it is for (`for_date`), fixed when the run is created: a scheduled run's
-   occurrence date, or with `.for_previous_date()` the latest valid date before it; a linked
+   occurrence date, or the date its schedule's rule gives with `.for_date` (rule 8.2); a linked
    child's chain's date (every dated run of a chain is for the same date: the ended parent's, or
    any dated run's already in the chain), or the default date when the chain has none; the
    calling run's date for `run.start`, unless the call names one; a retry's and a start again's
@@ -276,7 +276,9 @@ and their input hashes are equal.
 2. Creating a covered run of the same work as a covered run with `calls = 0` must instead *join*
    that run, in the one statement that creates a run and, for a run that begins a chain, its
    chain: the existing run's `priority` becomes the greater of the two, its `due_at` the later,
-   and its `expires_at` the later, or null when either is null. No run and no chain is created. The calendar matches runs to occurrences by `due_at`, so the occurrence the
+   its `expires_at` the later, or null when either is null, and its `run_at` the earlier, with
+   the reason for waiting of the request that gave it, so a start that joins a delayed run ends the
+   delay (rule 8.11). No run and no chain is created. The calendar matches runs to occurrences by `due_at`, so the occurrence the
    run was created for no longer shows it; this is accepted.
 3. Rule 1 covers: runs created by a schedule; and runs started by a person, a program or
    `run.start`, unless the request is *deliberate*.
@@ -429,18 +431,18 @@ Modules: `schedule/` (with `schedule/plan.rs`), `server/fire.rs`, `server/backfi
 **Occurrences of a date.**
 
 1. A date's plan is, in order of precedence: the dated override for that schedule and date
-   (`off`); else, for a schedule of a task with a dates rule (dated or undated) and without
-   `.for_previous_date()`, `Off` when the task's dates rule turns the date off, because the
-   run would only be skipped; asked, when the rule takes the input, with the schedule's input for
-   an occurrence at the date's local midnight; else, for a schedule with `.only_after_task_dates()`,
-   `Off` when the task's dates rule turns the day before off, asked with the
-   same input, because its run would be for the same latest date as the morning before;
-   else the normal times. Building the registry must fail on `.only_after_task_dates()`
-   without `.for_previous_date()`, or on a task with no dates rule,
-   because without the first the run is not for the day before, and without a rule every day is
-   one of the task's dates.
-2. Weekday and day-of-month filters must apply to the normal times: a date that fails a filter
-   has no occurrences.
+   (`off`); else, for a schedule with no rule of a task with a dates rule (dated or undated),
+   `Off` when the task's dates rule, asked with the schedule's input, turns the date off, because
+   the run would only be skipped; else the normal times. A schedule with a rule is not planned by
+   its task's dates, because its rule may choose another date.
+2. A schedule's rule (`.decide`) must decide each planned occurrence, in this order: the rule,
+   where a skip means no run; then the task's dates rule, asked with the schedule's input, on the
+   date the run would be for (the rule's `.for_date`, else the occurrence's date), where an off
+   date means no run. Only a dated task's schedule may give `.for_date`; it does not compile on
+   another. The rule must be called when the occurrence fires, when Run now asks about an
+   occurrence now (rule 14.7), and by the calendar and the test kit; never to plan `next_due_at` or
+   the next occurrence the lists show, because planning would otherwise call it for every date
+   ahead. A rule that panics fails the schedule's firing (rule 10).
 3. `daily_at`: each listed time on the date.
 4. `every(i)`: from local midnight, every `i` of elapsed time, while before the next local
    midnight.
@@ -457,19 +459,26 @@ Modules: `schedule/` (with `schedule/plan.rs`), `server/fire.rs`, `server/backfi
    locked a full 50, it must fire them and lock the next 50 at once, until a batch comes back short;
    each batch takes only schedules due by the time the pass began, so a pass always ends.
 8. For each locked schedule, inside its own savepoint: if the schedule is paused, create nothing.
-   Otherwise take the occurrences after its watermark up to now. Only the latest may produce a run.
-   It must be dropped when an expiry applies and `occurrence + expiry < now`; otherwise a run is
-   created (section 5, rule 1 applies). The earlier occurrences are dropped. Dropped occurrences
-   more than ten seconds old (and an expired latest one) must be reported as one
-   `OccurrencesDropped` event.
+   Otherwise take the occurrences after its watermark up to now, and walk them newest first: pass
+   over each that has no run (rule 2), and stop at the first that runs, which creates a run
+   (section 5, rule 1 applies), or at the first whose expiry applies with `occurrence + expiry <
+   now`, which does not. At most one run is created, because a backlog of the same work run one
+   after another is never wanted. The other occurrences the rule would have run are dropped:
+   those more than ten seconds old, and an expired one where the walk stopped, must be reported as
+   one `OccurrencesDropped` event. Counting them calls the rule at most 1,000 times in a firing,
+   walk included; past that the count is a lower bound, and the event says `at_least`.
 9. Then the watermark must become `max(watermark, now)` and `next_due_at` the first occurrence
    after now within about a year (null if none).
 10. When firing one schedule returns an error, only its savepoint must be rolled back; its
     `next_due_at` must become now + 60 seconds and a `ScheduleFailed` event recorded. Other
     schedules fire.
 11. A scheduled run has `due_at` = the occurrence, and `expires_at` = occurrence + expiry, where
-    expiry is `expire_after`, or one interval for `every`, or none for `daily_at`. The expiry
-    belongs to one occurrence of one schedule; a date's `until`, by its task's `dates` rule
+    expiry is one interval for `every`, or none for `daily_at`. A run the rule gives
+    `.delayed(d)` is created at the occurrence with `run_at = occurrence + d`, waiting as
+    `scheduled_later`; its `due_at` and its date stay the occurrence's. When a request joins a
+    queued run, the run's `run_at` becomes the earlier of the two, with that request's reason to
+    wait, so a start that joins a delayed run ends the delay. The expiry belongs to one occurrence
+    of one schedule; a date's `until`, by its task's `dates` rule
     (rule 6.9), holds for every run of the date, however started, because a deadline of the work's own date must not depend on
     which start made the run.
 12. A watermark must never move backwards.
@@ -480,10 +489,12 @@ statement:
 13. A schedule with no state row starts with `watermark = now`, `next_due_at = now`.
 14. A schedule whose state was last registered more than ten minutes ago gets
     `watermark = max(watermark, now)`.
-15. A schedule whose hash of times, weekdays, days of the month and the definition's zone
-    changed gets `watermark = max(watermark, now − 5 s)` and `next_due_at = now`. The hash of
-    unchanged times must stay the same text from one version to the next, because a changed
-    hash starts every schedule again on deploy.
+15. A schedule whose hash of times and the definition's zone changed gets
+    `watermark = max(watermark, now − 5 s)` and `next_due_at = now`. The hash of unchanged times
+    must stay the same text from one version to the next, because a changed hash starts every
+    schedule again on deploy: its text keeps two literal `None` fields after the times
+    (`DailyAt([09:00:00])|None|None|UTC`), because stored hashes have them. A schedule's rule is not in it, so a changed rule decides from the
+    next occurrence.
 
 **Overrides.**
 
@@ -500,10 +511,10 @@ statement:
     `expired` or `cancelled` run and `continue_on_failure` is false, the backfill becomes
     `failed`.
 20. Otherwise it creates a run for the next date from `reached` up to `to` that the task's
-    dates rule does not turn off (every date, without one; overrides do not apply; a rule that
-    takes the input is asked with the input that date's run would start with), for that
-    date, with the input the backfill was started with, or, when it named a schedule and no
-    input, that schedule's `.input` at the date's first occurrence. The run is
+    dates rule does not turn off (every date, without one; overrides and the schedule's rule do
+    not apply, because a person chose the dates; a dates rule that takes the input is asked with
+    the input that date's run would start with), for that date, with the input the backfill was
+    started with, or, when it named a schedule and no input, that schedule's input. The run is
     `started_by = backfill`, due now, with no expiry (a person asked for the date, so a named
     schedule's expiry does not apply; `give_up_after` does), never joined, in a new chain marked with the backfill's id. When no date is left, the
     backfill becomes `done`. An error makes it `failed`.
@@ -516,11 +527,9 @@ statement:
     with its own name, added only in the definitions of its deployments (rule 1.13). Building the
     registry must fail when two schedules share a name, because a pause, an override or a runbook
     names one schedule.
-23. `.for_each_input(values)` must make one schedule per value with that value as its input,
-    named `<name>_<text>`, where the name is the schedule's or the task's and the text is the
-    value's `Display`, lower-cased, each run of other characters than ASCII letters and digits
-    one `_`, trimmed of `_`. Building the registry must fail when two values give one name or a
-    text is empty.
+23. A schedule's input is a value fixed when the definition is built (`.input(value)`), the same
+    for every occurrence, because Run now, a backfill and the lists read it for an occurrence that
+    may not run. One schedule per input value is one schedule each, named apart (rule 22).
 
 ## 9. Leases, fencing, lost workers and the reaper
 
@@ -609,8 +618,7 @@ Modules: `process.rs`, `worker/child_handle.rs`, `worker/call.rs`, `child_proces
      panic fails the run as `panic`. Code that hangs holds its thread until it returns, while the
      run fails at its timeout; code that aborts the process takes the worker down, and the
      reaper takes its runs back (section 9);
-   - in the server process: a schedule's `.input(…)` function and its task's dates rule
-     (section 8); decoding, hashing and reading the `one_per` field of an input before a run is
+   - in the server process: a schedule's rule and its task's dates rule (section 8); decoding, hashing and reading the `one_per` field of an input before a run is
      created, and decoding an output set by hand; for the preview of a start with
      `ignore_conditions` (14.17), the task's `accepts` rule, where a panic
      counts as false; and the `on_event` callback (section 12).
@@ -807,11 +815,13 @@ Modules: `server/http.rs` (listener and routes), `rpc/` (`server.rs`, `api_keys.
    (`unknown` included) must be refused as `bad_request` naming the words it takes; a stored word
    outside its set (written by a newer server) reads as `unknown`, because during a rolling
    deploy an older server reads what a newer one wrote. Running a
-   schedule now must take its input from the schedule's input for an occurrence at the database's
-   now in the definition's zone, decoded as firing decodes it; refuse an `input` in the request
-   (`bad_input`); answer `not_found` for a schedule not registered here; ignore dated
-   overrides and a pause of the schedule; for a dated task, take the date an occurrence now
-   would have, or the default date when the task does not have that date, while a
+   schedule now must take the schedule's input, decoded as firing decodes it; ask the schedule's
+   rule about an occurrence at the database's now in the definition's zone, and refuse a skip as
+   `conflict` with the rule's reason, preview included, because the person can start the task
+   itself with a date; refuse an `input` in the request (`bad_input`); answer `not_found` for a
+   schedule not registered here and `rule_failed` for a rule that panics; ignore dated overrides,
+   a pause of the schedule and the rule's delay; for a dated task, take the date the rule gives,
+   else the occurrence's, or the default date when the task does not have that date, while a
    date the request names is kept and the run is then skipped when the task does not have it (rule
    6.9); record the schedule on the run and its audit row; and claim an idempotency key for the
    schedule as well as the task.

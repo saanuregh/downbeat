@@ -72,7 +72,9 @@ async fn nightly_report(run: Run, date: ForDate) -> TaskResult<Report> {
 
 ```rust
 fn reports(pipeline: &mut Pipeline) {
-    pipeline.task(nightly_report).schedule(daily_at(["02:30"]).for_previous_date());
+    pipeline
+        .task(nightly_report)
+        .schedule(daily_at([time!("02:30")]).decide(|o| Fire::run().for_date(o.date().pred_opt().unwrap())));
 }
 
 fn definition() -> Definition {
@@ -86,8 +88,8 @@ fn main() -> std::process::ExitCode {
 }
 ```
 
-- The pipeline names the task once and says what starts it: every day at 02:30 London time, for
-  the day before. See [Pipelines](pipelines.md) and [Schedules](schedules.md).
+- The pipeline names the task once and says what starts it: every day at 02:30 London time, and
+  its rule makes each run for the day before. `time!("02:30")` is checked when the code is built. See [Pipelines](pipelines.md) and [Schedules](schedules.md).
 - `Definition::without_state` takes the zone schedules are written in, a `chrono_tz::Tz`. There is
   no implicit UTC. A definition whose tasks share a state, such as a database pool, is
   `Definition::new(zone, build_state)`; see [state](tasks.md#state).

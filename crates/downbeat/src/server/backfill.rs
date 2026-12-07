@@ -9,7 +9,6 @@ use uuid::Uuid;
 
 use crate::reasons;
 use crate::registry::Registry;
-use crate::schedule::{CompiledSchedule, DayPlan, Occurrence};
 use crate::starting::turn_key;
 use crate::store::backfills::{self, BackfillRow};
 use crate::store::runs::{self, Created, NewRun, Place};
@@ -83,27 +82,20 @@ async fn start_next_date(
         }
         None => None,
     };
+    // The backfill's own input, else its schedule's; a schedule's rule is not asked, since a person
+    // chose the dates and the task's own dates rule decides which of them run.
+    let input = match (&backfill.input, schedule) {
+        (Some(input), _) => input.clone(),
+        (None, Some(schedule)) => schedule.input.clone(),
+        (None, None) => Value::Null,
+    };
     let mut date = backfill.reached;
     while date <= backfill.to_date {
-        let input_on = |date| match (&backfill.input, schedule) {
-            (Some(input), _) => Ok(input.clone()),
-            (None, Some(schedule)) => schedule.input_for(&first_occurrence(schedule, date)),
-            (None, None) => Ok(Value::Null),
-        };
-        // A rule that takes the input is asked with the input the date would start with; any other
-        // is asked first, so a date it passes over computes no input.
-        let ruled_input = match &task.spec.dates {
-            Some(rule) if rule.uses_input => Some(input_on(date)?),
-            _ => None,
-        };
         // A date the task's `dates` rule turns off is passed over; dated overrides of its schedules
         // do not apply to the past.
-        if task.has_date(date, ruled_input.as_ref())? {
-            let input = match ruled_input {
-                Some(input) => input,
-                None => input_on(date)?,
-            };
-            let KeyedInput { input, hash: input_hash, turn_value } = task.spec.input_ops.keyed(name, input, false)?;
+        if task.has_date(date, Some(&input))? {
+            let KeyedInput { input, hash: input_hash, turn_value } =
+                task.spec.input_ops.keyed(name, input.clone(), false)?;
             let limits = &task.spec.limits;
             // A person asked for this date, so no occurrence expiry applies; `give_up_after` does.
             let run = NewRun {
@@ -130,15 +122,4 @@ async fn start_next_date(
         }
     }
     Ok(None)
-}
-
-/// The occurrence a schedule's input is computed from for a backfilled date: the date's first at
-/// its usual times, or its local midnight when the schedule has none that day (its weekdays or
-/// days of the month leave it out).
-fn first_occurrence(schedule: &CompiledSchedule, date: NaiveDate) -> Occurrence {
-    schedule
-        .occurrences_on(date, &DayPlan::Normal)
-        .into_iter()
-        .next()
-        .unwrap_or_else(|| Occurrence::at_start_of(date, schedule.zone))
 }

@@ -3,10 +3,11 @@
 
 use std::time::Duration;
 
-use chrono::{DateTime, Datelike, LocalResult, NaiveDate, NaiveDateTime, NaiveTime, TimeDelta, TimeZone, Utc, Weekday};
+use chrono::{DateTime, LocalResult, NaiveDate, NaiveDateTime, NaiveTime, TimeDelta, TimeZone, Utc};
 use chrono_tz::Tz;
+use serde_json::Value;
 
-use super::{InputFn, Occurrence};
+use super::{Occurrence, Rule, Verdict};
 
 /// A schedule's times, checked.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -22,17 +23,14 @@ pub(crate) struct CompiledSchedule {
     pub(crate) task: &'static str,
     pub(crate) times: Times,
     pub(crate) zone: Tz,
-    pub(crate) weekdays: Option<Vec<Weekday>>,
-    pub(crate) month_days: Option<Vec<u32>>,
-    pub(crate) input: Option<InputFn>,
-    pub(crate) expire_after: Option<Duration>,
-    /// `.for_previous_date()`: a dated task's run is for the valid date before the occurrence's.
-    pub(crate) for_previous_date: bool,
-    /// `.only_after_task_dates()`: no occurrences on a day after one that is not the task's date.
-    pub(crate) only_after_task_dates: bool,
+    /// The input of every run it creates; null without one.
+    pub(crate) input: Value,
+    /// Its rule, `.decide(…)`; without one, every occurrence runs.
+    pub(crate) rule: Option<Rule>,
 }
 
-/// What happens on one date, after dated overrides and the task's dates rule.
+/// What happens on one date, after dated overrides, and for a schedule with no rule its task's
+/// dates rule.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum DayPlan {
     Normal,
@@ -40,21 +38,21 @@ pub(crate) enum DayPlan {
 }
 
 impl CompiledSchedule {
-    /// The input the schedule gives this occurrence: its input function's value, or null without
-    /// one. A failing or panicking function is an error that names the schedule.
-    pub(crate) fn input_for(&self, occurrence: &Occurrence) -> Result<serde_json::Value, String> {
-        match &self.input {
-            Some(input) => crate::guard::guarded(&format!("the input of schedule {}", self.name), || input(occurrence)),
-            None => Ok(serde_json::Value::Null),
+    /// What the schedule's rule says about this occurrence: a run, for its own date at once,
+    /// without a rule. A rule that panics is an error that names the schedule.
+    pub(crate) fn decide(&self, occurrence: &Occurrence) -> Result<Verdict, String> {
+        match &self.rule {
+            Some(rule) => crate::guard::caught(&format!("the rule of schedule {}", self.name), || rule(occurrence)),
+            None => Ok(Verdict::RUN),
         }
     }
 
-    /// How long an occurrence stays worth running: `expire_after`, or one interval for `every`.
+    /// How long an occurrence stays worth running: one interval for `every`, for ever for `daily_at`.
     pub(crate) fn expiry(&self) -> Option<Duration> {
-        self.expire_after.or(match self.times {
+        match self.times {
             Times::Every { interval } => Some(interval),
             Times::DailyAt(_) => None,
-        })
+        }
     }
 
     /// The schedule's times on one local date, in order.
@@ -72,7 +70,7 @@ impl CompiledSchedule {
         plan: &DayPlan,
         after: Option<DateTime<Utc>>,
     ) -> impl Iterator<Item = Occurrence> + '_ {
-        let fires = *plan == DayPlan::Normal && self.runs_on(date);
+        let fires = *plan == DayPlan::Normal;
         let instants: Box<dyn Iterator<Item = DateTime<Utc>>> = match &self.times {
             _ if !fires => Box::new(std::iter::empty()),
             Times::DailyAt(times) => {
@@ -86,11 +84,6 @@ impl CompiledSchedule {
             Times::Every { interval } => self.all_day(date, *interval, after),
         };
         instants.map(move |at| Occurrence { at, local: at.with_timezone(&self.zone).naive_local(), date })
-    }
-
-    fn runs_on(&self, date: NaiveDate) -> bool {
-        self.weekdays.as_ref().is_none_or(|days| days.contains(&date.weekday()))
-            && self.month_days.as_ref().is_none_or(|days| days.contains(&date.day()))
     }
 
     fn all_day(
@@ -156,31 +149,13 @@ pub(crate) fn dates_covering(zone: Tz, from: DateTime<Utc>, to: DateTime<Utc>) -
     first.iter_days().take_while(|date| *date <= last).collect()
 }
 
-/// Parses a wall-clock time written as `HH:MM` or `HH:MM:SS`.
-pub(crate) fn parse_time(text: &str) -> Result<NaiveTime, String> {
-    NaiveTime::parse_from_str(text, "%H:%M")
-        .or_else(|_| NaiveTime::parse_from_str(text, "%H:%M:%S"))
-        .map_err(|_| format!("'{text}' is not a time; write it as HH:MM"))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::units::DurationExt;
 
     fn schedule(times: Times, zone: Tz) -> CompiledSchedule {
-        CompiledSchedule {
-            name: "test".into(),
-            task: "test",
-            times,
-            zone,
-            weekdays: None,
-            month_days: None,
-            input: None,
-            expire_after: None,
-            for_previous_date: false,
-            only_after_task_dates: false,
-        }
+        CompiledSchedule { name: "test".into(), task: "test", times, zone, input: Value::Null, rule: None }
     }
 
     fn date(text: &str) -> NaiveDate {
@@ -226,20 +201,20 @@ mod tests {
 
     #[test]
     fn daily_times_are_wall_clock_in_the_zone() {
-        let s = schedule(Times::DailyAt(vec![parse_time("07:33").unwrap()]), chrono_tz::Asia::Kolkata);
+        let s = schedule(Times::DailyAt(vec![crate::time!("07:33")]), chrono_tz::Asia::Kolkata);
         let occurrences = s.occurrences_on(date("2026-11-20"), &DayPlan::Normal);
         assert_eq!(occurrences[0].at.to_rfc3339(), "2026-11-20T02:03:00+00:00");
     }
 
     #[test]
     fn a_date_that_is_off_has_no_occurrences() {
-        let s = schedule(Times::DailyAt(vec![parse_time("17:00").unwrap()]), chrono_tz::UTC);
+        let s = schedule(Times::DailyAt(vec![crate::time!("17:00")]), chrono_tz::UTC);
         assert!(s.occurrences_on(date("2026-11-20"), &DayPlan::Off("holiday".into())).is_empty());
     }
 
     #[test]
     fn only_every_schedules_expire_by_default() {
-        let daily = schedule(Times::DailyAt(vec![parse_time("09:00").unwrap()]), chrono_tz::UTC);
+        let daily = schedule(Times::DailyAt(vec![crate::time!("09:00")]), chrono_tz::UTC);
         assert_eq!(daily.expiry(), None);
         let every = schedule(Times::Every { interval: 10.minutes() }, chrono_tz::UTC);
         assert_eq!(every.expiry(), Some(10.minutes()));
@@ -248,7 +223,7 @@ mod tests {
     #[test]
     fn a_time_skipped_by_a_clock_change_fires_at_the_next_valid_instant() {
         // Clocks in New York moved from 02:00 to 03:00 on 2026-03-08.
-        let s = schedule(Times::DailyAt(vec![parse_time("02:30").unwrap()]), chrono_tz::America::New_York);
+        let s = schedule(Times::DailyAt(vec![crate::time!("02:30")]), chrono_tz::America::New_York);
         let occurrences = s.occurrences_on(date("2026-03-08"), &DayPlan::Normal);
         assert_eq!(local_times(&occurrences), ["03-08 03:00"]);
     }
@@ -264,43 +239,22 @@ mod tests {
     fn a_time_that_happens_twice_resolves_to_the_earlier_instant() {
         // Clocks in New York moved back from 02:00 EDT to 01:00 EST on 2026-11-01, so 01:30 happened
         // at 05:30 UTC and again at 06:30 UTC.
-        let s = schedule(Times::DailyAt(vec![parse_time("01:30").unwrap()]), chrono_tz::America::New_York);
+        let s = schedule(Times::DailyAt(vec![crate::time!("01:30")]), chrono_tz::America::New_York);
         let occurrences = s.occurrences_on(date("2026-11-01"), &DayPlan::Normal);
         assert_eq!(occurrences.len(), 1);
         assert_eq!(occurrences[0].at.to_rfc3339(), "2026-11-01T05:30:00+00:00");
     }
 
     #[test]
-    fn weekday_and_day_of_month_filters_pick_the_dates() {
-        let mut by_weekday = schedule(Times::DailyAt(vec![parse_time("09:00").unwrap()]), chrono_tz::UTC);
-        by_weekday.weekdays = Some(vec![Weekday::Mon]);
-        // 2026-11-21 is a Saturday, 2026-11-23 a Monday.
-        assert!(by_weekday.occurrences_on(date("2026-11-21"), &DayPlan::Normal).is_empty());
-        assert_eq!(local_times(&by_weekday.occurrences_on(date("2026-11-23"), &DayPlan::Normal)), ["11-23 09:00"]);
-
-        let mut by_day = schedule(Times::Every { interval: 8.hours() }, chrono_tz::UTC);
-        by_day.month_days = Some(vec![20]);
-        assert!(by_day.occurrences_on(date("2026-11-21"), &DayPlan::Normal).is_empty());
-        assert_eq!(
-            local_times(&by_day.occurrences_on(date("2026-11-20"), &DayPlan::Normal)),
-            ["11-20 00:00", "11-20 08:00", "11-20 16:00"]
-        );
-    }
-
-    #[test]
-    fn an_expiry_too_large_to_add_means_no_expiry() {
+    fn a_daily_occurrence_never_expires_and_an_every_one_after_one_interval() {
         use crate::schedule::plan::expires_at;
         let from = "2026-11-20T09:00:00Z".parse::<DateTime<Utc>>().unwrap();
-        let mut s = schedule(Times::DailyAt(vec![parse_time("09:00").unwrap()]), chrono_tz::UTC);
-        assert_eq!(expires_at(&s, from), None, "a daily schedule has no expiry of its own");
-        s.expire_after = Some(2.hours());
-        assert_eq!(expires_at(&s, from), Some(from + TimeDelta::hours(2)));
-        s.expire_after = Some(Duration::MAX);
-        assert_eq!(expires_at(&s, from), None);
-        s.expire_after = Some(Duration::from_secs(i64::MAX.unsigned_abs() / 1000));
-        assert_eq!(expires_at(&s, from), None);
+        let daily = schedule(Times::DailyAt(vec![crate::time!("09:00")]), chrono_tz::UTC);
+        assert_eq!(expires_at(&daily, from), None, "a daily schedule has no expiry of its own");
         let every = schedule(Times::Every { interval: 30.minutes() }, chrono_tz::UTC);
         assert_eq!(expires_at(&every, from), Some(from + TimeDelta::minutes(30)), "every expires after one interval");
+        let longest = schedule(Times::Every { interval: Duration::MAX }, chrono_tz::UTC);
+        assert_eq!(expires_at(&longest, from), None, "an expiry too large to add is no expiry");
     }
 
     /// How a date's occurrences were made before `occurrences_after`: every one of the day, by
@@ -310,7 +264,7 @@ mod tests {
             let step = TimeDelta::from_std(interval.max(Duration::from_secs(1))).unwrap_or(TimeDelta::MAX);
             std::iter::successors(Some(first), move |at| at.checked_add_signed(step))
         };
-        if *plan != DayPlan::Normal || !s.runs_on(date) {
+        if *plan != DayPlan::Normal {
             return Vec::new();
         }
         let instants: Vec<DateTime<Utc>> = match &s.times {
@@ -332,17 +286,10 @@ mod tests {
 
     #[test]
     fn the_occurrences_after_an_instant_are_those_of_the_whole_day_after_it() {
-        fn time(text: &str) -> NaiveTime {
-            parse_time(text).unwrap()
-        }
         fn every(interval: Duration, zone: Tz) -> CompiledSchedule {
             schedule(Times::Every { interval }, zone)
         }
         let new_york = chrono_tz::America::New_York;
-        let mut weekdays = every(45.minutes(), chrono_tz::UTC);
-        weekdays.weekdays = Some(vec![Weekday::Mon, Weekday::Thu]);
-        let mut month_days = schedule(Times::DailyAt(vec![time("06:00")]), new_york);
-        month_days.month_days = Some(vec![1, 8]);
         let schedules = [
             every(1.seconds(), new_york),
             every(Duration::from_millis(1500), chrono_tz::UTC),
@@ -350,10 +297,17 @@ mod tests {
             every(90.minutes(), new_york),
             every(25.hours(), new_york),
             every(Duration::MAX, new_york),
-            schedule(Times::DailyAt(vec![time("23:59"), time("01:30"), time("02:30"), time("02:45")]), new_york),
-            schedule(Times::DailyAt(vec![time("07:33"), time("23:10")]), chrono_tz::Asia::Kolkata),
-            weekdays,
-            month_days,
+            schedule(
+                Times::DailyAt(vec![
+                    crate::time!("23:59"),
+                    crate::time!("01:30"),
+                    crate::time!("02:30"),
+                    crate::time!("02:45"),
+                ]),
+                new_york,
+            ),
+            schedule(Times::DailyAt(vec![crate::time!("07:33"), crate::time!("23:10")]), chrono_tz::Asia::Kolkata),
+            every(45.minutes(), chrono_tz::UTC),
         ];
         let plans = [DayPlan::Normal, DayPlan::Off("holiday".into())];
         // New York's clock changes, a Monday, the first of a month.
@@ -386,32 +340,26 @@ mod tests {
         }
     }
 
-    // Spec 8.15: the hash covers the weekdays, the days of the month and the zone.
+    // Spec 8.15: the hash covers the times and the zone, not the rule.
     #[test]
-    fn the_times_hash_changes_with_weekdays_days_of_month_and_zone() {
+    fn the_times_hash_changes_with_the_times_and_the_zone_and_not_with_a_rule() {
         use crate::schedule::plan::times_hash;
-        let base = schedule(Times::DailyAt(vec![parse_time("09:00").unwrap()]), chrono_tz::UTC);
-        assert_eq!(times_hash(&base), times_hash(&base.clone()));
-        let mut weekdays = base.clone();
-        weekdays.weekdays = Some(vec![Weekday::Mon]);
-        let mut month_days = base.clone();
-        month_days.month_days = Some(vec![1]);
+        let base = schedule(Times::DailyAt(vec![crate::time!("09:00")]), chrono_tz::UTC);
         let mut zone = base.clone();
         zone.zone = chrono_tz::Asia::Kolkata;
-        let mut other_weekday = weekdays.clone();
-        other_weekday.weekdays = Some(vec![Weekday::Tue]);
-        let hashes = [&base, &weekdays, &month_days, &zone, &other_weekday].map(times_hash);
-        for (i, a) in hashes.iter().enumerate() {
-            for b in &hashes[i + 1..] {
-                assert_ne!(a, b);
-            }
-        }
+        let other_time = schedule(Times::DailyAt(vec![crate::time!("09:01")]), chrono_tz::UTC);
+        assert_ne!(times_hash(&base), times_hash(&zone));
+        assert_ne!(times_hash(&base), times_hash(&other_time));
+        let mut with_a_rule = base.clone();
+        with_a_rule.rule = Some(std::sync::Arc::new(|_: &Occurrence| Verdict::Skip("never".into())));
+        assert_eq!(times_hash(&base), times_hash(&with_a_rule));
     }
 
-    // The hash reads as the derived `Debug` of the times did when `every` had an optional window, so
-    // a schedule's stored hash still matches and a deploy starts no schedule again.
+    // The hash reads as the derived `Debug` of the times did when `every` had an optional window,
+    // followed by the weekdays and days of the month schedules had then, now always `None`, so a
+    // schedule's stored hash still matches and a deploy starts no schedule again.
     #[test]
-    fn the_times_hash_is_written_as_before_windows_were_removed() {
+    fn the_times_hash_is_written_as_before_windows_and_day_filters_were_removed() {
         use crate::schedule::plan::times_hash;
         #[derive(Debug)]
         #[allow(dead_code, reason = "only its Debug text is read")]
@@ -419,14 +367,13 @@ mod tests {
             DailyAt(Vec<NaiveTime>),
             Every { interval: Duration, window: Option<(NaiveTime, NaiveTime)> },
         }
-        let daily = schedule(Times::DailyAt(vec![parse_time("09:00").unwrap()]), chrono_tz::UTC);
-        assert_eq!(times_hash(&daily), "DailyAt([09:00:00])|None|None|UTC");
-        let before = Before::DailyAt(vec![parse_time("09:00").unwrap()]);
+        let daily = schedule(Times::DailyAt(vec![crate::time!("09:00"), crate::time!("17:30")]), chrono_tz::UTC);
+        assert_eq!(times_hash(&daily), "DailyAt([09:00:00, 17:30:00])|None|None|UTC");
+        let before = Before::DailyAt(vec![crate::time!("09:00"), crate::time!("17:30")]);
         assert_eq!(times_hash(&daily), format!("{before:?}|None|None|UTC"));
-        let mut every = schedule(Times::Every { interval: 10.minutes() }, chrono_tz::Asia::Kolkata);
-        every.weekdays = Some(vec![Weekday::Mon]);
-        assert_eq!(times_hash(&every), "Every { interval: 600s, window: None }|Some([Mon])|None|Asia/Kolkata");
+        let every = schedule(Times::Every { interval: 10.minutes() }, chrono_tz::Asia::Kolkata);
+        assert_eq!(times_hash(&every), "Every { interval: 600s, window: None }|None|None|Asia/Kolkata");
         let before = Before::Every { interval: 10.minutes(), window: None };
-        assert_eq!(times_hash(&every), format!("{before:?}|Some([Mon])|None|Asia/Kolkata"));
+        assert_eq!(times_hash(&every), format!("{before:?}|None|None|Asia/Kolkata"));
     }
 }

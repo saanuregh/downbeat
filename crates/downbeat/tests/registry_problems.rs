@@ -125,24 +125,8 @@ fn an_interval_over_one_day_is_reported() {
     assert!(!problems.iter().any(|problem| problem.contains("interval")), "one day is allowed: {problems:#?}");
 }
 
-fn day_zero(pipeline: &mut Pipeline) {
-    pipeline.task(plain).schedule(daily_at(["07:00"]).on_days_of_month([0]));
-}
-
-fn day_thirty_two(pipeline: &mut Pipeline) {
-    pipeline.task(plain).schedule(daily_at(["07:00"]).on_days_of_month([1, 32]));
-}
-
-#[test]
-fn a_day_of_month_outside_1_to_31_is_reported() {
-    for pipeline in [day_zero as fn(&mut Pipeline), day_thirty_two] {
-        let problems = problems_of(&[("p", pipeline)]);
-        assert_reported(&problems, "plain: days of the month run from 1 to 31");
-    }
-}
-
 fn second_schedule_unnamed(pipeline: &mut Pipeline) {
-    pipeline.task(plain).schedule(daily_at(["07:00"])).schedule(daily_at(["19:00"]));
+    pipeline.task(plain).schedule(daily_at([time!("07:00")])).schedule(daily_at([time!("19:00")]));
 }
 
 #[test]
@@ -152,46 +136,13 @@ fn a_second_schedule_without_a_name_is_reported() {
 }
 
 fn empty_daily_at(pipeline: &mut Pipeline) {
-    pipeline.task(plain).schedule(daily_at(Vec::<&str>::new()));
+    pipeline.task(plain).schedule(daily_at(Vec::<chrono::NaiveTime>::new()));
 }
 
 #[test]
 fn an_empty_daily_at_is_reported() {
     let problems = problems_of(&[("p", empty_daily_at)]);
     assert_reported(&problems, "plain: daily_at needs at least one time");
-}
-
-fn no_weekdays(pipeline: &mut Pipeline) {
-    pipeline.task(plain).schedule(daily_at(["07:00"]).on_weekdays([]));
-}
-
-fn no_days_of_month(pipeline: &mut Pipeline) {
-    pipeline.task(plain).schedule(daily_at(["07:00"]).on_days_of_month([]));
-}
-
-#[test]
-fn an_empty_weekday_or_day_of_month_list_is_reported() {
-    let problems = problems_of(&[("p", no_weekdays)]);
-    assert_reported(&problems, "plain: its weekday list is empty, so it never fires");
-    let problems = problems_of(&[("p", no_days_of_month)]);
-    assert_reported(&problems, "plain: its list of days of the month is empty, so it never fires");
-}
-
-fn expires_in_seconds(pipeline: &mut Pipeline) {
-    pipeline.task(plain).schedule(every(10.minutes()).expire_after(30.seconds()));
-}
-
-fn expires_in_a_minute(pipeline: &mut Pipeline) {
-    pipeline.task(plain).schedule(every(10.minutes()).expire_after(1.minutes()));
-}
-
-#[test]
-fn an_expiry_under_one_minute_is_reported() {
-    let problems = problems_of(&[("p", expires_in_seconds)]);
-    assert_reported(&problems, "plain: expire_after is under one minute");
-
-    let problems = problems_of(&[("p", expires_in_a_minute)]);
-    assert!(!problems.iter().any(|problem| problem.contains("expire_after")), "one minute is allowed: {problems:#?}");
 }
 
 // A literal limit that cannot work does not compile, so these are written as consts, which only

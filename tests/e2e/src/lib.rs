@@ -550,20 +550,15 @@ fn links(pipeline: &mut Pipeline<AppState>) {
 }
 
 fn clock(pipeline: &mut Pipeline<AppState>, schedules: ScheduleGroup) {
-    // An hour's expiry, not the default one interval: a held run would otherwise expire just as
-    // the next occurrence falls due, and a reaper sweep before that firing replaces it.
-    pipeline
-        .task(ticker)
-        .schedules(schedules.when_in(&[ScheduleGroup::Ticker], every(1.seconds()).expire_after(1.hours())));
-    pipeline.task(report).schedule(daily_at(["09:00", "17:00"]));
+    // Each run expires after one interval, a second: a test that holds one gives it no expiry by
+    // starting it by hand first, so the reaper cannot replace it between two occurrences.
+    pipeline.task(ticker).schedules(schedules.when_in(&[ScheduleGroup::Ticker], every(1.seconds())));
+    pipeline.task(report).schedule(daily_at([time!("09:00"), time!("17:00")]));
     pipeline.task(files_dated).after(dated);
     pipeline.task(notes_dated).after(dated.map(|_: NaiveDate| ()));
     pipeline.task(needs_recent_note).needs(notes_dated.done_within(60.seconds()));
-    pipeline.task(dated).schedule(daily_at(["06:00"]).on_weekdays([
-        Weekday::Mon,
-        Weekday::Tue,
-        Weekday::Wed,
-        Weekday::Thu,
-        Weekday::Fri,
-    ]));
+    pipeline.task(dated).schedule(
+        daily_at([time!("06:00")])
+            .decide(|o| Fire::run_if(!matches!(o.weekday(), Weekday::Sat | Weekday::Sun), "the weekend")),
+    );
 }

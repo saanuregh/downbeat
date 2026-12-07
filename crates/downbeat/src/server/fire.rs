@@ -1,12 +1,12 @@
 //! Firing schedules: once a second, lock the schedules that are due, create the run for the most
-//! recent occurrence, and move each schedule's watermark. Any number of servers may do this at
-//! once; a row lock on each schedule's state keeps them from firing it twice.
+//! recent occurrence that runs, and move each schedule's watermark. Any number of servers may do
+//! this at once; a row lock on each schedule's state keeps them from firing it twice.
 
 use std::collections::HashSet;
 use std::time::Duration;
 
 use crate::rpc::types::StartedBy;
-use chrono::{DateTime, TimeDelta, Utc};
+use chrono::{DateTime, NaiveDate, TimeDelta, Utc};
 use sqlx::{Acquire, PgConnection, PgPool};
 
 use crate::events::Event;
@@ -19,8 +19,6 @@ use crate::store::runs::{self, Created, NewRun, Place};
 use crate::store::{audit, pauses, schedules};
 use crate::task::KeyedInput;
 
-/// Missed occurrences older than this are reported as dropped; younger ones were only a tick apart.
-const REPORT_DROPPED_AFTER: TimeDelta = TimeDelta::seconds(10);
 /// A schedule whose run could not be created is tried again this much later.
 const RETRY_FAILED_AFTER: Duration = Duration::from_secs(60);
 
@@ -101,44 +99,50 @@ async fn fire(
 ) -> Result<(), String> {
     if !paused {
         let missed = plan::occurrences_between(registry, schedule, overrides, watermark, now)?;
-        if let Some((latest, earlier)) = missed.split_last() {
-            let expired = plan::expires_at(schedule, latest.at).is_some_and(|at| at < now);
-            let mut dropped: Vec<&Occurrence> = earlier.iter().filter(|o| now - o.at > REPORT_DROPPED_AFTER).collect();
-            if expired {
-                dropped.push(latest);
-            } else {
-                create_run(connection, registry, schedule, latest).await?;
-            }
-            if let (Some(first), Some(last)) = (dropped.first(), dropped.last()) {
-                let event = Event::OccurrencesDropped {
-                    schedule: schedule.name.clone(),
-                    count: i64::try_from(dropped.len()).unwrap_or(i64::MAX),
-                    first: first.at,
-                    last: last.at,
-                };
-                audit::event(connection, &event, Some(schedule.task), None, Some(&schedule.name))
-                    .await
-                    .map_err(|error| error.to_string())?;
-            }
+        let caught_up = plan::catch_up(
+            &missed,
+            now,
+            |occurrence| plan::expires_at(schedule, occurrence.at),
+            |occurrence| plan::decide(registry, schedule, occurrence),
+        )?;
+        if let Some((occurrence, for_date, delay)) = &caught_up.runs {
+            create_run(connection, registry, schedule, occurrence, *for_date, *delay).await?;
+        }
+        // Newest first, so the first dropped is the last in the list.
+        if let (Some(first), Some(last)) = (caught_up.dropped.last(), caught_up.dropped.first()) {
+            let event = Event::OccurrencesDropped {
+                schedule: schedule.name.clone(),
+                count: i64::try_from(caught_up.dropped.len()).unwrap_or(i64::MAX),
+                at_least: caught_up.dropped_at_least,
+                first: first.at,
+                last: last.at,
+            };
+            audit::event(connection, &event, Some(schedule.task), None, Some(&schedule.name))
+                .await
+                .map_err(|error| error.to_string())?;
         }
     }
     let next = plan::next_after(registry, schedule, overrides, now)?;
     schedules::fired(connection, &schedule.name, now, next).await.map_err(|error| error.to_string())
 }
 
-/// Creates the run for an occurrence, applying rule 1: a request for work already queued joins it.
+/// Creates the run for an occurrence, for `for_date`, to start `delay` after the occurrence,
+/// applying rule 1: a request for work already queued joins it. A delayed run waits as scheduled
+/// for later; its due time stays the occurrence's.
 async fn create_run(
     connection: &mut PgConnection,
     registry: &Registry,
     schedule: &CompiledSchedule,
     occurrence: &Occurrence,
+    for_date: Option<NaiveDate>,
+    delay: Duration,
 ) -> Result<Created, String> {
     let task = registry.task(schedule.task).ok_or_else(|| format!("there is no task named {}", schedule.task))?;
-    let input = schedule.input_for(occurrence)?;
-    let KeyedInput { input, hash: input_hash, turn_value } = task.spec.input_ops.keyed(schedule.task, input, false)?;
-    let for_date = task.occurrence_date(schedule, occurrence)?;
+    let KeyedInput { input, hash: input_hash, turn_value } =
+        task.spec.input_ops.keyed(schedule.task, schedule.input.clone(), false)?;
     let limits = &task.spec.limits;
     let expires_at = plan::expires_at(schedule, occurrence.at);
+    let not_before = if delay.is_zero() { None } else { Some(delayed(occurrence.at, delay)?) };
     let run = NewRun {
         turn_key: Some(turn_key(schedule.task, limits, for_date, &input_hash, turn_value.as_deref())),
         input: Some(input),
@@ -147,6 +151,7 @@ async fn create_run(
         joins_queued_work: true,
         due_at: Some(occurrence.at),
         expires_at,
+        not_before,
         schedule: Some(schedule.name.clone()),
         ..NewRun::new(
             schedule.task,
@@ -162,4 +167,11 @@ async fn create_run(
             .map_err(|error| error.to_string())?;
     }
     Ok(created)
+}
+
+/// `delay` after `at`, the start of a delayed run.
+fn delayed(at: DateTime<Utc>, delay: Duration) -> Result<DateTime<Utc>, String> {
+    let too_long = || format!("its rule's delay of {delay:?} is too long");
+    let delay = TimeDelta::from_std(delay).map_err(|error| format!("{}: {error}", too_long()))?;
+    at.checked_add_signed(delay).ok_or_else(too_long)
 }

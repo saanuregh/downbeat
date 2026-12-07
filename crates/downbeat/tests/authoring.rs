@@ -43,7 +43,8 @@ struct Exchange {
 }
 
 #[task(attempts = 3, backoff = 30.seconds()..=10.minutes())]
-async fn bhav_archive(run: Run, day: TradingDay, market: &Market) -> TaskResult<Archive> {
+async fn bhav_archive(run: Run, date: ForDate, market: &Market) -> TaskResult<Archive> {
+    let day = TradingDay(*date);
     let exchange = &market.exchange;
     run.progress("downloading");
     if exchange.files.is_empty() {
@@ -111,12 +112,11 @@ fn has_files(archive: &Archive) -> bool {
 fn end_of_day(pipeline: &mut Pipeline<Market>) {
     pipeline
         .task(bhav_archive)
-        .schedule(every(30.minutes()).input(|o| TradingDay(o.date())))
-        .schedule(daily_at(["07:30"]).named("morning").input(|o| TradingDay(o.date())));
+        .schedule(every(30.minutes()))
+        .schedule(daily_at([time!("07:30")]).named("morning"))
+        .schedule(daily_at([time!("19:00")]).named("evening").decide(always));
     pipeline.task(bhav_candles).after(bhav_archive);
-    pipeline
-        .task(snapshot_candles)
-        .schedule(daily_at(["17:15"]).expire_after(3.hours()).input(|o| TradingDay(o.date())));
+    pipeline.task(snapshot_candles);
     pipeline.task(eod_ohlc).after(bhav_archive.map(|a: Archive| OhlcInput { date: a.day.0, broker_id: 1 }));
     pipeline.task(eod_report).after(bhav_archive.map(|a: Archive| OhlcInput { date: a.day.0, broker_id: 2 }));
     pipeline.task(day_report).after((bhav_archive, bhav_candles));
@@ -135,11 +135,29 @@ fn export_statement(date: ForDate, broker_id: u32) -> Program {
     Program::new("/bin/export").arg(broker_id).arg(date)
 }
 
-fn pre_market(pipeline: &mut Pipeline<Market>, refresh_at: &str) {
-    pipeline.task(token_refresh).schedule(daily_at([refresh_at]).expire_after(1.hours()));
+/// For the latest NSE date before the occurrence's.
+fn the_nse_date_before(o: &Occurrence) -> Fire<Dated> {
+    match downbeat::dates::latest_open_before(nse_dates, o.date()) {
+        Some(date) => Fire::run().for_date(date),
+        None => Fire::skip("no NSE date in the month before"),
+    }
+}
+
+/// Runs every occurrence, for a task of either date kind.
+fn always<D: downbeat::DateKind>(_occurrence: &Occurrence) -> Fire<D> {
+    Fire::run()
+}
+
+fn pre_market(pipeline: &mut Pipeline<Market>, refresh_at: chrono::NaiveTime) {
+    // A rule's date kind is inferred from the task: a closure, a named fn or a generic fn.
+    pipeline
+        .task(token_refresh)
+        .schedule(daily_at([refresh_at]))
+        .schedule(daily_at([time!("12:00")]).named("token_refresh_noon").decide(|_| Fire::run()))
+        .schedule(every(6.hours()).named("token_refresh_often").decide(always));
     pipeline
         .task(broker_statement)
-        .schedule(daily_at(["07:00"]).for_previous_date().input(|_| 7))
+        .schedule(daily_at([time!("07:00")]).input(7).decide(the_nse_date_before))
         .needs(broker_dates.done_on_same_date());
     pipeline.task(export_statement).after(broker_statement.map(|_: String| 7));
     pipeline.task(broker_dates);
@@ -152,17 +170,16 @@ async fn broker_dates(_run: Run, date: ForDate) -> TaskResult<()> {
 }
 
 fn definition() -> Definition<Market> {
-    definition_refreshing_at("07:33")
+    definition_refreshing_at(time!("07:33"))
 }
 
 /// The definition, with the token refreshed at this time: a value its pipeline captures.
-fn definition_refreshing_at(refresh_at: &str) -> Definition<Market> {
-    let refresh_at = refresh_at.to_owned();
+fn definition_refreshing_at(refresh_at: chrono::NaiveTime) -> Definition<Market> {
     let mut definition = Definition::new(chrono_tz::Asia::Kolkata, || async {
         Ok::<_, std::convert::Infallible>(Market { exchange: Exchange { files: vec!["a".into()] } })
     });
     definition.pipeline("end_of_day", end_of_day);
-    definition.pipeline("pre_market", move |pipeline| pre_market(pipeline, &refresh_at));
+    definition.pipeline("pre_market", move |pipeline| pre_market(pipeline, refresh_at));
     // A callback that cannot fail returns nothing; one that can returns a `Result`.
     definition.on_event(|delivery: downbeat::EventDelivery| async move {
         let _ = delivery.event;
@@ -177,7 +194,7 @@ fn the_definition_is_described_without_problems() {
 
 #[test]
 fn a_pipeline_closure_uses_what_it_captures() {
-    let schedules = downbeat::testing::Schedules::of(definition_refreshing_at("06:15")).unwrap();
+    let schedules = downbeat::testing::Schedules::of(definition_refreshing_at(time!("06:15"))).unwrap();
     let day = downbeat::date!("2026-11-20");
     let times: Vec<_> = schedules.on("token_refresh", day).unwrap().iter().map(downbeat::Occurrence::local).collect();
     assert_eq!(times, [day.and_hms_opt(6, 15, 0).unwrap()]);
@@ -198,19 +215,19 @@ fn an_on_event_closure_may_capture_values() {
 
 #[tokio::test]
 async fn a_task_function_can_be_called_directly() {
-    let day = TradingDay(downbeat::date!("2026-11-20"));
-    let run = TestRun::new(bhav_archive).with_state(Market { exchange: Exchange { files: vec![] } });
-    let outcome = bhav_archive.test(&run, day).await;
+    let day = downbeat::date!("2026-11-20");
+    let run = TestRun::dated(bhav_archive, day).with_state(Market { exchange: Exchange { files: vec![] } });
+    let outcome = bhav_archive.test(&run).await;
     assert_eq!(outcome, Outcome::Skipped("the exchange has not published yet".into()));
     assert_eq!(run.progress_lines(), ["downloading"]);
 }
 
 #[tokio::test]
 async fn a_test_run_records_what_the_function_warned_about() {
-    let day = TradingDay(downbeat::date!("2026-11-20"));
-    let run =
-        TestRun::new(bhav_archive).with_state(Market { exchange: Exchange { files: vec!["a".into(), String::new()] } });
-    let outcome = bhav_archive.test(&run, day).await;
+    let day = downbeat::date!("2026-11-20");
+    let run = TestRun::dated(bhav_archive, day)
+        .with_state(Market { exchange: Exchange { files: vec!["a".into(), String::new()] } });
+    let outcome = bhav_archive.test(&run).await;
     assert!(matches!(outcome, Outcome::Succeeded(_)), "a run that warns still succeeds: {outcome:?}");
     assert_eq!(run.warnings(), ["the exchange listed an empty file; it is left out"]);
 }
@@ -494,5 +511,11 @@ fn the_schedule_test_kit_says_which_date_a_run_is_for() {
     assert_eq!(date, NaiveDate::from_ymd_opt(2026, 11, 21), "the valid date before Monday: Sunday is off");
 
     let archive = schedules.on("morning", monday).unwrap();
-    assert_eq!(schedules.date_for("morning", &archive[0]).unwrap(), None, "an undated task's run has none");
+    assert_eq!(
+        schedules.date_for("morning", &archive[0]).unwrap(),
+        Some(monday),
+        "with no rule, the occurrence's date"
+    );
+    let refresh = schedules.on("token_refresh", monday).unwrap();
+    assert_eq!(schedules.date_for("token_refresh", &refresh[0]).unwrap(), None, "an undated task's run has none");
 }

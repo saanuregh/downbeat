@@ -1,6 +1,6 @@
-//! Running a schedule now (`schedules.run_now`): the task starts with
-//! the input the schedule gives an occurrence now, for a dated task for the date it gives one, the
-//! run names the schedule, and the start follows the same rules as any other.
+//! Running a schedule now (`schedules.run_now`): the task starts with the schedule's input, for a
+//! dated task for the date its rule gives an occurrence now, the run names the schedule, a rule
+//! that skips refuses it, and the start follows the same rules as any other.
 
 use crate::support;
 
@@ -175,14 +175,38 @@ async fn the_preview_shows_the_date_and_a_day_off() {
 }
 
 #[tokio::test]
-async fn an_input_that_panics_is_refused() {
+async fn a_rule_that_panics_is_refused() {
     let database = Database::fresh().await;
     let rpc = local_rpc_in(&database, ScheduleGroup::Firing).await;
 
-    let refused = rpc.refused(run_now_call("input_panics", StartRequest::default())).await;
+    let refused = rpc.refused(run_now_call("rule_panics", StartRequest::default())).await;
 
-    assert_eq!(refusal(&refused), (Code::Application, Some(ErrorCode::BadInput)), "{refused}");
-    assert!(refusal_message(&refused).contains("input_panics"), "{refused}");
+    assert_eq!(refusal(&refused), (Code::Application, Some(ErrorCode::RuleFailed)), "{refused}");
+    assert!(refusal_message(&refused).contains("rule_panics"), "{refused}");
+}
+
+#[tokio::test]
+async fn a_rule_that_skips_refuses_run_now_and_its_preview_with_the_reason() {
+    let database = Database::fresh().await;
+    let rpc = local_rpc_in(&database, ScheduleGroup::Rules).await;
+
+    let refused = rpc.refused(run_now_call("rule_always_skips", StartRequest::default())).await;
+    let call = Request::SchedulesRunNow {
+        name: "rule_always_skips".into(),
+        request: StartRequest::default(),
+        idempotency_key: None,
+        preview: true,
+    };
+    let previewed = rpc.refused(call).await;
+
+    for refused in [refused, previewed] {
+        assert_eq!(refusal(&refused), (Code::Application, Some(ErrorCode::Conflict)), "{refused}");
+        let message = refusal_message(&refused);
+        assert!(message.contains(downbeat_e2e::scheduling_tasks::ALWAYS_SKIPS), "{refused}");
+        assert!(message.contains("start the task itself"), "{refused}");
+    }
+    let runs = rpc.call::<Page<RunView>>(Request::RunsList(RunsQuery::default().task("never_on_the_clock"))).await;
+    assert!(runs.items.is_empty(), "nothing started");
 }
 
 #[tokio::test]
@@ -190,17 +214,13 @@ async fn a_schedule_shows_the_input_run_now_would_take() {
     let database = Database::fresh().await;
     let rpc = local_rpc_in(&database, ScheduleGroup::Rules).await;
 
-    let before = Utc::now().date_naive();
     let schedules = rpc.call::<Vec<ScheduleView>>(Request::SchedulesList { task: None }).await;
-    let after = Utc::now().date_naive();
     let input_now = |name: &str| schedules.iter().find(|schedule| schedule.name == name).unwrap().input_now.clone();
 
-    let today = input_now("on_a_date").expect("a schedule whose input is its date has one now");
-    assert!([json!(before), json!(after)].contains(&today), "{today:?}");
+    assert_eq!(input_now("on_a_date"), Some(json!("2030-01-07")));
     assert_eq!(input_now("fails_on_its_day"), None, "a dated task's schedule gives a date, not an input");
     assert_eq!(input_now("reads_bse"), Some(json!({ "market": "bse", "compare_with": null, "holidays_of": ["nse"] })));
     assert_eq!(input_now("all_day_every"), None, "a schedule without an input");
-    assert_eq!(input_now("backfill_input_panics"), None, "an input function that panics");
     assert_eq!(
         input_now("takes_lopsided"),
         Some(json!({ "inner": { "kept": "a", "written_only": "" } })),

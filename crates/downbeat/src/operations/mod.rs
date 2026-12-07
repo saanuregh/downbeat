@@ -119,8 +119,8 @@ pub(crate) enum Error {
     /// the task's output type.
     #[error("{0}")]
     BadInput(String),
-    /// A `dates` rule of the product failed: the product's code failed, not the request. Holds the
-    /// rule's failure.
+    /// A rule of the product, a `dates` rule or a schedule's rule, failed: the product's code
+    /// failed, not the request. Holds the rule's failure.
     #[error("a rule of the product failed, not the request: {0}")]
     RuleFailed(String),
     #[error("the server's database failed")]

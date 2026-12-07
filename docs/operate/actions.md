@@ -86,14 +86,19 @@ export DOWNBEAT_SERVER_URL=https://downbeat.internal DOWNBEAT_API_KEY=<a key fro
 
 ## Run now
 
-**Run now…** beside a schedule on the Task screen starts the schedule's task with the input the
-schedule gives an occurrence now, such as one broker's read for today.
+**Run now…** beside a schedule on the Task screen starts the schedule's task with the schedule's
+input, as an occurrence now would, such as one broker's read for today.
 
+- The schedule's [rule](../build/schedules.md#deciding-each-occurrence) is asked about an
+  occurrence now. When it skips, Run now and its preview are refused with the rule's reason
+  (`conflict`); to run the task anyway, use **Start** on the task. When it runs, the run is for the
+  date it gives, and starts at once, whatever delay it gives.
 - The preview shows the input.
 - Today being off for the schedule by a dated override does not hold it back,
   and neither does a pause of the schedule; the preview says when either applies.
-- The task's own `dates` and `accepts` rules apply, as for any start. On a day that is not one
-  of a dated task's dates, the run is for its latest date, and the preview says so.
+- The task's own `dates` and `accepts` rules apply, as for any start. When the date the rule gives,
+  or today, is not one of a dated task's dates, the run is for its latest date, and the preview
+  says so.
 - When the same work is already queued, it joins that run.
 - The run and its audit entry record the schedule's name.
 

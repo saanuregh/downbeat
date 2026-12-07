@@ -42,12 +42,17 @@ pub enum Event {
         /// When it was told overdue.
         overdue_since: DateTime<Utc>,
     },
-    /// Occurrences of a schedule were dropped because no server ran in time.
+    /// Occurrences of a schedule were dropped because no server ran in time. Only occurrences the
+    /// schedule's rule would have run count.
     OccurrencesDropped {
         /// The schedule whose occurrences were dropped.
         schedule: String,
         /// How many were dropped.
         count: i64,
+        /// True when counting stopped at a cap of rule calls, so `count` is a lower bound and `first`
+        /// is the oldest one counted.
+        #[serde(default)]
+        at_least: bool,
         /// The first dropped occurrence.
         first: DateTime<Utc>,
         /// The last dropped occurrence.
@@ -114,8 +119,9 @@ impl Event {
                 "{task} has succeeded again after being overdue since {}.",
                 overdue_since.format("%Y-%m-%d %H:%M UTC")
             ),
-            Event::OccurrencesDropped { schedule, count, first, last } => format!(
-                "Schedule {schedule} dropped {count} missed {}, from {} to {}.",
+            Event::OccurrencesDropped { schedule, count, at_least, first, last } => format!(
+                "Schedule {schedule} dropped {}{count} missed {}, from {} to {}.",
+                if *at_least { "at least " } else { "" },
                 if *count == 1 { "occurrence" } else { "occurrences" },
                 first.format("%Y-%m-%d %H:%M UTC"),
                 last.format("%Y-%m-%d %H:%M UTC")
@@ -211,9 +217,26 @@ mod tests {
                 "nightly is overdue: it has never succeeded.",
             ),
             (
-                Event::OccurrencesDropped { schedule: "hourly".into(), count: 3, first: at(1), last: at(3) },
+                Event::OccurrencesDropped {
+                    schedule: "hourly".into(),
+                    count: 3,
+                    at_least: false,
+                    first: at(1),
+                    last: at(3),
+                },
                 true,
                 "Schedule hourly dropped 3 missed occurrences, from 2030-01-02 01:00 UTC to 2030-01-02 03:00 UTC.",
+            ),
+            (
+                Event::OccurrencesDropped {
+                    schedule: "hourly".into(),
+                    count: 999,
+                    at_least: true,
+                    first: at(1),
+                    last: at(3),
+                },
+                true,
+                "Schedule hourly dropped at least 999 missed occurrences, from 2030-01-02 01:00 UTC to 2030-01-02 03:00 UTC.",
             ),
             (
                 Event::ScheduleFailed {

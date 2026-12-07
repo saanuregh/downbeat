@@ -127,12 +127,12 @@ instant:
 | --- | --- |
 | `Schedules::of(definition())` | Builds the definition as a role would, or fails with `check`'s problems. |
 | `.names()` | The definition's schedules, sorted. |
-| `.day(date)` | Every occurrence of every schedule on a local date, sorted by instant and then schedule name. Each `Firing` has the `schedule`, `task`, `occurrence`, `input` and `for_date`, and `repeats`, true for an `every(…)` schedule, so a test can summarise frequent ones. |
-| `.on(schedule, date)` | The occurrences on a local date, after the task's dates. Dated overrides live in the database and are not applied. |
-| `.next_after(schedule, instant)` | The first occurrence after an instant. |
-| `.between(schedule, after, until)` | What a server that was down in between would find missed. |
-| `.input_for(schedule, &occurrence)` | The input a run for that occurrence receives, as JSON. |
-| `.date_for(schedule, &occurrence)` | The date a run for that occurrence is for: `None` for an undated task, the occurrence's date, or with `.for_previous_date()` the task's latest date before it. |
+| `.day(date)` | Every occurrence of every schedule on a local date, sorted by instant and then schedule name, each decided as firing decides it: the schedule's [rule](schedules.md#deciding-each-occurrence) is called, and the task's dates rule asked about the run's date. Each `Firing` has the `schedule`, `task`, `occurrence`, `input` and `for_date`; `skipped`, the reason when the occurrence has no run (`None` when it runs); and `repeats`, true for an `every(…)` schedule, so a test can summarise frequent ones. |
+| `.on(schedule, date)` | The occurrences on a local date that run. Dated overrides live in the database and are not applied. |
+| `.next_after(schedule, instant)` | The first of the schedule's times after an instant; its rule is not asked. |
+| `.between(schedule, after, until)` | What a server that was down in between would find missed, before the rule decides each. |
+| `.input_of(schedule)` | The input every run of the schedule receives, as JSON. |
+| `.date_for(schedule, &occurrence)` | The date a run for that occurrence is for: `None` for an undated task and when the occurrence has no run; otherwise the date the schedule's rule gives, or the occurrence's date. |
 
 In a test:
 
@@ -140,7 +140,8 @@ In a test:
 let schedules = Schedules::of(definition_for(AppEnv::Production)).unwrap();
 let monday = NaiveDate::from_ymd_opt(2026, 11, 23).unwrap();
 let times = schedules.on("fetch_prices", monday).unwrap();
-assert_eq!(times.first().map(|occurrence| occurrence.local().time()), chrono::NaiveTime::from_hms_opt(9, 15, 0));
+assert_eq!(times.first().map(|occurrence| occurrence.local().time()), Some(time!("09:15")));
+let skipped: Vec<_> = schedules.day(monday).unwrap().into_iter().filter(|firing| firing.skipped.is_some()).collect();
 ```
 
 The methods that name a schedule fail with `ScheduleLookup`:
@@ -148,7 +149,7 @@ The methods that name a schedule fail with `ScheduleLookup`:
 | Variant | When |
 | --- | --- |
 | `Unknown` | No schedule has the name. |
-| `Failed` | Its input function or its task's dates rule panicked, or the input does not fit the rule. |
+| `Failed` | Its rule or its task's dates rule panicked, or the input does not fit the dates rule. |
 
 So a typo in a test fails, instead of looking like a schedule that is off.
 
@@ -166,23 +167,19 @@ the fix, on:
 - a `#[task]` or `#[program]` compiled into the binary that no pipeline names;
 - a link to a task no pipeline names, a parent listed twice, a cycle, or a join whose parents share
   no first task;
-- `if_changed` on a task whose input type is `()`, `.for_previous_date()` on a task that is not dated,
-  `.only_after_task_dates()` without `.for_previous_date()` or on a task with no dates rule, a task
-  that needs itself;
+- `if_changed` on a task whose input type is `()`, a task that needs itself;
 - limits that cannot work, when written as a const or another expression rather than a literal,
   which fails to compile instead (see [limits](tasks.md#limits)): `retry_on` or `backoff` on a
   task with one attempt, where they do nothing; `attempts = 0`; a backoff whose first delay is
   above its maximum; a zero `timeout`, `recheck_every` or `give_up_after`; `keep_runs_at_most = 0`;
-- an empty weekday or day-of-month list, a time that does not parse, an interval under one second or over
-  one day, a day of the month outside 1 to 31, an `expire_after` under one minute, a second
-  schedule with no name, `daily_at` with no times;
+- an interval under one second or over one day, a second schedule with no name, `daily_at` with no
+  times, an input that cannot be written as JSON (a time that does not exist fails to compile with
+  `time!`, and `.for_date` on an undated task's schedule does not compile);
 - settings whose shutdown steps do not fit in `stop_within`, a lease shorter than two heartbeats,
   or a zero `poll` or `heartbeat`.
 
 It warns, without failing, about:
 
-- each dated task without a dates rule whose schedule has weekdays or days of the month, because
-  those turn off occurrences, not dates;
 - each task whose own `kill_grace` is longer than `stop_within`, which a deploy cannot give it;
 - each program task whose program gets no passed variable (its own or the definition's) and no
   `.env(…)`, so it starts with an empty environment. `check` calls the task's function to see its

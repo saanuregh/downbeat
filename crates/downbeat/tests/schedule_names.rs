@@ -1,8 +1,6 @@
-//! How schedules are named: one schedule per input value (`.for_each_input`), and other times in
-//! another deployment as a schedule the definition adds only there, as the test kit sees each
-//! deployment's definition and as `check` refuses their misuse.
-
-use std::fmt;
+//! How schedules are named: one schedule per input value, added in a loop and named after its
+//! value, and other times in another deployment as a schedule the definition adds only there, as
+//! the test kit sees each deployment's definition and as `check` refuses their misuse.
 
 use downbeat::prelude::*;
 use downbeat::testing::{ScheduleLookup, Schedules, check};
@@ -16,22 +14,10 @@ enum Broker {
     East,
 }
 
-impl fmt::Display for Broker {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Debug::fmt(self, f)
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TaskData)]
 struct Market {
     exchange: String,
     segment: String,
-}
-
-impl fmt::Display for Market {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} {}", self.exchange, self.segment)
-    }
 }
 
 fn market(exchange: &str, segment: &str) -> Market {
@@ -123,20 +109,19 @@ fn each_deployment_s_definition_has_only_its_own_schedule() {
 
 fn per_broker(pipeline: &mut Pipeline) {
     the_rest(pipeline, &["expire_tokens", "intraday"]);
-    pipeline.task(expire_tokens).schedules(daily_at(["04:19"]).for_each_input([
-        Broker::North,
-        Broker::South,
-        Broker::East,
-    ]));
+    let mut tokens = pipeline.task(expire_tokens);
+    for (broker, name) in [(Broker::North, "north"), (Broker::South, "south"), (Broker::East, "east")] {
+        tokens = tokens.schedule(daily_at([time!("04:19")]).input(broker).named(&format!("expire_tokens_{name}")));
+    }
     pipeline.task(intraday).schedules(
-        daily_at(["21:45"])
-            .named("intraday_timeseries")
-            .for_each_input([market("NSE", "Equity"), market("NSE", "F&O")]),
+        [(market("NSE", "Equity"), "nse_equity"), (market("NSE", "F&O"), "nse_f_o")].map(|(market, name)| {
+            daily_at([time!("21:45")]).input(market).named(&format!("intraday_timeseries_{name}"))
+        }),
     );
 }
 
 #[test]
-fn for_each_input_makes_one_schedule_per_value_named_after_it() {
+fn a_loop_makes_one_schedule_per_value_each_named_after_it() {
     let schedules = Schedules::of(definition(per_broker)).unwrap();
     assert_eq!(
         schedules.names(),
@@ -172,17 +157,20 @@ fn assert_reported(problems: &[String], expected: &str) {
 
 fn misuses(pipeline: &mut Pipeline) {
     the_rest(pipeline, &["expire_tokens", "intraday"]);
-    pipeline.task(expire_tokens).schedules(daily_at(["04:19"]).for_each_input([Broker::North, Broker::North]));
-    pipeline.task(intraday).schedules(daily_at(["21:45"]).for_each_input([market("", "")]));
+    pipeline.task(expire_tokens).schedules(
+        [Broker::North, Broker::South].map(|broker| daily_at([time!("04:19")]).input(broker).named("tokens")),
+    );
+    pipeline.task(intraday).schedules(
+        [market("NSE", "Equity"), market("NSE", "F&O")].map(|market| daily_at([time!("21:45")]).input(market)),
+    );
 }
 
 #[test]
-fn check_refuses_each_misuse_of_for_each_input() {
+fn check_refuses_a_loop_that_names_two_schedules_alike() {
     let problems = problems(misuses);
-    for expected in [
-        "expire_tokens_north: for_each_input gave two inputs this name; each input's text must differ",
-        "intraday: for_each_input gave an input with no letters or digits to name its schedule by; give its type a Display that has some",
-    ] {
+    for expected in
+        ["tokens: two schedules have this name", "intraday: a task's second schedule needs a name: add .named(\"…\")"]
+    {
         assert_reported(&problems, expected);
     }
 }

@@ -39,12 +39,13 @@ async fn close_note(_run: Run, date: ForDate) -> TaskResult<()> {
 
 fn closes(pipeline: &mut Pipeline) {
     pipeline.task(session_close);
-    pipeline.task(close_publish).after(session_close).schedule(daily_at(["19:00"]).named("publish_evening"));
-    pipeline
-        .task(close_archive)
-        .after(close_publish)
-        .schedule(daily_at(["07:30"]).named("archive_next_morning").for_previous_date());
-    pipeline.task(close_note).after(session_close).schedule(daily_at(["20:00"]).named("note_evening"));
+    pipeline.task(close_publish).after(session_close).schedule(daily_at([time!("19:00")]).named("publish_evening"));
+    pipeline.task(close_archive).after(close_publish).schedule(
+        daily_at([time!("07:30")])
+            .named("archive_next_morning")
+            .decide(|o| Fire::run().for_date(o.date().pred_opt().unwrap())),
+    );
+    pipeline.task(close_note).after(session_close).schedule(daily_at([time!("20:00")]).named("note_evening"));
 }
 
 #[test]

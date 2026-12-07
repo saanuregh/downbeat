@@ -12,7 +12,7 @@ async fn quote(_run: Run, broker_id: u32) -> TaskResult<()> {
 
 fn quotes(pipeline: &mut Pipeline) {
     pipeline.task(quote).schedules(
-        [3, 7].map(|broker_id| daily_at(["08:00"]).named(&format!("quote_{broker_id}")).input(move |_| broker_id)),
+        [3, 7].map(|broker_id| daily_at([time!("08:00")]).named(&format!("quote_{broker_id}")).input(broker_id)),
     );
 }
 

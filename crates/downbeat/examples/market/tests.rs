@@ -30,8 +30,9 @@ fn prices_are_fetched_every_half_hour_of_a_trading_day() {
 fn a_trading_day_and_a_saturday_at_a_glance() {
     let schedules = Schedules::of(definition_for(Deployment::Production)).unwrap();
     // Each schedule that fires more than twice a day as one line with its count, then every other
-    // firing in order.
+    // firing in order; an occurrence a schedule's rule skips is left out.
     let summary = |firings: Vec<Firing>| -> Vec<String> {
+        let firings: Vec<Firing> = firings.into_iter().filter(|firing| firing.skipped.is_none()).collect();
         let mut counts = std::collections::BTreeMap::<String, usize>::new();
         for firing in &firings {
             *counts.entry(firing.schedule.clone()).or_default() += 1;

@@ -31,24 +31,6 @@ pub(crate) fn run<S>(definition: Definition<S>) -> ExitCode {
 
 /// Things that are allowed but worth a second look. They do not fail `check`.
 pub(crate) fn warnings(registry: &Registry) -> Vec<String> {
-    // A schedule's weekdays or days of the month turn occurrences off, not the task's dates:
-    // backfills, the default date and `.for_previous_date()` would still count those days.
-    let dates = registry.tasks.values().filter(|task| task.spec.dated && task.spec.dates.is_none()).flat_map(|task| {
-        task.schedules.iter().filter_map(|name| {
-            let schedule = registry.schedules.get(name)?;
-            let limit = if schedule.weekdays.is_some() {
-                "weekdays"
-            } else if schedule.month_days.is_some() {
-                "days of the month"
-            } else {
-                return None;
-            };
-            Some(format!(
-                "{}: its schedule {name} has {limit}, but the task has no dates rule; backfills and the default date count every date",
-                task.spec.name
-            ))
-        })
-    });
     // A shutdown cannot wait longer than the platform allows, so such a task is cut short there.
     let grace = registry.tasks.values().filter_map(|task| {
         let grace = task.spec.limits.kill_grace?;
@@ -62,10 +44,7 @@ pub(crate) fn warnings(registry: &Registry) -> Vec<String> {
             )
         })
     });
-    dates
-        .chain(grace)
-        .chain(registry.tasks.values().filter_map(|task| passes_no_environment(task, &registry.program_env)))
-        .collect()
+    grace.chain(registry.tasks.values().filter_map(|task| passes_no_environment(task, &registry.program_env))).collect()
 }
 
 /// A program task whose program gets no passed variable (its own or the definition's) and no `env`

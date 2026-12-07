@@ -121,7 +121,7 @@ async fn the_next_occurrence_is_the_schedules_next_time_even_after_a_failed_fire
     let expected = next_time_on_the_31st(Utc::now());
 
     let schedules = rpc.call::<Vec<ScheduleView>>(Request::SchedulesList { task: None }).await;
-    let task = rpc.call::<TaskView>(Request::TasksGet { name: "on_the_clock".into() }).await;
+    let task = rpc.call::<TaskView>(Request::TasksGet { name: "on_the_31st".into() }).await;
 
     let view = |name: &str| schedules.iter().find(|schedule| schedule.name == name).unwrap();
     assert_eq!(view("three_times_on_the_31st").next_occurrence, Some(expected));
@@ -136,11 +136,13 @@ async fn the_calendar_shows_each_occurrences_finished_run_and_whether_its_schedu
     let finished = "SELECT count(*) >= 2 FROM downbeat.run_history WHERE schedule = 'ticker' AND status = 'succeeded'";
     eventually(&database.pool, finished, support::SOON).await;
     rpc.pause_until_resumed(PauseKind::Schedule, "ticker", "enough").await;
-    let runs: Vec<(Uuid, DateTime<Utc>)> =
-        sqlx::query_as("SELECT run_id, due_at FROM downbeat.run_history WHERE schedule = 'ticker' ORDER BY due_at")
-            .fetch_all(&database.pool)
-            .await
-            .unwrap();
+    // A run a busy worker claims over a second late expires instead; those are not looked at.
+    let runs: Vec<(Uuid, DateTime<Utc>)> = sqlx::query_as(
+        "SELECT run_id, due_at FROM downbeat.run_history WHERE schedule = 'ticker' AND status = 'succeeded' ORDER BY due_at",
+    )
+    .fetch_all(&database.pool)
+    .await
+    .unwrap();
 
     let date = runs[0].1.date_naive();
     let calendar = rpc.call::<CalendarDay>(Request::CalendarGet { date: Some(date) }).await;

@@ -15,11 +15,11 @@ use sqlx::PgPool;
 use support::Database;
 
 /// The test product with the schedules that fire all day.
-fn firing() -> downbeat::Definition<downbeat_e2e::AppState> {
+pub(super) fn firing() -> downbeat::Definition<downbeat_e2e::AppState> {
     definition_for(ScheduleGroup::Firing)
 }
 
-async fn registered() -> Database {
+pub(super) async fn registered() -> Database {
     let database = Database::fresh().await;
     measure::register_schedules(&database.pool, firing()).await.unwrap();
     database
@@ -29,12 +29,12 @@ async fn register(pool: &PgPool) {
     measure::register_schedules(pool, firing()).await.unwrap();
 }
 
-async fn fire(pool: &PgPool) {
+pub(super) async fn fire(pool: &PgPool) {
     measure::fire_due_schedules(pool, firing()).await.unwrap();
 }
 
 /// Makes only these schedules due, each with this watermark.
-async fn due_only(pool: &PgPool, schedules: &[&str], watermark: DateTime<Utc>) {
+pub(super) async fn due_only(pool: &PgPool, schedules: &[&str], watermark: DateTime<Utc>) {
     sqlx::query("UPDATE downbeat.schedule_state SET next_due_at = NULL WHERE schedule <> ALL($1)")
         .bind(schedules)
         .execute(pool)
@@ -49,7 +49,7 @@ async fn due_only(pool: &PgPool, schedules: &[&str], watermark: DateTime<Utc>) {
 }
 
 /// This many minutes ago, to the whole second. The definition's zone is UTC.
-fn ago(minutes: i64) -> DateTime<Utc> {
+pub(super) fn ago(minutes: i64) -> DateTime<Utc> {
     let at = Utc::now() - TimeDelta::minutes(minutes);
     DateTime::from_timestamp(at.timestamp(), 0).unwrap()
 }
@@ -69,7 +69,7 @@ async fn latest_mark() -> DateTime<Utc> {
 }
 
 /// Turns a schedule off on these dates, straight into the override table.
-async fn turn_off(pool: &PgPool, schedule: &str, dates: &[NaiveDate]) {
+pub(super) async fn turn_off(pool: &PgPool, schedule: &str, dates: &[NaiveDate]) {
     for date in dates {
         sqlx::query(
             "INSERT INTO downbeat.schedule_override (schedule, date, note, created_by)
@@ -93,7 +93,7 @@ async fn runs(pool: &PgPool, schedule: &str) -> Vec<(DateTime<Utc>, Option<DateT
 }
 
 /// The details of the events of this kind recorded for a schedule.
-async fn events(pool: &PgPool, schedule: &str, event: &str) -> Vec<Value> {
+pub(super) async fn events(pool: &PgPool, schedule: &str, event: &str) -> Vec<Value> {
     sqlx::query_scalar(
         "SELECT detail FROM downbeat.audit WHERE action = 'event' AND schedule = $1 AND detail->>'event' = $2 ORDER BY audit_id",
     )
@@ -123,7 +123,7 @@ async fn state(pool: &PgPool, schedule: &str) -> (DateTime<Utc>, Option<DateTime
         .unwrap()
 }
 
-fn instant(value: &Value) -> DateTime<Utc> {
+pub(super) fn instant(value: &Value) -> DateTime<Utc> {
     value.as_str().unwrap().parse().unwrap()
 }
 
@@ -154,7 +154,7 @@ async fn removing_an_override_never_fires_a_time_before_the_watermark() {
 
 // Rule 11 for `daily_at` is a unit test of `CompiledSchedule::expiry`.
 
-// Rules 8 and 11 for `expire_after`.
+// Rules 8 and 11.
 #[tokio::test]
 async fn only_the_latest_missed_occurrence_creates_a_run_and_the_earlier_ones_are_reported_dropped() {
     let database = registered().await;
@@ -164,7 +164,7 @@ async fn only_the_latest_missed_occurrence_creates_a_run_and_the_earlier_ones_ar
     due_only(pool, &["every_ten_minutes"], latest - TimeDelta::minutes(55)).await;
     fire(pool).await;
 
-    assert_eq!(runs(pool, "every_ten_minutes").await, [(latest, Some(latest + TimeDelta::hours(1)))]);
+    assert_eq!(runs(pool, "every_ten_minutes").await, [(latest, Some(latest + TimeDelta::minutes(10)))]);
     let dropped = events(pool, "every_ten_minutes", "occurrences_dropped").await;
     assert_eq!(dropped.len(), 1, "{dropped:?}");
     assert_eq!(dropped[0]["count"], 5);
@@ -172,23 +172,25 @@ async fn only_the_latest_missed_occurrence_creates_a_run_and_the_earlier_ones_ar
     assert_eq!(instant(&dropped[0]["last"]), latest - TimeDelta::minutes(10));
 }
 
-// Rule 8.
+// Rule 8: today is off, so the latest missed occurrence is yesterday's last, which expired at
+// midnight, one interval later.
 #[tokio::test]
 async fn an_expired_latest_occurrence_creates_no_run_and_is_reported_with_the_dropped_ones() {
     let database = registered().await;
     let pool = &database.pool;
-    let latest = latest_mark().await;
-    // Its expiry is a minute, the shortest `check` allows, so the latest occurrence must be older.
-    let late = (Utc::now() - latest).to_std().unwrap();
-    tokio::time::sleep(std::time::Duration::from_secs(65).saturating_sub(late)).await;
-    due_only(pool, &["missed_and_expired"], latest - TimeDelta::minutes(55)).await;
+    let today = Utc::now().date_naive();
+    let midnight = today.and_time(chrono::NaiveTime::MIN).and_utc();
+    // Yesterday's 23:10 to 23:50 are missed; today and tomorrow are off, in case midnight passes.
+    turn_off(pool, "missed_and_expired", &[today, today.succ_opt().unwrap()]).await;
+    due_only(pool, &["missed_and_expired"], midnight - TimeDelta::minutes(55)).await;
     fire(pool).await;
 
-    assert!(runs(pool, "missed_and_expired").await.is_empty(), "over a minute late is past its one-minute expiry");
+    assert!(runs(pool, "missed_and_expired").await.is_empty(), "yesterday's last expired at midnight");
     let dropped = events(pool, "missed_and_expired", "occurrences_dropped").await;
     assert_eq!(dropped.len(), 1, "{dropped:?}");
-    assert_eq!(dropped[0]["count"], 6);
-    assert_eq!(instant(&dropped[0]["last"]), latest);
+    assert_eq!(dropped[0]["count"], 5);
+    assert_eq!(instant(&dropped[0]["first"]), midnight - TimeDelta::minutes(50));
+    assert_eq!(instant(&dropped[0]["last"]), midnight - TimeDelta::minutes(10));
 }
 
 // Rules 8 and 9.
@@ -249,17 +251,17 @@ async fn the_watermark_never_moves_backwards() {
     assert_eq!(state(pool, "never_fires").await.0, ahead, "registering a stale, changed schedule");
 }
 
-// Rules 10 and 10.1, for a schedule input and a dates rule that panic.
+// Rules 10 and 10.1, for a schedule's rule and a dates rule that panic.
 #[tokio::test]
-async fn a_panicking_input_or_dates_rule_costs_only_its_own_schedule() {
+async fn a_panicking_schedule_rule_or_dates_rule_costs_only_its_own_schedule() {
     let database = registered().await;
     let pool = &database.pool;
     let watermark = ago(60);
-    due_only(pool, &["input_panics", "dates_rule_panics", "every_ten_minutes"], watermark).await;
+    due_only(pool, &["rule_panics", "dates_rule_panics", "every_ten_minutes"], watermark).await;
     fire(pool).await;
 
     assert_eq!(runs(pool, "every_ten_minutes").await.len(), 1, "the other schedule still fires");
-    for schedule in ["input_panics", "dates_rule_panics"] {
+    for schedule in ["rule_panics", "dates_rule_panics"] {
         assert!(runs(pool, schedule).await.is_empty(), "{schedule}");
         let failed = events(pool, schedule, "schedule_failed").await;
         assert_eq!(failed.len(), 1, "{schedule}: {failed:?}");
@@ -379,7 +381,7 @@ async fn a_schedule_locked_by_another_transaction_is_skipped_not_waited_on() {
     measure::register_schedules(&database.pool, definition_for(ScheduleGroup::Rules)).await.unwrap();
     for statement in [
         "UPDATE downbeat.schedule_state SET next_due_at = NULL WHERE schedule <> 'ticks_unless_unchanged'",
-        "UPDATE downbeat.schedule_state SET next_due_at = now(), watermark = now() - interval '3 seconds'
+        "UPDATE downbeat.schedule_state SET next_due_at = now(), watermark = now() - interval '25 hours'
           WHERE schedule = 'ticks_unless_unchanged'",
     ] {
         sqlx::query(statement).execute(&database.pool).await.unwrap();

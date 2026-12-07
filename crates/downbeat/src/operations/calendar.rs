@@ -8,16 +8,20 @@ use uuid::Uuid;
 
 use super::{Error, Operations};
 use crate::reasons;
+use crate::registry::Registry;
 use crate::schedule::plan::{self, PlanSource, ScheduleOverride};
 use crate::schedule::{CompiledSchedule, DayPlan, Occurrence};
 use crate::store::ending::HistoryRow;
 use crate::store::{history, overrides, schedules};
 use crate::views;
 
-/// Every occurrence of every schedule on a date, in time order, after the tasks' dates rules,
-/// overrides and pauses; past occurrences show their run, or why there was none. Four statements whatever the
-/// number of schedules: overrides, pauses, finished runs and joined requests.
-/// `date` is today in the product's zone when not given.
+/// Every occurrence of every schedule on a date, in time order, after overrides, the schedules'
+/// rules, the tasks' dates rules and pauses; past occurrences show their run, or why there was
+/// none. An occurrence the schedule's rule skips, or whose run's date is off, is left out, and a
+/// schedule with none left that day shows as off, with the first one's reason. Times are the
+/// occurrences' own, whatever delay a rule gives their runs. Four statements whatever the number of
+/// schedules: overrides, pauses, finished runs and joined requests. `date` is today in the
+/// product's zone when not given.
 pub(crate) async fn calendar(ops: &Operations, date: Option<NaiveDate>) -> Result<CalendarDay, Error> {
     let registry = &ops.registry;
     let date = date.unwrap_or_else(|| Utc::now().with_timezone(&registry.zone).date_naive());
@@ -28,30 +32,16 @@ pub(crate) async fn calendar(ops: &Operations, date: Option<NaiveDate>) -> Resul
     let mut days_off = Vec::new();
     let mut planned = Vec::new();
     for schedule in registry.schedules.values() {
-        // A dates rule or an input that fails costs only its own schedule (spec 10.1): it is listed
-        // as having no occurrences, with why, and every other schedule is shown as usual.
-        let (day_plan, source) = match plan::plan_for(registry, schedule, &overrides, date) {
-            Ok(plan) => plan,
-            Err(error) => {
-                days_off.push(DayOff {
-                    schedule: schedule.name.clone(),
-                    reason: format!("Its day could not be planned: {error}."),
-                });
-                continue;
-            }
-        };
-        if let DayPlan::Off(reason) = &day_plan {
-            let by = match &source {
-                PlanSource::TaskDates(rule) => format!(" (rule {rule})"),
-                PlanSource::Override => " (dated override)".to_owned(),
-                PlanSource::Normal => String::new(),
-            };
-            days_off.push(DayOff { schedule: schedule.name.clone(), reason: format!("{reason}{by}") });
-            continue;
-        }
-        let occurrences = schedule.occurrences_on(date, &day_plan);
-        if !occurrences.is_empty() {
-            planned.push((schedule, occurrences));
+        // A rule that fails costs only its own schedule (spec 10.1): it is listed as having no
+        // occurrences, with why, and every other schedule is shown as usual.
+        match day_of(registry, schedule, &overrides, date) {
+            Ok(Day::Runs(occurrences)) => planned.push((schedule, occurrences)),
+            Ok(Day::None) => {}
+            Ok(Day::Off(reason)) => days_off.push(DayOff { schedule: schedule.name.clone(), reason }),
+            Err(error) => days_off.push(DayOff {
+                schedule: schedule.name.clone(),
+                reason: format!("Its day could not be planned: {error}."),
+            }),
         }
     }
     let (became_runs, became_joined) = what_occurrences_became(ops, &planned).await?;
@@ -71,6 +61,52 @@ pub(crate) async fn calendar(ops: &Operations, date: Option<NaiveDate>) -> Resul
     }
     entries.sort_by_key(|entry| entry.at);
     Ok(CalendarDay { date, entries, days_off })
+}
+
+/// A schedule's day on the calendar.
+enum Day {
+    /// The occurrences that run.
+    Runs(Vec<Occurrence>),
+    /// Its times have none on this date.
+    None,
+    /// Off, with the reason and what said so.
+    Off(String),
+}
+
+/// What a schedule does on `date`: its plan, then each occurrence decided as firing decides it.
+fn day_of(
+    registry: &Registry,
+    schedule: &CompiledSchedule,
+    overrides: &[ScheduleOverride],
+    date: NaiveDate,
+) -> Result<Day, String> {
+    let (day_plan, source) = plan::plan_for(registry, schedule, overrides, date)?;
+    if let DayPlan::Off(reason) = &day_plan {
+        let by = match &source {
+            PlanSource::TaskDates(rule) => format!(" (rule {rule})"),
+            PlanSource::Override => " (dated override)".to_owned(),
+            PlanSource::Normal => String::new(),
+        };
+        return Ok(Day::Off(format!("{reason}{by}")));
+    }
+    let mut runs = Vec::new();
+    let mut first_reason = None;
+    let occurrences = schedule.occurrences_on(date, &day_plan);
+    if occurrences.is_empty() {
+        return Ok(Day::None);
+    }
+    for occurrence in occurrences {
+        match plan::decide(registry, schedule, &occurrence)?.no_run_reason() {
+            None => runs.push(occurrence),
+            Some(reason) => {
+                first_reason.get_or_insert(reason);
+            }
+        }
+    }
+    Ok(match first_reason {
+        Some(reason) if runs.is_empty() => Day::Off(reason),
+        _ => Day::Runs(runs),
+    })
 }
 
 /// An occurrence: its schedule and due time.

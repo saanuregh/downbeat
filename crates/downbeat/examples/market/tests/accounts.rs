@@ -48,11 +48,7 @@ fn accounts_are_synced_on_weekdays_only() {
 #[test]
 fn each_account_schedule_syncs_its_own_account() {
     let schedules = Schedules::of(definition_for(Deployment::Production)).unwrap();
-    let monday = schedules.on("sync_account_3", date(2026, 11, 23)).unwrap();
-    assert_eq!(
-        schedules.input_for("sync_account_3", &monday[0]).unwrap(),
-        serde_json::json!({ "broker": "South", "id": 3 })
-    );
+    assert_eq!(schedules.input_of("sync_account_3").unwrap(), serde_json::json!({ "broker": "South", "id": 3 }));
 }
 
 #[test]

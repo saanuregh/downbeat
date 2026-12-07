@@ -8,7 +8,7 @@ use downbeat::measure;
 use downbeat_e2e::{ScheduleGroup, definition_for};
 use support::Database;
 
-// Rule 11 for `every` with no `expire_after`.
+// Rule 11 for `every`.
 #[tokio::test]
 async fn an_every_run_expires_after_one_interval() {
     let database = Database::fresh().await;

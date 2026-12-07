@@ -129,15 +129,14 @@ async fn an_error_starting_a_date_fails_the_backfill() {
     let database = Database::fresh().await;
     let pool = &database.pool;
     let rpc = local_rpc_in(&database, ScheduleGroup::Rules).await;
-    let id = start_backfill(&rpc, ("backfill_cannot_start", "backfill_input_panics"), "2030-01-01", "2030-12-31", true)
-        .await;
+    let id = start_backfill(&rpc, ("on_a_panicking_rule", "dates_rule_panics"), "2030-01-01", "2030-12-31", true).await;
 
     wait_for_state(pool, id, "failed").await;
     let (_, reason) = backfill_state(pool, id).await;
     assert!(reason.as_deref().is_some_and(|reason| reason.contains("panicked")), "{reason:?}");
     let runs: i64 = sqlx::query_scalar(
-        "SELECT (SELECT count(*) FROM downbeat.run WHERE task_name = 'backfill_cannot_start')
-              + (SELECT count(*) FROM downbeat.run_history WHERE task_name = 'backfill_cannot_start')",
+        "SELECT (SELECT count(*) FROM downbeat.run WHERE task_name = 'on_a_panicking_rule')
+              + (SELECT count(*) FROM downbeat.run_history WHERE task_name = 'on_a_panicking_rule')",
     )
     .fetch_one(pool)
     .await

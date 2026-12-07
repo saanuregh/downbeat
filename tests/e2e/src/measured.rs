@@ -13,7 +13,7 @@ use crate::{AppState, Number, ScheduleGroup};
 pub static MEASURED_SCHEDULES: AtomicUsize = AtomicUsize::new(0);
 
 /// How many schedules `on_slow_schedules` gets, each every second, in the `Measured` schedule group
-/// only, each taking 30 ms to work out its input, so firing them all takes over a second. It is 0
+/// only, each taking 30 ms to decide each occurrence in its rule, so firing them all takes over a second. It is 0
 /// except in the test that a firing pass ends.
 pub static SLOW_SCHEDULES: AtomicUsize = AtomicUsize::new(0);
 
@@ -50,19 +50,18 @@ pub fn measured_tasks(pipeline: &mut Pipeline<AppState>, group: ScheduleGroup) {
     for index in 0..MEASURED_SCHEDULES.load(Ordering::Relaxed) {
         // A distinct input per schedule, so their runs are not joined as the same work.
         let n = i64::try_from(index).unwrap_or(i64::MAX);
-        scheduled = scheduled.schedules(group.when_in(
-            MEASURED,
-            every(1.minutes()).named(&format!("every_minute_{index}")).input(move |_| Number { n }),
-        ));
+        scheduled = scheduled.schedules(
+            group.when_in(MEASURED, every(1.minutes()).named(&format!("every_minute_{index}")).input(Number { n })),
+        );
     }
     let mut slow = pipeline.task(on_slow_schedules);
     for index in 0..SLOW_SCHEDULES.load(Ordering::Relaxed) {
         let n = i64::try_from(index).unwrap_or(i64::MAX);
         slow = slow.schedules(group.when_in(
             MEASURED,
-            every(1.seconds()).named(&format!("slow_every_second_{index}")).input(move |_| {
+            every(1.seconds()).named(&format!("slow_every_second_{index}")).input(Number { n }).decide(|_| {
                 std::thread::sleep(Duration::from_millis(30));
-                Number { n }
+                Fire::run()
             }),
         ));
     }

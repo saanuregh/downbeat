@@ -2,43 +2,46 @@
 //! to `.schedule(…)` in a pipeline.
 
 pub(crate) mod compile;
+mod decide;
 pub(crate) mod plan;
 mod rule;
 pub(crate) mod times;
 
-use std::fmt::Display;
 use std::marker::PhantomData;
-use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::{DateTime, NaiveDate, NaiveDateTime, TimeZone as _, Utc, Weekday};
+use chrono::{DateTime, Datelike as _, NaiveDate, NaiveDateTime, NaiveTime, Utc, Weekday};
 use serde_json::Value;
 
-use crate::task::TaskData;
+use crate::task::{DateKind, TaskData};
 
 pub(crate) use crate::dates::DateIs;
+pub use decide::{ChoosesDate, Fire};
+pub(crate) use decide::{Rule, Verdict};
 pub use rule::DateRule;
 pub(crate) use rule::{DatesRule, erase};
 pub(crate) use times::{CompiledSchedule, DayPlan, Times};
 
-/// Fire every day at these wall-clock times, such as `daily_at(["07:33", "08:01"])`. Any list of
-/// strings works, so computed times need no conversion.
-pub fn daily_at(times: impl IntoIterator<Item = impl AsRef<str>>) -> Schedule<()> {
-    Schedule::new(ScheduleForm::daily_at(times))
+/// Fire every day at these wall-clock times, such as `daily_at([time!("07:33"), time!("16:00")])`.
+/// Any list of times works, so computed times need no conversion. `D` is the task's date kind,
+/// inferred where the schedule is added.
+pub fn daily_at<D: DateKind>(times: impl IntoIterator<Item = NaiveTime>) -> Schedule<(), D> {
+    Schedule::new(ScheduleForm::DailyAt(times.into_iter().collect()))
 }
 
 /// Fire every interval all day, counted from local midnight. One second is the minimum.
-pub fn every(interval: Duration) -> Schedule<()> {
+pub fn every<D: DateKind>(interval: Duration) -> Schedule<(), D> {
     Schedule::new(ScheduleForm::Every(interval))
 }
 
-/// A schedule whose runs take an input of type `I`. `I` is `()` until `.input(…)` is given.
-pub struct Schedule<I> {
+/// A schedule whose runs take an input of type `I`, for a task of date kind `D`. `I` is `()` until
+/// `.input(…)` is given.
+pub struct Schedule<I, D> {
     pub(crate) spec: ScheduleSpec,
-    marker: PhantomData<fn() -> I>,
+    marker: PhantomData<fn() -> (I, D)>,
 }
 
-impl<I> std::fmt::Debug for Schedule<I> {
+impl<I, D> std::fmt::Debug for Schedule<I, D> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Schedule").field("form", &self.spec.form).field("name", &self.spec.name).finish_non_exhaustive()
     }
@@ -58,6 +61,11 @@ impl Occurrence {
         self.date
     }
 
+    /// The weekday of the occurrence's local date.
+    pub fn weekday(&self) -> Weekday {
+        self.date.weekday()
+    }
+
     /// The local date and time, in the definition's zone.
     pub fn local(&self) -> NaiveDateTime {
         self.local
@@ -73,156 +81,57 @@ impl Occurrence {
         let local = at.with_timezone(&zone).naive_local();
         Occurrence { at, local, date: local.date() }
     }
-
-    /// An occurrence at the start of a date in `zone`: its local midnight, read as UTC when a clock
-    /// change skips it.
-    pub(crate) fn at_start_of(date: NaiveDate, zone: chrono_tz::Tz) -> Occurrence {
-        let midnight = date.and_time(chrono::NaiveTime::MIN);
-        let at = zone.from_local_datetime(&midnight).earliest().map_or_else(|| midnight.and_utc(), |at| at.to_utc());
-        Occurrence::at_instant(at, zone)
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ScheduleForm {
-    DailyAt(Vec<String>),
+    DailyAt(Vec<NaiveTime>),
     Every(Duration),
 }
-
-impl ScheduleForm {
-    fn daily_at(times: impl IntoIterator<Item = impl AsRef<str>>) -> Self {
-        ScheduleForm::DailyAt(times.into_iter().map(|time| time.as_ref().to_owned()).collect())
-    }
-}
-
-pub(crate) type InputFn = Arc<dyn Fn(&Occurrence) -> Result<Value, String> + Send + Sync>;
 
 /// A schedule with its types erased, as written; checked when the definition is built.
 #[derive(Clone)]
 pub(crate) struct ScheduleSpec {
     pub(crate) name: Option<String>,
     pub(crate) form: ScheduleForm,
-    pub(crate) weekdays: Option<Vec<Weekday>>,
-    pub(crate) month_days: Option<Vec<u32>>,
-    pub(crate) input: Option<InputFn>,
-    pub(crate) expire_after: Option<Duration>,
-    pub(crate) for_previous_date: bool,
-    /// `.only_after_task_dates()`: no occurrences on a day after one that is not the task's date.
-    pub(crate) only_after_task_dates: bool,
-    /// From `.for_each_input(…)`: the input's text, made fit for a name, ending the schedule's name.
-    pub(crate) name_suffix: Option<String>,
+    /// The input of every run, as JSON; null without one. An input that cannot be written as JSON
+    /// is a `check` problem.
+    pub(crate) input: Result<Value, String>,
+    /// From `.decide(…)`; without one, every occurrence runs.
+    pub(crate) rule: Option<Rule>,
 }
 
-impl Schedule<()> {
+impl<D: DateKind> Schedule<(), D> {
     fn new(form: ScheduleForm) -> Self {
-        Schedule {
-            spec: ScheduleSpec {
-                name: None,
-                form,
-                weekdays: None,
-                month_days: None,
-                input: None,
-                expire_after: None,
-                for_previous_date: false,
-                only_after_task_dates: false,
-                name_suffix: None,
-            },
-            marker: PhantomData,
-        }
+        Schedule { spec: ScheduleSpec { name: None, form, input: Ok(Value::Null), rule: None }, marker: PhantomData }
     }
 
-    /// One schedule per value, each giving its runs that value as input and named after it:
-    /// `<name>_<value>`, where the name is the schedule's (default: the task's) and the value is its
-    /// `Display` text in lower case, with each run of other characters than letters and digits made
-    /// one `_`. Pass the list to `.schedules(…)`. Two values with one text are a `check` problem.
-    pub fn for_each_input<T: TaskData + Display + Clone>(
-        self,
-        inputs: impl IntoIterator<Item = T>,
-    ) -> Vec<Schedule<T>> {
-        inputs
-            .into_iter()
-            .map(|value| {
-                let mut spec = self.spec.clone();
-                spec.name_suffix = Some(name_suffix(&value.to_string()));
-                Schedule::<()> { spec, marker: PhantomData }.input(move |_| value.clone())
-            })
-            .collect()
-    }
-
-    /// The input of each run, computed from the occurrence. Required when the task takes an input.
-    pub fn input<T, F>(self, input: F) -> Schedule<T>
-    where
-        T: TaskData,
-        F: Fn(&Occurrence) -> T + Send + Sync + 'static,
-    {
+    /// The input of every run the schedule creates. Required when the task takes an input. For one
+    /// schedule per input, add one per value in a loop, each `.named(…)`.
+    #[allow(clippy::needless_pass_by_value)] // By value, as a task's input is given everywhere.
+    pub fn input<T: TaskData + Clone>(self, value: T) -> Schedule<T, D> {
         let mut spec = self.spec;
-        spec.input = Some(Arc::new(move |occurrence| {
-            serde_json::to_value(input(occurrence)).map_err(|error| error.to_string())
-        }));
+        spec.input = serde_json::to_value(&value).map_err(|error| error.to_string());
         Schedule { spec, marker: PhantomData }
     }
 }
 
-impl<I> Schedule<I> {
-    /// Only on these weekdays.
-    #[must_use]
-    pub fn on_weekdays(mut self, weekdays: impl IntoIterator<Item = Weekday>) -> Self {
-        self.spec.weekdays = Some(weekdays.into_iter().collect());
-        self
-    }
-
-    /// Only on these days of the month.
-    #[must_use]
-    pub fn on_days_of_month(mut self, days: impl IntoIterator<Item = u32>) -> Self {
-        self.spec.month_days = Some(days.into_iter().collect());
-        self
-    }
-
-    /// An occurrence is only worth running within this long of its time. Default: one interval for
-    /// `every`, no limit for `daily_at`.
-    #[must_use]
-    pub fn expire_after(mut self, limit: Duration) -> Self {
-        self.spec.expire_after = Some(limit);
-        self
-    }
-
-    /// For a dated task: each occurrence's run is for the latest of the task's dates before the
-    /// occurrence's own date, such as a next-morning run for the previous trading day. Without
-    /// it, a run is for the occurrence's date.
-    #[must_use]
-    pub fn for_previous_date(mut self) -> Self {
-        self.spec.for_previous_date = true;
-        self
-    }
-
-    /// With [`Schedule::for_previous_date`]: no occurrences on a day unless the day before is one
-    /// of the task's dates, so each of its dates is run once, the morning after, rather than again
-    /// after every day off. The task needs a dates rule; a rule that takes the input is asked with
-    /// the input the schedule gives at the start of the day.
-    #[must_use]
-    pub fn only_after_task_dates(mut self) -> Self {
-        self.spec.only_after_task_dates = true;
-        self
-    }
-
+impl<I, D: DateKind> Schedule<I, D> {
     /// The schedule's name, needed from a task's second schedule on. Default: the task's name.
     #[must_use]
     pub fn named(mut self, name: &str) -> Self {
         self.spec.name = Some(name.to_owned());
         self
     }
-}
 
-/// A value's text as the end of a schedule name: lower case, each run of characters other than
-/// ASCII letters and digits made one `_`, with none at either end.
-fn name_suffix(text: &str) -> String {
-    let mut suffix = String::new();
-    for character in text.chars() {
-        if character.is_ascii_alphanumeric() {
-            suffix.push(character.to_ascii_lowercase());
-        } else if !suffix.is_empty() && !suffix.ends_with('_') {
-            suffix.push('_');
-        }
+    /// The schedule's rule: called for each occurrence when it fires, it says whether to run it,
+    /// and may choose the run's date and delay its start ([`Fire`]). It must be quick and must not
+    /// block: it runs on the server's async threads, inside the transaction that fires the
+    /// schedule. A rule that panics fails the schedule's firing, which is tried again a minute later.
+    /// Where a schedule is wanted in only some deployments, add it only there instead.
+    #[must_use]
+    pub fn decide(mut self, rule: impl Fn(&Occurrence) -> Fire<D> + Send + Sync + 'static) -> Self {
+        self.spec.rule = Some(decide::erase(rule));
+        self
     }
-    suffix.trim_end_matches('_').to_owned()
 }

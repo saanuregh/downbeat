@@ -149,7 +149,7 @@ nothing. A run whose need is not met ends as `skipped` (`need_not_met`), with a 
 the needed task.
 
 ```rust
-pipeline.task(daily_report).schedule(daily_at(["16:00"])).needs(fetch_prices.done_on_same_date());
+pipeline.task(daily_report).schedule(daily_at([time!("16:00")])).needs(fetch_prices.done_on_same_date());
 
 pipeline.task(sync_accounts).needs(refresh_token.done_within(18.hours()));
 ```

@@ -87,21 +87,25 @@ enum Deployment {
 }
 
 fn brokers(pipeline: &mut Pipeline, deployment: Deployment) {
-    pipeline.task(statement).schedule(daily_at(["07:00"]).named("statement_morning").input(|_| 7));
+    pipeline.task(statement).schedule(daily_at([time!("07:00")]).named("statement_morning").input(7));
     let production = deployment == Deployment::Production;
     let fetches = pipeline.task(fetch);
     if production {
-        fetches.schedule(daily_at(["07:00"]).named("fetch_morning").input(|_| 3));
+        fetches.schedule(daily_at([time!("07:00")]).named("fetch_morning").input(3));
     }
     let back_ups = pipeline.task(back_up);
     if production {
-        back_ups.schedule(daily_at(["23:00"]).named("nightly_backup"));
+        back_ups.schedule(daily_at([time!("23:00")]).named("nightly_backup"));
     }
     let seeds = pipeline.task(seed);
     if !production {
-        seeds.schedule(daily_at(["06:00"]).named("seed_dev"));
+        seeds.schedule(daily_at([time!("06:00")]).named("seed_dev"));
     }
-    pipeline.task(ping).schedule(every(1.hours()).named("hourly_ping"));
+    pipeline.task(ping).schedule(every(1.hours()).named("hourly_ping")).schedule(
+        daily_at([time!("12:00")])
+            .named("weekday_ping")
+            .decide(|o| Fire::run_if(!matches!(o.weekday(), Weekday::Sat | Weekday::Sun), "the weekend")),
+    );
     pipeline.task(fan_out);
     pipeline.task(read_clock);
     pipeline.task(read_dates);
@@ -122,9 +126,12 @@ fn monday() -> NaiveDate {
 #[test]
 fn names_lists_the_schedules_of_each_deployment_s_definition() {
     let production = Schedules::of(definition_for(Deployment::Production)).unwrap();
-    assert_eq!(production.names(), ["fetch_morning", "hourly_ping", "nightly_backup", "statement_morning"]);
+    assert_eq!(
+        production.names(),
+        ["fetch_morning", "hourly_ping", "nightly_backup", "statement_morning", "weekday_ping"]
+    );
     let dev = Schedules::of(definition_for(Deployment::Dev)).unwrap();
-    assert_eq!(dev.names(), ["hourly_ping", "seed_dev", "statement_morning"]);
+    assert_eq!(dev.names(), ["hourly_ping", "seed_dev", "statement_morning", "weekday_ping"]);
 }
 
 #[test]
@@ -160,6 +167,25 @@ fn a_day_lists_every_firing_by_time_then_name() {
     let pings: Vec<_> = day.iter().filter(|firing| firing.repeats).map(|firing| firing.occurrence.clone()).collect();
     assert_eq!(pings, schedules.on("hourly_ping", monday()).unwrap());
     assert!(day.iter().filter(|firing| firing.repeats).all(|firing| firing.schedule == "hourly_ping"));
+}
+
+#[test]
+fn a_day_says_why_a_rule_skips_an_occurrence_and_on_lists_only_those_that_run() {
+    let schedules = Schedules::of(definition_for(Deployment::Production)).unwrap();
+    let saturday = downbeat::date!("2026-11-28");
+    let skipped: Vec<_> = schedules
+        .day(saturday)
+        .unwrap()
+        .into_iter()
+        .filter(|firing| firing.schedule == "weekday_ping")
+        .map(|firing| firing.skipped)
+        .collect();
+    assert_eq!(skipped, [Some("the weekend (the schedule's rule)".to_owned())]);
+    assert!(schedules.on("weekday_ping", saturday).unwrap().is_empty());
+
+    let monday_ping = schedules.day(monday()).unwrap().into_iter().find(|firing| firing.schedule == "weekday_ping");
+    assert_eq!(monday_ping.map(|firing| firing.skipped), Some(None));
+    assert_eq!(schedules.on("weekday_ping", monday()).unwrap().len(), 1);
 }
 
 #[test]

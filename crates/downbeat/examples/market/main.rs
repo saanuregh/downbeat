@@ -101,9 +101,8 @@ pub(crate) fn trading_days(date: NaiveDate) -> DateIs {
 }
 
 /// Every half hour of the session, from the open at 09:15 to 15:15, the last before the close.
-fn half_hours_of_the_session() -> Vec<String> {
-    let open = chrono::NaiveTime::from_hms_opt(9, 15, 0).expect("a valid time");
-    (0..13).map(|step| (open + chrono::TimeDelta::minutes(30 * step)).format("%H:%M").to_string()).collect()
+fn half_hours_of_the_session() -> Vec<chrono::NaiveTime> {
+    (0..13).map(|step| time!("09:15") + chrono::TimeDelta::minutes(30 * step)).collect()
 }
 
 fn market_hours(pipeline: &mut Pipeline<Market>, deployment: Deployment) {
@@ -112,7 +111,7 @@ fn market_hours(pipeline: &mut Pipeline<Market>, deployment: Deployment) {
     let fetches = pipeline.task(fetch_prices);
     match deployment {
         Deployment::Production => {
-            fetches.schedule(daily_at(half_hours_of_the_session()).expire_after(30.minutes()));
+            fetches.schedule(daily_at(half_hours_of_the_session()));
         }
         Deployment::Dev => {
             fetches.schedule(every(5.minutes()).named("fetch_prices_dev"));
@@ -123,11 +122,11 @@ fn market_hours(pipeline: &mut Pipeline<Market>, deployment: Deployment) {
 }
 
 fn after_close(pipeline: &mut Pipeline<Market>) {
-    pipeline.task(daily_report).schedule(daily_at(["16:00"])).needs(fetch_prices.done_on_same_date());
+    pipeline.task(daily_report).schedule(daily_at([time!("16:00")])).needs(fetch_prices.done_on_same_date());
 }
 
 fn upkeep(pipeline: &mut Pipeline<Market>) {
-    pipeline.task(housekeeping).schedule(daily_at(["02:00"]));
+    pipeline.task(housekeeping).schedule(daily_at([time!("02:00")]));
 }
 
 /// Where the product runs. Each deployment's definition has its own schedules.
