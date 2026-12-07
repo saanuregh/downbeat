@@ -350,8 +350,7 @@ async fn a_dated_program_job_gets_its_date_in_its_function_and_its_environment()
     let rpc = local_rpc(&database).await;
     let started = rpc.start_job_with("dated_program", input(()).for_date(date("2030-01-03"))).await;
     let done = finished(pool, started.run_id(), SOON).await;
-    assert_eq!(done.status, "succeeded", "{}", done.reason);
-    assert_eq!(done.output, Some(json!({ "text": "2030-01-03 2030-01-03" })));
+    assert_eq!(done.status, "succeeded", "the program's JOB_DATE is its function's date: {:?}", done.stderr_tail);
 }
 
 #[test]

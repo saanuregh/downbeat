@@ -268,7 +268,7 @@ volumes:
   its process group. A program that detaches them is not contained; run such a worker in a
   container whose teardown kills everything inside.
 - **Only job functions run in children.** Preparing a run (a link's `map`, the input type,
-  `only_if` tests and needs) and a program job's function and output check run in the worker
+  `only_if` tests and needs) and a program job's function run in the worker
   itself, guarded and bounded by the run's timeout. A panic there fails the run as `panic`. Code
   that hangs fails the run at its timeout but holds a worker thread until it returns. Code that
   aborts the process, such as a stack overflow, stops the worker; the reaper then takes its runs

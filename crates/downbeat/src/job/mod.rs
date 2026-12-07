@@ -112,12 +112,8 @@ pub(crate) enum Body {
     /// A Rust function, called in a child process.
     Function(FunctionBody),
     /// A program the worker starts, described by the program job's function, which the worker calls.
-    Program { program: ProgramFn, output: OutputFn },
+    Program(ProgramFn),
 }
-
-/// A program job's output type with its types erased: decode what its program wrote, and encode it
-/// again.
-pub(crate) type OutputFn = fn(Value) -> std::result::Result<Value, String>;
 
 /// A program job's function with its types erased: from the input and, for a dated one, the
 /// run's date, the program to start.
@@ -185,8 +181,7 @@ impl JobSpec {
         turn_value: Option<TurnValueFn>,
         program: ProgramFn,
     ) -> Self {
-        let output = |value: Value| normalize::<J::Output>(value, false);
-        Self::new::<J>(description, policy, Vec::new(), turn_value, Body::Program { program, output })
+        Self::new::<J>(description, policy, Vec::new(), turn_value, Body::Program(program))
     }
 
     fn new<J: Job>(
@@ -273,7 +268,7 @@ impl JobSpec {
     }
 
     pub(crate) fn is_program(&self) -> bool {
-        matches!(self.body, Body::Program { .. })
+        matches!(self.body, Body::Program(_))
     }
 }
 

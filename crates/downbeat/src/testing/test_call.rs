@@ -35,7 +35,7 @@ pub async fn test_call<I: JobData, O: JobData, F: Future<Output = JobResult<O>>>
 /// # Panics
 ///
 /// As [`test_call`] does, when a start with this input would be refused.
-pub fn test_program<I: JobData, O>(input: &I, program: impl FnOnce(I) -> Program<O>) -> Outcome<ProgramSpec> {
+pub fn test_program<I: JobData>(input: &I, program: impl FnOnce(I) -> Program) -> Outcome<ProgramSpec> {
     let input = match as_received(input) {
         Ok(input) => input,
         Err(error) => return Outcome::from(Err(error)),

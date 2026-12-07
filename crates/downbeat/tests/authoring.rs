@@ -107,7 +107,7 @@ async fn day_report(_run: Run, (archive, candles): (Archive, Candles)) -> JobRes
 }
 
 #[program(preset = HEAVY, serves = shared::eod_ohlc)]
-fn eod_ohlc(input: OhlcInput) -> Program<Candles> {
+fn eod_ohlc(input: OhlcInput) -> Program {
     Program::new("./compute")
         .args(["eod-ohlc", "--date"])
         .arg(input.date)
@@ -152,7 +152,7 @@ async fn broker_statement(_run: Run, date: ForDate, broker_id: u32) -> JobResult
 
 /// A dated program job, run for the latest date only.
 #[program(latest_date_only)]
-fn export_statement(date: ForDate, broker_id: u32) -> Program<()> {
+fn export_statement(date: ForDate, broker_id: u32) -> Program {
     Program::new("/bin/export").arg(broker_id).arg(date)
 }
 

@@ -87,8 +87,8 @@ limits, no database. It prints the `Outcome`, and exits with failure when the ou
   is refused, `<job> runs only in <environments>; this is <environment>`.
 - A `run.start(…)` in the function fails the run, naming the job, because there is no database to
   start it in.
-- A program job's program starts as a worker would start it, with its input on standard input; its
-  output is read from `JOB_OUTPUT_FILE`, and its standard output and error go to the terminal, redacted as a worker redacts them. Exit status 75 prints `NotReady`, and 76 `Skipped`. It has no timeout. A
+- A program job's program starts as a worker would start it, with its input on standard input,
+  and its standard output and error go to the terminal, redacted as a worker redacts them. Exit status 75 prints `NotReady`, and 76 `Skipped`. It has no timeout. A
   program step (`run.run_program`) in a function runs the same way.
 
 ## `start`

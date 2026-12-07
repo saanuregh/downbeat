@@ -481,17 +481,15 @@ quotes only on a trading day (`clear_intraday_quotes` above).
 ## Program jobs
 
 A program job is a job whose work is done by another program: code that is not Rust, or not ported
-yet. It is scheduled, linked, retried and observed like any other job.
+yet. It is scheduled, linked, retried and observed like any other job. A program reports only its
+exit status, so a program job's output is `()`.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JobData)]
 pub struct Export { pub date: NaiveDate, pub region: String }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JobData)]
-pub struct ExportSummary { pub rows: u64, pub file: String }
-
 #[program(queue = "heavy")]
-fn export_ledger(input: Export) -> Program<ExportSummary> {
+fn export_ledger(input: Export) -> Program {
     Program::new("./bin/ledger")
         .args(["export", "--date"])
         .arg(input.date)
@@ -509,10 +507,10 @@ so it must be quick.
 | Rule | Detail |
 | --- | --- |
 | Arguments | `.args([…])` takes fixed words and options, written in the code: it accepts only string literals (`&'static str`), so a value cannot pass through it unchecked. `.arg(value)` takes exactly one value, whatever it contains. There is no shell. A value that begins with `-` fails the run (`bad_input`), unless the program calls `.values_may_be_options()`, so a value cannot smuggle in an option. |
-| Environment | The program starts with an empty environment. It gets only: the variables named in `.pass_env([…])` or `.pass_secret_env([…])`, copied from the worker when set there; those the definition names for every program with `pass_env` or `pass_secret_env`; `.env(name, value)`; and `JOB_RUN_ID`, `JOB_ATTEMPT`, `JOB_DRY_RUN` (`1` or `0`), `JOB_DATE` for a dated run, and `JOB_OUTPUT_FILE`. With none of the first three it has no `PATH`; `check` warns about such a program job when it takes no input. |
+| Environment | The program starts with an empty environment. It gets only: the variables named in `.pass_env([…])` or `.pass_secret_env([…])`, copied from the worker when set there; those the definition names for every program with `pass_env` or `pass_secret_env`; `.env(name, value)`; and `JOB_RUN_ID`, `JOB_ATTEMPT`, `JOB_DRY_RUN` (`1` or `0`), and `JOB_DATE` for a dated run. With none of the first three it has no `PATH`; `check` warns about such a program job when it takes no input. |
 | Input | The whole input is written as JSON to its standard input. |
 | Ending | Exit status 0 is success. Status 75 (`EXIT_NOT_READY`) means not ready, and status 76 (`EXIT_SKIP`) skips the run (`job_skipped`); the last line of standard error is the reason for either. 75 and 76 are sysexits' `EX_TEMPFAIL` and `EX_PROTOCOL`, so a program that wraps a third-party tool should map the tool's exit statuses. Any other status fails the run as `exit_code`, or `signal` when a signal killed it. A program that cannot start fails as `error`. Each is retried like an `Error`. |
-| Output | `Program<T>` declares the output type. JSON the program writes to `JOB_OUTPUT_FILE` (an empty file readable only by the worker's user) is the output. An empty file is `null`, which fits `Program<()>`. Output that is not JSON or does not fit `T` fails as `bad_output`; output over 64 KiB as `output_too_large`. |
+| Output | None: a program job's output is `()`, and a job linked after it receives `()`. A program that makes data leaves it where the next job reads it, such as a file or a table. |
 | Standard streams | Standard output passes on to the worker's and is never stored. Standard error passes on to the worker's too, and its last 16 KiB is stored with a failed run. Both are redacted first, as the next row says. |
 | Secrets | Each line of standard output and standard error is redacted before it reaches the worker's log or the stored tail: the value of every secret variable (`pass_secret_env`, the program's or the definition's) is replaced with `[redacted]`, then the definition's `redact` function runs over the line. A line the function panics on is withheld. Values under 4 bytes are not hidden. A line over 64 KiB reaches the `redact` function in pieces of about 64 KiB, so it cannot see text split between two pieces; secret variables' values are hidden even across pieces. |
 | Stopping | At a timeout or a cancel, the program's process group gets SIGTERM, then SIGKILL after the grace period. Anything it leaves running in its process group is killed when it exits. |
@@ -527,29 +525,25 @@ A job that does one step of its work in a program runs it with `run.run_program(
 takes the same `Program` a program job returns:
 
 ```rust
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JobData)]
-pub struct Scrips { pub rows: u64 }
-
 #[job]
-async fn read_instruments(run: Run, date: ForDate) -> JobResult<u64> {
-    let scrips: Scrips = run
-        .run_program(Program::new("/opt/scrips/fetch").args(["--date"]).arg(*date).pass_env(["PATH", "HOME"]))
-        .await?;
-    run.progress(format!("{} scrips", scrips.rows));
-    Ok(scrips.rows)
+async fn read_instruments(run: Run, date: ForDate) -> JobResult<usize> {
+    let file = format!("/var/lib/scrips/{}.csv", *date);
+    let fetch = Program::new("/opt/scrips/fetch").args(["--date"]).arg(*date).args(["--to"]).arg(&file);
+    run.run_program(fetch.pass_env(["PATH", "HOME"])).await?;
+    let rows = std::fs::read_to_string(&file)?.lines().count();
+    run.progress(format!("{rows} scrips"));
+    Ok(rows)
 }
 ```
 
 - The program runs as a program job's does: the same rules for arguments, environment (`JOB_*`
-  describe this run), output file, and redacted standard output and error. Its standard input is
-  empty, while a program job's is its input as JSON; pass what a step needs as arguments or
-  variables.
-- It returns what the program wrote, decoded into the `Program`'s type. Exit status 75 returns
-  `not_ready`, 76 returns `skip`, and any other failure an error. Returned with `?`, each ends the
-  run as a program job's would. The function can also handle them itself; `error.outcome()` tells
-  them apart.
-- An output that is not JSON or does not fit the type fails the run as `bad_output` when
-  returned. A value that looks like an option fails it as `bad_input`, as a program job's does.
+  describe this run), and redacted standard output and error. Its standard input is empty, while
+  a program job's is its input as JSON; pass what a step needs as arguments or variables.
+- It reports only its exit status: status 0 returns `Ok(())`, 75 returns `not_ready`, 76 returns
+  `skip`, and any other failure an error. Returned with `?`, each ends the run as a program job's
+  would. The function can also handle them itself; `error.outcome()` tells them apart. Data the
+  program makes, the job reads from where the program left it, as the file above.
+- A value that looks like an option fails the run as `bad_input`, as a program job's does.
 - The program runs in the run's process group, so the job's `timeout` covers it,
   and it is stopped with the run. A step called after the run was asked to stop starts nothing and
   returns an error.

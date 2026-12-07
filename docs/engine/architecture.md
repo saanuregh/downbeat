@@ -40,7 +40,7 @@ flowchart LR
   has claimed and prepared a function run, so an idle slot costs nothing. One child per run, because a child that never served an earlier run cannot carry its
   tasks, threads, processes or globals into the next.
 - **Product code in the worker.** Preparing a run (link adapters, the input type, conditions) and
-  a program job's function and output check run in the worker, on blocking threads, guarded and
+  a program job's function run in the worker, on blocking threads, guarded and
   bounded by the run's timeout, because that keeps one path for preparing, previews and program
   jobs, and a run whose condition is false needs no child. The cost: such code that hangs holds a
   thread, and code that aborts stops the worker.
@@ -75,7 +75,7 @@ message broker; [Performance](performance.md#at-scale) measures how far that goe
 | `definition.rs` | `Definition` (zone, environments, dependencies, pipelines, callbacks) and `Settings` (timings), with the shutdown-fit check. |
 | `cli.rs` | The product binary's command line; the unknown-variable check; starting roles; signal handling; the `start`, `health` and `keygen` commands. |
 | `env.rs` | The name of every `DOWNBEAT_*` environment variable downbeat reads or sets, and the refusal of any other. |
-| `guard.rs` | Calls into product code outside a child process (schedule inputs, dates rules, callbacks, `redact`, evaluating a run, a program job's function and output check), with a panic turned into an error that costs only that call. |
+| `guard.rs` | Calls into product code outside a child process (schedule inputs, dates rules, callbacks, `redact`, evaluating a run, a program job's function), with a panic turned into an error that costs only that call. |
 | `evaluate.rs` | Building a run's input, keying it, and evaluating its `only_if` conditions and `done_for` hashes, guarded; used by the worker and by a start preview. |
 | `testing/` | The test kit: `TestRun` (`test_run.rs`), the run a job's `.test(…)` takes and the record of what the function did; `check_problems`, `check_warnings` and `check_output`, which fail with one `Problems` error (`mod.rs`); `test_call` and `test_program` (`test_call.rs`), which the generated `.test(…)` calls so a test applies production's JSON, size and argument checks; `Schedules` (`schedules.rs`), a definition's schedules on any date or instant, with no database. |
 | `measure.rs` | Hidden entry points that run one engine step (claim, prune, deliver, fire, sweep, watch) for the measurements and tests; built only with the `measure` cargo feature, which `tests/e2e` turns on, so a product cannot reach them. |
@@ -111,7 +111,7 @@ message broker; [Performance](performance.md#at-scale) measures how far that goe
 | `error.rs` | `Error`, what `migrate` and `InAppClient` fail with. |
 | `process_error.rs` | `ProcessError` (crate-private), why a role, a command or a child process stopped; printed before the process exits. |
 | `process.rs` | Spawning processes from one thread: process groups (a program step joins its run's), parent-death signal, OOM score. Used by the worker and by a child process's program steps. Most of the `unsafe` code; the rest is `child_process/mod.rs` taking its descriptor. |
-| `program_runner.rs` | Running a program: a program job's in the worker, and a job's program step (`run.run_program`) in its run's child process; its environment, output file, redaction of standard output and error (secret values and the `redact` hook, a line at a time), standard error tail and ending. |
+| `program_runner.rs` | Running a program: a program job's in the worker, and a job's program step (`run.run_program`) in its run's child process; its environment, redaction of standard output and error (secret values and the `redact` hook, a line at a time), standard error tail and ending. |
 | `child_process/mod.rs` | The child process: calling one run's job function. |
 | `child_process/protocol.rs` | The messages between a worker and its child process, and their framing. |
 | `worker/mod.rs` | The worker role: slots, claiming, driving a run (`drive`), recording how a call ended (`record`), shutdown. |
@@ -297,7 +297,7 @@ sequenceDiagram
    function and sends `Progress`, `Checkpoint` and `Start` messages, and finally `Ended`, with what
    the call warned about (`run.warn`). Meanwhile `worker::lease` heartbeats, and `call` watches the
    timeout, lease and shutdown. The child is then killed with its process group. A program job instead goes through `worker::call::program`: the
-   worker calls its function, starts the program and checks its output file, with no child.
+   worker calls its function, starts the program and reads its exit status, with no child.
 7. **Decide and record.** `worker::decide` maps the ending to a `Decision`: `End`, `Requeue`, or
    `Nothing` when the worker no longer holds the run. An `End` keeps the call's warnings; a
    `Requeue` drops them. Before a `Requeue`, the lease stores the progress and checkpoint still
@@ -366,14 +366,13 @@ A service's `runs.retry` through `POST /rpc` takes the same path from step 3 on,
 - **Database clock.** Leases, due times, delays and expiry use `now()`. A process's own clock is
   used only to time its own heartbeats.
 - **Bounded waits.** Every wait on a child process, and on product code the worker runs on a
-  blocking thread, is bounded by the run's timeout and its lease, and (except a program's output
-  check, which finishes during a shutdown) by shutdown. A wait that ends leaves that thread
+  blocking thread, is bounded by the run's timeout, its lease and shutdown. A wait that ends leaves that thread
   running. Database calls made for a running function have deadlines, and every connection has a
   60-second statement timeout.
 - **Isolation.** Job functions run in child processes, one per run, so a crash, a kernel's memory kill or
   a hang costs only that run, and nothing a function leaves behind reaches the next. Shorter
   product code runs guarded in the worker (conditions, adapters, the input type, program job
-  functions and output checks, `redact` on a program job's output streams) or in the server (schedule inputs, dates rules,
+  functions, `redact` on a program job's output streams) or in the server (schedule inputs, dates rules,
   callbacks): a panic costs that call, but a hang holds a thread and an abort stops the process.
   Children never write to the engine's tables.
 - **Callbacks.** Waiting rows are pushed five minutes ahead and committed before the callback

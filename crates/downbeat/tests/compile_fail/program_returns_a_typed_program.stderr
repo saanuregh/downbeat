@@ -1,0 +1,5 @@
+error: a #[program] function must return `Program`
+ --> tests/compile_fail/program_returns_a_typed_program.rs:4:21
+  |
+4 | fn counts_rows() -> Program<u64> {
+  |                     ^^^^^^^^^^^^

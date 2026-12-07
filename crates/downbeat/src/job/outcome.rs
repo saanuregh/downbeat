@@ -23,10 +23,8 @@ impl JobError {
             | JobEnding::Fail(text)
             | JobEnding::Error(text)
             | JobEnding::BadInput(text)
-            | JobEnding::BadOutput(text)
             | JobEnding::StepCancelled(text)
-            | JobEnding::ProgramFailed { message: text, .. }
-            | JobEnding::OutputTooLarge { message: text, .. } => text,
+            | JobEnding::ProgramFailed { message: text, .. } => text,
         }
     }
 }
@@ -40,8 +38,6 @@ pub(crate) enum JobEnding {
     Error(String),
     /// The input did not decode into the job's type.
     BadInput(String),
-    /// A program step's output did not decode into the step's type.
-    BadOutput(String),
     /// A program step (`run.run_program`) was stopped because the run was asked to stop.
     StepCancelled(String),
     /// A program step exited with a failure status: stored as a program job's failure is.
@@ -50,11 +46,6 @@ pub(crate) enum JobEnding {
         code: Option<i32>,
         signal: Option<i32>,
         stderr_tail: String,
-    },
-    /// A program step's output was over the stored value limit, in bytes: fails as a program job's does.
-    OutputTooLarge {
-        message: String,
-        bytes: usize,
     },
 }
 
@@ -87,10 +78,8 @@ impl JobError {
             JobEnding::Fail(_)
             | JobEnding::Error(_)
             | JobEnding::BadInput(_)
-            | JobEnding::BadOutput(_)
             | JobEnding::StepCancelled(_)
-            | JobEnding::ProgramFailed { .. }
-            | JobEnding::OutputTooLarge { .. } => Outcome::Failed(self.message().to_owned()),
+            | JobEnding::ProgramFailed { .. } => Outcome::Failed(self.message().to_owned()),
         }
     }
 
@@ -140,10 +129,8 @@ impl<T> From<JobResult<T>> for Outcome<T> {
                 JobEnding::Fail(error)
                 | JobEnding::Error(error)
                 | JobEnding::BadInput(error)
-                | JobEnding::BadOutput(error)
                 | JobEnding::StepCancelled(error)
-                | JobEnding::ProgramFailed { message: error, .. }
-                | JobEnding::OutputTooLarge { message: error, .. },
+                | JobEnding::ProgramFailed { message: error, .. },
             )) => Outcome::Failed(error),
         }
     }

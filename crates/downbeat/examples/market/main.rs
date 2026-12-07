@@ -65,7 +65,7 @@ async fn daily_report(run: Run, date: ForDate) -> JobResult<String> {
 }
 
 #[program]
-fn export_csv(candles: Candles) -> Program<()> {
+fn export_csv(candles: Candles) -> Program {
     Program::new("/bin/sh")
         .args(["-c", "echo \"exporting $ROWS rows for $DAY\" >&2; sleep 1"])
         .pass_env(["PATH"])

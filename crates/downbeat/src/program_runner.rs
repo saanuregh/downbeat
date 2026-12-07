@@ -1,24 +1,19 @@
 //! Running a program: a program job's, which the worker starts in place of a function, and a job's
 //! program step (`run.run_program`), which the run's child starts. Both get the same environment,
-//! output file, redaction of standard output and error, standard error tail and reading of how the
-//! program ended; each caller decides how to stop it.
+//! redaction of standard output and error, standard error tail and reading of how the program
+//! ended from its exit status; each caller decides how to stop it.
 
 use std::collections::VecDeque;
 use std::io::{BufRead, Read, Write};
-use std::os::unix::fs::OpenOptionsExt;
-use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use chrono::NaiveDate;
-use serde_json::Value;
 use uuid::Uuid;
 
 use crate::definition::Redact;
-use crate::job::{
-    EXIT_NOT_READY, EXIT_SKIP, JobEnding, JobError, JobResult, MAX_VALUE_BYTES, ProgramEnv, ProgramSpec, Run, env_names,
-};
+use crate::job::{EXIT_NOT_READY, EXIT_SKIP, JobEnding, JobError, JobResult, ProgramEnv, ProgramSpec, Run, env_names};
 use crate::process::{self, Group, Launch, Process, Spawner};
 
 /// How much of a failed program's standard error is kept.
@@ -143,22 +138,10 @@ pub(crate) fn refused_argument(spec: &ProgramSpec) -> Option<String> {
     })
 }
 
-/// Creates the program's output file, empty and only for this user, so nobody else can plant the
-/// file or read the output. The error names the program and the file.
-pub(crate) fn create_output_file(spec: &ProgramSpec, path: &Path) -> Result<(), String> {
-    std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(path)
-        .map(drop)
-        .map_err(|error| format!("{}: its output file {} could not be created: {error}", spec.program, path.display()))
-}
-
 /// The program's command: a cleared environment with the definition's and its own passed
 /// variables, its `env` variables and the run's `JOB_*` variables, its arguments without a shell,
 /// and its standard streams piped.
-pub(crate) fn command(spec: &ProgramSpec, env: &ProgramEnv, run: &RunVariables, output_file: &Path) -> Command {
+pub(crate) fn command(spec: &ProgramSpec, env: &ProgramEnv, run: &RunVariables) -> Command {
     let mut command = Command::new(&spec.program);
     command.args(&spec.args).env_clear().stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     for name in env.pass.iter().chain(&env.secret).chain(&spec.pass_env).chain(&spec.pass_secret_env) {
@@ -170,8 +153,7 @@ pub(crate) fn command(spec: &ProgramSpec, env: &ProgramEnv, run: &RunVariables, 
         .envs(&spec.env)
         .env(env_names::RUN_ID, run.run_id.to_string())
         .env(env_names::ATTEMPT, run.attempt.to_string())
-        .env(env_names::DRY_RUN, if run.dry_run { "1" } else { "0" })
-        .env(env_names::OUTPUT_FILE, output_file);
+        .env(env_names::DRY_RUN, if run.dry_run { "1" } else { "0" });
     if let Some(date) = run.for_date {
         command.env(env_names::DATE, date.to_string());
     }
@@ -289,33 +271,6 @@ impl Running {
     }
 }
 
-/// Why a program's output file could not be read as output.
-pub(crate) enum Unreadable {
-    /// Over the stored value limit, with its size in bytes.
-    TooLarge(usize),
-    /// Not readable, or not JSON.
-    Refused(String),
-}
-
-/// Reads what a program wrote to its output file. A program that writes nothing has no output
-/// (`null`); anything it writes must be JSON, so UTF-8.
-pub(crate) fn read_output(output_file: &Path) -> Result<Value, Unreadable> {
-    let size = std::fs::metadata(output_file).map_or(0, |metadata| metadata.len());
-    if size > MAX_VALUE_BYTES as u64 {
-        return Err(Unreadable::TooLarge(usize::try_from(size).unwrap_or(usize::MAX)));
-    }
-    let bytes = match std::fs::read(output_file) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-        Err(error) => return Err(Unreadable::Refused(format!("the program's output could not be read: {error}"))),
-    };
-    if bytes.trim_ascii().is_empty() {
-        return Ok(Value::Null);
-    }
-    serde_json::from_slice(&bytes)
-        .map_err(|error| Unreadable::Refused(format!("the program's output is not JSON: {error}")))
-}
-
 /// Passes a program's standard error on, keeping its last bytes in `tail` as they are passed.
 fn keep_tail(stderr: std::process::ChildStderr, tail: &Tail, redaction: &Redaction) {
     pass_on(stderr, redaction, Stream::Error, |bytes| {
@@ -380,7 +335,7 @@ fn step_spawner() -> &'static Spawner {
 }
 
 /// Runs a program as one step of a job, in the process the job runs in (its run's child, or
-/// `run-once`), with `input` on its standard input, and returns what it wrote to its output file.
+/// `run-once`), with `input` on its standard input, to its exit.
 /// The program joins this process's group, so the worker's timeout and final kill of
 /// the run cover it. When the run is asked to stop, the group gets SIGTERM, and the program SIGKILL
 /// after `kill_grace`. A step called once the run has been asked to stop starts nothing. Its
@@ -392,31 +347,16 @@ pub(crate) async fn run_step(
     redact: Option<&Redact>,
     input: String,
     kill_grace: Duration,
-) -> JobResult<Value> {
+) -> JobResult<()> {
     if run.is_cancelled() {
         return Err(JobError(JobEnding::StepCancelled(format!(
             "{} was not started: the run was asked to stop",
             spec.program
         ))));
     }
-    let output_file = OutputFile(step_output_file(run.id));
-    if let Err(error) = create_output_file(&spec, &output_file.0) {
-        return Err(not_started(&error));
-    }
     let redaction = Redaction::of(&spec, env, redact);
-    match run_started_step(run, &spec, env, redaction, input, &output_file.0, kill_grace).await? {
-        ProgramEnding::Succeeded => match read_output(&output_file.0) {
-            Ok(output) => Ok(output),
-            Err(Unreadable::TooLarge(bytes)) => Err(JobError(JobEnding::OutputTooLarge {
-                message: format!(
-                    "the output of {} is {bytes} bytes; the limit is {} KiB",
-                    spec.program,
-                    MAX_VALUE_BYTES / 1024
-                ),
-                bytes,
-            })),
-            Err(Unreadable::Refused(error)) => Err(JobError(JobEnding::BadOutput(error))),
-        },
+    match run_started_step(run, &spec, env, redaction, input, kill_grace).await? {
+        ProgramEnding::Succeeded => Ok(()),
         ProgramEnding::NotReady(reason) => Err(JobError(JobEnding::NotReady(reason))),
         ProgramEnding::Skip(reason) => Err(JobError(JobEnding::Skip(reason))),
         ProgramEnding::Failed { code, signal, stderr_tail } => {
@@ -430,26 +370,16 @@ pub(crate) async fn run_step(
     }
 }
 
-/// A step's output file, removed however the step ends, including when its future is dropped.
-struct OutputFile(PathBuf);
-
-impl Drop for OutputFile {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
-    }
-}
-
 async fn run_started_step(
     run: &Run,
     spec: &ProgramSpec,
     env: &ProgramEnv,
     redaction: Redaction,
     input: String,
-    output_file: &Path,
     kill_grace: Duration,
 ) -> Result<ProgramEnding, JobError> {
     let variables = RunVariables { run_id: run.id, attempt: run.attempt, dry_run: run.dry_run, for_date: run.for_date };
-    let command = command(spec, env, &variables, output_file);
+    let command = command(spec, env, &variables);
     let mut running = match start(step_spawner(), command, redaction, Group::Starters, input).await {
         Ok(running) => running,
         Err(error) => return Err(not_started(&format!("{}: {error}", spec.program))),
@@ -479,11 +409,6 @@ async fn run_started_step(
         let _ = running.process.wait().await;
     }
     Err(stopped())
-}
-
-/// A file only this step writes: a job may run several steps, one after another or at once.
-fn step_output_file(run_id: Uuid) -> PathBuf {
-    std::env::temp_dir().join(format!("downbeat-{run_id}-step-{}.json", Uuid::new_v4()))
 }
 
 fn not_started(error: &str) -> JobError {

@@ -204,17 +204,22 @@ async fn a_run_that_is_not_ready_waits_without_spending_an_attempt() {
 }
 
 #[tokio::test]
-async fn a_program_job_runs_its_program_and_reads_its_output() {
+async fn a_program_job_ends_as_its_exit_status_says() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
     let _app = App::start(&database);
 
-    let ok = client.start(exits, ExitPlan { code: 0, output: r#"{"text": "from the program"}"#.into() }).await.unwrap();
+    let ok = client.start(exits, ExitPlan { code: 0 }).await.unwrap();
     let done = finished(&database.pool, ok.run_id(), SOON).await;
     assert_eq!(done.status, "succeeded", "{}", done.reason);
-    assert_eq!(done.output.unwrap()["text"], "from the program");
+    assert!(matches!(done.output, None | Some(serde_json::Value::Null)), "a program has no output: {:?}", done.output);
 
-    let waiting = client.start(exits, ExitPlan { code: 75, output: String::new() }).await.unwrap();
+    let skipped = client.start(exits, ExitPlan { code: 76 }).await.unwrap();
+    let skipped = finished(&database.pool, skipped.run_id(), SOON).await;
+    assert_eq!((skipped.status.as_str(), skipped.skipped_because.as_deref()), ("skipped", Some("job_skipped")));
+    assert_eq!(skipped.reason, "Skipped: a line on stderr.", "the last line of standard error is the reason");
+
+    let waiting = client.start(exits, ExitPlan { code: 75 }).await.unwrap();
     support::eventually(
         &database.pool,
         &format!(
@@ -225,7 +230,7 @@ async fn a_program_job_runs_its_program_and_reads_its_output() {
     )
     .await;
 
-    let broken = client.start(exits, ExitPlan { code: 3, output: String::new() }).await.unwrap();
+    let broken = client.start(exits, ExitPlan { code: 3 }).await.unwrap();
     let failed = finished(&database.pool, broken.run_id(), SOON).await;
     assert_eq!(failed.failed_because.as_deref(), Some("exit_code"));
     assert_eq!(failed.reason, "Failed: the program exited with status 3.");

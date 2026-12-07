@@ -18,20 +18,28 @@ use support::{App, Database, SOON, e2e_app, eventually, finished, running};
 use uuid::Uuid;
 
 #[tokio::test]
-async fn a_job_runs_a_program_step_with_a_cleared_environment_and_uses_its_output() {
+async fn a_job_runs_a_program_step_with_a_cleared_environment_and_reads_what_it_wrote() {
     let database = Database::fresh().await;
     let rpc = local_rpc(&database).await;
+    let dir = scratch_dir();
 
-    let run = rpc.start_job_with("runs_a_step", input(&Text { text: "candles".into() })).await.run_id();
+    let run = rpc.start_job_with("runs_a_step", input(&Text { text: dir.display().to_string() })).await.run_id();
     let done = finished(&database.pool, run, SOON).await;
+    let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(done.status, "succeeded", "{}", done.reason);
-    assert_eq!(done.output, Some(json!({ "text": format!("candles {run} 1 unset (used)") })));
+    assert_eq!(done.output, Some(json!({ "text": format!("{run} 1 unset (used)") })));
 
     let day = NaiveDate::from_ymd_opt(2030, 1, 3).unwrap();
     let dated = rpc.start_job_with("runs_a_dated_step", input(()).for_date(day)).await.run_id();
     let done = finished(&database.pool, dated, SOON).await;
-    assert_eq!(done.status, "succeeded", "{}", done.reason);
-    assert_eq!(done.output, Some(json!({ "text": "2030-01-03" })));
+    assert_eq!(done.status, "succeeded", "the step sees the run's date as JOB_DATE: {}", done.reason);
+}
+
+/// A new directory for a step to write into.
+fn scratch_dir() -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("step-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
 }
 
 #[tokio::test]
@@ -89,28 +97,6 @@ async fn a_step_that_exits_76_skips_the_run_with_the_last_line_of_stderr() {
 }
 
 #[tokio::test]
-async fn a_step_output_that_does_not_decode_fails_as_bad_output() {
-    let database = Database::fresh().await;
-    let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let _app = App::start(&database);
-
-    for written in [r#"{"n": 1}"#, "not json"] {
-        let run = client.start(step_output_as_given, Text { text: written.into() }).await.unwrap().run_id();
-        let done = finished(&database.pool, run, SOON).await;
-        assert_eq!(
-            (done.status.as_str(), done.failed_because.as_deref()),
-            ("failed", Some("bad_output")),
-            "{written}: {}",
-            done.reason
-        );
-        assert_eq!(done.calls, 1, "{written}: a bad output is never tried again");
-    }
-    let fits = client.start(step_output_as_given, Text { text: r#"{"text": "fits"}"#.into() }).await.unwrap();
-    let done = finished(&database.pool, fits.run_id(), SOON).await;
-    assert_eq!(done.output, Some(json!({ "text": "fits" })), "{}", done.reason);
-}
-
-#[tokio::test]
 async fn a_failed_step_fails_the_run_with_its_exit_code_and_redacted_stderr() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
@@ -134,8 +120,7 @@ async fn a_failed_step_fails_the_run_with_its_exit_code_and_redacted_stderr() {
 async fn a_cancel_stops_a_step_with_sigterm_and_leaves_none_of_its_group() {
     let database = Database::fresh().await;
     let rpc = local_rpc(&database).await;
-    let dir = std::env::temp_dir().join(format!("step-{}", Uuid::new_v4()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = scratch_dir();
 
     let run = rpc.start_job_with("step_sleeps", input(&Text { text: dir.display().to_string() })).await.run_id();
     let pids_file = dir.join("pids");
@@ -164,24 +149,27 @@ async fn a_cancel_stops_a_step_with_sigterm_and_leaves_none_of_its_group() {
 }
 
 #[tokio::test]
-async fn a_test_run_records_the_step_and_returns_the_output_the_test_gave() {
-    let run = TestRun::new().program_output(Outcome::Succeeded(Text { text: "given".into() }));
-    let outcome = runs_a_step.test(&run, Text { text: "candles".into() }).await;
-    assert_eq!(outcome, Outcome::Succeeded(Text { text: "given (used)".into() }));
+async fn a_test_run_records_the_step_and_ends_it_as_the_test_says() {
+    let run = TestRun::new().program_ending(Outcome::Succeeded(()));
+    let outcome = passes_a_value_to_a_step.test(&run, Text { text: "candles".into() }).await;
+    assert_eq!(outcome, Outcome::Succeeded(()));
     let programs = run.programs();
     assert_eq!(programs.len(), 1);
-    assert_eq!(programs[0].env().get("TEXT").map(String::as_str), Some("candles"));
+    assert_eq!(programs[0].args().last().map(String::as_str), Some("candles"));
 
-    let outcome = runs_a_step.test(&TestRun::new(), Text { text: "candles".into() }).await;
-    let Outcome::Failed(error) = outcome else { panic!("a step with no output given fails: {outcome:?}") };
-    assert!(error.contains("TestRun::program_output"), "{error}");
+    let outcome = passes_a_value_to_a_step.test(&TestRun::new(), Text { text: "candles".into() }).await;
+    let Outcome::Failed(error) = outcome else { panic!("a step with no ending given fails: {outcome:?}") };
+    assert!(error.contains("TestRun::program_ending"), "{error}");
 }
 
 #[test]
 fn run_once_runs_a_step_for_real() {
-    let (ok, printed) = e2e_app(&["run-once", "runs_a_step", "--input", r#"{"text":"once"}"#]);
+    let dir = scratch_dir();
+    let given = serde_json::to_string(&Text { text: dir.display().to_string() }).unwrap();
+    let (ok, printed) = e2e_app(&["run-once", "runs_a_step", "--input", &given]);
+    let _ = std::fs::remove_dir_all(&dir);
     assert!(ok, "{printed}");
-    assert!(printed.contains("once 00000000-0000-0000-0000-000000000000 1 unset (used)"), "{printed}");
+    assert!(printed.contains("00000000-0000-0000-0000-000000000000 1 unset (used)"), "{printed}");
 }
 
 #[test]
@@ -203,8 +191,7 @@ async fn a_step_does_not_inherit_the_childs_socket() {
 
     let run = client.start(step_looks_for_descriptor_3, ()).await.unwrap().run_id();
     let done = finished(&database.pool, run, SOON).await;
-    assert_eq!(done.status, "succeeded", "{}", done.reason);
-    assert_eq!(done.output, Some(json!({ "text": "closed" })));
+    assert_eq!(done.status, "succeeded", "{}: {:?}", done.reason, done.stderr_tail);
 }
 
 #[tokio::test]
@@ -226,25 +213,6 @@ async fn a_steps_not_ready_line_is_kept_when_a_helper_holds_standard_error() {
         .await
         .unwrap();
     assert!(reason.contains("the feed is late"), "{reason}");
-}
-
-#[tokio::test]
-async fn a_dropped_step_leaves_no_output_file() {
-    let database = Database::fresh().await;
-    let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let _app = App::start(&database);
-
-    let run = client.start(abandons_a_step, ()).await.unwrap().run_id();
-    let done = finished(&database.pool, run, SOON).await;
-    assert_eq!(done.status, "succeeded", "{}", done.reason);
-    let prefix = format!("downbeat-{run}-step-");
-    let left: Vec<String> = std::fs::read_dir(std::env::temp_dir())
-        .unwrap()
-        .flatten()
-        .map(|entry| entry.file_name().to_string_lossy().into_owned())
-        .filter(|name| name.starts_with(&prefix))
-        .collect();
-    assert!(left.is_empty(), "the dropped step left {left:?}");
 }
 
 #[tokio::test]
@@ -278,8 +246,7 @@ async fn two_steps_stopped_by_a_shutdown_leave_the_run_interrupted_not_failed() 
 async fn a_step_called_after_the_run_was_asked_to_stop_starts_nothing() {
     let database = Database::fresh().await;
     let rpc = local_rpc(&database).await;
-    let dir = std::env::temp_dir().join(format!("step-{}", Uuid::new_v4()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = scratch_dir();
 
     let run = rpc.start_job_with("step_after_stop", input(&Text { text: dir.display().to_string() })).await.run_id();
     eventually(
@@ -296,22 +263,6 @@ async fn a_step_called_after_the_run_was_asked_to_stop_starts_nothing() {
     let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(done.status, "cancelled", "{}", done.reason);
     assert!(error.contains("was not started: the run was asked to stop"), "{error}");
-}
-
-#[tokio::test]
-async fn a_steps_oversized_output_fails_the_run_as_output_too_large() {
-    let database = Database::fresh().await;
-    let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let _app = App::start(&database);
-
-    let run = client.start(step_writes_too_much, ()).await.unwrap().run_id();
-    let done = finished(&database.pool, run, SOON).await;
-    assert_eq!(
-        (done.status.as_str(), done.failed_because.as_deref()),
-        ("failed", Some("output_too_large")),
-        "{}",
-        done.reason
-    );
 }
 
 #[test]

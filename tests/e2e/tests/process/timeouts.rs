@@ -1,5 +1,5 @@
-//! A program, function or output check that runs past its timeout fails the run and takes every
-//! process it started with it.
+//! A program, a job function or a program job's function that runs past its timeout fails the run
+//! and takes every process it started with it.
 
 use crate::support;
 
@@ -81,16 +81,4 @@ async fn a_program_function_that_hangs_fails_the_run_at_its_timeout_and_frees_th
 
     let next = client.start(child_pid, Number { n: 1 }).await.unwrap().run_id();
     assert_eq!(finished(&database.pool, next, SOON).await.status, "succeeded", "the slot is free again");
-}
-
-#[tokio::test]
-async fn an_output_check_that_hangs_fails_the_run_at_its_timeout() {
-    let database = Database::fresh().await;
-    let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let app = one_slot(&database);
-
-    let run = client.start(touchy_output, Text { text: "slow".into() }).await.unwrap();
-    let done = finished(&database.pool, run.run_id(), SOON).await;
-    assert_eq!((done.status.as_str(), done.failed_because.as_deref()), ("failed", Some("timeout")), "{}", done.reason);
-    assert_eq!(pid_in(&app.finished_dir.join("checking.pid")).await, app.pid(), "the output was checked in the worker");
 }

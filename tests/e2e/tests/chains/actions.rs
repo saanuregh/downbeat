@@ -377,7 +377,7 @@ async fn marking_a_failed_run_as_succeeded_clears_why_it_failed_and_keeps_the_no
 async fn marking_as_succeeded_refuses_an_output_with_an_unknown_field() {
     let database = Database::fresh().await;
     let rpc = local_rpc(&database).await;
-    let failed = rpc.start("exits", &json!({ "code": 1, "output": "" })).send().await.unwrap().run_id();
+    let failed = rpc.start("fails_with_a_text_output", &()).send().await.unwrap().run_id();
     assert_eq!(finished(&database.pool, failed, SOON).await.status, "failed");
 
     let request = MarkSucceededRequest::new("by hand").output(json!({ "text": "fine", "surplus": 1 }));

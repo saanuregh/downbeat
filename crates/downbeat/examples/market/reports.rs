@@ -56,19 +56,12 @@ async fn close_ledger(run: Run, date: ForDate) -> JobResult<()> {
     Ok(())
 }
 
-/// What a ledger export wrote.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JobData)]
-pub(crate) struct LedgerExport {
-    pub(crate) rows: u64,
-    pub(crate) file: String,
-}
-
-/// Exports the closed ledger with the accounting team's program, which writes what it made as
-/// JSON. The date is passed as a value and reaches the program as `JOB_DATE` too.
+/// Exports the closed ledger with the accounting team's program, which reports only its exit
+/// status. The date is passed as a value and reaches the program as `JOB_DATE` too.
 #[program]
-pub(crate) fn export_ledger(date: ForDate) -> Program<LedgerExport> {
+pub(crate) fn export_ledger(date: ForDate) -> Program {
     Program::new("/bin/sh")
-        .args(["-c", r#"printf '{"rows": 120, "file": "ledger-%s.csv"}' "$1" > "$JOB_OUTPUT_FILE""#, "export_ledger"])
+        .args(["-c", r#"echo "exported the ledger of $1 as ledger-$JOB_DATE.csv""#, "export_ledger"])
         .arg(*date)
         .dir("/tmp")
 }

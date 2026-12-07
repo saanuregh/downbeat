@@ -87,13 +87,13 @@ pub async fn checkpoints_too_much(run: Run) -> JobResult<Text> {
 
 /// Kills its own shell with SIGKILL; may be tried twice.
 #[program(attempts = 2, backoff = 1.seconds())]
-pub fn kills_itself() -> Program<()> {
+pub fn kills_itself() -> Program {
     shell("kill -9 $$")
 }
 
 /// Exits with 3; may be tried twice.
 #[program(attempts = 2, backoff = 1.seconds())]
-pub fn exits_with_three() -> Program<()> {
+pub fn exits_with_three() -> Program {
     shell("exit 3")
 }
 
@@ -253,13 +253,13 @@ pub async fn not_ready_for_two_seconds(_run: Run, input: Text) -> JobResult<()> 
 
 /// Exits 75 (not ready) until the file its input names exists; checked again every two seconds.
 #[program(recheck_every = 2.seconds())]
-pub fn exits_not_ready_for_two_seconds(input: Text) -> Program<()> {
+pub fn exits_not_ready_for_two_seconds(input: Text) -> Program {
     shell(r#"[ -e "$WAIT_FOR" ] && exit 0; exit 75"#).env("WAIT_FOR", input.text)
 }
 
 /// A program that does not exist; may be tried twice.
 #[program(attempts = 2, backoff = 1.seconds())]
-pub fn program_is_missing() -> Program<()> {
+pub fn program_is_missing() -> Program {
     Program::new("/nonexistent/downbeat-no-such-program")
 }
 

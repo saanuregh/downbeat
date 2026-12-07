@@ -11,9 +11,9 @@ use super::child_handle::ChildHandle;
 use super::lease::{Lease, StopReason};
 use super::{WorkerContext, start_from_job};
 use crate::child_process::protocol::{ChildEnding, FromChild, RunInfo, ToChild};
-use crate::job::{OutputFn, ProgramFn, ProgramSpec};
+use crate::job::{ProgramFn, ProgramSpec};
 use crate::process::{Group, describe_exit};
-use crate::program_runner::{self, ProgramEnding, Redaction, RunVariables, Running, Unreadable};
+use crate::program_runner::{self, ProgramEnding, Redaction, RunVariables, Running};
 use crate::registry::{RegisteredJob, Registry};
 use crate::store::runs::{RunRow, Timeout};
 
@@ -98,8 +98,7 @@ pub(crate) enum CallEnding {
     Stopped(StopReason),
     /// The worker is shutting down.
     Interrupted,
-    /// A program job's function or output check, which the worker calls, panicked; the message names
-    /// which.
+    /// A program job's function, which the worker calls, panicked; the message names it.
     Panicked(String),
     /// A program job's program could not be started at all, and why.
     ProgramNotStarted(String),
@@ -244,14 +243,13 @@ async fn crashed(child: &mut ChildHandle) -> CallEnding {
     }
 }
 
-/// Runs a program job: its function names the program, the worker starts it and checks its output.
-/// The program job's function and output check are product code, run in the worker, guarded.
+/// Runs a program job: its function names the program, the worker starts it and reads how it
+/// exited. The program job's function is product code, run in the worker, guarded.
 pub(crate) async fn program(
     context: &WorkerContext,
     run: &RunRow,
     job: &RegisteredJob,
     program: ProgramFn,
-    check: OutputFn,
     input: Value,
     lease: &mut Lease,
 ) -> CallEnding {
@@ -269,17 +267,7 @@ pub(crate) async fn program(
     if let Some(refused) = program_runner::refused_argument(&spec) {
         return CallEnding::Ended(ChildEnding::BadInput(refused));
     }
-    let output_file = std::env::temp_dir().join(format!("downbeat-{}-{}.json", run.run_id, run.calls));
-    if let Err(error) = program_runner::create_output_file(&spec, &output_file) {
-        return CallEnding::ProgramNotStarted(error);
-    }
-    let outcome = run_program(context, run, &spec, &input, &output_file, &limits, lease).await;
-    let outcome = match outcome {
-        CallEnding::Ended(ChildEnding::Output(_)) => read_output(run, check, &output_file, &limits, lease).await,
-        other => other,
-    };
-    let _ = std::fs::remove_file(&output_file);
-    outcome
+    run_program(context, run, &spec, &input, &limits, lease).await
 }
 
 async fn run_program(
@@ -287,7 +275,6 @@ async fn run_program(
     run: &RunRow,
     spec: &ProgramSpec,
     input: &Value,
-    output_file: &std::path::Path,
     limits: &Limits,
     lease: &mut Lease,
 ) -> CallEnding {
@@ -298,7 +285,7 @@ async fn run_program(
         for_date: run.for_date,
     };
     let env = &context.registry.program_env;
-    let command = program_runner::command(spec, env, &variables, output_file);
+    let command = program_runner::command(spec, env, &variables);
     let redaction = Redaction::of(spec, env, context.registry.redact.as_ref());
     let mut running =
         match program_runner::start(&context.spawner, command, redaction, Group::Own, input.to_string()).await {
@@ -343,29 +330,6 @@ async fn program_ended(running: Running, status: std::io::Result<std::process::E
         ProgramEnding::NotReady(reason) => CallEnding::Ended(ChildEnding::NotReady(reason)),
         ProgramEnding::Skip(reason) => CallEnding::Ended(ChildEnding::Skip(reason)),
         ProgramEnding::Failed { code, signal, stderr_tail } => CallEnding::ProgramFailed { code, signal, stderr_tail },
-    }
-}
-
-/// Reads what a program wrote to its output file, and checks it against the program job's output type.
-/// The check is not cut short by the worker's shutdown: the program's work is done, and a clean
-/// exit during the shutdown keeps its result.
-async fn read_output(
-    run: &RunRow,
-    check: OutputFn,
-    output_file: &std::path::Path,
-    limits: &Limits,
-    lease: &mut Lease,
-) -> CallEnding {
-    let written = match program_runner::read_output(output_file) {
-        Ok(written) => written,
-        Err(Unreadable::TooLarge(bytes)) => return CallEnding::Ended(ChildEnding::OutputTooLarge(bytes)),
-        Err(Unreadable::Refused(error)) => return CallEnding::Ended(ChildEnding::BadOutput(error)),
-    };
-    let what = format!("the output type of {}", run.job_name);
-    match in_worker(&what, lease, limits.deadline, None, move || check(written)).await {
-        Ok(Ok(output)) => CallEnding::Ended(ChildEnding::Output(output)),
-        Ok(Err(error)) => CallEnding::Ended(ChildEnding::BadOutput(crate::reasons::output_does_not_fit(&error))),
-        Err(unfinished) => unfinished.into(),
     }
 }
 

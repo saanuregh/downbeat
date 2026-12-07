@@ -265,9 +265,7 @@ words! {
         Signal => "signal",
         /// The input or a link's data did not fit, or a program's argument looked like an option.
         BadInput => "bad_input",
-        /// A program's output was not JSON or did not fit its type: a program job's or a program step's.
-        BadOutput => "bad_output",
-        /// The output was over 64 KiB.
+        /// A job function's output was over 64 KiB.
         OutputTooLarge => "output_too_large",
         /// The function returned `fail(…)`: never tried again.
         JobFailed => "job_failed",
@@ -309,8 +307,6 @@ words! {
         Signal => "signal",
         /// As [`FailedBecause::BadInput`].
         BadInput => "bad_input",
-        /// As [`FailedBecause::BadOutput`].
-        BadOutput => "bad_output",
         /// As [`FailedBecause::OutputTooLarge`].
         OutputTooLarge => "output_too_large",
         /// As [`FailedBecause::JobFailed`].

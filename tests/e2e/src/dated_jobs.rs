@@ -101,11 +101,14 @@ pub async fn latest_only(_run: Run, date: ForDate) -> JobResult<NaiveDate> {
     Ok(*date)
 }
 
-/// A dated program job: its function and its program both see the date.
+/// A dated program job: its function and its program both see the date. It prints both, and fails
+/// when they differ.
 #[program]
-pub fn dated_program(date: ForDate) -> Program<Text> {
-    crate::shell("printf '{\"text\":\"%s %s\"}' \"$JOB_DATE\" \"$FROM_FUNCTION\" > \"$JOB_OUTPUT_FILE\"")
-        .env("FROM_FUNCTION", date)
+pub fn dated_program(date: ForDate) -> Program {
+    crate::shell(
+        r#"echo "$JOB_DATE $FROM_FUNCTION"; [ "$JOB_DATE" = "$FROM_FUNCTION" ] || { echo "JOB_DATE is '$JOB_DATE'" >&2; exit 1; }"#,
+    )
+    .env("FROM_FUNCTION", date)
 }
 
 /// Dated, with schedules but no `dates` rule of its own, one of them limited to a weekday: `check`

@@ -91,9 +91,6 @@ fn decide_call(
         CallEnding::Ended(ChildEnding::BadInput(error)) => {
             facts.fail(CallFailure::BadInput, reasons::bad_input(&error), Some(error))
         }
-        CallEnding::Ended(ChildEnding::BadOutput(error)) => {
-            facts.fail(CallFailure::BadOutput, reasons::bad_output(&error), Some(error))
-        }
         CallEnding::Ended(ChildEnding::ProgramFailed { code, signal, stderr_tail }) => {
             facts.program_failed(code, signal, &stderr_tail)
         }
@@ -149,7 +146,6 @@ pub(super) enum CallFailure {
     ExitCode,
     Signal,
     BadInput,
-    BadOutput,
     OutputTooLarge,
     JobFailed,
 }
@@ -164,7 +160,6 @@ impl CallFailure {
             CallFailure::ExitCode => FailedBecause::ExitCode,
             CallFailure::Signal => FailedBecause::Signal,
             CallFailure::BadInput => FailedBecause::BadInput,
-            CallFailure::BadOutput => FailedBecause::BadOutput,
             CallFailure::OutputTooLarge => FailedBecause::OutputTooLarge,
             CallFailure::JobFailed => FailedBecause::JobFailed,
         }
@@ -179,7 +174,6 @@ impl CallFailure {
             CallFailure::ExitCode => CallEnded::ExitCode,
             CallFailure::Signal => CallEnded::Signal,
             CallFailure::BadInput => CallEnded::BadInput,
-            CallFailure::BadOutput => CallEnded::BadOutput,
             CallFailure::OutputTooLarge => CallEnded::OutputTooLarge,
             CallFailure::JobFailed => CallEnded::JobFailed,
         }

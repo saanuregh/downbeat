@@ -59,13 +59,12 @@ pub(crate) trait RunLink: Send + Sync {
     fn checkpoint_now(&self, state: Value) -> Pin<Box<dyn Future<Output = JobResult<()>> + Send + '_>>;
     fn start(&self, request: RunStartRequest) -> Pin<Box<dyn Future<Output = JobResult<Started>> + Send + '_>>;
 
-    /// Runs a program step of `run` and returns what it wrote to its output file. A test run
-    /// records it instead.
+    /// Runs a program step of `run` to its exit. A test run records it instead.
     fn run_program<'a>(
         &'a self,
         run: &'a Run,
         program: ProgramSpec,
-    ) -> Pin<Box<dyn Future<Output = JobResult<Value>> + Send + 'a>>;
+    ) -> Pin<Box<dyn Future<Output = JobResult<()>> + Send + 'a>>;
 }
 
 /// A `run.start(…)` request: the job, and the input and options the RPC's start takes.
@@ -159,15 +158,14 @@ impl Run {
         }
     }
 
-    /// Runs a program as one step of this job and reads the JSON it writes to `JOB_OUTPUT_FILE` as
-    /// `Out`, as a `#[program]` runs its program: a cleared environment with its `pass_env` and
-    /// `env` variables and the run's `JOB_*` variables, no shell, a value that looks like an option
-    /// refused, and its standard output and error passed on redacted. Its standard input is empty.
+    /// Runs a program as one step of this job, to its exit, as a `#[program]` runs its program: a
+    /// cleared environment with its `pass_env` and `env` variables and the run's `JOB_*` variables,
+    /// no shell, a value that looks like an option refused, and its standard output and error
+    /// passed on redacted. Its standard input is empty. A program reports only its exit status.
     ///
-    /// Exit status 75 makes this return `not_ready`, and 76 `skip`, each with the last line of
-    /// standard error; returned with `?`, they end the run that way. An output that is not JSON or
-    /// does not fit `Out` fails the run as `bad_output` when returned. Another
-    /// failure status returns an error that, returned with `?`, fails the run as `exit_code` or
+    /// Exit status 0 returns `Ok(())`. Exit status 75 makes this return `not_ready`, and 76 `skip`,
+    /// each with the last line of standard error; returned with `?`, they end the run that way.
+    /// Another failure status returns an error that, returned with `?`, fails the run as `exit_code` or
     /// `signal` with the end of standard error stored, as a program job's failure is. When the run is
     /// asked to stop, the program gets SIGTERM and, after the grace period, SIGKILL.
     ///
@@ -175,17 +173,13 @@ impl Run {
     /// covers it. A test run ([`TestRun`](crate::testing::TestRun)) starts nothing: it
     /// records the program, which [`TestRun::programs`](crate::testing::TestRun::programs) lists,
     /// and ends the step as given with
-    /// [`TestRun::program_output`](crate::testing::TestRun::program_output).
-    pub async fn run_program<Out: DeserializeOwned>(&self, program: Program<Out>) -> JobResult<Out> {
+    /// [`TestRun::program_ending`](crate::testing::TestRun::program_ending).
+    pub async fn run_program(&self, program: Program) -> JobResult<()> {
         let spec = program.into_spec();
         if let Some(refused) = crate::program_runner::refused_argument(&spec) {
             return Err(JobError(JobEnding::BadInput(refused)));
         }
-        let name = spec.program.clone();
-        let output = self.link.run_program(self, spec).await?;
-        serde_json::from_value(output).map_err(|error| {
-            JobError(JobEnding::BadOutput(format!("the output of {name} does not fit the step's output type: {error}")))
-        })
+        self.link.run_program(self, spec).await
     }
 
     /// True when a dry run was asked for. Only a job marked `supports_dry_run` is ever asked.
@@ -326,7 +320,7 @@ impl RunLink for RunOnceLink {
         &'a self,
         run: &'a Run,
         program: ProgramSpec,
-    ) -> Pin<Box<dyn Future<Output = JobResult<Value>> + Send + 'a>> {
+    ) -> Pin<Box<dyn Future<Output = JobResult<()>> + Send + 'a>> {
         // Nothing stops a run-once run, so the grace period is never used.
         Box::pin(crate::program_runner::run_step(
             run,

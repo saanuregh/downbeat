@@ -163,11 +163,6 @@ pub(crate) fn bad_input(error: &str) -> String {
     format!("Failed: the input does not fit the job: {}.", first_line(error))
 }
 
-/// A program's output was not JSON or did not fit its type; `error` says which program's.
-pub(crate) fn bad_output(error: &str) -> String {
-    format!("Failed: {}.", first_line(error))
-}
-
 pub(crate) fn cancelled(by: &str) -> String {
     format!("Cancelled by {by}.")
 }
@@ -224,11 +219,6 @@ pub(crate) fn failed_need(unmet: &str) -> String {
 
 pub(crate) fn waiting_need(unmet: &str, recheck_every: Duration) -> String {
     format!("Waiting: {unmet}; checking again every {}.", format_duration(recheck_every))
-}
-
-/// A program job whose program wrote an output its output type refuses.
-pub(crate) fn output_does_not_fit(error: &str) -> String {
-    format!("the program's output does not fit the program job's output type: {error}")
 }
 
 /// A running run: on its worker for `running_for` once its function has started, or being prepared.

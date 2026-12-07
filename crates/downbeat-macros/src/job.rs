@@ -78,9 +78,7 @@ pub(crate) fn expand(attribute: TokenStream, item: TokenStream, kind: Kind) -> s
     let facts = own_facts(&arguments, signature.dated);
     let erased = match kind {
         Kind::Function => function_parts(&function, &signature, &input_type, output_type, &turn_value, &facts),
-        Kind::Program => {
-            crate::program::program_parts(&function, &signature, &input_type, output_type, &turn_value, &facts)
-        }
+        Kind::Program => crate::program::program_parts(&function, &signature, &input_type, &turn_value, &facts),
     };
 
     let serves =
@@ -246,7 +244,7 @@ pub(crate) fn inputs_and_dependencies<'a>(
 }
 
 /// `Out` from a return type written as `Wrapper<Out>`.
-pub(crate) fn result_output(output: &ReturnType, wrapper: &str) -> syn::Result<Type> {
+fn result_output(output: &ReturnType, wrapper: &str) -> syn::Result<Type> {
     let message = format!("the function must return `{wrapper}<Output>`");
     let ReturnType::Type(_, ty) = output else {
         return Err(syn::Error::new_spanned(output, message));

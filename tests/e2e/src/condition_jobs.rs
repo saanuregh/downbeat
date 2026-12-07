@@ -22,12 +22,6 @@ pub struct OrderCase {
     pub passes: bool,
 }
 
-/// What `writes_its_output` writes to its output file.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JobData)]
-pub struct OutputPlan {
-    pub kind: String,
-}
-
 /// The job other jobs need `done_for` an input.
 #[job]
 pub async fn needed_for(_run: Run, input: Text) -> JobResult<Text> {
@@ -123,7 +117,7 @@ pub async fn changed_per_key(_run: Run, input: Keyed) -> JobResult<Keyed> {
 /// Writes what its program received into the directory its input names: `env` (every exported
 /// variable), `stdin`, and one file per variable it checks.
 #[program]
-pub fn shows_what_it_gets(input: Text) -> Program<()> {
+pub fn shows_what_it_gets(input: Text) -> Program {
     shell(
         r#"export -p > "$DIR/env"
 IFS= read -r line || true
@@ -131,8 +125,7 @@ printf '%s' "$line" > "$DIR/stdin"
 printf '%s' "$E2E_PASSED" > "$DIR/E2E_PASSED"
 printf '%s' "$JOB_RUN_ID" > "$DIR/JOB_RUN_ID"
 printf '%s' "$JOB_ATTEMPT" > "$DIR/JOB_ATTEMPT"
-printf '%s' "$JOB_DRY_RUN" > "$DIR/JOB_DRY_RUN"
-printf '%s' "$JOB_OUTPUT_FILE" > "$DIR/JOB_OUTPUT_FILE""#,
+printf '%s' "$JOB_DRY_RUN" > "$DIR/JOB_DRY_RUN""#,
     )
     .pass_env(["E2E_PASSED", "E2E_NOT_SET"])
     .env("DIR", input.text)
@@ -140,43 +133,25 @@ printf '%s' "$JOB_OUTPUT_FILE" > "$DIR/JOB_OUTPUT_FILE""#,
 
 /// Takes its input as one argument.
 #[program]
-pub fn takes_a_value(input: Text) -> Program<()> {
+pub fn takes_a_value(input: Text) -> Program {
     shell("exit 0").args(["sh"]).arg(input.text)
 }
 
 /// Takes its input as one argument, which may be an option.
 #[program]
-pub fn takes_an_option(input: Text) -> Program<()> {
+pub fn takes_an_option(input: Text) -> Program {
     shell("exit 0").args(["sh"]).arg(input.text).values_may_be_options()
-}
-
-/// Writes to its output file as its plan says: `empty`, `skip_key` (an object with a `skip` field),
-/// `huge` (a JSON string over 64 KiB), `not_json` or `not_utf8`; or, for `skip`, says why on
-/// standard error and exits 76.
-#[program]
-pub fn writes_its_output(plan: OutputPlan) -> Program<serde_json::Value> {
-    shell(
-        r#"case "$KIND" in
-  empty) : > "$JOB_OUTPUT_FILE" ;;
-  skip) echo 'checked the feed' >&2; echo 'nothing new' >&2; exit 76 ;;
-  skip_key) printf '{"skip": "nothing new"}' > "$JOB_OUTPUT_FILE" ;;
-  huge) { printf '"'; i=0; while [ "$i" -lt 70 ]; do printf '%1024s' ''; i=$((i+1)); done; printf '"'; } > "$JOB_OUTPUT_FILE" ;;
-  not_json) printf 'not json' > "$JOB_OUTPUT_FILE" ;;
-  not_utf8) printf '"\377\376"' > "$JOB_OUTPUT_FILE" ;;
-esac"#,
-    )
-    .env("KIND", plan.kind)
 }
 
 /// Fails with a secret on standard error.
 #[program]
-pub fn fails_with_a_secret() -> Program<()> {
+pub fn fails_with_a_secret() -> Program {
     shell("echo 'the password is hunter2' >&2; exit 4")
 }
 
 /// Fails with standard error that makes the test product's `redact` hook panic.
 #[program]
-pub fn breaks_redact() -> Program<()> {
+pub fn breaks_redact() -> Program {
     shell("echo 'this breaks redact' >&2; exit 4")
 }
 
@@ -198,7 +173,6 @@ pub(crate) fn condition_rules_jobs(pipeline: &mut Pipeline) {
     pipeline.job(shows_what_it_gets);
     pipeline.job(takes_a_value);
     pipeline.job(takes_an_option);
-    pipeline.job(writes_its_output);
     pipeline.job(fails_with_a_secret);
     pipeline.job(breaks_redact);
 }

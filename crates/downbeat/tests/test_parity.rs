@@ -1,6 +1,6 @@
 //! A job's `.test(…)` holds its values to the checks production applies: the input and output go
 //! through JSON and the stored value limit, a program job's arguments are checked as the worker
-//! checks them, and a test run's program steps end as `TestRun::program_output` says.
+//! checks them, and a test run's program steps end as `TestRun::program_ending` says.
 
 use downbeat::MAX_VALUE_BYTES;
 use downbeat::prelude::*;
@@ -40,14 +40,14 @@ async fn writes_too_much(_run: Run) -> JobResult<String> {
 }
 
 #[program]
-fn searches(pattern: String) -> Program<()> {
+fn searches(pattern: String) -> Program {
     Program::new("grep").arg(pattern)
 }
 
-/// Runs one program step and returns its output.
+/// Runs one program step.
 #[job]
-async fn counts_rows(run: Run) -> JobResult<u32> {
-    run.run_program(Program::<u32>::new("wc")).await
+async fn counts_rows(run: Run) -> JobResult<()> {
+    run.run_program(Program::new("wc")).await
 }
 
 #[tokio::test]
@@ -77,23 +77,22 @@ fn a_program_job_refuses_a_value_that_looks_like_an_option() {
 
 #[tokio::test]
 async fn a_program_step_ends_as_the_test_says() {
-    let run = TestRun::new().program_output(Outcome::<u32>::NotReady("the file is not there".into()));
+    let run = TestRun::new().program_ending(Outcome::Succeeded(()));
+    assert_eq!(counts_rows.test(&run).await, Outcome::Succeeded(()));
+
+    let run = TestRun::new().program_ending(Outcome::NotReady("the file is not there".into()));
     assert_eq!(counts_rows.test(&run).await, Outcome::NotReady("the file is not there".into()));
 
-    let run = TestRun::new().program_output(Outcome::<u32>::Skipped("nothing new".into()));
+    let run = TestRun::new().program_ending(Outcome::Skipped("nothing new".into()));
     assert_eq!(counts_rows.test(&run).await, Outcome::Skipped("nothing new".into()));
 
-    let run = TestRun::new().program_output(Outcome::<u32>::Failed("wc exited with status 1".into()));
+    let run = TestRun::new().program_ending(Outcome::Failed("wc exited with status 1".into()));
     assert_eq!(counts_rows.test(&run).await, Outcome::Failed("wc exited with status 1".into()));
-
-    let run = TestRun::new().program_output(Outcome::Succeeded("x".repeat(MAX_VALUE_BYTES)));
-    let Outcome::Failed(error) = counts_rows.test(&run).await else { panic!("too large") };
-    assert!(error.contains("the limit is 64 KiB"), "{error}");
 }
 
 #[tokio::test]
 async fn a_cancelled_run_does_not_start_its_program_step() {
-    let run = TestRun::new().already_cancelled().program_output(Outcome::Succeeded(3_u32));
+    let run = TestRun::new().already_cancelled().program_ending(Outcome::Succeeded(()));
     let Outcome::Failed(error) = counts_rows.test(&run).await else { panic!("not started") };
     assert!(error.contains("was not started"), "{error}");
     assert!(run.programs().is_empty(), "a program that was not started is not recorded");

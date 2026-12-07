@@ -103,25 +103,22 @@ pub(crate) async fn render_report(run: Run, broker: Broker) -> JobResult<()> {
     Ok(())
 }
 
-/// What the scrip master program read.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JobData)]
-pub(crate) struct Scrips {
-    pub(crate) rows: u64,
-}
-
-/// Reads the scrip master with a program, as one step, and keeps the row count at once.
+/// Refreshes the scrip master with a program, as one step, and records at once that the step is
+/// done, so a later attempt does not refresh it again.
 #[job]
-pub(crate) async fn read_instruments(run: Run) -> JobResult<u64> {
-    let scrips: Scrips =
-        run.run_program(Program::new("/bin/sh").args(["-c", "echo '{\"rows\": 42}' > \"$JOB_OUTPUT_FILE\""])).await?;
-    run.checkpoint_now(&scrips.rows).await?;
-    Ok(scrips.rows)
+pub(crate) async fn read_instruments(run: Run) -> JobResult<()> {
+    if run.last_checkpoint::<bool>().is_none() {
+        run.run_program(Program::new("/bin/sh").args(["-c", "echo 'refreshing the scrip master'"])).await?;
+        run.checkpoint_now(&true).await?;
+    }
+    run.progress("reading the instruments");
+    Ok(())
 }
 
 /// Imports the day's trades: not ready in even minutes, and skipped in odd ones as there is no
 /// trades file.
 #[program]
-pub(crate) fn import_trades() -> Program<()> {
+pub(crate) fn import_trades() -> Program {
     Program::new("/bin/sh").args([
         "-c",
         "if [ $(( $(date +%-M) % 2 )) -eq 0 ]; then echo 'the trades file is not here yet' >&2; exit 75; fi; \
@@ -132,7 +129,7 @@ pub(crate) fn import_trades() -> Program<()> {
 /// Uploads the report with a secret token. It fails, so the console shows its stored standard
 /// error with the token and the password hidden.
 #[program]
-pub(crate) fn upload_report() -> Program<()> {
+pub(crate) fn upload_report() -> Program {
     Program::new("/bin/sh")
         .args([
             "-c",

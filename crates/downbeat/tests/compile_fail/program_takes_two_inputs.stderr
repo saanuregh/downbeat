@@ -1,5 +1,5 @@
 error: a job or program takes one input, by value, before its dependencies; a job with several parents takes them as one tuple
  --> tests/compile_fail/program_takes_two_inputs.rs:4:29
   |
-4 | fn copies(from: String, to: String) -> Program<()> {
+4 | fn copies(from: String, to: String) -> Program {
   |                             ^^^^^^

@@ -80,7 +80,7 @@ pub(crate) fn warnings(registry: &Registry) -> Vec<String> {
 /// looked at here: its function is called as a run would call it (for today, when it is dated),
 /// guarded, and a program job whose function fails or panics is not warned about.
 fn passes_no_environment(job: &crate::registry::RegisteredJob, env: &crate::job::ProgramEnv) -> Option<String> {
-    let Body::Program { program, .. } = &job.spec.body else { return None };
+    let Body::Program(program) = &job.spec.body else { return None };
     if job.spec.takes_input {
         return None;
     }
@@ -142,7 +142,7 @@ pub(crate) async fn run_once(
             )
             .await
         }
-        Body::Program { program, output } => {
+        Body::Program(program) => {
             let spec = program(input.clone(), date).map_err(crate::Error::input)?;
             println!("starting {} {:?}", spec.program, spec.args);
             // The program starts as a worker would start it, with this process's grace period.
@@ -163,10 +163,7 @@ pub(crate) async fn run_once(
                     registry.settings.kill_grace,
                 )
                 .await
-                .and_then(|written| {
-                    crate::guard::guarded(&format!("the output type of {job}"), || output(written))
-                        .map_err(|error| JobError(JobEnding::BadInput(crate::reasons::output_does_not_fit(&error))))
-                }),
+                .map(|()| Value::Null),
             }
         }
     };

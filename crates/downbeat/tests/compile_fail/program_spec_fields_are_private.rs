@@ -1,7 +1,7 @@
 use downbeat::prelude::*;
 
 #[program]
-fn export(day: u32) -> Program<()> {
+fn export(day: u32) -> Program {
     Program::new("./export").arg(day)
 }
 

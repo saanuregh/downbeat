@@ -14,8 +14,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::job::{
-    Job, JobEnding, JobError, JobResult, MAX_VALUE_BYTES, Outcome, ProgramSpec, Run, RunLink, RunStartRequest, Started,
-    decode,
+    Job, JobEnding, JobError, JobResult, Outcome, ProgramSpec, Run, RunLink, RunStartRequest, Started, decode,
 };
 
 /// A run for a job's test: give it to the job's generated `.test(&run, …)`, then read what the
@@ -124,25 +123,13 @@ impl TestRun {
         self
     }
 
-    /// With how the next program step ends: `Outcome::Succeeded(output)` for its output, or
-    /// not ready, skipped or failed, as its exit status would say. Call it once for each step, in
-    /// order. A step with no ending left fails. As in production, a step of a run already asked to
-    /// stop is not started, and an output over the stored value limit fails.
-    ///
-    /// # Panics
-    ///
-    /// When the output cannot be encoded as JSON.
+    /// With how the next program step ends, as its exit status would say: `Outcome::Succeeded(())`
+    /// for exit status 0, or not ready, skipped or failed. Call it once for each step, in order. A
+    /// step with no ending left fails. As in production, a step of a run already asked to stop is
+    /// not started.
     #[must_use]
-    pub fn program_output<O: Serialize>(self, ending: Outcome<O>) -> Self {
-        let ending = match ending {
-            Outcome::Succeeded(output) => {
-                Outcome::Succeeded(serde_json::to_value(&output).expect("a program output encodes as JSON"))
-            }
-            Outcome::Skipped(reason) => Outcome::Skipped(reason),
-            Outcome::NotReady(reason) => Outcome::NotReady(reason),
-            Outcome::Failed(reason) => Outcome::Failed(reason),
-        };
-        lock(&self.records.program_outputs).push_back(ending);
+    pub fn program_ending(self, ending: Outcome<()>) -> Self {
+        lock(&self.records.program_endings).push_back(ending);
         self
     }
 
@@ -279,7 +266,7 @@ pub struct RecordedStart<I> {
     pub for_date: Option<NaiveDate>,
 }
 
-/// What a test run's function did, and the program outputs the test gave it.
+/// What a test run's function did, and the program endings the test gave it.
 #[derive(Debug, Default)]
 struct Records {
     starts: Mutex<Vec<RunStartRequest>>,
@@ -287,7 +274,7 @@ struct Records {
     warnings: Mutex<Vec<String>>,
     checkpoints: Mutex<Vec<Value>>,
     programs: Mutex<Vec<ProgramSpec>>,
-    program_outputs: Mutex<VecDeque<Outcome<Value>>>,
+    program_endings: Mutex<VecDeque<Outcome<()>>>,
 }
 
 fn lock<T>(record: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -321,7 +308,7 @@ impl RunLink for Records {
         &'a self,
         run: &'a Run,
         program: ProgramSpec,
-    ) -> Pin<Box<dyn Future<Output = JobResult<Value>> + Send + 'a>> {
+    ) -> Pin<Box<dyn Future<Output = JobResult<()>> + Send + 'a>> {
         // As in production, a cancelled run starts nothing, so nothing is recorded.
         let ending = if run.is_cancelled() {
             Err(JobError(JobEnding::StepCancelled(format!(
@@ -329,7 +316,7 @@ impl RunLink for Records {
                 program.program
             ))))
         } else {
-            let ending = step_ending(&program.program, lock(&self.program_outputs).pop_front());
+            let ending = step_ending(&program.program, lock(&self.program_endings).pop_front());
             lock(&self.programs).push(program);
             ending
         };
@@ -338,24 +325,12 @@ impl RunLink for Records {
 }
 
 /// How a test run's program step ends, from the ending the test gave, as `run_step` would end it.
-fn step_ending(program: &str, given: Option<Outcome<Value>>) -> JobResult<Value> {
+fn step_ending(program: &str, given: Option<Outcome<()>>) -> JobResult<()> {
     match given {
         None => Err(JobError::msg(format!(
-            "a test run does not start programs; give the ending of {program} with TestRun::program_output"
+            "a test run does not start programs; give the ending of {program} with TestRun::program_ending"
         ))),
-        Some(Outcome::Succeeded(output)) => {
-            let bytes = output.to_string().len();
-            if bytes > MAX_VALUE_BYTES {
-                return Err(JobError(JobEnding::OutputTooLarge {
-                    message: format!(
-                        "the output of {program} is {bytes} bytes; the limit is {} KiB",
-                        MAX_VALUE_BYTES / 1024
-                    ),
-                    bytes,
-                }));
-            }
-            Ok(output)
-        }
+        Some(Outcome::Succeeded(())) => Ok(()),
         Some(Outcome::Skipped(reason)) => Err(JobError(JobEnding::Skip(reason))),
         Some(Outcome::NotReady(reason)) => Err(JobError(JobEnding::NotReady(reason))),
         Some(Outcome::Failed(message)) => {

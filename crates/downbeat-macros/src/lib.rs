@@ -28,7 +28,7 @@ pub fn job(attribute: TokenStream, item: TokenStream) -> TokenStream {
 ///
 /// ```ignore
 /// #[program(queue = "heavy")]
-/// fn export_csv(input: Candles) -> Program<()> { Program::new("./export").arg(input.day) }
+/// fn export_csv(input: Candles) -> Program { Program::new("./export").arg(input.day) }
 /// ```
 #[proc_macro_attribute]
 pub fn program(attribute: TokenStream, item: TokenStream) -> TokenStream {

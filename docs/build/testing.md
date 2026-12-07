@@ -50,7 +50,7 @@ Builders change that:
 | `.already_cancelled()` | A run already asked to stop. |
 | `.dry_run()` | `run.is_dry_run()` is true. |
 | `.last_checkpoint(&state)` | `run.last_checkpoint()` returns this state. |
-| `.program_output(outcome)` | How the next program step ends; one per step, in order. See [Program steps](#program-steps). |
+| `.program_ending(outcome)` | How the next program step ends; one per step, in order. See [Program steps](#program-steps). |
 
 ### Reading what the function did
 
@@ -107,11 +107,11 @@ fn exports_every_row() {
 ### Program steps
 
 A test run starts no program. Each `run.run_program(…)` ends as the next
-`.program_output(outcome)` says, in order, and fails when none is left:
+`.program_ending(outcome)` says, in order, and fails when none is left:
 
 | Given | The step returns |
 | --- | --- |
-| `Outcome::Succeeded(output)` | The output. Over 64 KiB, an error that fails the run as `output_too_large` would. |
+| `Outcome::Succeeded(())` | `Ok(())`, as exit status 0 does. |
 | `Outcome::NotReady(reason)` | `not_ready`, as exit status 75 does. |
 | `Outcome::Skipped(reason)` | `skip`, as exit status 76 does. |
 | `Outcome::Failed(error)` | An error, as another failure status does. |

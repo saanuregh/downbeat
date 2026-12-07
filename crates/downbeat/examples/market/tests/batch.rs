@@ -3,7 +3,7 @@
 
 use crate::accounts::Broker;
 use crate::batch::{
-    ReportRequest, Scrips, fails_once, fan_out_reports, import_trades, page_oncall, read_instruments, render_report,
+    ReportRequest, fails_once, fan_out_reports, import_trades, page_oncall, read_instruments, render_report,
     times_out_once, upload_report, wait_for_upload,
 };
 use chrono::{TimeZone, Utc};
@@ -60,11 +60,15 @@ async fn fan_out_starts_one_report_per_broker_ahead_of_other_work() {
 }
 
 #[tokio::test]
-async fn the_scrip_master_count_is_kept_as_a_checkpoint() {
-    let run = TestRun::new().program_output(Outcome::Succeeded(Scrips { rows: 42 }));
-    assert_eq!(read_instruments.test(&run).await, Outcome::Succeeded(42));
-    assert_eq!(run.checkpoints::<u64>(), [42]);
+async fn the_scrip_master_is_refreshed_once_and_the_step_kept_as_a_checkpoint() {
+    let run = TestRun::new().program_ending(Outcome::Succeeded(()));
+    assert_eq!(read_instruments.test(&run).await, Outcome::Succeeded(()));
+    assert_eq!(run.checkpoints::<bool>(), [true]);
     assert_eq!(run.programs()[0].program(), "/bin/sh");
+
+    let retry = TestRun::new().last_checkpoint(&true);
+    assert_eq!(read_instruments.test(&retry).await, Outcome::Succeeded(()));
+    assert!(retry.programs().is_empty());
 }
 
 #[test]

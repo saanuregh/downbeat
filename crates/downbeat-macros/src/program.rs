@@ -4,14 +4,15 @@
 
 use proc_macro2::TokenStream;
 use quote::quote;
-use syn::{ItemFn, Type};
+use syn::{ItemFn, PathArguments, ReturnType, Type};
 
-use crate::job::{Signature, description, inputs_and_dependencies, is_date_by_value, result_output};
+use crate::job::{Signature, description, inputs_and_dependencies, is_date_by_value};
 
 /// Where a dated program's `date: ForDate` goes, said wherever another place is used.
 const PROGRAM_DATE_PLACE: &str = "a dated #[program] takes `date: ForDate` first, by value, then its input";
 
-/// `fn name(date: ForDate, input: In) -> Program<Out>`, with the date and the input optional.
+/// `fn name(date: ForDate, input: In) -> Program`, with the date and the input optional. A program
+/// reports only its exit status, so the job's output is `()`.
 pub(crate) fn program_signature(function: &ItemFn) -> syn::Result<Signature> {
     if function.sig.asyncness.is_some() {
         return Err(syn::Error::new_spanned(
@@ -28,15 +29,31 @@ pub(crate) fn program_signature(function: &ItemFn) -> syn::Result<Signature> {
             "a #[program] function takes only its input; the program gets what it needs from its environment",
         ));
     }
-    let output = result_output(&function.sig.output, "Program")?;
-    Ok(Signature { dated, input, dependencies, output })
+    returns_program(&function.sig.output)?;
+    Ok(Signature { dated, input, dependencies, output: syn::parse_quote!(()) })
+}
+
+/// Refuses a return type other than `Program`.
+fn returns_program(output: &ReturnType) -> syn::Result<()> {
+    let message = "a #[program] function must return `Program`";
+    let ReturnType::Type(_, ty) = output else {
+        return Err(syn::Error::new_spanned(output, message));
+    };
+    let is_program = match &**ty {
+        Type::Path(path) => path
+            .path
+            .segments
+            .last()
+            .is_some_and(|segment| segment.ident == "Program" && matches!(segment.arguments, PathArguments::None)),
+        _ => false,
+    };
+    if is_program { Ok(()) } else { Err(syn::Error::new_spanned(ty, message)) }
 }
 
 pub(crate) fn program_parts(
     function: &ItemFn,
     signature: &Signature,
     input_type: &Type,
-    output_type: &Type,
     turn_value: &TokenStream,
     facts: &TokenStream,
 ) -> TokenStream {
@@ -93,7 +110,7 @@ pub(crate) fn program_parts(
             ) -> ::core::result::Result<::downbeat::ProgramSpec, ::std::string::String> {
                 #run_date
                 #decode
-                let program: ::downbeat::Program<#output_type> = Self::call(#date_argument #argument);
+                let program: ::downbeat::Program = Self::call(#date_argument #argument);
                 ::core::result::Result::Ok(::downbeat::__private::program_spec(program))
             }
 

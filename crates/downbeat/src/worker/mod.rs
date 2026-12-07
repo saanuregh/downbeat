@@ -1,7 +1,7 @@
 //! The worker: a supervisor that claims runs, keeps their leases, enforces their limits and records
 //! how they end. Each function run gets a child process of its own, which its slot starts once it
-//! has claimed the run; the worker itself calls only short product code, guarded: preparing a run, a
-//! program job's function and its output check.
+//! has claimed the run; the worker itself calls only short product code, guarded: preparing a run
+//! and a program job's function.
 
 mod call;
 mod child_handle;
@@ -19,7 +19,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::child_process::protocol::ChildStart;
 use crate::events::Event;
-use crate::job::{Body, OutputFn, ProgramFn, Started};
+use crate::job::{Body, ProgramFn, Started};
 use crate::process::Spawner;
 use crate::reasons;
 use crate::registry::{RegisteredJob, Registry};
@@ -225,7 +225,7 @@ async fn drive(context: &WorkerContext, run: &RunRow, job: &RegisteredJob, lease
     // child is started before the turn, so a child that fails to start never leaves a run that
     // holds its turn without having been called.
     let call_in = match &job.spec.body {
-        Body::Program { program, output } => CallIn::Worker(*program, *output),
+        Body::Program(program) => CallIn::Worker(*program),
         Body::Function(_) => {
             match ChildHandle::start(&context.spawner, context.registry.environment.as_deref()).await {
                 Ok(child) => CallIn::Child(child),
@@ -244,9 +244,7 @@ async fn drive(context: &WorkerContext, run: &RunRow, job: &RegisteredJob, lease
     let started_at = Utc::now();
     // A program job's program has no way to warn.
     let (outcome, warnings) = match call_in {
-        CallIn::Worker(program, output) => {
-            (call::program(context, run, job, program, output, input, lease).await, Vec::new())
-        }
+        CallIn::Worker(program) => (call::program(context, run, job, program, input, lease).await, Vec::new()),
         CallIn::Child(mut child) => call::function(context, &mut child, run, job, input, lease).await,
     };
     decide(context, run, job, outcome, warnings, started_at)
@@ -268,7 +266,7 @@ async fn take_turn(context: &WorkerContext, run: &RunRow, job: &RegisteredJob) -
 /// Where a run's call happens: a program job's function and program in the worker, a function in a
 /// child.
 enum CallIn {
-    Worker(ProgramFn, OutputFn),
+    Worker(ProgramFn),
     Child(ChildHandle),
 }
 

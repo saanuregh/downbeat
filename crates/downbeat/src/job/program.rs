@@ -2,17 +2,15 @@
 
 use std::collections::BTreeMap;
 use std::fmt::Display;
-use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
 
-/// The program a program job starts, with its arguments and environment. `Out` is the type of the
-/// JSON the program writes to `JOB_OUTPUT_FILE`.
+/// The program a program job starts, with its arguments and environment. A program reports only
+/// its exit status.
 ///
 /// Each `.arg(…)` is exactly one argument, whatever the value contains: no shell is involved.
 #[derive(Debug)]
-pub struct Program<Out> {
+pub struct Program {
     spec: ProgramSpec,
-    output: PhantomData<fn() -> Out>,
 }
 
 /// The program, its arguments and environment, as the worker receives it. A test reads what a
@@ -83,7 +81,7 @@ impl ProgramSpec {
     }
 }
 
-impl<Out> Program<Out> {
+impl Program {
     /// The program to start: a path, or a name looked up on the worker's `PATH`.
     pub fn new(program: impl Into<String>) -> Self {
         Program {
@@ -97,7 +95,6 @@ impl<Out> Program<Out> {
                 value_positions: Vec::new(),
                 values_may_be_options: false,
             },
-            output: PhantomData,
         }
     }
 
@@ -171,7 +168,7 @@ impl<Out> Program<Out> {
 /// What a program job's generated code turns its function's `Program` into. Not public, so a product
 /// runs a program only through the engine (a program job, or `run.run_program`), which stops it
 /// and checks its arguments.
-pub fn program_spec<Out>(program: Program<Out>) -> ProgramSpec {
+pub fn program_spec(program: Program) -> ProgramSpec {
     program.into_spec()
 }
 
@@ -188,7 +185,6 @@ pub(crate) mod env_names {
     pub(crate) const RUN_ID: &str = "JOB_RUN_ID";
     pub(crate) const ATTEMPT: &str = "JOB_ATTEMPT";
     pub(crate) const DRY_RUN: &str = "JOB_DRY_RUN";
-    pub(crate) const OUTPUT_FILE: &str = "JOB_OUTPUT_FILE";
     /// A dated program job's date, `YYYY-MM-DD`.
     pub(crate) const DATE: &str = "JOB_DATE";
 }

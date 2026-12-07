@@ -50,7 +50,7 @@ async fn mark_as_succeeded_needs_a_failed_run_and_an_output_of_the_jobs_type() {
     let refused = rpc.refused(mark_succeeded(succeeded, json!({ "text": "fine" }))).await;
     assert_eq!(refusal(&refused), (Code::Conflict, Some(ErrorCode::Conflict)), "a run that did not fail");
 
-    let failed = started(&rpc, "exits", json!({ "code": 1, "output": "" })).await;
+    let failed = started(&rpc, "fails_with_a_text_output", json!(null)).await;
     assert_eq!(finished(&database.pool, failed, SOON).await.status, "failed");
     let refused = rpc.refused(mark_succeeded(failed, json!(5))).await;
     assert_eq!(refusal(&refused), (Code::BadInput, Some(ErrorCode::BadInput)), "an output that is not a Text");

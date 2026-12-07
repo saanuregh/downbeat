@@ -26,7 +26,8 @@ Modules: `job/`, `definition.rs`, `registry/`, `check.rs`, `env.rs`, `cli.rs`, `
    dated, then at most one input by value, then any number of dependencies by shared reference,
    and return `JobResult<T>` with `T: JobData`.
    A program job's function (`#[program]`) must not be `async`, must take `date: ForDate` first
-   if it is dated, then at most its input, and must return `Program<T>`. The macros reject
+   if it is dated, then at most its input, and must return `Program`; its output is `()`, because
+   a program reports only its exit status. The macros reject
    anything else at compile time. What a job is on its own (its policies, `dates`, `not_before`,
    `latest_date_only`, `if_changed` and `environments`) is written in its attribute; a pipeline says only what
    starts it and what it follows (schedules, links, needs, `only_if`), because those facts hold
@@ -143,7 +144,7 @@ Modules: `store/runs.rs`, `store/ending.rs`, `views.rs`.
    `skipped_because`: `job_skipped`, `condition_false`, `need_not_met`, `input_unchanged`,
    `not_latest_date` or `date_off`. A
    failed run must have one `failed_because`: `error`, `panic`, `crash`,
-   `timeout`, `exit_code`, `signal`, `bad_input`, `bad_output`,
+   `timeout`, `exit_code`, `signal`, `bad_input`,
    `output_too_large`, `job_failed`, `need_not_met`, `gave_up` or `job_not_registered`.
 5. A queued run must report one `queued_because`, decided in this order when it is read:
    1. `paused`, when an active pause covers everything, its job or its queue;
@@ -204,7 +205,6 @@ Modules: `worker/mod.rs`, `worker/prepare.rs`, `evaluate.rs`, `worker/call.rs`, 
    | Panic | `failed` (`panic`) |
    | Output over 64 KiB | `failed` (`output_too_large`) |
    | Input did not decode | `failed` (`bad_input`) |
-   | A program job's output did not decode, or a program step's, returned | `failed` (`bad_output`) |
    | Child exited or was killed by a signal the worker did not send, or sent a message the worker could not read | `crash`: another attempt or `failed` |
    | Past the timeout | `timeout`: another attempt or `failed` |
    | Cancel requested | `cancelled`, naming who asked |
@@ -231,7 +231,7 @@ Modules: `job/policy.rs`, `worker/mod.rs`, `worker/decide.rs`, `reaper.rs`.
 2. A failure of kind `Error`, `Timeout` or `Crash` (a crashed child, or a call whose worker was
    lost) must get another attempt exactly when
    `retry_on` contains the kind and the attempt number is less than `attempts`. Otherwise the run
-   fails. `panic`, `bad_input`, `bad_output`, `output_too_large` and `job_failed` must never get
+   fails. `panic`, `bad_input`, `output_too_large` and `job_failed` must never get
    another attempt, whatever `retry_on` says. A program
    job's failure (`exit_code`, `signal`, or a program that could not start) is of kind `Error`.
 3. Another attempt must go back to the queue as `backing_off`, with `failures` raised by one,
@@ -593,8 +593,8 @@ sequenceDiagram
 4. Stopping a call means: ask the function to stop, wait the job's `kill_grace` (its own, or the
    definition's when it sets none; at a worker's shutdown no longer than the definition's), then
    kill the process group. A program step gets the job's `kill_grace` too.
-   Product code the worker runs itself (preparing a run, calling a program job's function, or
-   checking a program's output) cannot be stopped: the worker stops waiting for it, and its thread runs on
+   Product code the worker runs itself (preparing a run, or calling a program job's function)
+   cannot be stopped: the worker stops waiting for it, and its thread runs on
    until the code returns, its result dropped.
 5. The reaper runs every five seconds in every process with a role; a sweep that fails or panics
    is logged and runs again on the next tick, as a server task does. A `running` run whose lease
@@ -636,8 +636,7 @@ Modules: `process.rs`, `worker/child_handle.rs`, `worker/call.rs`, `child_proces
    guarded so that a panic costs only that call:
    - in the worker, on a blocking thread bounded by the run's timeout and lease: building a
      run's input (a link's adapter and the input type), its `only_if` tests and `done_for`
-     closures (rule 3.2), and a program job's function and its output check (rules 10.7 and
-     10.8). A
+     closures (rule 3.2), and a program job's function (rule 10.7). A
      panic fails the run as `panic`. Code that hangs holds its thread until it returns, while the
      run fails at its timeout; code that aborts the process takes the worker down, and the
      reaper takes its runs back (section 9). The definition's `redact` hook runs on the thread
@@ -670,13 +669,11 @@ Modules: `process.rs`, `worker/child_handle.rs`, `worker/call.rs`, `child_proces
    set one (`0` meaning none), else the job's `timeout`.
 6. The worker must not limit a run's memory itself. A child or program the kernel kills for
    memory ends as any other crash (`crash` for a child, `signal` for a program job's program),
-   because a container's memory limit is exact where sampling from `/proc` had gaps.
+   because a container's memory limit is the place to bound memory.
 7. A program job's program must get a cleared environment plus the definition's and its own
    `pass_env` and `pass_secret_env` variables, its `env` variables,
-   `JOB_RUN_ID`, `JOB_ATTEMPT`, `JOB_DRY_RUN`, `JOB_DATE` for a dated run, and `JOB_OUTPUT_FILE`,
-   a file the worker creates empty first, readable only by its user (a program that cannot have
-   it fails as not started); its input as JSON on standard
-   input; and arguments passed directly, without a shell. `.args(…)` must take only `&'static str`
+   `JOB_RUN_ID`, `JOB_ATTEMPT`, `JOB_DRY_RUN`, and `JOB_DATE` for a dated run; its input as JSON
+   on standard input; and arguments passed directly, without a shell. `.args(…)` must take only `&'static str`
    items, so only words written in the code skip the next check. An argument from `.arg(…)` that
    begins with `-` must fail the run as `bad_input` unless the program calls
    `.values_may_be_options()`, because a value must not add an option. When the program
@@ -691,9 +688,8 @@ Modules: `process.rs`, `worker/child_handle.rs`, `worker/call.rs`, `child_proces
    still hidden; the hook sees each piece on its own. With nothing to hide, what is read passes on
    at once, a partial line included. Neither stream may reach the worker's log unredacted, because a
    program prints what it is given.
-8. A program job's exit status 0 means success: an empty output file is `null`, a file over 64 KiB
-   fails as `output_too_large`, and a file that is not JSON (including one that is not UTF-8) or
-   does not fit the output type fails as `bad_output`. Status 75 (`EXIT_NOT_READY`) means not ready
+8. A program reports only its exit status, so a program job's output is `()`. Exit status 0 means
+   success. Status 75 (`EXIT_NOT_READY`) means not ready
    and status 76 (`EXIT_SKIP`) skips the run (`job_skipped`), each with the last line of standard
    error as its reason. They are sysexits' `EX_TEMPFAIL` and `EX_PROTOCOL`, so a program that wraps
    a third-party tool must map the tool's exit statuses, because a tool that exits 75 or 76 would
@@ -703,14 +699,10 @@ Modules: `process.rs`, `worker/child_handle.rs`, `worker/call.rs`, `child_proces
    with the reason naming why.
 9. A job's program step (`run.run_program`) is started by the run's child (or `run-once`), from
    one thread, with rule 2's parent-death signal and `oom_score_adj`, but in the child's process
-   group, so rules 4, 5 and 6 cover it. It must get rule 7's environment, output file, redaction and
-   refusal of a value that looks like an option (which returns `bad_input`), and empty standard
-   input. The
-   child's socket to the worker must be close-on-exec, so a program never inherits it, and the
-   output file must be removed however the step ends, even when its future is dropped. It ends as
-   rule 8 says, returned to the function rather than ending the run: exit 0 returns the output
-   decoded into the step's type (output over 64 KiB ends the run as `output_too_large` when
-   returned, and output that is not JSON or does not fit the type as `bad_output`), 75
+   group, so rules 4, 5 and 6 cover it. It must get rule 7's environment, redaction and refusal of
+   a value that looks like an option (which returns `bad_input`), and empty standard input. The
+   child's socket to the worker must be close-on-exec, so a program never inherits it. It ends as
+   rule 8 says, returned to the function rather than ending the run: exit 0 returns `Ok(())`, 75
    `not_ready`, 76 `skip`, and any other status an error
    that, when the function returns it, fails the run as `exit_code` or `signal` with the standard
    error tail stored as rule 8 says. When the run is asked to stop, the child must catch SIGTERM,
@@ -719,8 +711,8 @@ Modules: `process.rs`, `worker/child_handle.rs`, `worker/call.rs`, `child_proces
    interrupted (11.2). A step whose program exits once the run has been asked to stop returns
    that same error, and a step called after it starts nothing. The program's leftovers end with the run's group. A test run
    (`downbeat::testing::TestRun`) starts nothing: it records the program and ends the step as the
-   test said (an output, not ready, skip or a failure), with the same refusal once the run is asked
-   to stop and the same 64 KiB limit.
+   test said (success, not ready, skip or a failure), with the same refusal once the run is asked
+   to stop.
 
 ## 11. Shutdown
 
@@ -731,7 +723,7 @@ Modules: `cli.rs` (`wait_for_signal`, `serve`), `worker/mod.rs`, `definition.rs`
 2. The worker must wait up to `stop_within - kill_grace - 5 s` for its slots to finish. Then it
    must stop each running call (section 9, step 4). A call that ends by itself during the grace
    period must be recorded as it ended. A program job's program is asked to stop with SIGTERM, so it is recorded as ended only when
-   it exits 0 (its output is then checked as usual), 75 or 76 within the grace period; any other exit
+   it exits 0, 75 or 76 within the grace period; any other exit
    counts as stopped. Otherwise the run must go back to the queue at once as `no_free_worker`, with
    `interruptions` raised by one and nothing else counted. A run being prepared goes back to the
    queue at once, as `no_free_worker`, with nothing counted.

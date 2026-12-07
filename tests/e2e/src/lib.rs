@@ -59,7 +59,6 @@ pub struct AccountWork {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JobData)]
 pub struct ExitPlan {
     pub code: i32,
-    pub output: String,
 }
 
 #[job]
@@ -297,15 +296,20 @@ pub async fn needs_recent_note(_run: Run) -> JobResult<()> {
 
 /// `/bin/sh -c script` with the worker's `PATH`. A program's environment starts empty, and some
 /// shells, such as NixOS's, then find no other program.
-fn shell<Out>(script: &str) -> Program<Out> {
+fn shell(script: &str) -> Program {
     Program::new("/bin/sh").args(["-c"]).arg(script).pass_env(["PATH"])
 }
 
+/// Writes a line to standard error and exits with the status its plan names.
 #[program]
-pub fn exits(plan: ExitPlan) -> Program<Text> {
-    shell("echo \"$PLAN_OUTPUT\" > \"$JOB_OUTPUT_FILE\"; echo 'a line on stderr' >&2; exit \"$PLAN_CODE\"")
-        .env("PLAN_OUTPUT", plan.output)
-        .env("PLAN_CODE", plan.code)
+pub fn exits(plan: ExitPlan) -> Program {
+    shell("echo 'a line on stderr' >&2; exit \"$PLAN_CODE\"").env("PLAN_CODE", plan.code)
+}
+
+/// Always fails; its output type is `Text`, for a test that marks a failed run as succeeded.
+#[job]
+pub async fn fails_with_a_text_output(_run: Run) -> JobResult<Text> {
+    Err(JobError::msg("told to fail"))
 }
 
 #[job]
@@ -469,7 +473,7 @@ pub async fn chorus(_run: Run, (loud, soft): (Text, Text)) -> JobResult<Text> {
 
 /// Waits until it is asked to stop, then exits cleanly at once.
 #[program]
-pub fn finishes_when_asked_to_stop() -> Program<()> {
+pub fn finishes_when_asked_to_stop() -> Program {
     shell("trap 'exit 0' TERM; sleep 60 & wait")
 }
 
@@ -477,12 +481,12 @@ pub fn finishes_when_asked_to_stop() -> Program<()> {
 /// input names, then runs past its one-second timeout. Only killing the process group ends the
 /// helper.
 #[program(timeout = 1.seconds())]
-pub fn times_out_with_a_helper(input: Text) -> Program<()> {
+pub fn times_out_with_a_helper(input: Text) -> Program {
     shell("(trap '' TERM; exec sleep 300) & echo $! > \"$PID_FILE\"; sleep 300").env("PID_FILE", input.text)
 }
 
 #[program]
-pub fn leaves_a_process_behind() -> Program<()> {
+pub fn leaves_a_process_behind() -> Program {
     shell("sleep 300 & echo started")
 }
 
@@ -522,6 +526,7 @@ fn failures(pipeline: &mut Pipeline) {
     pipeline.job(single);
     pipeline.job(per_account);
     pipeline.job(exits);
+    pipeline.job(fails_with_a_text_output);
     pipeline.job(leaves_a_process_behind);
     pipeline.job(times_out_with_a_helper);
     pipeline.job(panics_while_prepared).only_if(tested_then_panics);

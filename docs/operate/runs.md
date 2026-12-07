@@ -76,14 +76,13 @@ stored when the run was queued.
 | Value | Meaning | Retried? |
 | --- | --- | --- |
 | `error` | The function returned an error; the run's page shows the error chain. Also a program that could not be started; the reason says why. | While attempts remain (`retry_on` lists `Error` by default) |
-| `panic` | The function panicked. Also a panic in code the worker calls for the run: a condition, a link's `map`, the input type, a program job's function or its output type. | Never |
+| `panic` | The function panicked. Also a panic in code the worker calls for the run: a condition, a link's `map`, the input type, or a program job's function. | Never |
 | `crash` | The child process died without the worker killing it: an abort, a signal, the kernel's out-of-memory killer. Also a worker that stopped renewing its lease while the function ran; the reason names the lost worker. | Only with `Crash` in `retry_on` |
-| `timeout` | The function ran past its timeout. Also preparing the run, or a program job's function or output check, taking longer than the timeout. | Only with `Timeout` in `retry_on` |
+| `timeout` | The function ran past its timeout. Also preparing the run, or a program job's function, taking longer than the timeout. | Only with `Timeout` in `retry_on` |
 | `exit_code` | A program exited with a status other than 0, 75 or 76. The run's page shows the end of its standard error. | Like `error` |
 | `signal` | A program was killed by a signal the worker did not send. | Like `error` |
 | `bad_input` | The input did not fit the job's type, a link's data did not fit, or a program's argument looked like an option. | Never |
-| `bad_output` | A program's output was not JSON or did not fit its type: a program job's, or a program step's (`run.run_program`). | Never |
-| `output_too_large` | The output was over 64 KiB. | Never |
+| `output_too_large` | The function's output was over 64 KiB. | Never |
 | `job_failed` | The function returned `fail("…")`; the reason is its message. | Never, whatever `retry_on` says |
 | `need_not_met` | A need written with `.or_fail()` was not met. | Never |
 | `gave_up` | Still queued `give_up_after` after it was created and after it was due. The reason ends with the last reason it was queued for. | Never |

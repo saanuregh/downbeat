@@ -1,5 +1,5 @@
 error: a #[program] function takes only its input; the program gets what it needs from its environment
  --> tests/compile_fail/program_takes_dependency.rs:6:24
   |
-6 | fn lists_files(_pool: &Pool) -> Program<()> {
+6 | fn lists_files(_pool: &Pool) -> Program {
   |                        ^^^^
