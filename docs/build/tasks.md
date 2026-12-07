@@ -232,15 +232,22 @@ does not accept is skipped as `not_accepted`, with the reason "Skipped: <rule> d
 input." Without a rule, every input is accepted.
 
 ```rust
-/// Whether some of the morning's token refreshes failed.
-fn some_refreshes_failed(report: &RefreshReport) -> bool {
-    report.failed > 0
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TaskData)]
+enum Venue {
+    Nse,
+    Bse,
+    Mcx,
 }
 
-/// Tells the users whose token could not be refreshed.
-#[task(accepts = some_refreshes_failed)]
-async fn notify_users(run: Run, report: RefreshReport) -> TaskResult<()> {
-    run.progress(format!("telling the users of {} accounts", report.failed));
+/// Whether the quotes come from an exchange this loader reads: NSE or BSE.
+fn is_nse_or_bse(venue: &Venue) -> bool {
+    matches!(venue, Venue::Nse | Venue::Bse)
+}
+
+/// Loads one exchange's closing quotes. MCX sends another format, which this task does not read.
+#[task(accepts = is_nse_or_bse)]
+async fn load_closing_quotes(run: Run, venue: Venue) -> TaskResult<()> {
+    run.progress(format!("loading {venue:?}"));
     Ok(())
 }
 ```

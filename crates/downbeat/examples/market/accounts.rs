@@ -62,14 +62,14 @@ pub(crate) async fn refresh_token(run: Run) -> TaskResult<RefreshReport> {
 }
 
 /// Tells the users whose token could not be refreshed.
-#[task(accepts = some_refreshes_failed)]
+#[task]
 async fn notify_users(run: Run, report: RefreshReport) -> TaskResult<()> {
     run.progress(format!("telling the users of {} accounts", report.failed));
     Ok(())
 }
 
 /// Records that every token was refreshed.
-#[task(accepts = every_refresh_succeeded)]
+#[task]
 async fn confirm_refreshed(run: Run, report: RefreshReport) -> TaskResult<()> {
     run.progress(format!("all {} tokens refreshed", report.refreshed));
     Ok(())
@@ -149,8 +149,10 @@ pub(crate) fn accounts(pipeline: &mut Pipeline<Market>, deployment: Deployment) 
             refreshes.schedule(daily_at([time!("07:34")]).named("refresh_token_dev"));
         }
     }
-    pipeline.task(notify_users).after(refresh_token);
-    pipeline.task(confirm_refreshed).after(refresh_token);
+    // An if and an else: each link is taken only when its rule holds for the refresh's report. A
+    // person can still start either task by hand with any report.
+    pipeline.task(notify_users).after(refresh_token.when(some_refreshes_failed));
+    pipeline.task(confirm_refreshed).after(refresh_token.when(every_refresh_succeeded));
     pipeline
         .task(sync_account)
         .schedules(ACCOUNT_IDS.map(|id| {

@@ -1,7 +1,7 @@
 # Pipelines
 
 For product developers wiring tasks together. It covers links, joins, several links with
-`.or_after`, `.when`, chains, branches with `accepts`, needs, `if_changed`, and the rules that keep
+`.or_after`, `.when` and branches, chains, needs, `if_changed`, and the rules that keep
 the same work from running twice.
 
 A pipeline is a function that names a group of tasks belonging to one flow, and says for each task
@@ -151,7 +151,7 @@ Both skip a run whose data is not worth working on. Ask: would a start by hand w
 also be wrong?
 
 - Yes: it is the task's own rule. Write `#[task(accepts = rule)]`, which binds every start; see
-  [branching with `accepts`](#branching-with-accepts).
+  [accepting an input](tasks.md#accepting-an-input).
 - No: it is about this link only. Write `.when(rule)` on the link, which a start by hand, a
   schedule and other links never see.
 
@@ -192,34 +192,34 @@ A child is created knowing only its parents' run ids, whose tasks also name the 
 it. Its input is built in the worker just before it first runs: the link's `.when`, then its
 `map`. A child of a dry run is a dry run too.
 
-## Branching with `accepts`
+## Branching
 
-A branch is a test of the input on the child task. The child is started, tests its input, and
-either does its work or is skipped with the test's name.
+An if and an else are two children whose links test the parent's output with opposite
+[`.when`](#taking-a-link-only-sometimes-when) rules. Both children are created; the one whose rule
+is false is skipped as `link_not_taken`, so the chain shows the branch not taken.
 
 ```rust
 fn some_refreshes_failed(report: &RefreshReport) -> bool {
     report.failed > 0
 }
 
-#[task(accepts = some_refreshes_failed)]
-async fn notify_users(_run: Run, report: RefreshReport) -> TaskResult<()> {
+fn every_refresh_succeeded(report: &RefreshReport) -> bool {
+    report.failed == 0
+}
+
+#[task]
+async fn record_success(_run: Run, report: RefreshReport) -> TaskResult<()> {
     let _ = report;
     Ok(())
 }
 
-pipeline.task(notify_users).after(refresh_tokens);
+pipeline.task(notify_users).after(refresh_tokens.when(some_refreshes_failed));
+pipeline.task(record_success).after(refresh_tokens.when(every_refresh_succeeded));
 ```
 
-- The test is the task's own, written in its attribute, so it binds every start of the task, not
-  only this link: see [accepting an input](tasks.md#accepting-an-input).
-- It is a named function of the input, `fn(&Input) -> bool`, written as its path. Its name is the
-  path's last segment, so `check`, the console and the skip reason can show it.
-- The skipped run's reason names the test: "Skipped: some_refreshes_failed does not accept this
-  input."
-- Two children with opposite tests make an if and an else.
-- A test that only one link needs, which a start by hand should not obey, is that link's `.when`;
-  see [`accepts` or `.when`?](#accepts-or-when).
+- A person can still start `notify_users` by hand with any report, because a start by hand has no
+  link. A test that every start must obey is the task's own
+  [`accepts`](tasks.md#accepting-an-input); see [`accepts` or `.when`?](#accepts-or-when).
 - For one run per item of a list, call [`run.start`](tasks.md#starting-other-tasks) once per item.
 
 ## Needs: preconditions
