@@ -38,14 +38,14 @@ impl From<Unfinished> for CallEnding {
 }
 
 /// Runs product code (`what`) on a blocking thread of the worker, while the run's deadline, its
-/// lease and, when given, the worker's shutdown can still end the wait. A panic is caught. Code that
+/// lease and the worker's shutdown can still end the wait. A panic is caught. Code that
 /// is cut short cannot be stopped: its thread runs on until the code returns, and its result is
 /// dropped.
 pub(crate) async fn in_worker<T: Send + 'static>(
     what: &str,
     lease: &mut Lease,
     deadline_at: Option<Instant>,
-    shutdown: Option<&CancellationToken>,
+    shutdown: &CancellationToken,
     work: impl FnOnce() -> T + Send + 'static,
 ) -> Result<T, Unfinished> {
     let joined = async {
@@ -57,25 +57,19 @@ pub(crate) async fn in_worker<T: Send + 'static>(
     watched(lease, deadline_at, shutdown, joined).await.and_then(|joined| joined)
 }
 
-/// Waits for `work` while the run's deadline, its lease and, when given, the worker's shutdown can
-/// still end the wait, dropping `work` if one does.
+/// Waits for `work` while the run's deadline, its lease and the worker's shutdown can still end
+/// the wait, dropping `work` if one does.
 pub(crate) async fn watched<T>(
     lease: &mut Lease,
     deadline_at: Option<Instant>,
-    shutdown: Option<&CancellationToken>,
+    shutdown: &CancellationToken,
     work: impl Future<Output = T>,
 ) -> Result<T, Unfinished> {
-    let shutdown = async {
-        match shutdown {
-            Some(shutdown) => shutdown.cancelled().await,
-            None => std::future::pending().await,
-        }
-    };
     tokio::select! {
         done = work => Ok(done),
         () = deadline(deadline_at) => Err(Unfinished::TimedOut),
         _ = lease.stop.changed() => Err(Unfinished::Stopped(lease.stopped().unwrap_or(StopReason::Lost))),
-        () = shutdown => Err(Unfinished::Shutdown),
+        () = shutdown.cancelled() => Err(Unfinished::Shutdown),
     }
 }
 
@@ -265,9 +259,8 @@ pub(crate) async fn program(
     let limits = Limits::of(run, job, &context.registry);
     let (given, for_date) = (input.clone(), run.for_date);
     let what = format!("the program function of {}", run.job_name);
-    let named = in_worker(&what, lease, limits.deadline, Some(&context.shutdown.stop_running), move || {
-        program(given, for_date)
-    });
+    let named =
+        in_worker(&what, lease, limits.deadline, &context.shutdown.stop_running, move || program(given, for_date));
     let spec = match named.await {
         Ok(Ok(spec)) => spec,
         Ok(Err(error)) => return CallEnding::Ended(ChildEnding::BadInput(error)),

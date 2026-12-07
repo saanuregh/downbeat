@@ -44,7 +44,7 @@ pub(crate) async fn prepare(
         None => Err(NotEvaluated::BadInput(format!("this build has no job named {name}"))),
     };
     let started_at = chrono::Utc::now();
-    let prepared = in_worker(&what, lease, deadline, Some(&context.shutdown.stop_running), work).await;
+    let prepared = in_worker(&what, lease, deadline, &context.shutdown.stop_running, work).await;
     // A timeout here is a failed call like any other, under `retry_on` and `attempts`; a panic
     // fails the run, as a function's panic does.
     let facts = super::CallFacts::new(context, job, run, started_at);

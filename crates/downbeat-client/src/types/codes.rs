@@ -44,16 +44,12 @@ pub(crate) trait Word: std::str::FromStr<Err = UnknownWord> {
     const WORDS: &'static [&'static str];
 }
 
-/// Reads a word strictly, for a field whose unknown word must be refused: the error names the
-/// set's words as serde's own `unknown variant` error does.
-pub(crate) fn strict<'de, D: Deserializer<'de>, T: Word>(deserializer: D) -> Result<T, D::Error> {
-    let text = Cow::<str>::deserialize(deserializer)?;
-    text.parse().map_err(|_| serde::de::Error::unknown_variant(&text, T::WORDS))
-}
-
-/// [`strict`] for an optional field; give the field `#[serde(default)]` as well.
+/// Reads an optional word strictly, for a field whose unknown word must be refused: the error
+/// names the set's words as serde's own `unknown variant` error does. Give the field
+/// `#[serde(default)]` as well.
 pub(crate) fn strict_option<'de, D: Deserializer<'de>, T: Word>(deserializer: D) -> Result<Option<T>, D::Error> {
-    strict(deserializer).map(Some)
+    let text = Cow::<str>::deserialize(deserializer)?;
+    text.parse().map(Some).map_err(|_| serde::de::Error::unknown_variant(&text, T::WORDS))
 }
 
 /// Declares a closed set of words: the enum, its text, its strict reading from text, and, with the
