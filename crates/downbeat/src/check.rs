@@ -14,29 +14,26 @@ use crate::task::{Body, Outcome, Run, TaskEnding, TaskError};
 pub(crate) fn run<S>(definition: Definition<S>) -> ExitCode {
     let registry = match Registry::build(definition) {
         Ok(registry) => registry,
-        Err(problems) => {
-            eprintln!("The definition has {} problem(s):", problems.len());
-            for problem in problems {
-                eprintln!("  {problem}");
-            }
-            return ExitCode::FAILURE;
-        }
+        Err(problems) => return explain(&problems),
     };
     let warnings = match look_ahead(&registry) {
         Ok(warnings) => warnings,
-        Err(problems) => {
-            eprintln!("The definition has {} problem(s):", problems.len());
-            for problem in problems {
-                eprintln!("  {problem}");
-            }
-            return ExitCode::FAILURE;
-        }
+        Err(problems) => return explain(&problems),
     };
     print!("{}", crate::describe::pipelines(&registry));
     for warning in warnings {
         eprintln!("warning: {warning}");
     }
     ExitCode::SUCCESS
+}
+
+/// Prints the definition's problems and fails.
+fn explain(problems: &[crate::registry::Problem]) -> ExitCode {
+    eprintln!("The definition has {} problem(s):", problems.len());
+    for problem in problems {
+        eprintln!("  {problem}");
+    }
+    ExitCode::FAILURE
 }
 
 /// What `check` finds in a built definition: every warning, or the year-ahead pass's problems
@@ -120,14 +117,11 @@ fn passes_no_environment(task: &crate::registry::RegisteredTask, env: &crate::ta
         return None;
     }
     let date = task.spec.dated.then(|| chrono::Utc::now().date_naive());
-    // A panic only means no warning here, so its default message is not printed; `check` runs
-    // nothing else that could panic meanwhile.
-    let printing = std::panic::take_hook();
-    std::panic::set_hook(Box::new(|_| {}));
-    let spec =
-        crate::guard::guarded(&format!("the program function of {}", task.spec.name), || program(Value::Null, date));
-    std::panic::set_hook(printing);
-    let spec = spec.ok()?;
+    // A panic only means no warning here; `check` runs nothing else that could panic meanwhile.
+    let spec = crate::guard::without_panic_messages(|| {
+        crate::guard::guarded(&format!("the program function of {}", task.spec.name), || program(Value::Null, date))
+    })
+    .ok()?;
     let passes_nothing = env.pass.is_empty()
         && env.secret.is_empty()
         && spec.pass_env.is_empty()

@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, NaiveDate, TimeDelta, Utc};
 
-use super::times::dates_covering;
+use super::times::{dates_covering, day_before};
 use super::{CompiledSchedule, DayPlan, Occurrence, Times, Verdict};
 use crate::registry::Registry;
 
@@ -90,7 +90,7 @@ pub(crate) fn decide(
     schedule: &CompiledSchedule,
     occurrence: &Occurrence,
 ) -> Result<Decision, String> {
-    let task = registry.task(schedule.task).ok_or_else(|| format!("there is no task named {}", schedule.task))?;
+    let task = registry.task_of(schedule)?;
     let (chosen, delay) = match schedule.decide(occurrence)? {
         Verdict::Skip(reason) => return Ok(Decision::Skipped(reason)),
         Verdict::Run { for_date, delay } => (for_date, delay),
@@ -116,7 +116,7 @@ pub(crate) const MOST_CALLS_PER_FIRING: usize = 1000;
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct CaughtUp {
     /// The occurrence that runs, with its date and delay; at most one.
-    pub(crate) runs: Option<(Occurrence, Option<NaiveDate>, Duration)>,
+    pub(crate) runs: Option<NextRun>,
     /// The occurrences the rule would have run that do not, newest first.
     pub(crate) dropped: Vec<Occurrence>,
     /// Whether counting stopped at [`MOST_CALLS_PER_FIRING`], so more may have been dropped.
@@ -190,7 +190,7 @@ pub(crate) fn next_after(
     overrides: &[ScheduleOverride],
     after: DateTime<Utc>,
 ) -> Result<Option<DateTime<Utc>>, String> {
-    let first = after.with_timezone(&schedule.zone).date_naive().pred_opt().unwrap_or(NaiveDate::MIN);
+    let first = day_before(schedule.zone, after);
     let mut earliest: Option<(NaiveDate, DateTime<Utc>)> = None;
     for date in first.iter_days().take(370) {
         if earliest.is_some_and(|(found_on, _)| date > found_on + chrono::Days::new(2)) {
@@ -233,7 +233,7 @@ pub(crate) fn next_runs(
     }
     let until = after + TimeDelta::days(MOST_DAYS_AHEAD);
     // From the day before, since a time a clock change skips can fall on the next date.
-    let first = after.with_timezone(&schedule.zone).date_naive().pred_opt().unwrap_or(NaiveDate::MIN);
+    let first = day_before(schedule.zone, after);
     let days = usize::try_from(MOST_DAYS_AHEAD).unwrap_or(usize::MAX) + 3;
     let mut decided = 0;
     for date in first.iter_days().take(days) {

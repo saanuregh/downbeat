@@ -187,6 +187,11 @@ impl Registry {
         self.tasks.get(name)
     }
 
+    /// The task a schedule starts; an error names it when the registry has no such task.
+    pub(crate) fn task_of(&self, schedule: &CompiledSchedule) -> Result<&RegisteredTask, String> {
+        self.task(schedule.task).ok_or_else(|| format!("there is no task named {}", schedule.task))
+    }
+
     /// The names of every task, for the claim's "tasks this worker knows".
     pub(crate) fn task_names(&self) -> Vec<String> {
         self.tasks.keys().map(|name| (*name).to_owned()).collect()

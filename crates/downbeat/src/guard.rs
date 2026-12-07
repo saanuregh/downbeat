@@ -23,6 +23,17 @@ pub(crate) async fn guarded_async<T>(what: &str, call: impl Future<Output = Resu
     AssertUnwindSafe(call).catch_unwind().await.unwrap_or_else(|panic| Err(panicked(what, &*panic)))
 }
 
+/// Calls `call` with the panic hook silenced, for a caller that reports a panic itself, so its
+/// default message would only repeat it. Nothing else may panic meanwhile, since its message is
+/// lost too.
+pub(crate) fn without_panic_messages<T>(call: impl FnOnce() -> T) -> T {
+    let printing = std::panic::take_hook();
+    std::panic::set_hook(Box::new(|_| {}));
+    let result = call();
+    std::panic::set_hook(printing);
+    result
+}
+
 /// The text of a panic in the code `what` names.
 pub(crate) fn panicked(what: &str, panic: &(dyn std::any::Any + Send)) -> String {
     let message = panic

@@ -144,9 +144,14 @@ pub(crate) fn resolve(zone: Tz, local: NaiveDateTime) -> DateTime<Utc> {
 /// day before the first, since a time that a clock change skips fires at the next valid instant,
 /// which can be on the next date.
 pub(crate) fn dates_covering(zone: Tz, from: DateTime<Utc>, to: DateTime<Utc>) -> Vec<NaiveDate> {
-    let first = from.with_timezone(&zone).date_naive().pred_opt().unwrap_or(NaiveDate::MIN);
+    let first = day_before(zone, from);
     let last = to.with_timezone(&zone).date_naive();
     first.iter_days().take_while(|date| *date <= last).collect()
+}
+
+/// The local date before the one containing `at`, where a walk for `at`'s occurrences starts.
+pub(crate) fn day_before(zone: Tz, at: DateTime<Utc>) -> NaiveDate {
+    at.with_timezone(&zone).date_naive().pred_opt().unwrap_or(NaiveDate::MIN)
 }
 
 #[cfg(test)]

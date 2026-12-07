@@ -29,17 +29,16 @@ pub(crate) struct Found {
 
 /// Looks at every schedule from `today`, a local date in the definition's zone.
 pub(crate) fn check(registry: &Registry, today: NaiveDate) -> Found {
-    // A rule that panics is reported as a problem; its default message would only repeat it.
-    let printing = std::panic::take_hook();
-    std::panic::set_hook(Box::new(|_| {}));
+    // A rule that panics is reported as a problem.
     let mut found = Found::default();
-    for schedule in registry.schedules.values() {
-        if let Some(task) = registry.task(schedule.task) {
-            check_input(task, schedule, &mut found);
+    crate::guard::without_panic_messages(|| {
+        for schedule in registry.schedules.values() {
+            if let Some(task) = registry.task(schedule.task) {
+                check_input(task, schedule, &mut found);
+            }
+            check_occurrences(registry, schedule, today, &mut found);
         }
-        check_occurrences(registry, schedule, today, &mut found);
-    }
-    std::panic::set_hook(printing);
+    });
     found.problems.sort();
     found
 }

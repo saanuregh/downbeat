@@ -137,7 +137,7 @@ async fn create_run(
     for_date: Option<NaiveDate>,
     delay: Duration,
 ) -> Result<Created, String> {
-    let task = registry.task(schedule.task).ok_or_else(|| format!("there is no task named {}", schedule.task))?;
+    let task = registry.task_of(schedule)?;
     let KeyedInput { input, hash: input_hash, turn_value } =
         task.spec.input_ops.keyed(schedule.task, schedule.input.clone(), false)?;
     let limits = &task.spec.limits;
