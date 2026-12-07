@@ -148,8 +148,7 @@ For example:
 
 - `JobView.parents` names the jobs the job follows, in the order written; empty without a link.
 - `dated` says each run is for a date, `latest_date_only` that only the latest date runs, and
-  `dates` names the rule the job's dates follow: its `dates` rule, or the one it takes from its
-  dated parents; null without one.
+  `dates` names the job's `dates` rule; null without one.
 - `recent_dates`, only from `jobs.get` and only for a dated job: its 30 dates ending at its default
   date, oldest first, each with `date`, `state` and `run_id`. The states are in
   [Reading runs](../operate/runs.md#a-dated-jobs-dates). At most 200 unfinished runs of the job
@@ -242,7 +241,7 @@ rows, a word in `data.code`:
 | -32004 | `not_found` | No such job, pipeline, chain, run, schedule, queue, override or backfill. |
 | -32009 | `conflict` | The call does not fit the current state, such as retrying an unfinished run. |
 | -32022 | `bad_input` | The input or output does not fit the job's type, or a dry run of a job that does not support it. |
-| -32000 | `rule_failed` | A `dates`, `not_before` or `not_after` rule of the product failed while the call was answered: a value it reads did not load, or it panicked. The product's code failed, not the call; the message names the rule. |
+| -32000 | `rule_failed` | A `dates`, `not_before` or `not_after` rule of the product failed while the call was answered: it panicked, or the input does not fit it. The product's code failed, not the call; the message names the rule. |
 | -32000 | `database` | The server's database could not answer just now: unreachable, a deadlock or serialisation failure, a statement or lock timeout, or a read-only server. Try again. |
 | -32000 | `internal` | The server failed to answer for another reason; its log has the error. |
 

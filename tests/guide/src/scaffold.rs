@@ -58,9 +58,6 @@ impl Exchange {
     }
 }
 
-#[derive(Debug)]
-pub struct Holidays(pub Vec<NaiveDate>);
-
 pub fn load_holidays() -> Vec<NaiveDate> {
     Vec::new()
 }
@@ -69,7 +66,7 @@ pub fn secret_prefix() -> String {
     "secret".to_owned()
 }
 
-pub fn trading_days(_date: NaiveDate, _holidays: &Holidays) -> DateIs {
+pub fn trading_days(_date: NaiveDate) -> DateIs {
     DateIs::Open
 }
 

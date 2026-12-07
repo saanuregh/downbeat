@@ -14,20 +14,20 @@ fn date(year: i32, month: u32, day: u32) -> NaiveDate {
     NaiveDate::from_ymd_opt(year, month, day).unwrap()
 }
 
-#[tokio::test]
-async fn prices_are_fetched_every_half_hour_of_a_trading_day() {
+#[test]
+fn prices_are_fetched_every_half_hour_of_a_trading_day() {
     let schedules = Schedules::of(definition(), Some("production")).unwrap();
-    let monday = schedules.on("fetch_prices", date(2026, 11, 23)).await.unwrap();
+    let monday = schedules.on("fetch_prices", date(2026, 11, 23)).unwrap();
     let times: Vec<NaiveTime> = monday.iter().map(|occurrence| occurrence.local().time()).collect();
     assert_eq!(times.first(), Some(&NaiveTime::from_hms_opt(9, 15, 0).unwrap()));
     assert_eq!(times.last(), Some(&NaiveTime::from_hms_opt(15, 15, 0).unwrap()));
     assert_eq!(times.len(), 13);
 
-    assert_eq!(schedules.date_for("fetch_prices", &monday[0]).await.unwrap(), Some(date(2026, 11, 23)));
+    assert_eq!(schedules.date_for("fetch_prices", &monday[0]).unwrap(), Some(date(2026, 11, 23)));
 }
 
-#[tokio::test]
-async fn a_trading_day_and_a_saturday_at_a_glance() {
+#[test]
+fn a_trading_day_and_a_saturday_at_a_glance() {
     let schedules = Schedules::of(definition(), Some("production")).unwrap();
     // Each repeating schedule as one line with its count, then every other firing in order.
     let summary = |firings: Vec<Firing>| -> Vec<String> {
@@ -41,7 +41,7 @@ async fn a_trading_day_and_a_saturday_at_a_glance() {
         lines.extend(once.map(|firing| format!("{} {}", firing.occurrence.local().time(), firing.schedule)));
         lines
     };
-    let monday = schedules.day(date(2026, 11, 23)).await.unwrap();
+    let monday = schedules.day(date(2026, 11, 23)).unwrap();
     assert_eq!(
         summary(monday),
         [
@@ -66,7 +66,7 @@ async fn a_trading_day_and_a_saturday_at_a_glance() {
             "23:30:00 close_ledger",
         ]
     );
-    let saturday = schedules.day(date(2026, 11, 21)).await.unwrap();
+    let saturday = schedules.day(date(2026, 11, 21)).unwrap();
     assert_eq!(
         summary(saturday),
         [
@@ -81,21 +81,21 @@ async fn a_trading_day_and_a_saturday_at_a_glance() {
     );
 }
 
-#[tokio::test]
-async fn after_a_friday_evening_the_next_fetch_is_monday_morning() {
+#[test]
+fn after_a_friday_evening_the_next_fetch_is_monday_morning() {
     let schedules = Schedules::of(definition(), Some("production")).unwrap();
     let friday_evening = Utc.with_ymd_and_hms(2026, 11, 20, 14, 0, 0).unwrap();
-    let next = schedules.next_after("fetch_prices", friday_evening).await.unwrap().unwrap();
+    let next = schedules.next_after("fetch_prices", friday_evening).unwrap().unwrap();
     // 09:15 in Kolkata is 03:45 UTC.
     assert_eq!(next, Utc.with_ymd_and_hms(2026, 11, 23, 3, 45, 0).unwrap());
 }
 
-#[tokio::test]
-async fn a_server_down_for_an_hour_finds_two_missed_fetches() {
+#[test]
+fn a_server_down_for_an_hour_finds_two_missed_fetches() {
     let schedules = Schedules::of(definition(), Some("production")).unwrap();
     let down = Utc.with_ymd_and_hms(2026, 11, 23, 4, 0, 0).unwrap();
     let back = Utc.with_ymd_and_hms(2026, 11, 23, 5, 0, 0).unwrap();
-    assert_eq!(schedules.between("fetch_prices", down, back).await.unwrap().len(), 2);
+    assert_eq!(schedules.between("fetch_prices", down, back).unwrap().len(), 2);
 }
 
 #[tokio::test]
@@ -134,10 +134,10 @@ fn the_definition_has_no_problems() {
     assert_eq!(downbeat::testing::check_problems(definition()), Ok(()));
 }
 
-#[tokio::test]
-async fn in_dev_prices_are_fetched_every_five_minutes_all_day() {
+#[test]
+fn in_dev_prices_are_fetched_every_five_minutes_all_day() {
     let schedules = Schedules::of(definition(), Some("dev")).unwrap();
-    assert_eq!(schedules.on("fetch_prices", date(2026, 11, 23)).await.unwrap().len(), 288);
+    assert_eq!(schedules.on("fetch_prices", date(2026, 11, 23)).unwrap().len(), 288);
 }
 
 #[test]

@@ -68,7 +68,7 @@ pub(crate) async fn add_override(
         let overrides =
             overrides::of_schedule(&ops.pool, name).await?.into_iter().map(ScheduleOverride::from).collect::<Vec<_>>();
         let (before, _) =
-            plan::plan_for(&ops.registry, schedule, &overrides, request.date).await.map_err(Error::RuleFailed)?;
+            plan::plan_for(&ops.registry, schedule, &overrides, request.date).map_err(Error::RuleFailed)?;
         let before = schedule.occurrences_on(request.date, &before);
         let after = schedule.occurrences_on(request.date, &DayPlan::Off(request.note.clone()));
         effects.push(format!("{name} on {}: {} occurrence(s) instead of {}.", request.date, after.len(), before.len()));

@@ -207,8 +207,7 @@ pub(crate) async fn retry(ops: &Operations, actor: &Actor, mode: Mode, id: Uuid)
         // The new run is undated or for the same date, and obeys the job's date rules as any start.
         let now = chrono::Utc::now();
         let date = ops.registry.date_of_run(row.for_date, now);
-        let mut effects =
-            super::start::date_effects(&ops.registry, found, row.input.as_ref(), date, false, now).await?;
+        let mut effects = super::start::date_effects(&ops.registry, found, row.input.as_ref(), date, false, now)?;
         effects.insert(
             0,
             format!(

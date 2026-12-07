@@ -8,7 +8,7 @@ use std::sync::Arc;
 use crate::rpc::types::{FailedBecause, QueuedBecause, RunStatus, SkippedBecause, StartedBy};
 use serde_json::Value;
 
-use super::call::{Limits, Unfinished, in_worker, watched};
+use super::call::{Limits, Unfinished, in_worker};
 use super::lease::{Lease, StopReason};
 use super::{CallFailure, Decision, WorkerContext};
 use crate::evaluate::{self, Evaluated, NotEvaluated};
@@ -76,10 +76,7 @@ pub(crate) async fn prepare(
         }
     }
     if !run.ignore_conditions {
-        // Date rules are product code too, under the same timeout, cancel and shutdown.
-        let stop = Some(&context.shutdown.stop_running);
-        let checked = watched(lease, deadline, stop, check_date(context, run, job, &prepared.input, &facts)).await;
-        checked.map_err(|unfinished| cut_short(context, run, &facts, unfinished))??;
+        check_date(context, run, job, &prepared.input, &facts)?;
         check_conditions(context, run, job, &prepared, &turn, &facts).await?;
     }
     Ok(prepared.input)
@@ -123,18 +120,19 @@ async fn handed_over(context: &WorkerContext, run: &RunRow) -> Result<Vec<Value>
 /// The job's own rules about the run's date, which every start obeys: a date its `dates` rule
 /// turns off is skipped, a date whose latest start (its `not_after` rule) has passed expires, and
 /// a date its `not_before` rule says is not ready waits, spending no attempt. A rule that fails,
-/// such as one whose calendar failed to load, is a failed call, tried again as an error is. A
-/// linked run does not check a rule it shares with a parent: the parent's run settled the date by
-/// it, or ran past it with `ignore_conditions`, which then carries the whole chain past it.
+/// such as one that panics, is a failed call, tried again as an error is. A linked run does not
+/// check a rule it shares with a parent, which a follower has only by naming the same function:
+/// the parent's run settled the date by it, or ran past it with `ignore_conditions`, which then
+/// carries the whole chain past it.
 #[allow(clippy::result_large_err)]
-async fn check_date(
+fn check_date(
     context: &WorkerContext,
     run: &RunRow,
     job: &RegisteredJob,
     input: &Value,
     facts: &super::CallFacts<'_>,
 ) -> Result<(), Decision> {
-    if job.dates.is_none() && job.spec.not_before.is_none() && job.spec.not_after.is_none() {
+    if job.spec.dates.is_none() && job.spec.not_before.is_none() && job.spec.not_after.is_none() {
         return Ok(());
     }
     let registry = &context.registry;
@@ -142,18 +140,18 @@ async fn check_date(
     let parents = linked_parents(context, run, job);
     let dates_shared = parents
         .iter()
-        .any(|parent| matches!((&job.dates, &parent.dates), (Some(rule), Some(theirs)) if rule.is_same_rule(theirs)));
+        .any(|parent| matches!((&job.spec.dates, &parent.spec.dates), (Some(rule), Some(theirs)) if rule.is_same_rule(theirs)));
     let ready_shared = parents.iter().any(|parent| {
         matches!((&job.spec.not_before, &parent.spec.not_before), (Some(rule), Some(theirs)) if rule.is_same_rule(theirs))
     });
     let date = registry.date_of_run(run.for_date, run.due_at);
-    if !dates_shared && let Some(reason) = registry.date_off(job, date, Some(input)).await.map_err(rule_failed)? {
+    if !dates_shared && let Some(reason) = job.date_off(date, Some(input)).map_err(rule_failed)? {
         return Err(Decision::End(Ending::skipped(SkippedBecause::DateOff, reasons::date_off(date, &reason))));
     }
-    check_latest_start(context, job, &parents, date, input, facts).await?;
+    check_latest_start(context, job, &parents, date, input, facts)?;
     let now = chrono::Utc::now();
     if !ready_shared
-        && let Some(ready) = registry.not_before_at(job, date, Some(input)).await.map_err(rule_failed)?
+        && let Some(ready) = job.not_before_at(date, Some(input)).map_err(rule_failed)?
         && ready > now
     {
         let rule = job.spec.not_before.as_ref().map_or("", |rule| rule.name.as_str());
@@ -181,7 +179,7 @@ fn linked_parents<'a>(context: &'a WorkerContext, run: &RunRow, job: &Registered
 /// call of a run for a date may start after that time. A linked run skips a rule it shares with a
 /// parent, as [`check_date`] says.
 #[allow(clippy::result_large_err)]
-async fn check_latest_start(
+fn check_latest_start(
     context: &WorkerContext,
     job: &RegisteredJob,
     parents: &[&RegisteredJob],
@@ -196,7 +194,7 @@ async fn check_latest_start(
         return Ok(());
     }
     let registry = &context.registry;
-    let latest = registry.not_after_at(job, date, Some(input)).await.map_err(|error| facts.date_rule_failed(&error))?;
+    let latest = job.not_after_at(date, Some(input)).map_err(|error| facts.date_rule_failed(&error))?;
     match latest {
         Some(latest) if chrono::Utc::now() > latest => Err(Decision::End(Ending::new(
             RunStatus::Expired,
@@ -209,25 +207,19 @@ async fn check_latest_start(
 /// Checks the latest start again before another call of a run that has begun, which is not
 /// prepared again. Skipped under `ignore_conditions`, as preparing is.
 #[allow(clippy::result_large_err)] // As for `prepare`.
-pub(crate) async fn check_latest_start_again(
+pub(crate) fn check_latest_start_again(
     context: &WorkerContext,
     run: &RunRow,
     job: &RegisteredJob,
     input: &Value,
-    lease: &mut Lease,
 ) -> Result<(), Decision> {
     if run.ignore_conditions || job.spec.not_after.is_none() {
         return Ok(());
     }
-    let deadline = Limits::of(run, job, &context.registry).deadline;
     let facts = super::CallFacts::new(context, job, run, chrono::Utc::now());
-    let stop = Some(&context.shutdown.stop_running);
-    let registry = &context.registry;
     let parents = linked_parents(context, run, job);
-    let date = registry.date_of_run(run.for_date, run.due_at);
-    let check = check_latest_start(context, job, &parents, date, input, &facts);
-    let checked = watched(lease, deadline, stop, check).await;
-    checked.map_err(|unfinished| cut_short(context, run, &facts, unfinished))?
+    let date = context.registry.date_of_run(run.for_date, run.due_at);
+    check_latest_start(context, job, &parents, date, input, &facts)
 }
 
 #[allow(clippy::result_large_err)]
@@ -307,7 +299,7 @@ async fn done_on_same_date(
     date: chrono::NaiveDate,
     facts: &super::CallFacts<'_>,
 ) -> Result<bool, Decision> {
-    if context.registry.needed_date_off(needed, date).await.map_err(|error| facts.date_rule_failed(&error))? {
+    if context.registry.needed_date_off(needed, date).map_err(|error| facts.date_rule_failed(&error))? {
         return Ok(true);
     }
     history::succeeded_on_date(&context.pool, needed, date).await.map_err(Decision::database)

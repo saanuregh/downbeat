@@ -116,19 +116,19 @@ instant:
 | --- | --- |
 | `Schedules::of(definition(), Some("production"))` | Builds the definition as a role in that environment would (`None`: every schedule), or fails with `check`'s problems. |
 | `.names()` | The schedules this environment has, sorted. |
-| `.day(date).await` | Every occurrence of every schedule on a local date, sorted by instant and then schedule name. Each `Firing` has the `schedule`, `job`, `occurrence`, `input` and `for_date`, and `repeats`, true for an `every(…)` schedule, so a test can summarise frequent ones. |
-| `.on(schedule, date).await` | The occurrences on a local date, after the job's dates. Dated overrides live in the database and are not applied. |
-| `.next_after(schedule, instant).await` | The first occurrence after an instant. |
-| `.between(schedule, after, until).await` | What a server that was down in between would find missed. |
+| `.day(date)` | Every occurrence of every schedule on a local date, sorted by instant and then schedule name. Each `Firing` has the `schedule`, `job`, `occurrence`, `input` and `for_date`, and `repeats`, true for an `every(…)` schedule, so a test can summarise frequent ones. |
+| `.on(schedule, date)` | The occurrences on a local date, after the job's dates. Dated overrides live in the database and are not applied. |
+| `.next_after(schedule, instant)` | The first occurrence after an instant. |
+| `.between(schedule, after, until)` | What a server that was down in between would find missed. |
 | `.input_for(schedule, &occurrence)` | The input a run for that occurrence receives, as JSON. |
-| `.date_for(schedule, &occurrence).await` | The date a run for that occurrence is for: `None` for an undated job, the occurrence's date, or with `.for_previous_date()` the job's latest date before it. |
+| `.date_for(schedule, &occurrence)` | The date a run for that occurrence is for: `None` for an undated job, the occurrence's date, or with `.for_previous_date()` the job's latest date before it. |
 
-In a `#[tokio::test]`:
+In a test:
 
 ```rust
 let schedules = Schedules::of(definition(), Some("production")).unwrap();
 let monday = NaiveDate::from_ymd_opt(2026, 11, 23).unwrap();
-let times = schedules.on("fetch_prices", monday).await.unwrap();
+let times = schedules.on("fetch_prices", monday).unwrap();
 assert_eq!(times.first().map(|occurrence| occurrence.local().time()), chrono::NaiveTime::from_hms_opt(9, 15, 0));
 ```
 
@@ -138,7 +138,7 @@ The methods that name a schedule fail with `ScheduleLookup`:
 | --- | --- |
 | `Unknown` | No schedule has the name. |
 | `NotInEnvironment` | The schedule is limited to other environments. |
-| `Failed` | Its input function or its job's dates rule failed. |
+| `Failed` | Its input function or its job's dates rule panicked, or the input does not fit the rule. |
 
 So a typo in a test fails, instead of looking like a schedule that is off in this environment.
 
@@ -155,13 +155,11 @@ the fix, on:
 - two pipelines or two schedules with the same name, or a job named in two pipelines;
 - two jobs compiled into the binary with the same name (give one another with `name = "…"`);
 - a `#[job]` or `#[program]` compiled into the binary that no pipeline names;
-- a dependency a job or a rule takes that the definition does not provide;
+- a dependency a job takes that the definition does not provide;
 - a link to a job no pipeline names, a parent listed twice, a cycle, or a join whose parents share
   no first job;
-- a dated join without a dates rule whose dated parents follow different dates rules;
 - `if_changed` on a job whose input type is `()`, `.for_previous_date()` on a job that is not dated,
-  `.only_after_job_dates()` without `.for_previous_date()` or on a job with no dates rule of its
-  own or its parents',
+  `.only_after_job_dates()` without `.for_previous_date()` or on a job with no dates rule,
   `done_on_same_date()` unless both jobs are dated, a job that needs itself;
 - `retry_on` or `backoff` on a job with one attempt, where they do nothing; `attempts = 0`; a
   backoff whose first delay is above its maximum; a zero `timeout`, `recheck_every` or
@@ -182,10 +180,8 @@ the fix, on:
 
 It warns, without failing, about:
 
-- each dated job without a dates rule, its own or its parents', whose schedule has weekdays or
-  days of the month, because those turn off occurrences, not dates;
-- each schedule of such a job that has none of those, since it fires every day, days off included;
-  give the job the rule its dates follow, or `#[job(dates = every_day)]` when every day is meant;
+- each dated job without a dates rule whose schedule has weekdays or days of the month, because
+  those turn off occurrences, not dates;
 - each job whose own `kill_grace` is longer than `stop_within`, which a deploy cannot give it;
 - each program job whose program gets no passed variable (its own or the definition's) and no
   `.env(…)`, so it starts with an empty environment. `check` calls the job's function to see its

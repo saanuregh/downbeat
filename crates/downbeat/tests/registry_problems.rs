@@ -214,28 +214,25 @@ fn an_expiry_under_one_minute_is_reported() {
     assert!(!problems.iter().any(|problem| problem.contains("expire_after")), "one minute is allowed: {problems:#?}");
 }
 
-#[derive(Debug)]
-struct Holidays;
-
-fn named_rule(_date: NaiveDate, _holidays: &Holidays) -> DateIs {
+fn named_rule(_date: NaiveDate) -> DateIs {
     DateIs::Open
 }
 
-fn named_ready_rule(_date: NaiveDate, _holidays: &Holidays) -> Option<chrono::DateTime<chrono::Utc>> {
+fn named_ready_rule(_date: NaiveDate) -> Option<chrono::DateTime<chrono::Utc>> {
     None
 }
 
-#[job(dates = |_: NaiveDate, _: &Holidays| DateIs::Open)]
+#[job(dates = |_: NaiveDate| DateIs::Open)]
 async fn dated_by_closure(_run: Run, date: ForDate) -> JobResult<NaiveDate> {
     Ok(*date)
 }
 
-#[job(not_before = |_: NaiveDate, _: &Holidays| -> Option<chrono::DateTime<chrono::Utc>> { None })]
+#[job(not_before = |_: NaiveDate| -> Option<chrono::DateTime<chrono::Utc>> { None })]
 async fn ready_by_closure(_run: Run, date: ForDate) -> JobResult<NaiveDate> {
     Ok(*date)
 }
 
-#[job(not_after = |_: NaiveDate, _: &Holidays| -> Option<chrono::DateTime<chrono::Utc>> { None })]
+#[job(not_after = |_: NaiveDate| -> Option<chrono::DateTime<chrono::Utc>> { None })]
 async fn deadline_by_closure(_run: Run, date: ForDate) -> JobResult<NaiveDate> {
     Ok(*date)
 }
@@ -272,8 +269,6 @@ fn a_rule_written_as_a_closure_is_reported() {
 
     let problems = problems_of(&[("p", named_rules)]);
     assert!(!problems.iter().any(|problem| problem.contains("is a closure")), "named rules are fine: {problems:#?}");
-    assert_reported(&problems, "dated_by_named: its not_before rule named_ready_rule takes &");
-    assert_reported(&problems, "dated_by_named: its not_after rule named_ready_rule takes &");
 }
 
 #[allow(clippy::trivially_copy_pass_by_ref, reason = "an only_if test takes the input by reference")]
@@ -321,60 +316,6 @@ fn an_only_if_test_without_a_name_is_reported_and_a_generic_one_is_named() {
 
     let problems = problems_of(&[("p", generic_condition)]);
     assert!(!problems.iter().any(|problem| problem.contains("only_if")), "a generic function is named: {problems:#?}");
-}
-
-fn other_rule(_date: NaiveDate, _holidays: &Holidays) -> DateIs {
-    DateIs::Open
-}
-
-#[job]
-async fn dated_plain(_run: Run, date: ForDate) -> JobResult<NaiveDate> {
-    Ok(*date)
-}
-
-#[job(dates = other_rule)]
-async fn dated_by_other(_run: Run, date: ForDate) -> JobResult<NaiveDate> {
-    Ok(*date)
-}
-
-#[job]
-async fn dated_join(_run: Run, date: ForDate, (a, b): (NaiveDate, NaiveDate)) -> JobResult<NaiveDate> {
-    let _ = b;
-    Ok(a.max(*date))
-}
-
-#[job(dates = named_rule)]
-async fn dated_join_with_its_own(_run: Run, date: ForDate, (a, b): (NaiveDate, NaiveDate)) -> JobResult<NaiveDate> {
-    let _ = b;
-    Ok(a.max(*date))
-}
-
-fn join_of_two_rules(pipeline: &mut Pipeline) {
-    pipeline.job(dated_by_named);
-    pipeline.job(dated_by_other);
-    pipeline.job(dated_join).after((dated_by_named, dated_by_other));
-}
-
-fn join_of_two_rules_with_its_own(pipeline: &mut Pipeline) {
-    pipeline.job(dated_by_named);
-    pipeline.job(dated_by_other);
-    pipeline.job(dated_join_with_its_own).after((dated_by_named, dated_by_other));
-}
-
-fn join_of_one_rule(pipeline: &mut Pipeline) {
-    pipeline.job(dated_by_named);
-    pipeline.job(dated_plain);
-    pipeline.job(dated_join).after((dated_by_named, dated_plain));
-}
-
-#[test]
-fn a_join_whose_parents_have_different_dates_rules_is_reported_until_it_names_its_own() {
-    let problems = problems_of(&[("p", join_of_two_rules)]);
-    assert_reported(&problems, "dated_join: follows parents with different dates rules");
-    for fine in [join_of_two_rules_with_its_own, join_of_one_rule] {
-        let problems = problems_of(&[("p", fine)]);
-        assert!(!problems.iter().any(|problem| problem.contains("dates rules")), "{problems:#?}");
-    }
 }
 
 #[job(retry_on = [Error, Timeout])]

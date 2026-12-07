@@ -33,16 +33,16 @@ impl Schedules {
 
     /// Every occurrence of every schedule in this environment on a local date, sorted by time and
     /// then by schedule name, each with the input and date a run created for it would receive.
-    pub async fn day(&self, date: NaiveDate) -> Result<Vec<Firing>, ScheduleLookup> {
+    pub fn day(&self, date: NaiveDate) -> Result<Vec<Firing>, ScheduleLookup> {
         let mut firings = Vec::new();
         for (name, compiled) in &self.registry.schedules {
             let repeats = matches!(compiled.times, Times::Every { .. });
-            for occurrence in self.on(name, date).await? {
+            for occurrence in self.on(name, date)? {
                 firings.push(Firing {
                     schedule: name.clone(),
                     job: compiled.job.to_owned(),
                     input: self.input_for(name, &occurrence)?,
-                    for_date: self.date_for(name, &occurrence).await?,
+                    for_date: self.date_for(name, &occurrence)?,
                     repeats,
                     occurrence,
                 });
@@ -54,31 +54,26 @@ impl Schedules {
 
     /// The schedule's occurrences on a local date, after its job's dates rule. Dated overrides live
     /// in the database and are not applied.
-    pub async fn on(&self, schedule: &str, date: NaiveDate) -> Result<Vec<Occurrence>, ScheduleLookup> {
+    pub fn on(&self, schedule: &str, date: NaiveDate) -> Result<Vec<Occurrence>, ScheduleLookup> {
         let compiled = self.schedule(schedule)?;
-        let (day, _) = plan::plan_for(&self.registry, compiled, &[], date).await.map_err(ScheduleLookup::Failed)?;
+        let (day, _) = plan::plan_for(&self.registry, compiled, &[], date).map_err(ScheduleLookup::Failed)?;
         Ok(compiled.occurrences_on(date, &day))
     }
 
     /// The schedule's first occurrence after an instant.
-    pub async fn next_after(
-        &self,
-        schedule: &str,
-        after: DateTime<Utc>,
-    ) -> Result<Option<DateTime<Utc>>, ScheduleLookup> {
-        plan::next_after(&self.registry, self.schedule(schedule)?, &[], after).await.map_err(ScheduleLookup::Failed)
+    pub fn next_after(&self, schedule: &str, after: DateTime<Utc>) -> Result<Option<DateTime<Utc>>, ScheduleLookup> {
+        plan::next_after(&self.registry, self.schedule(schedule)?, &[], after).map_err(ScheduleLookup::Failed)
     }
 
     /// Every occurrence after one instant and at or before another: what a server that was down
     /// in between would find missed.
-    pub async fn between(
+    pub fn between(
         &self,
         schedule: &str,
         after: DateTime<Utc>,
         until: DateTime<Utc>,
     ) -> Result<Vec<Occurrence>, ScheduleLookup> {
         plan::occurrences_between(&self.registry, self.schedule(schedule)?, &[], after, until)
-            .await
             .map_err(ScheduleLookup::Failed)
     }
 
@@ -94,13 +89,13 @@ impl Schedules {
     /// The date a run created for this occurrence would be for: `None` for an undated job; for a
     /// dated one the occurrence's date, or with `.for_previous_date()` the job's latest valid date
     /// before it.
-    pub async fn date_for(&self, schedule: &str, occurrence: &Occurrence) -> Result<Option<NaiveDate>, ScheduleLookup> {
+    pub fn date_for(&self, schedule: &str, occurrence: &Occurrence) -> Result<Option<NaiveDate>, ScheduleLookup> {
         let compiled = self.schedule(schedule)?;
         let job = self
             .registry
             .job(compiled.job)
             .ok_or_else(|| ScheduleLookup::Failed(format!("there is no job named {}", compiled.job)))?;
-        self.registry.occurrence_date(job, compiled, occurrence).await.map_err(ScheduleLookup::Failed)
+        job.occurrence_date(compiled, occurrence).map_err(ScheduleLookup::Failed)
     }
 
     fn schedule(&self, name: &str) -> Result<&CompiledSchedule, ScheduleLookup> {

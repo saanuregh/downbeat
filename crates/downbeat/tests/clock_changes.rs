@@ -31,32 +31,32 @@ fn utc(month: u32, day: u32, hour: u32, minute: u32) -> DateTime<Utc> {
     Utc.with_ymd_and_hms(2026, month, day, hour, minute, 0).unwrap()
 }
 
-#[tokio::test]
-async fn a_server_down_over_the_autumn_change_finds_the_repeated_hour_too() {
-    let missed = schedules().between("hourly", utc(11, 1, 3, 0), utc(11, 1, 9, 0)).await.unwrap();
+#[test]
+fn a_server_down_over_the_autumn_change_finds_the_repeated_hour_too() {
+    let missed = schedules().between("hourly", utc(11, 1, 3, 0), utc(11, 1, 9, 0)).unwrap();
     let at: Vec<_> = missed.iter().map(Occurrence::at).collect();
     // Local 00:00 EDT, 01:00 EDT, 01:00 EST, 02:00, 03:00 and 04:00 EST.
     assert_eq!(at, [4, 5, 6, 7, 8, 9].map(|hour| utc(11, 1, hour, 0)));
 }
 
-#[tokio::test]
-async fn a_time_that_happens_twice_fires_once_on_the_autumn_day() {
-    let day = schedules().between("half_past_one", utc(11, 1, 4, 0), utc(11, 2, 5, 0)).await.unwrap();
+#[test]
+fn a_time_that_happens_twice_fires_once_on_the_autumn_day() {
+    let day = schedules().between("half_past_one", utc(11, 1, 4, 0), utc(11, 2, 5, 0)).unwrap();
     let at: Vec<_> = day.iter().map(Occurrence::at).collect();
     assert_eq!(at, [utc(11, 1, 5, 30)], "01:30 EDT, the earlier of the two");
 }
 
-#[tokio::test]
-async fn a_time_that_does_not_exist_is_next_at_the_first_valid_minute() {
+#[test]
+fn a_time_that_does_not_exist_is_next_at_the_first_valid_minute() {
     // 23:00 EST on the evening before the change.
-    let next = schedules().next_after("half_past_two", utc(3, 8, 4, 0)).await.unwrap();
+    let next = schedules().next_after("half_past_two", utc(3, 8, 4, 0)).unwrap();
     assert_eq!(next, Some(utc(3, 8, 7, 0)), "03:00 EDT");
 }
 
-#[tokio::test]
-async fn every_counts_elapsed_time_over_the_spring_change() {
+#[test]
+fn every_counts_elapsed_time_over_the_spring_change() {
     // From local midnight, 05:00 UTC: 00:00 and 01:30 EST, then ninety minutes later 04:00 EDT.
     // Counting the wall clock instead would give 03:00 EDT, 07:00 UTC.
-    let next = schedules().next_after("every_ninety_minutes", utc(3, 8, 6, 30)).await.unwrap();
+    let next = schedules().next_after("every_ninety_minutes", utc(3, 8, 6, 30)).unwrap();
     assert_eq!(next, Some(utc(3, 8, 8, 0)));
 }

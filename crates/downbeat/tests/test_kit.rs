@@ -113,21 +113,21 @@ fn names_lists_the_schedules_of_the_environment() {
     assert_eq!(every.names(), ["fetch_morning", "hourly_ping", "nightly_backup", "seed_dev", "statement_morning"]);
 }
 
-#[tokio::test]
-async fn a_schedule_without_environments_exists_only_where_its_job_does() {
+#[test]
+fn a_schedule_without_environments_exists_only_where_its_job_does() {
     let dev = Schedules::of(definition(), Some("dev")).unwrap();
     assert_eq!(dev.names(), ["hourly_ping", "seed_dev", "statement_morning"]);
-    let elsewhere = dev.on("nightly_backup", monday()).await.unwrap_err();
+    let elsewhere = dev.on("nightly_backup", monday()).unwrap_err();
     assert_eq!(
         elsewhere,
         ScheduleLookup::NotInEnvironment { schedule: "nightly_backup".into(), environment: "dev".into() }
     );
 }
 
-#[tokio::test]
-async fn a_day_lists_every_firing_by_time_then_name() {
+#[test]
+fn a_day_lists_every_firing_by_time_then_name() {
     let schedules = Schedules::of(definition(), Some("production")).unwrap();
-    let day: Vec<Firing> = schedules.day(monday()).await.unwrap();
+    let day: Vec<Firing> = schedules.day(monday()).unwrap();
 
     let order: Vec<(NaiveTime, &str)> =
         day.iter().map(|firing| (firing.occurrence.local().time(), firing.schedule.as_str())).collect();
@@ -152,18 +152,18 @@ async fn a_day_lists_every_firing_by_time_then_name() {
     assert_eq!((statement_firing.job.as_str(), statement_firing.for_date), ("statement", Some(monday())));
 
     let pings: Vec<_> = day.iter().filter(|firing| firing.repeats).map(|firing| firing.occurrence.clone()).collect();
-    assert_eq!(pings, schedules.on("hourly_ping", monday()).await.unwrap());
+    assert_eq!(pings, schedules.on("hourly_ping", monday()).unwrap());
     assert!(day.iter().filter(|firing| firing.repeats).all(|firing| firing.schedule == "hourly_ping"));
 }
 
-#[tokio::test]
-async fn a_lookup_tells_a_typo_from_another_environments_schedule() {
+#[test]
+fn a_lookup_tells_a_typo_from_another_environments_schedule() {
     let schedules = Schedules::of(definition(), Some("production")).unwrap();
-    let typo = schedules.on("fetch_mornin", monday()).await.unwrap_err();
+    let typo = schedules.on("fetch_mornin", monday()).unwrap_err();
     assert_eq!(typo, ScheduleLookup::Unknown("fetch_mornin".into()));
     assert_eq!(typo.to_string(), "there is no schedule named fetch_mornin");
 
-    let elsewhere = schedules.on("seed_dev", monday()).await.unwrap_err();
+    let elsewhere = schedules.on("seed_dev", monday()).unwrap_err();
     assert_eq!(
         elsewhere,
         ScheduleLookup::NotInEnvironment { schedule: "seed_dev".into(), environment: "production".into() }

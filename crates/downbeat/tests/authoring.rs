@@ -92,7 +92,7 @@ fn eod_ohlc(input: OhlcInput) -> Program {
         .pass_env(["DATABASE_URL"])
 }
 
-fn nse_dates(date: NaiveDate, _calendar: &Exchange) -> DateIs {
+fn nse_dates(date: NaiveDate) -> DateIs {
     if date.format("%a").to_string() == "Sun" { DateIs::Off("weekend".into()) } else { DateIs::Open }
 }
 
@@ -452,15 +452,15 @@ fn a_dated_program_job_describes_its_program_for_a_date() {
     assert_eq!(program.args(), ["7", "2026-11-20"]);
 }
 
-#[tokio::test]
-async fn the_schedule_test_kit_says_which_date_a_run_is_for() {
+#[test]
+fn the_schedule_test_kit_says_which_date_a_run_is_for() {
     let schedules = downbeat::testing::Schedules::of(definition(), None).unwrap();
     let monday = NaiveDate::from_ymd_opt(2026, 11, 23).unwrap();
 
-    let morning = schedules.on("broker_statement", monday).await.unwrap();
-    let date = schedules.date_for("broker_statement", &morning[0]).await.unwrap();
+    let morning = schedules.on("broker_statement", monday).unwrap();
+    let date = schedules.date_for("broker_statement", &morning[0]).unwrap();
     assert_eq!(date, NaiveDate::from_ymd_opt(2026, 11, 21), "the valid date before Monday: Sunday is off");
 
-    let archive = schedules.on("morning", monday).await.unwrap();
-    assert_eq!(schedules.date_for("morning", &archive[0]).await.unwrap(), None, "an undated job's run has none");
+    let archive = schedules.on("morning", monday).unwrap();
+    assert_eq!(schedules.date_for("morning", &archive[0]).unwrap(), None, "an undated job's run has none");
 }

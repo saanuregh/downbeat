@@ -2,7 +2,6 @@
 
 use downbeat::prelude::*;
 
-struct Calendar;
 struct Pool;
 
 #[job(if_changed)]
@@ -46,7 +45,7 @@ async fn forgotten(_run: Run) -> JobResult<()> {
     Ok(())
 }
 
-fn open_days(_date: NaiveDate, _calendar: &Calendar) -> DateIs {
+fn open_days(_date: NaiveDate) -> DateIs {
     DateIs::Open
 }
 
@@ -144,7 +143,6 @@ fn misdated(pipeline: &mut Pipeline) {
 #[test]
 fn check_names_each_misuse_of_dates() {
     let mut definition = Definition::new("UTC");
-    definition.provide(|| async { Ok::<_, std::convert::Infallible>(Calendar) });
     definition.pipeline("misdated", misdated);
     let problems = downbeat::testing::check_problems(definition).unwrap_err();
     let problems = problems.lines();
@@ -152,7 +150,7 @@ fn check_names_each_misuse_of_dates() {
         "undated: its schedule undated has .for_previous_date(), which needs a dated job: give its function a `date: ForDate` parameter",
         "dated_needs_undated: done_on_same_date() needs both jobs dated, and undated is not",
         "undated_needs_dated: done_on_same_date() needs both jobs dated, and undated_needs_dated is not",
-        "dated: its schedule dated has .only_after_job_dates(), but the job has no dates rule of its own or its parents', so every day is one of its dates: give it a dates rule, or remove the option",
+        "dated: its schedule dated has .only_after_job_dates(), but the job has no dates rule, so every day is one of its dates: give it a dates rule, or remove the option",
         "after_open_days: its schedule after_open_days has .only_after_job_dates(), which needs .for_previous_date(): add it, so each run is for the day before",
     ];
     for expected in expect {

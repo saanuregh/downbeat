@@ -5,7 +5,7 @@
 use chrono::{DateTime, Datelike, Utc};
 use downbeat::prelude::*;
 
-use crate::{Holidays, trading_days};
+use crate::trading_days;
 
 /// A broker the product holds accounts with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JobData)]
@@ -107,8 +107,8 @@ async fn settle_trades(run: Run, date: ForDate, broker: Broker) -> JobResult<()>
 /// The dates a broker settles: trading days, and for South only Mondays, Wednesdays and
 /// Fridays.
 #[allow(clippy::trivially_copy_pass_by_ref, reason = "a rule takes the input by reference")]
-pub(crate) fn settlement_days(date: NaiveDate, broker: &Broker, holidays: &Holidays) -> DateIs {
-    match (trading_days(date, holidays), broker) {
+pub(crate) fn settlement_days(date: NaiveDate, broker: &Broker) -> DateIs {
+    match (trading_days(date), broker) {
         (DateIs::Open, Broker::South) if !matches!(date.weekday(), Weekday::Mon | Weekday::Wed | Weekday::Fri) => {
             DateIs::Off("South settles on Mondays, Wednesdays and Fridays".into())
         }
@@ -119,7 +119,7 @@ pub(crate) fn settlement_days(date: NaiveDate, broker: &Broker, holidays: &Holid
 /// When a broker's books for a date are closed: 16:30 in Mumbai for North, 17:30 for
 /// South.
 #[allow(clippy::trivially_copy_pass_by_ref, reason = "a rule takes the input by reference")]
-pub(crate) fn books_closed(date: NaiveDate, broker: &Broker, _holidays: &Holidays) -> Option<DateTime<Utc>> {
+pub(crate) fn books_closed(date: NaiveDate, broker: &Broker) -> Option<DateTime<Utc>> {
     let utc_hour = match broker {
         Broker::North => 11,
         Broker::South => 12,

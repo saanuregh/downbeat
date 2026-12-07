@@ -187,7 +187,7 @@ async fn execute(context: &WorkerContext, run: RunRow) {
 async fn drive(context: &WorkerContext, run: &RunRow, job: &RegisteredJob, lease: &mut Lease) -> Decision {
     let input = if run.has_begun() {
         let input = run.input.clone().unwrap_or(serde_json::Value::Null);
-        if let Err(decision) = prepare::check_latest_start_again(context, run, job, &input, lease).await {
+        if let Err(decision) = prepare::check_latest_start_again(context, run, job, &input) {
             return decision;
         }
         input

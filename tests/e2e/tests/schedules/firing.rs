@@ -246,28 +246,13 @@ async fn the_watermark_never_moves_backwards() {
     assert_eq!(state(pool, "never_fires").await.0, ahead, "registering a stale, changed schedule");
 }
 
-// Rule 10, for a dates rule.
-#[tokio::test]
-async fn a_failing_dates_rule_raises_schedule_failed_and_is_tried_again_a_minute_later() {
-    let database = registered().await;
-    let pool = &database.pool;
-    let watermark = ago(60);
-    due_only(pool, &["dates_rule_fails"], watermark).await;
-    fire(pool).await;
-
-    let failed = events(pool, "dates_rule_fails", "schedule_failed").await;
-    assert_eq!(failed.len(), 1, "{failed:?}");
-    assert!(failed[0]["error"].as_str().unwrap().contains("did not load"), "{failed:?}");
-    assert!(close_to(seconds_from_now(pool, "dates_rule_fails", "next_due_at").await, 60.0));
-    assert_eq!(state(pool, "dates_rule_fails").await.0, watermark, "the failed firing is rolled back");
-}
-
 // Rules 10 and 10.1, for a schedule input and a dates rule that panic.
 #[tokio::test]
 async fn a_panicking_input_or_dates_rule_costs_only_its_own_schedule() {
     let database = registered().await;
     let pool = &database.pool;
-    due_only(pool, &["input_panics", "dates_rule_panics", "every_ten_minutes"], ago(60)).await;
+    let watermark = ago(60);
+    due_only(pool, &["input_panics", "dates_rule_panics", "every_ten_minutes"], watermark).await;
     fire(pool).await;
 
     assert_eq!(runs(pool, "every_ten_minutes").await.len(), 1, "the other schedule still fires");
@@ -277,6 +262,7 @@ async fn a_panicking_input_or_dates_rule_costs_only_its_own_schedule() {
         assert_eq!(failed.len(), 1, "{schedule}: {failed:?}");
         assert!(failed[0]["error"].as_str().unwrap().contains("panicked"), "{schedule}: {failed:?}");
         assert!(close_to(seconds_from_now(pool, schedule, "next_due_at").await, 60.0), "{schedule}");
+        assert_eq!(state(pool, schedule).await.0, watermark, "{schedule}: the failed firing is rolled back");
     }
 }
 

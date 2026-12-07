@@ -30,7 +30,7 @@ pub(crate) async fn calendar(ops: &Operations, date: Option<NaiveDate>) -> Resul
     for schedule in registry.schedules.values() {
         // A dates rule or an input that fails costs only its own schedule (spec 10.1): it is listed
         // as having no occurrences, with why, and every other schedule is shown as usual.
-        let (day_plan, source) = match plan::plan_for(registry, schedule, &overrides, date).await {
+        let (day_plan, source) = match plan::plan_for(registry, schedule, &overrides, date) {
             Ok(plan) => plan,
             Err(error) => {
                 days_off.push(DayOff {

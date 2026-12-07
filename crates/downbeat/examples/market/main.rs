@@ -18,7 +18,7 @@ mod reports;
 use chrono::Datelike;
 
 use downbeat::prelude::*;
-pub use exchange::{Candles, Exchange, Holidays, Prices};
+pub use exchange::{Candles, Exchange, Prices};
 
 #[job(dates = trading_days, attempts = 3, backoff = 10.seconds()..=2.minutes(), keep_runs_at_most = 50)]
 pub async fn fetch_prices(run: Run, date: ForDate, exchange: &Exchange) -> JobResult<Prices> {
@@ -80,10 +80,10 @@ async fn housekeeping(run: Run) -> JobResult<()> {
     Ok(())
 }
 
-pub(crate) fn trading_days(date: NaiveDate, holidays: &Holidays) -> DateIs {
+pub(crate) fn trading_days(date: NaiveDate) -> DateIs {
     if matches!(date.weekday(), Weekday::Sat | Weekday::Sun) {
         DateIs::Off("weekend".into())
-    } else if holidays.0.contains(&date) {
+    } else if exchange::HOLIDAYS.contains(&date) {
         DateIs::Off("exchange holiday".into())
     } else {
         DateIs::Open
@@ -121,7 +121,6 @@ pub fn definition() -> Definition {
     definition.pass_env(["PATH"]);
     // Any program may connect to the product's database, and its URL holds a password.
     definition.pass_secret_env(["DATABASE_URL"]);
-    definition.provide(|| async { Ok::<_, std::convert::Infallible>(Holidays(exchange::holidays())) });
     definition.pipeline("market_hours", market_hours);
     definition.pipeline("after_close", after_close);
     definition.pipeline("upkeep", upkeep);

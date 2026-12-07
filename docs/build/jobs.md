@@ -288,7 +288,7 @@ async fn summarise_day(run: Run, date: ForDate) -> JobResult<u32> {
 }
 
 /// Publishes what `summarise_day` made, for the same day.
-#[job]
+#[job(dates = trading_days)]
 async fn publish_summary(run: Run, date: ForDate, rows: u32) -> JobResult<()> {
     run.progress(format!("publishing {rows} rows for {date}"));
     Ok(())
@@ -307,35 +307,52 @@ fn summaries(pipeline: &mut Pipeline) {
 
 ### Which dates a job has
 
-- `#[job(dates = rule)]` names a function of the date and a value the definition provides,
-  `fn(NaiveDate, &C) -> DateIs`. It returns `DateIs::Open` for one of the job's dates and
-  `DateIs::Off(reason)` for any other. Without a rule, every date is.
+- `#[job(dates = rule)]` names a function of the date, `fn(NaiveDate) -> DateIs`. It returns
+  `DateIs::Open` for one of the job's dates and `DateIs::Off(reason)` for any other. Without a
+  rule, every date is.
 - The rule runs in every server, often. It must be quick and give the same answer for the same
-  date everywhere: read a calendar the product has loaded, never the clock or the network.
-- `check` fails when the definition does not provide the rule's value. A rule that needs no value
-  takes `&()`, which is always provided.
+  date everywhere: read a calendar the product has loaded, never the clock or the network. Keep
+  that calendar in a `static`, such as a `LazyLock` loaded on first use.
 - Every start obeys it: a schedule, a link, a person, a program, a backfill, `run.start` or a
   retry. A run for a date the job does not have is skipped as `date_off`, with the rule's reason.
 - Only a start with `ignore_conditions` runs it anyway. Its followers that share the rule run too,
   because a linked run does not check a rule it shares with its parent. A follower with a rule of
   its own still checks it.
-- A rule that fails, such as a calendar that did not load, is a failed call, tried again under
+- A rule that panics, such as one whose calendar did not load, is a failed call, tried again under
   `retry_on`.
 - The job's schedules do not fire on a date it does not have. A schedule with
   `.for_previous_date()` still fires on any day its own weekdays and days of the month allow, for the job's date before,
   so after a day off it runs that date again. Add `.only_after_job_dates()` to fire only on a day
   after one of the job's dates, so each date runs once.
-- A rule may take the job's input too, `fn(NaiveDate, &Input, &C) -> DateIs`, such as one
-  market's sessions for a job that takes the market. Where the input is not known yet, every date
-  counts; the run is still checked when it is prepared.
-- `dates = every_day` says a dated job is meant for every calendar date. Without any rule, `check`
-  warns about its schedules, because a dated job with none usually forgot its calendar.
+- A rule may take the job's input too, `fn(NaiveDate, &Input) -> DateIs`, such as one market's
+  sessions for a job that takes the market. Where the input is not known yet, every date counts;
+  the run is still checked when it is prepared.
+- A job has only its own rule. A follower linked with `.after`, such as `publish_summary` above,
+  names its parent's rule itself when it has the same dates; without one it has every date, so a
+  backfill of it alone, its default date and its own schedules count every date.
+
+```rust
+/// The exchange's holidays, loaded once, on first use.
+static HOLIDAYS: std::sync::LazyLock<Vec<NaiveDate>> = std::sync::LazyLock::new(load_holidays);
+
+/// The exchange's sessions: weekdays that are not holidays.
+fn trading_days(date: NaiveDate) -> DateIs {
+    use chrono::Datelike as _;
+    if matches!(date.weekday(), Weekday::Sat | Weekday::Sun) {
+        DateIs::Off("weekend".into())
+    } else if HOLIDAYS.contains(&date) {
+        DateIs::Off("exchange holiday".into())
+    } else {
+        DateIs::Open
+    }
+}
+```
 
 ### When a date is ready
 
 - `#[job(not_before = rule)]` says when a date's run may start, such as after its market's
-  close: `fn(NaiveDate, &C) -> Option<DateTime<Utc>>`, or with the input as above. `None` means
-  any time.
+  close: `fn(NaiveDate) -> Option<DateTime<Utc>>`, or with the input as above. `None` means any
+  time.
 - A run for a date whose time has not come goes back to the queue as `scheduled_later` until then,
   spending no attempt. `ignore_conditions` runs it at once.
 - A start without a date is for the latest date that is ready, so a start by hand before today's
@@ -343,7 +360,7 @@ fn summaries(pipeline: &mut Pipeline) {
 
 ```rust
 /// A session is ready once the market closes, at 15:30 in Mumbai (10:00 UTC).
-fn after_close(date: NaiveDate, _holidays: &Holidays) -> Option<chrono::DateTime<chrono::Utc>> {
+fn after_close(date: NaiveDate) -> Option<chrono::DateTime<chrono::Utc>> {
     date.and_hms_opt(10, 0, 0).map(|close| close.and_utc())
 }
 
@@ -369,7 +386,7 @@ fn closing(pipeline: &mut Pipeline) {
 ### When a date's chance has passed
 
 - `#[job(not_after = rule)]` says the latest time a date's runs may start, such as before the
-  market opens: `fn(NaiveDate, &C) -> Option<DateTime<Utc>>`, or with the input, as for
+  market opens: `fn(NaiveDate) -> Option<DateTime<Utc>>`, or with the input, as for
   `not_before`. `None` means no latest time for that date.
 - Every call of a run for the date obeys it, whatever started the run: a schedule, a link, a
   person, a program, a backfill, `run.start`, a retry, and the run's own next attempt. The one
@@ -386,14 +403,14 @@ fn closing(pipeline: &mut Pipeline) {
   the run then expires. Name the date to run another one.
 - With `not_before` too, a date's runs start between the two times. A latest start not after the
   ready time leaves no time, so the date's runs expire.
-- A rule that fails is a failed call, tried again under `retry_on`.
+- A rule that panics is a failed call, tried again under `retry_on`.
 - `not_after` holds for every start of a date. A schedule's
   [`expire_after`](schedules.md#late-and-missed-occurrences) holds for one occurrence.
 
 ```rust
 /// A session's accounts must be synced before the market opens, at 09:15 in Mumbai
 /// (03:45 UTC).
-fn before_open(date: NaiveDate, _holidays: &Holidays) -> Option<chrono::DateTime<chrono::Utc>> {
+fn before_open(date: NaiveDate) -> Option<chrono::DateTime<chrono::Utc>> {
     date.and_hms_opt(3, 45, 0).map(|open| open.and_utc())
 }
 
@@ -412,16 +429,6 @@ fn opening(pipeline: &mut Pipeline) {
 Write each rule as a named function, because `check`, the calendar and the console show its name.
 A rule written as a closure or a function pointer is a `check` problem. A generic function is named
 without its type arguments.
-
-### A follower has its parent's dates
-
-- A dated job linked with `.after` and no `dates` rule of its own, such as
-  `publish_summary` above, takes its dated parent's rule. A follower of it takes it in turn.
-- So a backfill of `publish_summary` alone, its default date and its own schedules pass over the
-  days `trading_days` turns off.
-- `check` shows the rule as `for dates by trading_days (from summarise_day)`.
-- A job's own `dates` rule wins. A rule that takes the input is not passed on.
-- A join whose dated parents follow different rules is a `check` problem until it names its own.
 
 ### Which date a run is for
 
@@ -541,7 +548,8 @@ definition.provide(|| async { Ok::<_, std::convert::Infallible>(Exchange) });
 - Each run has a child process of its own, so each run builds the dependencies it takes, and runs
   never share a pool. A dependency that is slow to build costs that time on every run.
 - Size pools small, because a worker has one busy child per slot.
-- `check` fails when a job or a rule takes a type the definition does not provide.
+- `check` fails when a job takes a type the definition does not provide. Date rules take none:
+  see [which dates a job has](#which-dates-a-job-has).
 - A child inherits the worker's environment, except `DOWNBEAT_COOKIE_KEY`,
   `DOWNBEAT_OIDC_CLIENT_SECRET` and `DOWNBEAT_API_KEY`, so a builder can read credentials from it.
 - Start anything that needs the async runtime (a connection, a background task) in a builder, not

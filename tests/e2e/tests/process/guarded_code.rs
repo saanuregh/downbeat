@@ -119,15 +119,15 @@ async fn a_callback_that_panics_costs_only_that_delivery() {
     assert!((240.0..=360.0).contains(&event_ahead), "the event comes round again in five minutes: {event_ahead}");
 }
 
-// 10.1: a `dates` rule of the product that fails is the product's failure, not the request's:
+// 10.1: a `dates` rule of the product that panics is the product's failure, not the request's:
 // `rule_failed`, wherever the rule is read.
 #[tokio::test]
-async fn a_failing_dates_rule_answers_rule_failed() {
+async fn a_panicking_dates_rule_answers_rule_failed() {
     let database = Database::fresh().await;
     let rpc = local_rpc_in(&database, "rules").await;
     let date = chrono::NaiveDate::from_ymd_opt(2030, 1, 7).unwrap();
     let start = |preview| Request::JobsStart {
-        name: "dated_on_a_broken_calendar".into(),
+        name: "on_a_panicking_rule".into(),
         request: StartRequest::default(),
         idempotency_key: None,
         preview,
@@ -135,12 +135,12 @@ async fn a_failing_dates_rule_answers_rule_failed() {
     let requests = [
         start(false),
         start(true),
-        Request::OverridesAdd { request: OverrideRequest::new(["dates_rule_fails"], date, "n"), preview: true },
+        Request::OverridesAdd { request: OverrideRequest::new(["dates_rule_panics"], date, "n"), preview: true },
     ];
     for request in requests {
         let method = request.method();
         let error = rpc.client.call(request).await.unwrap_err();
         assert_eq!(refusal(&error), (Code::Failed, Some(ErrorCode::RuleFailed)), "{method}: {error}");
-        assert!(error.to_string().contains("did not load"), "{method}: {error}");
+        assert!(error.to_string().contains("panicked"), "{method}: {error}");
     }
 }

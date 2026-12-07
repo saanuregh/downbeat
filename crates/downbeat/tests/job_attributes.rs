@@ -73,7 +73,6 @@ fn every_job(pipeline: &mut Pipeline) {
 fn check_output_of_every_job() -> String {
     let mut definition = Definition::new("UTC");
     definition.environments(["production", "staging", "dev"]);
-    definition.provide(|| async { Ok::<_, std::convert::Infallible>(Calendar) });
     definition.pipeline("all", every_job);
     definition.pipeline("deadlines", deadline_jobs);
     downbeat::testing::check_output(definition).unwrap()
@@ -89,21 +88,18 @@ fn check_names_the_environments_a_job_exists_in() {
     assert!(output.contains("  cleans_up\n    started only by people and programs\n    in staging, dev\n"), "{output}");
 }
 
-/// The calendar the deadline rules read.
-struct Calendar;
-
 /// A date's runs start by its noon, UTC.
-fn by_noon(date: NaiveDate, _calendar: &Calendar) -> Option<chrono::DateTime<chrono::Utc>> {
+fn by_noon(date: NaiveDate) -> Option<chrono::DateTime<chrono::Utc>> {
     date.and_hms_opt(12, 0, 0).map(|noon| noon.and_utc())
 }
 
 /// A market's runs start by its noon, and a closed market's at any time.
-fn by_market_noon(date: NaiveDate, market: &String, calendar: &Calendar) -> Option<chrono::DateTime<chrono::Utc>> {
-    if market == "closed" { None } else { by_noon(date, calendar) }
+fn by_market_noon(date: NaiveDate, market: &String) -> Option<chrono::DateTime<chrono::Utc>> {
+    if market == "closed" { None } else { by_noon(date) }
 }
 
 /// A date is ready from its first hour, UTC.
-fn from_one(date: NaiveDate, _calendar: &Calendar) -> Option<chrono::DateTime<chrono::Utc>> {
+fn from_one(date: NaiveDate) -> Option<chrono::DateTime<chrono::Utc>> {
     date.and_hms_opt(1, 0, 0).map(|one| one.and_utc())
 }
 

@@ -85,9 +85,9 @@ pub(crate) async fn start_schedule(
     let mut effects = vec![format!("Would take the input {input} from schedule {name}.")];
     let for_date = match request.for_date {
         Some(date) => Some(date),
-        None => match ops.registry.occurrence_date(found, schedule, &occurrence).await.map_err(Error::RuleFailed)? {
-            Some(date) if !ops.registry.has_date(found, date, Some(&input)).await.map_err(Error::RuleFailed)? => {
-                let latest = ops.registry.default_date(found, Some(&input), now).await.map_err(Error::RuleFailed)?;
+        None => match found.occurrence_date(schedule, &occurrence).map_err(Error::RuleFailed)? {
+            Some(date) if !found.has_date(date, Some(&input)).map_err(Error::RuleFailed)? => {
+                let latest = ops.registry.default_date(found, Some(&input), now).map_err(Error::RuleFailed)?;
                 effects.push(format!(
                     "{date} is not one of {}'s dates; the run is for {latest}, its latest.",
                     found.spec.name
@@ -103,7 +103,7 @@ pub(crate) async fn start_schedule(
         }
         let overrides =
             overrides::of_schedule(&ops.pool, name).await?.into_iter().map(ScheduleOverride::from).collect::<Vec<_>>();
-        match plan::plan_for(&ops.registry, schedule, &overrides, occurrence.date()).await {
+        match plan::plan_for(&ops.registry, schedule, &overrides, occurrence.date()) {
             // A date the job's own `dates` rule turns off is the job's to say, below. A schedule for
             // the date before is off only by `.only_after_job_dates()`, and its run would still run.
             Ok((DayPlan::Off(_), PlanSource::JobDates(_))) if !schedule.for_previous_date => {}
@@ -165,12 +165,12 @@ async fn start_asked(
     if mode == Mode::Preview {
         let registry = &ops.registry;
         let now = chrono::Utc::now();
-        let date = registry.start_date(found, for_date, Some(&input), now).await.map_err(Error::RuleFailed)?;
+        let date = registry.start_date(found, for_date, Some(&input), now).map_err(Error::RuleFailed)?;
         // The run is prepared once it is due, and an undated run's date is the date it is due.
         let due = options.not_before.map_or(now, |at| at.max(now));
         let rules_date = registry.date_of_run(date, due);
         let ignore = options.ignore_conditions;
-        effects.extend(date_effects(registry, found, Some(&input), rules_date, ignore, due).await?);
+        effects.extend(date_effects(registry, found, Some(&input), rules_date, ignore, due)?);
         return preview_start(ops, found, &input, &input_hash, &options, date, effects).await;
     }
     let request = CheckedStart {
@@ -256,7 +256,7 @@ async fn false_conditions(
             NeedTest::DoneWithin(within) => history::succeeded_within(&ops.pool, need.job, within).await?,
             NeedTest::DoneOnSameDate => match for_date {
                 Some(date) => {
-                    ops.registry.needed_date_off(need.job, date).await.map_err(Error::RuleFailed)?
+                    ops.registry.needed_date_off(need.job, date).map_err(Error::RuleFailed)?
                         || history::succeeded_on_date(&ops.pool, need.job, date).await?
                 }
                 None => false,
@@ -275,7 +275,7 @@ async fn false_conditions(
 /// `not_before` rule says is not ready, and expire a run whose latest start, by its `not_after`
 /// rule, has passed by the time it may start. `date` is the date the rules look at, from
 /// `Registry::date_of_run`; an `input` of `None` is not known yet.
-pub(crate) async fn date_effects(
+pub(crate) fn date_effects(
     registry: &Registry,
     found: &RegisteredJob,
     input: Option<&Value>,
@@ -283,12 +283,12 @@ pub(crate) async fn date_effects(
     ignore_conditions: bool,
     at: chrono::DateTime<chrono::Utc>,
 ) -> Result<Vec<String>, Error> {
-    if found.dates.is_none() && found.spec.not_before.is_none() && found.spec.not_after.is_none() {
+    if found.spec.dates.is_none() && found.spec.not_before.is_none() && found.spec.not_after.is_none() {
         return Ok(Vec::new());
     }
     let name = found.spec.name;
     let anyway = "it would run anyway, as conditions are ignored";
-    if let Some(reason) = registry.date_off(found, date, input).await.map_err(Error::RuleFailed)? {
+    if let Some(reason) = found.date_off(date, input).map_err(Error::RuleFailed)? {
         return Ok(vec![if ignore_conditions {
             format!("{date} is not one of {name}'s dates; {anyway}.")
         } else {
@@ -297,7 +297,7 @@ pub(crate) async fn date_effects(
     }
     let mut effects = Vec::new();
     let mut starts_at = at;
-    if let Some(ready) = registry.not_before_at(found, date, input).await.map_err(Error::RuleFailed)?
+    if let Some(ready) = found.not_before_at(date, input).map_err(Error::RuleFailed)?
         && ready > at
     {
         let rule = found.spec.not_before.as_ref().map_or("", |rule| rule.name.as_str());
@@ -309,7 +309,7 @@ pub(crate) async fn date_effects(
             format!("{date}'s run may not start yet; it would wait until {until} ({rule}).")
         });
     }
-    if let Some(latest) = registry.not_after_at(found, date, input).await.map_err(Error::RuleFailed)?
+    if let Some(latest) = found.not_after_at(date, input).map_err(Error::RuleFailed)?
         && starts_at > latest
     {
         let rule = found.spec.not_after.as_ref().map_or("", |rule| rule.name.as_str());

@@ -100,7 +100,7 @@ async fn fire(
     Found { overrides, paused }: Found<'_>,
 ) -> Result<(), String> {
     if !paused {
-        let missed = plan::occurrences_between(registry, schedule, overrides, watermark, now).await?;
+        let missed = plan::occurrences_between(registry, schedule, overrides, watermark, now)?;
         if let Some((latest, earlier)) = missed.split_last() {
             let expired = plan::expires_at(schedule, latest.at).is_some_and(|at| at < now);
             let mut dropped: Vec<&Occurrence> = earlier.iter().filter(|o| now - o.at > REPORT_DROPPED_AFTER).collect();
@@ -122,7 +122,7 @@ async fn fire(
             }
         }
     }
-    let next = plan::next_after(registry, schedule, overrides, now).await?;
+    let next = plan::next_after(registry, schedule, overrides, now)?;
     schedules::fired(connection, &schedule.name, now, next).await.map_err(|error| error.to_string())
 }
 
@@ -136,7 +136,7 @@ async fn create_run(
     let job = registry.job(schedule.job).ok_or_else(|| format!("there is no job named {}", schedule.job))?;
     let input = schedule.input_for(occurrence)?;
     let KeyedInput { input, hash: input_hash, turn_value } = job.spec.input_ops.keyed(schedule.job, input, false)?;
-    let for_date = registry.occurrence_date(job, schedule, occurrence).await?;
+    let for_date = job.occurrence_date(schedule, occurrence)?;
     let policy = &job.spec.policy;
     let expires_at = plan::expires_at(schedule, occurrence.at);
     let run = NewRun {

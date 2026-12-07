@@ -30,18 +30,24 @@ impl Dependency {
     }
 }
 
-/// How to build each dependency, and the ones built so far in this process.
+/// How to build one dependency, and its value once built in this process.
+struct Provided {
+    factory: Factory,
+    type_name: &'static str,
+    built: OnceCell<Shared>,
+}
+
+/// Each provided dependency, by its type.
 #[derive(Default)]
 pub struct Dependencies {
-    factories: HashMap<TypeId, (Factory, &'static str)>,
-    built: HashMap<TypeId, OnceCell<Shared>>,
+    provided: HashMap<TypeId, Provided>,
     /// Types provided more than once, for `check`: the last replaces the earlier.
     provided_twice: Vec<&'static str>,
 }
 
 impl std::fmt::Debug for Dependencies {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let names: Vec<&str> = self.factories.values().map(|(_, name)| *name).collect();
+        let names: Vec<&str> = self.provided.values().map(|provided| provided.type_name).collect();
         f.debug_struct("Dependencies").field("provided", &names).finish_non_exhaustive()
     }
 }
@@ -60,11 +66,10 @@ impl Dependencies {
                 async move { built.await.map(|value| Arc::new(value) as Shared).map_err(|error| error.to_string()) },
             )
         });
-        let id = TypeId::of::<T>();
-        if self.factories.insert(id, (factory, type_name::<T>())).is_some() {
+        let provided = Provided { factory, type_name: type_name::<T>(), built: OnceCell::new() };
+        if self.provided.insert(TypeId::of::<T>(), provided).is_some() {
             self.provided_twice.push(type_name::<T>());
         }
-        self.built.insert(id, OnceCell::new());
     }
 
     /// The types provided more than once.
@@ -72,23 +77,19 @@ impl Dependencies {
         &self.provided_twice
     }
 
-    /// `()` is always provided, so a rule that needs nothing, such as `every_day`, can take it.
     pub(crate) fn provides(&self, dependency: Dependency) -> bool {
-        dependency.type_id == TypeId::of::<()>() || self.factories.contains_key(&dependency.type_id)
+        self.provided.contains_key(&dependency.type_id)
     }
 
     /// The value of type `T`, built on first use; used by the code `#[job]` generates.
     #[doc(hidden)]
     pub async fn get<T: Send + Sync + 'static>(&self) -> Result<Arc<T>, JobError> {
-        let id = TypeId::of::<T>();
-        if let Ok(nothing) = (Arc::new(()) as Arc<dyn Any + Send + Sync>).downcast::<T>() {
-            return Ok(nothing);
-        }
-        let (Some((factory, _)), Some(cell)) = (self.factories.get(&id), self.built.get(&id)) else {
+        let Some(provided) = self.provided.get(&TypeId::of::<T>()) else {
             return Err(JobError::msg(format!("the product does not provide {}", type_name::<T>())));
         };
-        let shared = cell
-            .get_or_try_init(|| factory())
+        let shared = provided
+            .built
+            .get_or_try_init(|| (provided.factory)())
             .await
             .map_err(|error| JobError::msg(format!("building {} failed: {error}", type_name::<T>())))?;
         Arc::clone(shared)

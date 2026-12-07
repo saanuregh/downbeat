@@ -47,7 +47,7 @@ pub struct Report {
     pub lines: u32,
 }
 
-#[job(dates = every_day, attempts = 3)]
+#[job(attempts = 3)]
 async fn nightly_report(run: Run, date: ForDate) -> JobResult<Report> {
     run.progress("counting");
     let lines = 42; // your work here
@@ -60,9 +60,9 @@ async fn nightly_report(run: Run, date: ForDate) -> JobResult<Report> {
 
 - `#[job]` turns the function into a *handle* with the same name. Everything else refers to the
   job through that handle, never through a string.
-- `run: Run` comes first. `date: ForDate` makes the job *dated*: each run is for one date.
-- `dates = every_day` says every calendar date is one of the job's dates. What a job is on its
-  own, such as its dates and its policies, is written in its attribute.
+- `run: Run` comes first. `date: ForDate` makes the job *dated*: each run is for one date. Every
+  calendar date is one of its dates, as it names no `dates` rule. What a job is on its own, such
+  as its dates and its policies, is written in its attribute.
 - Inputs and outputs are `JobData` types. See [Jobs](jobs.md).
 - `skip(…)` ends the run as skipped, with that reason.
 

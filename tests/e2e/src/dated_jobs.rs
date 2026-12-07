@@ -6,19 +6,18 @@
 use downbeat::prelude::*;
 
 use crate::Text;
-use crate::scheduling_jobs::DayRules;
 
 /// The environment of schedules that only `check` sees: no test starts it, so they never fire.
 pub const CHECK_ONLY: &str = "check_only";
 
 /// A date is valid on odd days of the month only.
-pub fn odd_days(date: NaiveDate, _rules: &DayRules) -> DateIs {
+pub fn odd_days(date: NaiveDate) -> DateIs {
     if chrono::Datelike::day(&date).is_multiple_of(2) { DateIs::Off("even days are off".into()) } else { DateIs::Open }
 }
 
 /// Every date but yesterday is valid: today always is, and the date before today is not, so a
 /// schedule for the date before must pass over one.
-fn all_but_yesterday(date: NaiveDate, _rules: &DayRules) -> DateIs {
+fn all_but_yesterday(date: NaiveDate) -> DateIs {
     let yesterday = chrono::Utc::now().date_naive().pred_opt().unwrap_or(date);
     if date == yesterday { DateIs::Off("yesterday is off".into()) } else { DateIs::Open }
 }
@@ -119,7 +118,7 @@ pub async fn dated_by_its_schedule_only(_run: Run, date: ForDate) -> JobResult<N
 }
 
 /// Every date before today is valid, so today never is.
-fn before_today(date: NaiveDate, _rules: &DayRules) -> DateIs {
+fn before_today(date: NaiveDate) -> DateIs {
     if date < chrono::Utc::now().date_naive() { DateIs::Open } else { DateIs::Off("not before today".into()) }
 }
 
@@ -129,28 +128,34 @@ pub async fn yesterday_at_most(_run: Run, date: ForDate) -> JobResult<NaiveDate>
     Ok(*date)
 }
 
-/// The root of a chain whose followers name no `dates` rule: only odd dates are its.
+/// The root of a chain whose followers name the same `dates` rule: only odd dates are its.
 #[job(dates = odd_days)]
 pub async fn odd_root(_run: Run, date: ForDate) -> JobResult<()> {
     let _ = date;
     Ok(())
 }
 
-/// Follows `odd_root` with no `dates` rule, so it has the root's odd dates.
-#[job]
+/// Follows `odd_root` and names the same `dates` rule.
+#[job(dates = odd_days)]
 pub async fn odd_follower(_run: Run, date: ForDate) -> JobResult<()> {
     let _ = date;
     Ok(())
 }
 
-/// Follows `odd_follower`, with no `dates` rule either: it too has the root's odd dates.
-#[job]
+/// Follows `odd_follower` and names the same `dates` rule.
+#[job(dates = odd_days)]
 pub async fn odd_last(_run: Run, date: ForDate) -> JobResult<NaiveDate> {
     Ok(*date)
 }
 
+/// Follows `odd_root` with no `dates` rule, so it has every date, the root's days off included.
+#[job]
+pub async fn every_date_follower(_run: Run, date: ForDate) -> JobResult<NaiveDate> {
+    Ok(*date)
+}
+
 /// Today is off: the date an undated run started now is for.
-fn today_off(date: NaiveDate, _rules: &DayRules) -> DateIs {
+fn today_off(date: NaiveDate) -> DateIs {
     if date == chrono::Utc::now().date_naive() { DateIs::Off("today is off".into()) } else { DateIs::Open }
 }
 
@@ -161,7 +166,7 @@ pub async fn undated_today_off(_run: Run) -> JobResult<()> {
 }
 
 /// A market's dates, by its input: the market named `closed` has none.
-fn market_open(_date: NaiveDate, market: &Text, _rules: &DayRules) -> DateIs {
+fn market_open(_date: NaiveDate, market: &Text) -> DateIs {
     if market.text == "closed" { DateIs::Off("the market is closed".into()) } else { DateIs::Open }
 }
 
@@ -172,7 +177,7 @@ pub async fn market_dated(_run: Run, date: ForDate, market: Text) -> JobResult<T
 }
 
 /// A date is ready a century after it, so no run waits it out.
-fn ready_in_a_century(date: NaiveDate, _rules: &DayRules) -> Option<chrono::DateTime<chrono::Utc>> {
+fn ready_in_a_century(date: NaiveDate) -> Option<chrono::DateTime<chrono::Utc>> {
     date.checked_add_days(chrono::Days::new(36_500)).map(|ready| ready.and_time(chrono::NaiveTime::MIN).and_utc())
 }
 
@@ -183,7 +188,7 @@ pub async fn never_ready(_run: Run, date: ForDate) -> JobResult<NaiveDate> {
 }
 
 /// A date is ready when it has ended: today is not, yesterday is.
-fn ready_after_its_day(date: NaiveDate, _rules: &DayRules) -> Option<chrono::DateTime<chrono::Utc>> {
+fn ready_after_its_day(date: NaiveDate) -> Option<chrono::DateTime<chrono::Utc>> {
     date.succ_opt().map(|next| next.and_time(chrono::NaiveTime::MIN).and_utc())
 }
 
@@ -200,7 +205,7 @@ pub async fn needs_odd_root(_run: Run, date: ForDate) -> JobResult<NaiveDate> {
 }
 
 /// A date's runs start by its first instant: today's latest start has passed, a later date's has not.
-fn by_its_midnight(date: NaiveDate, _rules: &DayRules) -> Option<chrono::DateTime<chrono::Utc>> {
+fn by_its_midnight(date: NaiveDate) -> Option<chrono::DateTime<chrono::Utc>> {
     date.and_hms_opt(0, 0, 0).map(|midnight| midnight.and_utc())
 }
 
@@ -218,8 +223,8 @@ pub async fn follows_by_midnight(_run: Run, date: ForDate) -> JobResult<NaiveDat
 }
 
 /// The same latest start as `by_its_midnight`, by another rule.
-fn by_its_own_midnight(date: NaiveDate, rules: &DayRules) -> Option<chrono::DateTime<chrono::Utc>> {
-    by_its_midnight(date, rules)
+fn by_its_own_midnight(date: NaiveDate) -> Option<chrono::DateTime<chrono::Utc>> {
+    by_its_midnight(date)
 }
 
 /// Follows `starts_by_midnight` with a latest start of its own.
@@ -235,7 +240,7 @@ pub struct Deadline {
 }
 
 /// The latest start its input names, whatever the date.
-fn by_the_input(_date: NaiveDate, deadline: &Deadline, _rules: &DayRules) -> Option<chrono::DateTime<chrono::Utc>> {
+fn by_the_input(_date: NaiveDate, deadline: &Deadline) -> Option<chrono::DateTime<chrono::Utc>> {
     deadline.at
 }
 
@@ -271,6 +276,7 @@ pub(crate) fn dated_rules_jobs(pipeline: &mut Pipeline) {
     pipeline.job(odd_root);
     pipeline.job(odd_follower).after(odd_root);
     pipeline.job(odd_last).after(odd_follower);
+    pipeline.job(every_date_follower).after(odd_root);
     pipeline.job(dated_if_changed).after(dated_parent);
     pipeline.job(undated_parent);
     pipeline.job(dated_after_undated).after(undated_parent);

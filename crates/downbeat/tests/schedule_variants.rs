@@ -100,9 +100,9 @@ fn monday() -> NaiveDate {
     NaiveDate::from_ymd_opt(2026, 11, 23).unwrap()
 }
 
-async fn times_in(pipeline: fn(&mut Pipeline), environment: &str, schedule: &str) -> Vec<String> {
+fn times_in(pipeline: fn(&mut Pipeline), environment: &str, schedule: &str) -> Vec<String> {
     let schedules = Schedules::of(definition(pipeline), Some(environment)).unwrap();
-    let occurrences = schedules.on(schedule, monday()).await.unwrap();
+    let occurrences = schedules.on(schedule, monday()).unwrap();
     occurrences.iter().map(|occurrence| occurrence.local().format("%H:%M").to_string()).collect()
 }
 
@@ -115,12 +115,12 @@ fn staggered(pipeline: &mut Pipeline) {
     );
 }
 
-#[tokio::test]
-async fn varies_in_shifts_the_times_only_in_the_environments_it_names() {
-    assert_eq!(times_in(staggered, "production", "token_refresh").await, ["07:33", "08:01"]);
-    assert_eq!(times_in(staggered, "uat1", "token_refresh").await, ["07:34", "08:02"]);
-    assert_eq!(times_in(staggered, "uat2", "token_refresh").await, ["07:35", "08:03"]);
-    assert_eq!(times_in(staggered, "staging", "token_refresh").await, ["07:33", "08:01"]);
+#[test]
+fn varies_in_shifts_the_times_only_in_the_environments_it_names() {
+    assert_eq!(times_in(staggered, "production", "token_refresh"), ["07:33", "08:01"]);
+    assert_eq!(times_in(staggered, "uat1", "token_refresh"), ["07:34", "08:02"]);
+    assert_eq!(times_in(staggered, "uat2", "token_refresh"), ["07:35", "08:03"]);
+    assert_eq!(times_in(staggered, "staging", "token_refresh"), ["07:33", "08:01"]);
     let every_schedule = Schedules::of(definition(staggered), None).unwrap();
     assert_eq!(every_schedule.names(), ["token_refresh"], "one schedule, one name, in every environment");
 }
@@ -132,10 +132,10 @@ fn stretched(pipeline: &mut Pipeline) {
         .schedule(every(5.minutes()).between("09:00", "10:00").varies_in(["staging"], |s| s.stretched(3)));
 }
 
-#[tokio::test]
-async fn stretched_multiplies_an_interval_in_the_environments_it_names() {
-    assert_eq!(times_in(stretched, "production", "sync_banners").await.len(), 13);
-    assert_eq!(times_in(stretched, "staging", "sync_banners").await, ["09:00", "09:15", "09:30", "09:45", "10:00"]);
+#[test]
+fn stretched_multiplies_an_interval_in_the_environments_it_names() {
+    assert_eq!(times_in(stretched, "production", "sync_banners").len(), 13);
+    assert_eq!(times_in(stretched, "staging", "sync_banners"), ["09:00", "09:15", "09:30", "09:45", "10:00"]);
 }
 
 fn shifted_past_midnight(pipeline: &mut Pipeline) {
@@ -143,15 +143,15 @@ fn shifted_past_midnight(pipeline: &mut Pipeline) {
     pipeline.job(previous_day).schedule(daily_at(["23:50"]).varies_in(["uat1"], |s| s.shifted(30.minutes())));
 }
 
-#[tokio::test]
-async fn a_time_shifted_past_midnight_fires_the_next_day_for_the_date_it_was_shifted_from() {
+#[test]
+fn a_time_shifted_past_midnight_fires_the_next_day_for_the_date_it_was_shifted_from() {
     let schedules = Schedules::of(definition(shifted_past_midnight), Some("uat1")).unwrap();
-    let occurrences = schedules.on("previous_day", monday()).await.unwrap();
+    let occurrences = schedules.on("previous_day", monday()).unwrap();
     assert_eq!(occurrences.len(), 1);
     let tuesday = monday().succ_opt().unwrap();
     assert_eq!(occurrences[0].local(), tuesday.and_time(NaiveTime::from_hms_opt(0, 20, 0).unwrap()));
     assert_eq!(occurrences[0].date(), monday());
-    assert_eq!(schedules.date_for("previous_day", &occurrences[0]).await.unwrap(), Some(monday()));
+    assert_eq!(schedules.date_for("previous_day", &occurrences[0]).unwrap(), Some(monday()));
 }
 
 fn input_before(pipeline: &mut Pipeline) {
@@ -168,11 +168,11 @@ fn input_after(pipeline: &mut Pipeline) {
         .schedule(daily_at(["04:19"]).varies_in(["uat1"], |s| s.shifted(15.minutes())).input(|_| Broker::North));
 }
 
-#[tokio::test]
-async fn a_variant_keeps_the_input_given_before_or_after_it() {
+#[test]
+fn a_variant_keeps_the_input_given_before_or_after_it() {
     for pipeline in [input_before as fn(&mut Pipeline), input_after] {
         let schedules = Schedules::of(definition(pipeline), Some("uat1")).unwrap();
-        let firings = schedules.day(monday()).await.unwrap();
+        let firings = schedules.day(monday()).unwrap();
         let seen: Vec<_> = firings
             .iter()
             .map(|firing| {
@@ -196,12 +196,11 @@ fn other_kind(pipeline: &mut Pipeline) {
         .schedule(every(5.minutes()).between("09:00", "10:00").varies_in(["uat1"], |s| s.daily_at(["11:00"])));
 }
 
-#[tokio::test]
-async fn a_variant_of_the_other_kind_keeps_the_schedule_s_input_and_days() {
+#[test]
+fn a_variant_of_the_other_kind_keeps_the_schedule_s_input_and_days() {
     let schedules = Schedules::of(definition(other_kind), Some("uat1")).unwrap();
     let firings: Vec<_> = schedules
         .day(monday())
-        .await
         .unwrap()
         .into_iter()
         .map(|firing| (firing.schedule, firing.occurrence.local().format("%H:%M").to_string(), firing.input))
@@ -218,7 +217,7 @@ async fn a_variant_of_the_other_kind_keeps_the_schedule_s_input_and_days() {
         ]
     );
     let tuesday = monday().succ_opt().unwrap();
-    assert_eq!(schedules.on("expire_tokens", tuesday).await.unwrap(), Vec::new(), "only on Mondays");
+    assert_eq!(schedules.on("expire_tokens", tuesday).unwrap(), Vec::new(), "only on Mondays");
     assert_eq!(problems(other_kind), Vec::<String>::new());
 }
 
@@ -236,8 +235,8 @@ fn per_broker(pipeline: &mut Pipeline) {
     );
 }
 
-#[tokio::test]
-async fn for_each_input_makes_one_schedule_per_value_named_after_it() {
+#[test]
+fn for_each_input_makes_one_schedule_per_value_named_after_it() {
     let schedules = Schedules::of(definition(per_broker), Some("production")).unwrap();
     assert_eq!(
         schedules.names(),
@@ -250,7 +249,7 @@ async fn for_each_input_makes_one_schedule_per_value_named_after_it() {
         ]
     );
     let inputs: Vec<_> =
-        schedules.day(monday()).await.unwrap().into_iter().map(|firing| (firing.schedule, firing.input)).collect();
+        schedules.day(monday()).unwrap().into_iter().map(|firing| (firing.schedule, firing.input)).collect();
     assert_eq!(
         inputs,
         [
@@ -272,12 +271,11 @@ fn per_broker_with_variants(pipeline: &mut Pipeline) {
     );
 }
 
-#[tokio::test]
-async fn each_schedule_of_for_each_input_keeps_the_variants() {
+#[test]
+fn each_schedule_of_for_each_input_keeps_the_variants() {
     let schedules = Schedules::of(definition(per_broker_with_variants), Some("uat1")).unwrap();
     let times: Vec<_> = schedules
         .day(monday())
-        .await
         .unwrap()
         .into_iter()
         .map(|firing| (firing.schedule, firing.occurrence.local().format("%H:%M").to_string()))

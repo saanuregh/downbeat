@@ -16,15 +16,14 @@ fn quotes(pipeline: &mut Pipeline) {
     );
 }
 
-#[tokio::test]
-async fn schedules_adds_each_schedule_of_a_list() {
+#[test]
+fn schedules_adds_each_schedule_of_a_list() {
     let mut definition = Definition::new("Asia/Kolkata");
     definition.pipeline("quotes", quotes);
     let schedules = Schedules::of(definition, None).unwrap();
     assert_eq!(schedules.names(), ["quote_3", "quote_7"]);
     let inputs: Vec<_> = schedules
         .day(NaiveDate::from_ymd_opt(2026, 11, 23).unwrap())
-        .await
         .unwrap()
         .into_iter()
         .map(|firing| firing.input)

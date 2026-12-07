@@ -132,12 +132,11 @@ pub(crate) fn triggers_and_conditions(registry: &Registry, job: &RegisteredJob) 
     let latest_start = job.spec.not_after.as_ref().map_or_default(|rule| format!(", latest start by {}", rule.name));
     let ready = job.spec.not_before.as_ref().map_or_default(|rule| format!(", ready by {}", rule.name)) + &latest_start;
     if job.spec.dated {
-        let from = job.dates_from.map_or_default(|parent| format!(" (from {parent})"));
         let dates =
-            job.dates.as_ref().map_or_else(|| "every date".to_owned(), |rule| format!("dates by {}{from}", rule.name));
+            job.spec.dates.as_ref().map_or_else(|| "every date".to_owned(), |rule| format!("dates by {}", rule.name));
         let latest = if job.spec.latest_date_only { ", the latest only" } else { "" };
         lines.push(format!("for {dates}{latest}{ready}"));
-    } else if let Some(rule) = &job.dates {
+    } else if let Some(rule) = &job.spec.dates {
         lines.push(format!("on dates by {}{ready}", rule.name));
     } else if let Some(rule) = &job.spec.not_before {
         lines.push(format!("each date ready by {}{latest_start}", rule.name));

@@ -1,5 +1,5 @@
 //! The checks of a whole definition once every pipeline is read: links, needs, cycles, joins, the
-//! dependencies jobs and rules take, and the schedule options that need a dates rule.
+//! dependencies jobs take, and the schedule options that need a dates rule.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -118,32 +118,6 @@ pub(super) fn check_dependencies(
     problems: &mut Problems,
 ) {
     for (name, job) in jobs {
-        if let Some(rule) = &job.dates
-            && job.dates_from.is_none()
-            && !dependencies.provides(rule.dependency)
-        {
-            problems.add(
-                *name,
-                format!(
-                    "its dates rule {} takes &{} but the definition does not provide one",
-                    rule.name, rule.dependency.type_name
-                ),
-            );
-        }
-        let time_rules = [("not_before", &job.spec.not_before), ("not_after", &job.spec.not_after)];
-        for (what, rule) in time_rules {
-            if let Some(rule) = rule
-                && !dependencies.provides(rule.dependency)
-            {
-                problems.add(
-                    *name,
-                    format!(
-                        "its {what} rule {} takes &{} but the definition does not provide one",
-                        rule.name, rule.dependency.type_name
-                    ),
-                );
-            }
-        }
         for dependency in &job.spec.dependencies {
             if !dependencies.provides(*dependency) {
                 problems.add(
@@ -159,18 +133,18 @@ pub(super) fn check_dependencies(
     }
 }
 
-/// `.only_after_job_dates()` needs a job with a dates rule, its own or its parents'.
+/// `.only_after_job_dates()` needs a job with a dates rule.
 pub(super) fn check_only_after_job_dates(
     jobs: &BTreeMap<&'static str, RegisteredJob>,
     schedules: &BTreeMap<String, CompiledSchedule>,
     problems: &mut Problems,
 ) {
     for (name, schedule) in schedules.iter().filter(|(_, schedule)| schedule.only_after_job_dates) {
-        if jobs.get(schedule.job).is_some_and(|job| job.dates.is_none()) {
+        if jobs.get(schedule.job).is_some_and(|job| job.spec.dates.is_none()) {
             problems.add(
                 schedule.job,
                 format!(
-                    "its schedule {name} has .only_after_job_dates(), but the job has no dates rule of its own or its parents', so every day is one of its dates: give it a dates rule, or remove the option"
+                    "its schedule {name} has .only_after_job_dates(), but the job has no dates rule, so every day is one of its dates: give it a dates rule, or remove the option"
                 ),
             );
         }

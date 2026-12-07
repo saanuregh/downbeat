@@ -43,7 +43,8 @@ pipeline.job(build_candles).after(fetch_prices);
 - The child starts when the parent succeeds. Its input is the parent's output. The compiler checks
   that the types match.
 - A job has one link. A second `.after` does not compile.
-- A [dated](jobs.md#dated-jobs) child is for its parent's date.
+- A [dated](jobs.md#dated-jobs) child is for its parent's date. Its dates are its own: it does not
+  take its parent's `dates` rule, so name the same rule on it when it has the same dates.
 - To react to a failure, such as paging someone, write an `on_event` callback; see
   [Monitoring](../run/monitoring.md).
 
@@ -202,8 +203,8 @@ Conditions are checked once, before the function is first called:
 
 - This order holds whatever order the pipeline writes them in.
 - A run started with `ignore_conditions` skips all of them. Its linked children check their own
-  conditions, except a dates rule they share with it, so a pipeline forced on a date its calendar
-  turns off runs to the end.
+  conditions, except a `dates`, `not_before` or `not_after` rule they name as it does, so a
+  pipeline forced on a date its calendar turns off runs to the end.
 - Once the function has been called, the conditions are never checked again for that run, so a
   run that has begun is never skipped halfway through.
 

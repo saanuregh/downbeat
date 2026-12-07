@@ -124,7 +124,7 @@ async fn the_next_occurrence_is_the_schedules_next_time_even_after_a_failed_fire
 
     let view = |name: &str| schedules.iter().find(|schedule| schedule.name == name).unwrap();
     assert_eq!(view("replaced_window").next_occurrence, Some(expected));
-    assert_eq!(view("dates_rule_fails").next_occurrence, None, "a schedule whose dates rule fails has none");
+    assert_eq!(view("dates_rule_panics").next_occurrence, None, "a schedule whose dates rule fails has none");
     assert_eq!(job.next_occurrence, Some(expected), "the soonest of the job's schedules");
 }
 
@@ -172,22 +172,22 @@ async fn the_schedules_list_shows_a_schedule_that_cannot_fire_until_it_fires_aga
     let rpc = local_rpc_in(&database, "rules").await;
     eventually(
         &database.pool,
-        "SELECT EXISTS (SELECT 1 FROM downbeat.schedule_state WHERE schedule = 'dates_rule_fails')",
+        "SELECT EXISTS (SELECT 1 FROM downbeat.schedule_state WHERE schedule = 'dates_rule_panics')",
         SOON,
     )
     .await;
     sqlx::query(
         "UPDATE downbeat.schedule_state SET next_due_at = now(), watermark = now() - interval '1 hour'
-          WHERE schedule = 'dates_rule_fails'",
+          WHERE schedule = 'dates_rule_panics'",
     )
     .execute(&database.pool)
     .await
     .unwrap();
     let failed = "SELECT EXISTS (SELECT 1 FROM downbeat.audit WHERE detail->>'event' = 'schedule_failed'
-                                  AND schedule = 'dates_rule_fails')";
+                                  AND schedule = 'dates_rule_panics')";
     eventually(&database.pool, failed, SOON).await;
     let first_failure: DateTime<Utc> = sqlx::query_scalar(
-        "SELECT min(at) FROM downbeat.audit WHERE detail->>'event' = 'schedule_failed' AND schedule = 'dates_rule_fails'",
+        "SELECT min(at) FROM downbeat.audit WHERE detail->>'event' = 'schedule_failed' AND schedule = 'dates_rule_panics'",
     )
     .fetch_one(&database.pool)
     .await
@@ -195,18 +195,18 @@ async fn the_schedules_list_shows_a_schedule_that_cannot_fire_until_it_fires_aga
 
     let schedules = rpc.call::<Vec<ScheduleView>>(Request::SchedulesList { job: None }).await;
     let view = |name: &str| schedules.iter().find(|schedule| schedule.name == name).unwrap().clone();
-    let failing = view("dates_rule_fails").failing.expect("it cannot fire");
+    let failing = view("dates_rule_panics").failing.expect("it cannot fire");
     assert_eq!(failing.since, first_failure);
-    assert!(failing.error.contains("did not load"), "{failing:?}");
+    assert!(failing.error.contains("panicked"), "{failing:?}");
     assert_eq!(view("crowd_00").failing, None);
 
     // What a fire that succeeds does to the schedule's state.
-    sqlx::query("UPDATE downbeat.schedule_state SET watermark = now() WHERE schedule = 'dates_rule_fails'")
+    sqlx::query("UPDATE downbeat.schedule_state SET watermark = now() WHERE schedule = 'dates_rule_panics'")
         .execute(&database.pool)
         .await
         .unwrap();
     let schedules = rpc.call::<Vec<ScheduleView>>(Request::SchedulesList { job: None }).await;
-    let after = schedules.iter().find(|schedule| schedule.name == "dates_rule_fails").unwrap();
+    let after = schedules.iter().find(|schedule| schedule.name == "dates_rule_panics").unwrap();
     assert_eq!(after.failing, None);
 }
 

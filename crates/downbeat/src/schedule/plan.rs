@@ -28,7 +28,7 @@ pub(crate) enum PlanSource {
 }
 
 /// The plan for one date.
-pub(crate) async fn plan_for(
+pub(crate) fn plan_for(
     registry: &Registry,
     schedule: &CompiledSchedule,
     overrides: &[ScheduleOverride],
@@ -41,8 +41,8 @@ pub(crate) async fn plan_for(
     // fires on it.
     if !schedule.for_previous_date
         && let Some(job) = registry.job(schedule.job)
-        && let Some(rule) = &job.dates
-        && let DateIs::Off(reason) = job_date_is(registry, schedule, rule, date, date).await?
+        && let Some(rule) = &job.spec.dates
+        && let DateIs::Off(reason) = job_date_is(schedule, rule, date, date)?
     {
         return Ok((DayPlan::Off(reason), PlanSource::JobDates(rule.name.clone())));
     }
@@ -50,9 +50,9 @@ pub(crate) async fn plan_for(
     // after a day off would run the same latest date again.
     if schedule.only_after_job_dates
         && let Some(job) = registry.job(schedule.job)
-        && let Some(rule) = &job.dates
+        && let Some(rule) = &job.spec.dates
         && let Some(day_before) = date.pred_opt()
-        && let DateIs::Off(reason) = job_date_is(registry, schedule, rule, date, day_before).await?
+        && let DateIs::Off(reason) = job_date_is(schedule, rule, date, day_before)?
     {
         let reason = crate::reasons::day_before_not_a_date(day_before, &reason);
         return Ok((DayPlan::Off(reason), PlanSource::JobDates(rule.name.clone())));
@@ -62,8 +62,7 @@ pub(crate) async fn plan_for(
 
 /// What the job's dates rule says about `asked`, on the schedule's `date`. A rule that takes the
 /// input is asked with the input the schedule gives an occurrence at the start of `date`.
-async fn job_date_is(
-    registry: &Registry,
+fn job_date_is(
     schedule: &CompiledSchedule,
     rule: &DatesRule,
     date: NaiveDate,
@@ -71,11 +70,11 @@ async fn job_date_is(
 ) -> Result<DateIs, String> {
     let input =
         if rule.uses_input { Some(schedule.input_for(&Occurrence::at_start_of(date, schedule.zone))?) } else { None };
-    rule.call(asked, input.as_ref(), &registry.dependencies).await
+    rule.call(asked, input.as_ref())
 }
 
 /// Every occurrence after `after` and at or before `until`.
-pub(crate) async fn occurrences_between(
+pub(crate) fn occurrences_between(
     registry: &Registry,
     schedule: &CompiledSchedule,
     overrides: &[ScheduleOverride],
@@ -84,7 +83,7 @@ pub(crate) async fn occurrences_between(
 ) -> Result<Vec<Occurrence>, String> {
     let mut found = Vec::new();
     for date in dates_covering(schedule.zone, after, until) {
-        let (plan, _) = plan_for(registry, schedule, overrides, date).await?;
+        let (plan, _) = plan_for(registry, schedule, overrides, date)?;
         found.extend(schedule.occurrences_after(date, &plan, Some(after)).take_while(|o| o.at <= until));
     }
     found.sort_by_key(|occurrence| occurrence.at);
@@ -94,7 +93,7 @@ pub(crate) async fn occurrences_between(
 /// The first occurrence after `after`, looking ahead at most a year and a few days. A date's times
 /// can fall on the next date (a window across midnight, or a time shifted past it), so the two
 /// dates after the first date with an occurrence are checked too.
-pub(crate) async fn next_after(
+pub(crate) fn next_after(
     registry: &Registry,
     schedule: &CompiledSchedule,
     overrides: &[ScheduleOverride],
@@ -106,7 +105,7 @@ pub(crate) async fn next_after(
         if earliest.is_some_and(|(found_on, _)| date > found_on + chrono::Days::new(2)) {
             break;
         }
-        let (plan, _) = plan_for(registry, schedule, overrides, date).await?;
+        let (plan, _) = plan_for(registry, schedule, overrides, date)?;
         if let Some(occurrence) = schedule.occurrences_after(date, &plan, Some(after)).next()
             && earliest.is_none_or(|(_, at)| occurrence.at < at)
         {
@@ -119,7 +118,7 @@ pub(crate) async fn next_after(
 /// The next occurrence of each of these schedules after `after`, for the lists, from the overrides
 /// of all of them in the year ahead ([`crate::store::overrides::in_year_ahead`]). A schedule with no
 /// occurrence in that year, or whose dates rule or input fails, has none.
-pub(crate) async fn next_occurrences(
+pub(crate) fn next_occurrences(
     registry: &Registry,
     schedules: &[&CompiledSchedule],
     overrides: Vec<ScheduleOverride>,
@@ -130,7 +129,7 @@ pub(crate) async fn next_occurrences(
     let mut found = HashMap::new();
     for schedule in schedules.iter().copied() {
         let own = overrides.get(&schedule.name).map_or(&[][..], Vec::as_slice);
-        if let Ok(Some(next)) = next_after(registry, schedule, own, after).await {
+        if let Ok(Some(next)) = next_after(registry, schedule, own, after) {
             found.insert(schedule.name.clone(), next);
         }
     }

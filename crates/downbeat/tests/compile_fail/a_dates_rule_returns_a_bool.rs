@@ -1,7 +1,7 @@
 use downbeat::prelude::*;
 
 /// Says whether a date is open but not why it is off, which a job's dates rule must.
-fn weekdays(_date: NaiveDate, _nothing: &()) -> bool {
+fn weekdays(_date: NaiveDate) -> bool {
     true
 }
 

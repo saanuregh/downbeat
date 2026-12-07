@@ -11,7 +11,7 @@ use crate::dependencies::Dependencies;
 use crate::job::{JobSpec, ProgramEnv};
 use crate::pipeline::{Condition, Entry, LinkSpec, NeedSpec, Pipeline};
 use crate::schedule::compile;
-use crate::schedule::{CompiledSchedule, DatesRule, ScheduleSpec, unnamed};
+use crate::schedule::{CompiledSchedule, ScheduleSpec, unnamed};
 
 mod checks;
 mod dates;
@@ -27,11 +27,6 @@ pub(crate) struct RegisteredJob {
     pub(crate) conditions: Vec<Condition>,
     /// The names of its schedules in this environment.
     pub(crate) schedules: Vec<String>,
-    /// Which dates the job has: its own `dates` rule, or for a dated follower the rule it takes
-    /// from `dates_from`; every date without either.
-    pub(crate) dates: Option<DatesRule>,
-    /// The parent whose rule `dates` is, for a dated follower without a `dates` rule of its own.
-    pub(crate) dates_from: Option<&'static str>,
     /// The job exists in this environment: it has no `environments`, they name this one, or the
     /// registry is built for no environment (`check`, the test kit).
     pub(crate) present_here: bool,
@@ -157,8 +152,6 @@ impl Registry {
             }
         }
         let children = check_graph(&jobs, &mut problems);
-        dates::inherit_dates(&mut jobs, &mut problems);
-        // Only once the dates are inherited is it known which jobs have none.
         check_only_after_job_dates(&jobs, &schedules, &mut problems);
         check_dependencies(&jobs, &definition.dependencies, &mut problems);
         if let Some(problem) = definition.settings.shutdown_problem() {
@@ -330,14 +323,12 @@ fn register(
         problems.add(job_name, problem);
     }
     RegisteredJob {
-        dates: entry.job.dates.clone(),
         spec: entry.job,
         pipeline: pipeline.to_owned(),
         link: entry.link,
         needs: entry.needs,
         conditions: entry.conditions,
         schedules: names,
-        dates_from: None,
         present_here,
     }
 }

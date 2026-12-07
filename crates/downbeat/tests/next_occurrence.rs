@@ -10,11 +10,8 @@ use chrono_tz::America::New_York;
 use downbeat::prelude::*;
 use downbeat::testing::Schedules;
 
-/// What the rules read; a real product's would hold its holidays.
-struct Calendar;
-
 /// The summary's dates: the weekdays.
-fn session_dates(date: NaiveDate, _: &Calendar) -> DateIs {
+fn session_dates(date: NaiveDate) -> DateIs {
     match date.weekday() {
         Weekday::Sat | Weekday::Sun => DateIs::Off("the weekend".into()),
         _ => DateIs::Open,
@@ -78,7 +75,6 @@ fn all(pipeline: &mut Pipeline) {
 fn schedules(environment: &str) -> Schedules {
     let mut definition = Definition::new("America/New_York");
     definition.environments(["production", "uat"]);
-    definition.provide(|| async { Ok::<_, std::convert::Infallible>(Calendar) });
     definition.pipeline("all", all);
     Schedules::of(definition, Some(environment)).unwrap()
 }
@@ -96,9 +92,9 @@ impl<'a> Plainly<'a> {
         Plainly { schedules, name, days: HashMap::new() }
     }
 
-    async fn day(&mut self, date: NaiveDate) -> &[Occurrence] {
+    fn day(&mut self, date: NaiveDate) -> &[Occurrence] {
         if !self.days.contains_key(&date) {
-            let day = self.schedules.on(self.name, date).await.unwrap();
+            let day = self.schedules.on(self.name, date).unwrap();
             self.days.insert(date, day);
         }
         &self.days[&date]
@@ -107,29 +103,29 @@ impl<'a> Plainly<'a> {
     /// Each local date from the one before the instant's, the first of its occurrences after the
     /// instant, and the earliest of those on the first date with one and the two after it; at most
     /// a year and a few days ahead.
-    async fn next(&mut self, after: DateTime<Utc>) -> Option<DateTime<Utc>> {
+    fn next(&mut self, after: DateTime<Utc>) -> Option<DateTime<Utc>> {
         let first = after.with_timezone(&New_York).date_naive().pred_opt().unwrap();
         let mut dates = first.iter_days().take(370);
         let mut found = Vec::new();
         for date in dates.by_ref() {
-            if let Some(occurrence) = self.day(date).await.iter().find(|occurrence| occurrence.at() > after) {
+            if let Some(occurrence) = self.day(date).iter().find(|occurrence| occurrence.at() > after) {
                 found.push(occurrence.at());
                 break;
             }
         }
         for date in dates.take(2) {
-            found.extend(self.day(date).await.iter().find(|occurrence| occurrence.at() > after).map(Occurrence::at));
+            found.extend(self.day(date).iter().find(|occurrence| occurrence.at() > after).map(Occurrence::at));
         }
         found.into_iter().min()
     }
 
     /// Every occurrence of the local dates from the one before `after`'s to `until`'s, in the span.
-    async fn between(&mut self, after: DateTime<Utc>, until: DateTime<Utc>) -> Vec<Occurrence> {
+    fn between(&mut self, after: DateTime<Utc>, until: DateTime<Utc>) -> Vec<Occurrence> {
         let first = after.with_timezone(&New_York).date_naive().pred_opt().unwrap();
         let last = until.with_timezone(&New_York).date_naive();
         let mut found = Vec::new();
         for date in first.iter_days().take_while(|date| *date <= last) {
-            let day = self.day(date).await;
+            let day = self.day(date);
             found.extend(day.iter().filter(|o| o.at() > after && o.at() <= until).cloned());
         }
         found.sort_by_key(Occurrence::at);
@@ -152,18 +148,18 @@ fn instants() -> Vec<DateTime<Utc>> {
     instants
 }
 
-#[tokio::test]
-async fn the_next_occurrence_is_the_first_occurrence_after_the_instant() {
+#[test]
+fn the_next_occurrence_is_the_first_occurrence_after_the_instant() {
     for environment in ["production", "uat"] {
         let schedules = schedules(environment);
         assert_eq!(schedules.names().len(), NAMES.len());
         for name in NAMES {
             let mut plainly = Plainly::new(&schedules, name);
             for after in instants() {
-                let expected = plainly.next(after).await;
+                let expected = plainly.next(after);
                 assert!(expected.is_some(), "{name} has an occurrence after {after}");
                 assert_eq!(
-                    schedules.next_after(name, after).await.unwrap(),
+                    schedules.next_after(name, after).unwrap(),
                     expected,
                     "{name} in {environment} after {after}"
                 );
@@ -172,8 +168,8 @@ async fn the_next_occurrence_is_the_first_occurrence_after_the_instant() {
     }
 }
 
-#[tokio::test]
-async fn the_missed_occurrences_are_every_occurrence_in_the_span() {
+#[test]
+fn the_missed_occurrences_are_every_occurrence_in_the_span() {
     let schedules = schedules("production");
     let spans = [TimeDelta::seconds(1), TimeDelta::seconds(61), TimeDelta::minutes(95), TimeDelta::hours(30)];
     for name in NAMES {
@@ -181,8 +177,8 @@ async fn the_missed_occurrences_are_every_occurrence_in_the_span() {
         for after in instants().into_iter().step_by(25) {
             for span in spans {
                 let until = after + span;
-                let expected = plainly.between(after, until).await;
-                assert_eq!(schedules.between(name, after, until).await.unwrap(), expected, "{name} after {after}");
+                let expected = plainly.between(after, until);
+                assert_eq!(schedules.between(name, after, until).unwrap(), expected, "{name} after {after}");
             }
         }
     }

@@ -104,13 +104,6 @@ pub enum DateIs {
     Off(String),
 }
 
-/// The dates rule of a dated job that is meant for every calendar date:
-/// `#[job(dates = every_day)]`. Without a dates rule a job also has every date, but `check` warns
-/// when such a job has a schedule, since it fires on days off too; this says that is meant.
-pub fn every_day(_date: NaiveDate, _nothing: &()) -> DateIs {
-    DateIs::Open
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ScheduleForm {
     DailyAt(Vec<String>),
@@ -312,8 +305,8 @@ impl<I, K> Schedule<I, K> {
 
     /// With [`Schedule::for_previous_date`]: no occurrences on a day unless the day before is one
     /// of the job's dates, so each of its dates is run once, the morning after, rather than again
-    /// after every day off. The job needs a dates rule, its own or its parents'; a rule that takes
-    /// the input is asked with the input the schedule gives at the start of the day.
+    /// after every day off. The job needs a dates rule; a rule that takes the input is asked with
+    /// the input the schedule gives at the start of the day.
     #[must_use]
     pub fn only_after_job_dates(mut self) -> Self {
         self.spec.only_after_job_dates = true;

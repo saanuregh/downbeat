@@ -220,9 +220,12 @@ mod tests {
                 "Schedule hourly dropped 3 missed occurrences, from 2030-01-02 01:00 UTC to 2030-01-02 03:00 UTC.",
             ),
             (
-                Event::ScheduleFailed { schedule: "hourly".into(), error: "the calendar did not load".into() },
+                Event::ScheduleFailed {
+                    schedule: "hourly".into(),
+                    error: "dates rule trading_days panicked: no calendar".into(),
+                },
                 true,
-                "Schedule hourly cannot fire: the calendar did not load",
+                "Schedule hourly cannot fire: dates rule trading_days panicked: no calendar",
             ),
             (
                 Event::DatabaseUnreachable { worker: "w1".into() },

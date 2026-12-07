@@ -59,7 +59,7 @@ definition.log_link("https://logs.example.com/search?run={run_id}");
 | `JobOverdue` | A job with `expect_success_every` has not succeeded for that long. A job that has never run counts from its first run or from when its first schedule was first registered, so a schedule that never fires is reported. Once per lapse, and not while the job, its queue or everything is paused. |
 | `JobRecovered` | A job told `JobOverdue` has succeeded again, with when it was told overdue. Once per lapse. |
 | `OccurrencesDropped` | A schedule's missed occurrences were dropped because no server ran in time, with the count and the first and last. |
-| `ScheduleFailed` | Creating a schedule's run failed, for example its job's dates rule's dependency could not be built, or the input does not fit the job. It is tried again a minute later; other schedules go on. |
+| `ScheduleFailed` | Creating a schedule's run failed, for example its job's dates rule panicked, or the input does not fit the job. It is tried again a minute later; other schedules go on. |
 | `DatabaseUnreachable` | A worker could not renew a lease for a whole lease length and stopped its functions. Sent once the database is back. |
 
 ## Log links and redaction

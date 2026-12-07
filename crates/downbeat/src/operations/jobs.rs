@@ -43,11 +43,11 @@ async fn recent_dates(ops: &Operations, job: &RegisteredJob) -> Result<Vec<Recen
     }
     let name = job.spec.name;
     let valid = async {
-        let last = ops.registry.default_date(job, None, Utc::now()).await?;
+        let last = ops.registry.default_date(job, None, Utc::now())?;
         let first = last.checked_sub_days(Days::new(RECENT_DATES - 1)).unwrap_or(last);
         let mut dates = Vec::new();
         for date in first.iter_days().take_while(|date| *date <= last) {
-            dates.push((date, ops.registry.has_date(job, date, None).await?));
+            dates.push((date, job.has_date(date, None)?));
         }
         Ok::<_, String>(dates)
     };
@@ -96,7 +96,7 @@ async fn job_views(ops: &Operations, jobs: &[&RegisteredJob]) -> Result<Vec<JobV
         .into_iter()
         .map(ScheduleOverride::from)
         .collect();
-    let next = plan::next_occurrences(&ops.registry, &schedules, ahead, now).await;
+    let next = plan::next_occurrences(&ops.registry, &schedules, ahead, now);
     let expected = history::expected_durations(&ops.pool, &names).await?;
     let mut paused_jobs = views::active_pauses_of_kind(&ops.pool, PauseKind::Job, &names).await?;
     let watched: Vec<Watched> = jobs
@@ -130,7 +130,7 @@ async fn job_views(ops: &Operations, jobs: &[&RegisteredJob]) -> Result<Vec<JobV
             overdue: waits.get(name).is_some_and(|wait| wait.overdue),
             dated: job.spec.dated,
             latest_date_only: job.spec.latest_date_only,
-            dates: job.dates.as_ref().map(|rule| rule.name.clone()),
+            dates: job.spec.dates.as_ref().map(|rule| rule.name.clone()),
             // Only `jobs.get` reads a job's recent dates.
             recent_dates: Vec::new(),
         });

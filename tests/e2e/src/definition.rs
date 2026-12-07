@@ -115,9 +115,6 @@ pub fn definition_without_callbacks() -> Definition {
     definition.pipeline("program_steps", program_steps::program_steps_jobs);
     definition.pipeline("measured", measured::measured_jobs);
     definition.provide(|| async { Err::<Warehouse, _>("the warehouse is closed") });
-    // The values the scheduling rules read; the calendar never loads.
-    definition.provide(|| async { Ok::<_, std::convert::Infallible>(scheduling_jobs::DayRules) });
-    definition.provide(|| async { Err::<scheduling_jobs::BrokenCalendar, _>("the calendar did not load") });
     if std::env::var_os(DEFINITION_ENV).is_some() {
         definition.pass_env(["E2E_SHARED"]);
         definition.pass_secret_env(["E2E_DEFINITION_SECRET"]);

@@ -1,6 +1,8 @@
 //! The product's own code, which knows nothing of scheduling: the data its jobs pass along, the
 //! exchange it asks for prices, and the exchange's holidays.
 
+use std::sync::LazyLock;
+
 use chrono::{DateTime, FixedOffset, NaiveTime, Utc};
 use downbeat::prelude::*;
 
@@ -47,11 +49,7 @@ impl Exchange {
     }
 }
 
-/// The exchange's holidays: a calendar the app loads once.
-#[derive(Debug)]
-pub struct Holidays(pub Vec<NaiveDate>);
-
-/// What the exchange's calendar says this year: here, written in.
-pub(crate) fn holidays() -> Vec<NaiveDate> {
-    vec![NaiveDate::from_ymd_opt(2026, 12, 25).expect("a valid date")]
-}
+/// The exchange's holidays: a calendar the app loads once, on first use. A real product would
+/// read it from a file or a service here.
+pub(crate) static HOLIDAYS: LazyLock<Vec<NaiveDate>> =
+    LazyLock::new(|| vec![NaiveDate::from_ymd_opt(2026, 12, 25).expect("a valid date")]);

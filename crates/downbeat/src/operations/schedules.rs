@@ -29,7 +29,7 @@ pub(crate) async fn schedules(ops: &Operations, job: Option<&str>) -> Result<Vec
         .collect();
     let ahead =
         overrides::in_year_ahead(&ops.pool, &names, now).await?.into_iter().map(ScheduleOverride::from).collect();
-    let next = plan::next_occurrences(&ops.registry, &chosen, ahead, now).await;
+    let next = plan::next_occurrences(&ops.registry, &chosen, ahead, now);
     let mut pauses = views::active_pauses_of_kind(&ops.pool, PauseKind::Schedule, names).await?;
     let views = chosen
         .into_iter()

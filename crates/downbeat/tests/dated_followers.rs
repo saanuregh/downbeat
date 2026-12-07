@@ -1,20 +1,13 @@
-//! A dated job linked with `.after` and no `dates` rule has its dated parent's dates, through a
-//! chain of such followers; its own `dates` rule wins.
+//! A dated job linked with `.after` has only its own `dates` rule: without one it has every date,
+//! whatever its parent's rule says, and with one it follows that rule.
 
 use chrono::Datelike;
 use downbeat::prelude::*;
 use downbeat::testing::Schedules;
 
-struct Calendar;
-
 /// Monday to Friday are a session's dates; the weekend is not.
-fn weekdays_only(date: NaiveDate, _: &Calendar) -> DateIs {
+fn weekdays_only(date: NaiveDate) -> DateIs {
     if date.weekday().number_from_monday() > 5 { DateIs::Off("the weekend".into()) } else { DateIs::Open }
-}
-
-/// Every date is one.
-fn every_day(_date: NaiveDate, _: &Calendar) -> DateIs {
-    DateIs::Open
 }
 
 #[job(dates = weekdays_only)]
@@ -23,22 +16,22 @@ async fn session_close(_run: Run, date: ForDate) -> JobResult<()> {
     Ok(())
 }
 
-/// Follows `session_close` with no `dates` rule: it has the session's dates.
+/// Follows `session_close` with no `dates` rule: it has every date.
 #[job]
 async fn close_publish(_run: Run, date: ForDate) -> JobResult<()> {
     let _ = date;
     Ok(())
 }
 
-/// Follows `close_publish`, which has no `dates` rule of its own either.
+/// Follows `close_publish`, which has no `dates` rule either.
 #[job]
 async fn close_archive(_run: Run, date: ForDate) -> JobResult<()> {
     let _ = date;
     Ok(())
 }
 
-/// Follows `session_close` but names its own dates, which win.
-#[job(dates = every_day)]
+/// Follows `session_close` and names the same rule itself.
+#[job(dates = weekdays_only)]
 async fn close_note(_run: Run, date: ForDate) -> JobResult<()> {
     let _ = date;
     Ok(())
@@ -54,26 +47,27 @@ fn closes(pipeline: &mut Pipeline) {
     pipeline.job(close_note).after(session_close).schedule(daily_at(["20:00"]).named("note_evening"));
 }
 
-#[tokio::test]
-async fn a_follower_without_dates_has_its_dated_parent_s_dates() {
+#[test]
+fn a_follower_without_dates_runs_on_a_date_its_parent_s_rule_turns_off() {
     let mut definition = Definition::new("Asia/Kolkata");
-    definition.provide(|| async { Ok::<_, std::convert::Infallible>(Calendar) });
     definition.pipeline("closes", closes);
     let schedules = Schedules::of(definition, None).unwrap();
     let friday = NaiveDate::from_ymd_opt(2026, 11, 27).unwrap();
     let saturday = friday.succ_opt().unwrap();
-    let monday = NaiveDate::from_ymd_opt(2026, 11, 30).unwrap();
+    let sunday = saturday.succ_opt().unwrap();
+    let monday = sunday.succ_opt().unwrap();
 
-    assert_eq!(schedules.on("publish_evening", friday).await.unwrap().len(), 1);
-    assert!(
-        schedules.on("publish_evening", saturday).await.unwrap().is_empty(),
-        "the parent's rule turns Saturday off"
-    );
-    let morning = schedules.on("archive_next_morning", monday).await.unwrap();
     assert_eq!(
-        schedules.date_for("archive_next_morning", &morning[0]).await.unwrap(),
-        Some(friday),
-        "a follower of a follower has the first one's dates too"
+        schedules.on("publish_evening", saturday).unwrap().len(),
+        1,
+        "the parent's rule turns Saturday off, but the follower has every date"
     );
-    assert_eq!(schedules.on("note_evening", saturday).await.unwrap().len(), 1, "an own .dates wins");
+    let morning = schedules.on("archive_next_morning", monday).unwrap();
+    assert_eq!(
+        schedules.date_for("archive_next_morning", &morning[0]).unwrap(),
+        Some(sunday),
+        "a follower of a follower has every date too"
+    );
+    assert!(schedules.on("note_evening", saturday).unwrap().is_empty(), "its own rule turns Saturday off");
+    assert_eq!(schedules.on("note_evening", friday).unwrap().len(), 1);
 }

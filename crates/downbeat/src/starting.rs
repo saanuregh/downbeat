@@ -82,7 +82,6 @@ pub(crate) async fn start(pool: &PgPool, registry: &Registry, request: CheckedSt
     refuse_dry_run(job, request.options.dry_run)?;
     let date = registry
         .start_date(job, request.for_date, Some(&request.input), Utc::now())
-        .await
         .map_err(|error| Error::Dates { job: request.job.clone(), error })?;
     create_started(pool, job, &request, date).await.map_err(Error::database)
 }

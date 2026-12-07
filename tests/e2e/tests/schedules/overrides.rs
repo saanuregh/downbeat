@@ -197,10 +197,8 @@ async fn the_calendar_lists_a_schedule_whose_dates_rule_fails_as_off_and_shows_t
     // One failing dates rule does not fail the calendar.
     let calendar: CalendarDay = rpc.call(Request::CalendarGet { date: Some(day) }).await;
 
-    for failing in ["dates_rule_panics", "dates_rule_fails"] {
-        let off = calendar.days_off.iter().find(|off| off.schedule == failing).expect(failing);
-        assert!(off.reason.starts_with("Its day could not be planned"), "{failing}: {}", off.reason);
-    }
+    let off = calendar.days_off.iter().find(|off| off.schedule == "dates_rule_panics").expect("dates_rule_panics");
+    assert!(off.reason.starts_with("Its day could not be planned"), "{}", off.reason);
     assert!(calendar.entries.iter().any(|entry| entry.schedule == "replaced_window"), "other schedules still show");
 }
 

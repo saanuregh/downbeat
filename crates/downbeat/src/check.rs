@@ -31,21 +31,15 @@ pub(crate) fn run(definition: Definition) -> ExitCode {
 
 /// Things that are allowed but worth a second look. They do not fail `check`.
 pub(crate) fn warnings(registry: &Registry) -> Vec<String> {
-    // A schedule's weekdays or days of the month turn occurrences off, not the job's dates: backfills, the default date and `.for_previous_date()` would still count those days.
-    // A schedule with none of them, on a dated job with no dates rule of its own or its parents',
-    // fires every day, days off included, which is usually a forgotten `dates` rule.
-    let dates = registry.jobs.values().filter(|job| job.spec.dated && job.dates.is_none()).flat_map(|job| {
+    // A schedule's weekdays or days of the month turn occurrences off, not the job's dates:
+    // backfills, the default date and `.for_previous_date()` would still count those days.
+    let dates = registry.jobs.values().filter(|job| job.spec.dated && job.spec.dates.is_none()).flat_map(|job| {
         job.schedules.iter().filter_map(|name| {
             let schedule = registry.schedules.get(name)?;
             let limit = if schedule.weekdays.is_some() {
                 "weekdays"
             } else if schedule.month_days.is_some() {
                 "days of the month"
-            } else if job.dates_from.is_none() {
-                return Some(format!(
-                    "{}: it is dated but has no dates rule, so its schedule {name} fires on every day, days off included; give it the rule its dates follow, or #[job(dates = every_day)] if every day is meant",
-                    job.spec.name
-                ));
             } else {
                 return None;
             };
@@ -131,7 +125,6 @@ pub(crate) async fn run_once(
     }
     let date = registry
         .start_date(found, date, Some(&input), chrono::Utc::now())
-        .await
         .map_err(|error| crate::Error::Dates { job: job.to_owned(), error })?;
     let result = match &found.spec.body {
         Body::Function(body) => {

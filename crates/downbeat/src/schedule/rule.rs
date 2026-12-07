@@ -1,32 +1,28 @@
 //! Rules about dates written by the product: a job's `dates` rule, and its `not_before` and
-//! `not_after` rules. Each is a named function of the date and a value the definition provides,
-//! and a job's rules may take the job's input too; [`DateRule`] accepts both shapes, and [`Rule`]
-//! is either with its types erased.
+//! `not_after` rules. Each is a named function of the date, and a job's rules may take the job's
+//! input too; [`DateRule`] accepts both shapes, and [`Rule`] is either with its types erased.
 
 use std::any::TypeId;
 use std::sync::Arc;
 
 use chrono::{DateTime, NaiveDate, Utc};
-use futures::future::BoxFuture;
 use serde_json::Value;
 
 use super::DateIs;
-use crate::dependencies::{Dependencies, Dependency};
 use crate::job::{JobData, decode};
 use crate::registry::NAMED_RULE;
 
 /// A rule about a job's dates, as `#[job(dates = …, not_before = …, not_after = …)]` takes it: a
-/// function of the date and a value the definition provides, `fn(NaiveDate, &C) -> Out`, or of the
-/// date, the job's input and that value, `fn(NaiveDate, &I, &C) -> Out`. `Out` is [`DateIs`] for
-/// `dates` and `Option<DateTime<Utc>>` for `not_before` and `not_after`. `M` tells the two shapes apart and is always
-/// inferred. Write it as a named function, so `check`, the calendar and the console can name it.
+/// function of the date, `fn(NaiveDate) -> Out`, or of the date and the job's input,
+/// `fn(NaiveDate, &I) -> Out`. `Out` is [`DateIs`] for `dates` and `Option<DateTime<Utc>>` for
+/// `not_before` and `not_after`. `M` tells the two shapes apart and is always inferred. Write it as
+/// a named function, so `check`, the calendar and the console can name it. A rule that reads
+/// something loaded, such as a holiday calendar, keeps it in a `static`.
 ///
 /// ```
 /// use downbeat::prelude::*;
 ///
-/// struct Calendar;
-///
-/// fn weekdays(date: NaiveDate, _calendar: &Calendar) -> DateIs {
+/// fn weekdays(date: NaiveDate) -> DateIs {
 ///     use chrono::Datelike as _;
 ///     match date.weekday() {
 ///         Weekday::Sat | Weekday::Sun => DateIs::Off("weekend".into()),
@@ -34,8 +30,8 @@ use crate::registry::NAMED_RULE;
 ///     }
 /// }
 ///
-/// fn market_days(date: NaiveDate, market: &String, calendar: &Calendar) -> DateIs {
-///     if market == "closed" { DateIs::Off("closed market".into()) } else { weekdays(date, calendar) }
+/// fn market_days(date: NaiveDate, market: &String) -> DateIs {
+///     if market == "closed" { DateIs::Off("closed market".into()) } else { weekdays(date) }
 /// }
 ///
 /// fn takes<M>(_rule: impl downbeat::DateRule<String, DateIs, M>) {}
@@ -44,7 +40,7 @@ use crate::registry::NAMED_RULE;
 /// ```
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not a date rule that returns `{Out}`",
-    label = "not a `fn(NaiveDate, &C) -> {Out}` or `fn(NaiveDate, &Input, &C) -> {Out}`",
+    label = "not a `fn(NaiveDate) -> {Out}` or `fn(NaiveDate, &Input) -> {Out}`",
     note = "a job's `dates` rule returns `DateIs` (`Open` or `Off`)"
 )]
 pub trait DateRule<I, Out, M>: sealed::Erase<I, Out, M> {}
@@ -67,44 +63,30 @@ mod sealed {
     }
 }
 
-impl<I, C, Out, R> sealed::Erase<I, Out, (C,)> for R
+impl<I, Out, R> sealed::Erase<I, Out, ()> for R
 where
-    C: Send + Sync + 'static,
-    Out: Send + 'static,
-    R: Fn(NaiveDate, &C) -> Out + Copy + Send + Sync + 'static,
+    Out: 'static,
+    R: Fn(NaiveDate) -> Out + Copy + Send + Sync + 'static,
 {
     fn erase(self, kind: &'static str) -> sealed::Erased<Out> {
-        sealed::Erased(Rule::of(kind, self))
+        sealed::Erased(Rule::new::<R>(kind, false, Arc::new(move |date, _input| Ok(self(date)))))
     }
 }
 
-impl<I, C, Out, R> sealed::Erase<I, Out, (I, C)> for R
+impl<I, Out, R> sealed::Erase<I, Out, (I,)> for R
 where
     I: JobData,
-    C: Send + Sync + 'static,
-    Out: Send + 'static,
-    R: Fn(NaiveDate, &I, &C) -> Out + Copy + Send + Sync + 'static,
+    Out: 'static,
+    R: Fn(NaiveDate, &I) -> Out + Copy + Send + Sync + 'static,
 {
     fn erase(self, kind: &'static str) -> sealed::Erased<Out> {
-        let name = rule_name(std::any::type_name::<R>());
-        let what = format!("{kind} {name}");
-        let call: RuleCall<Out> = Arc::new(move |date, input: Option<Value>, dependencies: Arc<Dependencies>| {
-            let what = what.clone();
-            Box::pin(async move {
-                let input = input.ok_or_else(|| format!("{what} needs the job's input, which is not known here"))?;
-                let input: I = decode(input).map_err(|error| format!("the input does not fit {what}: {error}"))?;
-                let value = dependencies.get::<C>().await.map_err(|error| error.message().to_owned())?;
-                Ok(self(date, &input, &value))
-            })
+        let what = format!("{kind} {}", rule_name(std::any::type_name::<R>()));
+        let call: RuleCall<Out> = Arc::new(move |date, input: Option<Value>| {
+            let input = input.ok_or_else(|| format!("{what} needs the job's input, which is not known here"))?;
+            let input: I = decode(input).map_err(|error| format!("the input does not fit {what}: {error}"))?;
+            Ok(self(date, &input))
         });
-        sealed::Erased(Rule {
-            name,
-            kind,
-            function: TypeId::of::<R>(),
-            dependency: Dependency::of::<C>(),
-            uses_input: true,
-            call,
-        })
+        sealed::Erased(Rule::new::<R>(kind, true, call))
     }
 }
 
@@ -114,8 +96,7 @@ pub(crate) fn erase<I, Out, M>(rule: impl DateRule<I, Out, M>, kind: &'static st
     sealed::Erase::erase(rule, kind).0
 }
 
-type RuleCall<Out> =
-    Arc<dyn Fn(NaiveDate, Option<Value>, Arc<Dependencies>) -> BoxFuture<'static, Result<Out, String>> + Send + Sync>;
+type RuleCall<Out> = Arc<dyn Fn(NaiveDate, Option<Value>) -> Result<Out, String> + Send + Sync>;
 
 /// A rule with its types erased.
 pub(crate) struct Rule<Out> {
@@ -124,7 +105,6 @@ pub(crate) struct Rule<Out> {
     kind: &'static str,
     /// The rule function's type, which tells two rules with one name apart.
     function: TypeId,
-    pub(crate) dependency: Dependency,
     /// Whether it takes the job's input, which is not known everywhere a date is looked at.
     pub(crate) uses_input: bool,
     call: RuleCall<Out>,
@@ -145,28 +125,17 @@ impl<Out> Clone for Rule<Out> {
             name: self.name.clone(),
             kind: self.kind,
             function: self.function,
-            dependency: self.dependency,
             uses_input: self.uses_input,
             call: Arc::clone(&self.call),
         }
     }
 }
 
-impl<Out: Send + 'static> Rule<Out> {
-    /// A rule written as a function of the date and a value the definition provides.
-    pub(crate) fn of<C, R>(kind: &'static str, rule: R) -> Rule<Out>
-    where
-        C: Send + Sync + 'static,
-        R: Fn(NaiveDate, &C) -> Out + Copy + Send + Sync + 'static,
-    {
+impl<Out> Rule<Out> {
+    /// The rule function `R`, called through `call`.
+    fn new<R: 'static>(kind: &'static str, uses_input: bool, call: RuleCall<Out>) -> Rule<Out> {
         let name = rule_name(std::any::type_name::<R>());
-        let call: RuleCall<Out> = Arc::new(move |date, _input, dependencies: Arc<Dependencies>| {
-            Box::pin(async move {
-                let value = dependencies.get::<C>().await.map_err(|error| error.message().to_owned())?;
-                Ok(rule(date, &value))
-            })
-        });
-        Rule { name, kind, function: TypeId::of::<R>(), dependency: Dependency::of::<C>(), uses_input: false, call }
+        Rule { name, kind, function: TypeId::of::<R>(), uses_input, call }
     }
 
     /// Whether both are the same function.
@@ -174,18 +143,13 @@ impl<Out: Send + 'static> Rule<Out> {
         self.function == other.function
     }
 
-    /// What the rule says about a date for this input, guarded: a panic, a value that fails to
-    /// load, or an input that does not fit is an error naming the rule. A rule that takes the
-    /// input fails without one; callers that may not know it check [`Rule::uses_input`] first.
-    pub(crate) async fn call(
-        &self,
-        date: NaiveDate,
-        input: Option<&Value>,
-        dependencies: &Arc<Dependencies>,
-    ) -> Result<Out, String> {
+    /// What the rule says about a date for this input, guarded: a panic or an input that does not
+    /// fit is an error naming the rule. A rule that takes the input fails without one; callers
+    /// that may not know it check [`Rule::uses_input`] first.
+    pub(crate) fn call(&self, date: NaiveDate, input: Option<&Value>) -> Result<Out, String> {
         let what = format!("{} {}", self.kind, self.name);
         let input = if self.uses_input { input.cloned() } else { None };
-        crate::guard::guarded_async(&what, (self.call)(date, input, Arc::clone(dependencies))).await
+        crate::guard::guarded(&what, || (self.call)(date, input))
     }
 }
 

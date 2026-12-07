@@ -245,7 +245,7 @@ impl<'a> CallFacts<'a> {
         })
     }
 
-    /// A job's date rule that failed, such as one whose calendar failed to load: a failed call,
+    /// A job's date rule that failed, such as one that panicked: a failed call,
     /// tried again as an error is, since failing the run outright would end it for a passing fault.
     pub(super) fn date_rule_failed(&self, error: &str) -> Decision {
         self.fail_or_retry(

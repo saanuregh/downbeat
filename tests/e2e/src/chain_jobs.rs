@@ -4,7 +4,7 @@
 use downbeat::prelude::*;
 
 use crate::Text;
-use crate::scheduling_jobs::{DayRules, only_the_31st};
+use crate::scheduling_jobs::only_the_31st;
 
 /// Fails when its text starts with `fail`, so a test chooses how it ends.
 #[job]
@@ -55,7 +55,7 @@ pub async fn backfilled_early_day(_run: Run, date: ForDate) -> JobResult<NaiveDa
     Ok(*date)
 }
 
-fn the_first_and_the_third(date: NaiveDate, _rules: &DayRules) -> DateIs {
+fn the_first_and_the_third(date: NaiveDate) -> DateIs {
     match chrono::Datelike::day(&date) {
         1 | 3 => DateIs::Open,
         _ => DateIs::Off("only the 1st and the 3rd".into()),

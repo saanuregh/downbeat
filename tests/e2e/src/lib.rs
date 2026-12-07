@@ -253,7 +253,7 @@ pub async fn files_dated(_run: Run, day: NaiveDate) -> JobResult<NaiveDate> {
 }
 
 /// Weekdays are the dates `dated` has.
-fn weekdays(date: NaiveDate, _rules: &scheduling_jobs::DayRules) -> DateIs {
+fn weekdays(date: NaiveDate) -> DateIs {
     use chrono::Datelike as _;
     if matches!(date.weekday(), Weekday::Sat | Weekday::Sun) { DateIs::Off("the weekend".into()) } else { DateIs::Open }
 }

@@ -67,24 +67,24 @@ Modules: `job/`, `definition.rs`, `registry/`, `check.rs`, `env.rs`, `cli.rs`, `
    original date; otherwise the date the start names, or the default date. The default date is
    the latest date on or before today in the definition's zone that is valid and ready, looking
    back at most 31 days (today when none is). A date is valid unless the job's dates rule returns
-   `DateIs::Off`; without one, every date is, as with the provided rule `every_day`. A date is
+   `DateIs::Off`; without one, every date is. A date is
    ready when the job's `not_before` rule returns `None` or a time not after now; without one,
    every date is. A date's latest start is the time the job's `not_after` rule returns; without
    one, or when it returns `None`, the date has none. The default date does not look at the
-   latest start, so it may be a date whose runs then expire (rule 6.9). A rule may take `&()`, which needs nothing provided. A job's
-   dates rule is its own `dates` rule; a dated job linked with `.after` and
-   without one must take the rule of its dated parents, through any chain of such followers, and
-   every rule below that names the dates rule reads that rule. Building the registry must fail when
-   such a job's dated parents follow different rules; a dated parent without a rule, or with one
-   that takes the input, does not count. An undated job's runs carry no date. A run of a dated
+   latest start, so it may be a date whose runs then expire (rule 6.9). A job's dates rule is only
+   its own `dates` rule: a job linked with `.after` does not take its parent's, because a rule a
+   job does not name is hard to see; a follower with the same dates names the same rule. An
+   undated job's runs carry no date. A run of a dated
    job found with no date (queued before its job became dated) must fail as `bad_input` when a
    worker claims it, before its function is called, because the date it was meant for is unknown.
    `run-once` calls the function for the date
    given or the default date, and neither skips an off date, waits for a ready time, nor expires
    past a latest start.
 10. A job's `dates` rule (returning `DateIs`), `not_before` rule and `not_after` rule (each
-    returning `Option<DateTime<Utc>>`) are each a named function of the date and a provided value, `fn(NaiveDate, &C)`, or of the date, the job's input and a
-    provided value, `fn(NaiveDate, &Input, &C)`; building the registry must fail on a closure or
+    returning `Option<DateTime<Utc>>`) are each a named function of the date, `fn(NaiveDate)`, or
+    of the date and the job's input, `fn(NaiveDate, &Input)`, called synchronously; a rule reads
+    no value the definition provides, so planning a schedule builds none of the product's
+    dependencies. Building the registry must fail on a closure or
     any other function whose name is not an identifier, such as a function pointer, as it must for
     an `.only_if` test, because each is shown by its name. A generic
     function's name leaves out its type arguments.
@@ -94,8 +94,7 @@ Modules: `job/`, `definition.rs`, `registry/`, `check.rs`, `env.rs`, `cli.rs`, `
     input is asked without it (a linked child's default date when it is created, the console's
     recent dates, another job's `done_on_same_date()` need), every date is valid and ready and has
     no latest start. A rule
-    that panics, whose provided value fails to load, or whose input does not decode, fails naming
-    the rule.
+    that panics, or whose input does not decode, fails naming the rule.
 11. Every command of the product binary must refuse to start when the environment holds a
     variable whose name starts with `DOWNBEAT_` and is not one downbeat reads (`env.rs`), naming
     each, because a misspelt setting would otherwise be ignored. Settings come only from the
@@ -340,10 +339,10 @@ Modules: `worker/prepare.rs`, `evaluate.rs`, `store/history.rs`, `pipeline/need.
    is never stopped for it. It sets no `expires_at`, so a run past it ends only when a worker
    claims it. A `not_after` time not after the `not_before` time leaves the date no time to start:
    its runs expire. A linked run must not check a rule it shares with one of its
-   parents (an inherited dates rule, or the same function), since the parent's run settled
+   parents (the same function, named on both), since the parent's run settled
    the date by it, so a chain started with `ignore_conditions` runs on past it.
-   A date rule is product code of preparation: it runs under the run's timeout, cancel and the
-   worker's shutdown. A date rule that fails, here or for a `done_on_same_date()` need, is a failed
+   A date rule is called directly, not under the run's timeout, because it is quick, synchronous
+   code (rule 1.10). A date rule that fails, here or for a `done_on_same_date()` need, is a failed
    call (`error`), tried again under the
    job's `retry_on` and `attempts`. The input is built and the
    `only_if` tests are called in one step before the date is checked, so a false `only_if` on an
@@ -424,10 +423,10 @@ Modules: `schedule/` (with `schedule/plan.rs`), `server/fire.rs`, `server/backfi
    `.for_previous_date()`, `Off` when the job's dates rule turns the date off, because the
    run would only be skipped; asked, when the rule takes the input, with the schedule's input for
    an occurrence at the date's local midnight; else, for a schedule with `.only_after_job_dates()`,
-   `Off` when the job's dates rule (its own or inherited) turns the day before off, asked with the
+   `Off` when the job's dates rule turns the day before off, asked with the
    same input, because its run would be for the same latest date as the morning before;
    else the normal times. Building the registry must fail on `.only_after_job_dates()`
-   without `.for_previous_date()`, or on a job with no dates rule of its own or its parents',
+   without `.for_previous_date()`, or on a job with no dates rule,
    because without the first the run is not for the day before, and without a rule every day is
    one of the job's dates.
 2. Weekday and day-of-month filters must apply to the normal times: a date that fails a filter
@@ -852,8 +851,8 @@ Modules: `server/http.rs` (listener and routes), `rpc/` (`server.rs`, `api_keys.
     active pauses, paged by kind and then name. A pause must have a non-empty note and either a
     future `until` or `until_resumed = true`. A resume of something not paused, or whose pause has
     already ended, is `conflict`.
-12. A dates, `not_before` or `not_after` rule that fails while a call is answered
-    is the product's failure, not the call's: `rule_failed`.
+12. A dates, `not_before` or `not_after` rule that fails while a call is answered (it panics, or
+    the input does not fit it) is the product's failure, not the call's: `rule_failed`.
 13. The report must count each job's runs by the calendar day, in the definition's zone, on which
     they finished, from the runs the history still holds, leaving out dry runs. A pruned run
     (section 13) is no longer counted. Its days must run from `days − 1` days ago to today by the

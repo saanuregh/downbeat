@@ -80,7 +80,7 @@ message broker; [Performance](performance.md#at-scale) measures how far that goe
 | `measure.rs` | Hidden entry points that run one engine step (claim, prune, deliver, fire, sweep, watch) for the measurements and tests; built only with the `measure` cargo feature, which `tests/e2e` turns on, so a product cannot reach them. |
 | `check.rs` | `check` (print, warnings) and `run-once`. |
 | `registry/mod.rs` | Running the pipeline functions and checking the result: the `Registry` every process uses. Every `check` problem is found here, in `registry/checks.rs` (links, needs, cycles, joins, dependencies) or in `schedule/compile.rs`, which it calls. |
-| `registry/dates.rs` | A job's valid dates (its `dates` rule, or the one a dated follower takes from its parents), when a date is ready (its `not_before` rule), a date's latest start (its `not_after` rule), the default date, the previous valid date, the date of a start, and an undated run's date. |
+| `registry/dates.rs` | A job's valid dates (its `dates` rule; every date without one), when a date is ready (its `not_before` rule), a date's latest start (its `not_after` rule), the default date, the previous valid date, the date of a start, and an undated run's date. |
 | `describe.rs` | Jobs and schedules in words, for `check` and the views. |
 | `job/mod.rs` | The `Job` trait and `JobSpec`, a job with its types erased, including the facts its attribute gives (`dates`, `not_before`, `not_after`, `if_changed`, `latest_date_only`); input normalising and hashing. |
 | `job/data.rs` | `JobData`, shapes, the canonical identity hash. |

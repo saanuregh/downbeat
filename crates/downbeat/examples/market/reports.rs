@@ -7,22 +7,22 @@
 use chrono::Timelike;
 use downbeat::prelude::*;
 
-use crate::{Candles, Holidays, Prices, build_candles, fetch_prices, trading_days};
+use crate::{Candles, Prices, build_candles, fetch_prices, trading_days};
 
 /// A session is ready once the market closes, at 15:30 in Mumbai (10:00 UTC).
-pub(crate) fn after_close(date: NaiveDate, _holidays: &Holidays) -> Option<chrono::DateTime<chrono::Utc>> {
+pub(crate) fn after_close(date: NaiveDate) -> Option<chrono::DateTime<chrono::Utc>> {
     date.and_hms_opt(10, 0, 0).map(|close| close.and_utc())
 }
 
 /// The day's report, from its prices and its candles, written once the market has closed.
-#[job(not_before = after_close)]
+#[job(dates = trading_days, not_before = after_close)]
 pub(crate) async fn day_report(run: Run, date: ForDate, (prices, candles): (Prices, Candles)) -> JobResult<String> {
     run.progress(format!("{} prices, {} candles", prices.count, candles.rows));
     Ok(format!("report for {date}: {} prices in {} candles", prices.count, candles.rows))
 }
 
 /// A one-line digest of the day for the morning email: just how many prices traded.
-#[job]
+#[job(dates = trading_days)]
 async fn day_digest(run: Run, date: ForDate, count: u32) -> JobResult<String> {
     run.progress(format!("digesting {date}"));
     Ok(format!("{date}: {count} prices"))
@@ -43,14 +43,14 @@ async fn summarise_day(run: Run, date: ForDate) -> JobResult<u32> {
 }
 
 /// Publishes what `summarise_day` made, for the same day.
-#[job]
+#[job(dates = trading_days)]
 async fn publish_summary(run: Run, date: ForDate, rows: u32) -> JobResult<()> {
     run.progress(format!("publishing {rows} rows for {date}"));
     Ok(())
 }
 
-/// Closes the day's ledger at 23:30, every calendar day, trading or not.
-#[job(dates = every_day)]
+/// Closes the day's ledger at 23:30, every calendar day, trading or not: it has no dates rule.
+#[job]
 async fn close_ledger(run: Run, date: ForDate) -> JobResult<()> {
     run.progress(format!("closing the ledger of {date}"));
     Ok(())
