@@ -30,7 +30,7 @@ pub(super) const SIGN_IN: &str = "downbeat_sign_in";
 const RENEW_AFTER: i64 = 60;
 /// The form field every POST to a console page carries the session's CSRF token in.
 pub(crate) const CSRF_FIELD: &str = "csrf";
-/// The stand-in person of `--local` mode.
+/// The stand-in person of `DOWNBEAT_LOCAL` mode.
 pub(crate) const LOCAL_EMAIL: &str = "local@localhost";
 
 /// Who is signed in, for the page being answered.
@@ -39,7 +39,7 @@ pub(crate) struct Session {
     pub(crate) email: String,
     /// What every form this person posts must carry in its `csrf` field.
     pub(crate) csrf_token: String,
-    /// False in `--local` mode, where there is nobody to sign out.
+    /// False in `DOWNBEAT_LOCAL` mode, where there is nobody to sign out.
     pub(crate) signed_in: bool,
 }
 

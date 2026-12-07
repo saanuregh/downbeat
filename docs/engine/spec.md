@@ -97,14 +97,15 @@ Modules: `job/`, `definition.rs`, `registry/`, `check.rs`, `env.rs`, `cli.rs`, `
     that panics, or whose input does not decode, fails naming the rule.
 11. Every command of the product binary must refuse to start when the environment holds a
     variable whose name starts with `DOWNBEAT_` and is not one downbeat reads (`env.rs`), naming
-    each, because a misspelt setting would otherwise be ignored. Settings come only from the
-    command line and the environment, never from a file. Each setting with a flag may be given
-    either way, and the flag wins; the console's client secret (`DOWNBEAT_OIDC_CLIENT_SECRET`) and
-    cookie key (`DOWNBEAT_COOKIE_KEY`) are read only from the environment and never shown. A job
-    function's child process must not inherit either, because job code has no use for them. The
-    API key `start` calls with (`DOWNBEAT_API_KEY`) is likewise read only from the environment and
-    never shown, because a flag would leave it in shell history, and a child process must not
-    inherit it either.
+    each, because a misspelt setting would otherwise be ignored. Every setting of a process comes
+    only from its `DOWNBEAT_` variable, never from a flag or a file, because one way to set each
+    keeps deployments and docs to one table; the command line holds only what one command acts
+    on (a job, its input, a date, a key's name). A value that cannot be read must be refused at
+    start, naming the variable and never its value, because some settings are secrets. The
+    console's client secret (`DOWNBEAT_OIDC_CLIENT_SECRET`) and cookie key
+    (`DOWNBEAT_COOKIE_KEY`) are never shown, and a job function's child process must not inherit
+    either, because job code has no use for them. The API key `start` calls with
+    (`DOWNBEAT_API_KEY`) is likewise never shown, and a child process must not inherit it either.
 12. A job's generated `.test(…)` (`testing/test_call.rs`) must hold its values to production's
     checks, because a test that passes must not hide a run that fails: the input goes through
     JSON as a start stores it (rule 8) and the child decodes it, and the output is encoded, held
@@ -755,10 +756,10 @@ Modules: `server/http.rs` (listener and routes), `rpc/` (`server.rs`, `api_keys.
 
 **Configuration.**
 
-1. The server must serve nothing over HTTP unless `--listen` or `--local` is given.
-   `--listen` requires API keys (`DOWNBEAT_API_KEYS` or `--api-keys`), the console
+1. The server must serve nothing over HTTP unless `DOWNBEAT_LISTEN` or `DOWNBEAT_LOCAL=true` is
+   set. `DOWNBEAT_LISTEN` requires API keys (`DOWNBEAT_API_KEYS`), the console
    (`DOWNBEAT_CONSOLE_URL`), or both; with the console and no API keys, every call is refused.
-   `--local` must listen on a loopback address only (default `127.0.0.1:7400`), with one API key
+   `DOWNBEAT_LOCAL` must listen on a loopback address only (default `127.0.0.1:7400`), with one API key
    `local` whose key is the published `LOCAL_DEVELOPMENT_KEY`, and must ignore
    `DOWNBEAT_API_KEYS`, because anyone who can reach it knows that key.
 2. `DOWNBEAT_API_KEYS` lists `name=<sha256>` items separated by commas: each key's name and the
@@ -849,7 +850,7 @@ Modules: `server/http.rs` (listener and routes), `rpc/` (`server.rs`, `api_keys.
 
 Modules: `console/` (`mod.rs`, `config.rs`, `sign_in.rs`, `session.rs`, `layout.rs`,
 `components.rs`, `forms/`, `pages/`, `provider_http.rs`). The console is served by the server on
-its `--listen` listener when `DOWNBEAT_CONSOLE_URL` is set, or by `--local`. It keeps no state of
+its `DOWNBEAT_LISTEN` listener when `DOWNBEAT_CONSOLE_URL` is set, or by `DOWNBEAT_LOCAL`. It keeps no state of
 its own, so any server behind one console URL can answer any request, and it calls the same
 operations as the RPC.
 
@@ -872,7 +873,7 @@ operations as the RPC.
    does not open with the key, under that name, must be refused. A session must be refused
    `DOWNBEAT_SESSION_IDLE_HOURS` (default 12) after `last_used_at` or
    `DOWNBEAT_SESSION_ABSOLUTE_HOURS` (default 168) after `issued_at`; both must be from 1 to 8760
-   hours (a year), as flag or variable; a request on a session whose
+   hours (a year); a request on a session whose
    `last_used_at` is a minute old or more sends it again with the current time. The cookie is
    `HttpOnly; Secure; SameSite=Lax; Path=/`; on a plain `http` loopback public URL it goes
    without `Secure` and so without the `__Host-` prefix. Sign-out is a POST that clears it, and
@@ -895,7 +896,7 @@ operations as the RPC.
 8. A live section re-fetches its page every 5 seconds while it shows unfinished work; on an
    `HX-Request` the page answers that section without the frame. An `HX-Request` without a
    valid session is answered with `HX-Redirect` to the sign-in page, so the whole page moves.
-9. `--local` must listen on a loopback address only, must act as the stand-in person
+9. `DOWNBEAT_LOCAL` must listen on a loopback address only, must act as the stand-in person
    `local@localhost` without sign-in, and must answer console pages only to requests whose `Host`
    is `127.0.0.1`, `localhost` or `[::1]` with its port.
 10. The calendar shows a schedule that has more than one occurrence on the date as one row, at
@@ -911,7 +912,7 @@ operations as the RPC.
     would open the console to request forgery, and each must fail after 30 seconds, because a
     provider that never answers would otherwise hold start-up or a sign-in forever.
 12. `DOWNBEAT_CONSOLE_URL` turns the console on. Any other console setting given without it must
-    be refused, and so must the console without `--listen`, with `--local`, without
+    be refused, and so must the console without `DOWNBEAT_LISTEN`, with `DOWNBEAT_LOCAL=true`, without
     `DOWNBEAT_OIDC_ISSUER` or `DOWNBEAT_OIDC_CLIENT_ID`, without both secrets of rule 1.11, or
     with neither `DOWNBEAT_ALLOWED_DOMAINS` nor `DOWNBEAT_ALLOWED_GROUPS`, because then anyone the
     provider knows could sign in. The cookie key must be 64 bytes in base64; no refusal may show

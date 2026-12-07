@@ -88,7 +88,7 @@ async fn running_run(pool: &PgPool, job: &str, ago: f64) -> Uuid {
 #[tokio::test]
 async fn the_server_watches_by_itself() {
     let database = Database::fresh().await;
-    let _app = App::with(&database, &["server", "worker", "--queues", "default=1"], "test");
+    let _app = App::with_env(&database, &["server", "worker"], "test", &[("DOWNBEAT_QUEUES", "default=1")]);
     support::eventually(&database.pool, "SELECT EXISTS (SELECT 1 FROM downbeat.schedule_state)", SOON).await;
     // Past the pass the server makes as it starts, so only a later pass can report this.
     tokio::time::sleep(Duration::from_secs(2)).await;

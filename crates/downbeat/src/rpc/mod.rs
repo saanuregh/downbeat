@@ -11,6 +11,6 @@ pub(crate) mod server;
 
 pub use downbeat_client::{Client, ClientStart, Code, Error, JobDeclaration, Request, types};
 
-/// The key `--local` trusts for every RPC call. Anyone who can reach the server knows it, so it
-/// is safe only on a loopback address, where `--local` listens.
+/// The key `DOWNBEAT_LOCAL` trusts for every RPC call. Anyone who can reach the server knows it, so it
+/// is safe only on a loopback address, where `DOWNBEAT_LOCAL` listens.
 pub const LOCAL_DEVELOPMENT_KEY: &str = "downbeat_local_development_key";

@@ -1,4 +1,4 @@
-//! The console the server serves in `--local` mode, read as a person reads it: every screen
+//! The console the server serves in `DOWNBEAT_LOCAL` mode, read as a person reads it: every screen
 //! renders in the frame, an unknown address gets the not-found page, every answer carries a strict
 //! content policy, a form without the session's CSRF token is refused, and only this machine's
 //! own names are answered.

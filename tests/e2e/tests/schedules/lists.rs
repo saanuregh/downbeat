@@ -16,7 +16,7 @@ use uuid::Uuid;
 #[tokio::test]
 async fn two_servers_fire_each_occurrence_once() {
     let database = Database::fresh().await;
-    let _one = App::with(&database, &["server", "worker", "--queues", "default=2"], "schedules");
+    let _one = App::with_env(&database, &["server", "worker"], "schedules", &[("DOWNBEAT_QUEUES", "default=2")]);
     let _two = App::with(&database, &["server"], "schedules");
 
     eventually(

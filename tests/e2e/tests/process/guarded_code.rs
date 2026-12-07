@@ -83,7 +83,7 @@ async fn a_callback_that_panics_costs_only_that_delivery() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
     // No server role, so nothing delivers the row before the test does.
-    let app = App::with(&database, &["worker", "--queues", "default=2"], "test");
+    let app = App::with_env(&database, &["worker"], "test", &[("DOWNBEAT_QUEUES", "default=2")]);
     let run = client.start(echo, Text { text: "delivered".into() }).await.unwrap().run_id();
     finished(&database.pool, run, SOON).await;
     app.stop();

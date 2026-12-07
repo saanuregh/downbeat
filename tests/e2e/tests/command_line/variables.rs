@@ -1,5 +1,6 @@
 //! Every command refuses a `DOWNBEAT_` variable it does not read, naming it, so a misspelt setting
-//! is never silently ignored; and the flag and the variable for one setting refuse the same values.
+//! is never silently ignored; a setting it cannot read is refused naming the variable; and
+//! `DOWNBEAT_QUEUES` sets a worker's queues.
 
 use std::process::Command;
 
@@ -24,34 +25,56 @@ fn an_unknown_downbeat_variable_is_refused_and_named() {
     );
 }
 
-/// What a server started with these arguments and variables printed when it refused to start. Its
-/// database is never reached: these refusals come first.
-fn server_refused(args: &[&str], variables: &[(&str, &str)]) -> String {
+/// What a process started with this command and these variables printed when it refused to start.
+/// Its database is never reached: these refusals come first.
+fn refused_at_start(command_name: &str, variables: &[(&str, &str)]) -> String {
     let mut command = Command::new(env!("CARGO_BIN_EXE_e2e-app"));
     command
-        .arg("server")
-        .args(args)
+        .arg(command_name)
         .envs(variables.iter().copied())
         .env("DOWNBEAT_DATABASE_URL", "postgres://127.0.0.1:1/unused")
         .env("DOWNBEAT_ENVIRONMENT", "test")
         .env("RUST_LOG", "warn");
-    let (status, stderr) = support::run_to_exit(command, &format!("the server started with {args:?} {variables:?}"));
-    assert!(!status.success(), "the server started with {args:?} {variables:?}: {stderr}");
+    let (status, stderr) = support::run_to_exit(command, &format!("{command_name} started with {variables:?}"));
+    assert!(!status.success(), "{command_name} started with {variables:?}: {stderr}");
     stderr
 }
 
 #[test]
-fn session_hours_outside_one_to_a_year_are_refused_as_a_flag_and_as_a_variable() {
-    for (flag, variable) in [
-        ("--session-idle-hours", "DOWNBEAT_SESSION_IDLE_HOURS"),
-        ("--session-absolute-hours", "DOWNBEAT_SESSION_ABSOLUTE_HOURS"),
-    ] {
+fn a_setting_it_cannot_read_is_refused_naming_the_variable_not_the_value() {
+    for variable in ["DOWNBEAT_SESSION_IDLE_HOURS", "DOWNBEAT_SESSION_ABSOLUTE_HOURS"] {
         for hours in ["0", "8761", "18446744073709551615"] {
-            let refusal = format!("{hours} is not in 1..=8760");
-            let stderr = server_refused(&[flag, hours], &[]);
-            assert!(stderr.contains(&refusal), "{flag} {hours}: {stderr}");
-            let stderr = server_refused(&[], &[(variable, hours)]);
+            let stderr = refused_at_start("server", &[(variable, hours)]);
+            let refusal = format!("{variable} should be a whole number of hours from 1 to 8760");
             assert!(stderr.contains(&refusal), "{variable}={hours}: {stderr}");
         }
+        let stderr = refused_at_start("server", &[(variable, "18446744073709551615")]);
+        assert!(!stderr.contains("18446744073709551615"), "{variable}: the refusal shows the value: {stderr}");
     }
+    let stderr = refused_at_start("server", &[("DOWNBEAT_LISTEN", "nowhere:x")]);
+    assert!(stderr.contains("DOWNBEAT_LISTEN should be an address and port"), "{stderr}");
+    let stderr = refused_at_start("server", &[("DOWNBEAT_LOCAL", "yes")]);
+    assert!(stderr.contains("DOWNBEAT_LOCAL should be true or false"), "{stderr}");
+    for queues in ["default", "default=0", "default=many"] {
+        let stderr = refused_at_start("worker", &[("DOWNBEAT_QUEUES", queues)]);
+        assert!(stderr.contains("DOWNBEAT_QUEUES should be queues and their slots"), "{queues}: {stderr}");
+    }
+}
+
+#[tokio::test]
+async fn downbeat_queues_sets_the_queues_a_worker_claims_from() {
+    let database = support::Database::fresh().await;
+    let client = downbeat::InAppClient::connect(downbeat_e2e::definition, &database.url).await.unwrap();
+    let _app = support::App::with_env(&database, &["worker"], "test", &[("DOWNBEAT_QUEUES", "quick=1")]);
+
+    let run = client
+        .start(downbeat_e2e::runtime_jobs::naps_on_the_quick_queue, downbeat_e2e::Number { n: 1 })
+        .await
+        .unwrap()
+        .run_id();
+    let done = support::finished(&database.pool, run, support::SOON).await;
+    assert_eq!(done.status, "succeeded", "{}", done.reason);
+    let queues: serde_json::Value =
+        sqlx::query_scalar("SELECT queues FROM downbeat.worker").fetch_one(&database.pool).await.unwrap();
+    assert_eq!(queues, serde_json::json!({"quick": 1}));
 }

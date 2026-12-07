@@ -1,4 +1,4 @@
-//! The overview, jobs and job screens of the console, read and used as a person does in `--local`
+//! The overview, jobs and job screens of the console, read and used as a person does in `DOWNBEAT_LOCAL`
 //! mode: each renders, its live section answers an htmx refresh with the page alone, and each
 //! action (start, run a schedule now, pause and resume a job or a schedule, backfill) previews
 //! what it would do without writing anything, then on confirm applies as the person and moves on.

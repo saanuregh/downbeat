@@ -16,7 +16,7 @@ use crate::process_error::ProcessError;
 use crate::registry::Registry;
 use crate::rpc::api_keys::{self, ApiKeys};
 
-/// The address `--local` listens on when no other is given.
+/// The address `DOWNBEAT_LOCAL` listens on when no other is given.
 pub(crate) const LOCAL_LISTEN: &str = "127.0.0.1:7400";
 
 /// Where the server listens, and who may call its RPC.
@@ -27,7 +27,7 @@ pub(crate) struct Config {
 }
 
 impl Config {
-    /// The listener's configuration from the command line, or `None` when it is off. `api_keys` is
+    /// The listener's configuration from its settings, or `None` when it is off. `api_keys` is
     /// `DOWNBEAT_API_KEYS` as written. With `console`, the API keys may be left out: the RPC then
     /// accepts no key, and the server serves the console.
     pub(crate) fn load(
@@ -40,7 +40,9 @@ impl Config {
             let listen = listen.unwrap_or_else(|| LOCAL_LISTEN.parse().expect("a valid address"));
             if !listen.ip().is_loopback() {
                 return Err(ProcessError::Refused(format!(
-                    "--local listens on this machine only; {listen} is not a loopback address"
+                    "{} listens on this machine only; {} is not a loopback address",
+                    env::LOCAL,
+                    env::LISTEN
                 )));
             }
             return Ok(Some(Config { listen, api_keys: ApiKeys::local() }));
@@ -48,8 +50,9 @@ impl Config {
         let Some(listen) = listen else {
             if console {
                 return Err(ProcessError::Refused(format!(
-                    "{} serves the console on --listen; give --listen too",
-                    env::CONSOLE_URL
+                    "{} serves the console on {}; set it too",
+                    env::CONSOLE_URL,
+                    env::LISTEN
                 )));
             }
             return Ok(None);
@@ -57,9 +60,11 @@ impl Config {
         let api_keys = api_keys.map(api_keys::parse).transpose().map_err(ProcessError::Refused)?.unwrap_or_default();
         if api_keys.is_empty() && !console {
             return Err(ProcessError::Refused(format!(
-                "--listen needs API keys in {} (or --api-keys), as `keygen` prints them, or the console ({}); or --local to try it out",
+                "{} needs API keys in {}, as `keygen` prints them, or the console ({}); or {}=true to try it out",
+                env::LISTEN,
                 env::API_KEYS,
-                env::CONSOLE_URL
+                env::CONSOLE_URL,
+                env::LOCAL
             )));
         }
         Ok(Some(Config { listen, api_keys }))

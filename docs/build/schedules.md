@@ -209,7 +209,7 @@ every run of the job, however it was started. See [Actions](../operate/actions.m
 ## Environments
 
 `definition.environments([…])` lists the names your product uses. Each process says which one it
-is with `DOWNBEAT_ENVIRONMENT` or `--environment`.
+is with `DOWNBEAT_ENVIRONMENT`.
 
 - A schedule with `.in_environments([…])` exists only in those environments. Elsewhere it is not
   registered at all and never fires.

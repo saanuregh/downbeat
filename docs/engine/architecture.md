@@ -11,7 +11,7 @@ flowchart LR
     people([People]) -- "HTTPS via the proxy, signed in" --> server
     services([Other services]) -- "JSON-RPC via the proxy, bearer key" --> server
     subgraph binary [Product binary]
-        server["Server role<br/>· fires schedules<br/>· drives backfills<br/>· delivers callbacks<br/>· watches overdue jobs<br/>· console and RPC (--listen)<br/>· reaper"]
+        server["Server role<br/>· fires schedules<br/>· drives backfills<br/>· delivers callbacks<br/>· watches overdue jobs<br/>· console and RPC (DOWNBEAT_LISTEN)<br/>· reaper"]
         worker["Worker role<br/>· claims runs<br/>· keeps leases<br/>· supervises child processes<br/>· reaper"]
         children["Child processes<br/>same binary, DOWNBEAT_CHILD_FD=3<br/>· run job functions<br/>· never touch the engine's tables"]
         programs["Programs of program jobs<br/>started by the worker"]
@@ -26,9 +26,10 @@ flowchart LR
   command line (`cli.rs`) chooses the roles: `server`, `worker`, or `server worker`. Every process
   with a role also runs the reaper. A worker keeps a row in `downbeat.worker` fresh every
   heartbeat and deletes it when it stops; the server keeps none.
-- **Settings** come from flags and `DOWNBEAT_*` environment variables only, named in `env.rs`.
-  Every command refuses an unknown `DOWNBEAT_` variable before it parses its flags, because a
-  misspelt setting would otherwise be ignored.
+- **Settings** come from `DOWNBEAT_*` environment variables only, named in `env.rs`, which also
+  reads them; the command line holds only each command's own arguments. Every command refuses an
+  unknown `DOWNBEAT_` variable before it parses its arguments, because a misspelt setting would
+  otherwise be ignored.
 - **The server's cadences**: it registers schedules every 60 s; fires due schedules, delivers
   callbacks and drives backfills every `poll`; and watches for overdue jobs every 30 s. The reaper sweeps every 5 s and prunes every hour, on two clocks that run side by side.
   Each task runs through `periodic.rs`, so a failure or panic is logged and the task runs again.
@@ -45,9 +46,9 @@ flowchart LR
   thread, and code that aborts stops the worker.
 - **Programs of program jobs** are started by the worker itself, from what the job's function
   returned. A program job's run uses no child process.
-- **The console and the RPC** are served by the server role on its `--listen` address, beside
+- **The console and the RPC** are served by the server role on its `DOWNBEAT_LISTEN` address, beside
   `/healthz` and `/readyz`: `POST /rpc` for services with a key, and every other path for the
-  server-rendered console, when `DOWNBEAT_CONSOLE_URL` or `--local` is given. Both call the same
+  server-rendered console, when `DOWNBEAT_CONSOLE_URL` or `DOWNBEAT_LOCAL` is set. Both call the same
   functions in `operations/`. The console keeps no tables: sessions and sign-ins in progress live
   in encrypted cookies, and sign-ins are in the log, so any server behind one console URL can
   answer any request. The listener speaks plain HTTP; a proxy in front terminates TLS.
@@ -72,8 +73,8 @@ message broker; [Performance](performance.md#at-scale) measures how far that goe
 | --- | --- |
 | `lib.rs` | The public API: re-exports, `run`, `run_as`, `child_process`, `migrate`, the prelude. |
 | `definition.rs` | `Definition` (zone, environments, dependencies, pipelines, callbacks) and `Settings` (timings), with the shutdown-fit check. |
-| `cli.rs` | The product binary's command line; the unknown-variable check; starting roles; signal handling; the `start`, `health` and `keygen` commands. |
-| `env.rs` | The name of every `DOWNBEAT_*` environment variable downbeat reads or sets, and the refusal of any other. |
+| `cli.rs` | The product binary's command line; the unknown-variable check; reading the roles' settings; starting roles; signal handling; the `start`, `health` and `keygen` commands. |
+| `env.rs` | The name of every `DOWNBEAT_*` environment variable downbeat reads or sets, how a setting is read from one, and the refusal of any other. |
 | `guard.rs` | Calls into product code outside a child process (schedule inputs, dates rules, callbacks, evaluating a run, a program job's function), with a panic turned into an error that costs only that call. |
 | `evaluate.rs` | Building a run's input, keying it, and evaluating its `only_if` conditions, guarded; used by the worker and by a start preview. |
 | `testing/` | The test kit: `TestRun` (`test_run.rs`), the run a job's `.test(…)` takes and the record of what the function did; `check_problems`, `check_warnings` and `check_output`, which fail with one `Problems` error (`mod.rs`); `test_call` and `test_program` (`test_call.rs`), which the generated `.test(…)` calls so a test applies production's JSON, size and argument checks; `Schedules` (`schedules.rs`), a definition's schedules on any date or instant, with no database. |
@@ -126,7 +127,7 @@ message broker; [Performance](performance.md#at-scale) measures how far that goe
 | `server/backfill.rs` | Driving backfills. |
 | `server/delivery.rs` | Delivering finished runs and events to `on_event`. |
 | `server/watch.rs` | Overdue and recovered jobs. |
-| `server/http.rs` | The listener's configuration (`--listen`, `DOWNBEAT_API_KEYS`, `--local`) and the axum router: `/rpc`, health, and the console for every other path. |
+| `server/http.rs` | The listener's configuration (`DOWNBEAT_LISTEN`, `DOWNBEAT_API_KEYS`, `DOWNBEAT_LOCAL`) and the axum router: `/rpc`, health, and the console for every other path. |
 | `server/health.rs` | `/healthz` and `/readyz`. |
 | `rpc/mod.rs` | `downbeat::rpc`: the re-export of `downbeat-client`, and `LOCAL_DEVELOPMENT_KEY`. |
 | `rpc/server.rs` | `POST /rpc`: the key check, the envelope, dispatch to `operations`, error mapping. |
@@ -154,7 +155,7 @@ message broker; [Performance](performance.md#at-scale) measures how far that goe
 | `store/audit.rs` | Audit rows and engine events; the audit list; the watch's lapse checks. |
 | `store/report.rs` | What the daily report reads. |
 | `store/idempotency.rs` | Idempotency keys. |
-| `console/mod.rs` | The Topcoat router, the security layer (CSP, the `--local` host guard), `Access` (`--local` or sign-in). |
+| `console/mod.rs` | The Topcoat router, the security layer (CSP, the `DOWNBEAT_LOCAL` host guard), `Access` (`DOWNBEAT_LOCAL` or sign-in). |
 | `console/config.rs` | The console's settings from `DOWNBEAT_CONSOLE_URL` and the variables beside it, with both secrets read from the environment only. |
 | `console/sign_in.rs`, `console/session.rs` | OpenID Connect discovery, sign-in (RS256 identity tokens only) and sign-out; sessions in private cookies; CSRF. |
 | `console/provider_http.rs` | The HTTP client the console calls the identity provider with: downbeat's own reqwest, following no redirects. |

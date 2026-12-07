@@ -89,7 +89,9 @@ Without mise, with a running Postgres:
 createdb downbeat_demo
 export DOWNBEAT_DATABASE_URL=postgres://localhost/downbeat_demo
 export DOWNBEAT_ENVIRONMENT=dev
-cargo run -p downbeat --example market -- server worker --queues default=4,heavy=1 --local
+export DOWNBEAT_QUEUES=default=4,heavy=1
+export DOWNBEAT_LOCAL=true
+cargo run -p downbeat --example market -- server worker
 ```
 
 Then open <http://127.0.0.1:7400>.

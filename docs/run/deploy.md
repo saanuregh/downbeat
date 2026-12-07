@@ -4,16 +4,17 @@ For operators who deploy and run a downbeat product. It covers the roles, the pr
 TLS at the proxy, shutdown timing, health checks, example service files and the known limits.
 
 The product's own binary runs every part of downbeat, the console included. The command line
-picks what each process does. Every command and flag is in the [command line reference](../reference/cli.md);
-every variable is in the [environment reference](../reference/environment.md).
+picks what each process does, and `DOWNBEAT_` environment variables set it up. Every command is in
+the [command line reference](../reference/cli.md); every setting is in the
+[environment reference](../reference/environment.md).
 
 ## Roles
 
 | Role | Started with | Does |
 | --- | --- | --- |
-| Server | `<binary> server` | Fires schedules, drives backfills, delivers finished runs and events to `on_event`, and watches for overdue jobs. With `--listen` it also serves the API, the health checks and the console. |
-| Worker | `<binary> worker --queues default=8,heavy=1` | Claims runs from the named queues and runs each in a child process, with that many slots per queue. |
-| Both | `<binary> server worker --queues default=4` | Both roles in one process. Good for development and small setups. |
+| Server | `<binary> server` | Fires schedules, drives backfills, delivers finished runs and events to `on_event`, and watches for overdue jobs. With `DOWNBEAT_LISTEN` it also serves the API, the health checks and the console. |
+| Worker | `<binary> worker`, with `DOWNBEAT_QUEUES=default=8,heavy=1` | Claims runs from the queues in `DOWNBEAT_QUEUES` and runs each in a child process, with that many slots per queue. |
+| Both | `<binary> server worker` | Both roles in one process. Good for development and small setups. |
 
 - Every process with a role also runs the **reaper**. It takes back runs from workers that died,
   ends runs that expired, gave up waiting or belong to no deployed job, and prunes history. Several
@@ -22,7 +23,7 @@ every variable is in the [environment reference](../reference/environment.md).
   due schedules through row locks that skip each other's rows.
 - Run at least one server when the product has schedules, backfills or an `on_event` callback,
   because nothing else fires them. Run at least one worker for each queue.
-- `--local` is for trying things out only. It trusts a published key and skips sign-in.
+- `DOWNBEAT_LOCAL=true` is for trying things out only. It trusts a published key and skips sign-in.
 
 Each process needs:
 
@@ -37,13 +38,13 @@ read, so a misspelt setting fails at start instead of being ignored.
 
 ## The listener and TLS
 
-A server started with `--listen <address>` serves, on that one address:
+A server with `DOWNBEAT_LISTEN=<address>` serves, on that one address:
 
 - the API, `POST /rpc` (see [the API reference](../reference/api.md));
 - `GET /healthz` and `GET /readyz`;
 - the console, on every other path, when it is turned on ([Console](console.md)).
 
-`--listen` needs API keys (`DOWNBEAT_API_KEYS`) or the console, or the server refuses to start.
+`DOWNBEAT_LISTEN` needs API keys (`DOWNBEAT_API_KEYS`) or the console, or the server refuses to start.
 
 The listener speaks **plain HTTP**. Put a reverse proxy or load balancer in front of it that
 terminates TLS, because API keys and session cookies would otherwise cross the network in clear
@@ -119,7 +120,7 @@ policy (one attempt), the first lost worker fails the run. `on_event` receives `
 
 | Check | How |
 | --- | --- |
-| Server alive | `GET /healthz` on the server's `--listen` address. Answers `{"ok": true}`. Needs no key. |
+| Server alive | `GET /healthz` on the server's `DOWNBEAT_LISTEN` address. Answers `{"ok": true}`. Needs no key. |
 | Server ready | `GET /readyz`. Answers `{"ok": true}` while the database answers; otherwise 503 with `{"error": "database", "message": …}`, or 500 with `internal` for an error retrying cannot help. |
 | Worker alive | `<binary> health`, run on the worker's machine or in its container. It succeeds when a worker on this host has refreshed its row within two heartbeats. It needs `DOWNBEAT_DATABASE_URL`. |
 
@@ -140,10 +141,11 @@ After=network-online.target
 
 [Service]
 User=market
-# DOWNBEAT_DATABASE_URL, DOWNBEAT_ENVIRONMENT, DOWNBEAT_API_KEYS and the console's variables,
-# with its two secrets, DOWNBEAT_OIDC_CLIENT_SECRET and DOWNBEAT_COOKIE_KEY.
+# DOWNBEAT_DATABASE_URL, DOWNBEAT_ENVIRONMENT, DOWNBEAT_LISTEN=10.0.0.5:7400, DOWNBEAT_API_KEYS
+# and the console's variables, with its two secrets, DOWNBEAT_OIDC_CLIENT_SECRET and
+# DOWNBEAT_COOKIE_KEY.
 EnvironmentFile=/etc/market/server.env
-ExecStart=/usr/local/bin/market server --listen 10.0.0.5:7400
+ExecStart=/usr/local/bin/market server
 Restart=always
 
 [Install]
@@ -158,9 +160,9 @@ After=network-online.target
 
 [Service]
 User=market
-# DOWNBEAT_DATABASE_URL and DOWNBEAT_ENVIRONMENT.
+# DOWNBEAT_DATABASE_URL, DOWNBEAT_ENVIRONMENT and DOWNBEAT_QUEUES=default=8,heavy=1.
 EnvironmentFile=/etc/market/worker.env
-ExecStart=/usr/local/bin/market worker --queues default=8,heavy=1
+ExecStart=/usr/local/bin/market worker
 # Only the worker gets SIGTERM, so it drains and stops its runs itself; anything still alive
 # after the timeout is killed. The timeout must exceed the definition's stop_within (30 s).
 KillMode=mixed
@@ -195,10 +197,11 @@ services:
 
   server:
     image: market:latest
-    command: ["server", "--listen", "0.0.0.0:7400"]
+    command: ["server"]
     environment:
       DOWNBEAT_DATABASE_URL: postgres://market:market@postgres/market
       DOWNBEAT_ENVIRONMENT: production
+      DOWNBEAT_LISTEN: 0.0.0.0:7400
       # name=<sha256> items, as `market keygen --name <name>` prints them.
       DOWNBEAT_API_KEYS: ${DOWNBEAT_API_KEYS}
     depends_on:
@@ -207,10 +210,11 @@ services:
 
   worker:
     image: market:latest
-    command: ["worker", "--queues", "default=8"]
-    environment: &worker
+    command: ["worker"]
+    environment:
       DOWNBEAT_DATABASE_URL: postgres://market:market@postgres/market
       DOWNBEAT_ENVIRONMENT: production
+      DOWNBEAT_QUEUES: default=8
     # Reaps the processes that programs leave behind.
     init: true
     # Compose sends SIGTERM to the worker only; it drains and stops its runs itself. The grace
@@ -225,8 +229,11 @@ services:
 
   worker-heavy:
     image: market:latest
-    command: ["worker", "--queues", "heavy=1"]
-    environment: *worker
+    command: ["worker"]
+    environment:
+      DOWNBEAT_DATABASE_URL: postgres://market:market@postgres/market
+      DOWNBEAT_ENVIRONMENT: production
+      DOWNBEAT_QUEUES: heavy=1
     init: true
     stop_grace_period: 40s
     # One slot, so this limit is the job's own memory and CPU.

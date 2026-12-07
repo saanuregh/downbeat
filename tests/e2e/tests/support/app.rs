@@ -16,9 +16,9 @@ pub struct App {
 }
 
 impl App {
-    /// `server worker --queues default=2` in environment `test`.
+    /// `server worker` with `DOWNBEAT_QUEUES=default=2` in environment `test`.
     pub fn start(database: &Database) -> App {
-        App::with(database, &["server", "worker", "--queues", "default=2"], "test")
+        App::with_env(database, &["server", "worker"], "test", &[("DOWNBEAT_QUEUES", "default=2")])
     }
 
     pub fn with(database: &Database, args: &[&str], environment: &str) -> App {
@@ -139,9 +139,9 @@ pub async fn with_api_keys(database: &Database, api_keys: &str) -> (App, String)
     let listen = format!("127.0.0.1:{}", free_port());
     let app = App::with_env(
         database,
-        &["server", "worker", "--queues", "default=2", "--listen", &listen],
+        &["server", "worker"],
         "test",
-        &[("DOWNBEAT_API_KEYS", api_keys)],
+        &[("DOWNBEAT_QUEUES", "default=2"), ("DOWNBEAT_LISTEN", &listen), ("DOWNBEAT_API_KEYS", api_keys)],
     );
     let base = format!("http://{listen}");
     super::wait_until_up(&base).await;
@@ -164,5 +164,5 @@ pub fn e2e_app(args: &[&str]) -> (bool, String) {
 
 /// The test product as server and worker with one slot, in environment `test`.
 pub fn one_slot(database: &Database) -> App {
-    App::with(database, &["server", "worker", "--queues", "default=1"], "test")
+    App::with_env(database, &["server", "worker"], "test", &[("DOWNBEAT_QUEUES", "default=1")])
 }

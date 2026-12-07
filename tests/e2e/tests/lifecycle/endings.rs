@@ -288,7 +288,7 @@ async fn with_one_slot_the_highest_priority_run_is_claimed_first() {
     for (text, priority) in [("low", 1), ("middle", 5), ("high", 9)] {
         runs.push(client.start(echo, Text { text: text.into() }).priority(priority).await.unwrap().run_id());
     }
-    let _app = App::with(&database, &["server", "worker", "--queues", "default=1"], "test");
+    let _app = App::with_env(&database, &["server", "worker"], "test", &[("DOWNBEAT_QUEUES", "default=1")]);
     database.release().await;
     for run in &runs {
         assert_eq!(finished(&database.pool, *run, SOON).await.status, "succeeded");

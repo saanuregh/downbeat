@@ -123,15 +123,19 @@ Point the product at a Postgres database and start both roles in one process:
 ```sh
 export DOWNBEAT_DATABASE_URL=postgres://localhost/myproduct
 export DOWNBEAT_ENVIRONMENT=dev
-cargo run -- server worker --queues default=4 --local
+export DOWNBEAT_QUEUES=default=4
+export DOWNBEAT_LOCAL=true
+cargo run -- server worker
 ```
 
 - `server worker` runs both roles. In production you usually run them as separate processes;
   see [Deploy](../run/deploy.md).
-- `--queues default=4` gives the worker four slots on the `default` queue. A slot runs one run at
+- `DOWNBEAT_QUEUES=default=4` gives the worker four slots on the `default` queue. A slot runs one run at
   a time.
-- `--local` serves the API and the console on `127.0.0.1:7400` only, trusts a development key and
+- `DOWNBEAT_LOCAL=true` serves the API and the console on `127.0.0.1:7400` only, trusts a development key and
   skips sign-in. Use it only to try things out, because anyone who can reach it is trusted.
+- Every setting is a `DOWNBEAT_` variable; the [environment reference](../reference/environment.md)
+  lists them.
 - On start, each role creates or migrates the `downbeat` schema.
 - The binary refuses to start when the environment has a `DOWNBEAT_` variable it does not read, so
   a typo cannot go unnoticed. Name your product's own variables without that prefix.

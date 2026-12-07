@@ -41,8 +41,8 @@ Every page, grouped by reader. Each page opens with who it is for and what it gi
 
 | Page | Gives you |
 | --- | --- |
-| [Command line](reference/cli.md) | Every command and flag of a product binary. |
-| [Environment](reference/environment.md) | Every environment variable downbeat reads. |
+| [Command line](reference/cli.md) | Every command of a product binary and its arguments. |
+| [Environment](reference/environment.md) | Every setting downbeat reads. |
 | [API](reference/api.md) | Every API method, with its params, result, preview support and errors. |
 
 ## Engine: contributors

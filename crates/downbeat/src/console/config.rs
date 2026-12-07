@@ -1,7 +1,6 @@
-//! The console's settings, from `DOWNBEAT_CONSOLE_URL` and the variables beside it (each also a
-//! flag, see [`ConsoleArgs`]): where people reach the console, how they sign in, and how long a
-//! session lasts. The two secrets, the client secret and the cookie key, are read only from the
-//! environment and never shown. Whoever the sign-in admits may do everything in the console.
+//! The console's settings, from `DOWNBEAT_CONSOLE_URL` and the variables beside it: where people
+//! reach the console, how they sign in, and how long a session lasts. The two secrets, the client
+//! secret and the cookie key, are never shown. Whoever the sign-in admits may do everything in the console.
 
 use std::time::Duration;
 
@@ -9,8 +8,45 @@ use base64::Engine;
 use openidconnect::ClientSecret;
 
 use super::Error;
-use crate::cli::ConsoleArgs;
 use crate::env;
+
+/// The console's settings as their variables give them, before they are checked.
+#[derive(Debug, Default)]
+struct Settings {
+    console_url: Option<String>,
+    oidc_issuer: Option<String>,
+    oidc_client_id: Option<String>,
+    /// Comma-separated, as written.
+    allowed_domains: Option<String>,
+    /// Comma-separated, as written.
+    allowed_groups: Option<String>,
+    groups_claim: Option<String>,
+    session_idle_hours: Option<u64>,
+    session_absolute_hours: Option<u64>,
+}
+
+impl Settings {
+    fn read() -> Result<Settings, Error> {
+        let text = |variable| env::text(variable).map_err(Error::Refused);
+        // A session lasts from an hour to a year.
+        let hours = |variable| {
+            env::parsed(variable, "a whole number of hours from 1 to 8760", |text| {
+                text.parse().ok().filter(|hours| (1..=8760).contains(hours))
+            })
+            .map_err(Error::Refused)
+        };
+        Ok(Settings {
+            console_url: text(env::CONSOLE_URL)?,
+            oidc_issuer: text(env::OIDC_ISSUER)?,
+            oidc_client_id: text(env::OIDC_CLIENT_ID)?,
+            allowed_domains: text(env::ALLOWED_DOMAINS)?,
+            allowed_groups: text(env::ALLOWED_GROUPS)?,
+            groups_claim: text(env::GROUPS_CLAIM)?,
+            session_idle_hours: hours(env::SESSION_IDLE_HOURS)?,
+            session_absolute_hours: hours(env::SESSION_ABSOLUTE_HOURS)?,
+        })
+    }
+}
 
 /// The console's settings, read and checked. `Debug` shows neither secret.
 #[derive(Debug, Clone)]
@@ -47,17 +83,16 @@ pub(crate) struct SignIn {
 const COOKIE_KEY_BYTES: usize = 64;
 
 impl Config {
-    /// The console's settings from the command line and the environment, or `None` when
-    /// `DOWNBEAT_CONSOLE_URL` is not set and the console is off. A console setting given without it
-    /// is refused.
-    pub(crate) fn from_args(args: ConsoleArgs) -> Result<Option<Config>, Error> {
+    /// The console's settings from the environment, or `None` when `DOWNBEAT_CONSOLE_URL` is not
+    /// set and the console is off. A console setting given without it is refused.
+    pub(crate) fn from_env() -> Result<Option<Config>, Error> {
         let client_secret = secret(env::OIDC_CLIENT_SECRET)?;
         let cookie_key = secret(env::COOKIE_KEY)?;
-        Config::check(args, client_secret, cookie_key)
+        Config::check(Settings::read()?, client_secret, cookie_key)
     }
 
     fn check(
-        args: ConsoleArgs,
+        args: Settings,
         client_secret: Option<String>,
         cookie_key: Option<String>,
     ) -> Result<Option<Config>, Error> {
@@ -80,7 +115,7 @@ impl Config {
                 return Ok(None);
             }
             return Err(Error::Refused(format!(
-                "{} set, or given as flags, without {}, which turns the console on; set it too, or remove them",
+                "{} set without {}, which turns the console on; set it too, or remove them",
                 given.join(", "),
                 env::CONSOLE_URL
             )));
@@ -102,7 +137,8 @@ impl Config {
                 env::CONSOLE_URL
             )));
         }
-        let (allowed_domains, allowed_groups) = (listed(args.allowed_domains), listed(args.allowed_groups));
+        let (allowed_domains, allowed_groups) =
+            (listed(args.allowed_domains.as_deref()), listed(args.allowed_groups.as_deref()));
         if allowed_domains.is_empty() && allowed_groups.is_empty() {
             return Err(Error::Refused(format!(
                 "the console needs {} or {}: otherwise anyone the provider knows could sign in",
@@ -138,8 +174,13 @@ impl Config {
 }
 
 /// The items of a comma-separated list, trimmed, without empty ones.
-fn listed(items: Option<Vec<String>>) -> Vec<String> {
-    items.into_iter().flatten().map(|item| item.trim().to_owned()).filter(|item| !item.is_empty()).collect()
+fn listed(items: Option<&str>) -> Vec<String> {
+    items
+        .iter()
+        .flat_map(|items| items.split(','))
+        .map(|item| item.trim().to_owned())
+        .filter(|item| !item.is_empty())
+        .collect()
 }
 
 /// The cookie key from its base64 text. No refusal shows the text.
@@ -178,12 +219,12 @@ fn secret(variable: &str) -> Result<Option<String>, Error> {
 mod tests {
     use base64::Engine;
 
-    use super::{Config, ConsoleArgs};
+    use super::{Config, Settings};
 
     /// The console's settings with this URL and these allowed domains and groups, and both secrets.
     fn read(url: &str, domains: &[&str], groups: &[&str]) -> Result<Config, super::Error> {
-        let list = |items: &[&str]| (!items.is_empty()).then(|| items.iter().map(|item| (*item).to_owned()).collect());
-        let args = ConsoleArgs {
+        let list = |items: &[&str]| (!items.is_empty()).then(|| items.join(","));
+        let args = Settings {
             console_url: Some(url.to_owned()),
             oidc_issuer: Some("https://id.example.com".to_owned()),
             oidc_client_id: Some("console".to_owned()),

@@ -26,7 +26,7 @@ impl OneSlot {
     async fn start() -> OneSlot {
         let database = Database::fresh().await;
         let client = InAppClient::connect(definition, &database.url).await.unwrap();
-        let app = App::with(&database, &["server", "worker", "--queues", "default=1"], "test");
+        let app = App::with_env(&database, &["server", "worker"], "test", &[("DOWNBEAT_QUEUES", "default=1")]);
         OneSlot { database, client, app }
     }
 
@@ -59,7 +59,7 @@ async fn every_function_run_gets_a_new_child() {
 async fn an_idle_slot_has_no_child_until_it_claims_a_run() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let app = App::with(&database, &["worker", "--queues", "default=2"], "test");
+    let app = App::with_env(&database, &["worker"], "test", &[("DOWNBEAT_QUEUES", "default=2")]);
     eventually(&database.pool, "SELECT EXISTS (SELECT 1 FROM downbeat.worker)", SOON).await;
     // Long enough for a child started with the slots to show.
     tokio::time::sleep(Duration::from_secs(1)).await;
@@ -102,7 +102,7 @@ async fn what_a_function_leaves_running_ends_with_its_run() {
 async fn no_child_outlives_a_shutdown() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let app = App::with(&database, &["server", "worker", "--queues", "default=2"], "test");
+    let app = App::with_env(&database, &["server", "worker"], "test", &[("DOWNBEAT_QUEUES", "default=2")]);
     let run = client.start(naps, Number { n: 10_000 }).await.unwrap().run_id();
     eventually(
         &database.pool,
@@ -143,8 +143,12 @@ async fn no_child_outlives_a_shutdown() {
 async fn a_child_that_is_not_ready_within_a_minute_is_given_up_on() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let _app =
-        App::with_env(&database, &["server", "worker", "--queues", "default=1"], "test", &[("E2E_CHILD_STALLS", "1")]);
+    let _app = App::with_env(
+        &database,
+        &["server", "worker"],
+        "test",
+        &[("DOWNBEAT_QUEUES", "default=1"), ("E2E_CHILD_STALLS", "1")],
+    );
 
     let run = client.start(echo, Text { text: "never called".into() }).await.unwrap().run_id();
     let given_up = format!(
@@ -165,7 +169,7 @@ async fn a_child_that_is_not_ready_within_a_minute_is_given_up_on() {
 async fn a_function_runs_on_a_multi_thread_runtime() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let _app = App::with(&database, &["worker", "--queues", "default=1"], "test");
+    let _app = App::with_env(&database, &["worker"], "test", &[("DOWNBEAT_QUEUES", "default=1")]);
     let run = client.start(downbeat_e2e::process_jobs::tells_its_runtime, ()).await.unwrap().run_id();
     let ended = finished(&database.pool, run, SOON).await;
     assert_eq!(ended.status, "succeeded", "{ended:?}");
@@ -264,7 +268,7 @@ async fn every_process_is_started_from_one_dedicated_thread() {
 async fn a_function_runs_in_a_child_of_the_worker() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let app = App::with(&database, &["worker", "--queues", "default=1"], "test");
+    let app = App::with_env(&database, &["worker"], "test", &[("DOWNBEAT_QUEUES", "default=1")]);
 
     let run = client.start(child_and_parent, ()).await.unwrap().run_id();
     let done = finished(&database.pool, run, SOON).await;
@@ -278,7 +282,7 @@ async fn a_function_runs_in_a_child_of_the_worker() {
 async fn a_link_adapter_runs_in_the_worker() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let app = App::with(&database, &["worker", "--queues", "default=1"], "test");
+    let app = App::with_env(&database, &["worker"], "test", &[("DOWNBEAT_QUEUES", "default=1")]);
 
     client.start(starts_a_mapped_link, Number { n: 0 }).await.unwrap();
     let kept = finished_job(&database.pool, "keeps_its_number", SOON).await;
@@ -292,7 +296,7 @@ async fn a_link_adapter_runs_in_the_worker() {
 async fn a_child_serves_one_run() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let _app = App::with(&database, &["worker", "--queues", "default=2"], "test");
+    let _app = App::with_env(&database, &["worker"], "test", &[("DOWNBEAT_QUEUES", "default=2")]);
     let base = std::env::temp_dir().join(format!("spans-{}", Uuid::new_v4()));
     std::fs::create_dir_all(&base).unwrap();
 
@@ -341,7 +345,7 @@ fn processes_connected_to_postgres() -> Vec<u32> {
 async fn a_child_holds_no_database_connection_while_its_function_runs() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let app = App::with(&database, &["worker", "--queues", "default=1"], "test");
+    let app = App::with_env(&database, &["worker"], "test", &[("DOWNBEAT_QUEUES", "default=1")]);
     let run = client.start(naps, Number { n: 4000 }).await.unwrap().run_id();
     eventually(
         &database.pool,

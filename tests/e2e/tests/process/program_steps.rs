@@ -100,8 +100,12 @@ async fn a_step_that_exits_76_skips_the_run_with_the_last_line_of_stderr() {
 async fn a_failed_step_fails_the_run_with_its_exit_code_and_redacted_stderr() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let _app =
-        App::with_env(&database, &["server", "worker", "--queues", "default=2"], "test", &[("E2E_SECRET", "hunter2")]);
+    let _app = App::with_env(
+        &database,
+        &["server", "worker"],
+        "test",
+        &[("DOWNBEAT_QUEUES", "default=2"), ("E2E_SECRET", "hunter2")],
+    );
 
     let run = client.start(step_fails_with_a_secret, ()).await.unwrap().run_id();
     let done = finished(&database.pool, run, SOON).await;

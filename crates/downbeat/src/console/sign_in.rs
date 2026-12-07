@@ -133,7 +133,7 @@ impl Refusal {
     }
 }
 
-/// The provider, or a 404 in `--local` mode, which signs nobody in.
+/// The provider, or a 404 in `DOWNBEAT_LOCAL` mode, which signs nobody in.
 fn provider(cx: &Cx) -> Option<&Provider> {
     match &context::<Console>(cx).access {
         Access::SignIn(provider) => Some(provider),

@@ -56,7 +56,7 @@ What downbeat protects against:
   SameSite=Lax` cookie with the `__Host-` prefix, limited by idle and absolute lifetimes; the
   console keeps no session store. Every change needs the session's CSRF token, and every page
   sends a strict Content Security Policy and refuses framing.
-- **Secrets in settings.** Settings come from flags and environment variables, never from files.
+- **Secrets in settings.** Settings come from `DOWNBEAT_` environment variables, never from flags or files.
   The console's client secret and cookie key are read only from the environment and never shown,
   and the child process that runs a job function does not get them. This stops
   accidental leaks only: job code runs as the same user and can read the worker's own
@@ -66,7 +66,7 @@ What downbeat protects against:
   A `DOWNBEAT_` variable the binary does not read stops it at start, so a misspelt setting is not
   silently ignored. The value of every secret variable passed to a program is replaced with
   `[redacted]` in its standard error before it is logged or stored.
-- **The local try-out mode used for real.** `--local` trusts a published development key and signs
+- **The local try-out mode used for real.** `DOWNBEAT_LOCAL=true` trusts a published development key and signs
   in no one, so it listens on a loopback address only, and its console answers only requests
   addressed to this machine.
 

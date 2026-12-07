@@ -3,8 +3,9 @@
 For operators who turn the console on. It covers trying it locally, setting up OpenID Connect
 sign-in, the secrets, and how sessions work. What the screens show is in [Screens](../operate/screens.md).
 
-The console is part of the server. A server started with `--listen` serves it on that address,
-beside the API and the health checks, when `DOWNBEAT_CONSOLE_URL` is set or with `--local`. There
+The console is part of the server. A server with `DOWNBEAT_LISTEN` serves it on that address,
+beside the API and the health checks, when `DOWNBEAT_CONSOLE_URL` is set or with
+`DOWNBEAT_LOCAL=true`. There
 is nothing else to install.
 
 - The pages are rendered on the server as plain HTML. The only script is a vendored copy of htmx,
@@ -20,16 +21,17 @@ is nothing else to install.
 ```sh
 export DOWNBEAT_DATABASE_URL=postgres://localhost/myproduct
 export DOWNBEAT_ENVIRONMENT=dev
-<binary> server worker --queues default=4 --local
+export DOWNBEAT_LOCAL=true
+<binary> server worker
 ```
 
 Then open the address the server logs as `listening`, by default <http://127.0.0.1:7400>.
 
-- `--local` skips sign-in. Every visitor is one stand-in person, `local@localhost`.
-- It listens on `127.0.0.1:7400`, or on `--listen`, which must then be a loopback address.
+- `DOWNBEAT_LOCAL=true` skips sign-in. Every visitor is one stand-in person, `local@localhost`.
+- It listens on `127.0.0.1:7400`, or on `DOWNBEAT_LISTEN`, which must then be a loopback address.
 - The console answers only requests whose `Host` is `127.0.0.1`, `localhost` or `[::1]` on that
   port, so another site cannot reach it through the browser.
-- `--local` conflicts with `DOWNBEAT_CONSOLE_URL`.
+- `DOWNBEAT_LOCAL=true` is refused with `DOWNBEAT_CONSOLE_URL`.
 
 ## Turn it on
 
@@ -47,17 +49,13 @@ Then open the address the server logs as `listening`, by default <http://127.0.0
    DOWNBEAT_OIDC_CLIENT_SECRET=<from your secret store>
    DOWNBEAT_COOKIE_KEY=<from your secret store>
    DOWNBEAT_ALLOWED_DOMAINS=example.com
+   DOWNBEAT_LISTEN=10.0.0.5:7400
    ```
 
-   Every variable, its flag and its default are in the
+   Every variable and its default are in the
    [environment reference](../reference/environment.md#the-console).
-4. **Start the server with a listener:**
-
-   ```sh
-   <binary> server --listen 10.0.0.5:7400
-   ```
-
-   API keys are optional beside the console; without them, every API call is refused. See the
+4. **Start the server** with `<binary> server`. `DOWNBEAT_LISTEN` above is where it serves the
+   console. API keys are optional beside the console; without them, every API call is refused. See the
    [service files](deploy.md#example-service-files).
 5. **Put it behind HTTPS** ([TLS at the proxy](deploy.md#the-listener-and-tls)).
    `DOWNBEAT_CONSOLE_URL` must be `https`, or plain `http` on a loopback host such as
@@ -66,7 +64,7 @@ Then open the address the server logs as `listening`, by default <http://127.0.0
 The server checks all of this at start and refuses to start, naming the problem, when:
 
 - a console variable is set without `DOWNBEAT_CONSOLE_URL`;
-- `DOWNBEAT_CONSOLE_URL` is set without `--listen`;
+- `DOWNBEAT_CONSOLE_URL` is set without `DOWNBEAT_LISTEN`;
 - neither `DOWNBEAT_ALLOWED_DOMAINS` nor `DOWNBEAT_ALLOWED_GROUPS` lists anyone, because
   otherwise anyone the provider knows could sign in;
 - a secret is missing, or the cookie key is not 64 bytes in base64;
@@ -75,8 +73,8 @@ The server checks all of this at start and refuses to start, naming the problem,
 
 ### Secrets
 
-- `DOWNBEAT_OIDC_CLIENT_SECRET` and `DOWNBEAT_COOKIE_KEY` are read only from the environment.
-  They have no flag, because a flag's value shows in the process list.
+- `DOWNBEAT_OIDC_CLIENT_SECRET` and `DOWNBEAT_COOKIE_KEY` are never shown, and a job
+  function's child process does not get them.
 - A refusal names the variable but never shows its value.
 - The child process that runs a job function does not get either variable. This stops
   accidental leaks only: job code runs as the same user and can read the worker's own
@@ -112,7 +110,7 @@ The console uses OpenID Connect with the authorization-code flow, PKCE (`S256`),
   people by it.
 - A person may sign in when their email's domain is in `DOWNBEAT_ALLOWED_DOMAINS` (in any case),
   or one of their groups is in `DOWNBEAT_ALLOWED_GROUPS`. Groups are read from the claim
-  `DOWNBEAT_GROUPS_CLAIM` names, default `groups`, as an array of strings or one string.
+  `DOWNBEAT_GROUPS_CLAIM` names, as an array of strings or one string.
 - **With Google**, admit your Workspace by its `hd` claim, not by email domain: anyone can
   create a personal Google account with an existing address at your domain, and Google reports
   it as verified, while only accounts your Workspace manages carry `hd`. Set the issuer to
@@ -131,9 +129,9 @@ The console uses OpenID Connect with the authorization-code flow, PKCE (`S256`),
   and links from mail or chat come from another site and must still arrive signed in.
 - On a loopback `http` URL the cookies go without `Secure` and therefore without the `__Host-`
   prefix.
-- A session ends after `DOWNBEAT_SESSION_IDLE_HOURS` without use (default 12) or
-  `DOWNBEAT_SESSION_ABSOLUTE_HOURS` after sign-in (default 168). Each must be from 1 to 8760
-  hours (a year).
+- A session ends after `DOWNBEAT_SESSION_IDLE_HOURS` without use or
+  `DOWNBEAT_SESSION_ABSOLUTE_HOURS` after sign-in; their defaults and limits are in the
+  [environment reference](../reference/environment.md#the-console).
 - The session holds the email, the CSRF token and its two times. Groups are checked only at
   sign-in, so someone removed from an allowed group keeps their session until it ends.
 - Signing out clears the browser's cookie. The console keeps no list of sessions, so a copy of the

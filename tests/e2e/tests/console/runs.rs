@@ -1,4 +1,4 @@
-//! The runs, run and chain screens in `--local` mode, read and used as a person does: the list
+//! The runs, run and chain screens in `DOWNBEAT_LOCAL` mode, read and used as a person does: the list
 //! filters and pages in the database, a live section answers htmx with itself alone, and every
 //! action on a run or chain previews without writing, applies on confirm as `local@localhost`,
 //! and shows a refusal when the run's state does not allow it.

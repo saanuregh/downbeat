@@ -83,7 +83,7 @@ export DOWNBEAT_SERVER_URL=https://downbeat.internal DOWNBEAT_API_KEY=<a key fro
 - The preview prints what the start would do and changes nothing; the second line starts it and
   prints `created run <id>`, or `joined run <id>` when the same work is already queued.
 - It takes `--for-date` and `--ignore-conditions` as the form's date and option do. The audit
-  records the key's name. Every flag is in the [command line reference](../reference/cli.md#start).
+  records the key's name. Every argument is in the [command line reference](../reference/cli.md#start).
 - `run-once` is different: it calls the function in the terminal's process, with no history and
   no limits.
 

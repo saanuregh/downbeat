@@ -26,7 +26,7 @@ definition.migrations(downbeat::Migrations::Manual);
 Then run the step before you roll out:
 
 ```sh
-<binary> migrate   # reads DOWNBEAT_DATABASE_URL, or --database-url
+<binary> migrate   # reads DOWNBEAT_DATABASE_URL
 ```
 
 - `migrate` brings the schema up to date and exits. Several at once are safe, and running it

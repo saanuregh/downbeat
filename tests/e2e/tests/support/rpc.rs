@@ -1,4 +1,4 @@
-//! The test product as a program calls it: through `downbeat::rpc::Client`, with the `--local` key
+//! The test product as a program calls it: through `downbeat::rpc::Client`, with the `DOWNBEAT_LOCAL` key
 //! or a key `DOWNBEAT_API_KEYS` lists, or with raw bodies to see each JSON-RPC answer as it is.
 //!
 //! Every `*_rpc*` function starts the product and answers an [`Rpc`] once its RPC answers. A call
@@ -21,7 +21,7 @@ use super::{App, Database, free_port, with_api_keys};
 /// The name of [`keyed_rpc`]'s API key, as the audit records it.
 pub const CALLER: &str = "product";
 
-/// The caller `--local` trusts, as the audit records it.
+/// The caller `DOWNBEAT_LOCAL` trusts, as the audit records it.
 pub const LOCAL: &str = "local";
 
 /// The test product running, and a client calling its RPC.
@@ -34,7 +34,7 @@ pub struct Rpc {
     pub key: String,
 }
 
-/// `server worker --queues default=2 --local` in environment `test`.
+/// `server worker` with `DOWNBEAT_QUEUES=default=2` and `DOWNBEAT_LOCAL=true` in environment `test`.
 pub async fn local_rpc(database: &Database) -> Rpc {
     local_rpc_in(database, "test").await
 }
@@ -42,28 +42,28 @@ pub async fn local_rpc(database: &Database) -> Rpc {
 /// The same, in this environment (`schedules` turns on the every-second schedule, `rules` the rule
 /// schedules).
 pub async fn local_rpc_in(database: &Database, environment: &str) -> Rpc {
-    local_rpc_with(database, &["server", "worker", "--queues", "default=2"], environment, &[]).await
+    local_rpc_with(database, &["server", "worker"], environment, &[("DOWNBEAT_QUEUES", "default=2")]).await
 }
 
-/// A server with `--local` and no worker, so runs stay queued.
+/// A server with `DOWNBEAT_LOCAL=true` and no worker, so runs stay queued.
 pub async fn local_rpc_without_worker(database: &Database) -> Rpc {
     local_rpc_with(database, &["server"], "test", &[]).await
 }
 
-/// The test product with these roles plus `--local` on a free port, in this environment and with
-/// extra environment variables, calling with the `--local` key.
+/// The test product with these roles and `DOWNBEAT_LOCAL=true` on a free port, in this environment
+/// and with extra environment variables, calling with the development key.
 pub async fn local_rpc_with(database: &Database, roles: &[&str], environment: &str, env: &[(&str, &str)]) -> Rpc {
     let listen = format!("127.0.0.1:{}", free_port());
     let base = format!("http://{listen}");
-    let mut args = roles.to_vec();
-    args.extend(["--local", "--listen", &listen]);
-    let app = App::with_env(database, &args, environment, env);
+    let mut env = env.to_vec();
+    env.extend([("DOWNBEAT_LOCAL", "true"), ("DOWNBEAT_LISTEN", &listen)]);
+    let app = App::with_env(database, roles, environment, &env);
     super::wait_until_up(&base).await;
     let client = Client::new(&base, LOCAL_DEVELOPMENT_KEY);
     Rpc { app, client, base, key: LOCAL_DEVELOPMENT_KEY.to_owned() }
 }
 
-/// `server worker --queues default=2` with `DOWNBEAT_API_KEYS` trusting a new key named
+/// `server worker` with `DOWNBEAT_QUEUES=default=2` and `DOWNBEAT_API_KEYS` trusting a new key named
 /// [`CALLER`], calling with that key.
 pub async fn keyed_rpc(database: &Database) -> Rpc {
     keyed_rpc_with_api_keys(database, "").await

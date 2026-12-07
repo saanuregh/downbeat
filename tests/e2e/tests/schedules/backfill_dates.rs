@@ -43,7 +43,7 @@ async fn two_servers_driving_one_backfill_start_each_date_once() {
     let database = Database::fresh().await;
     let pool = &database.pool;
     let first = local_rpc_in(&database, "rules").await;
-    let second = App::logging(&database, &["server", "worker", "--queues", "default=2"], "rules");
+    let second = App::logging_with_env(&database, &["server", "worker"], "rules", &[("DOWNBEAT_QUEUES", "default=2")]);
     let third = App::logging(&database, &["server"], "rules");
     second.wait_until_logged("server started").await;
     third.wait_until_logged("server started").await;

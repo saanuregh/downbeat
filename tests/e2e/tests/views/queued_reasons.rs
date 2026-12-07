@@ -13,9 +13,9 @@ use support::rpc::{
 };
 use support::{Database, SOON, eventually, execute, sql};
 
-/// The test product with the `--local` RPC and one worker slot on `default`.
+/// The test product with the `DOWNBEAT_LOCAL` RPC and one worker slot on `default`.
 async fn with_one_slot(database: &Database) -> Rpc {
-    local_rpc_with(database, &["server", "worker", "--queues", "default=1"], "test", &[]).await
+    local_rpc_with(database, &["server", "worker"], "test", &[("DOWNBEAT_QUEUES", "default=1")]).await
 }
 
 #[tokio::test]

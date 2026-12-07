@@ -12,10 +12,12 @@ target=$(cargo metadata --format-version 1 --no-deps | grep -o '"target_director
 
 export DOWNBEAT_DATABASE_URL="$DEV_PG_URL"
 export DOWNBEAT_ENVIRONMENT=dev
+export DOWNBEAT_QUEUES=default=4,heavy=1
+export DOWNBEAT_LOCAL=true
 # A made-up value for the job that shows how secrets are hidden.
 export DEMO_UPLOAD_TOKEN=demo-upload-token-not-a-secret
 
-"$target/debug/examples/market" server worker --queues default=4,heavy=1 --local &
+"$target/debug/examples/market" server worker &
 product=$!
 trap 'kill $product 2>/dev/null; wait; stop_postgres' EXIT INT TERM
 

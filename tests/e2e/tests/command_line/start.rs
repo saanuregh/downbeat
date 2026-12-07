@@ -25,7 +25,7 @@ fn start(server: &str, key: &str, args: &[&str]) -> Printed {
     let output = Command::new(env!("CARGO_BIN_EXE_e2e-app"))
         .arg("start")
         .args(args)
-        .args(["--server-url", server])
+        .env("DOWNBEAT_SERVER_URL", server)
         .env("DOWNBEAT_API_KEY", key)
         .env("RUST_LOG", "warn")
         .stdin(Stdio::null())

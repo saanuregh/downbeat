@@ -1,5 +1,5 @@
 //! The console's pipelines, pipeline, queues, calendar, report and audit screens, read and used as
-//! a person does in `--local` mode: each renders what the server holds, the audit pages by
+//! a person does in `DOWNBEAT_LOCAL` mode: each renders what the server holds, the audit pages by
 //! cursor, the queues refresh as a fragment, and each action previews without writing, applies on
 //! confirm in the person's name, and shows a refusal.
 
@@ -7,7 +7,7 @@ use crate::support;
 
 use support::{Database, local_console, seed_queued};
 
-/// The stand-in person `--local` acts as.
+/// The stand-in person `DOWNBEAT_LOCAL` acts as.
 const PERSON: &str = "local@localhost";
 
 async fn count(database: &Database, sql: &'static str) -> i64 {

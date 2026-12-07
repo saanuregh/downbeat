@@ -1,6 +1,6 @@
-//! The server-rendered console, served by the server on its `--listen` address beside the API:
+//! The server-rendered console, served by the server on its `DOWNBEAT_LISTEN` address beside the API:
 //! every path the API does not route is a console page. It runs only with `DOWNBEAT_CONSOLE_URL`
-//! (people sign in with OpenID Connect) or `--local` (one stand-in person, this machine only).
+//! (people sign in with OpenID Connect) or `DOWNBEAT_LOCAL` (one stand-in person, this machine only).
 //!
 //! Pages live under the route group `/(console)`, which the served URLs do not show: the
 //! [`session::signed_in`] layer wraps exactly them, so sign-in (`/auth/…`) and the assets
@@ -51,7 +51,7 @@ pub(crate) enum Error {
 /// How people reach the console.
 #[derive(Debug)]
 pub(crate) enum Access {
-    /// `--local`: no sign-in; one stand-in person, and requests only to this machine's own names
+    /// `DOWNBEAT_LOCAL`: no sign-in; one stand-in person, and requests only to this machine's own names
     /// on this port.
     Local {
         port: u16,
@@ -71,7 +71,7 @@ pub(crate) struct Console {
     access: Access,
 }
 
-/// The console with these settings, or for `--local` listening on `port` when `None`: discovers
+/// The console with these settings, or for `DOWNBEAT_LOCAL` listening on `port` when `None`: discovers
 /// the identity provider, and returns the console as a service to mount.
 pub(crate) async fn service(
     config: Option<Config>,
@@ -121,7 +121,7 @@ pub(crate) fn zone(cx: &Cx) -> Tz {
 const CONTENT_SECURITY_POLICY: &str = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; \
      form-action 'self'; frame-ancestors 'none'";
 
-/// Wraps every request the console answers: in `--local` mode it refuses names other than this
+/// Wraps every request the console answers: in `DOWNBEAT_LOCAL` mode it refuses names other than this
 /// machine's own, then it sets the security headers on the answer.
 #[layer("/")]
 async fn security(cx: &Cx, body: Body, next: Next<'_>) -> topcoat::Result<Response> {
@@ -130,7 +130,7 @@ async fn security(cx: &Cx, body: Body, next: Next<'_>) -> topcoat::Result<Respon
         if !host.is_some_and(|host| is_this_machine(host, *port)) {
             return (
                 StatusCode::FORBIDDEN,
-                "in --local mode the console answers only to 127.0.0.1, localhost or [::1]",
+                "in DOWNBEAT_LOCAL mode the console answers only to 127.0.0.1, localhost or [::1]",
             )
                 .into_response(cx);
         }
@@ -143,7 +143,7 @@ async fn security(cx: &Cx, body: Body, next: Next<'_>) -> topcoat::Result<Respon
     Ok(response)
 }
 
-/// Whether `host`, a request's `Host` header, names this machine on `port`. In `--local` mode
+/// Whether `host`, a request's `Host` header, names this machine on `port`. In `DOWNBEAT_LOCAL` mode
 /// everyone is the stand-in person, so a page elsewhere must not reach the console by pointing its
 /// own name at this machine (DNS rebinding).
 fn is_this_machine(host: &str, port: u16) -> bool {

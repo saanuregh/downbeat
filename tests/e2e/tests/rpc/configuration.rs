@@ -1,4 +1,4 @@
-//! The RPC's configuration and authentication rules: when it is on and where `--local` listens, a
+//! The RPC's configuration and authentication rules: when it is on and where `DOWNBEAT_LOCAL` listens, a
 //! call with no key, and the answer to a database error.
 
 use crate::support;
@@ -11,7 +11,7 @@ use serde_json::json;
 use support::rpc::{local_rpc, refusal};
 use support::{App, Database, SOON};
 
-/// The address `--local` listens on when given none.
+/// The address `DOWNBEAT_LOCAL` listens on when given none.
 const LOCAL_DEFAULT: &str = "127.0.0.1:7400";
 
 fn accepts_connections(address: &str) -> bool {
@@ -34,15 +34,15 @@ async fn the_api_is_off_without_listen_or_local_and_local_defaults_to_port_7400(
     let without = App::with(&database, &["server"], "test");
     server_started(&database).await;
     tokio::time::sleep(Duration::from_secs(1)).await;
-    assert!(!accepts_connections(LOCAL_DEFAULT), "a server without --listen or --local listens nowhere");
+    assert!(!accepts_connections(LOCAL_DEFAULT), "a server without DOWNBEAT_LISTEN or DOWNBEAT_LOCAL listens nowhere");
     without.stop();
 
     let database = Database::fresh().await;
-    let _local = App::with(&database, &["server", "--local"], "test");
+    let _local = App::with_env(&database, &["server"], "test", &[("DOWNBEAT_LOCAL", "true")]);
     let base = format!("http://{LOCAL_DEFAULT}");
     let deadline = tokio::time::Instant::now() + SOON;
     while reqwest::get(format!("{base}/healthz")).await.is_err() {
-        assert!(tokio::time::Instant::now() < deadline, "--local did not listen on {LOCAL_DEFAULT}");
+        assert!(tokio::time::Instant::now() < deadline, "DOWNBEAT_LOCAL did not listen on {LOCAL_DEFAULT}");
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
     let jobs = Client::new(&base, LOCAL_DEVELOPMENT_KEY).call_as::<Vec<JobView>>(Request::JobsList {}).await;

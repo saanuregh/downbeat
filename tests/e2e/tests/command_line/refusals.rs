@@ -1,6 +1,6 @@
 //! The test product's command line refuses a start it cannot serve safely: an environment the
 //! definition does not list (in `run-once` and a child process too), an RPC with no API keys or open
-//! beyond this machine in `--local` mode, API keys that are malformed or listed twice, and a console
+//! beyond this machine in `DOWNBEAT_LOCAL` mode, API keys that are malformed or listed twice, and a console
 //! setting without the console.
 
 use crate::support;
@@ -10,14 +10,18 @@ use std::process::{Command, Output, Stdio};
 use support::{Database, free_port};
 
 /// What a refused start printed, after checking it exited with a failure.
-fn refused(database: &Database, args: &[&str], environment: &str) -> String {
-    refused_in(database, args, Some(environment))
+fn refused(database: &Database, args: &[&str], environment: &str, variables: &[(&str, &str)]) -> String {
+    refused_in(database, args, Some(environment), variables)
 }
 
 /// The same, with no environment when `environment` is `None`.
-fn refused_in(database: &Database, args: &[&str], environment: Option<&str>) -> String {
+fn refused_in(database: &Database, args: &[&str], environment: Option<&str>, variables: &[(&str, &str)]) -> String {
     let mut command = Command::new(env!("CARGO_BIN_EXE_e2e-app"));
-    command.args(args).env("DOWNBEAT_DATABASE_URL", &database.url).env("RUST_LOG", "warn");
+    command
+        .args(args)
+        .envs(variables.iter().copied())
+        .env("DOWNBEAT_DATABASE_URL", &database.url)
+        .env("RUST_LOG", "warn");
     match environment {
         Some(environment) => command.env("DOWNBEAT_ENVIRONMENT", environment),
         None => command.env_remove("DOWNBEAT_ENVIRONMENT"),
@@ -33,7 +37,8 @@ fn refused_listening_with(database: &Database, variables: &[(&str, &str)]) -> St
     let listen = format!("127.0.0.1:{}", free_port());
     let mut command = Command::new(env!("CARGO_BIN_EXE_e2e-app"));
     command
-        .args(["server", "--listen", &listen])
+        .arg("server")
+        .env("DOWNBEAT_LISTEN", &listen)
         .envs(variables.iter().copied())
         .env("DOWNBEAT_DATABASE_URL", &database.url)
         .env("DOWNBEAT_ENVIRONMENT", "test")
@@ -51,20 +56,16 @@ fn refused_api_keys(database: &Database, api_keys: &str) -> String {
 #[tokio::test]
 async fn an_environment_the_definition_does_not_list_is_refused_at_start() {
     let database = Database::fresh().await;
-    let stderr = refused(&database, &["server", "worker", "--queues", "default=1"], "nowhere");
+    let stderr = refused(&database, &["server", "worker"], "nowhere", &[("DOWNBEAT_QUEUES", "default=1")]);
     assert!(stderr.contains("environment 'nowhere' is not one the definition lists"), "{stderr}");
 }
 
 #[tokio::test]
 async fn a_server_or_worker_without_an_environment_is_refused() {
     let database = Database::fresh().await;
-    for args in [&["server"][..], &["worker", "--queues", "default=1"], &["server", "worker", "--queues", "default=1"]]
-    {
-        let stderr = refused_in(&database, args, None);
-        assert!(
-            stderr.contains("say which environment this is with DOWNBEAT_ENVIRONMENT or --environment"),
-            "{args:?}: {stderr}"
-        );
+    for args in [&["server"][..], &["worker"], &["server", "worker"]] {
+        let stderr = refused_in(&database, args, None, &[("DOWNBEAT_QUEUES", "default=1")]);
+        assert!(stderr.contains("say which environment this is with DOWNBEAT_ENVIRONMENT;"), "{args:?}: {stderr}");
     }
 }
 
@@ -72,17 +73,17 @@ async fn a_server_or_worker_without_an_environment_is_refused() {
 async fn listen_without_api_keys_is_refused() {
     let database = Database::fresh().await;
     let listen = format!("127.0.0.1:{}", free_port());
-    let stderr = refused(&database, &["server", "--listen", &listen], "test");
-    assert!(stderr.contains("--listen needs API keys in DOWNBEAT_API_KEYS"), "{stderr}");
+    let stderr = refused(&database, &["server"], "test", &[("DOWNBEAT_LISTEN", &listen)]);
+    assert!(stderr.contains("DOWNBEAT_LISTEN needs API keys in DOWNBEAT_API_KEYS"), "{stderr}");
     let stderr = refused_api_keys(&database, " , ");
-    assert!(stderr.contains("--listen needs API keys in DOWNBEAT_API_KEYS"), "an empty list: {stderr}");
+    assert!(stderr.contains("DOWNBEAT_LISTEN needs API keys in DOWNBEAT_API_KEYS"), "an empty list: {stderr}");
 }
 
 #[tokio::test]
 async fn local_with_an_address_beyond_this_machine_is_refused() {
     let database = Database::fresh().await;
     let listen = format!("0.0.0.0:{}", free_port());
-    let stderr = refused(&database, &["server", "--local", "--listen", &listen], "test");
+    let stderr = refused(&database, &["server"], "test", &[("DOWNBEAT_LOCAL", "true"), ("DOWNBEAT_LISTEN", &listen)]);
     assert!(stderr.contains("is not a loopback address"), "{stderr}");
 }
 
@@ -157,14 +158,6 @@ fn run_once_refuses_an_environment_the_definition_does_not_list() {
     assert!(stderr.contains("the definition has problems"), "{stderr}");
     assert!(stderr.contains("environment 'nowhere' is not one the definition lists"), "{stderr}");
     assert!(text(&output.stdout).is_empty(), "the job ran: {}", text(&output.stdout));
-}
-
-#[test]
-fn run_once_refuses_the_environment_given_as_an_argument_too() {
-    let output = app(&["run-once", "counts_letters", "--input", r#"{"n":3}"#, "--environment", "nowhere"], &[]);
-    let stderr = text(&output.stderr);
-    assert!(!output.status.success(), "run-once succeeded: {stderr}");
-    assert!(stderr.contains("environment 'nowhere' is not one the definition lists"), "{stderr}");
 }
 
 #[test]

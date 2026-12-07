@@ -120,7 +120,7 @@ async fn run_now_takes_the_date_in_the_schedules_zone() {
 async fn a_run_reads_today_in_the_definitions_zone() {
     let zone = zone_off_utcs_date();
     let database = Database::fresh().await;
-    let _app = App::with_env(&database, &["worker", "--queues", "default=1"], "test", &[("E2E_ZONE", zone)]);
+    let _app = App::with_env(&database, &["worker"], "test", &[("DOWNBEAT_QUEUES", "default=1"), ("E2E_ZONE", zone)]);
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
     for _ in 0..2 {
         let today = local_today(&database, zone).await;

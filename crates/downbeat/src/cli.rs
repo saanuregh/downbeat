@@ -16,8 +16,12 @@ use crate::registry::Registry;
 use crate::store::Store;
 use crate::worker::Shutdown;
 
+/// The after-help of every command that reads settings.
+const SETTINGS: &str = "Settings come from DOWNBEAT_* environment variables, such as DOWNBEAT_DATABASE_URL; \
+docs/reference/environment.md lists each with its default.";
+
 #[derive(Debug, Parser)]
-#[command(about = "Runs this product's jobs with downbeat.", version)]
+#[command(about = "Runs this product's jobs with downbeat.", version, after_help = SETTINGS)]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -26,33 +30,20 @@ struct Cli {
 #[derive(Debug, Subcommand)]
 enum Command {
     /// Fire schedules, drive backfills, deliver callbacks and serve the RPC and the console. Write
-    /// `server worker` to run jobs in the same process.
+    /// `server worker` to run jobs in the same process, on the queues in `DOWNBEAT_QUEUES`.
+    #[command(after_help = SETTINGS)]
     Server {
         /// `worker`, to also run the worker role in this process.
         #[arg(value_parser = ["worker"])]
         also: Option<String>,
-        /// With `worker`: queues and slots, such as `heavy=1,default=8`. Default: `default=4`.
-        #[arg(long, value_parser = parse_queues, requires = "also")]
-        queues: Option<Queues>,
-        #[command(flatten)]
-        listen: Box<ListenArgs>,
-        #[command(flatten)]
-        pool: PoolArgs,
-        #[command(flatten)]
-        common: Common,
     },
-    /// Claim and run jobs from the named queues.
-    Worker {
-        #[command(flatten)]
-        worker: WorkerArgs,
-        #[command(flatten)]
-        pool: PoolArgs,
-        #[command(flatten)]
-        common: Common,
-    },
+    /// Claim and run jobs from the queues in `DOWNBEAT_QUEUES`.
+    #[command(after_help = SETTINGS)]
+    Worker,
     /// Build the definition as a real start would, print every pipeline, and fail on problems.
     Check,
     /// Call one job's function in this process: no supervisor, no history and no limits.
+    #[command(after_help = SETTINGS)]
     RunOnce {
         job: String,
         /// The input, as JSON.
@@ -64,24 +55,18 @@ enum Command {
         /// Ask for a dry run; only a job marked `supports_dry_run` accepts one.
         #[arg(long)]
         dry_run: bool,
-        #[arg(long, env = env::ENVIRONMENT)]
-        environment: Option<String>,
     },
     /// Start a job through a running server's RPC, with history, limits and the audit, as the
-    /// console's Start… does. The API key is read only from `DOWNBEAT_API_KEY`.
+    /// console's Start… does. The server is `DOWNBEAT_SERVER_URL` and the API key `DOWNBEAT_API_KEY`.
+    #[command(after_help = SETTINGS)]
     Start(StartArgs),
     /// Bring the `downbeat` schema up to date and exit, for a definition that leaves migrating to
     /// a separate deploy step. Safe to run several at once, and again.
-    Migrate {
-        /// The product's Postgres; the engine's tables are in its `downbeat` schema.
-        #[arg(long, env = env::DATABASE_URL)]
-        database_url: String,
-    },
+    #[command(after_help = SETTINGS)]
+    Migrate,
     /// Succeed when a worker on this machine has refreshed its row within two heartbeats.
-    Health {
-        #[command(flatten)]
-        common: Common,
-    },
+    #[command(after_help = SETTINGS)]
+    Health,
     /// Print a new random API key for a program that calls the RPC, then the `name=<sha256>` item
     /// that trusts it. Give the key to the program; add the item to the server's `DOWNBEAT_API_KEYS`.
     Keygen {
@@ -89,16 +74,6 @@ enum Command {
         #[arg(long)]
         name: String,
     },
-}
-
-#[derive(Debug, Args)]
-struct Common {
-    /// The product's Postgres; the engine's tables are in its `downbeat` schema.
-    #[arg(long, env = env::DATABASE_URL)]
-    database_url: String,
-    /// Which of the definition's environments this is; it selects the schedules.
-    #[arg(long, env = env::ENVIRONMENT)]
-    environment: Option<String>,
 }
 
 #[derive(Debug, Args)]
@@ -117,99 +92,85 @@ struct StartArgs {
     /// Print what the start would do, and the conditions that are false now; start nothing.
     #[arg(long)]
     preview: bool,
-    /// The server to call, such as `https://downbeat.internal`. With `--local`, default
-    /// `http://127.0.0.1:7400`.
-    #[arg(long, env = env::SERVER_URL)]
-    server_url: Option<String>,
-    /// Call a server started with `--local`, with its development key.
-    #[arg(long)]
-    local: bool,
 }
 
-#[derive(Debug, Args)]
-struct WorkerArgs {
-    /// Queues and slots: `heavy=1,default=8`.
-    #[arg(long, value_parser = parse_queues, default_value = "default=4")]
-    queues: Queues,
+/// The settings every role and `health` read.
+struct Common {
+    /// The product's Postgres; the engine's tables are in its `downbeat` schema.
+    database_url: String,
+    /// Which of the definition's environments this is; it selects the schedules.
+    environment: Option<String>,
 }
 
-#[derive(Debug, Clone)]
-struct Queues(Vec<(String, u32)>);
-
-#[derive(Debug, Args)]
-struct PoolArgs {
-    /// The most connections the engine's pool opens. Default: 8 and one for every two slots, at
-    /// most 40. A worker's heartbeats use two more of their own.
-    #[arg(long, env = env::CONNECTIONS, value_parser = clap::value_parser!(u32).range(1..))]
-    connections: Option<u32>,
+impl Common {
+    fn read() -> Result<Common, ProcessError> {
+        Ok(Common {
+            database_url: database_url()?,
+            environment: env::text(env::ENVIRONMENT).map_err(ProcessError::Refused)?,
+        })
+    }
 }
 
-#[derive(Debug, Args)]
-struct ListenArgs {
+fn database_url() -> Result<String, ProcessError> {
+    env::text(env::DATABASE_URL).map_err(ProcessError::Refused)?.ok_or_else(|| {
+        ProcessError::Refused(format!(
+            "set {} to the product's Postgres; the engine's tables are in its `downbeat` schema",
+            env::DATABASE_URL
+        ))
+    })
+}
+
+/// The most connections the engine's pool opens, when set.
+fn connections() -> Result<Option<u32>, ProcessError> {
+    env::parsed(env::CONNECTIONS, "a whole number of connections, at least 1", |text| {
+        text.parse().ok().filter(|connections| *connections >= 1)
+    })
+    .map_err(ProcessError::Refused)
+}
+
+/// A worker's queues and slots from `DOWNBEAT_QUEUES`. Default: `default=4`.
+fn queues() -> Result<Vec<(String, u32)>, ProcessError> {
+    let queues = env::parsed(
+        env::QUEUES,
+        "queues and their slots, such as heavy=1,default=8, each with at least one slot",
+        parse_queues,
+    )
+    .map_err(ProcessError::Refused)?;
+    Ok(queues.unwrap_or_else(|| vec![("default".to_owned(), 4)]))
+}
+
+/// The server's listener settings.
+struct Listen {
     /// Where to serve the RPC, health and the console. Off when unset.
-    #[arg(long, env = env::LISTEN)]
-    listen: Option<SocketAddr>,
-    /// The API keys that may call the RPC, as `name=<sha256>,…`: each program's name and the SHA-256
-    /// of its key, as `keygen` prints them.
-    #[arg(long, env = env::API_KEYS, hide_env_values = true)]
+    address: Option<SocketAddr>,
+    /// The API keys that may call the RPC, as `name=<sha256>,…`.
     api_keys: Option<String>,
-    /// Trust the development key and listen on this machine only. For trying downbeat out: anyone
-    /// who can reach the server knows that key. Serves the console too, with no sign-in.
-    #[arg(long)]
+    /// Trust the development key and listen on this machine only, serving the console with no
+    /// sign-in.
     local: bool,
-    #[command(flatten)]
-    console: ConsoleArgs,
 }
 
-/// The console's settings. Its two secrets are read only from the environment:
-/// `DOWNBEAT_OIDC_CLIENT_SECRET` and `DOWNBEAT_COOKIE_KEY` (64 random bytes in base64).
-/// `console::Config` checks them.
-#[derive(Debug, Args)]
-pub(crate) struct ConsoleArgs {
-    /// Serve the console on the `--listen` address, reached by people at this URL (https, or http
-    /// on this machine); they sign in with OpenID Connect.
-    #[arg(long, env = env::CONSOLE_URL, conflicts_with = "local")]
-    pub(crate) console_url: Option<String>,
-    /// The identity provider's issuer URL; its configuration is discovered from there.
-    #[arg(long, env = env::OIDC_ISSUER)]
-    pub(crate) oidc_issuer: Option<String>,
-    /// The console's client ID at the identity provider.
-    #[arg(long, env = env::OIDC_CLIENT_ID)]
-    pub(crate) oidc_client_id: Option<String>,
-    /// People with an email in these domains may sign in, such as `example.com,example.org`.
-    #[arg(long, env = env::ALLOWED_DOMAINS, value_delimiter = ',')]
-    pub(crate) allowed_domains: Option<Vec<String>>,
-    /// People in these provider groups may sign in, such as `operators,oncall`.
-    #[arg(long, env = env::ALLOWED_GROUPS, value_delimiter = ',')]
-    pub(crate) allowed_groups: Option<Vec<String>>,
-    /// The identity token's claim that lists a person's groups. Default: `groups`.
-    #[arg(long, env = env::GROUPS_CLAIM)]
-    pub(crate) groups_claim: Option<String>,
-    /// Hours an unused session lasts, from 1 to 8760. Default: 12.
-    #[arg(long, env = env::SESSION_IDLE_HOURS, value_parser = session_hours())]
-    pub(crate) session_idle_hours: Option<u64>,
-    /// Hours any session lasts, from 1 to 8760. Default: 168.
-    #[arg(long, env = env::SESSION_ABSOLUTE_HOURS, value_parser = session_hours())]
-    pub(crate) session_absolute_hours: Option<u64>,
+impl Listen {
+    fn read() -> Result<Listen, ProcessError> {
+        let listen = env::parsed(env::LISTEN, "an address and port, such as 127.0.0.1:7400", |text| text.parse().ok());
+        Ok(Listen {
+            address: listen.map_err(ProcessError::Refused)?,
+            api_keys: env::text(env::API_KEYS).map_err(ProcessError::Refused)?,
+            local: env::switch(env::LOCAL).map_err(ProcessError::Refused)?,
+        })
+    }
 }
 
-/// A session lasts from an hour to a year.
-fn session_hours() -> clap::builder::RangedU64ValueParser<u64> {
-    clap::value_parser!(u64).range(1..=8760)
-}
-
-fn parse_queues(text: &str) -> Result<Queues, String> {
+/// Queues and slots such as `heavy=1,default=8`, or `None` when the text is not that or a queue has
+/// no slots.
+fn parse_queues(text: &str) -> Option<Vec<(String, u32)>> {
     let mut queues = Vec::new();
     for part in text.split(',').filter(|part| !part.trim().is_empty()) {
-        let (name, slots) =
-            part.split_once('=').ok_or_else(|| format!("'{part}' should be name=slots, such as default=4"))?;
-        let slots: u32 = slots.trim().parse().map_err(|_| format!("'{slots}' is not a number of slots"))?;
-        if slots == 0 {
-            return Err(format!("queue {name} needs at least one slot"));
-        }
+        let (name, slots) = part.split_once('=')?;
+        let slots: u32 = slots.trim().parse().ok().filter(|slots| *slots > 0)?;
         queues.push((name.trim().to_owned(), slots));
     }
-    Ok(Queues(queues))
+    Some(queues)
 }
 
 /// Runs the command line given in `args` (the first item is the program's name).
@@ -254,15 +215,16 @@ pub(crate) fn init_logging() {
 async fn dispatch(command: Command, definition: fn() -> Definition) -> Result<ExitCode, ProcessError> {
     match command {
         Command::Check => Ok(crate::check::run(definition())),
-        Command::RunOnce { job, input, date, dry_run, environment } => {
+        Command::RunOnce { job, input, date, dry_run } => {
+            let environment = env::text(env::ENVIRONMENT).map_err(ProcessError::Refused)?;
             crate::check::run_once(definition(), environment.as_deref(), &job, input.as_deref(), date, dry_run).await
         }
-        Command::Migrate { database_url } => {
-            crate::migrate(&database_url).await?;
+        Command::Migrate => {
+            crate::migrate(&database_url()?).await?;
             Ok(ExitCode::SUCCESS)
         }
         Command::Start(args) => start(args, definition()).await,
-        Command::Health { common } => health(&common, definition()).await,
+        Command::Health => health(&Common::read()?, definition()).await,
         Command::Keygen { name } => {
             let (key, item) = crate::rpc::api_keys::new_key(&name).map_err(ProcessError::Refused)?;
             println!("{key}\n{item}");
@@ -272,12 +234,10 @@ async fn dispatch(command: Command, definition: fn() -> Definition) -> Result<Ex
             );
             Ok(ExitCode::SUCCESS)
         }
-        Command::Worker { worker, pool, common } => {
-            serve(definition, &common, &pool, Some(worker.queues.0), None).await
-        }
-        Command::Server { also, queues, listen, pool, common } => {
-            let queues = also.map(|_| queues.map_or_else(|| vec![("default".to_owned(), 4)], |queues| queues.0));
-            serve(definition, &common, &pool, queues, Some(*listen)).await
+        Command::Worker => serve(definition, Some(queues()?), None).await,
+        Command::Server { also } => {
+            let queues = also.map(|_| queues()).transpose()?;
+            serve(definition, queues, Some(Listen::read()?)).await
         }
     }
 }
@@ -289,23 +249,25 @@ fn build_registry(definition: Definition, environment: Option<&str>) -> Result<A
 /// Starts the server role, the worker role, or both, until SIGTERM or Ctrl-C.
 async fn serve(
     definition: fn() -> Definition,
-    common: &Common,
-    pool: &PoolArgs,
     queues: Option<Vec<(String, u32)>>,
-    listen: Option<ListenArgs>,
+    listen: Option<Listen>,
 ) -> Result<ExitCode, ProcessError> {
+    let common = Common::read()?;
+    let connections = connections()?;
     let definition = definition();
     // Without an environment every schedule registers, including those limited to production.
     if common.environment.is_none() && !definition.environments.is_empty() {
         return Err(ProcessError::Refused(format!(
-            "say which environment this is with {} or --environment; the definition lists {}",
+            "say which environment this is with {}; the definition lists {}",
             env::ENVIRONMENT,
             definition.environments.join(", ")
         )));
     }
     let registry = build_registry(definition, common.environment.as_deref())?;
+    // Every setting is read and checked before the database is reached.
+    let listening = listen.as_ref().map(listening).transpose()?;
     let slots: u32 = queues.iter().flatten().map(|(_, slots)| *slots).sum();
-    let connections = pool.connections.unwrap_or_else(|| crate::store::engine_connections(slots));
+    let connections = connections.unwrap_or_else(|| crate::store::engine_connections(slots));
     let store = Store::connect(&common.database_url, connections, registry.migrations).await?;
     let shutdown = Shutdown::default();
     let stop_server = CancellationToken::new();
@@ -318,16 +280,9 @@ async fn serve(
         crate::reaper::serve(pool, reaper_registry, stop).await;
         Ok::<(), ProcessError>(())
     });
-    if let Some(listen) = listen {
-        let console = crate::console::Config::from_args(listen.console)?;
-        let config = crate::server::http::Config::load(
-            listen.listen,
-            listen.api_keys.as_deref(),
-            listen.local,
-            console.is_some(),
-        )?;
+    if let Some((local, console, config)) = listening {
         if let Some(config) = config {
-            let console = if listen.local || console.is_some() {
+            let console = if local || console.is_some() {
                 let operations = crate::operations::Operations::new(store.pool.clone(), Arc::clone(&registry));
                 Some(crate::console::service(console, config.listen.port(), operations, registry.zone).await?)
             } else {
@@ -354,6 +309,24 @@ async fn serve(
         ended??;
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// The server's listener settings, checked: whether it is local, the console's settings, and the
+/// listener's when it listens.
+fn listening(
+    listen: &Listen,
+) -> Result<(bool, Option<crate::console::Config>, Option<crate::server::http::Config>), ProcessError> {
+    if listen.local && env::text(env::CONSOLE_URL).map_err(ProcessError::Refused)?.is_some() {
+        return Err(ProcessError::Refused(format!(
+            "{} serves the console without sign-in, and {} with it; set only one",
+            env::LOCAL,
+            env::CONSOLE_URL
+        )));
+    }
+    let console = crate::console::Config::from_env()?;
+    let config =
+        crate::server::http::Config::load(listen.address, listen.api_keys.as_deref(), listen.local, console.is_some())?;
+    Ok((listen.local, console, config))
 }
 
 /// SIGTERM or Ctrl-C: the worker stops claiming and finishes as `drain` allows, while the server
@@ -391,7 +364,8 @@ async fn start(args: StartArgs, definition: Definition) -> Result<ExitCode, Proc
     if args.ignore_conditions {
         request = request.ignore_conditions();
     }
-    let (url, key) = server_and_key(args.server_url, args.local)?;
+    let server_url = env::text(env::SERVER_URL).map_err(ProcessError::Refused)?;
+    let (url, key) = server_and_key(server_url, env::switch(env::LOCAL).map_err(ProcessError::Refused)?)?;
     let client = Client::new(&url, key);
     let call = Request::JobsStart { name: args.job, request, idempotency_key: None, preview: args.preview };
     if args.preview {
@@ -426,8 +400,9 @@ fn server_and_key(server_url: Option<String>, local: bool) -> Result<(String, St
     }
     let url = server_url.ok_or_else(|| {
         ProcessError::Refused(format!(
-            "say which server to call with --server-url or {}, or give --local for a server started with --local",
-            env::SERVER_URL
+            "say which server to call with {}, or set {}=true for a server started with it",
+            env::SERVER_URL,
+            env::LOCAL
         ))
     })?;
     let key = match std::env::var(env::API_KEY) {

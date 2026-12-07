@@ -145,7 +145,7 @@ async fn throughput_and_one_run_start_to_end() {
     let database = Database::fresh().await;
     seed_queued(&database, "noop", 2000).await;
     let started = Instant::now();
-    let app = App::with(&database, &["worker", "--queues", "default=8"], "test");
+    let app = App::with_env(&database, &["worker"], "test", &[("DOWNBEAT_QUEUES", "default=8")]);
     eventually(&database.pool, "SELECT count(*) = 2000 FROM downbeat.run_history", Duration::from_secs(300)).await;
     let elapsed = started.elapsed();
     let succeeded: i64 = sqlx::query_scalar("SELECT count(*) FROM downbeat.run_history WHERE status = 'succeeded'")
@@ -157,7 +157,7 @@ async fn throughput_and_one_run_start_to_end() {
     drop(app);
 
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let _app = App::with(&database, &["worker", "--queues", "default=1"], "test");
+    let _app = App::with_env(&database, &["worker"], "test", &[("DOWNBEAT_QUEUES", "default=1")]);
     let mut samples = Vec::new();
     for n in 0..20 {
         let started = Instant::now();
@@ -409,7 +409,9 @@ async fn worker_after_its_first_prune(database: &Database, env: &[(&str, &str)])
         .unwrap()
     };
     let before = passes().await;
-    let app = App::with_env(database, &["worker", "--queues", "default=1"], "test", env);
+    let mut env = env.to_vec();
+    env.push(("DOWNBEAT_QUEUES", "default=1"));
+    let app = App::with_env(database, &["worker"], "test", &env);
     let deadline = Instant::now() + Duration::from_secs(60);
     while passes().await == before {
         assert!(Instant::now() < deadline, "the worker's first pruning pass did not end");

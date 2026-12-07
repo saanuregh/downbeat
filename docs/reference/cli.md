@@ -1,68 +1,48 @@
 # Command line reference
 
-For anyone looking up a command or flag. The product's binary has this command line through
-`downbeat::run` ([`crates/downbeat/src/cli.rs`](../../crates/downbeat/src/cli.rs)). Every
-environment variable is in the [environment reference](environment.md).
+For anyone looking up a command or its arguments. The product's binary has this command line
+through `downbeat::run` ([`crates/downbeat/src/cli.rs`](../../crates/downbeat/src/cli.rs)).
 
+- The command line names what one command acts on. Every setting of the process, such as its
+  database, its queues or where it listens, is a `DOWNBEAT_` environment variable, listed with its
+  default in the [environment reference](environment.md).
 - Every command takes `--help`; the binary also takes `--version`.
-- A flag with an environment variable can be set either way; the flag wins.
 - Every command refuses to start when the environment holds a `DOWNBEAT_` variable downbeat does
   not read.
 - A product with its own command line calls `downbeat::child_process(definition)` first, then
   passes its own arguments to `downbeat::run_as(args, definition)`.
 
 ```text
-<binary> server [worker] [--queues <q>] [--listen <addr>] [--api-keys <keys>] [--local]
-                [console flags] [--connections <n>] --database-url <url> [--environment <name>]
-<binary> worker [--queues <q>] [--connections <n>] --database-url <url> [--environment <name>]
+<binary> server [worker]
+<binary> worker
 <binary> check
-<binary> run-once <job> [--input <json>] [--date <YYYY-MM-DD>] [--dry-run] [--environment <name>]
+<binary> run-once <job> [--input <json>] [--date <YYYY-MM-DD>] [--dry-run]
 <binary> start <job> [--input <json>] [--for-date <YYYY-MM-DD>] [--ignore-conditions] [--preview]
-               [--server-url <url>] [--local]
-<binary> migrate --database-url <url>
-<binary> health --database-url <url> [--environment <name>]
+<binary> migrate
+<binary> health
 <binary> keygen --name <name>
 ```
 
 ## `server`
 
 Fires schedules, drives backfills, delivers `on_event`, watches for overdue jobs, and
-runs the reaper. With `--listen` or `--local` it also serves the API, the health checks and the
-console. Runs until SIGTERM or Ctrl-C.
+runs the reaper. With `DOWNBEAT_LISTEN` or `DOWNBEAT_LOCAL` it also serves the API, the health
+checks and the console. Runs until SIGTERM or Ctrl-C.
 
-| Argument | Environment | Default | Meaning |
-| --- | --- | --- | --- |
-| `worker` (positional) | | | Also run the worker role in this process. |
-| `--queues <name=slots,…>` | | `default=4` | With `worker`: the queues and their slots, such as `heavy=1,default=8`. Each queue needs at least one slot. Refused without `worker`. |
-| `--listen <address>` | `DOWNBEAT_LISTEN` | Off | Where to serve `POST /rpc`, `/healthz`, `/readyz` and the console, such as `0.0.0.0:7400`. Needs `--api-keys` or the console. |
-| `--api-keys <name=sha256,…>` | `DOWNBEAT_API_KEYS` | None | The API keys that may call the API, as `keygen` prints them. See [API keys](environment.md#the-listener-and-api-keys). |
-| `--local` | | Off | For trying downbeat out. Listens on `127.0.0.1:7400`, or on `--listen`, which must then be a loopback address. The API trusts one key, named `local`: the published `downbeat::rpc::LOCAL_DEVELOPMENT_KEY`; `--api-keys` is ignored. The console runs without sign-in: everyone is `local@localhost`, and it answers only requests whose `Host` is `127.0.0.1`, `localhost` or `[::1]` on that port. Conflicts with `--console-url`. |
-| `--console-url <url>` | `DOWNBEAT_CONSOLE_URL` | Off | Serve the console on the `--listen` address, reached by people at this URL. Needs `--listen`. |
-| `--oidc-issuer <url>` | `DOWNBEAT_OIDC_ISSUER` | | The identity provider's issuer URL. |
-| `--oidc-client-id <id>` | `DOWNBEAT_OIDC_CLIENT_ID` | | The console's client ID at the identity provider. |
-| `--allowed-domains <a,b>` | `DOWNBEAT_ALLOWED_DOMAINS` | | Email domains whose people may sign in. |
-| `--allowed-groups <a,b>` | `DOWNBEAT_ALLOWED_GROUPS` | | Provider groups whose members may sign in. |
-| `--groups-claim <claim>` | `DOWNBEAT_GROUPS_CLAIM` | `groups` | The identity token's claim that lists a person's groups. |
-| `--session-idle-hours <n>` | `DOWNBEAT_SESSION_IDLE_HOURS` | `12` | Hours an unused session lasts, from 1 to 8760. |
-| `--session-absolute-hours <n>` | `DOWNBEAT_SESSION_ABSOLUTE_HOURS` | `168` | Hours any session lasts, from 1 to 8760. |
-| `--connections <n>` | `DOWNBEAT_CONNECTIONS` | 8, plus one for every two slots, at most 40 | The most connections the engine's pool opens. With `worker`, heartbeats use two more of their own. |
-| `--database-url <url>` | `DOWNBEAT_DATABASE_URL` | Required | The product's Postgres. |
-| `--environment <name>` | `DOWNBEAT_ENVIRONMENT` | None | Which of the definition's environments this is. Required when the definition lists environments. |
+| Argument | Meaning |
+| --- | --- |
+| `worker` (positional) | Also run the worker role in this process, on the queues in `DOWNBEAT_QUEUES`. |
 
-The console's two secrets have no flag: `DOWNBEAT_OIDC_CLIENT_SECRET` and `DOWNBEAT_COOKIE_KEY`
-come only from the environment. The console flags are checked as in [Console setup](../run/console.md#turn-it-on).
+It reads the [every-role](environment.md#every-role), [listener](environment.md#the-listener-and-api-keys)
+and [console](environment.md#the-console) variables, and with `worker` the
+[worker](environment.md#workers) ones.
 
 ## `worker`
 
-Claims and runs jobs from the named queues, and runs the reaper. Runs until SIGTERM or Ctrl-C;
-see [shutdown timing](../run/deploy.md#shutdown-and-deploy-timing).
-
-| Argument | Environment | Default | Meaning |
-| --- | --- | --- | --- |
-| `--queues <name=slots,…>` | | `default=4` | The queues and how many slots each gets. |
-| `--connections <n>` | `DOWNBEAT_CONNECTIONS` | As for `server` | As for `server`. Heartbeats use two more of their own. |
-| `--database-url <url>` | `DOWNBEAT_DATABASE_URL` | Required | As for `server`. |
-| `--environment <name>` | `DOWNBEAT_ENVIRONMENT` | None | As for `server`. Passed on to child processes. |
+Claims and runs jobs from the queues in `DOWNBEAT_QUEUES`, and runs the reaper. Runs until SIGTERM
+or Ctrl-C; see [shutdown timing](../run/deploy.md#shutdown-and-deploy-timing). It takes no
+arguments and reads the [every-role](environment.md#every-role) and
+[worker](environment.md#workers) variables.
 
 ## `check`
 
@@ -75,13 +55,14 @@ error and do not fail it. It needs no database. What it reports is in [Testing](
 Calls one job's function in this process, in the foreground: no supervisor, no history, no
 limits, no database. It prints the `Outcome`, and exits with failure when the outcome is `Failed`.
 
-| Argument | Environment | Meaning |
-| --- | --- | --- |
-| `<job>` (positional) | | Required. The job's name. |
-| `--input <json>` | | The input, as JSON. Default `null`. |
-| `--date <YYYY-MM-DD>` | | For a [dated job](../build/jobs.md#dated-jobs), the date the run is for. Default: its latest date. Refused for an undated job. |
-| `--dry-run` | | A dry run. Refused for a job not marked `supports_dry_run`. |
-| `--environment <name>` | `DOWNBEAT_ENVIRONMENT` | Which of the definition's environments this is. |
+| Argument | Meaning |
+| --- | --- |
+| `<job>` (positional) | Required. The job's name. |
+| `--input <json>` | The input, as JSON. Default `null`. |
+| `--date <YYYY-MM-DD>` | For a [dated job](../build/jobs.md#dated-jobs), the date the run is for. Default: its latest date. Refused for an undated job. |
+| `--dry-run` | A dry run. Refused for a job not marked `supports_dry_run`. |
+
+It reads `DOWNBEAT_ENVIRONMENT`.
 
 - A job that [exists only in other environments](../build/jobs.md#a-job-in-some-environments-only)
   is refused, `<job> runs only in <environments>; this is <environment>`.
@@ -98,16 +79,17 @@ Starts one job through a running server's API (`jobs.start`), as the console's
 the key's name. It needs no database. It checks the job's name against this binary's definition
 and reads `--input` as JSON before it calls, so a typo fails here, naming the job.
 
-| Argument | Environment | Meaning |
-| --- | --- | --- |
-| `<job>` (positional) | | Required. The job's name. |
-| `--input <json>` | | The input, as JSON. Default `null`. The server checks it against the job's input type. |
-| `--for-date <YYYY-MM-DD>` | | For a [dated job](../build/jobs.md#dated-jobs), the date the run is for. Default: its latest date. The server refuses it for an undated job. |
-| `--ignore-conditions` | | Run even when the job's conditions or date rules would skip it or hold it back. |
-| `--preview` | | Print what the start would do and, with `--ignore-conditions`, the conditions that are false now; start nothing. |
-| `--server-url <url>` | `DOWNBEAT_SERVER_URL` | The server, such as `https://downbeat.internal`. Required without `--local`. Plain `http` only to this machine. |
-| `--local` | | Call a server started with `--local`, with the published development key. Default server: `http://127.0.0.1:7400`. |
-| | `DOWNBEAT_API_KEY` | Required without `--local`. A key the server trusts, as [`keygen`](#keygen) prints it. Environment only, and never shown. |
+| Argument | Meaning |
+| --- | --- |
+| `<job>` (positional) | Required. The job's name. |
+| `--input <json>` | The input, as JSON. Default `null`. The server checks it against the job's input type. |
+| `--for-date <YYYY-MM-DD>` | For a [dated job](../build/jobs.md#dated-jobs), the date the run is for. Default: its latest date. The server refuses it for an undated job. |
+| `--ignore-conditions` | Run even when the job's conditions or date rules would skip it or hold it back. |
+| `--preview` | Print what the start would do and, with `--ignore-conditions`, the conditions that are false now; start nothing. |
+
+It calls the server in `DOWNBEAT_SERVER_URL` with the key in `DOWNBEAT_API_KEY`, or with
+`DOWNBEAT_LOCAL=true` a local server with the development key ([Calling a
+server](environment.md#calling-a-server)).
 
 It prints one line:
 
@@ -125,22 +107,14 @@ trust, exits with failure and the server's message.
 
 Brings the `downbeat` schema up to date and exits, for a definition that leaves migrating to a
 separate deploy step ([Upgrades](../run/upgrades.md#migrating-as-a-separate-step)). Several at
-once are safe, and running it again changes nothing.
-
-| Argument | Environment | Meaning |
-| --- | --- | --- |
-| `--database-url <url>` | `DOWNBEAT_DATABASE_URL` | Required. |
+once are safe, and running it again changes nothing. It reads `DOWNBEAT_DATABASE_URL`.
 
 ## `health`
 
 Exits with success when a worker on this host, matched by the host name in its worker id, has
 refreshed its row within two heartbeats; otherwise with failure. Run it as a worker's health
-check ([Deploy](../run/deploy.md#health-checks)).
-
-| Argument | Environment | Meaning |
-| --- | --- | --- |
-| `--database-url <url>` | `DOWNBEAT_DATABASE_URL` | Required. |
-| `--environment <name>` | `DOWNBEAT_ENVIRONMENT` | Which of the definition's environments this is. |
+check ([Deploy](../run/deploy.md#health-checks)). It reads `DOWNBEAT_DATABASE_URL` and
+`DOWNBEAT_ENVIRONMENT`.
 
 ## `keygen`
 

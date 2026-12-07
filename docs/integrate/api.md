@@ -6,7 +6,7 @@ with its params, result and errors, is in the [API reference](../reference/api.m
 can use [the Rust client](rust-client.md) instead of writing calls by hand, and a person at a
 terminal can start a job with the product's [`<binary> start`](../reference/cli.md#start).
 
-The server serves the API on `POST /rpc`, on its `--listen` address. Its protocol is JSON-RPC 2.0.
+The server serves the API on `POST /rpc`, on its `DOWNBEAT_LISTEN` address. Its protocol is JSON-RPC 2.0.
 It has one method for each operation the [console](../operate/screens.md) offers, and both run the
 same code.
 
@@ -29,7 +29,7 @@ Every call carries a key. The server's operator makes one per service:
   off are on [the environment page](../reference/environment.md#the-listener-and-api-keys).
 - Reach the server through the proxy that terminates TLS ([Deploy](../run/deploy.md#the-listener-and-tls)),
   because the key crosses the network in every call.
-- On a developer's machine, a server started with `--local` trusts one published key,
+- On a developer's machine, a server started with `DOWNBEAT_LOCAL=true` trusts one published key,
   `downbeat_local_development_key`, and listens on this machine only.
 - An operator gives [`<binary> start`](../reference/cli.md#start) its key in `DOWNBEAT_API_KEY`.
 

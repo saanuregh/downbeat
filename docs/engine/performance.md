@@ -82,7 +82,7 @@ only by the round trips.
 ### Console pages
 
 Measured on 2026-12-04, same laptop and setup, with `measure::console_pages`: each page over the
-same 1,500,000 runs of 200 jobs, as a person in `--local` mode loads it, with 5 warm-up loads and
+same 1,500,000 runs of 200 jobs, as a person in `DOWNBEAT_LOCAL` mode loads it, with 5 warm-up loads and
 50 timed ones. A count over about 10 overlaps the server's own statements.
 
 | Page | Mean | p50 / p95 | Statements |

@@ -171,7 +171,7 @@ async fn measured_database() -> Database {
 /// `count` worker processes, each with these queues, running with the engine's default settings.
 fn workers(database: &Database, count: usize, queues: &str) -> Vec<App> {
     (0..count)
-        .map(|_| App::with_env(database, &["worker", "--queues", queues], "test", &[(DEFAULT_SETTINGS, "1")]))
+        .map(|_| App::with_env(database, &["worker"], "test", &[("DOWNBEAT_QUEUES", queues), (DEFAULT_SETTINGS, "1")]))
         .collect()
 }
 

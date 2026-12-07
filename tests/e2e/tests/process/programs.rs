@@ -22,9 +22,9 @@ async fn a_program_gets_a_cleared_environment_with_its_variables_and_its_input_o
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
     let _app = App::with_env(
         &database,
-        &["server", "worker", "--queues", "default=2"],
+        &["server", "worker"],
         "test",
-        &[("E2E_PASSED", "passed on"), ("E2E_NOT_PASSED", "kept back")],
+        &[("DOWNBEAT_QUEUES", "default=2"), ("E2E_PASSED", "passed on"), ("E2E_NOT_PASSED", "kept back")],
     );
     let dir = std::env::temp_dir().join(format!("program-{}", Uuid::new_v4()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -78,8 +78,12 @@ async fn a_value_that_looks_like_an_option_fails_as_bad_input_unless_the_program
 async fn a_failed_program_keeps_its_stderr_tail_redacted() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let _app =
-        App::with_env(&database, &["server", "worker", "--queues", "default=2"], "test", &[("E2E_SECRET", "hunter2")]);
+    let _app = App::with_env(
+        &database,
+        &["server", "worker"],
+        "test",
+        &[("DOWNBEAT_QUEUES", "default=2"), ("E2E_SECRET", "hunter2")],
+    );
 
     let run = client.start(fails_with_a_secret, ()).await.unwrap().run_id();
     let done = finished(&database.pool, run, SOON).await;
@@ -178,9 +182,14 @@ async fn secret_variables_are_hidden_in_the_worker_log_and_the_kept_tail_even_ac
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
     let app = App::logging_with_env(
         &database,
-        &["server", "worker", "--queues", "default=2"],
+        &["server", "worker"],
         "test",
-        &[(DEFINITION_ENV, "1"), ("E2E_SECRET", SECRET), ("E2E_DEFINITION_SECRET", DEFINITION_SECRET)],
+        &[
+            ("DOWNBEAT_QUEUES", "default=2"),
+            (DEFINITION_ENV, "1"),
+            ("E2E_SECRET", SECRET),
+            ("E2E_DEFINITION_SECRET", DEFINITION_SECRET),
+        ],
     );
 
     let run = client.start(tells_secrets, ()).await.unwrap().run_id();
@@ -203,9 +212,9 @@ async fn standard_output_and_error_reach_the_worker_log_redacted_from_a_program_
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
     let app = App::logging_with_env(
         &database,
-        &["server", "worker", "--queues", "default=2"],
+        &["server", "worker"],
         "test",
-        &[("E2E_SECRET", SECRET)],
+        &[("DOWNBEAT_QUEUES", "default=2"), ("E2E_SECRET", SECRET)],
     );
 
     let program = client.start(prints_secrets, ()).await.unwrap().run_id();
@@ -231,9 +240,9 @@ async fn a_definition_wide_variable_reaches_every_program() {
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
     let app = App::with_env(
         &database,
-        &["server", "worker", "--queues", "default=2"],
+        &["server", "worker"],
         "test",
-        &[(DEFINITION_ENV, "1"), ("E2E_SHARED", "shared")],
+        &[("DOWNBEAT_QUEUES", "default=2"), (DEFINITION_ENV, "1"), ("E2E_SHARED", "shared")],
     );
     let run = client.start(tells_shared, ()).await.unwrap().run_id();
     let done = finished(&database.pool, run, SOON).await;

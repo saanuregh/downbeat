@@ -47,7 +47,7 @@ async fn console_pages_over_a_month_of_history() {
         })
         .await;
     }
-    // `--local` needs no session, so a plain client stands in for htmx.
+    // `DOWNBEAT_LOCAL` needs no session, so a plain client stands in for htmx.
     let htmx = reqwest::Client::new();
     for path in ["/", "/queues", "/runs"] {
         measure_calls(&database, &format!("GET {path} as an htmx refresh, {history}"), 50, async || {

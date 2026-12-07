@@ -12,7 +12,7 @@ const CHAINS: usize = 8;
 async fn two_parents_ending_together_create_their_child_once() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let _app = App::with(&database, &["server", "worker", "--queues", "default=8"], "test");
+    let _app = App::with_env(&database, &["server", "worker"], "test", &[("DOWNBEAT_QUEUES", "default=8")]);
 
     let mut roots = Vec::new();
     for index in 0..CHAINS {

@@ -196,7 +196,8 @@ async fn every_refused_request_is_logged() {
     let listen = format!("127.0.0.1:{}", support::free_port());
     // Started here rather than with `App`, to keep its standard error.
     let mut process = Command::new(env!("CARGO_BIN_EXE_e2e-app"))
-        .args(["server", "--listen", &listen])
+        .arg("server")
+        .env("DOWNBEAT_LISTEN", &listen)
         .env("DOWNBEAT_API_KEYS", format!("reader={hash}"))
         .env(FINISHED_DIR, &dir)
         .env("DOWNBEAT_DATABASE_URL", &database.url)

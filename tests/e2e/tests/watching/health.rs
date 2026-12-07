@@ -27,7 +27,8 @@ async fn health_answers_without_a_key() {
 async fn ready_only_while_the_database_answers() {
     let database = Database::fresh().await;
     let listen = format!("127.0.0.1:{}", free_port());
-    let _app = App::with(&database, &["server", "--local", "--listen", &listen], "test");
+    let _app =
+        App::with_env(&database, &["server"], "test", &[("DOWNBEAT_LOCAL", "true"), ("DOWNBEAT_LISTEN", &listen)]);
     let ready = format!("http://{listen}/readyz");
     let deadline = tokio::time::Instant::now() + SOON;
     while reqwest::get(&ready).await.is_err() {

@@ -8,7 +8,7 @@ slots, database connections, memory limits, and what the database keeps.
 A **queue** is a lane runs wait in, named by the job's `queue` policy (default `default`). A
 **slot** runs one run at a time; each function run gets a new child process.
 
-- `--queues heavy=1,default=8` gives a worker one slot on `heavy` and eight on `default`. Each
+- `DOWNBEAT_QUEUES=heavy=1,default=8` gives a worker one slot on `heavy` and eight on `default`. Each
   queue needs at least one slot. A queue's capacity is the sum of its slots across all workers.
 - Within a queue, a slot claims the due run with the highest priority, and the oldest among equals.
   Priority is strict, so a steady supply of high-priority runs can starve a low-priority one. The
@@ -29,13 +29,13 @@ A **queue** is a lane runs wait in, named by the job's `queue` policy (default `
 
 | Pool | Size |
 | --- | --- |
-| The engine's pool, in every process | 8, plus one for every two slots, at most 40. Set it with `--connections` or `DOWNBEAT_CONNECTIONS`. |
+| The engine's pool, in every process | 8, plus one for every two slots, at most 40. Set it with `DOWNBEAT_CONNECTIONS`. |
 | A worker's heartbeat pool | 2 more, so a busy engine pool never delays a lease renewal. |
 | `<binary> health` | 1 while it runs. |
 | `InAppClient` | 4. |
 | The product's own dependencies | Whatever they open, once per busy child. |
 
-- Lower `--connections` when your Postgres allows fewer connections in all, or put a connection
+- Lower `DOWNBEAT_CONNECTIONS` when your Postgres allows fewer connections in all, or put a connection
   pooler in front of it.
 - Fewer, larger workers use fewer connections than many small ones, because the engine pool stops
   growing at 40.
@@ -49,7 +49,7 @@ needs any privilege:
 | Layer | What it does | Active |
 | --- | --- | --- |
 | 1. Protect the worker | Each child is the kernel's preferred victim (`oom_score_adj` 1000), so when the machine or container runs out of memory, the kernel kills a job and not the worker. The run fails as `crash`, like any other crash. | Always |
-| 2. One slot per container | The container's memory limit is the job's limit, and its CPU is the job's CPU. | When you deploy a queue that way: `--queues heavy=1` in a container sized for the job |
+| 2. One slot per container | The container's memory limit is the job's limit, and its CPU is the job's CPU. | When you deploy a queue that way: `DOWNBEAT_QUEUES=heavy=1` in a container sized for the job |
 
 Use layer 2 when a job needs a memory or CPU limit.
 

@@ -1,4 +1,4 @@
-//! The API keys the RPC trusts, given in `DOWNBEAT_API_KEYS` (or `--api-keys`): each program that
+//! The API keys the RPC trusts, given in `DOWNBEAT_API_KEYS`: each program that
 //! may call the RPC, by name and the SHA-256 of its key, so the server never holds a key itself.
 //!
 //! ```text
@@ -37,7 +37,7 @@ impl std::fmt::Debug for ApiKey {
 }
 
 impl ApiKeys {
-    /// The one key `--local` trusts, named `local`: [`LOCAL_DEVELOPMENT_KEY`].
+    /// The one key `DOWNBEAT_LOCAL` trusts, named `local`: [`LOCAL_DEVELOPMENT_KEY`].
     pub(crate) fn local() -> ApiKeys {
         ApiKeys(vec![ApiKey { name: "local".to_owned(), key_sha256: sha256(LOCAL_DEVELOPMENT_KEY) }])
     }

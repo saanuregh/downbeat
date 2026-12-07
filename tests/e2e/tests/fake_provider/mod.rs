@@ -224,7 +224,8 @@ fn refused_start(variables: &[(String, String)], database_url: &str, cookie_key:
     let mut command = Command::new(env!("CARGO_BIN_EXE_e2e-app"));
     let listen = format!("127.0.0.1:{}", support::free_port());
     command
-        .args(["server", "--listen", &listen])
+        .arg("server")
+        .env("DOWNBEAT_LISTEN", &listen)
         .envs(variables.iter().map(|(name, value)| (name, value)))
         .env("DOWNBEAT_DATABASE_URL", database_url)
         .env("DOWNBEAT_ENVIRONMENT", "test")
@@ -303,13 +304,12 @@ async fn start(
     let key = base64::engine::general_purpose::STANDARD.encode(&cookie_key);
     let address = format!("127.0.0.1:{port}");
     let mut env: Vec<(&str, &str)> = variables.iter().map(|(name, value)| (name.as_str(), value.as_str())).collect();
-    env.push(("DOWNBEAT_COOKIE_KEY", &key));
-    let app = support::App::logging_with_env(
-        database,
-        &["server", "worker", "--queues", "default=2", "--listen", &address],
-        "test",
-        &env,
-    );
+    env.extend([
+        ("DOWNBEAT_COOKIE_KEY", key.as_str()),
+        ("DOWNBEAT_QUEUES", "default=2"),
+        ("DOWNBEAT_LISTEN", &address),
+    ]);
+    let app = support::App::logging_with_env(database, &["server", "worker"], "test", &env);
     let deadline = tokio::time::Instant::now() + SOON;
     while reqwest::get(format!("{base}/healthz")).await.is_err() {
         let log = std::fs::read_to_string(app.finished_dir.join("app.log")).unwrap_or_default();
