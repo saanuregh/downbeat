@@ -6,7 +6,7 @@ use crate::support;
 use downbeat::InAppClient;
 use downbeat_e2e::process_jobs::*;
 use downbeat_e2e::{Number, Text, definition, *};
-use support::{App, Database, SOON, finished, finished_job, one_slot};
+use support::{App, Database, SOON, finished, finished_job, finished_or_explain, one_slot};
 
 #[tokio::test]
 async fn a_chain_hands_each_output_to_the_next_job_and_joins_branches() {
@@ -140,14 +140,17 @@ async fn a_panic_fails_the_run_and_the_next_run_works() {
 async fn a_crash_is_recorded_and_harms_nothing_else() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let _app = App::start(&database);
+    // It once failed under the full suite with a run still running after 20 s; the app's log is
+    // printed if it does again.
+    let app = App::logging_with_env(&database, &["server", "worker"], "test", &[("DOWNBEAT_QUEUES", "default=2")]);
+    let log = || format!("the app logged:\n{}", app.log());
 
     let crash = client.start(aborts, ()).await.unwrap();
     let alongside = client.start(echo, Text { text: "alongside".into() }).await.unwrap();
-    let crashed = finished(&database.pool, crash.run_id(), SOON).await;
+    let crashed = finished_or_explain(&database.pool, crash.run_id(), SOON, log).await;
     assert_eq!(crashed.failed_because.as_deref(), Some("crash"));
     assert!(crashed.reason.contains("signal 6"), "{}", crashed.reason);
-    assert_eq!(finished(&database.pool, alongside.run_id(), SOON).await.status, "succeeded");
+    assert_eq!(finished_or_explain(&database.pool, alongside.run_id(), SOON, log).await.status, "succeeded");
 }
 
 #[tokio::test]

@@ -27,6 +27,17 @@ pub struct Finished {
 
 /// Waits until the run is in the history.
 pub async fn finished(pool: &PgPool, run_id: Uuid, within: Duration) -> Finished {
+    finished_or_explain(pool, run_id, within, String::new).await
+}
+
+/// `finished`, adding `explain()` (such as what the app logged) to the failure when the run does
+/// not finish in time.
+pub async fn finished_or_explain(
+    pool: &PgPool,
+    run_id: Uuid,
+    within: Duration,
+    explain: impl Fn() -> String,
+) -> Finished {
     let deadline = tokio::time::Instant::now() + within;
     loop {
         let row: Option<Finished> = sqlx::query_as("SELECT * FROM downbeat.run_history WHERE run_id = $1")
@@ -39,8 +50,9 @@ pub async fn finished(pool: &PgPool, run_id: Uuid, within: Duration) -> Finished
         }
         assert!(
             tokio::time::Instant::now() < deadline,
-            "run {run_id} did not finish within {within:?}: {:?}",
-            unfinished(pool, run_id).await
+            "run {run_id} did not finish within {within:?}: {:?}\n{}",
+            unfinished(pool, run_id).await,
+            explain()
         );
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
