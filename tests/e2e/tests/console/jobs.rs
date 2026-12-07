@@ -26,7 +26,10 @@ async fn runs_of(pool: &PgPool, job: &str) -> Vec<(Uuid, String, Option<String>,
 
 /// The audit's actions and actors, oldest first.
 async fn audit(pool: &PgPool) -> Vec<(String, String)> {
-    sqlx::query_as("SELECT action, actor FROM downbeat.audit ORDER BY audit_id").fetch_all(pool).await.unwrap()
+    sqlx::query_as("SELECT concat_ws(' ', action, detail->>'kind'), actor FROM downbeat.audit ORDER BY audit_id")
+        .fetch_all(pool)
+        .await
+        .unwrap()
 }
 
 async fn pause_count(pool: &PgPool) -> i64 {
@@ -203,9 +206,9 @@ async fn a_job_and_a_schedule_are_paused_and_resumed_after_a_preview() {
     assert!(job.text("paused").unwrap().contains("disk maintenance"));
     assert_eq!(console.page("/").await.text("paused-count").as_deref(), Some("1"));
 
-    let preview = console.preview("/jobs/echo/resume", &[]).await;
-    assert!(effects(&preview).starts_with("Would resume job echo"), "{}", effects(&preview));
-    assert_eq!(pause_count(&database.pool).await, 1, "a preview resumes nothing");
+    let confirm = console.preview("/jobs/echo/resume", &[]).await;
+    assert!(effects(&confirm).starts_with("Would resume job echo"), "{}", effects(&confirm));
+    assert_eq!(pause_count(&database.pool).await, 1, "the confirm step resumes nothing");
     let job = console.act("/jobs/echo/resume", &[]).await;
     assert_eq!(job.text("paused"), None);
 
@@ -232,10 +235,10 @@ async fn a_job_and_a_schedule_are_paused_and_resumed_after_a_preview() {
     assert_eq!(
         audit(&database.pool).await,
         [
-            ("pause_job".to_owned(), person.clone()),
-            ("resume_job".to_owned(), person.clone()),
-            ("pause_schedule".to_owned(), person.clone()),
-            ("resume_schedule".to_owned(), person),
+            ("pause job".to_owned(), person.clone()),
+            ("resume job".to_owned(), person.clone()),
+            ("pause schedule".to_owned(), person.clone()),
+            ("resume schedule".to_owned(), person),
         ]
     );
 }

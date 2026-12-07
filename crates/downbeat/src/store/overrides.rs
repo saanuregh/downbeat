@@ -1,7 +1,6 @@
 //! Dated overrides of schedules: what firing, the calendar, the previews and the API read and
 //! write in `schedule_override`.
 
-use crate::rpc::types::OverrideChange;
 use crate::schedule::plan::ScheduleOverride;
 use chrono::{DateTime, NaiveDate, Utc};
 use sqlx::PgConnection;
@@ -12,7 +11,6 @@ pub(crate) struct OverrideRow {
     pub(crate) override_id: i64,
     pub(crate) schedule: String,
     pub(crate) date: NaiveDate,
-    pub(crate) change: OverrideChange,
     pub(crate) note: String,
     pub(crate) created_by: String,
 }
@@ -110,19 +108,16 @@ pub(crate) async fn save(
     connection: &mut PgConnection,
     schedule: &str,
     date: NaiveDate,
-    change: OverrideChange,
     note: &str,
     by: &str,
 ) -> sqlx::Result<i64> {
     sqlx::query_scalar(
-        "INSERT INTO downbeat.schedule_override (schedule, date, change, note, created_by) VALUES ($1, $2, $3, $4, $5)
-             ON CONFLICT (schedule, date) DO UPDATE SET change = EXCLUDED.change, note = EXCLUDED.note,
-                    created_by = EXCLUDED.created_by
+        "INSERT INTO downbeat.schedule_override (schedule, date, note, created_by) VALUES ($1, $2, $3, $4)
+             ON CONFLICT (schedule, date) DO UPDATE SET note = EXCLUDED.note, created_by = EXCLUDED.created_by
              RETURNING override_id",
     )
     .bind(schedule)
     .bind(date)
-    .bind(change)
     .bind(note)
     .bind(by)
     .fetch_one(connection)

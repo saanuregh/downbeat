@@ -11,8 +11,6 @@ use std::borrow::Cow;
 
 use serde::{Deserialize, Deserializer, Serialize};
 
-use super::PauseKind;
-
 /// A word that is not in its set, read with [`str::parse`].
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("`{word}` is not a {}; expected one of {}", spoken(.set), quoted(.expected))]
@@ -396,22 +394,10 @@ words! {
         Start => "start",
         /// A start that joined the same work, already queued.
         StartJoined => "start_joined",
-        /// Paused a schedule.
-        PauseSchedule => "pause_schedule",
-        /// Paused a job.
-        PauseJob => "pause_job",
-        /// Paused a queue.
-        PauseQueue => "pause_queue",
-        /// Paused everything.
-        PauseAll => "pause_all",
-        /// Resumed a schedule.
-        ResumeSchedule => "resume_schedule",
-        /// Resumed a job.
-        ResumeJob => "resume_job",
-        /// Resumed a queue.
-        ResumeQueue => "resume_queue",
-        /// Resumed everything.
-        ResumeAll => "resume_all",
+        /// Paused a schedule, job, queue or everything; `detail` holds the pause's `kind`.
+        Pause => "pause",
+        /// Ended a pause; `detail` holds its `kind`.
+        Resume => "resume",
         /// Turned a date of a schedule off.
         AddOverride => "add_override",
         /// Removed a dated override.
@@ -435,36 +421,6 @@ words! {
     }
 }
 
-impl AuditAction {
-    /// The pause of this kind: `pause_job` for a job's.
-    pub fn pause(kind: PauseKind) -> Self {
-        match kind {
-            PauseKind::Schedule => AuditAction::PauseSchedule,
-            PauseKind::Job => AuditAction::PauseJob,
-            PauseKind::Queue => AuditAction::PauseQueue,
-            PauseKind::All => AuditAction::PauseAll,
-        }
-    }
-
-    /// The resume of this kind: `resume_job` for a job's.
-    pub fn resume(kind: PauseKind) -> Self {
-        match kind {
-            PauseKind::Schedule => AuditAction::ResumeSchedule,
-            PauseKind::Job => AuditAction::ResumeJob,
-            PauseKind::Queue => AuditAction::ResumeQueue,
-            PauseKind::All => AuditAction::ResumeAll,
-        }
-    }
-}
-
-words! {
-    /// What an override does to a schedule's day. A request refuses a word not in the set.
-    OverrideChange {
-        /// No occurrences that day.
-        Off => "off",
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -479,10 +435,9 @@ mod tests {
         assert_eq!(serde_json::to_value(FailedBecause::OutputTooLarge).unwrap(), json!("output_too_large"));
         assert_eq!(serde_json::from_value::<ErrorCode>(json!("rule_failed")).unwrap(), ErrorCode::RuleFailed);
         assert_eq!(BackfillState::Done.to_string(), "done");
-        assert_eq!(serde_json::to_value(AuditAction::pause(PauseKind::All)).unwrap(), json!("pause_all"));
-        assert_eq!(AuditAction::resume(PauseKind::Schedule).as_str(), "resume_schedule");
+        assert_eq!(serde_json::to_value(AuditAction::Pause).unwrap(), json!("pause"));
+        assert_eq!(AuditAction::Resume.as_str(), "resume");
         assert_eq!(serde_json::to_value(LinkKind::After).unwrap(), json!("after"));
-        assert_eq!(serde_json::to_value(OverrideChange::Off).unwrap(), json!("off"));
     }
 
     #[test]

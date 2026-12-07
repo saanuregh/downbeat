@@ -5,10 +5,7 @@
 use crate::support;
 
 use downbeat::InAppClient;
-use downbeat::rpc::types::{
-    Done, ErrorCode, MarkSucceededRequest, OverrideChange, OverrideRequest, PauseKind, PauseRequest, Preview,
-    StartRequest,
-};
+use downbeat::rpc::types::{Done, ErrorCode, MarkSucceededRequest, OverrideRequest, Preview, StartRequest};
 use downbeat::rpc::{Code, Request};
 use downbeat_e2e::{Text, definition, *};
 use serde_json::json;
@@ -128,7 +125,6 @@ async fn a_callback_that_panics_costs_only_that_delivery() {
 async fn a_failing_dates_rule_answers_rule_failed() {
     let database = Database::fresh().await;
     let rpc = local_rpc_in(&database, "rules").await;
-    let until = chrono::Utc::now() + chrono::TimeDelta::days(2);
     let date = chrono::NaiveDate::from_ymd_opt(2030, 1, 7).unwrap();
     let start = |preview| Request::JobsStart {
         name: "dated_on_a_broken_calendar".into(),
@@ -139,16 +135,7 @@ async fn a_failing_dates_rule_answers_rule_failed() {
     let requests = [
         start(false),
         start(true),
-        Request::OverridesAdd {
-            request: OverrideRequest::new(["dates_rule_fails"], date, OverrideChange::Off, "n"),
-            preview: true,
-        },
-        Request::PausesAdd {
-            kind: PauseKind::Schedule,
-            name: Some("dates_rule_fails".into()),
-            request: PauseRequest::new("n").until(until),
-            preview: true,
-        },
+        Request::OverridesAdd { request: OverrideRequest::new(["dates_rule_fails"], date, "n"), preview: true },
     ];
     for request in requests {
         let method = request.method();

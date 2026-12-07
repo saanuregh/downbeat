@@ -248,9 +248,9 @@ async fn pruning_removes_expired_keys_overrides_audit_rows_pauses_and_workers() 
         "INSERT INTO downbeat.idempotency (actor, job_name, key, run_id, created_at) VALUES
             ('local/local', 'echo', 'old', gen_random_uuid(), now() - interval '8 days'),
             ('local/local', 'echo', 'recent', gen_random_uuid(), now() - interval '6 days')",
-        "INSERT INTO downbeat.schedule_override (schedule, date, change, note, created_by) VALUES
-            ('old', (now() - interval '40 days')::date, 'off', 'gone', 'test'),
-            ('recent', (now() - interval '10 days')::date, 'off', 'kept', 'test')",
+        "INSERT INTO downbeat.schedule_override (schedule, date, note, created_by) VALUES
+            ('old', (now() - interval '40 days')::date, 'gone', 'test'),
+            ('recent', (now() - interval '10 days')::date, 'kept', 'test')",
         "WITH a AS (
              INSERT INTO downbeat.audit (at, actor, action) VALUES
                 (now() - interval '13 months', 'old delivered', 'test'),

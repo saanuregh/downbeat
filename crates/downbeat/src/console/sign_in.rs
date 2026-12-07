@@ -27,17 +27,14 @@ use super::{Access, Console, Error, components};
 /// How long a sign-in may take, in seconds.
 const SIGN_IN_LIFETIME: i64 = 600;
 
-/// The algorithms an identity token may be signed with. ES256 and EdDSA are left out as suspect,
-/// shared-secret and unsigned tokens as forgeable, and ES512 because openidconnect cannot check it.
-const ACCEPTED_ALGORITHMS: [CoreJwsSigningAlgorithm; 7] = [
-    CoreJwsSigningAlgorithm::RsaSsaPkcs1V15Sha256,
-    CoreJwsSigningAlgorithm::RsaSsaPkcs1V15Sha384,
-    CoreJwsSigningAlgorithm::RsaSsaPkcs1V15Sha512,
-    CoreJwsSigningAlgorithm::RsaSsaPssSha256,
-    CoreJwsSigningAlgorithm::RsaSsaPssSha384,
-    CoreJwsSigningAlgorithm::RsaSsaPssSha512,
-    CoreJwsSigningAlgorithm::EcdsaP384Sha384,
-];
+/// The one algorithm an identity token may be signed with, whatever else the provider lists: OpenID
+/// Connect's default, which every provider supports, because a shared-secret token could be forged
+/// with the client secret and other algorithms add risk for no gain.
+const ACCEPTED_ALGORITHM: CoreJwsSigningAlgorithm = CoreJwsSigningAlgorithm::RsaSsaPkcs1V15Sha256;
+
+/// The longest return path kept for after sign-in; a longer one returns to the overview, so the
+/// sign-in cookie stays well within what browsers keep.
+const MAX_RETURN_PATH: usize = 1024;
 
 /// What the sign-in cookie holds until the callback.
 #[derive(Debug, Serialize, Deserialize)]
@@ -53,19 +50,13 @@ struct SignInCookie {
 /// The identity provider, discovered at start, and the console's settings.
 pub(crate) struct Provider {
     metadata: CoreProviderMetadata,
-    /// The signature algorithms the provider says it signs identity tokens with that the console
-    /// accepts.
-    algorithms: Vec<CoreJwsSigningAlgorithm>,
     http: ProviderHttp,
     config: Config,
 }
 
 impl std::fmt::Debug for Provider {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Provider")
-            .field("issuer", &self.config.sign_in.issuer)
-            .field("algorithms", &self.algorithms)
-            .finish_non_exhaustive()
+        f.debug_struct("Provider").field("issuer", &self.config.sign_in.issuer).finish_non_exhaustive()
     }
 }
 
@@ -84,19 +75,17 @@ impl Provider {
         let metadata =
             CoreProviderMetadata::discover_async(issuer, &http).await.map_err(|error| discovery(error.into()))?;
         let listed = metadata.id_token_signing_alg_values_supported();
-        let algorithms: Vec<CoreJwsSigningAlgorithm> =
-            listed.iter().filter(|algorithm| ACCEPTED_ALGORITHMS.contains(*algorithm)).cloned().collect();
-        if algorithms.is_empty() {
+        if !listed.contains(&ACCEPTED_ALGORITHM) {
             let names: Vec<String> = listed.iter().map(algorithm_name).collect();
             return Err(discovery(
                 format!(
-                    "it signs identity tokens with no algorithm the console accepts: it lists {}",
+                    "it does not sign identity tokens with RS256, the console's one algorithm: it lists {}",
                     names.join(", ")
                 )
                 .into(),
             ));
         }
-        Ok(Provider { metadata, algorithms, http, config })
+        Ok(Provider { metadata, http, config })
     }
 
     pub(super) fn config(&self) -> &Config {
@@ -174,29 +163,25 @@ pub(super) async fn login(cx: &Cx) -> topcoat::Result<Response> {
         .add_scope(Scope::new("profile".to_owned()))
         .set_pkce_challenge(challenge)
         .url();
-    let mut pending = SignInCookie {
+    let pending = SignInCookie {
         state: csrf.secret().clone(),
         pkce_verifier: verifier.secret().clone(),
         nonce: nonce.secret().clone(),
         return_to,
         created_at: now(),
     };
-    // Only a very long return path makes the cookie too large to keep; then sign-in ends at the
-    // overview instead.
-    if session::seal(cx, provider.config(), SIGN_IN, &pending, SIGN_IN_LIFETIME).is_err() {
-        "/".clone_into(&mut pending.return_to);
-        session::seal(cx, provider.config(), SIGN_IN, &pending, SIGN_IN_LIFETIME)
-            .expect("a sign-in cookie returning to / fits in a cookie");
-    }
+    session::seal(cx, provider.config(), SIGN_IN, &pending, SIGN_IN_LIFETIME);
     see_other(url.as_str()).into_response(cx)
 }
 
-/// Only paths on this console, so the return address cannot send the browser elsewhere.
+/// Only paths on this console, so the return address cannot send the browser elsewhere, and no
+/// longer than [`MAX_RETURN_PATH`].
 fn safe_return(path: Option<&str>) -> String {
     match path {
         // Browsers drop tabs and newlines when reading a URL, so "/\t/x" would become "//x".
         Some(path)
-            if path.starts_with('/')
+            if path.len() <= MAX_RETURN_PATH
+                && path.starts_with('/')
                 && !path.starts_with("//")
                 && !path.contains('\\')
                 && !path.chars().any(char::is_control) =>
@@ -273,8 +258,9 @@ async fn sign_in(cx: &Cx, provider: &Provider, query: &CallbackQuery) -> Result<
             "the identity provider returned no identity token",
         )
     })?;
-    // Checks the signature, issuer, audience, expiry and nonce.
-    let verifier = client.id_token_verifier().set_allowed_algs(provider.algorithms.clone());
+    // Checks the signature, issuer, audience, expiry and nonce. The client allows every algorithm
+    // the provider lists unless told otherwise.
+    let verifier = client.id_token_verifier().set_allowed_algs([ACCEPTED_ALGORITHM]);
     let claims = id_token.claims(&verifier, &Nonce::new(pending.nonce)).map_err(|error| {
         Refusal::logged(
             StatusCode::UNAUTHORIZED,
@@ -300,8 +286,6 @@ async fn sign_in(cx: &Cx, provider: &Provider, query: &CallbackQuery) -> Result<
             "the identity provider has not verified this email address",
         ));
     }
-    let name =
-        claims.name().and_then(|names| names.get(None)).map_or_else(|| email.clone(), |name| name.as_str().to_owned());
     let groups = allowed_groups(&config.sign_in, groups_of(&id_token.to_string(), &config.sign_in.groups_claim));
     if !may_sign_in(&config.sign_in, &email, &groups) {
         return Err(Refusal::logged(
@@ -312,17 +296,8 @@ async fn sign_in(cx: &Cx, provider: &Provider, query: &CallbackQuery) -> Result<
         ));
     }
     let started = now();
-    let cookie =
-        SessionCookie { email, name, groups, csrf_token: random_token(), issued_at: started, last_used_at: started };
-    // A browser silently drops a larger cookie, which would send the person round sign-in forever.
-    if session::send(cx, config, &cookie).is_err() {
-        return Err(Refusal::logged(
-            StatusCode::FORBIDDEN,
-            Some(&cookie.email),
-            "the session does not fit in a cookie",
-            "your name and groups are too long to keep in this console's session; ask its administrators",
-        ));
-    }
+    let cookie = SessionCookie { email, csrf_token: random_token(), issued_at: started, last_used_at: started };
+    session::send(cx, config, &cookie);
     tracing::info!(actor = cookie.email, action = "sign_in", "signed in");
     Ok(pending.return_to)
 }
@@ -361,7 +336,7 @@ fn may_sign_in(sign_in: &SignIn, email: &str, allowed_groups: &[String]) -> bool
     domain_ok || !allowed_groups.is_empty()
 }
 
-/// The person's groups that the console's `allowed_groups` lists: all the session keeps.
+/// The person's groups that the console's `allowed_groups` lists.
 fn allowed_groups(sign_in: &SignIn, groups: Vec<String>) -> Vec<String> {
     groups.into_iter().filter(|group| sign_in.allowed_groups.contains(group)).collect()
 }
@@ -429,6 +404,8 @@ mod tests {
         assert_eq!(safe_return(Some("/\n/evil.example")), "/");
         assert_eq!(safe_return(Some("/\\evil.example")), "/");
         assert_eq!(safe_return(None), "/");
+        let long = format!("/runs?input={}", "x".repeat(MAX_RETURN_PATH));
+        assert_eq!(safe_return(Some(&long)), "/", "a return path longer than the cap");
     }
 
     #[test]

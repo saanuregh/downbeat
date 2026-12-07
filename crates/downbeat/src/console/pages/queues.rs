@@ -1,7 +1,8 @@
 //! The queues: what waits on each and why, the workers serving it, and its pause; and the pause of
 //! everything. Pausing (everything, or one queue) asks for a note and an end on its own page;
-//! every pause and resume then goes through the preview and confirm of
-//! [`act`](crate::console::forms::action::act).
+//! every pause then goes through the preview and confirm of
+//! [`act`](crate::console::forms::action::act), and every resume through the confirm of
+//! [`confirm_then_act`](crate::console::forms::action::confirm_then_act).
 
 use crate::rpc::types::{PauseKind, PauseView, QueueView};
 use topcoat::context::Cx;
@@ -13,8 +14,8 @@ use crate::console::components::{
     Clock, csrf_field, data_table, duration, heading, live, live_mark, path_segment, with_query,
 };
 use crate::console::forms::Fields;
-use crate::console::forms::action::{Action, Note, Tone, act};
-use crate::console::forms::pause::{pause_form, pause_request};
+use crate::console::forms::action::{Action, Note, Tone, act, confirm_then_act};
+use crate::console::forms::pause::{pause_form, pause_request, resume_effect};
 use crate::console::session;
 use crate::console::{Section, operations, zone};
 use crate::operations::pauses::{self, PausesQuery};
@@ -253,6 +254,7 @@ async fn resume_target<'cx>(
     name: &str,
 ) -> topcoat::Result<impl View + use<'cx>> {
     let (ops, actor, name) = (operations(cx), session::current(cx).actor(), name.to_owned());
-    let run = move |mode| async move { pauses::resume(ops, &actor, mode, kind, &name).await };
-    act(cx, action, fields, run, |_| QUEUES.to_owned()).await
+    let effect = resume_effect(kind, &name);
+    let run = move || async move { pauses::resume(ops, &actor, kind, &name).await };
+    confirm_then_act(cx, action, fields, effect, run, |_| QUEUES.to_owned()).await
 }

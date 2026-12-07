@@ -14,8 +14,9 @@ macro_rules! methods {
         /// One call: the JSON-RPC `method` and its `params`, which must be an object.
         ///
         /// Params are read strictly: a field a method does not take is refused, so a typo cannot
-        /// silently change what a call does. A changing method takes `preview` (default `false`):
-        /// with `true` it changes nothing and answers a `Preview` of what it would do.
+        /// silently change what a call does. A changing method whose effect depends on the data
+        /// takes `preview` (default `false`): with `true` it changes nothing and answers a `Preview`
+        /// of what it would do.
         #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
         #[serde(tag = "method", content = "params", deny_unknown_fields)]
         pub enum Request {
@@ -122,9 +123,6 @@ methods! {
     "runs.check_now" => RunsCheckNow {
         /// The waiting run's id.
         id: Uuid,
-        /// With `true`, changes nothing and answers a `Preview` of what it would do.
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        preview: bool,
     },
     /// Every occurrence of every schedule on a date, default today: `CalendarDay`.
     "calendar.get" => CalendarGet {
@@ -184,9 +182,6 @@ methods! {
         /// The schedule, job or queue; none for `all`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         name: Option<String>,
-        /// With `true`, changes nothing and answers a `Preview` of what it would do.
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        preview: bool,
     },
     /// Dated overrides from 30 days ago on, by date and then schedule: `Page<OverrideView>`.
     "overrides.list" => OverridesList {
@@ -212,9 +207,6 @@ methods! {
     "overrides.remove" => OverridesRemove {
         /// The override's id.
         id: i64,
-        /// With `true`, changes nothing and answers a `Preview` of what it would do.
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        preview: bool,
     },
     /// Backfills, newest first: `Page<BackfillView>`.
     "backfills.list" => BackfillsList {
@@ -240,9 +232,6 @@ methods! {
     "backfills.cancel" => BackfillsCancel {
         /// The backfill's id.
         id: i64,
-        /// With `true`, changes nothing and answers a `Preview` of what it would do.
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        preview: bool,
     },
     /// The audit trail, newest first: `Page<AuditEntry>`.
     "audit.list" => AuditList {

@@ -11,8 +11,6 @@ use chrono::{DateTime, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::OverrideChange;
-
 /// `jobs.start` and `schedules.run_now`. Unknown fields are refused.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -124,23 +122,20 @@ impl MarkSucceededRequest {
 pub struct OverrideRequest {
     /// The schedules to change.
     pub schedules: Vec<String>,
-    /// The date it applies to.
+    /// The date it turns off.
     pub date: NaiveDate,
-    /// A word this version does not know is refused.
-    #[serde(deserialize_with = "super::codes::strict")]
-    pub change: OverrideChange,
     /// Why, for the people who see the override.
     pub note: String,
 }
 
 impl OverrideRequest {
-    /// An override of these schedules on one date.
-    pub fn new<I, S>(schedules: I, date: NaiveDate, change: OverrideChange, note: impl Into<String>) -> Self
+    /// An override turning these schedules off on one date.
+    pub fn new<I, S>(schedules: I, date: NaiveDate, note: impl Into<String>) -> Self
     where
         I: IntoIterator<Item = S>,
         S: Into<String>,
     {
-        OverrideRequest { schedules: schedules.into_iter().map(Into::into).collect(), date, change, note: note.into() }
+        OverrideRequest { schedules: schedules.into_iter().map(Into::into).collect(), date, note: note.into() }
     }
 }
 
@@ -249,8 +244,8 @@ mod tests {
         assert_eq!(sent(&PauseRequest::new("hold").until_resumed()), json!({ "note": "hold", "until_resumed": true }));
         assert_eq!(sent(&MarkSucceededRequest::new("fixed")), json!({ "note": "fixed" }));
         assert_eq!(
-            sent(&OverrideRequest::new(["report"], date, OverrideChange::Off, "holiday")),
-            json!({ "schedules": ["report"], "date": "2030-01-07", "change": "off", "note": "holiday" })
+            sent(&OverrideRequest::new(["report"], date, "holiday")),
+            json!({ "schedules": ["report"], "date": "2030-01-07", "note": "holiday" })
         );
         assert_eq!(
             sent(&BackfillRequest::new("dated", date, date).continue_on_failure()),
@@ -269,14 +264,5 @@ mod tests {
         assert_eq!(serde_json::from_value::<StartRequest>(sent(&request)).unwrap(), request);
         let pause = PauseRequest::new("hold");
         assert_eq!(serde_json::from_value::<PauseRequest>(sent(&pause)).unwrap(), pause);
-    }
-
-    #[test]
-    fn an_override_refuses_a_change_it_does_not_know() {
-        let request = json!({ "schedules": ["report"], "date": "2030-01-07", "change": "on", "note": "" });
-        let refused = serde_json::from_value::<OverrideRequest>(request).unwrap_err();
-        assert_eq!(refused.to_string(), "unknown variant `on`, expected `off`");
-        let request = json!({ "schedules": ["report"], "date": "2030-01-07", "change": "unknown", "note": "" });
-        assert!(serde_json::from_value::<OverrideRequest>(request).is_err());
     }
 }

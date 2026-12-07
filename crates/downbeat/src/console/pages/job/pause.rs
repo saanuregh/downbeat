@@ -1,8 +1,8 @@
 //! Pausing and resuming a job, or one of its schedules.
 //!
 //! `GET …/pause` asks why and until when, in the definition's zone or until resumed, and posts to
-//! `POST …/pause`, which previews and, confirmed, pauses. `POST …/resume` previews and, confirmed,
-//! resumes. `…` is `/jobs/{name}` or `/jobs/{name}/schedules/{schedule}`; each goes back to the
+//! `POST …/pause`, which previews and, confirmed, pauses. `POST …/resume` says what resuming does
+//! and, confirmed, resumes. `…` is `/jobs/{name}` or `/jobs/{name}/schedules/{schedule}`; each goes back to the
 //! job's page.
 
 use crate::rpc::types::PauseKind;
@@ -13,8 +13,8 @@ use topcoat::view::{View, component, view};
 use super::{job_path, name};
 use crate::console::components::path_segment;
 use crate::console::forms::Fields;
-use crate::console::forms::action::{Action, Note, Tone, act};
-use crate::console::forms::pause::{pause_form, pause_request};
+use crate::console::forms::action::{Action, Note, Tone, act, confirm_then_act};
+use crate::console::forms::pause::{pause_form, pause_request, resume_effect};
 use crate::console::{Section, operations, session, zone};
 use crate::operations::pauses::{pause, resume};
 
@@ -128,8 +128,16 @@ async fn resume_target(cx: &Cx, target: Target, fields: Fields) -> topcoat::Resu
         note: Note::Absent,
     };
     let (kind, name, done) = (target.kind, target.name, back.clone());
-    act(cx, &action, &fields, move |mode| async move { resume(ops, &actor, mode, kind, &name).await }, move |_| done)
-        .await
+    let effect = resume_effect(kind, &name);
+    confirm_then_act(
+        cx,
+        &action,
+        &fields,
+        effect,
+        move || async move { resume(ops, &actor, kind, &name).await },
+        move |_| done,
+    )
+    .await
 }
 
 /// The pause form for `target`, saying what its pause holds.

@@ -16,10 +16,12 @@ async fn count(database: &Database, sql: &'static str) -> i64 {
 
 /// The newest audit row's actor and action.
 async fn last_audit(database: &Database) -> (String, String) {
-    sqlx::query_as("SELECT actor, action::text FROM downbeat.audit ORDER BY audit_id DESC LIMIT 1")
-        .fetch_one(&database.pool)
-        .await
-        .unwrap()
+    sqlx::query_as(
+        "SELECT actor, concat_ws(' ', action, detail->>'kind') FROM downbeat.audit ORDER BY audit_id DESC LIMIT 1",
+    )
+    .fetch_one(&database.pool)
+    .await
+    .unwrap()
 }
 
 /// How many rows the tables an action could write hold, to show a preview wrote none.
@@ -95,7 +97,7 @@ async fn the_audit_pages_by_cursor_newest_first() {
     let database = Database::fresh().await;
     sqlx::query(
         "INSERT INTO downbeat.audit (actor, action, detail)
-         SELECT 'person' || n, 'pause_all', jsonb_build_object('note', 'number ' || n) FROM generate_series(1, 60) n",
+         SELECT 'person' || n, 'pause', jsonb_build_object('kind', 'all', 'note', 'number ' || n) FROM generate_series(1, 60) n",
     )
     .execute(&database.pool)
     .await
@@ -106,8 +108,8 @@ async fn the_audit_pages_by_cursor_newest_first() {
     let actors = first.texts("actor");
     assert_eq!(actors.len(), 50, "a page holds fifty entries");
     assert_eq!(actors[0], "person60", "newest first");
-    assert_eq!(first.text("action").as_deref(), Some("pause all"));
-    assert_eq!(first.text("detail").as_deref(), Some("note: number 60"));
+    assert_eq!(first.text("action").as_deref(), Some("pause"));
+    assert_eq!(first.text("detail").as_deref(), Some("kind: all · note: number 60"));
     assert!(first.text("pager-first").is_none(), "the first page has no link back to itself");
 
     let next = first.attribute("[data-test=pager-next]", "href").expect("a later page follows");
@@ -140,7 +142,7 @@ async fn pausing_everything_previews_then_applies_and_the_queues_refresh_as_a_fr
     assert_eq!(after.text("heading").as_deref(), Some("Queues"), "the confirmed pause goes back to the queues");
     let paused = after.text("paused-everything").expect("the page says everything is paused");
     assert!(paused.contains("by local@localhost: disk maintenance"), "{paused}");
-    assert_eq!(last_audit(&database).await, (PERSON.to_owned(), "pause_all".to_owned()));
+    assert_eq!(last_audit(&database).await, (PERSON.to_owned(), "pause all".to_owned()));
     for elsewhere in ["/", "/jobs/echo"] {
         let page = console.page(elsewhere).await;
         let banner = page.text("paused-everything").unwrap_or_else(|| panic!("{elsewhere} says everything is paused"));
@@ -168,7 +170,7 @@ async fn pausing_everything_previews_then_applies_and_the_queues_refresh_as_a_fr
 
     let after = console.act("/resume-everything", &[]).await;
     assert!(after.text("paused-everything").is_none());
-    assert_eq!(last_audit(&database).await, (PERSON.to_owned(), "resume_all".to_owned()));
+    assert_eq!(last_audit(&database).await, (PERSON.to_owned(), "resume all".to_owned()));
 }
 
 #[tokio::test]
@@ -192,13 +194,13 @@ async fn a_queue_pauses_until_a_time_in_the_definitions_zone_and_resumes() {
         .await
         .unwrap();
     assert!(until.starts_with("2099-01-02 03:04:00"), "the test product's zone is UTC: {until}");
-    assert_eq!(last_audit(&database).await, (PERSON.to_owned(), "pause_queue".to_owned()));
+    assert_eq!(last_audit(&database).await, (PERSON.to_owned(), "pause queue".to_owned()));
 
     let resume = console.preview("/queues/default/resume", &[]).await;
     assert!(resume.text("effects").unwrap().starts_with("Would resume queue default"));
     console.act("/queues/default/resume", &[]).await;
     assert_eq!(count(&database, "SELECT count(*) FROM downbeat.pause").await, 0);
-    assert_eq!(last_audit(&database).await, (PERSON.to_owned(), "resume_queue".to_owned()));
+    assert_eq!(last_audit(&database).await, (PERSON.to_owned(), "resume queue".to_owned()));
 }
 
 #[tokio::test]
@@ -210,7 +212,7 @@ async fn a_refused_action_shows_why_and_writes_nothing() {
     let no_note = console.preview("/pause-everything", &[("note", " "), ("until_resumed", "true")]).await;
     assert_eq!(no_note.status, 400);
     assert!(no_note.text("refused").unwrap().starts_with("A pause needs a note saying why"));
-    let not_paused = console.preview("/queues/default/resume", &[]).await;
+    let not_paused = console.preview("/queues/default/resume", &[("confirm", "yes")]).await;
     assert_eq!(not_paused.status, 409);
     assert!(not_paused.text("refused").unwrap().starts_with("Queue default is not paused"));
     let bad_time = console.preview("/queues/default/pause", &[("note", "copy"), ("until", "soon")]).await;
@@ -247,8 +249,11 @@ async fn an_override_turns_a_date_off_and_is_removed() {
         .await
         .unwrap();
     let remove = format!("/calendar/overrides/{id}/remove");
-    let preview = console.preview(&remove, &[("date", "2030-01-07")]).await;
-    assert_eq!(preview.text("effects").as_deref(), Some("Would restore report's usual times on 2030-01-07."));
+    let confirm = console.preview(&remove, &[("date", "2030-01-07")]).await;
+    assert_eq!(
+        confirm.text("effects").as_deref(),
+        Some("Would remove the override, restoring the schedule's usual times on its date.")
+    );
     let day = console.act(&remove, &[("date", "2030-01-07")]).await;
     assert!(day.text("overrides").is_none(), "no override is left on the date");
     assert_eq!(count(&database, "SELECT count(*) FROM downbeat.schedule_override").await, 0);

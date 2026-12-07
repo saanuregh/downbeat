@@ -6,7 +6,7 @@ use chrono::NaiveDate;
 use serde::Deserialize;
 use serde_json::json;
 
-use super::{Acted, Actor, Error, Mode, Operations, bad_cursor, known_schedule, page_of, page_size};
+use super::{Acted, Actor, Error, Mode, Operations, bad_cursor, done, known_schedule, page_of, page_size};
 use crate::schedule::plan::ScheduleOverride;
 use crate::schedule::{DayPlan, plan};
 use crate::store::overrides::{self, OverrideRow};
@@ -44,7 +44,6 @@ fn override_view(row: OverrideRow) -> OverrideView {
         override_id: row.override_id,
         schedule: row.schedule,
         date: row.date,
-        change: row.change,
         note: row.note,
         created_by: row.created_by,
     }
@@ -81,7 +80,7 @@ pub(crate) async fn add_override(
     let mut transaction = ops.pool.begin().await?;
     let mut ids = Vec::new();
     for name in &request.schedules {
-        let id = overrides::save(&mut transaction, name, request.date, request.change, &request.note, by).await?;
+        let id = overrides::save(&mut transaction, name, request.date, &request.note, by).await?;
         ids.push(id);
         // Saving an override marks the schedule due, so its next time is worked out again.
         schedules::due_now(&mut transaction, name).await?;
@@ -92,7 +91,7 @@ pub(crate) async fn add_override(
             None,
             None,
             Some(name),
-            json!({ "date": request.date, "change": request.change, "note": request.note }),
+            json!({ "date": request.date, "note": request.note }),
         )
         .await?;
     }
@@ -101,16 +100,10 @@ pub(crate) async fn add_override(
 }
 
 /// Removes an override, restoring the schedule's usual times on its date.
-pub(crate) async fn remove_override(ops: &Operations, actor: &Actor, mode: Mode, id: i64) -> Result<Acted, Error> {
+pub(crate) async fn remove_override(ops: &Operations, actor: &Actor, id: i64) -> Result<Done, Error> {
     let row =
         overrides::get(&ops.pool, id).await?.ok_or_else(|| Error::NotFound(format!("there is no override {id}")))?;
     known_schedule(&ops.registry, &row.schedule)?;
-    if mode == Mode::Preview {
-        return Ok(Acted::preview(
-            vec![format!("Would restore {}'s usual times on {}.", row.schedule, row.date)],
-            Vec::new(),
-        ));
-    }
     let by = actor.audit_name();
     let mut transaction = ops.pool.begin().await?;
     overrides::remove(&mut transaction, id).await?;
@@ -126,5 +119,5 @@ pub(crate) async fn remove_override(ops: &Operations, actor: &Actor, mode: Mode,
     )
     .await?;
     transaction.commit().await?;
-    Ok(Acted::done("The override is removed.", None, Some(id)))
+    Ok(done("The override is removed.", None, Some(id)))
 }

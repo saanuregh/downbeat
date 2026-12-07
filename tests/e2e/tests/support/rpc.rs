@@ -198,7 +198,7 @@ pub fn pause(kind: PauseKind, name: Option<&str>, request: PauseRequest) -> Requ
 
 /// `pauses.remove` of what `kind` and `name` name.
 pub fn resume(kind: PauseKind, name: Option<&str>) -> Request {
-    Request::PausesRemove { kind, name: name.map(Into::into), preview: false }
+    Request::PausesRemove { kind, name: name.map(Into::into) }
 }
 
 /// The JSON-RPC code of a refused call, and its error word; panics on any other error.

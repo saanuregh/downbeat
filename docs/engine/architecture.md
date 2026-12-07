@@ -132,7 +132,7 @@ message broker; [Performance](performance.md#at-scale) measures how far that goe
 | `rpc/server.rs` | `POST /rpc`: the key check, the envelope, dispatch to `operations`, error mapping. |
 | `rpc/api_keys.rs` | `DOWNBEAT_API_KEYS`: reading the items, finding a key's name by its hash, and `keygen`'s keys. |
 | `operations/mod.rs` | What the RPC and the console share: `Operations`, the `Actor` the audit names, `Mode` (preview or apply), `Acted`, the error, paging, finding a job or schedule. |
-| `operations/<resource>.rs` | One file per resource, each read and change with its preview and audit, independent of HTTP: `jobs`, `pipelines`, `chains`, `runs`, `start` (starting a job or a schedule's job, and the idempotency scope), `schedules`, `calendar`, `overrides`, `pauses`, `backfills`, `queues`, `audit`, `report`. |
+| `operations/<resource>.rs` | One file per resource, each read and change with its audit and, where its effect depends on the data, its preview, independent of HTTP: `jobs`, `pipelines`, `chains`, `runs`, `start` (starting a job or a schedule's job, and the idempotency scope), `schedules`, `calendar`, `overrides`, `pauses`, `backfills`, `queues`, `audit`, `report`. |
 | `store/mod.rs` | The connection pool and its size; intervals; the database clock. `store/` holds every statement the engine runs, filed by table or concern; the rest of the engine decides what should happen and calls it. |
 | `store/migrate.rs` | The engine's migrations, and the check a process set to manual makes instead. |
 | `store/runs.rs` | Creating runs; reading and changing unfinished runs; the reaper's fenced take-back. |
@@ -156,10 +156,10 @@ message broker; [Performance](performance.md#at-scale) measures how far that goe
 | `store/idempotency.rs` | Idempotency keys. |
 | `console/mod.rs` | The Topcoat router, the security layer (CSP, the `--local` host guard), `Access` (`--local` or sign-in). |
 | `console/config.rs` | The console's settings from `DOWNBEAT_CONSOLE_URL` and the variables beside it, with both secrets read from the environment only. |
-| `console/sign_in.rs`, `console/session.rs` | OpenID Connect discovery, sign-in and sign-out, with the accepted signature algorithms; sessions in private cookies; CSRF. |
+| `console/sign_in.rs`, `console/session.rs` | OpenID Connect discovery, sign-in (RS256 identity tokens only) and sign-out; sessions in private cookies; CSRF. |
 | `console/provider_http.rs` | The HTTP client the console calls the identity provider with: downbeat's own reqwest, following no redirects. |
 | `console/layout.rs`, `console/components.rs` | The frame, error pages, and the pieces every page uses. |
-| `console/forms/` | Posted forms: the preview-then-confirm flow (`action.rs`), the start form built from a job's input shape (`input.rs`, `shape_form.rs`), and the pause form (`pause.rs`). |
+| `console/forms/` | Posted forms: the preview-then-confirm flow, and confirm-then-act for an operation with no preview (`action.rs`), the start form built from a job's input shape (`input.rs`, `shape_form.rs`), and the pause form (`pause.rs`). |
 | `console/pages/` | One file (or folder) per screen, each registering its pages and actions. |
 | `console/assets.rs`, `console/assets/` | The stylesheet and htmx, built into the binary; htmx's licence beside it, and its release and hash checked by a test. |
 

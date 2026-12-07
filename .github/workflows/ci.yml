@@ -20,12 +20,6 @@ jobs:
       # Reads the version and components from rust-toolchain.toml.
       - uses: actions-rust-lang/setup-rust-toolchain@v2
 
-      # The real sign-in test runs against Dex, which publishes no release binary; Nix builds it.
-      - uses: cachix/install-nix-action@v32
-
-      - name: Dex for the real sign-in test
-        run: echo "TESTS_DEX=$(nix build --no-link --print-out-paths nixpkgs#dex-oidc)/bin/dex" >> "$GITHUB_ENV"
-
       # The same checks as `mise run check`.
       - name: Check
         run: mise-tasks/check

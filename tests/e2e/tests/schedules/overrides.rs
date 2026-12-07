@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, Datelike, NaiveDate, Utc};
 use downbeat::rpc::types::{
-    BackfillRequest, BackfillView, CalendarDay, Done, ErrorCode, OverrideChange, OverrideRequest, OverrideView, Page,
+    BackfillRequest, BackfillView, CalendarDay, Done, ErrorCode, OverrideRequest, OverrideView, Page,
 };
 use downbeat::rpc::{Code, Request};
 use support::rpc::{Rpc, local_rpc_in, refusal};
@@ -43,7 +43,7 @@ async fn start_backfill(rpc: &Rpc, request: BackfillRequest) {
 }
 
 fn request(schedule: &str, date: NaiveDate, note: &str) -> OverrideRequest {
-    OverrideRequest::new([schedule], date, OverrideChange::Off, note)
+    OverrideRequest::new([schedule], date, note)
 }
 
 fn date(text: &str) -> NaiveDate {
@@ -90,8 +90,7 @@ async fn an_override_is_refused_without_a_note_or_a_schedule() {
     let database = Database::fresh().await;
     let rpc = local_rpc_in(&database, "rules").await;
     let day = date("2030-01-07");
-    let refused =
-        [request("never_fires", day, " "), OverrideRequest::new([] as [&str; 0], day, OverrideChange::Off, "n")];
+    let refused = [request("never_fires", day, " "), OverrideRequest::new([] as [&str; 0], day, "n")];
     for refused in &refused {
         rpc.refused(Request::OverridesAdd { request: refused.clone(), preview: false }).await;
     }
@@ -114,7 +113,7 @@ async fn a_second_override_for_the_same_schedule_and_date_replaces_the_first() {
     let overrides = overrides(&rpc, None, None, None).await.items;
     let saved: Vec<_> = overrides.iter().filter(|row| row.schedule == "never_fires").collect();
     assert_eq!(saved.len(), 1, "{overrides:?}");
-    assert_eq!((saved[0].change.as_str(), saved[0].note.as_str()), ("off", "second"));
+    assert_eq!(saved[0].note, "second");
     assert_eq!(saved[0].date, day);
 }
 
@@ -150,7 +149,7 @@ async fn saving_or_removing_an_override_works_out_the_next_time_at_once() {
 
     put_off().await;
     assert_eq!(saved.len(), 1, "{saved:?}");
-    let _: Done = rpc.call(Request::OverridesRemove { id: saved[0], preview: false }).await;
+    let _: Done = rpc.call(Request::OverridesRemove { id: saved[0] }).await;
     eventually(pool, &next_due_is(first_time), Duration::from_secs(5)).await;
 }
 
@@ -210,8 +209,8 @@ async fn overrides_of_unknown_schedules_do_not_crowd_out_the_list() {
     let database = Database::fresh().await;
     let rpc = local_rpc_in(&database, "rules").await;
     sqlx::query(
-        "INSERT INTO downbeat.schedule_override (schedule, date, change, note, created_by)
-         SELECT 'removed_schedule', current_date + day, 'off', 'old', 'test' FROM generate_series(0, 499) AS day",
+        "INSERT INTO downbeat.schedule_override (schedule, date, note, created_by)
+         SELECT 'removed_schedule', current_date + day, 'old', 'test' FROM generate_series(0, 499) AS day",
     )
     .execute(&database.pool)
     .await
@@ -247,9 +246,9 @@ async fn backfills_and_overrides_come_a_page_at_a_time() {
     let database = Database::fresh().await;
     let rpc = local_rpc_in(&database, "rules").await;
     sqlx::query(
-        "INSERT INTO downbeat.schedule_override (schedule, date, change, note, created_by) VALUES
-           ('never_fires', '2030-01-09', 'off', 'n', 't'), ('never_fires', '2030-01-08', 'off', 'n', 't'),
-           ('missed_window', '2030-01-08', 'off', 'n', 't'), ('never_fires', '2030-01-07', 'off', 'n', 't')",
+        "INSERT INTO downbeat.schedule_override (schedule, date, note, created_by) VALUES
+           ('never_fires', '2030-01-09', 'n', 't'), ('never_fires', '2030-01-08', 'n', 't'),
+           ('missed_window', '2030-01-08', 'n', 't'), ('never_fires', '2030-01-07', 'n', 't')",
     )
     .execute(&database.pool)
     .await
@@ -300,8 +299,7 @@ async fn backfills_and_overrides_come_a_page_at_a_time() {
 async fn an_override_for_several_schedules_answers_every_id() {
     let database = Database::fresh().await;
     let rpc = local_rpc_in(&database, "rules").await;
-    let both =
-        OverrideRequest::new(["missed_window", "never_fires"], date("2030-01-07"), OverrideChange::Off, "two at once");
+    let both = OverrideRequest::new(["missed_window", "never_fires"], date("2030-01-07"), "two at once");
 
     let ids = add_override(&rpc, &both).await;
 

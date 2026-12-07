@@ -482,8 +482,8 @@ statement:
 
 **Overrides.**
 
-16. An override has a schedule, a date, a change and a required note. The only change is `off`:
-    no occurrences that date. A second override for the same schedule and date replaces the first.
+16. An override has a schedule, a date and a required note, and turns that date off: no
+    occurrences that date. A second override for the same schedule and date replaces the first.
 17. Saving or removing an override must set the schedule's `next_due_at = now`.
 18. Removing an override must never fire a time before the watermark: times that passed while it
     applied stay passed.
@@ -834,17 +834,21 @@ Modules: `server/http.rs` (listener and routes), `rpc/` (`server.rs`, `api_keys.
    every way of starting answers one `Started`: `New`, `Joined`, or `Repeated`. `run.start`,
    `InAppClient`, `Client`, the RPC and the console must accept every option `StartRequest` has, under the
    same names.
-9. Every changing method must take `preview: true`, which must change nothing, after the same
-   input checks and the same refusals of the run's, chain's or pause's state (a retry in a
-   cancelled chain, a resume with nothing paused), and answer `Preview { effects,
-   false_conditions }`. `false_conditions` is filled only for a start with `ignore_conditions`. A
+9. Every changing method whose effect depends on the data (`jobs.start`, `schedules.run_now`,
+   `runs.cancel`, `runs.retry`, `runs.mark_succeeded`, `chains.cancel`, `pauses.add`,
+   `overrides.add`, `backfills.start`) must take `preview: true`, which must change nothing, after
+   the same input checks and the same refusals of the run's or chain's state (a retry in a
+   cancelled chain), and answer `Preview { effects, false_conditions }`. `runs.check_now`,
+   `pauses.remove`, `overrides.remove` and `backfills.cancel` take no `preview`, because each does
+   one fixed thing a preview could only restate. `false_conditions` is filled only for a start with `ignore_conditions`. A
    start's and a retry's preview must say when the run's date (for an undated job, the date it
    would be due) is not one of the job's dates, and that the run would then be skipped with the
    rule's reason, or run anyway with `ignore_conditions`; or else when the date is not ready, and
    until when the run would wait. A schedule run now's preview must not also call that date off
    for the schedule.
 10. Every real change must write an audit row naming the actor: an API key's name, or a person's
-    email for a change made in the console.
+    email for a change made in the console. A pause is recorded as `pause` and a resume as
+    `resume`, with the pause's `kind` in `detail`.
 11. Pauses are one resource: `pauses.add` pauses a `schedule`, `job` or `queue` by name, or
     everything with kind `all` and no name; `pauses.remove` resumes; `pauses.list` lists the
     active pauses, paged by kind and then name. A pause must have a non-empty note and either a
@@ -870,8 +874,8 @@ its `--listen` listener when `DOWNBEAT_CONSOLE_URL` is set, or by `--local`. It 
 its own, so any server behind one console URL can answer any request, and it calls the same
 operations as the RPC.
 
-1. A person may sign in only when the identity token is valid (a signature with an algorithm of
-   rule 11 that the provider lists, issuer, audience, expiry, nonce), carries an email the provider
+1. A person may sign in only when the identity token is valid (an RS256 signature by a key the
+   provider publishes, issuer, audience, expiry, nonce), carries an email the provider
    has verified (`email_verified` is true), because the audit names people by it, and the
    email's domain is in `DOWNBEAT_ALLOWED_DOMAINS` (in any case) or one of the token's groups, read
    from the claim `DOWNBEAT_GROUPS_CLAIM` names (default `groups`; an array of strings or one
@@ -879,12 +883,13 @@ operations as the RPC.
    `DOWNBEAT_ALLOWED_GROUPS`. The callback must carry the `state` of a sign-in
    cookie this console set less than ten minutes before, and must clear that cookie whatever its
    answer. The return path after sign-in must be a path on the console: starting with one `/`,
-   with no backslash and no control character. Every refused sign-in must be logged at `warn` as
+   with no backslash and no control character, and at most 1,024 bytes, because it is kept in the
+   sign-in cookie; any other is replaced by `/`. Every refused sign-in must be logged at `warn` as
    `sign_in_refused` with its reason, and every sign-in and sign-out at `info`.
 2. Whoever signs in may see and do everything the console offers; there are no grants.
 3. A session is the `__Host-downbeat_session` cookie, encrypted and authenticated with the
-   console's cookie key (`DOWNBEAT_COOKIE_KEY`), holding the email, name, the token's groups that
-   `DOWNBEAT_ALLOWED_GROUPS` names, the CSRF token, `issued_at` and `last_used_at`. A cookie that
+   console's cookie key (`DOWNBEAT_COOKIE_KEY`), holding the email, the CSRF token, `issued_at` and
+   `last_used_at`. A cookie that
    does not open with the key, under that name, must be refused. A session must be refused
    `DOWNBEAT_SESSION_IDLE_HOURS` (default 12) after `last_used_at` or
    `DOWNBEAT_SESSION_ABSOLUTE_HOURS` (default 168) after `issued_at`; both must be from 1 to 8760
@@ -899,7 +904,8 @@ operations as the RPC.
    `https://`, or plain `http://` on a loopback address or `localhost`, because the session
    cookie must not cross a network in clear text.
 5. Every action is two posts of the same form: the first runs the operation in preview and shows
-   its effects with a confirm button; the second, with `confirm`, applies it and redirects
+   its effects with a confirm button (for an operation without a preview, a fixed sentence of what
+   it does); the second, with `confirm`, applies it and redirects
    (303) to the result. A refusal shows its sentence and no confirm button.
 6. Times are shown and read in the definition's zone, and every page says which zone that is. A
    date and time typed without an offset is read in that zone.
@@ -918,12 +924,11 @@ operations as the RPC.
     status, had no run, or are still to come, its latest run, and its notes. With
     `schedule`, it lists that schedule's occurrences one by one. Its times are shown beside the
     page's date, not today.
-11. The console must accept identity tokens signed with RS256, RS384, RS512, PS256, PS384, PS512
-    or ES384 only: ES256 and EdDSA are left out as suspect, shared-secret and unsigned tokens as
-    forgeable, and ES512 because the OpenID Connect library cannot check it. At start, the server
-    must discover the provider from `<issuer>/.well-known/openid-configuration` and refuse to
-    start, naming what the provider lists, when the provider lists none of these algorithms for
-    identity tokens. Calls to the provider must not follow redirects, because following them
+11. The console must accept identity tokens signed with RS256 only, whatever else the provider
+    lists, because every OpenID Connect provider supports it and a shared-secret token could be
+    forged with the client secret. At start, the server must discover the provider from
+    `<issuer>/.well-known/openid-configuration` and refuse to start, naming what the provider
+    lists, when the provider does not list RS256 for identity tokens. Calls to the provider must not follow redirects, because following them
     would open the console to request forgery, and each must fail after 30 seconds, because a
     provider that never answers would otherwise hold start-up or a sign-in forever.
 12. `DOWNBEAT_CONSOLE_URL` turns the console on. Any other console setting given without it must

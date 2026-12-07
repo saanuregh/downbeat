@@ -111,15 +111,18 @@ answers `joined`.
 
 ## Previews
 
-Every changing method takes `preview: true`. It runs the same checks, changes nothing, and answers
-a `Preview`:
+A changing method whose effect depends on the data takes `preview: true`: `jobs.start`,
+`schedules.run_now`, `runs.cancel`, `runs.retry`, `runs.mark_succeeded`, `chains.cancel`,
+`pauses.add`, `overrides.add` and `backfills.start`. It runs the same checks, changes nothing, and
+answers a `Preview`:
 
 - `effects`: one sentence per effect, such as which run would be retried or what a pause would
   hold back.
 - `false_conditions`: for a start with `ignore_conditions`, the conditions that are false now.
 
-The console shows the same preview before every action, so a service can show its people the same
-sentences.
+The console shows the same preview before each of these actions, so a service can show its people
+the same sentences. Resuming, removing an override, cancelling a backfill and checking a run now
+always do one fixed thing, so they take no `preview`.
 
 ## Errors
 

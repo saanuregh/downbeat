@@ -8,9 +8,13 @@ and backfilling. How to read a run first is in [Reading runs](runs.md).
 
 - **A preview first.** Each action is a form. Posting it shows what the action would do, one
   sentence per effect, and for a start that ignores conditions, the conditions that are false now.
-  Nothing changes until you confirm. A refusal says why, with a link back.
-- **The same through the API.** Every action is an [API method](../reference/api.md), and every
-  one takes `preview: true`, which answers the same preview and changes nothing.
+  Nothing changes until you confirm. A refusal says why, with a link back. Resume, Remove (an
+  override) and Check now always do one fixed thing, so their confirm step says that thing
+  without looking at the data, and a refusal, such as resuming something not paused, comes after
+  you confirm.
+- **The same through the API.** Every action is an [API method](../reference/api.md). Each
+  method with a preview in the console takes `preview: true`, which answers the same preview and
+  changes nothing.
 - **The audit.** Every action is recorded with who did it: a person by email, or a program by its
   key's name. The Audit screen lists them.
 
@@ -163,10 +167,11 @@ unfinished runs.
 - When a job or queue is resumed, held runs are claimed as usual. Scheduled runs whose occurrence
   expired meanwhile end as `expired`.
 - A pause that has ended stops applying at once.
-- The preview of a schedule pause counts the occurrences that will not run, up to 10,000.
 - While everything is paused, the Overview, every Job screen and the Queues screen say so at the
   top.
 - A paused job is not reported overdue; a paused schedule is, so a pause left on is noticed.
+- The audit records each pause as **pause** and each resume as **resume**, with the kind of
+  pause (schedule, job, queue or all) in the detail.
 
 ## Turn this date off
 

@@ -179,7 +179,6 @@ CREATE TABLE downbeat.schedule_override (
     override_id  bigserial PRIMARY KEY,
     schedule     text NOT NULL,
     date         date NOT NULL,
-    change       text NOT NULL CHECK (change = 'off'),
     note         text NOT NULL,
     created_by   text NOT NULL,
     UNIQUE (schedule, date)

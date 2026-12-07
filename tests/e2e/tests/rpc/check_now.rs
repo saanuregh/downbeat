@@ -24,7 +24,7 @@ async fn check_now_calls_a_run_that_is_not_ready_again_at_once() {
     eventually(&database.pool, &waiting, SOON).await;
 
     // Its `recheck_every` is a minute, so only "check now" calls it again this soon.
-    let _: Done = rpc.call(Request::RunsCheckNow { id: run.run_id(), preview: false }).await;
+    let _: Done = rpc.call(Request::RunsCheckNow { id: run.run_id() }).await;
     eventually(
         &database.pool,
         &format!("SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE run_id = '{}' AND calls >= 2)", run.run_id()),
@@ -47,7 +47,7 @@ async fn check_now_makes_a_run_backing_off_due_and_refuses_any_other_run() {
         waiting,
     )
     .await;
-    let _: Done = rpc.call(Request::RunsCheckNow { id: waiting, preview: false }).await;
+    let _: Done = rpc.call(Request::RunsCheckNow { id: waiting }).await;
     let due: bool = sqlx::query_scalar("SELECT run_at <= now() FROM downbeat.run WHERE run_id = $1")
         .bind(waiting)
         .fetch_one(&database.pool)
@@ -57,13 +57,11 @@ async fn check_now_makes_a_run_backing_off_due_and_refuses_any_other_run() {
 
     let later = start_later(&rpc, "echo", json!({ "text": "later" })).await;
     let conflict = (Code::Conflict, Some(ErrorCode::Conflict));
-    let refused = rpc.refused(Request::RunsCheckNow { id: later, preview: false }).await;
+    let refused = rpc.refused(Request::RunsCheckNow { id: later }).await;
     assert_eq!(refusal(&refused), conflict, "a run scheduled later: {refused}");
-    let preview = rpc.refused(Request::RunsCheckNow { id: later, preview: true }).await;
-    assert_eq!(refusal(&preview), conflict, "its preview refuses it too: {preview}");
 
     let done = rpc.start_job("shout", Text { text: "done".into() }).await;
     finished(&database.pool, done.run_id(), SOON).await;
-    let refused = rpc.refused(Request::RunsCheckNow { id: done.run_id(), preview: false }).await;
+    let refused = rpc.refused(Request::RunsCheckNow { id: done.run_id() }).await;
     assert_eq!(refusal(&refused), conflict, "a finished run: {refused}");
 }

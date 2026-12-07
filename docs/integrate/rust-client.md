@@ -54,8 +54,8 @@ println!("{}", started.run_id());
 - **A 30-second limit.** A call that has not answered by then fails as `Error::Unreachable`.
 - **No retries.** The client sends each call once. Give a start an `idempotency_key` and retry it
   yourself after `Unreachable`: the server answers the first start's run.
-- **Previews.** A changing method's variant has `preview`; with `true`, decode the answer as
-  `types::Preview`.
+- **Previews.** A changing method's variant has `preview` when the method takes one ([which
+  do](api.md#previews)); with `true`, decode the answer as `types::Preview`.
 - **Requests.** Build a request type with `new(…)` and a setter for each optional field, such as
   `PauseRequest::new("bad upstream data").until(end)`.
 - **Words are enums.** A run's `status` is a `RunStatus`, its reason codes are `QueuedBecause`,

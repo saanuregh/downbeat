@@ -7,8 +7,8 @@ use crate::support;
 use chrono::NaiveDate;
 use downbeat::rpc::types::{
     ActivePause, AuditEntry, BackfillRequest, BackfillView, CalendarDay, ChainView, Done, ErrorCode, JobView,
-    MarkSucceededRequest, OverrideChange, OverrideRequest, OverrideView, Page, PauseKind, PauseRequest, PipelineView,
-    Preview, QueueView, Report, RunStatus, RunView, RunsQuery, ScheduleView, StartRequest, Started,
+    MarkSucceededRequest, OverrideRequest, OverrideView, Page, PauseKind, PauseRequest, PipelineView, Preview,
+    QueueView, Report, RunStatus, RunView, RunsQuery, ScheduleView, StartRequest, Started,
 };
 use downbeat::rpc::{Client, Code, Request};
 use downbeat_e2e::Text;
@@ -219,7 +219,7 @@ async fn schedules_the_calendar_and_overrides_are_read_and_changed() {
     let calendar: CalendarDay = rpc.call(Request::CalendarGet { date: Some(day) }).await;
     assert_eq!(calendar.entries.iter().filter(|entry| entry.schedule == "report").count(), 2);
 
-    let request = OverrideRequest::new(["report"], day, OverrideChange::Off, "exchange holiday");
+    let request = OverrideRequest::new(["report"], day, "exchange holiday");
     let preview: Preview = rpc.call(Request::OverridesAdd { request: request.clone(), preview: true }).await;
     assert_eq!(preview.effects, ["report on 2030-01-07: 0 occurrence(s) instead of 2."]);
     let added: Done = rpc.call(Request::OverridesAdd { request, preview: false }).await;
@@ -231,7 +231,7 @@ async fn schedules_the_calendar_and_overrides_are_read_and_changed() {
     assert!(off.entries.iter().all(|entry| entry.schedule != "report"));
     assert!(off.days_off.iter().any(|gap| gap.schedule == "report" && gap.reason.contains("exchange holiday")));
 
-    let _: Done = rpc.call(Request::OverridesRemove { id: added.ids[0], preview: false }).await;
+    let _: Done = rpc.call(Request::OverridesRemove { id: added.ids[0] }).await;
     let listed: Page<OverrideView> =
         rpc.call(Request::OverridesList { date: Some(day), limit: None, cursor: None }).await;
     assert!(listed.items.is_empty());
@@ -254,11 +254,10 @@ async fn pauses_queues_backfills_and_the_report_are_read_and_changed() {
         pauses.items.iter().map(|item| (item.kind, item.name.as_str())).collect::<Vec<_>>(),
         [(PauseKind::Job, "echo")]
     );
-    let _: Done =
-        rpc.call(Request::PausesRemove { kind: PauseKind::Job, name: Some("echo".into()), preview: false }).await;
+    let _: Done = rpc.call(Request::PausesRemove { kind: PauseKind::Job, name: Some("echo".into()) }).await;
     let pauses: Page<ActivePause> = rpc.call(Request::PausesList { limit: None, cursor: None }).await;
     assert!(pauses.items.is_empty());
-    let unnamed = rpc.refused(Request::PausesRemove { kind: PauseKind::Job, name: None, preview: false }).await;
+    let unnamed = rpc.refused(Request::PausesRemove { kind: PauseKind::Job, name: None }).await;
     assert_eq!(refusal(&unnamed).0, Code::InvalidParams, "{unnamed}");
     let everything: Preview = rpc
         .call(Request::PausesAdd {
@@ -282,7 +281,7 @@ async fn pauses_queues_backfills_and_the_report_are_read_and_changed() {
     let listed: Page<BackfillView> =
         rpc.call(Request::BackfillsList { job: Some("dated".into()), limit: None, cursor: None }).await;
     assert_eq!(listed.items.iter().map(|item| item.backfill_id).collect::<Vec<_>>(), [backfill_id]);
-    let _: Done = rpc.call(Request::BackfillsCancel { id: backfill_id, preview: false }).await;
+    let _: Done = rpc.call(Request::BackfillsCancel { id: backfill_id }).await;
 
     let _: Report = rpc.call(Request::ReportGet { days: Some(1) }).await;
 }

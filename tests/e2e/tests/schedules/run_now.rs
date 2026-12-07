@@ -6,8 +6,8 @@ use crate::support;
 
 use chrono::{NaiveDate, Utc};
 use downbeat::rpc::types::{
-    AuditEntry, Done, ErrorCode, OverrideChange, OverrideRequest, Page, PauseKind, Preview, RunView, RunsQuery,
-    ScheduleView, StartRequest, Started,
+    AuditEntry, Done, ErrorCode, OverrideRequest, Page, PauseKind, Preview, RunView, RunsQuery, ScheduleView,
+    StartRequest, Started,
 };
 use downbeat::rpc::{Code, Request};
 use serde_json::json;
@@ -159,7 +159,7 @@ async fn the_preview_shows_the_date_and_a_day_off() {
     let today = Utc::now().date_naive();
     let tomorrow = today.succ_opt().unwrap();
     for date in [today, tomorrow] {
-        let off = OverrideRequest::new(["fails_on_its_day"], date, OverrideChange::Off, "a holiday");
+        let off = OverrideRequest::new(["fails_on_its_day"], date, "a holiday");
         let _: Done = rpc.call(Request::OverridesAdd { request: off, preview: false }).await;
     }
 

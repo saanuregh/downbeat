@@ -91,26 +91,6 @@ pub(crate) async fn occurrences_between(
     Ok(found)
 }
 
-/// How many occurrences fall after `after` and at or before `until`, counted a day at a time
-/// without keeping them, and stopping once the count is past `cap`.
-pub(crate) async fn count_between(
-    registry: &Registry,
-    schedule: &CompiledSchedule,
-    overrides: &[ScheduleOverride],
-    (after, until): (DateTime<Utc>, DateTime<Utc>),
-    cap: usize,
-) -> Result<usize, String> {
-    let mut count = 0;
-    for date in dates_covering(schedule.zone, after, until) {
-        let (plan, _) = plan_for(registry, schedule, overrides, date).await?;
-        count += schedule.occurrences_after(date, &plan, Some(after)).take_while(|o| o.at <= until).count();
-        if count > cap {
-            break;
-        }
-    }
-    Ok(count)
-}
-
 /// The first occurrence after `after`, looking ahead at most a year and a few days. A date's times
 /// can fall on the next date (a window across midnight, or a time shifted past it), so the two
 /// dates after the first date with an occurrence are checked too.

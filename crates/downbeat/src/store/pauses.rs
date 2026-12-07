@@ -121,19 +121,6 @@ pub(crate) async fn schedules_paused(
     .await
 }
 
-/// Whether this pause is in force now.
-pub(crate) async fn is_active(executor: impl sqlx::PgExecutor<'_>, kind: PauseKind, name: &str) -> sqlx::Result<bool> {
-    sqlx::query_scalar(concat!(
-        "SELECT EXISTS (SELECT 1 FROM downbeat.pause WHERE kind = $1 AND name = $2 AND ",
-        pause_active!(""),
-        ")"
-    ))
-    .bind(kind.as_str())
-    .bind(name)
-    .fetch_one(executor)
-    .await
-}
-
 /// Pauses one target, replacing any pause it had.
 pub(crate) async fn pause(
     connection: &mut PgConnection,

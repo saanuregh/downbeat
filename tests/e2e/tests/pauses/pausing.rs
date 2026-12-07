@@ -10,7 +10,7 @@ use downbeat::rpc::{Code, Request};
 use downbeat_e2e::*;
 use serde_json::{Value, json};
 use support::Database;
-use support::rpc::{keyed_rpc, local_rpc, local_rpc_in, local_rpc_without_worker, pause, refusal, resume};
+use support::rpc::{keyed_rpc, local_rpc, local_rpc_without_worker, pause, refusal, resume};
 
 /// Every kind of pause, and the name each test pauses.
 const TARGETS: [(PauseKind, Option<&str>); 4] = [
@@ -112,8 +112,6 @@ async fn pauses_are_one_resource() {
     );
 
     for (kind, name) in TARGETS {
-        let owned = name.map(String::from);
-        let _: Preview = rpc.call(Request::PausesRemove { kind, name: owned, preview: true }).await;
         let _: Done = rpc.call(resume(kind, name)).await;
         let again = rpc.refused(resume(kind, name)).await;
         assert_eq!(refusal(&again), (Code::Conflict, Some(ErrorCode::Conflict)), "{kind:?} again: {again}");
@@ -152,23 +150,6 @@ async fn the_jobs_and_queues_lists_show_their_pauses() {
     assert!(queues.iter().filter(|queue| queue.name != "default").all(|queue| queue.paused.is_none()), "{queues:?}");
 }
 
-// A pause's preview counts the occurrences it stops without listing them, and stops counting past
-// ten thousand, so a long pause of a frequent schedule cannot exhaust the server's memory.
-#[tokio::test]
-async fn a_year_long_pause_of_an_every_second_schedule_previews_a_capped_count() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc_in(&database, "schedules").await;
-    let until = chrono::Utc::now() + chrono::TimeDelta::days(365);
-    let request = PauseRequest::new("a long break").until(until);
-
-    let preview: Preview = rpc
-        .call(Request::PausesAdd { kind: PauseKind::Schedule, name: Some("ticker".into()), request, preview: true })
-        .await;
-
-    let effect = &preview.effects[0];
-    assert!(effect.contains("more than 10,000 occurrences would not run"), "{effect}");
-}
-
 #[tokio::test]
 async fn pausing_and_resuming_a_queue_and_a_schedule_is_audited() {
     let database = Database::fresh().await;
@@ -181,22 +162,25 @@ async fn pausing_and_resuming_a_queue_and_a_schedule_is_audited() {
         let request = pause.clone();
         let put = Request::PausesAdd { kind, name: name.clone(), request, preview: false };
         admin.call_as::<Done>(put).await.unwrap();
-        admin.call_as::<Done>(Request::PausesRemove { kind, name, preview: false }).await.unwrap();
+        admin.call_as::<Done>(Request::PausesRemove { kind, name }).await.unwrap();
     }
 
-    let rows: Vec<(String, String, Option<String>)> =
-        sqlx::query_as("SELECT actor, action, schedule FROM downbeat.audit WHERE action <> 'event' ORDER BY audit_id")
-            .fetch_all(&database.pool)
-            .await
-            .unwrap();
-    let scheduled = Some("report".to_owned());
+    let rows: Vec<(String, String, String, Option<String>)> = sqlx::query_as(
+        "SELECT actor, action, detail->>'kind', schedule FROM downbeat.audit WHERE action <> 'event' ORDER BY audit_id",
+    )
+    .fetch_all(&database.pool)
+    .await
+    .unwrap();
+    let row = |action: &str, kind: &str, schedule: Option<&str>| {
+        ("local".to_owned(), action.to_owned(), kind.to_owned(), schedule.map(str::to_owned))
+    };
     assert_eq!(
         rows,
         vec![
-            ("local".to_owned(), "pause_queue".to_owned(), None),
-            ("local".to_owned(), "resume_queue".to_owned(), None),
-            ("local".to_owned(), "pause_schedule".to_owned(), scheduled.clone()),
-            ("local".to_owned(), "resume_schedule".to_owned(), scheduled),
+            row("pause", "queue", None),
+            row("resume", "queue", None),
+            row("pause", "schedule", Some("report")),
+            row("resume", "schedule", Some("report")),
         ]
     );
 }
@@ -237,7 +221,6 @@ async fn resuming_a_pause_that_has_ended_is_a_conflict() {
     .execute(&database.pool)
     .await
     .unwrap();
-    let refused =
-        rpc.refused(Request::PausesRemove { kind: PauseKind::Job, name: Some("echo".into()), preview: false }).await;
+    let refused = rpc.refused(Request::PausesRemove { kind: PauseKind::Job, name: Some("echo".into()) }).await;
     assert_eq!(refusal(&refused), (Code::Conflict, Some(ErrorCode::Conflict)), "{refused}");
 }

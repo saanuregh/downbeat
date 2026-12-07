@@ -2,12 +2,13 @@
 //! off, dated overrides and pauses, as tables. A schedule that fires
 //! more than once in the day is one row, counting what its occurrences became; `?schedule=` lists
 //! that schedule's occurrences one by one. Turning a date off for
-//! some schedules, and removing such an override, go through the preview and confirm of
-//! [`act`](crate::console::forms::action::act).
+//! some schedules goes through the preview and confirm of
+//! [`act`](crate::console::forms::action::act); removing such an override, through the confirm of
+//! [`confirm_then_act`](crate::console::forms::action::confirm_then_act).
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::rpc::types::{CalendarEntry, OverrideChange, OverrideRequest, RunStatus};
+use crate::rpc::types::{CalendarEntry, OverrideRequest, RunStatus};
 use chrono::{DateTime, Days, NaiveDate, Utc};
 use topcoat::context::Cx;
 use topcoat::router::{RouterBuilder, page, path_param, query_params};
@@ -17,7 +18,7 @@ use crate::console::components::{
     Clock, csrf_field, data_table, heading, pager, path_segment, status_badge, with_query,
 };
 use crate::console::forms::Fields;
-use crate::console::forms::action::{Action, NOTE_FIELD, Note, Tone, act};
+use crate::console::forms::action::{Action, NOTE_FIELD, Note, Tone, act, confirm_then_act};
 use crate::console::{Section, operations, session, zone};
 use crate::operations::Error;
 use crate::operations::overrides::{self, OverridesQuery};
@@ -65,11 +66,8 @@ async fn calendar(cx: &Cx) -> topcoat::Result<impl View> {
     };
     let days_off: Vec<(String, String)> = day.days_off.into_iter().map(|off| (off.schedule, off.reason)).collect();
     let next_overrides = overrides.next_cursor;
-    let overrides: Vec<_> = overrides
-        .items
-        .into_iter()
-        .map(|item| (item.override_id, item.schedule, change_text(item.change), item.note, item.created_by))
-        .collect();
+    let overrides: Vec<_> =
+        overrides.items.into_iter().map(|item| (item.override_id, item.schedule, item.note, item.created_by)).collect();
     let subtitle = format!("Every occurrence of every schedule on {date}");
     let date_text = date.to_string();
     let all_schedules = day_address(date);
@@ -88,11 +86,10 @@ async fn calendar(cx: &Cx) -> topcoat::Result<impl View> {
         if !overrides.is_empty() || query.cursor.is_some() {
             <h2>"Overrides on this date"</h2>
             data_table(test: "overrides", rows: overrides.len(), empty: "No more overrides.",
-                <tr><th>"Schedule"</th><th>"Change"</th><th>"Why"</th><th>"By"</th><th></th></tr>
-                for (override_id, schedule, change, note, by) in overrides {
+                <tr><th>"Schedule"</th><th>"Why"</th><th>"By"</th><th></th></tr>
+                for (override_id, schedule, note, by) in overrides {
                     <tr data-test="override">
                         <td data-test="schedule">(schedule)</td>
-                        <td>(change)</td>
                         <td>(note)</td>
                         <td>(by)</td>
                         <td>
@@ -353,13 +350,6 @@ impl Entry {
     }
 }
 
-fn change_text(change: OverrideChange) -> &'static str {
-    match change {
-        OverrideChange::Off => "no runs",
-        OverrideChange::Unknown => change.as_str(),
-    }
-}
-
 fn day_address(date: NaiveDate) -> String {
     format!("/calendar?{DATE_FIELD}={date}")
 }
@@ -388,8 +378,7 @@ async fn add_override(cx: &Cx, fields: Fields) -> topcoat::Result<impl View> {
     let note = fields.get(NOTE_FIELD).unwrap_or_default().to_owned();
     let run = move |mode| async move {
         let date = date.map_err(|_| Error::BadInput("choose a date".to_owned()))?;
-        overrides::add_override(ops, &actor, mode, OverrideRequest::new(schedules, date, OverrideChange::Off, note))
-            .await
+        overrides::add_override(ops, &actor, mode, OverrideRequest::new(schedules, date, note)).await
     };
     let done = back.clone();
     act(cx, &action, &fields, run, move |_| done).await
@@ -409,7 +398,8 @@ async fn remove_override(cx: &Cx, fields: Fields) -> topcoat::Result<impl View> 
         back: &back,
         note: Note::Absent,
     };
-    let run = move |mode| async move { overrides::remove_override(ops, &actor, mode, id).await };
+    let effect = "Would remove the override, restoring the schedule's usual times on its date.".to_owned();
+    let run = move || async move { overrides::remove_override(ops, &actor, id).await };
     let done = back.clone();
-    act(cx, &action, &fields, run, move |_| done).await
+    confirm_then_act(cx, &action, &fields, effect, run, move |_| done).await
 }

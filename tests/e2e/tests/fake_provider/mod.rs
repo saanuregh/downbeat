@@ -14,7 +14,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use openidconnect::core::{CoreEdDsaPrivateSigningKey, CoreJwsSigningAlgorithm, CoreRsaPrivateSigningKey};
+use openidconnect::core::{CoreJwsSigningAlgorithm, CoreRsaPrivateSigningKey};
 use openidconnect::{JsonWebKeyId, PrivateSigningKey};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -38,16 +38,10 @@ pub enum Spoil {
     /// A nonce other than the one the console sent.
     WrongNonce,
     Expired,
-    /// Signed with HMAC-SHA256 under the client secret, which the console also knows.
-    SharedSecret,
-    /// Claims ES256 in its header, with a signature no key checks.
-    Es256,
-    /// Signed with EdDSA by the Ed25519 key the provider publishes.
-    EdDsa,
+    /// Signed with RS512 by the key the provider publishes.
+    Rs512,
     /// No `email` claim at all.
     NoEmail,
-    /// A display name too long for a session cookie.
-    LongName,
 }
 
 /// The fake provider's state: who signs in next, how their token is spoiled, and the sign-ins in
@@ -83,8 +77,6 @@ struct Keys {
     rsa: CoreRsaPrivateSigningKey,
     /// Signs the tokens spoiled with [`Spoil::OtherKey`]; never published.
     other_rsa: CoreRsaPrivateSigningKey,
-    /// Signs the tokens spoiled with [`Spoil::EdDsa`], as `k2`.
-    ed25519: CoreEdDsaPrivateSigningKey,
 }
 
 impl Keys {
@@ -94,19 +86,14 @@ impl Keys {
         Keys {
             rsa: rsa(include_str!("rsa_test_key.pem"), "k1"),
             other_rsa: rsa(include_str!("other_rsa_test_key.pem"), "k1"),
-            ed25519: CoreEdDsaPrivateSigningKey::from_ed25519_pem(
-                include_str!("ed25519_test_key.pem"),
-                Some(JsonWebKeyId::new("k2".into())),
-            )
-            .unwrap(),
         }
     }
 }
 
 async fn jwks(State(provider): State<Provider>) -> Json<Value> {
-    // No `alg` on the keys: which algorithms count is then decided only by the discovery
-    // document's list, which is what the console must check.
-    let keys = [provider.keys.rsa.as_verification_key(), provider.keys.ed25519.as_verification_key()];
+    // No `alg` on the key: it then checks an RS512 token as well as an RS256 one, so only the
+    // console's own algorithm check refuses the first.
+    let keys = [provider.keys.rsa.as_verification_key()];
     Json(json!({ "keys": keys }))
 }
 
@@ -141,33 +128,28 @@ async fn token(
         "iss": provider.base, "sub": format!("subject-{email}"), "aud": "console", "iat": now, "exp": now + 300,
         "nonce": nonce, "email": email, "email_verified": verified, "name": "Test Person", "groups": ["operators"],
     });
-    let (mut algorithm, mut kid) = ("RS256", "k1");
+    let mut algorithm = "RS256";
     match spoil {
         None | Some(Spoil::OtherKey) => {}
-        Some(Spoil::SharedSecret) => algorithm = "HS256",
-        Some(Spoil::Es256) => algorithm = "ES256",
-        Some(Spoil::EdDsa) => (algorithm, kid) = ("EdDSA", "k2"),
+        Some(Spoil::Rs512) => algorithm = "RS512",
         Some(Spoil::OtherIssuer) => claims["iss"] = json!("https://other-issuer.example"),
         Some(Spoil::OtherAudience) => claims["aud"] = json!("another-client"),
         Some(Spoil::WrongNonce) => claims["nonce"] = json!("not-the-nonce-the-console-sent"),
         Some(Spoil::NoEmail) => {
             claims.as_object_mut().unwrap().remove("email");
         }
-        Some(Spoil::LongName) => claims["name"] = json!("n".repeat(5000)),
         Some(Spoil::Expired) => {
             claims["iat"] = json!(now - 7200);
             claims["exp"] = json!(now - 3600);
         }
     }
-    let header = URL_SAFE_NO_PAD.encode(json!({ "alg": algorithm, "kid": kid, "typ": "JWT" }).to_string());
+    let header = URL_SAFE_NO_PAD.encode(json!({ "alg": algorithm, "kid": "k1", "typ": "JWT" }).to_string());
     let payload = URL_SAFE_NO_PAD.encode(claims.to_string());
     let signed = format!("{header}.{payload}");
     let message = signed.as_bytes();
     let keys = &provider.keys;
     let signature = match spoil {
-        Some(Spoil::SharedSecret) => hmac_sha256(CLIENT_SECRET.as_bytes(), message).to_vec(),
-        Some(Spoil::Es256) => vec![1; 64],
-        Some(Spoil::EdDsa) => keys.ed25519.sign(&CoreJwsSigningAlgorithm::EdDsa, message).unwrap(),
+        Some(Spoil::Rs512) => keys.rsa.sign(&CoreJwsSigningAlgorithm::RsaSsaPkcs1V15Sha512, message).unwrap(),
         Some(Spoil::OtherKey) => keys.other_rsa.sign(&CoreJwsSigningAlgorithm::RsaSsaPkcs1V15Sha256, message).unwrap(),
         _ => keys.rsa.sign(&CoreJwsSigningAlgorithm::RsaSsaPkcs1V15Sha256, message).unwrap(),
     };
@@ -175,22 +157,8 @@ async fn token(
     Ok(Json(json!({ "access_token": "access", "token_type": "Bearer", "expires_in": 300, "id_token": id_token })))
 }
 
-/// The client secret the console is given, and so the key a shared-secret token is signed with.
+/// The client secret the console is given.
 const CLIENT_SECRET: &str = "secret";
-
-/// HMAC-SHA256 (RFC 2104), so a test can sign a token with a shared secret.
-fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; 32] {
-    let mut block = [0_u8; 64];
-    if key.len() > block.len() {
-        block[..32].copy_from_slice(&Sha256::digest(key));
-    } else {
-        block[..key.len()].copy_from_slice(key);
-    }
-    let inner_pad: Vec<u8> = block.iter().map(|byte| byte ^ 0x36).collect();
-    let outer_pad: Vec<u8> = block.iter().map(|byte| byte ^ 0x5c).collect();
-    let inner = Sha256::new().chain_update(&inner_pad).chain_update(message).finalize();
-    Sha256::new().chain_update(&outer_pad).chain_update(inner).finalize().into()
-}
 
 async fn start_provider(listed: &[&str]) -> Provider {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

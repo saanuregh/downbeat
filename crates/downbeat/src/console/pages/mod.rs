@@ -41,7 +41,7 @@ fn says_more(status: crate::rpc::types::RunStatus, reason: &str) -> bool {
     !(status == crate::rpc::types::RunStatus::Succeeded && reason == crate::reasons::succeeded())
 }
 
-/// A word of the API (`pause_queue`, `not_ready`) as people read it: "pause queue".
+/// A word of the API (`cancel_run`, `not_ready`) as people read it: "cancel run".
 fn humanize(word: &str) -> String {
     word.replace('_', " ")
 }

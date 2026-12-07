@@ -1,11 +1,11 @@
 //! Backfills: a dated job run for each of its dates in a range. The list, starting one and
 //! cancelling one.
 
-use crate::rpc::types::{AuditAction, BackfillRequest, BackfillView, Page};
+use crate::rpc::types::{AuditAction, BackfillRequest, BackfillView, Done, Page};
 use serde::Deserialize;
 use serde_json::json;
 
-use super::{Acted, Actor, Error, Mode, Operations, id_cursor, job, page_of, page_size, refuse_absent};
+use super::{Acted, Actor, Error, Mode, Operations, done, id_cursor, job, page_of, page_size, refuse_absent};
 use crate::reasons;
 use crate::store::backfills::{self, BackfillRow, NewBackfill};
 use crate::store::ending::lock_chain;
@@ -129,15 +129,9 @@ pub(crate) async fn start_backfill(
 }
 
 /// Stops a backfill and cancels the date it is running now.
-pub(crate) async fn cancel_backfill(ops: &Operations, actor: &Actor, mode: Mode, id: i64) -> Result<Acted, Error> {
+pub(crate) async fn cancel_backfill(ops: &Operations, actor: &Actor, id: i64) -> Result<Done, Error> {
     let job =
         backfills::job_of(&ops.pool, id).await?.ok_or_else(|| Error::NotFound(format!("there is no backfill {id}")))?;
-    if mode == Mode::Preview {
-        return Ok(Acted::preview(
-            vec!["Would stop the backfill and cancel the date it is running now.".to_owned()],
-            Vec::new(),
-        ));
-    }
     let by = actor.audit_name();
     let mut transaction = ops.pool.begin().await?;
     let chain = backfills::cancel(&mut transaction, id, &reasons::cancelled(by)).await?;
@@ -159,5 +153,5 @@ pub(crate) async fn cancel_backfill(ops: &Operations, actor: &Actor, mode: Mode,
     )
     .await?;
     transaction.commit().await?;
-    Ok(Acted::done("The backfill is cancelled.", None, Some(id)))
+    Ok(done("The backfill is cancelled.", None, Some(id)))
 }

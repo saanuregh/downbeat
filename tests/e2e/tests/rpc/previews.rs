@@ -5,14 +5,14 @@ use crate::support;
 
 use chrono::NaiveDate;
 use downbeat::rpc::types::{
-    BackfillRequest, Done, ErrorCode, MarkSucceededRequest, OverrideChange, OverrideRequest, PauseKind, PauseRequest,
-    Preview, StartRequest, Started,
+    BackfillRequest, ErrorCode, MarkSucceededRequest, OverrideRequest, PauseKind, PauseRequest, Preview, StartRequest,
+    Started,
 };
 use downbeat::rpc::{Code, Request};
 use downbeat_e2e::*;
 use serde_json::json;
 use support::rpc::{Rpc, input, keyed_rpc, local_rpc, refusal};
-use support::{Database, SOON, eventually, finished, sql};
+use support::{Database, SOON, finished, sql};
 
 type Refusal = (Code, Option<ErrorCode>);
 
@@ -83,7 +83,7 @@ async fn snapshot(database: &Database) -> Vec<String> {
         "SELECT count(*) || ':' || coalesce(md5(string_agg(run_id || status, ',' ORDER BY run_id)), '') FROM downbeat.run_history",
         "SELECT count(*) || ':' || coalesce(md5(string_agg(chain_id || coalesce(cancelled_at::text, ''), ',' ORDER BY chain_id)), '') FROM downbeat.chain",
         "SELECT count(*) || ':' || coalesce(md5(string_agg(kind || name || coalesce(until::text, '') || paused_by, ',' ORDER BY kind, name)), '') FROM downbeat.pause",
-        "SELECT count(*) || ':' || coalesce(md5(string_agg(override_id || change || date, ',' ORDER BY override_id)), '') FROM downbeat.schedule_override",
+        "SELECT count(*) || ':' || coalesce(md5(string_agg(override_id || ':' || date, ',' ORDER BY override_id)), '') FROM downbeat.schedule_override",
         "SELECT count(*) || ':' || coalesce(md5(string_agg(backfill_id || state || reached || coalesce(current_chain_id::text, ''), ',' ORDER BY backfill_id)), '') FROM downbeat.backfill",
         "SELECT count(*)::text FROM downbeat.audit WHERE action <> 'event'",
     ];
@@ -105,39 +105,8 @@ async fn every_preview_changes_nothing() {
     finished(&database.pool, failed, SOON).await;
     let queued = rpc.start_job("echo", Text { text: "held".into() }).await.run_id();
     let chain = rpc.run(queued).await.chain_id;
-    // As if it had said "not ready": "check now" applies to it, and the pause keeps it queued.
-    sqlx::query("UPDATE downbeat.run SET queued_because = 'not_ready' WHERE run_id = $1")
-        .bind(queued)
-        .execute(&database.pool)
-        .await
-        .unwrap();
     let day = NaiveDate::from_ymd_opt(2030, 1, 7).unwrap();
-    let off = |date| OverrideRequest::new(["report"], date, OverrideChange::Off, "holiday");
-    let added: Done = rpc.call(Request::OverridesAdd { request: off(day), preview: false }).await;
-    let override_id = added.ids[0];
-    let backfill = BackfillRequest::new("dated", day, day.succ_opt().unwrap());
-    let started: Done = rpc.call(Request::BackfillsStart { request: backfill, preview: false }).await;
-    let backfill_id = started.id.expect("a backfill's id");
-    eventually(
-        &database.pool,
-        "SELECT EXISTS (SELECT 1 FROM downbeat.backfill WHERE current_chain_id IS NOT NULL)",
-        SOON,
-    )
-    .await;
-    eventually(
-        &database.pool,
-        "SELECT NOT EXISTS (SELECT 1 FROM downbeat.run WHERE job_name NOT IN ('echo', 'dated'))",
-        SOON,
-    )
-    .await;
-    // A resume's preview, like the resume, needs something paused.
-    sqlx::query(
-        "INSERT INTO downbeat.pause (kind, name, paused_by, note)
-         VALUES ('queue', 'default', 'test', 'held'), ('schedule', 'report', 'test', 'held'), ('all', 'all', 'test', 'held')",
-    )
-    .execute(&database.pool)
-    .await
-    .unwrap();
+    let off = |date| OverrideRequest::new(["report"], date, "holiday");
 
     let before = snapshot(&database).await;
     let pause = || PauseRequest::new("testing").until_resumed();
@@ -154,12 +123,9 @@ async fn every_preview_changes_nothing() {
         Request::RunsCancel { id: queued, preview: true },
         Request::RunsRetry { id: failed, preview: true },
         Request::RunsMarkSucceeded { id: failed, request: MarkSucceededRequest::new("fixed"), preview: true },
-        Request::RunsCheckNow { id: queued, preview: true },
         Request::ChainsCancel { id: chain, preview: true },
         Request::OverridesAdd { request: off(day.succ_opt().unwrap()), preview: true },
         Request::BackfillsStart { request: backfill, preview: true },
-        Request::BackfillsCancel { id: backfill_id, preview: true },
-        Request::OverridesRemove { id: override_id, preview: true },
     ];
     let targets = |job| {
         [
@@ -173,9 +139,6 @@ async fn every_preview_changes_nothing() {
     };
     for (kind, name) in targets("shout") {
         previews.push(Request::PausesAdd { kind, name, request: pause(), preview: true });
-    }
-    for (kind, name) in targets("echo") {
-        previews.push(Request::PausesRemove { kind, name, preview: true });
     }
 
     for request in previews {
@@ -204,8 +167,5 @@ async fn a_preview_refuses_what_the_action_would_refuse() {
     for preview in [false, true] {
         let retry = rpc.refused(Request::RunsRetry { id: done.run_id(), preview }).await;
         assert_eq!(refusal(&retry), conflict, "a cancelled chain is not retried, nor previewed: {retry}");
-        let resume = Request::PausesRemove { kind: PauseKind::Queue, name: Some("default".into()), preview };
-        let resume = rpc.refused(resume).await;
-        assert_eq!(refusal(&resume), conflict, "nothing paused is not resumed, nor previewed: {resume}");
     }
 }

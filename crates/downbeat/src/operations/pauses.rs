@@ -1,18 +1,13 @@
 //! Pausing and resuming schedules, jobs, queues and everything, and the list of active pauses.
 
 use crate::rpc::types::{ActivePause, AuditAction, Page, PauseKind, PauseRequest};
-use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use serde_json::json;
 
-use super::{Acted, Actor, Error, Mode, Operations, bad_cursor, job, known_schedule, page_of, page_size};
-use crate::schedule::plan::{self, ScheduleOverride};
-use crate::store::{audit, overrides, pauses};
+use super::{Acted, Actor, Error, Mode, Operations, bad_cursor, done, job, known_schedule, page_of, page_size};
+use crate::rpc::types::Done;
+use crate::store::{audit, pauses};
 use crate::{reasons, views};
-
-/// A pause's preview counts the occurrences it stops up to this many, so a long pause of a frequent
-/// schedule costs the server no more than a short one.
-const PREVIEW_COUNT_CAP: usize = 10_000;
 
 /// Pauses a target until a time or until resumed.
 pub(crate) async fn pause(
@@ -42,13 +37,7 @@ pub(crate) async fn pause(
     if mode == Mode::Preview {
         let effect = match kind {
             PauseKind::Schedule => {
-                let removed = match occurrences_until(ops, name, request.until).await? {
-                    count if count > PREVIEW_COUNT_CAP => "more than 10,000 occurrences".to_owned(),
-                    count => format!("{count} occurrence(s)"),
-                };
-                format!(
-                    "Would stop schedule {name} creating runs {until_text}; {removed} would not run. The job can still be started by hand."
-                )
+                format!("Would stop schedule {name} creating runs {until_text}. The job can still be started by hand.")
             }
             PauseKind::Job => {
                 format!("Would hold every run of {name}, however it was started, {until_text}. Running ones continue.")
@@ -71,50 +60,21 @@ pub(crate) async fn pause(
     audit::record(
         &mut transaction,
         by,
-        AuditAction::pause(kind),
+        AuditAction::Pause,
         job,
         None,
         schedule,
-        json!({ "note": request.note, "until": request.until }),
+        json!({ "kind": kind, "note": request.note, "until": request.until }),
     )
     .await?;
     transaction.commit().await?;
     Ok(Acted::done(format!("Paused {until_text}."), None, None))
 }
 
-/// How many occurrences of a schedule fall between now and a pause's end (a day ahead if none);
-/// any count over [`PREVIEW_COUNT_CAP`] means more than it.
-async fn occurrences_until(ops: &Operations, name: &str, until: Option<DateTime<Utc>>) -> Result<usize, Error> {
-    let schedule = known_schedule(&ops.registry, name)?;
-    let overrides =
-        overrides::of_schedule(&ops.pool, name).await?.into_iter().map(ScheduleOverride::from).collect::<Vec<_>>();
-    let until = until.unwrap_or_else(|| Utc::now() + chrono::TimeDelta::days(1));
-    plan::count_between(&ops.registry, schedule, &overrides, (Utc::now(), until), PREVIEW_COUNT_CAP)
-        .await
-        .map_err(Error::RuleFailed)
-}
-
 /// Ends a target's pause.
-pub(crate) async fn resume(
-    ops: &Operations,
-    actor: &Actor,
-    mode: Mode,
-    kind: PauseKind,
-    name: &str,
-) -> Result<Acted, Error> {
+pub(crate) async fn resume(ops: &Operations, actor: &Actor, kind: PauseKind, name: &str) -> Result<Done, Error> {
     known_target(ops, kind, name)?;
     let kind_word = kind.as_str();
-    if mode == Mode::Preview {
-        if !pauses::is_active(&ops.pool, kind, name).await? {
-            return Err(not_paused(kind_word, name));
-        }
-        return Ok(Acted::preview(
-            vec![format!(
-                "Would resume {kind_word} {name}; runs it held are claimed as usual, and scheduled runs whose occurrence has expired end as expired."
-            )],
-            Vec::new(),
-        ));
-    }
     let by = actor.audit_name();
     let mut transaction = ops.pool.begin().await?;
     if !pauses::resume(&mut transaction, kind, name).await? {
@@ -123,15 +83,15 @@ pub(crate) async fn resume(
     audit::record(
         &mut transaction,
         by,
-        AuditAction::resume(kind),
+        AuditAction::Resume,
         (kind == PauseKind::Job).then_some(name),
         None,
         (kind == PauseKind::Schedule).then_some(name),
-        json!({}),
+        json!({ "kind": kind }),
     )
     .await?;
     transaction.commit().await?;
-    Ok(Acted::done("Resumed.", None, None))
+    Ok(done("Resumed.", None, None))
 }
 
 fn not_paused(kind_word: &str, name: &str) -> Error {

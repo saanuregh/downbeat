@@ -14,7 +14,8 @@ Each action is described in [Actions](actions.md); turning the console on is in
 - While a page shows queued or running work, its live parts read themselves again every five
   seconds, so a run's status, a job's runs and the Overview move on by themselves. It stops when
   nothing shown is unfinished. Reload the page to read everything at once.
-- Every action opens a preview first; see [How every action works](actions.md#how-every-action-works).
+- Every action asks you to confirm first, most with a preview; see
+  [How every action works](actions.md#how-every-action-works).
 
 ## The screens
 

@@ -26,9 +26,11 @@ One method for each operation the console offers ([protocol](../integrate/api.md
   real.
 - **Times** are RFC 3339 in UTC. Dates are `YYYY-MM-DD`. Run and chain ids are UUIDs; override and
   backfill ids are integers.
-- **Preview.** Every changing method (✓ below) takes `preview` (default `false`). With `true` it
-  runs the same checks, changes nothing, and answers a `Preview`: `effects`, one sentence each, and
-  `false_conditions`, the conditions that are false now for a start that ignores them.
+- **Preview.** A changing method whose effect depends on the data (✓ below) takes `preview`
+  (default `false`). With `true` it runs the same checks, changes nothing, and answers a `Preview`:
+  `effects`, one sentence each, and `false_conditions`, the conditions that are false now for a
+  start that ignores them. `runs.check_now`, `pauses.remove`, `overrides.remove` and
+  `backfills.cancel` always do one fixed thing, so they take no `preview`.
 - **Idempotency.** `jobs.start` and `schedules.run_now` take an optional `idempotency_key`. A start
   with the key of an earlier start by the same key holder, for the same job (and schedule), answers
   that start's run as `repeated` and creates nothing. Keys are kept for seven days.
@@ -54,20 +56,20 @@ One method for each operation the console offers ([protocol](../integrate/api.md
 | `runs.cancel` | `id` | `Done` | ✓ |
 | `runs.retry` | `id` | `Done`, with the new run's `run_id` | ✓ |
 | `runs.mark_succeeded` | `id`, `request: MarkSucceededRequest` | `Done` | ✓ |
-| `runs.check_now` | `id` | `Done` | ✓ |
+| `runs.check_now` | `id` | `Done` | |
 | `calendar.get` | `date` (default today in the definition's zone) | `CalendarDay` | |
 | `schedules.list` | `job` (optional) | `Vec<ScheduleView>`; with `job`, that job's (none for a job not in the definition) | |
 | `schedules.run_now` | `name`, `request: StartRequest` without `input` (optional), `idempotency_key` (optional) | `Started` | ✓ |
 | `queues.list` | | `Vec<QueueView>` | |
 | `pauses.list` | `limit`, `cursor` | `Page<ActivePause>`, by kind and then name, so the pause of everything comes first | |
 | `pauses.add` | `kind: PauseKind`, `name` (none for `all`), `request: PauseRequest` | `Done` | ✓ |
-| `pauses.remove` | `kind`, `name` (none for `all`) | `Done` | ✓ |
+| `pauses.remove` | `kind`, `name` (none for `all`) | `Done` | |
 | `overrides.list` | `date` (optional), `limit`, `cursor` | `Page<OverrideView>`, from 30 days ago on, by date and then schedule; `date` keeps one date | |
 | `overrides.add` | `request: OverrideRequest` | `Done`, with every saved override's id in `ids`, in the order of `schedules` | ✓ |
-| `overrides.remove` | `id` | `Done` | ✓ |
+| `overrides.remove` | `id` | `Done` | |
 | `backfills.list` | `job` (optional), `limit`, `cursor` | `Page<BackfillView>`, newest first | |
 | `backfills.start` | `request: BackfillRequest` | `Done`, with the backfill's `id` | ✓ |
-| `backfills.cancel` | `id` | `Done` | ✓ |
+| `backfills.cancel` | `id` | `Done` | |
 | `audit.list` | `limit`, `cursor` | `Page<AuditEntry>`, newest first | |
 | `report.get` | `days` (1 to 30, default 7) | `Report` | |
 
@@ -125,10 +127,11 @@ For example:
 - The pause of everything is `kind` `all` with no `name`. A `name` with `all`, or none with
   another kind, is refused (`-32602`). A queue no job in this build uses is `not_found`.
 - Resuming something not paused, or whose pause has already ended, is `conflict`.
-- A schedule pause's preview counts the occurrences it would stop, up to 10,000.
-- `overrides.add`: `change` is `off`, the only change; another word is refused (`-32602`, naming
-  the words it takes). `note` must not be empty and `schedules` must name at least one
-  (`bad_request`). One override per schedule and date: a second replaces the first.
+- The audit records every pause as `pause` and every resume as `resume`, with the pause's `kind`
+  in `detail`.
+- `overrides.add` turns a date off for each schedule it names. `note` must not be empty and
+  `schedules` must name at least one (`bad_request`). One override per schedule and date: a second
+  replaces the first.
 
 ### Backfills
 
@@ -208,8 +211,7 @@ A word from a closed set is an enum in Rust, written in JSON as the same text:
 | `DateState` | `RecentDate.state` |
 | `BackfillState` | `BackfillView.state`: `running`, `done`, `failed` or `cancelled` |
 | `LinkKind` | `PipelineNode.link`: `after` |
-| `AuditAction` | `AuditEntry.action` |
-| `OverrideChange` | `OverrideView.change` and `OverrideRequest.change`: `off` |
+| `AuditAction` | `AuditEntry.action`; a `pause` or `resume` has the pause's `kind` in `detail` |
 | `ErrorCode` | An error's `data.code` |
 | `PauseKind` | `ActivePause.kind` and the pause methods' `kind`: `schedule`, `job`, `queue` or `all` |
 

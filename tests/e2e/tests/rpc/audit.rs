@@ -4,7 +4,7 @@ use crate::support;
 
 use chrono::NaiveDate;
 use downbeat::rpc::Request;
-use downbeat::rpc::types::{BackfillRequest, Done, MarkSucceededRequest, OverrideChange, OverrideRequest, PauseKind};
+use downbeat::rpc::types::{BackfillRequest, Done, MarkSucceededRequest, OverrideRequest, PauseKind};
 use downbeat_e2e::*;
 use serde_json::json;
 use support::rpc::{LOCAL, Rpc, local_rpc, pause, resume, start_later, until_resumed};
@@ -63,7 +63,7 @@ async fn audits_every_change(database: &Database, rpc: &Rpc, actor: &str) {
         SOON,
     )
     .await;
-    let _: Done = rpc.call(Request::RunsCheckNow { id: waiting.run_id(), preview: false }).await;
+    let _: Done = rpc.call(Request::RunsCheckNow { id: waiting.run_id() }).await;
     audited("check_now").await;
     let _ = std::fs::remove_file(&file);
 
@@ -78,19 +78,18 @@ async fn audits_every_change(database: &Database, rpc: &Rpc, actor: &str) {
     audited("cancel_chain").await;
 
     let _: Done = rpc.call(pause(PauseKind::Job, Some("shout"), until_resumed())).await;
-    audited("pause_job").await;
+    audited("pause").await;
     let _: Done = rpc.call(resume(PauseKind::Job, Some("shout"))).await;
-    audited("resume_job").await;
+    audited("resume").await;
     let _: Done = rpc.call(pause(PauseKind::All, None, until_resumed())).await;
-    audited("pause_all").await;
+    audited("pause").await;
     let _: Done = rpc.call(resume(PauseKind::All, None)).await;
-    audited("resume_all").await;
+    audited("resume").await;
 
-    let request =
-        OverrideRequest::new(["report"], NaiveDate::from_ymd_opt(2030, 1, 7).unwrap(), OverrideChange::Off, "holiday");
+    let request = OverrideRequest::new(["report"], NaiveDate::from_ymd_opt(2030, 1, 7).unwrap(), "holiday");
     let added: Done = rpc.call(Request::OverridesAdd { request, preview: false }).await;
     audited("add_override").await;
-    let _: Done = rpc.call(Request::OverridesRemove { id: added.ids[0], preview: false }).await;
+    let _: Done = rpc.call(Request::OverridesRemove { id: added.ids[0] }).await;
     audited("remove_override").await;
 
     // Held, so the backfill is still running when it is cancelled.
@@ -102,7 +101,7 @@ async fn audits_every_change(database: &Database, rpc: &Rpc, actor: &str) {
     );
     let started: Done = rpc.call(Request::BackfillsStart { request: backfill, preview: false }).await;
     audited("start_backfill").await;
-    let _: Done = rpc.call(Request::BackfillsCancel { id: started.id.expect("a backfill's id"), preview: false }).await;
+    let _: Done = rpc.call(Request::BackfillsCancel { id: started.id.expect("a backfill's id") }).await;
     audited("cancel_backfill").await;
 }
 

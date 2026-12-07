@@ -1,13 +1,14 @@
 //! The preview-then-confirm flow every action page uses.
 //!
 //! An action page is a `#[page(POST "…")]` that hands its posted [`Fields`] and its operation to
-//! [`act`]:
+//! [`act`], or to [`confirm_then_act`] for an operation with nothing to preview:
 //!
-//! 1. Without `confirm=yes`, the operation runs with [`Mode::Preview`], which changes nothing, and
-//!    the page shows what it would do (its `effects`, and any `false_conditions`) with a form that
-//!    posts the same fields again with `confirm=yes`, a note field when the action takes one, and
-//!    a Back link.
-//! 2. With `confirm=yes`, the operation runs with [`Mode::Apply`] and the browser is sent on
+//! 1. Without `confirm=yes`, [`act`] runs the operation with [`Mode::Preview`], which changes
+//!    nothing, and the page shows what it would do (its `effects`, and any `false_conditions`);
+//!    [`confirm_then_act`] shows the page's own sentence instead. Either way the page has a form
+//!    that posts the same fields again with `confirm=yes`, a note field when the action takes one,
+//!    and a Back link.
+//! 2. With `confirm=yes`, the operation runs (with [`Mode::Apply`]) and the browser is sent on
 //!    (`303 See Other`) to the address `done` gives for its result.
 //! 3. When the operation refuses or fails, the page shows why, with the Back link.
 //!
@@ -97,11 +98,44 @@ where
         Ok(Acted::Previewed(preview)) => {
             Shown::Preview { effects: preview.effects, false_conditions: preview.false_conditions }
         }
-        Err(error) => {
-            let (status, _, message) = failure(&error);
-            Shown::Refused((status, message))
-        }
+        Err(error) => refused(&error),
     };
+    Ok(page(cx, action, fields, shown))
+}
+
+/// The same flow for an operation with nothing to preview: unconfirmed, the page shows `effect`;
+/// confirmed, `run` does the action.
+pub(crate) async fn confirm_then_act<'cx, T, Run, Fut, Done>(
+    cx: &'cx Cx,
+    action: &Action<'_>,
+    fields: &Fields,
+    effect: String,
+    run: Run,
+    done: Done,
+) -> topcoat::Result<impl View + use<'cx, T, Run, Fut, Done>>
+where
+    Run: FnOnce() -> Fut,
+    Fut: Future<Output = Result<T, Error>>,
+    Done: FnOnce(T) -> String,
+{
+    let shown = if fields.get(CONFIRM_FIELD) == Some("yes") {
+        match run().await {
+            Ok(result) => return Err(see_other(done(result)).into()),
+            Err(error) => refused(&error),
+        }
+    } else {
+        Shown::Preview { effects: vec![effect], false_conditions: Vec::new() }
+    };
+    Ok(page(cx, action, fields, shown))
+}
+
+fn refused(error: &Error) -> Shown {
+    let (status, _, message) = failure(error);
+    Shown::Refused((status, message))
+}
+
+/// The action's page: what it would do with the confirm form, or why it was refused.
+fn page<'cx>(cx: &'cx Cx, action: &Action<'_>, fields: &Fields, shown: Shown) -> impl View + use<'cx> {
     let (title, subtitle) = (action.title.to_owned(), action.subtitle.map(str::to_owned));
     let (confirm, back, note) = (action.confirm.to_owned(), action.back.to_owned(), action.note);
     let button = match action.tone {
@@ -117,7 +151,7 @@ where
         })
         .map(|(name, value)| (name.to_owned(), value.to_owned()))
         .collect();
-    Ok(view! {
+    view! {
         heading(title: &title, subtitle: subtitle.as_deref())
         match shown {
             Shown::Preview { effects, false_conditions } => {
@@ -168,7 +202,7 @@ where
                 </div>
             },
         }
-    })
+    }
 }
 
 /// What the page shows instead of moving on.

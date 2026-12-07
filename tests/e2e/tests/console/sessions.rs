@@ -29,7 +29,7 @@ async fn signed_in(provider: &fake_provider::Provider, base: &str, email: &str) 
 }
 
 #[tokio::test]
-async fn the_session_cookie_is_encrypted_and_holds_only_allowed_groups() {
+async fn the_session_cookie_is_encrypted_and_holds_only_what_the_console_reads() {
     let database = Database::fresh().await;
     let who = &[("DOWNBEAT_ALLOWED_DOMAINS", "example.com"), ("DOWNBEAT_ALLOWED_GROUPS", "operators")];
     let (provider, console) = setup(&database, who).await;
@@ -41,9 +41,8 @@ async fn the_session_cookie_is_encrypted_and_holds_only_allowed_groups() {
     let session = open(&console.cookie_key, &cookie).expect("the console's key opens it");
     let mut fields: Vec<&str> = session.as_object().unwrap().keys().map(String::as_str).collect();
     fields.sort_unstable();
-    assert_eq!(fields, ["csrf_token", "email", "groups", "issued_at", "last_used_at", "name"], "{session}");
+    assert_eq!(fields, ["csrf_token", "email", "issued_at", "last_used_at"], "{session}");
     assert_eq!(session["email"], "asha@example.com");
-    assert_eq!(session["groups"], json!(["operators"]), "the provider's groups that the console allows");
     let (issued, used) = (session["issued_at"].as_i64().unwrap(), session["last_used_at"].as_i64().unwrap());
     assert!((now() - issued).abs() < 60 && issued == used, "{session}");
     let page = Console::with_cookie(&console.base, &cookie).page("/").await;
@@ -52,11 +51,6 @@ async fn the_session_cookie_is_encrypted_and_holds_only_allowed_groups() {
         session["csrf_token"].as_str(),
         "the pages carry the session's CSRF token"
     );
-
-    let (provider, console) = setup(&Database::fresh().await, BY_DOMAIN).await;
-    let cookie = signed_in(&provider, &console.base, "asha@example.com").await;
-    let session = open(&console.cookie_key, &cookie).unwrap();
-    assert_eq!(session["groups"], json!([]), "the console allows no group, so the cookie keeps none");
 }
 
 #[tokio::test]
@@ -109,7 +103,7 @@ async fn without_a_session_a_live_refresh_has_htmx_load_sign_in_as_the_whole_pag
 }
 
 #[tokio::test]
-async fn a_return_path_too_long_for_the_sign_in_cookie_returns_to_the_overview() {
+async fn a_return_path_longer_than_a_kilobyte_returns_to_the_overview() {
     let database = Database::fresh().await;
     let (_provider, console) = setup(&database, BY_DOMAIN).await;
     let http = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().unwrap();

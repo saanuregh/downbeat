@@ -70,8 +70,8 @@ The server checks all of this at start and refuses to start, naming the problem,
 - neither `DOWNBEAT_ALLOWED_DOMAINS` nor `DOWNBEAT_ALLOWED_GROUPS` lists anyone, because
   otherwise anyone the provider knows could sign in;
 - a secret is missing, or the cookie key is not 64 bytes in base64;
-- the provider's discovery document cannot be read, or the provider signs identity tokens with no
-  algorithm the console accepts ([below](#signing-in)).
+- the provider's discovery document cannot be read, or it does not list RS256 for identity tokens
+  ([below](#signing-in)).
 
 ### Secrets
 
@@ -100,9 +100,9 @@ The console uses OpenID Connect with the authorization-code flow, PKCE (`S256`),
 
 - At start it reads the provider's configuration from
   `<issuer>/.well-known/openid-configuration`.
-- It accepts identity tokens signed with RS256, RS384, RS512, PS256, PS384, PS512 or ES384 only.
-  ES256 and EdDSA are left out as suspect, and ES512 because the OpenID Connect library cannot
-  check it. A server whose provider lists none of these refuses to start, naming what the provider
+- It accepts identity tokens signed with RS256 only, whatever else the provider lists, because
+  every OpenID Connect provider supports it and a token signed with the client secret could be
+  forged. A server whose provider does not list RS256 refuses to start, naming what the provider
   lists.
 - It does not follow redirects when it calls the provider, because following them would let the
   console be used for request forgery.
@@ -124,7 +124,8 @@ The console uses OpenID Connect with the authorization-code flow, PKCE (`S256`),
 ### Sessions
 
 - What the callback must check waits for ten minutes in an encrypted `__Host-downbeat_sign_in`
-  cookie, cleared at the callback.
+  cookie, cleared at the callback. A page address longer than 1 KB to come back to after sign-in
+  is replaced by the Overview.
 - The session is the encrypted cookie `__Host-downbeat_session`: `HttpOnly`, `Secure`,
   `SameSite=Lax`, for the whole host. `Lax`, not `Strict`, because the provider's redirect back
   and links from mail or chat come from another site and must still arrive signed in.
@@ -133,7 +134,8 @@ The console uses OpenID Connect with the authorization-code flow, PKCE (`S256`),
 - A session ends after `DOWNBEAT_SESSION_IDLE_HOURS` without use (default 12) or
   `DOWNBEAT_SESSION_ABSOLUTE_HOURS` after sign-in (default 168). Each must be from 1 to 8760
   hours (a year).
-- A person's groups are those at sign-in.
+- The session holds the email, the CSRF token and its two times. Groups are checked only at
+  sign-in, so someone removed from an allowed group keeps their session until it ends.
 - Signing out clears the browser's cookie. The console keeps no list of sessions, so a copy of the
   cookie taken earlier works until its limits run out. To end every session at once, change the
   cookie key.

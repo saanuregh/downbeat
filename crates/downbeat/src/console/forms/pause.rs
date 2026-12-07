@@ -12,12 +12,23 @@ use super::action::NOTE_FIELD;
 use crate::console::components::{csrf_field, heading};
 use crate::console::zone;
 use crate::operations::Error;
-use crate::rpc::types::PauseRequest;
+use crate::rpc::types::{PauseKind, PauseRequest};
 
 /// The field holding when a pause ends, a date and time in the definition's zone.
 pub(crate) const UNTIL_FIELD: &str = "until";
 /// The checkbox that makes a pause last until someone resumes it.
 pub(crate) const UNTIL_RESUMED_FIELD: &str = "until_resumed";
+
+/// What resuming `kind` `name` does, which a resume's confirm step shows.
+pub(crate) fn resume_effect(kind: PauseKind, name: &str) -> String {
+    let target = match kind {
+        PauseKind::All => "everything".to_owned(),
+        _ => format!("{} {name}", kind.as_str()),
+    };
+    format!(
+        "Would resume {target}; runs it held are claimed as usual, and scheduled runs whose occurrence has expired end as expired."
+    )
+}
 
 /// The form that starts a pause, posting to `action`: why, and until when. `holds` says what the
 /// pause holds; Back goes to `back`.

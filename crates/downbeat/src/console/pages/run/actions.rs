@@ -1,6 +1,6 @@
 //! The actions on one run that take nothing but the run: cancel, check now, retry this step, and
-//! restart from here. Each shows its preview, then on confirm acts and goes on to the run it
-//! leaves to look at.
+//! restart from here. Each shows its preview (check now, a fixed sentence), then on confirm acts and
+//! goes on to the run it leaves to look at.
 
 use crate::rpc::types::StartRequest;
 use topcoat::context::Cx;
@@ -10,7 +10,7 @@ use uuid::Uuid;
 
 use super::{id, title};
 use crate::console::forms::Fields;
-use crate::console::forms::action::{Action, CONFIRM_FIELD, Note, Tone, act};
+use crate::console::forms::action::{Action, CONFIRM_FIELD, Note, Tone, act, confirm_then_act};
 use crate::console::session;
 use crate::console::{Section, operations};
 use crate::operations::start::{Idempotency, start};
@@ -57,8 +57,16 @@ async fn check_now(cx: &Cx, fields: Fields) -> topcoat::Result<impl View> {
         note: Note::Absent,
     };
     let done = back.clone();
-    act(cx, &action, &fields, move |mode| async move { runs::check_now(ops, &actor, mode, run).await }, move |_| done)
-        .await
+    let effect = "Would make the waiting run due now, so what it waits on is checked again at once.".to_owned();
+    confirm_then_act(
+        cx,
+        &action,
+        &fields,
+        effect,
+        move || async move { runs::check_now(ops, &actor, run).await },
+        move |_| done,
+    )
+    .await
 }
 
 #[page(POST "/(console)/runs/{id}/retry", with(Section::Runs))]

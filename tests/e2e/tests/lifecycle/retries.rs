@@ -124,7 +124,7 @@ async fn check_now_makes_a_run_backing_off_due_at_once() {
     .await;
 
     // Its backoff is a minute, so only "check now" calls it again this soon.
-    rpc.client.call_as::<Done>(Request::RunsCheckNow { id: run, preview: false }).await.unwrap();
+    rpc.client.call_as::<Done>(Request::RunsCheckNow { id: run }).await.unwrap();
     let done = finished(&database.pool, run, SOON).await;
     assert_eq!(done.status, "failed", "{}", done.reason);
     assert_eq!(done.calls, 2, "the second attempt ran at once");

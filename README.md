@@ -13,7 +13,7 @@ You embed it as a library in your own binary, and it needs only your existing Po
   A function that panics, leaks memory or hangs breaks only its own run. Leases and fencing make
   sure a run is recorded as ended exactly once.
 - **The console and the API are built in.** The server serves both: server-rendered pages with a
-  preview before every action and OpenID Connect sign-in, and an HTTP API with a bearer key per
+  confirm step, most with a preview, before every action and OpenID Connect sign-in, and an HTTP API with a bearer key per
   caller.
 
 ## A taste

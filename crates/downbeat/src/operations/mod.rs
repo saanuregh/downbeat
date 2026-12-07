@@ -1,6 +1,7 @@
 //! What people and programs can do with a server, independent of how they ask. Each operation
-//! takes typed arguments and answers typed values or an [`Error`]; a changing one takes a [`Mode`],
-//! changes nothing in [`Mode::Preview`], and writes its audit row naming the [`Actor`]. The
+//! takes typed arguments and answers typed values or an [`Error`]; a changing one writes its audit
+//! row naming the [`Actor`], and one whose effect depends on the data takes a [`Mode`] and changes
+//! nothing in [`Mode::Preview`]. The
 //! transports (the RPC and the console) check who may call, then render what an operation answers.
 //!
 //! One file per resource, as the transports file them. This module holds what they share: the
@@ -93,8 +94,13 @@ impl<T> Acted<T> {
 
 impl Acted {
     pub(crate) fn done(message: impl Into<String>, run_id: Option<Uuid>, id: Option<i64>) -> Acted {
-        Acted::Done(Done { message: message.into(), run_id, id, ids: Vec::new() })
+        Acted::Done(done(message, run_id, id))
     }
+}
+
+/// What a changing operation did.
+pub(crate) fn done(message: impl Into<String>, run_id: Option<Uuid>, id: Option<i64>) -> Done {
+    Done { message: message.into(), run_id, id, ids: Vec::new() }
 }
 
 /// Why an operation refused or failed. Each message is a sentence for whoever asked.

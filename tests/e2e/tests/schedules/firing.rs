@@ -69,8 +69,8 @@ async fn latest_mark() -> DateTime<Utc> {
 async fn turn_off(pool: &PgPool, schedule: &str, dates: &[NaiveDate]) {
     for date in dates {
         sqlx::query(
-            "INSERT INTO downbeat.schedule_override (schedule, date, change, note, created_by)
-             VALUES ($1, $2, 'off', 'test', 'test') ON CONFLICT DO NOTHING",
+            "INSERT INTO downbeat.schedule_override (schedule, date, note, created_by)
+             VALUES ($1, $2, 'test', 'test') ON CONFLICT DO NOTHING",
         )
         .bind(schedule)
         .bind(date)

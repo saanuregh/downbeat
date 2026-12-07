@@ -12,7 +12,7 @@
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use topcoat::context::{Cx, context};
-use topcoat::cookie::{Cookie, Cookies, Key, SameSite, private_cookies};
+use topcoat::cookie::{Cookie, Cookies, SameSite, private_cookies};
 use topcoat::htmx::{HxRedirect, hx_request};
 use topcoat::router::error::see_other;
 use topcoat::router::response::{IntoResponse, Response};
@@ -28,9 +28,6 @@ pub(super) const SESSION: &str = "downbeat_session";
 pub(super) const SIGN_IN: &str = "downbeat_sign_in";
 /// How old, in seconds, a session's `last_used_at` may get before a request sends the cookie again.
 const RENEW_AFTER: i64 = 60;
-/// The largest cookie browsers keep, counted over the whole `Set-Cookie` value to stay on the safe
-/// side.
-const MAX_COOKIE_BYTES: usize = 4096;
 /// The form field every POST to a console page carries the session's CSRF token in.
 pub(crate) const CSRF_FIELD: &str = "csrf";
 /// The stand-in person of `--local` mode.
@@ -64,9 +61,6 @@ pub(crate) fn current(cx: &Cx) -> &Session {
 #[serde(deny_unknown_fields)]
 pub(super) struct SessionCookie {
     pub(super) email: String,
-    pub(super) name: String,
-    /// The provider's groups at sign-in that the console's `allowed_groups` lists.
-    pub(super) groups: Vec<String>,
     pub(super) csrf_token: String,
     pub(super) issued_at: i64,
     pub(super) last_used_at: i64,
@@ -111,9 +105,8 @@ pub(super) fn open<T: DeserializeOwned>(cx: &Cx, config: &Config, base: &str) ->
     serde_json::from_str(cookie.value()).ok()
 }
 
-/// Sends the cookie `base` holding `value`, for `max_age` seconds. Refuses one too large for
-/// browsers to keep, which they would drop silently.
-pub(super) fn seal(cx: &Cx, config: &Config, base: &str, value: &impl Serialize, max_age: i64) -> Result<(), TooLarge> {
+/// Sends the cookie `base` holding `value`, for `max_age` seconds.
+pub(super) fn seal(cx: &Cx, config: &Config, base: &str, value: &impl Serialize, max_age: i64) {
     let json = serde_json::to_string(value).expect("a cookie's fields serialise");
     let cookie = Cookie::build((cookie_name(config, base), json))
         .path("/")
@@ -122,19 +115,8 @@ pub(super) fn seal(cx: &Cx, config: &Config, base: &str, value: &impl Serialize,
         .same_site(SameSite::Lax)
         .max_age(cookie::time::Duration::seconds(max_age))
         .build();
-    let mut measure = cookie::CookieJar::new();
-    measure.private_mut(context::<Key>(cx)).add(cookie.clone());
-    let size = measure.get(cookie.name()).map_or(0, |sealed| sealed.to_string().len());
-    if size > MAX_COOKIE_BYTES {
-        return Err(TooLarge);
-    }
     jar(cx, config).add(cookie);
-    Ok(())
 }
-
-/// A cookie larger than browsers keep.
-#[derive(Debug)]
-pub(super) struct TooLarge;
 
 /// Tells the browser to drop the cookie `base`.
 pub(super) fn remove(cx: &Cx, config: &Config, base: &str) {
@@ -142,9 +124,9 @@ pub(super) fn remove(cx: &Cx, config: &Config, base: &str) {
 }
 
 /// Sends the session cookie, which lasts until its absolute limit.
-pub(super) fn send(cx: &Cx, config: &Config, session: &SessionCookie) -> Result<(), TooLarge> {
+pub(super) fn send(cx: &Cx, config: &Config, session: &SessionCookie) {
     let max_age = seconds(config.session_absolute).saturating_sub(now().saturating_sub(session.issued_at));
-    seal(cx, config, SESSION, session, max_age)
+    seal(cx, config, SESSION, session, max_age);
 }
 
 /// Wraps every console page: finds who is signed in, or sends the browser to sign in and come
@@ -198,8 +180,7 @@ fn current_session(cx: &Cx, config: &Config) -> Option<Session> {
     })?;
     if now - cookie.last_used_at >= RENEW_AFTER {
         cookie.last_used_at = now;
-        // It fitted when it was first sent, and only a time changed.
-        let _ = send(cx, config, &cookie);
+        send(cx, config, &cookie);
     }
     Some(Session { email: cookie.email, csrf_token: cookie.csrf_token, signed_in: true })
 }

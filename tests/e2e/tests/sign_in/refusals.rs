@@ -1,8 +1,7 @@
 //! What the console refuses at sign-in, and that each refusal is logged: spoiled identity tokens,
-//! tokens signed with a shared secret, with ES256 or EdDSA, or with an algorithm the provider does
-//! not list, a token with no email, a session too large for a cookie, people outside the allowed
-//! domains, and a sign-in the identity provider itself refused. A provider that signs only with
-//! algorithms the console refuses stops the server from starting.
+//! tokens signed with an algorithm other than RS256, a token with no email, people outside the
+//! allowed domains, and a sign-in the identity provider itself refused. A provider that does not
+//! list RS256 stops the server from starting.
 
 use crate::fake_provider;
 use crate::support;
@@ -62,49 +61,25 @@ async fn a_refused_sign_in_is_logged_and_explained() {
 }
 
 #[tokio::test]
-async fn an_identity_token_signed_with_a_shared_secret_is_refused() {
-    // HS256 under the client secret.
-    refused_although_listed(Spoil::SharedSecret).await;
-}
-
-/// A token signed with `spoil`'s algorithm is refused, though the provider's discovery document
-/// lists that algorithm.
-async fn refused_although_listed(spoil: Spoil) {
+async fn an_identity_token_signed_with_an_algorithm_other_than_rs256_is_refused() {
     let database = Database::fresh().await;
-    let (provider, console) = setup_listing(&database, BY_DOMAIN, &["RS256", "HS256", "ES256", "EdDSA"]).await;
+    // The provider lists RS512 too, and signs with the RSA key it publishes.
+    let (provider, console) = setup_listing(&database, BY_DOMAIN, &["RS256", "RS512"]).await;
     *provider.next_email.lock().unwrap() = "asha@example.com".into();
 
-    *provider.next_spoil.lock().unwrap() = Some(spoil);
-    assert_eq!(sign_in(&console.base).await, Err(401), "{spoil:?}");
+    *provider.next_spoil.lock().unwrap() = Some(Spoil::Rs512);
+    assert_eq!(sign_in(&console.base).await, Err(401));
     assert!(sign_in(&console.base).await.is_ok(), "the same person with an RS256 token signs in");
 }
 
 #[tokio::test]
-async fn an_identity_token_signed_with_es256_is_refused() {
-    refused_although_listed(Spoil::Es256).await;
-}
-
-#[tokio::test]
-async fn an_identity_token_signed_with_eddsa_is_refused() {
-    // The provider publishes the Ed25519 key that signed it, so only the console's list refuses it.
-    refused_although_listed(Spoil::EdDsa).await;
-}
-
-#[tokio::test]
-async fn a_provider_that_signs_only_with_es256_or_eddsa_stops_the_server_from_starting() {
+async fn a_provider_that_does_not_list_rs256_stops_the_server_from_starting() {
     let database = Database::fresh().await;
-    let refusal = refusal_listing(&database, &["ES256", "EdDSA"]).await;
-    assert!(refusal.contains("no algorithm the console accepts") && refusal.contains("ES256, EdDSA"), "{refusal}");
-}
-
-#[tokio::test]
-async fn an_identity_token_signed_with_an_algorithm_the_provider_does_not_list_is_refused() {
-    let database = Database::fresh().await;
-    // The provider publishes its RSA key and signs RS256 with it, but lists only RS512.
-    let (provider, console) = setup_listing(&database, BY_DOMAIN, &["RS512"]).await;
-    *provider.next_email.lock().unwrap() = "asha@example.com".into();
-
-    assert_eq!(sign_in(&console.base).await, Err(401));
+    let refusal = refusal_listing(&database, &["RS512", "ES256"]).await;
+    assert!(
+        refusal.contains("does not sign identity tokens with RS256") && refusal.contains("RS512, ES256"),
+        "{refusal}"
+    );
 }
 
 #[tokio::test]
@@ -116,18 +91,6 @@ async fn an_identity_token_with_no_email_is_refused() {
     *provider.next_spoil.lock().unwrap() = Some(Spoil::NoEmail);
     assert!(sign_in(&console.base).await.is_err(), "a token with no email claim signed someone in");
     assert!(sign_in(&console.base).await.is_ok(), "the same person with an email signs in");
-}
-
-#[tokio::test]
-async fn a_session_too_large_for_a_cookie_is_refused_rather_than_dropped_by_the_browser() {
-    let database = Database::fresh().await;
-    let (provider, console) = setup(&database, BY_DOMAIN).await;
-    *provider.next_email.lock().unwrap() = "asha@example.com".into();
-
-    *provider.next_spoil.lock().unwrap() = Some(Spoil::LongName);
-    assert_eq!(sign_in(&console.base).await, Err(403), "a session cookie browsers would drop was handed out");
-    assert!(console.log().contains("the session does not fit in a cookie"), "{}", console.log());
-    assert!(sign_in(&console.base).await.is_ok(), "the same person with a short name signs in");
 }
 
 #[tokio::test]

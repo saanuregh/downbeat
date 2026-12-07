@@ -66,8 +66,8 @@ async fn a_backfill_ignores_overrides_and_passes_over_a_date_the_job_s_rule_turn
     let schedule = "early_days_but_the_second";
     // Turned off by an override, but the backfill still runs it.
     sqlx::query(
-        "INSERT INTO downbeat.schedule_override (schedule, date, change, note, created_by)
-         VALUES ($1, '2030-01-01', 'off', 'test', 'test')",
+        "INSERT INTO downbeat.schedule_override (schedule, date, note, created_by)
+         VALUES ($1, '2030-01-01', 'test', 'test')",
     )
     .bind(schedule)
     .execute(pool)

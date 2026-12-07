@@ -42,8 +42,8 @@ mise run check
 | `mise run vendor-htmx <version> <sha256>` | Replace the console's copy of htmx with a release, refusing a download whose SHA-256 differs; a test then checks the file against the recorded hash. |
 
 CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) does not use mise. It installs its own
-tools and runs `mise-tasks/check` directly, with the Dex sign-in test always on; its
-runners have no actionlint, so that one step is skipped there.
+tools and runs `mise-tasks/check` directly; its runners have no actionlint, so that one step is
+skipped there.
 
 ## How the tests run
 
@@ -67,7 +67,6 @@ mise run test-rust -p downbeat schedule            # unit tests whose name match
 | Engine steps | `tests/e2e/tests/pruning/old_chains.rs` and others that use `downbeat::measure` | One engine step against the throwaway cluster, run through `mise run test-rust`. `downbeat::measure` exists only with downbeat's `measure` cargo feature, which `tests/e2e` turns on. |
 | End to end | `tests/e2e/tests/` | One test binary, `e2e`: `main.rs` declares one folder module per subject (`chains/`, `lifecycle/`, `rpc/`, …), each test in the file for its subject, with shared helpers in `support/`. Behaviour through real processes: a test product (`tests/e2e/src/lib.rs`) as server and workers, used only as callers and people use it: the RPC through `downbeat::rpc::Client` (`support/rpc.rs`), `InAppClient`, and the console (`support/console.rs`). |
 | Console | `tests/e2e/tests/console/` | The console as a person uses it, with no browser: pages fetched over HTTP and read with [`scraper`](https://docs.rs/scraper) through their `data-test` hooks, and actions posted as the real forms, preview then confirm. Give every element a test reads a `data-test` attribute. |
-| Real sign-in | `tests/e2e/tests/sign_in/dex.rs` | The console signing a person in through Dex. Needs `TESTS_DEX` naming a `dex` binary; `mise-tasks/test-rust` sets it when `dex` is on `PATH` (for example `nix shell nixpkgs#dex-oidc`). Otherwise it reports itself skipped. CI always runs it. |
 | Docs | `tests/guide` | Every `rust` block in the README and in every page under `docs/` compiles, one module per page, so a later sample may use what an earlier one on the same page defined. Blocks written with "…" are syntax templates and are skipped; mark every other block with its language (`sh`, `json`, `toml`, `text`). A sample may use the names in `tests/guide/src/scaffold.rs`, `downbeat` and `downbeat_client`. |
 | Example | `crates/downbeat/examples/market/tests.rs` | The test kit (`downbeat::testing`) on a real definition: schedules on any date, and a job run with a `TestRun`, with no database. |
 | Measurement | `tests/e2e/tests/measure.rs` | Opt-in (`-- --ignored`): `mise run measure`, the numbers in [hot paths](docs/engine/performance.md#hot-paths). |

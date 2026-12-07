@@ -168,7 +168,7 @@ async fn run(ops: &Operations, actor: Actor, call: Request) -> Result<Value, Fai
         Request::RunsMarkSucceeded { id, request, preview } => {
             acted(runs::mark_succeeded(ops, actor, mode(preview), id, request).await)
         }
-        Request::RunsCheckNow { id, preview } => acted(runs::check_now(ops, actor, mode(preview), id).await),
+        Request::RunsCheckNow { id } => value(runs::check_now(ops, actor, id).await),
         Request::CalendarGet { date } => value(calendar::calendar(ops, date).await),
         Request::SchedulesList { job } => value(schedules::schedules(ops, job.as_deref()).await),
         Request::SchedulesRunNow { name, request, idempotency_key, preview } => {
@@ -184,9 +184,9 @@ async fn run(ops: &Operations, actor: Actor, call: Request) -> Result<Value, Fai
             let name = pause_name(kind, name)?;
             acted(pauses::pause(ops, actor, mode(preview), kind, &name, request).await)
         }
-        Request::PausesRemove { kind, name, preview } => {
+        Request::PausesRemove { kind, name } => {
             let name = pause_name(kind, name)?;
-            acted(pauses::resume(ops, actor, mode(preview), kind, &name).await)
+            value(pauses::resume(ops, actor, kind, &name).await)
         }
         Request::OverridesList { date, limit, cursor } => {
             let query = overrides::OverridesQuery { date, limit, cursor };
@@ -195,9 +195,7 @@ async fn run(ops: &Operations, actor: Actor, call: Request) -> Result<Value, Fai
         Request::OverridesAdd { request, preview } => {
             acted(overrides::add_override(ops, actor, mode(preview), request).await)
         }
-        Request::OverridesRemove { id, preview } => {
-            acted(overrides::remove_override(ops, actor, mode(preview), id).await)
-        }
+        Request::OverridesRemove { id } => value(overrides::remove_override(ops, actor, id).await),
         Request::BackfillsList { job, limit, cursor } => {
             let query = backfills::BackfillsQuery { job, limit, cursor };
             value(backfills::backfills(ops, &query).await)
@@ -205,9 +203,7 @@ async fn run(ops: &Operations, actor: Actor, call: Request) -> Result<Value, Fai
         Request::BackfillsStart { request, preview } => {
             acted(backfills::start_backfill(ops, actor, mode(preview), request).await)
         }
-        Request::BackfillsCancel { id, preview } => {
-            acted(backfills::cancel_backfill(ops, actor, mode(preview), id).await)
-        }
+        Request::BackfillsCancel { id } => value(backfills::cancel_backfill(ops, actor, id).await),
         Request::AuditList { limit, cursor } => value(audit::audit(ops, limit, cursor.as_deref()).await),
         Request::ReportGet { days } => value(report::report(ops, days).await),
     }

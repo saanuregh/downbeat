@@ -1,12 +1,12 @@
 //! Runs: the one list of runs and a single run, and acting on a run: cancel, retry this step, mark
 //! as succeeded, check now.
 
-use crate::rpc::types::{AuditAction, MarkSucceededRequest, Page, RunStatus, RunView, RunsQuery, StartedBy};
+use crate::rpc::types::{AuditAction, Done, MarkSucceededRequest, Page, RunStatus, RunView, RunsQuery, StartedBy};
 use chrono::{DateTime, Utc};
 use serde_json::json;
 use uuid::Uuid;
 
-use super::{Acted, Actor, Error, Mode, Operations, bad_cursor, job, page_size, refuse_absent};
+use super::{Acted, Actor, Error, Mode, Operations, bad_cursor, done, job, page_size, refuse_absent};
 use crate::reasons;
 use crate::store::cancel::{self, Cancelled};
 use crate::store::ending::{self, HistoryRow, lock_chain};
@@ -328,21 +328,14 @@ pub(crate) async fn mark_succeeded(
 }
 
 /// Makes a run that waits on a check due at once, so it is looked at again now.
-pub(crate) async fn check_now(ops: &Operations, actor: &Actor, mode: Mode, id: Uuid) -> Result<Acted, Error> {
+pub(crate) async fn check_now(ops: &Operations, actor: &Actor, id: Uuid) -> Result<Done, Error> {
     let Found::Unfinished(run) = find_run(ops, id).await? else {
         return Err(Error::Conflict("the run has already finished".to_owned()));
     };
     let not_waiting =
         || Error::Conflict("the run is not waiting on a check: it is running, or queued for another reason".to_owned());
-    // The preview refuses what the call would refuse.
     if !runs::waits_on_a_check(&run) {
         return Err(not_waiting());
-    }
-    if mode == Mode::Preview {
-        return Ok(Acted::preview(
-            vec![format!("Would make the waiting run of {} due now.", run.job_name)],
-            Vec::new(),
-        ));
     }
     if !runs::check_now(&ops.pool, id).await? {
         return Err(not_waiting());
@@ -358,7 +351,7 @@ pub(crate) async fn check_now(ops: &Operations, actor: &Actor, mode: Mode, id: U
         json!({}),
     )
     .await?;
-    Ok(Acted::done("The run is due now.", Some(id), None))
+    Ok(done("The run is due now.", Some(id), None))
 }
 
 /// The run, unfinished or finished.
