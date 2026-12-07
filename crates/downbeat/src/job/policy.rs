@@ -17,9 +17,9 @@ pub struct Policy {
     pub priority: i16,
     /// The function is cancelled, then killed, after this long.
     pub timeout: Duration,
-    /// How long the function or program has to stop once asked (a timeout, a cancel, a lost
-    /// lease), before it is killed. `None` takes the definition's `Settings::kill_grace`. A
-    /// worker's shutdown never waits longer than the definition's, which `stop_within` bounds.
+    /// How long the function or program has to stop once asked (a timeout, a cancel), before it
+    /// is killed. `None` takes the definition's `Settings::kill_grace`. A worker's shutdown never
+    /// waits longer than the definition's, which `stop_within` bounds. A lost lease kills at once.
     pub kill_grace: Option<Duration>,
     /// How many failed calls a run may have before it fails for good.
     pub attempts: u16,

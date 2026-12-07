@@ -551,8 +551,8 @@ sequenceDiagram
         A->>P: renew the lease, fenced on 5
     end
     Note over A,P: A loses the database
-    A->>A: no heartbeat for a whole lease: stop the call, record nothing
-    R->>P: lease expired over the longest kill_grace + 10 s ago: back to the queue,<br/>or ended if no attempt is left (fence 6)
+    A->>A: no heartbeat for a whole lease: kill the call, record nothing
+    R->>P: lease expired over 10 s ago: back to the queue,<br/>or ended if no attempt is left (fence 6)
     B->>P: claim the run (fence 7)
     A-xP: a late write fenced on 5 changes no row: A records nothing more
 ```
@@ -574,14 +574,16 @@ sequenceDiagram
    *unreachable*), record nothing, and later record a `DatabaseUnreachable` event.
 4. Stopping a call means: ask the function to stop, wait the job's `kill_grace` (its own, or the
    definition's when it sets none; at a worker's shutdown no longer than the definition's), then
-   kill the process group. A program step gets the job's `kill_grace` too.
+   kill the process group. A program step gets the job's `kill_grace` too. A call stopped as
+   *lost* or *unreachable* must instead have its process group killed at once, with no grace,
+   because the run may already be another worker's.
    Product code the worker runs itself (preparing a run, or calling a program job's function)
    cannot be stopped: the worker stops waiting for it, and its thread runs on
    until the code returns, its result dropped.
 5. The reaper runs every five seconds in every process with a role; a sweep that fails or panics
    is logged and runs again on the next tick, as a server task does. A `running` run whose lease
-   expired more than the longest `kill_grace` of any job (and the definition's) `+ 10 s` ago must
-   be handled, skipping locked rows:
+   expired more than 10 s ago must be handled, skipping locked rows. The margin needs no grace,
+   because the old worker kills its call at once (rule 4):
 
    | State | Action |
    | --- | --- |

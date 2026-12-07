@@ -137,8 +137,9 @@ async fn post_statement(_run: Run, input: Statement) -> JobResult<()> {
 
 1. **Safe to run twice.** Runs are at least once: another attempt, or a lost worker, calls the
    function again.
-2. **Safe to kill.** At a timeout, a cancel, a lost lease or a shutdown, `run.is_cancelled()` turns
-   true. After the grace period the process is killed.
+2. **Safe to kill.** At a timeout, a cancel or a shutdown, `run.is_cancelled()` turns true. After
+   the grace period the process is killed. A worker that loses the run's lease, or its database
+   for a whole lease, kills the process at once.
 3. **Nothing to do means `skip`.** Never return `Ok` with an empty output, because children follow
    success.
 4. **No secrets in what is stored.** Inputs, outputs, progress, warnings, checkpoints and error
@@ -229,7 +230,7 @@ way a run's policy differs from the job's.
 
 | Member | Purpose |
 | --- | --- |
-| `run.is_cancelled()`, `run.cancelled().await` | True, or complete, once this run has been asked to stop: a timeout, a cancel, a lost lease or a shutdown. |
+| `run.is_cancelled()`, `run.cancelled().await` | True, or complete, once this run has been asked to stop: a timeout, a cancel or a shutdown. |
 | `run.progress("41 of 200")` | A line for people, shown with the run. Each call replaces the last. Cut at 64 KiB. Saved with the next heartbeat, or when the call ends and the run goes back to the queue. |
 | `run.warn("12 rows had no price; left out")` | Something people should look at although the run succeeds. See [warnings](#warnings). |
 | `run.checkpoint(&state)?` | State a later call of the same run reads to continue. At most 64 KiB. Saved with the next heartbeat, or when the call ends and the run goes back to the queue, so the next attempt reads it. |
@@ -487,7 +488,7 @@ so it must be quick.
 | Output | None: a program job's output is `()`, and a job linked after it receives `()`. A program that makes data leaves it where the next job reads it, such as a file or a table. |
 | Standard streams | Standard output passes on to the worker's and is never stored. Standard error passes on to the worker's too, and its last 16 KiB is stored with a failed run. Both are redacted first, as the next row says. |
 | Secrets | Each line of standard output and standard error is redacted before it reaches the worker's log or the stored tail: the value of every secret variable (`pass_secret_env`, the program's or the definition's) is replaced with `[redacted]`. Values under 4 bytes are not hidden. A line over 64 KiB is read in pieces of about 64 KiB, and a value split between two pieces is still hidden. |
-| Stopping | At a timeout or a cancel, the program's process group gets SIGTERM, then SIGKILL after the grace period. Anything it leaves running in its process group is killed when it exits. |
+| Stopping | At a timeout or a cancel, the program's process group gets SIGTERM, then SIGKILL after the grace period. A lost lease kills the group at once. Anything it leaves running in its process group is killed when it exits. |
 | Not available | Progress, warnings, checkpoints and `run.start`. Another attempt starts the program again. |
 
 When the program's work is ported later, `#[program]` becomes `#[job]` on a function of the same

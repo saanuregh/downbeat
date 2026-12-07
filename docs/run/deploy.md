@@ -109,8 +109,8 @@ workers of heavy queues less often.
 
 ### A worker that dies
 
-When a worker dies without a clean shutdown, its runs wait until their lease has expired, plus the
-longest `kill_grace` of any job, plus ten seconds; then the reaper takes them back. A run whose
+When a worker dies without a clean shutdown, its runs wait until their lease has expired, plus ten
+seconds; then the reaper takes them back. A run whose
 function had started counts the lost call as a crash: it gets another attempt only when its job's
 `retry_on` lists `Crash` and attempts remain, and otherwise fails as `crash`. With the default
 policy (one attempt), the first lost worker fails the run. `on_event` receives `WorkerLost`.

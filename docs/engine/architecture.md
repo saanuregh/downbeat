@@ -348,9 +348,10 @@ A service's `runs.retry` through `POST /rpc` takes the same path from step 3 on,
   nothing else. Every change of hands raises the fence: a claim, the worker's own requeue, and the
   reaper's take-back, so the old holder's later writes change nothing. The ending routine deletes
   the run by fence, so a run ends exactly once.
-- **Self-stop before take-back.** A worker stops a call when it has not *sent* a successful
-  heartbeat for a whole lease. The reaper waits for the lease plus the longest `kill_grace` of any
-  job `+ 10 s`. So by the time another worker can claim the run, the old copy has been killed.
+- **Self-stop before take-back.** A worker kills a call at once, with no grace, when it has not
+  *sent* a successful heartbeat for a whole lease or a heartbeat finds the run lost. The reaper
+  waits for the lease plus 10 s. So by the time another worker can claim the run, the old copy has
+  been killed.
 - **A lost worker is a crash.** A run taken back after its function started counts a failed call
   of kind `Crash`: the job's `retry_on` and `attempts` decide between another attempt and
   `failed`, as for a crashed child process.

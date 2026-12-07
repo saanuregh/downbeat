@@ -201,13 +201,6 @@ impl Registry {
         job.spec.policy.kill_grace.unwrap_or(self.settings.kill_grace)
     }
 
-    /// The reaper takes a run back only after its lease has been expired this long: the longest
-    /// grace of any job and ten seconds, so the old worker has killed its copy by then.
-    pub(crate) fn reaper_margin(&self) -> std::time::Duration {
-        let longest = self.jobs.values().map(|job| self.kill_grace(job)).fold(self.settings.kill_grace, std::cmp::max);
-        longest + std::time::Duration::from_secs(10)
-    }
-
     /// Shutdown keeps this long to release runs back to the queue.
     pub(crate) fn release_time() -> std::time::Duration {
         Settings::RELEASE_TIME

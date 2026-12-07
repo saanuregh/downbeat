@@ -1,6 +1,6 @@
-//! Grace periods: the reaper waits the longest `kill_grace` + 10 s past an expired lease, a call
-//! that ends by itself while being stopped is recorded as it ended, and a job's own `kill_grace`
-//! replaces the definition's.
+//! Grace periods: the reaper waits 10 s past an expired lease, whatever the jobs' `kill_grace`, a
+//! call whose lease is lost is killed with no grace, a call that ends by itself while being stopped
+//! is recorded as it ended, and a job's own `kill_grace` replaces the definition's.
 
 use crate::support;
 
@@ -16,8 +16,29 @@ fn running_function(run: Uuid) -> String {
     format!("SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE run_id = '{run}' AND function_started_at IS NOT NULL)")
 }
 
+/// Sets the run's lease to have expired `seconds` ago, then waits a second, the reaper's chance to
+/// look. Says whether the run was taken back as a failed attempt.
+async fn taken_back_with_lease_expired(database: &Database, run: Uuid, seconds: i32) -> bool {
+    sqlx::query("UPDATE downbeat.run SET lease_expires_at = now() - make_interval(secs => $2) WHERE run_id = $1")
+        .bind(run)
+        .bind(f64::from(seconds))
+        .execute(&database.pool)
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let (state, failures): (String, i16) =
+        sqlx::query_as("SELECT status, failures FROM downbeat.run WHERE run_id = $1")
+            .bind(run)
+            .fetch_one(&database.pool)
+            .await
+            .unwrap();
+    (state.as_str(), failures) != ("running", 0)
+}
+
+// The test product has `program_cleans_up_slowly`, with a `kill_grace` of eight seconds: the margin
+// stays ten seconds all the same.
 #[tokio::test]
-async fn the_reaper_waits_kill_grace_and_ten_seconds_after_a_lease_expires() {
+async fn the_reaper_waits_ten_seconds_after_a_lease_expires_whatever_the_jobs_grace() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
     let first = App::start(&database);
@@ -28,35 +49,72 @@ async fn the_reaper_waits_kill_grace_and_ten_seconds_after_a_lease_expires() {
     let _second = App::start(&database);
     eventually(&database.pool, "SELECT EXISTS (SELECT 1 FROM downbeat.worker)", SOON).await;
 
-    // Five seconds past the lease, held there for longer than one reaper period (five seconds),
-    // is inside the margin of kill_grace (1 s) + 10 s.
+    // Held for longer than one reaper period (five seconds) on each side of the margin.
     for _ in 0..7 {
-        sqlx::query("UPDATE downbeat.run SET lease_expires_at = now() - interval '5 seconds' WHERE run_id = $1")
-            .bind(run)
-            .execute(&database.pool)
-            .await
-            .unwrap();
-        tokio::time::sleep(Duration::from_secs(1)).await;
-        let (state, failures): (String, i16) =
-            sqlx::query_as("SELECT status, failures FROM downbeat.run WHERE run_id = $1")
-                .bind(run)
-                .fetch_one(&database.pool)
-                .await
-                .unwrap();
-        assert_eq!((state.as_str(), failures), ("running", 0), "taken back inside the margin");
+        assert!(!taken_back_with_lease_expired(&database, run, 5).await, "taken back inside the margin");
     }
-
-    sqlx::query("UPDATE downbeat.run SET lease_expires_at = now() - interval '20 seconds' WHERE run_id = $1")
+    let mut taken_back = false;
+    for _ in 0..7 {
+        if taken_back_with_lease_expired(&database, run, 12).await {
+            taken_back = true;
+            break;
+        }
+    }
+    assert!(taken_back, "not taken back twelve seconds past its lease");
+    let failures: i16 = sqlx::query_scalar("SELECT failures FROM downbeat.run WHERE run_id = $1")
         .bind(run)
+        .fetch_one(&database.pool)
+        .await
+        .unwrap();
+    assert_eq!(failures, 1, "taken back as a failed attempt");
+}
+
+// A run whose fence moved is lost; one whose row is held so no heartbeat succeeds for a whole lease
+// (three seconds) is unreachable. Asked to stop, each would clean up in two seconds, well within its
+// own grace, and write its file; killed at once, neither does.
+#[tokio::test]
+async fn a_call_whose_lease_is_lost_or_unreachable_is_killed_with_no_grace() {
+    let database = Database::fresh().await;
+    let client = InAppClient::connect(definition, &database.url).await.unwrap();
+    let app = App::logging(&database, &["server", "worker", "--queues", "default=2"], "test");
+    let function_file = app.finished_dir.join("function-cleaned-up");
+    let program_file = app.finished_dir.join("program-cleaned-up");
+
+    let function = client
+        .start(cleans_up_slowly, Text { text: function_file.display().to_string() })
+        .no_timeout()
+        .await
+        .unwrap()
+        .run_id();
+    let program = client
+        .start(program_cleans_up_slowly, Text { text: program_file.display().to_string() })
+        .no_timeout()
+        .await
+        .unwrap()
+        .run_id();
+    eventually(&database.pool, &running_function(function), SOON).await;
+    eventually(&database.pool, &running_function(program), SOON).await;
+    // Lets the program set its trap.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    sqlx::query("UPDATE downbeat.run SET fence = fence + 1 WHERE run_id = $1")
+        .bind(function)
         .execute(&database.pool)
         .await
         .unwrap();
-    eventually(
-        &database.pool,
-        &format!("SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE run_id = '{run}' AND failures = 1)"),
-        SOON,
-    )
-    .await;
+    let mut blocker = database.pool.begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM downbeat.run WHERE run_id = $1 FOR UPDATE")
+        .bind(program)
+        .execute(&mut *blocker)
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_secs(8)).await;
+    blocker.commit().await.unwrap();
+
+    for (what, file) in [("the lost function", &function_file), ("the unreachable program", &program_file)] {
+        assert!(!file.exists(), "{what} was given its grace to clean up; the app logged:\n{}", app.log());
+    }
+    app.stop();
 }
 
 #[tokio::test]

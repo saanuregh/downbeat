@@ -28,6 +28,10 @@ const SWEEP_EVERY: Duration = Duration::from_secs(5);
 const PRUNE_EVERY: Duration = Duration::from_secs(3600);
 /// Rows handled per statement, so no sweep holds locks for long.
 const BATCH: i64 = 100;
+/// How long past an expired lease the reaper waits before it takes a run back, so the old worker,
+/// which kills its call with no grace once no heartbeat has succeeded for a whole lease, has done
+/// so by then.
+const LOST_MARGIN: Duration = Duration::from_secs(10);
 
 /// Where the next batch of a step starts: after the last run id of a full batch, or `None` once a
 /// batch came back short. Each step walks its runs in `run_id` order, so runs that keep failing
@@ -136,7 +140,7 @@ async fn take_back_lost(sweep: &mut Sweep<'_>) -> sqlx::Result<()> {
 /// One batch of [`take_back_lost`], in its own transaction, from the run after `after`.
 async fn take_back_lost_batch(sweep: &mut Sweep<'_>, after: Uuid) -> sqlx::Result<Option<Uuid>> {
     let mut transaction = sweep.pool.begin().await?;
-    let rows = sweeps::lost(&mut transaction, sweep.registry.reaper_margin(), BATCH, after).await?;
+    let rows = sweeps::lost(&mut transaction, LOST_MARGIN, BATCH, after).await?;
     let next = next_batch(&rows, |row| row.run_id);
     let mut to_end = Vec::new();
     for row in rows {

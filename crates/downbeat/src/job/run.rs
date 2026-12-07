@@ -97,7 +97,7 @@ pub(crate) fn storable_text(text: String, max_bytes: usize) -> String {
 }
 
 impl Run {
-    /// True once this run has been asked to stop: a timeout, a cancel, a lost lease or shutdown.
+    /// True once this run has been asked to stop: a timeout, a cancel or shutdown.
     pub fn is_cancelled(&self) -> bool {
         self.cancelled.is_cancelled()
     }

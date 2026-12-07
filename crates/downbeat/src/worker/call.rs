@@ -110,6 +110,14 @@ pub(crate) enum CallEnding {
     },
 }
 
+impl CallEnding {
+    /// Whether the lease said the run may already be someone else's: its call is then killed at
+    /// once, with no grace, because a grace would let two copies of the run work side by side.
+    fn lost_the_run(&self) -> bool {
+        matches!(self, CallEnding::Stopped(StopReason::Lost | StopReason::Unreachable))
+    }
+}
+
 /// What may stop a call, and when.
 pub(crate) struct Limits {
     pub(crate) deadline: Option<Instant>,
@@ -170,6 +178,10 @@ pub(crate) async fn function(
             () = context.shutdown.stop_running.cancelled() => break CallEnding::Interrupted,
         }
     };
+    if stop.lost_the_run() {
+        child.process.kill();
+        return (stop, Vec::new());
+    }
     // Ask the function to stop, give it the grace period, then kill its process group.
     let _ = child.send(&ToChild::Cancel).await;
     let grace = Instant::now() + limits.grace(&stop, &context.registry);
@@ -299,6 +311,10 @@ async fn run_program(
         _ = lease.stop.changed() => CallEnding::Stopped(lease.stopped().unwrap_or(StopReason::Lost)),
         () = context.shutdown.stop_running.cancelled() => CallEnding::Interrupted,
     };
+    if stop.lost_the_run() {
+        running.process.kill();
+        return stop;
+    }
     running.process.signal_group(libc::SIGTERM);
     match tokio::time::timeout(limits.grace(&stop, &context.registry), running.process.wait()).await {
         // Work that finished during a shutdown is kept, as for a function (spec 11.2). A program
