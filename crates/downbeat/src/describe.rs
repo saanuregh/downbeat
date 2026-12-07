@@ -30,10 +30,12 @@ pub(crate) fn triggers_and_conditions(registry: &Registry, task: &RegisteredTask
             lines.push(format!("schedule{label}: {}", schedule(compiled)));
         }
     }
-    if let Some(link) = &task.link {
+    for (index, link) in task.links.iter().enumerate() {
+        let or = if index == 0 { "" } else { "or " };
         let parents = link.parents.join(" and ");
+        let when = link.when.as_ref().map_or_default(|when| format!(" when {}", when.name));
         let adapted = if link.mapped { ", adapted" } else { "" };
-        lines.push(format!("after {parents}{adapted}"));
+        lines.push(format!("{or}after {parents}{when}{adapted}"));
     }
     if task.spec.if_changed {
         lines.push("if its input changed".to_owned());

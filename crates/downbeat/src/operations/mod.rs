@@ -157,9 +157,9 @@ fn bad_cursor() -> Error {
     Error::BadRequest("the cursor is not one this API returned".to_owned())
 }
 
-/// The names of the tasks a task follows, from its link; none without one.
+/// The names of the tasks a task follows, across its links, each once; none without one.
 pub(crate) fn parents(task: &RegisteredTask) -> Vec<String> {
-    task.link.as_ref().map_or_default(|link| link.parents.iter().map(|parent| (*parent).to_owned()).collect())
+    task.parents().into_iter().map(str::to_owned).collect()
 }
 
 pub(crate) fn task<'a>(registry: &'a Registry, name: &str) -> Result<&'a RegisteredTask, Error> {

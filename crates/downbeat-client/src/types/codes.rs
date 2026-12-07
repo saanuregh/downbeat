@@ -236,6 +236,8 @@ words! {
         NotLatestDate => "not_latest_date",
         /// A run for a date that is not one of its task's: the task's `dates` rule turns it off.
         DateOff => "date_off",
+        /// A linked run whose link's `.when` rule was false for what its parents handed over.
+        LinkNotTaken => "link_not_taken",
     }
 }
 

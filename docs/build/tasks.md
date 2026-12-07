@@ -81,7 +81,7 @@ receive it, and a child's `if_changed` compares it.
 
 | The function | The run | Then |
 | --- | --- | --- |
-| Returns `Ok(output)` | `succeeded` | Children linked with `.after` start, with the output. |
+| Returns `Ok(output)` | `succeeded` | Children linked with `.after` or `.or_after` start, with the output. |
 | Returns `skip("reason")` | `skipped` (`task_skipped`) | Nothing that follows success runs. Use it for "there is nothing to do". |
 | Returns `not_ready("reason")` | Back to the queue | Called again after the task's `recheck_every`. Not a failure, and it spends no attempt. Use it for "what I need is not there yet". |
 | Returns `fail("reason")` | `failed` (`task_failed`) | Never tried again, whatever `attempts` and `retry_on` say. Use it when another attempt cannot help, such as a closed account. |
@@ -256,6 +256,8 @@ async fn notify_users(run: Run, report: RefreshReport) -> TaskResult<()> {
   only on the input. A panic fails the run as `panic`. One that hangs fails the run at the task's
   timeout but holds a worker thread until it returns. One that aborts stops the worker.
 - `accepts` on a function with no input fails to compile, because there is nothing to test.
+- A test of what one link handed over, which a start by hand should not obey, is that link's
+  `.when` instead; see [`accepts` or `.when`?](pipelines.md#accepts-or-when).
 
 ## The `Run` value
 
@@ -384,7 +386,8 @@ rule, every date is, at any time.
 - Only a start with `ignore_conditions` runs it anyway.
 - A linked run whose task names the same rule as its parent's does not check it at all, because
   its parent's run settled the date by it, or ran past it with `ignore_conditions`, which then
-  carries the whole chain. A follower that names a rule of its own checks all of it, even when it
+  carries the whole chain. A task with several links skips it only when each link has a parent
+  that names the rule, because which link created the run is not known before each call. A follower that names a rule of its own checks all of it, even when it
   gives the same times.
 - A rule that panics, such as one whose calendar did not load, is a failed call, tried again under
   `retry_on`.

@@ -231,8 +231,10 @@ pub(crate) async fn mark_succeeded(
     .await
 }
 
-/// Creates each child whose parents have now all succeeded, in this chain,
-/// unless the chain was cancelled. The caller holds the chain's lock.
+/// Creates each child one of whose links now has all its parents succeeded in this chain, unless
+/// the chain was cancelled. The caller holds the chain's lock. A chain holds one run of a child at
+/// most: `check` lets no task lead to the parents of two links of one child, so at most one of
+/// its links can be satisfied in a chain, and once per chain per child is once per chain per link.
 pub(crate) async fn create_children(
     connection: &mut PgConnection,
     registry: &Registry,
@@ -245,7 +247,10 @@ pub(crate) async fn create_children(
     let Some(children) = registry.children.get(ended.task_name.as_str()) else { return Ok(()) };
     for child_name in children {
         let Some(child) = registry.task(child_name) else { continue };
-        let Some(link) = &child.link else { continue };
+        // A task is a parent in one link of a child at most, which `check` makes sure of.
+        let Some(link) = child.links.iter().find(|link| link.parents.contains(&ended.task_name.as_str())) else {
+            continue;
+        };
         let Some(parents) = parents_handing_over(connection, child_name, &link.parents, ended.chain_id).await? else {
             continue;
         };
@@ -301,7 +306,7 @@ async fn child_date(
     })))
 }
 
-/// How each of a child's parents last ended in a chain, in the link's order: `None` for a parent
+/// How each of a link's parents last ended in a chain, in the link's order: `None` for a parent
 /// with a run there that has not ended, or with no run there. `None` overall when the child is in
 /// the chain already, finished or not. One statement, whatever the number of parents.
 async fn parents_handing_over(

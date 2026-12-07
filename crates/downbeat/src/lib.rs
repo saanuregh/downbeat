@@ -49,7 +49,9 @@ pub use definition::{CallbackResult, Definition, Migrations, Settings};
 pub use error::{DatabaseError, Error};
 pub use events::{Event, EventDelivery};
 pub use in_app_client::{InAppClient, InAppStart};
-pub use pipeline::{HasParents, MapExt, Mapped, Need, NeedOn, NoParents, Parents, Pipeline, TaskBuilder};
+pub use pipeline::{
+    HasParents, MapExt, Mapped, Need, NeedOn, NoParents, Parents, Pipeline, TaskBuilder, When, WhenExt,
+};
 pub use schedule::{ChoosesDate, DateRule, Fire, Occurrence, Schedule, daily_at, every};
 pub use task::{
     DateKind, Dated, DatedTask, EXIT_NOT_READY, EXIT_SKIP, FieldShape, ForDate, MAX_VALUE_BYTES, Outcome, Program,
@@ -122,7 +124,7 @@ pub mod prelude {
     pub use crate::{
         DateIs, Dated, Definition, DurationExt, Event, EventDelivery, FailedBecause, Fire, ForDate, MapExt, NeedOn,
         Occurrence, Outcome, Pipeline, Program, Queue, RetryOn, Run, RunStatus, RunsWith, Schedule, Started, Task,
-        TaskData, TaskError, TaskResult, Undated, daily_at, date, every, fail, not_ready, program, skip, task,
+        TaskData, TaskError, TaskResult, Undated, WhenExt, daily_at, date, every, fail, not_ready, program, skip, task,
     };
     // Only the macro: the `time` module stays out of the prelude, so it cannot clash with a `time`
     // crate.
@@ -135,6 +137,7 @@ pub mod prelude {
 #[doc(hidden)]
 pub mod __private {
     pub use crate::dates::parse_date;
+    pub use crate::pipeline::{LinkSpec, one_parent};
     pub use crate::state::LazyState;
     pub use crate::task::{Backoff, Limits, OnePerField, RetryOnSet, Turn};
     pub use crate::task::{

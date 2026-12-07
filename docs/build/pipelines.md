@@ -1,7 +1,8 @@
 # Pipelines
 
-For product developers wiring tasks together. It covers links, joins, chains, branches with
-`accepts`, needs, `if_changed`, and the rules that keep the same work from running twice.
+For product developers wiring tasks together. It covers links, joins, several links with
+`.or_after`, `.when`, chains, branches with `accepts`, needs, `if_changed`, and the rules that keep
+the same work from running twice.
 
 A pipeline is a function that names a group of tasks belonging to one flow, and says for each task
 what starts it and on what conditions. It reads from top to bottom as the flow. It may also be a
@@ -32,7 +33,8 @@ definition.pipeline("market_hours", market_hours);
 | What starts the task, or holds it back | Written as |
 | --- | --- |
 | A schedule | `.schedule(daily_at([…]))` or `.schedule(every(…))`, or a list with `.schedules(…)`; see [Schedules](schedules.md) |
-| Another task succeeding | `.after(parent)` |
+| Another task succeeding | `.after(parent)`, and `.or_after(other)` for each other link |
+| A test of what one link's parents handed over | `.after(parent.when(rule))`, a named `fn(&Output) -> bool` |
 | Another task having done its part | `.needs(task.done_within(…))`, `.needs(task.done_on_same_date())` |
 | A test of the input | `#[task(accepts = rule)]` on the task, a named `fn(&Input) -> bool`; see [accepting an input](tasks.md#accepting-an-input) |
 | An input that changed | `#[task(if_changed)]` on the task |
@@ -46,7 +48,8 @@ pipeline.task(build_candles).after(fetch_prices);
 
 - The child starts when the parent succeeds. Its input is the parent's output. The compiler checks
   that the types match.
-- A task has one link. A second `.after` does not compile.
+- A task's first link is `.after`; each further link is `.or_after`, and a second `.after` does
+  not compile. See [several links](#several-links-or_after).
 - A [dated](tasks.md#dated-tasks) child is for its parent's date. Its dates are its own: it does not
   take its parent's `dates` rule, so name the same rule on it when it has the same dates.
 - To react to a failure, such as paging someone, write an `on_event` callback; see
@@ -78,6 +81,80 @@ pipeline.task(day_report).after((fetch_prices, build_candles));
 pipeline.task(day_digest).after((fetch_prices, build_candles).map(|(p, _)| p.date));
 ```
 
+### Several links: `.or_after`
+
+A task that follows any one of several parents lists its first link with `.after` and each other
+with `.or_after`. Here each exchange's candles have their own schedule, and the rollup follows
+whichever ends:
+
+```rust
+#[task]
+async fn nse_candles(_run: Run) -> TaskResult<Candles> {
+    Ok(Candles { date: NaiveDate::MIN, rows: 1 })
+}
+
+#[task]
+async fn bse_candles(_run: Run) -> TaskResult<Candles> {
+    Ok(Candles { date: NaiveDate::MIN, rows: 1 })
+}
+
+#[task]
+async fn roll_up_candles(_run: Run, candles: Candles) -> TaskResult<()> {
+    let _ = candles;
+    Ok(())
+}
+
+pipeline.task(nse_candles).schedule(daily_at([time!("17:00")]));
+pipeline.task(bse_candles).schedule(daily_at([time!("17:15")]));
+pipeline.task(roll_up_candles).after(nse_candles).or_after(bse_candles);
+```
+
+- Each link is one parent or a join, with its own `.when` and `.map`, and the compiler checks each
+  against the child's input on its own.
+- When a run succeeds, each link that names its task creates the child in that run's chain, once
+  all the link's parents have succeeded there. Each chain creates its own child, with its own input:
+  above, the NSE chain and the BSE chain each roll up once. Runs of two chains are never merged,
+  and [rule 2](#the-same-work-is-done-once) still runs the same work one at a time.
+- `check` refuses a task named as a parent in two links of one child.
+- `check` refuses two links whose parents one task leads to, such as `.after(a).or_after(b)` where
+  `b` follows `a`, because one chain could then create the child twice. Alternative links start
+  from different first tasks, such as the two schedules above. To wait for both instead, join them.
+
+### Taking a link only sometimes: `.when`
+
+`.when(rule)` on a link's parents takes the link only when `rule` holds for what they handed over.
+It comes before `.map`, which then sees only what passed.
+
+```rust
+fn has_rows(candles: &Candles) -> bool {
+    candles.rows > 0
+}
+
+pipeline.task(send_summary).after(build_candles.when(has_rows).map(|c: Candles| Summary { date: c.date }));
+```
+
+- The rule is a named `fn(&Output) -> bool` of the parent's output, or of the tuple of a join's
+  outputs. `check` refuses a closure, because the skip reason and the console show its name.
+- It runs in the worker when the child is prepared, under the child's timeout, before `.map` and
+  before [every other condition](#the-order-conditions-are-checked-in). No product code runs when
+  the child is created.
+- A false rule ends the child as `skipped` (`link_not_taken`), with the reason "Skipped: after
+  build_candles, has_rows was false." A skip stops the chain there.
+- A panic in `.when` or `.map` fails the child as `panic`; the parent is untouched.
+- A start by hand has no link, so `.when` does not hold it back.
+- Retrying a child that ended before it was prepared, such as one that `.when` skipped, tests its
+  link again.
+
+### `accepts` or `.when`?
+
+Both skip a run whose data is not worth working on. Ask: would a start by hand with this input
+also be wrong?
+
+- Yes: it is the task's own rule. Write `#[task(accepts = rule)]`, which binds every start; see
+  [branching with `accepts`](#branching-with-accepts).
+- No: it is about this link only. Write `.when(rule)` on the link, which a start by hand, a
+  schedule and other links never see.
+
 ## Chains
 
 A **chain** is one starting run and every run it leads to through links.
@@ -90,7 +167,7 @@ A **chain** is one starting run and every run it leads to through links.
   work is one line: `async fn start_of_day(run: Run, date: ForDate) -> TaskResult<()> { Ok(()) }`.
 - A link may cross into another pipeline. The child belongs to its own pipeline and to its
   parent's chain.
-- A child is created at most once per chain.
+- A child is created at most once per chain, through the one link whose parents are in the chain.
 - A chain's history is kept and pruned as a whole, by the first task's `keep_runs_for` and
   `keep_runs_at_most`.
 
@@ -111,8 +188,9 @@ No child is created when:
 A skip stops a chain: nothing follows it. That is why a function with nothing to do returns `skip`,
 not an empty `Ok`.
 
-A child is created knowing only its parents' run ids. Its input is built in the worker just before
-it first runs, through the link's `map`. A child of a dry run is a dry run too.
+A child is created knowing only its parents' run ids, whose tasks also name the link that created
+it. Its input is built in the worker just before it first runs: the link's `.when`, then its
+`map`. A child of a dry run is a dry run too.
 
 ## Branching with `accepts`
 
@@ -140,6 +218,8 @@ pipeline.task(notify_users).after(refresh_tokens);
 - The skipped run's reason names the test: "Skipped: some_refreshes_failed does not accept this
   input."
 - Two children with opposite tests make an if and an else.
+- A test that only one link needs, which a start by hand should not obey, is that link's `.when`;
+  see [`accepts` or `.when`?](#accepts-or-when).
 - For one run per item of a list, call [`run.start`](tasks.md#starting-other-tasks) once per item.
 
 ## Needs: preconditions
@@ -200,13 +280,14 @@ produced something new".
 
 Conditions are checked once, before the function is first called:
 
-1. The task's `dates` rule: an off date skips the run (`date_off`); a date whose `until` has passed
+1. For a linked run, its link's `.when`. A false one skips the run (`link_not_taken`).
+2. The task's `dates` rule: an off date skips the run (`date_off`); a date whose `until` has passed
    ends it as `expired`, and that is checked again before every later call; a date whose `from`
    has not come sends it back to the queue until it has.
-2. The task's `accepts` rule. A false one skips the run (`not_accepted`).
-3. `latest_date_only`, for a dated task.
-4. Needs, in the order written.
-5. `if_changed`.
+3. The task's `accepts` rule. A false one skips the run (`not_accepted`).
+4. `latest_date_only`, for a dated task.
+5. Needs, in the order written.
+6. `if_changed`.
 
 - This order holds whatever order the pipeline writes them in.
 - A run started with `ignore_conditions` skips all of them. Its linked children check their own

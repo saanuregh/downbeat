@@ -8,6 +8,7 @@ use uuid::Uuid;
 
 use super::{Acted, Actor, Error, Mode, Operations};
 use crate::reasons::{self, NotInChain};
+use crate::registry::RegisteredTask;
 use crate::store::chains::{self, ChainRow};
 use crate::store::ending::{HistoryRow, lock_chain};
 use crate::store::runs::{self, RunRow};
@@ -51,11 +52,23 @@ pub(crate) async fn chain(ops: &Operations, id: Uuid) -> Result<ChainView, Error
             })
             .collect();
         runs.extend(ended.iter().filter(|row| &row.task_name == task).map(views::summary));
-        let parents = ops.registry.task(task).map_or_default(super::parents);
+        let parents = ops.registry.task(task).map_or_default(|found| parents_in_chain(found, &order));
         let reason = runs.is_empty().then(|| why_not(&parents, &ended, &unfinished, cancelled_at.is_some()));
         nodes.push(ChainNode { task: task.clone(), parents, runs, reason });
     }
     Ok(ChainView { chain_id: id, pipeline, first_task, started_at, cancelled_at, cancelled_by, nodes })
+}
+
+/// The parents of the link through which the chain reaches the task: the link with a parent among
+/// the tasks the chain can reach, which `check` makes one at most. For the chain's first task,
+/// which no link reaches, every task it follows.
+fn parents_in_chain(task: &RegisteredTask, reachable: &[String]) -> Vec<String> {
+    let reached =
+        task.links.iter().find(|link| link.parents.iter().any(|parent| reachable.iter().any(|at| at == parent)));
+    match reached {
+        Some(link) => link.parents.iter().map(|parent| (*parent).to_owned()).collect(),
+        None => super::parents(task),
+    }
 }
 
 /// Why a task the chain could reach has no run in it.

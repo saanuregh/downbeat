@@ -22,7 +22,8 @@ pub struct TaskView {
     pub description: Option<String>,
     /// The pipeline that names the task.
     pub pipeline: String,
-    /// The tasks it follows (`.after(…)`), in the order written; empty for a task with no link.
+    /// The tasks it follows, across its links (`.after(…)`, `.or_after(…)`), each once, in the
+    /// order written; empty for a task with no link.
     pub parents: Vec<String>,
     /// Whether a Rust function or a program does the work.
     pub kind: TaskKind,
@@ -95,10 +96,23 @@ pub struct PipelineNode {
     pub task: String,
     /// How the task is linked to its parents, when it is.
     pub link: Option<LinkKind>,
-    /// The tasks it follows, in the order written.
+    /// The tasks it follows, across its links, each once, in the order written.
     pub parents: Vec<String>,
     /// The names of its schedules.
     pub schedules: Vec<String>,
+    /// Its links, in the order written: `.after(…)`, then each `.or_after(…)`. Absent from servers
+    /// before it was added, which read as none.
+    #[serde(default)]
+    pub links: Vec<LinkView>,
+}
+
+/// One link of a task: the task starts in a chain when these parents have all succeeded there.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LinkView {
+    /// Its parents, in the order written: one, or a join of several.
+    pub parents: Vec<String>,
+    /// The name of its `.when` rule; null when it has none.
+    pub when: Option<String>,
 }
 
 /// A chain, as a pipeline lists it: when it started and how each task's run stands.
@@ -140,7 +154,8 @@ pub struct ChainView {
 pub struct ChainNode {
     /// The task's name.
     pub task: String,
-    /// The tasks it follows, in the order written.
+    /// The parents of the link through which this chain reaches the task, in the order written;
+    /// for the chain's first task, every task it follows.
     pub parents: Vec<String>,
     /// Its runs in this chain, newest first (more than one after a retry).
     pub runs: Vec<RunSummary>,

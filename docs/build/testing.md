@@ -167,6 +167,9 @@ the fix, on:
 - a `#[task]` or `#[program]` compiled into the binary that no pipeline names;
 - a link to a task no pipeline names, a parent listed twice, a cycle, or a join whose parents share
   no first task;
+- a task named as a parent in two links of one child, two links of one child whose parents one
+  task leads to, and a link's `.when` rule written as a closure (see
+  [several links](pipelines.md#several-links-or_after));
 - `if_changed` on a task whose input type is `()`, a task that needs itself;
 - limits that cannot work, when written as a const or another expression rather than a literal,
   which fails to compile instead (see [limits](tasks.md#limits)): `retry_on` or `backoff` on a

@@ -1,7 +1,8 @@
-//! Preparing a run, before its function is first called: build its input and test it with the
-//! task's `accepts` rule in the worker, store the input, check the task's `dates` rule about the
-//! run's date, and check needs and `if_changed` against history. A run that has begun its work is
-//! never prepared again; only its latest start is checked again before each later call.
+//! Preparing a run, before its function is first called: for a linked run, test its link's `.when`
+//! rule; build its input and test it with the task's `accepts` rule in the worker, store the
+//! input, check the task's `dates` rule about the run's date, and check needs and `if_changed`
+//! against history. A run that has begun its work is never prepared again; only its latest start
+//! is checked again before each later call.
 
 use std::sync::Arc;
 
@@ -12,7 +13,7 @@ use super::call::{Limits, Unfinished, in_worker};
 use super::lease::{Lease, StopReason};
 use super::{CallFailure, Decision, WorkerContext};
 use crate::dates::DateIs;
-use crate::evaluate::{self, Evaluated, NotEvaluated};
+use crate::evaluate::{self, Evaluated, HandedOver, NotEvaluated};
 use crate::pipeline::NeedTest;
 use crate::reasons;
 use crate::registry::RegisteredTask;
@@ -32,11 +33,12 @@ pub(crate) async fn prepare(
     task: &RegisteredTask,
     lease: &mut Lease,
 ) -> Result<Value, Decision> {
-    let parents = match (&task.link, run.started_by) {
-        (Some(_), StartedBy::Link) => Some(handed_over(context, run).await?),
+    let parents = match (task.links.is_empty(), run.started_by) {
+        (false, StartedBy::Link) => Some(handed_over(context, run).await?),
         _ => None,
     };
-    // Building the input and testing it with `accepts` run product code; they get the run's timeout.
+    // Testing the link's `.when`, building the input and testing it with `accepts` run product
+    // code; they get the run's timeout.
     let deadline = Limits::of(run, task, &context.registry).deadline;
     let registry = Arc::clone(&context.registry);
     let (name, input, ignore_conditions) = (run.task_name.clone(), run.input.clone(), run.ignore_conditions);
@@ -57,6 +59,10 @@ pub(crate) async fn prepare(
         }
         Ok(Err(NotEvaluated::Panic(message))) => {
             return Err(facts.fail(CallFailure::Panic, reasons::code_panicked(&message), Some(message)));
+        }
+        Ok(Err(NotEvaluated::LinkNotTaken { after, rule })) => {
+            let reason = reasons::link_not_taken(&after, &rule);
+            return Err(Decision::End(Ending::skipped(SkippedBecause::LinkNotTaken, reason)));
         }
         Err(unfinished) => return Err(cut_short(context, run, &facts, unfinished)),
     };
@@ -112,11 +118,13 @@ fn cut_short(context: &WorkerContext, run: &RunRow, facts: &super::CallFacts<'_>
     }
 }
 
-/// What each parent handed over, in the link's order.
+/// What each parent handed over, in the link's order, with its task, which names the link.
 #[allow(clippy::result_large_err)]
-async fn handed_over(context: &WorkerContext, run: &RunRow) -> Result<Vec<Value>, Decision> {
+async fn handed_over(context: &WorkerContext, run: &RunRow) -> Result<HandedOver, Decision> {
     let parents = history::by_ids(&context.pool, &run.parents).await.map_err(Decision::database)?;
-    Ok(parents.into_iter().map(|parent| parent.output.unwrap_or(Value::Null)).collect())
+    let (tasks, outputs) =
+        parents.into_iter().map(|parent| (parent.task_name, parent.output.unwrap_or(Value::Null))).unzip();
+    Ok(HandedOver { tasks, outputs })
 }
 
 /// The task's `dates` rule about the run's date, which every start obeys, called once: a date it
@@ -161,15 +169,19 @@ fn check_date(
     Ok(())
 }
 
-/// Whether a run its link started shares its task's `dates` rule with one of its parents.
+/// Whether a run its link started shares its task's `dates` rule with one of its parents. Which
+/// link created the run is not known before each call, so for a task with several links the rule
+/// counts as shared only when each link has a parent that names it.
 fn shares_dates_rule(context: &WorkerContext, run: &RunRow, task: &RegisteredTask) -> bool {
-    let (Some(link), StartedBy::Link, Some(rule)) = (&task.link, run.started_by, &task.spec.dates) else {
+    let (false, StartedBy::Link, Some(rule)) = (task.links.is_empty(), run.started_by, &task.spec.dates) else {
         return false;
     };
-    link.parents
-        .iter()
-        .filter_map(|name| context.registry.task(name))
-        .any(|parent| parent.spec.dates.as_ref().is_some_and(|theirs| rule.is_same_rule(theirs)))
+    task.links.iter().all(|link| {
+        link.parents
+            .iter()
+            .filter_map(|name| context.registry.task(name))
+            .any(|parent| parent.spec.dates.as_ref().is_some_and(|theirs| rule.is_same_rule(theirs)))
+    })
 }
 
 /// A run whose date's latest start, its `dates` rule's `until`, has passed expires before its call

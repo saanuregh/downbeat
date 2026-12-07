@@ -69,6 +69,7 @@ stored when the run was queued.
 | `input_unchanged` | `if_changed`: the input equals the input of the task's last success (for the same date, for a dated task). |
 | `not_latest_date` | A `latest_date_only` task's run is for a date older than one it has already succeeded for. |
 | `date_off` | The run's date is not one of the task's: its `dates` rule turns it off, and the reason gives the rule's. An undated task's run is for the date it was created. |
+| `link_not_taken` | A linked run's link has a `.when` rule that was false for what its parents handed over; the reason names the parents and the rule. A start by hand is never skipped this way. |
 
 ## How a run failed: `failed_because`
 

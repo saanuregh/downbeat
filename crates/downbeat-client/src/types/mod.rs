@@ -27,7 +27,7 @@ pub use report::{DayReport, FailedRun, Report, TaskReport, WarnedRun};
 pub use requests::{BackfillRequest, MarkSucceededRequest, OverrideRequest, PauseKind, PauseRequest, StartRequest};
 pub use runs::{CallView, RunDetail, RunSummary, RunView, Started};
 pub use schedules::{CalendarDay, CalendarEntry, DayOff, OverrideView, ScheduleFailing, ScheduleView};
-pub use tasks::{ChainNode, ChainSummary, ChainView, PipelineNode, PipelineView, RecentDate, TaskView};
+pub use tasks::{ChainNode, ChainSummary, ChainView, LinkView, PipelineNode, PipelineView, RecentDate, TaskView};
 
 /// One page of a list, and the cursor for the next.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -148,7 +148,7 @@ Modules: `store/runs.rs`, `store/ending.rs`, `views.rs`.
    `InAppClient` starts runs as `client`; `run.start` as `task`.
 4. A finished run must have exactly one reason sentence. A skipped run must have one
    `skipped_because`: `task_skipped`, `not_accepted`, `need_not_met`, `input_unchanged`,
-   `not_latest_date` or `date_off`. A
+   `not_latest_date`, `date_off` or `link_not_taken`. A
    failed run must have one `failed_because`: `error`, `panic`, `crash`,
    `timeout`, `exit_code`, `signal`, `bad_input`,
    `output_too_large`, `task_failed`, `gave_up` or `task_not_registered`.
@@ -316,13 +316,14 @@ and their input hashes are equal.
 Modules: `worker/prepare.rs`, `evaluate.rs`, `store/history.rs`, `pipeline/need.rs`.
 
 1. Conditions must be evaluated only while the run has not begun (`calls = 0`), and must be
-   skipped entirely when the run was started with `ignore_conditions`. The task's `dates` rule
-   (rule 9) counts as a condition here; of what it says, only the latest start is also checked
+   skipped entirely when the run was started with `ignore_conditions`. A linked run's link
+   `.when` ([section 7](#7-links-and-chains), child input) and the task's `dates` rule (rule 9)
+   count as conditions here; of what the `dates` rule says, only the latest start is also checked
    before each later call of a run that has begun.
 2. With `ignore_conditions`, the worker must not call the task's `accepts` rule, so one that
    fails cannot fail the run.
-3. Order: the task's `dates` rule (rule 9: off, then the latest start, then the ready time); then
-   its `accepts` rule; then
+3. Order: for a linked run, its link's `.when`; then the task's `dates` rule (rule 9:
+   off, then the latest start, then the ready time); then its `accepts` rule; then
    `latest_date_only` (rule 8); then needs in the order written; then `if_changed`. The first that
    stops the run decides.
 4. An input the task's `accepts` rule does not accept must end the run as `skipped`
@@ -353,7 +354,9 @@ Modules: `worker/prepare.rs`, `evaluate.rs`, `store/history.rs`, `pipeline/need.
    claims it. An `until` not after the `from` leaves the date no time to start:
    its runs expire. A linked run must not check its task's `dates` rule at all when one of its
    parents names the same function, since the parent's run settled
-   the date by it, so a chain started with `ignore_conditions` runs on past it. A follower that
+   the date by it, so a chain started with `ignore_conditions` runs on past it. For a task with
+   several links, that holds only when each link has a parent that names it, because which link
+   created a run is not known before each call. A follower that
    names a rule of its own checks all of it, because the one rule is compared, not its parts.
    A date rule is called directly, not under the run's timeout, because it is quick, synchronous
    code (rule 1.10). A date rule that fails, here or for a `done_on_same_date()` need, is a failed
@@ -380,33 +383,55 @@ transaction:
    changed hands: write nothing.
 3. Insert the history row with status, reasons and output, and, when the definition has an
    `on_event`, its `run_delivery` row, due now, in the same statement.
-4. Unless the ended run has `without_children`, create the children whose link is now satisfied.
+4. Unless the ended run has `without_children`, create the children one of whose links is now
+   satisfied.
 
-**Child creation.** For each task linked after the ended run's task, a child must be created when
-all of these hold:
+**Links.** A task has its links in the order written: `.after(…)`, then any number of
+`.or_after(…)`. Each link is one parent or a join of up to four, optionally with a `.when` rule and
+then a `.map`.
+
+1. `check` must refuse a task named as a parent in two links of one child, so a child's parents'
+   tasks name the link that created it, with no column of its own.
+2. `check` must refuse two links of one child whose parents share a task among their ancestors or
+   themselves, because one chain could then create the child once through each. So a chain can
+   satisfy at most one link of a child, and once per chain per child is once per chain per link.
+3. A link's `.when` rule must be a named function; `check` refuses a closure, because the skip
+   reason and the console show its name.
+
+**Child creation.** For each task linked after the ended run's task, through the link that names
+it, a child must be created when all of these hold:
 
 | Condition | Rule |
 | --- | --- |
 | The chain is not cancelled | `chain.cancelled_at`, read with the lock, is null |
 | The child is not in the chain yet | No unfinished run, and no history row, of the child's task in this chain |
-| Every parent has finished in the chain | No parent task has an unfinished run in the chain |
+| Every parent of the link has finished in the chain | No parent task has an unfinished run in the chain |
 | Every parent's latest ending is `succeeded` | A skipped, failed, cancelled or expired parent creates no child |
+
+No product code runs at creation: `.when` and `.map` run when the child is prepared.
 
 A created child must: belong to the chain; record its parents' run ids; take its priority and
 queue from its own limits; inherit `dry_run`; not inherit `ignore_conditions`; be
 `started_by = link`; and never join other work. (A run started `without_children` has no
 children, so that flag never reaches one.)
 
-**Child input.** At preparation, the child receives one value per parent, in the link's order:
-the parent's output.
-A single parent's value is passed as is; several parents' values form a tuple. A `.map` adapter
-is applied last. A value that does not fit must fail the child as `bad_input`.
+**Child input.** At preparation, the child's link is the one whose parents are its parent runs'
+tasks, in order. The child receives one value per parent, in the link's order: the parent's
+output. A single parent's value is passed as is; several parents' values form a tuple.
+
+1. The link's `.when` rule is called first, with that value, under the run's timeout. False must
+   end the child as `skipped` (`link_not_taken`), with the reason "Skipped: after <parents>,
+   <rule> was false.", and build no input. With `ignore_conditions` it is not called.
+2. Then the `.map` adapter is applied. A value that does not fit must fail the child as
+   `bad_input`; a panic in `.when` or `.map` fails it as `panic`, and leaves the parent as it was.
+3. A start that no link made, such as a person's, never calls `.when`.
 
 **Chain actions.**
 
 1. *Retry* must create a new run of the same task, with the same input, parents and `dry_run`, in
    the same chain. A `link` run that ended before it was prepared has no input of its own, so its
-   retry is a `link` run again and builds its input from its parents. Retry works under the chain
+   retry is a `link` run again: it tests its link's `.when` again and builds its input from its
+   parents. Retry works under the chain
    lock and must be refused (409) in a cancelled chain. It is not covered by rule 1. Because
    children already in the chain are not created again, only children that have not run follow
    it.

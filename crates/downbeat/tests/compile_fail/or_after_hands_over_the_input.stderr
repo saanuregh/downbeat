@@ -1,0 +1,24 @@
+error[E0277]: `bse_report` does not hand over what this task takes (`u32`)
+  --> tests/compile_fail/or_after_hands_over_the_input.rs:24:58
+   |
+24 |         pipeline.task(rollup).after(nse_prices).or_after(bse_report);
+   |                                                 -------- ^^^^^^^^^^ its output is not this task's input
+   |                                                 |
+   |                                                 required by a bound introduced by this call
+   |
+   = note: adapt it with `.map(|output| …)`, as in `.after(parent.map(…))` or `.or_after(parent.map(…))`, or list several parents as a tuple: `.after((first, second))`
+help: the trait `Parents<u32>` is not implemented for `bse_report`
+      but trait `Parents<String>` is implemented for it
+  --> tests/compile_fail/or_after_hands_over_the_input.rs:8:1
+   |
+ 8 | #[task]
+   | ^^^^^^^
+   = help: for that trait implementation, expected `String`, found `u32`
+note: required by a bound in `TaskBuilder::<'_, J, HasParents>::or_after`
+  --> src/pipeline/mod.rs
+   |
+   | impl<J: Task> TaskBuilder<'_, J, HasParents> {
+...
+   |     pub fn or_after<Ps: Parents<J::Input>>(self, parents: Ps) -> Self {
+   |                         ^^^^^^^^^^^^^^^^^ required by this bound in `TaskBuilder::<'_, J, HasParents>::or_after`
+   = note: this error originates in the attribute macro `task` (in Nightly builds, run with -Z macro-backtrace for more info)

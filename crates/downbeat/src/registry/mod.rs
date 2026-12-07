@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use chrono_tz::Tz;
 
 use crate::definition::{Definition, Migrations, OnEvent, Settings};
-use crate::pipeline::{Entry, LinkSpec, NeedSpec, Pipeline};
+use crate::pipeline::{Entry, LinkSpec, NeedSpec, Pipeline, unnamed};
 use crate::schedule::CompiledSchedule;
 use crate::schedule::compile;
 use crate::task::{ProgramEnv, TaskSpec};
@@ -20,10 +20,34 @@ use checks::check_graph;
 pub(crate) struct RegisteredTask {
     pub(crate) spec: TaskSpec,
     pub(crate) pipeline: String,
-    pub(crate) link: Option<LinkSpec>,
+    /// Its links, in the order written. A task is a parent in at most one of them (`check`).
+    pub(crate) links: Vec<LinkSpec>,
     pub(crate) needs: Vec<NeedSpec>,
     /// The names of its schedules.
     pub(crate) schedules: Vec<String>,
+}
+
+impl RegisteredTask {
+    /// Every task it follows, across its links, each once, in the order written.
+    pub(crate) fn parents(&self) -> Vec<&'static str> {
+        let mut parents: Vec<&'static str> = Vec::new();
+        for parent in self.links.iter().flat_map(|link| &link.parents) {
+            if !parents.contains(parent) {
+                parents.push(parent);
+            }
+        }
+        parents
+    }
+
+    /// The link that created a run whose parent runs are of these tasks, in this order: the one
+    /// whose parents they are, or the only link of a task that has one. A task is a parent in at
+    /// most one link of a child, so its parents' tasks name the link.
+    pub(crate) fn link_after(&self, parents: &[String]) -> Option<&LinkSpec> {
+        match self.links.as_slice() {
+            [only] => Some(only),
+            links => links.iter().find(|link| link.parents.iter().eq(parents.iter())),
+        }
+    }
 }
 
 /// Everything an engine process needs from the definition, checked.
@@ -212,10 +236,17 @@ fn register(
     for problem in entry.task.limits.problems() {
         problems.add(task_name, problem);
     }
+    for link in &entry.links {
+        let Some(when) = &link.when else { continue };
+        if let Some(is) = unnamed(&when.name) {
+            let after = link.parents.join(" and ");
+            problems.add(task_name, format!("its .when rule after {after} is {is}; write it as a named function"));
+        }
+    }
     RegisteredTask {
         spec: entry.task,
         pipeline: pipeline.to_owned(),
-        link: entry.link,
+        links: entry.links,
         needs: entry.needs,
         schedules: names,
     }

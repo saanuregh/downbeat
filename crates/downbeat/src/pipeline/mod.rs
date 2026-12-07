@@ -12,8 +12,9 @@ use crate::schedule::{Schedule, ScheduleSpec};
 use crate::state::LazyState;
 use crate::task::{RunsWith, Task, TaskSpec};
 
-pub(crate) use link::LinkSpec;
-pub use link::{MapExt, Mapped, Parents};
+pub(crate) use link::unnamed;
+pub use link::{LinkSpec, one_parent};
+pub use link::{MapExt, Mapped, Parents, When, WhenExt};
 pub use need::{Need, NeedOn};
 pub(crate) use need::{NeedSpec, NeedTest};
 
@@ -37,7 +38,8 @@ impl<S> std::fmt::Debug for Pipeline<S> {
 pub(crate) struct Entry {
     pub(crate) task: TaskSpec,
     pub(crate) schedules: Vec<ScheduleSpec>,
-    pub(crate) link: Option<LinkSpec>,
+    /// Its links, in the order written: `.after`, then each `.or_after`.
+    pub(crate) links: Vec<LinkSpec>,
     pub(crate) needs: Vec<NeedSpec>,
 }
 
@@ -49,7 +51,12 @@ impl<S> Pipeline<S> {
     /// Name a task in this pipeline, then say what starts it and on what conditions. The task takes
     /// the definition's state or none; a task that takes another does not compile here.
     pub fn task<J: RunsWith<S>>(&mut self, _task: J) -> TaskBuilder<'_, J, NoParents> {
-        self.entries.push(Entry { task: J::spec(&self.state), schedules: Vec::new(), link: None, needs: Vec::new() });
+        self.entries.push(Entry {
+            task: J::spec(&self.state),
+            schedules: Vec::new(),
+            links: Vec::new(),
+            needs: Vec::new(),
+        });
         let entry = self.entries.last_mut().expect("just pushed");
         TaskBuilder { entry, state: PhantomData }
     }
@@ -58,9 +65,21 @@ impl<S> Pipeline<S> {
 /// The task has no `.after` yet.
 #[derive(Debug)]
 pub struct NoParents;
-/// The task has its `.after`; a task has one.
+/// The task has its `.after`; further links are added with `.or_after`.
 #[derive(Debug)]
 pub struct HasParents;
+
+mod sealed {
+    /// The builder states that may take a task's `.after`: only [`super::NoParents`].
+    #[diagnostic::on_unimplemented(
+        message = "this task has its `.after` already",
+        label = "a second `.after`",
+        note = "add another link with `.or_after(…)`: the task then starts after either"
+    )]
+    pub trait WithoutAfter {}
+
+    impl WithoutAfter for super::NoParents {}
+}
 
 /// Says what starts a task and on what conditions. Made by [`Pipeline::task`].
 pub struct TaskBuilder<'a, J, P> {
@@ -98,12 +117,28 @@ impl<J: Task, P> TaskBuilder<'_, J, P> {
     }
 }
 
-impl<'a, J: Task> TaskBuilder<'a, J, NoParents> {
-    /// Start the task when its parents have all succeeded, with what they produced as its input.
-    /// Several parents are listed as a tuple.
-    pub fn after<Ps: Parents<J::Input>>(self, parents: Ps) -> TaskBuilder<'a, J, HasParents> {
-        let (parents, adapt, mapped) = parents.into_link();
-        self.entry.link = Some(LinkSpec { parents, adapt, mapped });
+impl<'a, J: Task, P> TaskBuilder<'a, J, P> {
+    /// Start the task when its parents have all succeeded in a chain, with what they produced as
+    /// its input. Several parents are listed as a tuple. A task has one `.after`; add other links
+    /// with [`TaskBuilder::or_after`].
+    // The bound is on the method, not the impl, so a second `.after` gets its own message.
+    pub fn after<Ps: Parents<J::Input>>(self, parents: Ps) -> TaskBuilder<'a, J, HasParents>
+    where
+        P: sealed::WithoutAfter,
+    {
+        self.entry.links.push(parents.into_link());
         TaskBuilder { entry: self.entry, state: PhantomData }
+    }
+}
+
+// As above: `.or_after` records its link at once.
+#[allow(clippy::return_self_not_must_use)]
+impl<J: Task> TaskBuilder<'_, J, HasParents> {
+    /// Also start the task when these parents have all succeeded in a chain: another link, with
+    /// its own parents, `.when` and `.map`, each checked against the task's input. Each chain
+    /// creates the task through the one link its parents are in.
+    pub fn or_after<Ps: Parents<J::Input>>(self, parents: Ps) -> Self {
+        self.entry.links.push(parents.into_link());
+        self
     }
 }

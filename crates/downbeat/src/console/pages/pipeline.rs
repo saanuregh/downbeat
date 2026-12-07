@@ -1,5 +1,5 @@
-//! One pipeline: its tasks and their links as a table, each task's status in
-//! the newest chain that ran it, and its recent chains.
+//! One pipeline: its tasks and their links (each `.after` and `.or_after`) as a table, each
+//! task's status in the newest chain that ran it, and its recent chains.
 
 use crate::rpc::types::LinkKind;
 use topcoat::context::Cx;
@@ -32,13 +32,7 @@ async fn pipeline(cx: &Cx) -> topcoat::Result<impl View> {
                 // No link, or a kind this version does not know.
                 _ => "",
             };
-            (
-                node.task.clone(),
-                link,
-                node.parents.clone(),
-                node.schedules.join(", "),
-                statuses.get(&node.task).copied(),
-            )
+            (node.task.clone(), link, node.links.clone(), node.schedules.join(", "), statuses.get(&node.task).copied())
         })
         .collect();
     let mut chains: Vec<_> = view
@@ -64,17 +58,22 @@ async fn pipeline(cx: &Cx) -> topcoat::Result<impl View> {
         <h2>"Tasks and links"</h2>
         data_table(test: "pipeline-tasks", rows: tasks.len(), empty: "No tasks.",
             <tr><th>"Task"</th><th>"Runs"</th><th>"Schedules"</th><th>"Latest status"</th></tr>
-            for (task, link, parents, schedules, status) in tasks {
+            for (task, link, links, schedules, status) in tasks {
                 <tr data-test="pipeline-task">
                     <td><a href=(format!("/tasks/{}", path_segment(&task))) data-test="task">(task)</a></td>
                     <td data-test="link">
-                        if parents.is_empty() {
+                        if links.is_empty() {
                             <span class="muted">"first"</span>
-                        } else {
+                        }
+                        for (number, each) in links.iter().enumerate() {
+                            if number > 0 { "; or " }
                             (link) " "
-                            for (index, parent) in parents.iter().enumerate() {
+                            for (index, parent) in each.parents.iter().enumerate() {
                                 if index > 0 { ", " }
                                 <a href=(format!("/tasks/{}", path_segment(parent)))>(parent)</a>
+                            }
+                            if let Some(when) = &each.when {
+                                " when " <span class="mono">(when)</span>
                             }
                         }
                     </td>

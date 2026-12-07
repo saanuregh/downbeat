@@ -46,6 +46,11 @@ pub(crate) fn not_accepted(rule: &str) -> String {
     format!("Skipped: {rule} does not accept this input.")
 }
 
+/// A linked run whose link, after `parents`, has a `.when` rule, `rule`, that was false.
+pub(crate) fn link_not_taken(parents: &[&str], rule: &str) -> String {
+    format!("Skipped: after {}, {rule} was false.", parents.join(" and "))
+}
+
 pub(crate) fn input_unchanged(since: DateTime<Utc>, zone: Tz) -> String {
     format!("Skipped: input unchanged since the run at {}.", clock(since, zone))
 }

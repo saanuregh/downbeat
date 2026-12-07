@@ -91,6 +91,7 @@ pub(crate) fn expand(attribute: TokenStream, item: TokenStream, kind: Kind) -> s
         Kind::Program => crate::program::program_parts(&function, &signature, &input_type, &turn_value, &facts),
     };
     let runs_with = runs_with(handle, signature.state.as_ref(), kind);
+    let parents = parents_impl(handle, &conditions, &output_type, &name);
 
     let documentation = format!("The `{name}` task. Refer to it by this handle in pipelines.");
     Ok(quote! {
@@ -133,8 +134,29 @@ pub(crate) fn expand(attribute: TokenStream, item: TokenStream, kind: Kind) -> s
             const NAME: &'static str = #name;
         }
 
+        #parents
+
         #marker_impls
     })
+}
+
+/// `Parents` for the task's own output only, so a child that takes another type gets `Parents`'
+/// message, which names `.map`, rather than a type mismatch.
+fn parents_impl(
+    handle: &syn::Ident,
+    conditions: &[&syn::Attribute],
+    output_type: &impl quote::ToTokens,
+    name: &impl quote::ToTokens,
+) -> TokenStream {
+    quote! {
+        #(#conditions)*
+        #[allow(deprecated)]
+        impl ::downbeat::Parents<#output_type> for #handle {
+            fn into_link(self) -> ::downbeat::__private::LinkSpec {
+                ::downbeat::__private::one_parent(#name)
+            }
+        }
+    }
 }
 
 /// The marker traits the typed starts and `TestRun` ask for: `DatedTask` or `UndatedTask`, and

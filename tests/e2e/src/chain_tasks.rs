@@ -1,4 +1,4 @@
-//! Tasks for tests of chains, backfills, delivery and retention. Schedules here exist only in
+//! Tasks for tests of chains, a task with several links, backfills, delivery and retention. Schedules here exist only in
 //! the `Rules` and `Hourly` schedule groups, so they fire in no other test.
 
 use downbeat::prelude::*;
@@ -53,10 +53,45 @@ fn the_first_and_the_third(date: NaiveDate) -> DateIs {
     }
 }
 
+/// One of two writers whose success rolls up what was written.
+#[task]
+pub async fn first_writer(_run: Run, input: Text) -> TaskResult<Text> {
+    Ok(input)
+}
+
+/// The other writer: the rollup follows it only when it wrote rows.
+#[task]
+pub async fn second_writer(_run: Run, input: Text) -> TaskResult<Text> {
+    Ok(input)
+}
+
+/// Rolls up what either writer wrote: after `first_writer`, or after `second_writer` when it wrote
+/// rows, with its text marked as rolled.
+#[task]
+pub async fn rolls_up(_run: Run, input: Text) -> TaskResult<Text> {
+    Ok(input)
+}
+
+/// Whether a writer wrote rows: not when its text starts with `empty`.
+pub fn wrote_rows(written: &Text) -> bool {
+    !written.text.starts_with("empty")
+}
+
+/// What the rollup takes from `second_writer`. It panics on a text `wrote_rows` refuses, so a test
+/// sees that the link never maps what its `.when` did not let through.
+#[allow(clippy::needless_pass_by_value, reason = "a link's map takes what the parent handed over")]
+fn rolled(written: Text) -> Text {
+    assert!(wrote_rows(&written), "the link mapped a text its .when refused");
+    Text { text: format!("rolled {}", written.text) }
+}
+
 pub(crate) fn chain_rules_tasks(pipeline: &mut Pipeline<AppState>, schedules: ScheduleGroup) {
     const RULES: &[ScheduleGroup] = &[ScheduleGroup::Rules];
     pipeline.task(may_fail);
     pipeline.task(after_may_fail).after(may_fail);
+    pipeline.task(first_writer);
+    pipeline.task(second_writer);
+    pipeline.task(rolls_up).after(first_writer).or_after(second_writer.when(wrote_rows).map(rolled));
     pipeline
         .task(backfilled_day)
         .schedules(schedules.when_in(RULES, daily_at([time!("00:00")]).named("backfilled_on_the_31st")));

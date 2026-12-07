@@ -146,7 +146,16 @@ For example:
 
 ### Tasks and schedules
 
-- `TaskView.parents` names the tasks the task follows, in the order written; empty without a link.
+- `TaskView.parents` names the tasks the task follows, across its links, each once, in the order
+  written; empty without a link.
+- `PipelineNode.links` lists the task's links in the order written (`.after`, then each
+  `.or_after`), each with its `parents` and the name of its `.when` rule, or null.
+  `PipelineNode.parents` names every parent across them, as `TaskView.parents` does.
+- `ChainNode.parents` names the parents of the link through which the chain reaches the task, the
+  link that creates its run there; for the chain's first task, every task it follows.
+- `skipped_because` is `link_not_taken` for a linked run whose link's `.when` rule was false
+  ([Reading runs](../operate/runs.md#why-a-run-was-skipped-skipped_because)); a client older than
+  the word reads it as `unknown`.
 - `dated` says each run is for a date, `latest_date_only` that only the latest date runs, and
   `dates` names the task's `dates` rule; null without one.
 - `recent_dates`, only from `tasks.get` and only for a dated task: its 30 dates ending at its default

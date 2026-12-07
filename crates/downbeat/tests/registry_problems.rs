@@ -98,6 +98,72 @@ fn a_parent_listed_twice_is_reported() {
     assert_reported(&problems, "takes_pair: a parent is listed twice");
 }
 
+#[task]
+async fn after_either(_run: Run, n: u32) -> TaskResult<u32> {
+    Ok(n)
+}
+
+fn parent_in_two_links(pipeline: &mut Pipeline) {
+    pipeline.task(plain);
+    pipeline.task(takes_number).after(plain).or_after(plain.map(|n: u32| n + 1));
+}
+
+#[test]
+fn a_parent_in_two_links_of_one_child_is_reported() {
+    let problems = problems_of(&[("p", parent_in_two_links)]);
+    assert_reported(&problems, "takes_number: 'plain' is a parent in two of its links");
+}
+
+fn links_sharing_an_ancestor(pipeline: &mut Pipeline) {
+    pipeline.task(plain);
+    pipeline.task(takes_number).after(plain);
+    pipeline.task(after_either).after(plain).or_after(takes_number);
+}
+
+fn links_sharing_nothing(pipeline: &mut Pipeline) {
+    pipeline.task(plain);
+    pipeline.task(other);
+    pipeline.task(after_either).after(plain).or_after(other);
+}
+
+#[test]
+fn alternative_links_whose_parents_share_an_ancestor_are_reported() {
+    let problems = problems_of(&[("p", links_sharing_an_ancestor)]);
+    assert_reported(
+        &problems,
+        "after_either: its links after plain and after takes_number share the task 'plain', so one chain could create it twice",
+    );
+
+    let problems = problems_of(&[("p", links_sharing_nothing)]);
+    assert!(
+        !problems.iter().any(|problem| problem.starts_with("after_either")),
+        "links with no common task are fine: {problems:#?}"
+    );
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref, reason = "a .when rule takes what the parents handed over by reference")]
+fn is_positive(n: &u32) -> bool {
+    *n > 0
+}
+
+fn when_by_closure(pipeline: &mut Pipeline) {
+    pipeline.task(plain);
+    pipeline.task(takes_number).after(plain.when(|n: &u32| *n > 0));
+}
+
+fn when_by_function(pipeline: &mut Pipeline) {
+    pipeline.task(plain);
+    pipeline.task(takes_number).after(plain.when(is_positive));
+}
+
+#[test]
+fn a_when_rule_written_as_a_closure_is_reported() {
+    let problems = problems_of(&[("p", when_by_closure)]);
+    assert_reported(&problems, "takes_number: its .when rule after plain is a closure; write it as a named function");
+    let problems = problems_of(&[("p", when_by_function)]);
+    assert!(!problems.iter().any(|problem| problem.starts_with("takes_number")), "a named rule is fine: {problems:#?}");
+}
+
 fn too_short_interval(pipeline: &mut Pipeline) {
     pipeline.task(plain).schedule(every(Duration::from_millis(500)));
 }

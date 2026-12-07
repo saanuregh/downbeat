@@ -1,0 +1,22 @@
+error[E0277]: this task has its `.after` already
+  --> tests/compile_fail/a_task_has_one_after.rs:24:49
+   |
+24 |         pipeline.task(rollup).after(nse_prices).after(bse_prices);
+   |                                                 ^^^^^ a second `.after`
+   |
+   = help: the trait `downbeat::pipeline::sealed::WithoutAfter` is not implemented for `HasParents`
+   = note: add another link with `.or_after(…)`: the task then starts after either
+help: the trait `downbeat::pipeline::sealed::WithoutAfter` is implemented for `NoParents`
+  --> src/pipeline/mod.rs
+   |
+   |     impl WithoutAfter for super::NoParents {}
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+note: required by a bound in `TaskBuilder::<'a, J, P>::after`
+  --> src/pipeline/mod.rs
+   |
+   | impl<'a, J: Task, P> TaskBuilder<'a, J, P> {
+...
+   |     pub fn after<Ps: Parents<J::Input>>(self, parents: Ps) -> TaskBuilder<'a, J, HasParents>
+   |     where
+   |         P: sealed::WithoutAfter,
+   |            ^^^^^^^^^^^^^^^^^^^^ required by this bound in `TaskBuilder::<'a, J, P>::after`

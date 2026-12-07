@@ -39,7 +39,7 @@ flowchart LR
   is killed with its process group when the run ends. A worker slot starts a child only once it
   has claimed and prepared a function run, so an idle slot costs nothing. One child per run, because a child that never served an earlier run cannot carry its
   tokio tasks, threads, processes or globals into the next.
-- **Product code in the worker.** Preparing a run (link adapters, the input type, conditions) and
+- **Product code in the worker.** Preparing a run (a link's `.when` and adapter, the input type, conditions) and
   a program task's function run in the worker, on blocking threads, guarded and
   bounded by the run's timeout, because that keeps one path for preparing, previews and program
   tasks, and a run whose condition is false needs no child. The cost: such code that hangs holds a
@@ -97,7 +97,7 @@ message broker; [Performance](performance.md#at-scale) measures how far that goe
 | `task/for_date.rs` | `ForDate`, the date a dated task's run is for. |
 | `task/choices.rs` | The values a person can pick for a field: an enum's unit variants, read from its serde code. |
 | `pipeline/mod.rs` | `Pipeline<S>` and `TaskBuilder`: what starts a task and on what conditions (schedules, links, needs). A task's own facts, `accepts` among them, are in its attribute, so a pipeline holds only relations. |
-| `pipeline/link.rs` | `.after` parents, tuples, `.map`. |
+| `pipeline/link.rs` | Link parents (one task or a tuple), `.when`, `.map`, and the `.when` rule's name. `.after` and `.or_after` are in `pipeline/mod.rs`. |
 | `pipeline/need.rs` | `done_within`, `done_on_same_date`; a `Need` carries the needing task, so `done_on_same_date` requires both tasks dated. |
 | `schedule/mod.rs` | `daily_at`, `every`, the schedule builder `Schedule<I, D>` (its input `.input(value)`, `.named`, `.decide`) and `Occurrence`. `D` is the task's date kind, so only a dated task's rule can choose a date. |
 | `schedule/decide.rs` | A schedule's rule: the public `Fire<D>` it returns, and its erased form, `Verdict`, that firing acts on. |
@@ -288,7 +288,8 @@ sequenceDiagram
    followed at once by the next.
 3. **Claim.** A worker slot's `store::claim::claim` takes the most urgent claimable run, raising
    its fence.
-4. **Prepare.** `worker::prepare` runs `evaluate::evaluate` on a blocking thread, which builds the
+4. **Prepare.** `worker::prepare` runs `evaluate::evaluate` on a blocking thread, which, for a
+   linked run, tests its link's `.when` (skipped as `link_not_taken`), then builds the
    input, hash, turn value, `accepts` result and need hashes. The worker stores them
    (`claim::prepared`) when they differ from the row's, checks the task's `dates` rule for the
    run's date (skipped as `date_off`, ended as `expired` past its `until`, or back to the queue as
@@ -317,12 +318,17 @@ sequenceDiagram
 
 1. In the parent's ending transaction (`store::ending::end_locked`), under the chain's lock, which
    read whether the chain is cancelled, `create_children` looks up the parent task's children in
-   the registry. For each, one statement says whether the child has a run in the chain and how
-   each parent last ended there, and the child is created when every parent's latest ending fits
-   the link: with `started_by = link`, its parents' run ids, no input and no turn key.
-2. When a worker claims the child, `worker::prepare` reads the parents' history rows and shapes
-   each per link kind. `evaluate::evaluate` applies the link's adapter (`.map`), and the rest is
-   the same as any run. The child's turn key is set when it is prepared.
+   the registry, and for each the one link that names the parent. One statement says whether the
+   child has a run in the chain and how each of the link's parents last ended there, and the
+   child is created when every parent's latest ending fits the link: with `started_by = link`, its
+   parents' run ids, no input and no turn key. Checking for the child rather than for the link
+   is enough, because `check` lets a chain satisfy at most one link of a child.
+2. When a worker claims the child, `worker::prepare` reads the parents' history rows, whose
+   tasks name the link that created it (`RegisteredTask::link_after`). `evaluate::evaluate` tests
+   the link's `.when`, then applies its adapter (`.map`), and the rest is the same as any run. The
+   child's turn key is set when it is prepared.
+3. The chain view (`operations::chains`) shows, for each task, the parents of the link whose
+   parents the chain can reach.
 
 ### An action in the console
 
