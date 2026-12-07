@@ -64,15 +64,15 @@ fn tokens_expire_after_trading_on_trading_days_only() {
 #[test]
 fn south_settles_only_on_mondays_wednesdays_and_fridays() {
     let schedules = Schedules::of(definition_for(Deployment::Production)).unwrap();
-    let tuesday = NaiveDate::from_ymd_opt(2026, 11, 24).unwrap();
+    let tuesday = downbeat::date!("2026-11-24");
     assert_eq!(schedules.on("settle_trades_north", tuesday).unwrap().len(), 2);
     assert!(schedules.on("settle_trades_south", tuesday).unwrap().is_empty());
 }
 
 #[test]
 fn each_brokers_books_close_at_its_own_time() {
-    let monday = NaiveDate::from_ymd_opt(2026, 11, 23).unwrap();
-    let at = |broker| crate::accounts::books_closed(monday, &broker).unwrap().time().to_string();
+    let monday = downbeat::date!("2026-11-23");
+    let at = |broker| crate::accounts::books_closed(monday, &broker).time().to_string();
     assert_eq!(
         (at(crate::accounts::Broker::North), at(crate::accounts::Broker::South)),
         ("11:00:00".into(), "12:00:00".into())

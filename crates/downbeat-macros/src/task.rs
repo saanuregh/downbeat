@@ -5,7 +5,7 @@ use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use syn::{FnArg, GenericArgument, ItemFn, PathArguments, ReturnType, Type};
 
-use crate::limits::{self, Arguments};
+use crate::limits::{self, Arguments, Rule};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Kind {
@@ -47,6 +47,14 @@ pub(crate) fn expand(attribute: TokenStream, item: TokenStream, kind: Kind) -> s
         return Err(syn::Error::new_spanned(
             path,
             "if_changed needs a task that takes an input; with none, every run is the same",
+        ));
+    }
+    if let Some((path, _)) = &arguments.accepts
+        && signature.input.is_none()
+    {
+        return Err(syn::Error::new_spanned(
+            path,
+            "accepts needs a task that takes an input; it tests the input, and with none there is nothing to test",
         ));
     }
 
@@ -124,16 +132,16 @@ pub(crate) fn expand(attribute: TokenStream, item: TokenStream, kind: Kind) -> s
     })
 }
 
-/// The calls that give the task's spec what its attribute says the task is: dated, its dates and
-/// ready and latest start rules, and `if_changed`.
+/// The calls that give the task's spec what its attribute says the task is: dated, its `dates`
+/// and `accepts` rules, each with its name, and `if_changed`.
 fn own_facts(arguments: &Arguments, dated: bool) -> TokenStream {
     let latest_date_only = arguments.latest_date_only.is_some();
     let dated = dated.then(|| quote!(.dated(#latest_date_only)));
-    let dates_rule = arguments.dates.as_ref().map(|rule| quote!(.with_dates::<Self, _>(#rule)));
-    let ready_rule = arguments.not_before.as_ref().map(|rule| quote!(.with_not_before::<Self, _>(#rule)));
-    let latest_start_rule = arguments.not_after.as_ref().map(|rule| quote!(.with_not_after::<Self, _>(#rule)));
+    let dates_rule = arguments.dates.as_ref().map(|Rule { path, name }| quote!(.with_dates::<Self, _>(#path, #name)));
+    let accepts_rule =
+        arguments.accepts.as_ref().map(|(_, Rule { path, name })| quote!(.with_accepts::<Self>(#path, #name)));
     let if_changed = arguments.if_changed.is_some().then(|| quote!(.if_changed()));
-    quote!(#dated #dates_rule #ready_rule #latest_start_rule #if_changed)
+    quote!(#dated #dates_rule #accepts_rule #if_changed)
 }
 
 /// Where a dated task's `date: ForDate` goes, said wherever another place is used.

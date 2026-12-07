@@ -1,4 +1,4 @@
-error[E0277]: `fn(downbeat::prelude::NaiveDate) -> bool {weekdays}` is not a date rule that returns `DateIs`
+error[E0277]: `fn(downbeat::prelude::NaiveDate) -> bool {weekdays}` is not a dates rule
  --> tests/compile_fail/a_dates_rule_returns_a_bool.rs:8:16
   |
 8 | #[task(dates = weekdays)]
@@ -7,13 +7,13 @@ error[E0277]: `fn(downbeat::prelude::NaiveDate) -> bool {weekdays}` is not a dat
   | |              not a `fn(NaiveDate) -> DateIs` or `fn(NaiveDate, &Input) -> DateIs`
   | required by a bound introduced by this call
   |
-  = help: the trait `downbeat::schedule::rule::sealed::Erase<(), DateIs, _>` is not implemented for fn item `fn(downbeat::prelude::NaiveDate) -> bool {weekdays}`
-  = note: a task's `dates` rule returns `DateIs` (`Open` or `Off`)
-  = note: required for `fn(downbeat::prelude::NaiveDate) -> bool {weekdays}` to implement `DateRule<(), DateIs, _>`
+  = help: the trait `downbeat::schedule::rule::sealed::Erase<(), _>` is not implemented for fn item `fn(downbeat::prelude::NaiveDate) -> bool {weekdays}`
+  = note: a task's `dates` rule returns `DateIs`: `DateIs::open()` or `DateIs::off(reason)`
+  = note: required for `fn(downbeat::prelude::NaiveDate) -> bool {weekdays}` to implement `DateRule<(), _>`
 note: required by a bound in `downbeat::__private::TaskSpec::with_dates`
  --> src/task/mod.rs
   |
   | impl TaskSpec {
 ...
-  |     pub fn with_dates<J: Task, M>(mut self, rule: impl DateRule<J::Input, DateIs, M>) -> Self {
-  |                                                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `TaskSpec::with_dates`
+  |     pub fn with_dates<J: Task, M>(mut self, rule: impl DateRule<J::Input, M>, name: &'static str) -> Self {
+  |                                                        ^^^^^^^^^^^^^^^^^^^^^ required by this bound in `TaskSpec::with_dates`

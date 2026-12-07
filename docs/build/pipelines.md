@@ -1,7 +1,7 @@
 # Pipelines
 
-For product developers wiring tasks together. It covers links, joins, chains, conditions, needs,
-`if_changed`, and the rules that keep the same work from running twice.
+For product developers wiring tasks together. It covers links, joins, chains, branches with
+`accepts`, needs, `if_changed`, and the rules that keep the same work from running twice.
 
 A pipeline is a function that names a group of tasks belonging to one flow, and says for each task
 what starts it and on what conditions. It reads from top to bottom as the flow. It may also be a
@@ -23,9 +23,9 @@ definition.pipeline("market_hours", market_hours);
 - Every task is named in exactly one pipeline. A task that only people or programs start is named
   too, as a bare `pipeline.task(name);`. `check` fails on a task no pipeline names, and on a task
   named twice.
-- A pipeline says nothing about what a task is on its own. Its limits, its dates, its ready time
-  and `if_changed` live in its [attribute](tasks.md#limits), because they hold however the task is
-  started.
+- A pipeline says nothing about what a task is on its own. Its limits, its `dates` and `accepts`
+  rules and `if_changed` live in its [attribute](tasks.md#limits), because they hold however the
+  task is started.
 - A false condition ends the run as `skipped`, with a sentence that names the condition, so there
   is always a row that says what happened.
 
@@ -34,9 +34,9 @@ definition.pipeline("market_hours", market_hours);
 | A schedule | `.schedule(daily_at([…]))` or `.schedule(every(…))`, or a list with `.schedules(…)`; see [Schedules](schedules.md) |
 | Another task succeeding | `.after(parent)` |
 | Another task having done its part | `.needs(task.done_within(…))`, `.needs(task.done_on_same_date())` |
-| A test of the input | `.only_if(test)`, a named `fn(&Input) -> bool` |
+| A test of the input | `#[task(accepts = rule)]` on the task, a named `fn(&Input) -> bool`; see [accepting an input](tasks.md#accepting-an-input) |
 | An input that changed | `#[task(if_changed)]` on the task |
-| The task's own dates, when each is ready, and its latest start | `#[task(dates = rule, not_before = rule, not_after = rule)]` on the task; see [dated tasks](tasks.md#dated-tasks) |
+| The task's own dates, when each is ready, and its latest start | `#[task(dates = rule)]` on the task; see [a task's dates](tasks.md#a-tasks-dates) |
 
 ## Links: data flows from parent to child
 
@@ -114,29 +114,32 @@ not an empty `Ok`.
 A child is created knowing only its parents' run ids. Its input is built in the worker just before
 it first runs, through the link's `map`. A child of a dry run is a dry run too.
 
-## Branching with `only_if`
+## Branching with `accepts`
 
-A branch is a named condition on the child. The child is started, tests its input, and either does
-its work or is skipped with the condition's name.
+A branch is a test of the input on the child task. The child is started, tests its input, and
+either does its work or is skipped with the test's name.
 
 ```rust
 fn some_refreshes_failed(report: &RefreshReport) -> bool {
     report.failed > 0
 }
 
-pipeline.task(notify_users).after(refresh_tokens).only_if(some_refreshes_failed);
+#[task(accepts = some_refreshes_failed)]
+async fn notify_users(_run: Run, report: RefreshReport) -> TaskResult<()> {
+    let _ = report;
+    Ok(())
+}
+
+pipeline.task(notify_users).after(refresh_tokens);
 ```
 
-- The condition is a named function of the input, `fn(&Input) -> bool`. Its name is the
-  condition's name, so `check`, the console and the skip reason can show it. A closure or a
-  function pointer (`is_positive as fn(&u32) -> bool`) is a `check` problem, as it is for a date
-  rule. A generic function is named without its type arguments: `is_nonzero::<u32>` is
-  `is_nonzero`.
-- The skipped run's reason names the condition: "condition 'some_refreshes_failed' was false".
-- Two children with opposite conditions make an if and an else.
-- The test runs in the worker process itself, like a link's `map`, so it must be quick and depend
-  only on the input. A panic fails the run as `panic`. One that hangs fails the run at the task's
-  timeout but holds a worker thread until it returns. One that aborts stops the worker.
+- The test is the task's own, written in its attribute, so it binds every start of the task, not
+  only this link: see [accepting an input](tasks.md#accepting-an-input).
+- It is a named function of the input, `fn(&Input) -> bool`, written as its path. Its name is the
+  path's last segment, so `check`, the console and the skip reason can show it.
+- The skipped run's reason names the test: "Skipped: some_refreshes_failed does not accept this
+  input."
+- Two children with opposite tests make an if and an else.
 - For one run per item of a list, call [`run.start`](tasks.md#starting-other-tasks) once per item.
 
 ## Needs: preconditions
@@ -196,19 +199,18 @@ produced something new".
 
 Conditions are checked once, before the function is first called:
 
-1. The task's own dates: a date its `dates` rule turns off skips the run (`date_off`); a date whose
-   latest start by its `not_after` rule has passed ends it as `expired`, and that is checked again
-   before every later call; a date its `not_before` rule says is not ready sends it back to the
-   queue until it is.
-2. `only_if` conditions, in the order written. The first false one skips the run.
+1. The task's `dates` rule: an off date skips the run (`date_off`); a date whose `until` has passed
+   ends it as `expired`, and that is checked again before every later call; a date whose `from`
+   has not come sends it back to the queue until it has.
+2. The task's `accepts` rule. A false one skips the run (`not_accepted`).
 3. `latest_date_only`, for a dated task.
 4. Needs, in the order written.
 5. `if_changed`.
 
 - This order holds whatever order the pipeline writes them in.
 - A run started with `ignore_conditions` skips all of them. Its linked children check their own
-  conditions, except a `dates`, `not_before` or `not_after` rule they name as it does, so a
-  pipeline forced on a date its calendar turns off runs to the end.
+  conditions, except a `dates` rule they name as it does, so a pipeline forced on a date its
+  calendar turns off runs to the end.
 - Once the function has been called, the conditions are never checked again for that run, so a
   run that has begun is never skipped halfway through.
 

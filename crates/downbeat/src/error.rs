@@ -52,8 +52,7 @@ pub enum Error {
     /// for an undated task; nothing was created.
     #[error("{0}")]
     Refused(String),
-    /// A dated task's `dates` or `not_before` rule failed, so the date of its run could not be
-    /// chosen.
+    /// A dated task's `dates` rule failed, so the date of its run could not be chosen.
     #[error("the date of a run of {task} could not be chosen: {error}")]
     Dates {
         /// The dated task.

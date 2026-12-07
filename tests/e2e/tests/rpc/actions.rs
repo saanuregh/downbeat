@@ -4,7 +4,6 @@ use crate::support;
 
 use std::time::Duration;
 
-use chrono::NaiveDate;
 use downbeat::rpc::types::{
     BackfillRequest, ChainView, Done, ErrorCode, FailedBecause, MarkSucceededRequest, Page, PauseKind, PauseRequest,
     PipelineView, QueuedBecause, RunStatus, RunView, RunsQuery, Started, TaskView,
@@ -104,7 +103,7 @@ async fn a_failed_step_can_be_retried_in_its_chain_or_marked_as_succeeded() {
 async fn a_backfill_needs_a_dated_task() {
     let database = Database::fresh().await;
     let rpc = local_rpc(&database).await;
-    let day = NaiveDate::from_ymd_opt(2030, 1, 7).unwrap();
+    let day = downbeat::date!("2030-01-07");
 
     assert!(rpc.task("dated").await.dated);
     assert!(!rpc.task("report").await.dated);
@@ -124,11 +123,7 @@ async fn a_backfill_runs_each_weekday_in_the_range_in_order() {
     let database = Database::fresh().await;
     let rpc = local_rpc(&database).await;
     // 2030-01-04 is a Friday; the 5th and 6th are a weekend, which are not dates of the task.
-    let request = BackfillRequest::new(
-        "dated",
-        NaiveDate::from_ymd_opt(2030, 1, 4).unwrap(),
-        NaiveDate::from_ymd_opt(2030, 1, 7).unwrap(),
-    );
+    let request = BackfillRequest::new("dated", downbeat::date!("2030-01-04"), downbeat::date!("2030-01-07"));
     let _: Done = rpc.call(Request::BackfillsStart { request, preview: false }).await;
     eventually(
         &database.pool,

@@ -62,14 +62,14 @@ pub(crate) async fn refresh_token(run: Run) -> TaskResult<RefreshReport> {
 }
 
 /// Tells the users whose token could not be refreshed.
-#[task]
+#[task(accepts = some_refreshes_failed)]
 async fn notify_users(run: Run, report: RefreshReport) -> TaskResult<()> {
     run.progress(format!("telling the users of {} accounts", report.failed));
     Ok(())
 }
 
 /// Records that every token was refreshed.
-#[task]
+#[task(accepts = every_refresh_succeeded)]
 async fn confirm_refreshed(run: Run, report: RefreshReport) -> TaskResult<()> {
     run.progress(format!("all {} tokens refreshed", report.refreshed));
     Ok(())
@@ -98,33 +98,34 @@ async fn expire_tokens(run: Run, broker: Broker) -> TaskResult<()> {
 }
 
 /// Settles the day's trades at a broker, once the broker has closed its books.
-#[task(dates = settlement_days, not_before = books_closed)]
+#[task(dates = settlement_days)]
 async fn settle_trades(run: Run, date: ForDate, broker: Broker) -> TaskResult<()> {
     run.progress(format!("settling the trades of {date} at {broker}"));
     Ok(())
 }
 
 /// The dates a broker settles: trading days, and for South only Mondays, Wednesdays and
-/// Fridays.
+/// Fridays, each ready once the broker has closed its books.
 #[allow(clippy::trivially_copy_pass_by_ref, reason = "a rule takes the input by reference")]
 pub(crate) fn settlement_days(date: NaiveDate, broker: &Broker) -> DateIs {
-    match (trading_days(date), broker) {
-        (DateIs::Open, Broker::South) if !matches!(date.weekday(), Weekday::Mon | Weekday::Wed | Weekday::Fri) => {
-            DateIs::Off("South settles on Mondays, Wednesdays and Fridays".into())
-        }
-        (is, _) => is,
-    }
+    let settles = match broker {
+        Broker::North => true,
+        Broker::South => matches!(date.weekday(), Weekday::Mon | Weekday::Wed | Weekday::Fri),
+    };
+    let is = if settles { trading_days(date) } else { DateIs::off("South settles on Mondays, Wednesdays and Fridays") };
+    is.from(books_closed(date, broker))
 }
 
 /// When a broker's books for a date are closed: 16:30 in Mumbai for North, 17:30 for
 /// South.
 #[allow(clippy::trivially_copy_pass_by_ref, reason = "a rule takes the input by reference")]
-pub(crate) fn books_closed(date: NaiveDate, broker: &Broker) -> Option<DateTime<Utc>> {
-    let utc_hour = match broker {
-        Broker::North => 11,
-        Broker::South => 12,
+pub(crate) fn books_closed(date: NaiveDate, broker: &Broker) -> DateTime<Utc> {
+    let (hour, minute) = match broker {
+        Broker::North => (16, 30),
+        Broker::South => (17, 30),
     };
-    date.and_hms_opt(utc_hour, 0, 0).map(|closed| closed.and_utc())
+    let closed = chrono::NaiveTime::from_hms_opt(hour, minute, 0).unwrap_or_default();
+    downbeat::time::at(date, closed, chrono_tz::Asia::Kolkata)
 }
 
 /// Whether some of the morning's token refreshes failed.
@@ -148,8 +149,8 @@ pub(crate) fn accounts(pipeline: &mut Pipeline<Market>, deployment: Deployment) 
             refreshes.schedule(daily_at(["07:34"]).expire_after(1.hours()).named("refresh_token_dev"));
         }
     }
-    pipeline.task(notify_users).after(refresh_token).only_if(some_refreshes_failed);
-    pipeline.task(confirm_refreshed).after(refresh_token).only_if(every_refresh_succeeded);
+    pipeline.task(notify_users).after(refresh_token);
+    pipeline.task(confirm_refreshed).after(refresh_token);
     pipeline
         .task(sync_account)
         .schedules(ACCOUNT_IDS.map(|id| {

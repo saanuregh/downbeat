@@ -130,7 +130,7 @@ async fn task_views(ops: &Operations, tasks: &[&RegisteredTask]) -> Result<Vec<T
             overdue: waits.get(name).is_some_and(|wait| wait.overdue),
             dated: task.spec.dated,
             latest_date_only: task.spec.latest_date_only,
-            dates: task.spec.dates.as_ref().map(|rule| rule.name.clone()),
+            dates: task.spec.dates.as_ref().map(|rule| rule.name.to_owned()),
             // Only `tasks.get` reads a task's recent dates.
             recent_dates: Vec::new(),
         });

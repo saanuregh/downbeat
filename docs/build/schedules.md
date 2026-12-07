@@ -136,9 +136,9 @@ Two layers handle days that differ from the usual:
 
 Put the calendar on the task with `#[task(dates = rule)]`. It is the one rule every start obeys (a
 schedule, a start by hand, Run now, a backfill, a link, a retry), and the task's schedules do not
-fire on a date it turns off. It returns `DateIs` (`Open` or `Off`), may take the task's input, such
-as a market, and works on undated tasks too; see
-[which dates a task has](tasks.md#which-dates-a-task-has). A schedule's `.on_weekdays(…)` and
+fire on a date it turns off. It returns `DateIs` (`DateIs::open()` or `DateIs::off(reason)`), may
+take the task's input, such as a market, and works on undated tasks too; see
+[a task's dates](tasks.md#a-tasks-dates). A schedule's `.on_weekdays(…)` and
 `.on_days_of_month(…)` limit only that schedule.
 
 ### A dated override, at runtime
@@ -193,10 +193,10 @@ still queued that long after it was created and due fails as `gave_up`, and is f
 `give_up_after` when a run that never starts means something is wrong. A scheduled run ends at
 whichever it reaches first.
 
-A task's [`not_after`](tasks.md#when-a-dates-chance-has-passed) rule also ends a run as `expired`,
-but it belongs to the task and its date: no call of a run for that date starts after the rule's
-time, whether a schedule, a person, a retry or a backfill started it. Use `expire_after` when one
-occurrence is worthless once late; use `not_after` when the date's work is worthless after a time,
+A task's [`dates` rule](tasks.md#a-tasks-dates) may also end a run as `expired`, with
+`.until(at)`, but it belongs to the task and its date: no call of a run for that date starts after
+that time, whether a schedule, a person, a retry or a backfill started it. Use `expire_after` when
+one occurrence is worthless once late; use `until` when the date's work is worthless after a time,
 however it is started.
 
 ## Pausing

@@ -212,8 +212,8 @@ async fn a_child_inherits_a_dry_run_but_not_ignore_conditions_or_without_childre
     assert_eq!(parent.status, "succeeded", "{}", parent.reason);
     let child = finished_task(&database.pool, "after_rehearses", SOON).await;
     assert_eq!(child.chain_id, parent.chain_id);
-    // The child's false `only_if` was checked, so it did not inherit `ignore_conditions`.
-    assert_eq!(child.skipped_because.as_deref(), Some("condition_false"), "{}", child.reason);
+    // The child's `accepts` test was checked, so it did not inherit `ignore_conditions`.
+    assert_eq!(child.skipped_because.as_deref(), Some("not_accepted"), "{}", child.reason);
     let flags: (bool, bool) =
         sqlx::query_as("SELECT dry_run, without_children FROM downbeat.run_history WHERE run_id = $1")
             .bind(child.run_id)

@@ -169,7 +169,7 @@ words! {
         /// Someone cancelled it, or its chain or backfill.
         Cancelled => "cancelled",
         /// It did not start in time: its occurrence expired before it started, or its date's
-        /// latest start (`not_after`) passed before a call of it.
+        /// latest start (its `dates` rule's `until`) passed before a call of it.
         Expired => "expired",
     }
 }
@@ -205,7 +205,7 @@ words! {
         NotReady => "not_ready",
         /// A call failed, and the next attempt waits for its backoff.
         BackingOff => "backing_off",
-        /// Its `wait_until` time, or its date's `not_before` rule, has not come yet.
+        /// Its `wait_until` time, or its date's `from` by its `dates` rule, has not come yet.
         ScheduledLater => "scheduled_later",
     }
 }
@@ -226,8 +226,8 @@ words! {
     SkippedBecause {
         /// The function returned `skip(…)`, or the program exited with status 76.
         TaskSkipped => "task_skipped",
-        /// An `only_if` condition was false.
-        ConditionFalse => "condition_false",
+        /// The task's `accepts` rule did not accept the run's input.
+        NotAccepted => "not_accepted",
         /// A need was not met.
         NeedNotMet => "need_not_met",
         /// `if_changed`: the input equals the input of the task's last success.
@@ -366,9 +366,8 @@ words! {
         BadInput => "bad_input",
         /// The server failed; its log says why.
         Internal => "internal",
-        /// A `dates`, `not_before` or `not_after` rule of the product failed: its
-        /// value did not load, the input did not fit it, or it panicked. The product's code
-        /// failed, not the request.
+        /// A `dates` rule of the product failed: its value did not load, the input did not fit
+        /// it, or it panicked. The product's code failed, not the request.
         RuleFailed => "rule_failed",
         /// The database could not answer just now; try again.
         Database => "database",

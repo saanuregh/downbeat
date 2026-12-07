@@ -136,7 +136,7 @@ fn from_nanoseconds(nanoseconds: i128) -> Option<TimeDelta> {
 
 /// A local wall-clock time as an instant. Where the time does not exist (clocks moved forward)
 /// the next valid instant; where it happens twice (clocks moved back) the first.
-fn resolve(zone: Tz, local: NaiveDateTime) -> DateTime<Utc> {
+pub(crate) fn resolve(zone: Tz, local: NaiveDateTime) -> DateTime<Utc> {
     let mut probe = local;
     for _ in 0..=24 * 60 {
         match zone.from_local_datetime(&probe) {

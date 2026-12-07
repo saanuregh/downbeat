@@ -23,13 +23,6 @@ pub struct Wrapped {
     pub inner: Lopsided,
 }
 
-/// Which of `two_conditions`' conditions pass.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TaskData)]
-pub struct Flags {
-    pub first: bool,
-    pub second: bool,
-}
-
 /// A market, to pick from a list in the console.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -140,20 +133,6 @@ fn counts_lane_conditions(input: &InLane) -> bool {
     crate::counts_conditions(&Text { text: input.text.clone() })
 }
 
-fn first(input: &Flags) -> bool {
-    input.first
-}
-
-fn second(input: &Flags) -> bool {
-    input.second
-}
-
-/// Two `only_if` conditions, in this order: `first`, then `second`.
-#[task]
-pub async fn two_conditions(_run: Run, input: Flags) -> TaskResult<Flags> {
-    Ok(input)
-}
-
 /// Needed first by `two_needs`.
 #[task]
 pub async fn needed_first(_run: Run) -> TaskResult<()> {
@@ -186,8 +165,9 @@ pub async fn starts_only_when_changed(run: Run, input: Text) -> TaskResult<Text>
     Ok(Text { text: started.run_id().to_string() })
 }
 
-/// Skipped unless its number is positive; `after_may_skip` follows it with `.after`.
-#[task]
+/// Skipped unless its number is positive; `after_may_skip` follows it with `.after`. Its schedule
+/// in the `Firing` group gives it zero.
+#[task(accepts = positive)]
 pub async fn may_skip(_run: Run, input: Number) -> TaskResult<Number> {
     Ok(input)
 }
@@ -205,7 +185,7 @@ pub async fn relays(_run: Run, input: Text) -> TaskResult<Text> {
 
 /// One run per lane at a time, after `relays`, which puts every run in one lane; its condition
 /// appends a line to `<text>.conditions` each time the run is prepared, and it takes three seconds.
-#[task(one_per = lane)]
+#[task(accepts = counts_lane_conditions, one_per = lane)]
 pub async fn takes_turns_slowly(_run: Run, input: InLane) -> TaskResult<()> {
     let _ = input;
     tokio::time::sleep(Duration::from_secs(3)).await;
@@ -374,19 +354,21 @@ pub(crate) fn runtime_rules_tasks(pipeline: &mut Pipeline<AppState>, schedules: 
     pipeline.task(fails_then_waits_a_minute);
     pipeline.task(on_an_unserved_queue);
     pipeline.task(waits_its_turn_for_file);
-    pipeline.task(two_conditions).only_if(first).only_if(second);
     pipeline.task(needed_first);
     pipeline.task(needed_second);
     pipeline.task(two_needs).needs(needed_first.done_within(1.minutes())).needs(needed_second.done_within(1.minutes()));
     pipeline.task(only_when_changed);
     pipeline.task(starts_only_when_changed);
-    pipeline.task(may_skip).only_if(positive);
+    // Its input is zero, which `positive` does not accept, so every run it starts is skipped.
+    pipeline.task(may_skip).schedules(
+        schedules
+            .when_in(&[ScheduleGroup::Firing], every(10.minutes()).named("may_skip_zero").input(|_| Number { n: 0 })),
+    );
     pipeline.task(after_may_skip).after(may_skip);
     pipeline.task(relays);
     pipeline
         .task(takes_turns_slowly)
-        .after(relays.map(|relayed: Text| InLane { lane: "slow".into(), text: relayed.text }))
-        .only_if(counts_lane_conditions);
+        .after(relays.map(|relayed: Text| InLane { lane: "slow".into(), text: relayed.text }));
     pipeline.task(doubles_its_wait);
     pipeline.task(reports_progress);
     pipeline

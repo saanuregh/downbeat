@@ -8,7 +8,7 @@ use downbeat::testing::Schedules;
 
 /// Monday to Friday are a session's dates; the weekend is not.
 fn weekdays_only(date: NaiveDate) -> DateIs {
-    if date.weekday().number_from_monday() > 5 { DateIs::Off("the weekend".into()) } else { DateIs::Open }
+    if date.weekday().number_from_monday() > 5 { DateIs::off("the weekend") } else { DateIs::open() }
 }
 
 #[task(dates = weekdays_only)]
@@ -36,7 +36,7 @@ fn definition() -> Definition {
 #[test]
 fn a_dated_task_s_schedule_skips_dates_the_task_does_not_have() {
     let schedules = Schedules::of(definition()).unwrap();
-    let friday = NaiveDate::from_ymd_opt(2026, 11, 27).unwrap();
+    let friday = downbeat::date!("2026-11-27");
     let saturday = friday.succ_opt().unwrap();
 
     assert_eq!(schedules.on("summary_evening", friday).unwrap().len(), 1);
@@ -55,7 +55,7 @@ fn a_dated_task_s_schedule_skips_dates_the_task_does_not_have() {
 fn a_schedule_only_after_the_task_s_dates_fires_the_morning_after_each_session_once() {
     use chrono::Weekday::{Fri, Mon, Sat, Thu, Tue, Wed};
     let schedules = Schedules::of(definition()).unwrap();
-    let monday = NaiveDate::from_ymd_opt(2026, 11, 23).unwrap();
+    let monday = downbeat::date!("2026-11-23");
     let mut fired = Vec::new();
     for day in monday.iter_days().take(8) {
         for occurrence in schedules.on("summary_after_a_session", day).unwrap() {
@@ -66,7 +66,7 @@ fn a_schedule_only_after_the_task_s_dates_fires_the_morning_after_each_session_o
     // Not Monday (after Sunday) nor Sunday (after Saturday): Friday's session is processed once.
     assert_eq!(fired, [(Tue, Some(Mon)), (Wed, Some(Tue)), (Thu, Some(Wed)), (Fri, Some(Thu)), (Sat, Some(Fri))]);
     // Without the option, the same schedule repeats Friday on Sunday and Monday.
-    let sunday = NaiveDate::from_ymd_opt(2026, 11, 29).unwrap();
+    let sunday = downbeat::date!("2026-11-29");
     assert_eq!(schedules.on("summary_next_morning", sunday).unwrap().len(), 1);
 }
 
@@ -78,7 +78,7 @@ async fn session_clear(_run: Run) -> TaskResult<()> {
 
 /// A market's sessions: the closed market has none, any other the weekdays.
 fn market_days(date: NaiveDate, market: &String) -> DateIs {
-    if market == "closed" { DateIs::Off("the market is closed".into()) } else { weekdays_only(date) }
+    if market == "closed" { DateIs::off("the market is closed") } else { weekdays_only(date) }
 }
 
 /// Dated, for one market's session, by the market's own dates.
@@ -105,7 +105,7 @@ fn markets(pipeline: &mut Pipeline) {
 #[test]
 fn an_undated_task_s_dates_and_an_input_aware_rule_leave_out_dates_from_its_schedules() {
     let schedules = Schedules::of(definition()).unwrap();
-    let friday = NaiveDate::from_ymd_opt(2026, 11, 27).unwrap();
+    let friday = downbeat::date!("2026-11-27");
     let saturday = friday.succ_opt().unwrap();
 
     assert_eq!(schedules.on("session_clear", friday).unwrap().len(), 1);

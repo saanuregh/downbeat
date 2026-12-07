@@ -61,7 +61,7 @@ The console offers these options:
 | Dry run | The task is told it is a dry run; what it leaves out is up to the task. Only for a task that supports dry runs. |
 | Without children | Nothing linked after this task starts when the run ends. |
 | Even if the same work is already queued | Otherwise a start with the same input joins the run already queued. |
-| Ignore conditions | Run even when `only_if`, a need, `if_changed` or `latest_date_only` would skip it, and even when the date is not ready. |
+| Ignore conditions | Run even when the task's `accepts` or `dates` rule, a need, `if_changed` or `latest_date_only` would skip it, and even when the date is not ready. |
 
 Through the API a start also takes a priority, a `wait_until` time and a timeout for this run;
 see [start options](../integrate/api.md#start-options).
@@ -92,7 +92,7 @@ schedule gives an occurrence now, such as one broker's read for today.
 - The preview shows the input.
 - Today being off for the schedule by a dated override does not hold it back,
   and neither does a pause of the schedule; the preview says when either applies.
-- The task's own `dates`, `not_before` and `not_after` rules apply, as for any start. On a day that is not one
+- The task's own `dates` and `accepts` rules apply, as for any start. On a day that is not one
   of a dated task's dates, the run is for its latest date, and the preview says so.
 - When the same work is already queued, it joins that run.
 - The run and its audit entry record the schedule's name.
@@ -190,8 +190,8 @@ a scheduled task, or one that only follows another.
   `latest_date_only` task cannot be. The console offers **Backfill…** on every other dated task.
 - The dates are the task's own: a date its `dates` rule turns off is passed over. A rule that
   takes the input is asked with the input that date would start with. Dated overrides do not
-  apply. A date that is not ready yet by the task's `not_before` rule waits
-  until it is, and a date whose latest start by its `not_after` rule has passed ends `expired`.
+  apply. A date whose `from`, by the task's `dates` rule, has not come yet waits until it has, and
+  a date whose `until` has passed ends `expired`.
 - The task's other input, such as a market or a broker, is the same for every date. The console
   fills it in from one of the task's schedules. Through the API, send `input`, or name a `schedule`
   to take each date's input from it, as that schedule would have given it on the date.

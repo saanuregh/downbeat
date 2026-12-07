@@ -79,7 +79,7 @@ pub fn secret_prefix() -> String {
 }
 
 pub fn trading_days(_date: NaiveDate) -> DateIs {
-    DateIs::Open
+    DateIs::open()
 }
 
 pub fn definition() -> Definition<Market> {

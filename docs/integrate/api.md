@@ -76,7 +76,7 @@ names: the API's JSON fields, and in Rust the setters of `StartRequest`, `Client
 | `dry_run` | `.dry_run()` | A dry run. Only a task marked `supports_dry_run` accepts one. |
 | `without_children` | `.without_children()` | Nothing linked after the task starts when the run ends. |
 | `even_if_queued` | `.even_if_queued()` | Create a run even when the same work is already queued. |
-| `ignore_conditions` | `.ignore_conditions()` | Run even when `only_if`, a need, `if_changed`, `latest_date_only` or the task's date rules would skip it or hold it back. |
+| `ignore_conditions` | `.ignore_conditions()` | Run even when the task's `accepts` rule, a need, `if_changed`, `latest_date_only` or the task's `dates` rule would skip it or hold it back. |
 | `timeout_seconds` | `.timeout(duration)`, `.no_timeout()` | A timeout for this run only, in whole seconds; `0` means none. |
 | `for_date` | `.for_date(date)` | For a [dated task](../build/tasks.md#dated-tasks), the date the run is for (`YYYY-MM-DD`), in place of its latest ready date. The API and `InAppClient` refuse it for an undated task; `run.start` ignores it there. |
 

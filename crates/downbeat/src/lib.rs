@@ -9,6 +9,7 @@ mod check;
 mod child_process;
 mod cli;
 mod console;
+pub mod dates;
 mod definition;
 mod describe;
 mod env;
@@ -38,16 +39,18 @@ mod state;
 mod store;
 mod task;
 pub mod testing;
+pub mod time;
 mod units;
 mod views;
 mod worker;
 
+pub use dates::DateIs;
 pub use definition::{CallbackResult, Definition, Migrations, Settings};
 pub use error::{DatabaseError, Error};
 pub use events::{Event, EventDelivery};
 pub use in_app_client::{InAppClient, InAppStart};
 pub use pipeline::{HasParents, MapExt, Mapped, Need, NeedOn, NoParents, Parents, Pipeline, TaskBuilder};
-pub use schedule::{DateIs, DateRule, Occurrence, Schedule, daily_at, every};
+pub use schedule::{DateRule, Occurrence, Schedule, daily_at, every};
 pub use task::{
     EXIT_NOT_READY, EXIT_SKIP, FieldShape, ForDate, MAX_VALUE_BYTES, Outcome, Program, ProgramSpec, RetryOn, Run,
     RunsWith, Shape, Start, Started, Task, TaskData, TaskError, TaskResult, fail, not_ready, skip,
@@ -108,7 +111,7 @@ pub mod prelude {
     pub use crate::{
         DateIs, Definition, DurationExt, Event, EventDelivery, FailedBecause, ForDate, MapExt, NeedOn, Occurrence,
         Outcome, Pipeline, Program, RetryOn, Run, RunStatus, RunsWith, Schedule, Started, Task, TaskData, TaskError,
-        TaskResult, daily_at, every, fail, not_ready, program, skip, task,
+        TaskResult, daily_at, date, every, fail, not_ready, program, skip, task,
     };
     pub use chrono::{NaiveDate, Weekday};
     pub use serde::{Deserialize, Serialize};
@@ -117,6 +120,7 @@ pub mod prelude {
 /// What the macros' generated code refers to. Not part of the public API.
 #[doc(hidden)]
 pub mod __private {
+    pub use crate::dates::parse_date;
     pub use crate::state::LazyState;
     pub use crate::task::{Backoff, Limits, OnePerField, RetryOnSet, Turn};
     pub use crate::task::{

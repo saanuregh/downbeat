@@ -243,7 +243,7 @@ async fn start_page(
             }
             check(name: WITHOUT_CHILDREN, checked: options.without_children, label: "Without children", hint: "Nothing linked after this task starts when the run ends.")
             check(name: EVEN_IF_QUEUED, checked: options.even_if_queued, label: "Even if the same work is already queued", hint: "Otherwise a start with the same input joins the run already queued.")
-            check(name: IGNORE_CONDITIONS, checked: options.ignore_conditions, label: "Ignore conditions", hint: "Run even when only_if, a need or if_changed would skip it.")
+            check(name: IGNORE_CONDITIONS, checked: options.ignore_conditions, label: "Ignore conditions", hint: "Run even when its accepts or dates rule, a need or if_changed would skip it.")
             <div class="actions">
                 <button class="primary" data-test="preview">"Preview"</button>
                 <a class="button" href=(path.as_str()) data-test="back">"Back"</a>

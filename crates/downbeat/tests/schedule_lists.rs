@@ -22,11 +22,7 @@ fn schedules_adds_each_schedule_of_a_list() {
     definition.pipeline("quotes", quotes);
     let schedules = Schedules::of(definition).unwrap();
     assert_eq!(schedules.names(), ["quote_3", "quote_7"]);
-    let inputs: Vec<_> = schedules
-        .day(NaiveDate::from_ymd_opt(2026, 11, 23).unwrap())
-        .unwrap()
-        .into_iter()
-        .map(|firing| firing.input)
-        .collect();
+    let inputs: Vec<_> =
+        schedules.day(downbeat::date!("2026-11-23")).unwrap().into_iter().map(|firing| firing.input).collect();
     assert_eq!(inputs, [json!(3), json!(7)]);
 }

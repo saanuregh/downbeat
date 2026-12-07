@@ -145,7 +145,7 @@ async fn the_runs_of_one_date_need_the_task_and_carry_their_date() {
 async fn a_backfill_without_a_schedule_shows_none_and_its_input() {
     let database = Database::fresh().await;
     let rpc = local_rpc_without_worker(&database).await;
-    let day = NaiveDate::from_ymd_opt(2030, 1, 1).unwrap();
+    let day = downbeat::date!("2030-01-01");
     let request = BackfillRequest::new("dated_child", day, day).input(json!({ "text": "x" }));
     let started: Done = rpc.call(Request::BackfillsStart { request, preview: false }).await;
     let id = started.id.expect("a backfill's id");

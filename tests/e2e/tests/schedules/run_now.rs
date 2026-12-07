@@ -62,7 +62,7 @@ async fn a_schedule_runs_now_for_today() {
     let entry = audit.items.iter().find(|entry| entry.run_id == Some(run)).expect("the start is audited");
     assert_eq!(entry.schedule.as_deref(), Some("fails_on_its_day"));
 
-    let other_day = NaiveDate::from_ymd_opt(2030, 1, 31).unwrap();
+    let other_day = downbeat::date!("2030-01-31");
     let typed = rpc.start_task_with("fails_on_its_day", input(()).for_date(other_day)).await.run_id();
     assert_eq!(
         rpc.call::<RunView>(Request::RunsGet { id: typed }).await.schedule,

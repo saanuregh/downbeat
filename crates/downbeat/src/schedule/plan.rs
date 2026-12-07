@@ -42,9 +42,9 @@ pub(crate) fn plan_for(
     if !schedule.for_previous_date
         && let Some(task) = registry.task(schedule.task)
         && let Some(rule) = &task.spec.dates
-        && let DateIs::Off(reason) = task_date_is(schedule, rule, date, date)?
+        && let Some(reason) = task_date_is(schedule, rule, date, date)?.off_reason()
     {
-        return Ok((DayPlan::Off(reason), PlanSource::TaskDates(rule.name.clone())));
+        return Ok((DayPlan::Off(reason.to_owned()), PlanSource::TaskDates(rule.name.to_owned())));
     }
     // A schedule for the date before that runs only after the task's dates: without it, every day
     // after a day off would run the same latest date again.
@@ -52,10 +52,10 @@ pub(crate) fn plan_for(
         && let Some(task) = registry.task(schedule.task)
         && let Some(rule) = &task.spec.dates
         && let Some(day_before) = date.pred_opt()
-        && let DateIs::Off(reason) = task_date_is(schedule, rule, date, day_before)?
+        && let Some(reason) = task_date_is(schedule, rule, date, day_before)?.off_reason()
     {
-        let reason = crate::reasons::day_before_not_a_date(day_before, &reason);
-        return Ok((DayPlan::Off(reason), PlanSource::TaskDates(rule.name.clone())));
+        let reason = crate::reasons::day_before_not_a_date(day_before, reason);
+        return Ok((DayPlan::Off(reason), PlanSource::TaskDates(rule.name.to_owned())));
     }
     Ok((DayPlan::Normal, PlanSource::Normal))
 }

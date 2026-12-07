@@ -51,7 +51,7 @@ async fn an_in_app_dry_run_of_a_task_without_support_is_refused() {
 async fn an_in_app_start_refuses_a_date_for_an_undated_task_as_the_rpc_does() {
     let database = Database::fresh().await;
     let tasks = InAppClient::connect(definition, &database.url).await.unwrap();
-    let day = chrono::NaiveDate::from_ymd_opt(2030, 1, 7).unwrap();
+    let day = downbeat::date!("2030-01-07");
 
     let refused = tasks.start(echo, Text { text: "dated".into() }).for_date(day).await;
     let refused = refused.expect_err("an undated task takes no date");

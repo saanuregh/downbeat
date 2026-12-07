@@ -18,7 +18,7 @@ what is happening or what happened, and why, such as "Skipped: input unchanged s
 | `skipped` | It did not do its work; `skipped_because` says why. |
 | `failed` | It failed for good; `failed_because` says how. |
 | `cancelled` | Someone cancelled it, or its chain or backfill. |
-| `expired` | It did not start in time: its schedule's occurrence expired first, or its date's latest start (the task's `not_after` rule) had passed when a worker picked it up. The reason says which. |
+| `expired` | It did not start in time: its schedule's occurrence expired first, or its date's latest start (the `until` of the task's `dates` rule) had passed when a worker picked it up. The reason says which. |
 
 ```mermaid
 stateDiagram-v2
@@ -54,7 +54,7 @@ shuts down, or when its worker is lost and the reaper takes it back. `queued_bec
 | `paused` | Its task or queue is paused, or everything is. The reason says by whom, until when, and why. | Resume when ready. |
 | `not_ready` | The function returned `not_ready`, or the program exited with status 75. The reason gives its message and the next check. | **Check now** checks again at once. |
 | `backing_off` | A call failed and the next attempt waits for its backoff. The reason gives the error and when the next attempt is. | **Check now** runs it at once. |
-| `scheduled_later` | Started with a `wait_until` that has not come yet, or its date is not ready yet by the task's `not_before` rule; the reason says until when. | Nothing; or start it again with **Ignore conditions** to run it now. |
+| `scheduled_later` | Started with a `wait_until` that has not come yet, or its date's `from`, by the task's `dates` rule, has not come yet; the reason says until when. | Nothing; or start it again with **Ignore conditions** to run it now. |
 
 `paused`, `waiting_turn` and `no_free_worker` are worked out when you read the run. The others were
 stored when the run was queued.
@@ -64,7 +64,7 @@ stored when the run was queued.
 | Value | Meaning |
 | --- | --- |
 | `task_skipped` | The function returned `skip("…")`, or a program exited with status 76; the reason is the last line of its standard error. |
-| `condition_false` | An `only_if` condition was false; the reason names it. |
+| `not_accepted` | The task's `accepts` rule did not accept the run's input; the reason names the rule. |
 | `need_not_met` | A need was not met; the reason names the needed task. |
 | `input_unchanged` | `if_changed`: the input equals the input of the task's last success (for the same date, for a dated task). |
 | `not_latest_date` | A `latest_date_only` task's run is for a date older than one it has already succeeded for. |

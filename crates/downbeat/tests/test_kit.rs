@@ -116,7 +116,7 @@ fn definition_for(deployment: Deployment) -> Definition {
 }
 
 fn monday() -> NaiveDate {
-    NaiveDate::from_ymd_opt(2026, 11, 23).unwrap()
+    downbeat::date!("2026-11-23")
 }
 
 #[test]
@@ -200,7 +200,7 @@ async fn a_test_run_reads_the_time_and_date_it_is_given() {
     let due = Utc.with_ymd_and_hms(2026, 11, 23, 3, 45, 0).unwrap();
     let run = TestRun::new().due(due).clock_at(instant).in_zone("Asia/Kolkata");
     let Outcome::Succeeded((now, today, due_at)) = read_clock.test(&run).await else { panic!("the clock reads") };
-    assert_eq!((now, today), (instant, NaiveDate::from_ymd_opt(2026, 11, 24).unwrap()));
+    assert_eq!((now, today), (instant, downbeat::date!("2026-11-24")));
     assert_eq!(due_at, due, "the clock does not move the due time");
     let Outcome::Succeeded((_, today, _)) = read_clock.test(&TestRun::new().clock_at(instant)).await else {
         panic!("the clock reads")
@@ -215,7 +215,7 @@ async fn a_run_due_before_midnight_and_called_after_it_keeps_its_due_date() {
     let late = Utc.with_ymd_and_hms(2026, 11, 23, 18, 32, 0).unwrap();
     let run = TestRun::new().due(due).clock_at(late).in_zone("Asia/Kolkata");
     let Outcome::Succeeded((due_date, today)) = read_dates.test(&run).await else { panic!("the dates read") };
-    assert_eq!((due_date, today), (monday(), NaiveDate::from_ymd_opt(2026, 11, 24).unwrap()));
+    assert_eq!((due_date, today), (monday(), downbeat::date!("2026-11-24")));
 }
 
 #[tokio::test]

@@ -1,0 +1,5 @@
+error: attempts must be 1 or more; a run's first call is its first attempt
+ --> tests/compile_fail/attempts_is_zero.rs:3:19
+  |
+3 | #[task(attempts = 0)]
+  |                   ^

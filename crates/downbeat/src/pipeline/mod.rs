@@ -1,6 +1,6 @@
 //! Pipelines: when each task runs, after what, and on what conditions, written as one function per
-//! flow that reads from top to bottom. What a task is on its own (its dates, its ready time,
-//! `if_changed`) is in its `#[task(…)]` attribute instead.
+//! flow that reads from top to bottom. What a task is on its own (its `dates` and `accepts` rules,
+//! `if_changed`) is in its `#[task(…)]` attribute instead, and binds every start.
 
 mod link;
 mod need;
@@ -8,11 +8,9 @@ mod need;
 use std::marker::PhantomData;
 use std::sync::Arc;
 
-use serde_json::Value;
-
-use crate::schedule::{Schedule, ScheduleSpec, rule_name};
+use crate::schedule::{Schedule, ScheduleSpec};
 use crate::state::LazyState;
-use crate::task::{RunsWith, Task, TaskSpec, decode};
+use crate::task::{RunsWith, Task, TaskSpec};
 
 pub(crate) use link::LinkSpec;
 pub use link::{MapExt, Mapped, Parents};
@@ -41,18 +39,7 @@ pub(crate) struct Entry {
     pub(crate) schedules: Vec<ScheduleSpec>,
     pub(crate) link: Option<LinkSpec>,
     pub(crate) needs: Vec<NeedSpec>,
-    pub(crate) conditions: Vec<Condition>,
 }
-
-/// An `.only_if` condition with its types erased.
-#[derive(Clone)]
-pub(crate) struct Condition {
-    /// The test function's name; `{{closure}}` for a closure, which `check` refuses.
-    pub(crate) name: String,
-    pub(crate) test: ConditionTest,
-}
-
-pub(crate) type ConditionTest = Arc<dyn Fn(&Value) -> Result<bool, String> + Send + Sync>;
 
 impl<S> Pipeline<S> {
     pub(crate) fn new(name: &str, state: &Arc<LazyState<S>>) -> Self {
@@ -62,13 +49,7 @@ impl<S> Pipeline<S> {
     /// Name a task in this pipeline, then say what starts it and on what conditions. The task takes
     /// the definition's state or none; a task that takes another does not compile here.
     pub fn task<J: RunsWith<S>>(&mut self, _task: J) -> TaskBuilder<'_, J, NoParents> {
-        self.entries.push(Entry {
-            task: J::spec(&self.state),
-            schedules: Vec::new(),
-            link: None,
-            needs: Vec::new(),
-            conditions: Vec::new(),
-        });
+        self.entries.push(Entry { task: J::spec(&self.state), schedules: Vec::new(), link: None, needs: Vec::new() });
         let entry = self.entries.last_mut().expect("just pushed");
         TaskBuilder { entry, state: PhantomData }
     }
@@ -112,19 +93,6 @@ impl<J: Task, P> TaskBuilder<'_, J, P> {
     /// Only run if another task has done its part.
     pub fn needs(self, need: Need<J::Input>) -> Self {
         self.entry.needs.push(need.spec);
-        self
-    }
-
-    /// Only run if this test of the input holds, `fn(&J::Input) -> bool`; otherwise the run is
-    /// skipped with the test's name. Write it as a named function, so `check`, the console and the
-    /// skip reason can name it.
-    pub fn only_if<F>(self, test: F) -> Self
-    where
-        F: Fn(&J::Input) -> bool + Copy + Send + Sync + 'static,
-    {
-        let name = rule_name(std::any::type_name::<F>());
-        let test = Arc::new(move |input: &Value| decode::<J::Input>(input.clone()).map(|input| test(&input)));
-        self.entry.conditions.push(Condition { name, test });
         self
     }
 }

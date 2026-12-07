@@ -89,11 +89,11 @@ async fn housekeeping(run: Run) -> TaskResult<()> {
 
 pub(crate) fn trading_days(date: NaiveDate) -> DateIs {
     if matches!(date.weekday(), Weekday::Sat | Weekday::Sun) {
-        DateIs::Off("weekend".into())
+        DateIs::off("weekend")
     } else if exchange::HOLIDAYS.contains(&date) {
-        DateIs::Off("exchange holiday".into())
+        DateIs::off("exchange holiday")
     } else {
-        DateIs::Open
+        DateIs::open()
     }
 }
 

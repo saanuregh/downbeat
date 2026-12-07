@@ -170,6 +170,6 @@ Connecting and starting fail with `downbeat::Error`, so a caller can tell these 
 | `NoDryRun` | A dry run of a task not marked `supports_dry_run`. |
 | `Input` | The input could not be encoded, or does not fit the task. |
 | `Refused` | The start was refused for another reason, such as a date for an undated task; nothing was created. |
-| `Dates` | The task's `dates` or `not_before` rule failed, so the run's date could not be chosen. |
+| `Dates` | The task's `dates` rule failed, so the run's date could not be chosen. |
 
 Match it with a final `_` arm, because a later version may add a variant.

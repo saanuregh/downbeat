@@ -1,0 +1,5 @@
+error: write dates as the path of a named function, such as `dates = trading_days`, not a closure or another expression: its name is shown wherever the rule has an effect
+ --> tests/compile_fail/a_dates_rule_is_a_closure.rs:3:16
+  |
+3 | #[task(dates = |_: NaiveDate| DateIs::open())]
+  |                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

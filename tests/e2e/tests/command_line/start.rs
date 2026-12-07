@@ -70,7 +70,7 @@ async fn a_preview_prints_the_effects_and_false_conditions_and_starts_nothing() 
     let printed = start(&rpc.base, &rpc.key, &["guarded", "--input", r#"{"n":0}"#, "--ignore-conditions", "--preview"]);
     assert_eq!(printed.status, Some(0), "{}{}", printed.stdout, printed.stderr);
     assert!(printed.stdout.contains("Would create a run of guarded"), "{}", printed.stdout);
-    assert!(printed.stdout.contains("false now: only if 'positive'"), "{}", printed.stdout);
+    assert!(printed.stdout.contains("false now: positive does not accept this input"), "{}", printed.stdout);
     assert!(runs_of(&rpc, "guarded").await.is_empty(), "a preview starts nothing");
 }
 

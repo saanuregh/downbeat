@@ -27,7 +27,7 @@ pub async fn counts_letters(_run: Run, input: Number) -> TaskResult<Number> {
 
 /// Its condition appends one line to `<input>.conditions` each time it is tested; its function
 /// takes three seconds. A test can see whether the run was prepared more than once.
-#[task(attempts = 2, backoff = 1.seconds(), retry_on = [Error, Crash])]
+#[task(accepts = counts_conditions, attempts = 2, backoff = 1.seconds(), retry_on = [Error, Crash])]
 pub async fn prepared_once(_run: Run, input: Text) -> TaskResult<()> {
     let _ = input;
     tokio::time::sleep(Duration::from_secs(3)).await;

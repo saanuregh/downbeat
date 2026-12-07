@@ -4,7 +4,6 @@
 
 use crate::support;
 
-use chrono::NaiveDate;
 use downbeat::rpc::types::{
     ActivePause, AuditEntry, BackfillRequest, BackfillView, CalendarDay, ChainView, Done, ErrorCode,
     MarkSucceededRequest, OverrideRequest, OverrideView, Page, PageRequest, PauseKind, PauseRequest, PipelineView,
@@ -203,7 +202,7 @@ async fn runs_and_chains_are_listed_and_acted_on() {
 async fn schedules_the_calendar_and_overrides_are_read_and_changed() {
     let database = Database::fresh().await;
     let rpc = keyed_rpc(&database).await;
-    let day = NaiveDate::from_ymd_opt(2030, 1, 7).unwrap();
+    let day = downbeat::date!("2030-01-07");
 
     let schedules: Vec<ScheduleView> = rpc.call(Request::SchedulesList { task: Some("report".into()) }).await;
     assert_eq!(schedules.iter().map(|schedule| schedule.task.as_str()).collect::<Vec<_>>(), ["report"]);
@@ -275,7 +274,7 @@ async fn pauses_queues_backfills_and_the_report_are_read_and_changed() {
 
     // Held, so the backfill's run stays queued and the backfill can still be cancelled.
     database.hold("dated").await;
-    let day = NaiveDate::from_ymd_opt(2030, 1, 7).unwrap();
+    let day = downbeat::date!("2030-01-07");
     let started: Done =
         rpc.call(Request::BackfillsStart { request: BackfillRequest::new("dated", day, day), preview: false }).await;
     let backfill_id = started.id.unwrap();

@@ -37,7 +37,7 @@ pub use run::{MAX_VALUE_BYTES, Run, Start};
 pub(crate) use run::{RunLink, RunStartRequest, decode, storable_text, without_nul};
 pub(crate) use warnings::Warnings;
 
-use crate::schedule::{DateIs, DateRule, DatesRule, NotAfterRule, NotBeforeRule, erase};
+use crate::schedule::{DateRule, DatesRule, erase};
 use crate::state::LazyState;
 
 /// Every `#[task]` and `#[program]` in the binary registers its name here, so `check` can name a
@@ -96,12 +96,11 @@ pub struct TaskSpec {
     /// `latest_date_only`: a run for an older date than the latest is skipped, and it is never
     /// backfilled.
     pub(crate) latest_date_only: bool,
-    /// `dates = rule`: which dates the task has; every date without it.
+    /// `dates = rule`: which dates the task has, and when each date's runs may start and by when;
+    /// every date, at any time, without it.
     pub(crate) dates: Option<DatesRule>,
-    /// `not_before = rule`: when a date's run may start; at any time without it.
-    pub(crate) not_before: Option<NotBeforeRule>,
-    /// `not_after = rule`: by when a date's runs must start; at any time without it.
-    pub(crate) not_after: Option<NotAfterRule>,
+    /// `accepts = rule`: whether the task accepts a run's input; every input without it.
+    pub(crate) accepts: Option<AcceptsRule>,
     /// `if_changed`: a run whose input is the one the task last succeeded on is skipped.
     pub(crate) if_changed: bool,
     pub(crate) body: Body,
@@ -115,6 +114,18 @@ impl std::fmt::Debug for TaskSpec {
         f.debug_struct("TaskSpec").field("name", &self.name).field("limit", &self.limits).finish_non_exhaustive()
     }
 }
+
+/// A task's `accepts` rule with its types erased: whether the task accepts an input, or why the
+/// input could not be read.
+#[derive(Clone)]
+pub(crate) struct AcceptsRule {
+    /// The rule function's name, as the attribute writes it.
+    pub(crate) name: &'static str,
+    pub(crate) test: AcceptsTest,
+}
+
+/// Whether an input is accepted, or why it could not be read.
+pub(crate) type AcceptsTest = Arc<dyn Fn(&Value) -> std::result::Result<bool, String> + Send + Sync>;
 
 /// How a task's work is done.
 pub(crate) enum Body {
@@ -208,8 +219,7 @@ impl TaskSpec {
             dated: false,
             latest_date_only: false,
             dates: None,
-            not_before: None,
-            not_after: None,
+            accepts: None,
             if_changed: false,
             body,
             input_ops: InputOps { normalize: normalize::<J::Input>, hash: hash::<J::Input>, turn_value },
@@ -226,33 +236,22 @@ impl TaskSpec {
         self
     }
 
-    /// The same task with a `dates` rule. Used by `#[task]` and `#[program]`.
+    /// The same task with a `dates` rule, the function named `name`. Used by `#[task]` and
+    /// `#[program]`.
     #[doc(hidden)]
     #[must_use]
-    pub fn with_dates<J: Task, M>(mut self, rule: impl DateRule<J::Input, DateIs, M>) -> Self {
-        self.dates = Some(erase(rule, "dates rule"));
+    pub fn with_dates<J: Task, M>(mut self, rule: impl DateRule<J::Input, M>, name: &'static str) -> Self {
+        self.dates = Some(erase(rule, name));
         self
     }
 
-    /// The same task with a `not_before` rule. Used by `#[task]` and `#[program]`.
+    /// The same task with an `accepts` rule, the function named `name`. Used by `#[task]` and
+    /// `#[program]`.
     #[doc(hidden)]
     #[must_use]
-    pub fn with_not_before<J: Task, M>(
-        mut self,
-        rule: impl DateRule<J::Input, Option<chrono::DateTime<chrono::Utc>>, M>,
-    ) -> Self {
-        self.not_before = Some(erase(rule, "ready rule"));
-        self
-    }
-
-    /// The same task with a `not_after` rule. Used by `#[task]` and `#[program]`.
-    #[doc(hidden)]
-    #[must_use]
-    pub fn with_not_after<J: Task, M>(
-        mut self,
-        rule: impl DateRule<J::Input, Option<chrono::DateTime<chrono::Utc>>, M>,
-    ) -> Self {
-        self.not_after = Some(erase(rule, "latest start rule"));
+    pub fn with_accepts<J: Task>(mut self, rule: fn(&J::Input) -> bool, name: &'static str) -> Self {
+        let test = Arc::new(move |input: &Value| decode::<J::Input>(input.clone()).map(|input| rule(&input)));
+        self.accepts = Some(AcceptsRule { name, test });
         self
     }
 

@@ -4,7 +4,6 @@ use crate::support;
 
 use std::time::Duration;
 
-use chrono::NaiveDate;
 use downbeat::InAppClient;
 use downbeat::rpc::Request;
 use downbeat::rpc::types::{BackfillRequest, Done};
@@ -45,7 +44,7 @@ async fn a_backfill_starts_runs_as_backfill_and_never_joins_queued_work() {
     let database = Database::fresh().await;
     let rpc = local_rpc(&database).await;
     database.hold("dated").await;
-    let day = NaiveDate::from_ymd_opt(2030, 1, 7).unwrap();
+    let day = downbeat::date!("2030-01-07");
 
     let queued = rpc.start("dated", &()).for_date(day).send().await.unwrap();
     let backfill = BackfillRequest::new("dated", day, day);

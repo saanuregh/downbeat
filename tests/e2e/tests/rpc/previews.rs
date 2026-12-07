@@ -3,7 +3,6 @@
 
 use crate::support;
 
-use chrono::NaiveDate;
 use downbeat::rpc::types::{
     BackfillRequest, ErrorCode, MarkSucceededRequest, OverrideRequest, PauseKind, PauseRequest, Preview, StartRequest,
     Started,
@@ -70,7 +69,7 @@ async fn a_preview_lists_the_conditions_a_start_would_ignore() {
             preview: true,
         })
         .await;
-    assert_eq!(preview.false_conditions, vec!["only if 'positive'".to_owned()]);
+    assert_eq!(preview.false_conditions, vec!["positive does not accept this input".to_owned()]);
 
     let started = rpc.start_task_with("guarded", input(json!({ "n": -1 })).ignore_conditions()).await;
     assert_eq!(finished(&database.pool, started.run_id(), SOON).await.status, "succeeded");
@@ -105,7 +104,7 @@ async fn every_preview_changes_nothing() {
     finished(&database.pool, failed, SOON).await;
     let queued = rpc.start_task("echo", Text { text: "held".into() }).await.run_id();
     let chain = rpc.run(queued).await.chain_id;
-    let day = NaiveDate::from_ymd_opt(2030, 1, 7).unwrap();
+    let day = downbeat::date!("2030-01-07");
     let off = |date| OverrideRequest::new(["report"], date, "holiday");
 
     let before = snapshot(&database).await;

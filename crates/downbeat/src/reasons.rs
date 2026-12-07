@@ -41,8 +41,9 @@ pub(crate) fn task_skipped(reason: &str) -> String {
     format!("Skipped: {reason}.")
 }
 
-pub(crate) fn condition_false(name: &str) -> String {
-    format!("Skipped: condition '{name}' was false.")
+/// A run whose input the task's `accepts` rule, `rule`, does not accept.
+pub(crate) fn not_accepted(rule: &str) -> String {
+    format!("Skipped: {rule} does not accept this input.")
 }
 
 pub(crate) fn input_unchanged(since: DateTime<Utc>, zone: Tz) -> String {
@@ -63,12 +64,13 @@ pub(crate) fn day_before_not_a_date(day_before: NaiveDate, reason: &str) -> Stri
     format!("the day before, {day_before}, is not one of the task's dates ({reason})")
 }
 
-/// `rule` is the task's `not_before` rule.
-pub(crate) fn waiting_for_date(date: NaiveDate, not_before: DateTime<Utc>, rule: &str, zone: Tz) -> String {
-    format!("Waiting until {}, the earliest {date}'s run may start ({rule}).", local_time(not_before, zone))
+/// A run that waits for its date's `from`. `rule` is the task's `dates` rule.
+pub(crate) fn waiting_for_date(date: NaiveDate, from: DateTime<Utc>, rule: &str, zone: Tz) -> String {
+    format!("Waiting until {}, the earliest {date}'s run may start ({rule}).", local_time(from, zone))
 }
 
-/// A run that would start after its date's latest start. `rule` is the task's `not_after` rule.
+/// A run that would start after its date's latest start, its `until`. `rule` is the task's `dates`
+/// rule.
 pub(crate) fn past_latest_start(date: NaiveDate, latest: DateTime<Utc>, rule: &str, zone: Tz) -> String {
     format!("Expired: its latest start for {date} was {} ({rule}).", local_time(latest, zone))
 }

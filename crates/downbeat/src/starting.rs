@@ -57,7 +57,7 @@ pub(crate) fn refuse_dry_run(task: &RegisteredTask, dry_run: bool) -> Result<(),
     if dry_run && !task.spec.limits.supports_dry_run { Err(Error::NoDryRun(task.spec.name.to_owned())) } else { Ok(()) }
 }
 
-/// Starts a run, or refuses as an operation does: a task not in the definition, a dry run the task does not support, or a `dates` or `not_before` rule that failed.
+/// Starts a run, or refuses as an operation does: a task not in the definition, a dry run the task does not support, or a `dates` rule that failed.
 pub(crate) async fn start(
     pool: &PgPool,
     registry: &Registry,

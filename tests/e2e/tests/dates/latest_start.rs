@@ -1,4 +1,4 @@
-//! A task's `not_after` rule, the latest start of a date's runs: every call of a run for a date
+//! The latest start of a date's runs, its `dates` rule's `until`: every call of a run for a date
 //! past its latest start ends the run `expired`, however it was started (a schedule, by hand, a
 //! retry, an automatic retry, a backfill), unless conditions are ignored or a follower shares the
 //! rule with its parent.
@@ -43,7 +43,7 @@ async fn a_start_by_hand_past_its_latest_start_expires_and_one_before_it_runs() 
     assert_eq!(reason, past_midnight(today()));
     assert_eq!(finished(&database.pool, late, SOON).await.calls, 0, "its function was never called");
 
-    let later = NaiveDate::from_ymd_opt(2099, 1, 1).unwrap();
+    let later = downbeat::date!("2099-01-01");
     let on_time = rpc.start("starts_by_midnight", &()).for_date(later).send().await.unwrap().run_id();
     let (status, reason) = ended(&database, on_time).await;
     assert_eq!(status, "succeeded", "{reason}");
@@ -66,7 +66,7 @@ async fn a_start_preview_says_a_run_past_its_latest_start_would_expire_or_run_wh
     );
     assert!(forced.effects.contains(&expected), "{:?}", forced.effects);
 
-    let later = NaiveDate::from_ymd_opt(2099, 1, 1).unwrap();
+    let later = downbeat::date!("2099-01-01");
     let on_time = rpc.start("starts_by_midnight", &()).for_date(later).preview().await.unwrap();
     assert!(!on_time.effects.iter().any(|effect| effect.contains("expired")), "{:?}", on_time.effects);
 }

@@ -1,18 +1,18 @@
-//! `only_if` conditions: checked in the order written and before needs and `if_changed`, and none
-//! tested under `ignore_conditions`.
+//! A task's `accepts` test: a false one skips every kind of start, it is checked before needs and
+//! `if_changed`, and it is not called under `ignore_conditions`.
 
 use crate::support;
 
 use std::time::Duration;
 
-use downbeat::InAppClient;
 use downbeat::rpc::types::{Preview, StartRequest};
+use downbeat::{InAppClient, measure};
 use downbeat_e2e::condition_tasks::*;
-use downbeat_e2e::definition;
-use downbeat_e2e::runtime_tasks::*;
+use downbeat_e2e::{ScheduleGroup, definition, definition_for};
 use serde_json::json;
+use support::console::local_console;
 use support::rpc::local_rpc;
-use support::{App, Database, SOON, finished};
+use support::{App, Database, SOON, finished, finished_task};
 use uuid::Uuid;
 
 #[tokio::test]
@@ -34,7 +34,7 @@ fn unique(prefix: &str) -> String {
 }
 
 #[tokio::test]
-async fn with_ignore_conditions_only_if_is_not_called() {
+async fn with_ignore_conditions_accepts_is_not_called() {
     let database = Database::fresh().await;
     let rpc = local_rpc(&database).await;
     let start_from = async |body: serde_json::Value| {
@@ -47,14 +47,14 @@ async fn with_ignore_conditions_only_if_is_not_called() {
     let start = json!({ "input": { "text": tested } });
     let done = finished(&database.pool, start_from(start).await, SOON).await;
     assert_eq!(done.skipped_because.as_deref(), Some("need_not_met"), "{}", done.reason);
-    assert_eq!(lines(format!("{tested}.only_if")), 1);
+    assert_eq!(lines(format!("{tested}.accepts")), 1);
 
     let ignored = unique("ignored");
     let start = json!({ "input": { "text": ignored }, "ignore_conditions": true });
     let done = finished(&database.pool, start_from(start).await, SOON).await;
     assert_eq!(done.status, "succeeded", "{}", done.reason);
-    assert_eq!(lines(format!("{ignored}.only_if")), 0, "only_if calls with ignore_conditions");
-    let _ = std::fs::remove_file(format!("{tested}.only_if"));
+    assert_eq!(lines(format!("{ignored}.accepts")), 0, "accepts called with ignore_conditions");
+    let _ = std::fs::remove_file(format!("{tested}.accepts"));
 }
 
 /// Runs `order_parent` with this case and returns how its `checked_in_order` child ended.
@@ -79,7 +79,7 @@ async fn checked(client: &InAppClient, database: &Database, passes: bool) -> (St
 }
 
 #[tokio::test]
-async fn the_first_condition_that_stops_a_run_decides_only_if_then_needs_then_if_changed() {
+async fn the_first_condition_that_stops_a_run_decides_accepts_then_needs_then_if_changed() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
     let _app = App::start(&database);
@@ -97,16 +97,16 @@ async fn the_first_condition_that_stops_a_run_decides_only_if_then_needs_then_if
     );
     assert_eq!(
         checked(&client, &database, false).await,
-        ("skipped".into(), some("condition_false"), None),
-        "only_if comes before if_changed"
+        ("skipped".into(), some("not_accepted"), None),
+        "accepts comes before if_changed"
     );
     assert!(tokio::time::Instant::now() < window_ends, "the cases above ran within the need's window");
 
     tokio::time::sleep_until(window_ends + Duration::from_secs(1)).await;
     assert_eq!(
         checked(&client, &database, false).await,
-        ("skipped".into(), some("condition_false"), None),
-        "only_if comes before an unmet need and if_changed"
+        ("skipped".into(), some("not_accepted"), None),
+        "accepts comes before an unmet need and if_changed"
     );
     assert_eq!(
         checked(&client, &database, true).await,
@@ -116,17 +116,56 @@ async fn the_first_condition_that_stops_a_run_decides_only_if_then_needs_then_if
 }
 
 #[tokio::test]
-async fn only_if_conditions_are_checked_in_the_order_written() {
+async fn a_false_accepts_skips_a_person_s_a_linked_and_a_scheduled_start() {
     let database = Database::fresh().await;
-    let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let _app = App::start(&database);
+    let pool = &database.pool;
+    let not_accepted =
+        |done: &support::Finished| (done.status.clone(), done.skipped_because.clone(), done.reason.clone());
+    let expected = |name: &str| {
+        ("skipped".to_owned(), Some("not_accepted".to_owned()), format!("Skipped: {name} does not accept this input."))
+    };
 
-    let both_false = client.start(two_conditions, Flags { first: false, second: false }).await.unwrap();
-    let second_false = client.start(two_conditions, Flags { first: true, second: false }).await.unwrap();
-    let done = finished(&database.pool, both_false.run_id(), SOON).await;
-    assert_eq!(done.skipped_because.as_deref(), Some("condition_false"));
-    assert!(done.reason.contains("'first'"), "{}", done.reason);
-    let done = finished(&database.pool, second_false.run_id(), SOON).await;
-    assert_eq!(done.skipped_because.as_deref(), Some("condition_false"));
-    assert!(done.reason.contains("'second'"), "{}", done.reason);
+    measure::register_schedules(pool, definition_for(ScheduleGroup::Firing)).await.unwrap();
+    sqlx::query("UPDATE downbeat.schedule_state SET next_due_at = NULL WHERE schedule <> 'may_skip_zero'")
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE downbeat.schedule_state SET next_due_at = now(), watermark = now() - interval '11 minutes'
+          WHERE schedule = 'may_skip_zero'",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    measure::fire_due_schedules(pool, definition_for(ScheduleGroup::Firing)).await.unwrap();
+    let scheduled: Uuid = sqlx::query_scalar("SELECT run_id FROM downbeat.run WHERE schedule = 'may_skip_zero'")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+
+    let (_app, console) = local_console(&database).await;
+    let done = finished(pool, scheduled, SOON).await;
+    assert_eq!(done.started_by, "schedule");
+    assert_eq!(not_accepted(&done), expected("positive"));
+
+    let page = console.act("/tasks/guarded/start", &[("input.n", "0")]).await;
+    assert_eq!(page.status, 200, "the started run's page");
+    let by_hand: Uuid = sqlx::query_scalar(
+        "SELECT run_id FROM downbeat.run WHERE task_name = 'guarded'
+         UNION ALL SELECT run_id FROM downbeat.run_history WHERE task_name = 'guarded'",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let done = finished(pool, by_hand, SOON).await;
+    assert_eq!(done.started_by, "person");
+    assert_eq!(not_accepted(&done), expected("positive"));
+
+    let client = InAppClient::connect(definition, &database.url).await.unwrap();
+    let parent = client.start(order_parent, OrderCase { tag: "linked".into(), passes: false }).await.unwrap();
+    let parent = finished(pool, parent.run_id(), SOON).await;
+    assert_eq!(parent.status, "succeeded", "{}", parent.reason);
+    let child = finished_task(pool, "checked_in_order", SOON).await;
+    assert_eq!((child.started_by.as_str(), child.chain_id), ("link", parent.chain_id));
+    assert_eq!(not_accepted(&child), expected("passes"));
 }

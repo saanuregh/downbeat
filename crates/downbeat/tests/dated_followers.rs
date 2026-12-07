@@ -7,7 +7,7 @@ use downbeat::testing::Schedules;
 
 /// Monday to Friday are a session's dates; the weekend is not.
 fn weekdays_only(date: NaiveDate) -> DateIs {
-    if date.weekday().number_from_monday() > 5 { DateIs::Off("the weekend".into()) } else { DateIs::Open }
+    if date.weekday().number_from_monday() > 5 { DateIs::off("the weekend") } else { DateIs::open() }
 }
 
 #[task(dates = weekdays_only)]
@@ -52,7 +52,7 @@ fn a_follower_without_dates_runs_on_a_date_its_parent_s_rule_turns_off() {
     let mut definition = Definition::without_state(chrono_tz::Asia::Kolkata);
     definition.pipeline("closes", closes);
     let schedules = Schedules::of(definition).unwrap();
-    let friday = NaiveDate::from_ymd_opt(2026, 11, 27).unwrap();
+    let friday = downbeat::date!("2026-11-27");
     let saturday = friday.succ_opt().unwrap();
     let sunday = saturday.succ_opt().unwrap();
     let monday = sunday.succ_opt().unwrap();

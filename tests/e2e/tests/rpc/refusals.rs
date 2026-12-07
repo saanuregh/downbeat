@@ -105,7 +105,7 @@ async fn the_audit_and_the_calendar_refuse_a_parameter_they_do_not_take() {
 async fn a_date_for_an_undated_task_is_refused() {
     let database = Database::fresh().await;
     let rpc = keyed_rpc(&database).await;
-    let date = chrono::NaiveDate::from_ymd_opt(2030, 1, 7).unwrap();
+    let date = downbeat::date!("2030-01-07");
     let dated = StartRequest::new(json!({ "text": "x" })).for_date(date);
     for preview in [false, true] {
         let request =

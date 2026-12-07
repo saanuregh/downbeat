@@ -16,9 +16,9 @@ use serde_json::Value;
 
 use crate::task::TaskData;
 
+pub(crate) use crate::dates::DateIs;
 pub use rule::DateRule;
-pub(crate) use rule::DatesRule;
-pub(crate) use rule::{NotAfterRule, NotBeforeRule, erase, rule_name, unnamed};
+pub(crate) use rule::{DatesRule, erase};
 pub(crate) use times::{CompiledSchedule, DayPlan, Times};
 
 /// Fire every day at these wall-clock times, such as `daily_at(["07:33", "08:01"])`. Any list of
@@ -81,15 +81,6 @@ impl Occurrence {
         let at = zone.from_local_datetime(&midnight).earliest().map_or_else(|| midnight.and_utc(), |at| at.to_utc());
         Occurrence::at_instant(at, zone)
     }
-}
-
-/// What a task's dates rule says about one date: whether it is one of the task's dates.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum DateIs {
-    /// The date is one of the task's.
-    Open,
-    /// The date is not one of the task's, with the reason shown wherever the gap is shown.
-    Off(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

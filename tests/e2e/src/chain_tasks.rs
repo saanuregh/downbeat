@@ -57,8 +57,8 @@ pub async fn backfilled_early_day(_run: Run, date: ForDate) -> TaskResult<NaiveD
 
 fn the_first_and_the_third(date: NaiveDate) -> DateIs {
     match chrono::Datelike::day(&date) {
-        1 | 3 => DateIs::Open,
-        _ => DateIs::Off("only the 1st and the 3rd".into()),
+        1 | 3 => DateIs::open(),
+        _ => DateIs::off("only the 1st and the 3rd"),
     }
 }
 

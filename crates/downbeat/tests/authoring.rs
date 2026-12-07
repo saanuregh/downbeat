@@ -53,7 +53,7 @@ async fn bhav_archive(run: Run, day: TradingDay, market: &Market) -> TaskResult<
     Ok(Archive { day, sha256: exchange.files.join(","), count: exchange.files.len(), fetched_at: "now".into() })
 }
 
-#[task(if_changed, queue = "heavy", timeout = 3.hours())]
+#[task(accepts = has_files, if_changed, queue = "heavy", timeout = 3.hours())]
 async fn bhav_candles(_run: Run, archive: Archive) -> TaskResult<Candles> {
     Ok(Candles { day: archive.day, rows: archive.count as u64 * 100 })
 }
@@ -99,7 +99,7 @@ fn eod_ohlc(input: OhlcInput) -> Program {
 }
 
 fn nse_dates(date: NaiveDate) -> DateIs {
-    if date.format("%a").to_string() == "Sun" { DateIs::Off("weekend".into()) } else { DateIs::Open }
+    if date.format("%a").to_string() == "Sun" { DateIs::off("weekend") } else { DateIs::open() }
 }
 
 fn has_files(archive: &Archive) -> bool {
@@ -111,7 +111,7 @@ fn end_of_day(pipeline: &mut Pipeline<Market>) {
         .task(bhav_archive)
         .schedule(every(30.minutes()).input(|o| TradingDay(o.date())))
         .schedule(daily_at(["07:30"]).named("morning").input(|o| TradingDay(o.date())));
-    pipeline.task(bhav_candles).after(bhav_archive).only_if(has_files);
+    pipeline.task(bhav_candles).after(bhav_archive);
     pipeline
         .task(snapshot_candles)
         .schedule(daily_at(["17:15"]).expire_after(3.hours()).input(|o| TradingDay(o.date())));
@@ -176,7 +176,7 @@ fn the_definition_is_described_without_problems() {
 #[test]
 fn a_pipeline_closure_uses_what_it_captures() {
     let schedules = downbeat::testing::Schedules::of(definition_refreshing_at("06:15")).unwrap();
-    let day = NaiveDate::from_ymd_opt(2026, 11, 20).unwrap();
+    let day = downbeat::date!("2026-11-20");
     let times: Vec<_> = schedules.on("token_refresh", day).unwrap().iter().map(downbeat::Occurrence::local).collect();
     assert_eq!(times, [day.and_hms_opt(6, 15, 0).unwrap()]);
 }
@@ -196,7 +196,7 @@ fn an_on_event_closure_may_capture_values() {
 
 #[tokio::test]
 async fn a_task_function_can_be_called_directly() {
-    let day = TradingDay(NaiveDate::from_ymd_opt(2026, 11, 20).unwrap());
+    let day = TradingDay(downbeat::date!("2026-11-20"));
     let run = TestRun::new().with_state(Market { exchange: Exchange { files: vec![] } });
     let outcome = bhav_archive.test(&run, day).await;
     assert_eq!(outcome, Outcome::Skipped("the exchange has not published yet".into()));
@@ -205,7 +205,7 @@ async fn a_task_function_can_be_called_directly() {
 
 #[tokio::test]
 async fn a_test_run_records_what_the_function_warned_about() {
-    let day = TradingDay(NaiveDate::from_ymd_opt(2026, 11, 20).unwrap());
+    let day = TradingDay(downbeat::date!("2026-11-20"));
     let run = TestRun::new().with_state(Market { exchange: Exchange { files: vec!["a".into(), String::new()] } });
     let outcome = bhav_archive.test(&run, day).await;
     assert!(matches!(outcome, Outcome::Succeeded(_)), "a run that warns still succeeds: {outcome:?}");
@@ -235,7 +235,7 @@ fn limits_come_from_the_attribute() {
 
 #[test]
 fn a_program_task_describes_its_program() {
-    let input = OhlcInput { date: NaiveDate::from_ymd_opt(2026, 11, 20).unwrap(), broker_id: 7 };
+    let input = OhlcInput { date: downbeat::date!("2026-11-20"), broker_id: 7 };
     let Outcome::Succeeded(program) = eod_ohlc.test(&TestRun::new(), input) else { panic!("the program is named") };
     assert_eq!(program.program(), "./compute");
     assert_eq!(program.args(), ["eod-ohlc", "--date", "2026-11-20"]);
@@ -246,7 +246,7 @@ fn a_program_task_describes_its_program() {
 
 #[test]
 fn not_compared_fields_do_not_change_identity() {
-    let day = TradingDay(NaiveDate::from_ymd_opt(2026, 11, 20).unwrap());
+    let day = TradingDay(downbeat::date!("2026-11-20"));
     let a = Archive { day, sha256: "x".into(), count: 1, fetched_at: "t1".into() };
     let b = Archive { fetched_at: "t2".into(), ..a.clone() };
     assert_eq!(a.identity(), b.identity());
@@ -256,7 +256,7 @@ fn not_compared_fields_do_not_change_identity() {
 async fn a_test_sees_the_options_a_task_started_with() {
     let due = chrono::TimeZone::with_ymd_and_hms(&chrono::Utc, 2026, 11, 20, 12, 0, 0).unwrap();
     let run = TestRun::new().due(due);
-    let day = TradingDay(NaiveDate::from_ymd_opt(2026, 11, 20).unwrap());
+    let day = TradingDay(downbeat::date!("2026-11-20"));
     assert_eq!(snapshot_tomorrow.test(&run, day).await, Outcome::Succeeded(()));
 
     let started = run.started_all();
@@ -465,7 +465,7 @@ fn a_not_compared_field_of_a_renamed_struct_does_not_change_identity() {
 
 #[tokio::test]
 async fn a_dated_task_is_tested_on_a_date() {
-    let day = NaiveDate::from_ymd_opt(2026, 11, 20).unwrap();
+    let day = downbeat::date!("2026-11-20");
     let outcome = broker_statement.test(&TestRun::new().for_date(day), 7).await;
     assert_eq!(outcome, Outcome::Succeeded("broker 7 on 2026-11-20".into()));
 }
@@ -478,7 +478,7 @@ async fn a_dated_task_s_test_without_a_date_panics() {
 
 #[test]
 fn a_dated_program_task_describes_its_program_for_a_date() {
-    let day = NaiveDate::from_ymd_opt(2026, 11, 20).unwrap();
+    let day = downbeat::date!("2026-11-20");
     let Outcome::Succeeded(program) = export_statement.test(&TestRun::new().for_date(day), 7) else {
         panic!("the program is named")
     };
@@ -488,7 +488,7 @@ fn a_dated_program_task_describes_its_program_for_a_date() {
 #[test]
 fn the_schedule_test_kit_says_which_date_a_run_is_for() {
     let schedules = downbeat::testing::Schedules::of(definition()).unwrap();
-    let monday = NaiveDate::from_ymd_opt(2026, 11, 23).unwrap();
+    let monday = downbeat::date!("2026-11-23");
 
     let morning = schedules.on("broker_statement", monday).unwrap();
     let date = schedules.date_for("broker_statement", &morning[0]).unwrap();

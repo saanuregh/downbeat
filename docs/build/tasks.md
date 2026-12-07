@@ -172,9 +172,8 @@ async fn rebuild_history(run: Run, date: ForDate) -> TaskResult<()> { Ok(()) }
 | `keep_runs_at_most = 20` | Also keep only the newest this many chains whose first run did not fail. | No limit |
 | `expect_success_every = 26.hours()` | Tell `on_event` once when the task has not succeeded for this long. Not while it, its queue or everything is paused. Dry runs do not count as successes. | Off |
 | `supports_dry_run` | The task checks `run.is_dry_run()` and writes nothing when it is set. Only such a task accepts a dry run. | Off |
-| `dates = trading_days` | Which dates the task has: see [which dates a task has](#which-dates-a-task-has). | Every date |
-| `not_before = after_close` | When a date's run may start: see [when a date is ready](#when-a-date-is-ready). | Any time |
-| `not_after = before_open` | The latest time a date's runs may start: see [when a date's chance has passed](#when-a-dates-chance-has-passed). | No latest time |
+| `dates = trading_days` | Which dates the task has, when each date's run may start, and by when: see [a task's dates](#a-tasks-dates). | Every date, at any time |
+| `accepts = is_nse_or_bse` | Which inputs the task accepts: see [accepting an input](#accepting-an-input). | Every input |
 | `latest_date_only` | For a dated task: see [dated tasks](#dated-tasks). | Off |
 | `if_changed` | Skip a run whose input is the one the task last succeeded on: see [only when something changed](pipelines.md#only-when-something-changed). | Off |
 | `name = "…"` | The task's name, when it should differ from the function's. | The function's name |
@@ -183,12 +182,22 @@ async fn rebuild_history(run: Run, date: ForDate) -> TaskResult<()> { Ok(()) }
   attribute.
 - An unknown limits, or one set twice, fails to compile with the list of valid limits.
 - A task with no input runs one at a time without a limit, because all its runs are the same work.
-- `if_changed` on a function with no input, and `latest_date_only` on one that is not dated, fail
-  to compile, because neither can do anything there.
-- `retry_on` or `backoff` with one attempt is a `check` problem, because they do nothing then.
-- `attempts = 0`, a zero `timeout`, `recheck_every` or `give_up_after`, `keep_runs_at_most = 0`,
-  and a backoff whose first delay is above its maximum are `check` problems, because none of them
-  can work as written.
+- `if_changed` or `accepts` on a function with no input, and `latest_date_only` on one that is not
+  dated, fail to compile, because none of them can do anything there.
+- `dates` and `accepts` take the path of a named function, such as `calendars::trading_days`. A
+  closure or any other expression fails to compile, because the rule's name, the path's last
+  segment, is shown wherever the rule has an effect.
+- A limit written as a literal that cannot work fails to compile, because none of them can work as
+  written:
+  - `attempts = 0`;
+  - a zero duration, such as `0.seconds()`, for `timeout`, `kill_grace`, `recheck_every`,
+    `give_up_after`, `keep_runs_for` or `expect_success_every`;
+  - `keep_runs_at_most = 0`;
+  - `retry_on` or `backoff` with one attempt (`attempts` left out, or `1`), because they do
+    nothing then;
+  - a backoff whose first delay is above its maximum, such as `2.hours()..=10.minutes()`.
+- The same values written any other way, such as with a `const`, are `check` problems, except a
+  zero `kill_grace`, `keep_runs_for` or `expect_success_every`, which nothing checks.
 - Give a task with `one_per` a queue of its own when it can build up a backlog of
   thousands, because every claim on its queue reads the runs waiting their turn.
 
@@ -201,6 +210,38 @@ its own code, because a person, a program or a link can still start it there.
 
 A start may give one run another timeout with `.timeout(…)` or `.no_timeout()`. That is the only
 way a run's limits differs from the task's.
+
+## Accepting an input
+
+`#[task(accepts = rule)]` names a function of the input, `fn(&Input) -> bool`. A run whose input it
+does not accept is skipped as `not_accepted`, with the reason "Skipped: <rule> does not accept this
+input." Without a rule, every input is accepted.
+
+```rust
+/// Whether some of the morning's token refreshes failed.
+fn some_refreshes_failed(report: &RefreshReport) -> bool {
+    report.failed > 0
+}
+
+/// Tells the users whose token could not be refreshed.
+#[task(accepts = some_refreshes_failed)]
+async fn notify_users(run: Run, report: RefreshReport) -> TaskResult<()> {
+    run.progress(format!("telling the users of {} accounts", report.failed));
+    Ok(())
+}
+```
+
+- It is the task's own test, so every start obeys it: a schedule, a link, a person, a program, a
+  backfill, `run.start` or a retry.
+- It is checked when the run is prepared, after the task's `dates` rule and before
+  `latest_date_only`, needs and `if_changed`: see
+  [the order conditions are checked in](pipelines.md#the-order-conditions-are-checked-in).
+- Only a start with `ignore_conditions` runs it anyway, and the rule is then not called. The
+  preview of such a start lists it among the conditions that are false now.
+- The rule runs in the worker process itself, like a link's `map`, so it must be quick and depend
+  only on the input. A panic fails the run as `panic`. One that hangs fails the run at the task's
+  timeout but holds a worker thread until it returns. One that aborts stops the worker.
+- `accepts` on a function with no input fails to compile, because there is nothing to test.
 
 ## The `Run` value
 
@@ -281,11 +322,21 @@ fn summaries(pipeline: &mut Pipeline) {
 
 `ForDate` reads as the `NaiveDate` it holds: `date.year()`, and `*date` for the date itself.
 
-### Which dates a task has
+### A task's dates
 
-- `#[task(dates = rule)]` names a function of the date, `fn(NaiveDate) -> DateIs`. It returns
-  `DateIs::Open` for one of the task's dates and `DateIs::Off(reason)` for any other. Without a
-  rule, every date is.
+`#[task(dates = rule)]` names a function of the date, `fn(NaiveDate) -> DateIs`. For each date it
+says whether the date is one of the task's, when a run for it may start, and by when. Without a
+rule, every date is, at any time.
+
+| `DateIs` | Meaning |
+| --- | --- |
+| `DateIs::open()` | One of the task's dates. Its run may start at any time. |
+| `DateIs::off(reason)` | Not one of the task's dates. The reason is shown wherever the gap is shown. |
+| `DateIs::open_if(condition, reason)` | Open when the condition holds, otherwise off with the reason. |
+| `.from(at)` | A run for the date waits until `at`, such as its market's close. |
+| `.until(at)` | No call of a run for the date starts after `at`, such as the next session's open. |
+
+- `.from` and `.until` take an instant (`DateTime<Utc>`). On an off date they do nothing.
 - The rule runs in every server, often. It must be quick and give the same answer for the same
   date everywhere: read a calendar the product has loaded, never the clock or the network. Keep
   that calendar in a `static`. A rule must not block, because it runs on the server's and the
@@ -293,10 +344,27 @@ fn summaries(pipeline: &mut Pipeline) {
   from a database or the network in `main`, before `downbeat::run`; a `LazyLock` suits one that
   is read from memory or a local file.
 - Every start obeys it: a schedule, a link, a person, a program, a backfill, `run.start` or a
-  retry. A run for a date the task does not have is skipped as `date_off`, with the rule's reason.
-- Only a start with `ignore_conditions` runs it anyway. Its followers that share the rule run too,
-  because a linked run does not check a rule it shares with its parent. A follower with a rule of
-  its own still checks it.
+  retry. When a run is prepared, the rule is called once for the run's date, and its answer is
+  read in this order:
+  1. An off date skips the run as `date_off`, with the rule's reason.
+  2. A date whose `until` has passed ends the run as `expired`, with the reason "Expired: its
+     latest start for <date> was <time> (<rule>)."
+  3. A date whose `from` has not come sends the run back to the queue as `scheduled_later` until
+     then, spending no attempt.
+- `until` is checked again before every later call of the run: its retries and its own next
+  attempt. A call due after that time does not start, and the run expires. A call already running
+  is not stopped. The time is checked when a worker picks the run up, so a run past it waits in
+  the queue until then.
+- An `until` not after the `from` leaves no time, so the date's runs expire.
+- A start without a date is for the latest date whose `from` has passed, whose `until` may have
+  passed too: the run then expires. Name the date to run another one.
+- `until` holds for every start of a date. A schedule's
+  [`expire_after`](schedules.md#late-and-missed-occurrences) holds for one occurrence.
+- Only a start with `ignore_conditions` runs it anyway.
+- A linked run whose task names the same rule as its parent's does not check it at all, because
+  its parent's run settled the date by it, or ran past it with `ignore_conditions`, which then
+  carries the whole chain. A follower that names a rule of its own checks all of it, even when it
+  gives the same times.
 - A rule that panics, such as one whose calendar did not load, is a failed call, tried again under
   `retry_on`.
 - The task's schedules do not fire on a date it does not have. A schedule with
@@ -304,8 +372,8 @@ fn summaries(pipeline: &mut Pipeline) {
   so after a day off it runs that date again. Add `.only_after_task_dates()` to fire only on a day
   after one of the task's dates, so each date runs once.
 - A rule may take the task's input too, `fn(NaiveDate, &Input) -> DateIs`, such as one market's
-  sessions for a task that takes the market. Where the input is not known yet, every date counts;
-  the run is still checked when it is prepared.
+  sessions for a task that takes the market. Where the input is not known yet, every date counts,
+  at any time; the run is still checked when it is prepared.
 - A task has only its own rule. A follower linked with `.after`, such as `publish_summary` above,
   names its parent's rule itself when it has the same dates; without one it has every date, so a
   backfill of it alone, its default date and its own schedules count every date.
@@ -318,34 +386,34 @@ static HOLIDAYS: std::sync::LazyLock<Vec<NaiveDate>> = std::sync::LazyLock::new(
 fn trading_days(date: NaiveDate) -> DateIs {
     use chrono::Datelike as _;
     if matches!(date.weekday(), Weekday::Sat | Weekday::Sun) {
-        DateIs::Off("weekend".into())
-    } else if HOLIDAYS.contains(&date) {
-        DateIs::Off("exchange holiday".into())
+        DateIs::off("weekend")
     } else {
-        DateIs::Open
+        DateIs::open_if(!HOLIDAYS.contains(&date), "exchange holiday")
     }
 }
-```
 
-### When a date is ready
+/// The sessions, each ready once the market closes at 15:30 in Mumbai.
+fn closed_sessions(date: NaiveDate) -> DateIs {
+    let close = chrono::NaiveTime::from_hms_opt(15, 30, 0).unwrap();
+    trading_days(date).from(downbeat::time::at(date, close, chrono_tz::Asia::Kolkata))
+}
 
-- `#[task(not_before = rule)]` says when a date's run may start, such as after its market's
-  close: `fn(NaiveDate) -> Option<DateTime<Utc>>`, or with the input as above. `None` means any
-  time.
-- A run for a date whose time has not come goes back to the queue as `scheduled_later` until then,
-  spending no attempt. `ignore_conditions` runs it at once.
-- A start without a date is for the latest date that is ready, so a start by hand before today's
-  close is for the last closed session.
-
-```rust
-/// A session is ready once the market closes, at 15:30 in Mumbai (10:00 UTC).
-fn after_close(date: NaiveDate) -> Option<chrono::DateTime<chrono::Utc>> {
-    date.and_hms_opt(10, 0, 0).map(|close| close.and_utc())
+/// The sessions, each worth syncing only before the market opens at 09:15 in Mumbai.
+fn sessions_before_open(date: NaiveDate) -> DateIs {
+    let open = chrono::NaiveTime::from_hms_opt(9, 15, 0).unwrap();
+    trading_days(date).until(downbeat::time::at(date, open, chrono_tz::Asia::Kolkata))
 }
 
 /// The day's report, once the market has closed.
-#[task(dates = trading_days, not_before = after_close)]
+#[task(dates = closed_sessions)]
 async fn daily_report(_run: Run, date: ForDate) -> TaskResult<()> {
+    let _ = date;
+    Ok(())
+}
+
+/// Syncs the accounts for the session; worthless once the session has opened.
+#[task(dates = sessions_before_open)]
+async fn sync_accounts(_run: Run, date: ForDate) -> TaskResult<()> {
     let _ = date;
     Ok(())
 }
@@ -356,58 +424,30 @@ async fn clear_intraday_quotes(_run: Run) -> TaskResult<()> {
     Ok(())
 }
 
-fn closing(pipeline: &mut Pipeline) {
+fn sessions(pipeline: &mut Pipeline) {
     pipeline.task(daily_report);
+    pipeline.task(sync_accounts).schedule(daily_at(["08:00"]));
     pipeline.task(clear_intraday_quotes).schedule(daily_at(["16:00"]));
 }
 ```
 
-### When a date's chance has passed
+### Helpers for dates
 
-- `#[task(not_after = rule)]` says the latest time a date's runs may start, such as before the
-  market opens: `fn(NaiveDate) -> Option<DateTime<Utc>>`, or with the input, as for
-  `not_before`. `None` means no latest time for that date.
-- Every call of a run for the date obeys it, whatever started the run: a schedule, a link, a
-  person, a program, a backfill, `run.start`, a retry, and the run's own next attempt. The one
-  exception is below: a follower that shares the rule with its parent. A call due
-  after that time does not start, and the run ends as `expired`, with the reason "Expired: its
-  latest start for <date> was <time> (<rule>)." A call already running is not stopped.
-- The time is checked when a worker picks the run up, so a run past it waits in the queue until
-  then.
-- Only a start with `ignore_conditions` runs it anyway.
-- A follower that shares the rule with its parent does not check it, because its parent's run
-  started in time and carries the chain, even when the parent ran with `ignore_conditions`. A
-  follower with a rule of its own checks it.
-- A start without a date is still for the latest ready date, whose latest start may have passed:
-  the run then expires. Name the date to run another one.
-- With `not_before` too, a date's runs start between the two times. A latest start not after the
-  ready time leaves no time, so the date's runs expire.
-- A rule that panics is a failed call, tried again under `retry_on`.
-- `not_after` holds for every start of a date. A schedule's
-  [`expire_after`](schedules.md#late-and-missed-occurrences) holds for one occurrence.
+| Helper | What it gives |
+| --- | --- |
+| `downbeat::time::at(date, time, zone)` | The instant of a local time on a date, for `.from` and `.until`. It reads a clock change as the engine reads a schedule's times: a time the clocks skip is the next valid instant, and a time that happens twice is the first. |
+| `downbeat::dates::is_open(rule, date)` | Whether a `dates` rule says the date is one of its dates, whatever its `from` and `until`. |
+| `downbeat::dates::latest_open_before(rule, date)` | The latest date before `date` that the rule says is open, looking back at most 31 days, as the engine does; `None` when there is none. |
+| `downbeat::date!("2030-01-07")` | A `NaiveDate` checked when the code is built: a date that does not exist, such as `date!("2030-02-30")`, fails `cargo check`. For tests and fixed dates. |
+
+A rule that takes the input is passed to `is_open` and `latest_open_before` as a closure:
+`|date| sessions(date, &market)`.
 
 ```rust
-/// A session's accounts must be synced before the market opens, at 09:15 in Mumbai
-/// (03:45 UTC).
-fn before_open(date: NaiveDate) -> Option<chrono::DateTime<chrono::Utc>> {
-    date.and_hms_opt(3, 45, 0).map(|open| open.and_utc())
-}
-
-/// Syncs the accounts for the session; worthless once the session has opened.
-#[task(dates = trading_days, not_after = before_open)]
-async fn sync_accounts(_run: Run, date: ForDate) -> TaskResult<()> {
-    let _ = date;
-    Ok(())
-}
-
-fn opening(pipeline: &mut Pipeline) {
-    pipeline.task(sync_accounts).schedule(daily_at(["08:00"]));
-}
+let christmas = downbeat::date!("2030-12-25");
+let last_session = downbeat::dates::latest_open_before(trading_days, christmas);
+let open = downbeat::dates::is_open(trading_days, christmas);
 ```
-
-Write each rule as a named function, because `check`, the calendar and the console show its name.
-A rule written as a closure or a function pointer is a `check` problem. A generic function is named
-without its type arguments.
 
 ### Which date a run is for
 
@@ -417,7 +457,7 @@ without its type arguments.
 | A linked child | Its chain's date, even through an undated task in between. |
 | `run.start(task, input)` | The calling run's date, unless `.for_date(date)` names another. |
 | A **Retry this step** or a **Restart from here** | The original run's date. |
-| Any other start | The date it names, or the task's latest date up to today whose ready time has passed. |
+| Any other start | The date it names, or the task's latest date up to today whose `from` has passed. A start by hand before today's close is then for the last closed session. |
 
 - Two runs for different dates are never the same work, and `if_changed` compares only within a
   date.
@@ -431,8 +471,8 @@ without its type arguments.
 
 ### An undated task with dates
 
-An undated task may have `dates`, `not_before` and `not_after` rules too, such as a task that clears today's
-quotes only on a trading day (`clear_intraday_quotes` above).
+An undated task may have a `dates` rule too, such as a task that clears today's quotes only on a
+trading day (`clear_intraday_quotes` above).
 
 - Its run's date is the date it was due, in the definition's zone, as `run.due_date()` reads it.
 - A start by hand on a holiday is skipped, where a dated task would redo the latest trading day.
@@ -557,7 +597,7 @@ fn app_definition() -> Definition<AppState> {
   of it, and runs never share a pool. A part that is slow to build or not needed by every task
   stays lazy inside your type, as `connect_lazy` above connects on first use.
 - Size pools small, because a worker has one busy child per slot.
-- Date rules take no state: see [which dates a task has](#which-dates-a-task-has).
+- Date rules take no state: see [a task's dates](#a-tasks-dates).
 - A child inherits the worker's environment, except `DOWNBEAT_COOKIE_KEY`,
   `DOWNBEAT_OIDC_CLIENT_SECRET` and `DOWNBEAT_API_KEY`, so a builder can read credentials from it.
 - Start anything that needs the async runtime (a connection, a background tokio task) in a builder, not

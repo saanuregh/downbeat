@@ -40,7 +40,7 @@ pub async fn touchy_output(_run: Run, input: Text) -> TaskResult<Touchy> {
 }
 
 /// Its condition panics for the text `panic`.
-#[task]
+#[task(accepts = calm)]
 pub async fn panics_when_tested(_run: Run, input: Text) -> TaskResult<Text> {
     Ok(input)
 }
@@ -293,7 +293,7 @@ pub(crate) fn process_rules_tasks(pipeline: &mut Pipeline<AppState>) {
     pipeline.task(names_its_downbeat_variables);
     pipeline.task(names_its_program_slowly);
     pipeline.task(touchy_output);
-    pipeline.task(panics_when_tested).only_if(calm);
+    pipeline.task(panics_when_tested);
     pipeline.task(leaves_a_helper);
     pipeline.task(long_stderr);
     pipeline.task(tells_secrets);

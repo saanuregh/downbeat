@@ -1,7 +1,7 @@
-//! Preparing a run, before its function is first called: build its input and evaluate its
-//! conditions in the worker, store the input, check the task's rules about the run's date, and
-//! check needs and `if_changed` against history. A run that has begun its work is never prepared
-//! again; only its latest start is checked again before each later call.
+//! Preparing a run, before its function is first called: build its input and test it with the
+//! task's `accepts` rule in the worker, store the input, check the task's `dates` rule about the
+//! run's date, and check needs and `if_changed` against history. A run that has begun its work is
+//! never prepared again; only its latest start is checked again before each later call.
 
 use std::sync::Arc;
 
@@ -11,6 +11,7 @@ use serde_json::Value;
 use super::call::{Limits, Unfinished, in_worker};
 use super::lease::{Lease, StopReason};
 use super::{CallFailure, Decision, WorkerContext};
+use crate::dates::DateIs;
 use crate::evaluate::{self, Evaluated, NotEvaluated};
 use crate::pipeline::NeedTest;
 use crate::reasons;
@@ -21,6 +22,7 @@ use crate::store::ending::Ending;
 use crate::store::history;
 use crate::store::runs::RunRow;
 use crate::task::RetryOn;
+use chrono::NaiveDate;
 
 /// Prepares the run. `Ok` carries the input to call the function with; `Err` what to do instead.
 #[allow(clippy::result_large_err)] // Once per run; boxing the decision would only add noise.
@@ -34,7 +36,7 @@ pub(crate) async fn prepare(
         (Some(_), StartedBy::Link) => Some(handed_over(context, run).await?),
         _ => None,
     };
-    // Building the input and testing conditions run product code; they get the run's timeout.
+    // Building the input and testing it with `accepts` run product code; they get the run's timeout.
     let deadline = Limits::of(run, task, &context.registry).deadline;
     let registry = Arc::clone(&context.registry);
     let (name, input, ignore_conditions) = (run.task_name.clone(), run.input.clone(), run.ignore_conditions);
@@ -117,13 +119,12 @@ async fn handed_over(context: &WorkerContext, run: &RunRow) -> Result<Vec<Value>
     Ok(parents.into_iter().map(|parent| parent.output.unwrap_or(Value::Null)).collect())
 }
 
-/// The task's own rules about the run's date, which every start obeys: a date its `dates` rule
-/// turns off is skipped, a date whose latest start (its `not_after` rule) has passed expires, and
-/// a date its `not_before` rule says is not ready waits, spending no attempt. A rule that fails,
-/// such as one that panics, is a failed call, tried again as an error is. A linked run does not
-/// check a rule it shares with a parent, which a follower has only by naming the same function:
-/// the parent's run settled the date by it, or ran past it with `ignore_conditions`, which then
-/// carries the whole chain past it.
+/// The task's `dates` rule about the run's date, which every start obeys, called once: a date it
+/// turns off is skipped, a date whose `until` has passed expires, and a date whose `from` has not
+/// come waits, spending no attempt. A rule that fails, such as one that panics, is a failed call,
+/// tried again as an error is. A linked run does not check a rule it shares with a parent, which a
+/// follower has only by naming the same function: the parent's run settled the date by it, or ran
+/// past it with `ignore_conditions`, which then carries the whole chain past it.
 #[allow(clippy::result_large_err)]
 fn check_date(
     context: &WorkerContext,
@@ -132,33 +133,27 @@ fn check_date(
     input: &Value,
     facts: &super::CallFacts<'_>,
 ) -> Result<(), Decision> {
-    if task.spec.dates.is_none() && task.spec.not_before.is_none() && task.spec.not_after.is_none() {
+    let Some(rule) = &task.spec.dates else { return Ok(()) };
+    if shares_dates_rule(context, run, task) {
         return Ok(());
     }
     let registry = &context.registry;
-    let rule_failed = |error: String| facts.date_rule_failed(&error);
-    let parents = linked_parents(context, run, task);
-    let dates_shared = parents
-        .iter()
-        .any(|parent| matches!((&task.spec.dates, &parent.spec.dates), (Some(rule), Some(theirs)) if rule.is_same_rule(theirs)));
-    let ready_shared = parents.iter().any(|parent| {
-        matches!((&task.spec.not_before, &parent.spec.not_before), (Some(rule), Some(theirs)) if rule.is_same_rule(theirs))
-    });
     let date = registry.date_of_run(run.for_date, run.due_at);
-    if !dates_shared && let Some(reason) = task.date_off(date, Some(input)).map_err(rule_failed)? {
-        return Err(Decision::End(Ending::skipped(SkippedBecause::DateOff, reasons::date_off(date, &reason))));
+    let Some(is) = task.date_is(date, Some(input)).map_err(|error| facts.date_rule_failed(&error))? else {
+        return Ok(());
+    };
+    if let Some(reason) = is.off_reason() {
+        return Err(Decision::End(Ending::skipped(SkippedBecause::DateOff, reasons::date_off(date, reason))));
     }
-    check_latest_start(context, task, &parents, date, input, facts)?;
+    past_latest_start(context, rule.name, date, &is)?;
     let now = chrono::Utc::now();
-    if !ready_shared
-        && let Some(ready) = task.not_before_at(date, Some(input)).map_err(rule_failed)?
+    if let Some(ready) = is.ready_at()
         && ready > now
     {
-        let rule = task.spec.not_before.as_ref().map_or("", |rule| rule.name.as_str());
         return Err(Decision::Requeue(Requeue {
             delay: (ready - now).to_std().unwrap_or_default(),
             because: QueuedBecause::ScheduledLater,
-            reason: reasons::waiting_for_date(date, ready, rule, registry.zone),
+            reason: reasons::waiting_for_date(date, ready, rule.name, registry.zone),
             counts: Counts::Neither,
             call: None,
         }));
@@ -166,46 +161,34 @@ fn check_date(
     Ok(())
 }
 
-/// The parents of a run its link started; none for a run started any other way.
-fn linked_parents<'a>(context: &'a WorkerContext, run: &RunRow, task: &RegisteredTask) -> Vec<&'a RegisteredTask> {
-    match (&task.link, run.started_by) {
-        (Some(link), StartedBy::Link) => link.parents.iter().filter_map(|name| context.registry.task(name)).collect(),
-        _ => Vec::new(),
-    }
+/// Whether a run its link started shares its task's `dates` rule with one of its parents.
+fn shares_dates_rule(context: &WorkerContext, run: &RunRow, task: &RegisteredTask) -> bool {
+    let (Some(link), StartedBy::Link, Some(rule)) = (&task.link, run.started_by, &task.spec.dates) else {
+        return false;
+    };
+    link.parents
+        .iter()
+        .filter_map(|name| context.registry.task(name))
+        .any(|parent| parent.spec.dates.as_ref().is_some_and(|theirs| rule.is_same_rule(theirs)))
 }
 
-/// A run whose date's latest start, by the task's `not_after` rule, has passed expires before its
-/// call starts. Checked before every call, retries of a run that has begun included, because no
-/// call of a run for a date may start after that time. A linked run skips a rule it shares with a
-/// parent, as [`check_date`] says.
+/// A run whose date's latest start, its `dates` rule's `until`, has passed expires before its call
+/// starts. Checked before every call, retries of a run that has begun included, because no call of
+/// a run for a date may start after that time.
 #[allow(clippy::result_large_err)]
-fn check_latest_start(
-    context: &WorkerContext,
-    task: &RegisteredTask,
-    parents: &[&RegisteredTask],
-    date: chrono::NaiveDate,
-    input: &Value,
-    facts: &super::CallFacts<'_>,
-) -> Result<(), Decision> {
-    let Some(rule) = &task.spec.not_after else { return Ok(()) };
-    let shared =
-        parents.iter().any(|parent| parent.spec.not_after.as_ref().is_some_and(|theirs| rule.is_same_rule(theirs)));
-    if shared {
-        return Ok(());
-    }
-    let registry = &context.registry;
-    let latest = task.not_after_at(date, Some(input)).map_err(|error| facts.date_rule_failed(&error))?;
-    match latest {
+fn past_latest_start(context: &WorkerContext, rule: &str, date: NaiveDate, is: &DateIs) -> Result<(), Decision> {
+    match is.latest_start() {
         Some(latest) if chrono::Utc::now() > latest => Err(Decision::End(Ending::new(
             RunStatus::Expired,
-            reasons::past_latest_start(date, latest, &rule.name, registry.zone),
+            reasons::past_latest_start(date, latest, rule, context.registry.zone),
         ))),
         _ => Ok(()),
     }
 }
 
 /// Checks the latest start again before another call of a run that has begun, which is not
-/// prepared again. Skipped under `ignore_conditions`, as preparing is.
+/// prepared again. Skipped under `ignore_conditions`, as preparing is, and for a linked run that
+/// shares its rule with a parent, as [`check_date`] says.
 #[allow(clippy::result_large_err)] // As for `prepare`.
 pub(crate) fn check_latest_start_again(
     context: &WorkerContext,
@@ -213,13 +196,16 @@ pub(crate) fn check_latest_start_again(
     task: &RegisteredTask,
     input: &Value,
 ) -> Result<(), Decision> {
-    if run.ignore_conditions || task.spec.not_after.is_none() {
+    let Some(rule) = &task.spec.dates else { return Ok(()) };
+    if run.ignore_conditions || shares_dates_rule(context, run, task) {
         return Ok(());
     }
     let facts = super::CallFacts::new(context, task, run, chrono::Utc::now());
-    let parents = linked_parents(context, run, task);
     let date = context.registry.date_of_run(run.for_date, run.due_at);
-    check_latest_start(context, task, &parents, date, input, &facts)
+    match task.date_is(date, Some(input)).map_err(|error| facts.date_rule_failed(&error))? {
+        Some(is) => past_latest_start(context, rule.name, date, &is),
+        None => Ok(()),
+    }
 }
 
 #[allow(clippy::result_large_err)]
@@ -231,8 +217,8 @@ async fn check_conditions(
     turn: &str,
     facts: &super::CallFacts<'_>,
 ) -> Result<(), Decision> {
-    if let Some(name) = &prepared.failed_condition {
-        return Err(Decision::End(Ending::skipped(SkippedBecause::ConditionFalse, reasons::condition_false(name))));
+    if let Some(name) = prepared.not_accepted_by {
+        return Err(Decision::End(Ending::skipped(SkippedBecause::NotAccepted, reasons::not_accepted(name))));
     }
     // "Latest" means no newer date has run: older results must never overwrite newer ones. Not
     // "older than today", which would skip a previous-date schedule's runs and runs that waited

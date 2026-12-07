@@ -39,7 +39,7 @@ async fn forgotten(_run: Run) -> TaskResult<()> {
 }
 
 fn open_days(_date: NaiveDate) -> DateIs {
-    DateIs::Open
+    DateIs::open()
 }
 
 fn broken(pipeline: &mut Pipeline) {

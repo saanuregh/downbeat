@@ -76,7 +76,7 @@ fn the_rest(pipeline: &mut Pipeline, named: &[&str]) {
 }
 
 fn monday() -> NaiveDate {
-    NaiveDate::from_ymd_opt(2026, 11, 23).unwrap()
+    downbeat::date!("2026-11-23")
 }
 
 /// The deployments a product's definition is built for.

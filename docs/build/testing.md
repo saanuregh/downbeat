@@ -162,14 +162,13 @@ the fix, on:
 - `if_changed` on a task whose input type is `()`, `.for_previous_date()` on a task that is not dated,
   `.only_after_task_dates()` without `.for_previous_date()` or on a task with no dates rule,
   `done_on_same_date()` unless both tasks are dated, a task that needs itself;
-- `retry_on` or `backoff` on a task with one attempt, where they do nothing; `attempts = 0`; a
-  backoff whose first delay is above its maximum; a zero `timeout`, `recheck_every` or
-  `give_up_after`; `keep_runs_at_most = 0`;
+- limits that cannot work, when written as a const or another expression rather than a literal,
+  which fails to compile instead (see [limits](tasks.md#limits)): `retry_on` or `backoff` on a
+  task with one attempt, where they do nothing; `attempts = 0`; a backoff whose first delay is
+  above its maximum; a zero `timeout`, `recheck_every` or `give_up_after`; `keep_runs_at_most = 0`;
 - an empty weekday or day-of-month list, a time that does not parse, an interval under one second or over
   one day, a day of the month outside 1 to 31, an `expire_after` under one minute, a second
   schedule with no name, `daily_at` with no times;
-- a `dates` rule, `not_before` rule, `not_after` rule or `.only_if` test written as a
-  closure or a function pointer;
 - settings whose shutdown steps do not fit in `stop_within`, a lease shorter than two heartbeats,
   or a zero `poll` or `heartbeat`.
 

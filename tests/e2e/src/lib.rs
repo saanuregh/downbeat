@@ -94,7 +94,7 @@ pub(crate) fn positive(input: &Number) -> bool {
     input.n > 0
 }
 
-#[task]
+#[task(accepts = positive)]
 pub async fn guarded(_run: Run, input: Number) -> TaskResult<Number> {
     Ok(input)
 }
@@ -226,7 +226,7 @@ fn not_told_to_skip(input: &Text) -> bool {
     input.text != "skip the child"
 }
 
-#[task]
+#[task(accepts = not_told_to_skip)]
 pub async fn after_rehearses(_run: Run, input: Text) -> TaskResult<Text> {
     Ok(input)
 }
@@ -256,7 +256,7 @@ pub async fn files_dated(_run: Run, day: NaiveDate) -> TaskResult<NaiveDate> {
 /// Weekdays are the dates `dated` has.
 fn weekdays(date: NaiveDate) -> DateIs {
     use chrono::Datelike as _;
-    if matches!(date.weekday(), Weekday::Sat | Weekday::Sun) { DateIs::Off("the weekend".into()) } else { DateIs::Open }
+    if matches!(date.weekday(), Weekday::Sat | Weekday::Sun) { DateIs::off("the weekend") } else { DateIs::open() }
 }
 
 /// A dated task, backfilled by date; its dates and its schedule's days are the weekdays.
@@ -362,7 +362,7 @@ fn add_a_line(path: &str) {
 
 /// Its condition adds a line to the file the input names, then panics. Every kind of failure it
 /// can retry is listed, so only the rule that a panic is never retried keeps it from a second try.
-#[task(attempts = 2, backoff = 1.seconds(), retry_on = [Error, Crash, Timeout])]
+#[task(accepts = tested_then_panics, attempts = 2, backoff = 1.seconds(), retry_on = [Error, Crash, Timeout])]
 pub async fn panics_while_prepared(_run: Run, input: Text) -> TaskResult<Text> {
     Ok(input)
 }
@@ -376,7 +376,7 @@ fn tested_then_panics(input: &Text) -> bool {
 }
 
 /// Its condition sleeps for three seconds, past the task's one-second timeout, every time.
-#[task(timeout = 1.seconds())]
+#[task(accepts = hangs_when_tested, timeout = 1.seconds())]
 pub async fn hangs_while_prepared(_run: Run, input: Text) -> TaskResult<Text> {
     Ok(input)
 }
@@ -388,7 +388,7 @@ fn hangs_when_tested(_input: &Text) -> bool {
 
 /// Its condition sleeps past the task's timeout the first time it is tested for an input (it leaves
 /// the file the input names), so the run is prepared twice.
-#[task(timeout = 1.seconds(), attempts = 2, backoff = 1.seconds(), retry_on = [Timeout])]
+#[task(accepts = slow_the_first_time, timeout = 1.seconds(), attempts = 2, backoff = 1.seconds(), retry_on = [Timeout])]
 pub async fn times_out_while_prepared(_run: Run, input: Text) -> TaskResult<Text> {
     Ok(input)
 }
@@ -402,7 +402,7 @@ fn slow_the_first_time(input: &Text) -> bool {
 }
 
 /// Its condition takes five seconds, so a test can act while the run is being prepared.
-#[task]
+#[task(accepts = after_five_seconds)]
 pub async fn slow_to_prepare(_run: Run, input: Text) -> TaskResult<Text> {
     Ok(input)
 }
@@ -480,7 +480,7 @@ fn basics(pipeline: &mut Pipeline<AppState>) {
     pipeline.task(shout).after(echo);
     pipeline.task(both).after((echo, shout));
     pipeline.task(after_change).after(echo);
-    pipeline.task(guarded).only_if(positive);
+    pipeline.task(guarded);
     pipeline.task(empty);
     pipeline.task(starter);
     pipeline.task(starts_later);
@@ -493,7 +493,7 @@ fn basics(pipeline: &mut Pipeline<AppState>) {
     pipeline.task(leaves_a_thread);
     pipeline.task(says_if_dry);
     pipeline.task(rehearses);
-    pipeline.task(after_rehearses).after(rehearses).only_if(not_told_to_skip);
+    pipeline.task(after_rehearses).after(rehearses);
 }
 
 fn failures(pipeline: &mut Pipeline<AppState>) {
@@ -511,12 +511,12 @@ fn failures(pipeline: &mut Pipeline<AppState>) {
     pipeline.task(fails_with_a_text_output);
     pipeline.task(leaves_a_process_behind);
     pipeline.task(times_out_with_a_helper);
-    pipeline.task(panics_while_prepared).only_if(tested_then_panics);
-    pipeline.task(hangs_while_prepared).only_if(hangs_when_tested);
+    pipeline.task(panics_while_prepared);
+    pipeline.task(hangs_while_prepared);
     pipeline.task(finishes_when_asked_to_stop);
     pipeline.task(too_big);
-    pipeline.task(times_out_while_prepared).only_if(slow_the_first_time);
-    pipeline.task(slow_to_prepare).only_if(after_five_seconds);
+    pipeline.task(times_out_while_prepared);
+    pipeline.task(slow_to_prepare);
     pipeline.task(stops_when_asked);
 }
 
@@ -526,7 +526,7 @@ fn links(pipeline: &mut Pipeline<AppState>) {
     pipeline
         .task(counts_letters)
         .after(starts_line.map(|line: Text| Number { n: i64::try_from(line.text.len()).unwrap_or(0) }));
-    pipeline.task(prepared_once).only_if(counts_conditions);
+    pipeline.task(prepared_once);
     pipeline.task(frequent_flop);
     pipeline.task(naps);
     pipeline.task(fails_when_asked_to_stop);

@@ -236,10 +236,10 @@ async fn false_conditions(
     for_date: Option<NaiveDate>,
 ) -> Result<Vec<String>, Error> {
     let mut false_now = Vec::new();
-    for condition in &found.conditions {
-        if !evaluate::holds(found, condition, input).unwrap_or(false) {
-            false_now.push(format!("only if '{}'", condition.name));
-        }
+    if let Some(rule) = &found.spec.accepts
+        && !evaluate::accepts(found, input).unwrap_or(false)
+    {
+        false_now.push(format!("{} does not accept this input", rule.name));
     }
     for need in &found.needs {
         let met = match need.test {
@@ -260,11 +260,10 @@ async fn false_conditions(
     Ok(false_now)
 }
 
-/// What the task's own rules about the date would do to a run for `date` prepared at `at`, as
-/// preparing it would decide: skip a date its `dates` rule turns off, wait for a date its
-/// `not_before` rule says is not ready, and expire a run whose latest start, by its `not_after`
-/// rule, has passed by the time it may start. `date` is the date the rules look at, from
-/// `Registry::date_of_run`; an `input` of `None` is not known yet.
+/// What the task's `dates` rule would do to a run for `date` prepared at `at`, as preparing it
+/// would decide: skip a date it turns off, wait for a date whose `from` has not come, and expire a
+/// run whose latest start, its `until`, has passed by the time it may start. `date` is the date the
+/// rule looks at, from `Registry::date_of_run`; an `input` of `None` is not known yet.
 pub(crate) fn date_effects(
     registry: &Registry,
     found: &RegisteredTask,
@@ -273,12 +272,11 @@ pub(crate) fn date_effects(
     ignore_conditions: bool,
     at: chrono::DateTime<chrono::Utc>,
 ) -> Result<Vec<String>, Error> {
-    if found.spec.dates.is_none() && found.spec.not_before.is_none() && found.spec.not_after.is_none() {
-        return Ok(Vec::new());
-    }
-    let name = found.spec.name;
+    let Some(rule) = &found.spec.dates else { return Ok(Vec::new()) };
+    let Some(is) = found.date_is(date, input).map_err(Error::RuleFailed)? else { return Ok(Vec::new()) };
+    let (name, rule) = (found.spec.name, rule.name);
     let anyway = "it would run anyway, as conditions are ignored";
-    if let Some(reason) = found.date_off(date, input).map_err(Error::RuleFailed)? {
+    if let Some(reason) = is.off_reason() {
         return Ok(vec![if ignore_conditions {
             format!("{date} is not one of {name}'s dates; {anyway}.")
         } else {
@@ -287,10 +285,9 @@ pub(crate) fn date_effects(
     }
     let mut effects = Vec::new();
     let mut starts_at = at;
-    if let Some(ready) = found.not_before_at(date, input).map_err(Error::RuleFailed)?
+    if let Some(ready) = is.ready_at()
         && ready > at
     {
-        let rule = found.spec.not_before.as_ref().map_or("", |rule| rule.name.as_str());
         let until = reasons::local_time(ready, registry.zone);
         effects.push(if ignore_conditions {
             format!("{date}'s run may not start before {until} ({rule}); {anyway}.")
@@ -299,10 +296,9 @@ pub(crate) fn date_effects(
             format!("{date}'s run may not start yet; it would wait until {until} ({rule}).")
         });
     }
-    if let Some(latest) = found.not_after_at(date, input).map_err(Error::RuleFailed)?
+    if let Some(latest) = is.latest_start()
         && starts_at > latest
     {
-        let rule = found.spec.not_after.as_ref().map_or("", |rule| rule.name.as_str());
         let latest = reasons::local_time(latest, registry.zone);
         effects.push(if ignore_conditions {
             format!("{date}'s latest start was {latest} ({rule}); {anyway}.")

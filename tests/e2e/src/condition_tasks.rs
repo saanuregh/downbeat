@@ -14,7 +14,7 @@ pub struct Keyed {
     pub fail: bool,
 }
 
-/// Whether a run passes its `only_if`; left out of the comparison, so `if_changed` ignores it.
+/// Whether its task accepts a run; left out of the comparison, so `if_changed` ignores it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TaskData)]
 pub struct OrderCase {
     pub tag: String,
@@ -40,9 +40,9 @@ pub async fn needs_recent_success(_run: Run, input: Number) -> TaskResult<Number
     Ok(input)
 }
 
-/// Its `only_if` appends a line to `<input>.only_if` and is true; its need, a success of
+/// Its `accepts` test appends a line to `<input>.accepts` and is true; its need, a success of
 /// `done_recently` within four seconds, is not met in a fresh database.
-#[task]
+#[task(accepts = counted_accepts)]
 pub async fn counts_its_tests(_run: Run, input: Text) -> TaskResult<Text> {
     Ok(input)
 }
@@ -54,8 +54,8 @@ fn count_in(input: &Text, what: &str) {
     }
 }
 
-fn counted_only_if(input: &Text) -> bool {
-    count_in(input, "only_if");
+fn counted_accepts(input: &Text) -> bool {
+    count_in(input, "accepts");
     true
 }
 
@@ -69,9 +69,9 @@ fn passes(input: &OrderCase) -> bool {
     input.passes
 }
 
-/// `only_if` passes, a need of `done_recently` within ten seconds, and
+/// `accepts` by `passes`, a need of `done_recently` within ten seconds, and
 /// `if_changed`, after `order_parent`.
-#[task(if_changed)]
+#[task(accepts = passes, if_changed)]
 pub async fn checked_in_order(_run: Run, input: OrderCase) -> TaskResult<OrderCase> {
     Ok(input)
 }
@@ -129,9 +129,9 @@ pub fn fails_with_a_secret() -> Program {
 pub(crate) fn condition_rules_tasks(pipeline: &mut Pipeline<AppState>) {
     pipeline.task(done_recently);
     pipeline.task(needs_recent_success).needs(done_recently.done_within(4.seconds()));
-    pipeline.task(counts_its_tests).only_if(counted_only_if).needs(done_recently.done_within(4.seconds()));
+    pipeline.task(counts_its_tests).needs(done_recently.done_within(4.seconds()));
     pipeline.task(order_parent);
-    pipeline.task(checked_in_order).after(order_parent).only_if(passes).needs(done_recently.done_within(10.seconds()));
+    pipeline.task(checked_in_order).after(order_parent).needs(done_recently.done_within(10.seconds()));
     pipeline.task(keyed_parent);
     pipeline.task(changed_per_key).after(keyed_parent);
     pipeline.task(shows_what_it_gets);

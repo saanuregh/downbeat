@@ -6,9 +6,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use chrono_tz::Tz;
 
 use crate::definition::{Definition, Migrations, OnEvent, Settings};
-use crate::pipeline::{Condition, Entry, LinkSpec, NeedSpec, Pipeline};
+use crate::pipeline::{Entry, LinkSpec, NeedSpec, Pipeline};
+use crate::schedule::CompiledSchedule;
 use crate::schedule::compile;
-use crate::schedule::{CompiledSchedule, unnamed};
 use crate::task::{ProgramEnv, TaskSpec};
 
 mod checks;
@@ -22,7 +22,6 @@ pub(crate) struct RegisteredTask {
     pub(crate) pipeline: String,
     pub(crate) link: Option<LinkSpec>,
     pub(crate) needs: Vec<NeedSpec>,
-    pub(crate) conditions: Vec<Condition>,
     /// The names of its schedules.
     pub(crate) schedules: Vec<String>,
 }
@@ -233,15 +232,6 @@ fn register(
     if entry.needs.iter().any(|need| need.task == task_name) {
         problems.add(task_name, "a task cannot need itself");
     }
-    let dates = ("dates rule", entry.task.dates.as_ref().map(|rule| &rule.name));
-    let not_before = ("not_before rule", entry.task.not_before.as_ref().map(|rule| &rule.name));
-    let not_after = ("not_after rule", entry.task.not_after.as_ref().map(|rule| &rule.name));
-    let tests = entry.conditions.iter().map(|condition| ("only_if test", Some(&condition.name)));
-    for (what, name) in [dates, not_before, not_after].into_iter().chain(tests) {
-        if let Some(problem) = name.and_then(|name| unnamed(what, name)) {
-            problems.add(task_name, problem);
-        }
-    }
     for problem in entry.task.limits.problems() {
         problems.add(task_name, problem);
     }
@@ -250,13 +240,9 @@ fn register(
         pipeline: pipeline.to_owned(),
         link: entry.link,
         needs: entry.needs,
-        conditions: entry.conditions,
         schedules: names,
     }
 }
 
 /// How a task becomes dated, for the problems that need one.
 const DATED_HOW: &str = "give its function a `date: ForDate` parameter";
-
-/// Why a rule must be a named function: its name is shown wherever its effect is.
-pub(crate) const NAMED_RULE: &str = "write it as a named function, so check, the calendar and the console can name it";

@@ -63,31 +63,28 @@ fn check_output_of_every_task() -> String {
 }
 
 /// A date's runs start by its noon, UTC.
-fn by_noon(date: NaiveDate) -> Option<chrono::DateTime<chrono::Utc>> {
-    date.and_hms_opt(12, 0, 0).map(|noon| noon.and_utc())
+fn by_noon(date: NaiveDate) -> DateIs {
+    DateIs::open().until(date.and_time(chrono::NaiveTime::from_hms_opt(12, 0, 0).unwrap()).and_utc())
 }
 
-/// A market's runs start by its noon, and a closed market's at any time.
-fn by_market_noon(date: NaiveDate, market: &String) -> Option<chrono::DateTime<chrono::Utc>> {
-    if market == "closed" { None } else { by_noon(date) }
+/// A market's dates are ready from their first hour and start by noon, UTC, and a closed market
+/// has none.
+fn market_hours(date: NaiveDate, market: &String) -> DateIs {
+    let one = date.and_time(chrono::NaiveTime::from_hms_opt(1, 0, 0).unwrap()).and_utc();
+    if market == "closed" { DateIs::off("closed") } else { by_noon(date).from(one) }
 }
 
-/// A date is ready from its first hour, UTC.
-fn from_one(date: NaiveDate) -> Option<chrono::DateTime<chrono::Utc>> {
-    date.and_hms_opt(1, 0, 0).map(|one| one.and_utc())
-}
-
-#[task(not_after = by_noon)]
+#[task(dates = by_noon)]
 async fn dated_by_noon(_run: Run, date: ForDate) -> TaskResult<NaiveDate> {
     Ok(*date)
 }
 
-#[task(not_before = from_one, not_after = by_market_noon)]
+#[task(dates = market_hours)]
 async fn market_by_noon(_run: Run, market: String) -> TaskResult<String> {
     Ok(market)
 }
 
-#[task(not_after = by_noon)]
+#[task(dates = by_noon)]
 async fn undated_by_noon(_run: Run) -> TaskResult<()> {
     Ok(())
 }
@@ -99,22 +96,18 @@ fn deadline_tasks(pipeline: &mut Pipeline) {
 }
 
 #[test]
-fn check_names_a_task_s_latest_start_rule_in_either_shape() {
+fn check_names_a_task_s_dates_rule_in_either_shape() {
     let output = check_output_of_every_task();
     assert!(
-        output.contains(
-            "  dated_by_noon\n    started only by people and programs\n    for every date, latest start by by_noon\n"
-        ),
+        output.contains("  dated_by_noon\n    started only by people and programs\n    for dates by by_noon\n"),
         "{output}"
     );
     assert!(
-        output.contains("  market_by_noon\n    started only by people and programs\n    each date ready by from_one, latest start by by_market_noon\n"),
+        output.contains("  market_by_noon\n    started only by people and programs\n    on dates by market_hours\n"),
         "{output}"
     );
     assert!(
-        output.contains(
-            "  undated_by_noon\n    started only by people and programs\n    each date, latest start by by_noon\n"
-        ),
+        output.contains("  undated_by_noon\n    started only by people and programs\n    on dates by by_noon\n"),
         "{output}"
     );
 }

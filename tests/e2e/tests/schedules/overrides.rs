@@ -284,7 +284,7 @@ async fn backfills_and_overrides_come_a_page_at_a_time() {
     ];
     assert_eq!(listed, expected.map(|(date, schedule)| (date.to_owned(), schedule.to_owned())));
     assert_eq!(second.next_cursor, None);
-    let date = chrono::NaiveDate::from_ymd_opt(2030, 1, 8).unwrap();
+    let date = downbeat::date!("2030-01-08");
     let one_day = overrides(&rpc, Some(date), None, None).await;
     let schedules: Vec<&str> = one_day.items.iter().map(|row| row.schedule.as_str()).collect();
     assert_eq!(schedules, ["missed_at_three", "never_fires"]);

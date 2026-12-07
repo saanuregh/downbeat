@@ -1,6 +1,6 @@
 //! The reports a trading day leads to, and the office's routine tasks around it.
 //!
-//! It shows joins and `.map` on links, the ready time of a date (`not_before`), a task that only
+//! It shows joins and `.map` on links, a `dates` rule with a ready time (`from`), a task that only
 //! cares about the newest date, a task run twice for one date, and the other forms a schedule can
 //! take: in another zone, on days of the month, in production only, slower in dev.
 
@@ -9,13 +9,14 @@ use downbeat::prelude::*;
 
 use crate::{Candles, Deployment, Market, Prices, build_candles, fetch_prices, trading_days};
 
-/// A session is ready once the market closes, at 15:30 in Mumbai (10:00 UTC).
-pub(crate) fn after_close(date: NaiveDate) -> Option<chrono::DateTime<chrono::Utc>> {
-    date.and_hms_opt(10, 0, 0).map(|close| close.and_utc())
+/// The trading days, each ready once the market closes, at 15:30 in Mumbai.
+pub(crate) fn sessions_after_close(date: NaiveDate) -> DateIs {
+    let close = chrono::NaiveTime::from_hms_opt(15, 30, 0).unwrap_or_default();
+    trading_days(date).from(downbeat::time::at(date, close, chrono_tz::Asia::Kolkata))
 }
 
 /// The day's report, from its prices and its candles, written once the market has closed.
-#[task(dates = trading_days, not_before = after_close)]
+#[task(dates = sessions_after_close)]
 pub(crate) async fn day_report(run: Run, date: ForDate, (prices, candles): (Prices, Candles)) -> TaskResult<String> {
     run.progress(format!("{} prices, {} candles", prices.count, candles.rows));
     Ok(format!("report for {date}: {} prices in {} candles", prices.count, candles.rows))

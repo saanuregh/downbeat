@@ -51,7 +51,7 @@ async fn a_done_within_need_is_met_only_by_a_success_inside_the_window() {
 async fn a_backfill_run_does_not_meet_a_done_within_need() {
     let database = Database::fresh().await;
     let rpc = local_rpc(&database).await;
-    let day = chrono::NaiveDate::from_ymd_opt(2030, 1, 7).unwrap();
+    let day = downbeat::date!("2030-01-07");
     // The need names a linked child in the backfill's chain, which takes no date and no input.
     let request = BackfillRequest::new("dated", day, day);
     let _: Done = rpc.call(Request::BackfillsStart { request, preview: false }).await;

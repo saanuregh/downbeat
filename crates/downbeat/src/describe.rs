@@ -57,27 +57,20 @@ pub(crate) fn triggers_and_conditions(registry: &Registry, task: &RegisteredTask
         };
         lines.push(format!("needs {} {what}", need.task));
     }
-    for condition in &task.conditions {
-        lines.push(format!("only if '{}'", condition.name));
+    if let Some(rule) = &task.spec.accepts {
+        lines.push(format!("if {} accepts its input", rule.name));
     }
     if lines.is_empty() {
         lines.push("started only by people and programs".to_owned());
     }
     // What dates it runs for is not a trigger, so it comes after.
-    let latest_start = task.spec.not_after.as_ref().map_or_default(|rule| format!(", latest start by {}", rule.name));
-    let ready =
-        task.spec.not_before.as_ref().map_or_default(|rule| format!(", ready by {}", rule.name)) + &latest_start;
     if task.spec.dated {
         let dates =
             task.spec.dates.as_ref().map_or_else(|| "every date".to_owned(), |rule| format!("dates by {}", rule.name));
         let latest = if task.spec.latest_date_only { ", the latest only" } else { "" };
-        lines.push(format!("for {dates}{latest}{ready}"));
+        lines.push(format!("for {dates}{latest}"));
     } else if let Some(rule) = &task.spec.dates {
-        lines.push(format!("on dates by {}{ready}", rule.name));
-    } else if let Some(rule) = &task.spec.not_before {
-        lines.push(format!("each date ready by {}{latest_start}", rule.name));
-    } else if task.spec.not_after.is_some() {
-        lines.push(format!("each date{latest_start}"));
+        lines.push(format!("on dates by {}", rule.name));
     }
     lines
 }

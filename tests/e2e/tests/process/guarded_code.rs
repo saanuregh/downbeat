@@ -19,7 +19,7 @@ async fn a_condition_that_panics_in_a_start_preview_counts_as_false() {
     let preview = |text: &str| rpc.start("panics_when_tested", &json!({ "text": text })).ignore_conditions().preview();
 
     let panicked: Preview = preview("panic").await.unwrap();
-    assert_eq!(panicked.false_conditions, ["only if 'calm'"], "{panicked:?}");
+    assert_eq!(panicked.false_conditions, ["calm does not accept this input"], "{panicked:?}");
     let calm: Preview = preview("fine").await.unwrap();
     assert!(calm.false_conditions.is_empty(), "the API still answers after the panic: {calm:?}");
     let runs: i64 = sqlx::query_scalar("SELECT count(*) FROM downbeat.run").fetch_one(&database.pool).await.unwrap();
@@ -125,7 +125,7 @@ async fn a_callback_that_panics_costs_only_that_delivery() {
 async fn a_panicking_dates_rule_answers_rule_failed() {
     let database = Database::fresh().await;
     let rpc = local_rpc_in(&database, ScheduleGroup::Rules).await;
-    let date = chrono::NaiveDate::from_ymd_opt(2030, 1, 7).unwrap();
+    let date = downbeat::date!("2030-01-07");
     let start = |preview| Request::TasksStart {
         name: "on_a_panicking_rule".into(),
         request: StartRequest::default(),

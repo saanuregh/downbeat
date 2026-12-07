@@ -92,16 +92,16 @@ For example:
 - `for_date` names the date a dated task's run is for; default the task's latest date that is ready.
   An undated task refuses it (`bad_request`).
 - Whatever date is asked for, the run is created. When the task's `dates` rule turns its date off,
-  it ends `skipped` with `date_off`. When its `not_before` rule says the date is not ready, it
-  waits as `scheduled_later`. When its `not_after` rule's latest start for the date has passed by
-  the time it may start, it ends `expired`. `ignore_conditions` runs it anyway. A preview says
-  each.
+  it ends `skipped` with `date_off`. When the rule's `from` for the date has not come, it waits as
+  `scheduled_later`. When the rule's `until` for the date has passed by the time it may start, it
+  ends `expired`. When the task's `accepts` rule does not accept the input, it ends `skipped` with
+  `not_accepted`. `ignore_conditions` runs it anyway. A preview says each.
 - `StartRequest`'s options are described in [start options](../integrate/api.md#start-options).
 - `schedules.run_now` starts the schedule's task with the input the schedule gives an occurrence at
   the database's now, in the definition's zone. An `input` in its request is `bad_input`; a schedule
   the server's definition does not have is `not_found`; an input function that fails or panics is
   `bad_input`. Dated overrides and a pause of the schedule do not hold it back; the task's
-  `dates`, `not_before` and `not_after` rules do. The run and its audit entry record the schedule, and its
+  `dates` and `accepts` rules do. The run and its audit entry record the schedule, and its
   `idempotency_key` is scoped to the schedule as well as the task. See [Run now](../operate/actions.md#run-now).
 
 ### Runs and chains
@@ -236,7 +236,7 @@ rows, a word in `data.code`:
 | -32000 | `not_found` | No such task, pipeline, chain, run, schedule, queue, override or backfill. |
 | -32000 | `conflict` | The call does not fit the current state, such as retrying an unfinished run. |
 | -32000 | `bad_input` | The input or output does not fit the task's type, or a dry run of a task that does not support it. |
-| -32000 | `rule_failed` | A `dates`, `not_before` or `not_after` rule of the product failed while the call was answered: it panicked, or the input does not fit it. The product's code failed, not the call; the message names the rule. |
+| -32000 | `rule_failed` | A `dates` rule of the product failed while the call was answered: it panicked, or the input does not fit it. The product's code failed, not the call; the message names the rule. |
 | -32000 | `database` | The server's database could not answer just now: unreachable, a deadlock or serialisation failure, a statement or lock timeout, or a read-only server. Try again. |
 | -32000 | `internal` | The server failed to answer for another reason; its log has the error. |
 

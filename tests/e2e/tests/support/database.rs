@@ -151,7 +151,7 @@ pub async fn seed_history(database: &Database, tasks: &[String], days: i64, per_
            FROM c CROSS JOIN LATERAL (
                 SELECT * FROM (VALUES ('succeeded', NULL, NULL, 'Succeeded.'),
                                       ('failed', NULL, 'error', 'Failed: an error.'),
-                                      ('skipped', 'condition_false', NULL, 'Skipped: a condition is false.'))
+                                      ('skipped', 'not_accepted', NULL, 'Skipped: a task does not accept this input.'))
                                 AS o(status, skipped_because, failed_because, reason)
                  WHERE o.status = CASE WHEN (hashtext(c.chain_id::text) & 2147483647) % 100 < 90 THEN 'succeeded'
                                        WHEN (hashtext(c.chain_id::text) & 2147483647) % 100 < 97 THEN 'failed'

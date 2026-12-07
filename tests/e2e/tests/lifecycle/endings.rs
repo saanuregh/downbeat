@@ -37,8 +37,8 @@ async fn conditions_skip_with_a_reason() {
 
     let guarded_run = client.start(guarded, Number { n: -1 }).await.unwrap();
     let skipped = finished(&database.pool, guarded_run.run_id(), SOON).await;
-    assert_eq!((skipped.status.as_str(), skipped.skipped_because.as_deref()), ("skipped", Some("condition_false")));
-    assert_eq!(skipped.reason, "Skipped: condition 'positive' was false.");
+    assert_eq!((skipped.status.as_str(), skipped.skipped_because.as_deref()), ("skipped", Some("not_accepted")));
+    assert_eq!(skipped.reason, "Skipped: positive does not accept this input.");
 
     let need = client.start(condition_tasks::needs_recent_success, Number { n: 1 }).await.unwrap();
     let unmet = finished(&database.pool, need.run_id(), SOON).await;

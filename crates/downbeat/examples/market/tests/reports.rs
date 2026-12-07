@@ -1,11 +1,11 @@
 //! The reports pipeline: its tasks called directly, and its schedules asked about any date.
 
 use chrono::{NaiveTime, TimeZone, Utc};
-use downbeat::Outcome;
 use downbeat::testing::{ScheduleLookup, Schedules, TestRun};
+use downbeat::{DateIs, Outcome};
 
 use super::date;
-use crate::reports::{after_close, day_report, poll_feed};
+use crate::reports::{day_report, poll_feed, sessions_after_close};
 use crate::{Candles, Deployment, Prices, definition_for};
 
 fn production() -> Schedules {
@@ -14,8 +14,9 @@ fn production() -> Schedules {
 
 #[test]
 fn a_session_is_ready_at_the_close_in_mumbai() {
-    let ready = after_close(date(2026, 11, 23));
-    assert_eq!(ready, Some(Utc.with_ymd_and_hms(2026, 11, 23, 10, 0, 0).unwrap()));
+    let close = Utc.with_ymd_and_hms(2026, 11, 23, 10, 0, 0).unwrap();
+    assert_eq!(sessions_after_close(date(2026, 11, 23)), DateIs::open().from(close));
+    assert_eq!(sessions_after_close(date(2026, 11, 22)), DateIs::off("weekend"), "a Sunday has no session");
 }
 
 #[tokio::test]

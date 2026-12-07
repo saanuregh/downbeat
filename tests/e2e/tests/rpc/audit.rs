@@ -2,7 +2,6 @@
 
 use crate::support;
 
-use chrono::NaiveDate;
 use downbeat::rpc::Request;
 use downbeat::rpc::types::{BackfillRequest, Done, MarkSucceededRequest, OverrideRequest, PauseKind};
 use downbeat_e2e::*;
@@ -86,7 +85,7 @@ async fn audits_every_change(database: &Database, rpc: &Rpc, actor: &str) {
     let _: Done = rpc.call(resume(PauseKind::All, None)).await;
     audited("resume").await;
 
-    let request = OverrideRequest::new(["report"], NaiveDate::from_ymd_opt(2030, 1, 7).unwrap(), "holiday");
+    let request = OverrideRequest::new(["report"], downbeat::date!("2030-01-07"), "holiday");
     let added: Done = rpc.call(Request::OverridesAdd { request, preview: false }).await;
     audited("add_override").await;
     let _: Done = rpc.call(Request::OverridesRemove { id: added.ids[0] }).await;
@@ -94,11 +93,7 @@ async fn audits_every_change(database: &Database, rpc: &Rpc, actor: &str) {
 
     // Held, so the backfill is still running when it is cancelled.
     database.hold("dated").await;
-    let backfill = BackfillRequest::new(
-        "dated",
-        NaiveDate::from_ymd_opt(2030, 1, 7).unwrap(),
-        NaiveDate::from_ymd_opt(2030, 1, 8).unwrap(),
-    );
+    let backfill = BackfillRequest::new("dated", downbeat::date!("2030-01-07"), downbeat::date!("2030-01-08"));
     let started: Done = rpc.call(Request::BackfillsStart { request: backfill, preview: false }).await;
     audited("start_backfill").await;
     let _: Done = rpc.call(Request::BackfillsCancel { id: started.id.expect("a backfill's id") }).await;

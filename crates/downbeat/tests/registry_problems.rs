@@ -194,116 +194,20 @@ fn an_expiry_under_one_minute_is_reported() {
     assert!(!problems.iter().any(|problem| problem.contains("expire_after")), "one minute is allowed: {problems:#?}");
 }
 
-fn named_rule(_date: NaiveDate) -> DateIs {
-    DateIs::Open
-}
+// A literal limit that cannot work does not compile, so these are written as consts, which only
+// `check` reads.
+const ONE_ATTEMPT: u16 = 1;
+const NO_ATTEMPTS: u16 = 0;
+const NO_RUNS: u32 = 0;
+const TEN_MINUTES: Duration = Duration::from_mins(10);
+const ONE_MINUTE: Duration = Duration::from_mins(1);
 
-fn named_ready_rule(_date: NaiveDate) -> Option<chrono::DateTime<chrono::Utc>> {
-    None
-}
-
-#[task(dates = |_: NaiveDate| DateIs::Open)]
-async fn dated_by_closure(_run: Run, date: ForDate) -> TaskResult<NaiveDate> {
-    Ok(*date)
-}
-
-#[task(not_before = |_: NaiveDate| -> Option<chrono::DateTime<chrono::Utc>> { None })]
-async fn ready_by_closure(_run: Run, date: ForDate) -> TaskResult<NaiveDate> {
-    Ok(*date)
-}
-
-#[task(not_after = |_: NaiveDate| -> Option<chrono::DateTime<chrono::Utc>> { None })]
-async fn deadline_by_closure(_run: Run, date: ForDate) -> TaskResult<NaiveDate> {
-    Ok(*date)
-}
-
-#[task(dates = named_rule, not_before = named_ready_rule, not_after = named_ready_rule)]
-async fn dated_by_named(_run: Run, date: ForDate) -> TaskResult<NaiveDate> {
-    Ok(*date)
-}
-
-fn closure_dates_rule(pipeline: &mut Pipeline) {
-    pipeline.task(dated_by_closure);
-}
-
-fn closure_not_before_rule(pipeline: &mut Pipeline) {
-    pipeline.task(ready_by_closure);
-}
-
-fn closure_not_after_rule(pipeline: &mut Pipeline) {
-    pipeline.task(deadline_by_closure);
-}
-
-fn named_rules(pipeline: &mut Pipeline) {
-    pipeline.task(dated_by_named).schedule(daily_at(["07:00"]));
-}
-
-#[test]
-fn a_rule_written_as_a_closure_is_reported() {
-    let problems = problems_of(&[("p", closure_dates_rule)]);
-    assert_reported(&problems, "dated_by_closure: its dates rule is a closure; write it as a named function");
-    let problems = problems_of(&[("p", closure_not_before_rule)]);
-    assert_reported(&problems, "ready_by_closure: its not_before rule is a closure; write it as a named function");
-    let problems = problems_of(&[("p", closure_not_after_rule)]);
-    assert_reported(&problems, "deadline_by_closure: its not_after rule is a closure; write it as a named function");
-
-    let problems = problems_of(&[("p", named_rules)]);
-    assert!(!problems.iter().any(|problem| problem.contains("is a closure")), "named rules are fine: {problems:#?}");
-}
-
-#[allow(clippy::trivially_copy_pass_by_ref, reason = "an only_if test takes the input by reference")]
-fn is_positive(number: &u32) -> bool {
-    *number > 0
-}
-
-fn closure_condition(pipeline: &mut Pipeline) {
-    pipeline.task(plain);
-    pipeline.task(takes_number).after(plain).only_if(|number: &u32| *number > 0);
-}
-
-fn named_condition(pipeline: &mut Pipeline) {
-    pipeline.task(plain);
-    pipeline.task(takes_number).after(plain).only_if(is_positive);
-}
-
-#[test]
-fn an_only_if_test_written_as_a_closure_is_reported() {
-    let problems = problems_of(&[("p", closure_condition)]);
-    assert_reported(&problems, "takes_number: its only_if test is a closure; write it as a named function");
-
-    let problems = problems_of(&[("p", named_condition)]);
-    assert!(!problems.iter().any(|problem| problem.contains("is a closure")), "a named test is fine: {problems:#?}");
-}
-
-fn is_nonzero<N: PartialEq + Default>(number: &N) -> bool {
-    *number != N::default()
-}
-
-fn pointer_condition(pipeline: &mut Pipeline) {
-    pipeline.task(plain);
-    pipeline.task(takes_number).after(plain).only_if(is_positive as fn(&u32) -> bool);
-}
-
-fn generic_condition(pipeline: &mut Pipeline) {
-    pipeline.task(plain);
-    pipeline.task(takes_number).after(plain).only_if(is_nonzero::<u32>);
-}
-
-#[test]
-fn an_only_if_test_without_a_name_is_reported_and_a_generic_one_is_named() {
-    let problems = problems_of(&[("p", pointer_condition)]);
-    assert_reported(&problems, "takes_number: its only_if test is not a named function; write it as a named function");
-
-    let problems = problems_of(&[("p", generic_condition)]);
-    assert!(!problems.iter().any(|problem| problem.contains("only_if")), "a generic function is named: {problems:#?}");
-}
-
-#[task(retry_on = [Error, Timeout])]
+#[task(attempts = ONE_ATTEMPT, retry_on = [Error, Timeout])]
 async fn retries_without_attempts(_run: Run) -> TaskResult<()> {
     Ok(())
 }
 
-#[task(backoff = 1.minutes())]
+#[task(attempts = ONE_ATTEMPT, backoff = 1.minutes())]
 async fn backs_off_without_attempts(_run: Run) -> TaskResult<()> {
     Ok(())
 }
@@ -330,7 +234,7 @@ fn a_retry_limit_with_one_attempt_is_reported() {
     );
 }
 
-#[task(attempts = 0)]
+#[task(attempts = NO_ATTEMPTS)]
 async fn no_attempts(_run: Run) -> TaskResult<()> {
     Ok(())
 }
@@ -350,12 +254,12 @@ async fn zero_give_up(_run: Run) -> TaskResult<()> {
     Ok(())
 }
 
-#[task(keep_runs_at_most = 0)]
+#[task(keep_runs_at_most = NO_RUNS)]
 async fn keeps_no_runs(_run: Run) -> TaskResult<()> {
     Ok(())
 }
 
-#[task(attempts = 2, backoff = 10.minutes()..=1.minutes())]
+#[task(attempts = 2, backoff = TEN_MINUTES..=ONE_MINUTE)]
 async fn backoff_above_its_max(_run: Run) -> TaskResult<()> {
     Ok(())
 }

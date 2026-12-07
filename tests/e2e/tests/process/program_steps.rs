@@ -6,7 +6,6 @@ use crate::support;
 use downbeat_e2e::ScheduleGroup;
 use std::time::Duration;
 
-use chrono::NaiveDate;
 use downbeat::rpc::Request;
 use downbeat::rpc::types::Done;
 use downbeat::testing::TestRun;
@@ -30,7 +29,7 @@ async fn a_task_runs_a_program_step_with_a_cleared_environment_and_reads_what_it
     assert_eq!(done.status, "succeeded", "{}", done.reason);
     assert_eq!(done.output, Some(json!({ "text": format!("{run} 1 unset (used)") })));
 
-    let day = NaiveDate::from_ymd_opt(2030, 1, 3).unwrap();
+    let day = downbeat::date!("2030-01-03");
     let dated = rpc.start_task_with("runs_a_dated_step", input(()).for_date(day)).await.run_id();
     let done = finished(&database.pool, dated, SOON).await;
     assert_eq!(done.status, "succeeded", "the step sees the run's date as TASK_DATE: {}", done.reason);

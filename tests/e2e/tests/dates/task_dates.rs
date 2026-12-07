@@ -1,14 +1,15 @@
-//! A task's own rules about dates, which every start obeys: a run for a date its `dates` rule
-//! turns off is skipped (undated tasks too, and by the input when the rule takes it), a run for a
-//! date its `not_before` rule says is not ready waits, the default date is the latest ready one,
+//! A task's `dates` rule, which every start obeys: a run for a date it turns off is skipped
+//! (undated tasks too, and by the input when the rule takes it), a run for a date whose `from` has
+//! not come waits, one whose `until` has passed expires, the default date is the latest ready one,
 //! and `ignore_conditions` runs it anyway (decisions 152 to 154).
 
 use crate::support;
 
-use chrono::{NaiveDate, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use downbeat::rpc::types::Started;
 use downbeat_e2e::ScheduleGroup;
 use downbeat_e2e::Text;
+use downbeat_e2e::dated_tasks::Window;
 use serde_json::json;
 use support::rpc::{local_rpc, local_rpc_in};
 use support::{Database, SOON, eventually, finished};
@@ -165,6 +166,44 @@ async fn a_run_for_a_date_not_ready_waits_without_spending_an_attempt_unless_con
     assert!(matches!(forced, Started::New(_)), "ignoring conditions makes the start deliberate: {forced:?}");
     let (status, _, reason) = ended(&database, forced.run_id()).await;
     assert_eq!(status, "succeeded", "{reason}");
+}
+
+/// Waits until the run waits for its date's `from`, with no call made.
+async fn waits_for_its_from(database: &Database, run: Uuid) {
+    let query = format!(
+        "SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE run_id = '{run}' AND queued_because = 'scheduled_later'
+           AND calls = 0 AND queued_reason LIKE 'Waiting until %')"
+    );
+    eventually(&database.pool, &query, SOON).await;
+}
+
+#[tokio::test]
+async fn one_dates_rule_makes_a_run_wait_until_its_from_and_expire_once_its_until_has_passed() {
+    let database = Database::fresh().await;
+    let rpc = local_rpc(&database).await;
+    let now = Utc::now();
+    let seconds = chrono::TimeDelta::seconds;
+
+    let window = Window { from: now + seconds(5), until: now + seconds(120) };
+    let runs = rpc.start("waits_then_expires", &window).send().await.unwrap().run_id();
+    let too_late = Window { from: now + seconds(5), until: now + seconds(3) };
+    let expires = rpc.start("waits_then_expires", &too_late).send().await.unwrap().run_id();
+    // The run that expires may already have ended by now, so only the one that runs is watched waiting.
+    waits_for_its_from(&database, runs).await;
+
+    let done = finished(&database.pool, runs, SOON).await;
+    assert_eq!(done.status, "succeeded", "it ran once its from had come: {}", done.reason);
+    let started: DateTime<Utc> = sqlx::query_scalar("SELECT started_at FROM downbeat.run_history WHERE run_id = $1")
+        .bind(runs)
+        .fetch_one(&database.pool)
+        .await
+        .unwrap();
+    assert!(started >= window.from, "it started at {started}, before its from {}", window.from);
+
+    let done = finished(&database.pool, expires, SOON).await;
+    assert_eq!((done.status.as_str(), done.calls), ("expired", 0), "{}", done.reason);
+    let prefix = format!("Expired: its latest start for {} was ", today());
+    assert!(done.reason.starts_with(&prefix) && done.reason.ends_with(" (in_the_window)."), "{}", done.reason);
 }
 
 #[tokio::test]
