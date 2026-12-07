@@ -18,6 +18,6 @@ if command -v actionlint >/dev/null; then
 fi
 mise-tasks/check-links
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps -p downbeat -p downbeat-client -p downbeat-macros
-cargo run -q -p downbeat --example market -- check --verify-snapshot crates/downbeat/examples/market/schedules.snapshot >/dev/null
+cargo run -q -p downbeat --example market -- check >/dev/null
 
 mise-tasks/test-rust

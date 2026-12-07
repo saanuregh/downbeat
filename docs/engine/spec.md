@@ -124,8 +124,8 @@ Modules: `job/`, `definition.rs`, `registry/`, `check.rs`, `env.rs`, `cli.rs`, `
     registered. With no environment the job exists for `check` and the test kit, but a direct
     start of it must be refused (`<job> runs only in <environments>; set DOWNBEAT_ENVIRONMENT to
     say which environment this is`), because a process that cannot tell where it is must not
-    run a job limited to some environments. `check`, the snapshot and the API's job description
-    end with `in <environments>`.
+    run a job limited to some environments. `check` and the API's job description end with
+    `in <environments>`.
 
 ## 2. Runs and statuses
 
@@ -550,7 +550,7 @@ statement:
     value's `Display`, lower-cased, each run of other characters than ASCII letters and digits
     one `_`, trimmed of `_`. Building the registry must fail when two values give one name or a
     text is empty.
-25. `check`, the snapshot and the API's schedule and job descriptions must print a schedule with
+25. `check` and the API's schedule and job descriptions must print a schedule with
     variants as written, then, in parentheses, each variant's environments and times, with the
     zone and each later part (weekdays, days of the month, day rule, expiry) only where it
     differs.

@@ -78,12 +78,12 @@ message broker; [Performance](performance.md#at-scale) measures how far that goe
 | `env.rs` | The name of every `DOWNBEAT_*` environment variable downbeat reads or sets, and the refusal of any other. |
 | `guard.rs` | Calls into product code outside a child process (schedule inputs, day rules, callbacks, `redact`, evaluating a run, a program job's function and output check), with a panic turned into an error that costs only that call. |
 | `evaluate.rs` | Building a run's input, keying it, and evaluating its `only_if` conditions and `done_for` hashes, guarded; used by the worker and by a start preview. |
-| `testing/` | The test kit: `TestRun` (`test_run.rs`), the run a job's `.test(…)` takes and the record of what the function did; `check_problems`, `check_warnings`, `snapshot` and `verify_snapshot`, which fail with one `Problems` error (`mod.rs`); `test_call` and `test_program` (`test_call.rs`), which the generated `.test(…)` calls so a test applies production's JSON, size and argument checks; `Schedules` (`schedules.rs`), a definition's schedules on any date or instant, with no database. |
+| `testing/` | The test kit: `TestRun` (`test_run.rs`), the run a job's `.test(…)` takes and the record of what the function did; `check_problems`, `check_warnings` and `check_output`, which fail with one `Problems` error (`mod.rs`); `test_call` and `test_program` (`test_call.rs`), which the generated `.test(…)` calls so a test applies production's JSON, size and argument checks; `Schedules` (`schedules.rs`), a definition's schedules on any date or instant, with no database. |
 | `measure.rs` | Hidden entry points that run one engine step (claim, prune, deliver, fire, sweep, watch) for the measurements and tests; built only with the `measure` cargo feature, which `tests/e2e` turns on, so a product cannot reach them. |
-| `check.rs` | `check` (print, snapshot, verify, warnings) and `run-once`. |
+| `check.rs` | `check` (print, warnings) and `run-once`. |
 | `registry/mod.rs` | Running the pipeline functions and checking the result: the `Registry` every process uses. Every `check` problem is found here, in `registry/checks.rs` (links, needs, cycles, joins, dependencies) or in `schedule/compile.rs`, which it calls. |
 | `registry/dates.rs` | A job's valid dates (its `dates` rule, or the one a dated follower takes from its parents), when a date is ready (its `not_before` rule), a date's latest start (its `not_after` rule), the default date, the previous valid date, the date of a start, and an undated run's date. |
-| `describe.rs` | Jobs and schedules in words, for `check`, the snapshot and the views. |
+| `describe.rs` | Jobs and schedules in words, for `check` and the views. |
 | `job/mod.rs` | The `Job` trait and `JobSpec`, a job with its types erased, including the facts its attribute gives (`dates`, `not_before`, `not_after`, `if_changed`, `latest_date_only`); input normalising and hashing. |
 | `job/data.rs` | `JobData`, shapes, the canonical identity hash. |
 | `job/outcome.rs` | `JobResult`, `JobError`, `skip`, `not_ready`, `fail`, `Outcome`. |

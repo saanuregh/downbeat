@@ -223,7 +223,7 @@ refuses to start the job too, with `<job> runs only in production; set DOWNBEAT_
 say which environment this is`, because it cannot tell where it is. `check` and the test kit still
 see the job.
 
-`check`, the schedule snapshot and the API describe it as `in production`. `check` fails on an
+`check` and the API describe it as `in production`. `check` fails on an
 empty list, a name the definition does not list, and a schedule limited to an environment outside
 the job's. Where no environment is given (`check`, the test kit), the job exists.
 

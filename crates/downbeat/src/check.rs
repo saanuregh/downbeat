@@ -1,7 +1,6 @@
 //! `check` and `run-once`: the two commands that work without the engine's tables.
 
 use crate::process_error::ProcessError;
-use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 
@@ -11,8 +10,8 @@ use crate::definition::Definition;
 use crate::job::{Body, JobEnding, JobError, Outcome, Run};
 use crate::registry::Registry;
 
-/// Builds the definition with every schedule, prints it, and writes or verifies the snapshot.
-pub(crate) fn run(definition: Definition, snapshot: Option<PathBuf>, verify: Option<PathBuf>) -> ExitCode {
+/// Builds the definition with every schedule and prints it.
+pub(crate) fn run(definition: Definition) -> ExitCode {
     let registry = match Registry::build(definition, None) {
         Ok(registry) => registry,
         Err(problems) => {
@@ -23,34 +22,11 @@ pub(crate) fn run(definition: Definition, snapshot: Option<PathBuf>, verify: Opt
             return ExitCode::FAILURE;
         }
     };
-    let text = crate::describe::snapshot(&registry);
-    print!("{text}");
+    print!("{}", crate::describe::pipelines(&registry));
     for warning in warnings(&registry) {
         eprintln!("warning: {warning}");
     }
-    if let Some(path) = snapshot
-        && let Err(error) = std::fs::write(&path, &text)
-    {
-        eprintln!("could not write {}: {error}", path.display());
-        return ExitCode::FAILURE;
-    }
-    if let Some(path) = verify
-        && let Err(stale) = compare_snapshot(&text, &path)
-    {
-        eprintln!("{stale}");
-        return ExitCode::FAILURE;
-    }
     ExitCode::SUCCESS
-}
-
-/// Whether the snapshot committed at `path` is `text`; otherwise why not, with the command that
-/// refreshes it.
-pub(crate) fn compare_snapshot(text: &str, path: &std::path::Path) -> Result<(), String> {
-    let committed = std::fs::read_to_string(path).unwrap_or_default();
-    if committed == text {
-        return Ok(());
-    }
-    Err(format!("{} is stale: run `check --snapshot {}` and commit the result", path.display(), path.display()))
 }
 
 /// Things that are allowed but worth a second look. They do not fail `check`.

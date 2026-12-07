@@ -19,8 +19,7 @@ pub use test_run::{RecordedStart, TestRun};
 use crate::definition::Definition;
 use crate::registry::Registry;
 
-/// What `check` reports wrong with a definition, one problem per line; or, from
-/// [`verify_snapshot`], why the committed snapshot is stale or missing.
+/// What `check` reports wrong with a definition, one problem per line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Problems(Vec<String>);
 
@@ -52,14 +51,14 @@ pub fn check_problems(definition: Definition) -> Result<(), Problems> {
     Registry::build(definition, None).map(|_| ()).map_err(|problems| Problems::of_build(&problems))
 }
 
-/// The text `check --snapshot` writes for a definition.
+/// The pipelines `check` prints for a definition.
 ///
 /// # Errors
 ///
 /// The problems `check` would report.
-pub fn snapshot(definition: Definition) -> Result<String, Problems> {
+pub fn check_output(definition: Definition) -> Result<String, Problems> {
     Registry::build(definition, None)
-        .map(|registry| crate::describe::snapshot(&registry))
+        .map(|registry| crate::describe::pipelines(&registry))
         .map_err(|problems| Problems::of_build(&problems))
 }
 
@@ -72,16 +71,4 @@ pub fn check_warnings(definition: Definition) -> Result<Vec<String>, Problems> {
     Registry::build(definition, None)
         .map(|registry| crate::check::warnings(&registry))
         .map_err(|problems| Problems::of_build(&problems))
-}
-
-/// Whether the snapshot committed at `path` still matches the definition, as
-/// `check --verify-snapshot` decides, so a test fails on a stale file.
-///
-/// # Errors
-///
-/// The definition's problems, or one line that says the file is stale or missing, with the
-/// command that refreshes it.
-pub fn verify_snapshot(definition: Definition, path: impl AsRef<std::path::Path>) -> Result<(), Problems> {
-    let text = snapshot(definition)?;
-    crate::check::compare_snapshot(&text, path.as_ref()).map_err(|stale| Problems(vec![stale]))
 }

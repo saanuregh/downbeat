@@ -55,7 +55,7 @@ impl BytesExt for u64 {
     }
 }
 
-/// Short human form used in snapshots and reasons: `90s`, `30m`, `2h`, `1d`, `1h30m`.
+/// Short human form used in `check`, descriptions and reasons: `90s`, `30m`, `2h`, `1d`, `1h30m`.
 pub(crate) fn format_duration(duration: Duration) -> String {
     let mut seconds = duration.as_secs();
     if seconds == 0 {

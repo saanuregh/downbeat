@@ -211,8 +211,7 @@ It warns, without failing, about:
 | --- | --- |
 | `downbeat::testing::check_problems(definition())` | `Ok(())` when `check` would pass. |
 | `downbeat::testing::check_warnings(definition())` | The warnings `check` prints. |
-| `downbeat::testing::snapshot(definition())` | The text `check --snapshot` writes. |
-| `downbeat::testing::verify_snapshot(definition(), path)` | Fails as `check --verify-snapshot` does when the committed snapshot is stale or missing. |
+| `downbeat::testing::check_output(definition())` | The pipelines `check` prints. |
 
 Each fails, as `Schedules::of` does, with `Problems`: an error whose text is one problem per line,
 also given by `.lines()`.
@@ -223,21 +222,6 @@ too. In a `#[test]`:
 ```rust
 downbeat::testing::check_problems(definition()).unwrap();
 assert_eq!(downbeat::testing::check_warnings(definition()), Ok(Vec::new()));
-downbeat::testing::verify_snapshot(definition(), "schedules.snapshot").unwrap();
 ```
 
 The [authoring tests](../../crates/downbeat/tests/authoring.rs) show these in use.
-
-### Snapshots in CI
-
-Commit a snapshot of your schedules and fail CI when it is stale:
-
-```sh
-<binary> check --snapshot schedules.snapshot          # write it
-<binary> check --verify-snapshot schedules.snapshot   # fail when it differs
-```
-
-A pull request that moves a time, changes a policy, renames a job, adds a link or changes which
-dates a job is for then shows it as a readable diff. `verify_snapshot` in a test does the same
-without a CI step of its own. The market example's snapshot is
-[`crates/downbeat/examples/market/schedules.snapshot`](../../crates/downbeat/examples/market/schedules.snapshot).

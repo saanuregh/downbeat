@@ -69,27 +69,24 @@ fn every_job(pipeline: &mut Pipeline) {
     pipeline.job(cleans_up);
 }
 
-/// The snapshot of a definition that names every job here, as `check` requires.
-fn snapshot_of_every_job() -> String {
+/// What `check` prints for a definition that names every job here, as `check` requires.
+fn check_output_of_every_job() -> String {
     let mut definition = Definition::new("UTC");
     definition.environments(["production", "staging", "dev"]);
     definition.provide(|| async { Ok::<_, std::convert::Infallible>(Calendar) });
     definition.pipeline("all", every_job);
     definition.pipeline("deadlines", deadline_jobs);
-    downbeat::testing::snapshot(definition).unwrap()
+    downbeat::testing::check_output(definition).unwrap()
 }
 
 #[test]
-fn the_snapshot_names_the_environments_a_job_exists_in() {
-    let snapshot = snapshot_of_every_job();
+fn check_names_the_environments_a_job_exists_in() {
+    let output = check_output_of_every_job();
     assert!(
-        snapshot.contains("  backs_up\n    schedule: UTC daily at 02:00, in production\n    in production\n"),
-        "{snapshot}"
+        output.contains("  backs_up\n    schedule: UTC daily at 02:00, in production\n    in production\n"),
+        "{output}"
     );
-    assert!(
-        snapshot.contains("  cleans_up\n    started only by people and programs\n    in staging, dev\n"),
-        "{snapshot}"
-    );
+    assert!(output.contains("  cleans_up\n    started only by people and programs\n    in staging, dev\n"), "{output}");
 }
 
 /// The calendar the deadline rules read.
@@ -132,22 +129,22 @@ fn deadline_jobs(pipeline: &mut Pipeline) {
 }
 
 #[test]
-fn the_snapshot_names_a_job_s_latest_start_rule_in_either_shape() {
-    let snapshot = snapshot_of_every_job();
+fn check_names_a_job_s_latest_start_rule_in_either_shape() {
+    let output = check_output_of_every_job();
     assert!(
-        snapshot.contains(
+        output.contains(
             "  dated_by_noon\n    started only by people and programs\n    for every date, latest start by by_noon\n"
         ),
-        "{snapshot}"
+        "{output}"
     );
     assert!(
-        snapshot.contains("  market_by_noon\n    started only by people and programs\n    each date ready by from_one, latest start by by_market_noon\n"),
-        "{snapshot}"
+        output.contains("  market_by_noon\n    started only by people and programs\n    each date ready by from_one, latest start by by_market_noon\n"),
+        "{output}"
     );
     assert!(
-        snapshot.contains(
+        output.contains(
             "  undated_by_noon\n    started only by people and programs\n    each date, latest start by by_noon\n"
         ),
-        "{snapshot}"
+        "{output}"
     );
 }

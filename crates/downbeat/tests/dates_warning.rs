@@ -42,7 +42,7 @@ fn a_scheduled_dated_job_without_a_dates_rule_is_warned_about() {
 }
 
 #[test]
-fn every_day_needs_nothing_provided_and_is_named_in_the_snapshot() {
-    let snapshot = downbeat::testing::snapshot(definition()).unwrap();
-    assert!(snapshot.contains("dates by every_day"), "{snapshot}");
+fn every_day_needs_nothing_provided_and_is_named_by_check() {
+    let output = downbeat::testing::check_output(definition()).unwrap();
+    assert!(output.contains("dates by every_day"), "{output}");
 }

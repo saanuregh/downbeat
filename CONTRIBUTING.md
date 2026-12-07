@@ -32,7 +32,7 @@ mise run check
 
 | Command | What it does |
 | --- | --- |
-| `mise run check` | Every check, in [`mise-tasks/check`](mise-tasks/check): `cargo fmt --check`; Clippy with warnings as errors; shellcheck and actionlint; the API docs with warnings as errors; the example's schedule snapshot; `check-links`; and `test-rust`. Run it before you open a pull request. |
+| `mise run check` | Every check, in [`mise-tasks/check`](mise-tasks/check): `cargo fmt --check`; Clippy with warnings as errors; shellcheck and actionlint; the API docs with warnings as errors; `check` on the market example; `check-links`; and `test-rust`. Run it before you open a pull request. |
 | `mise run fmt` | Format the Rust code. |
 | `mise run check-links` | Check the relative links and their anchors in the READMEs, `AGENTS.md`, `CONTRIBUTING.md`, `SECURITY.md`, `docs/` and `.github/`, with python3. |
 | `mise run test-rust [args]` | Every Rust test against a throwaway Postgres; arguments go to `cargo test`. |
@@ -84,12 +84,6 @@ for it start. To see the RPC's raw HTTP answers (status codes, error bodies), po
 Worktrees of this repository share one Cargo build folder, so end-to-end runs in two worktrees at
 once can replace each other's test product binary and fail for no reason of their own. Run them one
 at a time, or rerun a failure alone before you chase it.
-
-If you change the market example, update its snapshot:
-
-```sh
-cargo run -q -p downbeat --example market -- check --snapshot crates/downbeat/examples/market/schedules.snapshot
-```
 
 ## Code style
 

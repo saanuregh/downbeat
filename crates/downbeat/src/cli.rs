@@ -4,7 +4,6 @@
 use crate::process_error::ProcessError;
 use std::ffi::OsString;
 use std::net::SocketAddr;
-use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 
@@ -52,14 +51,7 @@ enum Command {
         common: Common,
     },
     /// Build the definition as a real start would, print every pipeline, and fail on problems.
-    Check {
-        /// Write the pipelines to this file, as a stable text to commit.
-        #[arg(long)]
-        snapshot: Option<PathBuf>,
-        /// Fail when this committed snapshot differs from the definition.
-        #[arg(long)]
-        verify_snapshot: Option<PathBuf>,
-    },
+    Check,
     /// Call one job's function in this process: no supervisor, no history and no limits.
     RunOnce {
         job: String,
@@ -261,7 +253,7 @@ pub(crate) fn init_logging() {
 
 async fn dispatch(command: Command, definition: fn() -> Definition) -> Result<ExitCode, ProcessError> {
     match command {
-        Command::Check { snapshot, verify_snapshot } => Ok(crate::check::run(definition(), snapshot, verify_snapshot)),
+        Command::Check => Ok(crate::check::run(definition())),
         Command::RunOnce { job, input, date, dry_run, environment } => {
             crate::check::run_once(definition(), environment.as_deref(), &job, input.as_deref(), date, dry_run).await
         }

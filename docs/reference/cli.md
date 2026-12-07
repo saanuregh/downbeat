@@ -15,7 +15,7 @@ environment variable is in the [environment reference](environment.md).
 <binary> server [worker] [--queues <q>] [--listen <addr>] [--api-keys <keys>] [--local]
                 [console flags] [--connections <n>] --database-url <url> [--environment <name>]
 <binary> worker [--queues <q>] [--connections <n>] --database-url <url> [--environment <name>]
-<binary> check [--snapshot <file>] [--verify-snapshot <file>]
+<binary> check
 <binary> run-once <job> [--input <json>] [--date <YYYY-MM-DD>] [--dry-run] [--environment <name>]
 <binary> start <job> [--input <json>] [--for-date <YYYY-MM-DD>] [--ignore-conditions] [--preview]
                [--server-url <url>] [--local]
@@ -69,11 +69,6 @@ see [shutdown timing](../run/deploy.md#shutdown-and-deploy-timing).
 Builds the definition as a real start would, with every schedule of every environment, prints
 every pipeline, and exits with failure when the definition has problems. Warnings go to standard
 error and do not fail it. It needs no database. What it reports is in [Testing](../build/testing.md#check).
-
-| Argument | Meaning |
-| --- | --- |
-| `--snapshot <file>` | Also write the printed pipelines to this file, as a stable text to commit. |
-| `--verify-snapshot <file>` | Fail when this committed file differs from the definition. A missing file counts as different. |
 
 ## `run-once`
 

@@ -266,7 +266,7 @@ is with `DOWNBEAT_ENVIRONMENT` or `--environment`.
 - A schedule of a job with `#[job(environments = […])]` exists only where the job does: without
   `.in_environments(…)` it takes the job's list, and with it, `check` fails on a name outside the
   job's list. See [a job in some environments only](jobs.md#a-job-in-some-environments-only).
-- `check`, the schedule snapshot and the API name the environments after its times, as in
+- `check` and the API name the environments after its times, as in
   `daily at 06:03, in production`.
 - `check` fails on an environment name the definition does not list, and on an empty list, so a
   typo cannot silently turn a schedule off.
@@ -307,7 +307,7 @@ pipeline
   the definition's list), and at most one variant may name it.
 - `.varies_in(…)` copies the schedule as it is at that point, so write it after everything every
   environment shares. `.input(…)` may come before or after it.
-- `check`, the schedule snapshot and the API print the schedule as written, then each variant's
+- `check` and the API print the schedule as written, then each variant's
   times, such as
   `Asia/Kolkata daily at 07:33, expires after 1h (uat1: daily at 07:34; uat2: daily at 07:35)`.
   The next occurrence the API and the console show is this environment's.

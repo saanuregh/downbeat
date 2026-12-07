@@ -153,9 +153,3 @@ fn the_definition_has_no_warnings() {
     let warnings = downbeat::testing::check_warnings(definition()).unwrap();
     assert!(warnings.is_empty(), "{warnings:#?}");
 }
-
-#[test]
-fn the_schedule_snapshot_is_current() {
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/market/schedules.snapshot");
-    downbeat::testing::verify_snapshot(definition(), path).unwrap();
-}

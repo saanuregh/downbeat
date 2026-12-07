@@ -1,4 +1,4 @@
-//! Jobs and schedules in words: what `check` prints, what the schedule snapshot holds, and what the
+//! Jobs and schedules in words: what `check` prints, and what the
 //! API returns as "what starts it, its conditions and policies in plain words".
 
 use std::fmt::Write as _;
@@ -162,8 +162,8 @@ pub(crate) fn triggers_and_conditions(registry: &Registry, job: &RegisteredJob) 
     lines
 }
 
-/// Every pipeline with its jobs, sorted, as `check` prints it and the snapshot stores it.
-pub(crate) fn snapshot(registry: &Registry) -> String {
+/// Every pipeline with its jobs, sorted, as `check` prints it.
+pub(crate) fn pipelines(registry: &Registry) -> String {
     let mut text = String::new();
     for (pipeline, jobs) in &registry.pipelines {
         writeln!(text, "{pipeline}").ok();
