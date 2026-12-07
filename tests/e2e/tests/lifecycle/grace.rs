@@ -9,7 +9,8 @@ use std::time::Duration;
 
 use downbeat::InAppClient;
 use downbeat_e2e::process_jobs::{
-    cleans_up_for_long, cleans_up_slowly, program_cleans_up_for_long, program_cleans_up_slowly, ticks_and_checkpoints,
+    TickFiles, cleans_up_for_long, cleans_up_slowly, program_cleans_up_for_long, program_cleans_up_slowly,
+    ticks_and_checkpoints,
 };
 use downbeat_e2e::*;
 use support::{App, Database, SOON, eventually, finished};
@@ -163,7 +164,8 @@ async fn a_call_whose_lease_is_lost_or_unreachable_during_its_grace_is_killed_at
     app.stop();
 }
 
-// The function's checkpoint waits on the held row, and so do its heartbeats: once none has
+// Once the test holds the row, the function stores a checkpoint, which waits on the held row, and so
+// do its heartbeats: once none has
 // succeeded for a whole lease (three seconds) the function is killed, though the checkpoint has
 // not been answered, so the count it writes stops growing.
 #[tokio::test]
@@ -172,15 +174,13 @@ async fn a_call_waiting_for_its_checkpoint_is_killed_when_its_lease_becomes_unre
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
     let app = App::logging_with_env(&database, &["server", "worker"], "test", &[("DOWNBEAT_QUEUES", "default=2")]);
     let count_file = app.finished_dir.join("count");
+    let row_held = app.finished_dir.join("row held");
 
-    let run = client
-        .start(ticks_and_checkpoints, Text { text: count_file.display().to_string() })
-        .no_timeout()
-        .await
-        .unwrap()
-        .run_id();
+    let files = TickFiles { count: count_file.display().to_string(), checkpoint_after: row_held.display().to_string() };
+    let run = client.start(ticks_and_checkpoints, files).no_timeout().await.unwrap().run_id();
     eventually(&database.pool, &running_function(run), SOON).await;
     let blocker = hold_row(&database, run).await;
+    std::fs::write(&row_held, "").unwrap();
     tokio::time::sleep(Duration::from_secs(7)).await;
     let before = std::fs::read_to_string(&count_file).unwrap_or_default();
     tokio::time::sleep(Duration::from_secs(1)).await;

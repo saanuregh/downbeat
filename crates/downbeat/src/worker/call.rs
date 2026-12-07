@@ -87,9 +87,10 @@ async fn lease_stops(stop: &mut watch::Receiver<Option<StopReason>>) -> StopReas
     }
 }
 
-/// Waits until the lease says the run may be someone else's (lost or unreachable). Every wait of a
-/// call watches this, a grace or a database call for the function included, because the reaper
-/// takes the run back 10 s after its lease ends, whatever the call is doing.
+/// Waits until the lease says the run may be someone else's (lost or unreachable). The grace and a
+/// function's database waits watch this, and the call's main waits watch `lease_stops`, which also
+/// reports a cancel, because the reaper takes the run back 10 s after its lease ends, whatever the
+/// call is doing.
 async fn lease_lost(stop: &mut watch::Receiver<Option<StopReason>>) -> StopReason {
     loop {
         let reason = lease_stops(stop).await;
@@ -208,6 +209,7 @@ pub(crate) async fn function(
             },
             () = deadline(limits.deadline) => break CallEnding::TimedOut,
             reason = lease_stops(&mut lease.stop) => break CallEnding::Stopped(reason),
+            // Every way out of the grace replaces this `has_checkpoint` with a fresh one.
             () = context.shutdown.stop_running.cancelled() => break CallEnding::Interrupted { has_checkpoint },
         }
     };

@@ -148,19 +148,33 @@ pub fn program_cleans_up_for_long(input: Text) -> Program {
         .env("CLEANUP_FILE", input.text)
 }
 
-/// Writes a count that grows every tenth of a second to the file it is given, from its start; after
-/// two seconds stores a checkpoint, then waits a minute.
+/// The files `ticks_and_checkpoints` writes its count to and waits for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JobData)]
+pub struct TickFiles {
+    pub count: String,
+    pub checkpoint_after: String,
+}
+
+/// Writes a count that grows every tenth of a second to the `count` file, from its start, replacing
+/// the file whole each time; once the `checkpoint_after` file exists stores a checkpoint, then waits
+/// a minute.
 #[job]
-pub async fn ticks_and_checkpoints(run: Run, input: Text) -> JobResult<()> {
+pub async fn ticks_and_checkpoints(run: Run, input: TickFiles) -> JobResult<()> {
+    let count_file = input.count.clone();
     tokio::spawn(async move {
+        let partial = format!("{count_file}.partial");
         let mut count: u64 = 0;
         loop {
-            let _ = std::fs::write(&input.text, count.to_string());
+            if std::fs::write(&partial, count.to_string()).is_ok() {
+                let _ = std::fs::rename(&partial, &count_file);
+            }
             count += 1;
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     });
-    tokio::time::sleep(Duration::from_secs(2)).await;
+    while !std::path::Path::new(&input.checkpoint_after).exists() {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
     run.checkpoint(&"stored").await?;
     tokio::time::sleep(Duration::from_secs(60)).await;
     Ok(())

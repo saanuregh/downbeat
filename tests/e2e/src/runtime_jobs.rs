@@ -277,6 +277,16 @@ pub async fn checkpoints_then_marks(run: Run, input: Text) -> JobResult<()> {
     Ok(())
 }
 
+/// Saves the checkpoint `stored at once`, then creates the file its input names, then waits a minute,
+/// long past any stop a test makes.
+#[job]
+pub async fn checkpoints_marks_then_waits(run: Run, input: Text) -> JobResult<()> {
+    run.checkpoint(&"stored at once").await?;
+    std::fs::write(&input.text, "")?;
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    Ok(())
+}
+
 /// Saves a checkpoint and fails at once, before any heartbeat; may be tried twice. A call that finds
 /// a checkpoint returns it.
 #[job(attempts = 2, backoff = 1.seconds())]
@@ -394,6 +404,7 @@ pub(crate) fn runtime_rules_jobs(pipeline: &mut Pipeline) {
     pipeline.job(exits_not_ready_for_two_seconds);
     pipeline.job(program_is_missing);
     pipeline.job(checkpoints_then_marks);
+    pipeline.job(checkpoints_marks_then_waits);
     pipeline.job(checkpoints_then_fails);
     pipeline.job(fails_for_good);
     pipeline.job(records_its_span);
