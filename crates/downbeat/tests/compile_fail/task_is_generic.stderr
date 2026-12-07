@@ -1,0 +1,5 @@
+error: a task function cannot be generic
+ --> tests/compile_fail/task_is_generic.rs:4:17
+  |
+4 | async fn generic<T>(_run: Run) -> TaskResult<()> {
+  |                 ^^^

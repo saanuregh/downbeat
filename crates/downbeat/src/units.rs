@@ -1,4 +1,4 @@
-//! `30.minutes()`: the one notation for durations in policies and schedules.
+//! `30.minutes()`: the one notation for durations in limits and schedules.
 
 use std::time::Duration;
 

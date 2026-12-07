@@ -1,4 +1,4 @@
-//! Jobs for the measurements at scale (`tests/e2e/tests/measure_at_scale.rs`).
+//! Tasks for the measurements at scale (`tests/e2e/tests/measure_at_scale.rs`).
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -18,34 +18,34 @@ pub static MEASURED_SCHEDULES: AtomicUsize = AtomicUsize::new(0);
 pub static SLOW_SCHEDULES: AtomicUsize = AtomicUsize::new(0);
 
 /// A distinct `n` makes each run its own work, so none waits for another's turn.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JobData)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TaskData)]
 pub struct Hold {
     pub seconds: u64,
     pub n: i64,
 }
 
 /// Holds its slot for a while, under the default five-minute timeout.
-#[job]
-pub async fn holds(_run: Run, input: Hold) -> JobResult<()> {
+#[task]
+pub async fn holds(_run: Run, input: Hold) -> TaskResult<()> {
     tokio::time::sleep(Duration::from_secs(input.seconds)).await;
     Ok(())
 }
 
-#[job]
-pub async fn on_many_schedules(_run: Run, input: Number) -> JobResult<()> {
+#[task]
+pub async fn on_many_schedules(_run: Run, input: Number) -> TaskResult<()> {
     let _ = input;
     Ok(())
 }
 
-#[job]
-pub async fn on_slow_schedules(_run: Run, input: Number) -> JobResult<()> {
+#[task]
+pub async fn on_slow_schedules(_run: Run, input: Number) -> TaskResult<()> {
     let _ = input;
     Ok(())
 }
 
-pub fn measured_jobs(pipeline: &mut Pipeline) {
-    pipeline.job(holds);
-    let mut scheduled = pipeline.job(on_many_schedules);
+pub fn measured_tasks(pipeline: &mut Pipeline) {
+    pipeline.task(holds);
+    let mut scheduled = pipeline.task(on_many_schedules);
     for index in 0..MEASURED_SCHEDULES.load(Ordering::Relaxed) {
         // A distinct input per schedule, so their runs are not joined as the same work.
         let n = i64::try_from(index).unwrap_or(i64::MAX);
@@ -56,7 +56,7 @@ pub fn measured_jobs(pipeline: &mut Pipeline) {
                 .input(move |_| Number { n }),
         );
     }
-    let mut slow = pipeline.job(on_slow_schedules);
+    let mut slow = pipeline.task(on_slow_schedules);
     for index in 0..SLOW_SCHEDULES.load(Ordering::Relaxed) {
         let n = i64::try_from(index).unwrap_or(i64::MAX);
         slow = slow.schedule(

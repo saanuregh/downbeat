@@ -18,13 +18,13 @@ fn session_dates(date: NaiveDate) -> DateIs {
     }
 }
 
-#[job]
-async fn tick(_run: Run) -> JobResult<()> {
+#[task]
+async fn tick(_run: Run) -> TaskResult<()> {
     Ok(())
 }
 
-#[job(dates = session_dates)]
-async fn summary(_run: Run, date: ForDate) -> JobResult<()> {
+#[task(dates = session_dates)]
+async fn summary(_run: Run, date: ForDate) -> TaskResult<()> {
     let _ = date;
     Ok(())
 }
@@ -46,7 +46,7 @@ const NAMES: [&str; 11] = [
 
 fn all(pipeline: &mut Pipeline) {
     pipeline
-        .job(tick)
+        .task(tick)
         .schedule(every(1.seconds()).named("every_second"))
         .schedule(every(7.seconds()).named("every_seven_seconds"))
         .schedule(every(90.minutes()).named("every_ninety_minutes"))
@@ -55,7 +55,7 @@ fn all(pipeline: &mut Pipeline) {
         .schedule(daily_at(["09:00"]).on_weekdays([Weekday::Mon, Weekday::Thu]).named("mondays_and_thursdays"))
         .schedule(daily_at(["06:00"]).on_days_of_month([1, 31]).named("first_and_last_of_the_month"));
     pipeline
-        .job(summary)
+        .task(summary)
         .schedule(every(10.minutes()).named("every_ten_minutes_on_sessions"))
         .schedule(daily_at(["18:00", "23:30"]).named("evening_on_sessions"))
         .schedule(daily_at(["18:00"]).named("summary_evening"))

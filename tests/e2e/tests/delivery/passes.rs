@@ -16,7 +16,7 @@ use uuid::Uuid;
 async fn a_finished_run_delivery_for_a_run_that_finished_over_a_day_ago_is_dropped() {
     let database = Database::fresh().await;
     let chain = Uuid::new_v4();
-    sqlx::query("INSERT INTO downbeat.chain (chain_id, pipeline, first_job) VALUES ($1, 'basics', 'echo')")
+    sqlx::query("INSERT INTO downbeat.chain (chain_id, pipeline, first_task) VALUES ($1, 'basics', 'echo')")
         .bind(chain)
         .execute(&database.pool)
         .await
@@ -24,7 +24,7 @@ async fn a_finished_run_delivery_for_a_run_that_finished_over_a_day_ago_is_dropp
     let (stale, recent) = (Uuid::new_v4(), Uuid::new_v4());
     for (run, finished_ago) in [(stale, "25 hours"), (recent, "1 minute")] {
         sqlx::query(
-            "WITH h AS (INSERT INTO downbeat.run_history (run_id, job_name, queue, priority, due_at, started_by, chain_id,
+            "WITH h AS (INSERT INTO downbeat.run_history (run_id, task_name, queue, priority, due_at, started_by, chain_id,
                     created_at, status, reason, finished_at)
              VALUES ($1, 'echo', 'default', 0, now(), 'person', $2, now() - $3::interval, 'succeeded', 'Succeeded.',
                      now() - $3::interval) RETURNING run_id)
@@ -53,14 +53,14 @@ async fn dropping_a_stale_delivery_logs_an_error() {
     let database = Database::fresh().await;
     let pool = &database.pool;
     let chain = Uuid::new_v4();
-    sqlx::query("INSERT INTO downbeat.chain (chain_id, pipeline, first_job) VALUES ($1, 'basics', 'echo')")
+    sqlx::query("INSERT INTO downbeat.chain (chain_id, pipeline, first_task) VALUES ($1, 'basics', 'echo')")
         .bind(chain)
         .execute(pool)
         .await
         .unwrap();
     let stale = Uuid::new_v4();
     sqlx::query(
-        "WITH h AS (INSERT INTO downbeat.run_history (run_id, job_name, queue, priority, due_at, started_by, chain_id,
+        "WITH h AS (INSERT INTO downbeat.run_history (run_id, task_name, queue, priority, due_at, started_by, chain_id,
                 created_at, status, reason, finished_at)
          VALUES ($1, 'echo', 'default', 0, now(), 'person', $2, now() - interval '25 hours', 'succeeded',
                  'Succeeded.', now() - interval '25 hours') RETURNING run_id)

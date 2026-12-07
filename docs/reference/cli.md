@@ -16,8 +16,8 @@ through `downbeat::run` ([`crates/downbeat/src/cli.rs`](../../crates/downbeat/sr
 <binary> server [worker]
 <binary> worker
 <binary> check
-<binary> run-once <job> [--input <json>] [--date <YYYY-MM-DD>] [--dry-run]
-<binary> start <job> [--input <json>] [--for-date <YYYY-MM-DD>] [--ignore-conditions] [--preview]
+<binary> run-once <task> [--input <json>] [--date <YYYY-MM-DD>] [--dry-run]
+<binary> start <task> [--input <json>] [--for-date <YYYY-MM-DD>] [--ignore-conditions] [--preview]
 <binary> migrate
 <binary> health
 <binary> keygen --name <name>
@@ -25,7 +25,7 @@ through `downbeat::run` ([`crates/downbeat/src/cli.rs`](../../crates/downbeat/sr
 
 ## `server`
 
-Fires schedules, drives backfills, delivers `on_event`, watches for overdue jobs, and
+Fires schedules, drives backfills, delivers `on_event`, watches for overdue tasks, and
 runs the reaper. With `DOWNBEAT_LISTEN` or `DOWNBEAT_LOCAL` it also serves the API, the health
 checks and the console. Runs until SIGTERM or Ctrl-C.
 
@@ -39,7 +39,7 @@ and [console](environment.md#the-console) variables, and with `worker` the
 
 ## `worker`
 
-Claims and runs jobs from the queues in `DOWNBEAT_QUEUES`, and runs the reaper. Runs until SIGTERM
+Claims and runs tasks from the queues in `DOWNBEAT_QUEUES`, and runs the reaper. Runs until SIGTERM
 or Ctrl-C; see [shutdown timing](../run/deploy.md#shutdown-and-deploy-timing). It takes no
 arguments and reads the [every-role](environment.md#every-role) and
 [worker](environment.md#workers) variables.
@@ -52,39 +52,39 @@ error and do not fail it. It needs no database. What it reports is in [Testing](
 
 ## `run-once`
 
-Calls one job's function in this process, in the foreground: no supervisor, no history, no
+Calls one task's function in this process, in the foreground: no supervisor, no history, no
 limits, no database. It prints the `Outcome`, and exits with failure when the outcome is `Failed`.
 
 | Argument | Meaning |
 | --- | --- |
-| `<job>` (positional) | Required. The job's name. |
+| `<task>` (positional) | Required. The task's name. |
 | `--input <json>` | The input, as JSON. Default `null`. |
-| `--date <YYYY-MM-DD>` | For a [dated job](../build/jobs.md#dated-jobs), the date the run is for. Default: its latest date. Refused for an undated job. |
-| `--dry-run` | A dry run. Refused for a job not marked `supports_dry_run`. |
+| `--date <YYYY-MM-DD>` | For a [dated task](../build/tasks.md#dated-tasks), the date the run is for. Default: its latest date. Refused for an undated task. |
+| `--dry-run` | A dry run. Refused for a task not marked `supports_dry_run`. |
 
 It reads `DOWNBEAT_ENVIRONMENT`.
 
-- A job that [exists only in other environments](../build/jobs.md#a-job-in-some-environments-only)
-  is refused, `<job> runs only in <environments>; this is <environment>`.
-- A `run.start(…)` in the function fails the run, naming the job, because there is no database to
+- A task that [exists only in other environments](../build/tasks.md#a-task-in-some-environments-only)
+  is refused, `<task> runs only in <environments>; this is <environment>`.
+- A `run.start(…)` in the function fails the run, naming the task, because there is no database to
   start it in.
-- A program job's program starts as a worker would start it, with its input on standard input,
+- A program task's program starts as a worker would start it, with its input on standard input,
   and its standard output and error go to the terminal, redacted as a worker redacts them. Exit status 75 prints `NotReady`, and 76 `Skipped`. It has no timeout. A
   program step (`run.run_program`) in a function runs the same way.
 
 ## `start`
 
-Starts one job through a running server's API (`jobs.start`), as the console's
+Starts one task through a running server's API (`tasks.start`), as the console's
 [Start…](../operate/actions.md#start) does: the run has history, limits and an audit entry under
-the key's name. It needs no database. It checks the job's name against this binary's definition
-and reads `--input` as JSON before it calls, so a typo fails here, naming the job.
+the key's name. It needs no database. It checks the task's name against this binary's definition
+and reads `--input` as JSON before it calls, so a typo fails here, naming the task.
 
 | Argument | Meaning |
 | --- | --- |
-| `<job>` (positional) | Required. The job's name. |
-| `--input <json>` | The input, as JSON. Default `null`. The server checks it against the job's input type. |
-| `--for-date <YYYY-MM-DD>` | For a [dated job](../build/jobs.md#dated-jobs), the date the run is for. Default: its latest date. The server refuses it for an undated job. |
-| `--ignore-conditions` | Run even when the job's conditions or date rules would skip it or hold it back. |
+| `<task>` (positional) | Required. The task's name. |
+| `--input <json>` | The input, as JSON. Default `null`. The server checks it against the task's input type. |
+| `--for-date <YYYY-MM-DD>` | For a [dated task](../build/tasks.md#dated-tasks), the date the run is for. Default: its latest date. The server refuses it for an undated task. |
+| `--ignore-conditions` | Run even when the task's conditions or date rules would skip it or hold it back. |
 | `--preview` | Print what the start would do and, with `--ignore-conditions`, the conditions that are false now; start nothing. |
 
 It calls the server in `DOWNBEAT_SERVER_URL` with the key in `DOWNBEAT_API_KEY`, or with
@@ -99,8 +99,8 @@ It prints one line:
 | `joined run <id>, already queued for the same work` | The same work was already queued; this is its run. |
 
 With `--preview` it prints each effect on its own line, then `false now: <condition>` for each
-false condition. A refused call, such as an unknown job on the server, an input that does not
-fit, a job that exists only in other environments than the server's, or a key the server does not
+false condition. A refused call, such as an unknown task on the server, an input that does not
+fit, a task that exists only in other environments than the server's, or a key the server does not
 trust, exits with failure and the server's message.
 
 ## `migrate`

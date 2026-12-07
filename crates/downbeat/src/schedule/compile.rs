@@ -6,10 +6,10 @@ use super::times::parse_time;
 use super::{CompiledSchedule, ScheduleForm, ScheduleSpec, Times};
 use crate::registry::Problems;
 
-/// The schedule's name: its own or the job's, ending with the input's text from
+/// The schedule's name: its own or the task's, ending with the input's text from
 /// `.for_each_input(…)`.
-pub(crate) fn name_of(spec: &ScheduleSpec, job: &str, problems: &mut Problems) -> String {
-    let name = spec.name.clone().unwrap_or_else(|| job.to_owned());
+pub(crate) fn name_of(spec: &ScheduleSpec, task: &str, problems: &mut Problems) -> String {
+    let name = spec.name.clone().unwrap_or_else(|| task.to_owned());
     match spec.name_suffix.as_deref() {
         None => name,
         Some("") => {
@@ -30,7 +30,7 @@ const SHORTEST_EXPIRY: std::time::Duration = std::time::Duration::from_mins(1);
 /// The schedule ready to fire; each problem with it goes to `problems`.
 pub(crate) fn compile(
     name: &str,
-    job: &'static str,
+    task: &'static str,
     spec: ScheduleSpec,
     zone: Tz,
     problems: &mut Problems,
@@ -58,7 +58,7 @@ pub(crate) fn compile(
             if interval > std::time::Duration::from_hours(24) {
                 problems.add(
                     name,
-                    "the longest interval is one day; for a weekly or monthly job use daily_at(…) with \
+                    "the longest interval is one day; for a weekly or monthly task use daily_at(…) with \
                      .on_weekdays(…) or .on_days_of_month(…)",
                 );
             }
@@ -86,7 +86,7 @@ pub(crate) fn compile(
     }
     CompiledSchedule {
         name: name.to_owned(),
-        job,
+        task,
         times,
         zone,
         weekdays: spec.weekdays,
@@ -95,6 +95,6 @@ pub(crate) fn compile(
         environments: spec.environments,
         expire_after: spec.expire_after,
         for_previous_date: spec.for_previous_date,
-        only_after_job_dates: spec.only_after_job_dates,
+        only_after_task_dates: spec.only_after_task_dates,
     }
 }

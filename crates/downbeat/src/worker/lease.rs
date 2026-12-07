@@ -28,7 +28,7 @@ pub(crate) struct Lease {
     /// The latest progress no heartbeat has saved yet.
     progress: Arc<Mutex<Option<String>>>,
     pub(crate) stop: watch::Receiver<Option<StopReason>>,
-    task: JoinHandle<()>,
+    heartbeat_loop: JoinHandle<()>,
     pool: PgPool,
     held: Held,
 }
@@ -38,8 +38,8 @@ impl Lease {
         let progress: Arc<Mutex<Option<String>>> = Arc::default();
         let (signal, stop) = watch::channel(None);
         let beating = Beating { pool: pool.clone(), held, heartbeat, length };
-        let task = tokio::spawn(beat(beating, Arc::clone(&progress), signal));
-        Lease { progress, stop, task, pool: pool.clone(), held }
+        let heartbeat_loop = tokio::spawn(beat(beating, Arc::clone(&progress), signal));
+        Lease { progress, stop, heartbeat_loop, pool: pool.clone(), held }
     }
 
     /// Saved with the next heartbeat. Progress left when the call ends is not saved.
@@ -56,7 +56,7 @@ impl Lease {
 impl Drop for Lease {
     /// A lease is never renewed by a slot that has gone, whatever way it went.
     fn drop(&mut self) {
-        self.task.abort();
+        self.heartbeat_loop.abort();
     }
 }
 

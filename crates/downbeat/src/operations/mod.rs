@@ -6,13 +6,12 @@
 //!
 //! One file per resource, as the transports file them. This module holds what they share: the
 //! [`Operations`] they act on, the actor, the mode, the answer of a change, the error, paging, and
-//! looking up a job or schedule by name.
+//! looking up a task or schedule by name.
 
 pub(crate) mod audit;
 pub(crate) mod backfills;
 pub(crate) mod calendar;
 pub(crate) mod chains;
-pub(crate) mod jobs;
 pub(crate) mod overrides;
 pub(crate) mod pauses;
 pub(crate) mod pipelines;
@@ -21,6 +20,7 @@ pub(crate) mod report;
 pub(crate) mod runs;
 pub(crate) mod schedules;
 pub(crate) mod start;
+pub(crate) mod tasks;
 
 use std::sync::Arc;
 
@@ -28,7 +28,7 @@ use crate::rpc::types::{Done, Page, PageRequest, Preview, StartedBy};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use crate::registry::{RegisteredJob, Registry};
+use crate::registry::{RegisteredTask, Registry};
 use crate::schedule::CompiledSchedule;
 
 /// What every operation acts on: the server's database and the product's definition.
@@ -116,7 +116,7 @@ pub(crate) enum Error {
     #[error("{0}")]
     Conflict(String),
     /// A value in the request does not fit what it is for, such as an output that does not match
-    /// the job's output type.
+    /// the task's output type.
     #[error("{0}")]
     BadInput(String),
     /// A `dates`, `not_before` or `not_after` rule of the product failed: the
@@ -157,18 +157,18 @@ fn bad_cursor() -> Error {
     Error::BadRequest("the cursor is not one this API returned".to_owned())
 }
 
-/// The names of the jobs a job follows, from its link; none without one.
-pub(crate) fn parents(job: &RegisteredJob) -> Vec<String> {
-    job.link.as_ref().map_or_default(|link| link.parents.iter().map(|parent| (*parent).to_owned()).collect())
+/// The names of the tasks a task follows, from its link; none without one.
+pub(crate) fn parents(task: &RegisteredTask) -> Vec<String> {
+    task.link.as_ref().map_or_default(|link| link.parents.iter().map(|parent| (*parent).to_owned()).collect())
 }
 
-pub(crate) fn job<'a>(registry: &'a Registry, name: &str) -> Result<&'a RegisteredJob, Error> {
-    registry.job(name).ok_or_else(|| Error::NotFound(format!("there is no job named {name}")))
+pub(crate) fn task<'a>(registry: &'a Registry, name: &str) -> Result<&'a RegisteredTask, Error> {
+    registry.task(name).ok_or_else(|| Error::NotFound(format!("there is no task named {name}")))
 }
 
-/// A job that does not exist in this environment cannot be started, retried or backfilled here.
-pub(crate) fn refuse_absent(registry: &Registry, job: &RegisteredJob) -> Result<(), Error> {
-    crate::starting::refuse_absent(registry, job).map_err(|absent| Error::Conflict(absent.to_string()))
+/// A task that does not exist in this environment cannot be started, retried or backfilled here.
+pub(crate) fn refuse_absent(registry: &Registry, task: &RegisteredTask) -> Result<(), Error> {
+    crate::starting::refuse_absent(registry, task).map_err(|absent| Error::Conflict(absent.to_string()))
 }
 
 pub(crate) fn known_schedule<'a>(registry: &'a Registry, name: &str) -> Result<&'a CompiledSchedule, Error> {

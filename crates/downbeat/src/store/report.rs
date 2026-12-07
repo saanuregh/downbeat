@@ -4,10 +4,10 @@ use crate::rpc::types::FailedBecause;
 use chrono::{DateTime, NaiveDate, Utc};
 use uuid::Uuid;
 
-/// One job's runs on one day, as the query returns them.
+/// One task's runs on one day, as the query returns them.
 #[derive(sqlx::FromRow)]
 pub(crate) struct DayRow {
-    pub(crate) job_name: String,
+    pub(crate) task_name: String,
     pub(crate) day: NaiveDate,
     pub(crate) succeeded: i64,
     pub(crate) failed: i64,
@@ -24,7 +24,7 @@ pub(crate) struct DayRow {
 #[derive(sqlx::FromRow)]
 pub(crate) struct WarnedRow {
     pub(crate) run_id: Uuid,
-    pub(crate) job_name: String,
+    pub(crate) task_name: String,
     pub(crate) reason: String,
     pub(crate) finished_at: DateTime<Utc>,
 }
@@ -33,7 +33,7 @@ pub(crate) struct WarnedRow {
 #[derive(sqlx::FromRow)]
 pub(crate) struct FailedRow {
     pub(crate) run_id: Uuid,
-    pub(crate) job_name: String,
+    pub(crate) task_name: String,
     pub(crate) failed_because: Option<FailedBecause>,
     pub(crate) reason: String,
     pub(crate) finished_at: DateTime<Utc>,
@@ -44,14 +44,14 @@ pub(crate) async fn today(executor: impl sqlx::PgExecutor<'_>, zone: &str) -> sq
     sqlx::query_scalar("SELECT (now() AT TIME ZONE $1)::date").bind(zone).fetch_one(executor).await
 }
 
-/// Each job's finished runs on each day in this zone from `first` on, dry runs left out.
+/// Each task's finished runs on each day in this zone from `first` on, dry runs left out.
 pub(crate) async fn days(
     executor: impl sqlx::PgExecutor<'_>,
     zone: &str,
     first: NaiveDate,
 ) -> sqlx::Result<Vec<DayRow>> {
     sqlx::query_as(
-        "SELECT job_name, (finished_at AT TIME ZONE $1)::date AS day,
+        "SELECT task_name, (finished_at AT TIME ZONE $1)::date AS day,
                 count(*) FILTER (WHERE status = 'succeeded') AS succeeded,
                 count(*) FILTER (WHERE status = 'failed') AS failed,
                 count(*) FILTER (WHERE status = 'skipped') AS skipped,
@@ -81,7 +81,7 @@ pub(crate) async fn failed_between(
     limit: i64,
 ) -> sqlx::Result<Vec<FailedRow>> {
     sqlx::query_as(
-        "SELECT run_id, job_name, failed_because, reason, finished_at FROM downbeat.run_history
+        "SELECT run_id, task_name, failed_because, reason, finished_at FROM downbeat.run_history
           WHERE status = 'failed' AND NOT dry_run
             AND finished_at >= $2::date::timestamp AT TIME ZONE $1 AND finished_at < $3::date::timestamp AT TIME ZONE $1
           ORDER BY finished_at DESC LIMIT $4",
@@ -103,7 +103,7 @@ pub(crate) async fn warned_between(
     limit: i64,
 ) -> sqlx::Result<Vec<WarnedRow>> {
     sqlx::query_as(
-        "SELECT run_id, job_name, reason, finished_at FROM downbeat.run_history
+        "SELECT run_id, task_name, reason, finished_at FROM downbeat.run_history
           WHERE status = 'succeeded' AND warnings IS NOT NULL AND marked_by IS NULL AND NOT dry_run
             AND finished_at >= $2::date::timestamp AT TIME ZONE $1 AND finished_at < $3::date::timestamp AT TIME ZONE $1
           ORDER BY finished_at DESC LIMIT $4",

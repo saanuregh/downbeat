@@ -16,7 +16,7 @@ async fn check_now_calls_a_run_that_is_not_ready_again_at_once() {
     let rpc = local_rpc(&database).await;
     let file = std::env::temp_dir().join(format!("told-{}", Uuid::new_v4()));
     std::fs::write(&file, "go").unwrap();
-    let run = rpc.start_job("not_ready_when_told", Text { text: file.display().to_string() }).await;
+    let run = rpc.start_task("not_ready_when_told", Text { text: file.display().to_string() }).await;
     let waiting = format!(
         "SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE run_id = '{}' AND status = 'queued' AND queued_because = 'not_ready')",
         run.run_id()
@@ -40,7 +40,7 @@ async fn check_now_makes_a_run_backing_off_due_and_refuses_any_other_run() {
     let rpc = local_rpc(&database).await;
     database.hold("echo").await;
 
-    let waiting = rpc.start_job("echo", Text { text: "backs off".into() }).await.run_id();
+    let waiting = rpc.start_task("echo", Text { text: "backs off".into() }).await.run_id();
     sql(
         &database,
         "UPDATE downbeat.run SET queued_because = 'backing_off', run_at = now() + interval '1 hour' WHERE run_id = $1",
@@ -60,7 +60,7 @@ async fn check_now_makes_a_run_backing_off_due_and_refuses_any_other_run() {
     let refused = rpc.refused(Request::RunsCheckNow { id: later }).await;
     assert_eq!(refusal(&refused), conflict, "a run scheduled later: {refused}");
 
-    let done = rpc.start_job("shout", Text { text: "done".into() }).await;
+    let done = rpc.start_task("shout", Text { text: "done".into() }).await;
     finished(&database.pool, done.run_id(), SOON).await;
     let refused = rpc.refused(Request::RunsCheckNow { id: done.run_id() }).await;
     assert_eq!(refusal(&refused), conflict, "a finished run: {refused}");

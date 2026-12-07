@@ -1,4 +1,4 @@
-//! Processes: the child process each function run gets, program jobs and steps, guarded product
+//! Processes: the child process each function run gets, program tasks and steps, guarded product
 //! code, timeouts and shutdown.
 
 mod child_processes;

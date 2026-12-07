@@ -1,5 +1,5 @@
 //! The checks of a whole definition once every pipeline is read: links, needs, cycles, joins, the
-//! dependencies jobs take, and the schedule options that need a dates rule.
+//! dependencies tasks take, and the schedule options that need a dates rule.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -7,23 +7,23 @@ use crate::dependencies::Dependencies;
 use crate::pipeline::NeedTest;
 use crate::schedule::CompiledSchedule;
 
-use super::{Problems, RegisteredJob};
+use super::{Problems, RegisteredTask};
 
-/// Checks links and needs, and returns each job's children.
+/// Checks links and needs, and returns each task's children.
 pub(super) fn check_graph(
-    jobs: &BTreeMap<&'static str, RegisteredJob>,
+    tasks: &BTreeMap<&'static str, RegisteredTask>,
     problems: &mut Problems,
 ) -> HashMap<&'static str, Vec<&'static str>> {
     let mut children: HashMap<&'static str, Vec<&'static str>> = HashMap::new();
-    for (name, job) in jobs {
-        if let Some(link) = &job.link {
+    for (name, task) in tasks {
+        if let Some(link) = &task.link {
             for parent in &link.parents {
-                if jobs.contains_key(parent) {
+                if tasks.contains_key(parent) {
                     children.entry(parent).or_default().push(name);
                 } else {
                     problems.add(
                         *name,
-                        format!("its parent '{parent}' is named in no pipeline; add pipeline.job({parent})"),
+                        format!("its parent '{parent}' is named in no pipeline; add pipeline.task({parent})"),
                     );
                 }
             }
@@ -32,13 +32,13 @@ pub(super) fn check_graph(
                 problems.add(*name, "a parent is listed twice");
             }
         }
-        for need in &job.needs {
-            if !jobs.contains_key(need.job) {
-                problems.add(*name, format!("it needs '{}', which is named in no pipeline", need.job));
+        for need in &task.needs {
+            if !tasks.contains_key(need.task) {
+                problems.add(*name, format!("it needs '{}', which is named in no pipeline", need.task));
             } else if matches!(need.test, NeedTest::DoneOnSameDate)
-                && let Some(undated) = [*name, need.job].into_iter().find(|job| !jobs[job].spec.dated)
+                && let Some(undated) = [*name, need.task].into_iter().find(|task| !tasks[task].spec.dated)
             {
-                problems.add(*name, format!("done_on_same_date() needs both jobs dated, and {undated} is not"));
+                problems.add(*name, format!("done_on_same_date() needs both tasks dated, and {undated} is not"));
             }
         }
     }
@@ -46,12 +46,12 @@ pub(super) fn check_graph(
         list.sort_unstable();
     }
 
-    // Cycles: walk from every job; a job met again on the current path closes a cycle.
+    // Cycles: walk from every task; a task met again on the current path closes a cycle.
     let parents_of = |name: &str| -> Vec<&'static str> {
-        jobs.get(name).and_then(|job| job.link.as_ref()).map_or_default(|link| link.parents.clone())
+        tasks.get(name).and_then(|task| task.link.as_ref()).map_or_default(|link| link.parents.clone())
     };
     let mut cyclic = BTreeSet::new();
-    for start in jobs.keys() {
+    for start in tasks.keys() {
         let mut stack = vec![(*start, vec![*start])];
         while let Some((at, path)) = stack.pop() {
             for parent in parents_of(at) {
@@ -69,9 +69,9 @@ pub(super) fn check_graph(
         problems.add(*name, "its links form a cycle");
     }
 
-    // Joins: every parent must be downstream of one common job, so they can end in one chain.
-    for (name, job) in jobs {
-        let Some(link) = &job.link else { continue };
+    // Joins: every parent must be downstream of one common task, so they can end in one chain.
+    for (name, task) in tasks {
+        let Some(link) = &task.link else { continue };
         if link.parents.len() < 2 {
             continue;
         }
@@ -84,7 +84,7 @@ pub(super) fn check_graph(
             });
         }
         if common.is_some_and(|set| set.is_empty()) {
-            problems.add(*name, "its parents can never end in the same chain: they share no first job. Give them a common first job (see the pipelines chapter)");
+            problems.add(*name, "its parents can never end in the same chain: they share no first task. Give them a common first task (see the pipelines chapter)");
         }
     }
     children
@@ -103,29 +103,29 @@ fn ancestors_and_self<'a>(name: &'a str, parents_of: &impl Fn(&str) -> Vec<&'sta
     seen
 }
 
-/// For a job with no input, whose first missing dependency may be the input written by
+/// For a task with no input, whose first missing dependency may be the input written by
 /// reference: the macro cannot tell an input from a dependency.
-fn if_an_input(job: &RegisteredJob, dependency: &crate::dependencies::Dependency) -> String {
-    if job.spec.takes_input || job.spec.dependencies.first() != Some(dependency) {
+fn if_an_input(task: &RegisteredTask, dependency: &crate::dependencies::Dependency) -> String {
+    if task.spec.takes_input || task.spec.dependencies.first() != Some(dependency) {
         return String::new();
     }
-    format!(", or if it is the job's input, take it by value: `{0}`, not `&{0}`", dependency.type_name)
+    format!(", or if it is the task's input, take it by value: `{0}`, not `&{0}`", dependency.type_name)
 }
 
 pub(super) fn check_dependencies(
-    jobs: &BTreeMap<&'static str, RegisteredJob>,
+    tasks: &BTreeMap<&'static str, RegisteredTask>,
     dependencies: &Dependencies,
     problems: &mut Problems,
 ) {
-    for (name, job) in jobs {
-        for dependency in &job.spec.dependencies {
+    for (name, task) in tasks {
+        for dependency in &task.spec.dependencies {
             if !dependencies.provides(*dependency) {
                 problems.add(
                     *name,
                     format!(
                         "it takes &{} but the definition does not provide one; add definition.provide(…){}",
                         dependency.type_name,
-                        if_an_input(job, dependency)
+                        if_an_input(task, dependency)
                     ),
                 );
             }
@@ -133,18 +133,18 @@ pub(super) fn check_dependencies(
     }
 }
 
-/// `.only_after_job_dates()` needs a job with a dates rule.
-pub(super) fn check_only_after_job_dates(
-    jobs: &BTreeMap<&'static str, RegisteredJob>,
+/// `.only_after_task_dates()` needs a task with a dates rule.
+pub(super) fn check_only_after_task_dates(
+    tasks: &BTreeMap<&'static str, RegisteredTask>,
     schedules: &BTreeMap<String, CompiledSchedule>,
     problems: &mut Problems,
 ) {
-    for (name, schedule) in schedules.iter().filter(|(_, schedule)| schedule.only_after_job_dates) {
-        if jobs.get(schedule.job).is_some_and(|job| job.spec.dates.is_none()) {
+    for (name, schedule) in schedules.iter().filter(|(_, schedule)| schedule.only_after_task_dates) {
+        if tasks.get(schedule.task).is_some_and(|task| task.spec.dates.is_none()) {
             problems.add(
-                schedule.job,
+                schedule.task,
                 format!(
-                    "its schedule {name} has .only_after_job_dates(), but the job has no dates rule, so every day is one of its dates: give it a dates rule, or remove the option"
+                    "its schedule {name} has .only_after_task_dates(), but the task has no dates rule, so every day is one of its dates: give it a dates rule, or remove the option"
                 ),
             );
         }

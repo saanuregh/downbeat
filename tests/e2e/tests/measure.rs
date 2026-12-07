@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use downbeat::InAppClient;
 use downbeat::rpc::Request;
 use downbeat::rpc::types::{
-    CalendarDay, Done, JobView, Page, QueueView, Report, RunStatus, RunView, RunsQuery, ScheduleView,
+    CalendarDay, Done, Page, QueueView, Report, RunStatus, RunView, RunsQuery, ScheduleView, TaskView,
 };
 use downbeat_e2e::*;
 use support::rpc::{Rpc, local_rpc_with, local_rpc_without_worker};
@@ -45,12 +45,12 @@ fn summary(name: &str, mut samples: Vec<Duration>) {
 async fn claim_and_heartbeat_with_a_hundred_thousand_queued_runs() {
     let database = Database::fresh().await;
     seed_queued(&database, "noop", 100_000).await;
-    let jobs = vec!["noop".to_owned()];
+    let tasks = vec!["noop".to_owned()];
     let mut claims = Vec::new();
     let mut held = Vec::new();
     for _ in 0..500 {
         let started = Instant::now();
-        held.push(downbeat::measure::claim(&database.pool, "default", &jobs).await.unwrap().unwrap());
+        held.push(downbeat::measure::claim(&database.pool, "default", &tasks).await.unwrap().unwrap());
         claims.push(started.elapsed());
     }
     summary("claim, 100k queued", claims);
@@ -64,11 +64,11 @@ async fn claim_and_heartbeat_with_a_hundred_thousand_queued_runs() {
 }
 
 /// Claims `count` runs one after another and prints their times.
-async fn time_claims(database: &Database, name: &str, jobs: &[String], count: usize) {
+async fn time_claims(database: &Database, name: &str, tasks: &[String], count: usize) {
     let mut claims = Vec::new();
     for _ in 0..count {
         let started = Instant::now();
-        downbeat::measure::claim(&database.pool, "default", jobs).await.unwrap().expect("a claimable run");
+        downbeat::measure::claim(&database.pool, "default", tasks).await.unwrap().expect("a claimable run");
         claims.push(started.elapsed());
     }
     summary(name, claims);
@@ -78,20 +78,21 @@ async fn time_claims(database: &Database, name: &str, jobs: &[String], count: us
 #[ignore = "a measurement, not a test: run it on purpose"]
 async fn claim_in_a_mixed_queue() {
     let database = Database::fresh().await;
-    // Ahead of 100,000 claimable runs: a paused job's backlog and the backlog of a job this
+    // Ahead of 100,000 claimable runs: a paused task's backlog and the backlog of a task this
     // claimer does not serve, at a higher priority.
     seed_backlog(&database, Backlog::at_priority("noop", 100_000, 0)).await;
-    for job in ["echo", "not_in_this_build"] {
-        seed_backlog(&database, Backlog::at_priority(job, 100_000, 10)).await;
+    for task in ["echo", "not_in_this_build"] {
+        seed_backlog(&database, Backlog::at_priority(task, 100_000, 10)).await;
     }
     database.hold("echo").await;
-    let jobs = vec!["echo".to_owned(), "noop".to_owned()];
-    time_claims(&database, "claim, 200,000 paused and unserved runs ahead", &jobs, 500).await;
+    let tasks = vec!["echo".to_owned(), "noop".to_owned()];
+    time_claims(&database, "claim, 200,000 paused and unserved runs ahead", &tasks, 500).await;
 
     // And 10,000 runs waiting for a turn one of them holds, which a claim still reads one by one.
-    seed_backlog(&database, Backlog { job: "noop", count: 10_000, priority: Some(10), turn_key: Some("noop:*") }).await;
+    seed_backlog(&database, Backlog { task: "noop", count: 10_000, priority: Some(10), turn_key: Some("noop:*") })
+        .await;
     start_one_of_turn(&database, "noop:*").await;
-    time_claims(&database, "claim, and 10,000 turn-blocked runs ahead", &jobs, 200).await;
+    time_claims(&database, "claim, and 10,000 turn-blocked runs ahead", &tasks, 200).await;
 }
 
 #[tokio::test]
@@ -120,10 +121,10 @@ async fn pruning_a_month_of_history() {
     let database = Database::fresh().await;
     // 60,000 finished chains of one run each, 40 days old: past the default 30-day retention.
     sqlx::query(
-        "WITH c AS (INSERT INTO downbeat.chain (chain_id, pipeline, first_job, started_at)
+        "WITH c AS (INSERT INTO downbeat.chain (chain_id, pipeline, first_task, started_at)
                     SELECT gen_random_uuid(), 'basics', 'noop', now() - interval '40 days' - n * interval '1 second'
                       FROM generate_series(1, 60000) AS n RETURNING chain_id, started_at)
-         INSERT INTO downbeat.run_history (run_id, job_name, queue, priority, due_at, started_by, chain_id, created_at,
+         INSERT INTO downbeat.run_history (run_id, task_name, queue, priority, due_at, started_by, chain_id, created_at,
                                            status, reason, finished_at)
          SELECT gen_random_uuid(), 'noop', 'default', 0, started_at, 'client', chain_id, started_at, 'succeeded', 'Succeeded.', started_at
            FROM c",
@@ -248,7 +249,7 @@ async fn the_schedules_list() {
         let (database, rpc) = with_measured_schedules(count).await;
         let client = &rpc.client;
         measure_calls(&database, &format!("schedules.list, {count} schedules"), 200, async || {
-            let list: Vec<ScheduleView> = client.call_as(Request::SchedulesList { job: None }).await.unwrap();
+            let list: Vec<ScheduleView> = client.call_as(Request::SchedulesList { task: None }).await.unwrap();
             assert_eq!(list.iter().filter(|schedule| schedule.name.starts_with("every_minute_")).count(), count);
             assert_eq!(list.iter().filter(|schedule| schedule.paused.is_some()).count(), count / 10);
         })
@@ -264,9 +265,9 @@ async fn seed_todays_occurrences(database: &Database, count: usize) {
               SELECT gen_random_uuid() AS chain_id, 'every_minute_' || n AS schedule, due
                 FROM generate_series(0, $1 - 1) AS n
                CROSS JOIN generate_series(date_trunc('day', now()), now() - interval '1 minute', interval '1 minute') AS due),
-              c AS (INSERT INTO downbeat.chain (chain_id, pipeline, first_job, started_at)
+              c AS (INSERT INTO downbeat.chain (chain_id, pipeline, first_task, started_at)
                     SELECT chain_id, 'measured', 'on_many_schedules', due FROM o)
-         INSERT INTO downbeat.run_history (run_id, job_name, queue, priority, due_at, started_by, schedule, chain_id,
+         INSERT INTO downbeat.run_history (run_id, task_name, queue, priority, due_at, started_by, schedule, chain_id,
                                            created_at, calls, status, reason, started_at, finished_at)
          SELECT gen_random_uuid(), 'on_many_schedules', 'default', 0, due, 'schedule', schedule, chain_id, due, 1,
                 'succeeded', 'Succeeded.', due, due + interval '1 second'
@@ -303,14 +304,14 @@ async fn reads_over_a_month_of_history() {
     let database = Database::fresh().await;
     let _ = sqlx::query("CREATE EXTENSION IF NOT EXISTS pg_stat_statements").execute(&database.pool).await;
     let rpc = local_rpc_without_worker(&database).await;
-    let jobs: Vec<JobView> = rpc.client.call_as(Request::JobsList {}).await.unwrap();
-    let jobs: Vec<String> = jobs.into_iter().map(|job| job.name).collect();
-    seed_history(&database, &jobs, HISTORY_DAYS, RUNS_A_DAY).await;
-    let history = format!("{} runs of {} jobs over {HISTORY_DAYS} days", HISTORY_DAYS * RUNS_A_DAY, jobs.len());
+    let tasks: Vec<TaskView> = rpc.client.call_as(Request::TasksList {}).await.unwrap();
+    let tasks: Vec<String> = tasks.into_iter().map(|task| task.name).collect();
+    seed_history(&database, &tasks, HISTORY_DAYS, RUNS_A_DAY).await;
+    let history = format!("{} runs of {} tasks over {HISTORY_DAYS} days", HISTORY_DAYS * RUNS_A_DAY, tasks.len());
     let queues = rpc.client.call_as::<Vec<QueueView>>(Request::QueuesList {}).await.unwrap().len();
 
-    measure_calls(&database, &format!("jobs.list, {history}"), 200, async || {
-        rpc.client.call_as::<Vec<JobView>>(Request::JobsList {}).await.unwrap();
+    measure_calls(&database, &format!("tasks.list, {history}"), 200, async || {
+        rpc.client.call_as::<Vec<TaskView>>(Request::TasksList {}).await.unwrap();
     })
     .await;
     measure_calls(&database, &format!("queues.list, {queues} queues"), 200, async || {
@@ -319,7 +320,7 @@ async fn reads_over_a_month_of_history() {
     .await;
     let pages = [
         ("newest", RunsQuery::new()),
-        ("one job's", RunsQuery::new().job("noop")),
+        ("one task's", RunsQuery::new().task("noop")),
         ("failed", RunsQuery::new().status(RunStatus::Failed)),
     ];
     for (which, query) in pages {
@@ -437,7 +438,7 @@ async fn statements_of_runs_and_chain_actions() {
     let app = worker_after_its_first_prune(&database, &[]).await;
     let before = statement_counts(&database).await;
     database.release().await;
-    let done = format!("SELECT count(*) = {RUNS} FROM downbeat.run_history WHERE job_name = 'noop'");
+    let done = format!("SELECT count(*) = {RUNS} FROM downbeat.run_history WHERE task_name = 'noop'");
     eventually(&database.pool, &done, Duration::from_secs(120)).await;
     per_unit("a no-op run", RUNS, &before, &statement_counts(&database).await);
     drop(app);
@@ -450,7 +451,7 @@ async fn statements_of_runs_and_chain_actions() {
     let app = worker_after_its_first_prune(&database, &[]).await;
     let before = statement_counts(&database).await;
     database.release().await;
-    let done = format!("SELECT count(*) = {CHAINS} FROM downbeat.run_history WHERE job_name = 'both'");
+    let done = format!("SELECT count(*) = {CHAINS} FROM downbeat.run_history WHERE task_name = 'both'");
     eventually(&database.pool, &done, Duration::from_secs(120)).await;
     eventually(&database.pool, "SELECT NOT EXISTS (SELECT 1 FROM downbeat.run)", Duration::from_secs(60)).await;
     per_unit("a chain of echo and its three children, four runs", CHAINS, &before, &statement_counts(&database).await);
@@ -475,9 +476,9 @@ async fn statements_of_runs_and_chain_actions() {
     })
     .await;
     let mut failed: Vec<uuid::Uuid> = sqlx::query_scalar(
-        "WITH c AS (INSERT INTO downbeat.chain (chain_id, pipeline, first_job)
+        "WITH c AS (INSERT INTO downbeat.chain (chain_id, pipeline, first_task)
                     SELECT gen_random_uuid(), 'basics', 'noop' FROM generate_series(1, $1) RETURNING chain_id)
-         INSERT INTO downbeat.run_history (run_id, job_name, queue, priority, due_at, started_by, chain_id, input, input_hash,
+         INSERT INTO downbeat.run_history (run_id, task_name, queue, priority, due_at, started_by, chain_id, input, input_hash,
                                            created_at, calls, status, failed_because, reason, finished_at)
          SELECT gen_random_uuid(), 'noop', 'default', 0, now(), 'client', chain_id, jsonb_build_object('n', 1),
                 md5(chain_id::text), now(), 1, 'failed', 'error', 'Failed.', now()

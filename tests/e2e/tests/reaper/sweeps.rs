@@ -1,5 +1,5 @@
 //! The reaper ends what nothing else will: runs past their expiry or `give_up_after` (the default
-//! one for a job this build does not have), and runs whose worker was lost with no attempt left; a
+//! one for a task this build does not have), and runs whose worker was lost with no attempt left; a
 //! run it cannot end holds up no other.
 
 use crate::support;
@@ -92,24 +92,24 @@ async fn a_start_due_later_than_give_up_after_waits_until_due() {
     assert_eq!(due_at.timestamp_micros(), later.timestamp_micros(), "it is due when it may start");
 }
 
-// 9.6: a queued run of a job this build does not have is given up once it has waited the default
+// 9.6: a queued run of a task this build does not have is given up once it has waited the default
 // `give_up_after` past its due time, not before.
 #[tokio::test]
-async fn a_run_of_a_job_this_build_does_not_have_is_given_up_after_the_default_wait() {
+async fn a_run_of_a_task_this_build_does_not_have_is_given_up_after_the_default_wait() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
     let recent = queued_echo(&client, "queued two hours ago").await;
     let old = queued_echo(&client, "queued over a day ago").await;
     sql(
         &database,
-        "UPDATE downbeat.run SET job_name = 'retired_job', created_at = now() - interval '2 hours',
+        "UPDATE downbeat.run SET task_name = 'retired_task', created_at = now() - interval '2 hours',
                 due_at = now() - interval '2 hours' WHERE run_id = $1",
         recent,
     )
     .await;
     sql(
         &database,
-        "UPDATE downbeat.run SET job_name = 'retired_job', created_at = now() - interval '25 hours',
+        "UPDATE downbeat.run SET task_name = 'retired_task', created_at = now() - interval '25 hours',
                 due_at = now() - interval '25 hours' WHERE run_id = $1",
         old,
     )
@@ -119,14 +119,14 @@ async fn a_run_of_a_job_this_build_does_not_have_is_given_up_after_the_default_w
     assert_eq!(engine.sweep(&database.pool).await, Vec::<String>::new());
 
     let done = finished(&database.pool, old, SOON).await;
-    assert_eq!((done.status.as_str(), done.failed_because.as_deref()), ("failed", Some("job_not_registered")));
-    assert_eq!(done.reason, "Failed: gave up after 1d; this build does not have the job.");
+    assert_eq!((done.status.as_str(), done.failed_because.as_deref()), ("failed", Some("task_not_registered")));
+    assert_eq!(done.reason, "Failed: gave up after 1d; this build does not have the task.");
     let waiting: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE run_id = $1)")
         .bind(recent)
         .fetch_one(&database.pool)
         .await
         .unwrap();
-    assert!(waiting, "a run of an unknown job waits the default give_up_after");
+    assert!(waiting, "a run of an unknown task waits the default give_up_after");
 }
 
 /// As if worker `gone-1` had claimed the run and started its function an hour ago, then vanished.
@@ -278,7 +278,7 @@ async fn the_reaper_skips_a_lost_run_whose_row_is_locked() {
     }
     eventually(
         pool,
-        "SELECT count(*) = 2 FROM downbeat.run WHERE job_name = 'counts' AND function_started_at IS NOT NULL",
+        "SELECT count(*) = 2 FROM downbeat.run WHERE task_name = 'counts' AND function_started_at IS NOT NULL",
         SOON,
     )
     .await;
@@ -400,10 +400,10 @@ async fn more_failing_runs_than_a_batch_hold_up_no_later_run() {
     assert_eq!(finished(pool, good, SOON).await.status, "expired");
 }
 
-/// Runs of a job at priority 0, queued two hours ago, put straight into the table.
-async fn backlog_two_hours_old(database: &Database, job: &str, count: i64) {
-    seed_backlog(database, Backlog::at_priority(job, count, 0)).await;
-    queued_two_hours_ago(database, job).await;
+/// Runs of a task at priority 0, queued two hours ago, put straight into the table.
+async fn backlog_two_hours_old(database: &Database, task: &str, count: i64) {
+    seed_backlog(database, Backlog::at_priority(task, count, 0)).await;
+    queued_two_hours_ago(database, task).await;
 }
 
 /// Sequential scans of `downbeat.run` and the entries read from its indexes, counted so far,

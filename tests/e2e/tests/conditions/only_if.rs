@@ -7,9 +7,9 @@ use std::time::Duration;
 
 use downbeat::InAppClient;
 use downbeat::rpc::types::{Preview, StartRequest};
-use downbeat_e2e::condition_jobs::*;
+use downbeat_e2e::condition_tasks::*;
 use downbeat_e2e::definition;
-use downbeat_e2e::runtime_jobs::*;
+use downbeat_e2e::runtime_tasks::*;
 use serde_json::json;
 use support::rpc::local_rpc;
 use support::{App, Database, SOON, finished};
@@ -39,7 +39,7 @@ async fn with_ignore_conditions_only_if_is_not_called() {
     let rpc = local_rpc(&database).await;
     let start_from = async |body: serde_json::Value| {
         let request: StartRequest = serde_json::from_value(body).unwrap();
-        rpc.start_job_with("counts_its_tests", request).await.run_id()
+        rpc.start_task_with("counts_its_tests", request).await.run_id()
     };
     let lines = |path: String| std::fs::read_to_string(path).map_or(0, |text| text.lines().count());
 
@@ -65,7 +65,7 @@ async fn checked(client: &InAppClient, database: &Database, passes: bool) -> (St
     let deadline = tokio::time::Instant::now() + SOON;
     loop {
         let child: Option<support::Finished> =
-            sqlx::query_as("SELECT * FROM downbeat.run_history WHERE job_name = 'checked_in_order' AND chain_id = $1")
+            sqlx::query_as("SELECT * FROM downbeat.run_history WHERE task_name = 'checked_in_order' AND chain_id = $1")
                 .bind(parent.chain_id)
                 .fetch_optional(&database.pool)
                 .await

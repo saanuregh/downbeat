@@ -1,4 +1,4 @@
-//! A job's `not_after` rule, the latest start of a date's runs: every call of a run for a date
+//! A task's `not_after` rule, the latest start of a date's runs: every call of a run for a date
 //! past its latest start ends the run `expired`, however it was started (a schedule, by hand, a
 //! retry, an automatic retry, a backfill), unless conditions are ignored or a follower shares the
 //! rule with its parent.
@@ -9,11 +9,11 @@ use chrono::{NaiveDate, Utc};
 use downbeat::measure;
 use downbeat::rpc::Request;
 use downbeat::rpc::types::{BackfillRequest, Done};
-use downbeat_e2e::dated_jobs::Deadline;
+use downbeat_e2e::dated_tasks::Deadline;
 use downbeat_e2e::definition;
 use serde_json::json;
 use support::rpc::{local_rpc, local_rpc_in};
-use support::{Database, SOON, eventually, finished, finished_job};
+use support::{Database, SOON, eventually, finished, finished_task};
 use uuid::Uuid;
 
 /// Today in the test product's zone, UTC.
@@ -89,10 +89,10 @@ async fn ignore_conditions_runs_it_anyway_and_only_a_follower_that_shares_the_ru
     let root = rpc.start("starts_by_midnight", &()).for_date(today()).ignore_conditions().send().await.unwrap();
     let (status, reason) = ended(&database, root.run_id()).await;
     assert_eq!(status, "succeeded", "{reason}");
-    let follower = finished_job(&database.pool, "follows_by_midnight", SOON).await;
+    let follower = finished_task(&database.pool, "follows_by_midnight", SOON).await;
     assert_eq!(follower.status, "succeeded", "its parent settled the date by the same rule: {}", follower.reason);
     assert_eq!(follower.output, Some(json!(today())));
-    let own_rule = finished_job(&database.pool, "follows_by_own_midnight", SOON).await;
+    let own_rule = finished_task(&database.pool, "follows_by_own_midnight", SOON).await;
     assert_eq!(own_rule.status, "expired", "a rule of its own is checked: {}", own_rule.reason);
     assert_eq!(
         own_rule.reason,
@@ -147,7 +147,7 @@ async fn a_backfill_past_the_latest_start_expires_each_date() {
 
     let runs: Vec<(Option<NaiveDate>, String, String)> = sqlx::query_as(
         "SELECT for_date, status, reason FROM downbeat.run_history
-          WHERE job_name = 'starts_by_midnight' AND started_by = 'backfill' ORDER BY for_date",
+          WHERE task_name = 'starts_by_midnight' AND started_by = 'backfill' ORDER BY for_date",
     )
     .fetch_all(pool)
     .await
@@ -185,7 +185,7 @@ async fn a_scheduled_run_past_its_latest_start_expires() {
             .unwrap();
 
     let _worker = local_rpc(&database).await;
-    let date = date.expect("a dated job's scheduled run has a date");
+    let date = date.expect("a dated task's scheduled run has a date");
     let done = finished(pool, run, SOON).await;
     assert_eq!((done.status.as_str(), done.started_by.as_str()), ("expired", "schedule"), "{}", done.reason);
     assert_eq!(done.reason, past_midnight(date));

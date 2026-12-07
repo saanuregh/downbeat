@@ -9,7 +9,7 @@ use downbeat::InAppClient;
 use downbeat_e2e::*;
 use sqlx::PgPool;
 use support::rpc::{Rpc, local_rpc_in};
-use support::{Database, SOON, eventually, finished_job};
+use support::{Database, SOON, eventually, finished_task};
 use uuid::Uuid;
 
 /// Whether a process has exited (gone, or a zombie its parent has not reaped).
@@ -35,7 +35,7 @@ async fn sigint_stops_the_worker_server_and_api_as_sigterm_does() {
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
     // `schedules` turns on a schedule that fires every second.
     let Rpc { app, base, .. } = local_rpc_in(&database, "schedules").await;
-    finished_job(pool, "ticker", SOON).await;
+    finished_task(pool, "ticker", SOON).await;
     let run = client.start(counts, Seconds { seconds: 30 }).await.unwrap().run_id();
     wait_started(pool, run, 0).await;
 
@@ -56,8 +56,8 @@ async fn sigint_stops_the_worker_server_and_api_as_sigterm_does() {
     let workers: i64 = sqlx::query_scalar("SELECT count(*) FROM downbeat.worker").fetch_one(pool).await.unwrap();
     assert_eq!(workers, 0);
     assert!(reqwest::get(format!("{base}/healthz")).await.is_err(), "the API stopped answering");
-    let ticks = "SELECT (SELECT count(*) FROM downbeat.run WHERE job_name = 'ticker')
-                      + (SELECT count(*) FROM downbeat.run_history WHERE job_name = 'ticker')";
+    let ticks = "SELECT (SELECT count(*) FROM downbeat.run WHERE task_name = 'ticker')
+                      + (SELECT count(*) FROM downbeat.run_history WHERE task_name = 'ticker')";
     let before: i64 = sqlx::query_scalar(ticks).fetch_one(pool).await.unwrap();
     tokio::time::sleep(Duration::from_secs(3)).await;
     let after: i64 = sqlx::query_scalar(ticks).fetch_one(pool).await.unwrap();

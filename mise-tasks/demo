@@ -14,7 +14,7 @@ export DOWNBEAT_DATABASE_URL="$DEV_PG_URL"
 export DOWNBEAT_ENVIRONMENT=dev
 export DOWNBEAT_QUEUES=default=4,heavy=1
 export DOWNBEAT_LOCAL=true
-# A made-up value for the job that shows how secrets are hidden.
+# A made-up value for the task that shows how secrets are hidden.
 export DEMO_UPLOAD_TOKEN=demo-upload-token-not-a-secret
 
 "$target/debug/examples/market" server worker &

@@ -6,8 +6,8 @@ use crate::support;
 use std::time::Duration;
 
 use downbeat::InAppClient;
-use downbeat_e2e::condition_jobs::*;
-use downbeat_e2e::runtime_jobs::*;
+use downbeat_e2e::condition_tasks::*;
+use downbeat_e2e::runtime_tasks::*;
 use downbeat_e2e::{Text, definition, *};
 use sqlx::PgPool;
 use support::rpc::local_rpc;
@@ -30,9 +30,9 @@ async fn if_changed_skips_a_scheduled_run_whose_input_already_succeeded() {
         downbeat::measure::fire_due_schedules(&database.pool, definition(), "rules").await.unwrap();
     }
     let scheduled: Uuid = sqlx::query_scalar(
-        "SELECT run_id FROM downbeat.run WHERE job_name = 'ticks_unless_unchanged' AND started_by = 'schedule'
+        "SELECT run_id FROM downbeat.run WHERE task_name = 'ticks_unless_unchanged' AND started_by = 'schedule'
          UNION ALL SELECT run_id FROM downbeat.run_history
-          WHERE job_name = 'ticks_unless_unchanged' AND started_by = 'schedule'",
+          WHERE task_name = 'ticks_unless_unchanged' AND started_by = 'schedule'",
     )
     .fetch_one(&database.pool)
     .await
@@ -46,11 +46,11 @@ async fn after_change_of(client: &InAppClient, pool: &PgPool, text: &str) -> (St
     let parent = client.start(echo, Text { text: text.into() }).await.unwrap().run_id();
     let chain = finished(pool, parent, SOON).await.chain_id;
     let sql = format!(
-        "SELECT EXISTS (SELECT 1 FROM downbeat.run_history WHERE job_name = 'after_change' AND chain_id = '{chain}')"
+        "SELECT EXISTS (SELECT 1 FROM downbeat.run_history WHERE task_name = 'after_change' AND chain_id = '{chain}')"
     );
     eventually(pool, &sql, SOON).await;
     sqlx::query_as(
-        "SELECT status, skipped_because FROM downbeat.run_history WHERE job_name = 'after_change' AND chain_id = $1",
+        "SELECT status, skipped_because FROM downbeat.run_history WHERE task_name = 'after_change' AND chain_id = $1",
     )
     .bind(chain)
     .fetch_one(pool)
@@ -93,13 +93,13 @@ async fn if_changed_with_one_per_compares_only_succeeded_rows_with_the_same_turn
             support::eventually(
                 &pool,
                 &format!(
-                    "SELECT EXISTS (SELECT 1 FROM downbeat.run_history WHERE job_name = 'changed_per_key' AND chain_id = '{chain}')"
+                    "SELECT EXISTS (SELECT 1 FROM downbeat.run_history WHERE task_name = 'changed_per_key' AND chain_id = '{chain}')"
                 ),
                 SOON,
             )
             .await;
             let row: (String, Option<String>) = sqlx::query_as(
-                "SELECT status, skipped_because FROM downbeat.run_history WHERE job_name = 'changed_per_key' AND chain_id = $1",
+                "SELECT status, skipped_because FROM downbeat.run_history WHERE task_name = 'changed_per_key' AND chain_id = $1",
             )
             .bind(chain)
             .fetch_one(&pool)
@@ -122,7 +122,7 @@ async fn if_changed_with_one_per_compares_only_succeeded_rows_with_the_same_turn
 }
 
 #[tokio::test]
-async fn if_changed_leaves_runs_started_by_a_client_a_caller_or_a_job_alone() {
+async fn if_changed_leaves_runs_started_by_a_client_a_caller_or_a_task_alone() {
     let database = Database::fresh().await;
     let rpc = local_rpc(&database).await;
     let app_client = InAppClient::connect(definition, &database.url).await.unwrap();
@@ -142,7 +142,7 @@ async fn if_changed_leaves_runs_started_by_a_client_a_caller_or_a_job_alone() {
     let parent = app_client.start(starts_only_when_changed, Text { text: "go".into() }).await.unwrap();
     let parent = finished(&database.pool, parent.run_id(), SOON).await;
     assert_eq!(parent.status, "succeeded", "{}", parent.reason);
-    let by_job: Uuid = parent.output.unwrap()["text"].as_str().unwrap().parse().unwrap();
-    let done = finished(&database.pool, by_job, SOON).await;
-    assert_eq!((done.started_by.as_str(), done.status.as_str()), ("job", "succeeded"), "{}", done.reason);
+    let by_task: Uuid = parent.output.unwrap()["text"].as_str().unwrap().parse().unwrap();
+    let done = finished(&database.pool, by_task, SOON).await;
+    assert_eq!((done.started_by.as_str(), done.status.as_str()), ("task", "succeeded"), "{}", done.reason);
 }

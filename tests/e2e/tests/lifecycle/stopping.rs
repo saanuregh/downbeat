@@ -7,7 +7,7 @@ use std::time::Duration;
 use downbeat::InAppClient;
 use downbeat::rpc::Request;
 use downbeat::rpc::types::Done;
-use downbeat_e2e::runtime_jobs::checkpoints_marks_then_waits;
+use downbeat_e2e::runtime_tasks::checkpoints_marks_then_waits;
 use downbeat_e2e::*;
 use support::rpc::{input, local_rpc};
 use support::{App, Database, SOON, eventually, finished};
@@ -19,7 +19,7 @@ async fn a_cancel_asks_the_function_to_stop_before_killing_it() {
     let rpc = local_rpc(&database).await;
     let marker = std::env::temp_dir().join(format!("asked-{}", Uuid::new_v4()));
 
-    let started = rpc.start_job_with("stops_when_asked", input(&Text { text: marker.display().to_string() })).await;
+    let started = rpc.start_task_with("stops_when_asked", input(&Text { text: marker.display().to_string() })).await;
     eventually(
         &database.pool,
         &format!("SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE run_id = '{}' AND calls > 0)", started.run_id()),
@@ -81,7 +81,7 @@ async fn a_run_interrupted_after_storing_its_first_checkpoint_says_it_continues_
     while !marker.exists() {
         assert!(
             tokio::time::Instant::now() < deadline,
-            "the job never returned from its checkpoint; the app logged:\n{}",
+            "the task never returned from its checkpoint; the app logged:\n{}",
             app.log()
         );
         tokio::time::sleep(Duration::from_millis(5)).await;

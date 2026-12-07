@@ -17,7 +17,7 @@ async fn a_failed_write_of_a_decision_is_tried_again() {
         "CREATE SEQUENCE public.history_insert_tries",
         "CREATE FUNCTION public.fail_twice() RETURNS trigger LANGUAGE plpgsql AS $$
          BEGIN
-             IF NEW.job_name = 'echo' AND nextval('public.history_insert_tries') <= 2 THEN
+             IF NEW.task_name = 'echo' AND nextval('public.history_insert_tries') <= 2 THEN
                  RAISE EXCEPTION 'refused on purpose';
              END IF;
              RETURN NEW;
@@ -48,7 +48,7 @@ async fn a_decision_that_cannot_be_written_is_tried_three_times_a_second_apart_t
         "CREATE SEQUENCE public.history_insert_tries",
         "CREATE FUNCTION public.fail_three_times() RETURNS trigger LANGUAGE plpgsql AS $$
          BEGIN
-             IF NEW.job_name = 'echo' AND nextval('public.history_insert_tries') <= 3 THEN
+             IF NEW.task_name = 'echo' AND nextval('public.history_insert_tries') <= 3 THEN
                  RAISE EXCEPTION 'refused on purpose';
              END IF;
              RETURN NEW;

@@ -9,7 +9,7 @@ use std::time::Duration;
 use chrono::{DateTime, NaiveDate, TimeDelta, Timelike, Utc};
 use downbeat::measure;
 use downbeat_e2e::definition;
-use downbeat_e2e::scheduling_jobs::CROWD;
+use downbeat_e2e::scheduling_tasks::CROWD;
 use serde_json::Value;
 use sqlx::PgPool;
 use support::Database;
@@ -362,7 +362,7 @@ async fn a_firing_pass_ends_even_when_firing_takes_longer_than_the_schedules_int
     let pass = measure::fire_due_schedules(&database.pool, definition(), "measured");
     tokio::time::timeout(std::time::Duration::from_secs(30), pass).await.expect("one firing pass ends").unwrap();
     let fired: i64 =
-        sqlx::query_scalar("SELECT count(DISTINCT schedule) FROM downbeat.run WHERE job_name = 'on_slow_schedules'")
+        sqlx::query_scalar("SELECT count(DISTINCT schedule) FROM downbeat.run WHERE task_name = 'on_slow_schedules'")
             .fetch_one(&database.pool)
             .await
             .unwrap();
@@ -383,7 +383,7 @@ async fn a_schedule_locked_by_another_transaction_is_skipped_not_waited_on() {
     }
     let state = async || -> (i64, Option<chrono::DateTime<chrono::Utc>>) {
         sqlx::query_as(
-            "SELECT (SELECT count(*) FROM downbeat.run WHERE job_name = 'ticks_unless_unchanged'),
+            "SELECT (SELECT count(*) FROM downbeat.run WHERE task_name = 'ticks_unless_unchanged'),
                     (SELECT watermark FROM downbeat.schedule_state WHERE schedule = 'ticks_unless_unchanged')",
         )
         .fetch_one(&database.pool)

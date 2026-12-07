@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, Datelike as _, Utc};
 use downbeat::rpc::Request;
-use downbeat::rpc::types::{CalendarDay, JobView, PauseKind, RunStatus, ScheduleView};
+use downbeat::rpc::types::{CalendarDay, PauseKind, RunStatus, ScheduleView, TaskView};
 use serde_json::json;
 use support::rpc::local_rpc_in;
 use support::{App, Database, SOON, eventually};
@@ -21,12 +21,12 @@ async fn two_servers_fire_each_occurrence_once() {
 
     eventually(
         &database.pool,
-        "SELECT count(*) >= 4 FROM downbeat.run_history WHERE job_name = 'ticker' AND status = 'succeeded'",
+        "SELECT count(*) >= 4 FROM downbeat.run_history WHERE task_name = 'ticker' AND status = 'succeeded'",
         Duration::from_secs(20),
     )
     .await;
     let duplicates: i64 = sqlx::query_scalar(
-        "SELECT count(*) - count(DISTINCT due_at) FROM downbeat.run_history WHERE job_name = 'ticker'",
+        "SELECT count(*) - count(DISTINCT due_at) FROM downbeat.run_history WHERE task_name = 'ticker'",
     )
     .fetch_one(&database.pool)
     .await
@@ -39,7 +39,7 @@ async fn a_schedule_limited_to_another_environment_does_not_fire() {
     let database = Database::fresh().await;
     let _app = App::start(&database);
     tokio::time::sleep(Duration::from_secs(3)).await;
-    let runs: i64 = sqlx::query_scalar("SELECT count(*) FROM downbeat.run_history WHERE job_name = 'ticker'")
+    let runs: i64 = sqlx::query_scalar("SELECT count(*) FROM downbeat.run_history WHERE task_name = 'ticker'")
         .fetch_one(&database.pool)
         .await
         .unwrap();
@@ -52,7 +52,7 @@ async fn the_schedules_list_shows_this_environments_schedules_with_their_next_ti
     let rpc = local_rpc_in(&database, "rules").await;
     rpc.pause_until_resumed(PauseKind::Schedule, "never_fires", "not today").await;
 
-    let schedules = rpc.call::<Vec<ScheduleView>>(Request::SchedulesList { job: None }).await;
+    let schedules = rpc.call::<Vec<ScheduleView>>(Request::SchedulesList { task: None }).await;
 
     let names: Vec<&str> = schedules.iter().map(|schedule| schedule.name.as_str()).collect();
     assert!(names.is_sorted(), "by name: {names:?}");
@@ -61,29 +61,29 @@ async fn the_schedules_list_shows_this_environments_schedules_with_their_next_ti
     let view = |name: &str| schedules.iter().find(|schedule| schedule.name == name).unwrap();
     assert_eq!(view("never_fires").paused.as_ref().map(|pause| pause.note.as_str()), Some("not today"));
     assert_eq!(view("crowd_00").paused, None);
-    assert_eq!(view("crowd_00").job, "never_on_the_clock");
+    assert_eq!(view("crowd_00").task, "never_on_the_clock");
     assert_eq!(view("never_fires").next_occurrence, None, "a schedule that never fires has no next time");
 }
 
 #[tokio::test]
-async fn the_schedules_list_keeps_one_job_s_schedules_when_asked() {
+async fn the_schedules_list_keeps_one_task_s_schedules_when_asked() {
     let database = Database::fresh().await;
     let rpc = local_rpc_in(&database, "rules").await;
-    let all = rpc.call::<Vec<ScheduleView>>(Request::SchedulesList { job: None }).await;
+    let all = rpc.call::<Vec<ScheduleView>>(Request::SchedulesList { task: None }).await;
 
-    let own: Vec<ScheduleView> = rpc.call(Request::SchedulesList { job: Some("never_on_the_clock".into()) }).await;
+    let own: Vec<ScheduleView> = rpc.call(Request::SchedulesList { task: Some("never_on_the_clock".into()) }).await;
 
-    let expected: Vec<&ScheduleView> = all.iter().filter(|schedule| schedule.job == "never_on_the_clock").collect();
-    assert!(expected.len() > 1 && expected.len() < all.len(), "the product has other jobs' schedules too");
+    let expected: Vec<&ScheduleView> = all.iter().filter(|schedule| schedule.task == "never_on_the_clock").collect();
+    assert!(expected.len() > 1 && expected.len() < all.len(), "the product has other tasks' schedules too");
     let names = |views: &[&ScheduleView]| views.iter().map(|view| view.name.clone()).collect::<Vec<_>>();
     assert_eq!(names(&own.iter().collect::<Vec<_>>()), names(&expected));
     for (view, listed) in own.iter().zip(expected) {
-        assert_eq!((&view.job, &view.times, &view.paused), (&listed.job, &listed.times, &listed.paused));
+        assert_eq!((&view.task, &view.times, &view.paused), (&listed.task, &listed.times, &listed.paused));
     }
-    let unknown: Vec<ScheduleView> = rpc.call(Request::SchedulesList { job: Some("no_such_job".into()) }).await;
-    assert!(unknown.is_empty(), "a job that is not in the definition has no schedules, as other job filters answer");
+    let unknown: Vec<ScheduleView> = rpc.call(Request::SchedulesList { task: Some("no_such_task".into()) }).await;
+    assert!(unknown.is_empty(), "a task that is not in the definition has no schedules, as other task filters answer");
     let misspelt =
-        json!({ "jsonrpc": "2.0", "id": 1, "method": "schedules.list", "params": { "jobs": "never_on_the_clock" } });
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "schedules.list", "params": { "tasks": "never_on_the_clock" } });
     let (_, answer) = rpc.post_as_caller(&misspelt.to_string()).await;
     assert_eq!(answer["error"]["code"], -32_602, "{answer}");
 }
@@ -100,7 +100,7 @@ fn next_time_on_the_31st(after: DateTime<Utc>) -> DateTime<Utc> {
         .unwrap()
 }
 
-/// The next occurrence the lists show is the schedule's own next time, from its times, its job's
+/// The next occurrence the lists show is the schedule's own next time, from its times, its task's
 /// dates rule and overrides, not when the server next looks at it: after a failed fire that is a minute
 /// away, whatever the schedule's times.
 #[tokio::test]
@@ -118,13 +118,13 @@ async fn the_next_occurrence_is_the_schedules_next_time_even_after_a_failed_fire
     .unwrap();
     let expected = next_time_on_the_31st(Utc::now());
 
-    let schedules = rpc.call::<Vec<ScheduleView>>(Request::SchedulesList { job: None }).await;
-    let job = rpc.call::<JobView>(Request::JobsGet { name: "on_the_clock".into() }).await;
+    let schedules = rpc.call::<Vec<ScheduleView>>(Request::SchedulesList { task: None }).await;
+    let task = rpc.call::<TaskView>(Request::TasksGet { name: "on_the_clock".into() }).await;
 
     let view = |name: &str| schedules.iter().find(|schedule| schedule.name == name).unwrap();
     assert_eq!(view("three_times_on_the_31st").next_occurrence, Some(expected));
     assert_eq!(view("dates_rule_panics").next_occurrence, None, "a schedule whose dates rule fails has none");
-    assert_eq!(job.next_occurrence, Some(expected), "the soonest of the job's schedules");
+    assert_eq!(task.next_occurrence, Some(expected), "the soonest of the task's schedules");
 }
 
 #[tokio::test]
@@ -192,7 +192,7 @@ async fn the_schedules_list_shows_a_schedule_that_cannot_fire_until_it_fires_aga
     .await
     .unwrap();
 
-    let schedules = rpc.call::<Vec<ScheduleView>>(Request::SchedulesList { job: None }).await;
+    let schedules = rpc.call::<Vec<ScheduleView>>(Request::SchedulesList { task: None }).await;
     let view = |name: &str| schedules.iter().find(|schedule| schedule.name == name).unwrap().clone();
     let failing = view("dates_rule_panics").failing.expect("it cannot fire");
     assert_eq!(failing.since, first_failure);
@@ -204,7 +204,7 @@ async fn the_schedules_list_shows_a_schedule_that_cannot_fire_until_it_fires_aga
         .execute(&database.pool)
         .await
         .unwrap();
-    let schedules = rpc.call::<Vec<ScheduleView>>(Request::SchedulesList { job: None }).await;
+    let schedules = rpc.call::<Vec<ScheduleView>>(Request::SchedulesList { task: None }).await;
     let after = schedules.iter().find(|schedule| schedule.name == "dates_rule_panics").unwrap();
     assert_eq!(after.failing, None);
 }

@@ -1,13 +1,13 @@
 /// Writes the start options' setters on a type, given `|this| <expression>` that yields an
 /// `Option<&mut StartRequest>` from `this: &mut Self` (`None` when the request could not be built,
 /// so the setters do nothing). `run.start`, `InAppClient` and `StartRequest` itself all use it, so
-/// every way of starting a job offers the same options under the same names. Only this crate and
+/// every way of starting a task offers the same options under the same names. Only this crate and
 /// `downbeat` expand it, so it names `::chrono` directly.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! start_setters {
     (|$this:ident| $request:expr) => {
-        /// The run's priority in its queue, any `i16`, in place of the job's policy; higher runs
+        /// The run's priority in its queue, any `i16`, in place of the task's limits; higher runs
         /// first. If the same work is already queued, that run keeps the higher of the two.
         #[must_use]
         pub fn priority(mut self, priority: i16) -> Self {
@@ -28,7 +28,7 @@ macro_rules! start_setters {
             self
         }
 
-        /// A dry run, for a job marked `supports_dry_run`; any other job refuses it.
+        /// A dry run, for a task marked `supports_dry_run`; any other task refuses it.
         #[must_use]
         pub fn dry_run(mut self) -> Self {
             let $this = &mut self;
@@ -58,7 +58,7 @@ macro_rules! start_setters {
             self
         }
 
-        /// Run even when the job's conditions are false.
+        /// Run even when the task's conditions are false.
         #[must_use]
         pub fn ignore_conditions(mut self) -> Self {
             let $this = &mut self;
@@ -68,7 +68,7 @@ macro_rules! start_setters {
             self
         }
 
-        /// A timeout for this run only, in place of the job's, in whole seconds (at least one).
+        /// A timeout for this run only, in place of the task's, in whole seconds (at least one).
         #[must_use]
         pub fn timeout(mut self, timeout: ::std::time::Duration) -> Self {
             let $this = &mut self;
@@ -88,9 +88,9 @@ macro_rules! start_setters {
             self
         }
 
-        /// For a dated job: the date the run is for, in place of the default (the latest valid
+        /// For a dated task: the date the run is for, in place of the default (the latest valid
         /// date, or the date of the run that starts it). The RPC and `InAppClient` refuse it for
-        /// an undated job; `run.start` ignores it there.
+        /// an undated task; `run.start` ignores it there.
         #[must_use]
         pub fn for_date(mut self, date: ::chrono::NaiveDate) -> Self {
             let $this = &mut self;

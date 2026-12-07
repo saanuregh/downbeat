@@ -1,5 +1,5 @@
 //! The options a start request asks for, as the engine reads them. Their setters, which every way
-//! of starting a job offers, are `downbeat_client::start_setters!`.
+//! of starting a task offers, are `downbeat_client::start_setters!`.
 
 use chrono::{DateTime, Utc};
 
@@ -19,7 +19,7 @@ pub(crate) struct StartOptions {
 }
 
 impl StartOptions {
-    /// The options a request asks for, however it was made: through the RPC, by a job's
+    /// The options a request asks for, however it was made: through the RPC, by a task's
     /// `run.start`, or by `InAppClient`.
     pub(crate) fn from_request(request: &crate::rpc::types::StartRequest) -> Self {
         StartOptions {

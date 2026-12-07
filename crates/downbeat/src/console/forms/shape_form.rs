@@ -1,6 +1,6 @@
-//! A job's input or output as form controls, shared by Start, Backfill and Mark as succeeded: one
+//! A task's input or output as form controls, shared by Start, Backfill and Mark as succeeded: one
 //! control per field of the value's shape ([`input`](super::input)), a JSON box for a value without
-//! fields, or nothing for a job that takes or returns none. Controls are named `input.<field>` or
+//! fields, or nothing for a task that takes or returns none. Controls are named `input.<field>` or
 //! `output.<field>`, and the box `input_json` or `output_json`, so they never meet the action's own
 //! fields, such as `note` or `csrf`.
 
@@ -13,10 +13,10 @@ use super::Fields;
 use super::input::{
     self, Current, Field, FieldError, FieldErrors, Kind, input_from_form, input_from_json_box, local_date_time,
 };
-use crate::job::Shape;
-use crate::rpc::types::JobView;
+use crate::rpc::types::TaskView;
+use crate::task::Shape;
 
-/// Which of a job's values a form edits.
+/// Which of a task's values a form edits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Side {
     Input,
@@ -56,7 +56,7 @@ impl Side {
     }
 }
 
-/// How a job's input or output is edited.
+/// How a task's input or output is edited.
 #[derive(Debug, Clone)]
 pub(crate) struct ShapeForm {
     side: Side,
@@ -65,7 +65,7 @@ pub(crate) struct ShapeForm {
 
 #[derive(Debug, Clone)]
 enum Controls {
-    /// The job takes or returns nothing.
+    /// The task takes or returns nothing.
     None,
     Fields(Vec<Field>),
     /// The shape has no fields: its JSON, written out.
@@ -73,14 +73,14 @@ enum Controls {
 }
 
 impl ShapeForm {
-    /// The form for `job`'s input, filled from `earlier` when given.
-    pub(crate) fn input(job: &JobView, earlier: Option<&Value>) -> ShapeForm {
-        ShapeForm::of(Side::Input, &job.input_shape, earlier)
+    /// The form for `task`'s input, filled from `earlier` when given.
+    pub(crate) fn input(task: &TaskView, earlier: Option<&Value>) -> ShapeForm {
+        ShapeForm::of(Side::Input, &task.input_shape, earlier)
     }
 
-    /// The form for `job`'s output, filled from `earlier` when given.
-    pub(crate) fn output(job: &JobView, earlier: Option<&Value>) -> ShapeForm {
-        ShapeForm::of(Side::Output, &job.output_shape, earlier)
+    /// The form for `task`'s output, filled from `earlier` when given.
+    pub(crate) fn output(task: &TaskView, earlier: Option<&Value>) -> ShapeForm {
+        ShapeForm::of(Side::Output, &task.output_shape, earlier)
     }
 
     fn of(side: Side, shape: &Value, earlier: Option<&Value>) -> ShapeForm {
@@ -99,12 +99,12 @@ impl ShapeForm {
         ShapeForm { side, controls }
     }
 
-    /// Whether the form has no controls, for a job that takes or returns nothing.
+    /// Whether the form has no controls, for a task that takes or returns nothing.
     pub(crate) fn is_empty(&self) -> bool {
         matches!(self.controls, Controls::None)
     }
 
-    /// The value the posted `fields` give, read in `zone`; `Value::Null` for a job that takes or
+    /// The value the posted `fields` give, read in `zone`; `Value::Null` for a task that takes or
     /// returns nothing.
     pub(crate) fn read(&self, fields: &Fields, zone: Tz) -> Result<Value, FieldErrors> {
         let json_box = self.side.json_box();

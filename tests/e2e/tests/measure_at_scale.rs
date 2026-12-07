@@ -179,7 +179,7 @@ fn workers(database: &Database, count: usize, queues: &str) -> Vec<App> {
 #[ignore = "a measurement, not a test: run it on purpose"]
 async fn claim_with_a_million_queued_runs() {
     let database = measured_database().await;
-    let jobs = vec!["noop".to_owned()];
+    let tasks = vec!["noop".to_owned()];
     let mut seeded = 0;
     for depth in ladder(&[100_000, 1_000_000]) {
         seed_queued(&database, "noop", i64::try_from(depth - seeded).unwrap()).await;
@@ -187,7 +187,7 @@ async fn claim_with_a_million_queued_runs() {
         let mut claims = Vec::new();
         for _ in 0..500 {
             let started = Instant::now();
-            downbeat::measure::claim(&database.pool, "default", &jobs).await.unwrap().unwrap();
+            downbeat::measure::claim(&database.pool, "default", &tasks).await.unwrap().unwrap();
             claims.push(started.elapsed());
         }
         let mean = claims.iter().sum::<Duration>() / 500;
@@ -199,7 +199,7 @@ async fn claim_with_a_million_queued_runs() {
 #[ignore = "a measurement, not a test: run it on purpose"]
 async fn concurrent_claimers_without_children() {
     let engine = Arc::new(downbeat::measure::Engine::new(definition(), None).unwrap());
-    let jobs = Arc::new(vec!["noop".to_owned()]);
+    let tasks = Arc::new(vec!["noop".to_owned()]);
     let mut previous: Option<f64> = None;
     for claimers in ladder(&[8, 16, 32, 64, 128, 256, 512, 1024]) {
         let database = measured_database().await;
@@ -212,14 +212,15 @@ async fn concurrent_claimers_without_children() {
             .unwrap();
         let measuring_from = Instant::now() + Duration::from_secs(3);
         let measuring_until = measuring_from + Duration::from_secs(20);
-        let mut tasks = tokio::task::JoinSet::new();
+        let mut claiming = tokio::task::JoinSet::new();
         for _ in 0..claimers {
-            let (pool, engine, jobs) = (pool.clone(), Arc::clone(&engine), Arc::clone(&jobs));
-            tasks.spawn(async move {
+            let (pool, engine, tasks) = (pool.clone(), Arc::clone(&engine), Arc::clone(&tasks));
+            claiming.spawn(async move {
                 let (mut ended, mut found_nothing, mut latencies) = (0_u64, 0_u64, Vec::new());
                 while Instant::now() < measuring_until {
                     let started = Instant::now();
-                    let Some((run_id, fence)) = downbeat::measure::claim(&pool, "default", &jobs).await.unwrap() else {
+                    let Some((run_id, fence)) = downbeat::measure::claim(&pool, "default", &tasks).await.unwrap()
+                    else {
                         found_nothing += 1;
                         continue;
                     };
@@ -238,14 +239,14 @@ async fn concurrent_claimers_without_children() {
         let mut latencies = Vec::new();
         let (mut ended, mut found_nothing) = (0, 0);
         let mut after = None;
-        while let Some(result) = tasks.join_next().await {
+        while let Some(result) = claiming.join_next().await {
             if after.is_none() {
                 after = Some(sample(&database).await);
             }
-            let (task_ended, task_empty, task_latencies) = result.unwrap();
-            ended += task_ended;
-            found_nothing += task_empty;
-            latencies.extend(task_latencies);
+            let (claimer_ended, claimer_empty, claimer_latencies) = result.unwrap();
+            ended += claimer_ended;
+            found_nothing += claimer_empty;
+            latencies.extend(claimer_latencies);
         }
         let after = after.unwrap();
         let runs_per_s = ended as f64 / 20.0;

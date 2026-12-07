@@ -1,4 +1,4 @@
-//! `start`: an operator starts or previews a job from a terminal, through a running server's RPC,
+//! `start`: an operator starts or previews a task from a terminal, through a running server's RPC,
 //! and the starts it refuses, locally or as the server refuses them.
 
 use crate::support;
@@ -44,12 +44,12 @@ fn created_run(printed: &Printed) -> Uuid {
     id.parse().unwrap()
 }
 
-async fn runs_of(rpc: &Rpc, job: &str) -> Vec<RunView> {
-    rpc.call::<Page<RunView>>(Request::RunsList(RunsQuery::new().job(job))).await.items
+async fn runs_of(rpc: &Rpc, task: &str) -> Vec<RunView> {
+    rpc.call::<Page<RunView>>(Request::RunsList(RunsQuery::new().task(task))).await.items
 }
 
 #[tokio::test]
-async fn an_operator_starts_a_job_by_name_with_its_input_and_the_run_is_in_the_history() {
+async fn an_operator_starts_a_task_by_name_with_its_input_and_the_run_is_in_the_history() {
     let database = Database::fresh().await;
     let rpc = keyed_rpc(&database).await;
 
@@ -58,7 +58,7 @@ async fn an_operator_starts_a_job_by_name_with_its_input_and_the_run_is_in_the_h
     let run = created_run(&printed);
 
     let done = finished(&database.pool, run, SOON).await;
-    assert_eq!((done.job_name.as_str(), done.status.as_str()), ("echo", "succeeded"));
+    assert_eq!((done.task_name.as_str(), done.status.as_str()), ("echo", "succeeded"));
     assert!(!printed.stderr.contains(&rpc.key), "the key is never printed");
 }
 
@@ -75,14 +75,14 @@ async fn a_preview_prints_the_effects_and_false_conditions_and_starts_nothing() 
 }
 
 #[tokio::test]
-async fn start_refuses_an_unknown_job_or_bad_json_locally_and_shows_the_server_s_refusals() {
+async fn start_refuses_an_unknown_task_or_bad_json_locally_and_shows_the_server_s_refusals() {
     let database = Database::fresh().await;
     let rpc = keyed_rpc(&database).await;
 
     // Refused before any call: no server answers on port 1.
-    let unknown = start(NO_SERVER, &rpc.key, &["no_such_job"]);
+    let unknown = start(NO_SERVER, &rpc.key, &["no_such_task"]);
     assert_eq!(unknown.status, Some(1), "{}", unknown.stderr);
-    assert!(unknown.stderr.contains("there is no job named no_such_job"), "{}", unknown.stderr);
+    assert!(unknown.stderr.contains("there is no task named no_such_task"), "{}", unknown.stderr);
 
     let not_json = start(NO_SERVER, &rpc.key, &["echo", "--input", "{text"]);
     assert_eq!(not_json.status, Some(1), "{}", not_json.stderr);
@@ -101,7 +101,7 @@ async fn start_refuses_an_unknown_job_or_bad_json_locally_and_shows_the_server_s
 }
 
 #[tokio::test]
-async fn start_shows_the_server_s_refusal_of_a_job_from_another_environment() {
+async fn start_shows_the_server_s_refusal_of_a_task_from_another_environment() {
     let database = Database::fresh().await;
     let rpc = keyed_rpc(&database).await;
 

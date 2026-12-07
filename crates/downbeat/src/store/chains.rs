@@ -11,7 +11,7 @@ use uuid::Uuid;
 pub(crate) struct ChainRow {
     pub(crate) chain_id: Uuid,
     pub(crate) pipeline: String,
-    pub(crate) first_job: String,
+    pub(crate) first_task: String,
     pub(crate) started_at: DateTime<Utc>,
     pub(crate) cancelled_at: Option<DateTime<Utc>>,
     pub(crate) cancelled_by: Option<String>,
@@ -37,7 +37,7 @@ pub(crate) async fn newest_of_pipelines(
     per_pipeline: i64,
 ) -> sqlx::Result<Vec<ChainRow>> {
     sqlx::query_as(
-        "SELECT c.chain_id, c.pipeline, c.first_job, c.started_at, c.cancelled_at, c.cancelled_by
+        "SELECT c.chain_id, c.pipeline, c.first_task, c.started_at, c.cancelled_at, c.cancelled_by
            FROM unnest($1::text[]) AS named (pipeline)
           CROSS JOIN LATERAL (SELECT * FROM downbeat.chain
                                WHERE pipeline = named.pipeline
@@ -50,19 +50,19 @@ pub(crate) async fn newest_of_pipelines(
     .await
 }
 
-/// Each job's latest status in each of these chains: chain, job, status (a state for an unfinished
+/// Each task's latest status in each of these chains: chain, task, status (a state for an unfinished
 /// run).
 pub(crate) async fn latest_statuses(
     executor: impl sqlx::PgExecutor<'_>,
     chain_ids: &[Uuid],
 ) -> sqlx::Result<Vec<(Uuid, String, RunStatus)>> {
     sqlx::query_as(
-        "SELECT DISTINCT ON (chain_id, job_name) chain_id, job_name, status FROM (
-            SELECT chain_id, job_name, status, created_at AS at FROM downbeat.run WHERE chain_id = ANY($1)
+        "SELECT DISTINCT ON (chain_id, task_name) chain_id, task_name, status FROM (
+            SELECT chain_id, task_name, status, created_at AS at FROM downbeat.run WHERE chain_id = ANY($1)
             UNION ALL
-            SELECT chain_id, job_name, status, finished_at FROM downbeat.run_history
+            SELECT chain_id, task_name, status, finished_at FROM downbeat.run_history
              WHERE chain_id = ANY($1)) runs
-         ORDER BY chain_id, job_name, at DESC",
+         ORDER BY chain_id, task_name, at DESC",
     )
     .bind(chain_ids)
     .fetch_all(executor)

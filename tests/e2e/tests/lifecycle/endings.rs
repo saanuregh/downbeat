@@ -4,12 +4,12 @@
 use crate::support;
 
 use downbeat::InAppClient;
-use downbeat_e2e::process_jobs::*;
+use downbeat_e2e::process_tasks::*;
 use downbeat_e2e::{Number, Text, definition, *};
-use support::{App, Database, SOON, finished, finished_job, finished_or_explain, one_slot};
+use support::{App, Database, SOON, finished, finished_or_explain, finished_task, one_slot};
 
 #[tokio::test]
-async fn a_chain_hands_each_output_to_the_next_job_and_joins_branches() {
+async fn a_chain_hands_each_output_to_the_next_task_and_joins_branches() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
     let _app = App::start(&database);
@@ -19,12 +19,12 @@ async fn a_chain_hands_each_output_to_the_next_job_and_joins_branches() {
     assert_eq!(first.status, "succeeded");
     assert_eq!(first.reason, "Succeeded.");
 
-    let loud = finished_job(&database.pool, "shout", SOON).await;
+    let loud = finished_task(&database.pool, "shout", SOON).await;
     assert_eq!(loud.output.unwrap()["text"], "HELLO");
     assert_eq!(loud.started_by, "link");
     assert_eq!(loud.chain_id, first.chain_id);
 
-    let joined = finished_job(&database.pool, "both", SOON).await;
+    let joined = finished_task(&database.pool, "both", SOON).await;
     assert_eq!(joined.output.unwrap()["text"], "hello HELLO");
     assert_eq!(joined.chain_id, first.chain_id);
 }
@@ -40,13 +40,13 @@ async fn conditions_skip_with_a_reason() {
     assert_eq!((skipped.status.as_str(), skipped.skipped_because.as_deref()), ("skipped", Some("condition_false")));
     assert_eq!(skipped.reason, "Skipped: condition 'positive' was false.");
 
-    let need = client.start(condition_jobs::needs_recent_success, Number { n: 1 }).await.unwrap();
+    let need = client.start(condition_tasks::needs_recent_success, Number { n: 1 }).await.unwrap();
     let unmet = finished(&database.pool, need.run_id(), SOON).await;
     assert_eq!(unmet.skipped_because.as_deref(), Some("need_not_met"));
 
     let nothing = client.start(empty, Text { text: String::new() }).await.unwrap();
     let skipped = finished(&database.pool, nothing.run_id(), SOON).await;
-    assert_eq!(skipped.skipped_because.as_deref(), Some("job_skipped"));
+    assert_eq!(skipped.skipped_because.as_deref(), Some("task_skipped"));
     assert_eq!(skipped.reason, "Skipped: there is nothing to do.");
 }
 
@@ -62,7 +62,7 @@ async fn if_changed_skips_a_child_whose_input_did_not_change() {
     support::eventually(
         &database.pool,
         &format!(
-            "SELECT EXISTS (SELECT 1 FROM downbeat.run_history WHERE job_name = 'after_change' AND chain_id = '{}')",
+            "SELECT EXISTS (SELECT 1 FROM downbeat.run_history WHERE task_name = 'after_change' AND chain_id = '{}')",
             first.chain_id
         ),
         SOON,
@@ -74,14 +74,14 @@ async fn if_changed_skips_a_child_whose_input_did_not_change() {
     support::eventually(
         &database.pool,
         &format!(
-            "SELECT EXISTS (SELECT 1 FROM downbeat.run_history WHERE job_name = 'after_change' AND chain_id = '{}')",
+            "SELECT EXISTS (SELECT 1 FROM downbeat.run_history WHERE task_name = 'after_change' AND chain_id = '{}')",
             second.chain_id
         ),
         SOON,
     )
     .await;
     let (because,): (Option<String>,) = sqlx::query_as(
-        "SELECT skipped_because FROM downbeat.run_history WHERE job_name = 'after_change' AND chain_id = $1",
+        "SELECT skipped_because FROM downbeat.run_history WHERE task_name = 'after_change' AND chain_id = $1",
     )
     .bind(second.chain_id)
     .fetch_one(&database.pool)
@@ -91,7 +91,7 @@ async fn if_changed_skips_a_child_whose_input_did_not_change() {
 }
 
 #[tokio::test]
-async fn a_failing_job_is_attempted_again_until_it_succeeds() {
+async fn a_failing_task_is_attempted_again_until_it_succeeds() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
     let _app = App::start(&database);
@@ -106,7 +106,7 @@ async fn a_failing_job_is_attempted_again_until_it_succeeds() {
 }
 
 #[tokio::test]
-async fn a_job_that_keeps_failing_fails_after_its_attempts() {
+async fn a_task_that_keeps_failing_fails_after_its_attempts() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
     let _app = App::start(&database);
@@ -129,7 +129,7 @@ async fn a_panic_fails_the_run_and_the_next_run_works() {
     let run = client.start(panics, ()).await.unwrap();
     let done = finished(&database.pool, run.run_id(), SOON).await;
     assert_eq!(done.failed_because.as_deref(), Some("panic"));
-    assert!(done.reason.contains("this job panics on purpose"), "{}", done.reason);
+    assert!(done.reason.contains("this task panics on purpose"), "{}", done.reason);
 
     // The slot's child process was replaced; the next run works.
     let next = client.start(echo, Text { text: "after a panic".into() }).await.unwrap();
@@ -191,7 +191,7 @@ async fn a_run_that_is_not_ready_waits_without_spending_an_attempt() {
 }
 
 #[tokio::test]
-async fn a_program_job_ends_as_its_exit_status_says() {
+async fn a_program_task_ends_as_its_exit_status_says() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
     let _app = App::start(&database);
@@ -203,7 +203,7 @@ async fn a_program_job_ends_as_its_exit_status_says() {
 
     let skipped = client.start(exits, ExitPlan { code: 76 }).await.unwrap();
     let skipped = finished(&database.pool, skipped.run_id(), SOON).await;
-    assert_eq!((skipped.status.as_str(), skipped.skipped_because.as_deref()), ("skipped", Some("job_skipped")));
+    assert_eq!((skipped.status.as_str(), skipped.skipped_because.as_deref()), ("skipped", Some("task_skipped")));
     assert_eq!(skipped.reason, "Skipped: a line on stderr.", "the last line of standard error is the reason");
 
     let waiting = client.start(exits, ExitPlan { code: 75 }).await.unwrap();
@@ -225,17 +225,17 @@ async fn a_program_job_ends_as_its_exit_status_says() {
 }
 
 #[tokio::test]
-async fn a_job_can_start_another_job() {
+async fn a_task_can_start_another_task() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
     let _app = App::start(&database);
 
-    let run = client.start(starter, Text { text: "a job".into() }).await.unwrap();
+    let run = client.start(starter, Text { text: "a task".into() }).await.unwrap();
     let done = finished(&database.pool, run.run_id(), SOON).await;
     let started: uuid::Uuid = done.output.unwrap()["text"].as_str().unwrap().parse().unwrap();
     let echoed = finished(&database.pool, started, SOON).await;
-    assert_eq!(echoed.output.unwrap()["text"], "started by a job");
-    assert_eq!(echoed.started_by, "job");
+    assert_eq!(echoed.output.unwrap()["text"], "started by a task");
+    assert_eq!(echoed.started_by, "task");
 }
 
 #[tokio::test]
@@ -342,7 +342,7 @@ async fn a_dependency_that_cannot_be_built_fails_the_call_as_an_error() {
     assert!(done.reason.contains("the warehouse is closed"), "{}", done.reason);
 
     let other = client.start(echo, Text { text: "unaffected".into() }).await.unwrap().run_id();
-    assert_eq!(finished(&database.pool, other, SOON).await.status, "succeeded", "other jobs still run");
+    assert_eq!(finished(&database.pool, other, SOON).await.status, "succeeded", "other tasks still run");
 }
 
 #[tokio::test]

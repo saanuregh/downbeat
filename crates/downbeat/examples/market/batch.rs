@@ -1,7 +1,7 @@
-//! The `batch` pipeline: jobs started by hand in the console that show policies, failures and
+//! The `batch` pipeline: tasks started by hand in the console that show limits, failures and
 //! programs. Some fail on purpose, so the console has a retry that recovers, a timeout, a panic and
-//! a crash to show. Others show a job on the heavy queue, a job that waits for its input to arrive, runs started
-//! from a job, a program run as one step, a program job that skips or is not ready, and a secret
+//! a crash to show. Others show a task on the heavy queue, a task that waits for its input to arrive, runs started
+//! from a task, a program run as one step, a program task that skips or is not ready, and a secret
 //! hidden in a failed program's output.
 
 use downbeat::prelude::*;
@@ -9,17 +9,17 @@ use downbeat::prelude::*;
 use crate::accounts::Broker;
 
 /// Rebuilds the search index, on the heavy queue with an hour to finish, under a name of its own.
-#[job(name = "rebuild_index", queue = "heavy", timeout = 1.hours(), attempts = 2)]
-async fn rebuild_search_index(run: Run) -> JobResult<()> {
+#[task(name = "rebuild_index", queue = "heavy", timeout = 1.hours(), attempts = 2)]
+async fn rebuild_search_index(run: Run) -> TaskResult<()> {
     run.progress("rebuilding the search index");
     Ok(())
 }
 
 /// Exists to show a retry in the demo: the first attempt fails, the second succeeds.
-#[job(attempts = 3, backoff = 5.seconds()..=20.seconds())]
-pub(crate) async fn fails_once(run: Run) -> JobResult<()> {
+#[task(attempts = 3, backoff = 5.seconds()..=20.seconds())]
+pub(crate) async fn fails_once(run: Run) -> TaskResult<()> {
     if run.attempt() == 1 {
-        return Err(JobError::msg("the first attempt fails on purpose"));
+        return Err(TaskError::msg("the first attempt fails on purpose"));
     }
     run.progress(format!("succeeded on attempt {}", run.attempt()));
     Ok(())
@@ -27,13 +27,13 @@ pub(crate) async fn fails_once(run: Run) -> JobResult<()> {
 
 /// Exists to show a timeout in the demo: the first attempt runs past its three seconds and is
 /// tried again, and the second returns at once.
-#[job(timeout = 3.seconds(), retry_on = [Error, Timeout], attempts = 2, kill_grace = 2.seconds())]
-pub(crate) async fn times_out_once(run: Run) -> JobResult<()> {
+#[task(timeout = 3.seconds(), retry_on = [Error, Timeout], attempts = 2, kill_grace = 2.seconds())]
+pub(crate) async fn times_out_once(run: Run) -> TaskResult<()> {
     if run.attempt() == 1 {
         run.progress("sleeping for 10 seconds");
         tokio::select! {
             () = tokio::time::sleep(std::time::Duration::from_secs(10)) => {}
-            () = run.cancelled() => return Err(JobError::msg("stopped on request")),
+            () = run.cancelled() => return Err(TaskError::msg("stopped on request")),
         }
     }
     run.progress(format!("done on attempt {}", run.attempt()));
@@ -41,21 +41,21 @@ pub(crate) async fn times_out_once(run: Run) -> JobResult<()> {
 }
 
 /// Exists to show a panic in the demo: it always panics, and a panic is never tried again.
-#[job]
-async fn panics_on_purpose(_run: Run) -> JobResult<()> {
-    panic!("this job panics on purpose");
+#[task]
+async fn panics_on_purpose(_run: Run) -> TaskResult<()> {
+    panic!("this task panics on purpose");
 }
 
 /// Exists to show a crash in the demo: it aborts its process, and the definition's event callback
 /// prints an alert.
-#[job]
-pub(crate) async fn crashes_on_purpose(_run: Run) -> JobResult<()> {
+#[task]
+pub(crate) async fn crashes_on_purpose(_run: Run) -> TaskResult<()> {
     std::process::abort();
 }
 
 /// Waits for the day's upload, which arrives two minutes after the run is due.
-#[job(recheck_every = 30.seconds(), give_up_after = 1.hours())]
-pub(crate) async fn wait_for_upload(run: Run) -> JobResult<()> {
+#[task(recheck_every = 30.seconds(), give_up_after = 1.hours())]
+pub(crate) async fn wait_for_upload(run: Run) -> TaskResult<()> {
     if run.now() < run.due_at() + chrono::Duration::minutes(2) {
         return not_ready("the upload has not arrived");
     }
@@ -64,7 +64,7 @@ pub(crate) async fn wait_for_upload(run: Run) -> JobResult<()> {
 }
 
 /// Which brokers to render reports for.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JobData)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TaskData)]
 pub(crate) struct ReportRequest {
     /// The brokers to render a report for, one run each.
     pub(crate) brokers: Vec<Broker>,
@@ -73,8 +73,8 @@ pub(crate) struct ReportRequest {
 }
 
 /// Starts one `render_report` for each broker asked for, ahead of other work in its queue.
-#[job]
-pub(crate) async fn fan_out_reports(run: Run, request: ReportRequest) -> JobResult<()> {
+#[task]
+pub(crate) async fn fan_out_reports(run: Run, request: ReportRequest) -> TaskResult<()> {
     for broker in request.brokers {
         run.start(render_report, broker).priority(5).await?;
     }
@@ -82,16 +82,16 @@ pub(crate) async fn fan_out_reports(run: Run, request: ReportRequest) -> JobResu
 }
 
 /// Renders one broker's report.
-#[job]
-pub(crate) async fn render_report(run: Run, broker: Broker) -> JobResult<()> {
+#[task]
+pub(crate) async fn render_report(run: Run, broker: Broker) -> TaskResult<()> {
     run.progress(format!("rendering the report for {broker} as run {}", run.id()));
     Ok(())
 }
 
 /// Refreshes the scrip master with a program, as one step, and records at once that the step is
 /// done, so a later attempt does not refresh it again.
-#[job]
-pub(crate) async fn read_instruments(run: Run) -> JobResult<()> {
+#[task]
+pub(crate) async fn read_instruments(run: Run) -> TaskResult<()> {
     if run.last_checkpoint::<bool>().is_none() {
         run.run_program(Program::new("/bin/sh").args(["-c", "echo 'refreshing the scrip master'"])).await?;
         run.checkpoint(&true).await?;
@@ -121,15 +121,15 @@ pub(crate) fn upload_report() -> Program {
 }
 
 pub(crate) fn batch(pipeline: &mut Pipeline) {
-    pipeline.job(rebuild_search_index);
-    pipeline.job(fails_once);
-    pipeline.job(times_out_once);
-    pipeline.job(panics_on_purpose);
-    pipeline.job(crashes_on_purpose);
-    pipeline.job(wait_for_upload);
-    pipeline.job(fan_out_reports);
-    pipeline.job(render_report);
-    pipeline.job(read_instruments);
-    pipeline.job(import_trades);
-    pipeline.job(upload_report);
+    pipeline.task(rebuild_search_index);
+    pipeline.task(fails_once);
+    pipeline.task(times_out_once);
+    pipeline.task(panics_on_purpose);
+    pipeline.task(crashes_on_purpose);
+    pipeline.task(wait_for_upload);
+    pipeline.task(fan_out_reports);
+    pipeline.task(render_report);
+    pipeline.task(read_instruments);
+    pipeline.task(import_trades);
+    pipeline.task(upload_report);
 }

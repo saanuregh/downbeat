@@ -1,4 +1,4 @@
-//! `Definition`: the complete description of one product's job system.
+//! `Definition`: the complete description of one product's task system.
 
 use std::fmt::Display;
 use std::future::Future;
@@ -9,14 +9,14 @@ use futures::future::BoxFuture;
 
 use crate::dependencies::Dependencies;
 use crate::events::EventDelivery;
-use crate::job::ProgramEnv;
 use crate::pipeline::Pipeline;
+use crate::task::ProgramEnv;
 
 pub(crate) type OnEvent = Arc<dyn Fn(EventDelivery) -> BoxFuture<'static, Result<(), String>> + Send + Sync>;
 pub(crate) type PipelineFn = fn(&mut Pipeline);
 
-/// The complete description of one product's job system: its zone, its environments, how to build
-/// each dependency, its pipelines and through them every job, and its callbacks.
+/// The complete description of one product's task system: its zone, its environments, how to build
+/// each dependency, its pipelines and through them every task, and its callbacks.
 ///
 /// It describes; it does not run, and it holds no state. The engine calls the product's
 /// describing function in every process it starts, so that function must have no effects of its own.
@@ -76,7 +76,7 @@ impl Definition {
         self.migrations = migrations;
     }
 
-    /// How to build a value jobs take by reference. Built lazily, once per process.
+    /// How to build a value tasks take by reference. Built lazily, once per process.
     pub fn provide<T, F, Fut, E>(&mut self, build: F)
     where
         T: Send + Sync + 'static,
@@ -87,12 +87,12 @@ impl Definition {
         self.dependencies.provide(build);
     }
 
-    /// A pipeline: a named group of jobs written in one function.
+    /// A pipeline: a named group of tasks written in one function.
     pub fn pipeline(&mut self, name: &str, pipeline: fn(&mut Pipeline)) {
         self.pipelines.push((name.to_owned(), pipeline));
     }
 
-    /// Called for every finished run and every event (a lost worker, an overdue job, dropped
+    /// Called for every finished run and every event (a lost worker, an overdue task, dropped
     /// occurrences), at least once. The callback returns nothing, or a `Result` whose
     /// error is retried five minutes later.
     pub fn on_event<F, Fut>(&mut self, callback: F)
@@ -112,7 +112,7 @@ impl Definition {
         self.log_link = Some(template.to_owned());
     }
 
-    /// Copy these variables from the worker's environment into every program, program jobs' and steps'
+    /// Copy these variables from the worker's environment into every program, program tasks' and steps'
     /// alike, beside the names each program passes itself.
     pub fn pass_env<I, S>(&mut self, names: I)
     where

@@ -1,4 +1,4 @@
-//! Deciding what to record about a call: how it ended, against the job's policy.
+//! Deciding what to record about a call: how it ended, against the task's limits.
 
 use std::time::Duration;
 
@@ -11,25 +11,25 @@ use super::lease::StopReason;
 use super::{Decision, WorkerContext};
 use crate::child_process::protocol::ChildEnding;
 use crate::events::Event;
-use crate::job::RetryOn;
 use crate::reasons;
-use crate::registry::RegisteredJob;
+use crate::registry::RegisteredTask;
 use crate::store::audit;
 use crate::store::claim::{Counts, Requeue};
 use crate::store::ending::Ending;
 use crate::store::runs::{self, Call, RunRow};
+use crate::task::RetryOn;
 
 /// Turns how a call ended, and what it warned about, into what to record. The warnings are kept
 /// only when the call ends the run: a call that is tried again starts without them.
 pub(super) fn decide(
     context: &WorkerContext,
     run: &RunRow,
-    job: &RegisteredJob,
+    task: &RegisteredTask,
     ending: CallEnding,
     warnings: Vec<String>,
     started_at: chrono::DateTime<Utc>,
 ) -> Decision {
-    let mut decision = decide_call(context, run, job, ending, &warnings, started_at);
+    let mut decision = decide_call(context, run, task, ending, &warnings, started_at);
     if let Decision::End(ending) = &mut decision
         && !warnings.is_empty()
     {
@@ -41,13 +41,13 @@ pub(super) fn decide(
 fn decide_call(
     context: &WorkerContext,
     run: &RunRow,
-    job: &RegisteredJob,
+    task: &RegisteredTask,
     ending: CallEnding,
     warnings: &[String],
     started_at: chrono::DateTime<Utc>,
 ) -> Decision {
-    let facts = CallFacts::new(context, job, run, started_at);
-    let policy = &job.spec.policy;
+    let facts = CallFacts::new(context, task, run, started_at);
+    let limits = &task.spec.limits;
     match ending {
         CallEnding::Ended(ChildEnding::Output(output)) => {
             let reason = match warnings.first() {
@@ -60,13 +60,13 @@ fn decide_call(
             Decision::End(ending)
         }
         CallEnding::Ended(ChildEnding::Skip(reason)) => Decision::End(
-            Ending::skipped(SkippedBecause::JobSkipped, reasons::job_skipped(&reason))
+            Ending::skipped(SkippedBecause::TaskSkipped, reasons::task_skipped(&reason))
                 .with_call(Some(facts.call(CallEnded::Skipped))),
         ),
         CallEnding::Ended(ChildEnding::NotReady(reason)) => {
-            let next = Utc::now() + chrono::TimeDelta::from_std(policy.recheck_every).unwrap_or_default();
+            let next = Utc::now() + chrono::TimeDelta::from_std(limits.recheck_every).unwrap_or_default();
             Decision::Requeue(Requeue {
-                delay: policy.recheck_every,
+                delay: limits.recheck_every,
                 because: QueuedBecause::NotReady,
                 reason: reasons::not_ready(&reason, next, context.registry.zone),
                 counts: Counts::Neither,
@@ -76,11 +76,11 @@ fn decide_call(
         // A program step is stopped only after the worker asked the run to stop, which then decides
         // how the call ends; a function that returns that error before then failed with it.
         CallEnding::Ended(ChildEnding::Error(error) | ChildEnding::StepCancelled(error)) => {
-            let reason = reasons::failed(&error, facts.attempt, policy.attempts);
+            let reason = reasons::failed(&error, facts.attempt, limits.attempts);
             facts.fail_or_retry(RetryOn::Error, CallFailure::Error, reason, error)
         }
         CallEnding::Ended(ChildEnding::Fail(reason)) => {
-            facts.fail(CallFailure::JobFailed, reasons::job_failed(&reason), Some(reason))
+            facts.fail(CallFailure::TaskFailed, reasons::task_failed(&reason), Some(reason))
         }
         CallEnding::Ended(ChildEnding::Panic(message)) => {
             facts.fail(CallFailure::Panic, reasons::panicked(&message), Some(message))
@@ -101,9 +101,9 @@ fn decide_call(
         CallEnding::TimedOut => {
             let timeout = match run.timeout_override() {
                 Some(runs::Timeout::After(timeout)) => timeout,
-                _ => policy.timeout,
+                _ => limits.timeout,
             };
-            let reason = reasons::timed_out(timeout, facts.attempt, policy.attempts);
+            let reason = reasons::timed_out(timeout, facts.attempt, limits.attempts);
             facts.fail_or_retry(
                 RetryOn::Timeout,
                 CallFailure::Timeout,
@@ -147,7 +147,7 @@ pub(super) enum CallFailure {
     Signal,
     BadInput,
     OutputTooLarge,
-    JobFailed,
+    TaskFailed,
 }
 
 impl CallFailure {
@@ -161,7 +161,7 @@ impl CallFailure {
             CallFailure::Signal => FailedBecause::Signal,
             CallFailure::BadInput => FailedBecause::BadInput,
             CallFailure::OutputTooLarge => FailedBecause::OutputTooLarge,
-            CallFailure::JobFailed => FailedBecause::JobFailed,
+            CallFailure::TaskFailed => FailedBecause::TaskFailed,
         }
     }
 
@@ -175,7 +175,7 @@ impl CallFailure {
             CallFailure::Signal => CallEnded::Signal,
             CallFailure::BadInput => CallEnded::BadInput,
             CallFailure::OutputTooLarge => CallEnded::OutputTooLarge,
-            CallFailure::JobFailed => CallEnded::JobFailed,
+            CallFailure::TaskFailed => CallEnded::TaskFailed,
         }
     }
 }
@@ -183,7 +183,7 @@ impl CallFailure {
 /// What deciding a call's ending needs to know.
 pub(super) struct CallFacts<'a> {
     context: &'a WorkerContext,
-    job: &'a RegisteredJob,
+    task: &'a RegisteredTask,
     /// This call's attempt number, counting failed calls.
     attempt: u32,
     started_at: chrono::DateTime<Utc>,
@@ -193,11 +193,11 @@ impl<'a> CallFacts<'a> {
     /// For a call of this run that started at `started_at`.
     pub(super) fn new(
         context: &'a WorkerContext,
-        job: &'a RegisteredJob,
+        task: &'a RegisteredTask,
         run: &RunRow,
         started_at: chrono::DateTime<Utc>,
     ) -> CallFacts<'a> {
-        CallFacts { context, job, attempt: u32::try_from(run.failures).unwrap_or(0) + 1, started_at }
+        CallFacts { context, task, attempt: u32::try_from(run.failures).unwrap_or(0) + 1, started_at }
     }
 
     fn call(&self, ended: CallEnded) -> Call {
@@ -223,7 +223,7 @@ impl<'a> CallFacts<'a> {
         Decision::End(ending)
     }
 
-    /// A failed call: another attempt if the job's policy allows one, otherwise the end.
+    /// A failed call: another attempt if the task's limits allows one, otherwise the end.
     pub(super) fn fail_or_retry(
         &self,
         kind: RetryOn,
@@ -231,21 +231,21 @@ impl<'a> CallFacts<'a> {
         final_reason: String,
         detail: String,
     ) -> Decision {
-        let policy = &self.job.spec.policy;
-        let Some(delay) = policy.retry_after(kind, self.attempt) else {
+        let limits = &self.task.spec.limits;
+        let Some(delay) = limits.retry_after(kind, self.attempt) else {
             return self.fail(failure, final_reason, Some(detail));
         };
         let next = Utc::now() + chrono::TimeDelta::from_std(delay).unwrap_or_default();
         Decision::Requeue(Requeue {
             delay,
             because: QueuedBecause::BackingOff,
-            reason: reasons::another_attempt(self.attempt, policy.attempts, &detail, next, self.context.registry.zone),
+            reason: reasons::another_attempt(self.attempt, limits.attempts, &detail, next, self.context.registry.zone),
             counts: Counts::Failure,
             call: Some(self.call(failure.call_ended())),
         })
     }
 
-    /// A job's date rule that failed, such as one that panicked: a failed call,
+    /// A task's date rule that failed, such as one that panicked: a failed call,
     /// tried again as an error is, since failing the run outright would end it for a passing fault.
     pub(super) fn date_rule_failed(&self, error: &str) -> Decision {
         self.fail_or_retry(

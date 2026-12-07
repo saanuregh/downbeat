@@ -1,6 +1,6 @@
 [package]
 name = "downbeat-macros"
-description = "The #[job], #[program] and #[derive(JobData)] macros for downbeat."
+description = "The #[task], #[program] and #[derive(TaskData)] macros for downbeat."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

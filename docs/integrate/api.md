@@ -1,10 +1,10 @@
 # The API
 
-For developers of other services that start jobs or read runs over HTTP, in any language. It covers
+For developers of other services that start tasks or read runs over HTTP, in any language. It covers
 getting a key, making a call, the start options, idempotency, previews and errors. Every method,
 with its params, result and errors, is in the [API reference](../reference/api.md). A Rust service
 can use [the Rust client](rust-client.md) instead of writing calls by hand, and a person at a
-terminal can start a job with the product's [`<binary> start`](../reference/cli.md#start).
+terminal can start a task with the product's [`<binary> start`](../reference/cli.md#start).
 
 The server serves the API on `POST /rpc`, on its `DOWNBEAT_LISTEN` address. Its protocol is JSON-RPC 2.0.
 It has one method for each operation the [console](../operate/screens.md) offers, and both run the
@@ -47,12 +47,12 @@ curl -sS https://downbeat.internal/rpc \
 {
   "jsonrpc": "2.0",
   "id": 1,
-  "method": "jobs.start",
+  "method": "tasks.start",
   "params": { "name": "daily_report", "request": { "for_date": "2026-11-20" }, "idempotency_key": "report-2026-11-20" }
 }
 ```
 
-- Methods are named `<resource>.<verb>`, such as `jobs.start`, `runs.cancel` or `pauses.add`.
+- Methods are named `<resource>.<verb>`, such as `tasks.start`, `runs.cancel` or `pauses.add`.
 - `params` is an object. A field a method does not take is refused, so a typo cannot silently
   change what a call does.
 - One request per call: no batches and no notifications.
@@ -64,21 +64,21 @@ The [conventions](../reference/api.md#conventions) give the exact limits.
 
 ## Start options
 
-`jobs.start` takes a `request`, a `StartRequest`. Its `input` is the job's input as JSON (leave it
-out for a job without one). Every way of starting a job takes the same options under the same
+`tasks.start` takes a `request`, a `StartRequest`. Its `input` is the task's input as JSON (leave it
+out for a task without one). Every way of starting a task takes the same options under the same
 names: the API's JSON fields, and in Rust the setters of `StartRequest`, `Client::start`,
 `InAppClient`'s start and `run.start`.
 
 | JSON field | Rust setter | Effect |
 | --- | --- | --- |
-| `priority` | `.priority(n)` | The run's priority in its queue (an `i16`, higher first), in place of the job's. |
+| `priority` | `.priority(n)` | The run's priority in its queue (an `i16`, higher first), in place of the task's. |
 | `wait_until` | `.wait_until(at)` | The run waits in the queue until this time (RFC 3339). |
-| `dry_run` | `.dry_run()` | A dry run. Only a job marked `supports_dry_run` accepts one. |
-| `without_children` | `.without_children()` | Nothing linked after the job starts when the run ends. |
+| `dry_run` | `.dry_run()` | A dry run. Only a task marked `supports_dry_run` accepts one. |
+| `without_children` | `.without_children()` | Nothing linked after the task starts when the run ends. |
 | `even_if_queued` | `.even_if_queued()` | Create a run even when the same work is already queued. |
-| `ignore_conditions` | `.ignore_conditions()` | Run even when `only_if`, a need, `if_changed`, `latest_date_only` or the job's date rules would skip it or hold it back. |
+| `ignore_conditions` | `.ignore_conditions()` | Run even when `only_if`, a need, `if_changed`, `latest_date_only` or the task's date rules would skip it or hold it back. |
 | `timeout_seconds` | `.timeout(duration)`, `.no_timeout()` | A timeout for this run only, in whole seconds; `0` means none. |
-| `for_date` | `.for_date(date)` | For a [dated job](../build/jobs.md#dated-jobs), the date the run is for (`YYYY-MM-DD`), in place of its latest ready date. The API and `InAppClient` refuse it for an undated job; `run.start` ignores it there. |
+| `for_date` | `.for_date(date)` | For a [dated task](../build/tasks.md#dated-tasks), the date the run is for (`YYYY-MM-DD`), in place of its latest ready date. The API and `InAppClient` refuse it for an undated task; `run.start` ignores it there. |
 
 - **Deliberate starts.** Any option except `priority` and `for_date` makes the start deliberate,
   so it never joins work already queued ([the same-work rules](../build/pipelines.md#the-same-work-is-done-once)).
@@ -94,16 +94,16 @@ names: the API's JSON fields, and in Rust the setters of `StartRequest`, `Client
 
 ## Idempotency
 
-`jobs.start` and `schedules.run_now` take an optional `idempotency_key`. The server stores the key
+`tasks.start` and `schedules.run_now` take an optional `idempotency_key`. The server stores the key
 beside the run it produced, in the same transaction. Repeating the start answers that run as
 `repeated` and creates nothing, even when the run has finished since.
 
-- Keys are separate per key holder and per job, and for `schedules.run_now` per schedule too.
+- Keys are separate per key holder and per task, and for `schedules.run_now` per schedule too.
 - Keys are kept for seven days.
 - Two retries in flight at once are safe: the second waits for the first to commit, then answers
   its run.
-- The start shares no transaction with your own database. A service that must not lose a job
-  writes its own record first, then starts the job with a key derived from that record, and
+- The start shares no transaction with your own database. A service that must not lose a task
+  writes its own record first, then starts the task with a key derived from that record, and
   retries until it gets an answer.
 
 Without a key, a start that is not deliberate still joins a queued run of the same work and
@@ -111,7 +111,7 @@ answers `joined`.
 
 ## Previews
 
-A changing method whose effect depends on the data takes `preview: true`: `jobs.start`,
+A changing method whose effect depends on the data takes `preview: true`: `tasks.start`,
 `schedules.run_now`, `runs.cancel`, `runs.retry`, `runs.mark_succeeded`, `chains.cancel`,
 `pauses.add`, `overrides.add` and `backfills.start`. It runs the same checks, changes nothing, and
 answers a `Preview`:
@@ -139,9 +139,9 @@ itself, a word in `data.code`. `code` is one of JSON-RPC's standard codes for a 
   Every other answer is HTTP 200.
 - Branch on `data.code` (`not_found`, `conflict`, `bad_input`, `bad_request`, …), not on `code` or
   the sentence. The [error table](../reference/api.md#errors) lists every word.
-- A start, retry or backfill of a job that
-  [exists only in other environments](../build/jobs.md#a-job-in-some-environments-only) is
-  `conflict`, `<job> runs only in production; this is staging`: no run is created, so do not retry
+- A start, retry or backfill of a task that
+  [exists only in other environments](../build/tasks.md#a-task-in-some-environments-only) is
+  `conflict`, `<task> runs only in production; this is staging`: no run is created, so do not retry
   it.
 - `database` means the server's database could not answer just now: try again. Retry a start only
   with an idempotency key, so a start that did happen is not made twice.

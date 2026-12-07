@@ -1,7 +1,7 @@
 use downbeat::prelude::*;
 
-#[job(fresh_process)]
-async fn crunch(_run: Run) -> JobResult<()> {
+#[task(fresh_process)]
+async fn crunch(_run: Run) -> TaskResult<()> {
     Ok(())
 }
 

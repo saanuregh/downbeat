@@ -6,19 +6,19 @@ use std::time::Duration;
 use downbeat::Settings;
 use downbeat::prelude::*;
 
-#[job]
-async fn plain(_run: Run) -> JobResult<()> {
+#[task]
+async fn plain(_run: Run) -> TaskResult<()> {
     Ok(())
 }
 
-fn jobs(pipeline: &mut Pipeline) {
-    pipeline.job(plain);
+fn tasks(pipeline: &mut Pipeline) {
+    pipeline.task(plain);
 }
 
 fn definition(settings: Settings) -> Definition {
     let mut definition = Definition::new("UTC");
     definition.settings(settings);
-    definition.pipeline("jobs", jobs);
+    definition.pipeline("tasks", tasks);
     definition
 }
 

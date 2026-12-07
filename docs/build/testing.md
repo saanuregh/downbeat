@@ -1,11 +1,11 @@
 # Testing
 
-For product developers testing their jobs, schedules and definition. Everything here runs in
+For product developers testing their tasks, schedules and definition. Everything here runs in
 `cargo test`, with no database and no waiting: the test chooses the clock.
 
-## Testing a job
+## Testing a task
 
-`#[job]` adds a `.test(…)` method to the handle. It calls the function directly, in the test's
+`#[task]` adds a `.test(…)` method to the handle. It calls the function directly, in the test's
 process, with a `downbeat::testing::TestRun` and the dependencies passed as ordinary arguments.
 Afterwards the same `TestRun` says what the function did.
 
@@ -42,7 +42,7 @@ Builders change that:
 
 | Builder | What the function sees |
 | --- | --- |
-| `.for_date(date)` | The date a dated job's run is for. Testing a dated job or program job without it panics. Jobs the function starts are started for this date too. |
+| `.for_date(date)` | The date a dated task's run is for. Testing a dated task or program task without it panics. Tasks the function starts are started for this date too. |
 | `.due(instant)` | `run.due_at()`, and so `run.due_date()`. It does not move the clock. |
 | `.clock_at(instant)` | `run.now()` and `run.today()` read this instant. It does not change the due time. |
 | `.in_zone("Asia/Kolkata")` | The zone `run.today()` and `run.due_date()` use (UTC otherwise). |
@@ -58,25 +58,25 @@ Each `.test` with the same `TestRun` adds to its records:
 
 | Reader | Returns |
 | --- | --- |
-| `run.started(job)` | The starts of one job, in order, as `RecordedStart`s: the `input`, decoded through the job's input type, and each [start option](../integrate/api.md#start-options) as a field, such as `priority`, `wait_until` or `for_date`. `timeout` is `None` for the job's own, or a `Duration`, zero for `.no_timeout()`. |
-| `run.started_all()` | Every start, of any job, in order, with the job's name in `job` and the input as JSON. |
+| `run.started(task)` | The starts of one task, in order, as `RecordedStart`s: the `input`, decoded through the task's input type, and each [start option](../integrate/api.md#start-options) as a field, such as `priority`, `wait_until` or `for_date`. `timeout` is `None` for the task's own, or a `Duration`, zero for `.no_timeout()`. |
+| `run.started_all()` | Every start, of any task, in order, with the task's name in `task` and the input as JSON. |
 | `run.progress_lines()` | The progress lines, in order. |
 | `run.warnings()` | What the function passed to `run.warn`, every call in order, uncut. |
 | `run.checkpoints::<S>()` | The checkpoints saved, in order, decoded as `S`. |
 | `run.programs()` | The `ProgramSpec` of each step the function asked to run, except on a run already cancelled, which starts none. |
 
-A job function receives a `Run`, which has none of these, so only the test reads them.
+A task function receives a `Run`, which has none of these, so only the test reads them.
 
 ### Values a callback receives
 
-`RunView::for_test(job, RunStatus::Failed)` is what an `on_event` callback receives inside
+`RunView::for_test(task, RunStatus::Failed)` is what an `on_event` callback receives inside
 `Event::Finished`, with nil ids, as a test run has. Set any other field on the value.
 
-### Program jobs
+### Program tasks
 
-For a program job, `.test(&run, input)` (`.test(&run)` for one without input) returns
+For a program task, `.test(&run, input)` (`.test(&run)` for one without input) returns
 `Outcome::Succeeded` with the `ProgramSpec` it would start. Read it through `program()`, `args()`,
-`env()`, `pass_env()`, `pass_secret_env()` and `dir()`. A dated program job takes its date from the
+`env()`, `pass_env()`, `pass_secret_env()` and `dir()`. A dated program task takes its date from the
 `TestRun`. Only the engine starts a `ProgramSpec`.
 
 As in production, the input goes through JSON, and a value passed with `.arg(…)` that begins with
@@ -105,7 +105,7 @@ A test run starts no program. Each `run.run_program(…)` ends as the next
 | `Outcome::Failed(error)` | An error, as another failure status does. |
 
 A run already asked to stop does not start the step: it fails, and its ending is kept for the next
-step. Read what the job asked to run with `run.programs()`.
+step. Read what the task asked to run with `run.programs()`.
 
 ## Testing schedules
 
@@ -116,12 +116,12 @@ instant:
 | --- | --- |
 | `Schedules::of(definition(), Some("production"))` | Builds the definition as a role in that environment would (`None`: every schedule), or fails with `check`'s problems. |
 | `.names()` | The schedules this environment has, sorted. |
-| `.day(date)` | Every occurrence of every schedule on a local date, sorted by instant and then schedule name. Each `Firing` has the `schedule`, `job`, `occurrence`, `input` and `for_date`, and `repeats`, true for an `every(…)` schedule, so a test can summarise frequent ones. |
-| `.on(schedule, date)` | The occurrences on a local date, after the job's dates. Dated overrides live in the database and are not applied. |
+| `.day(date)` | Every occurrence of every schedule on a local date, sorted by instant and then schedule name. Each `Firing` has the `schedule`, `task`, `occurrence`, `input` and `for_date`, and `repeats`, true for an `every(…)` schedule, so a test can summarise frequent ones. |
+| `.on(schedule, date)` | The occurrences on a local date, after the task's dates. Dated overrides live in the database and are not applied. |
 | `.next_after(schedule, instant)` | The first occurrence after an instant. |
 | `.between(schedule, after, until)` | What a server that was down in between would find missed. |
 | `.input_for(schedule, &occurrence)` | The input a run for that occurrence receives, as JSON. |
-| `.date_for(schedule, &occurrence)` | The date a run for that occurrence is for: `None` for an undated job, the occurrence's date, or with `.for_previous_date()` the job's latest date before it. |
+| `.date_for(schedule, &occurrence)` | The date a run for that occurrence is for: `None` for an undated task, the occurrence's date, or with `.for_previous_date()` the task's latest date before it. |
 
 In a test:
 
@@ -138,7 +138,7 @@ The methods that name a schedule fail with `ScheduleLookup`:
 | --- | --- |
 | `Unknown` | No schedule has the name. |
 | `NotInEnvironment` | The schedule is limited to other environments. |
-| `Failed` | Its input function or its job's dates rule panicked, or the input does not fit the rule. |
+| `Failed` | Its input function or its task's dates rule panicked, or the input does not fit the rule. |
 
 So a typo in a test fails, instead of looking like a schedule that is off in this environment.
 
@@ -149,19 +149,19 @@ evening, and two missed during an hour's outage.
 ## Check
 
 `<binary> check` builds the definition as a real start would, with every schedule of every
-environment, without connecting to anything. It prints every pipeline and fails, naming the job and
+environment, without connecting to anything. It prints every pipeline and fails, naming the task and
 the fix, on:
 
-- two pipelines or two schedules with the same name, or a job named in two pipelines;
-- two jobs compiled into the binary with the same name (give one another with `name = "…"`);
-- a `#[job]` or `#[program]` compiled into the binary that no pipeline names;
-- a dependency a job takes that the definition does not provide;
-- a link to a job no pipeline names, a parent listed twice, a cycle, or a join whose parents share
-  no first job;
-- `if_changed` on a job whose input type is `()`, `.for_previous_date()` on a job that is not dated,
-  `.only_after_job_dates()` without `.for_previous_date()` or on a job with no dates rule,
-  `done_on_same_date()` unless both jobs are dated, a job that needs itself;
-- `retry_on` or `backoff` on a job with one attempt, where they do nothing; `attempts = 0`; a
+- two pipelines or two schedules with the same name, or a task named in two pipelines;
+- two tasks compiled into the binary with the same name (give one another with `name = "…"`);
+- a `#[task]` or `#[program]` compiled into the binary that no pipeline names;
+- a dependency a task takes that the definition does not provide;
+- a link to a task no pipeline names, a parent listed twice, a cycle, or a join whose parents share
+  no first task;
+- `if_changed` on a task whose input type is `()`, `.for_previous_date()` on a task that is not dated,
+  `.only_after_task_dates()` without `.for_previous_date()` or on a task with no dates rule,
+  `done_on_same_date()` unless both tasks are dated, a task that needs itself;
+- `retry_on` or `backoff` on a task with one attempt, where they do nothing; `attempts = 0`; a
   backoff whose first delay is above its maximum; a zero `timeout`, `recheck_every` or
   `give_up_after`; `keep_runs_at_most = 0`;
 - a type the definition provides twice;
@@ -169,8 +169,8 @@ the fix, on:
   weekday or day-of-month list, a time that does not parse, an interval under one second or over
   one day, a day of the month outside 1 to 31, an `expire_after` under one minute, a second
   schedule with no name, `daily_at` with no times;
-- a job's `environments` list that is empty or names an environment the definition does not list,
-  and a schedule of that job limited to an environment outside the list;
+- a task's `environments` list that is empty or names an environment the definition does not list,
+  and a schedule of that task limited to an environment outside the list;
 - a `dates` rule, `not_before` rule, `not_after` rule or `.only_if` test written as a
   closure or a function pointer;
 - settings whose shutdown steps do not fit in `stop_within`, a lease shorter than two heartbeats,
@@ -178,12 +178,12 @@ the fix, on:
 
 It warns, without failing, about:
 
-- each dated job without a dates rule whose schedule has weekdays or days of the month, because
+- each dated task without a dates rule whose schedule has weekdays or days of the month, because
   those turn off occurrences, not dates;
-- each job whose own `kill_grace` is longer than `stop_within`, which a deploy cannot give it;
-- each program job whose program gets no passed variable (its own or the definition's) and no
-  `.env(…)`, so it starts with an empty environment. `check` calls the job's function to see its
-  program, so it can only look at a program job that takes no input.
+- each task whose own `kill_grace` is longer than `stop_within`, which a deploy cannot give it;
+- each program task whose program gets no passed variable (its own or the definition's) and no
+  `.env(…)`, so it starts with an empty environment. `check` calls the task's function to see its
+  program, so it can only look at a program task that takes no input.
 
 ### In a test
 
@@ -192,7 +192,7 @@ It warns, without failing, about:
 `warning: `. It fails, as `Schedules::of` does, with `Problems`: an error whose text is one problem per line,
 also given by `.lines()`.
 
-A test binary holds only the jobs it compiles, so a job outside every pipeline is reported there
+A test binary holds only the tasks it compiles, so a task outside every pipeline is reported there
 too. In a `#[test]`:
 
 ```rust

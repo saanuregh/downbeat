@@ -1,10 +1,10 @@
-//! Starting and stopping processes: child processes, program jobs' programs and a job's program steps.
+//! Starting and stopping processes: child processes, program tasks' programs and a task's program steps.
 //!
 //! Every process the worker starts is put in its own process group, is marked as the kernel's
 //! preferred victim when memory runs out, and gets a parent-death signal, so the operating system
 //! kills it the moment the worker dies. That signal is tied to the thread that started the process,
 //! so every process is started from one thread that lives as long as the worker. A child starts a
-//! job's program step the same way, from a thread of its own, except that the program joins the
+//! task's program step the same way, from a thread of its own, except that the program joins the
 //! child's group, which is its run's.
 
 #![allow(unsafe_code)]
@@ -29,9 +29,9 @@ pub(crate) struct Launch {
 /// Which process group a new process is in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Group {
-    /// A new group it leads: a child, or a program job's program.
+    /// A new group it leads: a child, or a program task's program.
     Own,
-    /// The group of the process that starts it: a job's program step joins its run's group, so
+    /// The group of the process that starts it: a task's program step joins its run's group, so
     /// stopping and measuring the run covers it.
     Starters,
 }

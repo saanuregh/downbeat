@@ -5,7 +5,7 @@ slots, database connections, memory limits, and what the database keeps.
 
 ## Queues and slots
 
-A **queue** is a lane runs wait in, named by the job's `queue` policy (default `default`). A
+A **queue** is a lane runs wait in, named by the task's `queue` limit (default `default`). A
 **slot** runs one run at a time; each function run gets a new child process.
 
 - `DOWNBEAT_QUEUES=heavy=1,default=8` gives a worker one slot on `heavy` and eight on `default`. Each
@@ -15,7 +15,7 @@ A **queue** is a lane runs wait in, named by the job's `queue` policy (default `
   remedy is a separate queue.
 - Each idle slot polls its queue once a `poll` (default 1 s), so a due run starts within about a
   second. A longer `poll` lowers the database load of idle slots and delays starts.
-- Put heavy jobs on their own queue, so their slots, memory and machines are sized apart.
+- Put heavy tasks on their own queue, so their slots, memory and machines are sized apart.
 - Every queue needs a running worker. A run whose queue no worker serves waits as
   `no_free_worker`, and the Queues screen says "No running worker serves this queue."
 - A slot starts a child process for each function run, after it claims the run, so an idle slot
@@ -43,15 +43,15 @@ A **queue** is a lane runs wait in, named by the job's `queue` policy (default `
 
 ## Memory limits
 
-downbeat sets no memory limit of its own. Two things keep a job's memory in bounds, and neither
+downbeat sets no memory limit of its own. Two things keep a task's memory in bounds, and neither
 needs any privilege:
 
 | Layer | What it does | Active |
 | --- | --- | --- |
-| 1. Protect the worker | Each child is the kernel's preferred victim (`oom_score_adj` 1000), so when the machine or container runs out of memory, the kernel kills a job and not the worker. The run fails as `crash`, like any other crash. | Always |
-| 2. One slot per container | The container's memory limit is the job's limit, and its CPU is the job's CPU. | When you deploy a queue that way: `DOWNBEAT_QUEUES=heavy=1` in a container sized for the job |
+| 1. Protect the worker | Each child is the kernel's preferred victim (`oom_score_adj` 1000), so when the machine or container runs out of memory, the kernel kills a task and not the worker. The run fails as `crash`, like any other crash. | Always |
+| 2. One slot per container | The container's memory limit is the task's limit, and its CPU is the task's CPU. | When you deploy a queue that way: `DOWNBEAT_QUEUES=heavy=1` in a container sized for the task |
 
-Use layer 2 when a job needs a memory or CPU limit.
+Use layer 2 when a task needs a memory or CPU limit.
 
 ## What the database keeps
 
@@ -59,7 +59,7 @@ The reaper prunes once an hour, in every process with a role.
 
 | What | Kept |
 | --- | --- |
-| Finished runs | A whole chain at a time, by the policies of its first job: until it is older than `keep_runs_for` (default 30 days), and, when `keep_runs_at_most` is set, while it is among that many newest chains whose first run did not fail. A chain that is unfinished, waits for `on_event`, or holds a job's latest success stays. |
+| Finished runs | A whole chain at a time, by the limits of its first task: until it is older than `keep_runs_for` (default 30 days), and, when `keep_runs_at_most` is set, while it is among that many newest chains whose first run did not fail. A chain that is unfinished, waits for `on_event`, or holds a task's latest success stays. |
 | Backfills that have ended | 30 days after they were started. |
 | Dated overrides | Until their date is 30 days past. |
 | Idempotency keys | 7 days. |

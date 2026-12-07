@@ -1,8 +1,8 @@
-//! downbeat: schedule, chain, retry and observe jobs written as typed Rust functions, with
+//! downbeat: schedule, chain, retry and observe tasks written as typed Rust functions, with
 //! Postgres as the only dependency.
 //!
-//! See the docs in `docs/` for a tour. In short: write each job as a function with
-//! `#[job(…)]`, say when it runs in a pipeline function, describe the product in a
+//! See the docs in `docs/` for a tour. In short: write each task as a function with
+//! `#[task(…)]`, say when it runs in a pipeline function, describe the product in a
 //! [`Definition`], and start it with [`run`].
 
 mod check;
@@ -18,7 +18,6 @@ mod evaluate;
 mod events;
 mod guard;
 mod in_app_client;
-mod job;
 #[cfg(feature = "measure")]
 #[doc(hidden)]
 pub mod measure;
@@ -37,6 +36,7 @@ mod server;
 mod start_options;
 mod starting;
 mod store;
+mod task;
 pub mod testing;
 mod units;
 mod views;
@@ -46,17 +46,17 @@ pub use definition::{CallbackResult, Definition, Migrations, Settings};
 pub use error::{DatabaseError, Error};
 pub use events::{Event, EventDelivery};
 pub use in_app_client::{InAppClient, InAppStart};
-pub use job::{
-    EXIT_NOT_READY, EXIT_SKIP, FieldShape, ForDate, Job, JobData, JobError, JobResult, MAX_VALUE_BYTES, Outcome,
-    Program, ProgramSpec, RetryOn, Run, Shape, Start, Started, fail, not_ready, skip,
-};
-pub use pipeline::{HasParents, JobBuilder, MapExt, Mapped, Need, NeedOn, NoParents, Parents, Pipeline};
+pub use pipeline::{HasParents, MapExt, Mapped, Need, NeedOn, NoParents, Parents, Pipeline, TaskBuilder};
 pub use schedule::{DateIs, DateRule, Occurrence, Schedule, daily_at, every};
+pub use task::{
+    EXIT_NOT_READY, EXIT_SKIP, FieldShape, ForDate, MAX_VALUE_BYTES, Outcome, Program, ProgramSpec, RetryOn, Run,
+    Shape, Start, Started, Task, TaskData, TaskError, TaskResult, fail, not_ready, skip,
+};
 pub use units::DurationExt;
 
 pub use crate::rpc::types::{FailedBecause, RunStatus, RunView, SkippedBecause, StartRequest, StartedBy};
-pub use downbeat_client::declare_job;
-pub use downbeat_macros::{JobData, job, program};
+pub use downbeat_client::declare_task;
+pub use downbeat_macros::{TaskData, program, task};
 
 /// Runs the product: parses the command line (`server`, `worker`, `check`, `run-once`,
 /// `health`) and starts what it asks for. Call it from `main` and do nothing else there.
@@ -86,7 +86,7 @@ where
     cli::run(args.into_iter().map(Into::into).collect(), definition)
 }
 
-/// When this process is a child a worker started to run job functions, runs it and returns its exit
+/// When this process is a child a worker started to run task functions, runs it and returns its exit
 /// code. Otherwise returns `None`. [`run`] calls this itself.
 pub fn child_process(definition: fn() -> Definition) -> Option<std::process::ExitCode> {
     std::env::var(env::CHILD_FD).ok().map(|descriptor| child_process::main(definition, &descriptor))
@@ -103,12 +103,12 @@ pub async fn migrate(database_url: &str) -> std::result::Result<(), Error> {
     store::Store::connect(database_url, 1, Migrations::Automatic).await.map(|_| ())
 }
 
-/// Everything a product's job and pipeline code uses, in one import.
+/// Everything a product's task and pipeline code uses, in one import.
 pub mod prelude {
     pub use crate::{
-        DateIs, Definition, DurationExt, Event, EventDelivery, FailedBecause, ForDate, Job, JobData, JobError,
-        JobResult, MapExt, NeedOn, Occurrence, Outcome, Pipeline, Program, RetryOn, Run, RunStatus, Schedule, Started,
-        daily_at, every, fail, job, not_ready, program, skip,
+        DateIs, Definition, DurationExt, Event, EventDelivery, FailedBecause, ForDate, MapExt, NeedOn, Occurrence,
+        Outcome, Pipeline, Program, RetryOn, Run, RunStatus, Schedule, Started, Task, TaskData, TaskError, TaskResult,
+        daily_at, every, fail, not_ready, program, skip, task,
     };
     pub use chrono::{NaiveDate, Weekday};
     pub use serde::{Deserialize, Serialize};
@@ -118,12 +118,12 @@ pub mod prelude {
 #[doc(hidden)]
 pub mod __private {
     pub use crate::dependencies::{Dependencies, Dependency};
-    pub use crate::job::{Backoff, OnePerField, Policy, RetryOnSet, Turn};
-    pub use crate::job::{
+    pub use crate::task::{Backoff, Limits, OnePerField, RetryOnSet, Turn};
+    pub use crate::task::{
         Choices, ProgramFn, TurnValueFn, choices, decode_input, decode_value, encode_output, field_text, program_date,
         program_spec, run_date, test_date, without_fields,
     };
-    pub use crate::job::{CompiledJob, FunctionBody, JobSpec};
+    pub use crate::task::{CompiledTask, FunctionBody, TaskSpec};
     pub use chrono::NaiveDate;
     pub use futures::future::BoxFuture;
     pub use inventory;
@@ -132,12 +132,12 @@ pub mod __private {
 
     pub use crate::testing::test_call::{test_call, test_program};
 
-    /// The run a job's generated `.test(…)` calls its function with.
+    /// The run a task's generated `.test(…)` calls its function with.
     pub fn test_run(run: &crate::testing::TestRun) -> crate::Run {
         run.to_run()
     }
 
-    /// The field `#[job(one_per = field)]` names, for its turn.
+    /// The field `#[task(one_per = field)]` names, for its turn.
     pub const fn one_per_field(name: &'static str) -> OnePerField {
         OnePerField(name)
     }

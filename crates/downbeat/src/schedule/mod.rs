@@ -1,4 +1,4 @@
-//! Schedules: values that say when a job starts, built from [`daily_at`] or [`every`] and passed
+//! Schedules: values that say when a task starts, built from [`daily_at`] or [`every`] and passed
 //! to `.schedule(…)` in a pipeline.
 
 pub(crate) mod compile;
@@ -14,7 +14,7 @@ use std::time::Duration;
 use chrono::{DateTime, NaiveDate, NaiveDateTime, TimeZone as _, Utc, Weekday};
 use serde_json::Value;
 
-use crate::job::JobData;
+use crate::task::TaskData;
 
 pub use rule::DateRule;
 pub(crate) use rule::DatesRule;
@@ -83,12 +83,12 @@ impl Occurrence {
     }
 }
 
-/// What a job's dates rule says about one date: whether it is one of the job's dates.
+/// What a task's dates rule says about one date: whether it is one of the task's dates.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DateIs {
-    /// The date is one of the job's.
+    /// The date is one of the task's.
     Open,
-    /// The date is not one of the job's, with the reason shown wherever the gap is shown.
+    /// The date is not one of the task's, with the reason shown wherever the gap is shown.
     Off(String),
 }
 
@@ -117,8 +117,8 @@ pub(crate) struct ScheduleSpec {
     pub(crate) environments: Option<Vec<String>>,
     pub(crate) expire_after: Option<Duration>,
     pub(crate) for_previous_date: bool,
-    /// `.only_after_job_dates()`: no occurrences on a day after one that is not the job's date.
-    pub(crate) only_after_job_dates: bool,
+    /// `.only_after_task_dates()`: no occurrences on a day after one that is not the task's date.
+    pub(crate) only_after_task_dates: bool,
     /// From `.for_each_input(…)`: the input's text, made fit for a name, ending the schedule's name.
     pub(crate) name_suffix: Option<String>,
 }
@@ -135,7 +135,7 @@ impl Schedule<()> {
                 environments: None,
                 expire_after: None,
                 for_previous_date: false,
-                only_after_job_dates: false,
+                only_after_task_dates: false,
                 name_suffix: None,
             },
             marker: PhantomData,
@@ -143,10 +143,13 @@ impl Schedule<()> {
     }
 
     /// One schedule per value, each giving its runs that value as input and named after it:
-    /// `<name>_<value>`, where the name is the schedule's (default: the job's) and the value is its
+    /// `<name>_<value>`, where the name is the schedule's (default: the task's) and the value is its
     /// `Display` text in lower case, with each run of other characters than letters and digits made
     /// one `_`. Pass the list to `.schedules(…)`. Two values with one text are a `check` problem.
-    pub fn for_each_input<T: JobData + Display + Clone>(self, inputs: impl IntoIterator<Item = T>) -> Vec<Schedule<T>> {
+    pub fn for_each_input<T: TaskData + Display + Clone>(
+        self,
+        inputs: impl IntoIterator<Item = T>,
+    ) -> Vec<Schedule<T>> {
         inputs
             .into_iter()
             .map(|value| {
@@ -157,10 +160,10 @@ impl Schedule<()> {
             .collect()
     }
 
-    /// The input of each run, computed from the occurrence. Required when the job takes an input.
+    /// The input of each run, computed from the occurrence. Required when the task takes an input.
     pub fn input<T, F>(self, input: F) -> Schedule<T>
     where
-        T: JobData,
+        T: TaskData,
         F: Fn(&Occurrence) -> T + Send + Sync + 'static,
     {
         let mut spec = self.spec;
@@ -186,7 +189,7 @@ impl<I> Schedule<I> {
         self
     }
 
-    /// The schedule exists only in these environments. For other times elsewhere, give the job a
+    /// The schedule exists only in these environments. For other times elsewhere, give the task a
     /// second schedule with its own name, such as
     /// `every(15.minutes()).named("poll_slow").in_environments(["dev"])`.
     #[must_use]
@@ -203,7 +206,7 @@ impl<I> Schedule<I> {
         self
     }
 
-    /// For a dated job: each occurrence's run is for the latest of the job's dates before the
+    /// For a dated task: each occurrence's run is for the latest of the task's dates before the
     /// occurrence's own date, such as a next-morning run for the previous trading day. Without
     /// it, a run is for the occurrence's date.
     #[must_use]
@@ -213,16 +216,16 @@ impl<I> Schedule<I> {
     }
 
     /// With [`Schedule::for_previous_date`]: no occurrences on a day unless the day before is one
-    /// of the job's dates, so each of its dates is run once, the morning after, rather than again
-    /// after every day off. The job needs a dates rule; a rule that takes the input is asked with
+    /// of the task's dates, so each of its dates is run once, the morning after, rather than again
+    /// after every day off. The task needs a dates rule; a rule that takes the input is asked with
     /// the input the schedule gives at the start of the day.
     #[must_use]
-    pub fn only_after_job_dates(mut self) -> Self {
-        self.spec.only_after_job_dates = true;
+    pub fn only_after_task_dates(mut self) -> Self {
+        self.spec.only_after_task_dates = true;
         self
     }
 
-    /// The schedule's name, needed from a job's second schedule on. Default: the job's name.
+    /// The schedule's name, needed from a task's second schedule on. Default: the task's name.
     #[must_use]
     pub fn named(mut self, name: &str) -> Self {
         self.spec.name = Some(name.to_owned());

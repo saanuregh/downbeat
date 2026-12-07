@@ -10,7 +10,7 @@ use uuid::Uuid;
 use super::codes::{AuditAction, BackfillState, QueuedBecause};
 use super::requests::PauseKind;
 
-/// A pause of a schedule, job, queue or everything.
+/// A pause of a schedule, task, queue or everything.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PauseView {
     /// Who paused it.
@@ -28,7 +28,7 @@ pub struct PauseView {
 pub struct ActivePause {
     /// What is paused.
     pub kind: PauseKind,
-    /// The schedule, job or queue; `all` for a pause of everything.
+    /// The schedule, task or queue; `all` for a pause of everything.
     pub name: String,
     /// The pause.
     pub pause: PauseView,
@@ -66,16 +66,16 @@ pub struct WorkerView {
     pub last_seen_at: DateTime<Utc>,
 }
 
-/// A backfill: a dated job run for each of its dates in a range.
+/// A backfill: a dated task run for each of its dates in a range.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BackfillView {
     /// The backfill's id.
     pub backfill_id: i64,
-    /// The dated job.
-    pub job: String,
+    /// The dated task.
+    pub task: String,
     /// The schedule each date's input comes from, when the request named one.
     pub schedule: Option<String>,
-    /// The job's input for every date, when the request gave one.
+    /// The task's input for every date, when the request gave one.
     pub input: Option<Value>,
     /// The first date, included.
     pub from: NaiveDate,
@@ -107,8 +107,8 @@ pub struct AuditEntry {
     pub actor: String,
     /// What was done.
     pub action: AuditAction,
-    /// The job it concerns, if one.
-    pub job: Option<String>,
+    /// The task it concerns, if one.
+    pub task: Option<String>,
     /// The run it concerns, if one.
     pub run_id: Option<Uuid>,
     /// The schedule it concerns, if one.

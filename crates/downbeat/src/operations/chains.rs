@@ -1,4 +1,4 @@
-//! Chains: one chain's runs, and why a job it could reach has none, and cancelling it.
+//! Chains: one chain's runs, and why a task it could reach has none, and cancelling it.
 
 use std::collections::VecDeque;
 
@@ -14,35 +14,35 @@ use crate::store::runs::{self, RunRow};
 use crate::store::{audit, cancel, history};
 use crate::views;
 
-/// The chain, with a node for every job it could reach, in order from its first job.
+/// The chain, with a node for every task it could reach, in order from its first task.
 pub(crate) async fn chain(ops: &Operations, id: Uuid) -> Result<ChainView, Error> {
     // One snapshot, so a run that ends between reads, and the links its ending creates, are
     // never missing from both lists.
     let mut snapshot = ops.pool.begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY").await?;
     let chain = chains::get(&mut *snapshot, id).await?;
-    let ChainRow { pipeline, first_job, started_at, cancelled_at, cancelled_by, .. } =
+    let ChainRow { pipeline, first_task, started_at, cancelled_at, cancelled_by, .. } =
         chain.ok_or_else(|| no_chain(id))?;
     let ended = history::in_chain(&mut *snapshot, id).await?;
     let unfinished = runs::in_chain(&mut *snapshot, id).await?;
     snapshot.commit().await?;
 
-    // Every job the chain could reach, in order from its first job.
+    // Every task the chain could reach, in order from its first task.
     let mut order = Vec::new();
-    let mut queue = VecDeque::from([first_job.clone()]);
-    while let Some(job) = queue.pop_front() {
-        if order.contains(&job) {
+    let mut queue = VecDeque::from([first_task.clone()]);
+    while let Some(task) = queue.pop_front() {
+        if order.contains(&task) {
             continue;
         }
-        if let Some(children) = ops.registry.children.get(job.as_str()) {
+        if let Some(children) = ops.registry.children.get(task.as_str()) {
             queue.extend(children.iter().map(|child| (*child).to_owned()));
         }
-        order.push(job);
+        order.push(task);
     }
     let mut nodes = Vec::new();
-    for job in &order {
+    for task in &order {
         let mut runs: Vec<RunSummary> = unfinished
             .iter()
-            .filter(|run| &run.job_name == job)
+            .filter(|run| &run.task_name == task)
             .map(|run| RunSummary {
                 run_id: run.run_id,
                 status: run.status,
@@ -50,24 +50,24 @@ pub(crate) async fn chain(ops: &Operations, id: Uuid) -> Result<ChainView, Error
                 at: run.created_at,
             })
             .collect();
-        runs.extend(ended.iter().filter(|row| &row.job_name == job).map(views::summary));
-        let parents = ops.registry.job(job).map_or_default(super::parents);
+        runs.extend(ended.iter().filter(|row| &row.task_name == task).map(views::summary));
+        let parents = ops.registry.task(task).map_or_default(super::parents);
         let reason = runs.is_empty().then(|| why_not(&parents, &ended, &unfinished, cancelled_at.is_some()));
-        nodes.push(ChainNode { job: job.clone(), parents, runs, reason });
+        nodes.push(ChainNode { task: task.clone(), parents, runs, reason });
     }
-    Ok(ChainView { chain_id: id, pipeline, first_job, started_at, cancelled_at, cancelled_by, nodes })
+    Ok(ChainView { chain_id: id, pipeline, first_task, started_at, cancelled_at, cancelled_by, nodes })
 }
 
-/// Why a job the chain could reach has no run in it.
+/// Why a task the chain could reach has no run in it.
 fn why_not(parents: &[String], ended: &[HistoryRow], unfinished: &[RunRow], cancelled: bool) -> String {
     if cancelled {
         return reasons::not_in_chain(NotInChain::ChainCancelled);
     }
     for parent in parents {
-        if unfinished.iter().any(|run| &run.job_name == parent) {
+        if unfinished.iter().any(|run| &run.task_name == parent) {
             return reasons::not_in_chain(NotInChain::ParentUnfinished(parent));
         }
-        match ended.iter().find(|row| &row.job_name == parent) {
+        match ended.iter().find(|row| &row.task_name == parent) {
             None => return reasons::not_in_chain(NotInChain::ParentNotRun(parent)),
             Some(row) if row.status != RunStatus::Succeeded => {
                 return reasons::not_in_chain(NotInChain::ParentEnded(parent, row.status));
@@ -86,7 +86,7 @@ pub(crate) async fn cancel_chain(ops: &Operations, actor: &Actor, mode: Mode, id
         return Err(no_chain(id));
     }
     if mode == Mode::Preview {
-        let unfinished = runs::jobs_unfinished_in_chain(&mut *transaction, id).await?;
+        let unfinished = runs::tasks_unfinished_in_chain(&mut *transaction, id).await?;
         return Ok(Acted::preview(
             vec![format!(
                 "Would cancel {} unfinished run(s) ({}) and create nothing more in the chain.",

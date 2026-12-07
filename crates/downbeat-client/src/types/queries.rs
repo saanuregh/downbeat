@@ -54,10 +54,10 @@ impl PageRequest {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RunsQuery {
-    /// Only this job's runs.
+    /// Only this task's runs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub job: Option<String>,
-    /// Only runs of jobs in this pipeline.
+    pub task: Option<String>,
+    /// Only runs of tasks in this pipeline.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pipeline: Option<String>,
     /// Only runs with this status.
@@ -87,7 +87,7 @@ pub struct RunsQuery {
     /// A top-level field of the input and the value it must equal, as text.
     #[serde(default, skip_serializing_if = "Option::is_none", with = "input_filter")]
     pub input: Option<(String, String)>,
-    /// Only runs for this date, of a dated job; needs `job`.
+    /// Only runs for this date, of a dated task; needs `task`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub for_date: Option<NaiveDate>,
     /// Which page of the runs the filters keep.
@@ -126,14 +126,14 @@ impl RunsQuery {
         RunsQuery::default()
     }
 
-    /// Only this job's runs.
+    /// Only this task's runs.
     #[must_use]
-    pub fn job(mut self, job: impl Into<String>) -> Self {
-        self.job = Some(job.into());
+    pub fn task(mut self, task: impl Into<String>) -> Self {
+        self.task = Some(task.into());
         self
     }
 
-    /// Only runs of jobs in this pipeline.
+    /// Only runs of tasks in this pipeline.
     #[must_use]
     pub fn pipeline(mut self, pipeline: impl Into<String>) -> Self {
         self.pipeline = Some(pipeline.into());
@@ -205,7 +205,7 @@ impl RunsQuery {
         self
     }
 
-    /// Only runs for this date. The server refuses it unless `job` is set too.
+    /// Only runs for this date. The server refuses it unless `task` is set too.
     #[must_use]
     pub fn for_date(mut self, date: NaiveDate) -> Self {
         self.for_date = Some(date);

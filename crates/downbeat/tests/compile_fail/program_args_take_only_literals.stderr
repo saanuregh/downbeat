@@ -7,7 +7,7 @@ error[E0271]: type mismatch resolving `<Vec<String> as IntoIterator>::Item == &s
    |                              required by a bound introduced by this call
    |
 note: required by a bound in `downbeat::Program::args`
-  --> src/job/program.rs
+  --> src/task/program.rs
    |
    | impl Program {
 ...
@@ -28,7 +28,7 @@ error[E0597]: `region` does not live long enough
   | - `region` dropped here while still borrowed
   |
 note: requirement that the value outlives `'static` introduced here
- --> src/job/program.rs
+ --> src/task/program.rs
   |
   |     pub fn args(mut self, args: impl IntoIterator<Item = &'static str>) -> Self {
   |                                                   ^^^^^^^^^^^^^^^^^^^

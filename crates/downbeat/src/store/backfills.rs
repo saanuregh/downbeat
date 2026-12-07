@@ -9,10 +9,10 @@ use uuid::Uuid;
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub(crate) struct BackfillRow {
     pub(crate) backfill_id: i64,
-    pub(crate) job_name: String,
+    pub(crate) task_name: String,
     /// The schedule each date's input comes from, unless `input` is given.
     pub(crate) schedule: Option<String>,
-    /// The job's input for every date.
+    /// The task's input for every date.
     pub(crate) input: Option<Value>,
     pub(crate) from_date: NaiveDate,
     pub(crate) to_date: NaiveDate,
@@ -27,7 +27,7 @@ pub(crate) struct BackfillRow {
 
 /// A backfill to create.
 pub(crate) struct NewBackfill<'a> {
-    pub(crate) job: &'a str,
+    pub(crate) task: &'a str,
     pub(crate) schedule: Option<&'a str>,
     pub(crate) input: Option<&'a Value>,
     pub(crate) from: NaiveDate,
@@ -43,11 +43,11 @@ pub(crate) async fn lock_running(connection: &mut PgConnection) -> sqlx::Result<
         .await
 }
 
-/// How a chain's date failed, as `<job> <status>`, if any run in it failed, expired or was
+/// How a chain's date failed, as `<task> <status>`, if any run in it failed, expired or was
 /// cancelled.
 pub(crate) async fn failure_in_chain(connection: &mut PgConnection, chain_id: Uuid) -> sqlx::Result<Option<String>> {
     sqlx::query_scalar(
-        "SELECT job_name || ' ' || status FROM downbeat.run_history
+        "SELECT task_name || ' ' || status FROM downbeat.run_history
                   WHERE chain_id = $1 AND status IN ('failed', 'expired', 'cancelled') LIMIT 1",
     )
     .bind(chain_id)
@@ -90,10 +90,10 @@ pub(crate) async fn finish(
 /// Creates a backfill, starting at its first date; returns its id.
 pub(crate) async fn create(connection: &mut PgConnection, backfill: &NewBackfill<'_>) -> sqlx::Result<i64> {
     sqlx::query_scalar(
-        "INSERT INTO downbeat.backfill (job_name, schedule, input, from_date, to_date, reached, continue_on_failure, created_by)
+        "INSERT INTO downbeat.backfill (task_name, schedule, input, from_date, to_date, reached, continue_on_failure, created_by)
          VALUES ($1, $2, $3, $4, $5, $4, $6, $7) RETURNING backfill_id",
     )
-    .bind(backfill.job)
+    .bind(backfill.task)
     .bind(backfill.schedule)
     .bind(backfill.input)
     .bind(backfill.from)
@@ -104,9 +104,9 @@ pub(crate) async fn create(connection: &mut PgConnection, backfill: &NewBackfill
     .await
 }
 
-/// The job of a backfill, by id.
-pub(crate) async fn job_of(executor: impl sqlx::PgExecutor<'_>, backfill_id: i64) -> sqlx::Result<Option<String>> {
-    sqlx::query_scalar("SELECT job_name FROM downbeat.backfill WHERE backfill_id = $1")
+/// The task of a backfill, by id.
+pub(crate) async fn task_of(executor: impl sqlx::PgExecutor<'_>, backfill_id: i64) -> sqlx::Result<Option<String>> {
+    sqlx::query_scalar("SELECT task_name FROM downbeat.backfill WHERE backfill_id = $1")
         .bind(backfill_id)
         .fetch_optional(executor)
         .await
@@ -128,20 +128,20 @@ pub(crate) async fn cancel(
     .await
 }
 
-/// One page of backfills, newest first, before the `before` id, optionally of one job; `limit`
+/// One page of backfills, newest first, before the `before` id, optionally of one task; `limit`
 /// rows at most.
 pub(crate) async fn page(
     executor: impl sqlx::PgExecutor<'_>,
-    job: Option<&str>,
+    task: Option<&str>,
     before: Option<i64>,
     limit: i64,
 ) -> sqlx::Result<Vec<BackfillRow>> {
     sqlx::query_as(
         "SELECT * FROM downbeat.backfill
-          WHERE ($1::text IS NULL OR job_name = $1) AND ($2::bigint IS NULL OR backfill_id < $2)
+          WHERE ($1::text IS NULL OR task_name = $1) AND ($2::bigint IS NULL OR backfill_id < $2)
           ORDER BY backfill_id DESC LIMIT $3",
     )
-    .bind(job)
+    .bind(task)
     .bind(before)
     .bind(limit)
     .fetch_all(executor)

@@ -6,7 +6,7 @@ use uuid::Uuid;
 
 use super::codes::FailedBecause;
 
-/// `report.get`: each job's recent days, and yesterday's failures and warned runs. Days are
+/// `report.get`: each task's recent days, and yesterday's failures and warned runs. Days are
 /// calendar days in the definition's zone.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Report {
@@ -14,26 +14,26 @@ pub struct Report {
     pub zone: String,
     /// Oldest first; the last is today, so far.
     pub days: Vec<NaiveDate>,
-    /// Jobs that failed yesterday first, most failures first, then the rest by name.
-    pub jobs: Vec<JobReport>,
+    /// Tasks that failed yesterday first, most failures first, then the rest by name.
+    pub tasks: Vec<TaskReport>,
     /// Newest first, at most 50; only runs still in the history, so a failure pruning has removed
-    /// since is counted in `jobs` but not listed here.
+    /// since is counted in `tasks` but not listed here.
     pub failed_yesterday: Vec<FailedRun>,
     /// Runs that succeeded yesterday with warnings, unless a person marked them so: newest first,
     /// at most 50, only runs still in the history. Each reason names the first warning.
     pub warned_yesterday: Vec<WarnedRun>,
 }
 
-/// One job's recent days.
+/// One task's recent days.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct JobReport {
-    /// The job's name.
-    pub job: String,
+pub struct TaskReport {
+    /// The task's name.
+    pub task: String,
     /// One per day of [`Report::days`], in the same order.
     pub days: Vec<DayReport>,
 }
 
-/// One job's runs that finished on one day. Dry runs and joined requests are not counted.
+/// One task's runs that finished on one day. Dry runs and joined requests are not counted.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct DayReport {
     /// The day.
@@ -65,8 +65,8 @@ pub struct DayReport {
 pub struct FailedRun {
     /// The run's id.
     pub run_id: Uuid,
-    /// The run's job.
-    pub job: String,
+    /// The run's task.
+    pub task: String,
     /// How it failed.
     pub failed_because: Option<FailedBecause>,
     /// Why it failed, in one sentence.
@@ -82,8 +82,8 @@ pub struct FailedRun {
 pub struct WarnedRun {
     /// The run's id.
     pub run_id: Uuid,
-    /// The run's job.
-    pub job: String,
+    /// The run's task.
+    pub task: String,
     /// Its reason, which names the first warning.
     pub reason: String,
     /// When it finished.

@@ -1,5 +1,5 @@
-//! Running a schedule now (`schedules.run_now`): the job starts with
-//! the input the schedule gives an occurrence now, for a dated job for the date it gives one, the
+//! Running a schedule now (`schedules.run_now`): the task starts with
+//! the input the schedule gives an occurrence now, for a dated task for the date it gives one, the
 //! run names the schedule, and the start follows the same rules as any other.
 
 use crate::support;
@@ -51,7 +51,7 @@ async fn a_schedule_runs_now_for_today() {
     let after = Utc::now().date_naive();
 
     let view = rpc.call::<RunView>(Request::RunsGet { id: run }).await;
-    assert_eq!(view.job, "fails_on_its_day");
+    assert_eq!(view.task, "fails_on_its_day");
     // Today's date, which may have changed during the call at midnight.
     let date = for_date(&database, run).await;
     assert!([Some(before), Some(after)].contains(&date), "{date:?}");
@@ -62,16 +62,16 @@ async fn a_schedule_runs_now_for_today() {
     assert_eq!(entry.schedule.as_deref(), Some("fails_on_its_day"));
 
     let other_day = NaiveDate::from_ymd_opt(2030, 1, 31).unwrap();
-    let typed = rpc.start_job_with("fails_on_its_day", input(()).for_date(other_day)).await.run_id();
+    let typed = rpc.start_task_with("fails_on_its_day", input(()).for_date(other_day)).await.run_id();
     assert_eq!(
         rpc.call::<RunView>(Request::RunsGet { id: typed }).await.schedule,
         None,
-        "a job start names no schedule"
+        "a task start names no schedule"
     );
 }
 
 #[tokio::test]
-async fn a_dated_job_s_schedule_run_now_on_a_date_it_does_not_have_is_for_its_latest_date() {
+async fn a_dated_task_s_schedule_run_now_on_a_date_it_does_not_have_is_for_its_latest_date() {
     let database = Database::fresh().await;
     let rpc = local_rpc_in(&database, "rules").await;
 
@@ -79,7 +79,7 @@ async fn a_dated_job_s_schedule_run_now_on_a_date_it_does_not_have_is_for_its_la
     let yesterday = Utc::now().date_naive().pred_opt().unwrap();
     let run = rpc.run_now("yesterday_at_most", StartRequest::default()).await.run_id();
 
-    assert_eq!(for_date(&database, run).await, Some(yesterday), "today is not one of the job's dates");
+    assert_eq!(for_date(&database, run).await, Some(yesterday), "today is not one of the task's dates");
     assert!(
         preview.effects.iter().any(|effect| effect.contains(&yesterday.to_string())),
         "the preview names the date: {:?}",
@@ -101,7 +101,7 @@ async fn an_input_the_schedule_builds_is_read_as_firing_reads_it() {
 async fn an_idempotency_key_is_scoped_to_the_schedule() {
     let database = Database::fresh().await;
     let rpc = local_rpc_in(&database, "rules").await;
-    rpc.pause_until_resumed(PauseKind::Job, "never_on_the_clock", "keep it queued").await;
+    rpc.pause_until_resumed(PauseKind::Task, "never_on_the_clock", "keep it queued").await;
 
     let first = run_now_once(&rpc, "never_fires", "2026-12-01").await;
     let second = run_now_once(&rpc, "all_day_every", "2026-12-01").await;
@@ -130,7 +130,7 @@ async fn the_preview_says_when_the_schedule_is_paused() {
 async fn a_second_run_now_joins_the_queued_one() {
     let database = Database::fresh().await;
     let rpc = local_rpc_in(&database, "rules").await;
-    rpc.pause_until_resumed(PauseKind::Job, "fails_on_its_day", "keep it queued").await;
+    rpc.pause_until_resumed(PauseKind::Task, "fails_on_its_day", "keep it queued").await;
 
     let first = rpc.run_now("fails_on_its_day", StartRequest::default()).await;
     let second = rpc.run_now("fails_on_its_day", StartRequest::default()).await;
@@ -169,7 +169,7 @@ async fn the_preview_shows_the_date_and_a_day_off() {
     let date = |date| format!("Would run fails_on_its_day for {date}.");
     assert!(effects.contains(&date(today)) || effects.contains(&date(tomorrow)), "{effects}");
     assert!(effects.contains("Today is off for this schedule: a holiday"), "{effects}");
-    let runs = rpc.call::<Page<RunView>>(Request::RunsList(RunsQuery::default().job("fails_on_its_day"))).await;
+    let runs = rpc.call::<Page<RunView>>(Request::RunsList(RunsQuery::default().task("fails_on_its_day"))).await;
     assert!(runs.items.is_empty(), "a preview starts nothing");
 }
 
@@ -190,19 +190,19 @@ async fn a_schedule_shows_the_input_run_now_would_take() {
     let rpc = local_rpc_in(&database, "rules").await;
 
     let before = Utc::now().date_naive();
-    let schedules = rpc.call::<Vec<ScheduleView>>(Request::SchedulesList { job: None }).await;
+    let schedules = rpc.call::<Vec<ScheduleView>>(Request::SchedulesList { task: None }).await;
     let after = Utc::now().date_naive();
     let input_now = |name: &str| schedules.iter().find(|schedule| schedule.name == name).unwrap().input_now.clone();
 
     let today = input_now("on_a_date").expect("a schedule whose input is its date has one now");
     assert!([json!(before), json!(after)].contains(&today), "{today:?}");
-    assert_eq!(input_now("fails_on_its_day"), None, "a dated job's schedule gives a date, not an input");
+    assert_eq!(input_now("fails_on_its_day"), None, "a dated task's schedule gives a date, not an input");
     assert_eq!(input_now("reads_bse"), Some(json!({ "market": "bse", "compare_with": null, "holidays_of": ["nse"] })));
     assert_eq!(input_now("all_day_every"), None, "a schedule without an input");
     assert_eq!(input_now("backfill_input_panics"), None, "an input function that panics");
     assert_eq!(
         input_now("takes_lopsided"),
         Some(json!({ "inner": { "kept": "a", "written_only": "" } })),
-        "read as the job's input type reads it, as Run now reads it"
+        "read as the task's input type reads it, as Run now reads it"
     );
 }

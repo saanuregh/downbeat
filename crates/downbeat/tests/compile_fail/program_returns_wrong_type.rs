@@ -1,7 +1,7 @@
 use downbeat::prelude::*;
 
 #[program]
-fn lists_files() -> JobResult<()> {
+fn lists_files() -> TaskResult<()> {
     Ok(())
 }
 

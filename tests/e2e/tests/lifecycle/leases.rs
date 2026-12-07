@@ -6,7 +6,7 @@ use crate::support;
 use std::time::Duration;
 
 use downbeat::InAppClient;
-use downbeat_e2e::runtime_jobs::{naps_on_the_quick_queue, *};
+use downbeat_e2e::runtime_tasks::{naps_on_the_quick_queue, *};
 use downbeat_e2e::{Number, definition, *};
 use sqlx::{Connection, PgConnection, PgPool};
 use support::{App, Database, SOON, eventually, execute, finished};
@@ -49,8 +49,8 @@ async fn a_one_second_heartbeat_renews_the_lease_once_a_second() {
 async fn a_late_heartbeat_after_a_requeue_is_refused() {
     let database = Database::fresh().await;
     support::seed_queued(&database, "noop", 1).await;
-    let jobs = ["noop".to_owned()];
-    let (run, fence) = downbeat::measure::claim(&database.pool, "default", &jobs).await.unwrap().unwrap();
+    let tasks = ["noop".to_owned()];
+    let (run, fence) = downbeat::measure::claim(&database.pool, "default", &tasks).await.unwrap().unwrap();
     assert!(downbeat::measure::requeue(&database.pool, run, fence).await.unwrap());
     let (state, raised): (String, i64) = sqlx::query_as("SELECT status, fence FROM downbeat.run WHERE run_id = $1")
         .bind(run)
@@ -65,7 +65,7 @@ async fn a_late_heartbeat_after_a_requeue_is_refused() {
         "the late heartbeat changed the run"
     );
     assert!(!downbeat::measure::requeue(&database.pool, run, fence).await.unwrap(), "so does a second requeue");
-    let (_, claimed) = downbeat::measure::claim(&database.pool, "default", &jobs).await.unwrap().unwrap();
+    let (_, claimed) = downbeat::measure::claim(&database.pool, "default", &tasks).await.unwrap().unwrap();
     assert_eq!(claimed, fence + 2, "the next claim raises it again");
 }
 
@@ -205,7 +205,7 @@ async fn every_heartbeat_moves_the_lease_forward() {
 }
 
 // 9.1: a checkpoint is in the run's row once `run.checkpoint(..).await` returns, not left for a
-// heartbeat: the job creates its marker right after, and the row is read the moment it appears.
+// heartbeat: the task creates its marker right after, and the row is read the moment it appears.
 #[tokio::test]
 async fn a_checkpoint_is_stored_before_the_call_returns() {
     let database = Database::fresh().await;
@@ -216,7 +216,7 @@ async fn a_checkpoint_is_stored_before_the_call_returns() {
     let run = client.start(checkpoints_then_marks, Text { text: marker.display().to_string() }).await.unwrap().run_id();
     let deadline = Instant::now() + SOON;
     while !marker.exists() {
-        assert!(Instant::now() < deadline, "the job never returned from its checkpoint");
+        assert!(Instant::now() < deadline, "the task never returned from its checkpoint");
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
     let stored: Option<serde_json::Value> = sqlx::query_scalar("SELECT checkpoint FROM downbeat.run WHERE run_id = $1")
@@ -265,8 +265,8 @@ async fn a_worker_write_fails_once_the_fence_changed() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
     client.start(echo, Text { text: "held".into() }).await.unwrap();
-    let jobs = vec!["echo".to_owned()];
-    let (run, fence) = downbeat::measure::claim(&database.pool, "default", &jobs).await.unwrap().unwrap();
+    let tasks = vec!["echo".to_owned()];
+    let (run, fence) = downbeat::measure::claim(&database.pool, "default", &tasks).await.unwrap().unwrap();
     let beats = || downbeat::measure::heartbeat(&database.pool, run, fence);
 
     assert!(beats().await.unwrap(), "the worker holds the run");

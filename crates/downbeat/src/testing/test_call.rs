@@ -1,21 +1,22 @@
-//! What a job's generated `.test(…)` does around the function, so a test sees what production
-//! would: the input and output go through JSON and the stored value limit, and a program job's
+//! What a task's generated `.test(…)` does around the function, so a test sees what production
+//! would: the input and output go through JSON and the stored value limit, and a program task's
 //! arguments are checked as the worker checks them.
 
 use std::future::Future;
 
-use crate::job::{
-    JobData, JobResult, MAX_VALUE_BYTES, Outcome, Program, ProgramSpec, decode, decode_input, encode_output, normalize,
+use crate::task::{
+    MAX_VALUE_BYTES, Outcome, Program, ProgramSpec, TaskData, TaskResult, decode, decode_input, encode_output,
+    normalize,
 };
 
-/// Calls a `#[job]` function with `input` as a run would receive it, and returns how the run
+/// Calls a `#[task]` function with `input` as a run would receive it, and returns how the run
 /// would end, with the output as a reader would decode it.
 ///
 /// # Panics
 ///
 /// When a start with this input would be refused: it does not encode, does not decode back into
 /// its type, or is over the stored value limit.
-pub async fn test_call<I: JobData, O: JobData, F: Future<Output = JobResult<O>>>(
+pub async fn test_call<I: TaskData, O: TaskData, F: Future<Output = TaskResult<O>>>(
     input: &I,
     call: impl FnOnce(I) -> F,
 ) -> Outcome<O> {
@@ -35,7 +36,7 @@ pub async fn test_call<I: JobData, O: JobData, F: Future<Output = JobResult<O>>>
 /// # Panics
 ///
 /// As [`test_call`] does, when a start with this input would be refused.
-pub fn test_program<I: JobData>(input: &I, program: impl FnOnce(I) -> Program) -> Outcome<ProgramSpec> {
+pub fn test_program<I: TaskData>(input: &I, program: impl FnOnce(I) -> Program) -> Outcome<ProgramSpec> {
     let input = match as_received(input) {
         Ok(input) => input,
         Err(error) => return Outcome::from(Err(error)),
@@ -48,7 +49,7 @@ pub fn test_program<I: JobData>(input: &I, program: impl FnOnce(I) -> Program) -
 }
 
 /// The input as a start stores it and the run's call decodes it.
-fn as_received<I: JobData>(input: &I) -> JobResult<I> {
+fn as_received<I: TaskData>(input: &I) -> TaskResult<I> {
     let value =
         serde_json::to_value(input).unwrap_or_else(|error| panic!("the input does not encode as JSON: {error}"));
     let stored =
@@ -58,7 +59,7 @@ fn as_received<I: JobData>(input: &I) -> JobResult<I> {
 
 /// The output as the run stores it and a reader decodes it. A value that does not come back as
 /// it went in fails here, though production would store it, because every reader would fail.
-fn as_read<O: JobData>(output: &O) -> Outcome<O> {
+fn as_read<O: TaskData>(output: &O) -> Outcome<O> {
     let value = match encode_output(output) {
         Ok(value) => value,
         Err(error) => return Outcome::from(Err(error)),

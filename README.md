@@ -1,12 +1,12 @@
 # downbeat
 
-downbeat schedules, chains, retries and observes jobs that you write as typed async Rust functions.
+downbeat schedules, chains, retries and observes tasks that you write as typed async Rust functions.
 You embed it as a library in your own binary, and it needs only your existing Postgres.
 
 - **Postgres is the only dependency.** No broker, no leader election, no extra service. Runs,
   schedules, leases and history live in a `downbeat` schema in your database.
-- **Jobs are typed.** A job is an `async fn` with `#[job]`. Its input and output are Rust types, and
-  a link between jobs whose types do not fit fails to compile.
+- **Tasks are typed.** A task is an `async fn` with `#[task]`. Its input and output are Rust types, and
+  a link between tasks whose types do not fit fails to compile.
 - **Every outcome has a reason.** Every queued, skipped, failed or expired run, and every occurrence
   that did not run, carries a sentence such as "Skipped: input unchanged since the run at 19:15."
 - **Child processes contain failures.** Each run happens in a child process the worker supervises.
@@ -22,8 +22,8 @@ From the [market example](crates/downbeat/examples/market/main.rs): every half h
 hours the product fetches prices; whenever they changed, it builds candles.
 
 ```rust
-#[job(dates = trading_days, attempts = 3, backoff = 10.seconds()..=2.minutes(), keep_runs_at_most = 50)]
-async fn fetch_prices(run: Run, date: ForDate, exchange: &Exchange) -> JobResult<Prices> {
+#[task(dates = trading_days, attempts = 3, backoff = 10.seconds()..=2.minutes(), keep_runs_at_most = 50)]
+async fn fetch_prices(run: Run, date: ForDate, exchange: &Exchange) -> TaskResult<Prices> {
     run.progress("asking the exchange");
     let count = exchange.prices_for(*date, run.now());
     if count == 0 {
@@ -32,8 +32,8 @@ async fn fetch_prices(run: Run, date: ForDate, exchange: &Exchange) -> JobResult
     Ok(Prices { date: *date, count, digest: format!("{:x}", u64::from(count) * 2_654_435_761), fetched_at: run.now().to_rfc3339() })
 }
 
-#[job(if_changed, queue = "heavy", timeout = 30.minutes())]
-async fn build_candles(run: Run, prices: Prices) -> JobResult<Candles> {
+#[task(if_changed, queue = "heavy", timeout = 30.minutes())]
+async fn build_candles(run: Run, prices: Prices) -> TaskResult<Candles> {
     let mut built: u32 = run.last_checkpoint().unwrap_or(0);
     while built < prices.count {
         built = (built + 10).min(prices.count);
@@ -41,7 +41,7 @@ async fn build_candles(run: Run, prices: Prices) -> JobResult<Candles> {
         run.checkpoint(&built).await?;
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
         if run.is_cancelled() {
-            return Err(JobError::msg("stopped on request"));
+            return Err(TaskError::msg("stopped on request"));
         }
     }
     Ok(Candles { date: prices.date, rows: built })
@@ -56,15 +56,15 @@ fn half_hours_of_the_session() -> Vec<String> {
 fn market_hours(pipeline: &mut Pipeline) {
     // In the demo's `dev` environment a second schedule fetches every five minutes, all day.
     pipeline
-        .job(fetch_prices)
+        .task(fetch_prices)
         .schedule(daily_at(half_hours_of_the_session()).expire_after(30.minutes()).in_environments(["production"]))
         .schedule(every(5.minutes()).named("fetch_prices_dev").in_environments(["dev"]));
-    pipeline.job(build_candles).after(fetch_prices);
-    pipeline.job(export_csv).after(build_candles);
+    pipeline.task(build_candles).after(fetch_prices);
+    pipeline.task(export_csv).after(build_candles);
 }
 ```
 
-What a job is on its own is written on the job: how it runs (`attempts`, `timeout`, `queue`),
+What a task is on its own is written on the task: how it runs (`attempts`, `timeout`, `queue`),
 which dates it has (`dates`) and whether an unchanged input skips it (`if_changed`).
 What starts it and what it follows are written in the pipeline.
 
@@ -100,10 +100,10 @@ Then open <http://127.0.0.1:7400>.
 
 | You are | Start with |
 | --- | --- |
-| A product developer writing jobs | [Build](docs/build/quick-start.md): quick start, jobs, pipelines, schedules, testing |
+| A product developer writing tasks | [Build](docs/build/quick-start.md): quick start, tasks, pipelines, schedules, testing |
 | An operator deploying the product | [Run](docs/run/deploy.md): deploy, console setup, sizing, upgrades, monitoring |
 | Someone handling runs day to day | [Operate](docs/operate/runs.md): reading runs, actions, console screens |
-| Another service that starts or reads jobs | [Integrate](docs/integrate/api.md): the API and the Rust client |
+| Another service that starts or reads tasks | [Integrate](docs/integrate/api.md): the API and the Rust client |
 | Looking up a command, variable or method | [Reference](docs/reference/cli.md): command line, environment, API |
 | A contributor changing the engine | [Engine](docs/engine/spec.md): specification, architecture, performance |
 
@@ -113,9 +113,9 @@ The [documentation map](docs/README.md) lists every page.
 
 | Crate | What it is |
 | --- | --- |
-| [`downbeat`](crates/downbeat) | The engine: jobs, pipelines, schedules, the server and worker roles, the console and the API. Your product depends on this one. |
+| [`downbeat`](crates/downbeat) | The engine: tasks, pipelines, schedules, the server and worker roles, the console and the API. Your product depends on this one. |
 | [`downbeat-client`](crates/downbeat-client) | The API client, for services that only call downbeat. `downbeat` re-exports it as `downbeat::rpc`. |
-| [`downbeat-macros`](crates/downbeat-macros) | `#[job]`, `#[program]` and `#[derive(JobData)]`. Re-exported by `downbeat`. |
+| [`downbeat-macros`](crates/downbeat-macros) | `#[task]`, `#[program]` and `#[derive(TaskData)]`. Re-exported by `downbeat`. |
 | [`crates/downbeat/examples/market`](crates/downbeat/examples/market) | A small, complete example product. |
 | [`tests/e2e`](tests/e2e) | End-to-end tests that run a test product as real processes. |
 | [`tests/guide`](tests/guide) | Compiles every Rust sample in this README and in `docs/`. |

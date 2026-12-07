@@ -11,7 +11,7 @@ use super::runs::RunRow;
 
 /// What a list of runs is narrowed by; each filter left out matches every run.
 pub(crate) struct RunFilters<'a> {
-    pub(crate) jobs: Option<&'a Vec<String>>,
+    pub(crate) tasks: Option<&'a Vec<String>>,
     pub(crate) started_by: Option<StartedBy>,
     pub(crate) queue: Option<&'a String>,
     /// Runs created (or finished) at or after this time.
@@ -72,8 +72,8 @@ pub(crate) async fn finished(
 }
 
 fn common_filters(sql: &mut QueryBuilder<Postgres>, filters: &RunFilters<'_>, time: &str) {
-    if let Some(jobs) = filters.jobs {
-        sql.push(" AND job_name = ANY(").push_bind(jobs.clone()).push(")");
+    if let Some(tasks) = filters.tasks {
+        sql.push(" AND task_name = ANY(").push_bind(tasks.clone()).push(")");
     }
     if let Some(started_by) = filters.started_by {
         sql.push(" AND started_by = ").push_bind(started_by);

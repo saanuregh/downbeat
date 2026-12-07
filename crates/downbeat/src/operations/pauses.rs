@@ -1,9 +1,9 @@
-//! Pausing and resuming schedules, jobs, queues and everything, and the list of active pauses.
+//! Pausing and resuming schedules, tasks, queues and everything, and the list of active pauses.
 
 use crate::rpc::types::{ActivePause, AuditAction, Page, PageRequest, PauseKind, PauseRequest};
 use serde_json::json;
 
-use super::{Acted, Actor, Error, Mode, Operations, bad_cursor, done, job, known_schedule, page_of, page_size};
+use super::{Acted, Actor, Error, Mode, Operations, bad_cursor, done, known_schedule, page_of, page_size, task};
 use crate::rpc::types::Done;
 use crate::store::{audit, pauses};
 use crate::{reasons, views};
@@ -36,13 +36,13 @@ pub(crate) async fn pause(
     if mode == Mode::Preview {
         let effect = match kind {
             PauseKind::Schedule => {
-                format!("Would stop schedule {name} creating runs {until_text}. The job can still be started by hand.")
+                format!("Would stop schedule {name} creating runs {until_text}. The task can still be started by hand.")
             }
-            PauseKind::Job => {
+            PauseKind::Task => {
                 format!("Would hold every run of {name}, however it was started, {until_text}. Running ones continue.")
             }
             PauseKind::All => format!(
-                "Would hold every run of every job {until_text}. Running ones continue; schedules still create runs, which wait."
+                "Would hold every run of every task {until_text}. Running ones continue; schedules still create runs, which wait."
             ),
             PauseKind::Queue => format!("Would hold every run on queue {name} {until_text}. Running ones continue."),
         };
@@ -51,8 +51,8 @@ pub(crate) async fn pause(
     let by = actor.audit_name();
     let mut transaction = ops.pool.begin().await?;
     pauses::pause(&mut transaction, kind, name, request.until, by, &request.note).await?;
-    let (job, schedule) = match kind {
-        PauseKind::Job => (Some(name), None),
+    let (task, schedule) = match kind {
+        PauseKind::Task => (Some(name), None),
         PauseKind::Schedule => (None, Some(name)),
         _ => (None, None),
     };
@@ -60,7 +60,7 @@ pub(crate) async fn pause(
         &mut transaction,
         by,
         AuditAction::Pause,
-        job,
+        task,
         None,
         schedule,
         json!({ "kind": kind, "note": request.note, "until": request.until }),
@@ -83,7 +83,7 @@ pub(crate) async fn resume(ops: &Operations, actor: &Actor, kind: PauseKind, nam
         &mut transaction,
         by,
         AuditAction::Resume,
-        (kind == PauseKind::Job).then_some(name),
+        (kind == PauseKind::Task).then_some(name),
         None,
         (kind == PauseKind::Schedule).then_some(name),
         json!({ "kind": kind }),
@@ -101,10 +101,10 @@ fn not_paused(kind_word: &str, name: &str) -> Error {
 pub(crate) fn known_target(ops: &Operations, kind: PauseKind, name: &str) -> Result<(), Error> {
     match kind {
         PauseKind::Schedule => known_schedule(&ops.registry, name).map(|_| ()),
-        PauseKind::Job => job(&ops.registry, name).map(|_| ()),
+        PauseKind::Task => task(&ops.registry, name).map(|_| ()),
         PauseKind::Queue => {
-            let known = ops.registry.jobs.values().any(|job| job.spec.policy.queue == name);
-            if known { Ok(()) } else { Err(Error::NotFound(format!("no job in this build uses queue {name}"))) }
+            let known = ops.registry.tasks.values().any(|task| task.spec.limits.queue == name);
+            if known { Ok(()) } else { Err(Error::NotFound(format!("no task in this build uses queue {name}"))) }
         }
         PauseKind::All => Ok(()),
     }

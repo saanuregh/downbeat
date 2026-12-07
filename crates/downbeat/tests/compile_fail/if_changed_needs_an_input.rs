@@ -1,7 +1,7 @@
 use downbeat::prelude::*;
 
-#[job(if_changed)]
-async fn takes_nothing(_run: Run) -> JobResult<u32> {
+#[task(if_changed)]
+async fn takes_nothing(_run: Run) -> TaskResult<u32> {
     Ok(1)
 }
 

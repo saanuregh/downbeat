@@ -9,10 +9,10 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use downbeat::InAppClient;
-use downbeat_e2e::process_jobs::{starts_a_mapped_link, *};
-use downbeat_e2e::runtime_jobs::{records_its_span, *};
-use downbeat_e2e::{Number, Text, child_pid, definition, leaves_a_task, leaves_a_thread, naps, *};
-use support::{App, Database, SOON, eventually, finished, finished_job, running};
+use downbeat_e2e::process_tasks::{starts_a_mapped_link, *};
+use downbeat_e2e::runtime_tasks::{records_its_span, *};
+use downbeat_e2e::{Number, Text, child_pid, definition, leaves_a_thread, leaves_a_tokio_task, naps, *};
+use support::{App, Database, SOON, eventually, finished, finished_task, running};
 use uuid::Uuid;
 
 /// A worker with one slot, so every run is called in that slot's next child.
@@ -83,19 +83,20 @@ async fn an_idle_slot_has_no_child_until_it_claims_a_run() {
 #[tokio::test]
 async fn what_a_function_leaves_running_ends_with_its_run() {
     let slot = OneSlot::start().await;
-    let task_lines = slot.app.finished_dir.join("task.lines");
+    let tokio_task_lines = slot.app.finished_dir.join("tokio_task.lines");
     let thread_lines = slot.app.finished_dir.join("thread.lines");
 
-    let task = slot.client.start(leaves_a_task, Text { text: task_lines.display().to_string() }).await.unwrap();
-    assert_eq!(slot.finished(task.run_id()).await.status, "succeeded");
+    let tokio_task =
+        slot.client.start(leaves_a_tokio_task, Text { text: tokio_task_lines.display().to_string() }).await.unwrap();
+    assert_eq!(slot.finished(tokio_task.run_id()).await.status, "succeeded");
     let thread = slot.client.start(leaves_a_thread, Text { text: thread_lines.display().to_string() }).await.unwrap();
     assert_eq!(slot.finished(thread.run_id()).await.status, "succeeded");
     slot.child().await;
 
     let lines = |file: &std::path::Path| std::fs::read_to_string(file).unwrap_or_default().lines().count();
-    let before = (lines(&task_lines), lines(&thread_lines));
+    let before = (lines(&tokio_task_lines), lines(&thread_lines));
     tokio::time::sleep(Duration::from_millis(300)).await;
-    assert_eq!((lines(&task_lines), lines(&thread_lines)), before, "nothing a finished run left still writes");
+    assert_eq!((lines(&tokio_task_lines), lines(&thread_lines)), before, "nothing a finished run left still writes");
 }
 
 #[tokio::test]
@@ -170,7 +171,7 @@ async fn a_function_runs_on_a_multi_thread_runtime() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
     let _app = App::with_env(&database, &["worker"], "test", &[("DOWNBEAT_QUEUES", "default=1")]);
-    let run = client.start(downbeat_e2e::process_jobs::tells_its_runtime, ()).await.unwrap().run_id();
+    let run = client.start(downbeat_e2e::process_tasks::tells_its_runtime, ()).await.unwrap().run_id();
     let ended = finished(&database.pool, run, SOON).await;
     assert_eq!(ended.status, "succeeded", "{ended:?}");
     assert_eq!(ended.output, Some(serde_json::json!({ "text": "MultiThread" })));
@@ -245,7 +246,7 @@ async fn every_process_is_started_from_one_dedicated_thread() {
 
     client.start(sleeps_a_minute, ()).await.unwrap();
     client.start(naps, Number { n: 60_000 }).await.unwrap();
-    // The program job's program and the function run's child, one in each slot.
+    // The program task's program and the function run's child, one in each slot.
     let deadline = tokio::time::Instant::now() + SOON;
     let by_thread = loop {
         let by_thread = children_by_thread(app.pid());
@@ -285,7 +286,7 @@ async fn a_link_adapter_runs_in_the_worker() {
     let app = App::with_env(&database, &["worker"], "test", &[("DOWNBEAT_QUEUES", "default=1")]);
 
     client.start(starts_a_mapped_link, Number { n: 0 }).await.unwrap();
-    let kept = finished_job(&database.pool, "keeps_its_number", SOON).await;
+    let kept = finished_task(&database.pool, "keeps_its_number", SOON).await;
     assert_eq!(kept.status, "succeeded", "{kept:?}");
     let pid = u32::try_from(kept.output.unwrap()["n"].as_u64().unwrap()).unwrap();
     assert_eq!(pid, app.pid(), "the adapter ran in the worker");

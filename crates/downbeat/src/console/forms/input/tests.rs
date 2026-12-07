@@ -2,7 +2,7 @@ use chrono_tz::Tz::UTC;
 use serde_json::json;
 
 use super::*;
-use crate::job::FieldShape;
+use crate::task::FieldShape;
 
 fn field(name: &str, type_name: &str) -> FieldShape {
     FieldShape { name: name.to_owned(), type_name: type_name.to_owned(), compared: true, ..FieldShape::default() }

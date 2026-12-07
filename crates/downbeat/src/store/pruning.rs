@@ -1,4 +1,4 @@
-//! Pruning: history is removed a chain at a time, by the retention of the chain's first job, so a
+//! Pruning: history is removed a chain at a time, by the retention of the chain's first task, so a
 //! chain is either whole or gone.
 
 use std::time::Duration;
@@ -24,10 +24,10 @@ pub(crate) async fn prune(pool: &PgPool, registry: &Registry) -> sqlx::Result<()
         .await?;
     let started = std::time::Instant::now();
     let retention: Vec<(&str, Duration)> =
-        registry.jobs.iter().map(|(name, job)| (*name, job.spec.policy.keep_runs_for)).collect();
+        registry.tasks.iter().map(|(name, task)| (*name, task.spec.limits.keep_runs_for)).collect();
     while prune_older_than(pool, &retention).await? == BATCH && started.elapsed() < PASS_BUDGET {}
-    for (name, job) in &registry.jobs {
-        if let Some(count) = job.spec.policy.keep_runs_at_most {
+    for (name, task) in &registry.tasks {
+        if let Some(count) = task.spec.limits.keep_runs_at_most {
             while prune_beyond_count(pool, name, i64::from(count)).await? == BATCH && started.elapsed() < PASS_BUDGET {}
         }
     }
@@ -51,10 +51,10 @@ pub(crate) async fn prune(pool: &PgPool, registry: &Registry) -> sqlx::Result<()
     Ok(())
 }
 
-/// The chains a job started that may go: nothing in them is unfinished, nothing in them is waiting
-/// for a callback, and none holds a job's latest success, by the rule `expect_success_every` reads
+/// The chains a task started that may go: nothing in them is unfinished, nothing in them is waiting
+/// for a callback, and none holds a task's latest success, by the rule `expect_success_every` reads
 /// (`store::history::waits_for_success`). The latest end and the latest mark are
-/// compared apart: the first reads the index by job and end, and only a success at least that late
+/// compared apart: the first reads the index by task and end, and only a success at least that late
 /// pays for the second, which has no index.
 const PRUNABLE: &str = "
     NOT EXISTS (SELECT 1 FROM downbeat.run r WHERE r.chain_id = c.chain_id)
@@ -65,10 +65,10 @@ const PRUNABLE: &str = "
          WHERE h.chain_id = c.chain_id AND h.status = 'succeeded' AND NOT h.dry_run
            AND GREATEST(h.finished_at, h.marked_at) >= (
                    SELECT max(l.finished_at) FROM downbeat.run_history l
-                    WHERE l.job_name = h.job_name AND l.status = 'succeeded' AND NOT l.dry_run)
+                    WHERE l.task_name = h.task_name AND l.status = 'succeeded' AND NOT l.dry_run)
            AND GREATEST(h.finished_at, h.marked_at) >= COALESCE((
                    SELECT max(l.marked_at) FROM downbeat.run_history l
-                    WHERE l.job_name = h.job_name AND l.status = 'succeeded' AND NOT l.dry_run), '-infinity'))";
+                    WHERE l.task_name = h.task_name AND l.status = 'succeeded' AND NOT l.dry_run), '-infinity'))";
 
 /// Ends a query that names candidate chains (as `c`) so that it returns only those whose lock it
 /// took, without waiting: the chain row's, `FOR UPDATE`, which conflicts with every other lock on
@@ -91,7 +91,7 @@ pub(crate) async fn remove_locked(mut transaction: Transaction<'_, Postgres>, lo
     Ok(removed)
 }
 
-/// Removes one batch of chains older than the retention of their first job; returns how many went.
+/// Removes one batch of chains older than the retention of their first task; returns how many went.
 async fn prune_older_than(pool: &PgPool, retention: &[(&str, Duration)]) -> sqlx::Result<i64> {
     let mut transaction = pool.begin().await?;
     let locked = lock_older_than(&mut transaction, retention).await?;
@@ -99,16 +99,16 @@ async fn prune_older_than(pool: &PgPool, retention: &[(&str, Duration)]) -> sqlx
 }
 
 /// The first step of [`prune_older_than`]: locks one batch of chains older than the retention of
-/// their first job, of the jobs in `retention`, that may go, and returns them. One statement serves
-/// every job, so a pass reads the chains once rather than once per job.
+/// their first task, of the tasks in `retention`, that may go, and returns them. One statement serves
+/// every task, so a pass reads the chains once rather than once per task.
 pub(crate) async fn lock_older_than(
     transaction: &mut Transaction<'_, Postgres>,
     retention: &[(&str, Duration)],
 ) -> sqlx::Result<Vec<Uuid>> {
-    let (jobs, keep_for): (Vec<&str>, Vec<PgInterval>) =
-        retention.iter().map(|(job, keep_for)| (*job, interval(*keep_for))).unzip();
-    // The old chains are found first, apart: left to join them with the jobs under the `LIMIT`,
-    // the planner chose a loop over every job for each chain (37 s over 1,500,000 chains, against
+    let (tasks, keep_for): (Vec<&str>, Vec<PgInterval>) =
+        retention.iter().map(|(task, keep_for)| (*task, interval(*keep_for))).unzip();
+    // The old chains are found first, apart: left to join them with the tasks under the `LIMIT`,
+    // the planner chose a loop over every task for each chain (37 s over 1,500,000 chains, against
     // 0.15 s). The shortest retention lets the scan pass over recent chains before the join.
     // The plan's estimated cost passes the threshold for compiling it, and compiling took longer
     // than running it.
@@ -116,7 +116,7 @@ pub(crate) async fn lock_older_than(
     let candidates = format!(
         "WITH old AS MATERIALIZED (
              SELECT c.chain_id FROM downbeat.chain c
-               JOIN unnest($1::text[], $2::interval[]) AS kept(job, keep_for) ON kept.job = c.first_job
+               JOIN unnest($1::text[], $2::interval[]) AS kept(task, keep_for) ON kept.task = c.first_task
               WHERE c.started_at < now() - kept.keep_for
                 AND c.started_at < now() - (SELECT min(keep_for) FROM unnest($2::interval[]) AS keep_for))
          SELECT c.chain_id FROM old JOIN downbeat.chain c ON c.chain_id = old.chain_id
@@ -124,22 +124,22 @@ pub(crate) async fn lock_older_than(
           LIMIT $3 {LOCKING}"
     );
     sqlx::query_scalar(AssertSqlSafe(candidates))
-        .bind(jobs)
+        .bind(tasks)
         .bind(keep_for)
         .bind(BATCH)
         .fetch_all(&mut **transaction)
         .await
 }
 
-/// Removes one batch of a job's chains beyond the newest `keep` whose first run did not fail;
+/// Removes one batch of a task's chains beyond the newest `keep` whose first run did not fail;
 /// returns how many went. Chains are counted once each, by their first run.
-async fn prune_beyond_count(pool: &PgPool, job: &str, keep: i64) -> sqlx::Result<i64> {
+async fn prune_beyond_count(pool: &PgPool, task: &str, keep: i64) -> sqlx::Result<i64> {
     let candidates = format!(
         "SELECT c.chain_id FROM (
             SELECT chain_id FROM (
                 SELECT DISTINCT ON (h.chain_id) h.chain_id, h.status, h.finished_at
                   FROM downbeat.run_history h JOIN downbeat.chain c ON c.chain_id = h.chain_id
-                 WHERE c.first_job = $1 AND h.job_name = $1
+                 WHERE c.first_task = $1 AND h.task_name = $1
                  ORDER BY h.chain_id, h.finished_at) first_runs
              WHERE status <> 'failed'
              ORDER BY finished_at DESC
@@ -150,7 +150,7 @@ async fn prune_beyond_count(pool: &PgPool, job: &str, keep: i64) -> sqlx::Result
     );
     let mut transaction = pool.begin().await?;
     let locked: Vec<Uuid> = sqlx::query_scalar(AssertSqlSafe(candidates))
-        .bind(job)
+        .bind(task)
         .bind(keep)
         .bind(BATCH)
         .fetch_all(&mut *transaction)

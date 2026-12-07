@@ -21,7 +21,7 @@ product's environment, not for tenants who distrust each other. The full set of 
 
 | Party | Trusted to |
 | --- | --- |
-| Code in the product (jobs, program jobs, callbacks, day and date rules) | Do anything; it is reviewed and deployed like any code. |
+| Code in the product (tasks, program tasks, callbacks, day and date rules) | Do anything; it is reviewed and deployed like any code. |
 | A service with an API key | Call every API method. There are no scopes: a key is trust in that service. |
 | A person who signs in to the console | Do everything the console offers. There are no roles: the allowed domains and groups decide who gets in. |
 | The identity provider | Say who a person is, that their email is verified, and which groups they belong to. |
@@ -43,8 +43,8 @@ What downbeat protects against:
   an item, in case a key was pasted in its place.
 - **Untraceable actions.** Every change writes an audit row naming the API key's name or the
   person's email.
-- **Runtime changes without review.** The API and the console cannot create or edit jobs,
-  schedules, policies, queues or programs. What they change at runtime is runs (start, cancel,
+- **Runtime changes without review.** The API and the console cannot create or edit tasks,
+  schedules, limits, queues or programs. What they change at runtime is runs (start, cancel,
   retry, mark as succeeded), pauses, dated overrides and backfills, each previewed first and
   audited.
 - **Console sign-in.** OpenID Connect with the authorization-code flow, PKCE, `state` and `nonce`.
@@ -58,10 +58,10 @@ What downbeat protects against:
   sends a strict Content Security Policy and refuses framing.
 - **Secrets in settings.** Settings come from `DOWNBEAT_` environment variables, never from flags or files.
   The console's client secret and cookie key are read only from the environment and never shown,
-  and the child process that runs a job function does not get them. This stops
-  accidental leaks only: job code runs as the same user and can read the worker's own
+  and the child process that runs a task function does not get them. This stops
+  accidental leaks only: task code runs as the same user and can read the worker's own
   environment, and conditions, links' `map` and `on_event` run inside the worker. To keep the
-  secrets from job code, run the console in a `server` process and the jobs in separate `worker`
+  secrets from task code, run the console in a `server` process and the tasks in separate `worker`
   processes started without the console's variables.
   A `DOWNBEAT_` variable the binary does not read stops it at start, so a misspelt setting is not
   silently ignored. The value of every secret variable passed to a program is replaced with
@@ -72,9 +72,9 @@ What downbeat protects against:
 
 What downbeat does not protect against, and leaves to you:
 
-- A job misusing files, the network or shared credentials: children run as the same user, with
+- A task misusing files, the network or shared credentials: children run as the same user, with
   the same credentials, and are not sandboxed.
-- A job using all CPU: there is no CPU limit. Use a one-slot worker in a sized container.
+- A task using all CPU: there is no CPU limit. Use a one-slot worker in a sized container.
 - Transport security: the listener speaks plain HTTP. Put a proxy or load balancer in front that
   terminates TLS, keep the server's port on a private network only the proxy reaches, and serve
   the console over HTTPS. The Rust client refuses plain HTTP except to this machine.
@@ -83,7 +83,7 @@ What downbeat does not protect against, and leaves to you:
 - Who may sign in: the allowed domains and groups, and the identity provider's own security.
 - Secrets in data: never put secrets in inputs, outputs, progress, checkpoints or error messages.
   Only the values of secret variables passed to a program are hidden from its output.
-- Database roles: the engine needs its own schema only; what jobs can reach is the product's
+- Database roles: the engine needs its own schema only; what tasks can reach is the product's
   choice.
 
 Known limits are listed under [known limits](docs/run/deploy.md#known-limits).

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-#MISE description="Check that no private company's names are left in the code, docs or tests"
+#MISE description="Check that no private company's names, and no use of the retired word \"job\", are left in the code, docs or tests"
 # Plain bash, so CI runs it without mise. The prefix catches names inside identifiers, such as
 # expire_tokens_zerodha, but not words like "changelog".
 set -euo pipefail
@@ -7,5 +7,18 @@ cd "$(dirname "$0")/.."
 
 if git grep -n -i -E '(^|[^a-z])(sensibull|tickerconnect|compute-central|scripmaster|zerodha|angel|icici|upstox|kite)' -- ':!mise-tasks/check-vocabulary'; then
   echo "check-vocabulary: remove the names above" >&2
+  exit 1
+fi
+
+# The product's unit of work is a "task", in names, routes, wire strings, columns and prose. The
+# allowed uses of "job" are removed before the search: the phrase "job scheduler", which says what
+# downbeat is; GitHub Actions' `jobs:` key; and the crates.io keywords, which are search terms.
+# Cargo.lock is skipped because it names a dependency (jobserver).
+allowed='[Jj]ob scheduler|^\.github/workflows/[^:]*:[0-9]+:jobs:$|^crates/[^:]*/Cargo\.toml:[0-9]+:keywords = \[.*'
+if {
+  git ls-files --cached --others --exclude-standard | grep -i job | while read -r path; do if [[ -e $path ]]; then echo "$path"; fi; done || true
+  git grep --untracked -n -i -e job -- ':!Cargo.lock' ':!mise-tasks/check-vocabulary' | sed -E "s#${allowed}##g" || true
+} | grep -i job; then
+  echo "check-vocabulary: say \"task\" instead of \"job\" above" >&2
   exit 1
 fi

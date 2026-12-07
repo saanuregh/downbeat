@@ -1,5 +1,5 @@
 //! The RPC's limits on what a caller may send: the body size, and an idempotency key that belongs
-//! to one caller and job.
+//! to one caller and task.
 
 use crate::support;
 
@@ -14,7 +14,7 @@ async fn a_body_over_256_kib_is_too_large() {
     let database = Database::fresh().await;
     let rpc = keyed_rpc(&database).await;
     let call = json!({
-        "jsonrpc": "2.0", "id": 1, "method": "jobs.start",
+        "jsonrpc": "2.0", "id": 1, "method": "tasks.start",
         "params": { "name": "echo", "request": { "input": { "text": "x".repeat(300 * 1024) } } },
     });
 
@@ -24,20 +24,20 @@ async fn a_body_over_256_kib_is_too_large() {
     assert_eq!(answer["error"]["data"]["code"], "too_large", "{answer}");
 }
 
-// Rule 14.16: an idempotency key belongs to one caller and job.
+// Rule 14.16: an idempotency key belongs to one caller and task.
 #[tokio::test]
-async fn an_idempotency_key_is_scoped_to_its_caller_and_job() {
+async fn an_idempotency_key_is_scoped_to_its_caller_and_task() {
     let database = Database::fresh().await;
     database.hold("echo").await;
     database.hold("shout").await;
     let (portal_key, portal_hash) = new_key();
     let rpc = keyed_rpc_with_api_keys(&database, &format!("portal={portal_hash}")).await;
     let portal = Client::new(&rpc.base, portal_key);
-    let start = |client: &Client, job: &'static str| {
+    let start = |client: &Client, task: &'static str| {
         let client = client.clone();
         async move {
-            let request = Request::JobsStart {
-                name: job.into(),
+            let request = Request::TasksStart {
+                name: task.into(),
                 request: input(json!({ "text": "x" })).even_if_queued(),
                 idempotency_key: Some("shared".into()),
                 preview: false,
@@ -47,12 +47,12 @@ async fn an_idempotency_key_is_scoped_to_its_caller_and_job() {
     };
 
     let first = start(&rpc.client, "echo").await;
-    let other_job = start(&rpc.client, "shout").await;
+    let other_task = start(&rpc.client, "shout").await;
     let other_caller = start(&portal, "echo").await;
-    for started in [first, other_job, other_caller] {
+    for started in [first, other_task, other_caller] {
         assert!(!matches!(started, Started::Repeated(_)), "{started:?}");
     }
-    assert_ne!(first.run_id(), other_job.run_id(), "the same key for another job starts its own run");
+    assert_ne!(first.run_id(), other_task.run_id(), "the same key for another task starts its own run");
     assert_ne!(first.run_id(), other_caller.run_id(), "the same key under another caller starts its own run");
 
     let again = start(&rpc.client, "echo").await;

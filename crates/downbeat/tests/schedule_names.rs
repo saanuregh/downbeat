@@ -9,7 +9,7 @@ use downbeat::testing::{ScheduleLookup, Schedules, check};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JobData)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TaskData)]
 enum Broker {
     North,
     South,
@@ -22,7 +22,7 @@ impl fmt::Display for Broker {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JobData)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TaskData)]
 struct Market {
     exchange: String,
     segment: String,
@@ -38,19 +38,19 @@ fn market(exchange: &str, segment: &str) -> Market {
     Market { exchange: exchange.into(), segment: segment.into() }
 }
 
-#[job]
-async fn sync_banners(_run: Run) -> JobResult<()> {
+#[task]
+async fn sync_banners(_run: Run) -> TaskResult<()> {
     Ok(())
 }
 
-#[job]
-async fn expire_tokens(_run: Run, broker: Broker) -> JobResult<()> {
+#[task]
+async fn expire_tokens(_run: Run, broker: Broker) -> TaskResult<()> {
     let _ = broker;
     Ok(())
 }
 
-#[job]
-async fn intraday(_run: Run, market: Market) -> JobResult<()> {
+#[task]
+async fn intraday(_run: Run, market: Market) -> TaskResult<()> {
     let _ = market;
     Ok(())
 }
@@ -64,17 +64,17 @@ fn definition(pipeline: fn(&mut Pipeline)) -> Definition {
     definition
 }
 
-/// Every job but those named, so a definition has no "no pipeline names this job" problem.
+/// Every task but those named, so a definition has no "no pipeline names this task" problem.
 fn the_rest(pipeline: &mut Pipeline, named: &[&str]) {
-    let named = |job: &str| named.contains(&job);
+    let named = |task: &str| named.contains(&task);
     if !named("sync_banners") {
-        pipeline.job(sync_banners);
+        pipeline.task(sync_banners);
     }
     if !named("expire_tokens") {
-        pipeline.job(expire_tokens);
+        pipeline.task(expire_tokens);
     }
     if !named("intraday") {
-        pipeline.job(intraday);
+        pipeline.task(intraday);
     }
 }
 
@@ -93,7 +93,7 @@ fn times_in(pipeline: fn(&mut Pipeline), environment: &str, schedule: &str) -> V
 fn slower_outside_production(pipeline: &mut Pipeline) {
     the_rest(pipeline, &["sync_banners"]);
     pipeline
-        .job(sync_banners)
+        .task(sync_banners)
         .schedule(every(5.minutes()).in_environments(["production"]))
         .schedule(every(15.minutes()).named("sync_banners_slow").in_environments(["uat1", "uat2", "staging"]));
 }
@@ -119,12 +119,12 @@ fn schedules_named_apart_on_other_environments_each_fire_only_in_their_own() {
 
 fn per_broker(pipeline: &mut Pipeline) {
     the_rest(pipeline, &["expire_tokens", "intraday"]);
-    pipeline.job(expire_tokens).schedules(daily_at(["04:19"]).for_each_input([
+    pipeline.task(expire_tokens).schedules(daily_at(["04:19"]).for_each_input([
         Broker::North,
         Broker::South,
         Broker::East,
     ]));
-    pipeline.job(intraday).schedules(
+    pipeline.task(intraday).schedules(
         daily_at(["21:45"])
             .named("intraday_timeseries")
             .for_each_input([market("NSE", "Equity"), market("NSE", "F&O")]),
@@ -168,8 +168,8 @@ fn assert_reported(problems: &[String], expected: &str) {
 
 fn misuses(pipeline: &mut Pipeline) {
     the_rest(pipeline, &["expire_tokens", "intraday"]);
-    pipeline.job(expire_tokens).schedules(daily_at(["04:19"]).for_each_input([Broker::North, Broker::North]));
-    pipeline.job(intraday).schedules(daily_at(["21:45"]).for_each_input([market("", "")]));
+    pipeline.task(expire_tokens).schedules(daily_at(["04:19"]).for_each_input([Broker::North, Broker::North]));
+    pipeline.task(intraday).schedules(daily_at(["21:45"]).for_each_input([market("", "")]));
 }
 
 #[test]

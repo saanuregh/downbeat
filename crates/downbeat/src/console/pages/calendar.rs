@@ -116,7 +116,7 @@ async fn calendar(cx: &Cx) -> topcoat::Result<impl View> {
             None => <h2>"Occurrences"</h2>,
         }
         data_table(test: "entries", rows: rows.len(), empty: "No occurrences on this date.",
-            <tr><th>"Time"</th><th>"Schedule"</th><th>"Job"</th><th>"What happened"</th><th>"Notes"</th></tr>
+            <tr><th>"Time"</th><th>"Schedule"</th><th>"Task"</th><th>"What happened"</th><th>"Notes"</th></tr>
             for row in rows {
                 match row {
                     Row::One(entry) => entry_row(entry: entry),
@@ -137,7 +137,7 @@ async fn entry_row(cx: &Cx, entry: Entry) -> topcoat::Result<impl View> {
         <tr data-test="entry">
             <td class="nowrap">(entry.at)</td>
             <td data-test="schedule">(entry.schedule)</td>
-            <td><a href=(format!("/jobs/{}", path_segment(&entry.job)))>(entry.job)</a></td>
+            <td><a href=(format!("/tasks/{}", path_segment(&entry.task)))>(entry.task)</a></td>
             <td class="text">
                 match entry.became {
                     Became::Run { id, status, reason } => {
@@ -167,7 +167,7 @@ async fn repeated_row(cx: &Cx, repeated: Repeated, date: NaiveDate) -> topcoat::
         <tr data-test="entry">
             <td class="nowrap">(repeated.first) "–" (repeated.last)</td>
             <td><span data-test="schedule">(repeated.schedule.as_str())</span> <span class="muted">" · " (times)</span></td>
-            <td><a href=(format!("/jobs/{}", path_segment(&repeated.job)))>(repeated.job.as_str())</a></td>
+            <td><a href=(format!("/tasks/{}", path_segment(&repeated.task)))>(repeated.task.as_str())</a></td>
             <td class="text" data-test="counts">
                 for (index, (status, count)) in repeated.runs.into_iter().enumerate() {
                     if index > 0 { " · " }
@@ -245,7 +245,7 @@ enum Row {
 /// A schedule's occurrences in the day, when it fires more than once.
 struct Repeated {
     schedule: String,
-    job: String,
+    task: String,
     count: usize,
     first: String,
     /// The last time, its day named only when it is not the first's.
@@ -289,7 +289,7 @@ impl Repeated {
         let (first_at, last_at) = (occurrences[0].at, occurrences[occurrences.len() - 1].at);
         let mut repeated = Repeated {
             schedule: occurrences[0].schedule.clone(),
-            job: occurrences[0].job.clone(),
+            task: occurrences[0].task.clone(),
             count: occurrences.len(),
             first: clock.short_on(first_at, date),
             last: clock.short_on(last_at, clock.date(first_at)),
@@ -318,7 +318,7 @@ impl Repeated {
 struct Entry {
     at: String,
     schedule: String,
-    job: String,
+    task: String,
     became: Became,
     paused: bool,
 }
@@ -345,7 +345,7 @@ impl Entry {
         Entry {
             at: clock.short_on(entry.at, date),
             schedule: entry.schedule,
-            job: entry.job,
+            task: entry.task,
             became,
             paused: entry.paused,
         }

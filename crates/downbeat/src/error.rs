@@ -1,12 +1,12 @@
 //! What the library's entry points (`migrate`, `InAppClient`) can fail with.
 
-/// Why connecting, migrating or starting a job through [`crate::InAppClient`] failed.
+/// Why connecting, migrating or starting a task through [`crate::InAppClient`] failed.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     /// The definition did not build; `check` lists the same problems.
     #[error("the definition has problems; `check` lists them:\n  {}", problems.join("\n  "))]
     Definition {
-        /// Each problem, naming the job or schedule and the fix.
+        /// Each problem, naming the task or schedule and the fix.
         problems: Vec<String>,
     },
     /// The database could not be reached, or a statement failed.
@@ -33,13 +33,13 @@ pub enum Error {
         /// The schema version this engine needs.
         known: i32,
     },
-    /// The job is not in this definition.
-    #[error("there is no job named {0}")]
-    UnknownJob(String),
-    /// A dry run of a job not marked `supports_dry_run`.
-    #[error("{0} does not support dry runs; only a job marked supports_dry_run can be asked")]
+    /// The task is not in this definition.
+    #[error("there is no task named {0}")]
+    UnknownTask(String),
+    /// A dry run of a task not marked `supports_dry_run`.
+    #[error("{0} does not support dry runs; only a task marked supports_dry_run can be asked")]
     NoDryRun(String),
-    /// The input could not be written as JSON, or does not fit the job.
+    /// The input could not be written as JSON, or does not fit the task.
     #[error("{message}")]
     Input {
         /// What is wrong with the input.
@@ -48,36 +48,36 @@ pub enum Error {
         #[source]
         source: Option<serde_json::Error>,
     },
-    /// The job exists only in other environments (`#[job(environments = […])]`), so it cannot be
+    /// The task exists only in other environments (`#[task(environments = […])]`), so it cannot be
     /// started in this one.
-    #[error("{job} runs only in {}; this is {environment}", environments.join(", "))]
+    #[error("{task} runs only in {}; this is {environment}", environments.join(", "))]
     NotInEnvironment {
-        /// The job.
-        job: String,
+        /// The task.
+        task: String,
         /// The environments it exists in.
         environments: Vec<String>,
         /// This process's environment.
         environment: String,
     },
-    /// The job exists only in some environments (`#[job(environments = […])]`), and this process
-    /// was not told which environment it is, so it cannot start the job.
-    #[error("{job} runs only in {}; set DOWNBEAT_ENVIRONMENT to say which environment this is", environments.join(", "))]
+    /// The task exists only in some environments (`#[task(environments = […])]`), and this process
+    /// was not told which environment it is, so it cannot start the task.
+    #[error("{task} runs only in {}; set DOWNBEAT_ENVIRONMENT to say which environment this is", environments.join(", "))]
     NoEnvironment {
-        /// The job.
-        job: String,
+        /// The task.
+        task: String,
         /// The environments it exists in.
         environments: Vec<String>,
     },
     /// The start was refused for a reason the variants above do not name, such as a date given
-    /// for an undated job; nothing was created.
+    /// for an undated task; nothing was created.
     #[error("{0}")]
     Refused(String),
-    /// A dated job's `dates` or `not_before` rule failed, so the date of its run could not be
+    /// A dated task's `dates` or `not_before` rule failed, so the date of its run could not be
     /// chosen.
-    #[error("the date of a run of {job} could not be chosen: {error}")]
+    #[error("the date of a run of {task} could not be chosen: {error}")]
     Dates {
-        /// The dated job.
-        job: String,
+        /// The dated task.
+        task: String,
         /// How its rule failed.
         error: String,
     },
@@ -89,7 +89,7 @@ impl Error {
         Error::Database(DatabaseError(error))
     }
 
-    /// The input does not fit the job.
+    /// The input does not fit the task.
     pub(crate) fn input(message: impl Into<String>) -> Error {
         Error::Input { message: message.into(), source: None }
     }

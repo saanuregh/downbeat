@@ -34,7 +34,7 @@ pub(crate) enum ProcessError {
     Descriptor(String),
     #[error("the connection to the worker closed")]
     WorkerGone,
-    /// A role's task panicked.
+    /// A role's tokio task panicked.
     #[error(transparent)]
     Role(#[from] tokio::task::JoinError),
 }

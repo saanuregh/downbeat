@@ -12,9 +12,9 @@ use super::codes::{CallEnded, FailedBecause, QueuedBecause, RunStatus, SkippedBe
 pub struct RunView {
     /// The run's id.
     pub run_id: Uuid,
-    /// The run's job.
-    pub job: String,
-    /// The pipeline of its job; `None` when the job is no longer in the definition.
+    /// The run's task.
+    pub task: String,
+    /// The pipeline of its task; `None` when the task is no longer in the definition.
     pub pipeline: Option<String>,
     /// The chain the run is in.
     pub chain_id: Uuid,
@@ -51,7 +51,7 @@ pub struct RunView {
     pub finished_at: Option<DateTime<Utc>>,
     /// The attempt number, counting failed calls.
     pub attempt: i32,
-    /// How many attempts the job allows.
+    /// How many attempts the task allows.
     pub attempts: i32,
     /// How many times the function has been called in all.
     pub calls: i32,
@@ -63,9 +63,9 @@ pub struct RunView {
     pub progress: Option<String>,
     /// Whether the function has saved a checkpoint.
     pub has_checkpoint: bool,
-    /// Whether it is running past its job's slow threshold: much longer than usual.
+    /// Whether it is running past its task's slow threshold: much longer than usual.
     pub slow: bool,
-    /// How long a success of its job usually takes, in seconds.
+    /// How long a success of its task usually takes, in seconds.
     pub expected_seconds: Option<i64>,
     /// Its input.
     pub input: Option<Value>,
@@ -73,13 +73,13 @@ pub struct RunView {
     pub output: Option<Value>,
     /// A link to the run's logs, when the definition makes one.
     pub log_link: Option<String>,
-    /// Set when a person, not the job, recorded the outcome.
+    /// Set when a person, not the task, recorded the outcome.
     pub marked_by: Option<String>,
     /// When they did.
     pub marked_at: Option<DateTime<Utc>>,
     /// The note the person wrote when they marked it.
     pub note: Option<String>,
-    /// The date a dated job's run is for; null for an undated job.
+    /// The date a dated task's run is for; null for an undated task.
     pub for_date: Option<NaiveDate>,
     /// Only in the detail view.
     /// Absent otherwise.
@@ -89,12 +89,12 @@ pub struct RunView {
 
 impl RunView {
     /// A finished run for testing an `on_event` callback, as `downbeat::testing::TestRun` is a run
-    /// for testing a job: nil ids, started by a client, finished now, and every other field empty
+    /// for testing a task: nil ids, started by a client, finished now, and every other field empty
     /// or zero.
     /// Set any other field on the value it returns.
-    pub fn for_test(job: impl Into<String>, status: RunStatus) -> Self {
+    pub fn for_test(task: impl Into<String>, status: RunStatus) -> Self {
         RunView {
-            job: job.into(),
+            task: task.into(),
             status,
             started_by: StartedBy::Client,
             finished_at: Some(Utc::now()),
@@ -151,7 +151,7 @@ pub struct RunSummary {
     pub at: DateTime<Utc>,
 }
 
-/// What starting a job did, however it was started: by a job, by code in the product, or through
+/// What starting a task did, however it was started: by a task, by code in the product, or through
 /// the RPC.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "result", content = "run_id", rename_all = "snake_case")]

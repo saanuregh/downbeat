@@ -49,7 +49,7 @@ pub(crate) const NOTE_FIELD: &str = "note";
 pub(crate) struct Action<'a> {
     /// The page's heading, a question such as "Cancel run 3f2a91c0?".
     pub(crate) title: &'a str,
-    /// A line under the heading, such as the run's job and date.
+    /// A line under the heading, such as the run's task and date.
     pub(crate) subtitle: Option<&'a str>,
     /// The confirm button's label, such as "Cancel the run".
     pub(crate) confirm: &'a str,

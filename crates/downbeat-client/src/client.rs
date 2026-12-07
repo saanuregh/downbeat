@@ -11,7 +11,7 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
-use crate::{Code, JobDeclaration, Request};
+use crate::{Code, Request, TaskDeclaration};
 
 /// How long a call may take before it fails, so a server that never answers cannot hold the
 /// caller forever.
@@ -63,7 +63,7 @@ pub enum Error {
     #[error("the result is not the type asked for")]
     UnexpectedResult(#[source] serde_json::Error),
     /// The input of a [`Client::start`] could not be written as JSON; nothing was sent.
-    #[error("the job's input could not be written as JSON")]
+    #[error("the task's input could not be written as JSON")]
     Input(#[source] serde_json::Error),
 }
 
@@ -149,14 +149,14 @@ impl Client {
         serde_json::from_value(self.call(request).await?).map_err(Error::UnexpectedResult)
     }
 
-    /// Starts a job declared with [`declare_job!`](crate::declare_job), so the compiler checks the
+    /// Starts a task declared with [`declare_task!`](crate::declare_task), so the compiler checks the
     /// input. Await the result, optionally after setting the start's options, such as
-    /// `.priority(…)` or `.idempotency_key(…)`. It is `jobs.start` without `preview`; call that
+    /// `.priority(…)` or `.idempotency_key(…)`. It is `tasks.start` without `preview`; call that
     /// with [`Client::call_as`] for a preview.
-    pub fn start<J: JobDeclaration>(&self, _job: J, input: &J::Input) -> ClientStart<'_> {
+    pub fn start<J: TaskDeclaration>(&self, _task: J, input: &J::Input) -> ClientStart<'_> {
         ClientStart {
             client: self,
-            job: J::NAME,
+            task: J::NAME,
             request: serde_json::to_value(input).map(StartRequest::new),
             key: None,
         }
@@ -168,7 +168,7 @@ impl Client {
 #[derive(Debug)]
 pub struct ClientStart<'a> {
     client: &'a Client,
-    job: &'static str,
+    task: &'static str,
     request: Result<StartRequest, serde_json::Error>,
     key: Option<String>,
 }
@@ -189,8 +189,8 @@ impl<'a> IntoFuture for ClientStart<'a> {
 
     fn into_future(self) -> Self::IntoFuture {
         Box::pin(async move {
-            let request = Request::JobsStart {
-                name: self.job.to_owned(),
+            let request = Request::TasksStart {
+                name: self.task.to_owned(),
                 request: self.request.map_err(Error::Input)?,
                 idempotency_key: self.key,
                 preview: false,

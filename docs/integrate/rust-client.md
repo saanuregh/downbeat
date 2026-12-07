@@ -1,17 +1,17 @@
 # The Rust client
 
-For Rust developers who start jobs or read runs from code. It covers the `downbeat-client` crate for
-services outside the product, typed job declarations shared with the product, and `InAppClient` for
+For Rust developers who start tasks or read runs from code. It covers the `downbeat-client` crate for
+services outside the product, typed task declarations shared with the product, and `InAppClient` for
 code inside the product's binary. How the API behaves (keys, start options, idempotency, previews,
 errors) is in [The API](api.md); every method is in the [API reference](../reference/api.md).
 
 | Your code runs | Use | Goes through |
 | --- | --- | --- |
-| In a job function | [`run.start(job, input)`](../build/jobs.md#starting-other-jobs) | The worker, which writes the run |
-| In the product's binary, outside a job (an admin server, say) | `InAppClient` | The engine's tables, with no key |
+| In a task function | [`run.start(task, input)`](../build/tasks.md#starting-other-tasks) | The worker, which writes the run |
+| In the product's binary, outside a task (an admin server, say) | `InAppClient` | The engine's tables, with no key |
 | In another service | `downbeat_client::Client` | The API, with a key |
 
-All three check the input against the job's input type before anything is stored, apply
+All three check the input against the task's input type before anything is stored, apply
 [the same-work rules](../build/pipelines.md#the-same-work-is-done-once), take the same
 [start options](api.md#start-options), and record who asked.
 
@@ -36,7 +36,7 @@ use downbeat_client::{Client, Request};
 
 let client = Client::new("https://downbeat.internal", std::env::var("SCHEDULER_API_KEY")?);
 let started: Started = client
-    .call_as(Request::JobsStart {
+    .call_as(Request::TasksStart {
         name: "daily_report".into(),
         request: StartRequest::default().for_date(date).priority(10),
         idempotency_key: Some(format!("report-{date}")),
@@ -73,10 +73,10 @@ println!("{}", started.run_id());
 | `UnexpectedResult` | The result did not decode as the type asked for. |
 | `Input` | The input of a `Client::start` could not be written as JSON; nothing was sent. |
 
-## Typed job declarations
+## Typed task declarations
 
-A product can declare the jobs its services may start, with their input types, in a small crate the
-product and those services share. A service then starts a job by its declaration, and the compiler
+A product can declare the tasks its services may start, with their input types, in a small crate the
+product and those services share. A service then starts a task by its declaration, and the compiler
 checks the input.
 
 In the shared crate, which depends on `downbeat-client` and `serde`:
@@ -84,30 +84,30 @@ In the shared crate, which depends on `downbeat-client` and `serde`:
 ```rust
 mod shared {
     use serde::{Deserialize, Serialize};
-    // The product also needs `JobData` on the input. Derive it behind a cargo feature that only the
-    // product turns on, such as `#[cfg_attr(feature = "engine", derive(downbeat::JobData))]`.
-    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, downbeat::JobData)]
+    // The product also needs `TaskData` on the input. Derive it behind a cargo feature that only the
+    // product turns on, such as `#[cfg_attr(feature = "engine", derive(downbeat::TaskData))]`.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, downbeat::TaskData)]
     pub struct ReportRequest {
         pub user_id: u64,
     }
-    downbeat_client::declare_job!(pub send_report: ReportRequest);
+    downbeat_client::declare_task!(pub send_report: ReportRequest);
 }
 ```
 
-`declare_job!(pub name: Input)` makes a unit type that implements `JobDeclaration`, with the job's
+`declare_task!(pub name: Input)` makes a unit type that implements `TaskDeclaration`, with the task's
 name in `NAME` and its input type in `Input`.
 
-In the product, give the job the declaration's name and take its input type:
+In the product, give the task the declaration's name and take its input type:
 
 ```rust
-#[job]
-async fn send_report(run: Run, request: shared::ReportRequest) -> JobResult<()> {
+#[task]
+async fn send_report(run: Run, request: shared::ReportRequest) -> TaskResult<()> {
     run.progress(format!("rendering the report for user {}", request.user_id));
     Ok(())
 }
 ```
 
-Nothing ties the two at compile time. After the job is renamed, a start by the old declaration is
+Nothing ties the two at compile time. After the task is renamed, a start by the old declaration is
 refused as `not_found`; after its input changes, an input that no longer decodes is refused as
 `bad_input`.
 
@@ -124,18 +124,18 @@ async fn request_report(client: &Client, user_id: u64) -> Result<Started, downbe
 }
 ```
 
-`Client::start` is `jobs.start` without a preview. For a preview, send `Request::JobsStart` with
+`Client::start` is `tasks.start` without a preview. For a preview, send `Request::TasksStart` with
 `name: send_report::NAME.into()` and `preview: true`. Either way the server checks the input against
-the job's real type and refuses one that does not fit.
+the task's real type and refuses one that does not fit.
 
 ## `InAppClient`
 
-Code inside the product's binary that is not a job, such as its admin web server, starts jobs
-through the engine's tables, with the job's own handle and no key:
+Code inside the product's binary that is not a task, such as its admin web server, starts tasks
+through the engine's tables, with the task's own handle and no key:
 
 ```rust
-let jobs = downbeat::InAppClient::connect(definition, &database_url).await?;
-let started = jobs
+let tasks = downbeat::InAppClient::connect(definition, &database_url).await?;
+let started = tasks
     .start(daily_report, ())
     .for_date(date)
     .actor("admin-ui:asha")
@@ -153,10 +153,10 @@ match started {
   date ([Upgrades](../run/upgrades.md)).
 - It connects by URL, so it works whatever `sqlx` version the product uses.
 - Its runs are `started_by = client`. `.actor(name)` names who asked, for the audit (default
-  `app`). Idempotency keys are separate per actor and per job.
+  `app`). Idempotency keys are separate per actor and per task.
 - Beside the [start options](api.md#start-options) it takes `.actor(name)` and
-  `.idempotency_key(key)`. It applies every check `jobs.start` applies, so `.for_date(date)` for an
-  undated job is refused.
+  `.idempotency_key(key)`. It applies every check `tasks.start` applies, so `.for_date(date)` for an
+  undated task is refused.
 
 Connecting and starting fail with `downbeat::Error`, so a caller can tell these apart:
 
@@ -166,12 +166,12 @@ Connecting and starting fail with `downbeat::Error`, so a caller can tell these 
 | `Database` | The database could not be reached, or a statement failed. |
 | `NewerSchema` | The schema has a breaking migration newer than this build knows. |
 | `OlderSchema` | The schema is behind, and the definition leaves migrating to a separate step. |
-| `UnknownJob` | The job is not in the definition. |
-| `NotInEnvironment` | The job [exists only in other environments](../build/jobs.md#a-job-in-some-environments-only) than `DOWNBEAT_ENVIRONMENT`; nothing was created. |
-| `NoEnvironment` | The job exists only in some environments and `DOWNBEAT_ENVIRONMENT` is not set; nothing was created. |
-| `NoDryRun` | A dry run of a job not marked `supports_dry_run`. |
-| `Input` | The input could not be encoded, or does not fit the job. |
-| `Refused` | The start was refused for another reason, such as a date for an undated job; nothing was created. |
-| `Dates` | The job's `dates` or `not_before` rule failed, so the run's date could not be chosen. |
+| `UnknownTask` | The task is not in the definition. |
+| `NotInEnvironment` | The task [exists only in other environments](../build/tasks.md#a-task-in-some-environments-only) than `DOWNBEAT_ENVIRONMENT`; nothing was created. |
+| `NoEnvironment` | The task exists only in some environments and `DOWNBEAT_ENVIRONMENT` is not set; nothing was created. |
+| `NoDryRun` | A dry run of a task not marked `supports_dry_run`. |
+| `Input` | The input could not be encoded, or does not fit the task. |
+| `Refused` | The start was refused for another reason, such as a date for an undated task; nothing was created. |
+| `Dates` | The task's `dates` or `not_before` rule failed, so the run's date could not be chosen. |
 
 Match it with a final `_` arm, because a later version may add a variant.

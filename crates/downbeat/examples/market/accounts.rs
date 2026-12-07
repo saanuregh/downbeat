@@ -8,7 +8,7 @@ use downbeat::prelude::*;
 use crate::trading_days;
 
 /// A broker the product holds accounts with.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JobData)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TaskData)]
 pub(crate) enum Broker {
     North,
     South,
@@ -21,14 +21,14 @@ impl std::fmt::Display for Broker {
 }
 
 /// How the morning's token refresh went.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JobData)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TaskData)]
 pub(crate) struct RefreshReport {
     pub(crate) refreshed: u32,
     pub(crate) failed: u32,
 }
 
 /// One account at a broker.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JobData)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TaskData)]
 pub(crate) struct Account {
     /// The broker that holds the account.
     pub(crate) broker: Broker,
@@ -37,7 +37,7 @@ pub(crate) struct Account {
 }
 
 /// A monthly statement someone asked for.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JobData)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TaskData)]
 pub(crate) struct Statement {
     /// The account the statement is for.
     pub(crate) account: Account,
@@ -46,7 +46,7 @@ pub(crate) struct Statement {
 }
 
 pub(crate) mod shared {
-    downbeat::declare_job!(pub(crate) send_statement: super::Statement);
+    downbeat::declare_task!(pub(crate) send_statement: super::Statement);
 }
 
 /// The accounts the demo syncs every weekday morning; each refresh covers all three.
@@ -54,52 +54,52 @@ const ACCOUNT_IDS: [u32; 3] = [1, 2, 3];
 
 /// Refreshes every account's API token. In the demo one refresh fails on odd days of the month,
 /// so the two branches after it take turns, day by day.
-#[job]
-pub(crate) async fn refresh_token(run: Run) -> JobResult<RefreshReport> {
+#[task]
+pub(crate) async fn refresh_token(run: Run) -> TaskResult<RefreshReport> {
     run.progress("asking the brokers for new tokens");
     let failed = run.today().day() % 2;
     Ok(RefreshReport { refreshed: 3 - failed, failed })
 }
 
 /// Tells the users whose token could not be refreshed.
-#[job]
-async fn notify_users(run: Run, report: RefreshReport) -> JobResult<()> {
+#[task]
+async fn notify_users(run: Run, report: RefreshReport) -> TaskResult<()> {
     run.progress(format!("telling the users of {} accounts", report.failed));
     Ok(())
 }
 
 /// Records that every token was refreshed.
-#[job]
-async fn confirm_refreshed(run: Run, report: RefreshReport) -> JobResult<()> {
+#[task]
+async fn confirm_refreshed(run: Run, report: RefreshReport) -> TaskResult<()> {
     run.progress(format!("all {} tokens refreshed", report.refreshed));
     Ok(())
 }
 
 /// Copies an account's positions and orders from its broker, one account per broker at a time.
-#[job(one_per = broker)]
-pub(crate) async fn sync_account(run: Run, account: Account) -> JobResult<()> {
+#[task(one_per = broker)]
+pub(crate) async fn sync_account(run: Run, account: Account) -> TaskResult<()> {
     run.progress(format!("syncing account {} at {}", account.id, account.broker));
     Ok(())
 }
 
 /// Sends an account's monthly statement. People start it in the console, and services through the
 /// RPC with [`shared::send_statement`].
-#[job]
-async fn send_statement(run: Run, statement: Statement) -> JobResult<()> {
+#[task]
+async fn send_statement(run: Run, statement: Statement) -> TaskResult<()> {
     run.progress(format!("sending the {} statement of account {}", statement.month, statement.account.id));
     Ok(())
 }
 
 /// Expires the day's tokens at a broker after trading ends.
-#[job(dates = trading_days)]
-async fn expire_tokens(run: Run, broker: Broker) -> JobResult<()> {
+#[task(dates = trading_days)]
+async fn expire_tokens(run: Run, broker: Broker) -> TaskResult<()> {
     run.progress(format!("expiring the tokens at {broker}"));
     Ok(())
 }
 
 /// Settles the day's trades at a broker, once the broker has closed its books.
-#[job(dates = settlement_days, not_before = books_closed)]
-async fn settle_trades(run: Run, date: ForDate, broker: Broker) -> JobResult<()> {
+#[task(dates = settlement_days, not_before = books_closed)]
+async fn settle_trades(run: Run, date: ForDate, broker: Broker) -> TaskResult<()> {
     run.progress(format!("settling the trades of {date} at {broker}"));
     Ok(())
 }
@@ -140,13 +140,13 @@ fn every_refresh_succeeded(report: &RefreshReport) -> bool {
 pub(crate) fn accounts(pipeline: &mut Pipeline) {
     // The brokers share API keys between environments, so dev refreshes a minute after production.
     pipeline
-        .job(refresh_token)
+        .task(refresh_token)
         .schedule(daily_at(["07:33"]).expire_after(1.hours()).in_environments(["production"]))
         .schedule(daily_at(["07:34"]).expire_after(1.hours()).named("refresh_token_dev").in_environments(["dev"]));
-    pipeline.job(notify_users).after(refresh_token).only_if(some_refreshes_failed);
-    pipeline.job(confirm_refreshed).after(refresh_token).only_if(every_refresh_succeeded);
+    pipeline.task(notify_users).after(refresh_token).only_if(some_refreshes_failed);
+    pipeline.task(confirm_refreshed).after(refresh_token).only_if(every_refresh_succeeded);
     pipeline
-        .job(sync_account)
+        .task(sync_account)
         .schedules(ACCOUNT_IDS.map(|id| {
             daily_at(["08:00"])
                 .on_weekdays([Weekday::Mon, Weekday::Tue, Weekday::Wed, Weekday::Thu, Weekday::Fri])
@@ -154,9 +154,9 @@ pub(crate) fn accounts(pipeline: &mut Pipeline) {
                 .input(move |_| Account { broker: if id == 3 { Broker::South } else { Broker::North }, id })
         }))
         .needs(refresh_token.done_within(18.hours()));
-    pipeline.job(send_statement);
+    pipeline.task(send_statement);
     // Each broker's dates and ready time depend on the broker, so the rules take the input. At
     // 17:00 South's books are not closed yet: that run waits until 17:30.
-    pipeline.job(settle_trades).schedules(daily_at(["17:00", "20:00"]).for_each_input([Broker::North, Broker::South]));
-    pipeline.job(expire_tokens).schedules(daily_at(["15:45"]).for_each_input([Broker::North, Broker::South]));
+    pipeline.task(settle_trades).schedules(daily_at(["17:00", "20:00"]).for_each_input([Broker::North, Broker::South]));
+    pipeline.task(expire_tokens).schedules(daily_at(["15:45"]).for_each_input([Broker::North, Broker::South]));
 }

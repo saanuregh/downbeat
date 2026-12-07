@@ -6,9 +6,9 @@
 use serde_json::Value;
 
 use crate::guard::caught;
-use crate::job::KeyedInput;
 use crate::pipeline::Condition;
-use crate::registry::RegisteredJob;
+use crate::registry::RegisteredTask;
+use crate::task::KeyedInput;
 
 /// What evaluating a run found.
 #[derive(Debug)]
@@ -35,13 +35,13 @@ pub(crate) enum NotEvaluated {
 /// its `only_if` conditions in order. The first false condition decides
 /// (spec 6.3), so nothing after it is called.
 pub(crate) fn evaluate(
-    job: &RegisteredJob,
+    task: &RegisteredTask,
     input: Option<Value>,
     parents: Option<Vec<Value>>,
     ignore_conditions: bool,
 ) -> Result<Evaluated, NotEvaluated> {
-    let name = job.spec.name;
-    let input = match (parents, &job.link) {
+    let name = task.spec.name;
+    let input = match (parents, &task.link) {
         (Some(handed_over), Some(link)) => {
             caught_as_not_evaluated(&format!("the link to {name}"), || (link.adapt)(handed_over))?
                 .map_err(|error| NotEvaluated::BadInput(format!("the link's data does not fit: {error}")))?
@@ -49,14 +49,14 @@ pub(crate) fn evaluate(
         _ => input.unwrap_or(Value::Null),
     };
     let KeyedInput { input, hash: input_hash, turn_value } =
-        caught_as_not_evaluated(&format!("the input type of {name}"), || job.spec.input_ops.key(input, false))?
+        caught_as_not_evaluated(&format!("the input type of {name}"), || task.spec.input_ops.key(input, false))?
             .map_err(NotEvaluated::BadInput)?;
     let mut prepared = Evaluated { input, input_hash, turn_value, failed_condition: None };
     if ignore_conditions {
         return Ok(prepared);
     }
-    for condition in &job.conditions {
-        if !holds(job, condition, &prepared.input)? {
+    for condition in &task.conditions {
+        if !holds(task, condition, &prepared.input)? {
             prepared.failed_condition = Some(condition.name.clone());
             break;
         }
@@ -65,8 +65,8 @@ pub(crate) fn evaluate(
 }
 
 /// Whether one `only_if` condition holds for this input.
-pub(crate) fn holds(job: &RegisteredJob, condition: &Condition, input: &Value) -> Result<bool, NotEvaluated> {
-    let what = format!("the condition '{}' of {}", condition.name, job.spec.name);
+pub(crate) fn holds(task: &RegisteredTask, condition: &Condition, input: &Value) -> Result<bool, NotEvaluated> {
+    let what = format!("the condition '{}' of {}", condition.name, task.spec.name);
     caught_as_not_evaluated(&what, || (condition.test)(input))?.map_err(NotEvaluated::BadInput)
 }
 

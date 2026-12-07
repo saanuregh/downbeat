@@ -1,4 +1,4 @@
-//! The reports pipeline: its jobs called directly, and its schedules asked about any date.
+//! The reports pipeline: its tasks called directly, and its schedules asked about any date.
 
 use chrono::{NaiveTime, TimeZone, Utc};
 use downbeat::Outcome;

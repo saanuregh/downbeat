@@ -31,7 +31,7 @@ async fn a_start_preview_refuses_an_input_that_does_not_decode() {
     let database = Database::fresh().await;
     let rpc = keyed_rpc(&database).await;
 
-    let start = |preview| Request::JobsStart {
+    let start = |preview| Request::TasksStart {
         name: "echo".into(),
         request: StartRequest::new(json!({ "text": 5 })),
         idempotency_key: None,
@@ -45,7 +45,7 @@ async fn a_mark_as_succeeded_preview_refuses_an_output_that_does_not_fit() {
     let database = Database::fresh().await;
     let rpc = keyed_rpc(&database).await;
     let request = StartRequest::new(json!({ "text": "fail on purpose" }));
-    let start = Request::JobsStart { name: "may_fail".into(), request, idempotency_key: None, preview: false };
+    let start = Request::TasksStart { name: "may_fail".into(), request, idempotency_key: None, preview: false };
     let run = rpc.call::<Started>(start).await.run_id();
     assert_eq!(finished(&database.pool, run, SOON).await.status, "failed");
 
@@ -63,7 +63,7 @@ async fn a_preview_lists_the_conditions_a_start_would_ignore() {
     let rpc = local_rpc(&database).await;
 
     let preview: Preview = rpc
-        .call::<Preview>(Request::JobsStart {
+        .call::<Preview>(Request::TasksStart {
             name: "guarded".to_owned(),
             request: input(json!({ "n": -1 })).ignore_conditions(),
             idempotency_key: None,
@@ -72,7 +72,7 @@ async fn a_preview_lists_the_conditions_a_start_would_ignore() {
         .await;
     assert_eq!(preview.false_conditions, vec!["only if 'positive'".to_owned()]);
 
-    let started = rpc.start_job_with("guarded", input(json!({ "n": -1 })).ignore_conditions()).await;
+    let started = rpc.start_task_with("guarded", input(json!({ "n": -1 })).ignore_conditions()).await;
     assert_eq!(finished(&database.pool, started.run_id(), SOON).await.status, "succeeded");
 }
 
@@ -101,9 +101,9 @@ async fn every_preview_changes_nothing() {
     database.hold("echo").await;
     database.hold("dated").await;
 
-    let failed = rpc.start_job("panics", ()).await.run_id();
+    let failed = rpc.start_task("panics", ()).await.run_id();
     finished(&database.pool, failed, SOON).await;
-    let queued = rpc.start_job("echo", Text { text: "held".into() }).await.run_id();
+    let queued = rpc.start_task("echo", Text { text: "held".into() }).await.run_id();
     let chain = rpc.run(queued).await.chain_id;
     let day = NaiveDate::from_ymd_opt(2030, 1, 7).unwrap();
     let off = |date| OverrideRequest::new(["report"], date, "holiday");
@@ -111,7 +111,7 @@ async fn every_preview_changes_nothing() {
     let before = snapshot(&database).await;
     let pause = || PauseRequest::new("testing").until_resumed();
     let backfill = BackfillRequest::new("dated", day + chrono::TimeDelta::days(7), day + chrono::TimeDelta::days(8));
-    let start = |text: &str| Request::JobsStart {
+    let start = |text: &str| Request::TasksStart {
         name: "echo".into(),
         request: input(json!({ "text": text })),
         idempotency_key: None,
@@ -127,9 +127,9 @@ async fn every_preview_changes_nothing() {
         Request::OverridesAdd { request: off(day.succ_opt().unwrap()), preview: true },
         Request::BackfillsStart { request: backfill, preview: true },
     ];
-    let targets = |job| {
+    let targets = |task| {
         [
-            (PauseKind::Job, Some(job)),
+            (PauseKind::Task, Some(task)),
             (PauseKind::Queue, Some("default")),
             (PauseKind::Schedule, Some("report")),
             (PauseKind::All, None),
@@ -154,7 +154,7 @@ async fn a_preview_refuses_what_the_action_would_refuse() {
     let database = Database::fresh().await;
     let rpc = local_rpc(&database).await;
 
-    let done = rpc.start_job("shout", Text { text: "done".into() }).await;
+    let done = rpc.start_task("shout", Text { text: "done".into() }).await;
     finished(&database.pool, done.run_id(), SOON).await;
     sql(
         &database,

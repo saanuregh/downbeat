@@ -10,7 +10,7 @@ with them is in [Deploy](../run/deploy.md) and [Console setup](../run/console.md
 - Every command refuses to start when the environment holds a `DOWNBEAT_` variable that is not on
   this page, naming it, so a misspelt setting fails at start instead of being ignored. Name your
   product's own variables without that prefix.
-- Everything else (jobs, schedules, policies, timings) is code in the product's definition.
+- Everything else (tasks, schedules, limits, timings) is code in the product's definition.
 - The names are listed in [`crates/downbeat/src/env.rs`](../../crates/downbeat/src/env.rs).
 
 ## Every role
@@ -53,7 +53,7 @@ with `DOWNBEAT_LOCAL=true`.
 | Variable | Read by | Default | Meaning |
 | --- | --- | --- | --- |
 | `DOWNBEAT_SERVER_URL` | `start` | Required | The server to call, such as `https://downbeat.internal`. Plain `http` only to this machine, because the key crosses the network. |
-| `DOWNBEAT_API_KEY` | `start` | Required | A key the server's `DOWNBEAT_API_KEYS` trusts, as `keygen` prints it. Environment only, and never shown, so it stays out of shell history; a job function's child process does not get it. |
+| `DOWNBEAT_API_KEY` | `start` | Required | A key the server's `DOWNBEAT_API_KEYS` trusts, as `keygen` prints it. Environment only, and never shown, so it stays out of shell history; a task function's child process does not get it. |
 
 ## The console
 
@@ -65,8 +65,8 @@ variable here is refused without it. Setup and sign-in rules are in [Console set
 | `DOWNBEAT_CONSOLE_URL` | Yes | | The address people reach the console at. Sign-in redirects back to `<url>/auth/callback`. A trailing `/` is removed. Must be `https`, or `http` on a loopback host such as `127.0.0.1` or `localhost`. Refused with `DOWNBEAT_LOCAL=true`. |
 | `DOWNBEAT_OIDC_ISSUER` | Yes | | The OpenID Connect issuer. Its configuration is discovered from `<issuer>/.well-known/openid-configuration` at start. |
 | `DOWNBEAT_OIDC_CLIENT_ID` | Yes | | The console's client ID at the provider. |
-| `DOWNBEAT_OIDC_CLIENT_SECRET` | Yes | | The client secret. Environment only, and never shown; a job function's child process does not get it. |
-| `DOWNBEAT_COOKIE_KEY` | Yes | | The key the session and sign-in cookies are encrypted with: 64 random bytes in base64, such as `openssl rand -base64 64` prints. Environment only, and never shown; a job function's child process does not get it. Every server behind one console URL needs the same key. Changing it ends every session. |
+| `DOWNBEAT_OIDC_CLIENT_SECRET` | Yes | | The client secret. Environment only, and never shown; a task function's child process does not get it. |
+| `DOWNBEAT_COOKIE_KEY` | Yes | | The key the session and sign-in cookies are encrypted with: 64 random bytes in base64, such as `openssl rand -base64 64` prints. Environment only, and never shown; a task function's child process does not get it. Every server behind one console URL needs the same key. Changing it ends every session. |
 | `DOWNBEAT_ALLOWED_DOMAINS` | This or the next | | People whose email is in one of these domains may sign in. Comma-separated; case does not matter. |
 | `DOWNBEAT_ALLOWED_GROUPS` | This or the one above | | People in one of these provider groups may sign in. Comma-separated. |
 | `DOWNBEAT_GROUPS_CLAIM` | No | `groups` | The identity token's claim that lists a person's groups, as an array of strings or one string (such as Google's `hd`). |

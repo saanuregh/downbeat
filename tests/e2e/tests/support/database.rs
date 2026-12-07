@@ -32,11 +32,11 @@ impl Database {
         Database { url, pool }
     }
 
-    /// Pauses a job directly in the database, so the runs started after stay queued until the test
+    /// Pauses a task directly in the database, so the runs started after stay queued until the test
     /// lets them go with `release`.
-    pub async fn hold(&self, job: &str) {
-        sqlx::query("INSERT INTO downbeat.pause (kind, name, paused_by, note) VALUES ('job', $1, 'test', 'held')")
-            .bind(job)
+    pub async fn hold(&self, task: &str) {
+        sqlx::query("INSERT INTO downbeat.pause (kind, name, paused_by, note) VALUES ('task', $1, 'test', 'held')")
+            .bind(task)
             .execute(&self.pool)
             .await
             .unwrap();
@@ -48,14 +48,14 @@ impl Database {
     }
 }
 
-/// Puts `count` queued runs of a job straight into the table, each its own chain and input.
-pub async fn seed_queued(database: &Database, job: &str, count: i64) {
-    seed_backlog(database, Backlog { job, count, priority: None, turn_key: None }).await;
+/// Puts `count` queued runs of a task straight into the table, each its own chain and input.
+pub async fn seed_queued(database: &Database, task: &str, count: i64) {
+    seed_backlog(database, Backlog { task, count, priority: None, turn_key: None }).await;
 }
 
-/// Queued runs of one job in the `default` queue, due now, put straight into the table.
+/// Queued runs of one task in the `default` queue, due now, put straight into the table.
 pub struct Backlog<'a> {
-    pub job: &'a str,
+    pub task: &'a str,
     pub count: i64,
     /// Every run's priority; random from 0 to 10 when `None`.
     pub priority: Option<i16>,
@@ -64,24 +64,24 @@ pub struct Backlog<'a> {
 }
 
 impl<'a> Backlog<'a> {
-    /// Runs of one job, all at one priority, each with its own turn.
-    pub fn at_priority(job: &'a str, count: i64, priority: i16) -> Self {
-        Backlog { job, count, priority: Some(priority), turn_key: None }
+    /// Runs of one task, all at one priority, each with its own turn.
+    pub fn at_priority(task: &'a str, count: i64, priority: i16) -> Self {
+        Backlog { task, count, priority: Some(priority), turn_key: None }
     }
 }
 
 /// Puts a backlog into the table, each run its own chain and input.
 pub async fn seed_backlog(database: &Database, backlog: Backlog<'_>) {
     sqlx::query(
-        "WITH c AS (INSERT INTO downbeat.chain (chain_id, pipeline, first_job)
+        "WITH c AS (INSERT INTO downbeat.chain (chain_id, pipeline, first_task)
                     SELECT gen_random_uuid(), 'basics', $1 FROM generate_series(1, $2) RETURNING chain_id)
-         INSERT INTO downbeat.run (run_id, job_name, queue, priority, due_at, started_by, chain_id, input, input_hash, turn_key)
+         INSERT INTO downbeat.run (run_id, task_name, queue, priority, due_at, started_by, chain_id, input, input_hash, turn_key)
          SELECT gen_random_uuid(), $1, 'default', coalesce($3, (random() * 10)::int), now(), 'client', chain_id,
                 jsonb_build_object('n', (random() * 1000000)::int, 'text', chain_id::text), md5(chain_id::text),
                 coalesce($4, $1 || ':' || md5(chain_id::text))
            FROM c",
     )
-    .bind(backlog.job)
+    .bind(backlog.task)
     .bind(backlog.count)
     .bind(backlog.priority)
     .bind(backlog.turn_key)
@@ -103,10 +103,10 @@ pub async fn start_one_of_turn(database: &Database, turn_key: &str) {
     .unwrap();
 }
 
-/// Moves every run of a job back to having been queued two hours ago.
-pub async fn queued_two_hours_ago(database: &Database, job: &str) {
-    sqlx::query("UPDATE downbeat.run SET created_at = now() - interval '2 hours' WHERE job_name = $1")
-        .bind(job)
+/// Moves every run of a task back to having been queued two hours ago.
+pub async fn queued_two_hours_ago(database: &Database, task: &str) {
+    sqlx::query("UPDATE downbeat.run SET created_at = now() - interval '2 hours' WHERE task_name = $1")
+        .bind(task)
         .execute(&database.pool)
         .await
         .unwrap();
@@ -135,17 +135,17 @@ pub async fn worker_serving(database: &Database) {
 }
 
 /// Fills the history with `per_day` finished runs a day for the last `days` days, each its own
-/// chain, spread evenly over time and over `jobs`: nine in ten succeeded, then failed and skipped.
-pub async fn seed_history(database: &Database, jobs: &[String], days: i64, per_day: i64) {
+/// chain, spread evenly over time and over `tasks`: nine in ten succeeded, then failed and skipped.
+pub async fn seed_history(database: &Database, tasks: &[String], days: i64, per_day: i64) {
     sqlx::query(
         "WITH n AS (SELECT g, now() - g * (86400.0 / $3) * interval '1 second' AS at
                       FROM generate_series(1, $2 * $3) AS g),
-              c AS (INSERT INTO downbeat.chain (chain_id, pipeline, first_job, started_at)
+              c AS (INSERT INTO downbeat.chain (chain_id, pipeline, first_task, started_at)
                     SELECT gen_random_uuid(), 'basics', $1[1 + g % cardinality($1)], at FROM n
-                    RETURNING chain_id, first_job, started_at)
-         INSERT INTO downbeat.run_history (run_id, job_name, queue, priority, due_at, started_by, chain_id, created_at,
+                    RETURNING chain_id, first_task, started_at)
+         INSERT INTO downbeat.run_history (run_id, task_name, queue, priority, due_at, started_by, chain_id, created_at,
                                            calls, status, skipped_because, failed_because, reason, started_at, finished_at)
-         SELECT gen_random_uuid(), first_job, 'default', 0, started_at, 'client', chain_id, started_at, 1,
+         SELECT gen_random_uuid(), first_task, 'default', 0, started_at, 'client', chain_id, started_at, 1,
                 o.status, o.skipped_because, o.failed_because, o.reason,
                 started_at, started_at + (1 + (hashtext(chain_id::text) & 2147483647) % 20) * interval '1 second'
            FROM c CROSS JOIN LATERAL (
@@ -157,7 +157,7 @@ pub async fn seed_history(database: &Database, jobs: &[String], days: i64, per_d
                                        WHEN (hashtext(c.chain_id::text) & 2147483647) % 100 < 97 THEN 'failed'
                                        ELSE 'skipped' END) o",
     )
-    .bind(jobs)
+    .bind(tasks)
     .bind(days)
     .bind(per_day)
     .execute(&database.pool)
@@ -171,17 +171,17 @@ pub async fn execute(database: &Database, statement: &'static str) {
     sqlx::query(statement).execute(&database.pool).await.unwrap();
 }
 
-/// Puts a chain of one or more finished runs of `job` straight into the tables, started and
+/// Puts a chain of one or more finished runs of `task` straight into the tables, started and
 /// finished this many minutes ago (one run per entry); returns the chain.
-pub async fn finished_chain(pool: &PgPool, pipeline: &str, job: &str, minutes_ago: &[i64], notify: bool) -> Uuid {
+pub async fn finished_chain(pool: &PgPool, pipeline: &str, task: &str, minutes_ago: &[i64], notify: bool) -> Uuid {
     let chain = Uuid::new_v4();
     sqlx::query(
-        "INSERT INTO downbeat.chain (chain_id, pipeline, first_job, started_at)
+        "INSERT INTO downbeat.chain (chain_id, pipeline, first_task, started_at)
          VALUES ($1, $2, $3, now() - make_interval(mins => $4))",
     )
     .bind(chain)
     .bind(pipeline)
-    .bind(job)
+    .bind(task)
     .bind(i32::try_from(minutes_ago[0]).unwrap())
     .execute(pool)
     .await
@@ -189,7 +189,7 @@ pub async fn finished_chain(pool: &PgPool, pipeline: &str, job: &str, minutes_ag
     for minutes in minutes_ago {
         sqlx::query(
             "WITH h AS (
-                INSERT INTO downbeat.run_history (run_id, job_name, queue, priority, due_at, started_by, chain_id,
+                INSERT INTO downbeat.run_history (run_id, task_name, queue, priority, due_at, started_by, chain_id,
                         created_at, status, reason, finished_at)
                 VALUES ($1, $2, 'default', 0, now(), 'person', $3, now() - make_interval(mins => $4), 'succeeded',
                         'Succeeded.', now() - make_interval(mins => $4))
@@ -197,7 +197,7 @@ pub async fn finished_chain(pool: &PgPool, pipeline: &str, job: &str, minutes_ag
              INSERT INTO downbeat.run_delivery (run_id, deliver_after) SELECT run_id, now() + interval '1 day' FROM h WHERE $5",
         )
         .bind(Uuid::new_v4())
-        .bind(job)
+        .bind(task)
         .bind(chain)
         .bind(i32::try_from(*minutes).unwrap())
         .bind(notify)

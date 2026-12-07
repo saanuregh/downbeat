@@ -1,4 +1,4 @@
-//! What the start form reads from a job: its description, each input field's description and the
+//! What the start form reads from a task: its description, each input field's description and the
 //! values an enum field can take, in the shape and the JSON Schema.
 
 use crate::support;
@@ -8,14 +8,17 @@ use support::Database;
 use support::rpc::local_rpc_in;
 
 #[tokio::test]
-async fn a_job_publishes_its_doc_comments_and_an_enum_fields_values() {
+async fn a_task_publishes_its_doc_comments_and_an_enum_fields_values() {
     let database = Database::fresh().await;
     let rpc = local_rpc_in(&database, "rules").await;
 
-    let job = rpc.job("reads_a_market").await;
-    assert_eq!(job.description.as_deref(), Some("Reads one market's files.\n\nEach market publishes at its own time."));
+    let task = rpc.task("reads_a_market").await;
     assert_eq!(
-        job.input_shape["fields"],
+        task.description.as_deref(),
+        Some("Reads one market's files.\n\nEach market publishes at its own time.")
+    );
+    assert_eq!(
+        task.input_shape["fields"],
         json!([
             {
                 "name": "market",
@@ -41,10 +44,10 @@ async fn a_job_publishes_its_doc_comments_and_an_enum_fields_values() {
             },
         ])
     );
-    assert_eq!(job.input_schema["properties"]["market"]["enum"], json!(["nse", "bse", "MCX"]));
+    assert_eq!(task.input_schema["properties"]["market"]["enum"], json!(["nse", "bse", "MCX"]));
     assert_eq!(
-        rpc.job("expected_often").await.description.as_deref(),
+        rpc.task("expected_often").await.description.as_deref(),
         Some("Expected to succeed every two seconds, so a test sees it fall overdue quickly.")
     );
-    assert_eq!(rpc.job("takes_lopsided").await.description, None);
+    assert_eq!(rpc.task("takes_lopsided").await.description, None);
 }

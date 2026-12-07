@@ -1,4 +1,4 @@
-//! A dated job linked with `.after` has only its own `dates` rule: without one it has every date,
+//! A dated task linked with `.after` has only its own `dates` rule: without one it has every date,
 //! whatever its parent's rule says, and with one it follows that rule.
 
 use chrono::Datelike;
@@ -10,41 +10,41 @@ fn weekdays_only(date: NaiveDate) -> DateIs {
     if date.weekday().number_from_monday() > 5 { DateIs::Off("the weekend".into()) } else { DateIs::Open }
 }
 
-#[job(dates = weekdays_only)]
-async fn session_close(_run: Run, date: ForDate) -> JobResult<()> {
+#[task(dates = weekdays_only)]
+async fn session_close(_run: Run, date: ForDate) -> TaskResult<()> {
     let _ = date;
     Ok(())
 }
 
 /// Follows `session_close` with no `dates` rule: it has every date.
-#[job]
-async fn close_publish(_run: Run, date: ForDate) -> JobResult<()> {
+#[task]
+async fn close_publish(_run: Run, date: ForDate) -> TaskResult<()> {
     let _ = date;
     Ok(())
 }
 
 /// Follows `close_publish`, which has no `dates` rule either.
-#[job]
-async fn close_archive(_run: Run, date: ForDate) -> JobResult<()> {
+#[task]
+async fn close_archive(_run: Run, date: ForDate) -> TaskResult<()> {
     let _ = date;
     Ok(())
 }
 
 /// Follows `session_close` and names the same rule itself.
-#[job(dates = weekdays_only)]
-async fn close_note(_run: Run, date: ForDate) -> JobResult<()> {
+#[task(dates = weekdays_only)]
+async fn close_note(_run: Run, date: ForDate) -> TaskResult<()> {
     let _ = date;
     Ok(())
 }
 
 fn closes(pipeline: &mut Pipeline) {
-    pipeline.job(session_close);
-    pipeline.job(close_publish).after(session_close).schedule(daily_at(["19:00"]).named("publish_evening"));
+    pipeline.task(session_close);
+    pipeline.task(close_publish).after(session_close).schedule(daily_at(["19:00"]).named("publish_evening"));
     pipeline
-        .job(close_archive)
+        .task(close_archive)
         .after(close_publish)
         .schedule(daily_at(["07:30"]).named("archive_next_morning").for_previous_date());
-    pipeline.job(close_note).after(session_close).schedule(daily_at(["20:00"]).named("note_evening"));
+    pipeline.task(close_note).after(session_close).schedule(daily_at(["20:00"]).named("note_evening"));
 }
 
 #[test]

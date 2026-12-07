@@ -28,7 +28,7 @@ impl ChildHandle {
     pub(crate) async fn start(spawner: &Spawner, environment: Option<&str>) -> io::Result<ChildHandle> {
         let (ours, theirs) = std::os::unix::net::UnixStream::pair()?;
         let mut command = Command::new(std::env::current_exe()?);
-        // Job code has no use for the console's secrets or an operator's API key, so the child does
+        // Task code has no use for the console's secrets or an operator's API key, so the child does
         // not inherit them. It can still read the worker's environment through /proc; the docs say
         // to keep the console apart.
         command

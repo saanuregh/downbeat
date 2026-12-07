@@ -1,5 +1,5 @@
 //! Marking a failed run as succeeded, after fixing its data by hand: a form for the output, built
-//! from the job's output shape, and a note, then the usual preview and confirm.
+//! from the task's output shape, and a note, then the usual preview and confirm.
 
 use crate::rpc::types::MarkSucceededRequest;
 use topcoat::context::Cx;
@@ -14,7 +14,7 @@ use crate::console::forms::action::{Action, NOTE_FIELD, Note, Tone, act};
 use crate::console::forms::input::FieldErrors;
 use crate::console::forms::shape_form::{ShapeForm, shape_controls};
 use crate::console::{Section, operations, session, zone};
-use crate::operations::{Error, jobs, runs};
+use crate::operations::{Error, runs, tasks};
 
 pub(super) fn register(router: RouterBuilder) -> RouterBuilder {
     router.page(mark_form).page(mark)
@@ -67,13 +67,13 @@ async fn mark(cx: &Cx, fields: Fields) -> topcoat::Result<impl View> {
     Ok(view.boxed())
 }
 
-/// The line naming the run, and the form for its job's output, filled from the run's output so
+/// The line naming the run, and the form for its task's output, filled from the run's output so
 /// far.
 async fn output_form_of(cx: &Cx, run: Uuid) -> Result<(String, ShapeForm), Error> {
     let ops = operations(cx);
     let view = runs::run(ops, run).await?;
-    let job = jobs::job(ops, &view.job).await?;
-    Ok((title(&view), ShapeForm::output(&job, view.output.as_ref())))
+    let task = tasks::task(ops, &view.task).await?;
+    Ok((title(&view), ShapeForm::output(&task, view.output.as_ref())))
 }
 
 #[component]

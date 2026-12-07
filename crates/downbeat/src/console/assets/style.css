@@ -194,7 +194,7 @@ pre {
   max-height: 24rem;
 }
 
-/* A description cut to one line, and a reason to two; the job's and run's pages show them whole. */
+/* A description cut to one line, and a reason to two; the task's and run's pages show them whole. */
 .one-line {
   display: block;
   overflow: hidden;
@@ -253,7 +253,7 @@ td.text {
   overflow-wrap: anywhere;
 }
 
-/* A very long job name breaks after its underscores (the page writes <wbr> there). */
+/* A very long task name breaks after its underscores (the page writes <wbr> there). */
 td.name {
   max-width: 28ch;
 }

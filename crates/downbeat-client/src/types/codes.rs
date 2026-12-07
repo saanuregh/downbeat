@@ -187,8 +187,8 @@ words! {
         Client => "client",
         /// A backfill.
         Backfill => "backfill",
-        /// Another job, through `run.start`.
-        Job => "job",
+        /// Another task, through `run.start`.
+        Task => "task",
     }
 }
 
@@ -199,7 +199,7 @@ words! {
         NoFreeWorker => "no_free_worker",
         /// Another run holds its turn: the same work or `one_per`.
         WaitingTurn => "waiting_turn",
-        /// Its job or queue is paused, or everything is.
+        /// Its task or queue is paused, or everything is.
         Paused => "paused",
         /// The function returned `not_ready`, or the program exited with status 75.
         NotReady => "not_ready",
@@ -225,16 +225,16 @@ words! {
     /// Why a run was skipped.
     SkippedBecause {
         /// The function returned `skip(…)`, or the program exited with status 76.
-        JobSkipped => "job_skipped",
+        TaskSkipped => "task_skipped",
         /// An `only_if` condition was false.
         ConditionFalse => "condition_false",
         /// A need was not met.
         NeedNotMet => "need_not_met",
-        /// `if_changed`: the input equals the input of the job's last success.
+        /// `if_changed`: the input equals the input of the task's last success.
         InputUnchanged => "input_unchanged",
-        /// A `latest_date_only` job's run for a date older than the latest.
+        /// A `latest_date_only` task's run for a date older than the latest.
         NotLatestDate => "not_latest_date",
-        /// A run for a date that is not one of its job's: the job's `dates` rule turns it off.
+        /// A run for a date that is not one of its task's: the task's `dates` rule turns it off.
         DateOff => "date_off",
     }
 }
@@ -256,14 +256,14 @@ words! {
         Signal => "signal",
         /// The input or a link's data did not fit, or a program's argument looked like an option.
         BadInput => "bad_input",
-        /// A job function's output was over 64 KiB.
+        /// A task function's output was over 64 KiB.
         OutputTooLarge => "output_too_large",
         /// The function returned `fail(…)`: never tried again.
-        JobFailed => "job_failed",
+        TaskFailed => "task_failed",
         /// Still queued `give_up_after` after it was created and due.
         GaveUp => "gave_up",
-        /// The job is not in the build, and the run waited the default `give_up_after`.
-        JobNotRegistered => "job_not_registered",
+        /// The task is not in the build, and the run waited the default `give_up_after`.
+        TaskNotRegistered => "task_not_registered",
     }
 }
 
@@ -298,15 +298,15 @@ words! {
         BadInput => "bad_input",
         /// As [`FailedBecause::OutputTooLarge`].
         OutputTooLarge => "output_too_large",
-        /// As [`FailedBecause::JobFailed`].
-        JobFailed => "job_failed",
+        /// As [`FailedBecause::TaskFailed`].
+        TaskFailed => "task_failed",
     }
 }
 
 words! {
-    /// What a job runs.
-    JobKind {
-        /// A Rust function, `#[job]`.
+    /// What a task runs.
+    TaskKind {
+        /// A Rust function, `#[task]`.
         Function => "function",
         /// A program, `#[program]`.
         Program => "program" | "command",
@@ -314,22 +314,22 @@ words! {
 }
 
 words! {
-    /// Where one date of a dated job stands: its latest run's outcome, or why it has none.
+    /// Where one date of a dated task stands: its latest run's outcome, or why it has none.
     DateState {
         /// Its latest run succeeded.
         Succeeded => "succeeded",
         /// Its latest run failed.
         Failed => "failed",
-        /// A date of the job with no run that did or decided its work (a cancelled or expired one
+        /// A date of the task with no run that did or decided its work (a cancelled or expired one
         /// counts as none).
         Missing => "missing",
-        /// Its latest run was skipped (a condition, `if_changed`, or the job itself said so).
+        /// Its latest run was skipped (a condition, `if_changed`, or the task itself said so).
         Skipped => "skipped",
         /// A run for the date is running.
         Running => "running",
         /// A run for the date is queued.
         Queued => "queued",
-        /// Not one of the job's dates: its `dates` rule turns it off.
+        /// Not one of the task's dates: its `dates` rule turns it off.
         Off => "off",
     }
 }
@@ -357,12 +357,12 @@ words! {
         Unauthenticated => "unauthenticated",
         /// What the call names does not exist.
         NotFound => "not_found",
-        /// What the call names is not in a state the call can act on, such as a job that exists
+        /// What the call names is not in a state the call can act on, such as a task that exists
         /// only in other environments than the server's.
         Conflict => "conflict",
         /// The request is larger than the server accepts.
         TooLarge => "too_large",
-        /// An input or output does not fit the job's type.
+        /// An input or output does not fit the task's type.
         BadInput => "bad_input",
         /// The server failed; its log says why.
         Internal => "internal",
@@ -376,7 +376,7 @@ words! {
 }
 
 words! {
-    /// How a linked job's parents must have ended for it to start.
+    /// How a linked task's parents must have ended for it to start.
     LinkKind {
         /// `.after`: every parent succeeded.
         After => "after",
@@ -386,11 +386,11 @@ words! {
 words! {
     /// What someone did, as the audit trail records it; `event` is one of the engine's own events.
     AuditAction {
-        /// Someone started a job, or ran a schedule now.
+        /// Someone started a task, or ran a schedule now.
         Start => "start",
         /// A start that joined the same work, already queued.
         StartJoined => "start_joined",
-        /// Paused a schedule, job, queue or everything; `detail` holds the pause's `kind`.
+        /// Paused a schedule, task, queue or everything; `detail` holds the pause's `kind`.
         Pause => "pause",
         /// Ended a pause; `detail` holds its `kind`.
         Resume => "resume",
@@ -446,15 +446,15 @@ mod tests {
             assert_eq!(action.as_str().parse::<AuditAction>(), Ok(*action));
         }
         assert_eq!("scheduled_later".parse(), Ok(QueuedBecause::ScheduledLater));
-        assert_eq!("program".parse(), Ok(JobKind::Program));
+        assert_eq!("program".parse(), Ok(TaskKind::Program));
         assert!(!RunStatus::ALL.contains(&RunStatus::Unknown));
     }
 
     #[test]
     fn an_older_word_reads_as_its_new_one_and_is_never_written() {
-        assert_eq!("command".parse(), Ok(JobKind::Program));
-        assert_eq!(JobKind::Program.as_str(), "program");
-        assert_eq!(JobKind::WORDS, ["function", "program"]);
+        assert_eq!("command".parse(), Ok(TaskKind::Program));
+        assert_eq!(TaskKind::Program.as_str(), "program");
+        assert_eq!(TaskKind::WORDS, ["function", "program"]);
     }
 
     #[test]

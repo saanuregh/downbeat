@@ -1,4 +1,4 @@
-//! Running a program: a program job's, which the worker starts in place of a function, and a job's
+//! Running a program: a program task's, which the worker starts in place of a function, and a task's
 //! program step (`run.run_program`), which the run's child starts. Both get the same environment,
 //! redaction of standard output and error, standard error tail and reading of how the program
 //! ended from its exit status; each caller decides how to stop it.
@@ -12,8 +12,10 @@ use std::time::Duration;
 use chrono::NaiveDate;
 use uuid::Uuid;
 
-use crate::job::{EXIT_NOT_READY, EXIT_SKIP, JobEnding, JobError, JobResult, ProgramEnv, ProgramSpec, Run, env_names};
 use crate::process::{self, Group, Launch, Process, Spawner};
+use crate::task::{
+    EXIT_NOT_READY, EXIT_SKIP, ProgramEnv, ProgramSpec, Run, TaskEnding, TaskError, TaskResult, env_names,
+};
 
 /// How much of a failed program's standard error is kept.
 const STDERR_TAIL: usize = 16 * 1024;
@@ -85,7 +87,7 @@ impl Redaction {
     }
 }
 
-/// What a program learns about its run through `JOB_*` variables.
+/// What a program learns about its run through `TASK_*` variables.
 pub(crate) struct RunVariables {
     pub(crate) run_id: Uuid,
     pub(crate) attempt: u32,
@@ -104,7 +106,7 @@ pub(crate) fn refused_argument(spec: &ProgramSpec) -> Option<String> {
 }
 
 /// The program's command: a cleared environment with the definition's and its own passed
-/// variables, its `env` variables and the run's `JOB_*` variables, its arguments without a shell,
+/// variables, its `env` variables and the run's `TASK_*` variables, its arguments without a shell,
 /// and its standard streams piped.
 pub(crate) fn command(spec: &ProgramSpec, env: &ProgramEnv, run: &RunVariables) -> Command {
     let mut command = Command::new(&spec.program);
@@ -217,7 +219,7 @@ impl Running {
         let _ = tokio::time::timeout(Duration::from_secs(2), joined).await;
         let stderr_tail = tail.map_or_else(String::new, |tail| {
             let tail = tail.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            crate::job::without_nul(String::from_utf8_lossy(&tail.iter().copied().collect::<Vec<_>>()).into_owned())
+            crate::task::without_nul(String::from_utf8_lossy(&tail.iter().copied().collect::<Vec<_>>()).into_owned())
         });
         match status {
             Ok(status) if status.success() => ProgramEnding::Succeeded,
@@ -299,7 +301,7 @@ fn step_spawner() -> &'static Spawner {
     SPAWNER.get_or_init(Spawner::new)
 }
 
-/// Runs a program as one step of a job, in the process the job runs in (its run's child, or
+/// Runs a program as one step of a task, in the process the task runs in (its run's child, or
 /// `run-once`), with `input` on its standard input, to its exit.
 /// The program joins this process's group, so the worker's timeout and final kill of
 /// the run cover it. When the run is asked to stop, the group gets SIGTERM, and the program SIGKILL
@@ -311,9 +313,9 @@ pub(crate) async fn run_step(
     env: &ProgramEnv,
     input: String,
     kill_grace: Duration,
-) -> JobResult<()> {
+) -> TaskResult<()> {
     if run.is_cancelled() {
-        return Err(JobError(JobEnding::StepCancelled(format!(
+        return Err(TaskError(TaskEnding::StepCancelled(format!(
             "{} was not started: the run was asked to stop",
             spec.program
         ))));
@@ -321,15 +323,15 @@ pub(crate) async fn run_step(
     let redaction = Redaction::of(&spec, env);
     match run_started_step(run, &spec, env, redaction, input, kill_grace).await? {
         ProgramEnding::Succeeded => Ok(()),
-        ProgramEnding::NotReady(reason) => Err(JobError(JobEnding::NotReady(reason))),
-        ProgramEnding::Skip(reason) => Err(JobError(JobEnding::Skip(reason))),
+        ProgramEnding::NotReady(reason) => Err(TaskError(TaskEnding::NotReady(reason))),
+        ProgramEnding::Skip(reason) => Err(TaskError(TaskEnding::Skip(reason))),
         ProgramEnding::Failed { code, signal, stderr_tail } => {
             let message = match (code, signal) {
                 (_, Some(signal)) => format!("{} was killed by signal {signal}", spec.program),
                 (Some(code), None) => format!("{} exited with status {code}", spec.program),
                 (None, None) => format!("{} ended unexpectedly", spec.program),
             };
-            Err(JobError(JobEnding::ProgramFailed { message, code, signal, stderr_tail }))
+            Err(TaskError(TaskEnding::ProgramFailed { message, code, signal, stderr_tail }))
         }
     }
 }
@@ -341,7 +343,7 @@ async fn run_started_step(
     redaction: Redaction,
     input: String,
     kill_grace: Duration,
-) -> Result<ProgramEnding, JobError> {
+) -> Result<ProgramEnding, TaskError> {
     let variables = RunVariables { run_id: run.id, attempt: run.attempt, dry_run: run.dry_run, for_date: run.for_date };
     let command = command(spec, env, &variables);
     let mut running = match start(step_spawner(), command, redaction, Group::Starters, input).await {
@@ -349,7 +351,7 @@ async fn run_started_step(
         Err(error) => return Err(not_started(&format!("{}: {error}", spec.program))),
     };
     let stopped =
-        || JobError(JobEnding::StepCancelled(format!("{} was stopped: the run was asked to stop", spec.program)));
+        || TaskError(TaskEnding::StepCancelled(format!("{} was stopped: the run was asked to stop", spec.program)));
     // The stop is looked at first: another step of the same run may have sent this program SIGTERM
     // already, and its exit must not read as a failure of its own.
     tokio::select! {
@@ -375,8 +377,8 @@ async fn run_started_step(
     Err(stopped())
 }
 
-fn not_started(error: &str) -> JobError {
-    JobError::msg(format!("the program could not be started ({error})"))
+fn not_started(error: &str) -> TaskError {
+    TaskError::msg(format!("the program could not be started ({error})"))
 }
 
 #[cfg(test)]

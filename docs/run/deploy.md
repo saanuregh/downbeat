@@ -12,12 +12,12 @@ the [command line reference](../reference/cli.md); every setting is in the
 
 | Role | Started with | Does |
 | --- | --- | --- |
-| Server | `<binary> server` | Fires schedules, drives backfills, delivers finished runs and events to `on_event`, and watches for overdue jobs. With `DOWNBEAT_LISTEN` it also serves the API, the health checks and the console. |
+| Server | `<binary> server` | Fires schedules, drives backfills, delivers finished runs and events to `on_event`, and watches for overdue tasks. With `DOWNBEAT_LISTEN` it also serves the API, the health checks and the console. |
 | Worker | `<binary> worker`, with `DOWNBEAT_QUEUES=default=8,heavy=1` | Claims runs from the queues in `DOWNBEAT_QUEUES` and runs each in a child process, with that many slots per queue. |
 | Both | `<binary> server worker` | Both roles in one process. Good for development and small setups. |
 
 - Every process with a role also runs the **reaper**. It takes back runs from workers that died,
-  ends runs that expired, gave up waiting or belong to no deployed job, and prunes history. Several
+  ends runs that expired, gave up waiting or belong to no deployed task, and prunes history. Several
   reapers at once are safe, so recovery never depends on one process.
 - Run any number of servers and workers against one database. There is no leader: servers share
   due schedules through row locks that skip each other's rows.
@@ -94,27 +94,27 @@ definition.settings(downbeat::Settings {
 | --- | --- | --- |
 | `heartbeat` | 15 s | How often a worker renews the leases of its runs. |
 | `lease` | 3 min | How long a run stays owned without a renewal. At least two heartbeats, or `check` fails. |
-| `kill_grace` | 10 s | How long a function has to stop after it is asked to, before it is killed. A job may set its own with `#[job(kill_grace = …)]`; a shutdown still gives it at most this one. |
+| `kill_grace` | 10 s | How long a function has to stop after it is asked to, before it is killed. A task may set its own with `#[task(kill_grace = …)]`; a shutdown still gives it at most this one. |
 | `stop_within` | 30 s | The time the platform allows between SIGTERM and SIGKILL. |
 | `poll` | 1 s | How often servers and worker slots look for work. |
 
 The settings apply to every queue.
 
-### Long jobs and deploys
+### Long tasks and deploys
 
-A long job cannot finish inside a short stop window, so every deploy of its worker interrupts
-it. That is cheap when the job saves checkpoints: the run goes back to the queue, a new worker
+A long task cannot finish inside a short stop window, so every deploy of its worker interrupts
+it. That is cheap when the task saves checkpoints: the run goes back to the queue, a new worker
 claims it, and the function continues from `run.last_checkpoint()`. A run's `interruptions`
-count, in the API and the console, shows a job that never gets to finish. You can also deploy the
+count, in the API and the console, shows a task that never gets to finish. You can also deploy the
 workers of heavy queues less often.
 
 ### A worker that dies
 
 When a worker dies without a clean shutdown, its runs wait until their lease has expired, plus ten
 seconds; then the reaper takes them back. A run whose
-function had started counts the lost call as a crash: it gets another attempt only when its job's
+function had started counts the lost call as a crash: it gets another attempt only when its task's
 `retry_on` lists `Crash` and attempts remain, and otherwise fails as `crash`. With the default
-policy (one attempt), the first lost worker fails the run. `on_event` receives `WorkerLost`.
+limits (one attempt), the first lost worker fails the run. `on_event` receives `WorkerLost`.
 
 ## Health checks
 
@@ -236,7 +236,7 @@ services:
       DOWNBEAT_QUEUES: heavy=1
     init: true
     stop_grace_period: 40s
-    # One slot, so this limit is the job's own memory and CPU.
+    # One slot, so this limit is the task's own memory and CPU.
     mem_limit: 4g
     cpus: 2
     healthcheck:
@@ -268,17 +268,17 @@ volumes:
 
 - **Linux only**, because workers rely on process groups, the parent-death signal and `/proc`.
 - **What a function leaves running ends with its run.** Every function run has a child process of
-  its own, killed with its process group when the run ends, so tasks, threads and processes the
+  its own, killed with its process group when the run ends, so tokio tasks, threads and processes the
   function left behind cannot touch the next run. A function should still await what it spawns,
   because what is left is killed, not finished.
 - **A program's background processes** are killed when the program exits only if they stayed in
   its process group. A program that detaches them is not contained; run such a worker in a
   container whose teardown kills everything inside.
-- **Only job functions run in children.** Preparing a run (a link's `map`, the input type,
-  `only_if` tests and needs) and a program job's function run in the worker
+- **Only task functions run in children.** Preparing a run (a link's `map`, the input type,
+  `only_if` tests and needs) and a program task's function run in the worker
   itself, guarded and bounded by the run's timeout. A panic there fails the run as `panic`. Code
   that hangs fails the run at its timeout but holds a worker thread until it returns. Code that
   aborts the process, such as a stack overflow, stops the worker; the reaper then takes its runs
   back. Keep that code short and pure.
 - **No sandbox.** Every child runs as the same operating-system user, with the same credentials.
-- **No per-job memory or CPU limit** inside a worker; see [Sizing](sizing.md#memory-limits).
+- **No per-task memory or CPU limit** inside a worker; see [Sizing](sizing.md#memory-limits).

@@ -1,17 +1,17 @@
-//! `.schedules(…)` adds a list of schedules to a job, such as one per broker.
+//! `.schedules(…)` adds a list of schedules to a task, such as one per broker.
 
 use downbeat::prelude::*;
 use downbeat::testing::Schedules;
 use serde_json::json;
 
-#[job]
-async fn quote(_run: Run, broker_id: u32) -> JobResult<()> {
+#[task]
+async fn quote(_run: Run, broker_id: u32) -> TaskResult<()> {
     let _ = broker_id;
     Ok(())
 }
 
 fn quotes(pipeline: &mut Pipeline) {
-    pipeline.job(quote).schedules(
+    pipeline.task(quote).schedules(
         [3, 7].map(|broker_id| daily_at(["08:00"]).named(&format!("quote_{broker_id}")).input(move |_| broker_id)),
     );
 }

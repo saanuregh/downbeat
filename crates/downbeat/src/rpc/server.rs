@@ -152,13 +152,13 @@ fn envelope(body: Value) -> Result<(Value, Request), (Value, Failure)> {
 /// Runs the operation a call names, and its answer as JSON.
 async fn run(ops: &Operations, actor: Actor, call: Request) -> Result<Value, Failure> {
     use crate::operations::{
-        audit, backfills, calendar, chains, jobs, overrides, pauses, pipelines, queues, report, runs, schedules, start,
+        audit, backfills, calendar, chains, overrides, pauses, pipelines, queues, report, runs, schedules, start, tasks,
     };
     let actor = &actor;
     match call {
-        Request::JobsList {} => value(jobs::jobs(ops).await),
-        Request::JobsGet { name } => value(jobs::job(ops, &name).await),
-        Request::JobsStart { name, request, idempotency_key, preview } => {
+        Request::TasksList {} => value(tasks::tasks(ops).await),
+        Request::TasksGet { name } => value(tasks::task(ops, &name).await),
+        Request::TasksStart { name, request, idempotency_key, preview } => {
             let idempotency = idempotency(actor, idempotency_key);
             acted(start::start(ops, actor, mode(preview), &name, &request, idempotency).await)
         }
@@ -175,7 +175,7 @@ async fn run(ops: &Operations, actor: Actor, call: Request) -> Result<Value, Fai
         }
         Request::RunsCheckNow { id } => value(runs::check_now(ops, actor, id).await),
         Request::CalendarGet { date } => value(calendar::calendar(ops, date).await),
-        Request::SchedulesList { job } => value(schedules::schedules(ops, job.as_deref()).await),
+        Request::SchedulesList { task } => value(schedules::schedules(ops, task.as_deref()).await),
         Request::SchedulesRunNow { name, request, idempotency_key, preview } => {
             let idempotency = idempotency(actor, idempotency_key);
             acted(start::start_schedule(ops, actor, mode(preview), &name, &request, idempotency).await)
@@ -195,7 +195,7 @@ async fn run(ops: &Operations, actor: Actor, call: Request) -> Result<Value, Fai
             acted(overrides::add_override(ops, actor, mode(preview), request).await)
         }
         Request::OverridesRemove { id } => value(overrides::remove_override(ops, actor, id).await),
-        Request::BackfillsList { job, page } => value(backfills::backfills(ops, job.as_deref(), &page).await),
+        Request::BackfillsList { task, page } => value(backfills::backfills(ops, task.as_deref(), &page).await),
         Request::BackfillsStart { request, preview } => {
             acted(backfills::start_backfill(ops, actor, mode(preview), request).await)
         }

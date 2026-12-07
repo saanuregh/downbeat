@@ -1,6 +1,6 @@
-//! Grace periods: the reaper waits 10 s past an expired lease, whatever the jobs' `kill_grace`, a
+//! Grace periods: the reaper waits 10 s past an expired lease, whatever the tasks' `kill_grace`, a
 //! call whose lease is lost is killed with no grace, even during a grace or while a checkpoint is
-//! being stored, a call that ends by itself while being stopped is recorded as it ended, and a job's
+//! being stored, a call that ends by itself while being stopped is recorded as it ended, and a task's
 //! own `kill_grace` replaces the definition's.
 
 use crate::support;
@@ -8,7 +8,7 @@ use crate::support;
 use std::time::Duration;
 
 use downbeat::InAppClient;
-use downbeat_e2e::process_jobs::{
+use downbeat_e2e::process_tasks::{
     TickFiles, cleans_up_for_long, cleans_up_slowly, program_cleans_up_for_long, program_cleans_up_slowly,
     ticks_and_checkpoints,
 };
@@ -42,7 +42,7 @@ async fn taken_back_with_lease_expired(database: &Database, run: Uuid, seconds: 
 // The test product has `program_cleans_up_slowly`, with a `kill_grace` of eight seconds: the margin
 // stays ten seconds all the same.
 #[tokio::test]
-async fn the_reaper_waits_ten_seconds_after_a_lease_expires_whatever_the_jobs_grace() {
+async fn the_reaper_waits_ten_seconds_after_a_lease_expires_whatever_the_tasks_grace() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
     let first = App::start(&database);
@@ -232,7 +232,7 @@ async fn a_program_that_fails_because_it_was_asked_to_stop_counts_as_stopped() {
 }
 
 #[tokio::test]
-async fn a_jobs_own_kill_grace_lets_a_timed_out_function_and_program_finish_cleaning_up() {
+async fn a_tasks_own_kill_grace_lets_a_timed_out_function_and_program_finish_cleaning_up() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
     let app = App::logging_with_env(&database, &["server", "worker"], "test", &[("DOWNBEAT_QUEUES", "default=2")]);

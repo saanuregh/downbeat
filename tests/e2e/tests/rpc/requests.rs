@@ -26,7 +26,7 @@ async fn inputs_are_checked_strictly_and_for_size() {
     let rpc = local_rpc(&database).await;
 
     // A field sent as null is not an unknown field.
-    let with_null = rpc.start_job_with("echo", input(json!({ "text": "x", "note": null }))).await;
+    let with_null = rpc.start_task_with("echo", input(json!({ "text": "x", "note": null }))).await;
     assert_eq!(finished(&database.pool, with_null.run_id(), SOON).await.status, "succeeded");
 
     // An unknown field inside a nested value is found and named.
@@ -45,10 +45,10 @@ async fn a_request_with_a_field_it_does_not_have_is_refused_and_names_it() {
     let database = Database::fresh().await;
     let rpc = local_rpc(&database).await;
     for (method, params, field) in [
-        ("jobs.start", json!({ "name": "echo", "request": { "input": { "text": "x" }, "priorty": 5 } }), "priorty"),
+        ("tasks.start", json!({ "name": "echo", "request": { "input": { "text": "x" }, "priorty": 5 } }), "priorty"),
         (
             "pauses.add",
-            json!({ "kind": "job", "name": "echo",
+            json!({ "kind": "task", "name": "echo",
                     "request": { "note": "n", "until_resumed": true, "untill": null } }),
             "untill",
         ),
@@ -87,8 +87,8 @@ async fn an_override_naming_a_change_is_refused() {
 async fn a_name_with_a_space_or_a_slash_is_looked_up_as_it_is() {
     let database = Database::fresh().await;
     let rpc = local_rpc(&database).await;
-    for name in ["no such job", "no/such?job"] {
-        let refused = rpc.refused(Request::JobsGet { name: name.into() }).await;
+    for name in ["no such task", "no/such?task"] {
+        let refused = rpc.refused(Request::TasksGet { name: name.into() }).await;
         assert_eq!(refusal(&refused), (Code::Application, Some(ErrorCode::NotFound)), "{name}: {refused}");
         assert!(refused.to_string().contains(name), "{refused}");
     }

@@ -8,7 +8,7 @@ use sqlx::{FromRow, PgConnection, PgPool};
 use uuid::Uuid;
 
 use super::runs::{Call, NewRun, Place, create};
-use crate::registry::{RegisteredJob, Registry};
+use crate::registry::{RegisteredTask, Registry};
 
 /// Everything recorded about a run's ending.
 #[derive(Debug, Clone)]
@@ -63,7 +63,7 @@ impl Ending {
 #[derive(Debug, Clone, FromRow)]
 pub(crate) struct HistoryRow {
     pub(crate) run_id: Uuid,
-    pub(crate) job_name: String,
+    pub(crate) task_name: String,
     pub(crate) queue: String,
     pub(crate) priority: i16,
     pub(crate) due_at: DateTime<Utc>,
@@ -168,11 +168,11 @@ async fn move_to_history(
         "WITH gone AS (DELETE FROM downbeat.run WHERE run_id = $1 AND fence = $2 RETURNING *),
               ended AS (
                 INSERT INTO downbeat.run_history (
-                    run_id, job_name, queue, priority, due_at, started_by, schedule, chain_id, parents, input,
+                    run_id, task_name, queue, priority, due_at, started_by, schedule, chain_id, parents, input,
                     input_hash, turn_key, dry_run, without_children, calls, failures, interruptions,
                     call_log, actor, created_at, status, skipped_because, failed_because, reason, error_chain, output,
                     stderr_tail, warnings, started_at, for_date)
-                SELECT run_id, job_name, queue, priority, due_at, started_by, schedule, chain_id, parents, input,
+                SELECT run_id, task_name, queue, priority, due_at, started_by, schedule, chain_id, parents, input,
                        input_hash, turn_key, dry_run, without_children, calls, failures + $3, interruptions,
                        CASE WHEN $4::jsonb IS NULL THEN call_log ELSE downbeat.append_call(call_log, $4::jsonb) END,
                        actor, created_at, $5, $6, $7, $8, $9, $10, $11, $12, started_at, for_date
@@ -243,9 +243,9 @@ pub(crate) async fn create_children(
     if chain.cancelled {
         return Ok(());
     }
-    let Some(children) = registry.children.get(ended.job_name.as_str()) else { return Ok(()) };
+    let Some(children) = registry.children.get(ended.task_name.as_str()) else { return Ok(()) };
     for child_name in children {
-        let Some(child) = registry.job(child_name) else { continue };
+        let Some(child) = registry.task(child_name) else { continue };
         if !child.present_here {
             continue;
         }
@@ -260,11 +260,11 @@ pub(crate) async fn create_children(
             continue;
         }
         let parents = parents.into_iter().flatten().map(|(run_id, _)| run_id).collect();
-        let policy = &child.spec.policy;
+        let limits = &child.spec.limits;
         let run = NewRun {
             dry_run: ended.dry_run,
             for_date: child_date(connection, registry, child, ended).await?,
-            ..NewRun::new(child_name, policy, StartedBy::Link, Place::Chain { chain_id: ended.chain_id, parents })
+            ..NewRun::new(child_name, limits, StartedBy::Link, Place::Chain { chain_id: ended.chain_id, parents })
         };
         create(connection, &run).await?;
     }
@@ -273,14 +273,14 @@ pub(crate) async fn create_children(
 
 /// The date a linked child is for: `None` when it is undated, otherwise its chain's date. Every
 /// dated run of a chain is for the same date, so that is the ended run's date, or, when it is
-/// undated (an undated parent of a join, or an undated job between two dated ones), the date of
+/// undated (an undated parent of a join, or an undated task between two dated ones), the date of
 /// any dated run already in the chain; the child's default date only when the chain has none. A
 /// `dates` or `not_before` rule that fails here cannot stop the parent's ending, so the child is
 /// then for today, and the failure is logged.
 async fn child_date(
     connection: &mut PgConnection,
     registry: &Registry,
-    child: &RegisteredJob,
+    child: &RegisteredTask,
     ended: &HistoryRow,
 ) -> sqlx::Result<Option<NaiveDate>> {
     if !child.spec.dated {
@@ -300,7 +300,7 @@ async fn child_date(
     }
     let now = Utc::now();
     Ok(Some(registry.default_date(child, None, now).unwrap_or_else(|error| {
-        tracing::warn!(job = child.spec.name, %error, "the default date could not be chosen; the run is for today");
+        tracing::warn!(task = child.spec.name, %error, "the default date could not be chosen; the run is for today");
         now.with_timezone(&registry.zone).date_naive()
     })))
 }
@@ -315,14 +315,14 @@ async fn parents_handing_over(
     chain_id: Uuid,
 ) -> sqlx::Result<Option<Vec<Option<(Uuid, RunStatus)>>>> {
     let rows: Vec<(bool, Option<Uuid>, Option<RunStatus>)> = sqlx::query_as(
-        "SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE job_name = $1 AND chain_id = $2)
-                OR EXISTS (SELECT 1 FROM downbeat.run_history WHERE job_name = $1 AND chain_id = $2),
+        "SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE task_name = $1 AND chain_id = $2)
+                OR EXISTS (SELECT 1 FROM downbeat.run_history WHERE task_name = $1 AND chain_id = $2),
                 latest.run_id, latest.status
-           FROM unnest($3::text[]) WITH ORDINALITY AS p(job, position)
+           FROM unnest($3::text[]) WITH ORDINALITY AS p(task, position)
            LEFT JOIN LATERAL (
                 SELECT run_id, status FROM downbeat.run_history
-                 WHERE job_name = p.job AND chain_id = $2
-                   AND NOT EXISTS (SELECT 1 FROM downbeat.run WHERE job_name = p.job AND chain_id = $2)
+                 WHERE task_name = p.task AND chain_id = $2
+                   AND NOT EXISTS (SELECT 1 FROM downbeat.run WHERE task_name = p.task AND chain_id = $2)
                  ORDER BY finished_at DESC LIMIT 1) latest ON true
           ORDER BY p.position",
     )

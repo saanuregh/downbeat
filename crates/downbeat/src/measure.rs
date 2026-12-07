@@ -18,9 +18,9 @@ use crate::store::runs;
 pub async fn claim(
     executor: impl sqlx::PgExecutor<'_>,
     queue: &str,
-    jobs: &[String],
+    tasks: &[String],
 ) -> sqlx::Result<Option<(Uuid, i64)>> {
-    Ok(claim::claim(executor, queue, "measure", Duration::from_secs(180), jobs)
+    Ok(claim::claim(executor, queue, "measure", Duration::from_secs(180), tasks)
         .await?
         .map(|run| (run.run_id, run.fence)))
 }
@@ -64,7 +64,7 @@ impl Engine {
         crate::reaper::sweep_once(pool, &self.registry).await.iter().map(ToString::to_string).collect()
     }
 
-    /// One pass of the watch for overdue jobs, as the server runs it every 30 s.
+    /// One pass of the watch for overdue tasks, as the server runs it every 30 s.
     pub async fn watch(&self, pool: &PgPool) -> sqlx::Result<()> {
         crate::server::watch::watch_once(pool, &self.registry).await
     }
@@ -89,7 +89,7 @@ pub async fn requeue(pool: &PgPool, run_id: Uuid, fence: i64) -> sqlx::Result<bo
     Ok(claim::requeue(pool, Held { run_id, fence }, &requeue).await? == Requeued::Queued)
 }
 
-/// One pass of pruning, as the hourly task runs it.
+/// One pass of pruning, as the hourly loop runs it.
 pub async fn prune(pool: &PgPool, definition: Definition) -> sqlx::Result<()> {
     let registry = registry(definition, None)?;
     crate::store::pruning::prune(pool, &registry).await
@@ -101,18 +101,18 @@ pub async fn deliver_callbacks(pool: &PgPool, definition: Definition) -> sqlx::R
     crate::server::delivery::deliver(pool, &registry).await
 }
 
-/// Prunes one batch of a job's old chains with `between` awaited between pruning's two steps (taking
+/// Prunes one batch of a task's old chains with `between` awaited between pruning's two steps (taking
 /// the locks, then removing what may still go), so a test can change the data in that window.
 pub async fn prune_old_chains_with_a_pause<F: Future<Output = ()>>(
     pool: &PgPool,
     definition: Definition,
-    job: &str,
+    task: &str,
     between: impl FnOnce() -> F,
 ) -> sqlx::Result<i64> {
     let registry = registry(definition, None)?;
-    let keep_for = registry.job(job).map_or(Duration::from_secs(0), |found| found.spec.policy.keep_runs_for);
+    let keep_for = registry.task(task).map_or(Duration::from_secs(0), |found| found.spec.limits.keep_runs_for);
     let mut transaction = pool.begin().await?;
-    let locked = crate::store::pruning::lock_older_than(&mut transaction, &[(job, keep_for)]).await?;
+    let locked = crate::store::pruning::lock_older_than(&mut transaction, &[(task, keep_for)]).await?;
     between().await;
     crate::store::pruning::remove_locked(transaction, &locked).await
 }

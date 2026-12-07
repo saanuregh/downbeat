@@ -16,15 +16,15 @@ use crate::store::{chains, pauses, workers};
 
 /// A finished run.
 pub(crate) fn finished(registry: &Registry, row: HistoryRow, detail: Option<RunDetail>) -> RunView {
-    let attempts = registry.job(&row.job_name).map_or(1, |job| i32::from(job.spec.policy.attempts));
+    let attempts = registry.task(&row.task_name).map_or(1, |task| i32::from(task.spec.limits.attempts));
     // Failures count failed calls; a run that ended any other way was on the attempt after them. A
     // run marked as succeeded failed first, so its failures already count its last call.
     let attempt = i32::from(row.failures) + i32::from(row.status != RunStatus::Failed && row.marked_by.is_none());
     RunView {
-        pipeline: registry.job(&row.job_name).map(|job| job.pipeline.clone()),
+        pipeline: registry.task(&row.task_name).map(|task| task.pipeline.clone()),
         log_link: registry.log_link_for(row.run_id),
         run_id: row.run_id,
-        job: row.job_name,
+        task: row.task_name,
         chain_id: row.chain_id,
         status: row.status,
         queued_because: None,
@@ -64,12 +64,12 @@ pub(crate) fn finished(registry: &Registry, row: HistoryRow, detail: Option<RunD
 /// not stored. However many rows there are, this costs at most four queries: one per kind of fact
 /// the reasons and expected durations need, for every row at once.
 pub(crate) async fn unfinished(pool: &PgPool, registry: &Registry, rows: Vec<RunRow>) -> sqlx::Result<Vec<RunView>> {
-    let jobs: Vec<String> = rows.iter().map(|row| row.job_name.clone()).collect();
-    let durations = crate::store::history::expected_durations(pool, &jobs).await?;
+    let tasks: Vec<String> = rows.iter().map(|row| row.task_name.clone()).collect();
+    let durations = crate::store::history::expected_durations(pool, &tasks).await?;
     let reasons = queued_reasons(pool, registry, &rows).await?;
     let mut views = Vec::with_capacity(rows.len());
     for (row, queued) in rows.into_iter().zip(reasons) {
-        let expected = durations.get(&row.job_name);
+        let expected = durations.get(&row.task_name);
         let (status, queued_because, reason, slow) = if let Some((because, reason)) = queued {
             (RunStatus::Queued, Some(because), reason, false)
         } else {
@@ -77,13 +77,13 @@ pub(crate) async fn unfinished(pool: &PgPool, registry: &Registry, rows: Vec<Run
             let slow = matches!((running_for, expected), (Some(running_for), Some(&(_, slow_after))) if running_for > slow_after);
             (RunStatus::Running, None, reasons::running(row.lease_owner.as_deref(), running_for), slow)
         };
-        let job = registry.job(&row.job_name);
+        let task = registry.task(&row.task_name);
         views.push(RunView {
-            pipeline: job.map(|job| job.pipeline.clone()),
+            pipeline: task.map(|task| task.pipeline.clone()),
             log_link: registry.log_link_for(row.run_id),
-            attempts: job.map_or(1, |job| i32::from(job.spec.policy.attempts)),
+            attempts: task.map_or(1, |task| i32::from(task.spec.limits.attempts)),
             run_id: row.run_id,
-            job: row.job_name,
+            task: row.task_name,
             chain_id: row.chain_id,
             status,
             queued_because,
@@ -136,14 +136,14 @@ async fn queued_reasons(
 
     let mut asked = vec![(PauseKind::All, "all".to_owned())];
     for row in rows.iter().filter(|row| waiting(row)) {
-        asked.push((PauseKind::Job, row.job_name.clone()));
+        asked.push((PauseKind::Task, row.task_name.clone()));
         asked.push((PauseKind::Queue, row.queue.clone()));
     }
     let pauses = active_pauses(pool, &asked).await?;
     let pause_of = |kind: PauseKind, name: &str| pauses.get(&(kind, name.to_owned()));
     for (row, reason) in rows.iter().zip(&mut reasons).filter(|(row, _)| waiting(row)) {
         let pause = pause_of(PauseKind::All, "all")
-            .or(pause_of(PauseKind::Job, &row.job_name))
+            .or(pause_of(PauseKind::Task, &row.task_name))
             .or(pause_of(PauseKind::Queue, &row.queue));
         *reason = pause
             .map(|pause| (QueuedBecause::Paused, reasons::held_by_pause(&pause.paused_by, pause.until, &pause.note)));
@@ -160,7 +160,8 @@ async fn queued_reasons(
         for (row, reason) in rows.iter().zip(&mut reasons).filter(|(row, reason)| waiting(row) && reason.is_none()) {
             let holder = row.turn_key.as_ref().and_then(|turn| holders.get(turn)).filter(|id| **id != row.run_id);
             if let Some(holder) = holder {
-                let rule = registry.job(&row.job_name).map_or(crate::job::Turn::SameWork, |job| job.spec.policy.turn);
+                let rule =
+                    registry.task(&row.task_name).map_or(crate::task::Turn::SameWork, |task| task.spec.limits.turn);
                 *reason = Some((QueuedBecause::WaitingTurn, reasons::waiting_turn(Some(*holder), rule)));
             }
         }

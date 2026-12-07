@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use chrono::NaiveDate;
 use downbeat::rpc::types::{
-    BackfillRequest, ChainView, Done, ErrorCode, FailedBecause, JobView, MarkSucceededRequest, Page, PauseKind,
-    PauseRequest, PipelineView, QueuedBecause, RunStatus, RunView, RunsQuery, Started,
+    BackfillRequest, ChainView, Done, ErrorCode, FailedBecause, MarkSucceededRequest, Page, PauseKind, PauseRequest,
+    PipelineView, QueuedBecause, RunStatus, RunView, RunsQuery, Started, TaskView,
 };
 use downbeat::rpc::{Code, Error, Request};
 use downbeat_e2e::*;
@@ -27,7 +27,7 @@ fn message(error: &Error) -> &str {
 async fn runs_are_listed_with_their_reasons() {
     let database = Database::fresh().await;
     let rpc = local_rpc(&database).await;
-    let started = rpc.start_job("panics", ()).await;
+    let started = rpc.start_task("panics", ()).await;
     finished(&database.pool, started.run_id(), SOON).await;
 
     let failed: Page<RunView> = rpc.call(Request::RunsList(RunsQuery::new().status(RunStatus::Failed))).await;
@@ -40,10 +40,10 @@ async fn runs_are_listed_with_their_reasons() {
 }
 
 #[tokio::test]
-async fn a_running_job_can_be_cancelled() {
+async fn a_running_task_can_be_cancelled() {
     let database = Database::fresh().await;
     let rpc = local_rpc(&database).await;
-    let started = rpc.start_job("counts", Seconds { seconds: 30 }).await;
+    let started = rpc.start_task("counts", Seconds { seconds: 30 }).await;
     eventually(
         &database.pool,
         &format!("SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE run_id = '{}' AND calls > 0)", started.run_id()),
@@ -57,20 +57,20 @@ async fn a_running_job_can_be_cancelled() {
 }
 
 #[tokio::test]
-async fn a_paused_job_holds_its_runs_until_resumed() {
+async fn a_paused_task_holds_its_runs_until_resumed() {
     let database = Database::fresh().await;
     let rpc = local_rpc(&database).await;
     let until = chrono::Utc::now() + chrono::TimeDelta::hours(1);
     let _: Done =
-        rpc.call(pause(PauseKind::Job, Some("echo"), PauseRequest::new("bad upstream data").until(until))).await;
+        rpc.call(pause(PauseKind::Task, Some("echo"), PauseRequest::new("bad upstream data").until(until))).await;
 
-    let started = rpc.start_job("echo", Text { text: "held".into() }).await;
+    let started = rpc.start_task("echo", Text { text: "held".into() }).await;
     tokio::time::sleep(Duration::from_secs(2)).await;
     let held = rpc.run(started.run_id()).await;
     assert_eq!(held.queued_because, Some(QueuedBecause::Paused));
     assert!(held.reason.contains("bad upstream data"), "{}", held.reason);
 
-    let _: Done = rpc.call(resume(PauseKind::Job, Some("echo"))).await;
+    let _: Done = rpc.call(resume(PauseKind::Task, Some("echo"))).await;
     assert_eq!(finished(&database.pool, started.run_id(), SOON).await.status, "succeeded");
 }
 
@@ -78,7 +78,7 @@ async fn a_paused_job_holds_its_runs_until_resumed() {
 async fn a_pause_needs_an_end_or_an_explicit_until_resumed() {
     let database = Database::fresh().await;
     let rpc = local_rpc(&database).await;
-    let refused = rpc.refused(pause(PauseKind::Job, Some("echo"), PauseRequest::new("why"))).await;
+    let refused = rpc.refused(pause(PauseKind::Task, Some("echo"), PauseRequest::new("why"))).await;
     assert_eq!(refusal(&refused), (Code::InvalidParams, Some(ErrorCode::BadRequest)), "{refused}");
 }
 
@@ -87,7 +87,7 @@ async fn a_failed_step_can_be_retried_in_its_chain_or_marked_as_succeeded() {
     let database = Database::fresh().await;
     let rpc = local_rpc(&database).await;
 
-    let failed = rpc.start_job("panics", ()).await;
+    let failed = rpc.start_task("panics", ()).await;
     let failed_run = finished(&database.pool, failed.run_id(), SOON).await;
     let retried: Done = rpc.call(Request::RunsRetry { id: failed.run_id(), preview: false }).await;
     let retry = finished(&database.pool, retried.run_id.expect("a retry names its run"), SOON).await;
@@ -101,13 +101,13 @@ async fn a_failed_step_can_be_retried_in_its_chain_or_marked_as_succeeded() {
 }
 
 #[tokio::test]
-async fn a_backfill_needs_a_dated_job() {
+async fn a_backfill_needs_a_dated_task() {
     let database = Database::fresh().await;
     let rpc = local_rpc(&database).await;
     let day = NaiveDate::from_ymd_opt(2030, 1, 7).unwrap();
 
-    assert!(rpc.job("dated").await.dated);
-    assert!(!rpc.job("report").await.dated);
+    assert!(rpc.task("dated").await.dated);
+    assert!(!rpc.task("report").await.dated);
 
     let backfill = |request| Request::BackfillsStart { request, preview: false };
     let unnamed = rpc.refused(backfill(BackfillRequest::new("report", day, day))).await;
@@ -123,7 +123,7 @@ async fn a_backfill_needs_a_dated_job() {
 async fn a_backfill_runs_each_weekday_in_the_range_in_order() {
     let database = Database::fresh().await;
     let rpc = local_rpc(&database).await;
-    // 2030-01-04 is a Friday; the 5th and 6th are a weekend, which are not dates of the job.
+    // 2030-01-04 is a Friday; the 5th and 6th are a weekend, which are not dates of the task.
     let request = BackfillRequest::new(
         "dated",
         NaiveDate::from_ymd_opt(2030, 1, 4).unwrap(),
@@ -137,7 +137,7 @@ async fn a_backfill_runs_each_weekday_in_the_range_in_order() {
     )
     .await;
     let days: Vec<serde_json::Value> =
-        sqlx::query_scalar("SELECT output FROM downbeat.run_history WHERE job_name = 'dated' ORDER BY finished_at")
+        sqlx::query_scalar("SELECT output FROM downbeat.run_history WHERE task_name = 'dated' ORDER BY finished_at")
             .fetch_all(&database.pool)
             .await
             .unwrap();
@@ -145,28 +145,28 @@ async fn a_backfill_runs_each_weekday_in_the_range_in_order() {
 }
 
 #[tokio::test]
-async fn a_chain_shows_every_job_it_could_reach() {
+async fn a_chain_shows_every_task_it_could_reach() {
     let database = Database::fresh().await;
     let rpc = local_rpc(&database).await;
-    let started = rpc.start_job("echo", Text { text: "chain".into() }).await;
+    let started = rpc.start_task("echo", Text { text: "chain".into() }).await;
     let first = finished(&database.pool, started.run_id(), SOON).await;
-    support::finished_job(&database.pool, "both", SOON).await;
+    support::finished_task(&database.pool, "both", SOON).await;
     let chain: ChainView = rpc.call(Request::ChainsGet { id: first.chain_id }).await;
-    let jobs: Vec<&str> = chain.nodes.iter().map(|node| node.job.as_str()).collect();
-    assert_eq!(jobs[0], "echo");
-    for job in ["shout", "both", "after_change"] {
-        assert!(jobs.contains(&job), "{jobs:?}");
+    let tasks: Vec<&str> = chain.nodes.iter().map(|node| node.task.as_str()).collect();
+    assert_eq!(tasks[0], "echo");
+    for task in ["shout", "both", "after_change"] {
+        assert!(tasks.contains(&task), "{tasks:?}");
     }
 }
 
 #[tokio::test]
-async fn a_job_names_the_jobs_it_follows_in_the_order_written() {
+async fn a_task_names_the_tasks_it_follows_in_the_order_written() {
     let database = Database::fresh().await;
     let rpc = local_rpc(&database).await;
-    assert_eq!(rpc.job("both").await.parents, ["echo", "shout"]);
-    assert!(rpc.job("echo").await.parents.is_empty(), "echo follows no job");
-    let jobs: Vec<JobView> = rpc.call(Request::JobsList {}).await;
-    let listed = jobs.iter().find(|job| job.name == "shout").unwrap();
+    assert_eq!(rpc.task("both").await.parents, ["echo", "shout"]);
+    assert!(rpc.task("echo").await.parents.is_empty(), "echo follows no task");
+    let tasks: Vec<TaskView> = rpc.call(Request::TasksList {}).await;
+    let listed = tasks.iter().find(|task| task.name == "shout").unwrap();
     assert_eq!(listed.parents, ["echo"], "the list shows them too");
 }
 
@@ -177,22 +177,22 @@ async fn a_caller_sees_every_chain_and_step_of_a_pipeline() {
     let product = downbeat::InAppClient::connect(definition, &database.url).await.unwrap();
     let other = product.start(guarded, Number { n: 1 }).await.unwrap();
     finished(&database.pool, other.run_id(), SOON).await;
-    let own = rpc.start_job("echo", Text { text: "mine".into() }).await;
+    let own = rpc.start_task("echo", Text { text: "mine".into() }).await;
     finished(&database.pool, own.run_id(), SOON).await;
-    support::finished_job(&database.pool, "both", SOON).await;
+    support::finished_task(&database.pool, "both", SOON).await;
 
     let basics: PipelineView = rpc.call(Request::PipelinesGet { name: "basics".into() }).await;
-    let mut firsts: Vec<&str> = basics.recent_chains.iter().map(|chain| chain.first_job.as_str()).collect();
+    let mut firsts: Vec<&str> = basics.recent_chains.iter().map(|chain| chain.first_task.as_str()).collect();
     firsts.sort_unstable();
     assert_eq!(firsts, ["echo", "guarded"]);
-    let echo_chain = basics.recent_chains.iter().find(|chain| chain.first_job == "echo").unwrap();
+    let echo_chain = basics.recent_chains.iter().find(|chain| chain.first_task == "echo").unwrap();
     for step in ["echo", "shout", "both"] {
         assert!(echo_chain.statuses.contains_key(step), "{step}: {:?}", echo_chain.statuses);
     }
 
     let listed: Vec<PipelineView> = rpc.call(Request::PipelinesList {}).await;
     let mut firsts: Vec<&str> =
-        listed.iter().flat_map(|pipeline| &pipeline.recent_chains).map(|chain| chain.first_job.as_str()).collect();
+        listed.iter().flat_map(|pipeline| &pipeline.recent_chains).map(|chain| chain.first_task.as_str()).collect();
     firsts.sort_unstable();
     assert_eq!(firsts, ["echo", "guarded"], "the list of pipelines shows the same chains");
 }
@@ -202,7 +202,7 @@ async fn concurrent_retries_with_one_idempotency_key_create_one_run() {
     let database = Database::fresh().await;
     let rpc = local_rpc(&database).await;
     let attempts = (0..8).map(|_| {
-        rpc.client.call_as::<Started>(Request::JobsStart {
+        rpc.client.call_as::<Started>(Request::TasksStart {
             name: "echo".into(),
             request: input(Text { text: "once".into() }).even_if_queued(),
             idempotency_key: Some("payment-9".into()),
@@ -215,13 +215,13 @@ async fn concurrent_retries_with_one_idempotency_key_create_one_run() {
 }
 
 #[tokio::test]
-async fn pausing_everything_holds_every_job_until_resumed() {
+async fn pausing_everything_holds_every_task_until_resumed() {
     let database = Database::fresh().await;
     let rpc = local_rpc(&database).await;
     let _: Done =
         rpc.call(pause(PauseKind::All, None, PauseRequest::new("database maintenance").until_resumed())).await;
 
-    let started = rpc.start_job("echo", Text { text: "held".into() }).await;
+    let started = rpc.start_task("echo", Text { text: "held".into() }).await;
     tokio::time::sleep(Duration::from_secs(2)).await;
     let held = rpc.run(started.run_id()).await;
     assert_eq!(held.queued_because, Some(QueuedBecause::Paused));

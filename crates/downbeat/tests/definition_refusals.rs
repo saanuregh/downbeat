@@ -1,5 +1,5 @@
 //! A definition with problems is refused by `run-once` and by `InAppClient::connect`, not only by
-//! `check` and the roles. Every job in this binary is registered, so a definition that leaves one
+//! `check` and the roles. Every task in this binary is registered, so a definition that leaves one
 //! out of every pipeline has a problem.
 
 use std::process::ExitCode;
@@ -10,22 +10,22 @@ use downbeat::prelude::*;
 /// One flag per test, set when `marks` runs with that index.
 static MARKED: [AtomicBool; 2] = [AtomicBool::new(false), AtomicBool::new(false)];
 
-#[job]
-async fn marks(_run: Run, index: u32) -> JobResult<()> {
+#[task]
+async fn marks(_run: Run, index: u32) -> TaskResult<()> {
     MARKED[index as usize].store(true, Ordering::SeqCst);
     Ok(())
 }
 
-#[job]
-async fn left_out(_run: Run) -> JobResult<()> {
+#[task]
+async fn left_out(_run: Run) -> TaskResult<()> {
     Ok(())
 }
 
 fn sound() -> Definition {
     let mut definition = Definition::new("UTC");
     definition.pipeline("all", |pipeline| {
-        pipeline.job(marks);
-        pipeline.job(left_out);
+        pipeline.task(marks);
+        pipeline.task(left_out);
     });
     definition
 }
@@ -34,7 +34,7 @@ fn sound() -> Definition {
 fn broken() -> Definition {
     let mut definition = Definition::new("UTC");
     definition.pipeline("all", |pipeline| {
-        pipeline.job(marks);
+        pipeline.task(marks);
     });
     definition
 }
@@ -45,13 +45,13 @@ fn run_once(definition: fn() -> Definition, index: u32) -> ExitCode {
 }
 
 #[test]
-fn run_once_refuses_a_definition_with_problems_without_calling_the_job() {
+fn run_once_refuses_a_definition_with_problems_without_calling_the_task() {
     assert_eq!(run_once(broken, 0), ExitCode::FAILURE);
-    assert!(!MARKED[0].load(Ordering::SeqCst), "the job ran under a definition with problems");
+    assert!(!MARKED[0].load(Ordering::SeqCst), "the task ran under a definition with problems");
 }
 
 #[test]
-fn run_once_calls_the_job_under_a_sound_definition() {
+fn run_once_calls_the_task_under_a_sound_definition() {
     assert_eq!(run_once(sound, 1), ExitCode::SUCCESS);
     assert!(MARKED[1].load(Ordering::SeqCst));
 }
@@ -63,7 +63,7 @@ const NO_DATABASE: &str = "postgres://nobody@127.0.0.1:1/nothing";
 async fn in_app_client_refuses_a_definition_with_problems() {
     let error = downbeat::InAppClient::connect(broken, NO_DATABASE).await.unwrap_err();
     let downbeat::Error::Definition { problems } = &error else { panic!("not a definition error: {error}") };
-    assert!(problems.iter().any(|problem| problem.contains("left_out")), "the problem names the job: {problems:?}");
+    assert!(problems.iter().any(|problem| problem.contains("left_out")), "the problem names the task: {problems:?}");
     let message = error.to_string();
     assert!(message.contains("the definition has problems"), "{message}");
 }

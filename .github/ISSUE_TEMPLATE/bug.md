@@ -8,7 +8,7 @@ labels: bug
 
 **What you expected**, with a link to the rule in `docs/engine/spec.md` or the page in `docs/` if there is one.
 
-**How to reproduce**: the smallest job, pipeline or request that shows it.
+**How to reproduce**: the smallest task, pipeline or request that shows it.
 
 **Versions**: downbeat, Rust, Postgres, Linux distribution.
 

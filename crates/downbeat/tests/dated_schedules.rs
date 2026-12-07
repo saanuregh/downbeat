@@ -1,5 +1,5 @@
-//! A job's schedules fire only on the job's own dates, except a dated job's schedule for the date
-//! before, which with `.only_after_job_dates()` fires only on the day after one of them; a rule
+//! A task's schedules fire only on the task's own dates, except a dated task's schedule for the date
+//! before, which with `.only_after_task_dates()` fires only on the day after one of them; a rule
 //! that takes the input is asked with the input each schedule gives.
 
 use chrono::Datelike;
@@ -11,21 +11,21 @@ fn weekdays_only(date: NaiveDate) -> DateIs {
     if date.weekday().number_from_monday() > 5 { DateIs::Off("the weekend".into()) } else { DateIs::Open }
 }
 
-#[job(dates = weekdays_only)]
-async fn session_summary(_run: Run, date: ForDate) -> JobResult<()> {
+#[task(dates = weekdays_only)]
+async fn session_summary(_run: Run, date: ForDate) -> TaskResult<()> {
     let _ = date;
     Ok(())
 }
 
 fn sessions(pipeline: &mut Pipeline) {
     pipeline
-        .job(session_summary)
+        .task(session_summary)
         .schedule(daily_at(["18:00"]).named("summary_evening"))
         .schedule(daily_at(["07:30"]).named("summary_next_morning").for_previous_date())
-        .schedule(daily_at(["06:00"]).named("summary_after_a_session").for_previous_date().only_after_job_dates());
+        .schedule(daily_at(["06:00"]).named("summary_after_a_session").for_previous_date().only_after_task_dates());
 }
 
-/// Every job in this test binary must be in the definition, so both tests share one.
+/// Every task in this test binary must be in the definition, so both tests share one.
 fn definition() -> Definition {
     let mut definition = Definition::new("Asia/Kolkata");
     definition.pipeline("sessions", sessions);
@@ -34,25 +34,25 @@ fn definition() -> Definition {
 }
 
 #[test]
-fn a_dated_job_s_schedule_skips_dates_the_job_does_not_have() {
+fn a_dated_task_s_schedule_skips_dates_the_task_does_not_have() {
     let schedules = Schedules::of(definition(), None).unwrap();
     let friday = NaiveDate::from_ymd_opt(2026, 11, 27).unwrap();
     let saturday = friday.succ_opt().unwrap();
 
     assert_eq!(schedules.on("summary_evening", friday).unwrap().len(), 1);
-    assert!(schedules.on("summary_evening", saturday).unwrap().is_empty(), "Saturday is not a date of the job");
-    // A schedule for the date before still fires on a day the job does not have.
+    assert!(schedules.on("summary_evening", saturday).unwrap().is_empty(), "Saturday is not a date of the task");
+    // A schedule for the date before still fires on a day the task does not have.
     let firings = schedules.day(saturday).unwrap();
     let morning: Vec<_> = firings
         .iter()
-        .filter(|firing| firing.job == "session_summary")
+        .filter(|firing| firing.task == "session_summary")
         .map(|firing| (firing.schedule.as_str(), firing.for_date))
         .collect();
     assert_eq!(morning, [("summary_after_a_session", Some(friday)), ("summary_next_morning", Some(friday))]);
 }
 
 #[test]
-fn a_schedule_only_after_the_job_s_dates_fires_the_morning_after_each_session_once() {
+fn a_schedule_only_after_the_task_s_dates_fires_the_morning_after_each_session_once() {
     use chrono::Weekday::{Fri, Mon, Sat, Thu, Tue, Wed};
     let schedules = Schedules::of(definition(), None).unwrap();
     let monday = NaiveDate::from_ymd_opt(2026, 11, 23).unwrap();
@@ -71,8 +71,8 @@ fn a_schedule_only_after_the_job_s_dates_fires_the_morning_after_each_session_on
 }
 
 /// Undated: it acts on "today", but only on a session's dates.
-#[job(dates = weekdays_only)]
-async fn session_clear(_run: Run) -> JobResult<()> {
+#[task(dates = weekdays_only)]
+async fn session_clear(_run: Run) -> TaskResult<()> {
     Ok(())
 }
 
@@ -82,34 +82,34 @@ fn market_days(date: NaiveDate, market: &String) -> DateIs {
 }
 
 /// Dated, for one market's session, by the market's own dates.
-#[job(dates = market_days)]
-async fn market_summary(_run: Run, date: ForDate, market: String) -> JobResult<()> {
+#[task(dates = market_days)]
+async fn market_summary(_run: Run, date: ForDate, market: String) -> TaskResult<()> {
     let _ = (date, market);
     Ok(())
 }
 
 fn markets(pipeline: &mut Pipeline) {
-    pipeline.job(session_clear).schedule(daily_at(["08:00"]));
+    pipeline.task(session_clear).schedule(daily_at(["08:00"]));
     pipeline
-        .job(market_summary)
+        .task(market_summary)
         .schedules(daily_at(["18:00"]).for_each_input(["open".to_owned(), "closed".to_owned()]))
         .schedules(
             daily_at(["06:00"])
                 .named("market_morning")
                 .for_previous_date()
-                .only_after_job_dates()
+                .only_after_task_dates()
                 .for_each_input(["open".to_owned(), "closed".to_owned()]),
         );
 }
 
 #[test]
-fn an_undated_job_s_dates_and_an_input_aware_rule_leave_out_dates_from_its_schedules() {
+fn an_undated_task_s_dates_and_an_input_aware_rule_leave_out_dates_from_its_schedules() {
     let schedules = Schedules::of(definition(), None).unwrap();
     let friday = NaiveDate::from_ymd_opt(2026, 11, 27).unwrap();
     let saturday = friday.succ_opt().unwrap();
 
     assert_eq!(schedules.on("session_clear", friday).unwrap().len(), 1);
-    assert!(schedules.on("session_clear", saturday).unwrap().is_empty(), "an undated job's dates hold too");
+    assert!(schedules.on("session_clear", saturday).unwrap().is_empty(), "an undated task's dates hold too");
 
     assert_eq!(schedules.on("market_summary_open", friday).unwrap().len(), 1);
     assert!(schedules.on("market_summary_open", saturday).unwrap().is_empty());

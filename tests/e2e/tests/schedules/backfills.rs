@@ -17,15 +17,15 @@ fn date(text: &str) -> NaiveDate {
     NaiveDate::parse_from_str(text, "%Y-%m-%d").unwrap()
 }
 
-/// A backfill of `job` that takes each date's input and expiry from `schedule`.
+/// A backfill of `task` that takes each date's input and expiry from `schedule`.
 async fn start_backfill(
     rpc: &Rpc,
-    (job, schedule): (&str, &str),
+    (task, schedule): (&str, &str),
     from: &str,
     to: &str,
     continue_on_failure: bool,
 ) -> i64 {
-    let request = BackfillRequest::new(job, date(from), date(to)).schedule(schedule);
+    let request = BackfillRequest::new(task, date(from), date(to)).schedule(schedule);
     let request = if continue_on_failure { request.continue_on_failure() } else { request };
     let started: Done = rpc.call(Request::BackfillsStart { request, preview: false }).await;
     started.id.expect("a backfill's id")
@@ -60,7 +60,7 @@ async fn a_backfill_run_is_due_now_never_expires_and_never_joins_queued_work() {
     let pool = &database.pool;
     database.hold("backfilled_day").await;
     let rpc = local_rpc_in(&database, "rules").await;
-    let queued = rpc.start_job_with("backfilled_day", input(()).for_date(date("2030-01-31"))).await;
+    let queued = rpc.start_task_with("backfilled_day", input(()).for_date(date("2030-01-31"))).await;
     assert!(matches!(queued, Started::New(_)), "{queued:?}");
 
     let id = start_backfill(&rpc, BACKFILLED_DAY, "2030-01-31", "2030-03-31", false).await;
@@ -81,7 +81,7 @@ async fn a_backfill_run_is_due_now_never_expires_and_never_joins_queued_work() {
     assert_eq!(backfill_id, Some(id));
     assert!(!covered, "not covered by rule 1");
     assert_ne!(run, queued.run_id());
-    let queued_runs: i64 = sqlx::query_scalar("SELECT count(*) FROM downbeat.run WHERE job_name = 'backfilled_day'")
+    let queued_runs: i64 = sqlx::query_scalar("SELECT count(*) FROM downbeat.run WHERE task_name = 'backfilled_day'")
         .fetch_one(pool)
         .await
         .unwrap();
@@ -115,7 +115,7 @@ async fn a_backfill_stops_when_a_date_s_run_expires() {
     let (_, reason) = backfill_state(pool, id).await;
     assert!(reason.as_deref().is_some_and(|reason| reason.contains("expired")), "{reason:?}");
     tokio::time::sleep(Duration::from_secs(1)).await;
-    let later: i64 = sqlx::query_scalar("SELECT count(*) FROM downbeat.run WHERE job_name = 'backfilled_day'")
+    let later: i64 = sqlx::query_scalar("SELECT count(*) FROM downbeat.run WHERE task_name = 'backfilled_day'")
         .fetch_one(pool)
         .await
         .unwrap();
@@ -135,8 +135,8 @@ async fn an_error_starting_a_date_fails_the_backfill() {
     let (_, reason) = backfill_state(pool, id).await;
     assert!(reason.as_deref().is_some_and(|reason| reason.contains("panicked")), "{reason:?}");
     let runs: i64 = sqlx::query_scalar(
-        "SELECT (SELECT count(*) FROM downbeat.run WHERE job_name = 'backfill_cannot_start')
-              + (SELECT count(*) FROM downbeat.run_history WHERE job_name = 'backfill_cannot_start')",
+        "SELECT (SELECT count(*) FROM downbeat.run WHERE task_name = 'backfill_cannot_start')
+              + (SELECT count(*) FROM downbeat.run_history WHERE task_name = 'backfill_cannot_start')",
     )
     .fetch_one(pool)
     .await
@@ -161,7 +161,7 @@ async fn a_backfill_moves_on_at_most_every_poll() {
     .await;
 
     let created: Vec<DateTime<Utc>> = sqlx::query_scalar(
-        "SELECT created_at FROM downbeat.run_history WHERE job_name = 'backfilled_day' ORDER BY created_at",
+        "SELECT created_at FROM downbeat.run_history WHERE task_name = 'backfilled_day' ORDER BY created_at",
     )
     .fetch_all(pool)
     .await

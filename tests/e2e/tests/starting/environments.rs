@@ -1,4 +1,4 @@
-//! A job that exists only in other environments: every direct start of it is refused before a run
+//! A task that exists only in other environments: every direct start of it is refused before a run
 //! exists, and the API describes where it exists.
 
 use crate::support;
@@ -15,10 +15,10 @@ fn day() -> NaiveDate {
     NaiveDate::from_ymd_opt(2030, 1, 7).unwrap()
 }
 
-async fn runs_of_the_job(database: &Database) -> i64 {
+async fn runs_of_the_task(database: &Database) -> i64 {
     sqlx::query_scalar(
-        "SELECT (SELECT count(*) FROM downbeat.run WHERE job_name = 'only_in_production')
-              + (SELECT count(*) FROM downbeat.run_history WHERE job_name = 'only_in_production')",
+        "SELECT (SELECT count(*) FROM downbeat.run WHERE task_name = 'only_in_production')
+              + (SELECT count(*) FROM downbeat.run_history WHERE task_name = 'only_in_production')",
     )
     .fetch_one(&database.pool)
     .await
@@ -26,7 +26,7 @@ async fn runs_of_the_job(database: &Database) -> i64 {
 }
 
 #[tokio::test]
-async fn a_start_or_backfill_of_a_job_from_another_environment_is_refused_as_a_conflict() {
+async fn a_start_or_backfill_of_a_task_from_another_environment_is_refused_as_a_conflict() {
     let database = Database::fresh().await;
     let rpc = local_rpc(&database).await;
 
@@ -42,12 +42,12 @@ async fn a_start_or_backfill_of_a_job_from_another_environment_is_refused_as_a_c
         assert_eq!(refusal(&refused), (Code::Application, Some(ErrorCode::Conflict)), "{refused}");
         assert_eq!(refusal_message(&refused), REFUSED);
     }
-    assert_eq!(runs_of_the_job(&database).await, 0, "nothing refused was created");
-    assert!(rpc.job("only_in_production").await.triggers.contains(&"in production".to_owned()));
+    assert_eq!(runs_of_the_task(&database).await, 0, "nothing refused was created");
+    assert!(rpc.task("only_in_production").await.triggers.contains(&"in production".to_owned()));
 }
 
 #[tokio::test]
-async fn a_run_made_where_the_job_exists_is_not_retried_where_it_does_not() {
+async fn a_run_made_where_the_task_exists_is_not_retried_where_it_does_not() {
     let database = Database::fresh().await;
     let production = local_rpc_in(&database, "production").await;
     let run = production.start("only_in_production", &()).for_date(day()).send().await.unwrap().run_id();
@@ -59,7 +59,7 @@ async fn a_run_made_where_the_job_exists_is_not_retried_where_it_does_not() {
         assert_eq!(refusal(&refused), (Code::Application, Some(ErrorCode::Conflict)), "{refused}");
         assert_eq!(refusal_message(&refused), REFUSED);
     }
-    assert_eq!(runs_of_the_job(&database).await, 1, "only the run made in production");
+    assert_eq!(runs_of_the_task(&database).await, 1, "only the run made in production");
 }
 
 #[tokio::test]
@@ -70,5 +70,5 @@ async fn an_in_app_start_without_an_environment_is_refused() {
 
     let refused = client.start(downbeat_e2e::only_in_production, ()).await.unwrap_err();
     assert!(matches!(refused, downbeat::Error::NoEnvironment { .. }), "{refused}");
-    assert_eq!(runs_of_the_job(&database).await, 0);
+    assert_eq!(runs_of_the_task(&database).await, 0);
 }

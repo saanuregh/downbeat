@@ -1,12 +1,12 @@
-//! What the API shows of dated jobs: each run's date, a job's recent dates, the runs of one date,
+//! What the API shows of dated tasks: each run's date, a task's recent dates, the runs of one date,
 //! and a backfill that names no schedule.
 
 use crate::support;
 
 use chrono::{Days, NaiveDate, Utc};
 use downbeat::rpc::types::{
-    BackfillRequest, BackfillView, DateState, Done, ErrorCode, JobView, Page, PageRequest, Preview, RunStatus, RunView,
-    RunsQuery,
+    BackfillRequest, BackfillView, DateState, Done, ErrorCode, Page, PageRequest, Preview, RunStatus, RunView,
+    RunsQuery, TaskView,
 };
 use downbeat::rpc::{Code, Request};
 use serde_json::json;
@@ -29,7 +29,7 @@ fn id(n: u128) -> Uuid {
 async fn seed(database: &Database, latest: NaiveDate) {
     let pool = &database.pool;
     sqlx::query(
-        "INSERT INTO downbeat.chain (chain_id, pipeline, first_job)
+        "INSERT INTO downbeat.chain (chain_id, pipeline, first_task)
          VALUES ('00000000-0000-0000-0000-000000000d00', 'rules', 'dated_child')",
     )
     .execute(pool)
@@ -37,7 +37,7 @@ async fn seed(database: &Database, latest: NaiveDate) {
     .unwrap();
     for (n, state, days_before) in [(1, "queued", 0), (2, "running", 2)] {
         sqlx::query(
-            "INSERT INTO downbeat.run (run_id, job_name, queue, status, run_at, due_at, started_by, chain_id,
+            "INSERT INTO downbeat.run (run_id, task_name, queue, status, run_at, due_at, started_by, chain_id,
                                        input, for_date, calls, lease_owner, lease_expires_at)
              VALUES ($1, 'dated_child', 'default', $2, '2999-01-01 00:00:00+00', now(), 'client',
                      '00000000-0000-0000-0000-000000000d00', '{\"text\": \"x\"}', $3,
@@ -63,7 +63,7 @@ async fn seed(database: &Database, latest: NaiveDate) {
         (16, "succeeded", 1, 30),
     ] {
         sqlx::query(
-            "INSERT INTO downbeat.run_history (run_id, job_name, queue, priority, due_at, started_by, chain_id,
+            "INSERT INTO downbeat.run_history (run_id, task_name, queue, priority, due_at, started_by, chain_id,
                                                created_at, status, reason, started_at, finished_at, dry_run, for_date)
              VALUES ($1, 'dated_child', 'default', 0, now(), 'client', '00000000-0000-0000-0000-000000000d00',
                      now() - interval '1 minute' * $3, $2, 'Seeded.', now() - interval '1 minute' * $3,
@@ -80,19 +80,19 @@ async fn seed(database: &Database, latest: NaiveDate) {
 }
 
 #[tokio::test]
-async fn a_dated_job_s_view_shows_each_recent_date_s_latest_run_or_why_it_has_none() {
+async fn a_dated_task_s_view_shows_each_recent_date_s_latest_run_or_why_it_has_none() {
     let database = Database::fresh().await;
     let latest = latest_odd_on_or_before(Utc::now().date_naive());
     seed(&database, latest).await;
     let rpc = local_rpc_without_worker(&database).await;
 
-    let job = rpc.job("dated_child").await;
-    assert!(job.dated && !job.latest_date_only, "{job:?}");
-    assert_eq!(job.dates.as_deref(), Some("odd_days"));
-    assert_eq!(job.recent_dates.len(), 30);
-    assert_eq!(job.recent_dates.first().unwrap().date, before(latest, 29));
+    let task = rpc.task("dated_child").await;
+    assert!(task.dated && !task.latest_date_only, "{task:?}");
+    assert_eq!(task.dates.as_deref(), Some("odd_days"));
+    assert_eq!(task.recent_dates.len(), 30);
+    assert_eq!(task.recent_dates.first().unwrap().date, before(latest, 29));
     let on = |days_before| {
-        let status = job.recent_dates.iter().find(|status| status.date == before(latest, days_before)).unwrap();
+        let status = task.recent_dates.iter().find(|status| status.date == before(latest, days_before)).unwrap();
         (status.state, status.run_id)
     };
     assert_eq!(on(0), (DateState::Queued, Some(id(1))));
@@ -104,32 +104,32 @@ async fn a_dated_job_s_view_shows_each_recent_date_s_latest_run_or_why_it_has_no
     assert_eq!(on(10), (DateState::Missing, None));
     assert_eq!(on(3), (DateState::Off, None));
 
-    let listed: Vec<JobView> = rpc.call(Request::JobsList {}).await;
-    let listed = listed.iter().find(|job| job.name == "dated_child").unwrap();
-    assert!(listed.dated && listed.recent_dates.is_empty(), "only the single-job view reads dates");
+    let listed: Vec<TaskView> = rpc.call(Request::TasksList {}).await;
+    let listed = listed.iter().find(|task| task.name == "dated_child").unwrap();
+    assert!(listed.dated && listed.recent_dates.is_empty(), "only the single-task view reads dates");
 }
 
 #[tokio::test]
-async fn an_undated_job_s_view_has_no_dates() {
+async fn an_undated_task_s_view_has_no_dates() {
     let database = Database::fresh().await;
     let rpc = local_rpc_without_worker(&database).await;
-    let job = rpc.job("echo").await;
-    assert_eq!((job.dated, job.latest_date_only, job.dates, job.recent_dates), (false, false, None, Vec::new()));
+    let task = rpc.task("echo").await;
+    assert_eq!((task.dated, task.latest_date_only, task.dates, task.recent_dates), (false, false, None, Vec::new()));
 }
 
 #[tokio::test]
-async fn the_runs_of_one_date_need_the_job_and_carry_their_date() {
+async fn the_runs_of_one_date_need_the_task_and_carry_their_date() {
     let database = Database::fresh().await;
     let latest = latest_odd_on_or_before(Utc::now().date_naive());
     seed(&database, latest).await;
     let rpc = local_rpc_without_worker(&database).await;
 
     let page: Page<RunView> =
-        rpc.call(Request::RunsList(RunsQuery::new().job("dated_child").for_date(before(latest, 4)))).await;
+        rpc.call(Request::RunsList(RunsQuery::new().task("dated_child").for_date(before(latest, 4)))).await;
     let runs: Vec<(Uuid, Option<NaiveDate>)> = page.items.iter().map(|run| (run.run_id, run.for_date)).collect();
     assert_eq!(runs, [(id(12), Some(before(latest, 4))), (id(11), Some(before(latest, 4)))]);
 
-    let page: Page<RunView> = rpc.call(Request::RunsList(RunsQuery::new().job("dated_child").for_date(latest))).await;
+    let page: Page<RunView> = rpc.call(Request::RunsList(RunsQuery::new().task("dated_child").for_date(latest))).await;
     let queued: Vec<(Uuid, RunStatus, Option<NaiveDate>)> =
         page.items.iter().map(|run| (run.run_id, run.status, run.for_date)).collect();
     assert_eq!(queued, [(id(1), RunStatus::Queued, Some(latest))]);
@@ -138,7 +138,7 @@ async fn the_runs_of_one_date_need_the_job_and_carry_their_date() {
 
     let refused = rpc.refused(Request::RunsList(RunsQuery::new().for_date(latest))).await;
     assert_eq!(refusal(&refused), (Code::InvalidParams, Some(ErrorCode::BadRequest)), "{refused}");
-    assert!(refused.to_string().starts_with("filter by for_date only together with job ("), "{refused}");
+    assert!(refused.to_string().starts_with("filter by for_date only together with task ("), "{refused}");
 }
 
 #[tokio::test]
@@ -151,20 +151,20 @@ async fn a_backfill_without_a_schedule_shows_none_and_its_input() {
     let id = started.id.expect("a backfill's id");
 
     let page: Page<BackfillView> =
-        rpc.call(Request::BackfillsList { job: Some("dated_child".into()), page: PageRequest::new() }).await;
+        rpc.call(Request::BackfillsList { task: Some("dated_child".into()), page: PageRequest::new() }).await;
     let backfill = page.items.iter().find(|backfill| backfill.backfill_id == id).unwrap();
     assert_eq!((backfill.schedule.as_deref(), backfill.input.clone()), (None, Some(json!({ "text": "x" }))));
 }
 
-// A start preview says when the date asked for is not one of the job's dates, and that the run
+// A start preview says when the date asked for is not one of the task's dates, and that the run
 // would then be skipped.
 #[tokio::test]
-async fn a_start_preview_says_when_the_date_is_not_one_of_the_jobs_dates() {
+async fn a_start_preview_says_when_the_date_is_not_one_of_the_tasks_dates() {
     let database = Database::fresh().await;
     let rpc = local_rpc_without_worker(&database).await;
     let start = |day: &str| {
         let day = NaiveDate::parse_from_str(day, "%Y-%m-%d").unwrap();
-        Request::JobsStart {
+        Request::TasksStart {
             name: "dated_child".into(),
             request: input(json!({ "text": "x" })).for_date(day),
             idempotency_key: None,

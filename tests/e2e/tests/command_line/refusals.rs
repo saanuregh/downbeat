@@ -157,11 +157,11 @@ fn run_once_refuses_an_environment_the_definition_does_not_list() {
     assert!(!output.status.success(), "run-once succeeded: {stderr}");
     assert!(stderr.contains("the definition has problems"), "{stderr}");
     assert!(stderr.contains("environment 'nowhere' is not one the definition lists"), "{stderr}");
-    assert!(text(&output.stdout).is_empty(), "the job ran: {}", text(&output.stdout));
+    assert!(text(&output.stdout).is_empty(), "the task ran: {}", text(&output.stdout));
 }
 
 #[test]
-fn run_once_runs_the_job_in_a_listed_environment() {
+fn run_once_runs_the_task_in_a_listed_environment() {
     let output = app(&["run-once", "counts_letters", "--input", r#"{"n":3}"#], &[("DOWNBEAT_ENVIRONMENT", "test")]);
     assert!(output.status.success(), "{}", text(&output.stderr));
     assert!(text(&output.stdout).contains('3'), "{}", text(&output.stdout));

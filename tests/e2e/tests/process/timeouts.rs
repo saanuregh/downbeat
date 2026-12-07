@@ -1,4 +1,4 @@
-//! A program, a job function or a program job's function that runs past its timeout fails the run
+//! A program, a task function or a program task's function that runs past its timeout fails the run
 //! and takes every process it started with it.
 
 use crate::support;
@@ -8,7 +8,7 @@ use super::pid_in;
 use std::time::Duration;
 
 use downbeat::InAppClient;
-use downbeat_e2e::process_jobs::{function_times_out_with_a_helper, *};
+use downbeat_e2e::process_tasks::{function_times_out_with_a_helper, *};
 use downbeat_e2e::{Number, Text, child_pid, definition, *};
 use support::{App, Database, SOON, finished, one_slot};
 

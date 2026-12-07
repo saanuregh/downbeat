@@ -1,4 +1,4 @@
-//! `InAppClient`: starting jobs from code inside the product's binary, such as its admin server,
+//! `InAppClient`: starting tasks from code inside the product's binary, such as its admin server,
 //! straight through the engine's tables. Programs outside the binary use the RPC.
 
 use std::fmt;
@@ -8,14 +8,14 @@ use std::sync::Arc;
 
 use crate::Error;
 use crate::definition::Definition;
-use crate::job::{Job, Started};
 use crate::operations::start::Idempotency;
 use crate::operations::{self, Acted, Actor, Mode, Operations};
 use crate::registry::Registry;
 use crate::starting;
 use crate::store::Store;
+use crate::task::{Started, Task};
 
-/// Starts jobs from inside the product's binary.
+/// Starts tasks from inside the product's binary.
 #[derive(Clone)]
 pub struct InAppClient {
     operations: Operations,
@@ -43,13 +43,13 @@ impl InAppClient {
         Ok(InAppClient { operations: Operations::new(store.pool, Arc::clone(&registry)), registry })
     }
 
-    /// Start a job. Await the result, optionally after setting the start's options, such as
+    /// Start a task. Await the result, optionally after setting the start's options, such as
     /// `.priority(…)` or `.wait_until(…)`, and `.actor(…)` or `.idempotency_key(…)`.
     #[allow(clippy::needless_pass_by_value)] // By value, as `run.start` takes it.
-    pub fn start<J: Job>(&self, _job: J, input: J::Input) -> InAppStart<'_> {
+    pub fn start<J: Task>(&self, _task: J, input: J::Input) -> InAppStart<'_> {
         InAppStart {
             client: self,
-            job: J::NAME,
+            task: J::NAME,
             request: serde_json::to_value(&input).map(crate::rpc::types::StartRequest::new),
             actor: None,
             key: None,
@@ -61,7 +61,7 @@ impl InAppClient {
 #[must_use = "a start does nothing until it is awaited"]
 pub struct InAppStart<'a> {
     client: &'a InAppClient,
-    job: &'static str,
+    task: &'static str,
     request: Result<crate::rpc::types::StartRequest, serde_json::Error>,
     actor: Option<String>,
     key: Option<String>,
@@ -69,7 +69,7 @@ pub struct InAppStart<'a> {
 
 impl fmt::Debug for InAppStart<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("InAppStart").field("job", &self.job).finish_non_exhaustive()
+        f.debug_struct("InAppStart").field("task", &self.task).finish_non_exhaustive()
     }
 }
 
@@ -95,16 +95,16 @@ impl<'a> IntoFuture for InAppStart<'a> {
 
     fn into_future(self) -> Self::IntoFuture {
         Box::pin(async move {
-            let InAppStart { client, job: name, request, actor, key } = self;
+            let InAppStart { client, task: name, request, actor, key } = self;
             let request = request.map_err(|error| Error::Input {
-                message: "the job's input could not be written as JSON".to_owned(),
+                message: "the task's input could not be written as JSON".to_owned(),
                 source: Some(error),
             })?;
             // The refusals `Error` names by variant are checked first, so a caller can match them;
             // `operations::start` then applies every check the RPC applies.
-            let job = client.registry.job(name).ok_or_else(|| Error::UnknownJob(name.to_owned()))?;
-            starting::refuse_absent(&client.registry, job)?;
-            starting::refuse_dry_run(job, request.dry_run)?;
+            let task = client.registry.task(name).ok_or_else(|| Error::UnknownTask(name.to_owned()))?;
+            starting::refuse_absent(&client.registry, task)?;
+            starting::refuse_dry_run(task, request.dry_run)?;
             let actor = actor.unwrap_or_else(|| "app".to_owned());
             // Keys are unique per actor name, as they always were for in-app starts.
             let idempotency = key.map(|key| Idempotency { scope: actor.clone(), key });
@@ -112,12 +112,12 @@ impl<'a> IntoFuture for InAppStart<'a> {
             let acted = operations::start::start(&client.operations, &actor, Mode::Apply, name, &request, idempotency)
                 .await
                 .map_err(|error| match error {
-                    operations::Error::NotFound(_) => Error::UnknownJob(name.to_owned()),
+                    operations::Error::NotFound(_) => Error::UnknownTask(name.to_owned()),
                     operations::Error::BadRequest(message) | operations::Error::Conflict(message) => {
                         Error::Refused(message)
                     }
                     operations::Error::BadInput(message) => Error::input(message),
-                    operations::Error::RuleFailed(error) => Error::Dates { job: name.to_owned(), error },
+                    operations::Error::RuleFailed(error) => Error::Dates { task: name.to_owned(), error },
                     operations::Error::Database(error) => Error::database(error),
                 })?;
             match acted {

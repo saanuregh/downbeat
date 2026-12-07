@@ -14,7 +14,7 @@ use crate::store::ending::HistoryRow;
 use crate::store::{history, overrides, schedules};
 use crate::views;
 
-/// Every occurrence of every schedule on a date, in time order, after the jobs' dates rules,
+/// Every occurrence of every schedule on a date, in time order, after the tasks' dates rules,
 /// overrides and pauses; past occurrences show their run, or why there was none. Four statements whatever the
 /// number of schedules: overrides, pauses, finished runs and joined requests.
 /// `date` is today in the product's zone when not given.
@@ -42,7 +42,7 @@ pub(crate) async fn calendar(ops: &Operations, date: Option<NaiveDate>) -> Resul
         };
         if let DayPlan::Off(reason) = &day_plan {
             let by = match &source {
-                PlanSource::JobDates(rule) => format!(" (rule {rule})"),
+                PlanSource::TaskDates(rule) => format!(" (rule {rule})"),
                 PlanSource::Override => " (dated override)".to_owned(),
                 PlanSource::Normal => String::new(),
             };
@@ -62,7 +62,7 @@ pub(crate) async fn calendar(ops: &Operations, date: Option<NaiveDate>) -> Resul
             let key = (schedule.name.clone(), occurrence.at);
             entries.push(CalendarEntry {
                 schedule: schedule.name.clone(),
-                job: schedule.job.to_owned(),
+                task: schedule.task.to_owned(),
                 at: occurrence.at,
                 paused,
                 run: became(became_runs.get(&key), became_joined.get(&key)),

@@ -19,14 +19,14 @@ fn console_of(rpc: &Rpc) -> Console {
     Console::new(&rpc.base)
 }
 
-/// The ids of the runs of `job`, oldest first.
-async fn runs_of(database: &Database, job: &str) -> Vec<Uuid> {
+/// The ids of the runs of `task`, oldest first.
+async fn runs_of(database: &Database, task: &str) -> Vec<Uuid> {
     sqlx::query_scalar(
-        "SELECT run_id FROM (SELECT run_id, created_at FROM downbeat.run WHERE job_name = $1
-                             UNION ALL SELECT run_id, created_at FROM downbeat.run_history WHERE job_name = $1) runs
+        "SELECT run_id FROM (SELECT run_id, created_at FROM downbeat.run WHERE task_name = $1
+                             UNION ALL SELECT run_id, created_at FROM downbeat.run_history WHERE task_name = $1) runs
           ORDER BY created_at, run_id",
     )
-    .bind(job)
+    .bind(task)
     .fetch_all(&database.pool)
     .await
     .unwrap()
@@ -80,21 +80,21 @@ async fn the_runs_list_filters_and_pages_in_the_database() {
     let rpc = local_rpc_without_worker(&database).await;
     let console = console_of(&rpc);
 
-    let first = console.page("/runs?job=echo").await;
+    let first = console.page("/runs?task=echo").await;
     assert_eq!(first.texts("run-row").len(), 50, "one page of runs");
-    assert!(first.texts("run-job").iter().all(|job| job == "echo"), "only echo's runs");
+    assert!(first.texts("run-task").iter().all(|task| task == "echo"), "only echo's runs");
     assert!(first.attribute("[data-test=\"runs\"]", "hx-get").is_some(), "queued runs keep the list live");
-    assert_eq!(first.attribute("#filter-job", "value").as_deref(), Some("echo"), "the form shows the filter");
+    assert_eq!(first.attribute("#filter-task", "value").as_deref(), Some("echo"), "the form shows the filter");
     let next = first.attribute("[data-test=\"pager-next\"]", "href").expect("a next page");
-    assert!(next.starts_with("/runs?job=echo&cursor="), "{next}");
+    assert!(next.starts_with("/runs?task=echo&cursor="), "{next}");
 
     let second = console.page(&next).await;
     assert_eq!(second.texts("run-row").len(), 2, "the rest");
     assert!(second.text("pager-next").is_none(), "no page after the last");
-    assert_eq!(second.attribute("[data-test=\"pager-first\"]", "href").as_deref(), Some("/runs?job=echo"));
+    assert_eq!(second.attribute("[data-test=\"pager-first\"]", "href").as_deref(), Some("/runs?task=echo"));
 
-    let shouts = console.page("/runs?job=shout&status=queued&queue=default").await;
-    assert_eq!(shouts.texts("run-job"), ["shout"]);
+    let shouts = console.page("/runs?task=shout&status=queued&queue=default").await;
+    assert_eq!(shouts.texts("run-task"), ["shout"]);
     let all = console.page("/runs").await;
     assert_eq!(all.texts("run-row").len(), 50);
 
@@ -145,7 +145,7 @@ async fn a_failed_run_and_its_chain_show_what_happened_and_what_can_be_done() {
     let database = Database::fresh().await;
     let rpc = local_rpc(&database).await;
     let console = console_of(&rpc);
-    let started = rpc.start_job("may_fail", Text { text: "fail now".into() }).await.run_id();
+    let started = rpc.start_task("may_fail", Text { text: "fail now".into() }).await.run_id();
     let ended = finished(&database.pool, started, SOON).await;
 
     let page = console.page(&format!("/runs/{started}")).await;
@@ -173,9 +173,9 @@ async fn a_failed_run_and_its_chain_show_what_happened_and_what_can_be_done() {
     eventually(&database.pool, &settled, SOON).await;
     let chain = console.page(&chain_link).await;
     assert!(chain.text("subtitle").unwrap().contains("began with may_fail at"), "{:?}", chain.text("subtitle"));
-    let jobs = chain.texts("step-job");
-    assert_eq!(jobs.first().map(String::as_str), Some("may_fail"), "{jobs:?}");
-    assert!(jobs.len() > 1, "the jobs the chain could reach: {jobs:?}");
+    let tasks = chain.texts("step-task");
+    assert_eq!(tasks.first().map(String::as_str), Some("may_fail"), "{tasks:?}");
+    assert!(tasks.len() > 1, "the tasks the chain could reach: {tasks:?}");
     assert_eq!(chain.texts("retry").len(), 1, "the failed step can be retried");
     assert!(chain.text("cancel-chain").is_none(), "nothing in it is unfinished");
 }
@@ -224,7 +224,7 @@ async fn a_failed_run_is_retried_restarted_and_marked_as_succeeded() {
     let database = Database::fresh().await;
     let rpc = local_rpc(&database).await;
     let console = console_of(&rpc);
-    let failed = rpc.start_job("may_fail", Text { text: "fail first".into() }).await.run_id();
+    let failed = rpc.start_task("may_fail", Text { text: "fail first".into() }).await.run_id();
     let chain = finished(&database.pool, failed, SOON).await.chain_id;
     all_finished(&database).await;
 
@@ -241,8 +241,8 @@ async fn a_failed_run_is_retried_restarted_and_marked_as_succeeded() {
     let new_chain = restarted.attribute("[data-test=\"chain-link\"]", "href").unwrap();
     assert_ne!(new_chain, format!("/chains/{chain}"), "a restart begins a new chain");
     let starters: Vec<(String, Option<String>)> = sqlx::query_as(
-        "SELECT started_by, actor FROM downbeat.run WHERE chain_id <> $1 AND job_name = 'may_fail'
-         UNION ALL SELECT started_by, actor FROM downbeat.run_history WHERE chain_id <> $1 AND job_name = 'may_fail'",
+        "SELECT started_by, actor FROM downbeat.run WHERE chain_id <> $1 AND task_name = 'may_fail'
+         UNION ALL SELECT started_by, actor FROM downbeat.run_history WHERE chain_id <> $1 AND task_name = 'may_fail'",
     )
     .bind(chain)
     .fetch_all(&database.pool)

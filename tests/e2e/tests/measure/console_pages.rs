@@ -2,7 +2,7 @@
 //! of one request and the statements it runs.
 
 use downbeat::rpc::Request;
-use downbeat::rpc::types::{JobView, Page, RunView, RunsQuery};
+use downbeat::rpc::types::{Page, RunView, RunsQuery, TaskView};
 
 use super::{HISTORY_DAYS, RUNS_A_DAY, measure_calls};
 use crate::support::console::Console;
@@ -15,21 +15,21 @@ async fn console_pages_over_a_month_of_history() {
     let database = Database::fresh().await;
     let _ = sqlx::query("CREATE EXTENSION IF NOT EXISTS pg_stat_statements").execute(&database.pool).await;
     let rpc = local_rpc_without_worker(&database).await;
-    let jobs: Vec<JobView> = rpc.client.call_as(Request::JobsList {}).await.unwrap();
-    let jobs: Vec<String> = jobs.into_iter().map(|job| job.name).collect();
-    seed_history(&database, &jobs, HISTORY_DAYS, RUNS_A_DAY).await;
-    let history = format!("{} runs of {} jobs over {HISTORY_DAYS} days", HISTORY_DAYS * RUNS_A_DAY, jobs.len());
+    let tasks: Vec<TaskView> = rpc.client.call_as(Request::TasksList {}).await.unwrap();
+    let tasks: Vec<String> = tasks.into_iter().map(|task| task.name).collect();
+    seed_history(&database, &tasks, HISTORY_DAYS, RUNS_A_DAY).await;
+    let history = format!("{} runs of {} tasks over {HISTORY_DAYS} days", HISTORY_DAYS * RUNS_A_DAY, tasks.len());
     let newest: Page<RunView> = rpc.client.call_as(Request::RunsList(RunsQuery::new().limit(1))).await.unwrap();
     let run = &newest.items[0];
     let console = Console::new(&rpc.base);
 
     let pages = [
         "/".to_owned(),
-        "/jobs".to_owned(),
-        "/jobs/noop".to_owned(),
-        "/jobs/noop/start".to_owned(),
+        "/tasks".to_owned(),
+        "/tasks/noop".to_owned(),
+        "/tasks/noop/start".to_owned(),
         "/runs".to_owned(),
-        "/runs?job=noop".to_owned(),
+        "/runs?task=noop".to_owned(),
         "/runs?status=failed".to_owned(),
         format!("/runs/{}", run.run_id),
         format!("/chains/{}", run.chain_id),

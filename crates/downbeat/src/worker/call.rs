@@ -1,4 +1,4 @@
-//! Calling a run's function in a child, or a program job's function and program in the worker, under
+//! Calling a run's function in a child, or a program task's function and program in the worker, under
 //! the run's timeout, cancellation and the worker's shutdown.
 
 use std::time::Duration;
@@ -10,13 +10,13 @@ use tokio_util::sync::CancellationToken;
 
 use super::child_handle::ChildHandle;
 use super::lease::{Lease, StopReason};
-use super::{WorkerContext, start_from_job};
+use super::{WorkerContext, start_from_task};
 use crate::child_process::protocol::{ChildEnding, FromChild, RunInfo, ToChild};
-use crate::job::{ProgramFn, ProgramSpec};
 use crate::process::{Group, describe_exit};
 use crate::program_runner::{self, ProgramEnding, Redaction, RunVariables, Running};
-use crate::registry::{RegisteredJob, Registry};
+use crate::registry::{RegisteredTask, Registry};
 use crate::store::runs::{RunRow, Timeout};
+use crate::task::{ProgramFn, ProgramSpec};
 
 /// How product code the worker runs on a blocking thread was cut short.
 #[derive(Debug)]
@@ -33,7 +33,7 @@ impl From<Unfinished> for CallEnding {
             Unfinished::Panicked(message) => CallEnding::Panicked(message),
             Unfinished::TimedOut => CallEnding::TimedOut,
             Unfinished::Stopped(reason) => CallEnding::Stopped(reason),
-            // Only a function stores a checkpoint, and only a program job's function is run in the worker.
+            // Only a function stores a checkpoint, and only a program task's function is run in the worker.
             Unfinished::Shutdown => CallEnding::Interrupted { has_checkpoint: false },
         }
     }
@@ -127,11 +127,11 @@ pub(crate) enum CallEnding {
     Interrupted {
         has_checkpoint: bool,
     },
-    /// A program job's function, which the worker calls, panicked; the message names it.
+    /// A program task's function, which the worker calls, panicked; the message names it.
     Panicked(String),
-    /// A program job's program could not be started at all, and why.
+    /// A program task's program could not be started at all, and why.
     ProgramNotStarted(String),
-    /// A program job's program exited with a failure status.
+    /// A program task's program exited with a failure status.
     ProgramFailed {
         code: Option<i32>,
         signal: Option<i32>,
@@ -154,16 +154,16 @@ pub(crate) struct Limits {
 }
 
 impl Limits {
-    pub(crate) fn of(run: &RunRow, job: &RegisteredJob, registry: &Registry) -> Limits {
+    pub(crate) fn of(run: &RunRow, task: &RegisteredTask, registry: &Registry) -> Limits {
         let timeout = match run.timeout_override() {
             Some(Timeout::Never) => None,
             Some(Timeout::After(timeout)) => Some(timeout),
-            None => Some(job.spec.policy.timeout),
+            None => Some(task.spec.limits.timeout),
         };
-        Limits { deadline: timeout.map(|timeout| Instant::now() + timeout), kill_grace: registry.kill_grace(job) }
+        Limits { deadline: timeout.map(|timeout| Instant::now() + timeout), kill_grace: registry.kill_grace(task) }
     }
 
-    /// The grace a stopped call gets: the job's, but at a shutdown no longer than the
+    /// The grace a stopped call gets: the task's, but at a shutdown no longer than the
     /// definition's, which has to fit inside `stop_within`.
     fn grace(&self, stop: &CallEnding, registry: &Registry) -> Duration {
         if matches!(stop, CallEnding::Interrupted { .. }) {
@@ -181,16 +181,16 @@ async fn deadline(at: Option<Instant>) {
     }
 }
 
-/// Calls a job function in its child: how the call ended, and what it warned about.
+/// Calls a task function in its child: how the call ended, and what it warned about.
 pub(crate) async fn function(
     context: &WorkerContext,
     child: &mut ChildHandle,
     run: &RunRow,
-    job: &RegisteredJob,
+    task: &RegisteredTask,
     input: Value,
     lease: &mut Lease,
 ) -> (CallEnding, Vec<String>) {
-    let limits = Limits::of(run, job, &context.registry);
+    let limits = Limits::of(run, task, &context.registry);
     let go = ToChild::Go { run: run_info(run), input, checkpoint: run.checkpoint.clone() };
     if child.send(&go).await.is_err() {
         return (crashed(child).await, Vec::new());
@@ -288,12 +288,12 @@ async fn answer(
         }
         FromChild::Start { request, start } => {
             let started = tokio::select! {
-                started = tokio::time::timeout(ANSWER_WITHIN, start_from_job(context, run, start)) => started,
+                started = tokio::time::timeout(ANSWER_WITHIN, start_from_task(context, run, start)) => started,
                 reason = lease_lost(&mut stop) => return Err(reason),
             };
             let result = match started {
                 Ok(result) => result.map(Some),
-                Err(_) => Err("starting the job took too long".to_owned()),
+                Err(_) => Err("starting the task took too long".to_owned()),
             };
             let _ = child.send(&ToChild::Answer { request, result }).await;
         }
@@ -324,19 +324,19 @@ async fn crashed(child: &mut ChildHandle) -> CallEnding {
     }
 }
 
-/// Runs a program job: its function names the program, the worker starts it and reads how it
-/// exited. The program job's function is product code, run in the worker, guarded.
+/// Runs a program task: its function names the program, the worker starts it and reads how it
+/// exited. The program task's function is product code, run in the worker, guarded.
 pub(crate) async fn program(
     context: &WorkerContext,
     run: &RunRow,
-    job: &RegisteredJob,
+    task: &RegisteredTask,
     program: ProgramFn,
     input: Value,
     lease: &mut Lease,
 ) -> CallEnding {
-    let limits = Limits::of(run, job, &context.registry);
+    let limits = Limits::of(run, task, &context.registry);
     let (given, for_date) = (input.clone(), run.for_date);
-    let what = format!("the program function of {}", run.job_name);
+    let what = format!("the program function of {}", run.task_name);
     let named =
         in_worker(&what, lease, limits.deadline, &context.shutdown.stop_running, move || program(given, for_date));
     let spec = match named.await {
@@ -412,7 +412,7 @@ async fn run_program(
     }
 }
 
-/// How a program job's program ended, from its exit status and the tail of its standard error,
+/// How a program task's program ended, from its exit status and the tail of its standard error,
 /// already redacted.
 async fn program_ended(running: Running, status: std::io::Result<std::process::ExitStatus>) -> CallEnding {
     // Anything the program left running in the background goes with it, and its standard error
@@ -429,7 +429,7 @@ async fn program_ended(running: Running, status: std::io::Result<std::process::E
 fn run_info(run: &RunRow) -> RunInfo {
     RunInfo {
         run_id: run.run_id,
-        job: run.job_name.clone(),
+        task: run.task_name.clone(),
         attempt: u32::try_from(run.failures).unwrap_or(0) + 1,
         due_at: run.due_at,
         for_date: run.for_date,

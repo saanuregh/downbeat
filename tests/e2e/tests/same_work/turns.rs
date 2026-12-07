@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use downbeat::InAppClient;
-use downbeat_e2e::runtime_jobs::*;
+use downbeat_e2e::runtime_tasks::*;
 use downbeat_e2e::*;
 use support::{App, Database, Finished, SOON, eventually, finished};
 use uuid::Uuid;
@@ -119,15 +119,15 @@ async fn a_run_keeps_its_turn_when_it_is_interrupted() {
     ran_after(&database.pool, &first, &second).await;
 }
 
-/// Whether two finished runs of `job` that match the SQL condition `which` (on `x` and `y`) ran
+/// Whether two finished runs of `task` that match the SQL condition `which` (on `x` and `y`) ran
 /// at the same time.
-async fn overlapped(database: &Database, job: &str, which: &str) -> bool {
+async fn overlapped(database: &Database, task: &str, which: &str) -> bool {
     sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT EXISTS (SELECT 1 FROM downbeat.run_history x, downbeat.run_history y
-          WHERE x.job_name = $1 AND y.job_name = $1 AND x.run_id < y.run_id AND ({which})
+          WHERE x.task_name = $1 AND y.task_name = $1 AND x.run_id < y.run_id AND ({which})
             AND x.started_at < y.finished_at AND y.started_at < x.finished_at)"
     )))
-    .bind(job)
+    .bind(task)
     .fetch_one(&database.pool)
     .await
     .unwrap()
@@ -178,10 +178,10 @@ async fn a_linked_run_has_no_turn_until_it_is_prepared() {
     let _app = App::start(&database);
     let parent = client.start(echo, Text { text: "quiet".into() }).await.unwrap();
     finished(&database.pool, parent.run_id(), SOON).await;
-    support::eventually(&database.pool, "SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE job_name = 'shout')", SOON)
+    support::eventually(&database.pool, "SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE task_name = 'shout')", SOON)
         .await;
     let (turn_key, input): (Option<String>, Option<serde_json::Value>) =
-        sqlx::query_as("SELECT turn_key, input FROM downbeat.run WHERE job_name = 'shout'")
+        sqlx::query_as("SELECT turn_key, input FROM downbeat.run WHERE task_name = 'shout'")
             .fetch_one(&database.pool)
             .await
             .unwrap();
@@ -201,12 +201,12 @@ async fn a_run_whose_turn_is_taken_waits_uncounted_and_never_overlaps() {
     }
     eventually(
         &database.pool,
-        "SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE job_name = 'in_turn' AND queued_because = 'waiting_turn')",
+        "SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE task_name = 'in_turn' AND queued_because = 'waiting_turn')",
         SOON,
     )
     .await;
     let waiting: Uuid = sqlx::query_scalar(
-        "SELECT run_id FROM downbeat.run WHERE job_name = 'in_turn' AND queued_because = 'waiting_turn'",
+        "SELECT run_id FROM downbeat.run WHERE task_name = 'in_turn' AND queued_because = 'waiting_turn'",
     )
     .fetch_one(&database.pool)
     .await
@@ -225,14 +225,14 @@ async fn a_run_whose_turn_is_taken_waits_uncounted_and_never_overlaps() {
     assert_eq!((done.failures, done.calls, done.interruptions), (0, 1, 0), "nothing was counted");
     eventually(
         &database.pool,
-        "SELECT count(*) = 2 FROM downbeat.run_history WHERE job_name = 'in_turn' AND status = 'succeeded'",
+        "SELECT count(*) = 2 FROM downbeat.run_history WHERE task_name = 'in_turn' AND status = 'succeeded'",
         SOON,
     )
     .await;
     let overlap: bool = sqlx::query_scalar(
         "SELECT a.started_at < b.finished_at AND b.started_at < a.finished_at
            FROM downbeat.run_history a, downbeat.run_history b
-          WHERE a.job_name = 'in_turn' AND b.job_name = 'in_turn' AND a.run_id < b.run_id",
+          WHERE a.task_name = 'in_turn' AND b.task_name = 'in_turn' AND a.run_id < b.run_id",
     )
     .fetch_one(&database.pool)
     .await
@@ -254,13 +254,13 @@ async fn a_run_whose_turn_was_taken_is_prepared_again_on_its_next_claim() {
     }
     eventually(
         &database.pool,
-        "SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE job_name = 'takes_turns_slowly' AND queued_because = 'waiting_turn')",
+        "SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE task_name = 'takes_turns_slowly' AND queued_because = 'waiting_turn')",
         SOON,
     )
     .await;
     let (waiting, text): (Uuid, String) = sqlx::query_as(
         "SELECT run_id, input->>'text' FROM downbeat.run
-          WHERE job_name = 'takes_turns_slowly' AND queued_because = 'waiting_turn'",
+          WHERE task_name = 'takes_turns_slowly' AND queued_because = 'waiting_turn'",
     )
     .fetch_one(&database.pool)
     .await

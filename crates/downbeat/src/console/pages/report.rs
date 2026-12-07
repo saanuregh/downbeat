@@ -1,7 +1,7 @@
-//! How each job did over the last days (failure rate, yesterday's timing, each day's runs), then
+//! How each task did over the last days (failure rate, yesterday's timing, each day's runs), then
 //! yesterday's failed runs and the runs that succeeded with warnings.
 
-use crate::rpc::types::{DayReport, JobReport};
+use crate::rpc::types::{DayReport, TaskReport};
 use topcoat::context::Cx;
 use topcoat::router::{RouterBuilder, page, query_params};
 use topcoat::view::{View, class, view};
@@ -19,7 +19,7 @@ const SPANS: [u32; 3] = [7, 14, 30];
 #[query_params(error = bad_request)]
 struct ReportQuery {
     days: Option<u32>,
-    /// `1` lists every job, not only those that ran in the span.
+    /// `1` lists every task, not only those that ran in the span.
     all: Option<String>,
 }
 
@@ -27,7 +27,7 @@ struct ReportQuery {
 async fn report(cx: &Cx) -> topcoat::Result<impl View> {
     let query = query_params::<ReportQuery>(cx)?;
     let days = query.days.unwrap_or(SPANS[0]);
-    let every_job = query.all.as_deref() == Some("1");
+    let every_task = query.all.as_deref() == Some("1");
     let report = crate::operations::report::report(operations(cx), Some(days)).await?;
     let (clock, now) = (Clock::of(cx), chrono::Utc::now());
     let here = current_address(cx);
@@ -38,10 +38,10 @@ async fn report(cx: &Cx) -> topcoat::Result<impl View> {
             (with_query(&here, "days", value.as_deref()), format!("{span} days"), *span == days)
         })
         .collect();
-    let toggle = with_query(&here, "all", (!every_job).then_some("1"));
-    let total = report.jobs.len();
-    let jobs: Vec<JobRow> = report.jobs.iter().filter(|job| every_job || ran(job)).map(JobRow::new).collect();
-    let shown = format!("{} of {total} jobs", jobs.len());
+    let toggle = with_query(&here, "all", (!every_task).then_some("1"));
+    let total = report.tasks.len();
+    let tasks: Vec<TaskRow> = report.tasks.iter().filter(|task| every_task || ran(task)).map(TaskRow::new).collect();
+    let shown = format!("{} of {total} tasks", tasks.len());
     // The newest day first, so the latest days stay in view when the table scrolls.
     let columns: Vec<String> = report
         .days
@@ -60,7 +60,7 @@ async fn report(cx: &Cx) -> topcoat::Result<impl View> {
         .into_iter()
         .map(|run| YesterdayRun {
             id: run.run_id,
-            job: run.job,
+            task: run.task,
             reason: run.reason,
             ended: ended(run.finished_at),
             log: run.log_link,
@@ -71,13 +71,13 @@ async fn report(cx: &Cx) -> topcoat::Result<impl View> {
         .into_iter()
         .map(|run| YesterdayRun {
             id: run.run_id,
-            job: run.job,
+            task: run.task,
             reason: run.reason,
             ended: ended(run.finished_at),
             log: run.log_link,
         })
         .collect();
-    let subtitle = "How each job did, day by day".to_owned();
+    let subtitle = "How each task did, day by day".to_owned();
     Ok(view! {
         heading(title: "Report", subtitle: Some(subtitle.as_str()))
         <nav class="filters" data-test="spans">
@@ -85,24 +85,24 @@ async fn report(cx: &Cx) -> topcoat::Result<impl View> {
                 <a class=(class!("button", "primary" if current)) href=(href) if current { aria-current="page" }>(label)</a>
             }
         </nav>
-        <h2>"Jobs"</h2>
+        <h2>"Tasks"</h2>
         <p class="muted">
             <span data-test="shown">(shown)</span>" · "
-            <a href=(toggle) data-test="every-job">
-                if every_job { "Only jobs that ran in these days" } else { "Show every job" }
+            <a href=(toggle) data-test="every-task">
+                if every_task { "Only tasks that ran in these days" } else { "Show every task" }
             </a>
         </p>
-        data_table(test: "report-jobs", rows: jobs.len(), empty: "No job ran in these days.",
+        data_table(test: "report-tasks", rows: tasks.len(), empty: "No task ran in these days.",
             <tr>
-                <th>"Job"</th><th>"Failure rate"</th><th>"Yesterday's time"</th>
+                <th>"Task"</th><th>"Failure rate"</th><th>"Yesterday's time"</th>
                 for column in columns { <th>(column)</th> }
             </tr>
-            for job in jobs {
-                <tr data-test="report-job">
-                    <td><a href=(format!("/jobs/{}", path_segment(&job.name))) data-test="job">(job.name)</a></td>
-                    <td class=(class!("muted" if job.quiet_rate)) data-test="failure-rate">(job.failure_rate)</td>
-                    <td class=(class!("muted" if job.timing == "–"))>(job.timing)</td>
-                    for (cell, tone, title) in job.days {
+            for task in tasks {
+                <tr data-test="report-task">
+                    <td><a href=(format!("/tasks/{}", path_segment(&task.name))) data-test="task">(task.name)</a></td>
+                    <td class=(class!("muted" if task.quiet_rate)) data-test="failure-rate">(task.failure_rate)</td>
+                    <td class=(class!("muted" if task.timing == "–"))>(task.timing)</td>
+                    for (cell, tone, title) in task.days {
                         <td title=(title)>
                             match tone {
                                 Some(tone) => <span class=(format!("badge {tone}"))>(cell)</span>,
@@ -127,7 +127,7 @@ async fn report(cx: &Cx) -> topcoat::Result<impl View> {
 /// One of yesterday's failed or warned runs, as the tables show it.
 struct YesterdayRun {
     id: uuid::Uuid,
-    job: String,
+    task: String,
     reason: String,
     ended: String,
     log: Option<String>,
@@ -138,11 +138,11 @@ struct YesterdayRun {
 async fn yesterday_table(cx: &Cx, test: &str, empty: &str, runs: Vec<YesterdayRun>) -> topcoat::Result<impl View> {
     Ok(view! {
         data_table(test: test, rows: runs.len(), empty: empty,
-            <tr><th>"Reason"</th><th>"Job"</th><th>"Ended"</th><th>"Run"</th></tr>
-            for YesterdayRun { id, job, reason, ended, log } in runs {
+            <tr><th>"Reason"</th><th>"Task"</th><th>"Ended"</th><th>"Run"</th></tr>
+            for YesterdayRun { id, task, reason, ended, log } in runs {
                 <tr>
                     <td>(reason)</td>
-                    <td><a href=(format!("/jobs/{}", path_segment(&job)))>(job)</a></td>
+                    <td><a href=(format!("/tasks/{}", path_segment(&task)))>(task)</a></td>
                     <td>(ended)</td>
                     <td>
                         <a class="mono" href=(format!("/runs/{id}"))>(crate::reasons::short(id))</a>
@@ -156,14 +156,14 @@ async fn yesterday_table(cx: &Cx, test: &str, empty: &str, runs: Vec<YesterdayRu
     })
 }
 
-/// Whether the job had any run in the report's days.
-fn ran(job: &JobReport) -> bool {
-    job.days.iter().any(|day| total_runs(day) > 0)
+/// Whether the task had any run in the report's days.
+fn ran(task: &TaskReport) -> bool {
+    task.days.iter().any(|day| total_runs(day) > 0)
 }
 
-/// A job's row: its name, failure rate, yesterday's timing, and each day newest first as its
+/// A task's row: its name, failure rate, yesterday's timing, and each day newest first as its
 /// text, its badge tone when it needs one, and its full description.
-struct JobRow {
+struct TaskRow {
     name: String,
     failure_rate: String,
     /// No failure to point out: none decided, or none failed.
@@ -172,10 +172,10 @@ struct JobRow {
     days: Vec<(String, Option<&'static str>, String)>,
 }
 
-impl JobRow {
-    fn new(job: &JobReport) -> JobRow {
-        let failed: i64 = job.days.iter().map(|day| day.failed).sum();
-        let decided: i64 = job.days.iter().map(|day| day.succeeded + day.failed).sum();
+impl TaskRow {
+    fn new(task: &TaskReport) -> TaskRow {
+        let failed: i64 = task.days.iter().map(|day| day.failed).sum();
+        let decided: i64 = task.days.iter().map(|day| day.succeeded + day.failed).sum();
         #[expect(clippy::cast_precision_loss, reason = "run counts are far below 2^52")]
         let failure_rate = if decided == 0 {
             "–".to_owned()
@@ -183,7 +183,7 @@ impl JobRow {
             format!("{} ({failed} of {decided})", percent(failed as f64 / decided as f64))
         };
         // The report's days run oldest to newest, today last.
-        let yesterday = job.days.len().checked_sub(2).and_then(|index| job.days.get(index));
+        let yesterday = task.days.len().checked_sub(2).and_then(|index| task.days.get(index));
         let timing = match yesterday.and_then(|day| Some((day.median_seconds?, day.longest_seconds))) {
             Some((median, longest)) => match longest {
                 Some(longest) => format!("{} typical, {} longest", seconds(median), seconds(longest)),
@@ -191,8 +191,8 @@ impl JobRow {
             },
             None => "–".to_owned(),
         };
-        let days = job.days.iter().rev().map(|day| (day_text(day), day_tone(day), describe(day))).collect();
-        JobRow { name: job.job.clone(), failure_rate, quiet_rate: failed == 0, timing, days }
+        let days = task.days.iter().rev().map(|day| (day_text(day), day_tone(day), describe(day))).collect();
+        TaskRow { name: task.task.clone(), failure_rate, quiet_rate: failed == 0, timing, days }
     }
 }
 
@@ -221,7 +221,7 @@ fn day_tone(day: &DayReport) -> Option<&'static str> {
     }
 }
 
-/// Everything about one day of a job: "2026-12-03: 4 runs (3 succeeded, 1 failed); 25% failed;
+/// Everything about one day of a task: "2026-12-03: 4 runs (3 succeeded, 1 failed); 25% failed;
 /// typical 5m 2s, 90th percentile 6m 10s".
 fn describe(day: &DayReport) -> String {
     let total = total_runs(day);

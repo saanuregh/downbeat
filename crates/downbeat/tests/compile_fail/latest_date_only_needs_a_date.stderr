@@ -1,5 +1,5 @@
-error: latest_date_only needs a dated job: give the function a `date: ForDate` parameter
- --> tests/compile_fail/latest_date_only_needs_a_date.rs:3:7
+error: latest_date_only needs a dated task: give the function a `date: ForDate` parameter
+ --> tests/compile_fail/latest_date_only_needs_a_date.rs:3:8
   |
-3 | #[job(latest_date_only)]
-  |       ^^^^^^^^^^^^^^^^
+3 | #[task(latest_date_only)]
+  |        ^^^^^^^^^^^^^^^^

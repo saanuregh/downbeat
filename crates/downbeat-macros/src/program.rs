@@ -1,18 +1,18 @@
-//! `#[program]`: a function that returns a `downbeat::Program` becomes a job done by that program.
-//! It shares the handle, policy and registration with `#[job]` ([`crate::job`]); this module has
+//! `#[program]`: a function that returns a `downbeat::Program` becomes a task done by that program.
+//! It shares the handle, limits and registration with `#[task]` ([`crate::task`]); this module has
 //! the program's own signature and generated parts.
 
 use proc_macro2::TokenStream;
 use quote::quote;
 use syn::{ItemFn, PathArguments, ReturnType, Type};
 
-use crate::job::{Signature, description, inputs_and_dependencies, is_date_by_value};
+use crate::task::{Signature, description, inputs_and_dependencies, is_date_by_value};
 
 /// Where a dated program's `date: ForDate` goes, said wherever another place is used.
 const PROGRAM_DATE_PLACE: &str = "a dated #[program] takes `date: ForDate` first, by value, then its input";
 
 /// `fn name(date: ForDate, input: In) -> Program`, with the date and the input optional. A program
-/// reports only its exit status, so the job's output is `()`.
+/// reports only its exit status, so the task's output is `()`.
 pub(crate) fn program_signature(function: &ItemFn) -> syn::Result<Signature> {
     if function.sig.asyncness.is_some() {
         return Err(syn::Error::new_spanned(
@@ -81,12 +81,12 @@ pub(crate) fn program_parts(
     let (test_input_value, test_input_parameter) =
         if signature.input.is_some() { (quote!(&input), quote!(input)) } else { (quote!(&()), quote!(_)) };
     let test_documentation = if signature.dated {
-        "The program this job would start for an input on the date of `run`, for a test, or how \
+        "The program this task would start for an input on the date of `run`, for a test, or how \
          the run would fail before starting it, as in production: an input goes through JSON, and \
          a value that looks like an option is refused. Give the run its date with \
          `TestRun::new().for_date(…)`; without one this panics."
     } else {
-        "The program this job would start for an input, for a test, or how the run would fail \
+        "The program this task would start for an input, for a test, or how the run would fail \
          before starting it, as in production: an input goes through JSON, and a value that looks \
          like an option is refused."
     };
@@ -114,8 +114,8 @@ pub(crate) fn program_parts(
                 ::core::result::Result::Ok(::downbeat::__private::program_spec(program))
             }
 
-            fn __spec() -> ::downbeat::__private::JobSpec {
-                ::downbeat::__private::JobSpec::program::<Self>(#description, Self::__policy(), #turn_value, Self::__program)
+            fn __spec() -> ::downbeat::__private::TaskSpec {
+                ::downbeat::__private::TaskSpec::program::<Self>(#description, Self::__limits(), #turn_value, Self::__program)
                 #facts
             }
         }

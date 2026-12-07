@@ -165,9 +165,9 @@ pub(super) async fn pause_of_everything(ops: &Operations) -> Result<Option<Pause
     Ok(first.items.into_iter().find(|item| item.kind == PauseKind::All).map(|item| item.pause))
 }
 
-/// What the queues page, the overview and a job's page say while everything is paused.
+/// What the queues page, the overview and a task's page say while everything is paused.
 pub(super) fn everything_paused(pause: &PauseView, clock: Clock) -> String {
-    paused_text("Every job is", pause, clock)
+    paused_text("Every task is", pause, clock)
 }
 
 /// "This queue is paused until 2026-12-04 18:00:00 by asha@example.com: disk maintenance".
@@ -181,7 +181,7 @@ async fn pause_everything_form(cx: &Cx) -> topcoat::Result<impl View> {
     Ok(view! {
         pause_form(
             title: "Pause everything",
-            holds: "Holds every run of every job until the pause ends or someone resumes it. Running ones continue.",
+            holds: "Holds every run of every task until the pause ends or someone resumes it. Running ones continue.",
             action: "/pause-everything",
             back: QUEUES,
         )

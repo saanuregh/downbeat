@@ -15,7 +15,7 @@ use super::pauses::pause_active;
 #[derive(sqlx::FromRow)]
 pub(crate) struct LostRow {
     pub(crate) run_id: Uuid,
-    pub(crate) job_name: String,
+    pub(crate) task_name: String,
     pub(crate) chain_id: Uuid,
     pub(crate) fence: i64,
     pub(crate) lease_owner: Option<String>,
@@ -28,7 +28,7 @@ pub(crate) struct LostRow {
 #[derive(sqlx::FromRow)]
 pub(crate) struct QueuedRow {
     pub(crate) run_id: Uuid,
-    pub(crate) job_name: String,
+    pub(crate) task_name: String,
     pub(crate) chain_id: Uuid,
     pub(crate) fence: i64,
     pub(crate) due_at: DateTime<Utc>,
@@ -46,7 +46,7 @@ pub(crate) async fn lost(
     after: Uuid,
 ) -> sqlx::Result<Vec<LostRow>> {
     sqlx::query_as(
-        "SELECT run_id, job_name, chain_id, fence, lease_owner, failures, function_started_at, cancel_requested_by
+        "SELECT run_id, task_name, chain_id, fence, lease_owner, failures, function_started_at, cancel_requested_by
            FROM downbeat.run
           WHERE status = 'running' AND lease_expires_at < now() - $1 AND run_id > $3
           ORDER BY run_id LIMIT $2 FOR UPDATE SKIP LOCKED",
@@ -70,10 +70,10 @@ pub(crate) async fn expired(
     after: Uuid,
 ) -> sqlx::Result<Vec<QueuedRow>> {
     sqlx::query_as(concat!(
-        "SELECT run_id, job_name, chain_id, fence, due_at, expires_at, queued_reason,
+        "SELECT run_id, task_name, chain_id, fence, due_at, expires_at, queued_reason,
                     CASE WHEN (queued_because IS NULL OR queued_because IN ('no_free_worker', 'scheduled_later'))
                               AND EXISTS (SELECT 1 FROM downbeat.pause p
-                                           WHERE ((p.kind = 'job' AND p.name = r.job_name)
+                                           WHERE ((p.kind = 'task' AND p.name = r.task_name)
                                                   OR (p.kind = 'queue' AND p.name = r.queue) OR p.kind = 'all')
                                              AND ",
         pause_active!("p."),
@@ -89,35 +89,35 @@ pub(crate) async fn expired(
     .await
 }
 
-/// Up to `limit` queued runs after `after`, each created and due longer ago than its job's limit:
-/// `limits` for `jobs` (in the same order), `unknown_job_limit` for a job not in `jobs`. `shortest`, the least
+/// Up to `limit` queued runs after `after`, each created and due longer ago than its task's limit:
+/// `limits` for `tasks` (in the same order), `unknown_task_limit` for a task not in `tasks`. `shortest`, the least
 /// of all the limits, bounds the read of the `run_waiting` index, so one statement serves every
 /// limit.
 pub(crate) async fn waited_too_long(
     executor: impl sqlx::PgExecutor<'_>,
-    jobs: &[&str],
+    tasks: &[&str],
     limits: &[PgInterval],
-    unknown_job_limit: PgInterval,
+    unknown_task_limit: PgInterval,
     shortest: PgInterval,
     limit: i64,
     after: Uuid,
 ) -> sqlx::Result<Vec<QueuedRow>> {
     sqlx::query_as(
-        "SELECT r.run_id, r.job_name, r.chain_id, r.fence, r.due_at, r.expires_at, r.queued_reason,
+        "SELECT r.run_id, r.task_name, r.chain_id, r.fence, r.due_at, r.expires_at, r.queued_reason,
                 r.queued_because
            FROM downbeat.run r
-           LEFT JOIN unnest($1::text[], $2::interval[]) AS l(job_name, waited) ON l.job_name = r.job_name
+           LEFT JOIN unnest($1::text[], $2::interval[]) AS l(task_name, waited) ON l.task_name = r.task_name
           WHERE r.status = 'queued' AND r.created_at < now() - $5
             AND r.created_at < now() - COALESCE(l.waited, $6) AND r.due_at < now() - COALESCE(l.waited, $6)
             AND r.run_id > $4
           ORDER BY r.run_id LIMIT $3",
     )
-    .bind(jobs)
+    .bind(tasks)
     .bind(limits)
     .bind(limit)
     .bind(after)
     .bind(shortest)
-    .bind(unknown_job_limit)
+    .bind(unknown_task_limit)
     .fetch_all(executor)
     .await
 }

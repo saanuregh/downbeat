@@ -1,4 +1,4 @@
-//! One pipeline: its jobs and their links as a table, each job's status in
+//! One pipeline: its tasks and their links as a table, each task's status in
 //! the newest chain that ran it, and its recent chains.
 
 use crate::rpc::types::LinkKind;
@@ -22,9 +22,9 @@ async fn pipeline(cx: &Cx) -> topcoat::Result<impl View> {
     let view = pipelines::pipeline(operations(cx), name(cx)).await?;
     let (clock, now) = (Clock::of(cx), chrono::Utc::now());
     let statuses = latest_statuses(&view.recent_chains);
-    let order = |job: &str| view.jobs.iter().position(|node| node.job == job).unwrap_or(view.jobs.len());
-    let jobs: Vec<_> = view
-        .jobs
+    let order = |task: &str| view.tasks.iter().position(|node| node.task == task).unwrap_or(view.tasks.len());
+    let tasks: Vec<_> = view
+        .tasks
         .iter()
         .map(|node| {
             let link = match node.link {
@@ -32,19 +32,25 @@ async fn pipeline(cx: &Cx) -> topcoat::Result<impl View> {
                 // No link, or a kind this version does not know.
                 _ => "",
             };
-            (node.job.clone(), link, node.parents.clone(), node.schedules.join(", "), statuses.get(&node.job).copied())
+            (
+                node.task.clone(),
+                link,
+                node.parents.clone(),
+                node.schedules.join(", "),
+                statuses.get(&node.task).copied(),
+            )
         })
         .collect();
     let mut chains: Vec<_> = view
         .recent_chains
         .iter()
         .map(|chain| {
-            let mut steps: Vec<_> = chain.statuses.iter().map(|(job, status)| (job.clone(), *status)).collect();
-            steps.sort_by_key(|(job, _)| order(job));
+            let mut steps: Vec<_> = chain.statuses.iter().map(|(task, status)| (task.clone(), *status)).collect();
+            steps.sort_by_key(|(task, _)| order(task));
             (
                 chain.started_at,
                 clock.short(chain.started_at, now),
-                chain.first_job.clone(),
+                chain.first_task.clone(),
                 steps,
                 chain.cancelled,
                 chain.chain_id,
@@ -54,13 +60,13 @@ async fn pipeline(cx: &Cx) -> topcoat::Result<impl View> {
     chains.sort_by_key(|chain| std::cmp::Reverse(chain.0));
     let title = view.name.clone();
     Ok(view! {
-        heading(title: &title, subtitle: Some("Each job's status is from the newest chain that ran it"))
-        <h2>"Jobs and links"</h2>
-        data_table(test: "pipeline-jobs", rows: jobs.len(), empty: "No jobs.",
-            <tr><th>"Job"</th><th>"Runs"</th><th>"Schedules"</th><th>"Latest status"</th></tr>
-            for (job, link, parents, schedules, status) in jobs {
-                <tr data-test="pipeline-job">
-                    <td><a href=(format!("/jobs/{}", path_segment(&job))) data-test="job">(job)</a></td>
+        heading(title: &title, subtitle: Some("Each task's status is from the newest chain that ran it"))
+        <h2>"Tasks and links"</h2>
+        data_table(test: "pipeline-tasks", rows: tasks.len(), empty: "No tasks.",
+            <tr><th>"Task"</th><th>"Runs"</th><th>"Schedules"</th><th>"Latest status"</th></tr>
+            for (task, link, parents, schedules, status) in tasks {
+                <tr data-test="pipeline-task">
+                    <td><a href=(format!("/tasks/{}", path_segment(&task))) data-test="task">(task)</a></td>
                     <td data-test="link">
                         if parents.is_empty() {
                             <span class="muted">"first"</span>
@@ -68,7 +74,7 @@ async fn pipeline(cx: &Cx) -> topcoat::Result<impl View> {
                             (link) " "
                             for (index, parent) in parents.iter().enumerate() {
                                 if index > 0 { ", " }
-                                <a href=(format!("/jobs/{}", path_segment(parent)))>(parent)</a>
+                                <a href=(format!("/tasks/{}", path_segment(parent)))>(parent)</a>
                             }
                         }
                     </td>
@@ -85,14 +91,14 @@ async fn pipeline(cx: &Cx) -> topcoat::Result<impl View> {
         )
         <h2>"Recent chains"</h2>
         data_table(test: "chains", rows: chains.len(), empty: "No chains yet.",
-            <tr><th>"Began"</th><th>"First job"</th><th>"Jobs"</th><th>"Chain"</th></tr>
-            for (_, began, first_job, steps, cancelled, chain_id) in chains {
+            <tr><th>"Began"</th><th>"First task"</th><th>"Tasks"</th><th>"Chain"</th></tr>
+            for (_, began, first_task, steps, cancelled, chain_id) in chains {
                 <tr data-test="chain">
                     <td>(began)</td>
-                    <td>(first_job)</td>
+                    <td>(first_task)</td>
                     <td>
-                        for (job, status) in steps {
-                            (job) " " status_badge(status: status) " "
+                        for (task, status) in steps {
+                            (task) " " status_badge(status: status) " "
                         }
                         if cancelled {
                             <span class="badge neutral">"chain cancelled"</span>

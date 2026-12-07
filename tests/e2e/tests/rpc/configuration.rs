@@ -5,7 +5,7 @@ use crate::support;
 
 use std::time::Duration;
 
-use downbeat::rpc::types::{ErrorCode, JobView, StartRequest};
+use downbeat::rpc::types::{ErrorCode, StartRequest, TaskView};
 use downbeat::rpc::{Client, Code, LOCAL_DEVELOPMENT_KEY, Request};
 use serde_json::json;
 use support::rpc::{local_rpc, refusal};
@@ -45,8 +45,8 @@ async fn the_api_is_off_without_listen_or_local_and_local_defaults_to_port_7400(
         assert!(tokio::time::Instant::now() < deadline, "DOWNBEAT_LOCAL did not listen on {LOCAL_DEFAULT}");
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
-    let jobs = Client::new(&base, LOCAL_DEVELOPMENT_KEY).call_as::<Vec<JobView>>(Request::JobsList {}).await;
-    assert!(jobs.is_ok_and(|jobs| !jobs.is_empty()), "the development key is trusted there");
+    let tasks = Client::new(&base, LOCAL_DEVELOPMENT_KEY).call_as::<Vec<TaskView>>(Request::TasksList {}).await;
+    assert!(tasks.is_ok_and(|tasks| !tasks.is_empty()), "the development key is trusted there");
 }
 
 /// Sends only the head of a POST that announces a body of `length` bytes, and returns the status
@@ -77,7 +77,7 @@ async fn a_call_with_no_key_is_unauthorized_whatever_the_size_of_its_body() {
     let database = Database::fresh().await;
     let rpc = local_rpc(&database).await;
     let listen = rpc.base.trim_start_matches("http://");
-    let (status, answer) = rpc.post(r#"{"jsonrpc":"2.0","id":1,"method":"jobs.list"}"#, None).await;
+    let (status, answer) = rpc.post(r#"{"jsonrpc":"2.0","id":1,"method":"tasks.list"}"#, None).await;
     assert_eq!(status, 401, "{answer}");
     assert_eq!(answer["error"]["data"]["code"], "unauthenticated", "{answer}");
     for length in [300 * 1024, 64 << 20] {
@@ -91,7 +91,7 @@ async fn a_database_error_is_answered_as_internal() {
     let database = Database::fresh().await;
     let rpc = local_rpc(&database).await;
     sqlx::query("ALTER TABLE downbeat.run RENAME TO run_gone").execute(&database.pool).await.unwrap();
-    let start = Request::JobsStart {
+    let start = Request::TasksStart {
         name: "echo".into(),
         request: StartRequest::new(json!({ "text": "x" })),
         idempotency_key: None,

@@ -1,4 +1,4 @@
-//! How a worker claims a run: urgency order, locked rows, its own jobs, runs it must pass over, many
+//! How a worker claims a run: urgency order, locked rows, its own tasks, runs it must pass over, many
 //! claimers at once, what a claim writes, and a run not yet due.
 
 use crate::support;
@@ -89,7 +89,7 @@ async fn a_run_past_its_expiry_is_never_claimed() {
 }
 
 #[tokio::test]
-async fn a_worker_never_claims_a_run_of_a_job_not_in_its_list() {
+async fn a_worker_never_claims_a_run_of_a_task_not_in_its_list() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
     queued_echo(&client, &database, "not yours", 1).await;
@@ -169,18 +169,18 @@ async fn a_claim_reads_no_paused_or_unserved_runs_ahead_of_its_own() {
     database.hold("echo").await;
     seed_backlog(&database, Backlog::at_priority("not_in_this_build", 20_000, 10)).await;
     seed_backlog(&database, Backlog::at_priority("noop", 1, 0)).await;
-    let jobs = vec!["echo".to_owned(), "noop".to_owned()];
+    let tasks = vec!["echo".to_owned(), "noop".to_owned()];
 
     let mut transaction = database.pool.begin().await.unwrap();
     let (run_id, _) =
-        downbeat::measure::claim(&mut *transaction, "default", &jobs).await.unwrap().expect("the noop run is claimed");
+        downbeat::measure::claim(&mut *transaction, "default", &tasks).await.unwrap().expect("the noop run is claimed");
     let fetched = rows_fetched(&mut transaction).await;
-    let job: String = sqlx::query_scalar("SELECT job_name FROM downbeat.run WHERE run_id = $1")
+    let task: String = sqlx::query_scalar("SELECT task_name FROM downbeat.run WHERE run_id = $1")
         .bind(run_id)
         .fetch_one(&mut *transaction)
         .await
         .unwrap();
-    assert_eq!(job, "noop");
+    assert_eq!(task, "noop");
     assert!(fetched < 50, "the claim fetched {fetched} runs to pass over 40,000 it cannot take");
 }
 
@@ -188,7 +188,7 @@ async fn a_claim_reads_no_paused_or_unserved_runs_ahead_of_its_own() {
 async fn a_paused_queue_gives_nothing_and_reads_nothing() {
     let database = Database::fresh().await;
     seed_backlog(&database, Backlog::at_priority("noop", 20_000, 0)).await;
-    let jobs = vec!["noop".to_owned()];
+    let tasks = vec!["noop".to_owned()];
     for (kind, name) in [("queue", "default"), ("all", "all")] {
         sqlx::query("INSERT INTO downbeat.pause (kind, name, paused_by, note) VALUES ($1, $2, 'test', 'held')")
             .bind(kind)
@@ -197,7 +197,7 @@ async fn a_paused_queue_gives_nothing_and_reads_nothing() {
             .await
             .unwrap();
         let mut transaction = database.pool.begin().await.unwrap();
-        let claimed = downbeat::measure::claim(&mut *transaction, "default", &jobs).await.unwrap();
+        let claimed = downbeat::measure::claim(&mut *transaction, "default", &tasks).await.unwrap();
         assert_eq!(claimed, None, "a pause of kind {kind} lets nothing be claimed");
         let fetched = rows_fetched(&mut transaction).await;
         assert!(fetched < 50, "with a pause of kind {kind}, the claim fetched {fetched} runs");
@@ -214,29 +214,29 @@ async fn many_claimers_at_once_claim_each_run_exactly_once() {
     database.hold("echo").await;
     seed_backlog(&database, Backlog::at_priority("not_in_this_build", 2000, 10)).await;
     // Runs waiting for a turn that one of them holds.
-    seed_backlog(&database, Backlog { job: "noop", count: 2000, priority: Some(10), turn_key: Some("noop:*") }).await;
+    seed_backlog(&database, Backlog { task: "noop", count: 2000, priority: Some(10), turn_key: Some("noop:*") }).await;
     start_one_of_turn(&database, "noop:*").await;
 
     let claimers = 32;
     let pool = sqlx::postgres::PgPoolOptions::new().max_connections(claimers).connect(&database.url).await.unwrap();
-    let jobs = vec!["echo".to_owned(), "noop".to_owned()];
-    let mut tasks = tokio::task::JoinSet::new();
+    let tasks = vec!["echo".to_owned(), "noop".to_owned()];
+    let mut claiming = tokio::task::JoinSet::new();
     for _ in 0..claimers {
-        let (pool, jobs) = (pool.clone(), jobs.clone());
-        tasks.spawn(async move {
+        let (pool, tasks) = (pool.clone(), tasks.clone());
+        claiming.spawn(async move {
             let mut claimed = Vec::new();
-            while let Some((run_id, _)) = downbeat::measure::claim(&pool, "default", &jobs).await.unwrap() {
+            while let Some((run_id, _)) = downbeat::measure::claim(&pool, "default", &tasks).await.unwrap() {
                 claimed.push(run_id);
             }
             claimed
         });
     }
-    let claimed: Vec<Uuid> = tasks.join_all().await.into_iter().flatten().collect();
+    let claimed: Vec<Uuid> = claiming.join_all().await.into_iter().flatten().collect();
     let distinct: std::collections::HashSet<Uuid> = claimed.iter().copied().collect();
     assert_eq!((claimed.len(), distinct.len()), (2000, 2000), "each claimable run is claimed exactly once");
 
     let (wrong, fenced): (i64, i64) = sqlx::query_as(
-        "SELECT count(*) FILTER (WHERE job_name <> 'noop' OR turn_key = 'noop:*'),
+        "SELECT count(*) FILTER (WHERE task_name <> 'noop' OR turn_key = 'noop:*'),
                 count(*) FILTER (WHERE status = 'running' AND fence = 1 AND lease_owner = 'measure')
            FROM downbeat.run WHERE run_id = ANY($1)",
     )
@@ -281,8 +281,8 @@ async fn a_claim_marks_the_run_running_raises_its_fence_sets_its_lease_and_clear
         .unwrap();
     let before = claimed(&database, run).await;
 
-    let jobs = vec!["echo".to_owned()];
-    let (id, fence) = downbeat::measure::claim(&database.pool, "default", &jobs).await.unwrap().unwrap();
+    let tasks = vec!["echo".to_owned()];
+    let (id, fence) = downbeat::measure::claim(&database.pool, "default", &tasks).await.unwrap().unwrap();
     let after = claimed(&database, run).await;
     assert_eq!(id, run);
     assert_eq!(after.status, "running");
@@ -297,17 +297,17 @@ async fn a_claim_marks_the_run_running_raises_its_fence_sets_its_lease_and_clear
 async fn a_claim_skips_a_run_whose_queue_is_paused() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let jobs = vec!["echo".to_owned()];
+    let tasks = vec!["echo".to_owned()];
     let run = client.start(echo, Text { text: "held".into() }).await.unwrap().run_id();
 
     sqlx::query("INSERT INTO downbeat.pause (kind, name, paused_by, note) VALUES ('queue', 'default', 'test', 'held')")
         .execute(&database.pool)
         .await
         .unwrap();
-    assert_eq!(downbeat::measure::claim(&database.pool, "default", &jobs).await.unwrap(), None, "a queue pause");
+    assert_eq!(downbeat::measure::claim(&database.pool, "default", &tasks).await.unwrap(), None, "a queue pause");
     database.release().await;
 
-    let claimed = downbeat::measure::claim(&database.pool, "default", &jobs).await.unwrap();
+    let claimed = downbeat::measure::claim(&database.pool, "default", &tasks).await.unwrap();
     assert_eq!(claimed.map(|(id, _)| id), Some(run), "without the pause, the run is claimed");
 }
 
@@ -322,11 +322,11 @@ async fn a_run_due_in_the_future_is_not_claimed_until_it_is_due() {
         .execute(&database.pool)
         .await
         .unwrap();
-    let jobs = vec!["echo".to_owned()];
+    let tasks = vec!["echo".to_owned()];
 
-    let early = downbeat::measure::claim(&database.pool, "default", &jobs).await.unwrap();
+    let early = downbeat::measure::claim(&database.pool, "default", &tasks).await.unwrap();
     assert_eq!(early, None, "a run not yet due is not claimed");
     tokio::time::sleep(Duration::from_millis(2500)).await;
-    let due = downbeat::measure::claim(&database.pool, "default", &jobs).await.unwrap();
+    let due = downbeat::measure::claim(&database.pool, "default", &tasks).await.unwrap();
     assert_eq!(due.map(|(claimed, _)| claimed), Some(run), "once due, it is claimed");
 }

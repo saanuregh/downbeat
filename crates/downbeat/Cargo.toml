@@ -1,6 +1,6 @@
 [package]
 name = "downbeat"
-description = "Schedule, chain, retry and observe jobs written as typed Rust functions, with Postgres as the only dependency."
+description = "Schedule, chain, retry and observe tasks written as typed Rust functions, with Postgres as the only dependency."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -54,7 +54,7 @@ workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 trybuild.workspace = true
 
-# An example product, run by `mise run demo`; its tests show how a product tests its jobs.
+# An example product, run by `mise run demo`; its tests show how a product tests its tasks.
 [[example]]
 name = "market"
 path = "examples/market/main.rs"

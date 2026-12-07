@@ -1,4 +1,4 @@
-//! One chain: the runs one start set off, job by job, each job's runs with their reasons or why it
+//! One chain: the runs one start set off, task by task, each task's runs with their reasons or why it
 //! has none, and cancelling the chain. The page refreshes itself while a run in it is unfinished.
 
 use crate::rpc::types::{ChainView, RunStatus};
@@ -28,7 +28,7 @@ async fn chain(cx: &Cx) -> topcoat::Result<impl View> {
     let clock = Clock::of(cx);
     let title = format!("Chain {}", reasons::short(view.chain_id));
     let subtitle =
-        format!("pipeline {}, began with {} at {}", view.pipeline, view.first_job, clock.full(view.started_at));
+        format!("pipeline {}, began with {} at {}", view.pipeline, view.first_task, clock.full(view.started_at));
     let unfinished = moving(&view);
     Ok(view! {
         heading(title: &title, subtitle: Some(subtitle.as_str()))
@@ -38,18 +38,18 @@ async fn chain(cx: &Cx) -> topcoat::Result<impl View> {
     })
 }
 
-/// Whether any job in the chain has a queued or running run.
+/// Whether any task in the chain has a queued or running run.
 fn moving(view: &ChainView) -> bool {
     view.nodes.iter().flat_map(|node| &node.runs).any(|run| is_unfinished(run.status))
 }
 
-/// One run of a job in the chain, or the reason a job has none, as a table row.
+/// One run of a task in the chain, or the reason a task has none, as a table row.
 struct Step {
-    /// Tells the row apart, for the ids that keep focus across a refresh: its run, or its job
+    /// Tells the row apart, for the ids that keep focus across a refresh: its run, or its task
     /// when it has none.
     key: String,
-    job: String,
-    job_href: String,
+    task: String,
+    task_href: String,
     after: String,
     run: Option<(String, String, RunStatus, String)>,
     reason: String,
@@ -70,7 +70,7 @@ async fn chain_body(cx: &Cx, view: &ChainView, unfinished: bool) -> topcoat::Res
     });
     let mut steps = Vec::new();
     for node in &view.nodes {
-        let job_href = format!("/jobs/{}", path_segment(&node.job));
+        let task_href = format!("/tasks/{}", path_segment(&node.task));
         let after = node.parents.join(", ");
         let newest_failed =
             node.runs.first().filter(|run| run.status == RunStatus::Failed && view.cancelled_at.is_none());
@@ -78,9 +78,9 @@ async fn chain_body(cx: &Cx, view: &ChainView, unfinished: bool) -> topcoat::Res
         if node.runs.is_empty() {
             let reason = node.reason.clone().unwrap_or_else(|| "Has not run.".to_owned());
             steps.push(Step {
-                key: path_segment(&node.job),
-                job: node.job.clone(),
-                job_href: job_href.clone(),
+                key: path_segment(&node.task),
+                task: node.task.clone(),
+                task_href: task_href.clone(),
                 after: after.clone(),
                 run: None,
                 reason,
@@ -92,8 +92,8 @@ async fn chain_body(cx: &Cx, view: &ChainView, unfinished: bool) -> topcoat::Res
                 (format!("/runs/{}", run.run_id), reasons::short(run.run_id), run.status, clock.short(run.at, now));
             steps.push(Step {
                 key: run.run_id.to_string(),
-                job: node.job.clone(),
-                job_href: job_href.clone(),
+                task: node.task.clone(),
+                task_href: task_href.clone(),
                 after: after.clone(),
                 run: Some(link),
                 reason: run.reason.clone(),
@@ -114,13 +114,13 @@ async fn chain_body(cx: &Cx, view: &ChainView, unfinished: bool) -> topcoat::Res
                 </form>
             </div>
         }
-        <h2>"Job by job" live_mark(unfinished: unfinished)</h2>
-        data_table(test: "steps", rows: steps.len(), empty: "The chain has no jobs.",
-            <thead><tr><th>"Job"</th><th>"After"</th><th>"Run"</th><th>"Status"</th><th>"At"</th><th>"Reason"</th><th></th></tr></thead>
+        <h2>"Task by task" live_mark(unfinished: unfinished)</h2>
+        data_table(test: "steps", rows: steps.len(), empty: "The chain has no tasks.",
+            <thead><tr><th>"Task"</th><th>"After"</th><th>"Run"</th><th>"Status"</th><th>"At"</th><th>"Reason"</th><th></th></tr></thead>
             <tbody>
                 for step in steps {
                     <tr data-test="step">
-                        <td><a href=(step.job_href) id=(format!("step-job-{}", step.key)) data-test="step-job">(step.job)</a></td>
+                        <td><a href=(step.task_href) id=(format!("step-task-{}", step.key)) data-test="step-task">(step.task)</a></td>
                         <td class="muted">(step.after)</td>
                         match step.run {
                             Some((href, short, status, at)) => {

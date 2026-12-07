@@ -40,7 +40,7 @@ impl Schedules {
             for occurrence in self.on(name, date)? {
                 firings.push(Firing {
                     schedule: name.clone(),
-                    job: compiled.job.to_owned(),
+                    task: compiled.task.to_owned(),
                     input: self.input_for(name, &occurrence)?,
                     for_date: self.date_for(name, &occurrence)?,
                     repeats,
@@ -52,7 +52,7 @@ impl Schedules {
         Ok(firings)
     }
 
-    /// The schedule's occurrences on a local date, after its job's dates rule. Dated overrides live
+    /// The schedule's occurrences on a local date, after its task's dates rule. Dated overrides live
     /// in the database and are not applied.
     pub fn on(&self, schedule: &str, date: NaiveDate) -> Result<Vec<Occurrence>, ScheduleLookup> {
         let compiled = self.schedule(schedule)?;
@@ -86,16 +86,16 @@ impl Schedules {
         }
     }
 
-    /// The date a run created for this occurrence would be for: `None` for an undated job; for a
-    /// dated one the occurrence's date, or with `.for_previous_date()` the job's latest valid date
+    /// The date a run created for this occurrence would be for: `None` for an undated task; for a
+    /// dated one the occurrence's date, or with `.for_previous_date()` the task's latest valid date
     /// before it.
     pub fn date_for(&self, schedule: &str, occurrence: &Occurrence) -> Result<Option<NaiveDate>, ScheduleLookup> {
         let compiled = self.schedule(schedule)?;
-        let job = self
+        let task = self
             .registry
-            .job(compiled.job)
-            .ok_or_else(|| ScheduleLookup::Failed(format!("there is no job named {}", compiled.job)))?;
-        job.occurrence_date(compiled, occurrence).map_err(ScheduleLookup::Failed)
+            .task(compiled.task)
+            .ok_or_else(|| ScheduleLookup::Failed(format!("there is no task named {}", compiled.task)))?;
+        task.occurrence_date(compiled, occurrence).map_err(ScheduleLookup::Failed)
     }
 
     fn schedule(&self, name: &str) -> Result<&CompiledSchedule, ScheduleLookup> {
@@ -116,8 +116,8 @@ impl Schedules {
 pub struct Firing {
     /// The schedule's name.
     pub schedule: String,
-    /// The job it starts.
-    pub job: String,
+    /// The task it starts.
+    pub task: String,
     /// When it fires.
     pub occurrence: Occurrence,
     /// As [`Schedules::input_for`] gives it.
@@ -140,7 +140,7 @@ pub enum ScheduleLookup {
         /// The kit's environment.
         environment: String,
     },
-    /// The schedule's input function or its job's dates rule failed.
+    /// The schedule's input function or its task's dates rule failed.
     Failed(String),
 }
 

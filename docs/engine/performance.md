@@ -26,7 +26,7 @@ mise run measure-scale
   With `MEASURE_SCALE_QUICK` set, each ladder runs its first step only, to check that the
   measurements work.
 - Each timed call follows 5 warm-up calls. The API measurements read 30 days of history at 50,000
-  runs a day (1,500,000 runs over the test product's 200 jobs), the sizing target of the design.
+  runs a day (1,500,000 runs over the test product's 200 tasks), the sizing target of the design.
 - A statement count is counted per statement over every run, without the worker's idle claims and
   its start-up pruning pass; the claim's and the heartbeat's are read from the code. Statement
   time is Postgres's own, without round trips or waits for the disk. An API call's count includes
@@ -41,7 +41,7 @@ NVMe disk), with Postgres 18 on the same machine over TCP, every API row through
 | What | Mean | p50 / p95 / p99 | Samples | Statements |
 | --- | --- | --- | --- | --- |
 | Claiming a run, 100,000 queued in one queue | 1.06 ms | 1.03 / 1.20 / 1.50 ms | 500 | 1 |
-| Claiming a run with 200,000 runs of a paused job and of a job the worker does not serve ahead of it | 1.14 ms | 1.12 / 1.29 / 2.02 ms | 500 | 1 |
+| Claiming a run with 200,000 runs of a paused task and of a task the worker does not serve ahead of it | 1.14 ms | 1.12 / 1.29 / 2.02 ms | 500 | 1 |
 | The same, with 10,000 runs waiting for a turn also ahead | 6.38 ms | 6.22 / 7.26 / 8.88 ms | 200 | 1 |
 | A heartbeat of a running run | 0.96 ms | 0.95 / 1.05 / 1.27 ms | 500 | 1 |
 | A no-op run on one slot, from its claim to its ending: statement time | 0.54 ms | | 200 | 6 |
@@ -49,7 +49,7 @@ NVMe disk), with Postgres 18 on the same machine over TCP, every API row through
 | 2,000 queued no-op runs on one worker with 8 slots, a child each | 3.23 s, 618 runs a second | | 1 | |
 | One run alone, from the request to its end, on its own child | 205 ms | 205 / 209 / 209 ms | 20 | |
 | One pruning pass over 60,000 chains past their retention | 2.6 s | | 1 | |
-| A pruning pass with almost nothing to remove, over the 1,500,000 runs of 200 jobs | 283 ms | 279 / 297 / 297 ms | 5 | 24 |
+| A pruning pass with almost nothing to remove, over the 1,500,000 runs of 200 tasks | 283 ms | 279 / 297 / 297 ms | 5 | 24 |
 | Delivering a finished run to `on_event`: statement time, and 250 to 450 bytes of WAL | 0.03 ms | | 2,000 | 1.1 |
 | A finished run without `on_event` adds no delivery row, so delivery writes nothing | 0 ms | | 2,000 | 0 |
 | A reaper sweep, 300,000 runs queued two hours ago and 64 running | 0.58 ms | 0.53 / 0.79 / 1.47 ms | 50 | 6 |
@@ -59,9 +59,9 @@ NVMe disk), with Postgres 18 on the same machine over TCP, every API row through
 | `runs.retry`, a failed run | 5.31 ms | 5.26 / 5.99 / 9.09 ms | 100 | 7 |
 | `runs.list`, a page of 100 queued runs | 2.85 ms | 2.75 / 3.44 / 4.71 ms | 200 | 5 |
 | `runs.list`, the 100 newest finished runs | 2.31 ms | 2.32 / 2.61 / 2.82 ms | 200 | 3 |
-| `runs.list`, one job's 100 newest runs | 4.58 ms | 4.48 / 5.51 / 6.15 ms | 200 | 3 |
+| `runs.list`, one task's 100 newest runs | 4.58 ms | 4.48 / 5.51 / 6.15 ms | 200 | 3 |
 | `runs.list`, the 100 newest failed runs | 2.00 ms | 2.03 / 2.24 / 2.35 ms | 200 | 1 |
-| `jobs.list`, 200 jobs | 22.1 ms | 21.6 / 25.3 / 34.0 ms | 200 | 5 |
+| `tasks.list`, 200 tasks | 22.1 ms | 21.6 / 25.3 / 34.0 ms | 200 | 5 |
 | `queues.list`, 3 queues | 0.88 ms | 0.83 / 1.28 / 1.35 ms | 200 | 5 |
 | `queues.list`, 100,000 queued runs in one queue (no history) | 69.5 ms | 69.4 / 74.5 / 81.4 ms | 200 | 8 |
 | `schedules.list`, 100 schedules, every tenth paused (no history) | 1.93 ms | 1.85 / 2.43 / 3.49 ms | 200 | 3 |
@@ -82,17 +82,17 @@ only by the round trips.
 ### Console pages
 
 Measured on 2026-12-04, same laptop and setup, with `measure::console_pages`: each page over the
-same 1,500,000 runs of 200 jobs, as a person in `DOWNBEAT_LOCAL` mode loads it, with 5 warm-up loads and
+same 1,500,000 runs of 200 tasks, as a person in `DOWNBEAT_LOCAL` mode loads it, with 5 warm-up loads and
 50 timed ones. A count over about 10 overlaps the server's own statements.
 
 | Page | Mean | p50 / p95 | Statements |
 | --- | --- | --- | --- |
 | Overview `/` (also its 5-second refresh) | 19.2 ms | 18.4 / 23.8 ms | 16 |
-| Jobs `/jobs` | 21.2 ms | 20.8 / 24.5 ms | 5 |
-| A job `/jobs/noop` | 1.36 ms | 1.34 / 1.54 ms | 8 |
-| A job's start form | 1.19 ms | 1.13 / 1.41 ms | 7 |
+| Tasks `/tasks` | 21.2 ms | 20.8 / 24.5 ms | 5 |
+| A task `/tasks/noop` | 1.36 ms | 1.34 / 1.54 ms | 8 |
+| A task's start form | 1.19 ms | 1.13 / 1.41 ms | 7 |
 | Runs `/runs`, newest | 1.38 ms | 1.31 / 1.70 ms | 3 |
-| Runs of one job | 2.56 ms | 2.46 / 3.12 ms | 3 |
+| Runs of one task | 2.56 ms | 2.46 / 3.12 ms | 3 |
 | Failed runs | 1.11 ms | 1.03 / 1.66 ms | 1 |
 | A run | 0.50 ms | 0.49 / 0.62 ms | 3 |
 | A chain | 0.68 ms | 0.60 / 1.03 ms | 5 |
@@ -106,11 +106,11 @@ same 1,500,000 runs of 200 jobs, as a person in `DOWNBEAT_LOCAL` mode loads it, 
 
 ### What the hot paths say
 
-- **A claim costs the same with a long queue**, and with the runs of paused jobs, of paused queues
-  and of jobs the worker does not serve ahead of it, because the claim index holds the job, so the
+- **A claim costs the same with a long queue**, and with the runs of paused tasks, of paused queues
+  and of tasks the worker does not serve ahead of it, because the claim index holds the task, so the
   claim passes over them inside the index.
 - **Runs waiting for a turn are read one by one**, about 0.6 µs each: 10,000 of them ahead add
-  about 6 ms to every claim of their queue. A `one_per` job that can build a
+  about 6 ms to every claim of their queue. A `one_per` task that can build a
   large backlog belongs in a queue of its own.
 - **Durable commits set the cost of every write.** A claim or a heartbeat is about 1 ms here, with
   each commit flushed to disk. An hour-long run's 240 heartbeats cost about a quarter of a second
@@ -120,26 +120,26 @@ same 1,500,000 runs of 200 jobs, as a person in `DOWNBEAT_LOCAL` mode loads it, 
   alone takes about 205 ms here. Throughput, not latency, is what the slots give.
 - **Short runs back to back are bound by child start-up and commits**, because every function run
   starts a child of its own, after its claim, and waits for it to build the definition. A product with a heavy start-up (large dependencies, connections made
-  eagerly) pays it on every run; measure its own binary for frequent short jobs.
+  eagerly) pays it on every run; measure its own binary for frequent short tasks.
 - **Pruning keeps up, with room.** It removes about 20,000 chains a second on disk, and a pass may
   run for five minutes an hour. A pass with nothing to remove reads the chains once for every
-  job's age rule. Pruning turns off Postgres's `jit`, because compiling each batch's plan cost
+  task's age rule. Pruning turns off Postgres's `jit`, because compiling each batch's plan cost
   more than the batch.
 - **Delivery writes little.** A finished run waits for `on_event` in a narrow row of its own, added
   by the ending and deleted once delivered, so the history row is written once.
 - **Lists read a page, whatever the history.** `runs.list` stays at a few milliseconds over
   1,500,000 runs. `schedules.list` is three statements whatever the count; it finds each
-  schedule's next occurrence by division rather than by making its whole day. `jobs.list` reads
-  each job's last run and expected duration, about 0.1 ms a job, and the waits of the jobs with
+  schedule's next occurrence by division rather than by making its whole day. `tasks.list` reads
+  each task's last run and expected duration, about 0.1 ms a task, and the waits of the tasks with
   `expect_success_every` in one statement.
 - **The calendar and the report grow with the data they summarise.** The calendar builds and sends
   every entry of the day: 100 every-minute schedules are 144,000 entries. The report groups each
-  day's runs of every job with percentiles, once per page view; sorting the runs by job and day
+  day's runs of every task with percentiles, once per page view; sorting the runs by task and day
   takes most of it. It is a page people open, not one that refreshes.
 - **The reaper and the watch read only what they may act on**, through partial indexes, so a
-  backlog of 300,000 old runs costs a sweep under a millisecond. The watch reads every watched job
+  backlog of 300,000 old runs costs a sweep under a millisecond. The watch reads every watched task
   in one statement.
-- **An index on chains by first job and start time does not help pruning** (12.7 s with it against
+- **An index on chains by first task and start time does not help pruning** (12.7 s with it against
   9 s without, measured 2026-11-23), so there is none.
 
 ## At scale
@@ -239,7 +239,7 @@ the table on 2026-11-30.
 
 ### Not built, and when to build it
 
-- **One claimer per queue.** A task per queue in each worker would claim up to as many runs as it
+- **One claimer per queue.** A tokio task per queue in each worker would claim up to as many runs as it
   has free slots in one statement and hand them out, so idle polling would cost one query per queue
   a second instead of one per slot. It is left out because idle polling costs about 2% of one core
   at 2,048 idle slots, while the change would touch the hand-off every run goes through. Build it

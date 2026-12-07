@@ -9,7 +9,7 @@
 pub(crate) mod api_keys;
 pub(crate) mod server;
 
-pub use downbeat_client::{Client, ClientStart, Code, Error, JobDeclaration, Request, types};
+pub use downbeat_client::{Client, ClientStart, Code, Error, Request, TaskDeclaration, types};
 
 /// The key `DOWNBEAT_LOCAL` trusts for every RPC call. Anyone who can reach the server knows it, so it
 /// is safe only on a loopback address, where `DOWNBEAT_LOCAL` listens.

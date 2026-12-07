@@ -13,14 +13,14 @@ use uuid::Uuid;
 use crate::rpc::types::{CallEnded, QueuedBecause, RunStatus, StartedBy};
 
 use super::interval;
-use crate::job::Policy;
+use crate::task::Limits;
 
 /// An unfinished run, as stored. Its flags mirror the table's columns.
 #[derive(Debug, Clone, FromRow)]
 #[allow(clippy::struct_excessive_bools)]
 pub(crate) struct RunRow {
     pub(crate) run_id: Uuid,
-    pub(crate) job_name: String,
+    pub(crate) task_name: String,
     pub(crate) queue: String,
     pub(crate) priority: i16,
     /// `Queued` or `Running`.
@@ -69,7 +69,7 @@ impl RunRow {
     }
 }
 
-/// A timeout chosen for one run, in place of the job's.
+/// A timeout chosen for one run, in place of the task's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Timeout {
     After(Duration),
@@ -99,12 +99,12 @@ pub(crate) enum Place {
 #[derive(Debug, Clone)]
 #[allow(clippy::struct_excessive_bools)]
 pub(crate) struct NewRun {
-    pub(crate) job: String,
+    pub(crate) task: String,
     pub(crate) queue: String,
     pub(crate) priority: i16,
     pub(crate) input: Option<Value>,
     pub(crate) input_hash: Option<String>,
-    /// The date a dated job's run is for.
+    /// The date a dated task's run is for.
     pub(crate) for_date: Option<NaiveDate>,
     pub(crate) turn_key: Option<String>,
     /// Whether rule 1 applies: a request for work that is queued and has not begun joins it.
@@ -124,12 +124,12 @@ pub(crate) struct NewRun {
 }
 
 impl NewRun {
-    /// A run of `job` with the queue and priority of its policy and every other field at its default.
-    pub(crate) fn new(job: &str, policy: &Policy, started_by: StartedBy, place: Place) -> NewRun {
+    /// A run of `task` with the queue and priority of its limits and every other field at its default.
+    pub(crate) fn new(task: &str, limits: &Limits, started_by: StartedBy, place: Place) -> NewRun {
         NewRun {
-            job: job.to_owned(),
-            queue: policy.queue.to_owned(),
-            priority: policy.priority,
+            task: task.to_owned(),
+            queue: limits.queue.to_owned(),
+            priority: limits.priority,
             input: None,
             input_hash: None,
             for_date: None,
@@ -182,24 +182,24 @@ pub(crate) async fn create(connection: &mut PgConnection, run: &NewRun) -> sqlx:
     let (returned_id, created, returned_chain): (Uuid, bool, Uuid) = sqlx::query_as(
         "WITH r AS (
             INSERT INTO downbeat.run AS r (
-                run_id, job_name, queue, priority, run_at, due_at, expires_at, started_by, schedule, chain_id,
+                run_id, task_name, queue, priority, run_at, due_at, expires_at, started_by, schedule, chain_id,
                 parents, input, input_hash, joins_queued_work, turn_key, dry_run, ignore_conditions, without_children,
                 timeout_override, actor, queued_because, queued_reason, for_date)
             VALUES ($1, $2, $3, $4, COALESCE($5, now()), COALESCE($6, $5, now()), $7, $8, $9, $10,
                     $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23)
-            ON CONFLICT (job_name, for_date, input_hash) WHERE calls = 0 AND joins_queued_work
+            ON CONFLICT (task_name, for_date, input_hash) WHERE calls = 0 AND joins_queued_work
             DO UPDATE SET priority = GREATEST(r.priority, EXCLUDED.priority),
                           due_at = GREATEST(r.due_at, EXCLUDED.due_at),
                           expires_at = CASE WHEN r.expires_at IS NULL OR EXCLUDED.expires_at IS NULL THEN NULL
                                             ELSE GREATEST(r.expires_at, EXCLUDED.expires_at) END
             RETURNING r.run_id, (xmax = 0) AS created, r.chain_id),
          c AS (
-            INSERT INTO downbeat.chain (chain_id, pipeline, first_job, backfill_id)
+            INSERT INTO downbeat.chain (chain_id, pipeline, first_task, backfill_id)
             SELECT r.chain_id, $24, $2, $25 FROM r WHERE r.created AND $26)
          SELECT run_id, created, chain_id FROM r",
     )
     .bind(run_id)
-    .bind(&run.job)
+    .bind(&run.task)
     .bind(&run.queue)
     .bind(run.priority)
     .bind(run.not_before)
@@ -328,15 +328,15 @@ pub(crate) async fn chain_of(executor: impl sqlx::PgExecutor<'_>, run_id: Uuid) 
 /// The queued run that a start of this same work would join, if one has not begun (rule 1).
 pub(crate) async fn queued_for_same_work(
     executor: impl sqlx::PgExecutor<'_>,
-    job: &str,
+    task: &str,
     for_date: Option<NaiveDate>,
     input_hash: &str,
 ) -> sqlx::Result<Option<Uuid>> {
     sqlx::query_scalar(
         "SELECT run_id FROM downbeat.run
-          WHERE job_name = $1 AND for_date IS NOT DISTINCT FROM $2 AND input_hash = $3 AND calls = 0 AND joins_queued_work",
+          WHERE task_name = $1 AND for_date IS NOT DISTINCT FROM $2 AND input_hash = $3 AND calls = 0 AND joins_queued_work",
     )
-    .bind(job)
+    .bind(task)
     .bind(for_date)
     .bind(input_hash)
     .fetch_optional(executor)
@@ -361,12 +361,15 @@ pub(crate) async fn in_chain(executor: impl sqlx::PgExecutor<'_>, chain_id: Uuid
     sqlx::query_as("SELECT * FROM downbeat.run WHERE chain_id = $1").bind(chain_id).fetch_all(executor).await
 }
 
-/// The jobs of a chain's unfinished runs, one per run.
-pub(crate) async fn jobs_unfinished_in_chain(
+/// The tasks of a chain's unfinished runs, one per run.
+pub(crate) async fn tasks_unfinished_in_chain(
     executor: impl sqlx::PgExecutor<'_>,
     chain_id: Uuid,
 ) -> sqlx::Result<Vec<String>> {
-    sqlx::query_scalar("SELECT job_name FROM downbeat.run WHERE chain_id = $1").bind(chain_id).fetch_all(executor).await
+    sqlx::query_scalar("SELECT task_name FROM downbeat.run WHERE chain_id = $1")
+        .bind(chain_id)
+        .fetch_all(executor)
+        .await
 }
 
 /// Whether a chain has an unfinished run.

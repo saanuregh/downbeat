@@ -1,4 +1,4 @@
-//! Backfills driven by two servers at once, ignoring overrides and passing over dates the job's
+//! Backfills driven by two servers at once, ignoring overrides and passing over dates the task's
 //! rule turns off (spec section 8).
 
 use crate::support;
@@ -16,17 +16,17 @@ fn date(text: &str) -> NaiveDate {
     NaiveDate::parse_from_str(text, "%Y-%m-%d").unwrap()
 }
 
-async fn start_backfill(rpc: &Rpc, job: &str, from: &str, to: &str) -> i64 {
-    let request = BackfillRequest::new(job, date(from), date(to));
+async fn start_backfill(rpc: &Rpc, task: &str, from: &str, to: &str) -> i64 {
+    let request = BackfillRequest::new(task, date(from), date(to));
     let started: Done = rpc.call(Request::BackfillsStart { request, preview: false }).await;
     started.id.expect("a backfill's id")
 }
 
-async fn backfilled_dates(pool: &PgPool, job: &str) -> Vec<NaiveDate> {
+async fn backfilled_dates(pool: &PgPool, task: &str) -> Vec<NaiveDate> {
     sqlx::query_scalar(
-        "SELECT for_date FROM downbeat.run_history WHERE job_name = $1 AND started_by = 'backfill' ORDER BY created_at",
+        "SELECT for_date FROM downbeat.run_history WHERE task_name = $1 AND started_by = 'backfill' ORDER BY created_at",
     )
-    .bind(job)
+    .bind(task)
     .fetch_all(pool)
     .await
     .unwrap()
@@ -58,9 +58,9 @@ async fn two_servers_driving_one_backfill_start_each_date_once() {
     assert_eq!(dates, expected, "each date started once, in order");
 }
 
-// 8.20: a backfill uses no dated overrides, and passes over a date the job's rule turns off.
+// 8.20: a backfill uses no dated overrides, and passes over a date the task's rule turns off.
 #[tokio::test]
-async fn a_backfill_ignores_overrides_and_passes_over_a_date_the_job_s_rule_turns_off() {
+async fn a_backfill_ignores_overrides_and_passes_over_a_date_the_task_s_rule_turns_off() {
     let database = Database::fresh().await;
     let pool = &database.pool;
     let schedule = "early_days_but_the_second";

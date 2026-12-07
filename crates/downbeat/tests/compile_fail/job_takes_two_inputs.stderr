@@ -1,5 +1,0 @@
-error: a job or program takes one input, by value, before its dependencies; a job with several parents takes them as one tuple
- --> tests/compile_fail/job_takes_two_inputs.rs:4:43
-  |
-4 | async fn two_inputs(_run: Run, a: u32, b: u32) -> JobResult<u32> {
-  |                                           ^^^

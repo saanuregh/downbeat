@@ -154,7 +154,7 @@ fn is_this_machine(host: &str, port: u16) -> bool {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Section {
     Overview,
-    Jobs,
+    Tasks,
     Runs,
     Pipelines,
     Queues,
@@ -167,7 +167,7 @@ impl Section {
     /// Every section, in the top bar's order.
     pub(crate) const ALL: [Section; 8] = [
         Section::Overview,
-        Section::Jobs,
+        Section::Tasks,
         Section::Runs,
         Section::Pipelines,
         Section::Queues,
@@ -179,7 +179,7 @@ impl Section {
     pub(crate) fn title(self) -> &'static str {
         match self {
             Section::Overview => "Overview",
-            Section::Jobs => "Jobs",
+            Section::Tasks => "Tasks",
             Section::Runs => "Runs",
             Section::Pipelines => "Pipelines",
             Section::Queues => "Queues",
@@ -193,7 +193,7 @@ impl Section {
     pub(crate) fn path(self) -> &'static str {
         match self {
             Section::Overview => "/",
-            Section::Jobs => "/jobs",
+            Section::Tasks => "/tasks",
             Section::Runs => "/runs",
             Section::Pipelines => "/pipelines",
             Section::Queues => "/queues",

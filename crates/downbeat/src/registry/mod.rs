@@ -8,26 +8,26 @@ use chrono_tz::Tz;
 
 use crate::definition::{Definition, Migrations, OnEvent, Settings};
 use crate::dependencies::Dependencies;
-use crate::job::{JobSpec, ProgramEnv};
 use crate::pipeline::{Condition, Entry, LinkSpec, NeedSpec, Pipeline};
 use crate::schedule::compile;
 use crate::schedule::{CompiledSchedule, ScheduleSpec, unnamed};
+use crate::task::{ProgramEnv, TaskSpec};
 
 mod checks;
 mod dates;
 
-use checks::{check_dependencies, check_graph, check_only_after_job_dates};
+use checks::{check_dependencies, check_graph, check_only_after_task_dates};
 
-/// A job with everything the pipelines say about it.
-pub(crate) struct RegisteredJob {
-    pub(crate) spec: JobSpec,
+/// A task with everything the pipelines say about it.
+pub(crate) struct RegisteredTask {
+    pub(crate) spec: TaskSpec,
     pub(crate) pipeline: String,
     pub(crate) link: Option<LinkSpec>,
     pub(crate) needs: Vec<NeedSpec>,
     pub(crate) conditions: Vec<Condition>,
     /// The names of its schedules in this environment.
     pub(crate) schedules: Vec<String>,
-    /// The job exists in this environment: it has no `environments`, they name this one, or the
+    /// The task exists in this environment: it has no `environments`, they name this one, or the
     /// registry is built for no environment (`check`, the test kit).
     pub(crate) present_here: bool,
 }
@@ -36,14 +36,14 @@ pub(crate) struct RegisteredJob {
 pub(crate) struct Registry {
     pub(crate) zone: Tz,
     pub(crate) environment: Option<String>,
-    pub(crate) jobs: BTreeMap<&'static str, RegisteredJob>,
+    pub(crate) tasks: BTreeMap<&'static str, RegisteredTask>,
     /// Schedules active in this environment, by name.
     pub(crate) schedules: BTreeMap<String, CompiledSchedule>,
     /// Schedules limited to other environments, by name: the test kit tells them from a typo.
     pub(crate) schedules_elsewhere: BTreeSet<String>,
-    /// For each job, the jobs linked after it.
+    /// For each task, the tasks linked after it.
     pub(crate) children: HashMap<&'static str, Vec<&'static str>>,
-    /// Each pipeline's jobs, in the order its function names them.
+    /// Each pipeline's tasks, in the order its function names them.
     pub(crate) pipelines: BTreeMap<String, Vec<&'static str>>,
     pub(crate) dependencies: Arc<Dependencies>,
     pub(crate) on_event: Option<OnEvent>,
@@ -58,13 +58,13 @@ impl std::fmt::Debug for Registry {
         f.debug_struct("Registry")
             .field("zone", &self.zone)
             .field("environment", &self.environment)
-            .field("jobs", &self.jobs.keys().collect::<Vec<_>>())
+            .field("tasks", &self.tasks.keys().collect::<Vec<_>>())
             .field("schedules", &self.schedules.keys().collect::<Vec<_>>())
             .finish_non_exhaustive()
     }
 }
 
-/// Something `check` rejects, with the job or schedule it is about.
+/// Something `check` rejects, with the task or schedule it is about.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct Problem {
     pub(crate) subject: String,
@@ -101,7 +101,7 @@ impl Registry {
             problems.add("definition", format!("environment '{environment}' is not one the definition lists"));
         }
 
-        let mut jobs: BTreeMap<&'static str, RegisteredJob> = BTreeMap::new();
+        let mut tasks: BTreeMap<&'static str, RegisteredTask> = BTreeMap::new();
         let mut pipelines = BTreeMap::new();
         let mut schedules = BTreeMap::new();
         let mut schedules_elsewhere = BTreeSet::new();
@@ -113,13 +113,13 @@ impl Registry {
             }
             let mut names = Vec::new();
             for entry in pipeline.entries {
-                let job_name = entry.job.name;
-                names.push(job_name);
-                if let Some(existing) = jobs.get(job_name) {
+                let task_name = entry.task.name;
+                names.push(task_name);
+                if let Some(existing) = tasks.get(task_name) {
                     problems.add(
-                        job_name,
+                        task_name,
                         format!(
-                            "named in pipeline '{}' and again in '{name}'; a job belongs to one pipeline",
+                            "named in pipeline '{}' and again in '{name}'; a task belongs to one pipeline",
                             existing.pipeline
                         ),
                     );
@@ -134,26 +134,26 @@ impl Registry {
                     (&mut schedules, &mut schedules_elsewhere),
                     &mut problems,
                 );
-                jobs.insert(job_name, registered);
+                tasks.insert(task_name, registered);
             }
             pipelines.insert(name.clone(), names);
         }
 
         let mut compiled_names = std::collections::HashSet::new();
-        for compiled in crate::job::compiled_jobs() {
+        for compiled in crate::task::compiled_tasks() {
             if !compiled_names.insert(compiled) {
                 problems.add(
                     compiled,
-                    "two jobs in this binary have this name; give one of them another with name = \"…\"",
+                    "two tasks in this binary have this name; give one of them another with name = \"…\"",
                 );
             }
-            if !jobs.contains_key(compiled) {
-                problems.add(compiled, format!("no pipeline names this job; add pipeline.job({compiled}) to the pipeline it belongs to, or remove it"));
+            if !tasks.contains_key(compiled) {
+                problems.add(compiled, format!("no pipeline names this task; add pipeline.task({compiled}) to the pipeline it belongs to, or remove it"));
             }
         }
-        let children = check_graph(&jobs, &mut problems);
-        check_only_after_job_dates(&jobs, &schedules, &mut problems);
-        check_dependencies(&jobs, &definition.dependencies, &mut problems);
+        let children = check_graph(&tasks, &mut problems);
+        check_only_after_task_dates(&tasks, &schedules, &mut problems);
+        check_dependencies(&tasks, &definition.dependencies, &mut problems);
         if let Some(problem) = definition.settings.shutdown_problem() {
             problems.add("settings", problem);
         }
@@ -175,7 +175,7 @@ impl Registry {
         Ok(Registry {
             zone,
             environment: environment.map(str::to_owned),
-            jobs,
+            tasks,
             schedules,
             schedules_elsewhere,
             children,
@@ -189,9 +189,9 @@ impl Registry {
         })
     }
 
-    /// How long a job's call has to stop once asked: its own `kill_grace`, or the definition's.
-    pub(crate) fn kill_grace(&self, job: &RegisteredJob) -> std::time::Duration {
-        job.spec.policy.kill_grace.unwrap_or(self.settings.kill_grace)
+    /// How long a task's call has to stop once asked: its own `kill_grace`, or the definition's.
+    pub(crate) fn kill_grace(&self, task: &RegisteredTask) -> std::time::Duration {
+        task.spec.limits.kill_grace.unwrap_or(self.settings.kill_grace)
     }
 
     /// Shutdown keeps this long to release runs back to the queue.
@@ -199,13 +199,13 @@ impl Registry {
         Settings::RELEASE_TIME
     }
 
-    pub(crate) fn job(&self, name: &str) -> Option<&RegisteredJob> {
-        self.jobs.get(name)
+    pub(crate) fn task(&self, name: &str) -> Option<&RegisteredTask> {
+        self.tasks.get(name)
     }
 
-    /// The names of every job, for the claim's "jobs this worker knows".
-    pub(crate) fn job_names(&self) -> Vec<String> {
-        self.jobs.keys().map(|name| (*name).to_owned()).collect()
+    /// The names of every task, for the claim's "tasks this worker knows".
+    pub(crate) fn task_names(&self) -> Vec<String> {
+        self.tasks.keys().map(|name| (*name).to_owned()).collect()
     }
 
     /// The link to a run's logs.
@@ -242,39 +242,39 @@ fn register(
     environment: Option<&str>,
     (schedules, schedules_elsewhere): (&mut BTreeMap<String, CompiledSchedule>, &mut BTreeSet<String>),
     problems: &mut Problems,
-) -> RegisteredJob {
-    let job_name = entry.job.name;
-    if entry.job.if_changed && !entry.job.takes_input {
-        problems.add(job_name, "if_changed needs a job that takes an input; with none, every run is the same");
+) -> RegisteredTask {
+    let task_name = entry.task.name;
+    if entry.task.if_changed && !entry.task.takes_input {
+        problems.add(task_name, "if_changed needs a task that takes an input; with none, every run is the same");
     }
-    let job_environments = entry.job.environments;
-    check_job_environments(job_name, job_environments, &definition.environments, problems);
-    let present_here = match (job_environments, environment) {
+    let task_environments = entry.task.environments;
+    check_task_environments(task_name, task_environments, &definition.environments, problems);
+    let present_here = match (task_environments, environment) {
         (Some(listed), Some(current)) => listed.contains(&current),
         _ => true,
     };
     let mut names = Vec::new();
     for (index, mut schedule) in entry.schedules.into_iter().enumerate() {
-        let name = compile::name_of(&schedule, job_name, problems);
+        let name = compile::name_of(&schedule, task_name, problems);
         if index > 0 && schedule.name.is_none() && schedule.name_suffix.is_none() {
-            problems.add(job_name, "a job's second schedule needs a name: add .named(\"…\")");
+            problems.add(task_name, "a task's second schedule needs a name: add .named(\"…\")");
         }
-        if schedule.for_previous_date && !entry.job.dated {
+        if schedule.for_previous_date && !entry.task.dated {
             problems.add(
-                job_name,
-                format!("its schedule {name} has .for_previous_date(), which needs a dated job: {DATED_HOW}"),
+                task_name,
+                format!("its schedule {name} has .for_previous_date(), which needs a dated task: {DATED_HOW}"),
             );
         }
-        if schedule.only_after_job_dates && !schedule.for_previous_date {
+        if schedule.only_after_task_dates && !schedule.for_previous_date {
             problems.add(
-                job_name,
+                task_name,
                 format!(
-                    "its schedule {name} has .only_after_job_dates(), which needs .for_previous_date(): add it, so each run is for the day before"
+                    "its schedule {name} has .only_after_task_dates(), which needs .for_previous_date(): add it, so each run is for the day before"
                 ),
             );
         }
-        if let Some(listed) = job_environments {
-            keep_inside_job_environments(&name, &mut schedule, listed, problems);
+        if let Some(listed) = task_environments {
+            keep_inside_task_environments(&name, &mut schedule, listed, problems);
         }
         if let Some(environments) = &schedule.environments {
             if environments.is_empty() {
@@ -292,7 +292,7 @@ fn register(
             }
         }
         let from_inputs = schedule.name_suffix.is_some();
-        let compiled = compile::compile(&name, job_name, schedule, zone, problems);
+        let compiled = compile::compile(&name, task_name, schedule, zone, problems);
         if schedules.insert(name.clone(), compiled).is_some() {
             problems.add(
                 &name,
@@ -305,23 +305,23 @@ fn register(
         }
         names.push(name);
     }
-    if entry.needs.iter().any(|need| need.job == job_name) {
-        problems.add(job_name, "a job cannot need itself");
+    if entry.needs.iter().any(|need| need.task == task_name) {
+        problems.add(task_name, "a task cannot need itself");
     }
-    let dates = ("dates rule", entry.job.dates.as_ref().map(|rule| &rule.name));
-    let not_before = ("not_before rule", entry.job.not_before.as_ref().map(|rule| &rule.name));
-    let not_after = ("not_after rule", entry.job.not_after.as_ref().map(|rule| &rule.name));
+    let dates = ("dates rule", entry.task.dates.as_ref().map(|rule| &rule.name));
+    let not_before = ("not_before rule", entry.task.not_before.as_ref().map(|rule| &rule.name));
+    let not_after = ("not_after rule", entry.task.not_after.as_ref().map(|rule| &rule.name));
     let tests = entry.conditions.iter().map(|condition| ("only_if test", Some(&condition.name)));
     for (what, name) in [dates, not_before, not_after].into_iter().chain(tests) {
         if let Some(problem) = name.and_then(|name| unnamed(what, name)) {
-            problems.add(job_name, problem);
+            problems.add(task_name, problem);
         }
     }
-    for problem in entry.job.policy.problems() {
-        problems.add(job_name, problem);
+    for problem in entry.task.limits.problems() {
+        problems.add(task_name, problem);
     }
-    RegisteredJob {
-        spec: entry.job,
+    RegisteredTask {
+        spec: entry.task,
         pipeline: pipeline.to_owned(),
         link: entry.link,
         needs: entry.needs,
@@ -331,16 +331,16 @@ fn register(
     }
 }
 
-/// A schedule of a job with `environments` exists only where its job does: without a list of its
-/// own it takes the job's, and its own list must stay inside the job's.
-fn keep_inside_job_environments(name: &str, schedule: &mut ScheduleSpec, listed: &[&str], problems: &mut Problems) {
+/// A schedule of a task with `environments` exists only where its task does: without a list of its
+/// own it takes the task's, and its own list must stay inside the task's.
+fn keep_inside_task_environments(name: &str, schedule: &mut ScheduleSpec, listed: &[&str], problems: &mut Problems) {
     match &schedule.environments {
         Some(own) => {
             for outside in own.iter().filter(|e| !listed.contains(&e.as_str())) {
                 problems.add(
                     name,
                     format!(
-                        "it is limited to {outside}, where its job does not exist: remove {outside} from its .in_environments(…) or add it to the job's environments"
+                        "it is limited to {outside}, where its task does not exist: remove {outside} from its .in_environments(…) or add it to the task's environments"
                     ),
                 );
             }
@@ -352,21 +352,21 @@ fn keep_inside_job_environments(name: &str, schedule: &mut ScheduleSpec, listed:
     }
 }
 
-/// A job's `environments` must name at least one environment, each one the definition lists.
-fn check_job_environments(job: &str, listed: Option<&[&str]>, known: &[String], problems: &mut Problems) {
+/// A task's `environments` must name at least one environment, each one the definition lists.
+fn check_task_environments(task: &str, listed: Option<&[&str]>, known: &[String], problems: &mut Problems) {
     let Some(listed) = listed else { return };
     if listed.is_empty() {
         problems.add(
-            job,
-            "its environments list is empty, so the job exists nowhere: name environments or remove the option",
+            task,
+            "its environments list is empty, so the task exists nowhere: name environments or remove the option",
         );
     }
     for unknown in listed.iter().filter(|e| !known.iter().any(|known| known == *e)) {
-        problems.add(job, format!("environment '{unknown}' is not one the definition lists"));
+        problems.add(task, format!("environment '{unknown}' is not one the definition lists"));
     }
 }
 
-/// How a job becomes dated, for the problems that need one.
+/// How a task becomes dated, for the problems that need one.
 const DATED_HOW: &str = "give its function a `date: ForDate` parameter";
 
 /// Why a rule must be a named function: its name is shown wherever its effect is.

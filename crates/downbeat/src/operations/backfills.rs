@@ -1,26 +1,26 @@
-//! Backfills: a dated job run for each of its dates in a range. The list, starting one and
+//! Backfills: a dated task run for each of its dates in a range. The list, starting one and
 //! cancelling one.
 
 use crate::rpc::types::{AuditAction, BackfillRequest, BackfillView, Done, Page, PageRequest};
 use serde_json::json;
 
-use super::{Acted, Actor, Error, Mode, Operations, done, id_cursor, job, page_of, page_size, refuse_absent};
+use super::{Acted, Actor, Error, Mode, Operations, done, id_cursor, page_of, page_size, refuse_absent, task};
 use crate::reasons;
 use crate::store::backfills::{self, BackfillRow, NewBackfill};
 use crate::store::ending::lock_chain;
 use crate::store::{audit, cancel};
 
-/// Newest first, by id. The primary key serves the order and the cursor; the job filter is checked
-/// on the way, and backfills are made by people, so there are few to pass over. With `job`, only
-/// that job's backfills.
+/// Newest first, by id. The primary key serves the order and the cursor; the task filter is checked
+/// on the way, and backfills are made by people, so there are few to pass over. With `task`, only
+/// that task's backfills.
 pub(crate) async fn backfills(
     ops: &Operations,
-    job: Option<&str>,
+    task: Option<&str>,
     page: &PageRequest,
 ) -> Result<Page<BackfillView>, Error> {
     let size = page_size(page);
     let before = page.cursor.as_deref().map(id_cursor).transpose()?;
-    let rows = backfills::page(&ops.pool, job, before, size + 1).await?;
+    let rows = backfills::page(&ops.pool, task, before, size + 1).await?;
     let items = rows.into_iter().map(backfill_view).collect();
     Ok(page_of(items, size, |backfill| backfill.backfill_id.to_string()))
 }
@@ -28,7 +28,7 @@ pub(crate) async fn backfills(
 fn backfill_view(row: BackfillRow) -> BackfillView {
     BackfillView {
         backfill_id: row.backfill_id,
-        job: row.job_name,
+        task: row.task_name,
         schedule: row.schedule,
         input: row.input,
         from: row.from_date,
@@ -48,16 +48,16 @@ fn backfill_view(row: BackfillRow) -> BackfillView {
     }
 }
 
-/// Starts a backfill of a dated job over a date range. Applied, it answers the backfill's id.
+/// Starts a backfill of a dated task over a date range. Applied, it answers the backfill's id.
 pub(crate) async fn start_backfill(
     ops: &Operations,
     actor: &Actor,
     mode: Mode,
     request: BackfillRequest,
 ) -> Result<Acted, Error> {
-    let found = job(&ops.registry, &request.job)?;
+    let found = task(&ops.registry, &request.task)?;
     refuse_absent(&ops.registry, found)?;
-    let name = &request.job;
+    let name = &request.task;
     if !found.spec.dated {
         return Err(Error::BadRequest(format!("{name} is not dated: give its function a `date: ForDate` parameter")));
     }
@@ -100,7 +100,7 @@ pub(crate) async fn start_backfill(
     let by = actor.audit_name();
     let mut transaction = ops.pool.begin().await?;
     let backfill = NewBackfill {
-        job: name,
+        task: name,
         schedule: request.schedule.as_deref(),
         input: input.as_ref(),
         from: request.from,
@@ -125,8 +125,9 @@ pub(crate) async fn start_backfill(
 
 /// Stops a backfill and cancels the date it is running now.
 pub(crate) async fn cancel_backfill(ops: &Operations, actor: &Actor, id: i64) -> Result<Done, Error> {
-    let job =
-        backfills::job_of(&ops.pool, id).await?.ok_or_else(|| Error::NotFound(format!("there is no backfill {id}")))?;
+    let task = backfills::task_of(&ops.pool, id)
+        .await?
+        .ok_or_else(|| Error::NotFound(format!("there is no backfill {id}")))?;
     let by = actor.audit_name();
     let mut transaction = ops.pool.begin().await?;
     let chain = backfills::cancel(&mut transaction, id, &reasons::cancelled(by)).await?;
@@ -141,7 +142,7 @@ pub(crate) async fn cancel_backfill(ops: &Operations, actor: &Actor, id: i64) ->
         &mut transaction,
         by,
         AuditAction::CancelBackfill,
-        Some(&job),
+        Some(&task),
         None,
         None,
         json!({ "backfill_id": id }),

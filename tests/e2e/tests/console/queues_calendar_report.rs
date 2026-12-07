@@ -34,7 +34,7 @@ async fn written(database: &Database) -> (i64, i64, i64) {
 }
 
 #[tokio::test]
-async fn the_pipelines_show_their_jobs_and_links() {
+async fn the_pipelines_show_their_tasks_and_links() {
     let database = Database::fresh().await;
     let (_app, console) = local_console(&database).await;
 
@@ -47,15 +47,15 @@ async fn the_pipelines_show_their_jobs_and_links() {
 
     let basics = console.page("/pipelines/basics").await;
     assert_eq!(basics.text("heading").as_deref(), Some("basics"));
-    let jobs = basics.texts("job");
-    assert!(!jobs.is_empty(), "the pipeline lists its jobs");
-    assert!(basics.text("pipeline-jobs").is_some(), "the jobs are a table, not a drawing");
+    let tasks = basics.texts("task");
+    assert!(!tasks.is_empty(), "the pipeline lists its tasks");
+    assert!(basics.text("pipeline-tasks").is_some(), "the tasks are a table, not a drawing");
     assert_eq!(basics.text("chains").as_deref(), Some("No chains yet."));
 
     let links = console.page("/pipelines/links").await;
     assert!(
         links.texts("link").iter().any(|link| link.starts_with("after")),
-        "a linked job names its parents: {:?}",
+        "a linked task names its parents: {:?}",
         links.texts("link")
     );
 
@@ -82,9 +82,9 @@ async fn the_calendar_report_and_audit_render() {
     assert_eq!(console.get("/calendar?date=not-a-date").await.status, 400);
 
     let report = console.page("/report").await;
-    assert!(report.text("shown").unwrap().starts_with("0 of "), "no job ran yet: {:?}", report.text("shown"));
+    assert!(report.text("shown").unwrap().starts_with("0 of "), "no task ran yet: {:?}", report.text("shown"));
     let every = console.page("/report?days=14&all=1").await;
-    assert!(!every.texts("report-job").is_empty(), "every job is listed on asking");
+    assert!(!every.texts("report-task").is_empty(), "every task is listed on asking");
     assert_eq!(every.attribute("[data-test=spans] [aria-current]", "href").as_deref(), Some("/report?all=1&days=14"));
     assert!(every.text("failed-yesterday").is_some());
     assert_eq!(console.get("/report?days=31").await.status, 400, "the report covers at most 30 days");
@@ -134,7 +134,7 @@ async fn pausing_everything_previews_then_applies_and_the_queues_refresh_as_a_fr
     let preview = console.preview("/pause-everything", &fields).await;
     assert_eq!(preview.status, 200);
     let effects = preview.text("effects").unwrap();
-    assert!(effects.starts_with("Would hold every run of every job until resumed"), "{effects}");
+    assert!(effects.starts_with("Would hold every run of every task until resumed"), "{effects}");
     assert_eq!(preview.attribute("[data-test=note]", "value").as_deref(), Some("disk maintenance"));
     assert_eq!(written(&database).await, before, "a preview writes nothing");
 
@@ -143,7 +143,7 @@ async fn pausing_everything_previews_then_applies_and_the_queues_refresh_as_a_fr
     let paused = after.text("paused-everything").expect("the page says everything is paused");
     assert!(paused.contains("by local@localhost: disk maintenance"), "{paused}");
     assert_eq!(last_audit(&database).await, (PERSON.to_owned(), "pause all".to_owned()));
-    for elsewhere in ["/", "/jobs/echo"] {
+    for elsewhere in ["/", "/tasks/echo"] {
         let page = console.page(elsewhere).await;
         let banner = page.text("paused-everything").unwrap_or_else(|| panic!("{elsewhere} says everything is paused"));
         assert!(banner.contains("disk maintenance"), "{elsewhere}: {banner}");

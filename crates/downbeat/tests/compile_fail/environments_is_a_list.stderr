@@ -1,5 +1,5 @@
 error: environments is a list of names: `environments = ["production"]`
- --> tests/compile_fail/environments_is_a_list.rs:3:22
+ --> tests/compile_fail/environments_is_a_list.rs:3:23
   |
-3 | #[job(environments = "production")]
-  |                      ^^^^^^^^^^^^
+3 | #[task(environments = "production")]
+  |                       ^^^^^^^^^^^^

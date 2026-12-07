@@ -1,4 +1,4 @@
-//! `#[derive(JobData)]`.
+//! `#[derive(TaskData)]`.
 
 use proc_macro2::TokenStream;
 use quote::quote;
@@ -26,7 +26,7 @@ pub(crate) fn expand(item: TokenStream) -> syn::Result<TokenStream> {
             if let Some(flatten) = options.flatten {
                 return Err(syn::Error::new(
                     flatten,
-                    "JobData cannot describe a flattened field; write its fields in this struct",
+                    "TaskData cannot describe a flattened field; write its fields in this struct",
                 ));
             }
             let rust_name = ident.to_string().trim_start_matches("r#").to_owned();
@@ -80,8 +80,8 @@ pub(crate) fn expand(item: TokenStream) -> syn::Result<TokenStream> {
                 }
             }});
         }
-    } else if let Some(attribute) = input.attrs.iter().find(|a| a.path().is_ident("job_data")) {
-        return Err(syn::Error::new_spanned(attribute, "#[job_data(…)] belongs on a field of a struct"));
+    } else if let Some(attribute) = input.attrs.iter().find(|a| a.path().is_ident("task_data")) {
+        return Err(syn::Error::new_spanned(attribute, "#[task_data(…)] belongs on a field of a struct"));
     }
 
     let identity = (!not_compared.is_empty()).then(|| {
@@ -94,7 +94,7 @@ pub(crate) fn expand(item: TokenStream) -> syn::Result<TokenStream> {
     });
 
     Ok(quote! {
-        impl #impl_generics ::downbeat::JobData for #name #type_generics #where_clause {
+        impl #impl_generics ::downbeat::TaskData for #name #type_generics #where_clause {
             #identity
             fn shape() -> ::downbeat::Shape {
                 ::downbeat::Shape { type_name: #type_name.to_owned(), fields: vec![#(#fields),*] }
@@ -219,13 +219,13 @@ fn mentions_any(ty: &syn::Type, generic_types: &[&syn::Ident]) -> bool {
 
 fn has_not_compared(field: &syn::Field) -> syn::Result<bool> {
     let mut found = false;
-    for attribute in field.attrs.iter().filter(|a| a.path().is_ident("job_data")) {
+    for attribute in field.attrs.iter().filter(|a| a.path().is_ident("task_data")) {
         attribute.parse_nested_meta(|meta| {
             if meta.path.is_ident("not_compared") {
                 found = true;
                 Ok(())
             } else {
-                Err(meta.error("the only option is #[job_data(not_compared)]"))
+                Err(meta.error("the only option is #[task_data(not_compared)]"))
             }
         })?;
     }

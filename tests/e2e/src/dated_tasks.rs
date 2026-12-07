@@ -1,0 +1,298 @@
+//! Tasks for tests of dated tasks: the date a run is for, how children and `run.start` inherit it,
+//! which dates a task has (undated tasks too), when a date is ready, and the rules that read it. The
+//! schedules here run only in `firing`, which tests use one engine step at a time, `rules`, where
+//! they never fire, and `check_only`, which no test starts.
+
+use downbeat::prelude::*;
+
+use crate::Text;
+
+/// The environment of schedules that only `check` sees: no test starts it, so they never fire.
+pub const CHECK_ONLY: &str = "check_only";
+
+/// A date is valid on odd days of the month only.
+pub fn odd_days(date: NaiveDate) -> DateIs {
+    if chrono::Datelike::day(&date).is_multiple_of(2) { DateIs::Off("even days are off".into()) } else { DateIs::Open }
+}
+
+/// Every date but yesterday is valid: today always is, and the date before today is not, so a
+/// schedule for the date before must pass over one.
+fn all_but_yesterday(date: NaiveDate) -> DateIs {
+    let yesterday = chrono::Utc::now().date_naive().pred_opt().unwrap_or(date);
+    if date == yesterday { DateIs::Off("yesterday is off".into()) } else { DateIs::Open }
+}
+
+/// Started by two schedules: one for its occurrence's date, one for the valid date before it.
+#[task(dates = all_but_yesterday)]
+pub async fn dated_clock(_run: Run, date: ForDate) -> TaskResult<NaiveDate> {
+    Ok(*date)
+}
+
+/// The root of a dated chain, started by hand; says which date it ran for.
+#[task]
+pub async fn dated_parent(_run: Run, date: ForDate, input: Text) -> TaskResult<Text> {
+    Ok(Text { text: format!("{} on {date}", input.text) })
+}
+
+/// Follows `dated_parent`; only odd dates are valid for it.
+#[task(dates = odd_days)]
+pub async fn dated_child(_run: Run, date: ForDate, input: Text) -> TaskResult<Text> {
+    Ok(Text { text: format!("{} then {date}", input.text) })
+}
+
+/// Follows `dated_parent`, skipped when its input is the one it last succeeded on for the date.
+#[task(if_changed)]
+pub async fn dated_if_changed(_run: Run, date: ForDate, input: Text) -> TaskResult<Text> {
+    let _ = date;
+    Ok(input)
+}
+
+/// Undated; its dated child takes the default date.
+#[task]
+pub async fn undated_parent(_run: Run) -> TaskResult<()> {
+    Ok(())
+}
+
+/// Follows `undated_parent`.
+#[task]
+pub async fn dated_after_undated(_run: Run, date: ForDate) -> TaskResult<NaiveDate> {
+    Ok(*date)
+}
+
+/// Undated, between two dated tasks: follows `dated_parent`.
+#[task]
+pub async fn undated_middle(_run: Run, input: Text) -> TaskResult<Text> {
+    Ok(input)
+}
+
+/// Follows `undated_middle`, so its date comes from the chain, not its parent.
+#[task]
+pub async fn dated_after_middle(_run: Run, date: ForDate, input: Text) -> TaskResult<Text> {
+    Ok(Text { text: format!("{} at last on {date}", input.text) })
+}
+
+/// Dated, no input: what `dated_starter` starts.
+#[task]
+pub async fn dated_target(_run: Run, date: ForDate) -> TaskResult<NaiveDate> {
+    Ok(*date)
+}
+
+/// Starts `dated_target` for its own date and for the day before, and `echo`, which is undated;
+/// returns the three run ids, comma-separated.
+#[task]
+pub async fn dated_starter(run: Run, date: ForDate) -> TaskResult<Text> {
+    let same = run.start(dated_target, ()).await?;
+    let before = date.pred_opt().unwrap_or(*date);
+    let earlier = run.start(dated_target, ()).for_date(before).await?;
+    let undated = run.start(crate::echo, Text { text: "undated".into() }).await?;
+    Ok(Text { text: format!("{},{},{}", same.run_id(), earlier.run_id(), undated.run_id()) })
+}
+
+/// Needs `dated_parent` to have succeeded for the same date.
+#[task]
+pub async fn needs_same_date(_run: Run, date: ForDate) -> TaskResult<NaiveDate> {
+    Ok(*date)
+}
+
+/// Runs only for the latest date.
+#[task(latest_date_only)]
+pub async fn latest_only(_run: Run, date: ForDate) -> TaskResult<NaiveDate> {
+    Ok(*date)
+}
+
+/// A dated program task: its function and its program both see the date. It prints both, and fails
+/// when they differ.
+#[program]
+pub fn dated_program(date: ForDate) -> Program {
+    crate::shell(
+        r#"echo "$TASK_DATE $FROM_FUNCTION"; [ "$TASK_DATE" = "$FROM_FUNCTION" ] || { echo "TASK_DATE is '$TASK_DATE'" >&2; exit 1; }"#,
+    )
+    .env("FROM_FUNCTION", date)
+}
+
+/// Dated, with schedules but no `dates` rule of its own, one of them limited to a weekday: `check`
+/// warns about each.
+#[task]
+pub async fn dated_by_its_schedule_only(_run: Run, date: ForDate) -> TaskResult<NaiveDate> {
+    Ok(*date)
+}
+
+/// Every date before today is valid, so today never is.
+fn before_today(date: NaiveDate) -> DateIs {
+    if date < chrono::Utc::now().date_naive() { DateIs::Open } else { DateIs::Off("not before today".into()) }
+}
+
+/// Dated, with no date of today: running its schedule now is for its latest date, yesterday.
+#[task(dates = before_today)]
+pub async fn yesterday_at_most(_run: Run, date: ForDate) -> TaskResult<NaiveDate> {
+    Ok(*date)
+}
+
+/// The root of a chain whose followers name the same `dates` rule: only odd dates are its.
+#[task(dates = odd_days)]
+pub async fn odd_root(_run: Run, date: ForDate) -> TaskResult<()> {
+    let _ = date;
+    Ok(())
+}
+
+/// Follows `odd_root` and names the same `dates` rule.
+#[task(dates = odd_days)]
+pub async fn odd_follower(_run: Run, date: ForDate) -> TaskResult<()> {
+    let _ = date;
+    Ok(())
+}
+
+/// Follows `odd_follower` and names the same `dates` rule.
+#[task(dates = odd_days)]
+pub async fn odd_last(_run: Run, date: ForDate) -> TaskResult<NaiveDate> {
+    Ok(*date)
+}
+
+/// Follows `odd_root` with no `dates` rule, so it has every date, the root's days off included.
+#[task]
+pub async fn every_date_follower(_run: Run, date: ForDate) -> TaskResult<NaiveDate> {
+    Ok(*date)
+}
+
+/// Today is off: the date an undated run started now is for.
+fn today_off(date: NaiveDate) -> DateIs {
+    if date == chrono::Utc::now().date_naive() { DateIs::Off("today is off".into()) } else { DateIs::Open }
+}
+
+/// Undated, with dates that leave out today.
+#[task(dates = today_off)]
+pub async fn undated_today_off(_run: Run) -> TaskResult<()> {
+    Ok(())
+}
+
+/// A market's dates, by its input: the market named `closed` has none.
+fn market_open(_date: NaiveDate, market: &Text) -> DateIs {
+    if market.text == "closed" { DateIs::Off("the market is closed".into()) } else { DateIs::Open }
+}
+
+/// Dated, for one market, with the market's own dates.
+#[task(dates = market_open)]
+pub async fn market_dated(_run: Run, date: ForDate, market: Text) -> TaskResult<Text> {
+    Ok(Text { text: format!("{} on {date}", market.text) })
+}
+
+/// A date is ready a century after it, so no run waits it out.
+fn ready_in_a_century(date: NaiveDate) -> Option<chrono::DateTime<chrono::Utc>> {
+    date.checked_add_days(chrono::Days::new(36_500)).map(|ready| ready.and_time(chrono::NaiveTime::MIN).and_utc())
+}
+
+/// Dated, with dates that are never ready.
+#[task(not_before = ready_in_a_century)]
+pub async fn never_ready(_run: Run, date: ForDate) -> TaskResult<NaiveDate> {
+    Ok(*date)
+}
+
+/// A date is ready when it has ended: today is not, yesterday is.
+fn ready_after_its_day(date: NaiveDate) -> Option<chrono::DateTime<chrono::Utc>> {
+    date.succ_opt().map(|next| next.and_time(chrono::NaiveTime::MIN).and_utc())
+}
+
+/// Dated, each date ready once it has ended.
+#[task(not_before = ready_after_its_day)]
+pub async fn ready_when_ended(_run: Run, date: ForDate) -> TaskResult<NaiveDate> {
+    Ok(*date)
+}
+
+/// Needs `odd_root` for the same date, whose even dates are off.
+#[task]
+pub async fn needs_odd_root(_run: Run, date: ForDate) -> TaskResult<NaiveDate> {
+    Ok(*date)
+}
+
+/// A date's runs start by its first instant: today's latest start has passed, a later date's has not.
+fn by_its_midnight(date: NaiveDate) -> Option<chrono::DateTime<chrono::Utc>> {
+    date.and_hms_opt(0, 0, 0).map(|midnight| midnight.and_utc())
+}
+
+/// Dated, with runs that may start no later than their date's midnight.
+#[task(not_after = by_its_midnight)]
+pub async fn starts_by_midnight(_run: Run, date: ForDate) -> TaskResult<()> {
+    let _ = date;
+    Ok(())
+}
+
+/// Follows `starts_by_midnight` with the same latest start.
+#[task(not_after = by_its_midnight)]
+pub async fn follows_by_midnight(_run: Run, date: ForDate) -> TaskResult<NaiveDate> {
+    Ok(*date)
+}
+
+/// The same latest start as `by_its_midnight`, by another rule.
+fn by_its_own_midnight(date: NaiveDate) -> Option<chrono::DateTime<chrono::Utc>> {
+    by_its_midnight(date)
+}
+
+/// Follows `starts_by_midnight` with a latest start of its own.
+#[task(not_after = by_its_own_midnight)]
+pub async fn follows_by_own_midnight(_run: Run, date: ForDate) -> TaskResult<NaiveDate> {
+    Ok(*date)
+}
+
+/// The time by which a run of `deadline_in_input` must start, if any.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, TaskData)]
+pub struct Deadline {
+    pub at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+/// The latest start its input names, whatever the date.
+fn by_the_input(_date: NaiveDate, deadline: &Deadline) -> Option<chrono::DateTime<chrono::Utc>> {
+    deadline.at
+}
+
+/// Undated; its first call outlasts its latest start and fails, so its second may not start.
+#[task(not_after = by_the_input, attempts = 2, backoff = 1.seconds())]
+pub async fn deadline_in_input(run: Run, deadline: Deadline) -> TaskResult<()> {
+    if run.attempt() == 1 {
+        let left = deadline.at.map_or_default(|at| (at - chrono::Utc::now()).to_std().unwrap_or_default());
+        tokio::time::sleep(left + std::time::Duration::from_millis(200)).await;
+        return Err(TaskError::msg("fails on purpose after its latest start"));
+    }
+    Ok(())
+}
+
+pub(crate) fn dated_rules_tasks(pipeline: &mut Pipeline) {
+    pipeline
+        .task(undated_today_off)
+        .schedule(daily_at(["03:00"]).in_environments(["rules"]).named("undated_today_off"));
+    pipeline.task(market_dated);
+    pipeline.task(never_ready);
+    pipeline.task(ready_when_ended);
+    pipeline
+        .task(starts_by_midnight)
+        .schedule(every(10.minutes()).in_environments(["firing"]).named("starts_by_midnight_today"));
+    pipeline.task(follows_by_midnight).after(starts_by_midnight);
+    pipeline.task(follows_by_own_midnight).after(starts_by_midnight);
+    pipeline.task(deadline_in_input);
+    pipeline.task(needs_odd_root).needs(odd_root.done_on_same_date());
+    pipeline
+        .task(dated_clock)
+        .schedule(every(10.minutes()).in_environments(["firing"]).named("dated_today"))
+        .schedule(every(10.minutes()).for_previous_date().in_environments(["firing"]).named("dated_previous"));
+    pipeline.task(dated_parent);
+    pipeline.task(dated_child).after(dated_parent);
+    pipeline.task(odd_root);
+    pipeline.task(odd_follower).after(odd_root);
+    pipeline.task(odd_last).after(odd_follower);
+    pipeline.task(every_date_follower).after(odd_root);
+    pipeline.task(dated_if_changed).after(dated_parent);
+    pipeline.task(undated_parent);
+    pipeline.task(dated_after_undated).after(undated_parent);
+    pipeline.task(undated_middle).after(dated_parent);
+    pipeline.task(dated_after_middle).after(undated_middle);
+    pipeline.task(dated_target);
+    pipeline.task(dated_starter);
+    pipeline.task(needs_same_date).needs(dated_parent.done_on_same_date());
+    pipeline.task(latest_only);
+    pipeline.task(dated_program);
+    pipeline
+        .task(dated_by_its_schedule_only)
+        .schedule(daily_at(["04:00"]).on_weekdays([Weekday::Sat]).in_environments([CHECK_ONLY]).named("weekday_dates"));
+    pipeline
+        .task(yesterday_at_most)
+        .schedule(daily_at(["03:00"]).in_environments(["rules"]).named("yesterday_at_most"));
+}

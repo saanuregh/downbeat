@@ -31,10 +31,10 @@ async fn local_today(database: &Database, zone: &str) -> NaiveDate {
 /// One finished `noop` run, finished at this local time on this local date.
 async fn finished_at_local(database: &Database, zone: &str, date: NaiveDate, time: &str) {
     sqlx::query(
-        "WITH c AS (INSERT INTO downbeat.chain (chain_id, pipeline, first_job, started_at)
+        "WITH c AS (INSERT INTO downbeat.chain (chain_id, pipeline, first_task, started_at)
                     VALUES (gen_random_uuid(), 'basics', 'noop', ($1::date + $2::time) AT TIME ZONE $3)
                     RETURNING chain_id, started_at)
-         INSERT INTO downbeat.run_history (run_id, job_name, queue, priority, due_at, started_by, chain_id, created_at,
+         INSERT INTO downbeat.run_history (run_id, task_name, queue, priority, due_at, started_by, chain_id, created_at,
                                            status, reason, finished_at)
          SELECT gen_random_uuid(), 'noop', 'default', 0, started_at, 'client', chain_id, started_at, 'succeeded', 'Succeeded.', started_at
            FROM c",
@@ -68,7 +68,7 @@ async fn the_report_counts_runs_by_local_day() {
         }
         assert_eq!(report.zone, zone);
         assert_eq!(report.days, [yesterday, today]);
-        let noop = &report.jobs.iter().find(|job| job.job == "noop").unwrap().days;
+        let noop = &report.tasks.iter().find(|task| task.task == "noop").unwrap().days;
         assert_eq!((noop[0].succeeded, noop[1].succeeded), (2, 1));
         return;
     }

@@ -28,13 +28,13 @@ async fn overrides(
     rpc.call(Request::OverridesList { date, page: PageRequest { limit, cursor } }).await
 }
 
-/// A page of backfills, of one job or all.
-fn backfills_call(job: Option<&str>, limit: Option<u32>, cursor: Option<String>) -> Request {
-    Request::BackfillsList { job: job.map(str::to_owned), page: PageRequest { limit, cursor } }
+/// A page of backfills, of one task or all.
+fn backfills_call(task: Option<&str>, limit: Option<u32>, cursor: Option<String>) -> Request {
+    Request::BackfillsList { task: task.map(str::to_owned), page: PageRequest { limit, cursor } }
 }
 
-async fn backfills(rpc: &Rpc, job: Option<&str>, limit: Option<u32>, cursor: Option<String>) -> Page<BackfillView> {
-    rpc.call(backfills_call(job, limit, cursor)).await
+async fn backfills(rpc: &Rpc, task: Option<&str>, limit: Option<u32>, cursor: Option<String>) -> Page<BackfillView> {
+    rpc.call(backfills_call(task, limit, cursor)).await
 }
 
 /// Starts a backfill.
@@ -172,10 +172,11 @@ async fn a_backfill_fails_at_a_failed_date_unless_it_continues_on_failure() {
     eventually(pool, "SELECT EXISTS (SELECT 1 FROM downbeat.backfill WHERE state = 'failed')", SOON).await;
     let reason: Option<String> =
         sqlx::query_scalar("SELECT reason FROM downbeat.backfill").fetch_one(pool).await.unwrap();
-    let runs: i64 = sqlx::query_scalar("SELECT count(*) FROM downbeat.run_history WHERE job_name = 'fails_on_its_day'")
-        .fetch_one(pool)
-        .await
-        .unwrap();
+    let runs: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM downbeat.run_history WHERE task_name = 'fails_on_its_day'")
+            .fetch_one(pool)
+            .await
+            .unwrap();
     assert!(reason.as_deref().is_some_and(|reason| reason.contains("Stopped at 2030-01-31")), "{reason:?}");
     assert_eq!(runs, 1, "no date after the failed one runs");
     let failed = &backfills(&rpc, None, None, None).await.items[0];
@@ -184,10 +185,11 @@ async fn a_backfill_fails_at_a_failed_date_unless_it_continues_on_failure() {
     start_backfill(&rpc, backfill(true)).await;
     eventually(pool, "SELECT EXISTS (SELECT 1 FROM downbeat.backfill WHERE state = 'done')", Duration::from_secs(30))
         .await;
-    let days: i64 = sqlx::query_scalar("SELECT count(*) FROM downbeat.run_history WHERE job_name = 'fails_on_its_day'")
-        .fetch_one(pool)
-        .await
-        .unwrap();
+    let days: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM downbeat.run_history WHERE task_name = 'fails_on_its_day'")
+            .fetch_one(pool)
+            .await
+            .unwrap();
     assert_eq!(days, 3, "one failed run before, then both dates");
     let done = &backfills(&rpc, None, None, None).await.items[0];
     assert_eq!(done.reached, date("2030-03-31"), "the last date it ran");
@@ -228,13 +230,13 @@ async fn overrides_of_unknown_schedules_do_not_crowd_out_the_list() {
 }
 
 #[tokio::test]
-async fn a_job_filter_finds_its_backfills_behind_many_others() {
+async fn a_task_filter_finds_its_backfills_behind_many_others() {
     let database = Database::fresh().await;
     let rpc = local_rpc_in(&database, "rules").await;
     sqlx::query(
-        "INSERT INTO downbeat.backfill (job_name, schedule, from_date, to_date, reached, state, created_by, created_at)
-         SELECT job, 'never_fires', current_date, current_date, current_date, 'done', 'test', now() - make_interval(secs => n)
-           FROM (SELECT 'on_the_clock' AS job, 1000 AS n
+        "INSERT INTO downbeat.backfill (task_name, schedule, from_date, to_date, reached, state, created_by, created_at)
+         SELECT task, 'never_fires', current_date, current_date, current_date, 'done', 'test', now() - make_interval(secs => n)
+           FROM (SELECT 'on_the_clock' AS task, 1000 AS n
                  UNION ALL SELECT 'someone_else', n FROM generate_series(0, 199) AS n) AS rows",
     )
     .execute(&database.pool)
@@ -242,8 +244,8 @@ async fn a_job_filter_finds_its_backfills_behind_many_others() {
     .unwrap();
 
     let backfills = backfills(&rpc, Some("on_the_clock"), None, None).await.items;
-    let jobs: Vec<&str> = backfills.iter().map(|row| row.job.as_str()).collect();
-    assert_eq!(jobs, ["on_the_clock"]);
+    let tasks: Vec<&str> = backfills.iter().map(|row| row.task.as_str()).collect();
+    assert_eq!(tasks, ["on_the_clock"]);
 }
 
 #[tokio::test]
@@ -259,7 +261,7 @@ async fn backfills_and_overrides_come_a_page_at_a_time() {
     .await
     .unwrap();
     sqlx::query(
-        "INSERT INTO downbeat.backfill (job_name, schedule, from_date, to_date, reached, state, created_by)
+        "INSERT INTO downbeat.backfill (task_name, schedule, from_date, to_date, reached, state, created_by)
          SELECT CASE WHEN n % 2 = 0 THEN 'on_the_clock' ELSE 'someone_else' END, 'never_fires',
                 current_date, current_date, current_date, 'done', 'test'
            FROM generate_series(1, 5) AS n ORDER BY n",
@@ -292,8 +294,8 @@ async fn backfills_and_overrides_come_a_page_at_a_time() {
     let ids: Vec<i64> = [first.items, second.items, third.items].concat().iter().map(|row| row.backfill_id).collect();
     assert_eq!(ids, [5, 4, 3, 2, 1], "newest first");
     assert_eq!(third.next_cursor, None);
-    let one_job = backfills(&rpc, Some("on_the_clock"), None, None).await;
-    let ids: Vec<i64> = one_job.items.iter().map(|row| row.backfill_id).collect();
+    let one_task = backfills(&rpc, Some("on_the_clock"), None, None).await;
+    let ids: Vec<i64> = one_task.items.iter().map(|row| row.backfill_id).collect();
     assert_eq!(ids, [4, 2]);
 
     let refused = rpc.refused(backfills_call(None, None, Some("not-an-id".into()))).await;

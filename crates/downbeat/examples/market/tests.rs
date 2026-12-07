@@ -1,4 +1,4 @@
-//! How a product tests its jobs and its schedules: functions are called directly, and schedules
+//! How a product tests its tasks and its schedules: functions are called directly, and schedules
 //! are asked about any date, with no database and no waiting.
 
 use crate::{Exchange, definition, fetch_prices};

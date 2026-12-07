@@ -1,4 +1,4 @@
-//! The daily report: each job's recent days, counted from the history, and yesterday's failures.
+//! The daily report: each task's recent days, counted from the history, and yesterday's failures.
 
 use crate::support;
 
@@ -29,10 +29,10 @@ async fn report_counts_each_day_and_lists_yesterdays_failures() {
     let rpc = local_rpc(&database).await;
     let mut echoes = Vec::new();
     for text in ["a", "b", "c"] {
-        let started = rpc.start_job_with("echo", input(&Text { text: text.into() })).await;
+        let started = rpc.start_task_with("echo", input(&Text { text: text.into() })).await;
         echoes.push(started.run_id());
     }
-    let panicked = rpc.start_job_with("panics", input(())).await.run_id();
+    let panicked = rpc.start_task_with("panics", input(())).await.run_id();
     for run in echoes.iter().chain([&panicked]) {
         finished(&database.pool, *run, SOON).await;
     }
@@ -44,19 +44,20 @@ async fn report_counts_each_day_and_lists_yesterdays_failures() {
     let today = *summary.days.last().unwrap();
     assert_eq!(today, chrono::Utc::now().date_naive());
 
-    assert_eq!(summary.jobs[0].job, "panics", "a job that failed yesterday comes first");
-    let panics = &summary.jobs[0].days;
+    assert_eq!(summary.tasks[0].task, "panics", "a task that failed yesterday comes first");
+    let panics = &summary.tasks[0].days;
     assert_eq!(panics.len(), 7);
     assert_eq!((panics[5].failed, panics[5].failure_rate), (1, Some(1.0)));
     assert_eq!(panics[6].failed, 0);
 
-    let echo = &summary.jobs.iter().find(|job| job.job == "echo").unwrap().days;
+    let echo = &summary.tasks.iter().find(|task| task.task == "echo").unwrap().days;
     assert_eq!((echo[5].succeeded, echo[6].succeeded), (1, 2));
     assert_eq!(echo[6].failure_rate, Some(0.0));
     assert!(echo[6].median_seconds.is_some() && echo[6].longest_seconds.is_some());
     assert_eq!(echo[4].failure_rate, None, "a day without runs has no rate");
 
-    let idle = summary.jobs.iter().find(|job| job.job == "single").expect("a registered job with no runs is listed");
+    let idle =
+        summary.tasks.iter().find(|task| task.task == "single").expect("a registered task with no runs is listed");
     assert!(idle.days.iter().all(|day| day.succeeded + day.failed == 0));
 
     let failures: Vec<Uuid> = summary.failed_yesterday.iter().map(|run| run.run_id).collect();
@@ -68,9 +69,9 @@ async fn report_counts_each_day_and_lists_yesterdays_failures() {
 async fn report_counts_and_lists_yesterdays_warned_runs_but_not_marked_ones() {
     let database = Database::fresh().await;
     let rpc = local_rpc(&database).await;
-    let warned = rpc.start_job_with("warns", input(&Text { text: "a,b".into() })).await.run_id();
-    let today = rpc.start_job_with("warns", input(&Text { text: "c".into() })).await.run_id();
-    let marked = rpc.start_job_with("warns_then_fails", input(())).await.run_id();
+    let warned = rpc.start_task_with("warns", input(&Text { text: "a,b".into() })).await.run_id();
+    let today = rpc.start_task_with("warns", input(&Text { text: "c".into() })).await.run_id();
+    let marked = rpc.start_task_with("warns_then_fails", input(())).await.run_id();
     for run in [warned, today, marked] {
         finished(&database.pool, run, SOON).await;
     }
@@ -79,10 +80,10 @@ async fn report_counts_and_lists_yesterdays_warned_runs_but_not_marked_ones() {
     move_back(&database, &[warned, marked], 1).await;
 
     let summary = rpc.call::<Report>(Request::ReportGet { days: Some(7) }).await;
-    let warns = &summary.jobs.iter().find(|job| job.job == "warns").unwrap().days;
+    let warns = &summary.tasks.iter().find(|task| task.task == "warns").unwrap().days;
     assert_eq!((warns[5].succeeded, warns[5].warned), (1, 1));
     assert_eq!((warns[6].succeeded, warns[6].warned), (1, 1));
-    let marked_days = &summary.jobs.iter().find(|job| job.job == "warns_then_fails").unwrap().days;
+    let marked_days = &summary.tasks.iter().find(|task| task.task == "warns_then_fails").unwrap().days;
     assert_eq!((marked_days[5].succeeded, marked_days[5].warned), (1, 0), "a marked run is not counted as warned");
 
     let listed: Vec<Uuid> = summary.warned_yesterday.iter().map(|run| run.run_id).collect();
@@ -108,11 +109,11 @@ async fn the_report_counts_only_kept_history() {
     let rpc = local_rpc(&database).await;
     let mut runs = Vec::new();
     for text in ["a", "b", "c", "d"] {
-        runs.push(rpc.start_job_with("echo", input(&Text { text: text.into() })).await.run_id());
+        runs.push(rpc.start_task_with("echo", input(&Text { text: text.into() })).await.run_id());
     }
     // One after the other: a second start while the first waits would join it.
     for _ in 0..2 {
-        let run = rpc.start_job_with("panics", input(())).await.run_id();
+        let run = rpc.start_task_with("panics", input(())).await.run_id();
         finished(&database.pool, run, SOON).await;
         runs.push(run);
     }
@@ -137,15 +138,15 @@ async fn the_report_counts_only_kept_history() {
         .await
         .unwrap();
     downbeat::measure::prune(&database.pool, downbeat_e2e::definition()).await.unwrap();
-    let kept = |job: &str, status: &str| {
+    let kept = |task: &str, status: &str| {
         let pool = database.pool.clone();
-        let (job, status) = (job.to_owned(), status.to_owned());
+        let (task, status) = (task.to_owned(), status.to_owned());
         async move {
             sqlx::query_scalar::<_, i64>(
                 "SELECT count(*) FROM downbeat.run_history
-                  WHERE job_name = $1 AND status = $2 AND NOT dry_run",
+                  WHERE task_name = $1 AND status = $2 AND NOT dry_run",
             )
-            .bind(job)
+            .bind(task)
             .bind(status)
             .fetch_one(&pool)
             .await
@@ -153,12 +154,12 @@ async fn the_report_counts_only_kept_history() {
         }
     };
     let (echo_kept, panics_kept) = (kept("echo", "succeeded").await, kept("panics", "failed").await);
-    // A chain holding a job's latest success stays.
+    // A chain holding a task's latest success stays.
     assert!(echo_kept < 4 && panics_kept < 2, "some runs were pruned: {echo_kept} echo, {panics_kept} panics");
 
     let report = rpc.call::<Report>(Request::ReportGet { days: Some(7) }).await;
-    let yesterday = |job: &str| {
-        let day = &report.jobs.iter().find(|row| row.job == job).unwrap().days[5];
+    let yesterday = |task: &str| {
+        let day = &report.tasks.iter().find(|row| row.task == task).unwrap().days[5];
         (day.succeeded, day.failed)
     };
     assert_eq!(yesterday("echo").0, echo_kept);

@@ -12,17 +12,17 @@ use super::runs::RunSummary;
 pub struct ScheduleView {
     /// The schedule's name.
     pub name: String,
-    /// The job it starts.
-    pub job: String,
+    /// The task it starts.
+    pub task: String,
     /// In words.
     pub times: String,
-    /// The schedule's next occurrence after now, from its times, its job's dates rule and dated
+    /// The schedule's next occurrence after now, from its times, its task's dates rule and dated
     /// overrides, within a year; none when it has none, or the rule fails. A pause does not move it.
     pub next_occurrence: Option<DateTime<Utc>>,
     /// The schedule's pause, when it is paused.
     pub paused: Option<PauseView>,
     /// The input the schedule gives an occurrence now, in its zone: what Run now would start the
-    /// job with. Null when it gives no input or its input function fails.
+    /// task with. Null when it gives no input or its input function fails.
     pub input_now: Option<Value>,
     /// Set while the schedule cannot fire: its run could not be created since it last fired.
     pub failing: Option<ScheduleFailing>,
@@ -53,8 +53,8 @@ pub struct CalendarDay {
 pub struct CalendarEntry {
     /// The schedule's name.
     pub schedule: String,
-    /// The job it starts.
-    pub job: String,
+    /// The task it starts.
+    pub task: String,
     /// When it fires.
     pub at: DateTime<Utc>,
     /// Whether the schedule is paused.

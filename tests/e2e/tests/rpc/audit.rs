@@ -31,7 +31,7 @@ async fn audits_every_change(database: &Database, rpc: &Rpc, actor: &str) {
         seen = rows.last().map_or(seen, |row| row.0);
     };
 
-    let echoed = rpc.start_job("echo", Text { text: format!("by {actor}") }).await;
+    let echoed = rpc.start_task("echo", Text { text: format!("by {actor}") }).await;
     audited("start").await;
     finished(&database.pool, echoed.run_id(), SOON).await;
 
@@ -40,7 +40,7 @@ async fn audits_every_change(database: &Database, rpc: &Rpc, actor: &str) {
     let _: Done = rpc.call(Request::RunsCancel { id: later, preview: false }).await;
     audited("cancel_run").await;
 
-    let failed = rpc.start_job("panics", ()).await;
+    let failed = rpc.start_task("panics", ()).await;
     audited("start").await;
     finished(&database.pool, failed.run_id(), SOON).await;
     let retried: Done = rpc.call(Request::RunsRetry { id: failed.run_id(), preview: false }).await;
@@ -52,7 +52,7 @@ async fn audits_every_change(database: &Database, rpc: &Rpc, actor: &str) {
 
     let file = std::env::temp_dir().join(format!("told-{}", Uuid::new_v4()));
     std::fs::write(&file, "go").unwrap();
-    let waiting = rpc.start_job("not_ready_when_told", Text { text: file.display().to_string() }).await;
+    let waiting = rpc.start_task("not_ready_when_told", Text { text: file.display().to_string() }).await;
     audited("start").await;
     eventually(
         &database.pool,
@@ -77,9 +77,9 @@ async fn audits_every_change(database: &Database, rpc: &Rpc, actor: &str) {
     let _: Done = rpc.call(Request::ChainsCancel { id: chain, preview: false }).await;
     audited("cancel_chain").await;
 
-    let _: Done = rpc.call(pause(PauseKind::Job, Some("shout"), until_resumed())).await;
+    let _: Done = rpc.call(pause(PauseKind::Task, Some("shout"), until_resumed())).await;
     audited("pause").await;
-    let _: Done = rpc.call(resume(PauseKind::Job, Some("shout"))).await;
+    let _: Done = rpc.call(resume(PauseKind::Task, Some("shout"))).await;
     audited("resume").await;
     let _: Done = rpc.call(pause(PauseKind::All, None, until_resumed())).await;
     audited("pause").await;

@@ -45,7 +45,7 @@ async fn list(cx: &Cx) -> topcoat::Result<impl View> {
         filter_form(filters: &filters)
         live(id: "runs", unfinished: unfinished,
             <h2>"Runs" live_mark(unfinished: unfinished)</h2>
-            run_table(runs: &items, show_job: true, empty: "No runs match these filters.")
+            run_table(runs: &items, show_task: true, empty: "No runs match these filters.")
             pager(next_cursor: next_cursor.as_deref())
         )
     })
@@ -59,7 +59,7 @@ pub(super) fn is_unfinished(status: RunStatus) -> bool {
 /// Runs in a table, newest first as given, each linking to its run; the date column only when
 /// some run has a date. `empty` is the text shown when there are none.
 #[component]
-pub(super) async fn run_table(cx: &Cx, runs: &[RunView], show_job: bool, empty: &str) -> topcoat::Result<impl View> {
+pub(super) async fn run_table(cx: &Cx, runs: &[RunView], show_task: bool, empty: &str) -> topcoat::Result<impl View> {
     let clock = Clock::of(cx);
     let now = Utc::now();
     let show_date = runs.iter().any(|run| run.for_date.is_some());
@@ -70,7 +70,7 @@ pub(super) async fn run_table(cx: &Cx, runs: &[RunView], show_job: bool, empty: 
                 <tr>
                     <th>"Run"</th>
                     <th>"Status"</th>
-                    if show_job { <th>"Job"</th> }
+                    if show_task { <th>"Task"</th> }
                     if show_date { <th>"For date"</th> }
                     <th>"Started by"</th>
                     <th>"Created"</th>
@@ -83,8 +83,8 @@ pub(super) async fn run_table(cx: &Cx, runs: &[RunView], show_job: bool, empty: 
                     <tr data-test="run-row">
                         <td class="mono"><a href=(row.href) id=(format!("run-{}", row.id)) data-test="run-link">(row.short_id)</a></td>
                         <td>status_badge(status: row.status)</td>
-                        if show_job {
-                            <td class="name"><a href=(row.job_href) id=(format!("run-job-{}", row.id)) data-test="run-job">breakable(name: &row.job)</a></td>
+                        if show_task {
+                            <td class="name"><a href=(row.task_href) id=(format!("run-task-{}", row.id)) data-test="run-task">breakable(name: &row.task)</a></td>
                         }
                         if show_date { <td class="nowrap">(row.for_date)</td> }
                         <td data-test="started-by">(row.started_by)</td>
@@ -104,8 +104,8 @@ struct Row {
     href: String,
     short_id: String,
     status: RunStatus,
-    job: String,
-    job_href: String,
+    task: String,
+    task_href: String,
     for_date: String,
     started_by: String,
     created: String,
@@ -132,8 +132,8 @@ impl Row {
             href: format!("/runs/{}", run.run_id),
             short_id: reasons::short(run.run_id),
             status: run.status,
-            job: run.job.clone(),
-            job_href: format!("/jobs/{}", path_segment(&run.job)),
+            task: run.task.clone(),
+            task_href: format!("/tasks/{}", path_segment(&run.task)),
             for_date: run.for_date.map_or_else(|| "–".to_owned(), |date| date.to_string()),
             started_by: run.actor.clone().unwrap_or_else(|| run.started_by.as_str().to_owned()),
             created: clock.short(run.created_at, now),
@@ -167,11 +167,11 @@ impl Filters {
     }
 
     /// The operation's query for these filters; times are read in `zone`. A date is used only
-    /// with a job, since each job has its own dates.
+    /// with a task, since each task has its own dates.
     fn runs_query(&self, zone: Tz) -> Result<RunsQuery, Error> {
         let mut query = RunsQuery::new().limit(PAGE_SIZE);
-        if let Some(job) = self.get("job") {
-            query = query.job(job);
+        if let Some(task) = self.get("task") {
+            query = query.task(task);
             if let Some(date) = self.get("for_date") {
                 let date = NaiveDate::parse_from_str(date, "%Y-%m-%d")
                     .map_err(|_| bad(format!("the date {date} is not a date as YYYY-MM-DD")))?;
@@ -241,8 +241,9 @@ async fn filter_form(cx: &Cx, filters: &Filters) -> topcoat::Result<impl View> {
     let status = filters.text("status");
     let started_by = filters.text("started_by");
     let why = filters.text(WHY);
-    let has_job = filters.get("job").is_some();
-    let main_texts = [("job", "Job"), ("pipeline", "Pipeline")].map(|(name, label)| (name, label, filters.text(name)));
+    let has_task = filters.get("task").is_some();
+    let main_texts =
+        [("task", "Task"), ("pipeline", "Pipeline")].map(|(name, label)| (name, label, filters.text(name)));
     let queue = filters.text("queue");
     let input = filters.text("input");
     let times =
@@ -316,9 +317,9 @@ async fn filter_form(cx: &Cx, filters: &Filters) -> topcoat::Result<impl View> {
                     }
                     <div>
                         <label for="filter-for_date">"For date"</label>
-                        <input id="filter-for_date" type="date" name="for_date" value=(for_date) disabled=(!has_job)>
-                        if !has_job {
-                            <div class="hint">"Choose a job first: each job has its own dates."</div>
+                        <input id="filter-for_date" type="date" name="for_date" value=(for_date) disabled=(!has_task)>
+                        if !has_task {
+                            <div class="hint">"Choose a task first: each task has its own dates."</div>
                         }
                     </div>
                 </div>
@@ -366,11 +367,11 @@ mod tests {
     #[test]
     fn the_address_reads_into_the_operations_query() {
         let filters =
-            Filters::parse("status=failed&job=echo&for_date=2026-11-08&why=failed_because%3Aerror&cursor=c&empty=");
+            Filters::parse("status=failed&task=echo&for_date=2026-11-08&why=failed_because%3Aerror&cursor=c&empty=");
         let query = filters.runs_query(chrono_tz::Asia::Kolkata).unwrap();
         let expected = RunsQuery::new()
             .limit(PAGE_SIZE)
-            .job("echo")
+            .task("echo")
             .for_date(NaiveDate::from_ymd_opt(2026, 11, 8).unwrap())
             .status(RunStatus::Failed)
             .failed_because(FailedBecause::Error)
@@ -379,7 +380,7 @@ mod tests {
     }
 
     #[test]
-    fn a_date_without_a_job_is_ignored_and_times_are_in_the_zone() {
+    fn a_date_without_a_task_is_ignored_and_times_are_in_the_zone() {
         let query =
             Filters::parse("for_date=2026-11-08&from=2026-12-04T10%3A00").runs_query(chrono_tz::Asia::Kolkata).unwrap();
         assert_eq!(query.for_date, None);
@@ -388,7 +389,7 @@ mod tests {
 
     #[test]
     fn the_folded_filters_open_when_one_is_set() {
-        let (summary, open) = folded_summary(&Filters::parse("status=failed&job=echo"));
+        let (summary, open) = folded_summary(&Filters::parse("status=failed&task=echo"));
         assert_eq!(summary, "More filters: why, started by, queue, input, time, date");
         assert!(!open);
         let (summary, open) = folded_summary(&Filters::parse("queue=default&to=2026-12-04T10%3A00"));

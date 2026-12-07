@@ -1,4 +1,4 @@
-//! Who did what to jobs on this server, newest first, a page at a time. The console's own
+//! Who did what to tasks on this server, newest first, a page at a time. The console's own
 //! events (sign-ins, sign-outs, refusals) are in its log, not here.
 
 use crate::rpc::types::{AuditEntry, PageRequest};
@@ -28,7 +28,7 @@ async fn audit(cx: &Cx) -> topcoat::Result<impl View> {
     let rows: Vec<Row> = page.items.into_iter().map(|entry| Row::new(entry, clock)).collect();
     let next = page.next_cursor;
     Ok(view! {
-        heading(title: "Audit", subtitle: Some("Who did what to jobs on this server, newest first"))
+        heading(title: "Audit", subtitle: Some("Who did what to tasks on this server, newest first"))
         data_table(test: "audit", rows: rows.len(), empty: "Nothing recorded.",
             <tr><th>"When"</th><th>"Who"</th><th>"Did"</th><th>"To"</th><th>"Detail"</th></tr>
             for row in rows {
@@ -37,8 +37,8 @@ async fn audit(cx: &Cx) -> topcoat::Result<impl View> {
                     <td data-test="actor">(row.actor)</td>
                     <td data-test="action">(row.action)</td>
                     <td>
-                        if let Some(job) = row.job {
-                            <a href=(format!("/jobs/{}", path_segment(&job)))>(job)</a>" "
+                        if let Some(task) = row.task {
+                            <a href=(format!("/tasks/{}", path_segment(&task)))>(task)</a>" "
                         }
                         if let Some(schedule) = row.schedule {
                             <span class="muted">"schedule " (schedule)</span>" "
@@ -60,7 +60,7 @@ struct Row {
     at: String,
     actor: String,
     action: String,
-    job: Option<String>,
+    task: Option<String>,
     schedule: Option<String>,
     /// The run's address and its short id.
     run: Option<(String, String)>,
@@ -73,7 +73,7 @@ impl Row {
             at: clock.full(entry.at),
             actor: entry.actor,
             action: humanize(entry.action.as_str()),
-            job: entry.job,
+            task: entry.task,
             schedule: entry.schedule,
             run: entry.run_id.map(|id| (format!("/runs/{id}"), format!("run {}", crate::reasons::short(id)))),
             detail: detail_text(&entry.detail),

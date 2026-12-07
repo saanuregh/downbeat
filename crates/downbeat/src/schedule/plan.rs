@@ -1,5 +1,5 @@
-//! What a schedule does on a date: its dated override, else the job's dates rule (off on a date it
-//! turns off, or with `.only_after_job_dates()` on a day whose day before it turns off), else its
+//! What a schedule does on a date: its dated override, else the task's dates rule (off on a date it
+//! turns off, or with `.only_after_task_dates()` on a day whose day before it turns off), else its
 //! normal times.
 
 use std::collections::HashMap;
@@ -22,8 +22,8 @@ pub(crate) struct ScheduleOverride {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum PlanSource {
     Normal,
-    /// The job's `dates` rule, which every start obeys.
-    JobDates(String),
+    /// The task's `dates` rule, which every start obeys.
+    TaskDates(String),
     Override,
 }
 
@@ -37,32 +37,32 @@ pub(crate) fn plan_for(
     if let Some(row) = overrides.iter().find(|row| row.date == date && row.schedule == schedule.name) {
         return Ok((DayPlan::Off(row.note.clone()), PlanSource::Override));
     }
-    // A date the job does not have has no run of its own; a schedule for the date before still
+    // A date the task does not have has no run of its own; a schedule for the date before still
     // fires on it.
     if !schedule.for_previous_date
-        && let Some(job) = registry.job(schedule.job)
-        && let Some(rule) = &job.spec.dates
-        && let DateIs::Off(reason) = job_date_is(schedule, rule, date, date)?
+        && let Some(task) = registry.task(schedule.task)
+        && let Some(rule) = &task.spec.dates
+        && let DateIs::Off(reason) = task_date_is(schedule, rule, date, date)?
     {
-        return Ok((DayPlan::Off(reason), PlanSource::JobDates(rule.name.clone())));
+        return Ok((DayPlan::Off(reason), PlanSource::TaskDates(rule.name.clone())));
     }
-    // A schedule for the date before that runs only after the job's dates: without it, every day
+    // A schedule for the date before that runs only after the task's dates: without it, every day
     // after a day off would run the same latest date again.
-    if schedule.only_after_job_dates
-        && let Some(job) = registry.job(schedule.job)
-        && let Some(rule) = &job.spec.dates
+    if schedule.only_after_task_dates
+        && let Some(task) = registry.task(schedule.task)
+        && let Some(rule) = &task.spec.dates
         && let Some(day_before) = date.pred_opt()
-        && let DateIs::Off(reason) = job_date_is(schedule, rule, date, day_before)?
+        && let DateIs::Off(reason) = task_date_is(schedule, rule, date, day_before)?
     {
         let reason = crate::reasons::day_before_not_a_date(day_before, &reason);
-        return Ok((DayPlan::Off(reason), PlanSource::JobDates(rule.name.clone())));
+        return Ok((DayPlan::Off(reason), PlanSource::TaskDates(rule.name.clone())));
     }
     Ok((DayPlan::Normal, PlanSource::Normal))
 }
 
-/// What the job's dates rule says about `asked`, on the schedule's `date`. A rule that takes the
+/// What the task's dates rule says about `asked`, on the schedule's `date`. A rule that takes the
 /// input is asked with the input the schedule gives an occurrence at the start of `date`.
-fn job_date_is(
+fn task_date_is(
     schedule: &CompiledSchedule,
     rule: &DatesRule,
     date: NaiveDate,

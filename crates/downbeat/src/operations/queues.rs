@@ -11,9 +11,9 @@ use crate::store::runs::RunRow;
 use crate::store::workers;
 use crate::views;
 
-/// Every queue a job uses, by name.
+/// Every queue a task uses, by name.
 pub(crate) async fn queues(ops: &Operations) -> Result<Vec<QueueView>, Error> {
-    let mut names: Vec<String> = ops.registry.jobs.values().map(|job| job.spec.policy.queue.to_owned()).collect();
+    let mut names: Vec<String> = ops.registry.tasks.values().map(|task| task.spec.limits.queue.to_owned()).collect();
     names.sort();
     names.dedup();
     let workers = workers::running(&ops.pool).await?;

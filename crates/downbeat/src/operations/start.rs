@@ -1,21 +1,21 @@
-//! Starting a job, or a schedule's job now, and what its own date rules would do to a run, which a
+//! Starting a task, or a schedule's task now, and what its own date rules would do to a run, which a
 //! start's preview and a retry's preview both report.
 
 use crate::rpc::types::{StartRequest, Started};
 use chrono::NaiveDate;
 use serde_json::Value;
 
-use super::{Acted, Actor, Error, Mode, Operations, job, known_schedule, refuse_absent};
+use super::{Acted, Actor, Error, Mode, Operations, known_schedule, refuse_absent, task};
 use crate::evaluate;
-use crate::job::KeyedInput;
 use crate::pipeline::NeedTest;
 use crate::reasons;
-use crate::registry::{RegisteredJob, Registry};
+use crate::registry::{RegisteredTask, Registry};
 use crate::schedule::plan::{PlanSource, ScheduleOverride};
 use crate::schedule::{DayPlan, Occurrence, plan};
 use crate::start_options::StartOptions;
 use crate::starting::{self, CheckedStart};
 use crate::store::{history, overrides, pauses, runs};
+use crate::task::KeyedInput;
 
 /// An idempotency key and the scope it is unique in. A start with the key of an earlier one in the
 /// same scope answers that start's run.
@@ -37,7 +37,7 @@ impl Idempotency {
     }
 }
 
-/// Starts the job `name`, or, previewed, says what starting it would do.
+/// Starts the task `name`, or, previewed, says what starting it would do.
 pub(crate) async fn start(
     ops: &Operations,
     actor: &Actor,
@@ -46,11 +46,11 @@ pub(crate) async fn start(
     request: &StartRequest,
     idempotency: Option<Idempotency>,
 ) -> Result<Acted<Started>, Error> {
-    let found = job(&ops.registry, name)?;
+    let found = task(&ops.registry, name)?;
     refuse_absent(&ops.registry, found)?;
     refuse_date_of_undated(found, request)?;
     let asked = Asked {
-        job: found,
+        task: found,
         input: request.input.clone(),
         strict: true,
         schedule: None,
@@ -60,7 +60,7 @@ pub(crate) async fn start(
     start_asked(ops, actor, mode, asked, request, idempotency).await
 }
 
-/// Starts schedule `name`'s job now, with the input the schedule gives an occurrence now. Dated
+/// Starts schedule `name`'s task now, with the input the schedule gives an occurrence now. Dated
 /// overrides do not hold it back; the preview says when today is off.
 pub(crate) async fn start_schedule(
     ops: &Operations,
@@ -74,13 +74,13 @@ pub(crate) async fn start_schedule(
     if !request.input.is_null() {
         return Err(Error::BadInput(format!("schedule {name} supplies the input; leave `input` out")));
     }
-    let found = job(&ops.registry, schedule.job)?;
+    let found = task(&ops.registry, schedule.task)?;
     refuse_date_of_undated(found, request)?;
     let now = crate::store::database_now(&ops.pool).await?;
     let occurrence = Occurrence::at_instant(now, schedule.zone);
     let input = schedule.input_for(&occurrence).map_err(Error::BadInput)?;
     // Run now is for the date the schedule would give an occurrence now, unless the request names
-    // one. On a date the job does not have, it is for the job's latest date, as any start is.
+    // one. On a date the task does not have, it is for the task's latest date, as any start is.
     let mut effects = vec![format!("Would take the input {input} from schedule {name}.")];
     let for_date = match request.for_date {
         Some(date) => Some(date),
@@ -103,9 +103,9 @@ pub(crate) async fn start_schedule(
         let overrides =
             overrides::of_schedule(&ops.pool, name).await?.into_iter().map(ScheduleOverride::from).collect::<Vec<_>>();
         match plan::plan_for(&ops.registry, schedule, &overrides, occurrence.date()) {
-            // A date the job's own `dates` rule turns off is the job's to say, below. A schedule for
-            // the date before is off only by `.only_after_job_dates()`, and its run would still run.
-            Ok((DayPlan::Off(_), PlanSource::JobDates(_))) if !schedule.for_previous_date => {}
+            // A date the task's own `dates` rule turns off is the task's to say, below. A schedule for
+            // the date before is off only by `.only_after_task_dates()`, and its run would still run.
+            Ok((DayPlan::Off(_), PlanSource::TaskDates(_))) if !schedule.for_previous_date => {}
             Ok((DayPlan::Off(reason), _)) => {
                 effects.push(format!("Today is off for this schedule: {reason}; it would run anyway."));
             }
@@ -113,13 +113,13 @@ pub(crate) async fn start_schedule(
             Err(error) => effects.push(format!("Today's plan for this schedule could not be read: {error}.")),
         }
     }
-    let asked = Asked { job: found, input, strict: false, schedule: Some(name.to_owned()), for_date, effects };
+    let asked = Asked { task: found, input, strict: false, schedule: Some(name.to_owned()), for_date, effects };
     start_asked(ops, actor, mode, asked, request, idempotency).await
 }
 
-/// A request field is never silently dropped: an undated job's run has no date, so a start that
+/// A request field is never silently dropped: an undated task's run has no date, so a start that
 /// names one is refused. `run.start` still ignores it, since a dated run's children may be undated.
-fn refuse_date_of_undated(found: &RegisteredJob, request: &StartRequest) -> Result<(), Error> {
+fn refuse_date_of_undated(found: &RegisteredTask, request: &StartRequest) -> Result<(), Error> {
     if request.for_date.is_some() && !found.spec.dated {
         return Err(Error::BadRequest(format!(
             "{} is not dated, so it takes no `for_date`; leave it out",
@@ -129,9 +129,9 @@ fn refuse_date_of_undated(found: &RegisteredJob, request: &StartRequest) -> Resu
     Ok(())
 }
 
-/// A start once its job and input are known.
+/// A start once its task and input are known.
 struct Asked<'a> {
-    job: &'a RegisteredJob,
+    task: &'a RegisteredTask,
     input: Value,
     /// Whether the input is decoded strictly, as a caller's is; a schedule's is read as firing
     /// reads it.
@@ -152,7 +152,7 @@ async fn start_asked(
     request: &StartRequest,
     idempotency: Option<Idempotency>,
 ) -> Result<Acted<Started>, Error> {
-    let Asked { job: found, input, strict, schedule, for_date, mut effects } = asked;
+    let Asked { task: found, input, strict, schedule, for_date, mut effects } = asked;
     let name = found.spec.name;
     let KeyedInput { input, hash: input_hash, turn_value } = found
         .spec
@@ -173,14 +173,14 @@ async fn start_asked(
         return preview_start(ops, found, &input, &input_hash, &options, date, effects).await;
     }
     let request = CheckedStart {
-        job: name.to_owned(),
+        task: name.to_owned(),
         input,
         input_hash,
         turn_value,
         options,
         started_by: actor.started_by(),
         actor: Some(actor.audit_name().to_owned()),
-        // A schedule run now keys on its schedule too, so one key cannot cross a job's schedules.
+        // A schedule run now keys on its schedule too, so one key cannot cross a task's schedules.
         idempotency: idempotency.map(|Idempotency { scope, key }| {
             let key = match &schedule {
                 Some(schedule) => format!("schedule {schedule}: {key}"),
@@ -198,7 +198,7 @@ async fn start_asked(
 /// `for_date` is the run's date, from `Registry::start_date`.
 async fn preview_start(
     ops: &Operations,
-    found: &RegisteredJob,
+    found: &RegisteredTask,
     input: &Value,
     input_hash: &str,
     options: &StartOptions,
@@ -215,10 +215,10 @@ async fn preview_start(
             effects
                 .push(format!("Would join run {}, which is already queued for the same work.", reasons::short(run_id)));
         }
-        _ => effects.push(format!("Would create a run of {name} on queue {}.", found.spec.policy.queue)),
+        _ => effects.push(format!("Would create a run of {name} on queue {}.", found.spec.limits.queue)),
     }
     let mut children = ops.registry.children.get(name).cloned().unwrap_or_default();
-    children.retain(|child| ops.registry.job(child).is_some_and(|child| child.present_here));
+    children.retain(|child| ops.registry.task(child).is_some_and(|child| child.present_here));
     if options.without_children || children.is_empty() {
         effects.push("Nothing would follow it.".to_owned());
     } else {
@@ -229,11 +229,11 @@ async fn preview_start(
     Ok(Acted::preview(effects, false_conditions))
 }
 
-/// The conditions of a job that are false right now, for a start that would ignore them. Unlike
+/// The conditions of a task that are false right now, for a start that would ignore them. Unlike
 /// preparing a run, every condition is evaluated, and one that panics or errs counts as false.
 async fn false_conditions(
     ops: &Operations,
-    found: &RegisteredJob,
+    found: &RegisteredTask,
     input: &Value,
     for_date: Option<NaiveDate>,
 ) -> Result<Vec<String>, Error> {
@@ -245,31 +245,31 @@ async fn false_conditions(
     }
     for need in &found.needs {
         let met = match need.test {
-            NeedTest::DoneWithin(within) => history::succeeded_within(&ops.pool, need.job, within).await?,
+            NeedTest::DoneWithin(within) => history::succeeded_within(&ops.pool, need.task, within).await?,
             NeedTest::DoneOnSameDate => match for_date {
                 Some(date) => {
-                    ops.registry.needed_date_off(need.job, date).map_err(Error::RuleFailed)?
-                        || history::succeeded_on_date(&ops.pool, need.job, date).await?
+                    ops.registry.needed_date_off(need.task, date).map_err(Error::RuleFailed)?
+                        || history::succeeded_on_date(&ops.pool, need.task, date).await?
                 }
                 None => false,
             },
         };
         if !met {
-            false_now.push(format!("needs {}", need.job));
+            false_now.push(format!("needs {}", need.task));
         }
     }
     // `if_changed` is not listed: it applies only to runs a schedule or a link starts.
     Ok(false_now)
 }
 
-/// What the job's own rules about the date would do to a run for `date` prepared at `at`, as
+/// What the task's own rules about the date would do to a run for `date` prepared at `at`, as
 /// preparing it would decide: skip a date its `dates` rule turns off, wait for a date its
 /// `not_before` rule says is not ready, and expire a run whose latest start, by its `not_after`
 /// rule, has passed by the time it may start. `date` is the date the rules look at, from
 /// `Registry::date_of_run`; an `input` of `None` is not known yet.
 pub(crate) fn date_effects(
     registry: &Registry,
-    found: &RegisteredJob,
+    found: &RegisteredTask,
     input: Option<&Value>,
     date: NaiveDate,
     ignore_conditions: bool,

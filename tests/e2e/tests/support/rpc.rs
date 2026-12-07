@@ -7,7 +7,7 @@
 
 use chrono::Utc;
 use downbeat::rpc::types::{
-    ErrorCode, JobView, PauseKind, PauseRequest, Preview, QueuedBecause, RunView, StartRequest, Started,
+    ErrorCode, PauseKind, PauseRequest, Preview, QueuedBecause, RunView, StartRequest, Started, TaskView,
 };
 use downbeat::rpc::{Client, Code, Error, LOCAL_DEVELOPMENT_KEY, Request};
 use serde::Serialize;
@@ -120,14 +120,14 @@ impl Rpc {
         self.post(body, Some(&self.key)).await
     }
 
-    /// Starts `job` with this input; the start must succeed.
-    pub async fn start_job(&self, job: &str, input: impl Serialize) -> Started {
-        self.call(start_call(job, self::input(input))).await
+    /// Starts `task` with this input; the start must succeed.
+    pub async fn start_task(&self, task: &str, input: impl Serialize) -> Started {
+        self.call(start_call(task, self::input(input))).await
     }
 
-    /// Starts `job` with this request; the start must succeed.
-    pub async fn start_job_with(&self, job: &str, request: StartRequest) -> Started {
-        self.call(start_call(job, request)).await
+    /// Starts `task` with this request; the start must succeed.
+    pub async fn start_task_with(&self, task: &str, request: StartRequest) -> Started {
+        self.call(start_call(task, request)).await
     }
 
     /// Runs `schedule` now with this request; the start must succeed.
@@ -135,12 +135,12 @@ impl Rpc {
         self.call(run_now_call(schedule, request)).await
     }
 
-    /// A start of `job` with this input, to set options on and then send or preview.
-    pub fn start(&self, job: &str, input: &impl Serialize) -> Start {
-        Start::job(&self.client, job, input)
+    /// A start of `task` with this input, to set options on and then send or preview.
+    pub fn start(&self, task: &str, input: &impl Serialize) -> Start {
+        Start::task(&self.client, task, input)
     }
 
-    /// A start of the schedule's job now, with the input the schedule gives, to set options on and
+    /// A start of the schedule's task now, with the input the schedule gives, to set options on and
     /// then send or preview.
     pub fn start_schedule(&self, schedule: &str) -> Start {
         let request = StartRequest::default();
@@ -152,9 +152,9 @@ impl Rpc {
         self.call(Request::RunsGet { id }).await
     }
 
-    /// One job; it must exist.
-    pub async fn job(&self, name: &str) -> JobView {
-        self.call(Request::JobsGet { name: name.into() }).await
+    /// One task; it must exist.
+    pub async fn task(&self, name: &str) -> TaskView {
+        self.call(Request::TasksGet { name: name.into() }).await
     }
 
     /// Retries a run through `runs.retry`, answering the new run's id.
@@ -169,21 +169,21 @@ impl Rpc {
         self.client.call_as(Request::RunsRetry { id: run, preview: true }).await
     }
 
-    /// Pauses a schedule, job or queue named `name` until it is resumed.
+    /// Pauses a schedule, task or queue named `name` until it is resumed.
     pub async fn pause_until_resumed(&self, kind: PauseKind, name: &str, note: &str) {
         let request = PauseRequest::new(note).until_resumed();
         let _: downbeat::rpc::types::Done = self.call(pause(kind, Some(name), request)).await;
     }
 }
 
-/// A start of a job with this input and every option at its default.
+/// A start of a task with this input and every option at its default.
 pub fn input(input: impl Serialize) -> StartRequest {
     StartRequest::new(serde_json::to_value(input).expect("a test input is JSON"))
 }
 
-/// `jobs.start` of `job` with this request, without an idempotency key or preview.
-pub fn start_call(job: &str, request: StartRequest) -> Request {
-    Request::JobsStart { name: job.to_owned(), request, idempotency_key: None, preview: false }
+/// `tasks.start` of `task` with this request, without an idempotency key or preview.
+pub fn start_call(task: &str, request: StartRequest) -> Request {
+    Request::TasksStart { name: task.to_owned(), request, idempotency_key: None, preview: false }
 }
 
 /// `schedules.run_now` of `schedule`, without an idempotency key or preview.
@@ -218,7 +218,7 @@ pub fn refusal_message(error: &Error) -> &str {
 }
 
 enum Target {
-    Job(String),
+    Task(String),
     Schedule(String),
 }
 
@@ -232,9 +232,9 @@ pub struct Start {
 }
 
 impl Start {
-    /// A start of `job` with this input by `client`, such as a second caller's.
-    pub fn job(client: &Client, job: &str, input: &impl Serialize) -> Start {
-        Start { client: client.clone(), target: Target::Job(job.to_owned()), request: self::input(input), key: None }
+    /// A start of `task` with this input by `client`, such as a second caller's.
+    pub fn task(client: &Client, task: &str, input: &impl Serialize) -> Start {
+        Start { client: client.clone(), target: Target::Task(task.to_owned()), request: self::input(input), key: None }
     }
 
     pub fn for_date(mut self, date: chrono::NaiveDate) -> Self {
@@ -270,16 +270,16 @@ impl Start {
     fn into_request(self, preview: bool) -> Request {
         let Start { target, request, key: idempotency_key, .. } = self;
         match target {
-            Target::Job(name) => Request::JobsStart { name, request, idempotency_key, preview },
+            Target::Task(name) => Request::TasksStart { name, request, idempotency_key, preview },
             Target::Schedule(name) => Request::SchedulesRunNow { name, request, idempotency_key, preview },
         }
     }
 }
 
-/// Starts a job with a `wait_until` an hour from now.
-pub async fn start_later(rpc: &Rpc, job: &str, value: serde_json::Value) -> Uuid {
+/// Starts a task with a `wait_until` an hour from now.
+pub async fn start_later(rpc: &Rpc, task: &str, value: serde_json::Value) -> Uuid {
     let later = Utc::now() + chrono::TimeDelta::hours(1);
-    rpc.start_job_with(job, input(value).wait_until(later)).await.run_id()
+    rpc.start_task_with(task, input(value).wait_until(later)).await.run_id()
 }
 
 /// Why a queued run waits, as its word; empty when it does not.

@@ -1,17 +1,17 @@
-//! Idempotency keys: the run each `(actor, job, key)` produced, so a repeated request returns it.
+//! Idempotency keys: the run each `(actor, task, key)` produced, so a repeated request returns it.
 
 use sqlx::PgConnection;
 use uuid::Uuid;
 
 /// Claims a key for a start about to create its run, with a placeholder run id. False when the
 /// key was claimed before; a claim in flight makes this wait on the unique index until it commits.
-pub(crate) async fn claim(connection: &mut PgConnection, actor: &str, job: &str, key: &str) -> sqlx::Result<bool> {
+pub(crate) async fn claim(connection: &mut PgConnection, actor: &str, task: &str, key: &str) -> sqlx::Result<bool> {
     let claimed: Option<Uuid> = sqlx::query_scalar(
-        "INSERT INTO downbeat.idempotency (actor, job_name, key, run_id) VALUES ($1, $2, $3, $4)
+        "INSERT INTO downbeat.idempotency (actor, task_name, key, run_id) VALUES ($1, $2, $3, $4)
              ON CONFLICT DO NOTHING RETURNING run_id",
     )
     .bind(actor)
-    .bind(job)
+    .bind(task)
     .bind(key)
     .bind(Uuid::nil())
     .fetch_optional(connection)
@@ -20,10 +20,10 @@ pub(crate) async fn claim(connection: &mut PgConnection, actor: &str, job: &str,
 }
 
 /// The run a key produced.
-pub(crate) async fn run_of(connection: &mut PgConnection, actor: &str, job: &str, key: &str) -> sqlx::Result<Uuid> {
-    sqlx::query_scalar("SELECT run_id FROM downbeat.idempotency WHERE actor = $1 AND job_name = $2 AND key = $3")
+pub(crate) async fn run_of(connection: &mut PgConnection, actor: &str, task: &str, key: &str) -> sqlx::Result<Uuid> {
+    sqlx::query_scalar("SELECT run_id FROM downbeat.idempotency WHERE actor = $1 AND task_name = $2 AND key = $3")
         .bind(actor)
-        .bind(job)
+        .bind(task)
         .bind(key)
         .fetch_one(connection)
         .await
@@ -33,13 +33,13 @@ pub(crate) async fn run_of(connection: &mut PgConnection, actor: &str, job: &str
 pub(crate) async fn produced(
     connection: &mut PgConnection,
     actor: &str,
-    job: &str,
+    task: &str,
     key: &str,
     run_id: Uuid,
 ) -> sqlx::Result<()> {
-    sqlx::query("UPDATE downbeat.idempotency SET run_id = $4 WHERE actor = $1 AND job_name = $2 AND key = $3")
+    sqlx::query("UPDATE downbeat.idempotency SET run_id = $4 WHERE actor = $1 AND task_name = $2 AND key = $3")
         .bind(actor)
-        .bind(job)
+        .bind(task)
         .bind(key)
         .bind(run_id)
         .execute(connection)

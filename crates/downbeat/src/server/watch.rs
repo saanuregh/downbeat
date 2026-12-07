@@ -1,4 +1,4 @@
-//! Watching for jobs that are overdue or recovered, and telling `on_event` once.
+//! Watching for tasks that are overdue or recovered, and telling `on_event` once.
 
 use chrono::{DateTime, Utc};
 use sqlx::PgPool;
@@ -9,23 +9,23 @@ use crate::store::audit;
 use crate::store::history::{self, Watched};
 
 pub(crate) async fn watch_once(pool: &PgPool, registry: &Registry) -> sqlx::Result<()> {
-    overdue_jobs(pool, registry).await
+    overdue_tasks(pool, registry).await
 }
 
-async fn overdue_jobs(pool: &PgPool, registry: &Registry) -> sqlx::Result<()> {
+async fn overdue_tasks(pool: &PgPool, registry: &Registry) -> sqlx::Result<()> {
     let watched: Vec<Watched> = registry
-        .jobs
+        .tasks
         .iter()
-        .filter_map(|(name, job)| {
-            let every = job.spec.policy.expect_success_every?;
-            Some(Watched { job: name, schedules: &job.schedules, every })
+        .filter_map(|(name, task)| {
+            let every = task.spec.limits.expect_success_every?;
+            Some(Watched { task: name, schedules: &task.schedules, every })
         })
         .collect();
     let waits = history::waits_for_success(pool, &watched).await?;
-    for (name, job) in &registry.jobs {
+    for (name, task) in &registry.tasks {
         let Some(&wait) = waits.get(*name) else { continue };
         if wait.overdue {
-            report_overdue(pool, name, job.spec.policy.queue, wait).await?;
+            report_overdue(pool, name, task.spec.limits.queue, wait).await?;
         } else if let Some(last_success) = wait.last_success {
             report_recovered(pool, name, last_success).await?;
         }
@@ -33,32 +33,32 @@ async fn overdue_jobs(pool: &PgPool, registry: &Registry) -> sqlx::Result<()> {
     Ok(())
 }
 
-/// Raises `JobOverdue` once per lapse. The check and the event share a transaction under a lock per
-/// job, so two servers watching at once raise it once between them.
-async fn report_overdue(pool: &PgPool, job: &str, queue: &str, wait: history::Wait) -> sqlx::Result<()> {
+/// Raises `TaskOverdue` once per lapse. The check and the event share a transaction under a lock per
+/// task, so two servers watching at once raise it once between them.
+async fn report_overdue(pool: &PgPool, task: &str, queue: &str, wait: history::Wait) -> sqlx::Result<()> {
     let mut transaction = pool.begin().await?;
-    audit::lock_lapses(&mut transaction, job).await?;
-    if !audit::overdue_quiet(&mut transaction, job, queue, wait.since).await? {
-        let event = Event::JobOverdue { job: job.to_owned(), last_success: wait.last_success };
-        audit::event(&mut transaction, &event, Some(job), None, None).await?;
+    audit::lock_lapses(&mut transaction, task).await?;
+    if !audit::overdue_quiet(&mut transaction, task, queue, wait.since).await? {
+        let event = Event::TaskOverdue { task: task.to_owned(), last_success: wait.last_success };
+        audit::event(&mut transaction, &event, Some(task), None, None).await?;
     }
     transaction.commit().await
 }
 
-/// Raises `JobRecovered` once when the job's latest lapse event is `JobOverdue` and it has
-/// succeeded since. It is read first without the lock, so a job that is not recovering costs one
+/// Raises `TaskRecovered` once when the task's latest lapse event is `TaskOverdue` and it has
+/// succeeded since. It is read first without the lock, so a task that is not recovering costs one
 /// indexed read, then again under the lock `report_overdue` takes.
-async fn report_recovered(pool: &PgPool, job: &str, last_success: DateTime<Utc>) -> sqlx::Result<()> {
+async fn report_recovered(pool: &PgPool, task: &str, last_success: DateTime<Utc>) -> sqlx::Result<()> {
     let mut connection = pool.acquire().await?;
-    if audit::told_overdue_before(&mut connection, job, last_success).await?.is_none() {
+    if audit::told_overdue_before(&mut connection, task, last_success).await?.is_none() {
         return Ok(());
     }
     drop(connection);
     let mut transaction = pool.begin().await?;
-    audit::lock_lapses(&mut transaction, job).await?;
-    if let Some(overdue_since) = audit::told_overdue_before(&mut transaction, job, last_success).await? {
-        let event = Event::JobRecovered { job: job.to_owned(), overdue_since };
-        audit::event(&mut transaction, &event, Some(job), None, None).await?;
+    audit::lock_lapses(&mut transaction, task).await?;
+    if let Some(overdue_since) = audit::told_overdue_before(&mut transaction, task, last_success).await? {
+        let event = Event::TaskRecovered { task: task.to_owned(), overdue_since };
+        audit::event(&mut transaction, &event, Some(task), None, None).await?;
     }
     transaction.commit().await
 }

@@ -1,4 +1,4 @@
-//! The child process: where job functions run.
+//! The child process: where task functions run.
 //!
 //! A worker starts its own binary with `DOWNBEAT_CHILD_FD` set once a slot has claimed a run. The
 //! child builds the definition, says it is ready, and then calls the one function the worker asks
@@ -26,18 +26,18 @@ use tracing::Instrument;
 use self::protocol::{ChildEnding, ChildStart, FromChild, RunInfo, ToChild};
 use crate::definition::Definition;
 use crate::env;
-use crate::job::{
-    Body, JobEnding, JobError, KeyedInput, MAX_VALUE_BYTES, ProgramSpec, Run, RunLink, RunStartRequest, Started,
+use crate::registry::Registry;
+use crate::task::{
+    Body, KeyedInput, MAX_VALUE_BYTES, ProgramSpec, Run, RunLink, RunStartRequest, Started, TaskEnding, TaskError,
     Warnings, storable_text,
 };
-use crate::registry::Registry;
 
 /// Answers the running function waits for, by request number.
 type Pending = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Option<Started>, String>>>>>;
 
 /// Runs the child until the worker closes the socket.
 pub(crate) fn main(definition: fn() -> Definition, descriptor: &str) -> std::process::ExitCode {
-    // A job's log lines go to standard error, each inside a span that names its run.
+    // A task's log lines go to standard error, each inside a span that names its run.
     crate::cli::init_logging();
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("a tokio runtime");
     match runtime.block_on(serve(definition, descriptor)) {
@@ -63,7 +63,7 @@ async fn serve(definition: fn() -> Definition, descriptor: &str) -> Result<(), P
     let owned = unsafe { OwnedFd::from_raw_fd(descriptor) };
     let socket_error = |source| ProcessError::io("the socket to the worker", source);
     // The worker clears close-on-exec to hand the socket over; set it again, so no program this
-    // child starts (a job's program step) inherits the socket and can write to the worker.
+    // child starts (a task's program step) inherits the socket and can write to the worker.
     // SAFETY: fcntl only sets a flag on a descriptor this process owns.
     #[allow(unsafe_code)]
     if unsafe { libc::fcntl(descriptor, libc::F_SETFD, libc::FD_CLOEXEC) } == -1 {
@@ -128,10 +128,10 @@ fn go(
     pending: &Pending,
 ) {
     let run_id = info.run_id;
-    // A program job never comes here: the worker calls its function and starts its program itself.
-    let Some(Body::Function(body)) = registry.job(&info.job).map(|job| &job.spec.body) else {
+    // A program task never comes here: the worker calls its function and starts its program itself.
+    let Some(Body::Function(body)) = registry.task(&info.task).map(|task| &task.spec.body) else {
         let _ = outgoing.send(FromChild::Ended {
-            ending: ChildEnding::BadInput(format!("this build has no job function named {}", info.job)),
+            ending: ChildEnding::BadInput(format!("this build has no task function named {}", info.task)),
             warnings: Vec::new(),
         });
         return;
@@ -140,7 +140,7 @@ fn go(
         outgoing: outgoing.clone(),
         pending: Arc::clone(pending),
         registry: Arc::clone(registry),
-        kill_grace: registry.job(&info.job).map_or(registry.settings.kill_grace, |job| registry.kill_grace(job)),
+        kill_grace: registry.task(&info.task).map_or(registry.settings.kill_grace, |task| registry.kill_grace(task)),
         next: AtomicU64::new(0),
         starts: AtomicU64::new(0),
         warnings: Mutex::new(Warnings::default()),
@@ -160,7 +160,7 @@ fn go(
     let future = body(run, input, Arc::clone(&registry.dependencies));
     let outgoing = outgoing.clone();
     // ERROR level, so no log filter drops the span and a kept line always names its run.
-    let span = tracing::error_span!("run", run_id = %run_id, job = %info.job);
+    let span = tracing::error_span!("run", run_id = %run_id, task = %info.task);
     tokio::spawn(async move {
         let ending = match tokio::spawn(future.instrument(span)).await {
             Ok(result) => ending_of(result),
@@ -171,19 +171,19 @@ fn go(
     });
 }
 
-fn ending_of(result: Result<Value, JobError>) -> ChildEnding {
+fn ending_of(result: Result<Value, TaskError>) -> ChildEnding {
     match result {
         Ok(output) => {
             let size = output.to_string().len();
             if size > MAX_VALUE_BYTES { ChildEnding::OutputTooLarge(size) } else { ChildEnding::Output(output) }
         }
-        Err(JobError(JobEnding::Skip(reason))) => ChildEnding::Skip(cap_text(reason)),
-        Err(JobError(JobEnding::NotReady(reason))) => ChildEnding::NotReady(cap_text(reason)),
-        Err(JobError(JobEnding::Fail(reason))) => ChildEnding::Fail(cap_text(reason)),
-        Err(JobError(JobEnding::BadInput(error))) => ChildEnding::BadInput(cap_text(error)),
-        Err(JobError(JobEnding::Error(error))) => ChildEnding::Error(cap_text(error)),
-        Err(JobError(JobEnding::StepCancelled(reason))) => ChildEnding::StepCancelled(cap_text(reason)),
-        Err(JobError(JobEnding::ProgramFailed { code, signal, stderr_tail, .. })) => {
+        Err(TaskError(TaskEnding::Skip(reason))) => ChildEnding::Skip(cap_text(reason)),
+        Err(TaskError(TaskEnding::NotReady(reason))) => ChildEnding::NotReady(cap_text(reason)),
+        Err(TaskError(TaskEnding::Fail(reason))) => ChildEnding::Fail(cap_text(reason)),
+        Err(TaskError(TaskEnding::BadInput(error))) => ChildEnding::BadInput(cap_text(error)),
+        Err(TaskError(TaskEnding::Error(error))) => ChildEnding::Error(cap_text(error)),
+        Err(TaskError(TaskEnding::StepCancelled(reason))) => ChildEnding::StepCancelled(cap_text(reason)),
+        Err(TaskError(TaskEnding::ProgramFailed { code, signal, stderr_tail, .. })) => {
             ChildEnding::ProgramFailed { code, signal, stderr_tail }
         }
     }
@@ -211,7 +211,7 @@ struct ChildLink {
     outgoing: mpsc::UnboundedSender<FromChild>,
     pending: Pending,
     registry: Arc<Registry>,
-    /// The job's grace, for its program steps.
+    /// The task's grace, for its program steps.
     kill_grace: Duration,
     /// Request numbers for answers the function waits for.
     next: AtomicU64,
@@ -240,13 +240,13 @@ impl RunLink for ChildLink {
         self.warnings.lock().expect("warnings").push(text);
     }
 
-    fn checkpoint(&self, state: Value) -> Pin<Box<dyn Future<Output = crate::job::JobResult<()>> + Send + '_>> {
+    fn checkpoint(&self, state: Value) -> Pin<Box<dyn Future<Output = crate::task::TaskResult<()>> + Send + '_>> {
         let answer = self.ask(|request| FromChild::Checkpoint { state, request });
         Box::pin(async move {
             match answer.await {
                 Ok(Ok(_)) => Ok(()),
-                Ok(Err(error)) => Err(JobError::msg(error)),
-                Err(_) => Err(JobError::msg("the worker went away before the checkpoint was stored")),
+                Ok(Err(error)) => Err(TaskError::msg(error)),
+                Err(_) => Err(TaskError::msg("the worker went away before the checkpoint was stored")),
             }
         })
     }
@@ -254,27 +254,27 @@ impl RunLink for ChildLink {
     fn start(
         &self,
         request: RunStartRequest,
-    ) -> Pin<Box<dyn Future<Output = crate::job::JobResult<Started>> + Send + '_>> {
+    ) -> Pin<Box<dyn Future<Output = crate::task::TaskResult<Started>> + Send + '_>> {
         Box::pin(async move {
-            let job = self
+            let task = self
                 .registry
-                .job(&request.job)
-                .ok_or_else(|| JobError::msg(format!("there is no job named {}", request.job)))?;
+                .task(&request.task)
+                .ok_or_else(|| TaskError::msg(format!("there is no task named {}", request.task)))?;
             let mut options = request.request;
-            let KeyedInput { input, hash: input_hash, turn_value } = job
+            let KeyedInput { input, hash: input_hash, turn_value } = task
                 .spec
                 .input_ops
-                .keyed(&request.job, std::mem::take(&mut options.input), true)
-                .map_err(JobError::msg)?;
+                .keyed(&request.task, std::mem::take(&mut options.input), true)
+                .map_err(TaskError::msg)?;
             options.input = input;
             let position = self.starts.fetch_add(1, Ordering::SeqCst);
-            let start = ChildStart { job: request.job, request: options, input_hash, turn_value, position };
+            let start = ChildStart { task: request.task, request: options, input_hash, turn_value, position };
             let answer = self.ask(|request| FromChild::Start { request, start });
             match answer.await {
                 Ok(Ok(Some(started))) => Ok(started),
-                Ok(Ok(None)) => Err(JobError::msg("the worker gave no run for this start")),
-                Ok(Err(error)) => Err(JobError::msg(error)),
-                Err(_) => Err(JobError::msg("the worker went away before the job was started")),
+                Ok(Ok(None)) => Err(TaskError::msg("the worker gave no run for this start")),
+                Ok(Err(error)) => Err(TaskError::msg(error)),
+                Err(_) => Err(TaskError::msg("the worker went away before the task was started")),
             }
         })
     }
@@ -282,7 +282,7 @@ impl RunLink for ChildLink {
         &'a self,
         run: &'a Run,
         program: ProgramSpec,
-    ) -> Pin<Box<dyn Future<Output = crate::job::JobResult<()>> + Send + 'a>> {
+    ) -> Pin<Box<dyn Future<Output = crate::task::TaskResult<()>> + Send + 'a>> {
         Box::pin(crate::program_runner::run_step(
             run,
             program,

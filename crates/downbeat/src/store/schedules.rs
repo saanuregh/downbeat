@@ -98,7 +98,7 @@ pub(crate) async fn fired(
 /// error; all but now are null when no schedule has state.
 pub(crate) type StateRow = (DateTime<Utc>, Option<String>, Option<DateTime<Utc>>, Option<String>);
 
-/// Each of these schedules (with its job, in the same order) that cannot fire, with when it began
+/// Each of these schedules (with its task, in the same order) that cannot fire, with when it began
 /// failing and its latest error, and the database's now.
 ///
 /// One row at least, so the database's now comes back with no schedule state too. A schedule
@@ -107,27 +107,27 @@ pub(crate) type StateRow = (DateTime<Utc>, Option<String>, Option<DateTime<Utc>>
 pub(crate) async fn states(
     executor: impl sqlx::PgExecutor<'_>,
     names: &[&str],
-    jobs: &[&str],
+    tasks: &[&str],
 ) -> sqlx::Result<Vec<StateRow>> {
     sqlx::query_as(
         "SELECT now(), state.schedule, first_failure.at, latest_failure.detail->>'error'
            FROM (SELECT 1) AS one
            LEFT JOIN (downbeat.schedule_state AS state
-                      JOIN unnest($1::text[], $2::text[]) AS registered(schedule, job)
+                      JOIN unnest($1::text[], $2::text[]) AS registered(schedule, task)
                         ON registered.schedule = state.schedule) ON true
            LEFT JOIN LATERAL (
                 SELECT at FROM downbeat.audit
                  WHERE action = 'event' AND detail->>'event' = 'schedule_failed'
-                   AND job_name = registered.job AND schedule = state.schedule AND at > state.watermark
+                   AND task_name = registered.task AND schedule = state.schedule AND at > state.watermark
                  ORDER BY at LIMIT 1) AS first_failure ON true
            LEFT JOIN LATERAL (
                 SELECT detail FROM downbeat.audit
                  WHERE action = 'event' AND detail->>'event' = 'schedule_failed'
-                   AND job_name = registered.job AND schedule = state.schedule AND at > state.watermark
+                   AND task_name = registered.task AND schedule = state.schedule AND at > state.watermark
                  ORDER BY at DESC LIMIT 1) AS latest_failure ON true",
     )
     .bind(names)
-    .bind(jobs)
+    .bind(tasks)
     .fetch_all(executor)
     .await
 }

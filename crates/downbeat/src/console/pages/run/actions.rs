@@ -88,7 +88,7 @@ async fn retry(cx: &Cx, fields: Fields) -> topcoat::Result<impl View> {
     act(cx, &action, &fields, move |mode| async move { runs::retry(ops, &actor, mode, run).await }, done).await
 }
 
-/// Starts the run's job again with the same input and date, in a new chain, even if the same
+/// Starts the run's task again with the same input and date, in a new chain, even if the same
 /// work is queued.
 #[page(POST "/(console)/runs/{id}/restart", with(Section::Runs))]
 async fn restart(cx: &Cx, fields: Fields) -> topcoat::Result<impl View> {
@@ -99,14 +99,14 @@ async fn restart(cx: &Cx, fields: Fields) -> topcoat::Result<impl View> {
     let run = runs::run(ops, run_id).await?;
     let back = format!("/runs/{run_id}");
     let subtitle = super::title(&run);
-    let title = format!("Restart a new chain from {}?", run.job);
+    let title = format!("Restart a new chain from {}?", run.task);
     let mut request = StartRequest::new(run.input.clone().unwrap_or_default()).even_if_queued();
     if let Some(date) = run.for_date {
         request = request.for_date(date);
     }
     // The run page's button carries a new key, which the confirm form posts again.
     let idempotency = fields.get(RESTART_KEY).map(|key| Idempotency::of(&person.actor(), key.to_owned()));
-    let job = run.job.clone();
+    let task = run.task.clone();
     let action = Action {
         title: &title,
         subtitle: Some(&subtitle),
@@ -116,7 +116,7 @@ async fn restart(cx: &Cx, fields: Fields) -> topcoat::Result<impl View> {
         note: Note::Absent,
     };
     let done = |started: crate::rpc::types::Started| format!("/runs/{}", started.run_id());
-    let restart = move |mode| async move { start(ops, &actor, mode, &job, &request, idempotency).await };
+    let restart = move |mode| async move { start(ops, &actor, mode, &task, &request, idempotency).await };
     act(cx, &action, &fields, restart, done).await
 }
 

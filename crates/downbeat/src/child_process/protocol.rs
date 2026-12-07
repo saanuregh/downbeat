@@ -8,7 +8,7 @@ use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use uuid::Uuid;
 
-use crate::job::Started;
+use crate::task::Started;
 
 /// The largest message either side accepts: inputs and outputs are capped well below this.
 const MAX_MESSAGE: u32 = 4 * 1024 * 1024;
@@ -17,7 +17,7 @@ const MAX_MESSAGE: u32 = 4 * 1024 * 1024;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct RunInfo {
     pub(crate) run_id: Uuid,
-    pub(crate) job: String,
+    pub(crate) task: String,
     pub(crate) attempt: u32,
     pub(crate) due_at: chrono::DateTime<chrono::Utc>,
     pub(crate) for_date: Option<chrono::NaiveDate>,
@@ -67,8 +67,8 @@ pub(crate) enum FromChild {
 /// A `run.start(…)` request, checked in the child where the input's type is known.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct ChildStart {
-    pub(crate) job: String,
-    /// The input, decoded and encoded again by its type, and the options the job asked for.
+    pub(crate) task: String,
+    /// The input, decoded and encoded again by its type, and the options the task asked for.
     pub(crate) request: crate::rpc::types::StartRequest,
     pub(crate) input_hash: String,
     pub(crate) turn_value: Option<String>,
@@ -89,7 +89,7 @@ pub(crate) enum ChildEnding {
     Panic(String),
     /// The output, in bytes, was over the limit.
     OutputTooLarge(usize),
-    /// The input did not decode into the job's type.
+    /// The input did not decode into the task's type.
     BadInput(String),
     /// A program step was stopped because the run was asked to stop.
     StepCancelled(String),

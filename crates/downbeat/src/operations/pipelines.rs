@@ -32,7 +32,7 @@ pub(crate) async fn pipeline(ops: &Operations, name: &str) -> Result<PipelineVie
 const PIPELINES_LIST_CHAINS: i64 = 5;
 const PIPELINE_CHAINS: i64 = 20;
 
-/// The newest chains of each named pipeline, newest first, with each job's latest status: two
+/// The newest chains of each named pipeline, newest first, with each task's latest status: two
 /// queries in all.
 async fn recent_chains(
     ops: &Operations,
@@ -43,15 +43,15 @@ async fn recent_chains(
     let chain_ids: Vec<Uuid> = chains.iter().map(|chain| chain.chain_id).collect();
     let statuses = chains::latest_statuses(&ops.pool, &chain_ids).await?;
     let mut by_pipeline: HashMap<String, Vec<ChainSummary>> = HashMap::new();
-    for ChainRow { chain_id, pipeline, first_job, started_at, cancelled_at, .. } in chains {
+    for ChainRow { chain_id, pipeline, first_task, started_at, cancelled_at, .. } in chains {
         let statuses = statuses
             .iter()
             .filter(|(id, _, _)| *id == chain_id)
-            .map(|(_, job, status)| (job.clone(), *status))
+            .map(|(_, task, status)| (task.clone(), *status))
             .collect();
         by_pipeline.entry(pipeline).or_default().push(ChainSummary {
             chain_id,
-            first_job,
+            first_task,
             started_at,
             statuses,
             cancelled: cancelled_at.is_some(),
@@ -61,16 +61,16 @@ async fn recent_chains(
 }
 
 fn pipeline_view(ops: &Operations, name: &str) -> PipelineView {
-    let jobs = ops.registry.pipelines.get(name).cloned().unwrap_or_default();
-    let nodes = jobs
+    let tasks = ops.registry.pipelines.get(name).cloned().unwrap_or_default();
+    let nodes = tasks
         .iter()
-        .filter_map(|job| ops.registry.job(job))
-        .map(|job| PipelineNode {
-            job: job.spec.name.to_owned(),
-            link: job.link.as_ref().map(|_| LinkKind::After),
-            parents: super::parents(job),
-            schedules: job.schedules.clone(),
+        .filter_map(|task| ops.registry.task(task))
+        .map(|task| PipelineNode {
+            task: task.spec.name.to_owned(),
+            link: task.link.as_ref().map(|_| LinkKind::After),
+            parents: super::parents(task),
+            schedules: task.schedules.clone(),
         })
         .collect();
-    PipelineView { name: name.to_owned(), jobs: nodes, recent_chains: Vec::new() }
+    PipelineView { name: name.to_owned(), tasks: nodes, recent_chains: Vec::new() }
 }

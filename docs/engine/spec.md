@@ -9,31 +9,31 @@ docs ([map](../README.md)) explain the same rules for their readers.
 
 Terms:
 
-- **Run**: one execution of a job. An unfinished run is a row of `downbeat.run`; a finished run is
+- **Run**: one execution of a task. An unfinished run is a row of `downbeat.run`; a finished run is
   a row of `downbeat.run_history`. A run is in exactly one of the two.
 - **Chain**: one starting run and every run linked from it. A row of `downbeat.chain`.
-- **Call**: one call of a run's function (or start of a program job's program).
+- **Call**: one call of a run's function (or start of a program task's program).
 - **Fence**: a counter on a run that is raised whenever the run changes hands.
 - **Now**: the database's `now()`, unless a rule says otherwise.
 
-## 1. Jobs and the definition
+## 1. Tasks and the definition
 
-Modules: `job/`, `definition.rs`, `registry/`, `check.rs`, `env.rs`, `cli.rs`, `testing/`, `downbeat-macros`.
+Modules: `task/`, `definition.rs`, `registry/`, `check.rs`, `env.rs`, `cli.rs`, `testing/`, `downbeat-macros`.
 
-1. A job's name is its function's name, or the `name` given in its attribute. Names must be unique
+1. A task's name is its function's name, or the `name` given in its attribute. Names must be unique
    across the definition.
-2. A job function must be `async`, non-generic, take `Run` first, then `date: ForDate` if it is
+2. A task function must be `async`, non-generic, take `Run` first, then `date: ForDate` if it is
    dated, then at most one input by value, then any number of dependencies by shared reference,
-   and return `JobResult<T>` with `T: JobData`.
-   A program job's function (`#[program]`) must not be `async`, must take `date: ForDate` first
+   and return `TaskResult<T>` with `T: TaskData`.
+   A program task's function (`#[program]`) must not be `async`, must take `date: ForDate` first
    if it is dated, then at most its input, and must return `Program`; its output is `()`, because
    a program reports only its exit status. The macros reject
-   anything else at compile time. What a job is on its own (its policies, `dates`, `not_before`,
+   anything else at compile time. What a task is on its own (its limits, `dates`, `not_before`,
    `latest_date_only`, `if_changed` and `environments`) is written in its attribute; a pipeline says only what
    starts it and what it follows (schedules, links, needs, `only_if`), because those facts hold
-   however the job is started. The macros must refuse `latest_date_only` on a function that is not
+   however the task is started. The macros must refuse `latest_date_only` on a function that is not
    dated and `if_changed` on one with no input, because neither can do anything there.
-3. Every job compiled into the binary must be named in exactly one pipeline. Building the registry
+3. Every task compiled into the binary must be named in exactly one pipeline. Building the registry
    (which every role, `check`, `run-once`, `InAppClient` and every child process do) must fail on
    any problem listed in [Testing](../build/testing.md#check), and a role
    must refuse to start.
@@ -42,14 +42,14 @@ Modules: `job/`, `definition.rs`, `registry/`, `check.rs`, `env.rs`, `cli.rs`, `
    and the definition lists environments, the environment must be one of them. When the
    definition lists environments, the server and worker roles must refuse to start without
    one, because without one every schedule would register, including those limited to
-   production. A job limited to some environments follows rule 13.
+   production. A task limited to some environments follows rule 13.
 5. A dependency must be built at most once per process, on first use, by the definition's
    builder. A failed build must fail the call that needed it, as an `error`.
 6. A value (input, output, checkpoint) must be at most 64 KiB as JSON (`MAX_VALUE_BYTES`).
    Progress text, and the text of an error, panic, skip or not-ready reason, is cut to 64 KiB in
    the child, ending in ` [cut]`. In that text, a warning and a program's stderr tail, a NUL
    character becomes U+FFFD, because Postgres text cannot hold it.
-7. The identity of a value is its `JobData::identity()`: the serialized value without its
+7. The identity of a value is its `TaskData::identity()`: the serialized value without its
    `not_compared` fields. The *input hash* is the SHA-256 of the identity as canonical JSON:
    object keys sorted, keys whose value is `null` left out. Two inputs are *equal* when their
    hashes are equal.
@@ -58,7 +58,7 @@ Modules: `job/`, `definition.rs`, `registry/`, `check.rs`, `env.rs`, `cli.rs`, `
    path; a field sent as `null` is not refused. A field the type reads but leaves out when it
    writes itself (such as one with `skip_serializing_if`) is known. A stored value must be decoded
    leniently.
-9. A job or program job whose function takes a `ForDate` is *dated*. Every run of a dated job
+9. A task or program task whose function takes a `ForDate` is *dated*. Every run of a dated task
    carries the date it is for (`for_date`), fixed when the run is created: a scheduled run's
    occurrence date, or with `.for_previous_date()` the latest valid date before it; a linked
    child's chain's date (every dated run of a chain is for the same date: the ended parent's, or
@@ -66,33 +66,33 @@ Modules: `job/`, `definition.rs`, `registry/`, `check.rs`, `env.rs`, `cli.rs`, `
    calling run's date for `run.start`, unless the call names one; a retry's and a start again's
    original date; otherwise the date the start names, or the default date. The default date is
    the latest date on or before today in the definition's zone that is valid and ready, looking
-   back at most 31 days (today when none is). A date is valid unless the job's dates rule returns
+   back at most 31 days (today when none is). A date is valid unless the task's dates rule returns
    `DateIs::Off`; without one, every date is. A date is
-   ready when the job's `not_before` rule returns `None` or a time not after now; without one,
-   every date is. A date's latest start is the time the job's `not_after` rule returns; without
+   ready when the task's `not_before` rule returns `None` or a time not after now; without one,
+   every date is. A date's latest start is the time the task's `not_after` rule returns; without
    one, or when it returns `None`, the date has none. The default date does not look at the
-   latest start, so it may be a date whose runs then expire (rule 6.9). A job's dates rule is only
-   its own `dates` rule: a job linked with `.after` does not take its parent's, because a rule a
-   job does not name is hard to see; a follower with the same dates names the same rule. An
-   undated job's runs carry no date. A run of a dated
-   job found with no date (queued before its job became dated) must fail as `bad_input` when a
+   latest start, so it may be a date whose runs then expire (rule 6.9). A task's dates rule is only
+   its own `dates` rule: a task linked with `.after` does not take its parent's, because a rule a
+   task does not name is hard to see; a follower with the same dates names the same rule. An
+   undated task's runs carry no date. A run of a dated
+   task found with no date (queued before its task became dated) must fail as `bad_input` when a
    worker claims it, before its function is called, because the date it was meant for is unknown.
    `run-once` calls the function for the date
    given or the default date, and neither skips an off date, waits for a ready time, nor expires
    past a latest start.
-10. A job's `dates` rule (returning `DateIs`), `not_before` rule and `not_after` rule (each
+10. A task's `dates` rule (returning `DateIs`), `not_before` rule and `not_after` rule (each
     returning `Option<DateTime<Utc>>`) are each a named function of the date, `fn(NaiveDate)`, or
-    of the date and the job's input, `fn(NaiveDate, &Input)`, called synchronously; a rule reads
+    of the date and the task's input, `fn(NaiveDate, &Input)`, called synchronously; a rule reads
     no value the definition provides, so planning a schedule builds none of the product's
     dependencies. Building the registry must fail on a closure or
     any other function whose name is not an identifier, such as a function pointer, as it must for
     an `.only_if` test, because each is shown by its name. A generic
     function's name leaves out its type arguments.
-    Undated jobs may
+    Undated tasks may
     have these rules too; an undated run's date for them is the date it was due, in the definition's zone, as
     `Run::due_date()` reads it. Where a rule that takes the
     input is asked without it (a linked child's default date when it is created, the console's
-    recent dates, another job's `done_on_same_date()` need), every date is valid and ready and has
+    recent dates, another task's `done_on_same_date()` need), every date is valid and ready and has
     no latest start. A rule
     that panics, or whose input does not decode, fails naming the rule.
 11. Every command of the product binary must refuse to start when the environment holds a
@@ -100,33 +100,33 @@ Modules: `job/`, `definition.rs`, `registry/`, `check.rs`, `env.rs`, `cli.rs`, `
     each, because a misspelt setting would otherwise be ignored. Every setting of a process comes
     only from its `DOWNBEAT_` variable, never from a flag or a file, because one way to set each
     keeps deployments and docs to one table; the command line holds only what one command acts
-    on (a job, its input, a date, a key's name). A value that cannot be read must be refused at
+    on (a task, its input, a date, a key's name). A value that cannot be read must be refused at
     start, naming the variable and never its value, because some settings are secrets. The
     console's client secret (`DOWNBEAT_OIDC_CLIENT_SECRET`) and cookie key
-    (`DOWNBEAT_COOKIE_KEY`) are never shown, and a job function's child process must not inherit
-    either, because job code has no use for them. The API key `start` calls with
+    (`DOWNBEAT_COOKIE_KEY`) are never shown, and a task function's child process must not inherit
+    either, because task code has no use for them. The API key `start` calls with
     (`DOWNBEAT_API_KEY`) is likewise never shown, and a child process must not inherit it either.
-12. A job's generated `.test(…)` (`testing/test_call.rs`) must hold its values to production's
+12. A task's generated `.test(…)` (`testing/test_call.rs`) must hold its values to production's
     checks, because a test that passes must not hide a run that fails: the input goes through
     JSON as a start stores it (rule 8) and the child decodes it, and the output is encoded, held
     to rule 6 and decoded back into its type, each failure returned as `Outcome::Failed`. An input
-    a start would refuse panics. A program job's `.test` returns `Outcome<ProgramSpec>` and
+    a start would refuse panics. A program task's `.test` returns `Outcome<ProgramSpec>` and
     refuses a value that looks like an option as section 10, rule 7 does.
-13. A job with `environments = [..]` in its attribute exists only in the environments it names.
+13. A task with `environments = [..]` in its attribute exists only in the environments it names.
     In any other environment (the process's `DOWNBEAT_ENVIRONMENT`), every direct start of it (the
     API and the console, `start`, `run.start`, `InAppClient`, retry, backfill creation and
     `run-once`) must be refused before a run exists, previews included, as `conflict` with the
-    sentence `<job> runs only in <environments>; this is <environment>`, and `ignore_conditions`
+    sentence `<task> runs only in <environments>; this is <environment>`, and `ignore_conditions`
     does not change that; a link must not create it as a child, and its parent's ending is
-    otherwise unchanged; and its schedules must not register. A schedule of the job without
-    `.in_environments(…)` takes the job's list, because the job is then the one place that says
+    otherwise unchanged; and its schedules must not register. A schedule of the task without
+    `.in_environments(…)` takes the task's list, because the task is then the one place that says
     where it runs. Building the registry must fail on an empty list, a name the definition does not
-    list, and a schedule whose own `.in_environments(…)` names an environment outside the job's.
+    list, and a schedule whose own `.in_environments(…)` names an environment outside the task's.
     A Run now of one of its schedules finds no schedule (`not_found`), since the schedule is not
-    registered. With no environment the job exists for `check` and the test kit, but a direct
-    start of it must be refused (`<job> runs only in <environments>; set DOWNBEAT_ENVIRONMENT to
+    registered. With no environment the task exists for `check` and the test kit, but a direct
+    start of it must be refused (`<task> runs only in <environments>; set DOWNBEAT_ENVIRONMENT to
     say which environment this is`), because a process that cannot tell where it is must not
-    run a job limited to some environments. `check` and the API's job description end with
+    run a task limited to some environments. `check` and the API's task description end with
     `in <environments>`.
 
 ## 2. Runs and statuses
@@ -138,17 +138,17 @@ Modules: `store/runs.rs`, `store/ending.rs`, `views.rs`.
    start in time: a call of it was not started before its `expires_at` (rule 9.7), or before its
    date's latest start (rule 6.9).
 2. The API must present both as one `status`: `queued`, `running`, or the finished status.
-3. `started_by` is one of `schedule`, `link`, `person`, `client`, `backfill`, `job`. Through the
+3. `started_by` is one of `schedule`, `link`, `person`, `client`, `backfill`, `task`. Through the
    RPC, a key's holder starts runs as `client`; in the console, a person starts them as `person`.
-   `InAppClient` starts runs as `client`; `run.start` as `job`.
+   `InAppClient` starts runs as `client`; `run.start` as `task`.
 4. A finished run must have exactly one reason sentence. A skipped run must have one
-   `skipped_because`: `job_skipped`, `condition_false`, `need_not_met`, `input_unchanged`,
+   `skipped_because`: `task_skipped`, `condition_false`, `need_not_met`, `input_unchanged`,
    `not_latest_date` or `date_off`. A
    failed run must have one `failed_because`: `error`, `panic`, `crash`,
    `timeout`, `exit_code`, `signal`, `bad_input`,
-   `output_too_large`, `job_failed`, `gave_up` or `job_not_registered`.
+   `output_too_large`, `task_failed`, `gave_up` or `task_not_registered`.
 5. A queued run must report one `queued_because`, decided in this order when it is read:
-   1. `paused`, when an active pause covers everything, its job or its queue;
+   1. `paused`, when an active pause covers everything, its task or its queue;
    2. `waiting_turn`, when another run with `calls > 0` holds its turn key;
    3. the stored value (`not_ready`, `backing_off`, `scheduled_later`), when the
       run's next claim time is still in the future;
@@ -171,7 +171,7 @@ Modules: `worker/mod.rs`, `worker/prepare.rs`, `evaluate.rs`, `worker/call.rs`, 
 1. **Claim.** One statement must mark the most urgent claimable run `running`, raise its fence,
    set its lease owner and `lease_expires_at = now() + lease`, and clear `function_started_at`.
    A run is claimable when it is `queued`, on the worker's queue, its `run_at` has passed, its
-   job is in the worker's build, no active pause covers everything, its job or queue, and no other
+   task is in the worker's build, no active pause covers everything, its task or queue, and no other
    run with `calls > 0` holds its turn key (a null turn key never blocks). A queued run never has
    a cancel requested: the database refuses that state (rule 7.5).
    The most urgent is the highest `priority`, then the earliest `run_at`. Concurrent claims must
@@ -192,16 +192,16 @@ Modules: `worker/mod.rs`, `worker/prepare.rs`, `evaluate.rs`, `worker/call.rs`, 
    takes the run's turn (section 5). If another run holds the turn, the write must fail, and the
    run must go back to the queue as `waiting_turn` with no delay and nothing counted; it is then
    prepared again on its next claim.
-4. **Call.** The function runs in a child process (section 10), a program job's program in a
+4. **Call.** The function runs in a child process (section 10), a program task's program in a
    process of its own, under the run's timeout, lease and the worker's shutdown.
 5. **Decide.** How the call ended decides what is recorded:
 
    | Call ended | Recorded |
    | --- | --- |
    | Output, within 64 KiB | `succeeded`, with the output |
-   | `skip(reason)` | `skipped` (`job_skipped`) |
+   | `skip(reason)` | `skipped` (`task_skipped`) |
    | `not_ready(reason)` | Back to the queue as `not_ready`, after `recheck_every`; nothing counted |
-   | `fail(reason)` | `failed` (`job_failed`), with the reason "Failed: <reason>." |
+   | `fail(reason)` | `failed` (`task_failed`), with the reason "Failed: <reason>." |
    | Error | `error`: another attempt or `failed` (section 4) |
    | Panic | `failed` (`panic`) |
    | Output over 64 KiB | `failed` (`output_too_large`) |
@@ -224,7 +224,7 @@ Modules: `worker/mod.rs`, `worker/prepare.rs`, `evaluate.rs`, `worker/call.rs`, 
 
 ## 4. Attempts and waiting
 
-Modules: `job/policy.rs`, `worker/mod.rs`, `worker/decide.rs`, `reaper.rs`.
+Modules: `task/limits.rs`, `worker/mod.rs`, `worker/decide.rs`, `reaper.rs`.
 
 1. A run's attempt number is `failures + 1`, where `failures` counts calls that ended in a
    failure. A call whose worker was lost is such a call (section 9). Waits and interruptions must
@@ -232,19 +232,19 @@ Modules: `job/policy.rs`, `worker/mod.rs`, `worker/decide.rs`, `reaper.rs`.
 2. A failure of kind `Error`, `Timeout` or `Crash` (a crashed child, or a call whose worker was
    lost) must get another attempt exactly when
    `retry_on` contains the kind and the attempt number is less than `attempts`. Otherwise the run
-   fails. `panic`, `bad_input`, `output_too_large` and `job_failed` must never get
+   fails. `panic`, `bad_input`, `output_too_large` and `task_failed` must never get
    another attempt, whatever `retry_on` says. A program
-   job's failure (`exit_code`, `signal`, or a program that could not start) is of kind `Error`.
+   task's failure (`exit_code`, `signal`, or a program that could not start) is of kind `Error`.
 3. Another attempt must go back to the queue as `backing_off`, with `failures` raised by one,
-   after `min(first × 2^(n−2), max)` for attempt `n`, where `first..=max` is the job's backoff.
+   after `min(first × 2^(n−2), max)` for attempt `n`, where `first..=max` is the task's backoff.
 4. A wait (`not_ready`, a program's exit 75) must go back to the queue after `recheck_every`,
    with nothing counted.
-5. A queued run whose `created_at` and `due_at` are both more than its job's `give_up_after` ago
+5. A queued run whose `created_at` and `due_at` are both more than its task's `give_up_after` ago
    must end as `failed`
    (`gave_up`), whatever it is waiting for, with a reason that ends with its last stored queued
    reason (without that reason's final full stop), if it has one. A scheduled run is due at its
    occurrence, a start with `wait_until` at that time, and any other run when it is created.
-   `give_up_after` bounds how long any run waits in the queue and fails it; a job's `not_after`
+   `give_up_after` bounds how long any run waits in the queue and fails it; a task's `not_after`
    rule (rule 6.9) bounds when a date's runs may start, by the clock, and expires them.
 6. "Check now" must make a queued run due at once only when its stored `queued_because` is
    `not_ready` or `backing_off`.
@@ -254,13 +254,13 @@ Modules: `job/policy.rs`, `worker/mod.rs`, `worker/decide.rs`, `reaper.rs`.
 Modules: `starting.rs`, `store/runs.rs` (`create`), `store/claim.rs` (`claim`, `function_started`),
 `server/fire.rs`, `store/ending.rs`.
 
-Two runs are the same work when they are of the same job, for the same date (dated jobs only),
+Two runs are the same work when they are of the same task, for the same date (dated tasks only),
 and their input hashes are equal.
 
 **Rule 1: the same work is never queued twice.**
 
 1. A run that rule 1 covers is marked so (`joins_queued_work`). At most one covered run with
-   `calls = 0` may exist for a given job, date and input hash, where the null date of an undated
+   `calls = 0` may exist for a given task, date and input hash, where the null date of an undated
    run counts as one value (a unique index, `NULLS NOT DISTINCT`). A worker that dates a queued
    run or stores its prepared hash must clear the mark when another covered run with `calls = 0`
    is already that work, so both run.
@@ -285,10 +285,10 @@ and their input hashes are equal.
 
 7. Every run that has been prepared or created with its input carries a *turn key*:
 
-   | Job policy | Turn key |
+   | Task limit | Turn key |
    | --- | --- |
-   | Default | `<job>:<input hash>`, or `<job>@<date>:<input hash>` for a dated run |
-   | `one_per = field` | `<job>:<field>=<the field's value as JSON>` |
+   | Default | `<task>:<input hash>`, or `<task>@<date>:<input hash>` for a dated run |
+   | `one_per = field` | `<task>:<field>=<the field's value as JSON>` |
 
    Only `one_per` may build a field turn (`Turn::OnePer` holds a `OnePerField` that only the
    macro makes), because the field's value comes from a function the macro generates beside it.
@@ -305,30 +305,30 @@ and their input hashes are equal.
 Modules: `worker/prepare.rs`, `evaluate.rs`, `store/history.rs`, `pipeline/need.rs`.
 
 1. Conditions must be evaluated only while the run has not begun (`calls = 0`), and must be
-   skipped entirely when the run was started with `ignore_conditions`. The job's own date rules
+   skipped entirely when the run was started with `ignore_conditions`. The task's own date rules
    (rule 9) count as conditions here; of them, only the latest start is also checked before each
    later call of a run that has begun.
 2. With `ignore_conditions`, the worker must not call any `only_if` test, so one that fails
    cannot fail the run.
-3. Order: the job's date rules (rule 9: dates, then the latest start, then the ready time); then
+3. Order: the task's date rules (rule 9: dates, then the latest start, then the ready time); then
    `only_if` conditions in the order written; then
    `latest_date_only` (rule 8); then needs in the order written; then `if_changed`. The first that
    stops the run decides.
 4. A false `only_if` must end the run as `skipped` (`condition_false`), naming the condition by
    its test function's name.
 5. A `done_within(d)` need is met when the
-   needed job has a `succeeded` row that finished less than `d` ago, in a chain that no backfill
-   started. A `done_on_same_date()` need, between two dated jobs, is met when the needed job has a
-   `succeeded` row for this run's date, or when the needed job's dates rule takes no input and
-   turns this run's date off, because the needed job has no run to wait for there.
-6. An unmet need must skip the run (`need_not_met`), with a reason naming the needed job.
+   needed task has a `succeeded` row that finished less than `d` ago, in a chain that no backfill
+   started. A `done_on_same_date()` need, between two dated tasks, is met when the needed task has a
+   `succeeded` row for this run's date, or when the needed task's dates rule takes no input and
+   turns this run's date off, because the needed task has no run to wait for there.
+6. An unmet need must skip the run (`need_not_met`), with a reason naming the needed task.
 7. `if_changed` applies only to runs started by `schedule` or `link`. It must skip the run
-   (`input_unchanged`) when the job's latest `succeeded` row (for the same date, for a dated job)
+   (`input_unchanged`) when the task's latest `succeeded` row (for the same date, for a dated task)
    has the same input hash. With `one_per`, only succeeded rows with the same turn key count.
-8. A run of a `latest_date_only` job must be skipped (`not_latest_date`) when the job has a
+8. A run of a `latest_date_only` task must be skipped (`not_latest_date`) when the task has a
    `succeeded` run for a newer date.
 9. Whatever started a run, its date (an undated run's due date, rule 1.10) is checked against
-   the job's own rules, with the run's prepared input: a date its dates rule turns off must
+   the task's own rules, with the run's prepared input: a date its dates rule turns off must
    end the run as `skipped` (`date_off`), with the rule's reason; then a date whose latest start
    (its `not_after` time) is before now must end the run as `expired`, with the reason "Expired:
    its latest start for <date> was <time> (<rule>)."; then a date whose `not_before`
@@ -345,7 +345,7 @@ Modules: `worker/prepare.rs`, `evaluate.rs`, `store/history.rs`, `pipeline/need.
    A date rule is called directly, not under the run's timeout, because it is quick, synchronous
    code (rule 1.10). A date rule that fails, here or for a `done_on_same_date()` need, is a failed
    call (`error`), tried again under the
-   job's `retry_on` and `attempts`. The input is built and the
+   task's `retry_on` and `attempts`. The input is built and the
    `only_if` tests are called in one step before the date is checked, so a false `only_if` on an
    off date is reported as `date_off`, while an `only_if` that fails or panics there fails the
    run; this is accepted.
@@ -369,19 +369,19 @@ transaction:
    `on_event`, its `run_delivery` row, due now, in the same statement.
 4. Unless the ended run has `without_children`, create the children whose link is now satisfied.
 
-**Child creation.** For each job linked after the ended run's job, a child must be created when
+**Child creation.** For each task linked after the ended run's task, a child must be created when
 all of these hold:
 
 | Condition | Rule |
 | --- | --- |
 | The chain is not cancelled | `chain.cancelled_at`, read with the lock, is null |
-| The child is not in the chain yet | No unfinished run, and no history row, of the child's job in this chain |
-| Every parent has finished in the chain | No parent job has an unfinished run in the chain |
+| The child is not in the chain yet | No unfinished run, and no history row, of the child's task in this chain |
+| Every parent has finished in the chain | No parent task has an unfinished run in the chain |
 | Every parent's latest ending is `succeeded` | A skipped, failed, cancelled or expired parent creates no child |
-| The child exists in this environment | Its job has no `environments`, or they name this one (rule 1.13) |
+| The child exists in this environment | Its task has no `environments`, or they name this one (rule 1.13) |
 
 A created child must: belong to the chain; record its parents' run ids; take its priority and
-queue from its own policy; inherit `dry_run`; not inherit `ignore_conditions`; be
+queue from its own limits; inherit `dry_run`; not inherit `ignore_conditions`; be
 `started_by = link`; and never join other work. (A run started `without_children` has no
 children, so that flag never reaches one.)
 
@@ -392,14 +392,14 @@ is applied last. A value that does not fit must fail the child as `bad_input`.
 
 **Chain actions.**
 
-1. *Retry* must create a new run of the same job, with the same input, parents and `dry_run`, in
+1. *Retry* must create a new run of the same task, with the same input, parents and `dry_run`, in
    the same chain. A `link` run that ended before it was prepared has no input of its own, so its
    retry is a `link` run again and builds its input from its parents. Retry works under the chain
-   lock and must be refused (409) in a cancelled chain, and for a job that does not exist in this
+   lock and must be refused (409) in a cancelled chain, and for a task that does not exist in this
    environment (rule 1.13). It is not covered by rule 1. Because
    children already in the chain are not created again, only children that have not run follow
    it.
-2. *Starting again from a run* is a start of its job with the run's input and `even_if_queued`,
+2. *Starting again from a run* is a start of its task with the run's input and `even_if_queued`,
    which makes a new chain and is a deliberate request; there is no endpoint of its own.
 3. *Mark as succeeded* must apply only to a `failed` row: under the chain lock it sets the status
    to `succeeded`, clears `failed_because`, stores the supplied output (checked strictly against
@@ -420,16 +420,16 @@ Modules: `schedule/` (with `schedule/plan.rs`), `server/fire.rs`, `server/backfi
 **Occurrences of a date.**
 
 1. A date's plan is, in order of precedence: the dated override for that schedule and date
-   (`off`); else, for a schedule of a job with a dates rule (dated or undated) and without
-   `.for_previous_date()`, `Off` when the job's dates rule turns the date off, because the
+   (`off`); else, for a schedule of a task with a dates rule (dated or undated) and without
+   `.for_previous_date()`, `Off` when the task's dates rule turns the date off, because the
    run would only be skipped; asked, when the rule takes the input, with the schedule's input for
-   an occurrence at the date's local midnight; else, for a schedule with `.only_after_job_dates()`,
-   `Off` when the job's dates rule turns the day before off, asked with the
+   an occurrence at the date's local midnight; else, for a schedule with `.only_after_task_dates()`,
+   `Off` when the task's dates rule turns the day before off, asked with the
    same input, because its run would be for the same latest date as the morning before;
-   else the normal times. Building the registry must fail on `.only_after_job_dates()`
-   without `.for_previous_date()`, or on a job with no dates rule,
+   else the normal times. Building the registry must fail on `.only_after_task_dates()`
+   without `.for_previous_date()`, or on a task with no dates rule,
    because without the first the run is not for the day before, and without a rule every day is
-   one of the job's dates.
+   one of the task's dates.
 2. Weekday and day-of-month filters must apply to the normal times: a date that fails a filter
    has no occurrences.
 3. `daily_at`: each listed time on the date.
@@ -460,7 +460,7 @@ Modules: `schedule/` (with `schedule/plan.rs`), `server/fire.rs`, `server/backfi
     schedules fire.
 11. A scheduled run has `due_at` = the occurrence, and `expires_at` = occurrence + expiry, where
     expiry is `expire_after`, or one interval for `every`, or none for `daily_at`. The expiry
-    belongs to one occurrence of one schedule; a job's `not_after` rule (rule 6.9) holds for every
+    belongs to one occurrence of one schedule; a task's `not_after` rule (rule 6.9) holds for every
     run of a date, however started, because a deadline of the work's own date must not depend on
     which start made the run.
 12. A watermark must never move backwards.
@@ -490,7 +490,7 @@ statement:
     current date's chain has an unfinished run, it waits. When that chain has a `failed`,
     `expired` or `cancelled` run and `continue_on_failure` is false, the backfill becomes
     `failed`.
-20. Otherwise it creates a run for the next date from `reached` up to `to` that the job's
+20. Otherwise it creates a run for the next date from `reached` up to `to` that the task's
     dates rule does not turn off (every date, without one; overrides do not apply; a rule that
     takes the input is asked with the input that date's run would start with), for that
     date, with the input the backfill was started with, or, when it named a schedule and no
@@ -498,18 +498,18 @@ statement:
     `started_by = backfill`, due now, with no expiry (a person asked for the date, so a named
     schedule's expiry does not apply; `give_up_after` does), never joined, in a new chain marked with the backfill's id. When no date is left, the
     backfill becomes `done`. An error makes it `failed`.
-21. A backfill must start only for a dated job that is not `latest_date_only` and exists in this
-    environment (rule 1.13); a job that takes an input needs an `input` or a schedule to take it
+21. A backfill must start only for a dated task that is not `latest_date_only` and exists in this
+    environment (rule 1.13); a task that takes an input needs an `input` or a schedule to take it
     from.
 
 **Per-environment and per-input schedules.**
 
-22. A job that fires at other times in some environments has one schedule per set of times, each
+22. A task that fires at other times in some environments has one schedule per set of times, each
     with its own name and `.in_environments(…)`. `check` builds every schedule of every
     environment and must fail when two share a name, because a pause, an override or a runbook
     names one schedule.
 23. `.for_each_input(values)` must make one schedule per value with that value as its input,
-    named `<name>_<text>`, where the name is the schedule's or the job's and the text is the
+    named `<name>_<text>`, where the name is the schedule's or the task's and the text is the
     value's `Display`, lower-cased, each run of other characters than ASCII letters and digits
     one `_`, trimmed of `_`. Building the registry must fail when two values give one name or a
     text is empty.
@@ -548,18 +548,18 @@ sequenceDiagram
 3. When no heartbeat has succeeded for a whole `lease`, timed by the worker's own monotonic clock
    from when the last successful heartbeat was *sent*, the worker must stop the call (reason
    *unreachable*), record nothing, and later record a `DatabaseUnreachable` event.
-4. Stopping a call means: ask the function to stop, wait the job's `kill_grace` (its own, or the
+4. Stopping a call means: ask the function to stop, wait the task's `kill_grace` (its own, or the
    definition's when it sets none; at a worker's shutdown no longer than the definition's), then
-   kill the process group. A program step gets the job's `kill_grace` too. A call stopped as
+   kill the process group. A program step gets the task's `kill_grace` too. A call stopped as
    *lost* or *unreachable* must instead have its process group killed at once, with no grace,
    because the run may already be another worker's. This holds whatever the call is doing: in its
    grace after a timeout, a cancel or a shutdown, or while the worker stores a checkpoint or
-   starts a job for it. Such a call records nothing, however it was being stopped.
-   Product code the worker runs itself (preparing a run, or calling a program job's function)
+   starts a task for it. Such a call records nothing, however it was being stopped.
+   Product code the worker runs itself (preparing a run, or calling a program task's function)
    cannot be stopped: the worker stops waiting for it, and its thread runs on
    until the code returns, its result dropped.
 5. The reaper runs every five seconds in every process with a role; a sweep that fails or panics
-   is logged and runs again on the next tick, as a server task does. A `running` run whose lease
+   is logged and runs again on the next tick, as a server loop does. A `running` run whose lease
    expired more than 10 s ago must be handled, skipping locked rows. The margin needs no grace,
    because the old worker kills its call at once (rule 4):
 
@@ -574,9 +574,9 @@ sequenceDiagram
 
 6. The reaper must also end: queued runs past
    `expires_at` (`expired`), whether or not their function has been called; queued runs past
-   `give_up_after` (`gave_up`); and queued runs of a job the sweeping process's build does not
-   have, past the default `give_up_after` of 24 hours (`job_not_registered`), because no process
-   knows such a job's own limit. A run is past a limit once both its creation and its due time
+   `give_up_after` (`gave_up`); and queued runs of a task the sweeping process's build does not
+   have, past the default `give_up_after` of 24 hours (`task_not_registered`), because no process
+   knows such a task's own limit. A run is past a limit once both its creation and its due time
    are that long ago. Every duty runs on every sweep, and a run that cannot be handled is logged
    and passed over, so a failing run holds up neither the other runs of its batch nor the other
    duties. Each duty walks its runs in `run_id` order, batch after batch while a batch comes back
@@ -593,18 +593,18 @@ sequenceDiagram
 Modules: `process.rs`, `worker/child_handle.rs`, `worker/call.rs`, `child_process/mod.rs`, `child_process/protocol.rs`,
 `program_runner.rs`.
 
-1. Job functions must never run in the worker process: they run in a child, the product's own
+1. Task functions must never run in the worker process: they run in a child, the product's own
    binary started with `DOWNBEAT_CHILD_FD`. Other product code runs outside a child, each call
    guarded so that a panic costs only that call:
    - in the worker, on a blocking thread bounded by the run's timeout and lease: building a
-     run's input (a link's adapter and the input type), its `only_if` tests (rule 3.2), and a program job's function (rule 10.7). A
+     run's input (a link's adapter and the input type), its `only_if` tests (rule 3.2), and a program task's function (rule 10.7). A
      panic fails the run as `panic`. Code that hangs holds its thread until it returns, while the
      run fails at its timeout; code that aborts the process takes the worker down, and the
      reaper takes its runs back (section 9);
-   - in the server process: a schedule's `.input(…)` function and its job's dates rule
+   - in the server process: a schedule's `.input(…)` function and its task's dates rule
      (section 8); decoding, hashing and reading the `one_per` field of an input before a run is
      created, and decoding an output set by hand; for the preview of a start with
-     `ignore_conditions` (14.17), the job's `only_if` tests, where a panic
+     `ignore_conditions` (14.17), the task's `only_if` tests, where a panic
      counts as false; and the `on_event` callback (section 12).
 
    When one process has both roles, that is also the worker's process.
@@ -623,15 +623,15 @@ Modules: `process.rs`, `worker/child_handle.rs`, `worker/call.rs`, `child_proces
    after the run is prepared, and waits for it to report ready before it takes the run's turn, so
    an idle slot has no child, a run that ends while it is prepared never starts one, and a child
    that cannot start re-queues the run without counting it. A run that then waits for its turn
-   kills its unused child. A program job's run uses no child.
+   kills its unused child. A program task's run uses no child.
 5. The timeout clock starts when the call starts. The timeout is the run's override when a person
-   set one (`0` meaning none), else the job's `timeout`.
+   set one (`0` meaning none), else the task's `timeout`.
 6. The worker must not limit a run's memory itself. A child or program the kernel kills for
-   memory ends as any other crash (`crash` for a child, `signal` for a program job's program),
+   memory ends as any other crash (`crash` for a child, `signal` for a program task's program),
    because a container's memory limit is the place to bound memory.
-7. A program job's program must get a cleared environment plus the definition's and its own
+7. A program task's program must get a cleared environment plus the definition's and its own
    `pass_env` and `pass_secret_env` variables, its `env` variables,
-   `JOB_RUN_ID`, `JOB_ATTEMPT`, `JOB_DRY_RUN`, and `JOB_DATE` for a dated run; its input as JSON
+   `TASK_RUN_ID`, `TASK_ATTEMPT`, `TASK_DRY_RUN`, and `TASK_DATE` for a dated run; its input as JSON
    on standard input; and arguments passed directly, without a shell. `.args(…)` must take only `&'static str`
    items, so only words written in the code skip the next check. An argument from `.arg(…)` that
    begins with `-` must fail the run as `bad_input` unless the program calls
@@ -646,16 +646,16 @@ Modules: `process.rs`, `worker/child_handle.rs`, `worker/call.rs`, `child_proces
    two pieces is still hidden. With nothing to hide, what is read passes on
    at once, a partial line included. Neither stream may reach the worker's log unredacted, because a
    program prints what it is given.
-8. A program reports only its exit status, so a program job's output is `()`. Exit status 0 means
+8. A program reports only its exit status, so a program task's output is `()`. Exit status 0 means
    success. Status 75 (`EXIT_NOT_READY`) means not ready
-   and status 76 (`EXIT_SKIP`) skips the run (`job_skipped`), each with the last line of standard
+   and status 76 (`EXIT_SKIP`) skips the run (`task_skipped`), each with the last line of standard
    error as its reason. They are sysexits' `EX_TEMPFAIL` and `EX_PROTOCOL`, so a program that wraps
    a third-party tool must map the tool's exit statuses, because a tool that exits 75 or 76 would
    otherwise wait or skip. Any other ending fails as `exit_code` or `signal`, with the last 16 KiB of
    standard error stored, redacted as rule 7 says; when a process the program left running holds
    standard output or error open, the tail is what was read within two seconds of the exit. A program that cannot be started fails as `error`,
    with the reason naming why.
-9. A job's program step (`run.run_program`) is started by the run's child (or `run-once`), from
+9. A task's program step (`run.run_program`) is started by the run's child (or `run-once`), from
    one thread, with rule 2's parent-death signal and `oom_score_adj`, but in the child's process
    group, so rules 4, 5 and 6 cover it. It must get rule 7's environment, redaction and refusal of
    a value that looks like an option (which returns `bad_input`), and empty standard input. The
@@ -676,11 +676,11 @@ Modules: `process.rs`, `worker/child_handle.rs`, `worker/call.rs`, `child_proces
 
 Modules: `cli.rs` (`wait_for_signal`, `serve`), `worker/mod.rs`, `definition.rs`.
 
-1. On SIGTERM or SIGINT, the worker must stop claiming, and the server's tasks, the reaper and the
+1. On SIGTERM or SIGINT, the worker must stop claiming, and the server's loops, the reaper and the
    listener must stop.
 2. The worker must wait up to `stop_within - kill_grace - 5 s` for its slots to finish. Then it
    must stop each running call (section 9, step 4). A call that ends by itself during the grace
-   period must be recorded as it ended. A program job's program is asked to stop with SIGTERM, so it is recorded as ended only when
+   period must be recorded as it ended. A program task's program is asked to stop with SIGTERM, so it is recorded as ended only when
    it exits 0, 75 or 76 within the grace period; any other exit
    counts as stopped. Otherwise the run must go back to the queue at once as `no_free_worker`, with
    `interruptions` raised by one and nothing else counted. A run being prepared goes back to the
@@ -723,9 +723,9 @@ are not rewritten by delivery.
    returns, without `detail`.
 10. `Event::needs_attention` must be true for a finished run that is not a dry run and failed, or
     succeeded with warnings and was not marked as succeeded by a person,
-    and for `JobOverdue`, `OccurrencesDropped`, `ScheduleFailed`, `WorkerLost` and
+    and for `TaskOverdue`, `OccurrencesDropped`, `ScheduleFailed`, `WorkerLost` and
     `DatabaseUnreachable`; false for every other event. `Event::summary` must be one plain
-    sentence naming the job, schedule or worker; for a finished run it ends with the run's reason.
+    sentence naming the task, schedule or worker; for a finished run it ends with the run's reason.
 
 ## 13. Pruning and retention
 
@@ -735,13 +735,13 @@ Modules: `store/pruning.rs`.
    batch after batch while a batch comes back full, for at most five minutes a pass; what is left
    waits for the next pass.
 2. History must be removed a whole chain at a time (deleting the chain cascades to its rows), by
-   the policy of the chain's first job:
+   the limits of the chain's first task:
    - chains started more than `keep_runs_for` ago;
    - with `keep_runs_at_most = n`, chains beyond the newest `n` whose first run did not fail.
-     Each chain counts once, by its first run of that job, and a chain that may not be pruned
+     Each chain counts once, by its first run of that task, and a chain that may not be pruned
      (rule 3) still counts toward the `n`.
 3. A chain must not be pruned while it has an unfinished run, a history row waiting for its
-   callback, or a row that is its job's latest success, by the rule of 16.4 (a dry run is not a
+   callback, or a row that is its task's latest success, by the rule of 16.4 (a dry run is not a
    success, and a run marked as succeeded counts from when it was marked). Pruning must take the
    chain's lock without waiting, pass over a chain whose lock is held, and check these conditions
    again after the lock is held, in a statement that sees the data as it is then.
@@ -753,7 +753,7 @@ Modules: `store/pruning.rs`.
 
 Modules: `server/http.rs` (listener and routes), `rpc/` (`server.rs`, `api_keys.rs`),
 `operations/` (what every call and console action runs), and the `downbeat-client` crate
-(`request.rs`, `client.rs`, `job_declaration.rs`, `types/`), which `downbeat` re-exports as
+(`request.rs`, `client.rs`, `task_declaration.rs`, `types/`), which `downbeat` re-exports as
 `downbeat::rpc`.
 
 **Configuration.**
@@ -791,11 +791,11 @@ Modules: `server/http.rs` (listener and routes), `rpc/` (`server.rs`, `api_keys.
 
 **Requests.**
 
-7. A start's input must be decoded strictly into the job's input type; failure is `bad_input`. A
-   dry run of a job without `supports_dry_run` is `bad_input`. An unknown job is `not_found`. A
-   `for_date` for an undated job must be refused as `bad_request`, naming the field, and by
+7. A start's input must be decoded strictly into the task's input type; failure is `bad_input`. A
+   dry run of a task without `supports_dry_run` is `bad_input`. An unknown task is `not_found`. A
+   `for_date` for an undated task must be refused as `bad_request`, naming the field, and by
    `InAppClient` as `Refused`; only `run.start` ignores it, because a dated run's children may be
-   undated. A start of a job that does not exist in this
+   undated. A start of a task that does not exist in this
    environment is `conflict` (rule 1.13). A word outside its set in a filter of `runs.list`
    (`unknown` included) must be refused as `bad_request` naming the words it takes; a stored word
    outside its set (written by a newer server) reads as `unknown`, because during a rolling
@@ -803,12 +803,12 @@ Modules: `server/http.rs` (listener and routes), `rpc/` (`server.rs`, `api_keys.
    schedule now must take its input from the schedule's input for an occurrence at the database's
    now in the definition's zone, decoded as firing decodes it; refuse an `input` in the request
    (`bad_input`); answer `not_found` for a schedule not registered here; ignore dated
-   overrides and a pause of the schedule; for a dated job, take the date an occurrence now
-   would have, or the default date when the job does not have that date, while a
-   date the request names is kept and the run is then skipped when the job does not have it (rule
+   overrides and a pause of the schedule; for a dated task, take the date an occurrence now
+   would have, or the default date when the task does not have that date, while a
+   date the request names is kept and the run is then skipped when the task does not have it (rule
    6.9); record the schedule on the run and its audit row; and claim an idempotency key for the
-   schedule as well as the job.
-8. With an `idempotency_key`, the key must be claimed for `(scope, job, key)` in the same
+   schedule as well as the task.
+8. With an `idempotency_key`, the key must be claimed for `(scope, task, key)` in the same
    transaction as the run. The scope is `<name>/<name>` for an API key's name, `console/<email>`
    for a person, and the actor for `InAppClient`; a schedule run now prefixes the key with
    `schedule <name>: `. A
@@ -816,29 +816,29 @@ Modules: `server/http.rs` (listener and routes), `rpc/` (`server.rs`, `api_keys.
    every way of starting answers one `Started`: `New`, `Joined`, or `Repeated`. `run.start`,
    `InAppClient`, `Client`, the RPC and the console must accept every option `StartRequest` has, under the
    same names.
-9. Every changing method whose effect depends on the data (`jobs.start`, `schedules.run_now`,
+9. Every changing method whose effect depends on the data (`tasks.start`, `schedules.run_now`,
    `runs.cancel`, `runs.retry`, `runs.mark_succeeded`, `chains.cancel`, `pauses.add`,
    `overrides.add`, `backfills.start`) must take `preview: true`, which must change nothing, after
    the same input checks and the same refusals of the run's or chain's state (a retry in a
    cancelled chain), and answer `Preview { effects, false_conditions }`. `runs.check_now`,
    `pauses.remove`, `overrides.remove` and `backfills.cancel` take no `preview`, because each does
    one fixed thing a preview could only restate. `false_conditions` is filled only for a start with `ignore_conditions`. A
-   start's and a retry's preview must say when the run's date (for an undated job, the date it
-   would be due) is not one of the job's dates, and that the run would then be skipped with the
+   start's and a retry's preview must say when the run's date (for an undated task, the date it
+   would be due) is not one of the task's dates, and that the run would then be skipped with the
    rule's reason, or run anyway with `ignore_conditions`; or else when the date is not ready, and
    until when the run would wait. A schedule run now's preview must not also call that date off
    for the schedule.
 10. Every real change must write an audit row naming the actor: an API key's name, or a person's
     email for a change made in the console. A pause is recorded as `pause` and a resume as
     `resume`, with the pause's `kind` in `detail`.
-11. Pauses are one resource: `pauses.add` pauses a `schedule`, `job` or `queue` by name, or
+11. Pauses are one resource: `pauses.add` pauses a `schedule`, `task` or `queue` by name, or
     everything with kind `all` and no name; `pauses.remove` resumes; `pauses.list` lists the
     active pauses, paged by kind and then name. A pause must have a non-empty note and either a
     future `until` or `until_resumed = true`. A resume of something not paused, or whose pause has
     already ended, is `conflict`.
 12. A dates, `not_before` or `not_after` rule that fails while a call is answered (it panics, or
     the input does not fit it) is the product's failure, not the call's: `rule_failed`.
-13. The report must count each job's runs by the calendar day, in the definition's zone, on which
+13. The report must count each task's runs by the calendar day, in the definition's zone, on which
     they finished, from the runs the history still holds, leaving out dry runs. A pruned run
     (section 13) is no longer counted. Its days must run from `days − 1` days ago to today by the
     database's clock, with `days` from 1 to 30. Failure rate is failed ÷ (succeeded + failed).
@@ -925,31 +925,31 @@ operations as the RPC.
 Modules: `server/watch.rs`, `store/history.rs`, `views.rs`, `server/health.rs`,
 `operations/schedules.rs` (`failing`), `cli.rs` (`health`).
 
-1. Every process with the server role must check, every 30 seconds, for overdue jobs, by the
+1. Every process with the server role must check, every 30 seconds, for overdue tasks, by the
    database's clock.
-2. A job's *expected duration* is the median, and its *slow threshold* 1.5 times the 90th
+2. A task's *expected duration* is the median, and its *slow threshold* 1.5 times the 90th
    percentile (at least one second), of the durations of its last 20 `succeeded` runs that were
-   not dry runs. A run's duration is from its first start to its end, retries included. A job
+   not dry runs. A run's duration is from its first start to its end, retries included. A task
    with fewer than five such runs has neither.
-3. A running run whose function has run longer than its job's slow threshold must be shown slow
+3. A running run whose function has run longer than its task's slow threshold must be shown slow
    (`RunView.slow`), worked out each time the run is read, because a stored flag would copy what
    the function's start and the history already say. No event is raised for it.
-4. A job with `expect_success_every = d` is *overdue* when more than `d` has passed since its
+4. A task with `expect_success_every = d` is *overdue* when more than `d` has passed since its
    latest success, or, when it has never succeeded, since the earlier of its first run, finished
    or not, and the first registration of any of its schedules (`schedule_state.registered_at`).
-   A job that has never run and has no registered schedule is never overdue. A dry run is not a success here. A run marked as
+   A task that has never run and has no registered schedule is never overdue. A dry run is not a success here. A run marked as
    succeeded is a success from when it was marked. A run that has not started yet counts from when
    it may first start.
-5. An overdue job must raise `JobOverdue`, with its latest success if any, once per lapse, however
-   many servers watch: not again until it succeeds, and not while the job is paused as a run
-   would be (rule 2.5: by its job, its queue or everything).
+5. An overdue task must raise `TaskOverdue`, with its latest success if any, once per lapse, however
+   many servers watch: not again until it succeeds, and not while the task is paused as a run
+   would be (rule 2.5: by its task, its queue or everything).
 6. `GET /healthz` must answer `{"ok": true}` and needs no key. `GET /readyz` must answer the
    same only when the database answers, and 503 (`database`) otherwise.
 7. `<binary> health` must exit with success when a worker process on this host has refreshed its
    `worker` row within two heartbeats, and with failure otherwise. The host is the worker id's
    host part, compared whole; a server keeps no row, so it does not count.
-8. A job whose latest `JobOverdue` or `JobRecovered` event is a `JobOverdue`, and that has
-   succeeded since it, must raise `JobRecovered`, with when `JobOverdue` was raised, once
+8. A task whose latest `TaskOverdue` or `TaskRecovered` event is a `TaskOverdue`, and that has
+   succeeded since it, must raise `TaskRecovered`, with when `TaskOverdue` was raised, once
    however many servers watch, paused or not.
 9. `ScheduleView.failing` must be set while a schedule has `ScheduleFailed` events after its
    watermark, which only a fire that succeeds (rule 8.9) or a registration (rules 8.14 and 8.15)

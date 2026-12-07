@@ -1,14 +1,14 @@
 //! An example product: a small market-data system.
 //!
 //! Every half hour during market hours it fetches the day's prices; whenever they changed it builds
-//! candles; after the close it writes a report, when that day's prices are in. A program job stands
+//! candles; after the close it writes a report, when that day's prices are in. A program task stands
 //! in for code not yet ported to Rust. Run it with `mise run demo` and open the console.
-//! `tests.rs` shows how a product tests its jobs and schedules. This file holds the market's jobs
+//! `tests.rs` shows how a product tests its tasks and schedules. This file holds the market's tasks
 //! and the definition; `exchange.rs` holds the product code they schedule.
 //!
 //! The other modules show the rest of downbeat, one pipeline each, so the demo has every feature
 //! to look at: `accounts.rs` (branches, needs, one schedule per input), `reports.rs` (joins, dates
-//! and schedule forms) and `batch.rs` (policies, failures on purpose, programs and secrets).
+//! and schedule forms) and `batch.rs` (limits, failures on purpose, programs and secrets).
 
 mod accounts;
 mod batch;
@@ -20,8 +20,8 @@ use chrono::Datelike;
 use downbeat::prelude::*;
 pub use exchange::{Candles, Exchange, Prices};
 
-#[job(dates = trading_days, attempts = 3, backoff = 10.seconds()..=2.minutes(), keep_runs_at_most = 50)]
-pub async fn fetch_prices(run: Run, date: ForDate, exchange: &Exchange) -> JobResult<Prices> {
+#[task(dates = trading_days, attempts = 3, backoff = 10.seconds()..=2.minutes(), keep_runs_at_most = 50)]
+pub async fn fetch_prices(run: Run, date: ForDate, exchange: &Exchange) -> TaskResult<Prices> {
     run.progress("asking the exchange");
     let count = exchange.prices_for(*date, run.now());
     if count == 0 {
@@ -35,8 +35,8 @@ pub async fn fetch_prices(run: Run, date: ForDate, exchange: &Exchange) -> JobRe
     })
 }
 
-#[job(if_changed, queue = "heavy", timeout = 30.minutes())]
-pub(crate) async fn build_candles(run: Run, prices: Prices) -> JobResult<Candles> {
+#[task(if_changed, queue = "heavy", timeout = 30.minutes())]
+pub(crate) async fn build_candles(run: Run, prices: Prices) -> TaskResult<Candles> {
     let mut built: u32 = run.last_checkpoint().unwrap_or(0);
     while built < prices.count {
         built = (built + 10).min(prices.count);
@@ -44,7 +44,7 @@ pub(crate) async fn build_candles(run: Run, prices: Prices) -> JobResult<Candles
         run.checkpoint(&built).await?;
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
         if run.is_cancelled() {
-            return Err(JobError::msg("stopped on request"));
+            return Err(TaskError::msg("stopped on request"));
         }
     }
     // A price without trades repeats the last traded price: its candle is flat, but someone should
@@ -56,8 +56,8 @@ pub(crate) async fn build_candles(run: Run, prices: Prices) -> JobResult<Candles
     Ok(Candles { date: prices.date, rows: built })
 }
 
-#[job(dates = trading_days, expect_success_every = 26.hours(), supports_dry_run)]
-async fn daily_report(run: Run, date: ForDate) -> JobResult<String> {
+#[task(dates = trading_days, expect_success_every = 26.hours(), supports_dry_run)]
+async fn daily_report(run: Run, date: ForDate) -> TaskResult<String> {
     if run.is_dry_run() {
         return Ok(format!("would write the report for {date}"));
     }
@@ -74,8 +74,8 @@ fn export_csv(candles: Candles) -> Program {
 }
 
 /// Takes no input, so two of its runs are the same work and never run at once.
-#[job]
-async fn housekeeping(run: Run) -> JobResult<()> {
+#[task]
+async fn housekeeping(run: Run) -> TaskResult<()> {
     run.progress("removing old files");
     Ok(())
 }
@@ -100,19 +100,19 @@ fn market_hours(pipeline: &mut Pipeline) {
     // In the demo's `dev` environment a second schedule, with its own name, fetches every five
     // minutes all day, so there is always something to watch.
     pipeline
-        .job(fetch_prices)
+        .task(fetch_prices)
         .schedule(daily_at(half_hours_of_the_session()).expire_after(30.minutes()).in_environments(["production"]))
         .schedule(every(5.minutes()).named("fetch_prices_dev").in_environments(["dev"]));
-    pipeline.job(build_candles).after(fetch_prices);
-    pipeline.job(export_csv).after(build_candles);
+    pipeline.task(build_candles).after(fetch_prices);
+    pipeline.task(export_csv).after(build_candles);
 }
 
 fn after_close(pipeline: &mut Pipeline) {
-    pipeline.job(daily_report).schedule(daily_at(["16:00"])).needs(fetch_prices.done_on_same_date());
+    pipeline.task(daily_report).schedule(daily_at(["16:00"])).needs(fetch_prices.done_on_same_date());
 }
 
 fn upkeep(pipeline: &mut Pipeline) {
-    pipeline.job(housekeeping).schedule(daily_at(["02:00"]));
+    pipeline.task(housekeeping).schedule(daily_at(["02:00"]));
 }
 
 /// The product's definition: every role and every child process builds it.

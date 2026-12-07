@@ -60,7 +60,7 @@ async fn only_a_worker_seen_in_the_last_minute_counts_as_serving_a_queue() {
     )
     .await;
 
-    let run = rpc.start_job_with("on_an_unserved_queue", input(())).await.run_id();
+    let run = rpc.start_task_with("on_an_unserved_queue", input(())).await.run_id();
     let view = rpc.call::<RunView>(Request::RunsGet { id: run }).await;
     assert_eq!(view.queued_because, Some(QueuedBecause::NoFreeWorker));
     assert!(view.reason.contains("no running worker serves queue nobody_serves"), "{}", view.reason);
@@ -78,15 +78,15 @@ async fn a_queued_run_reports_a_pause_first_then_its_stored_reason_while_due_lat
     let later = start_later(&rpc, "echo", json!({ "text": "later" })).await;
     assert_eq!(queued_because(&rpc, later).await, "scheduled_later");
 
-    let _: Done = rpc.call(pause(PauseKind::Job, Some("echo"), until_resumed())).await;
+    let _: Done = rpc.call(pause(PauseKind::Task, Some("echo"), until_resumed())).await;
     assert_eq!(queued_because(&rpc, later).await, "paused", "a pause comes before a stored reason");
     let _: Done = rpc.call(pause(PauseKind::All, None, until_resumed())).await;
-    let _: Done = rpc.call(resume(PauseKind::Job, Some("echo"))).await;
+    let _: Done = rpc.call(resume(PauseKind::Task, Some("echo"))).await;
     assert_eq!(queued_because(&rpc, later).await, "paused", "a pause of everything holds it too");
     let _: Done = rpc.call(resume(PauseKind::All, None)).await;
     assert_eq!(queued_because(&rpc, later).await, "scheduled_later");
 
-    let now = rpc.start_job("echo", Text { text: "now".into() }).await;
+    let now = rpc.start_task("echo", Text { text: "now".into() }).await;
     assert_eq!(queued_because(&rpc, now.run_id()).await, "no_free_worker");
 
     sql(
@@ -111,7 +111,7 @@ async fn a_run_waiting_for_its_turn_says_so_before_its_stored_reason_and_after_a
     let database = Database::fresh().await;
     let rpc = local_rpc(&database).await;
 
-    let holder = rpc.start_job("single", AccountWork { account: "one".into(), seconds: 30 }).await;
+    let holder = rpc.start_task("single", AccountWork { account: "one".into(), seconds: 30 }).await;
     eventually(
         &database.pool,
         &format!("SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE run_id = '{}' AND calls > 0)", holder.run_id()),
@@ -121,7 +121,7 @@ async fn a_run_waiting_for_its_turn_says_so_before_its_stored_reason_and_after_a
     let waiting = start_later(&rpc, "single", json!({ "account": "one", "seconds": 1 })).await;
     assert_eq!(queued_because(&rpc, waiting).await, "waiting_turn");
 
-    let _: Done = rpc.call(pause(PauseKind::Job, Some("single"), until_resumed())).await;
+    let _: Done = rpc.call(pause(PauseKind::Task, Some("single"), until_resumed())).await;
     assert_eq!(queued_because(&rpc, waiting).await, "paused");
 }
 
@@ -132,7 +132,7 @@ async fn a_queued_because_filter_pages_past_the_runs_it_drops() {
 
     let later = start_later(&rpc, "echo", json!({ "text": "later" })).await;
     for n in 0..3 {
-        rpc.start_job("echo", Text { text: format!("now {n}") }).await;
+        rpc.start_task("echo", Text { text: format!("now {n}") }).await;
     }
 
     let mut found = Vec::new();

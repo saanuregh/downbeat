@@ -11,7 +11,7 @@ use uuid::Uuid;
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct Finished {
     pub run_id: Uuid,
-    pub job_name: String,
+    pub task_name: String,
     pub chain_id: Uuid,
     pub status: String,
     pub reason: String,
@@ -58,20 +58,20 @@ pub async fn finished_or_explain(
     }
 }
 
-/// Waits until a run of this job has finished, and returns the first one.
-pub async fn finished_job(pool: &PgPool, job: &str, within: Duration) -> Finished {
+/// Waits until a run of this task has finished, and returns the first one.
+pub async fn finished_task(pool: &PgPool, task: &str, within: Duration) -> Finished {
     let deadline = tokio::time::Instant::now() + within;
     loop {
         let row: Option<Finished> =
-            sqlx::query_as("SELECT * FROM downbeat.run_history WHERE job_name = $1 ORDER BY finished_at LIMIT 1")
-                .bind(job)
+            sqlx::query_as("SELECT * FROM downbeat.run_history WHERE task_name = $1 ORDER BY finished_at LIMIT 1")
+                .bind(task)
                 .fetch_optional(pool)
                 .await
                 .unwrap();
         if let Some(row) = row {
             return row;
         }
-        assert!(tokio::time::Instant::now() < deadline, "no run of {job} finished within {within:?}");
+        assert!(tokio::time::Instant::now() < deadline, "no run of {task} finished within {within:?}");
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
 }

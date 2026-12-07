@@ -1,14 +1,14 @@
 //! What a list of queued and running runs says about each one: the status, the reason worked out
-//! for every queued state, the running sentences, and the numbers taken from the job and its
-//! history. The list and the single-run view must agree, and the jobs and queues lists must say the
+//! for every queued state, the running sentences, and the numbers taken from the task and its
+//! history. The list and the single-run view must agree, and the tasks and queues lists must say the
 //! same.
 
 use crate::support;
 
 use downbeat::rpc::Request;
 use downbeat::rpc::types::{
-    JobView, Page, PauseKind, PauseRequest, QueueView, QueuedBecause, RunStatus, RunView, RunsQuery, ScheduleView,
-    StartedBy,
+    Page, PauseKind, PauseRequest, QueueView, QueuedBecause, RunStatus, RunView, RunsQuery, ScheduleView, StartedBy,
+    TaskView,
 };
 use downbeat_e2e::Number;
 use support::rpc::{Rpc, input, local_rpc, local_rpc_without_worker};
@@ -22,17 +22,17 @@ fn id(n: u128) -> Uuid {
 /// Queued and running runs in every state the views work out, newest first by id. Times that
 /// sweeps or due checks read are relative to now; the rest are fixed. Worker `w1` serves `default`.
 const SEED: &str = "
-INSERT INTO downbeat.chain (chain_id, pipeline, first_job)
+INSERT INTO downbeat.chain (chain_id, pipeline, first_task)
 VALUES ('00000000-0000-0000-0000-000000000c00', 'basics', 'echo');
 
 INSERT INTO downbeat.worker (worker_id, queues, build) VALUES ('w1', '{\"default\": 2}', 'test');
 
 INSERT INTO downbeat.pause (kind, name, until, paused_by, note) VALUES
-    ('job', 'echo', NULL, 'alice', 'deploy'),
+    ('task', 'echo', NULL, 'alice', 'deploy'),
     ('queue', 'quick', '2999-01-01 00:00:00+00', 'bob', 'maintenance'),
-    ('job', 'noop', '2020-01-01 00:00:00+00', 'carol', 'ended long ago');
+    ('task', 'noop', '2020-01-01 00:00:00+00', 'carol', 'ended long ago');
 
-INSERT INTO downbeat.run_history (run_id, job_name, queue, priority, due_at, started_by, chain_id, created_at,
+INSERT INTO downbeat.run_history (run_id, task_name, queue, priority, due_at, started_by, chain_id, created_at,
                                   status, reason, started_at, finished_at, dry_run)
 SELECT gen_random_uuid(), 'noop', 'default', 0, now(), 'client', '00000000-0000-0000-0000-000000000c00'::uuid, now(),
        'succeeded', 'Succeeded.', now() - interval '10 seconds', now(), false
@@ -46,10 +46,10 @@ SELECT gen_random_uuid(), 'single', 'default', 0, now(), 'client', '00000000-000
        'succeeded', 'Succeeded.', now() - interval '10 seconds', now(), false
   FROM generate_series(1, 5);
 
-INSERT INTO downbeat.run (run_id, job_name, queue, status, run_at, due_at, started_by, chain_id, input, turn_key,
+INSERT INTO downbeat.run (run_id, task_name, queue, status, run_at, due_at, started_by, chain_id, input, turn_key,
                           calls, failures, queued_because, queued_reason, lease_owner, lease_expires_at,
                           function_started_at, started_at, progress, checkpoint, created_at)
-SELECT run_id::uuid, job, queue, state, run_at, now() - interval '1 second' * n, 'client',
+SELECT run_id::uuid, task, queue, state, run_at, now() - interval '1 second' * n, 'client',
        '00000000-0000-0000-0000-000000000c00'::uuid, '{\"n\": 1}'::jsonb, turn_key, calls, failures, because, reason, owner,
        CASE WHEN state = 'running' THEN now() + interval '1 hour' END, function_started, first_started, progress,
        checkpoint, now() - interval '1 second' * n
@@ -82,7 +82,7 @@ SELECT run_id::uuid, job, queue, state, run_at, now() - interval '1 second' * n,
         NULL, 1, 0, NULL, NULL, 'w1', NULL, '2026-01-01 00:00:00+00', NULL, NULL),
     (14, '00000000-0000-0000-0000-00000000100e', 'noop', 'default', 'queued', '2026-01-01 00:00:00+00',
         NULL, 0, 0, NULL, NULL, NULL, NULL, NULL, NULL, NULL)
-  ) AS seed (n, run_id, job, queue, state, run_at, turn_key, calls, failures, because, reason, owner,
+  ) AS seed (n, run_id, task, queue, state, run_at, turn_key, calls, failures, because, reason, owner,
              function_started, first_started, progress, checkpoint);
 ";
 
@@ -193,7 +193,7 @@ fn expected() -> Vec<Said> {
             3,
             "queued",
             Some("waiting_turn"),
-            "Queued: waiting for run 00001009; this job runs one at a time per account.",
+            "Queued: waiting for run 00001009; this task runs one at a time per account.",
             (1, 2, 0),
             Some(10),
             "failures",
@@ -203,7 +203,7 @@ fn expected() -> Vec<Said> {
             4,
             "queued",
             Some("waiting_turn"),
-            "Queued: waiting for run 0000100a; this job runs one at a time per account.",
+            "Queued: waiting for run 0000100a; this task runs one at a time per account.",
             (1, 1, 0),
             None,
             "failures",
@@ -288,7 +288,7 @@ async fn a_list_says_why_each_unfinished_run_waits_and_agrees_with_the_single_ru
 }
 
 #[tokio::test]
-async fn the_jobs_and_queues_lists_show_each_ones_history_schedules_and_queued_runs() {
+async fn the_tasks_and_queues_lists_show_each_ones_history_schedules_and_queued_runs() {
     let database = Database::fresh().await;
     sqlx::raw_sql(SEED).execute(&database.pool).await.unwrap();
     // `report` fires in every environment; paused, it adds no run between the reads below.
@@ -300,7 +300,7 @@ async fn the_jobs_and_queues_lists_show_each_ones_history_schedules_and_queued_r
     .unwrap();
     // `expected_often` has waited since a failure an hour ago, so it is overdue.
     sqlx::query(
-        "INSERT INTO downbeat.run_history (run_id, job_name, queue, priority, due_at, started_by, chain_id, created_at,
+        "INSERT INTO downbeat.run_history (run_id, task_name, queue, priority, due_at, started_by, chain_id, created_at,
                                            status, reason, started_at, finished_at, dry_run)
          VALUES (gen_random_uuid(), 'expected_often', 'default', 0, now(), 'client',
                  '00000000-0000-0000-0000-000000000c00', now() - interval '1 hour', 'failed', 'Failed.',
@@ -311,30 +311,30 @@ async fn the_jobs_and_queues_lists_show_each_ones_history_schedules_and_queued_r
     .unwrap();
     let rpc = local_rpc_without_worker(&database).await;
 
-    let schedules_before = rpc.call::<Vec<ScheduleView>>(Request::SchedulesList { job: None }).await;
-    let jobs = rpc.call::<Vec<JobView>>(Request::JobsList {}).await;
+    let schedules_before = rpc.call::<Vec<ScheduleView>>(Request::SchedulesList { task: None }).await;
+    let tasks = rpc.call::<Vec<TaskView>>(Request::TasksList {}).await;
     let queues = rpc.call::<Vec<QueueView>>(Request::QueuesList {}).await;
-    let schedules_after = rpc.call::<Vec<ScheduleView>>(Request::SchedulesList { job: None }).await;
+    let schedules_after = rpc.call::<Vec<ScheduleView>>(Request::SchedulesList { task: None }).await;
 
-    let job = |name: &str| jobs.iter().find(|job| job.name == name).unwrap();
-    assert_eq!(job("noop").expected_seconds, Some(10));
-    assert!(job("noop").last_run.is_some());
-    assert_eq!(job("counts").expected_seconds, None, "four successes are too few");
-    assert!(job("counts").last_run.is_some());
-    assert_eq!(job("echo").paused.as_ref().map(|pause| pause.note.as_str()), Some("deploy"));
-    assert_eq!(job("echo").last_run, None);
-    assert!(job("expected_often").overdue);
-    assert_eq!(jobs.iter().filter(|job| job.overdue).count(), 1);
+    let task = |name: &str| tasks.iter().find(|task| task.name == name).unwrap();
+    assert_eq!(task("noop").expected_seconds, Some(10));
+    assert!(task("noop").last_run.is_some());
+    assert_eq!(task("counts").expected_seconds, None, "four successes are too few");
+    assert!(task("counts").last_run.is_some());
+    assert_eq!(task("echo").paused.as_ref().map(|pause| pause.note.as_str()), Some("deploy"));
+    assert_eq!(task("echo").last_run, None);
+    assert!(task("expected_often").overdue);
+    assert_eq!(tasks.iter().filter(|task| task.overdue).count(), 1);
     for name in ["noop", "counts", "echo", "expected_often", "sleeps"] {
         assert_eq!(
-            &rpc.call::<JobView>(Request::JobsGet { name: name.into() }).await,
-            job(name),
-            "the list and the single job agree"
+            &rpc.call::<TaskView>(Request::TasksGet { name: name.into() }).await,
+            task(name),
+            "the list and the single task agree"
         );
     }
-    for view in &jobs {
+    for view in &tasks {
         if schedules_before == schedules_after {
-            let next = schedules_after.iter().filter(|schedule| schedule.job == view.name);
+            let next = schedules_after.iter().filter(|schedule| schedule.task == view.name);
             assert_eq!(
                 view.next_occurrence,
                 next.filter_map(|schedule| schedule.next_occurrence).min(),
@@ -376,27 +376,27 @@ async fn a_queue_counts_every_queued_run_and_gives_reasons_for_the_500_that_wait
     assert_eq!(default.queued_because.values().sum::<i64>(), 500, "{:?}", default.queued_because);
 }
 
-/// 16.4 in the API: a scheduled job that never ran is overdue once its expected wait has passed
-/// since its schedule was first registered, in the jobs list and the single job alike.
+/// 16.4 in the API: a scheduled task that never ran is overdue once its expected wait has passed
+/// since its schedule was first registered, in the tasks list and the single task alike.
 #[tokio::test]
-async fn the_jobs_list_marks_a_scheduled_job_that_never_ran_overdue() {
+async fn the_tasks_list_marks_a_scheduled_task_that_never_ran_overdue() {
     let database = Database::fresh().await;
     let rpc = local_rpc_without_worker(&database).await;
-    let job = "expected_but_never_fires";
+    let task = "expected_but_never_fires";
     assert!(
-        !rpc.call::<JobView>(Request::JobsGet { name: job.into() }).await.overdue,
+        !rpc.call::<TaskView>(Request::TasksGet { name: task.into() }).await.overdue,
         "its schedule was registered just now"
     );
 
     // It expects a success every two seconds.
     tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
     let listed =
-        rpc.call::<Vec<JobView>>(Request::JobsList {}).await.into_iter().find(|view| view.name == job).unwrap();
+        rpc.call::<Vec<TaskView>>(Request::TasksList {}).await.into_iter().find(|view| view.name == task).unwrap();
     assert!(listed.overdue, "two seconds have passed since its schedule was registered");
     assert_eq!(
-        rpc.call::<JobView>(Request::JobsGet { name: job.into() }).await,
+        rpc.call::<TaskView>(Request::TasksGet { name: task.into() }).await,
         listed,
-        "the list and the single job agree"
+        "the list and the single task agree"
     );
 }
 
@@ -406,7 +406,7 @@ async fn the_api_shows_a_queued_run_as_queued_and_a_running_run_as_running() {
     let rpc = local_rpc(&database).await;
     database.hold("naps").await;
 
-    let run = rpc.start_job_with("naps", input(&Number { n: 4000 })).await.run_id();
+    let run = rpc.start_task_with("naps", input(&Number { n: 4000 })).await.run_id();
     let queued = rpc.call::<RunView>(Request::RunsGet { id: run }).await;
     assert_eq!((queued.status, queued.started_by), (RunStatus::Queued, StartedBy::Client));
 

@@ -25,14 +25,14 @@ mise install
 mise run check
 ```
 
-## Tasks
+## Commands
 
 `mise tasks` lists them all. The longer ones are plain bash files in
 [`mise-tasks/`](mise-tasks), which run without mise too.
 
 | Command | What it does |
 | --- | --- |
-| `mise run check` | Every check, in [`mise-tasks/check`](mise-tasks/check): `cargo fmt --check`; Clippy with warnings as errors; shellcheck and actionlint; the API docs with warnings as errors; `check` on the market example; `check-links`; `check-vocabulary`, which fails on a private company's names left in the repository; and `test-rust`. Run it before you open a pull request. |
+| `mise run check` | Every check, in [`mise-tasks/check`](mise-tasks/check): `cargo fmt --check`; Clippy with warnings as errors; shellcheck and actionlint; the API docs with warnings as errors; `check` on the market example; `check-links`; `check-vocabulary`, which fails on a private company's names or the retired name for a task left in the repository; and `test-rust`. Run it before you open a pull request. |
 | `mise run fmt` | Format the Rust code. |
 | `mise run check-links` | Check the relative links and their anchors in the READMEs, `AGENTS.md`, `CONTRIBUTING.md`, `SECURITY.md`, `docs/` and `.github/`, with python3. |
 | `mise run test-rust [args]` | Every Rust test against a throwaway Postgres; arguments go to `cargo test`. |
@@ -63,19 +63,19 @@ mise run test-rust -p downbeat schedule            # unit tests whose name match
 | Unit | `#[cfg(test)] mod tests` beside the code | Pure calculation and parsing with many edge cases: schedule times, hashes, the API keys, the console's input forms and times. |
 | Authoring | `crates/downbeat/tests/authoring.rs` | The product-facing API compiles and behaves as the docs say. |
 | Check | `crates/downbeat/tests/check.rs`, `registry_problems.rs` | `check` names each mistake. |
-| Compile errors | `crates/downbeat/tests/macro_signatures.rs` with `compile_fail/` | `trybuild` cases: a wrong `#[job]` or `#[program]` signature does not compile, with a clear message. Keep only cases whose compiler output lists no engine internals. |
+| Compile errors | `crates/downbeat/tests/macro_signatures.rs` with `compile_fail/` | `trybuild` cases: a wrong `#[task]` or `#[program]` signature does not compile, with a clear message. Keep only cases whose compiler output lists no engine internals. |
 | Engine steps | `tests/e2e/tests/pruning/old_chains.rs` and others that use `downbeat::measure` | One engine step against the throwaway cluster, run through `mise run test-rust`. `downbeat::measure` exists only with downbeat's `measure` cargo feature, which `tests/e2e` turns on. |
 | End to end | `tests/e2e/tests/` | One test binary, `e2e`: `main.rs` declares one folder module per subject (`chains/`, `lifecycle/`, `rpc/`, …), each test in the file for its subject, with shared helpers in `support/`. Behaviour through real processes: a test product (`tests/e2e/src/lib.rs`) as server and workers, used only as callers and people use it: the RPC through `downbeat::rpc::Client` (`support/rpc.rs`), `InAppClient`, and the console (`support/console.rs`). |
 | Console | `tests/e2e/tests/console/` | The console as a person uses it, with no browser: pages fetched over HTTP and read with [`scraper`](https://docs.rs/scraper) through their `data-test` hooks, and actions posted as the real forms, preview then confirm. Give every element a test reads a `data-test` attribute. |
 | Docs | `tests/guide` | Every `rust` block in the README and in every page under `docs/` compiles, one module per page, so a later sample may use what an earlier one on the same page defined. Blocks written with "…" are syntax templates and are skipped; mark every other block with its language (`sh`, `json`, `toml`, `text`). A sample may use the names in `tests/guide/src/scaffold.rs`, `downbeat` and `downbeat_client`. |
-| Example | `crates/downbeat/examples/market/tests.rs` | The test kit (`downbeat::testing`) on a real definition: schedules on any date, and a job run with a `TestRun`, with no database. |
+| Example | `crates/downbeat/examples/market/tests.rs` | The test kit (`downbeat::testing`) on a real definition: schedules on any date, and a task run with a `TestRun`, with no database. |
 | Measurement | `tests/e2e/tests/measure.rs` | Opt-in (`-- --ignored`): `mise run measure`, the numbers in [hot paths](docs/engine/performance.md#hot-paths). |
 | Measurement at scale | `tests/e2e/tests/measure_at_scale.rs` | Opt-in, slow, and needs `pg_stat_statements` and thousands of connections: `mise run measure-scale`, the numbers in [at scale](docs/engine/performance.md#at-scale). |
 
 Prefer an end-to-end test that drives the public API through a realistic scenario. Each test gets
-its own database (`Database::fresh()`), so tests run in parallel. Add a job to the test product
-when a scenario needs one: general jobs in `tests/e2e/src/lib.rs`, and jobs for one area's rules in
-its `tests/e2e/src/*_jobs.rs` module (`misc_jobs.rs` for the rest). A schedule that must not fire
+its own database (`Database::fresh()`), so tests run in parallel. Add a task to the test product
+when a scenario needs one: general tasks in `tests/e2e/src/lib.rs`, and tasks for one area's rules in
+its `tests/e2e/src/*_tasks.rs` module (`misc_tasks.rs` for the rest). A schedule that must not fire
 in other tests belongs in the `rules` environment (or one of its own), which only tests that ask
 for it start. To see the RPC's raw HTTP answers (status codes, error bodies), post to `/rpc` with
 `reqwest` as [`tests/e2e/tests/rpc/calls.rs`](tests/e2e/tests/rpc/calls.rs) does.

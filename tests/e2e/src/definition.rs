@@ -14,7 +14,7 @@ pub const WITHOUT_ON_EVENT: &str = "E2E_WITHOUT_ON_EVENT";
 
 /// When set, every program of the test product also gets `E2E_SHARED` and the secret
 /// `E2E_DEFINITION_SECRET`, through the definition. Off by default, so `check` still sees a
-/// program job that passes nothing.
+/// program task that passes nothing.
 pub const DEFINITION_ENV: &str = "E2E_DEFINITION_ENV";
 
 /// When set, the test product runs with the engine's default settings instead of the fast test ones.
@@ -72,7 +72,7 @@ pub fn definition_without_callbacks() -> Definition {
     // `rules` is for tests of schedules that must not fire in any other test; `hourly` holds a
     // schedule that fires every hour, for the one test that needs it; `measured` holds the many
     // schedules of the firing measurements; `check_only` holds schedules only `check` sees;
-    // `production` holds the job that exists only there.
+    // `production` holds the task that exists only there.
     // `tests/dates/zones.rs` sets E2E_ZONE to run the product outside UTC.
     let mut definition = Definition::new(&std::env::var("E2E_ZONE").unwrap_or_else(|_| "UTC".into()));
     definition.environments([
@@ -83,7 +83,7 @@ pub fn definition_without_callbacks() -> Definition {
         "hourly",
         "measured",
         "production",
-        dated_jobs::CHECK_ONLY,
+        dated_tasks::CHECK_ONLY,
     ]);
     // `tests/command_line/migrations.rs` sets E2E_MIGRATIONS to `manual` to start the product without migrating.
     if std::env::var("E2E_MIGRATIONS").as_deref() == Ok("manual") {
@@ -106,14 +106,14 @@ pub fn definition_without_callbacks() -> Definition {
     definition.pipeline("failures", failures);
     definition.pipeline("clock", clock);
     definition.pipeline("links", links);
-    definition.pipeline("scheduling_rules", scheduling_jobs::scheduling_rules_jobs);
-    definition.pipeline("condition_rules", condition_jobs::condition_rules_jobs);
-    definition.pipeline("runtime_rules", runtime_jobs::runtime_rules_jobs);
-    definition.pipeline("chain_rules", chain_jobs::chain_rules_jobs);
-    definition.pipeline("dated_rules", dated_jobs::dated_rules_jobs);
-    definition.pipeline("process_rules", process_jobs::process_rules_jobs);
-    definition.pipeline("program_steps", program_steps::program_steps_jobs);
-    definition.pipeline("measured", measured::measured_jobs);
+    definition.pipeline("scheduling_rules", scheduling_tasks::scheduling_rules_tasks);
+    definition.pipeline("condition_rules", condition_tasks::condition_rules_tasks);
+    definition.pipeline("runtime_rules", runtime_tasks::runtime_rules_tasks);
+    definition.pipeline("chain_rules", chain_tasks::chain_rules_tasks);
+    definition.pipeline("dated_rules", dated_tasks::dated_rules_tasks);
+    definition.pipeline("process_rules", process_tasks::process_rules_tasks);
+    definition.pipeline("program_steps", program_steps::program_steps_tasks);
+    definition.pipeline("measured", measured::measured_tasks);
     definition.provide(|| async { Err::<Warehouse, _>("the warehouse is closed") });
     if std::env::var_os(DEFINITION_ENV).is_some() {
         definition.pass_env(["E2E_SHARED"]);

@@ -9,8 +9,6 @@
 mod audit;
 mod calendar;
 mod chain;
-mod job;
-mod jobs;
 mod overview;
 mod pipeline;
 mod pipelines;
@@ -18,13 +16,15 @@ mod queues;
 mod report;
 mod run;
 mod runs;
+mod task;
+mod tasks;
 
 use topcoat::router::RouterBuilder;
 
 pub(super) fn register(router: RouterBuilder) -> RouterBuilder {
     let router = overview::register(router);
-    let router = jobs::register(router);
-    let router = job::register(router);
+    let router = tasks::register(router);
+    let router = task::register(router);
     let router = runs::register(router);
     let router = run::register(router);
     let router = chain::register(router);

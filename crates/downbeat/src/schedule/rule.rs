@@ -1,5 +1,5 @@
-//! Rules about dates written by the product: a job's `dates` rule, and its `not_before` and
-//! `not_after` rules. Each is a named function of the date, and a job's rules may take the job's
+//! Rules about dates written by the product: a task's `dates` rule, and its `not_before` and
+//! `not_after` rules. Each is a named function of the date, and a task's rules may take the task's
 //! input too; [`DateRule`] accepts both shapes, and [`Rule`] is either with its types erased.
 
 use std::any::TypeId;
@@ -9,11 +9,11 @@ use chrono::{DateTime, NaiveDate, Utc};
 use serde_json::Value;
 
 use super::DateIs;
-use crate::job::{JobData, decode};
 use crate::registry::NAMED_RULE;
+use crate::task::{TaskData, decode};
 
-/// A rule about a job's dates, as `#[job(dates = …, not_before = …, not_after = …)]` takes it: a
-/// function of the date, `fn(NaiveDate) -> Out`, or of the date and the job's input,
+/// A rule about a task's dates, as `#[task(dates = …, not_before = …, not_after = …)]` takes it: a
+/// function of the date, `fn(NaiveDate) -> Out`, or of the date and the task's input,
 /// `fn(NaiveDate, &I) -> Out`. `Out` is [`DateIs`] for `dates` and `Option<DateTime<Utc>>` for
 /// `not_before` and `not_after`. `M` tells the two shapes apart and is always inferred. Write it as
 /// a named function, so `check`, the calendar and the console can name it. A rule that reads
@@ -43,7 +43,7 @@ use crate::registry::NAMED_RULE;
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not a date rule that returns `{Out}`",
     label = "not a `fn(NaiveDate) -> {Out}` or `fn(NaiveDate, &Input) -> {Out}`",
-    note = "a job's `dates` rule returns `DateIs` (`Open` or `Off`)"
+    note = "a task's `dates` rule returns `DateIs` (`Open` or `Off`)"
 )]
 pub trait DateRule<I, Out, M>: sealed::Erase<I, Out, M> {}
 
@@ -77,14 +77,14 @@ where
 
 impl<I, Out, R> sealed::Erase<I, Out, (I,)> for R
 where
-    I: JobData,
+    I: TaskData,
     Out: 'static,
     R: Fn(NaiveDate, &I) -> Out + Copy + Send + Sync + 'static,
 {
     fn erase(self, kind: &'static str) -> sealed::Erased<Out> {
         let what = format!("{kind} {}", rule_name(std::any::type_name::<R>()));
         let call: RuleCall<Out> = Arc::new(move |date, input: Option<Value>| {
-            let input = input.ok_or_else(|| format!("{what} needs the job's input, which is not known here"))?;
+            let input = input.ok_or_else(|| format!("{what} needs the task's input, which is not known here"))?;
             let input: I = decode(input).map_err(|error| format!("the input does not fit {what}: {error}"))?;
             Ok(self(date, &input))
         });
@@ -107,18 +107,18 @@ pub(crate) struct Rule<Out> {
     kind: &'static str,
     /// The rule function's type, which tells two rules with one name apart.
     function: TypeId,
-    /// Whether it takes the job's input, which is not known everywhere a date is looked at.
+    /// Whether it takes the task's input, which is not known everywhere a date is looked at.
     pub(crate) uses_input: bool,
     call: RuleCall<Out>,
 }
 
-/// A job's `dates` rule: whether a date is one of the job's.
+/// A task's `dates` rule: whether a date is one of the task's.
 pub(crate) type DatesRule = Rule<DateIs>;
 
-/// A job's `not_before` rule: the time a date's run may start, if it must wait.
+/// A task's `not_before` rule: the time a date's run may start, if it must wait.
 pub(crate) type NotBeforeRule = Rule<Option<DateTime<Utc>>>;
 
-/// A job's `not_after` rule: the latest time a date's runs may start, if they have one.
+/// A task's `not_after` rule: the latest time a date's runs may start, if they have one.
 pub(crate) type NotAfterRule = Rule<Option<DateTime<Utc>>>;
 
 impl<Out> Clone for Rule<Out> {

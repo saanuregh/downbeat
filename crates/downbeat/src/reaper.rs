@@ -13,7 +13,6 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::events::Event;
-use crate::job::{Policy, RetryOn};
 use crate::periodic::every;
 use crate::reasons;
 use crate::registry::Registry;
@@ -21,6 +20,7 @@ use crate::store::audit;
 use crate::store::ending::{self, Ending};
 use crate::store::runs::{self, Call};
 use crate::store::sweeps::{self, LostRow};
+use crate::task::{Limits, RetryOn};
 
 /// How often the sweeps run.
 const SWEEP_EVERY: Duration = Duration::from_secs(5);
@@ -65,7 +65,7 @@ where
             Ok::<(), std::convert::Infallible>(())
         }
     };
-    // Unlike a server task, a sweep or a prune still running ends at once on stop.
+    // Unlike a server loop, a sweep or a prune still running ends at once on stop.
     let clocks = async {
         tokio::join!(
             every(SWEEP_EVERY, stop.clone(), "a sweep", sweep),
@@ -128,7 +128,7 @@ impl Sweep<'_> {
 }
 
 /// Runs whose lease expired longer ago than the margin. One whose function had started is a
-/// failed call of kind `Crash`: another attempt if its job's policy allows one, otherwise failed.
+/// failed call of kind `Crash`: another attempt if its task's limits allows one, otherwise failed.
 async fn take_back_lost(sweep: &mut Sweep<'_>) -> sqlx::Result<()> {
     let mut after = Some(Uuid::nil());
     while let Some(from) = after {
@@ -193,7 +193,7 @@ enum TakeBack {
     Retry(LostCall, Duration),
 }
 
-/// A call whose worker was lost: a failed call of kind `Crash`, decided by the job's policy the
+/// A call whose worker was lost: a failed call of kind `Crash`, decided by the task's limits the
 /// same way as a crashed child.
 struct LostCall {
     attempt: u32,
@@ -205,8 +205,8 @@ struct LostCall {
 
 impl LostCall {
     fn new(registry: &Registry, row: &LostRow, worker: &str, started: DateTime<Utc>) -> Self {
-        // A job this build does not know gets the default policy.
-        let policy = registry.job(&row.job_name).map_or(&Policy::DEFAULT, |job| &job.spec.policy);
+        // A task this build does not know gets the default limits.
+        let limits = registry.task(&row.task_name).map_or(&Limits::DEFAULT, |task| &task.spec.limits);
         let attempt = u32::try_from(row.failures).unwrap_or(0) + 1;
         let now = Utc::now();
         let ran_for = (now - started).to_std().unwrap_or_default();
@@ -221,8 +221,8 @@ impl LostCall {
             attempt,
             detail: reasons::worker_lost(worker, ran_for),
             call,
-            retry_after: policy.retry_after(RetryOn::Crash, attempt),
-            attempts: policy.attempts,
+            retry_after: limits.retry_after(RetryOn::Crash, attempt),
+            attempts: limits.attempts,
         }
     }
 
@@ -251,15 +251,15 @@ async fn take_back_one(
     let next = Utc::now() + chrono::TimeDelta::from_std(delay).unwrap_or_default();
     let reason = reasons::another_attempt(lost.attempt, lost.attempts, &lost.detail, next, registry.zone);
     runs::take_back_for_retry(connection, row.run_id, delay, &reason, &lost.call).await?;
-    let event = Event::WorkerLost { run_id: row.run_id, job: row.job_name.clone(), worker };
-    audit::event(connection, &event, Some(&row.job_name), Some(row.run_id), None).await
+    let event = Event::WorkerLost { run_id: row.run_id, task: row.task_name.clone(), worker };
+    audit::event(connection, &event, Some(&row.task_name), Some(row.run_id), None).await
 }
 
 /// Records the `WorkerLost` event of a run that the loss ended.
 async fn report_lost(pool: &PgPool, row: &LostRow, worker: String) -> sqlx::Result<()> {
     let mut connection = pool.acquire().await?;
-    let event = Event::WorkerLost { run_id: row.run_id, job: row.job_name.clone(), worker };
-    audit::event(&mut connection, &event, Some(&row.job_name), Some(row.run_id), None).await
+    let event = Event::WorkerLost { run_id: row.run_id, task: row.task_name.clone(), worker };
+    audit::event(&mut connection, &event, Some(&row.task_name), Some(row.run_id), None).await
 }
 
 /// Queued runs past their expiry, whether or not their function was called before, each saying
@@ -280,28 +280,28 @@ async fn expire(sweep: &mut Sweep<'_>) -> sqlx::Result<()> {
     Ok(())
 }
 
-/// Queued runs still waiting past their job's `give_up_after`. A run of a job this build does not
-/// have waits the default `give_up_after`, then fails as `job_not_registered`.
+/// Queued runs still waiting past their task's `give_up_after`. A run of a task this build does not
+/// have waits the default `give_up_after`, then fails as `task_not_registered`.
 async fn give_up(sweep: &mut Sweep<'_>) -> sqlx::Result<()> {
-    let jobs = &sweep.registry.jobs;
-    let unknown_job_limit = Policy::DEFAULT.give_up_after;
-    let shortest = jobs.values().map(|job| job.spec.policy.give_up_after).fold(unknown_job_limit, Duration::min);
+    let tasks = &sweep.registry.tasks;
+    let unknown_task_limit = Limits::DEFAULT.give_up_after;
+    let shortest = tasks.values().map(|task| task.spec.limits.give_up_after).fold(unknown_task_limit, Duration::min);
     let (names, limits): (Vec<&str>, Vec<_>) =
-        jobs.iter().map(|(name, job)| (*name, crate::store::interval(job.spec.policy.give_up_after))).unzip();
-    let (unknown_job_interval, shortest) =
-        (crate::store::interval(unknown_job_limit), crate::store::interval(shortest));
+        tasks.iter().map(|(name, task)| (*name, crate::store::interval(task.spec.limits.give_up_after))).unzip();
+    let (unknown_task_interval, shortest) =
+        (crate::store::interval(unknown_task_limit), crate::store::interval(shortest));
     let mut after = Some(Uuid::nil());
     while let Some(from) = after {
         let rows =
-            sweeps::waited_too_long(sweep.pool, &names, &limits, unknown_job_interval, shortest, BATCH, from).await?;
+            sweeps::waited_too_long(sweep.pool, &names, &limits, unknown_task_interval, shortest, BATCH, from).await?;
         after = next_batch(&rows, |row| row.run_id);
         for row in rows {
-            let ending = match sweep.registry.job(&row.job_name) {
-                Some(job) => Ending::failed(
+            let ending = match sweep.registry.task(&row.task_name) {
+                Some(task) => Ending::failed(
                     FailedBecause::GaveUp,
-                    reasons::gave_up(job.spec.policy.give_up_after, row.queued_reason.as_deref()),
+                    reasons::gave_up(task.spec.limits.give_up_after, row.queued_reason.as_deref()),
                 ),
-                None => Ending::failed(FailedBecause::JobNotRegistered, reasons::not_registered(unknown_job_limit)),
+                None => Ending::failed(FailedBecause::TaskNotRegistered, reasons::not_registered(unknown_task_limit)),
             };
             sweep.end(row.run_id, row.chain_id, row.fence, ending).await;
         }

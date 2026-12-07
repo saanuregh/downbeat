@@ -19,7 +19,7 @@ pub(crate) enum Times {
 #[derive(Clone)]
 pub(crate) struct CompiledSchedule {
     pub(crate) name: String,
-    pub(crate) job: &'static str,
+    pub(crate) task: &'static str,
     pub(crate) times: Times,
     pub(crate) zone: Tz,
     pub(crate) weekdays: Option<Vec<Weekday>>,
@@ -28,13 +28,13 @@ pub(crate) struct CompiledSchedule {
     /// The environments it is limited to, as written; `None` for every environment.
     pub(crate) environments: Option<Vec<String>>,
     pub(crate) expire_after: Option<Duration>,
-    /// `.for_previous_date()`: a dated job's run is for the valid date before the occurrence's.
+    /// `.for_previous_date()`: a dated task's run is for the valid date before the occurrence's.
     pub(crate) for_previous_date: bool,
-    /// `.only_after_job_dates()`: no occurrences on a day after one that is not the job's date.
-    pub(crate) only_after_job_dates: bool,
+    /// `.only_after_task_dates()`: no occurrences on a day after one that is not the task's date.
+    pub(crate) only_after_task_dates: bool,
 }
 
-/// What happens on one date, after dated overrides and the job's dates rule.
+/// What happens on one date, after dated overrides and the task's dates rule.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum DayPlan {
     Normal,
@@ -173,7 +173,7 @@ mod tests {
     fn schedule(times: Times, zone: Tz) -> CompiledSchedule {
         CompiledSchedule {
             name: "test".into(),
-            job: "test",
+            task: "test",
             times,
             zone,
             weekdays: None,
@@ -182,7 +182,7 @@ mod tests {
             environments: None,
             expire_after: None,
             for_previous_date: false,
-            only_after_job_dates: false,
+            only_after_task_dates: false,
         }
     }
 

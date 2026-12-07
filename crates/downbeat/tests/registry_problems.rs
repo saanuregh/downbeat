@@ -1,33 +1,33 @@
-//! `check` reports each registry problem a definition can have, naming the job or schedule.
-//! Every test builds its own definition; the jobs a test leaves out only add "no pipeline names
-//! this job" problems, which the assertions ignore.
+//! `check` reports each registry problem a definition can have, naming the task or schedule.
+//! Every test builds its own definition; the tasks a test leaves out only add "no pipeline names
+//! this task" problems, which the assertions ignore.
 
 use std::time::Duration;
 
 use downbeat::prelude::*;
 
-#[job]
-async fn plain(_run: Run) -> JobResult<u32> {
+#[task]
+async fn plain(_run: Run) -> TaskResult<u32> {
     Ok(1)
 }
 
-#[job]
-async fn other(_run: Run) -> JobResult<u32> {
+#[task]
+async fn other(_run: Run) -> TaskResult<u32> {
     Ok(2)
 }
 
-#[job]
-async fn takes_number(_run: Run, n: u32) -> JobResult<u32> {
+#[task]
+async fn takes_number(_run: Run, n: u32) -> TaskResult<u32> {
     Ok(n)
 }
 
-#[job]
-async fn takes_pair(_run: Run, (a, b): (u32, u32)) -> JobResult<u32> {
+#[task]
+async fn takes_pair(_run: Run, (a, b): (u32, u32)) -> TaskResult<u32> {
     Ok(a + b)
 }
 
-#[job]
-async fn never_named(_run: Run) -> JobResult<u32> {
+#[task]
+async fn never_named(_run: Run) -> TaskResult<u32> {
     Ok(3)
 }
 
@@ -47,11 +47,11 @@ fn assert_reported(problems: &[String], expected: &str) {
 }
 
 fn only_plain(pipeline: &mut Pipeline) {
-    pipeline.job(plain);
+    pipeline.task(plain);
 }
 
 fn only_other(pipeline: &mut Pipeline) {
-    pipeline.job(other);
+    pipeline.task(other);
 }
 
 #[test]
@@ -61,14 +61,14 @@ fn two_pipelines_with_one_name_are_reported() {
 }
 
 #[test]
-fn a_job_in_two_pipelines_is_reported() {
+fn a_task_in_two_pipelines_is_reported() {
     let problems = problems_of(&[("first", only_plain), ("second", only_plain)]);
     assert_reported(&problems, "plain: named in pipeline 'first' and again in 'second'");
 }
 
 fn shared_schedule_name(pipeline: &mut Pipeline) {
-    pipeline.job(plain).schedule(every(Duration::from_secs(60)).named("hourly"));
-    pipeline.job(other).schedule(every(Duration::from_secs(60)).named("hourly"));
+    pipeline.task(plain).schedule(every(Duration::from_secs(60)).named("hourly"));
+    pipeline.task(other).schedule(every(Duration::from_secs(60)).named("hourly"));
 }
 
 #[test]
@@ -78,18 +78,18 @@ fn two_schedules_with_one_name_are_reported() {
 }
 
 fn link_to_unknown(pipeline: &mut Pipeline) {
-    pipeline.job(takes_number).after(never_named);
+    pipeline.task(takes_number).after(never_named);
 }
 
 #[test]
-fn a_link_to_a_job_in_no_pipeline_is_reported() {
+fn a_link_to_a_task_in_no_pipeline_is_reported() {
     let problems = problems_of(&[("p", link_to_unknown)]);
     assert_reported(&problems, "takes_number: its parent 'never_named' is named in no pipeline");
 }
 
 fn parent_twice(pipeline: &mut Pipeline) {
-    pipeline.job(plain);
-    pipeline.job(takes_pair).after((plain, plain));
+    pipeline.task(plain);
+    pipeline.task(takes_pair).after((plain, plain));
 }
 
 #[test]
@@ -99,7 +99,7 @@ fn a_parent_listed_twice_is_reported() {
 }
 
 fn too_short_interval(pipeline: &mut Pipeline) {
-    pipeline.job(plain).schedule(every(Duration::from_millis(500)));
+    pipeline.task(plain).schedule(every(Duration::from_millis(500)));
 }
 
 #[test]
@@ -109,7 +109,7 @@ fn an_interval_under_one_second_is_reported() {
 }
 
 fn in_no_environment(pipeline: &mut Pipeline) {
-    pipeline.job(plain).schedule(daily_at(["07:00"]).in_environments(Vec::<&str>::new()));
+    pipeline.task(plain).schedule(daily_at(["07:00"]).in_environments(Vec::<&str>::new()));
 }
 
 #[test]
@@ -119,11 +119,11 @@ fn an_empty_environment_list_is_reported() {
 }
 
 fn weekly_interval(pipeline: &mut Pipeline) {
-    pipeline.job(plain).schedule(every(7.days()));
+    pipeline.task(plain).schedule(every(7.days()));
 }
 
 fn daily_interval(pipeline: &mut Pipeline) {
-    pipeline.job(plain).schedule(every(1.days()));
+    pipeline.task(plain).schedule(every(1.days()));
 }
 
 #[test]
@@ -136,11 +136,11 @@ fn an_interval_over_one_day_is_reported() {
 }
 
 fn day_zero(pipeline: &mut Pipeline) {
-    pipeline.job(plain).schedule(daily_at(["07:00"]).on_days_of_month([0]));
+    pipeline.task(plain).schedule(daily_at(["07:00"]).on_days_of_month([0]));
 }
 
 fn day_thirty_two(pipeline: &mut Pipeline) {
-    pipeline.job(plain).schedule(daily_at(["07:00"]).on_days_of_month([1, 32]));
+    pipeline.task(plain).schedule(daily_at(["07:00"]).on_days_of_month([1, 32]));
 }
 
 #[test]
@@ -152,17 +152,17 @@ fn a_day_of_month_outside_1_to_31_is_reported() {
 }
 
 fn second_schedule_unnamed(pipeline: &mut Pipeline) {
-    pipeline.job(plain).schedule(daily_at(["07:00"])).schedule(daily_at(["19:00"]));
+    pipeline.task(plain).schedule(daily_at(["07:00"])).schedule(daily_at(["19:00"]));
 }
 
 #[test]
 fn a_second_schedule_without_a_name_is_reported() {
     let problems = problems_of(&[("p", second_schedule_unnamed)]);
-    assert_reported(&problems, "plain: a job's second schedule needs a name");
+    assert_reported(&problems, "plain: a task's second schedule needs a name");
 }
 
 fn empty_daily_at(pipeline: &mut Pipeline) {
-    pipeline.job(plain).schedule(daily_at(Vec::<&str>::new()));
+    pipeline.task(plain).schedule(daily_at(Vec::<&str>::new()));
 }
 
 #[test]
@@ -182,11 +182,11 @@ fn an_unknown_zone_is_reported_for_the_definition() {
 }
 
 fn no_weekdays(pipeline: &mut Pipeline) {
-    pipeline.job(plain).schedule(daily_at(["07:00"]).on_weekdays([]));
+    pipeline.task(plain).schedule(daily_at(["07:00"]).on_weekdays([]));
 }
 
 fn no_days_of_month(pipeline: &mut Pipeline) {
-    pipeline.job(plain).schedule(daily_at(["07:00"]).on_days_of_month([]));
+    pipeline.task(plain).schedule(daily_at(["07:00"]).on_days_of_month([]));
 }
 
 #[test]
@@ -198,11 +198,11 @@ fn an_empty_weekday_or_day_of_month_list_is_reported() {
 }
 
 fn expires_in_seconds(pipeline: &mut Pipeline) {
-    pipeline.job(plain).schedule(every(10.minutes()).expire_after(30.seconds()));
+    pipeline.task(plain).schedule(every(10.minutes()).expire_after(30.seconds()));
 }
 
 fn expires_in_a_minute(pipeline: &mut Pipeline) {
-    pipeline.job(plain).schedule(every(10.minutes()).expire_after(1.minutes()));
+    pipeline.task(plain).schedule(every(10.minutes()).expire_after(1.minutes()));
 }
 
 #[test]
@@ -222,40 +222,40 @@ fn named_ready_rule(_date: NaiveDate) -> Option<chrono::DateTime<chrono::Utc>> {
     None
 }
 
-#[job(dates = |_: NaiveDate| DateIs::Open)]
-async fn dated_by_closure(_run: Run, date: ForDate) -> JobResult<NaiveDate> {
+#[task(dates = |_: NaiveDate| DateIs::Open)]
+async fn dated_by_closure(_run: Run, date: ForDate) -> TaskResult<NaiveDate> {
     Ok(*date)
 }
 
-#[job(not_before = |_: NaiveDate| -> Option<chrono::DateTime<chrono::Utc>> { None })]
-async fn ready_by_closure(_run: Run, date: ForDate) -> JobResult<NaiveDate> {
+#[task(not_before = |_: NaiveDate| -> Option<chrono::DateTime<chrono::Utc>> { None })]
+async fn ready_by_closure(_run: Run, date: ForDate) -> TaskResult<NaiveDate> {
     Ok(*date)
 }
 
-#[job(not_after = |_: NaiveDate| -> Option<chrono::DateTime<chrono::Utc>> { None })]
-async fn deadline_by_closure(_run: Run, date: ForDate) -> JobResult<NaiveDate> {
+#[task(not_after = |_: NaiveDate| -> Option<chrono::DateTime<chrono::Utc>> { None })]
+async fn deadline_by_closure(_run: Run, date: ForDate) -> TaskResult<NaiveDate> {
     Ok(*date)
 }
 
-#[job(dates = named_rule, not_before = named_ready_rule, not_after = named_ready_rule)]
-async fn dated_by_named(_run: Run, date: ForDate) -> JobResult<NaiveDate> {
+#[task(dates = named_rule, not_before = named_ready_rule, not_after = named_ready_rule)]
+async fn dated_by_named(_run: Run, date: ForDate) -> TaskResult<NaiveDate> {
     Ok(*date)
 }
 
 fn closure_dates_rule(pipeline: &mut Pipeline) {
-    pipeline.job(dated_by_closure);
+    pipeline.task(dated_by_closure);
 }
 
 fn closure_not_before_rule(pipeline: &mut Pipeline) {
-    pipeline.job(ready_by_closure);
+    pipeline.task(ready_by_closure);
 }
 
 fn closure_not_after_rule(pipeline: &mut Pipeline) {
-    pipeline.job(deadline_by_closure);
+    pipeline.task(deadline_by_closure);
 }
 
 fn named_rules(pipeline: &mut Pipeline) {
-    pipeline.job(dated_by_named).schedule(daily_at(["07:00"]));
+    pipeline.task(dated_by_named).schedule(daily_at(["07:00"]));
 }
 
 #[test]
@@ -277,13 +277,13 @@ fn is_positive(number: &u32) -> bool {
 }
 
 fn closure_condition(pipeline: &mut Pipeline) {
-    pipeline.job(plain);
-    pipeline.job(takes_number).after(plain).only_if(|number: &u32| *number > 0);
+    pipeline.task(plain);
+    pipeline.task(takes_number).after(plain).only_if(|number: &u32| *number > 0);
 }
 
 fn named_condition(pipeline: &mut Pipeline) {
-    pipeline.job(plain);
-    pipeline.job(takes_number).after(plain).only_if(is_positive);
+    pipeline.task(plain);
+    pipeline.task(takes_number).after(plain).only_if(is_positive);
 }
 
 #[test]
@@ -300,13 +300,13 @@ fn is_nonzero<N: PartialEq + Default>(number: &N) -> bool {
 }
 
 fn pointer_condition(pipeline: &mut Pipeline) {
-    pipeline.job(plain);
-    pipeline.job(takes_number).after(plain).only_if(is_positive as fn(&u32) -> bool);
+    pipeline.task(plain);
+    pipeline.task(takes_number).after(plain).only_if(is_positive as fn(&u32) -> bool);
 }
 
 fn generic_condition(pipeline: &mut Pipeline) {
-    pipeline.job(plain);
-    pipeline.job(takes_number).after(plain).only_if(is_nonzero::<u32>);
+    pipeline.task(plain);
+    pipeline.task(takes_number).after(plain).only_if(is_nonzero::<u32>);
 }
 
 #[test]
@@ -318,30 +318,30 @@ fn an_only_if_test_without_a_name_is_reported_and_a_generic_one_is_named() {
     assert!(!problems.iter().any(|problem| problem.contains("only_if")), "a generic function is named: {problems:#?}");
 }
 
-#[job(retry_on = [Error, Timeout])]
-async fn retries_without_attempts(_run: Run) -> JobResult<()> {
+#[task(retry_on = [Error, Timeout])]
+async fn retries_without_attempts(_run: Run) -> TaskResult<()> {
     Ok(())
 }
 
-#[job(backoff = 1.minutes())]
-async fn backs_off_without_attempts(_run: Run) -> JobResult<()> {
+#[task(backoff = 1.minutes())]
+async fn backs_off_without_attempts(_run: Run) -> TaskResult<()> {
     Ok(())
 }
 
-#[job(attempts = 2, retry_on = [Error, Timeout], backoff = 1.minutes())]
-async fn retries_with_attempts(_run: Run) -> JobResult<()> {
+#[task(attempts = 2, retry_on = [Error, Timeout], backoff = 1.minutes())]
+async fn retries_with_attempts(_run: Run) -> TaskResult<()> {
     Ok(())
 }
 
-fn retry_policies(pipeline: &mut Pipeline) {
-    pipeline.job(retries_without_attempts);
-    pipeline.job(backs_off_without_attempts);
-    pipeline.job(retries_with_attempts);
+fn retry_limits(pipeline: &mut Pipeline) {
+    pipeline.task(retries_without_attempts);
+    pipeline.task(backs_off_without_attempts);
+    pipeline.task(retries_with_attempts);
 }
 
 #[test]
-fn a_retry_policy_with_one_attempt_is_reported() {
-    let problems = problems_of(&[("p", retry_policies)]);
+fn a_retry_limit_with_one_attempt_is_reported() {
+    let problems = problems_of(&[("p", retry_limits)]);
     assert_reported(&problems, "retries_without_attempts: retry_on has no effect with one attempt; set attempts");
     assert_reported(&problems, "backs_off_without_attempts: backoff has no effect with one attempt; set attempts");
     assert!(
@@ -350,48 +350,48 @@ fn a_retry_policy_with_one_attempt_is_reported() {
     );
 }
 
-#[job(attempts = 0)]
-async fn no_attempts(_run: Run) -> JobResult<()> {
+#[task(attempts = 0)]
+async fn no_attempts(_run: Run) -> TaskResult<()> {
     Ok(())
 }
 
-#[job(timeout = Duration::ZERO)]
-async fn zero_timeout(_run: Run) -> JobResult<()> {
+#[task(timeout = Duration::ZERO)]
+async fn zero_timeout(_run: Run) -> TaskResult<()> {
     Ok(())
 }
 
-#[job(recheck_every = Duration::ZERO)]
-async fn zero_recheck(_run: Run) -> JobResult<()> {
+#[task(recheck_every = Duration::ZERO)]
+async fn zero_recheck(_run: Run) -> TaskResult<()> {
     Ok(())
 }
 
-#[job(give_up_after = Duration::ZERO)]
-async fn zero_give_up(_run: Run) -> JobResult<()> {
+#[task(give_up_after = Duration::ZERO)]
+async fn zero_give_up(_run: Run) -> TaskResult<()> {
     Ok(())
 }
 
-#[job(keep_runs_at_most = 0)]
-async fn keeps_no_runs(_run: Run) -> JobResult<()> {
+#[task(keep_runs_at_most = 0)]
+async fn keeps_no_runs(_run: Run) -> TaskResult<()> {
     Ok(())
 }
 
-#[job(attempts = 2, backoff = 10.minutes()..=1.minutes())]
-async fn backoff_above_its_max(_run: Run) -> JobResult<()> {
+#[task(attempts = 2, backoff = 10.minutes()..=1.minutes())]
+async fn backoff_above_its_max(_run: Run) -> TaskResult<()> {
     Ok(())
 }
 
-fn zero_policies(pipeline: &mut Pipeline) {
-    pipeline.job(no_attempts);
-    pipeline.job(zero_timeout);
-    pipeline.job(zero_recheck);
-    pipeline.job(zero_give_up);
-    pipeline.job(keeps_no_runs);
-    pipeline.job(backoff_above_its_max);
+fn zero_limits(pipeline: &mut Pipeline) {
+    pipeline.task(no_attempts);
+    pipeline.task(zero_timeout);
+    pipeline.task(zero_recheck);
+    pipeline.task(zero_give_up);
+    pipeline.task(keeps_no_runs);
+    pipeline.task(backoff_above_its_max);
 }
 
 #[test]
-fn a_policy_that_cannot_work_is_reported() {
-    let problems = problems_of(&[("p", zero_policies)]);
+fn a_limit_that_cannot_work_is_reported() {
+    let problems = problems_of(&[("p", zero_limits)]);
     assert_reported(&problems, "no_attempts: attempts must be 1 or more");
     assert_reported(&problems, "zero_timeout: timeout must be more than zero");
     assert_reported(&problems, "zero_recheck: recheck_every must be more than zero");
@@ -410,25 +410,25 @@ fn a_type_provided_twice_is_reported() {
     assert_reported(problems.lines(), "definition: u64 is provided twice");
 }
 
-#[job(environments = [])]
-async fn exists_nowhere(_run: Run) -> JobResult<()> {
+#[task(environments = [])]
+async fn exists_nowhere(_run: Run) -> TaskResult<()> {
     Ok(())
 }
 
-#[job(environments = ["production", "prodution"])]
-async fn misspelt_environment(_run: Run) -> JobResult<()> {
+#[task(environments = ["production", "prodution"])]
+async fn misspelt_environment(_run: Run) -> TaskResult<()> {
     Ok(())
 }
 
-#[job(environments = ["production"])]
-async fn production_only(_run: Run) -> JobResult<()> {
+#[task(environments = ["production"])]
+async fn production_only(_run: Run) -> TaskResult<()> {
     Ok(())
 }
 
-fn job_environments(pipeline: &mut Pipeline) {
-    pipeline.job(exists_nowhere);
-    pipeline.job(misspelt_environment);
-    pipeline.job(production_only).schedule(daily_at(["02:00"]).in_environments(["production", "staging"]));
+fn task_environments(pipeline: &mut Pipeline) {
+    pipeline.task(exists_nowhere);
+    pipeline.task(misspelt_environment);
+    pipeline.task(production_only).schedule(daily_at(["02:00"]).in_environments(["production", "staging"]));
 }
 
 /// A definition that lists `production` and `staging`, with these pipelines.
@@ -440,13 +440,13 @@ fn in_two_environments(pipeline: fn(&mut Pipeline)) -> Definition {
 }
 
 #[test]
-fn a_job_s_empty_or_unknown_environments_and_a_schedule_outside_them_are_reported() {
-    let problems = downbeat::testing::check(in_two_environments(job_environments)).unwrap_err();
+fn a_task_s_empty_or_unknown_environments_and_a_schedule_outside_them_are_reported() {
+    let problems = downbeat::testing::check(in_two_environments(task_environments)).unwrap_err();
     let problems = problems.lines();
-    assert_reported(problems, "exists_nowhere: its environments list is empty, so the job exists nowhere");
+    assert_reported(problems, "exists_nowhere: its environments list is empty, so the task exists nowhere");
     assert_reported(problems, "misspelt_environment: environment 'prodution' is not one the definition lists");
     assert_reported(
         problems,
-        "production_only: it is limited to staging, where its job does not exist: remove staging from its .in_environments(…) or add it to the job's environments",
+        "production_only: it is limited to staging, where its task does not exist: remove staging from its .in_environments(…) or add it to the task's environments",
     );
 }

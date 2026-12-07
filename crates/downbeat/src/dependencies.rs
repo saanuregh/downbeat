@@ -1,5 +1,5 @@
-//! Dependencies: values the product provides, such as a database pool, that job functions take by
-//! reference. Each is built lazily, once per process, the first time a job there asks for it.
+//! Dependencies: values the product provides, such as a database pool, that task functions take by
+//! reference. Each is built lazily, once per process, the first time a task there asks for it.
 
 use std::any::{Any, TypeId, type_name};
 use std::collections::HashMap;
@@ -10,12 +10,12 @@ use std::sync::Arc;
 use futures::future::BoxFuture;
 use tokio::sync::OnceCell;
 
-use crate::job::JobError;
+use crate::task::TaskError;
 
 type Shared = Arc<dyn Any + Send + Sync>;
 type Factory = Arc<dyn Fn() -> BoxFuture<'static, Result<Shared, String>> + Send + Sync>;
 
-/// A dependency a job takes: its type, as `check` reports it.
+/// A dependency a task takes: its type, as `check` reports it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Dependency {
     pub(crate) type_id: TypeId,
@@ -23,7 +23,7 @@ pub struct Dependency {
 }
 
 impl Dependency {
-    /// The dependency on a value of type `T`; used by the code `#[job]` generates.
+    /// The dependency on a value of type `T`; used by the code `#[task]` generates.
     #[doc(hidden)]
     pub fn of<T: Any>() -> Self {
         Dependency { type_id: TypeId::of::<T>(), type_name: type_name::<T>() }
@@ -81,20 +81,20 @@ impl Dependencies {
         self.provided.contains_key(&dependency.type_id)
     }
 
-    /// The value of type `T`, built on first use; used by the code `#[job]` generates.
+    /// The value of type `T`, built on first use; used by the code `#[task]` generates.
     #[doc(hidden)]
-    pub async fn get<T: Send + Sync + 'static>(&self) -> Result<Arc<T>, JobError> {
+    pub async fn get<T: Send + Sync + 'static>(&self) -> Result<Arc<T>, TaskError> {
         let Some(provided) = self.provided.get(&TypeId::of::<T>()) else {
-            return Err(JobError::msg(format!("the product does not provide {}", type_name::<T>())));
+            return Err(TaskError::msg(format!("the product does not provide {}", type_name::<T>())));
         };
         let shared = provided
             .built
             .get_or_try_init(|| (provided.factory)())
             .await
-            .map_err(|error| JobError::msg(format!("building {} failed: {error}", type_name::<T>())))?;
+            .map_err(|error| TaskError::msg(format!("building {} failed: {error}", type_name::<T>())))?;
         Arc::clone(shared)
             .downcast::<T>()
-            .map_err(|_| JobError::msg(format!("{} was provided with another type", type_name::<T>())))
+            .map_err(|_| TaskError::msg(format!("{} was provided with another type", type_name::<T>())))
     }
 }
 

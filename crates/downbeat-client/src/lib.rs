@@ -1,13 +1,13 @@
-//! A client of a downbeat server's RPC, for services that start and watch jobs without running
+//! A client of a downbeat server's RPC, for services that start and watch tasks without running
 //! the engine: JSON-RPC 2.0 on `POST /rpc`, authenticated by a bearer key.
 //!
 //! A call is one [`Request`], written as the JSON-RPC `method` and `params`; its result is the
 //! operation's answer, or a [`Preview`](types::Preview) when a changing method is sent with
 //! `preview: true`. [`Client`] calls a server from Rust; [`types`] holds what the methods take
-//! and answer. Declare the jobs a service starts with [`declare_job!`].
+//! and answer. Declare the tasks a service starts with [`declare_task!`].
 //!
-//! The `downbeat` crate re-exports this crate at `downbeat::rpc`, and [`declare_job!`] as
-//! `downbeat::declare_job!`.
+//! The `downbeat` crate re-exports this crate at `downbeat::rpc`, and [`declare_task!`] as
+//! `downbeat::declare_task!`.
 //!
 //! # Features
 //!
@@ -15,9 +15,9 @@
 //!   [`types::RunStatus`], as Postgres text; a service does not need it.
 //!
 //! ```
-//! use downbeat_client::{Client, declare_job};
+//! use downbeat_client::{Client, declare_task};
 //!
-//! declare_job!(pub send_report: String);
+//! declare_task!(pub send_report: String);
 //!
 //! async fn start(client: &Client) -> Result<(), downbeat_client::Error> {
 //!     let started = client.start(send_report, &"2026-12-05".to_owned()).priority(5).await?;
@@ -27,14 +27,14 @@
 //! ```
 
 mod client;
-mod job_declaration;
 mod request;
 mod start_setters;
+mod task_declaration;
 pub mod types;
 
 pub use client::{Client, ClientStart, Error};
-pub use job_declaration::JobDeclaration;
 pub use request::Request;
+pub use task_declaration::TaskDeclaration;
 
 /// What a JSON-RPC error answer's `code` says went wrong. Every error answer also has a sentence in
 /// `message`. The four standard codes refuse the call itself; [`Code::Application`] is every other

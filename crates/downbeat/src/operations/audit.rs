@@ -17,7 +17,7 @@ pub(crate) async fn audit(ops: &Operations, page: &PageRequest) -> Result<Page<A
             at: row.at,
             actor: row.actor,
             action: row.action,
-            job: row.job_name,
+            task: row.task_name,
             run_id: row.run_id,
             schedule: row.schedule,
             detail: row.detail,

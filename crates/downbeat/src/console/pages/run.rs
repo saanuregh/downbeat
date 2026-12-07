@@ -45,7 +45,7 @@ async fn run(cx: &Cx) -> topcoat::Result<impl View> {
 /// "daily_prices · run 3f2a91c0", the run named as people tell runs apart.
 pub(super) fn title(view: &RunView) -> String {
     let date = view.for_date.map_or_default(|date| format!(" · for {date}"));
-    format!("{} · run {}{date}", view.job, reasons::short(view.run_id))
+    format!("{} · run {}{date}", view.task, reasons::short(view.run_id))
 }
 
 /// The status card (the status, the reason, the progress and the buttons), then the facts and
@@ -67,7 +67,7 @@ async fn run_body(cx: &Cx, view: &RunView, unfinished: bool) -> topcoat::Result<
     let chain_href = format!("/chains/{}", view.chain_id);
     let chain_label = reasons::short(view.chain_id);
     let pipeline = view.pipeline.clone().map(|name| (format!("/pipelines/{}", path_segment(&name)), name));
-    let job_href = format!("/jobs/{}", path_segment(&view.job));
+    let task_href = format!("/tasks/{}", path_segment(&view.task));
     Ok(view! {
         <div class=(card)>
             <div class="reason">
@@ -84,7 +84,7 @@ async fn run_body(cx: &Cx, view: &RunView, unfinished: bool) -> topcoat::Result<
             run_actions(view: view)
         </div>
         <div class="facts" data-test="facts">
-            <div class="fact"><div class="k">"Job"</div><div class="v"><a href=(job_href) id="job-link">(view.job.as_str())</a></div></div>
+            <div class="fact"><div class="k">"Task"</div><div class="v"><a href=(task_href) id="task-link">(view.task.as_str())</a></div></div>
             <div class="fact"><div class="k">"Chain"</div><div class="v mono"><a href=(chain_href) id="chain-link" data-test="chain-link">(chain_label)</a></div></div>
             if let Some((href, name)) = pipeline {
                 <div class="fact"><div class="k">"Pipeline"</div><div class="v"><a href=(href) id="pipeline-link">(name)</a></div></div>

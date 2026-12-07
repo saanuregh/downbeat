@@ -18,7 +18,7 @@ what is happening or what happened, and why, such as "Skipped: input unchanged s
 | `skipped` | It did not do its work; `skipped_because` says why. |
 | `failed` | It failed for good; `failed_because` says how. |
 | `cancelled` | Someone cancelled it, or its chain or backfill. |
-| `expired` | It did not start in time: its schedule's occurrence expired first, or its date's latest start (the job's `not_after` rule) had passed when a worker picked it up. The reason says which. |
+| `expired` | It did not start in time: its schedule's occurrence expired first, or its date's latest start (the task's `not_after` rule) had passed when a worker picked it up. The reason says which. |
 
 ```mermaid
 stateDiagram-v2
@@ -33,7 +33,7 @@ stateDiagram-v2
     running --> expired: past its date's latest start
     queued --> cancelled: cancelled
     queued --> expired: past its expiry, never called
-    queued --> failed: gave up, or no worker has its job
+    queued --> failed: gave up, or no worker has its task
     succeeded --> [*]
     skipped --> [*]
     failed --> [*]
@@ -51,10 +51,10 @@ shuts down, or when its worker is lost and the reaper takes it back. `queued_bec
 | --- | --- | --- |
 | `no_free_worker` | Due, and waiting for a slot. The reason says whether every slot on the queue is busy or no running worker serves the queue. Also a run just released by a shutdown, or taken back from a worker lost before its function started. | Add slots or workers for the queue, or check that a worker serving it runs. |
 | `waiting_turn` | Another run holds its turn: the same work, or the same value with `one_per`. The reason names the run it waits for. | Usually nothing. If the holder is stuck, look at it. |
-| `paused` | Its job or queue is paused, or everything is. The reason says by whom, until when, and why. | Resume when ready. |
+| `paused` | Its task or queue is paused, or everything is. The reason says by whom, until when, and why. | Resume when ready. |
 | `not_ready` | The function returned `not_ready`, or the program exited with status 75. The reason gives its message and the next check. | **Check now** checks again at once. |
 | `backing_off` | A call failed and the next attempt waits for its backoff. The reason gives the error and when the next attempt is. | **Check now** runs it at once. |
-| `scheduled_later` | Started with a `wait_until` that has not come yet, or its date is not ready yet by the job's `not_before` rule; the reason says until when. | Nothing; or start it again with **Ignore conditions** to run it now. |
+| `scheduled_later` | Started with a `wait_until` that has not come yet, or its date is not ready yet by the task's `not_before` rule; the reason says until when. | Nothing; or start it again with **Ignore conditions** to run it now. |
 
 `paused`, `waiting_turn` and `no_free_worker` are worked out when you read the run. The others were
 stored when the run was queued.
@@ -63,28 +63,28 @@ stored when the run was queued.
 
 | Value | Meaning |
 | --- | --- |
-| `job_skipped` | The function returned `skip("…")`, or a program exited with status 76; the reason is the last line of its standard error. |
+| `task_skipped` | The function returned `skip("…")`, or a program exited with status 76; the reason is the last line of its standard error. |
 | `condition_false` | An `only_if` condition was false; the reason names it. |
-| `need_not_met` | A need was not met; the reason names the needed job. |
-| `input_unchanged` | `if_changed`: the input equals the input of the job's last success (for the same date, for a dated job). |
-| `not_latest_date` | A `latest_date_only` job's run is for a date older than one it has already succeeded for. |
-| `date_off` | The run's date is not one of the job's: its `dates` rule turns it off, and the reason gives the rule's. An undated job's run is for the date it was created. |
+| `need_not_met` | A need was not met; the reason names the needed task. |
+| `input_unchanged` | `if_changed`: the input equals the input of the task's last success (for the same date, for a dated task). |
+| `not_latest_date` | A `latest_date_only` task's run is for a date older than one it has already succeeded for. |
+| `date_off` | The run's date is not one of the task's: its `dates` rule turns it off, and the reason gives the rule's. An undated task's run is for the date it was created. |
 
 ## How a run failed: `failed_because`
 
 | Value | Meaning | Retried? |
 | --- | --- | --- |
 | `error` | The function returned an error; the run's page shows the error chain. Also a program that could not be started; the reason says why. | While attempts remain (`retry_on` lists `Error` by default) |
-| `panic` | The function panicked. Also a panic in code the worker calls for the run: a condition, a link's `map`, the input type, or a program job's function. | Never |
+| `panic` | The function panicked. Also a panic in code the worker calls for the run: a condition, a link's `map`, the input type, or a program task's function. | Never |
 | `crash` | The child process died without the worker killing it: an abort, a signal, the kernel's out-of-memory killer. Also a worker that stopped renewing its lease while the function ran; the reason names the lost worker. | Only with `Crash` in `retry_on` |
-| `timeout` | The function ran past its timeout. Also preparing the run, or a program job's function, taking longer than the timeout. | Only with `Timeout` in `retry_on` |
+| `timeout` | The function ran past its timeout. Also preparing the run, or a program task's function, taking longer than the timeout. | Only with `Timeout` in `retry_on` |
 | `exit_code` | A program exited with a status other than 0, 75 or 76. The run's page shows the end of its standard error. | Like `error` |
 | `signal` | A program was killed by a signal the worker did not send. | Like `error` |
-| `bad_input` | The input did not fit the job's type, a link's data did not fit, or a program's argument looked like an option. | Never |
+| `bad_input` | The input did not fit the task's type, a link's data did not fit, or a program's argument looked like an option. | Never |
 | `output_too_large` | The function's output was over 64 KiB. | Never |
-| `job_failed` | The function returned `fail("…")`; the reason is its message. | Never, whatever `retry_on` says |
+| `task_failed` | The function returned `fail("…")`; the reason is its message. | Never, whatever `retry_on` says |
 | `gave_up` | Still queued `give_up_after` after it was created and after it was due. The reason ends with the last reason it was queued for. | Never |
-| `job_not_registered` | The job is not in the build, and the run waited 24 hours (the default `give_up_after`) after it was created and after it was due. Usually a job that was removed or renamed. | Never |
+| `task_not_registered` | The task is not in the build, and the run waited 24 hours (the default `give_up_after`) after it was created and after it was due. Usually a task that was removed or renamed. | Never |
 
 ## Attempts, calls and interruptions
 
@@ -105,13 +105,13 @@ stored when the run was queued.
 | `person` | A person, in the console. |
 | `client` | A program with an API key, or code in the product through `InAppClient`. |
 | `backfill` | A backfill. |
-| `job` | Another job, through `run.start`. |
+| `task` | Another task, through `run.start`. |
 
 The run's page names the person or program, and the schedule when someone ran a schedule now.
 
-## A dated job's dates
+## A dated task's dates
 
-The API's `jobs.get` lists a [dated job](../build/jobs.md#dated-jobs)'s last 30 dates in
+The API's `tasks.get` lists a [dated task](../build/tasks.md#dated-tasks)'s last 30 dates in
 `recent_dates`, each with where it stands:
 
 | State | Meaning |
@@ -119,4 +119,4 @@ The API's `jobs.get` lists a [dated job](../build/jobs.md#dated-jobs)'s last 30 
 | `succeeded`, `failed`, `skipped` | How the latest finished run for the date ended. |
 | `queued`, `running` | A run for the date is unfinished. |
 | `missing` | No run did or decided the date's work; cancelled and expired runs count as none. |
-| `off` | Not one of the job's dates: its `dates` rule turns it off. |
+| `off` | Not one of the task's dates: its `dates` rule turns it off. |

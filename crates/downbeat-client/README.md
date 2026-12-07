@@ -1,11 +1,11 @@
 # downbeat-client
 
-The client of a [downbeat](https://github.com/downbeat-rs/downbeat) server's API: start jobs and read runs, pipelines and schedules from a Rust service, without depending on the engine.
+The client of a [downbeat](https://github.com/downbeat-rs/downbeat) server's API: start tasks and read runs, pipelines and schedules from a Rust service, without depending on the engine.
 
 ```rust
-use downbeat_client::{Client, declare_job};
+use downbeat_client::{Client, declare_task};
 
-declare_job!(pub send_report: String);
+declare_task!(pub send_report: String);
 
 async fn start(client: &Client) -> Result<(), downbeat_client::Error> {
     client.start(send_report, &"2026-12-05".to_owned()).priority(5).await?;

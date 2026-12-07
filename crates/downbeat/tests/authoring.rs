@@ -1,5 +1,5 @@
-//! A product's view of the API: jobs, programs and pipelines compile as the design writes them,
-//! job functions can be tested directly, and the derive publishes what a form needs of each field.
+//! A product's view of the API: tasks, programs and pipelines compile as the design writes them,
+//! task functions can be tested directly, and the derive publishes what a form needs of each field.
 
 use downbeat::prelude::*;
 use downbeat::testing::TestRun;
@@ -7,25 +7,25 @@ use downbeat::{FieldShape, Shape};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JobData)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TaskData)]
 struct TradingDay(NaiveDate);
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JobData)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TaskData)]
 struct Archive {
     day: TradingDay,
     sha256: String,
     count: usize,
-    #[job_data(not_compared)]
+    #[task_data(not_compared)]
     fetched_at: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JobData)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TaskData)]
 struct Candles {
     day: TradingDay,
     rows: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JobData)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TaskData)]
 pub(crate) struct OhlcInput {
     date: NaiveDate,
     broker_id: u32,
@@ -35,8 +35,8 @@ struct Exchange {
     files: Vec<String>,
 }
 
-#[job(attempts = 3, backoff = 30.seconds()..=10.minutes())]
-async fn bhav_archive(run: Run, day: TradingDay, exchange: &Exchange) -> JobResult<Archive> {
+#[task(attempts = 3, backoff = 30.seconds()..=10.minutes())]
+async fn bhav_archive(run: Run, day: TradingDay, exchange: &Exchange) -> TaskResult<Archive> {
     run.progress("downloading");
     if exchange.files.is_empty() {
         return skip("the exchange has not published yet");
@@ -47,38 +47,38 @@ async fn bhav_archive(run: Run, day: TradingDay, exchange: &Exchange) -> JobResu
     Ok(Archive { day, sha256: exchange.files.join(","), count: exchange.files.len(), fetched_at: "now".into() })
 }
 
-#[job(if_changed, queue = "heavy", timeout = 3.hours())]
-async fn bhav_candles(_run: Run, archive: Archive) -> JobResult<Candles> {
+#[task(if_changed, queue = "heavy", timeout = 3.hours())]
+async fn bhav_candles(_run: Run, archive: Archive) -> TaskResult<Candles> {
     Ok(Candles { day: archive.day, rows: archive.count as u64 * 100 })
 }
 
-#[job(one_per = broker_id, attempts = 3, retry_on = [Error, Timeout])]
-async fn eod_report(_run: Run, input: OhlcInput) -> JobResult<()> {
+#[task(one_per = broker_id, attempts = 3, retry_on = [Error, Timeout])]
+async fn eod_report(_run: Run, input: OhlcInput) -> TaskResult<()> {
     let _ = input;
     Ok(())
 }
 
-#[job]
-async fn snapshot_candles(_run: Run, day: TradingDay) -> JobResult<Candles> {
+#[task]
+async fn snapshot_candles(_run: Run, day: TradingDay) -> TaskResult<Candles> {
     Ok(Candles { day, rows: 1 })
 }
 
 /// Asks for tomorrow's snapshot, to run alone a day after this run was due.
-#[job]
-async fn snapshot_tomorrow(run: Run, day: TradingDay) -> JobResult<()> {
+#[task]
+async fn snapshot_tomorrow(run: Run, day: TradingDay) -> TaskResult<()> {
     let tomorrow = TradingDay(day.0.succ_opt().unwrap());
     let at = run.due_at() + chrono::TimeDelta::days(1);
     run.start(snapshot_candles, tomorrow).wait_until(at).without_children().await?;
     Ok(())
 }
 
-#[job(queue = "heavy", keep_runs_at_most = 20)]
-async fn token_refresh(_run: Run) -> JobResult<()> {
+#[task(queue = "heavy", keep_runs_at_most = 20)]
+async fn token_refresh(_run: Run) -> TaskResult<()> {
     Ok(())
 }
 
-#[job]
-async fn day_report(_run: Run, (archive, candles): (Archive, Candles)) -> JobResult<()> {
+#[task]
+async fn day_report(_run: Run, (archive, candles): (Archive, Candles)) -> TaskResult<()> {
     let _ = (archive, candles);
     Ok(())
 }
@@ -102,43 +102,43 @@ fn has_files(archive: &Archive) -> bool {
 
 fn end_of_day(pipeline: &mut Pipeline) {
     pipeline
-        .job(bhav_archive)
+        .task(bhav_archive)
         .schedule(every(30.minutes()).input(|o| TradingDay(o.date())))
         .schedule(daily_at(["07:30"]).named("morning").input(|o| TradingDay(o.date())));
-    pipeline.job(bhav_candles).after(bhav_archive).only_if(has_files);
+    pipeline.task(bhav_candles).after(bhav_archive).only_if(has_files);
     pipeline
-        .job(snapshot_candles)
+        .task(snapshot_candles)
         .schedule(daily_at(["17:15"]).expire_after(3.hours()).input(|o| TradingDay(o.date())));
-    pipeline.job(eod_ohlc).after(bhav_archive.map(|a: Archive| OhlcInput { date: a.day.0, broker_id: 1 }));
-    pipeline.job(eod_report).after(bhav_archive.map(|a: Archive| OhlcInput { date: a.day.0, broker_id: 2 }));
-    pipeline.job(day_report).after((bhav_archive, bhav_candles));
-    pipeline.job(snapshot_tomorrow);
+    pipeline.task(eod_ohlc).after(bhav_archive.map(|a: Archive| OhlcInput { date: a.day.0, broker_id: 1 }));
+    pipeline.task(eod_report).after(bhav_archive.map(|a: Archive| OhlcInput { date: a.day.0, broker_id: 2 }));
+    pipeline.task(day_report).after((bhav_archive, bhav_candles));
+    pipeline.task(snapshot_tomorrow);
 }
 
-/// A dated job: it works for one date, and takes a broker as its other input.
-#[job(dates = nse_dates)]
-async fn broker_statement(_run: Run, date: ForDate, broker_id: u32) -> JobResult<String> {
+/// A dated task: it works for one date, and takes a broker as its other input.
+#[task(dates = nse_dates)]
+async fn broker_statement(_run: Run, date: ForDate, broker_id: u32) -> TaskResult<String> {
     Ok(format!("broker {broker_id} on {date}"))
 }
 
-/// A dated program job, run for the latest date only.
+/// A dated program task, run for the latest date only.
 #[program(latest_date_only)]
 fn export_statement(date: ForDate, broker_id: u32) -> Program {
     Program::new("/bin/export").arg(broker_id).arg(date)
 }
 
 fn pre_market(pipeline: &mut Pipeline) {
-    pipeline.job(token_refresh).schedule(daily_at(["07:33"]).expire_after(1.hours()));
+    pipeline.task(token_refresh).schedule(daily_at(["07:33"]).expire_after(1.hours()));
     pipeline
-        .job(broker_statement)
+        .task(broker_statement)
         .schedule(daily_at(["07:00"]).for_previous_date().input(|_| 7))
         .needs(broker_dates.done_on_same_date());
-    pipeline.job(export_statement).after(broker_statement.map(|_: String| 7));
-    pipeline.job(broker_dates);
+    pipeline.task(export_statement).after(broker_statement.map(|_: String| 7));
+    pipeline.task(broker_dates);
 }
 
-#[job]
-async fn broker_dates(_run: Run, date: ForDate) -> JobResult<()> {
+#[task]
+async fn broker_dates(_run: Run, date: ForDate) -> TaskResult<()> {
     let _ = date;
     Ok(())
 }
@@ -162,7 +162,7 @@ fn the_definition_is_described_without_problems() {
 }
 
 #[tokio::test]
-async fn a_job_function_can_be_called_directly() {
+async fn a_task_function_can_be_called_directly() {
     let day = TradingDay(NaiveDate::from_ymd_opt(2026, 11, 20).unwrap());
     let run = TestRun::new();
     let outcome = bhav_archive.test(&run, day, &Exchange { files: vec![] }).await;
@@ -185,23 +185,23 @@ fn a_finished_run_can_be_made_up_for_a_callback_test() {
     run.failed_because = Some(FailedBecause::Timeout);
     assert_eq!(run.status, RunStatus::Failed);
     assert_eq!(run.started_by, downbeat::StartedBy::Client);
-    assert_eq!(run.job, "bhav_archive");
+    assert_eq!(run.task, "bhav_archive");
     assert!(
-        matches!(downbeat::Event::Finished(run), downbeat::Event::Finished(finished) if finished.job == "bhav_archive")
+        matches!(downbeat::Event::Finished(run), downbeat::Event::Finished(finished) if finished.task == "bhav_archive")
     );
 }
 
 #[test]
-fn policies_come_from_the_attribute() {
-    // The attribute writes the policy into a hidden function on the job's handle.
-    let policy = bhav_candles::__policy();
-    assert_eq!(policy.queue, "heavy");
-    assert_eq!(policy.timeout, 3.hours());
-    assert_eq!(token_refresh::__policy().keep_runs_at_most, Some(20));
+fn limits_come_from_the_attribute() {
+    // The attribute writes the limits into a hidden function on the task's handle.
+    let limits = bhav_candles::__limits();
+    assert_eq!(limits.queue, "heavy");
+    assert_eq!(limits.timeout, 3.hours());
+    assert_eq!(token_refresh::__limits().keep_runs_at_most, Some(20));
 }
 
 #[test]
-fn a_program_job_describes_its_program() {
+fn a_program_task_describes_its_program() {
     let input = OhlcInput { date: NaiveDate::from_ymd_opt(2026, 11, 20).unwrap(), broker_id: 7 };
     let Outcome::Succeeded(program) = eod_ohlc.test(&TestRun::new(), input) else { panic!("the program is named") };
     assert_eq!(program.program(), "./compute");
@@ -220,7 +220,7 @@ fn not_compared_fields_do_not_change_identity() {
 }
 
 #[tokio::test]
-async fn a_test_sees_the_options_a_job_started_with() {
+async fn a_test_sees_the_options_a_task_started_with() {
     let due = chrono::TimeZone::with_ymd_and_hms(&chrono::Utc, 2026, 11, 20, 12, 0, 0).unwrap();
     let run = TestRun::new().due(due);
     let day = TradingDay(NaiveDate::from_ymd_opt(2026, 11, 20).unwrap());
@@ -228,7 +228,7 @@ async fn a_test_sees_the_options_a_job_started_with() {
 
     let started = run.started_all();
     let start = &started[0];
-    assert_eq!(start.job, "snapshot_candles");
+    assert_eq!(start.task, "snapshot_candles");
     assert_eq!(start.input, serde_json::json!("2026-11-21"));
     assert_eq!(start.wait_until, Some(due + chrono::TimeDelta::days(1)));
     assert!(start.without_children && !start.even_if_queued);
@@ -244,7 +244,7 @@ enum Venue {
 }
 
 /// Which exchange's files to read.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JobData)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TaskData)]
 struct Fetch {
     /// The exchange whose files to read.
     ///
@@ -276,7 +276,7 @@ fn write_stamp<S: serde::Serializer>(stamp: &Stamp, serializer: S) -> Result<S::
 
 /// Fields serde skips, reads with the product's functions after a list-form option, or a struct
 /// converted through another type: the derive must not ask their types for values.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JobData)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TaskData)]
 struct Unread {
     #[serde(skip)]
     skipped: Stamp,
@@ -284,7 +284,7 @@ struct Unread {
     read_by_hand: Stamp,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JobData)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TaskData)]
 #[serde(from = "RawStamped", into = "RawStamped")]
 struct Stamped {
     stamp: Stamp,
@@ -307,7 +307,7 @@ impl From<Stamped> for RawStamped {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JobData)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TaskData)]
 #[serde(bound(deserialize = "T: serde::de::DeserializeOwned"))]
 struct Tagged<T: Serialize + serde::de::DeserializeOwned + Send + Sync + 'static> {
     tag: T,
@@ -393,11 +393,11 @@ fn the_shape_leaves_out_empty_values_and_descriptions() {
 
 /// Named as serde names them: camelCase for the struct, with one field's own name, and fields
 /// serde skips one way or both.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JobData)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TaskData)]
 #[serde(rename_all = "camelCase")]
 struct OrderRequest {
     account_id: u32,
-    #[job_data(not_compared)]
+    #[task_data(not_compared)]
     request_id: String,
     #[serde(rename = "Kind")]
     order_kind: String,
@@ -431,20 +431,20 @@ fn a_not_compared_field_of_a_renamed_struct_does_not_change_identity() {
 }
 
 #[tokio::test]
-async fn a_dated_job_is_tested_on_a_date() {
+async fn a_dated_task_is_tested_on_a_date() {
     let day = NaiveDate::from_ymd_opt(2026, 11, 20).unwrap();
     let outcome = broker_statement.test(&TestRun::new().for_date(day), 7).await;
     assert_eq!(outcome, Outcome::Succeeded("broker 7 on 2026-11-20".into()));
 }
 
 #[tokio::test]
-#[should_panic(expected = "a dated job's test needs TestRun::new().for_date(date)")]
-async fn a_dated_job_s_test_without_a_date_panics() {
+#[should_panic(expected = "a dated task's test needs TestRun::new().for_date(date)")]
+async fn a_dated_task_s_test_without_a_date_panics() {
     let _ = broker_statement.test(&TestRun::new(), 7).await;
 }
 
 #[test]
-fn a_dated_program_job_describes_its_program_for_a_date() {
+fn a_dated_program_task_describes_its_program_for_a_date() {
     let day = NaiveDate::from_ymd_opt(2026, 11, 20).unwrap();
     let Outcome::Succeeded(program) = export_statement.test(&TestRun::new().for_date(day), 7) else {
         panic!("the program is named")
@@ -462,5 +462,5 @@ fn the_schedule_test_kit_says_which_date_a_run_is_for() {
     assert_eq!(date, NaiveDate::from_ymd_opt(2026, 11, 21), "the valid date before Monday: Sunday is off");
 
     let archive = schedules.on("morning", monday).unwrap();
-    assert_eq!(schedules.date_for("morning", &archive[0]).unwrap(), None, "an undated job's run has none");
+    assert_eq!(schedules.date_for("morning", &archive[0]).unwrap(), None, "an undated task's run has none");
 }

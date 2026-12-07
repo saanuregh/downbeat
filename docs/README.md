@@ -2,15 +2,15 @@
 
 Every page, grouped by reader. Each page opens with who it is for and what it gives.
 
-## Build: product developers writing jobs
+## Build: product developers writing tasks
 
 | Page | Gives you |
 | --- | --- |
-| [Quick start](build/quick-start.md) | The crate, a first job, a pipeline and a definition, running on your machine. |
-| [Jobs](build/jobs.md) | The job function, `JobData`, how a function ends, policies, dated jobs, program jobs, dependencies. |
+| [Quick start](build/quick-start.md) | The crate, a first task, a pipeline and a definition, running on your machine. |
+| [Tasks](build/tasks.md) | The task function, `TaskData`, how a function ends, limits, dated tasks, program tasks, dependencies. |
 | [Pipelines](build/pipelines.md) | Links, joins, chains, `only_if`, needs, `if_changed`, and the same-work rules. |
 | [Schedules](build/schedules.md) | `daily_at`, `every`, special days, zones, environments, late occurrences, deploys. |
-| [Testing](build/testing.md) | Testing jobs and schedules without a database, and `check`. |
+| [Testing](build/testing.md) | Testing tasks and schedules without a database, and `check`. |
 
 ## Run: operators deploying the product
 
@@ -35,7 +35,7 @@ Every page, grouped by reader. Each page opens with who it is for and what it gi
 | Page | Gives you |
 | --- | --- |
 | [The API](integrate/api.md) | Calling downbeat from any language: keys, start options, idempotency, previews. |
-| [The Rust client](integrate/rust-client.md) | The `downbeat-client` crate, typed job declarations, and `InAppClient`. |
+| [The Rust client](integrate/rust-client.md) | The `downbeat-client` crate, typed task declarations, and `InAppClient`. |
 
 ## Reference: looking something up
 

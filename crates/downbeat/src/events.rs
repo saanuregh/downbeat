@@ -23,22 +23,22 @@ pub enum Event {
     WorkerLost {
         /// The run that was executing.
         run_id: Uuid,
-        /// The run's job.
-        job: String,
+        /// The run's task.
+        task: String,
         /// The worker that stopped responding.
         worker: String,
     },
-    /// A job has not succeeded within its `expect_success_every`.
-    JobOverdue {
-        /// The overdue job.
-        job: String,
+    /// A task has not succeeded within its `expect_success_every`.
+    TaskOverdue {
+        /// The overdue task.
+        task: String,
         /// When it last succeeded, if ever.
         last_success: Option<DateTime<Utc>>,
     },
-    /// A job told overdue has succeeded again.
-    JobRecovered {
-        /// The job that succeeded again.
-        job: String,
+    /// A task told overdue has succeeded again.
+    TaskRecovered {
+        /// The task that succeeded again.
+        task: String,
         /// When it was told overdue.
         overdue_since: DateTime<Utc>,
     },
@@ -81,7 +81,7 @@ pub enum Event {
 
 impl Event {
     /// Whether someone should be told now: a run that was not a dry run and failed, or succeeded
-    /// with warnings without a person marking it so; an overdue job, a schedule that cannot fire or
+    /// with warnings without a person marking it so; an overdue task, a schedule that cannot fire or
     /// dropped occurrences, a lost worker, or an unreachable database. The guide's "What to alert
     /// on" table describes this rule.
     pub fn needs_attention(&self) -> bool {
@@ -91,27 +91,27 @@ impl Event {
                 (run.status == RunStatus::Failed || warned) && !run.dry_run
             }
             Event::WorkerLost { .. }
-            | Event::JobOverdue { .. }
+            | Event::TaskOverdue { .. }
             | Event::OccurrencesDropped { .. }
             | Event::ScheduleFailed { .. }
             | Event::DatabaseUnreachable { .. } => true,
-            Event::JobRecovered { .. } | Event::RequestRefused { .. } => false,
+            Event::TaskRecovered { .. } | Event::RequestRefused { .. } => false,
         }
     }
 
-    /// One plain sentence naming the job, schedule or worker and what happened.
+    /// One plain sentence naming the task, schedule or worker and what happened.
     pub fn summary(&self) -> String {
         match self {
-            Event::Finished(run) => format!("{} run {}: {}", run.job, short(run.run_id), run.reason),
-            Event::WorkerLost { run_id, job, worker } => {
-                format!("Worker {worker} stopped responding while {job} run {} was executing.", short(*run_id))
+            Event::Finished(run) => format!("{} run {}: {}", run.task, short(run.run_id), run.reason),
+            Event::WorkerLost { run_id, task, worker } => {
+                format!("Worker {worker} stopped responding while {task} run {} was executing.", short(*run_id))
             }
-            Event::JobOverdue { job, last_success: Some(at) } => {
-                format!("{job} is overdue: it last succeeded at {}.", at.format("%Y-%m-%d %H:%M UTC"))
+            Event::TaskOverdue { task, last_success: Some(at) } => {
+                format!("{task} is overdue: it last succeeded at {}.", at.format("%Y-%m-%d %H:%M UTC"))
             }
-            Event::JobOverdue { job, last_success: None } => format!("{job} is overdue: it has never succeeded."),
-            Event::JobRecovered { job, overdue_since } => format!(
-                "{job} has succeeded again after being overdue since {}.",
+            Event::TaskOverdue { task, last_success: None } => format!("{task} is overdue: it has never succeeded."),
+            Event::TaskRecovered { task, overdue_since } => format!(
+                "{task} has succeeded again after being overdue since {}.",
                 overdue_since.format("%Y-%m-%d %H:%M UTC")
             ),
             Event::OccurrencesDropped { schedule, count, first, last } => format!(
@@ -191,7 +191,7 @@ mod tests {
     }
 
     #[test]
-    fn a_finished_run_is_summed_up_by_its_job_id_and_reason() {
+    fn a_finished_run_is_summed_up_by_its_task_id_and_reason() {
         assert_eq!(run(RunStatus::Failed, false).summary(), "nightly run abcd1234: Failed: the export broke.");
     }
 
@@ -200,17 +200,17 @@ mod tests {
         let run_id = Uuid::from_u128(0xabcd_1234);
         let cases = [
             (
-                Event::WorkerLost { run_id, job: "nightly".into(), worker: "w1".into() },
+                Event::WorkerLost { run_id, task: "nightly".into(), worker: "w1".into() },
                 true,
                 "Worker w1 stopped responding while nightly run abcd1234 was executing.",
             ),
             (
-                Event::JobOverdue { job: "nightly".into(), last_success: Some(at(3)) },
+                Event::TaskOverdue { task: "nightly".into(), last_success: Some(at(3)) },
                 true,
                 "nightly is overdue: it last succeeded at 2030-01-02 03:00 UTC.",
             ),
             (
-                Event::JobOverdue { job: "nightly".into(), last_success: None },
+                Event::TaskOverdue { task: "nightly".into(), last_success: None },
                 true,
                 "nightly is overdue: it has never succeeded.",
             ),
@@ -233,7 +233,7 @@ mod tests {
                 "Worker w1 could not reach the database and stopped its running functions.",
             ),
             (
-                Event::JobRecovered { job: "nightly".into(), overdue_since: at(4) },
+                Event::TaskRecovered { task: "nightly".into(), overdue_since: at(4) },
                 false,
                 "nightly has succeeded again after being overdue since 2030-01-02 04:00 UTC.",
             ),

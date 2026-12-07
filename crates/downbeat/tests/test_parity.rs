@@ -1,41 +1,41 @@
-//! A job's `.test(…)` holds its values to the checks production applies: the input and output go
-//! through JSON and the stored value limit, a program job's arguments are checked as the worker
+//! A task's `.test(…)` holds its values to the checks production applies: the input and output go
+//! through JSON and the stored value limit, a program task's arguments are checked as the worker
 //! checks them, and a test run's program steps end as `TestRun::program_ending` says.
 
 use downbeat::MAX_VALUE_BYTES;
 use downbeat::prelude::*;
 use downbeat::testing::TestRun;
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JobData)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TaskData)]
 struct Reading {
     value: f64,
 }
 
 /// JSON has no NaN: serde writes it as `null`, which does not decode back into an `f64`.
-#[job]
-async fn reads_nan(_run: Run) -> JobResult<Reading> {
+#[task]
+async fn reads_nan(_run: Run) -> TaskResult<Reading> {
     Ok(Reading { value: f64::NAN })
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JobData)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TaskData)]
 struct Tagged {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     tags: Vec<String>,
 }
 
 /// An empty list is left out of the JSON, and without `#[serde(default)]` it cannot be read back.
-#[job]
-async fn tags_nothing(_run: Run) -> JobResult<Tagged> {
+#[task]
+async fn tags_nothing(_run: Run) -> TaskResult<Tagged> {
     Ok(Tagged { tags: Vec::new() })
 }
 
-#[job]
-async fn tags_one(_run: Run) -> JobResult<Tagged> {
+#[task]
+async fn tags_one(_run: Run) -> TaskResult<Tagged> {
     Ok(Tagged { tags: vec!["daily".into()] })
 }
 
-#[job]
-async fn writes_too_much(_run: Run) -> JobResult<String> {
+#[task]
+async fn writes_too_much(_run: Run) -> TaskResult<String> {
     Ok("x".repeat(MAX_VALUE_BYTES))
 }
 
@@ -45,8 +45,8 @@ fn searches(pattern: String) -> Program {
 }
 
 /// Runs one program step.
-#[job]
-async fn counts_rows(run: Run) -> JobResult<()> {
+#[task]
+async fn counts_rows(run: Run) -> TaskResult<()> {
     run.run_program(Program::new("wc")).await
 }
 
@@ -68,7 +68,7 @@ async fn an_output_over_the_limit_fails() {
 }
 
 #[test]
-fn a_program_job_refuses_a_value_that_looks_like_an_option() {
+fn a_program_task_refuses_a_value_that_looks_like_an_option() {
     let Outcome::Failed(error) = searches.test(&TestRun::new(), "-v".into()) else { panic!("refused") };
     assert!(error.contains("looks like an option"), "{error}");
     let Outcome::Succeeded(spec) = searches.test(&TestRun::new(), "error".into()) else { panic!("accepted") };

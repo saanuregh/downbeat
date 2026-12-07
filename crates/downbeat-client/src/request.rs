@@ -42,17 +42,17 @@ macro_rules! methods {
 }
 
 methods! {
-    /// Every job in the definition: `Vec<JobView>`.
-    "jobs.list" => JobsList {},
-    /// One job: `JobView`.
-    "jobs.get" => JobsGet {
-        /// The job's name.
+    /// Every task in the definition: `Vec<TaskView>`.
+    "tasks.list" => TasksList {},
+    /// One task: `TaskView`.
+    "tasks.get" => TasksGet {
+        /// The task's name.
         name: String,
     },
-    /// Starts a job: `Started`. A start with the `idempotency_key` of an earlier one by the same
+    /// Starts a task: `Started`. A start with the `idempotency_key` of an earlier one by the same
     /// caller answers that start's run.
-    "jobs.start" => JobsStart {
-        /// The job's name.
+    "tasks.start" => TasksStart {
+        /// The task's name.
         name: String,
         /// The input and the start options.
         #[serde(default)]
@@ -71,7 +71,7 @@ methods! {
         /// The pipeline's name.
         name: String,
     },
-    /// One chain's runs, and why a job it could reach has none: `ChainView`.
+    /// One chain's runs, and why a task it could reach has none: `ChainView`.
     "chains.get" => ChainsGet {
         /// The chain's id.
         id: Uuid,
@@ -85,7 +85,7 @@ methods! {
         preview: bool,
     },
     /// A page of runs, unfinished first, each part newest first: `Page<RunView>`. The params are
-    /// the query's own fields (`status`, `job`, `limit`, `cursor`, …).
+    /// the query's own fields (`status`, `task`, `limit`, `cursor`, …).
     "runs.list" => RunsList(RunsQuery),
     /// One run: `RunView`.
     "runs.get" => RunsGet {
@@ -100,7 +100,7 @@ methods! {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         preview: bool,
     },
-    /// The same job and input again, in the same chain, which then continues: `Done`.
+    /// The same task and input again, in the same chain, which then continues: `Done`.
     "runs.retry" => RunsRetry {
         /// The finished run's id.
         id: Uuid,
@@ -129,13 +129,13 @@ methods! {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         date: Option<NaiveDate>,
     },
-    /// Every schedule, or one job's: `Vec<ScheduleView>`.
+    /// Every schedule, or one task's: `Vec<ScheduleView>`.
     "schedules.list" => SchedulesList {
-        /// Only this job's schedules.
+        /// Only this task's schedules.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        job: Option<String>,
+        task: Option<String>,
     },
-    /// Starts a schedule's job now, with the input the schedule gives an occurrence now: `Started`.
+    /// Starts a schedule's task now, with the input the schedule gives an occurrence now: `Started`.
     "schedules.run_now" => SchedulesRunNow {
         /// The schedule's name.
         name: String,
@@ -157,12 +157,12 @@ methods! {
         #[serde(flatten)]
         page: PageRequest,
     },
-    /// Pauses a schedule, job or queue, named by `name`, or everything (`kind` `all`, no
+    /// Pauses a schedule, task or queue, named by `name`, or everything (`kind` `all`, no
     /// `name`): `Done`.
     "pauses.add" => PausesAdd {
         /// What to pause.
         kind: PauseKind,
-        /// The schedule, job or queue; none for `all`.
+        /// The schedule, task or queue; none for `all`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         name: Option<String>,
         /// The note, and when the pause ends.
@@ -175,7 +175,7 @@ methods! {
     "pauses.remove" => PausesRemove {
         /// What the pause is on.
         kind: PauseKind,
-        /// The schedule, job or queue; none for `all`.
+        /// The schedule, task or queue; none for `all`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         name: Option<String>,
     },
@@ -203,16 +203,16 @@ methods! {
     },
     /// Backfills, newest first: `Page<BackfillView>`.
     "backfills.list" => BackfillsList {
-        /// Only this job's backfills.
+        /// Only this task's backfills.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        job: Option<String>,
+        task: Option<String>,
         /// Which page: `limit` and `cursor`.
         #[serde(flatten)]
         page: PageRequest,
     },
-    /// A dated job run for each of its dates in a range: `Done`, with the backfill's id.
+    /// A dated task run for each of its dates in a range: `Done`, with the backfill's id.
     "backfills.start" => BackfillsStart {
-        /// The job, its dates and its input.
+        /// The task, its dates and its input.
         request: BackfillRequest,
         /// With `true`, changes nothing and answers a `Preview` of what it would do.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -271,8 +271,8 @@ mod tests {
                 json!({ "date": "2030-01-07", "limit": 5, "cursor": "12" }),
             ),
             (
-                Request::BackfillsList { job: Some("report".into()), page: page.clone() },
-                json!({ "job": "report", "limit": 5, "cursor": "12" }),
+                Request::BackfillsList { task: Some("report".into()), page: page.clone() },
+                json!({ "task": "report", "limit": 5, "cursor": "12" }),
             ),
             (Request::AuditList { page }, json!({ "limit": 5, "cursor": "12" })),
             (Request::AuditList { page: PageRequest::new() }, json!({})),

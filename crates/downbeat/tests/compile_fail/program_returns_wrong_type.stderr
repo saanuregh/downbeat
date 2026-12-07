@@ -1,5 +1,5 @@
 error: a #[program] function must return `Program`
  --> tests/compile_fail/program_returns_wrong_type.rs:4:21
   |
-4 | fn lists_files() -> JobResult<()> {
-  |                     ^^^^^^^^^^^^^
+4 | fn lists_files() -> TaskResult<()> {
+  |                     ^^^^^^^^^^^^^^

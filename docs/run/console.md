@@ -43,7 +43,7 @@ Then open the address the server logs as `listening`, by default <http://127.0.0
 3. **Set the variables** on the server, for example in its environment file:
 
    ```sh
-   DOWNBEAT_CONSOLE_URL=https://jobs.example.com
+   DOWNBEAT_CONSOLE_URL=https://tasks.example.com
    DOWNBEAT_OIDC_ISSUER=https://login.example.com
    DOWNBEAT_OIDC_CLIENT_ID=downbeat
    DOWNBEAT_OIDC_CLIENT_SECRET=<from your secret store>
@@ -73,13 +73,13 @@ The server checks all of this at start and refuses to start, naming the problem,
 
 ### Secrets
 
-- `DOWNBEAT_OIDC_CLIENT_SECRET` and `DOWNBEAT_COOKIE_KEY` are never shown, and a job
+- `DOWNBEAT_OIDC_CLIENT_SECRET` and `DOWNBEAT_COOKIE_KEY` are never shown, and a task
   function's child process does not get them.
 - A refusal names the variable but never shows its value.
-- The child process that runs a job function does not get either variable. This stops
-  accidental leaks only: job code runs as the same user and can read the worker's own
+- The child process that runs a task function does not get either variable. This stops
+  accidental leaks only: task code runs as the same user and can read the worker's own
   environment, and conditions, links' `map` and `on_event` run inside the worker. To keep the
-  secrets from job code, run the console in a `server` process and the jobs in separate `worker`
+  secrets from task code, run the console in a `server` process and the tasks in separate `worker`
   processes started without the console's variables.
 - Every server behind one console URL needs the same cookie key, because each must open the
   cookies the others wrote.
@@ -117,7 +117,7 @@ The console uses OpenID Connect with the authorization-code flow, PKCE (`S256`),
   `https://accounts.google.com`, `DOWNBEAT_GROUPS_CLAIM=hd`,
   `DOWNBEAT_ALLOWED_GROUPS=yourcompany.com`, and no `DOWNBEAT_ALLOWED_DOMAINS`.
 - **Whoever may sign in may do everything.** There are no roles or access lists; the identity
-  provider decides who gets in. Keep the allowed domains and groups to the people who run jobs.
+  provider decides who gets in. Keep the allowed domains and groups to the people who run tasks.
 
 ### Sessions
 
@@ -148,4 +148,4 @@ The console uses OpenID Connect with the authorization-code flow, PKCE (`S256`),
 
 The server logs each sign-in and sign-out as `sign_in` and `sign_out` at `info`, and each refused
 sign-in as `sign_in_refused` at `warn` with its reason, with the person's email as `actor` when it
-is known. What people do to jobs is in the [audit](../operate/screens.md), under their email.
+is known. What people do to tasks is in the [audit](../operate/screens.md), under their email.

@@ -7,14 +7,14 @@ use chrono::{DateTime, TimeZone, Utc};
 use downbeat::prelude::*;
 use downbeat::testing::Schedules;
 
-#[job]
-async fn tick(_run: Run) -> JobResult<()> {
+#[task]
+async fn tick(_run: Run) -> TaskResult<()> {
     Ok(())
 }
 
 fn clock(pipeline: &mut Pipeline) {
     pipeline
-        .job(tick)
+        .task(tick)
         .schedule(every(1.hours()).named("hourly"))
         .schedule(every(90.minutes()).named("every_ninety_minutes"))
         .schedule(daily_at(["01:30"]).named("half_past_one"))

@@ -1,20 +1,20 @@
-//! A job's dates: which dates it has (its `dates` rule, or every date without one), when a date is
+//! A task's dates: which dates it has (its `dates` rule, or every date without one), when a date is
 //! ready (its `not_before` rule), by when its runs must start (its `not_after` rule), and which date a dated run is for when nobody names one (the default date),
 //! or when a schedule asks for the date before.
 
 use chrono::{DateTime, NaiveDate, Utc};
 use serde_json::Value;
 
-use crate::registry::{RegisteredJob, Registry};
+use crate::registry::{RegisteredTask, Registry};
 use crate::schedule::{CompiledSchedule, DateIs, NotBeforeRule, Occurrence};
 
-/// How many days before a date the latest of a job's dates is looked for.
+/// How many days before a date the latest of a task's dates is looked for.
 const LOOK_BACK_DAYS: usize = 31;
 
-impl RegisteredJob {
-    /// Why a date is not one of the job's: the reason its `dates` rule turns it off. `None` when
+impl RegisteredTask {
+    /// Why a date is not one of the task's: the reason its `dates` rule turns it off. `None` when
     /// it is one, and when the rule takes the input and `input` is `None`, not known yet: such a
-    /// date counts as the job's until the run is prepared.
+    /// date counts as the task's until the run is prepared.
     pub(crate) fn date_off(&self, date: NaiveDate, input: Option<&Value>) -> Result<Option<String>, String> {
         let Some(rule) = self.spec.dates.as_ref().filter(|rule| !rule.uses_input || input.is_some()) else {
             return Ok(None);
@@ -25,12 +25,12 @@ impl RegisteredJob {
         }
     }
 
-    /// Whether a date is one of the job's: its `dates` rule, if it has one, does not turn it off.
+    /// Whether a date is one of the task's: its `dates` rule, if it has one, does not turn it off.
     pub(crate) fn has_date(&self, date: NaiveDate, input: Option<&Value>) -> Result<bool, String> {
         Ok(self.date_off(date, input)?.is_none())
     }
 
-    /// The time a run for this date may start, by the job's `not_before` rule: `None` for any
+    /// The time a run for this date may start, by the task's `not_before` rule: `None` for any
     /// time, and when the rule takes the input and `input` is `None`, not known yet.
     pub(crate) fn not_before_at(
         &self,
@@ -40,14 +40,14 @@ impl RegisteredJob {
         time_by(self.spec.not_before.as_ref(), date, input)
     }
 
-    /// The latest time a run for this date may start, by the job's `not_after` rule: `None` for
+    /// The latest time a run for this date may start, by the task's `not_after` rule: `None` for
     /// no latest time, and when the rule takes the input and `input` is `None`, not known yet.
     pub(crate) fn not_after_at(&self, date: NaiveDate, input: Option<&Value>) -> Result<Option<DateTime<Utc>>, String> {
         time_by(self.spec.not_after.as_ref(), date, input)
     }
 
-    /// The date a schedule's run for this occurrence is for: `None` for an undated job, otherwise
-    /// the occurrence's date, or with `.for_previous_date()` the job's date before it, for the
+    /// The date a schedule's run for this occurrence is for: `None` for an undated task, otherwise
+    /// the occurrence's date, or with `.for_previous_date()` the task's date before it, for the
     /// input the schedule gives the occurrence.
     pub(crate) fn occurrence_date(
         &self,
@@ -67,7 +67,7 @@ impl RegisteredJob {
         Ok(Some(occurrence.date()))
     }
 
-    /// For `.for_previous_date()`: the latest of the job's dates before this one, ready or not.
+    /// For `.for_previous_date()`: the latest of the task's dates before this one, ready or not.
     fn previous_date(&self, date: NaiveDate, input: Option<&Value>) -> Result<NaiveDate, String> {
         latest_date(date.pred_opt().unwrap_or(date), |date| self.has_date(date, input))
     }
@@ -87,43 +87,43 @@ fn time_by(
 }
 
 impl Registry {
-    /// Whether a date is not one of the named job's, for a `done_on_same_date()` need on it: the
-    /// needed job's input is not known here, so a rule that takes the input cannot say.
+    /// Whether a date is not one of the named task's, for a `done_on_same_date()` need on it: the
+    /// needed task's input is not known here, so a rule that takes the input cannot say.
     pub(crate) fn needed_date_off(&self, needed: &str, date: NaiveDate) -> Result<bool, String> {
-        match self.job(needed) {
-            Some(job) => Ok(!job.has_date(date, None)?),
+        match self.task(needed) {
+            Some(task) => Ok(!task.has_date(date, None)?),
             None => Ok(false),
         }
     }
 
-    /// The date a run that names none is for: the latest of the job's dates on or before today, in
+    /// The date a run that names none is for: the latest of the task's dates on or before today, in
     /// the definition's zone, that is ready by `now`.
     pub(crate) fn default_date(
         &self,
-        job: &RegisteredJob,
+        task: &RegisteredTask,
         input: Option<&Value>,
         now: DateTime<Utc>,
     ) -> Result<NaiveDate, String> {
         let today = now.with_timezone(&self.zone).date_naive();
-        latest_ready_date(today, now, |date| job.has_date(date, input), |date| job.not_before_at(date, input))
+        latest_ready_date(today, now, |date| task.has_date(date, input), |date| task.not_before_at(date, input))
     }
 
-    /// The date a start of this job with this input is for: `None` for an undated job, which
+    /// The date a start of this task with this input is for: `None` for an undated task, which
     /// ignores a date it is given here (the RPC and `run-once` refuse one first);
     /// otherwise the date asked for, or the default date.
     pub(crate) fn start_date(
         &self,
-        job: &RegisteredJob,
+        task: &RegisteredTask,
         asked: Option<NaiveDate>,
         input: Option<&Value>,
         now: DateTime<Utc>,
     ) -> Result<Option<NaiveDate>, String> {
-        if !job.spec.dated {
+        if !task.spec.dated {
             return Ok(None);
         }
         match asked {
             Some(date) => Ok(Some(date)),
-            None => self.default_date(job, input, now).map(Some),
+            None => self.default_date(task, input, now).map(Some),
         }
     }
 

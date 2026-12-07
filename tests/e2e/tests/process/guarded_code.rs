@@ -126,7 +126,7 @@ async fn a_panicking_dates_rule_answers_rule_failed() {
     let database = Database::fresh().await;
     let rpc = local_rpc_in(&database, "rules").await;
     let date = chrono::NaiveDate::from_ymd_opt(2030, 1, 7).unwrap();
-    let start = |preview| Request::JobsStart {
+    let start = |preview| Request::TasksStart {
         name: "on_a_panicking_rule".into(),
         request: StartRequest::default(),
         idempotency_key: None,

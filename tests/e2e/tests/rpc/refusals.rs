@@ -7,7 +7,7 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use downbeat::rpc::types::{
-    ErrorCode, JobView, MarkSucceededRequest, Page, RunStatus, RunView, RunsQuery, StartRequest, Started, StartedBy,
+    ErrorCode, MarkSucceededRequest, Page, RunStatus, RunView, RunsQuery, StartRequest, Started, StartedBy, TaskView,
 };
 use downbeat::rpc::{Client, Code, Request};
 use downbeat_e2e::FINISHED_DIR;
@@ -17,7 +17,7 @@ use support::{Database, SOON, finished};
 use uuid::Uuid;
 
 fn start(name: &str, request: StartRequest) -> Request {
-    Request::JobsStart { name: name.into(), request, idempotency_key: None, preview: false }
+    Request::TasksStart { name: name.into(), request, idempotency_key: None, preview: false }
 }
 
 async fn started(rpc: &Rpc, name: &str, input: Value) -> Uuid {
@@ -30,13 +30,13 @@ fn mark_succeeded(id: Uuid, output: Value) -> Request {
 }
 
 #[tokio::test]
-async fn a_dry_run_of_a_job_without_dry_run_support_or_a_start_of_an_unknown_job_is_refused() {
+async fn a_dry_run_of_a_task_without_dry_run_support_or_a_start_of_an_unknown_task_is_refused() {
     let database = Database::fresh().await;
     let rpc = keyed_rpc(&database).await;
     let dry = StartRequest::new(json!({ "text": "x" })).dry_run();
     assert_eq!(refusal(&rpc.refused(start("echo", dry)).await), (Code::Application, Some(ErrorCode::BadInput)));
     let plain = StartRequest::new(json!({ "text": "x" }));
-    let unknown = rpc.refused(start("no_such_job", plain)).await;
+    let unknown = rpc.refused(start("no_such_task", plain)).await;
     assert_eq!(refusal(&unknown), (Code::Application, Some(ErrorCode::NotFound)));
 }
 
@@ -48,15 +48,15 @@ async fn every_application_error_has_code_32000_and_its_own_word() {
     let call = |method: &str, params: Value| {
         json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params }).to_string()
     };
-    let (status, unauthenticated) = rpc.post(&call("jobs.list", json!({})), None).await;
+    let (status, unauthenticated) = rpc.post(&call("tasks.list", json!({})), None).await;
     assert_eq!(status, 401, "a missing key stays HTTP 401");
     let dry = json!({ "name": "echo", "request": { "input": { "text": "x" }, "dry_run": true } });
-    let not_paused = json!({ "kind": "job", "name": "echo" });
+    let not_paused = json!({ "kind": "task", "name": "echo" });
     let answers = [
         ("unauthenticated", unauthenticated),
-        ("not_found", rpc.post_as_caller(&call("jobs.get", json!({ "name": "no_such_job" }))).await.1),
+        ("not_found", rpc.post_as_caller(&call("tasks.get", json!({ "name": "no_such_task" }))).await.1),
         ("conflict", rpc.post_as_caller(&call("pauses.remove", not_paused)).await.1),
-        ("bad_input", rpc.post_as_caller(&call("jobs.start", dry)).await.1),
+        ("bad_input", rpc.post_as_caller(&call("tasks.start", dry)).await.1),
     ];
     for (word, answer) in answers {
         assert_eq!(answer["error"]["code"], -32_000, "{word}: {answer}");
@@ -65,7 +65,7 @@ async fn every_application_error_has_code_32000_and_its_own_word() {
 }
 
 #[tokio::test]
-async fn mark_as_succeeded_needs_a_failed_run_and_an_output_of_the_jobs_type() {
+async fn mark_as_succeeded_needs_a_failed_run_and_an_output_of_the_tasks_type() {
     let database = Database::fresh().await;
     let rpc = keyed_rpc(&database).await;
 
@@ -99,17 +99,17 @@ async fn the_audit_and_the_calendar_refuse_a_parameter_they_do_not_take() {
     rpc.call::<Value>(Request::CalendarGet { date }).await;
 }
 
-// A start names a date only for a dated job; an undated job's start refuses one rather than
-// silently dropping it, through the job and through its schedule.
+// A start names a date only for a dated task; an undated task's start refuses one rather than
+// silently dropping it, through the task and through its schedule.
 #[tokio::test]
-async fn a_date_for_an_undated_job_is_refused() {
+async fn a_date_for_an_undated_task_is_refused() {
     let database = Database::fresh().await;
     let rpc = keyed_rpc(&database).await;
     let date = chrono::NaiveDate::from_ymd_opt(2030, 1, 7).unwrap();
     let dated = StartRequest::new(json!({ "text": "x" })).for_date(date);
     for preview in [false, true] {
         let request =
-            Request::JobsStart { name: "echo".into(), request: dated.clone(), idempotency_key: None, preview };
+            Request::TasksStart { name: "echo".into(), request: dated.clone(), idempotency_key: None, preview };
         let error = rpc.refused(request).await;
         assert_eq!(refusal(&error), (Code::InvalidParams, Some(ErrorCode::BadRequest)), "preview {preview}");
         assert!(error.to_string().contains("for_date"), "{error}");
@@ -121,7 +121,7 @@ async fn a_date_for_an_undated_job_is_refused() {
         preview: false,
     };
     let error = rpc.refused(schedule).await;
-    assert_eq!(refusal(&error), (Code::InvalidParams, Some(ErrorCode::BadRequest)), "a schedule of an undated job");
+    assert_eq!(refusal(&error), (Code::InvalidParams, Some(ErrorCode::BadRequest)), "a schedule of an undated task");
     let runs: i64 = sqlx::query_scalar("SELECT count(*) FROM downbeat.run").fetch_one(&database.pool).await.unwrap();
     assert_eq!(runs, 0, "nothing was started");
 }
@@ -131,12 +131,12 @@ async fn a_misspelt_preview_parameter_is_refused_instead_of_acting() {
     let database = Database::fresh().await;
     let rpc = keyed_rpc(&database).await;
     let body = json!({ "jsonrpc": "2.0", "id": 1, "method": "pauses.add", "params": {
-        "kind": "job", "name": "echo", "request": { "note": "maintenance", "until_resumed": true }, "preveiw": true
+        "kind": "task", "name": "echo", "request": { "note": "maintenance", "until_resumed": true }, "preveiw": true
     } });
     let (_, answer) = rpc.post_as_caller(&body.to_string()).await;
     assert_eq!(answer["error"]["code"], -32_602, "a misspelt preview must not pause for real: {answer}");
     let paused: bool =
-        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM downbeat.pause WHERE kind = 'job' AND name = 'echo')")
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM downbeat.pause WHERE kind = 'task' AND name = 'echo')")
             .fetch_one(&database.pool)
             .await
             .unwrap();
@@ -217,18 +217,18 @@ async fn every_refused_request_is_logged() {
 
     let (impostor_key, _) = support::rpc::new_key();
     let impostor = Client::new(&base, impostor_key);
-    assert!(impostor.call(Request::JobsList {}).await.is_err(), "an unlisted key is refused");
+    assert!(impostor.call(Request::TasksList {}).await.is_err(), "an unlisted key is refused");
     let unkeyed = reqwest::Client::new()
         .post(format!("{base}/rpc"))
         .header("content-type", "application/json")
-        .body(r#"{"jsonrpc":"2.0","id":1,"method":"jobs.list"}"#)
+        .body(r#"{"jsonrpc":"2.0","id":1,"method":"tasks.list"}"#)
         .send()
         .await
         .unwrap();
     assert_eq!(unkeyed.status(), 401, "no key is refused");
     let reader = Client::new(&base, key);
-    let jobs: Vec<JobView> = reader.call_as(Request::JobsList {}).await.unwrap();
-    assert!(!jobs.is_empty());
+    let tasks: Vec<TaskView> = reader.call_as(Request::TasksList {}).await.unwrap();
+    assert!(!tasks.is_empty());
 
     let refused_with = |text: &str, reason: &str| {
         text.lines().any(|line| line.contains("WARN") && line.contains("refused") && line.contains(reason))

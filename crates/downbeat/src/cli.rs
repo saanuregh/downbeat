@@ -1,4 +1,4 @@
-//! The product binary's command line: start roles, check the definition, run one job, start one
+//! The product binary's command line: start roles, check the definition, run one task, start one
 //! through a server, health, and a new RPC key.
 
 use crate::process_error::ProcessError;
@@ -21,7 +21,7 @@ const SETTINGS: &str = "Settings come from DOWNBEAT_* environment variables, suc
 docs/reference/environment.md lists each with its default.";
 
 #[derive(Debug, Parser)]
-#[command(about = "Runs this product's jobs with downbeat.", version, after_help = SETTINGS)]
+#[command(about = "Runs this product's tasks with downbeat.", version, after_help = SETTINGS)]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -30,33 +30,33 @@ struct Cli {
 #[derive(Debug, Subcommand)]
 enum Command {
     /// Fire schedules, drive backfills, deliver callbacks and serve the RPC and the console. Write
-    /// `server worker` to run jobs in the same process, on the queues in `DOWNBEAT_QUEUES`.
+    /// `server worker` to run tasks in the same process, on the queues in `DOWNBEAT_QUEUES`.
     #[command(after_help = SETTINGS)]
     Server {
         /// `worker`, to also run the worker role in this process.
         #[arg(value_parser = ["worker"])]
         also: Option<String>,
     },
-    /// Claim and run jobs from the queues in `DOWNBEAT_QUEUES`.
+    /// Claim and run tasks from the queues in `DOWNBEAT_QUEUES`.
     #[command(after_help = SETTINGS)]
     Worker,
     /// Build the definition as a real start would, print every pipeline, and fail on problems.
     Check,
-    /// Call one job's function in this process: no supervisor, no history and no limits.
+    /// Call one task's function in this process: no supervisor, no history and no limits.
     #[command(after_help = SETTINGS)]
     RunOnce {
-        job: String,
+        task: String,
         /// The input, as JSON.
         #[arg(long)]
         input: Option<String>,
-        /// For a dated job, the date to run it for (YYYY-MM-DD); default its latest date.
+        /// For a dated task, the date to run it for (YYYY-MM-DD); default its latest date.
         #[arg(long)]
         date: Option<chrono::NaiveDate>,
-        /// Ask for a dry run; only a job marked `supports_dry_run` accepts one.
+        /// Ask for a dry run; only a task marked `supports_dry_run` accepts one.
         #[arg(long)]
         dry_run: bool,
     },
-    /// Start a job through a running server's RPC, with history, limits and the audit, as the
+    /// Start a task through a running server's RPC, with history, limits and the audit, as the
     /// console's Start… does. The server is `DOWNBEAT_SERVER_URL` and the API key `DOWNBEAT_API_KEY`.
     #[command(after_help = SETTINGS)]
     Start(StartArgs),
@@ -78,15 +78,15 @@ enum Command {
 
 #[derive(Debug, Args)]
 struct StartArgs {
-    /// The job's name.
-    job: String,
+    /// The task's name.
+    task: String,
     /// The input, as JSON. Default `null`.
     #[arg(long)]
     input: Option<String>,
-    /// For a dated job, the date the run is for (YYYY-MM-DD); default its latest date.
+    /// For a dated task, the date the run is for (YYYY-MM-DD); default its latest date.
     #[arg(long)]
     for_date: Option<chrono::NaiveDate>,
-    /// Run even when the job's conditions are false.
+    /// Run even when the task's conditions are false.
     #[arg(long)]
     ignore_conditions: bool,
     /// Print what the start would do, and the conditions that are false now; start nothing.
@@ -215,9 +215,9 @@ pub(crate) fn init_logging() {
 async fn dispatch(command: Command, definition: fn() -> Definition) -> Result<ExitCode, ProcessError> {
     match command {
         Command::Check => Ok(crate::check::run(definition())),
-        Command::RunOnce { job, input, date, dry_run } => {
+        Command::RunOnce { task, input, date, dry_run } => {
             let environment = env::text(env::ENVIRONMENT).map_err(ProcessError::Refused)?;
-            crate::check::run_once(definition(), environment.as_deref(), &job, input.as_deref(), date, dry_run).await
+            crate::check::run_once(definition(), environment.as_deref(), &task, input.as_deref(), date, dry_run).await
         }
         Command::Migrate => {
             crate::migrate(&database_url()?).await?;
@@ -344,14 +344,14 @@ async fn wait_for_signal(shutdown: Shutdown, stop_server: CancellationToken) {
     stop_server.cancel();
 }
 
-/// `start`: checks the job and the input here, then calls `jobs.start` on the server.
+/// `start`: checks the task and the input here, then calls `tasks.start` on the server.
 async fn start(args: StartArgs, definition: Definition) -> Result<ExitCode, ProcessError> {
     use crate::rpc::types::{Preview, StartRequest, Started};
     use crate::rpc::{Client, Request};
 
     let registry = Registry::build_or_explain(definition, None)?;
-    if registry.job(&args.job).is_none() {
-        return Err(crate::Error::UnknownJob(args.job).into());
+    if registry.task(&args.task).is_none() {
+        return Err(crate::Error::UnknownTask(args.task).into());
     }
     let input = match &args.input {
         Some(text) => serde_json::from_str(text).map_err(|source| ProcessError::NotJson { what: "--input", source })?,
@@ -367,7 +367,7 @@ async fn start(args: StartArgs, definition: Definition) -> Result<ExitCode, Proc
     let server_url = env::text(env::SERVER_URL).map_err(ProcessError::Refused)?;
     let (url, key) = server_and_key(server_url, env::switch(env::LOCAL).map_err(ProcessError::Refused)?)?;
     let client = Client::new(&url, key);
-    let call = Request::JobsStart { name: args.job, request, idempotency_key: None, preview: args.preview };
+    let call = Request::TasksStart { name: args.task, request, idempotency_key: None, preview: args.preview };
     if args.preview {
         let preview: Preview = client.call_as(call).await?;
         for effect in &preview.effects {

@@ -60,7 +60,7 @@ async fn old_chains_go_unless_they_are_unfinished_awaiting_a_callback_or_a_lates
         sqlx::query_scalar("SELECT chain_id FROM downbeat.chain").fetch_all(&database.pool).await.unwrap();
     assert!(!kept.contains(&first), "an old, finished, delivered chain goes");
     assert!(kept.contains(&second), "a chain awaiting its callback stays");
-    assert!(kept.contains(&latest), "a chain holding the job's latest success stays");
+    assert!(kept.contains(&latest), "a chain holding the task's latest success stays");
     assert!(kept.contains(&unfinished), "a chain with an unfinished run stays");
     let first_rows: i64 = sqlx::query_scalar("SELECT count(*) FROM downbeat.run_history WHERE chain_id = $1")
         .bind(first)
@@ -170,7 +170,7 @@ async fn keep_runs_at_most_keeps_that_many_of_the_newest_chains() {
 
     let kept: Vec<Uuid> = sqlx::query_scalar(
         "SELECT h.run_id FROM downbeat.run_history h JOIN downbeat.chain c USING (chain_id)
-          WHERE h.job_name = 'ticker' ORDER BY h.finished_at",
+          WHERE h.task_name = 'ticker' ORDER BY h.finished_at",
     )
     .fetch_all(&database.pool)
     .await
@@ -228,7 +228,7 @@ async fn one_pass_removes_more_old_chains_than_one_batch_holds() {
     let pool = Database::fresh().await.pool;
     // Pruning deletes 500 chains per statement; 1,201 needs three statements in the same pass.
     sqlx::query(
-        "INSERT INTO downbeat.chain (chain_id, pipeline, first_job, started_at)
+        "INSERT INTO downbeat.chain (chain_id, pipeline, first_task, started_at)
          SELECT gen_random_uuid(), 'echoes', 'echo', now() - interval '10 years'
            FROM generate_series(1, 1201)",
     )
@@ -245,7 +245,7 @@ async fn one_pass_removes_more_old_chains_than_one_batch_holds() {
 async fn pruning_removes_expired_keys_overrides_audit_rows_pauses_and_workers() {
     let pool = Database::fresh().await.pool;
     for statement in [
-        "INSERT INTO downbeat.idempotency (actor, job_name, key, run_id, created_at) VALUES
+        "INSERT INTO downbeat.idempotency (actor, task_name, key, run_id, created_at) VALUES
             ('local/local', 'echo', 'old', gen_random_uuid(), now() - interval '8 days'),
             ('local/local', 'echo', 'recent', gen_random_uuid(), now() - interval '6 days')",
         "INSERT INTO downbeat.schedule_override (schedule, date, note, created_by) VALUES
@@ -259,9 +259,9 @@ async fn pruning_removes_expired_keys_overrides_audit_rows_pauses_and_workers() 
              RETURNING audit_id, actor)
          INSERT INTO downbeat.event_delivery (audit_id) SELECT audit_id FROM a WHERE actor = 'old undelivered'",
         "INSERT INTO downbeat.pause (kind, name, until, paused_by, note) VALUES
-            ('job', 'ended', now() - interval '1 minute', 'test', 'over'),
-            ('job', 'later', now() + interval '1 day', 'test', 'still on'),
-            ('job', 'until_resumed', NULL, 'test', 'still on')",
+            ('task', 'ended', now() - interval '1 minute', 'test', 'over'),
+            ('task', 'later', now() + interval '1 day', 'test', 'still on'),
+            ('task', 'until_resumed', NULL, 'test', 'still on')",
         "INSERT INTO downbeat.worker (worker_id, build, last_seen_at) VALUES
             ('gone', 'test', now() - interval '25 hours'),
             ('seen', 'test', now() - interval '1 hour')",
@@ -292,7 +292,7 @@ async fn pruning_removes_expired_keys_overrides_audit_rows_pauses_and_workers() 
 async fn pruning_removes_old_finished_backfills_and_keeps_running_ones() {
     let pool = Database::fresh().await.pool;
     sqlx::query(
-        "INSERT INTO downbeat.backfill (job_name, from_date, to_date, reached, state, created_by, created_at) VALUES
+        "INSERT INTO downbeat.backfill (task_name, from_date, to_date, reached, state, created_by, created_at) VALUES
             ('echo', '2026-01-01', '2026-01-02', '2026-01-03', 'done', 'test', now() - interval '31 days'),
             ('echo', '2026-01-01', '2026-01-02', '2026-01-01', 'running', 'test', now() - interval '31 days')",
     )
@@ -320,7 +320,7 @@ async fn pruning_deletes_at_most_five_hundred_chains_per_statement() {
         "CREATE TRIGGER count_chain_deletes AFTER DELETE ON downbeat.chain
              REFERENCING OLD TABLE AS gone FOR EACH STATEMENT EXECUTE FUNCTION public.count_chain_deletes()",
         // Chains of `echo` started ten years ago, with nothing in them: every one may go.
-        "INSERT INTO downbeat.chain (chain_id, pipeline, first_job, started_at)
+        "INSERT INTO downbeat.chain (chain_id, pipeline, first_task, started_at)
          SELECT gen_random_uuid(), 'basics', 'echo', now() - interval '10 years'
            FROM generate_series(1, 1201)",
     ] {

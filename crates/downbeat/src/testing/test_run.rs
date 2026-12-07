@@ -1,4 +1,4 @@
-//! [`TestRun`]: a run for a job's test, which records what the function did instead of doing it.
+//! [`TestRun`]: a run for a task's test, which records what the function did instead of doing it.
 
 use std::collections::VecDeque;
 use std::future::Future;
@@ -13,11 +13,11 @@ use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use crate::job::{
-    Job, JobEnding, JobError, JobResult, Outcome, ProgramSpec, Run, RunLink, RunStartRequest, Started, decode,
+use crate::task::{
+    Outcome, ProgramSpec, Run, RunLink, RunStartRequest, Started, Task, TaskEnding, TaskError, TaskResult, decode,
 };
 
-/// A run for a job's test: give it to the job's generated `.test(&run, …)`, then read what the
+/// A run for a task's test: give it to the task's generated `.test(&run, …)`, then read what the
 /// function did through it. Attempt 1, due now, on the real clock in UTC, never cancelled, with
 /// no date. Each `.test` call with the same `TestRun` adds to the same records.
 #[derive(Debug)]
@@ -55,8 +55,8 @@ impl TestRun {
         }
     }
 
-    /// For this date: what a dated job's or program job's test needs. A dated job's test without it
-    /// panics. The jobs the function starts are started for this date too.
+    /// For this date: what a dated task's or program task's test needs. A dated task's test without it
+    /// panics. The tasks the function starts are started for this date too.
     #[must_use]
     pub fn for_date(mut self, date: NaiveDate) -> Self {
         self.for_date = Some(date);
@@ -98,7 +98,7 @@ impl TestRun {
         self
     }
 
-    /// Already asked to stop: for a job that must notice.
+    /// Already asked to stop: for a task that must notice.
     #[must_use]
     pub fn already_cancelled(self) -> Self {
         self.cancelled.cancel();
@@ -133,21 +133,21 @@ impl TestRun {
         self
     }
 
-    /// The starts the function made of one job, in order, each input decoded through the job's
-    /// input type. [`TestRun::started_all`] keeps the order across jobs.
+    /// The starts the function made of one task, in order, each input decoded through the task's
+    /// input type. [`TestRun::started_all`] keeps the order across tasks.
     ///
     /// # Panics
     ///
     /// When a recorded input does not decode, which a start through `run.start` cannot record.
-    pub fn started<J: Job>(&self, job: J) -> Vec<RecordedStart<J::Input>> {
-        let _ = job;
+    pub fn started<J: Task>(&self, task: J) -> Vec<RecordedStart<J::Input>> {
+        let _ = task;
         self.started_all()
             .into_iter()
-            .filter(|start| start.job == J::NAME)
+            .filter(|start| start.task == J::NAME)
             .map(|start| RecordedStart {
                 input: decode(start.input)
                     .unwrap_or_else(|error| panic!("a start of {} did not decode: {error}", J::NAME)),
-                job: start.job,
+                task: start.task,
                 priority: start.priority,
                 wait_until: start.wait_until,
                 dry_run: start.dry_run,
@@ -160,14 +160,14 @@ impl TestRun {
             .collect()
     }
 
-    /// Every start the function made, of any job, in order, with its input as JSON.
+    /// Every start the function made, of any task, in order, with its input as JSON.
     pub fn started_all(&self) -> Vec<RecordedStart<Value>> {
         lock(&self.records.starts)
             .iter()
             .map(|start| {
                 let request = start.request.clone();
                 RecordedStart {
-                    job: start.job.clone(),
+                    task: start.task.clone(),
                     input: request.input,
                     priority: request.priority,
                     wait_until: request.wait_until,
@@ -209,17 +209,17 @@ impl TestRun {
     }
 
     /// The programs the function asked to run with [`Run::run_program`], in order, as a
-    /// program job's `.test(…)` returns them. A run already cancelled starts, so records, none.
+    /// program task's `.test(…)` returns them. A run already cancelled starts, so records, none.
     pub fn programs(&self) -> Vec<ProgramSpec> {
         lock(&self.records.programs).clone()
     }
 
-    /// The date given with [`TestRun::for_date`], for a dated job's test.
+    /// The date given with [`TestRun::for_date`], for a dated task's test.
     pub(crate) fn date(&self) -> Option<NaiveDate> {
         self.for_date
     }
 
-    /// The [`Run`] a job's test calls its function with: this run's settings, reporting to its
+    /// The [`Run`] a task's test calls its function with: this run's settings, reporting to its
     /// records.
     pub(crate) fn to_run(&self) -> Run {
         Run {
@@ -238,28 +238,28 @@ impl TestRun {
 }
 
 /// One start a test run's function made, as [`TestRun::started`] and [`TestRun::started_all`]
-/// read it: the job, its input and every start option, as the RPC's
+/// read it: the task, its input and every start option, as the RPC's
 /// [`StartRequest`](crate::rpc::types::StartRequest) names them.
 #[derive(Debug, Clone, PartialEq)]
 #[allow(clippy::struct_excessive_bools)] // The start options, as the RPC's start request has them.
 pub struct RecordedStart<I> {
-    /// The started job's name.
-    pub job: String,
+    /// The started task's name.
+    pub task: String,
     /// The input it was started with.
     pub input: I,
-    /// `.priority(…)`: its priority in its queue, in place of the job's.
+    /// `.priority(…)`: its priority in its queue, in place of the task's.
     pub priority: Option<i16>,
     /// `.wait_until(…)`: the run waits in the queue until this time.
     pub wait_until: Option<DateTime<Utc>>,
     /// `.dry_run()`.
     pub dry_run: bool,
-    /// `.without_children()`: nothing linked after the job runs.
+    /// `.without_children()`: nothing linked after the task runs.
     pub without_children: bool,
     /// `.even_if_queued()`: a new run even when the same work is already queued.
     pub even_if_queued: bool,
     /// `.ignore_conditions()`: the run skips its conditions and date rules.
     pub ignore_conditions: bool,
-    /// `.timeout(…)`: a timeout for this run only, `None` for the job's own, zero for none.
+    /// `.timeout(…)`: a timeout for this run only, `None` for the task's own, zero for none.
     pub timeout: Option<Duration>,
     /// `.for_date(…)`: the date the run is for.
     pub for_date: Option<NaiveDate>,
@@ -289,12 +289,12 @@ impl RunLink for Records {
         lock(&self.warnings).push(text);
     }
 
-    fn checkpoint(&self, state: Value) -> Pin<Box<dyn Future<Output = JobResult<()>> + Send + '_>> {
+    fn checkpoint(&self, state: Value) -> Pin<Box<dyn Future<Output = TaskResult<()>> + Send + '_>> {
         lock(&self.checkpoints).push(state);
         Box::pin(async { Ok(()) })
     }
 
-    fn start(&self, request: RunStartRequest) -> Pin<Box<dyn Future<Output = JobResult<Started>> + Send + '_>> {
+    fn start(&self, request: RunStartRequest) -> Pin<Box<dyn Future<Output = TaskResult<Started>> + Send + '_>> {
         lock(&self.starts).push(request);
         Box::pin(async { Ok(Started::New(Uuid::new_v4())) })
     }
@@ -303,10 +303,10 @@ impl RunLink for Records {
         &'a self,
         run: &'a Run,
         program: ProgramSpec,
-    ) -> Pin<Box<dyn Future<Output = JobResult<()>> + Send + 'a>> {
+    ) -> Pin<Box<dyn Future<Output = TaskResult<()>> + Send + 'a>> {
         // As in production, a cancelled run starts nothing, so nothing is recorded.
         let ending = if run.is_cancelled() {
-            Err(JobError(JobEnding::StepCancelled(format!(
+            Err(TaskError(TaskEnding::StepCancelled(format!(
                 "{} was not started: the run was asked to stop",
                 program.program
             ))))
@@ -320,16 +320,16 @@ impl RunLink for Records {
 }
 
 /// How a test run's program step ends, from the ending the test gave, as `run_step` would end it.
-fn step_ending(program: &str, given: Option<Outcome<()>>) -> JobResult<()> {
+fn step_ending(program: &str, given: Option<Outcome<()>>) -> TaskResult<()> {
     match given {
-        None => Err(JobError::msg(format!(
+        None => Err(TaskError::msg(format!(
             "a test run does not start programs; give the ending of {program} with TestRun::program_ending"
         ))),
         Some(Outcome::Succeeded(())) => Ok(()),
-        Some(Outcome::Skipped(reason)) => Err(JobError(JobEnding::Skip(reason))),
-        Some(Outcome::NotReady(reason)) => Err(JobError(JobEnding::NotReady(reason))),
+        Some(Outcome::Skipped(reason)) => Err(TaskError(TaskEnding::Skip(reason))),
+        Some(Outcome::NotReady(reason)) => Err(TaskError(TaskEnding::NotReady(reason))),
         Some(Outcome::Failed(message)) => {
-            Err(JobError(JobEnding::ProgramFailed { message, code: None, signal: None, stderr_tail: String::new() }))
+            Err(TaskError(TaskEnding::ProgramFailed { message, code: None, signal: None, stderr_tail: String::new() }))
         }
     }
 }

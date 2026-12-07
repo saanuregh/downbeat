@@ -4,7 +4,7 @@
 use crate::support;
 
 use downbeat::rpc::types::{
-    Done, ErrorCode, JobView, Page, PageRequest, PauseKind, PauseRequest, Preview, QueueView, QueuedBecause,
+    Done, ErrorCode, Page, PageRequest, PauseKind, PauseRequest, Preview, QueueView, QueuedBecause, TaskView,
 };
 use downbeat::rpc::{Code, Request};
 use downbeat_e2e::*;
@@ -15,7 +15,7 @@ use support::rpc::{keyed_rpc, local_rpc, local_rpc_without_worker, pause, refusa
 /// Every kind of pause, and the name each test pauses.
 const TARGETS: [(PauseKind, Option<&str>); 4] = [
     (PauseKind::Schedule, Some("report")),
-    (PauseKind::Job, Some("echo")),
+    (PauseKind::Task, Some("echo")),
     (PauseKind::Queue, Some("default")),
     (PauseKind::All, None),
 ];
@@ -105,9 +105,9 @@ async fn pauses_are_one_resource() {
         every_pause,
         [
             ("all".to_owned(), "all".to_owned(), note()),
-            ("job".to_owned(), "echo".to_owned(), note()),
             ("queue".to_owned(), "default".to_owned(), note()),
             ("schedule".to_owned(), "report".to_owned(), note()),
+            ("task".to_owned(), "echo".to_owned(), note()),
         ]
     );
 
@@ -125,23 +125,23 @@ async fn pauses_are_one_resource() {
 }
 
 #[tokio::test]
-async fn the_jobs_and_queues_lists_show_their_pauses() {
+async fn the_tasks_and_queues_lists_show_their_pauses() {
     let database = Database::fresh().await;
     let rpc = local_rpc(&database).await;
     let held = |note: &str| PauseRequest::new(note).until_resumed();
-    let _: Done = rpc.call(pause(PauseKind::Job, Some("echo"), held("job held"))).await;
+    let _: Done = rpc.call(pause(PauseKind::Task, Some("echo"), held("task held"))).await;
     let _: Done = rpc.call(pause(PauseKind::Queue, Some("default"), held("queue held"))).await;
 
-    let jobs: Vec<JobView> = rpc.call(Request::JobsList {}).await;
+    let tasks: Vec<TaskView> = rpc.call(Request::TasksList {}).await;
     let queues: Vec<QueueView> = rpc.call(Request::QueuesList {}).await;
 
-    let job_note = |name: &str| {
-        let job = jobs.iter().find(|job| job.name == name).unwrap();
-        job.paused.as_ref().map(|pause| pause.note.clone())
+    let task_note = |name: &str| {
+        let task = tasks.iter().find(|task| task.name == name).unwrap();
+        task.paused.as_ref().map(|pause| pause.note.clone())
     };
-    assert_eq!(job_note("echo").as_deref(), Some("job held"));
-    assert_eq!(job_note("panics"), None, "another job is not paused");
-    assert_eq!(rpc.job("echo").await.paused, jobs.iter().find(|job| job.name == "echo").unwrap().paused);
+    assert_eq!(task_note("echo").as_deref(), Some("task held"));
+    assert_eq!(task_note("panics"), None, "another task is not paused");
+    assert_eq!(rpc.task("echo").await.paused, tasks.iter().find(|task| task.name == "echo").unwrap().paused);
     let queue_note = |name: &str| {
         let queue = queues.iter().find(|queue| queue.name == name).unwrap();
         queue.paused.as_ref().map(|pause| pause.note.clone())
@@ -191,7 +191,7 @@ async fn a_pause_whose_until_has_passed_neither_holds_a_queued_run_nor_stops_a_c
     let database = Database::fresh().await;
     let rpc = local_rpc_without_worker(&database).await;
     let run = rpc.start("echo", &Text { text: "after the pause".into() }).send().await.unwrap().run_id();
-    for (kind, name) in [("job", "echo"), ("queue", "default"), ("all", "all")] {
+    for (kind, name) in [("task", "echo"), ("queue", "default"), ("all", "all")] {
         sqlx::query(
             "INSERT INTO downbeat.pause (kind, name, until, paused_by, note)
              VALUES ($1, $2, now() - interval '1 minute', 'test', 'ended a minute ago')",
@@ -205,8 +205,8 @@ async fn a_pause_whose_until_has_passed_neither_holds_a_queued_run_nor_stops_a_c
 
     let because = rpc.run(run).await.queued_because;
     assert_eq!(because, Some(QueuedBecause::NoFreeWorker), "an ended pause is not reported");
-    let jobs = vec!["echo".to_owned()];
-    let claimed = downbeat::measure::claim(&database.pool, "default", &jobs).await.unwrap();
+    let tasks = vec!["echo".to_owned()];
+    let claimed = downbeat::measure::claim(&database.pool, "default", &tasks).await.unwrap();
     assert_eq!(claimed.map(|(id, _)| id), Some(run), "an ended pause does not stop the claim");
 }
 
@@ -216,11 +216,11 @@ async fn resuming_a_pause_that_has_ended_is_a_conflict() {
     let rpc = local_rpc(&database).await;
     sqlx::query(
         "INSERT INTO downbeat.pause (kind, name, until, paused_by, note)
-         VALUES ('job', 'echo', now() - interval '1 minute', 'someone', 'over')",
+         VALUES ('task', 'echo', now() - interval '1 minute', 'someone', 'over')",
     )
     .execute(&database.pool)
     .await
     .unwrap();
-    let refused = rpc.refused(Request::PausesRemove { kind: PauseKind::Job, name: Some("echo".into()) }).await;
+    let refused = rpc.refused(Request::PausesRemove { kind: PauseKind::Task, name: Some("echo".into()) }).await;
     assert_eq!(refusal(&refused), (Code::Application, Some(ErrorCode::Conflict)), "{refused}");
 }

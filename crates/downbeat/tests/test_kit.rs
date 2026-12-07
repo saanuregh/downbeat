@@ -1,44 +1,44 @@
 //! The test kit's whole-day view and typed answers: every schedule's firings on a date, the
-//! schedules an environment has (a job's own environments included), a lookup error that tells a
-//! typo from another environment's schedule, and a test run: its settings as a job function reads them, and what the function did,
-//! such as the starts it made, decoded through the started job's input.
+//! schedules an environment has (a task's own environments included), a lookup error that tells a
+//! typo from another environment's schedule, and a test run: its settings as a task function reads them, and what the function did,
+//! such as the starts it made, decoded through the started task's input.
 
 use chrono::{DateTime, NaiveTime, TimeZone, Utc};
 use downbeat::prelude::*;
 use downbeat::testing::{Firing, RecordedStart, ScheduleLookup, Schedules, TestRun};
 use serde_json::json;
 
-#[job]
-async fn statement(_run: Run, date: ForDate, broker_id: u32) -> JobResult<()> {
+#[task]
+async fn statement(_run: Run, date: ForDate, broker_id: u32) -> TaskResult<()> {
     let _ = (date, broker_id);
     Ok(())
 }
 
-#[job]
-async fn fetch(_run: Run, broker_id: u32) -> JobResult<()> {
+#[task]
+async fn fetch(_run: Run, broker_id: u32) -> TaskResult<()> {
     let _ = broker_id;
     Ok(())
 }
 
-#[job]
-async fn ping(_run: Run) -> JobResult<()> {
+#[task]
+async fn ping(_run: Run) -> TaskResult<()> {
     Ok(())
 }
 
-#[job]
-async fn seed(_run: Run) -> JobResult<()> {
+#[task]
+async fn seed(_run: Run) -> TaskResult<()> {
     Ok(())
 }
 
 /// Exists only in production, so its schedule does too.
-#[job(environments = ["production"])]
-async fn back_up(_run: Run) -> JobResult<()> {
+#[task(environments = ["production"])]
+async fn back_up(_run: Run) -> TaskResult<()> {
     Ok(())
 }
 
 /// Starts `fetch` twice: once plainly, once with options.
-#[job]
-async fn fan_out(run: Run) -> JobResult<()> {
+#[task]
+async fn fan_out(run: Run) -> TaskResult<()> {
     run.start(fetch, 1).await?;
     let at = Utc.with_ymd_and_hms(2026, 11, 24, 3, 0, 0).unwrap();
     run.start(fetch, 2).priority(5).wait_until(at).without_children().even_if_queued().timeout(90.seconds()).await?;
@@ -46,21 +46,21 @@ async fn fan_out(run: Run) -> JobResult<()> {
     Ok(())
 }
 
-/// What a job function reads of its run's time: now, today and when it was due.
-#[job]
-async fn read_clock(run: Run) -> JobResult<(DateTime<Utc>, NaiveDate, DateTime<Utc>)> {
+/// What a task function reads of its run's time: now, today and when it was due.
+#[task]
+async fn read_clock(run: Run) -> TaskResult<(DateTime<Utc>, NaiveDate, DateTime<Utc>)> {
     Ok((run.now(), run.today(), run.due_at()))
 }
 
 /// The date the run was due and today's date.
-#[job]
-async fn read_dates(run: Run) -> JobResult<(NaiveDate, NaiveDate)> {
+#[task]
+async fn read_dates(run: Run) -> TaskResult<(NaiveDate, NaiveDate)> {
     Ok((run.due_date(), run.today()))
 }
 
 /// Counts up from its last checkpoint, saving each step, until asked to stop.
-#[job]
-async fn count_up(run: Run, steps: u32) -> JobResult<u32> {
+#[task]
+async fn count_up(run: Run, steps: u32) -> TaskResult<u32> {
     let mut count = run.last_checkpoint::<u32>().unwrap_or(0);
     for _ in 0..steps {
         if run.is_cancelled() {
@@ -74,24 +74,24 @@ async fn count_up(run: Run, steps: u32) -> JobResult<u32> {
 }
 
 /// Writes nothing on a dry run.
-#[job(supports_dry_run)]
-async fn write_report(run: Run) -> JobResult<String> {
+#[task(supports_dry_run)]
+async fn write_report(run: Run) -> TaskResult<String> {
     Ok(if run.is_dry_run() { "would write".into() } else { "written".into() })
 }
 
 fn brokers(pipeline: &mut Pipeline) {
-    pipeline.job(statement).schedule(daily_at(["07:00"]).named("statement_morning").input(|_| 7));
+    pipeline.task(statement).schedule(daily_at(["07:00"]).named("statement_morning").input(|_| 7));
     pipeline
-        .job(fetch)
+        .task(fetch)
         .schedule(daily_at(["07:00"]).named("fetch_morning").in_environments(["production"]).input(|_| 3));
-    pipeline.job(ping).schedule(every(1.hours()).named("hourly_ping"));
-    pipeline.job(seed).schedule(daily_at(["06:00"]).named("seed_dev").in_environments(["dev"]));
-    pipeline.job(back_up).schedule(daily_at(["23:00"]).named("nightly_backup"));
-    pipeline.job(fan_out);
-    pipeline.job(read_clock);
-    pipeline.job(read_dates);
-    pipeline.job(count_up);
-    pipeline.job(write_report);
+    pipeline.task(ping).schedule(every(1.hours()).named("hourly_ping"));
+    pipeline.task(seed).schedule(daily_at(["06:00"]).named("seed_dev").in_environments(["dev"]));
+    pipeline.task(back_up).schedule(daily_at(["23:00"]).named("nightly_backup"));
+    pipeline.task(fan_out);
+    pipeline.task(read_clock);
+    pipeline.task(read_dates);
+    pipeline.task(count_up);
+    pipeline.task(write_report);
 }
 
 fn definition() -> Definition {
@@ -114,7 +114,7 @@ fn names_lists_the_schedules_of_the_environment() {
 }
 
 #[test]
-fn a_schedule_without_environments_exists_only_where_its_job_does() {
+fn a_schedule_without_environments_exists_only_where_its_task_does() {
     let dev = Schedules::of(definition(), Some("dev")).unwrap();
     assert_eq!(dev.names(), ["hourly_ping", "seed_dev", "statement_morning"]);
     let elsewhere = dev.on("nightly_backup", monday()).unwrap_err();
@@ -148,11 +148,11 @@ fn a_day_lists_every_firing_by_time_then_name() {
 
     let fetch_firing = once[0];
     assert_eq!(
-        (fetch_firing.job.as_str(), &fetch_firing.input, fetch_firing.for_date, fetch_firing.repeats),
+        (fetch_firing.task.as_str(), &fetch_firing.input, fetch_firing.for_date, fetch_firing.repeats),
         ("fetch", &json!(3), None, false)
     );
     let statement_firing = once[1];
-    assert_eq!((statement_firing.job.as_str(), statement_firing.for_date), ("statement", Some(monday())));
+    assert_eq!((statement_firing.task.as_str(), statement_firing.for_date), ("statement", Some(monday())));
 
     let pings: Vec<_> = day.iter().filter(|firing| firing.repeats).map(|firing| firing.occurrence.clone()).collect();
     assert_eq!(pings, schedules.on("hourly_ping", monday()).unwrap());
@@ -175,7 +175,7 @@ fn a_lookup_tells_a_typo_from_another_environments_schedule() {
 }
 
 #[tokio::test]
-async fn a_test_reads_a_jobs_starts_through_its_input_type() {
+async fn a_test_reads_a_tasks_starts_through_its_input_type() {
     let run = TestRun::new().for_date(monday());
     assert_eq!(fan_out.test(&run).await, Outcome::Succeeded(()));
 
@@ -190,7 +190,7 @@ async fn a_test_reads_a_jobs_starts_through_its_input_type() {
     assert_eq!(second.timeout, Some(std::time::Duration::from_secs(90)));
 
     assert_eq!(run.started(ping)[0].timeout, Some(std::time::Duration::ZERO), "zero is no timeout");
-    let order: Vec<String> = run.started_all().into_iter().map(|start| start.job).collect();
+    let order: Vec<String> = run.started_all().into_iter().map(|start| start.task).collect();
     assert_eq!(order, ["fetch", "fetch", "ping"], "started_all keeps every start, in order");
 }
 

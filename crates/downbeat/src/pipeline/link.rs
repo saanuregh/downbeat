@@ -1,7 +1,7 @@
 //! Links: a child starts when its parents have all succeeded, and receives what they produced.
 //!
-//! `.after(parent)` accepts anything that implements [`Parents`] for the child's input type: a job
-//! whose output is that type, a tuple of jobs whose outputs make that tuple, or either adapted with
+//! `.after(parent)` accepts anything that implements [`Parents`] for the child's input type: a task
+//! whose output is that type, a tuple of tasks whose outputs make that tuple, or either adapted with
 //! `.map(…)`. Nothing is converted silently, so a mismatch fails to compile.
 
 use std::marker::PhantomData;
@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use serde_json::Value;
 
-use crate::job::{Job, JobData, decode};
+use crate::task::{Task, TaskData, decode};
 
 /// Builds the child's input from what its parents handed over, in the order they are listed.
 pub(crate) type Adapter = Arc<dyn Fn(Vec<Value>) -> Result<Value, String> + Send + Sync>;
@@ -25,8 +25,8 @@ pub(crate) struct LinkSpec {
 
 /// What `.after(…)` accepts for a child whose input is `In`.
 #[diagnostic::on_unimplemented(
-    message = "`{Self}` does not hand over what this job takes (`{In}`)",
-    label = "its output is not this job's input",
+    message = "`{Self}` does not hand over what this task takes (`{In}`)",
+    label = "its output is not this task's input",
     note = "adapt it with `.after(parent.map(|output| …))`, or list several parents as a tuple: `.after((first, second))`"
 )]
 pub trait Parents<In>: Sized {
@@ -34,7 +34,7 @@ pub trait Parents<In>: Sized {
     fn into_link(self) -> (Vec<&'static str>, Adapter, bool);
 }
 
-impl<P: Job> Parents<P::Output> for P {
+impl<P: Task> Parents<P::Output> for P {
     fn into_link(self) -> (Vec<&'static str>, Adapter, bool) {
         (vec![P::NAME], Arc::new(|mut values| Ok(values.remove(0))), false)
     }
@@ -42,7 +42,7 @@ impl<P: Job> Parents<P::Output> for P {
 
 macro_rules! tuple_parents {
     ($($name:ident),+) => {
-        impl<$($name: Job),+> Parents<($($name::Output,)+)> for ($($name,)+) {
+        impl<$($name: Task),+> Parents<($($name::Output,)+)> for ($($name,)+) {
             fn into_link(self) -> (Vec<&'static str>, Adapter, bool) {
                 (vec![$($name::NAME),+], Arc::new(|values| Ok(Value::Array(values))), false)
             }
@@ -65,8 +65,8 @@ pub struct Mapped<P, F, From> {
 impl<P, F, From, To> Parents<To> for Mapped<P, F, From>
 where
     P: Parents<From>,
-    From: JobData,
-    To: JobData,
+    From: TaskData,
+    To: TaskData,
     F: Fn(From) -> To + Send + Sync + 'static,
 {
     fn into_link(self) -> (Vec<&'static str>, Adapter, bool) {
@@ -80,10 +80,10 @@ where
     }
 }
 
-/// `.map(…)` on a job, so its output can be adapted to what a child takes.
+/// `.map(…)` on a task, so its output can be adapted to what a child takes.
 pub trait MapExt: Sized {
-    /// What it hands its children: a job's output, or a tuple of its jobs' outputs.
-    type Data: JobData;
+    /// What it hands its children: a task's output, or a tuple of its tasks' outputs.
+    type Data: TaskData;
     /// Adapt what this hands its children.
     fn map<To, F>(self, map: F) -> Mapped<Self, F, Self::Data>
     where
@@ -93,13 +93,13 @@ pub trait MapExt: Sized {
     }
 }
 
-impl<J: Job> MapExt for J {
+impl<J: Task> MapExt for J {
     type Data = J::Output;
 }
 
 macro_rules! tuple_map {
     ($($name:ident),+) => {
-        impl<$($name: Job),+> MapExt for ($($name,)+) {
+        impl<$($name: Task),+> MapExt for ($($name,)+) {
             type Data = ($($name::Output,)+);
         }
     };

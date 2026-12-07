@@ -8,8 +8,8 @@ use std::time::Duration;
 use downbeat::InAppClient;
 use downbeat::rpc::Request;
 use downbeat::rpc::types::{BackfillRequest, Done};
-use downbeat_e2e::condition_jobs::*;
-use downbeat_e2e::runtime_jobs::*;
+use downbeat_e2e::condition_tasks::*;
+use downbeat_e2e::runtime_tasks::*;
 use downbeat_e2e::{Number, Text, definition};
 use support::rpc::local_rpc;
 use support::{App, Database, SOON, eventually, finished};
@@ -63,14 +63,14 @@ async fn a_backfill_run_does_not_meet_a_done_within_need() {
     .await;
     let noted: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM downbeat.run_history
-                         WHERE job_name = 'notes_dated' AND status = 'succeeded' AND finished_at > now() - interval '1 minute')",
+                         WHERE task_name = 'notes_dated' AND status = 'succeeded' AND finished_at > now() - interval '1 minute')",
     )
     .fetch_one(&database.pool)
     .await
     .unwrap();
     assert!(noted, "the backfill's chain ran notes_dated, so only its chain can leave the need unmet");
 
-    let started = rpc.start_job("needs_recent_note", ()).await;
+    let started = rpc.start_task("needs_recent_note", ()).await;
     let done = finished(&database.pool, started.run_id(), SOON).await;
     assert_eq!(
         (done.status.as_str(), done.skipped_because.as_deref()),

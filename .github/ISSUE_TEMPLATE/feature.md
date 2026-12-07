@@ -4,7 +4,7 @@ about: Something downbeat should do that it does not
 labels: enhancement
 ---
 
-**What you are trying to do**: the job or operation, not the feature you have in mind.
+**What you are trying to do**: the task or operation, not the feature you have in mind.
 
 **What you do today instead**
 

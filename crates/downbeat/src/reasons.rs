@@ -8,7 +8,7 @@ use chrono::{DateTime, NaiveDate, Utc};
 use chrono_tz::Tz;
 use uuid::Uuid;
 
-use crate::job::Turn;
+use crate::task::Turn;
 use crate::units::format_duration;
 
 /// The last eight hex digits of an id, as people read them. Ids are time-ordered (UUIDv7), so
@@ -37,7 +37,7 @@ pub(crate) fn succeeded_with_warnings(count: usize, first: &str) -> String {
     }
 }
 
-pub(crate) fn job_skipped(reason: &str) -> String {
+pub(crate) fn task_skipped(reason: &str) -> String {
     format!("Skipped: {reason}.")
 }
 
@@ -54,21 +54,21 @@ pub(crate) fn not_latest_date(date: NaiveDate, newer: NaiveDate) -> String {
 }
 
 pub(crate) fn date_off(date: NaiveDate, reason: &str) -> String {
-    format!("Skipped: {date} is not one of this job's dates ({reason}).")
+    format!("Skipped: {date} is not one of this task's dates ({reason}).")
 }
 
-/// Why a schedule with `.only_after_job_dates()` has no occurrences on a day: `reason` is the
-/// job's dates rule's, for the day before.
+/// Why a schedule with `.only_after_task_dates()` has no occurrences on a day: `reason` is the
+/// task's dates rule's, for the day before.
 pub(crate) fn day_before_not_a_date(day_before: NaiveDate, reason: &str) -> String {
-    format!("the day before, {day_before}, is not one of the job's dates ({reason})")
+    format!("the day before, {day_before}, is not one of the task's dates ({reason})")
 }
 
-/// `rule` is the job's `not_before` rule.
+/// `rule` is the task's `not_before` rule.
 pub(crate) fn waiting_for_date(date: NaiveDate, not_before: DateTime<Utc>, rule: &str, zone: Tz) -> String {
     format!("Waiting until {}, the earliest {date}'s run may start ({rule}).", local_time(not_before, zone))
 }
 
-/// A run that would start after its date's latest start. `rule` is the job's `not_after` rule.
+/// A run that would start after its date's latest start. `rule` is the task's `not_after` rule.
 pub(crate) fn past_latest_start(date: NaiveDate, latest: DateTime<Utc>, rule: &str, zone: Tz) -> String {
     format!("Expired: its latest start for {date} was {} ({rule}).", local_time(latest, zone))
 }
@@ -78,20 +78,20 @@ pub(crate) fn local_time(at: DateTime<Utc>, zone: Tz) -> String {
     at.with_timezone(&zone).format("%Y-%m-%d %H:%M").to_string()
 }
 
-pub(crate) fn need_unmet(job: &str, what: &str) -> String {
-    format!("{job} has not succeeded {what}")
+pub(crate) fn need_unmet(task: &str, what: &str) -> String {
+    format!("{task} has not succeeded {what}")
 }
 
 pub(crate) fn not_ready(reason: &str, next: DateTime<Utc>, zone: Tz) -> String {
     format!("Not ready, next check {}: {reason}.", clock(next, zone))
 }
 
-/// Why a run waits for another to finish, in the words of the job's turn rule.
+/// Why a run waits for another to finish, in the words of the task's turn rule.
 pub(crate) fn waiting_turn(holder: Option<Uuid>, turn: Turn) -> String {
     let holder = holder.map_or_else(|| "another run".to_owned(), |id| format!("run {}", short(id)));
     match turn {
         Turn::SameWork => format!("Queued: waiting for {holder}, which is doing the same work."),
-        Turn::OnePer(field) => format!("Queued: waiting for {holder}; this job runs one at a time per {}.", field.0),
+        Turn::OnePer(field) => format!("Queued: waiting for {holder}; this task runs one at a time per {}.", field.0),
     }
 }
 
@@ -113,7 +113,7 @@ pub(crate) fn failed(error: &str, attempt: u32, attempts: u16) -> String {
 }
 
 /// The function returned `fail(reason)`.
-pub(crate) fn job_failed(reason: &str) -> String {
+pub(crate) fn task_failed(reason: &str) -> String {
     format!("Failed: {}.", first_line(reason))
 }
 
@@ -159,7 +159,7 @@ pub(crate) fn output_too_large(bytes: usize) -> String {
 }
 
 pub(crate) fn bad_input(error: &str) -> String {
-    format!("Failed: the input does not fit the job: {}.", first_line(error))
+    format!("Failed: the input does not fit the task: {}.", first_line(error))
 }
 
 pub(crate) fn cancelled(by: &str) -> String {
@@ -198,13 +198,13 @@ pub(crate) fn date_rule_failed_detail(error: &str) -> String {
 }
 
 pub(crate) fn preparing_timed_out() -> String {
-    "Failed: preparing the run (building its input and testing its conditions) took longer than the job's timeout."
+    "Failed: preparing the run (building its input and testing its conditions) took longer than the task's timeout."
         .to_owned()
 }
 
 /// What happened to a run whose preparing timed out, for [`failed`] and [`another_attempt`].
 pub(crate) fn preparing_timed_out_detail() -> String {
-    "preparing the run took longer than the job's timeout".to_owned()
+    "preparing the run took longer than the task's timeout".to_owned()
 }
 
 /// What a need not met does to the run: `unmet` is [`need_unmet`].
@@ -245,7 +245,7 @@ pub(crate) fn no_free_worker(waited: Duration, queue: &str, served: bool) -> Str
     }
 }
 
-/// Why a job a chain could reach has no run in it.
+/// Why a task a chain could reach has no run in it.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum NotInChain<'a> {
     ChainCancelled,
@@ -305,7 +305,7 @@ pub(crate) fn gave_up(after: Duration, last_reason: Option<&str>) -> String {
 }
 
 pub(crate) fn not_registered(after: Duration) -> String {
-    format!("Failed: gave up after {}; this build does not have the job.", format_duration(after))
+    format!("Failed: gave up after {}; this build does not have the task.", format_duration(after))
 }
 
 pub(crate) fn joined(run_id: Uuid) -> String {
@@ -336,7 +336,7 @@ pub(crate) fn backfill_failed(error: &dyn std::fmt::Display) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::job::OnePerField;
+    use crate::task::OnePerField;
 
     #[test]
     fn a_run_waiting_its_turn_says_which_rule_it_waits_under() {

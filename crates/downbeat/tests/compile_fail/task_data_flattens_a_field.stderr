@@ -1,0 +1,5 @@
+error: TaskData cannot describe a flattened field; write its fields in this struct
+  --> tests/compile_fail/task_data_flattens_a_field.rs:11:13
+   |
+11 |     #[serde(flatten)]
+   |             ^^^^^^^

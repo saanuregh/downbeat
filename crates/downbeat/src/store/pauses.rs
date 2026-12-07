@@ -33,7 +33,7 @@ impl sqlx::FromRow<'_, PgRow> for PauseRow {
         // The table's check allows only these words.
         let kind = match word.as_str() {
             "schedule" => PauseKind::Schedule,
-            "job" => PauseKind::Job,
+            "task" => PauseKind::Task,
             "queue" => PauseKind::Queue,
             "all" => PauseKind::All,
             _ => {

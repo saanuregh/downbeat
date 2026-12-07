@@ -48,7 +48,7 @@ pub(crate) fn tone(status: RunStatus) -> &'static str {
     }
 }
 
-/// A job's name for a table cell: a line may break after each underscore, so a long name wraps
+/// A task's name for a table cell: a line may break after each underscore, so a long name wraps
 /// instead of squeezing the cells beside it.
 #[component]
 pub(crate) async fn breakable(cx: &Cx, name: &str) -> Result<impl View> {
@@ -227,7 +227,7 @@ pub(crate) fn with_query(address: &str, name: &str, value: Option<&str>) -> Stri
 
 /// What a path segment keeps as written: letters, digits and the other unreserved characters of
 /// RFC 3986.
-/// `text`, such as a job's name, as one segment of a path: every other character percent-encoded,
+/// `text`, such as a task's name, as one segment of a path: every other character percent-encoded,
 /// a space as `%20` and `/` as `%2F`, so the router reads the segment back as `text`.
 pub(crate) fn path_segment(text: &str) -> String {
     use std::fmt::Write as _;
@@ -362,7 +362,7 @@ mod tests {
         assert_eq!(with_query("/runs?cursor=abc", CURSOR, None), "/runs");
         assert_eq!(query_value("/runs?status=failed&cursor=x%2By", CURSOR).as_deref(), Some("x+y"));
         assert_eq!(query_value("/runs", CURSOR), None);
-        assert_eq!(with_query("/runs", "job", Some("a/b c&d")), "/runs?job=a%2Fb+c%26d");
+        assert_eq!(with_query("/runs", "task", Some("a/b c&d")), "/runs?task=a%2Fb+c%26d");
     }
 
     #[test]

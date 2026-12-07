@@ -1,5 +1,5 @@
 //! The pause form and what it posts: a note, and an end that is a wall time in the definition's
-//! zone or "until resumed". Pausing a job or schedule and pausing a queue or everything show and
+//! zone or "until resumed". Pausing a task or schedule and pausing a queue or everything show and
 //! read it the same.
 
 use chrono::{DateTime, Utc};

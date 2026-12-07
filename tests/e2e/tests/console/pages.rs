@@ -17,8 +17,8 @@ async fn every_screen_renders_in_the_frame_with_its_section_marked() {
 
     let screens = [
         ("/".to_owned(), "Overview"),
-        ("/jobs".to_owned(), "Jobs"),
-        ("/jobs/echo".to_owned(), "Jobs"),
+        ("/tasks".to_owned(), "Tasks"),
+        ("/tasks/echo".to_owned(), "Tasks"),
         ("/runs".to_owned(), "Runs"),
         (format!("/runs/{run}"), "Runs"),
         (format!("/chains/{chain}"), "Runs"),
@@ -43,7 +43,7 @@ async fn every_screen_renders_in_the_frame_with_its_section_marked() {
 fn section_path(section: &str) -> &'static str {
     match section {
         "Overview" => "/",
-        "Jobs" => "/jobs",
+        "Tasks" => "/tasks",
         "Runs" => "/runs",
         "Pipelines" => "/pipelines",
         "Queues" => "/queues",
@@ -58,7 +58,7 @@ fn section_path(section: &str) -> &'static str {
 async fn an_unknown_address_gets_the_not_found_page_in_the_frame() {
     let database = Database::fresh().await;
     let (_app, console) = local_console(&database).await;
-    for path in ["/nowhere", "/jobs/echo/nowhere/deeper", "/runs/not-a-run-id", "/api/me"] {
+    for path in ["/nowhere", "/tasks/echo/nowhere/deeper", "/runs/not-a-run-id", "/api/me"] {
         let page = console.get(path).await;
         assert_eq!(page.status, 404, "{path}");
         assert_eq!(page.text("heading").as_deref(), Some("Page not found"), "{path}");
@@ -102,12 +102,12 @@ async fn a_form_without_the_sessions_csrf_token_is_refused() {
     let database = Database::fresh().await;
     let (_app, console) = local_console(&database).await;
 
-    let without = console.post("/nowhere", &[("job", "echo")]).await;
+    let without = console.post("/nowhere", &[("task", "echo")]).await;
     assert_eq!(without.status(), 403, "a post without the token");
-    let wrong = console.post("/nowhere", &[("job", "echo"), ("csrf", "not-the-token")]).await;
+    let wrong = console.post("/nowhere", &[("task", "echo"), ("csrf", "not-the-token")]).await;
     assert_eq!(wrong.status(), 403, "a post with another token");
     let csrf = console.csrf().await;
-    let with = console.post("/nowhere", &[("job", "echo"), ("csrf", &csrf)]).await;
+    let with = console.post("/nowhere", &[("task", "echo"), ("csrf", &csrf)]).await;
     assert_eq!(with.status(), 404, "the token gets the post through, to the not-found page");
 }
 

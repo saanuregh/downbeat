@@ -6,9 +6,9 @@ use crate::support;
 
 use chrono::NaiveDate;
 use downbeat::rpc::types::{
-    ActivePause, AuditEntry, BackfillRequest, BackfillView, CalendarDay, ChainView, Done, ErrorCode, JobView,
+    ActivePause, AuditEntry, BackfillRequest, BackfillView, CalendarDay, ChainView, Done, ErrorCode,
     MarkSucceededRequest, OverrideRequest, OverrideView, Page, PageRequest, PauseKind, PauseRequest, PipelineView,
-    Preview, QueueView, Report, RunStatus, RunView, RunsQuery, ScheduleView, StartRequest, Started,
+    Preview, QueueView, Report, RunStatus, RunView, RunsQuery, ScheduleView, StartRequest, Started, TaskView,
 };
 use downbeat::rpc::{Client, Code, Request};
 use downbeat_e2e::Text;
@@ -17,7 +17,7 @@ use support::rpc::{CALLER, Rpc, keyed_rpc, refusal};
 use support::{Database, with_api_keys};
 use uuid::Uuid;
 
-downbeat::declare_job!(echo: Text);
+downbeat::declare_task!(echo: Text);
 
 /// How many audit rows name this actor.
 async fn audit_rows_of(database: &Database, actor: &str) -> i64 {
@@ -35,7 +35,7 @@ fn start_echo(text: &str) -> StartRequest {
 /// Starts `echo`, which the test holds queued with `Database::hold`.
 async fn queued_echo(rpc: &Rpc, text: &str) -> Uuid {
     let request =
-        Request::JobsStart { name: "echo".into(), request: start_echo(text), idempotency_key: None, preview: false };
+        Request::TasksStart { name: "echo".into(), request: start_echo(text), idempotency_key: None, preview: false };
     rpc.call::<Started>(request).await.run_id()
 }
 
@@ -46,20 +46,20 @@ async fn a_body_that_is_not_one_valid_call_is_answered_with_its_json_rpc_error()
 
     let cases = [
         ("{", -32_700, Value::Null, "not JSON"),
-        (r#"[{"jsonrpc":"2.0","id":1,"method":"jobs.list"}]"#, -32_600, Value::Null, "a batch"),
-        (r#"{"jsonrpc":"1.0","id":7,"method":"jobs.list"}"#, -32_600, json!(7), "another version"),
-        (r#"{"jsonrpc":"2.0","method":"jobs.list"}"#, -32_600, Value::Null, "a notification"),
-        (r#"{"jsonrpc":"2.0","id":2,"method":"jobs.list","extra":1}"#, -32_600, json!(2), "an unknown member"),
-        (r#"{"jsonrpc":"2.0","id":"a","method":"jobs.lists"}"#, -32_601, json!("a"), "an unknown method"),
+        (r#"[{"jsonrpc":"2.0","id":1,"method":"tasks.list"}]"#, -32_600, Value::Null, "a batch"),
+        (r#"{"jsonrpc":"1.0","id":7,"method":"tasks.list"}"#, -32_600, json!(7), "another version"),
+        (r#"{"jsonrpc":"2.0","method":"tasks.list"}"#, -32_600, Value::Null, "a notification"),
+        (r#"{"jsonrpc":"2.0","id":2,"method":"tasks.list","extra":1}"#, -32_600, json!(2), "an unknown member"),
+        (r#"{"jsonrpc":"2.0","id":"a","method":"tasks.lists"}"#, -32_601, json!("a"), "an unknown method"),
         (
-            r#"{"jsonrpc":"2.0","id":3,"method":"jobs.get","params":{"name":"echo","nmae":"x"}}"#,
+            r#"{"jsonrpc":"2.0","id":3,"method":"tasks.get","params":{"name":"echo","nmae":"x"}}"#,
             -32_602,
             json!(3),
             "an unknown param",
         ),
         (r#"{"jsonrpc":"2.0","id":4,"method":"runs.list","params":{"status":"faild"}}"#, -32_602, json!(4), "a word"),
-        (r#"{"jsonrpc":"2.0","id":5,"method":"jobs.get","params":["echo"]}"#, -32_602, json!(5), "positional params"),
-        (r#"{"jsonrpc":"2.0","id":6,"method":"jobs.get"}"#, -32_602, json!(6), "a missing param"),
+        (r#"{"jsonrpc":"2.0","id":5,"method":"tasks.get","params":["echo"]}"#, -32_602, json!(5), "positional params"),
+        (r#"{"jsonrpc":"2.0","id":6,"method":"tasks.get"}"#, -32_602, json!(6), "a missing param"),
     ];
     for (body, code, id, what) in cases {
         let (status, answer) = rpc.post_as_caller(body).await;
@@ -71,17 +71,17 @@ async fn a_body_that_is_not_one_valid_call_is_answered_with_its_json_rpc_error()
         assert!(answer.get("result").is_none(), "{what}: {answer}");
     }
 
-    let (status, answer) = rpc.post_as_caller(r#"{"jsonrpc":"2.0","id":"x-1","method":"jobs.list"}"#).await;
+    let (status, answer) = rpc.post_as_caller(r#"{"jsonrpc":"2.0","id":"x-1","method":"tasks.list"}"#).await;
     assert_eq!(status, 200);
     assert_eq!(answer["id"], "x-1", "the id is echoed");
-    assert!(answer["result"].as_array().is_some_and(|jobs| !jobs.is_empty()), "params may be left out: {answer}");
+    assert!(answer["result"].as_array().is_some_and(|tasks| !tasks.is_empty()), "params may be left out: {answer}");
 }
 
 #[tokio::test]
 async fn a_call_without_a_listed_key_is_refused_with_401() {
     let database = Database::fresh().await;
     let rpc = keyed_rpc(&database).await;
-    let body = r#"{"jsonrpc":"2.0","id":1,"method":"jobs.list"}"#;
+    let body = r#"{"jsonrpc":"2.0","id":1,"method":"tasks.list"}"#;
 
     for (key, what) in [(None, "no key"), (Some("not-a-listed-key"), "a wrong key")] {
         let (status, answer) = rpc.post(body, key).await;
@@ -92,7 +92,7 @@ async fn a_call_without_a_listed_key_is_refused_with_401() {
     }
 
     let stranger = Client::new(&rpc.base, "not-a-listed-key");
-    let refused = stranger.call(Request::JobsList {}).await.unwrap_err();
+    let refused = stranger.call(Request::TasksList {}).await.unwrap_err();
     assert_eq!(refusal(&refused), (Code::Application, Some(ErrorCode::Unauthenticated)), "{refused}");
 
     let health = reqwest::get(format!("{}/healthz", rpc.base)).await.unwrap();
@@ -100,20 +100,20 @@ async fn a_call_without_a_listed_key_is_refused_with_401() {
 }
 
 #[tokio::test]
-async fn jobs_and_pipelines_are_read_and_a_start_with_an_idempotency_key_creates_one_run() {
+async fn tasks_and_pipelines_are_read_and_a_start_with_an_idempotency_key_creates_one_run() {
     let database = Database::fresh().await;
     let rpc = keyed_rpc(&database).await;
 
-    let jobs: Vec<JobView> = rpc.call(Request::JobsList {}).await;
-    assert!(jobs.iter().any(|job| job.name == "echo"));
-    let both: JobView = rpc.call(Request::JobsGet { name: "both".into() }).await;
+    let tasks: Vec<TaskView> = rpc.call(Request::TasksList {}).await;
+    assert!(tasks.iter().any(|task| task.name == "echo"));
+    let both: TaskView = rpc.call(Request::TasksGet { name: "both".into() }).await;
     assert_eq!(both.parents, ["echo", "shout"]);
     let pipelines: Vec<PipelineView> = rpc.call(Request::PipelinesList {}).await;
     assert!(pipelines.iter().any(|pipeline| pipeline.name == "basics"));
     let basics: PipelineView = rpc.call(Request::PipelinesGet { name: "basics".into() }).await;
-    assert!(basics.jobs.iter().any(|node| node.job == "echo"));
+    assert!(basics.tasks.iter().any(|node| node.task == "echo"));
 
-    let start = |key: &str| Request::JobsStart {
+    let start = |key: &str| Request::TasksStart {
         name: "echo".into(),
         request: start_echo("once").even_if_queued(),
         idempotency_key: Some(key.into()),
@@ -132,7 +132,7 @@ async fn jobs_and_pipelines_are_read_and_a_start_with_an_idempotency_key_creates
     let other: Started = rpc.call(start("order-8")).await;
     assert_ne!(other.run_id(), first.run_id(), "another key starts another run");
 
-    let mistyped = Request::JobsStart {
+    let mistyped = Request::TasksStart {
         name: "echo".into(),
         request: StartRequest::new(json!({ "txt": "typo" })),
         idempotency_key: None,
@@ -140,9 +140,9 @@ async fn jobs_and_pipelines_are_read_and_a_start_with_an_idempotency_key_creates
     };
     let refused = rpc.refused(mistyped).await;
     assert_eq!(refusal(&refused), (Code::Application, Some(ErrorCode::BadInput)), "{refused}");
-    let unknown = rpc.refused(Request::JobsGet { name: "nope".into() }).await;
+    let unknown = rpc.refused(Request::TasksGet { name: "nope".into() }).await;
     assert_eq!(refusal(&unknown), (Code::Application, Some(ErrorCode::NotFound)), "{unknown}");
-    assert!(unknown.to_string().starts_with("there is no job named nope"), "{unknown}");
+    assert!(unknown.to_string().starts_with("there is no task named nope"), "{unknown}");
 }
 
 #[tokio::test]
@@ -178,9 +178,10 @@ async fn runs_and_chains_are_listed_and_acted_on() {
     database.hold("echo").await;
     let run = queued_echo(&rpc, "chained").await;
 
-    let listed: Page<RunView> = rpc.call(Request::RunsList(RunsQuery::new().job("echo"))).await;
+    let listed: Page<RunView> = rpc.call(Request::RunsList(RunsQuery::new().task("echo"))).await;
     assert_eq!(listed.items.iter().map(|item| item.run_id).collect::<Vec<_>>(), [run]);
-    let none: Page<RunView> = rpc.call(Request::RunsList(RunsQuery::new().job("echo").status(RunStatus::Failed))).await;
+    let none: Page<RunView> =
+        rpc.call(Request::RunsList(RunsQuery::new().task("echo").status(RunStatus::Failed))).await;
     assert!(none.items.is_empty(), "the filters are sent: {none:?}");
 
     let not_failed =
@@ -190,7 +191,7 @@ async fn runs_and_chains_are_listed_and_acted_on() {
 
     let chain_id = listed.items[0].chain_id;
     let chain: ChainView = rpc.call(Request::ChainsGet { id: chain_id }).await;
-    assert_eq!(chain.first_job, "echo");
+    assert_eq!(chain.first_task, "echo");
     let _: Done = rpc.call(Request::ChainsCancel { id: chain_id, preview: false }).await;
     let cancelled: RunView = rpc.call(Request::RunsGet { id: run }).await;
     assert_eq!(cancelled.status, RunStatus::Cancelled);
@@ -204,8 +205,8 @@ async fn schedules_the_calendar_and_overrides_are_read_and_changed() {
     let rpc = keyed_rpc(&database).await;
     let day = NaiveDate::from_ymd_opt(2030, 1, 7).unwrap();
 
-    let schedules: Vec<ScheduleView> = rpc.call(Request::SchedulesList { job: Some("report".into()) }).await;
-    assert_eq!(schedules.iter().map(|schedule| schedule.job.as_str()).collect::<Vec<_>>(), ["report"]);
+    let schedules: Vec<ScheduleView> = rpc.call(Request::SchedulesList { task: Some("report".into()) }).await;
+    assert_eq!(schedules.iter().map(|schedule| schedule.task.as_str()).collect::<Vec<_>>(), ["report"]);
     let run_now = |key: &str| Request::SchedulesRunNow {
         name: schedules[0].name.clone(),
         request: StartRequest::default(),
@@ -243,7 +244,7 @@ async fn pauses_queues_backfills_and_the_report_are_read_and_changed() {
     let rpc = keyed_rpc(&database).await;
 
     let pause = Request::PausesAdd {
-        kind: PauseKind::Job,
+        kind: PauseKind::Task,
         name: Some("echo".into()),
         request: PauseRequest::new("bad upstream data").until_resumed(),
         preview: false,
@@ -252,12 +253,12 @@ async fn pauses_queues_backfills_and_the_report_are_read_and_changed() {
     let pauses: Page<ActivePause> = rpc.call(Request::PausesList { page: PageRequest::new() }).await;
     assert_eq!(
         pauses.items.iter().map(|item| (item.kind, item.name.as_str())).collect::<Vec<_>>(),
-        [(PauseKind::Job, "echo")]
+        [(PauseKind::Task, "echo")]
     );
-    let _: Done = rpc.call(Request::PausesRemove { kind: PauseKind::Job, name: Some("echo".into()) }).await;
+    let _: Done = rpc.call(Request::PausesRemove { kind: PauseKind::Task, name: Some("echo".into()) }).await;
     let pauses: Page<ActivePause> = rpc.call(Request::PausesList { page: PageRequest::new() }).await;
     assert!(pauses.items.is_empty());
-    let unnamed = rpc.refused(Request::PausesRemove { kind: PauseKind::Job, name: None }).await;
+    let unnamed = rpc.refused(Request::PausesRemove { kind: PauseKind::Task, name: None }).await;
     assert_eq!(refusal(&unnamed).0, Code::InvalidParams, "{unnamed}");
     let everything: Preview = rpc
         .call(Request::PausesAdd {
@@ -279,7 +280,7 @@ async fn pauses_queues_backfills_and_the_report_are_read_and_changed() {
         rpc.call(Request::BackfillsStart { request: BackfillRequest::new("dated", day, day), preview: false }).await;
     let backfill_id = started.id.unwrap();
     let listed: Page<BackfillView> =
-        rpc.call(Request::BackfillsList { job: Some("dated".into()), page: PageRequest::new() }).await;
+        rpc.call(Request::BackfillsList { task: Some("dated".into()), page: PageRequest::new() }).await;
     assert_eq!(listed.items.iter().map(|item| item.backfill_id).collect::<Vec<_>>(), [backfill_id]);
     let _: Done = rpc.call(Request::BackfillsCancel { id: backfill_id }).await;
 
@@ -293,15 +294,15 @@ async fn the_api_keys_listed_are_trusted_and_no_other() {
     // Whitespace around an item and empty items are ignored.
     let (_app, base) = with_api_keys(&database, &format!(" billing={billing_hash} ,, portal={portal_hash},")).await;
     for key in [billing_key, portal_key] {
-        let jobs: Vec<JobView> = Client::new(&base, key).call_as(Request::JobsList {}).await.unwrap();
-        assert!(!jobs.is_empty());
+        let tasks: Vec<TaskView> = Client::new(&base, key).call_as(Request::TasksList {}).await.unwrap();
+        assert!(!tasks.is_empty());
     }
     let (other, _) = support::rpc::new_key();
     let unlisted = reqwest::Client::new()
         .post(format!("{base}/rpc"))
         .header("content-type", "application/json")
         .bearer_auth(other)
-        .body(r#"{"jsonrpc":"2.0","id":1,"method":"jobs.list"}"#)
+        .body(r#"{"jsonrpc":"2.0","id":1,"method":"tasks.list"}"#)
         .send()
         .await
         .unwrap();
@@ -329,10 +330,10 @@ async fn keygen_prints_a_key_and_the_api_keys_item_that_trusts_it() {
     let database = Database::fresh().await;
     let (_app, base) = with_api_keys(&database, item).await;
     let billing = Client::new(&base, key);
-    let jobs: Vec<JobView> = billing.call_as(Request::JobsList {}).await.unwrap();
-    assert!(!jobs.is_empty());
+    let tasks: Vec<TaskView> = billing.call_as(Request::TasksList {}).await.unwrap();
+    assert!(!tasks.is_empty());
     let (other, _) = support::rpc::new_key();
-    let refused = Client::new(&base, other).call(Request::JobsList {}).await.unwrap_err();
+    let refused = Client::new(&base, other).call(Request::TasksList {}).await.unwrap_err();
     let unauthenticated = (Code::Application, Some(ErrorCode::Unauthenticated));
     assert_eq!(refusal(&refused), unauthenticated, "another key is refused: {refused}");
 }

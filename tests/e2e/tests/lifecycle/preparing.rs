@@ -30,9 +30,9 @@ async fn preparing_is_bounded_by_the_timeout_a_person_set() {
     let database = Database::fresh().await;
     let rpc = local_rpc(&database).await;
 
-    // Its condition takes five seconds, well within the job's own timeout.
+    // Its condition takes five seconds, well within the task's own timeout.
     let request = input(json!({ "text": "in a hurry" })).timeout(Duration::from_secs(1));
-    let started = rpc.start_job_with("slow_to_prepare", request).await;
+    let started = rpc.start_task_with("slow_to_prepare", request).await;
     let done = finished(&database.pool, started.run_id(), SOON).await;
     assert_eq!(done.failed_because.as_deref(), Some("timeout"), "{}", done.reason);
     assert!(done.reason.contains("preparing"), "{}", done.reason);

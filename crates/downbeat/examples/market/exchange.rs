@@ -1,4 +1,4 @@
-//! The product's own code, which knows nothing of scheduling: the data its jobs pass along, the
+//! The product's own code, which knows nothing of scheduling: the data its tasks pass along, the
 //! exchange it asks for prices, and the exchange's holidays.
 
 use std::sync::LazyLock;
@@ -7,7 +7,7 @@ use chrono::{DateTime, FixedOffset, NaiveTime, Utc};
 use downbeat::prelude::*;
 
 /// What a fetch found: how many prices, and a hash that changes when they do.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JobData)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TaskData)]
 pub struct Prices {
     /// The trading day the prices are for.
     pub date: NaiveDate,
@@ -16,12 +16,12 @@ pub struct Prices {
     /// Changes whenever the prices do.
     pub digest: String,
     /// When they were fetched; not compared, so a refetch of the same prices is no change.
-    #[job_data(not_compared)]
+    #[task_data(not_compared)]
     pub fetched_at: String,
 }
 
 /// The day's candles, built from its prices.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JobData)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TaskData)]
 pub struct Candles {
     /// The trading day the candles are for.
     pub date: NaiveDate,

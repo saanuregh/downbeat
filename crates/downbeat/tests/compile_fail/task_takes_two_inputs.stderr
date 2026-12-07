@@ -1,0 +1,5 @@
+error: a task or program takes one input, by value, before its dependencies; a task with several parents takes them as one tuple
+ --> tests/compile_fail/task_takes_two_inputs.rs:4:43
+  |
+4 | async fn two_inputs(_run: Run, a: u32, b: u32) -> TaskResult<u32> {
+  |                                           ^^^

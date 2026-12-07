@@ -1,5 +1,5 @@
 //! Posted HTML forms: their fields, the shared preview-then-confirm flow of every action
-//! ([`action`]), a form built from a job's input or output shape ([`input`], [`shape_form`]), and
+//! ([`action`]), a form built from a task's input or output shape ([`input`], [`shape_form`]), and
 //! the pause form and what it posts ([`pause`]).
 
 pub(crate) mod action;
@@ -84,8 +84,8 @@ mod tests {
 
     #[test]
     fn fields_keep_their_order_and_every_value() {
-        let fields = Fields::parse(b"job=daily+prices&tag=a&csrf=x%2By&tag=b&empty=");
-        assert_eq!(fields.get("job"), Some("daily prices"));
+        let fields = Fields::parse(b"task=daily+prices&tag=a&csrf=x%2By&tag=b&empty=");
+        assert_eq!(fields.get("task"), Some("daily prices"));
         assert_eq!(fields.get("csrf"), Some("x+y"));
         assert_eq!(fields.all("tag").collect::<Vec<_>>(), ["a", "b"]);
         assert_eq!(fields.get("empty"), Some(""));

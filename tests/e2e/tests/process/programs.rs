@@ -1,4 +1,4 @@
-//! Program jobs (spec 10.6 to 10.8, 11.2): what a program receives, its standard error kept and
+//! Program tasks (spec 10.6 to 10.8, 11.2): what a program receives, its standard error kept and
 //! redacted, its process group, how it ends, and a person's timeout override.
 
 use crate::support;
@@ -7,8 +7,8 @@ use std::time::Duration;
 
 use downbeat::InAppClient;
 use downbeat::rpc::types::StartRequest;
-use downbeat_e2e::condition_jobs::*;
-use downbeat_e2e::process_jobs::*;
+use downbeat_e2e::condition_tasks::*;
+use downbeat_e2e::process_tasks::*;
 use downbeat_e2e::program_steps::step_prints_secrets;
 use downbeat_e2e::{DEFINITION_ENV, Number, Text, child_pid, definition};
 use serde_json::{Value, json};
@@ -36,19 +36,19 @@ async fn a_program_gets_a_cleared_environment_with_its_variables_and_its_input_o
     let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap();
 
     assert_eq!(read("E2E_PASSED"), "passed on");
-    assert_eq!(read("JOB_RUN_ID"), run.to_string());
-    assert_eq!(read("JOB_ATTEMPT"), "1");
-    assert_eq!(read("JOB_DRY_RUN"), "0");
+    assert_eq!(read("TASK_RUN_ID"), run.to_string());
+    assert_eq!(read("TASK_ATTEMPT"), "1");
+    assert_eq!(read("TASK_DRY_RUN"), "0");
     let stdin: Value = serde_json::from_str(&read("stdin")).unwrap();
     assert_eq!(stdin, json!({ "text": input.text }));
 
     let env = read("env");
     for absent in
-        ["E2E_NOT_PASSED", "E2E_NOT_SET", "DOWNBEAT_DATABASE_URL", "RUST_LOG", "E2E_FINISHED_DIR", "JOB_OUTPUT_FILE"]
+        ["E2E_NOT_PASSED", "E2E_NOT_SET", "DOWNBEAT_DATABASE_URL", "RUST_LOG", "E2E_FINISHED_DIR", "TASK_OUTPUT_FILE"]
     {
         assert!(!env.contains(absent), "{absent} reached the program:\n{env}");
     }
-    for present in ["E2E_PASSED", "DIR", "JOB_RUN_ID", "JOB_ATTEMPT", "JOB_DRY_RUN"] {
+    for present in ["E2E_PASSED", "DIR", "TASK_RUN_ID", "TASK_ATTEMPT", "TASK_DRY_RUN"] {
         assert!(env.contains(present), "{present} did not reach the program:\n{env}");
     }
     let _ = std::fs::remove_dir_all(&dir);
@@ -97,12 +97,12 @@ async fn a_failed_program_keeps_its_stderr_tail_redacted() {
 async fn a_timeout_override_changes_the_deadline_and_zero_means_none() {
     let database = Database::fresh().await;
     let rpc = local_rpc(&database).await;
-    let ended = |job: &'static str, body: Value| {
+    let ended = |task: &'static str, body: Value| {
         let rpc = &rpc;
         let pool = database.pool.clone();
         async move {
             let request: StartRequest = serde_json::from_value(body).unwrap();
-            let started = rpc.start_job_with(job, request).await;
+            let started = rpc.start_task_with(task, request).await;
             let done = finished(&pool, started.run_id(), Duration::from_secs(30)).await;
             (done.status, done.failed_because)
         }
@@ -127,7 +127,7 @@ async fn a_timeout_override_changes_the_deadline_and_zero_means_none() {
     assert_eq!(
         ended("sleeps", json!({ "input": { "seconds": 4 } })).await,
         ("failed".to_owned(), Some("timeout".to_owned())),
-        "without an override, the job's own timeout"
+        "without an override, the task's own timeout"
     );
 }
 
@@ -206,7 +206,7 @@ async fn secret_variables_are_hidden_in_the_worker_log_and_the_kept_tail_even_ac
 }
 
 #[tokio::test]
-async fn standard_output_and_error_reach_the_worker_log_redacted_from_a_program_job_and_a_step() {
+async fn standard_output_and_error_reach_the_worker_log_redacted_from_a_program_task_and_a_step() {
     const SECRET: &str = "printed-s3cr3t-0123456789";
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();

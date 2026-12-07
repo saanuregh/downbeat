@@ -10,7 +10,7 @@ use super::{HISTORY_DAYS, RUNS_A_DAY, summary, worker_after_its_first_prune};
 use crate::support::rpc::local_rpc_without_worker;
 use crate::support::{Database, eventually, seed_history};
 use downbeat::rpc::Request;
-use downbeat::rpc::types::JobView;
+use downbeat::rpc::types::TaskView;
 
 /// What the database has done so far: the WAL written by the whole cluster, and the statements
 /// run in this test database with their time.
@@ -53,10 +53,10 @@ async fn an_hourly_prune_over_a_month_of_history() {
     let database = Database::fresh().await;
     let _ = sqlx::query("CREATE EXTENSION IF NOT EXISTS pg_stat_statements").execute(&database.pool).await;
     let rpc = local_rpc_without_worker(&database).await;
-    let jobs: Vec<JobView> = rpc.client.call_as(Request::JobsList {}).await.unwrap();
-    let jobs: Vec<String> = jobs.into_iter().map(|job| job.name).collect();
+    let tasks: Vec<TaskView> = rpc.client.call_as(Request::TasksList {}).await.unwrap();
+    let tasks: Vec<String> = tasks.into_iter().map(|task| task.name).collect();
     drop(rpc.app);
-    seed_history(&database, &jobs, HISTORY_DAYS, RUNS_A_DAY).await;
+    seed_history(&database, &tasks, HISTORY_DAYS, RUNS_A_DAY).await;
     downbeat::measure::prune(&database.pool, definition()).await.unwrap();
     sqlx::query("VACUUM ANALYZE downbeat.chain, downbeat.run_history").execute(&database.pool).await.unwrap();
 
@@ -68,7 +68,7 @@ async fn an_hourly_prune_over_a_month_of_history() {
         times.push(started.elapsed());
     }
     let after = spent(&database).await;
-    let history = format!("{} runs of {} jobs over {HISTORY_DAYS} days", HISTORY_DAYS * RUNS_A_DAY, jobs.len());
+    let history = format!("{} runs of {} tasks over {HISTORY_DAYS} days", HISTORY_DAYS * RUNS_A_DAY, tasks.len());
     summary(&format!("a pruning pass with almost nothing to remove, {history}"), times);
     per("that pass", i64::try_from(PASSES).unwrap(), &before, &after);
 }
@@ -89,7 +89,7 @@ async fn deliver_finished_runs(callback: bool) {
     let app = worker_after_its_first_prune(&database, env).await;
     let before = spent(&database).await;
     database.release().await;
-    let done = format!("SELECT count(*) = {RUNS} FROM downbeat.run_history WHERE job_name = 'noop'");
+    let done = format!("SELECT count(*) = {RUNS} FROM downbeat.run_history WHERE task_name = 'noop'");
     eventually(&database.pool, &done, Duration::from_secs(300)).await;
     drop(app);
     let ran = spent(&database).await;

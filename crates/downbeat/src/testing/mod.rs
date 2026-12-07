@@ -1,4 +1,4 @@
-//! The test kit: run a job function with a [`TestRun`] and read what it did, check a definition
+//! The test kit: run a task function with a [`TestRun`] and read what it did, check a definition
 //! with [`check`], and ask a definition's [`Schedules`] about any date or instant, with
 //! no database and no waiting. The clock is whatever the test passes in.
 //!

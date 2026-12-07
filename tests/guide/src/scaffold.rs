@@ -1,4 +1,4 @@
-//! The names the guide's samples assume are already there: the market example's types and jobs,
+//! The names the guide's samples assume are already there: the market example's types and tasks,
 //! and the few helpers a sample calls. A sample that defines one of these itself shadows it.
 
 #![allow(dead_code, unused_imports, clippy::all, clippy::pedantic)]
@@ -7,44 +7,44 @@ pub use downbeat::prelude::*;
 pub use downbeat::{Event, EventDelivery, RunView, Started};
 pub use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JobData)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TaskData)]
 pub struct Account {
     pub id: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JobData)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TaskData)]
 pub struct Statement {
     pub account: Account,
     pub month: u32,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JobData)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TaskData)]
 pub struct Prices {
     pub date: NaiveDate,
     pub count: u32,
     pub digest: String,
-    #[job_data(not_compared)]
+    #[task_data(not_compared)]
     pub fetched_at: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JobData)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TaskData)]
 pub struct Candles {
     pub date: NaiveDate,
     pub rows: u32,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JobData)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TaskData)]
 pub struct Summary {
     pub date: NaiveDate,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JobData)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TaskData)]
 pub struct RefreshReport {
     pub refreshed: u32,
     pub failed: u32,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JobData)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TaskData)]
 pub struct ReportRequest {
     pub user_id: u64,
 }
@@ -85,8 +85,8 @@ pub mod metrics {
 }
 
 /// As in the market example.
-#[job(dates = trading_days)]
-pub async fn fetch_prices(run: Run, date: ForDate, exchange: &Exchange) -> JobResult<Prices> {
+#[task(dates = trading_days)]
+pub async fn fetch_prices(run: Run, date: ForDate, exchange: &Exchange) -> TaskResult<Prices> {
     run.progress("asking the exchange");
     let count = exchange.prices_for(*date, run.now());
     if count == 0 {
@@ -95,8 +95,8 @@ pub async fn fetch_prices(run: Run, date: ForDate, exchange: &Exchange) -> JobRe
     Ok(Prices { date: *date, count, digest: String::new(), fetched_at: String::new() })
 }
 
-#[job(if_changed)]
-pub async fn build_candles(_run: Run, prices: Prices) -> JobResult<Candles> {
+#[task(if_changed)]
+pub async fn build_candles(_run: Run, prices: Prices) -> TaskResult<Candles> {
     Ok(Candles { date: prices.date, rows: prices.count })
 }
 
@@ -105,52 +105,52 @@ pub fn export_csv(candles: Candles) -> Program {
     Program::new("./export").arg(candles.rows)
 }
 
-#[job]
-pub async fn send_summary(_run: Run, _summary: Summary) -> JobResult<()> {
+#[task]
+pub async fn send_summary(_run: Run, _summary: Summary) -> TaskResult<()> {
     Ok(())
 }
 
-#[job]
-pub async fn refresh_cache(_run: Run) -> JobResult<()> {
+#[task]
+pub async fn refresh_cache(_run: Run) -> TaskResult<()> {
     Ok(())
 }
 
-#[job]
-pub async fn day_digest(_run: Run, _date: NaiveDate) -> JobResult<()> {
+#[task]
+pub async fn day_digest(_run: Run, _date: NaiveDate) -> TaskResult<()> {
     Ok(())
 }
 
-#[job]
-pub async fn refresh_tokens(_run: Run) -> JobResult<RefreshReport> {
+#[task]
+pub async fn refresh_tokens(_run: Run) -> TaskResult<RefreshReport> {
     Ok(RefreshReport { refreshed: 0, failed: 0 })
 }
 
-#[job]
-pub async fn notify_users(_run: Run, _report: RefreshReport) -> JobResult<()> {
+#[task]
+pub async fn notify_users(_run: Run, _report: RefreshReport) -> TaskResult<()> {
     Ok(())
 }
 
-#[job(dates = trading_days)]
-pub async fn daily_report(_run: Run, _date: ForDate) -> JobResult<()> {
+#[task(dates = trading_days)]
+pub async fn daily_report(_run: Run, _date: ForDate) -> TaskResult<()> {
     Ok(())
 }
 
-#[job]
-pub async fn refresh_token(_run: Run) -> JobResult<()> {
+#[task]
+pub async fn refresh_token(_run: Run) -> TaskResult<()> {
     Ok(())
 }
 
-#[job]
-pub async fn sync_account(_run: Run, _account: Account) -> JobResult<()> {
+#[task]
+pub async fn sync_account(_run: Run, _account: Account) -> TaskResult<()> {
     Ok(())
 }
 
-#[job]
-pub async fn sync_accounts(_run: Run) -> JobResult<()> {
+#[task]
+pub async fn sync_accounts(_run: Run) -> TaskResult<()> {
     Ok(())
 }
 
-#[job]
-pub async fn housekeeping(_run: Run) -> JobResult<()> {
+#[task]
+pub async fn housekeeping(_run: Run) -> TaskResult<()> {
     Ok(())
 }

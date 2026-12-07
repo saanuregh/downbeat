@@ -9,25 +9,25 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 mod codes;
-mod jobs;
 mod operations;
 mod queries;
 mod report;
 mod requests;
 mod runs;
 mod schedules;
+mod tasks;
 
 pub use codes::{
-    AuditAction, BackfillState, CallEnded, DateState, ErrorCode, FailedBecause, JobKind, LinkKind, QueuedBecause,
-    RunStatus, SkippedBecause, StartedBy, UnknownWord,
+    AuditAction, BackfillState, CallEnded, DateState, ErrorCode, FailedBecause, LinkKind, QueuedBecause, RunStatus,
+    SkippedBecause, StartedBy, TaskKind, UnknownWord,
 };
-pub use jobs::{ChainNode, ChainSummary, ChainView, JobView, PipelineNode, PipelineView, RecentDate};
 pub use operations::{ActivePause, AuditEntry, BackfillView, PauseView, QueueView, WorkerView};
 pub use queries::{PageRequest, RunsQuery};
-pub use report::{DayReport, FailedRun, JobReport, Report, WarnedRun};
+pub use report::{DayReport, FailedRun, Report, TaskReport, WarnedRun};
 pub use requests::{BackfillRequest, MarkSucceededRequest, OverrideRequest, PauseKind, PauseRequest, StartRequest};
 pub use runs::{CallView, RunDetail, RunSummary, RunView, Started};
 pub use schedules::{CalendarDay, CalendarEntry, DayOff, OverrideView, ScheduleFailing, ScheduleView};
+pub use tasks::{ChainNode, ChainSummary, ChainView, PipelineNode, PipelineView, RecentDate, TaskView};
 
 /// One page of a list, and the cursor for the next.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -1,7 +1,7 @@
 //! The worker: a supervisor that claims runs, keeps their leases, enforces their limits and records
 //! how they end. Each function run gets a child process of its own, which its slot starts once it
 //! has claimed the run; the worker itself calls only short product code, guarded: preparing a run
-//! and a program job's function.
+//! and a program task's function.
 
 mod call;
 mod child_handle;
@@ -18,17 +18,17 @@ use sqlx::PgPool;
 use tokio_util::sync::CancellationToken;
 
 use crate::child_process::protocol::ChildStart;
-use crate::job::{Body, ProgramFn, Started};
 use crate::operations;
 use crate::process::Spawner;
 use crate::reasons;
-use crate::registry::{RegisteredJob, Registry};
+use crate::registry::{RegisteredTask, Registry};
 use crate::start_options::StartOptions;
 use crate::starting::{self, CheckedStart};
 use crate::store::claim::{self, Counts, FunctionStart, Held, Requeue};
 use crate::store::ending::{self, Ending};
 use crate::store::runs::RunRow;
 use crate::store::workers;
+use crate::task::{Body, ProgramFn, Started};
 use child_handle::ChildHandle;
 use decide::{CallFacts, CallFailure, decide, unreachable};
 use lease::Lease;
@@ -50,7 +50,7 @@ pub(crate) struct WorkerContext {
     pub(crate) build: String,
     pub(crate) spawner: Spawner,
     pub(crate) shutdown: Shutdown,
-    jobs: Vec<String>,
+    tasks: Vec<String>,
 }
 
 /// What to record about a run once its turn with this worker is over.
@@ -80,8 +80,8 @@ impl Decision {
     }
 }
 
-/// Runs the worker role until shutdown: one task per slot, plus the worker's own heartbeat.
-#[allow(clippy::needless_pass_by_value)] // Owned, because the role runs as a spawned task.
+/// Runs the worker role until shutdown: one tokio task per slot, plus the worker's own heartbeat.
+#[allow(clippy::needless_pass_by_value)] // Owned, because the role runs as a spawned tokio task.
 pub(crate) async fn serve(
     pool: PgPool,
     leases: PgPool,
@@ -92,7 +92,7 @@ pub(crate) async fn serve(
     let context = Arc::new(WorkerContext {
         pool: pool.clone(),
         leases,
-        jobs: registry.job_names(),
+        tasks: registry.task_names(),
         id: worker_id(),
         build: build_id(),
         spawner: Spawner::new(),
@@ -147,7 +147,7 @@ async fn refresh(context: Arc<WorkerContext>) {
 async fn serve_slot(context: Arc<WorkerContext>, queue: String) {
     let settings = &context.registry.settings;
     while !context.shutdown.stop_claiming.is_cancelled() {
-        match claim::claim(&context.pool, &queue, &context.id, settings.lease, &context.jobs).await {
+        match claim::claim(&context.pool, &queue, &context.id, settings.lease, &context.tasks).await {
             Ok(Some(run)) => execute(&context, run).await,
             Ok(None) => {
                 tokio::select! {
@@ -168,15 +168,15 @@ async fn execute(context: &WorkerContext, run: RunRow) {
     let held = Held { run_id: run.run_id, fence: run.fence };
     let settings = &context.registry.settings;
     let mut lease = Lease::keep(&context.leases, held, settings.heartbeat, settings.lease);
-    let decision = match context.registry.job(&run.job_name) {
-        // A dated job's run with no date was queued before its job became dated; it takes no
+    let decision = match context.registry.task(&run.task_name) {
+        // A dated task's run with no date was queued before its task became dated; it takes no
         // default date, because the date it was meant for is unknown.
-        Some(job) if job.spec.dated && run.for_date.is_none() => Decision::End(Ending::failed(
+        Some(task) if task.spec.dated && run.for_date.is_none() => Decision::End(Ending::failed(
             FailedBecause::BadInput,
-            reasons::bad_input("the job became dated after this run was queued, so the run has no date"),
+            reasons::bad_input("the task became dated after this run was queued, so the run has no date"),
         )),
-        Some(job) => drive(context, &run, job, &mut lease).await,
-        None => Decision::child_failed("this worker's build does not have the job"),
+        Some(task) => drive(context, &run, task, &mut lease).await,
+        None => Decision::child_failed("this worker's build does not have the task"),
     };
     drop(lease);
     record(context, &run, decision).await;
@@ -185,24 +185,24 @@ async fn execute(context: &WorkerContext, run: RunRow) {
 /// Prepares the run if it has not begun, takes its turn, calls the function and decides. A
 /// function is called in a new child, started once the run is prepared, so a run that a condition
 /// stops never starts one; the child is killed when the call ends.
-async fn drive(context: &WorkerContext, run: &RunRow, job: &RegisteredJob, lease: &mut Lease) -> Decision {
+async fn drive(context: &WorkerContext, run: &RunRow, task: &RegisteredTask, lease: &mut Lease) -> Decision {
     let input = if run.has_begun() {
         let input = run.input.clone().unwrap_or(serde_json::Value::Null);
-        if let Err(decision) = prepare::check_latest_start_again(context, run, job, &input) {
+        if let Err(decision) = prepare::check_latest_start_again(context, run, task, &input) {
             return decision;
         }
         input
     } else {
-        match prepare::prepare(context, run, job, lease).await {
+        match prepare::prepare(context, run, task, lease).await {
             Ok(input) => input,
             Err(decision) => return decision,
         }
     };
 
-    // A program job needs no child: the worker calls its function and starts its program itself. The
+    // A program task needs no child: the worker calls its function and starts its program itself. The
     // child is started before the turn, so a child that fails to start never leaves a run that
     // holds its turn without having been called.
-    let call_in = match &job.spec.body {
+    let call_in = match &task.spec.body {
         Body::Program(program) => CallIn::Worker(*program),
         Body::Function(_) => {
             match ChildHandle::start(&context.spawner, context.registry.environment.as_deref()).await {
@@ -215,33 +215,33 @@ async fn drive(context: &WorkerContext, run: &RunRow, job: &RegisteredJob, lease
     };
 
     // A run that lost its turn drops its unused child here, which kills it.
-    if let Err(decision) = take_turn(context, run, job).await {
+    if let Err(decision) = take_turn(context, run, task).await {
         return decision;
     }
 
     let started_at = Utc::now();
-    // A program job's program has no way to warn.
+    // A program task's program has no way to warn.
     let (outcome, warnings) = match call_in {
-        CallIn::Worker(program) => (call::program(context, run, job, program, input, lease).await, Vec::new()),
-        CallIn::Child(mut child) => call::function(context, &mut child, run, job, input, lease).await,
+        CallIn::Worker(program) => (call::program(context, run, task, program, input, lease).await, Vec::new()),
+        CallIn::Child(mut child) => call::function(context, &mut child, run, task, input, lease).await,
     };
-    decide(context, run, job, outcome, warnings, started_at)
+    decide(context, run, task, outcome, warnings, started_at)
 }
 
 /// Records the function's start, which takes the run's turn: what to record instead when it
 /// cannot.
 #[allow(clippy::result_large_err)] // As for `prepare`.
-async fn take_turn(context: &WorkerContext, run: &RunRow, job: &RegisteredJob) -> Result<(), Decision> {
+async fn take_turn(context: &WorkerContext, run: &RunRow, task: &RegisteredTask) -> Result<(), Decision> {
     let held = Held { run_id: run.run_id, fence: run.fence };
     match claim::function_started(&context.pool, held, context.registry.settings.lease).await {
         Ok(FunctionStart::Started) => Ok(()),
-        Ok(FunctionStart::TurnTaken) => Err(waiting_turn(job)),
+        Ok(FunctionStart::TurnTaken) => Err(waiting_turn(task)),
         Ok(FunctionStart::Lost) => Err(Decision::Nothing),
         Err(error) => Err(Decision::database(error)),
     }
 }
 
-/// Where a run's call happens: a program job's function and program in the worker, a function in a
+/// Where a run's call happens: a program task's function and program in the worker, a function in a
 /// child.
 enum CallIn {
     Worker(ProgramFn),
@@ -250,11 +250,11 @@ enum CallIn {
 
 /// A run that lost the race for its turn goes back at once. Its stored reason names no holder: the
 /// views work out who holds the turn on every read.
-fn waiting_turn(job: &RegisteredJob) -> Decision {
+fn waiting_turn(task: &RegisteredTask) -> Decision {
     Decision::Requeue(Requeue {
         delay: Duration::ZERO,
         because: QueuedBecause::WaitingTurn,
-        reason: reasons::waiting_turn(None, job.spec.policy.turn),
+        reason: reasons::waiting_turn(None, task.spec.limits.turn),
         counts: Counts::Neither,
         call: None,
     })
@@ -302,22 +302,22 @@ async fn record(context: &WorkerContext, run: &RunRow, mut decision: Decision) {
 }
 
 /// `run.start(…)` from a function: a new chain, keyed on the calling run and the call's position.
-async fn start_from_job(context: &WorkerContext, run: &RunRow, start: ChildStart) -> Result<Started, String> {
+async fn start_from_task(context: &WorkerContext, run: &RunRow, start: ChildStart) -> Result<Started, String> {
     let options = StartOptions::from_request(&start.request);
     let request = CheckedStart {
-        job: start.job,
+        task: start.task,
         input: start.request.input,
         input_hash: start.input_hash,
         turn_value: start.turn_value,
         options,
-        started_by: StartedBy::Job,
+        started_by: StartedBy::Task,
         actor: Some(format!("run {}", reasons::short(run.run_id))),
         idempotency: Some((format!("run:{}", run.run_id), start.position.to_string())),
         schedule: None,
         for_date: start.request.for_date,
     };
     starting::start(&context.pool, &context.registry, request).await.map_err(|error| match error {
-        // The job is told the database's own failure, not only that it failed.
+        // The task is told the database's own failure, not only that it failed.
         operations::Error::Database(error) => error.to_string(),
         refused => refused.to_string(),
     })

@@ -1,7 +1,7 @@
 # Agent instructions
 
 downbeat is a job scheduler for Rust products, with Postgres as its only dependency. Read
-[CONTRIBUTING.md](CONTRIBUTING.md) before changing anything: it has the setup, the tasks, the test
+[CONTRIBUTING.md](CONTRIBUTING.md) before changing anything: it has the setup, the commands, the test
 layers and the code style, and they apply to agents too.
 
 - Run `mise run check` before you say a change is done. `mise run test-rust [cargo test args]`

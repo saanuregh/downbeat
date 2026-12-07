@@ -1,6 +1,6 @@
 [package]
 name = "downbeat-client"
-description = "Call a downbeat server's RPC from a Rust service: start jobs and read runs, without the engine."
+description = "Call a downbeat server's RPC from a Rust service: start tasks and read runs, without the engine."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

@@ -11,7 +11,7 @@ use chrono::{DateTime, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-/// `jobs.start` and `schedules.run_now`. Unknown fields are refused.
+/// `tasks.start` and `schedules.run_now`. Unknown fields are refused.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[allow(clippy::struct_excessive_bools)]
@@ -19,7 +19,7 @@ pub struct StartRequest {
     /// Default `null`.
     #[serde(default, skip_serializing_if = "Value::is_null")]
     pub input: Value,
-    /// The run's priority in its queue, in place of the job's; higher runs first.
+    /// The run's priority in its queue, in place of the task's; higher runs first.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub priority: Option<i16>,
     /// The run waits in the queue until this time.
@@ -40,8 +40,8 @@ pub struct StartRequest {
     /// A timeout for this run only, in seconds; 0 for none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_seconds: Option<u64>,
-    /// For a dated job, the date the run is for; default the job's latest valid date. A start of an
-    /// undated job with a date is refused.
+    /// For a dated task, the date the run is for; default the task's latest valid date. A start of an
+    /// undated task with a date is refused.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub for_date: Option<NaiveDate>,
 }
@@ -139,19 +139,19 @@ impl OverrideRequest {
     }
 }
 
-/// What a pause holds: one schedule's occurrences, every run of one job or on one queue, or every
-/// run of every job. A word this version does not know is refused.
+/// What a pause holds: one schedule's occurrences, every run of one task or on one queue, or every
+/// run of every task. A word this version does not know is refused.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PauseKind {
     /// One schedule's occurrences.
     Schedule,
-    /// Every run of one job.
+    /// Every run of one task.
     #[default]
-    Job,
+    Task,
     /// Every run on one queue.
     Queue,
-    /// Every run of every job; its name is `all`.
+    /// Every run of every task; its name is `all`.
     All,
 }
 
@@ -160,21 +160,21 @@ impl PauseKind {
     pub fn as_str(self) -> &'static str {
         match self {
             PauseKind::Schedule => "schedule",
-            PauseKind::Job => "job",
+            PauseKind::Task => "task",
             PauseKind::Queue => "queue",
             PauseKind::All => "all",
         }
     }
 }
 
-/// `backfills.start`: a dated job, run for each of its dates in a range. Unknown fields are
+/// `backfills.start`: a dated task, run for each of its dates in a range. Unknown fields are
 /// refused.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BackfillRequest {
-    /// The dated job.
-    pub job: String,
-    /// One of the job's schedules: each date's input comes from it, when `input` is not given.
+    /// The dated task.
+    pub task: String,
+    /// One of the task's schedules: each date's input comes from it, when `input` is not given.
     /// Backfill runs have no expiry.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub schedule: Option<String>,
@@ -185,21 +185,21 @@ pub struct BackfillRequest {
     /// Default `false`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub continue_on_failure: bool,
-    /// The job's input, the same for every date. Leave it out when the job takes none, or when
+    /// The task's input, the same for every date. Leave it out when the task takes none, or when
     /// `schedule` supplies it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input: Option<Value>,
 }
 
 impl BackfillRequest {
-    /// A backfill of a dated job over `from` to `to`, both included, that stops at the first
-    /// failure. A job that takes an input needs [`BackfillRequest::input`] or
+    /// A backfill of a dated task over `from` to `to`, both included, that stops at the first
+    /// failure. A task that takes an input needs [`BackfillRequest::input`] or
     /// [`BackfillRequest::schedule`].
-    pub fn new(job: impl Into<String>, from: NaiveDate, to: NaiveDate) -> Self {
-        BackfillRequest { job: job.into(), schedule: None, from, to, continue_on_failure: false, input: None }
+    pub fn new(task: impl Into<String>, from: NaiveDate, to: NaiveDate) -> Self {
+        BackfillRequest { task: task.into(), schedule: None, from, to, continue_on_failure: false, input: None }
     }
 
-    /// Which of the job's schedules supplies the input, when [`BackfillRequest::input`] is not
+    /// Which of the task's schedules supplies the input, when [`BackfillRequest::input`] is not
     /// given. Backfill runs have no expiry.
     #[must_use]
     pub fn schedule(mut self, schedule: impl Into<String>) -> Self {
@@ -207,7 +207,7 @@ impl BackfillRequest {
         self
     }
 
-    /// The job's input, the same for every date.
+    /// The task's input, the same for every date.
     #[must_use]
     pub fn input(mut self, input: Value) -> Self {
         self.input = Some(input);
@@ -249,12 +249,12 @@ mod tests {
         );
         assert_eq!(
             sent(&BackfillRequest::new("dated", date, date).continue_on_failure()),
-            json!({ "job": "dated", "from": "2030-01-07", "to": "2030-01-07", "continue_on_failure": true })
+            json!({ "task": "dated", "from": "2030-01-07", "to": "2030-01-07", "continue_on_failure": true })
         );
         assert_eq!(sent(&StartRequest::new(json!(1)).for_date(date)), json!({ "input": 1, "for_date": "2030-01-07" }));
         assert_eq!(
             sent(&BackfillRequest::new("dated", date, date).input(json!({ "broker": 7 }))),
-            json!({ "job": "dated", "from": "2030-01-07", "to": "2030-01-07", "input": { "broker": 7 } })
+            json!({ "task": "dated", "from": "2030-01-07", "to": "2030-01-07", "input": { "broker": 7 } })
         );
     }
 

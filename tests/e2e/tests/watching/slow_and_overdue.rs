@@ -1,5 +1,5 @@
-//! Watching (spec 16.1–16.5 and 16.8): a running run is shown slow past its job's threshold, and
-//! overdue jobs and their recovery are told once.
+//! Watching (spec 16.1–16.5 and 16.8): a running run is shown slow past its task's threshold, and
+//! overdue tasks and their recovery are told once.
 //! The health endpoints and command are in `health.rs`.
 
 use crate::support;
@@ -14,14 +14,14 @@ use support::rpc::{Rpc, local_rpc_without_worker};
 use support::{App, Database, SOON};
 use uuid::Uuid;
 
-/// The events of this kind recorded for this job, oldest first.
-async fn events(pool: &PgPool, event: &str, job: &str) -> Vec<Value> {
+/// The events of this kind recorded for this task, oldest first.
+async fn events(pool: &PgPool, event: &str, task: &str) -> Vec<Value> {
     sqlx::query_scalar(
-        "SELECT detail FROM downbeat.audit WHERE action = 'event' AND detail->>'event' = $1 AND job_name = $2
+        "SELECT detail FROM downbeat.audit WHERE action = 'event' AND detail->>'event' = $1 AND task_name = $2
           ORDER BY at, audit_id",
     )
     .bind(event)
-    .bind(job)
+    .bind(task)
     .fetch_all(pool)
     .await
     .unwrap()
@@ -31,29 +31,29 @@ async fn watch(pool: &PgPool) {
     downbeat::measure::Engine::new(downbeat_e2e::definition(), None).unwrap().watch(pool).await.unwrap();
 }
 
-async fn new_chain(pool: &PgPool, job: &str) -> Uuid {
+async fn new_chain(pool: &PgPool, task: &str) -> Uuid {
     let chain = Uuid::new_v4();
-    sqlx::query("INSERT INTO downbeat.chain (chain_id, pipeline, first_job) VALUES ($1, 'test', $2)")
+    sqlx::query("INSERT INTO downbeat.chain (chain_id, pipeline, first_task) VALUES ($1, 'test', $2)")
         .bind(chain)
-        .bind(job)
+        .bind(task)
         .execute(pool)
         .await
         .unwrap();
     chain
 }
 
-/// A finished run of `job` that began `ago` seconds ago and took `took` seconds.
-async fn finished_run(pool: &PgPool, job: &str, status: &str, ago: f64, took: f64) -> Uuid {
-    let chain = new_chain(pool, job).await;
+/// A finished run of `task` that began `ago` seconds ago and took `took` seconds.
+async fn finished_run(pool: &PgPool, task: &str, status: &str, ago: f64, took: f64) -> Uuid {
+    let chain = new_chain(pool, task).await;
     let run_id = Uuid::new_v4();
     sqlx::query(
-        "INSERT INTO downbeat.run_history (run_id, job_name, queue, priority, due_at, started_by, chain_id,
+        "INSERT INTO downbeat.run_history (run_id, task_name, queue, priority, due_at, started_by, chain_id,
                 created_at, status, reason, started_at, finished_at)
          VALUES ($1, $2, 'default', 0, now(), 'person', $3, now() - make_interval(secs => $4), $5, 'Test.',
                  now() - make_interval(secs => $4), now() - make_interval(secs => $4) + make_interval(secs => $6))",
     )
     .bind(run_id)
-    .bind(job)
+    .bind(task)
     .bind(chain)
     .bind(ago)
     .bind(status)
@@ -64,18 +64,18 @@ async fn finished_run(pool: &PgPool, job: &str, status: &str, ago: f64, took: f6
     run_id
 }
 
-/// A run of `job` whose function began `ago` seconds ago and is still running.
-async fn running_run(pool: &PgPool, job: &str, ago: f64) -> Uuid {
-    let chain = new_chain(pool, job).await;
+/// A run of `task` whose function began `ago` seconds ago and is still running.
+async fn running_run(pool: &PgPool, task: &str, ago: f64) -> Uuid {
+    let chain = new_chain(pool, task).await;
     let run_id = Uuid::new_v4();
     sqlx::query(
-        "INSERT INTO downbeat.run (run_id, job_name, queue, status, lease_owner, due_at, started_by, chain_id, calls,
+        "INSERT INTO downbeat.run (run_id, task_name, queue, status, lease_owner, due_at, started_by, chain_id, calls,
                 function_started_at, started_at)
          VALUES ($1, $2, 'default', 'running', 'w1', now(), 'person', $3, 1,
                  now() - make_interval(secs => $4), now() - make_interval(secs => $4))",
     )
     .bind(run_id)
-    .bind(job)
+    .bind(task)
     .bind(chain)
     .bind(ago)
     .execute(pool)
@@ -84,7 +84,7 @@ async fn running_run(pool: &PgPool, job: &str, ago: f64) -> Uuid {
     run_id
 }
 
-/// 16.1: with nothing but a running server, an overdue job is reported within one period.
+/// 16.1: with nothing but a running server, an overdue task is reported within one period.
 #[tokio::test]
 async fn the_server_watches_by_itself() {
     let database = Database::fresh().await;
@@ -95,14 +95,14 @@ async fn the_server_watches_by_itself() {
     finished_run(&database.pool, "expected_often", "failed", 60.0, 0.1).await;
     support::eventually(
         &database.pool,
-        "SELECT EXISTS (SELECT 1 FROM downbeat.audit WHERE action = 'event' AND detail->>'event' = 'job_overdue'
-          AND job_name = 'expected_often')",
+        "SELECT EXISTS (SELECT 1 FROM downbeat.audit WHERE action = 'event' AND detail->>'event' = 'task_overdue'
+          AND task_name = 'expected_often')",
         Duration::from_secs(40),
     )
     .await;
 }
 
-/// What the views say about a run: whether it is slow, and its job's expected duration.
+/// What the views say about a run: whether it is slow, and its task's expected duration.
 async fn slow(rpc: &Rpc, run_id: Uuid) -> (bool, Option<i64>) {
     let view = rpc.call::<RunView>(Request::RunsGet { id: run_id }).await;
     (view.slow, view.expected_seconds)
@@ -110,7 +110,7 @@ async fn slow(rpc: &Rpc, run_id: Uuid) -> (bool, Option<i64>) {
 
 /// 16.2: fewer than five successes give no slow threshold.
 #[tokio::test]
-async fn a_job_with_fewer_than_five_successes_is_never_slow() {
+async fn a_task_with_fewer_than_five_successes_is_never_slow() {
     let database = Database::fresh().await;
     for n in 0..4 {
         finished_run(&database.pool, "echo", "succeeded", 100.0 + f64::from(n), 1.0).await;
@@ -167,7 +167,7 @@ async fn only_the_last_twenty_successes_count() {
     assert_eq!(slow(&rpc, run).await, (true, Some(1)), "the older 100-second runs would put the threshold past 5 s");
 }
 
-/// 16.2: the slow threshold is at least one second, however quick the job usually is.
+/// 16.2: the slow threshold is at least one second, however quick the task usually is.
 #[tokio::test]
 async fn the_slow_threshold_is_at_least_one_second() {
     let database = Database::fresh().await;
@@ -182,42 +182,42 @@ async fn the_slow_threshold_is_at_least_one_second() {
     assert!(slow(&rpc, past).await.0);
 }
 
-/// 16.4: a job that has never run is never overdue; one that never succeeded is, from its first run.
+/// 16.4: a task that has never run is never overdue; one that never succeeded is, from its first run.
 #[tokio::test]
 async fn overdue_counts_from_the_first_run_when_nothing_succeeded() {
     let database = Database::fresh().await;
     watch(&database.pool).await;
-    assert!(events(&database.pool, "job_overdue", "expected_often").await.is_empty(), "it never ran");
+    assert!(events(&database.pool, "task_overdue", "expected_often").await.is_empty(), "it never ran");
 
     finished_run(&database.pool, "expected_often", "failed", 1.0, 0.1).await;
     watch(&database.pool).await;
-    assert!(events(&database.pool, "job_overdue", "expected_often").await.is_empty(), "its first run is recent");
+    assert!(events(&database.pool, "task_overdue", "expected_often").await.is_empty(), "its first run is recent");
 
     tokio::time::sleep(Duration::from_millis(2500)).await;
     watch(&database.pool).await;
     watch(&database.pool).await;
-    let told = events(&database.pool, "job_overdue", "expected_often").await;
+    let told = events(&database.pool, "task_overdue", "expected_often").await;
     assert_eq!(told.len(), 1, "{told:?}");
     assert_eq!(told[0]["last_success"], Value::Null);
 }
 
-/// 16.4: a scheduled job that has never run counts from its schedule's first registration, so a
+/// 16.4: a scheduled task that has never run counts from its schedule's first registration, so a
 /// schedule that never fires is told.
 #[tokio::test]
-async fn a_scheduled_job_that_never_ran_is_overdue_from_its_schedules_registration() {
+async fn a_scheduled_task_that_never_ran_is_overdue_from_its_schedules_registration() {
     let database = Database::fresh().await;
-    let job = "expected_but_never_fires";
+    let task = "expected_but_never_fires";
     watch(&database.pool).await;
-    assert!(events(&database.pool, "job_overdue", job).await.is_empty(), "its schedule is not registered yet");
+    assert!(events(&database.pool, "task_overdue", task).await.is_empty(), "its schedule is not registered yet");
 
     downbeat::measure::register_schedules(&database.pool, downbeat_e2e::definition(), "test").await.unwrap();
     watch(&database.pool).await;
-    assert!(events(&database.pool, "job_overdue", job).await.is_empty(), "its schedule was registered just now");
+    assert!(events(&database.pool, "task_overdue", task).await.is_empty(), "its schedule was registered just now");
 
     tokio::time::sleep(Duration::from_millis(2500)).await;
     downbeat::measure::register_schedules(&database.pool, downbeat_e2e::definition(), "test").await.unwrap();
     watch(&database.pool).await;
-    let told = events(&database.pool, "job_overdue", job).await;
+    let told = events(&database.pool, "task_overdue", task).await;
     assert_eq!(told.len(), 1, "registering again does not restart the wait: {told:?}");
     assert_eq!(told[0]["last_success"], Value::Null);
 }
@@ -229,42 +229,42 @@ async fn overdue_is_told_once_per_lapse() {
     finished_run(&database.pool, "expected_often", "succeeded", 10.0, 0.1).await;
     finished_run(&database.pool, "expected_often", "succeeded", 1.0, 0.1).await;
     watch(&database.pool).await;
-    assert!(events(&database.pool, "job_overdue", "expected_often").await.is_empty(), "it succeeded recently");
+    assert!(events(&database.pool, "task_overdue", "expected_often").await.is_empty(), "it succeeded recently");
 
     tokio::time::sleep(Duration::from_millis(2500)).await;
     watch(&database.pool).await;
     watch(&database.pool).await;
-    let told = events(&database.pool, "job_overdue", "expected_often").await;
+    let told = events(&database.pool, "task_overdue", "expected_often").await;
     assert_eq!(told.len(), 1, "{told:?}");
     assert!(told[0]["last_success"].is_string(), "{told:?}");
 
     // Finished now, after the event, as a real success would be.
     finished_run(&database.pool, "expected_often", "succeeded", 0.0, 0.0).await;
     watch(&database.pool).await;
-    assert_eq!(events(&database.pool, "job_overdue", "expected_often").await.len(), 1, "it just succeeded");
+    assert_eq!(events(&database.pool, "task_overdue", "expected_often").await.len(), 1, "it just succeeded");
 
     tokio::time::sleep(Duration::from_millis(2500)).await;
     watch(&database.pool).await;
     watch(&database.pool).await;
-    assert_eq!(events(&database.pool, "job_overdue", "expected_often").await.len(), 2, "a new lapse");
+    assert_eq!(events(&database.pool, "task_overdue", "expected_often").await.len(), 2, "a new lapse");
 }
 
-/// 16.5: a paused job is not told overdue.
+/// 16.5: a paused task is not told overdue.
 #[tokio::test]
-async fn a_paused_job_is_not_told_overdue() {
+async fn a_paused_task_is_not_told_overdue() {
     let database = Database::fresh().await;
     finished_run(&database.pool, "expected_often", "succeeded", 10.0, 0.1).await;
     database.hold("expected_often").await;
     watch(&database.pool).await;
-    assert!(events(&database.pool, "job_overdue", "expected_often").await.is_empty());
+    assert!(events(&database.pool, "task_overdue", "expected_often").await.is_empty());
     database.release().await;
     watch(&database.pool).await;
-    assert_eq!(events(&database.pool, "job_overdue", "expected_often").await.len(), 1);
+    assert_eq!(events(&database.pool, "task_overdue", "expected_often").await.len(), 1);
 }
 
-/// 16.5: a pause of the job's queue or of everything quiets it too, as it holds back its runs.
+/// 16.5: a pause of the task's queue or of everything quiets it too, as it holds back its runs.
 #[tokio::test]
-async fn a_job_whose_queue_or_everything_is_paused_is_not_told_overdue() {
+async fn a_task_whose_queue_or_everything_is_paused_is_not_told_overdue() {
     let database = Database::fresh().await;
     finished_run(&database.pool, "expected_often", "succeeded", 10.0, 0.1).await;
     for (kind, name) in [("queue", "default"), ("all", "")] {
@@ -275,14 +275,14 @@ async fn a_job_whose_queue_or_everything_is_paused_is_not_told_overdue() {
             .await
             .unwrap();
         watch(&database.pool).await;
-        assert!(events(&database.pool, "job_overdue", "expected_often").await.is_empty(), "paused by {kind}");
+        assert!(events(&database.pool, "task_overdue", "expected_often").await.is_empty(), "paused by {kind}");
         database.release().await;
     }
 }
 
-/// 16.4: a run still queued counts as the first run, so a job whose runs never finish is overdue.
+/// 16.4: a run still queued counts as the first run, so a task whose runs never finish is overdue.
 #[tokio::test]
-async fn a_job_whose_only_run_never_finishes_is_overdue_too() {
+async fn a_task_whose_only_run_never_finishes_is_overdue_too() {
     let database = Database::fresh().await;
     // No app is running, so the run is never claimed.
     let run = queued_run(&database).await;
@@ -295,7 +295,7 @@ async fn a_job_whose_only_run_never_finishes_is_overdue_too() {
     .await
     .unwrap();
     watch(&database.pool).await;
-    assert_eq!(events(&database.pool, "job_overdue", "expected_often").await.len(), 1);
+    assert_eq!(events(&database.pool, "task_overdue", "expected_often").await.len(), 1);
 }
 
 /// 16.4: a run started for later counts from when it may first start, not from when it was asked for.
@@ -312,10 +312,10 @@ async fn a_run_started_for_later_is_not_overdue_before_it_is_due() {
     .await
     .unwrap();
     watch(&database.pool).await;
-    assert!(events(&database.pool, "job_overdue", "expected_often").await.is_empty());
+    assert!(events(&database.pool, "task_overdue", "expected_often").await.is_empty());
 }
 
-/// 16.4: a dry run does no work, so it is not the success the job is waiting for.
+/// 16.4: a dry run does no work, so it is not the success the task is waiting for.
 #[tokio::test]
 async fn a_dry_run_does_not_end_a_lapse() {
     let database = Database::fresh().await;
@@ -327,7 +327,7 @@ async fn a_dry_run_does_not_end_a_lapse() {
         .await
         .unwrap();
     watch(&database.pool).await;
-    assert_eq!(events(&database.pool, "job_overdue", "expected_often").await.len(), 1);
+    assert_eq!(events(&database.pool, "task_overdue", "expected_often").await.len(), 1);
 }
 
 /// 16.4 and 16.5: a run marked as succeeded is a success from when it was marked, so the next
@@ -338,7 +338,7 @@ async fn a_lapse_after_a_marked_success_is_told() {
     finished_run(&database.pool, "expected_often", "succeeded", 10.0, 0.1).await;
     let failed = finished_run(&database.pool, "expected_often", "failed", 0.6, 0.1).await;
     watch(&database.pool).await;
-    assert_eq!(events(&database.pool, "job_overdue", "expected_often").await.len(), 1);
+    assert_eq!(events(&database.pool, "task_overdue", "expected_often").await.len(), 1);
 
     sqlx::query(
         "UPDATE downbeat.run_history SET status = 'succeeded', marked_by = 'test', marked_at = now() WHERE run_id = $1",
@@ -348,11 +348,11 @@ async fn a_lapse_after_a_marked_success_is_told() {
     .await
     .unwrap();
     watch(&database.pool).await;
-    assert_eq!(events(&database.pool, "job_overdue", "expected_often").await.len(), 1, "it was just marked");
+    assert_eq!(events(&database.pool, "task_overdue", "expected_often").await.len(), 1, "it was just marked");
 
     tokio::time::sleep(Duration::from_millis(2500)).await;
     watch(&database.pool).await;
-    assert_eq!(events(&database.pool, "job_overdue", "expected_often").await.len(), 2, "a new lapse");
+    assert_eq!(events(&database.pool, "task_overdue", "expected_often").await.len(), 2, "a new lapse");
 }
 
 /// 16.5: servers watching at the same moment tell a lapse once between them. Repeated, with
@@ -372,47 +372,48 @@ async fn servers_watching_at_once_tell_a_lapse_once() {
         for watch in watches {
             watch.await.unwrap();
         }
-        assert_eq!(events(&database.pool, "job_overdue", "expected_often").await.len(), 1, "attempt {attempt}");
+        assert_eq!(events(&database.pool, "task_overdue", "expected_often").await.len(), 1, "attempt {attempt}");
     }
 }
 
 /// A run of `expected_often`, queued and never claimed.
 async fn queued_run(database: &Database) -> Uuid {
     let client = downbeat::InAppClient::connect(downbeat_e2e::definition, &database.url).await.unwrap();
-    client.start(downbeat_e2e::runtime_jobs::expected_often, ()).await.unwrap().run_id()
+    client.start(downbeat_e2e::runtime_tasks::expected_often, ()).await.unwrap().run_id()
 }
 
-/// 16.8: a job told overdue that succeeds again is told recovered once, with when it was told
-/// overdue. A job that was never overdue is never told recovered.
+/// 16.8: a task told overdue that succeeds again is told recovered once, with when it was told
+/// overdue. A task that was never overdue is never told recovered.
 #[tokio::test]
-async fn an_overdue_job_that_succeeds_again_is_told_recovered_once() {
+async fn an_overdue_task_that_succeeds_again_is_told_recovered_once() {
     let database = Database::fresh().await;
     finished_run(&database.pool, "expected_often", "succeeded", 1.0, 0.1).await;
     watch(&database.pool).await;
-    assert!(events(&database.pool, "job_recovered", "expected_often").await.is_empty(), "never overdue");
+    assert!(events(&database.pool, "task_recovered", "expected_often").await.is_empty(), "never overdue");
 
     tokio::time::sleep(Duration::from_millis(2500)).await;
     watch(&database.pool).await;
-    let overdue = events(&database.pool, "job_overdue", "expected_often").await;
+    let overdue = events(&database.pool, "task_overdue", "expected_often").await;
     assert_eq!(overdue.len(), 1, "{overdue:?}");
-    assert!(events(&database.pool, "job_recovered", "expected_often").await.is_empty(), "still overdue");
-    let told_at: chrono::DateTime<chrono::Utc> =
-        sqlx::query_scalar("SELECT at FROM downbeat.audit WHERE action = 'event' AND detail->>'event' = 'job_overdue'")
-            .fetch_one(&database.pool)
-            .await
-            .unwrap();
+    assert!(events(&database.pool, "task_recovered", "expected_often").await.is_empty(), "still overdue");
+    let told_at: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(
+        "SELECT at FROM downbeat.audit WHERE action = 'event' AND detail->>'event' = 'task_overdue'",
+    )
+    .fetch_one(&database.pool)
+    .await
+    .unwrap();
 
     finished_run(&database.pool, "expected_often", "succeeded", 0.0, 0.0).await;
     watch(&database.pool).await;
     watch(&database.pool).await;
-    let recovered = events(&database.pool, "job_recovered", "expected_often").await;
+    let recovered = events(&database.pool, "task_recovered", "expected_often").await;
     assert_eq!(recovered.len(), 1, "{recovered:?}");
-    assert_eq!(recovered[0]["job"], "expected_often");
+    assert_eq!(recovered[0]["task"], "expected_often");
     let since: chrono::DateTime<chrono::Utc> = serde_json::from_value(recovered[0]["overdue_since"].clone()).unwrap();
     assert_eq!(since, told_at);
 
     tokio::time::sleep(Duration::from_millis(2500)).await;
     watch(&database.pool).await;
-    assert_eq!(events(&database.pool, "job_overdue", "expected_often").await.len(), 2, "a new lapse");
-    assert_eq!(events(&database.pool, "job_recovered", "expected_often").await.len(), 1, "not yet recovered");
+    assert_eq!(events(&database.pool, "task_overdue", "expected_often").await.len(), 2, "a new lapse");
+    assert_eq!(events(&database.pool, "task_recovered", "expected_often").await.len(), 1, "not yet recovered");
 }

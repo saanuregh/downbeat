@@ -68,7 +68,7 @@ async fn downbeat_queues_sets_the_queues_a_worker_claims_from() {
     let _app = support::App::with_env(&database, &["worker"], "test", &[("DOWNBEAT_QUEUES", "quick=1")]);
 
     let run = client
-        .start(downbeat_e2e::runtime_jobs::naps_on_the_quick_queue, downbeat_e2e::Number { n: 1 })
+        .start(downbeat_e2e::runtime_tasks::naps_on_the_quick_queue, downbeat_e2e::Number { n: 1 })
         .await
         .unwrap()
         .run_id();

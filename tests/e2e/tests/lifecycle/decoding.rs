@@ -6,27 +6,27 @@ use crate::support;
 use std::process::{Command, Stdio};
 
 use downbeat::InAppClient;
-use downbeat_e2e::runtime_jobs::*;
+use downbeat_e2e::runtime_tasks::*;
 use downbeat_e2e::*;
 use support::{App, Database, SOON, finished};
 use uuid::Uuid;
 
-/// Puts a queued run of a job straight into the table, with this stored input.
-async fn insert_queued(database: &Database, job: &str, input: serde_json::Value) -> Uuid {
+/// Puts a queued run of a task straight into the table, with this stored input.
+async fn insert_queued(database: &Database, task: &str, input: serde_json::Value) -> Uuid {
     let run_id = Uuid::new_v4();
     let chain_id = Uuid::new_v4();
-    sqlx::query("INSERT INTO downbeat.chain (chain_id, pipeline, first_job) VALUES ($1, 'runtime_rules', $2)")
+    sqlx::query("INSERT INTO downbeat.chain (chain_id, pipeline, first_task) VALUES ($1, 'runtime_rules', $2)")
         .bind(chain_id)
-        .bind(job)
+        .bind(task)
         .execute(&database.pool)
         .await
         .unwrap();
     sqlx::query(
-        "INSERT INTO downbeat.run (run_id, job_name, queue, priority, due_at, started_by, chain_id, input, input_hash, turn_key)
+        "INSERT INTO downbeat.run (run_id, task_name, queue, priority, due_at, started_by, chain_id, input, input_hash, turn_key)
          VALUES ($1, $2, 'default', 0, now(), 'client', $3, $4, md5($1::text), $2 || ':' || md5($1::text))",
     )
     .bind(run_id)
-    .bind(job)
+    .bind(task)
     .bind(chain_id)
     .bind(input)
     .execute(&database.pool)
@@ -64,7 +64,7 @@ async fn in_app_client_decodes_strictly_and_names_the_unknown_field() {
 }
 
 #[tokio::test]
-async fn run_start_from_a_job_decodes_strictly_and_names_the_unknown_field() {
+async fn run_start_from_a_task_decodes_strictly_and_names_the_unknown_field() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
     let _app = App::start(&database);
@@ -75,8 +75,8 @@ async fn run_start_from_a_job_decodes_strictly_and_names_the_unknown_field() {
     let answer = done.output.unwrap()["text"].as_str().unwrap().to_owned();
     assert!(answer.contains("inner.written_only"), "{answer}");
     let started: i64 = sqlx::query_scalar(
-        "SELECT (SELECT count(*) FROM downbeat.run WHERE job_name = 'takes_lopsided')
-              + (SELECT count(*) FROM downbeat.run_history WHERE job_name = 'takes_lopsided')",
+        "SELECT (SELECT count(*) FROM downbeat.run WHERE task_name = 'takes_lopsided')
+              + (SELECT count(*) FROM downbeat.run_history WHERE task_name = 'takes_lopsided')",
     )
     .fetch_one(&database.pool)
     .await

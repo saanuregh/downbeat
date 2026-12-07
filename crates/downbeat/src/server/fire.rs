@@ -10,7 +10,6 @@ use chrono::{DateTime, TimeDelta, Utc};
 use sqlx::{Acquire, PgConnection, PgPool};
 
 use crate::events::Event;
-use crate::job::KeyedInput;
 use crate::registry::Registry;
 use crate::schedule::plan::{self, ScheduleOverride};
 use crate::schedule::{CompiledSchedule, Occurrence};
@@ -18,6 +17,7 @@ use crate::starting::turn_key;
 use crate::store::overrides;
 use crate::store::runs::{self, Created, NewRun, Place};
 use crate::store::{audit, pauses, schedules};
+use crate::task::KeyedInput;
 
 /// Missed occurrences older than this are reported as dropped; younger ones were only a tick apart.
 const REPORT_DROPPED_AFTER: TimeDelta = TimeDelta::seconds(10);
@@ -76,7 +76,7 @@ async fn fire_batch(pool: &PgPool, registry: &Registry, names: &[String], due_by
                 tracing::warn!(schedule = name, %error, "a schedule could not fire; trying again in a minute");
                 schedules::due_again_after(&mut transaction, &name, RETRY_FAILED_AFTER).await?;
                 let event = Event::ScheduleFailed { schedule: name.clone(), error };
-                audit::event(&mut transaction, &event, Some(schedule.job), None, Some(&name)).await?;
+                audit::event(&mut transaction, &event, Some(schedule.task), None, Some(&name)).await?;
             }
         }
     }
@@ -116,7 +116,7 @@ async fn fire(
                     first: first.at,
                     last: last.at,
                 };
-                audit::event(connection, &event, Some(schedule.job), None, Some(&schedule.name))
+                audit::event(connection, &event, Some(schedule.task), None, Some(&schedule.name))
                     .await
                     .map_err(|error| error.to_string())?;
             }
@@ -133,14 +133,14 @@ async fn create_run(
     schedule: &CompiledSchedule,
     occurrence: &Occurrence,
 ) -> Result<Created, String> {
-    let job = registry.job(schedule.job).ok_or_else(|| format!("there is no job named {}", schedule.job))?;
+    let task = registry.task(schedule.task).ok_or_else(|| format!("there is no task named {}", schedule.task))?;
     let input = schedule.input_for(occurrence)?;
-    let KeyedInput { input, hash: input_hash, turn_value } = job.spec.input_ops.keyed(schedule.job, input, false)?;
-    let for_date = job.occurrence_date(schedule, occurrence)?;
-    let policy = &job.spec.policy;
+    let KeyedInput { input, hash: input_hash, turn_value } = task.spec.input_ops.keyed(schedule.task, input, false)?;
+    let for_date = task.occurrence_date(schedule, occurrence)?;
+    let limits = &task.spec.limits;
     let expires_at = plan::expires_at(schedule, occurrence.at);
     let run = NewRun {
-        turn_key: Some(turn_key(schedule.job, policy, for_date, &input_hash, turn_value.as_deref())),
+        turn_key: Some(turn_key(schedule.task, limits, for_date, &input_hash, turn_value.as_deref())),
         input: Some(input),
         input_hash: Some(input_hash),
         for_date,
@@ -149,10 +149,10 @@ async fn create_run(
         expires_at,
         schedule: Some(schedule.name.clone()),
         ..NewRun::new(
-            schedule.job,
-            policy,
+            schedule.task,
+            limits,
             StartedBy::Schedule,
-            Place::NewChain { pipeline: job.pipeline.clone(), backfill_id: None },
+            Place::NewChain { pipeline: task.pipeline.clone(), backfill_id: None },
         )
     };
     let created = runs::create(connection, &run).await.map_err(|error| error.to_string())?;

@@ -6,7 +6,7 @@ use chrono::{DateTime, Utc};
 use serde_json::json;
 use uuid::Uuid;
 
-use super::{Acted, Actor, Error, Mode, Operations, bad_cursor, done, job, page_size, refuse_absent};
+use super::{Acted, Actor, Error, Mode, Operations, bad_cursor, done, page_size, refuse_absent, task};
 use crate::reasons;
 use crate::store::cancel::{self, Cancelled};
 use crate::store::ending::{self, HistoryRow, lock_chain};
@@ -48,12 +48,12 @@ impl Cursor {
 pub(crate) async fn runs(ops: &Operations, query: &RunsQuery) -> Result<Page<RunView>, Error> {
     let limit = page_size(&query.page);
     let cursor = query.page.cursor.as_deref().map(Cursor::parse).transpose()?;
-    if query.for_date.is_some() && query.job.is_none() {
-        return Err(Error::BadRequest("filter by for_date only together with job".to_owned()));
+    if query.for_date.is_some() && query.task.is_none() {
+        return Err(Error::BadRequest("filter by for_date only together with task".to_owned()));
     }
-    let jobs = jobs_filter(ops, query)?;
+    let tasks = tasks_filter(ops, query)?;
     let filters = RunFilters {
-        jobs: jobs.as_ref(),
+        tasks: tasks.as_ref(),
         started_by: query.started_by,
         queue: query.queue.as_ref(),
         from: query.from,
@@ -108,9 +108,9 @@ pub(crate) async fn runs(ops: &Operations, query: &RunsQuery) -> Result<Page<Run
     Ok(Page { items, next_cursor: next })
 }
 
-/// The jobs a list shows: every job, narrowed by `job` and `pipeline`.
-fn jobs_filter(ops: &Operations, query: &RunsQuery) -> Result<Option<Vec<String>>, Error> {
-    let mut jobs: Option<Vec<String>> = query.job.clone().map(|job| vec![job]);
+/// The tasks a list shows: every task, narrowed by `task` and `pipeline`.
+fn tasks_filter(ops: &Operations, query: &RunsQuery) -> Result<Option<Vec<String>>, Error> {
+    let mut tasks: Option<Vec<String>> = query.task.clone().map(|task| vec![task]);
     if let Some(pipeline) = &query.pipeline {
         let in_pipeline: Vec<String> = ops
             .registry
@@ -118,14 +118,14 @@ fn jobs_filter(ops: &Operations, query: &RunsQuery) -> Result<Option<Vec<String>
             .get(pipeline)
             .ok_or_else(|| Error::NotFound(format!("there is no pipeline named {pipeline}")))?
             .iter()
-            .map(|job| (*job).to_owned())
+            .map(|task| (*task).to_owned())
             .collect();
-        jobs = Some(match jobs {
-            Some(jobs) => jobs.into_iter().filter(|job| in_pipeline.contains(job)).collect(),
+        tasks = Some(match tasks {
+            Some(tasks) => tasks.into_iter().filter(|task| in_pipeline.contains(task)).collect(),
             None => in_pipeline,
         });
     }
-    Ok(jobs)
+    Ok(tasks)
 }
 
 /// One run, unfinished or finished, with its detail.
@@ -166,9 +166,9 @@ pub(crate) async fn cancel_run(ops: &Operations, actor: &Actor, mode: Mode, id: 
                     "it has no checkpoint"
                 };
                 let ran_for = crate::units::format_duration((Utc::now() - started).to_std().unwrap_or_default());
-                format!("Would stop {} after {ran_for} of work; {checkpoint}.", run.job_name)
+                format!("Would stop {} after {ran_for} of work; {checkpoint}.", run.task_name)
             }
-            None => format!("Would cancel the waiting run of {}.", run.job_name),
+            None => format!("Would cancel the waiting run of {}.", run.task_name),
         };
         return Ok(Acted::preview(vec![effect, "Its .after children would not run.".to_owned()], Vec::new()));
     }
@@ -181,8 +181,16 @@ pub(crate) async fn cancel_run(ops: &Operations, actor: &Actor, mode: Mode, id: 
         }
         None => Cancelled::Gone,
     };
-    audit::record(&mut transaction, by, AuditAction::CancelRun, Some(&run.job_name), Some(run.run_id), None, json!({}))
-        .await?;
+    audit::record(
+        &mut transaction,
+        by,
+        AuditAction::CancelRun,
+        Some(&run.task_name),
+        Some(run.run_id),
+        None,
+        json!({}),
+    )
+    .await?;
     transaction.commit().await?;
     match cancelled {
         Cancelled::Ended => Ok(Acted::done("Cancelled.", Some(run.run_id), None)),
@@ -193,18 +201,18 @@ pub(crate) async fn cancel_run(ops: &Operations, actor: &Actor, mode: Mode, id: 
     }
 }
 
-/// Runs a finished run's job again with the same input, in the same chain, which then continues.
+/// Runs a finished run's task again with the same input, in the same chain, which then continues.
 pub(crate) async fn retry(ops: &Operations, actor: &Actor, mode: Mode, id: Uuid) -> Result<Acted, Error> {
     let Found::Finished(row) = find_run(ops, id).await? else {
         return Err(Error::Conflict("the run has not finished; cancel it first or wait".to_owned()));
     };
-    let found = job(&ops.registry, &row.job_name)?;
+    let found = task(&ops.registry, &row.task_name)?;
     refuse_absent(&ops.registry, found)?;
     if mode == Mode::Preview {
         if chains::cancelled(&ops.pool, row.chain_id).await? {
             return Err(chain_cancelled());
         }
-        // The new run is undated or for the same date, and obeys the job's date rules as any start.
+        // The new run is undated or for the same date, and obeys the task's date rules as any start.
         let now = chrono::Utc::now();
         let date = ops.registry.date_of_run(row.for_date, now);
         let mut effects = super::start::date_effects(&ops.registry, found, row.input.as_ref(), date, false, now)?;
@@ -212,13 +220,13 @@ pub(crate) async fn retry(ops: &Operations, actor: &Actor, mode: Mode, id: Uuid)
             0,
             format!(
                 "Would run {} again with the same input in the same chain; children that have not run yet would then start.",
-                row.job_name
+                row.task_name
             ),
         );
         return Ok(Acted::preview(effects, Vec::new()));
     }
     let by = actor.audit_name();
-    let policy = &found.spec.policy;
+    let limits = &found.spec.limits;
     // A linked run that ended before it was prepared has no input of its own; as a link run
     // again, it builds its input from what its parents handed over.
     let run_started_by =
@@ -231,8 +239,8 @@ pub(crate) async fn retry(ops: &Operations, actor: &Actor, mode: Mode, id: Uuid)
         dry_run: row.dry_run,
         actor: Some(by.to_owned()),
         ..NewRun::new(
-            &row.job_name,
-            policy,
+            &row.task_name,
+            limits,
             run_started_by,
             Place::Chain { chain_id: row.chain_id, parents: row.parents.clone() },
         )
@@ -248,7 +256,7 @@ pub(crate) async fn retry(ops: &Operations, actor: &Actor, mode: Mode, id: Uuid)
         &mut transaction,
         by,
         AuditAction::Retry,
-        Some(&row.job_name),
+        Some(&row.task_name),
         Some(created.run_id()),
         None,
         json!({ "retried": row.run_id }),
@@ -276,14 +284,14 @@ pub(crate) async fn mark_succeeded(
     if row.status != RunStatus::Failed {
         return Err(Error::Conflict(format!("the run {}; only a failed run can be marked as succeeded", row.status)));
     }
-    let found = job(&ops.registry, &row.job_name)?;
-    let what = format!("the output type of {}", row.job_name);
+    let found = task(&ops.registry, &row.task_name)?;
+    let what = format!("the output type of {}", row.task_name);
     let output =
         crate::guard::guarded(&what, || (found.spec.normalize_output)(request.output, true)).map_err(|error| {
-            Error::BadInput(format!("the output does not match {}'s output type: {error}", row.job_name))
+            Error::BadInput(format!("the output does not match {}'s output type: {error}", row.task_name))
         })?;
     if mode == Mode::Preview {
-        let children = ops.registry.children.get(row.job_name.as_str()).cloned().unwrap_or_default();
+        let children = ops.registry.children.get(row.task_name.as_str()).cloned().unwrap_or_default();
         return Ok(Acted::preview(
             vec![format!(
                 "Would record run {} as succeeded, marked by you, and start what follows it: {}.",
@@ -316,7 +324,7 @@ pub(crate) async fn mark_succeeded(
         &mut transaction,
         by,
         AuditAction::MarkSucceeded,
-        Some(&row.job_name),
+        Some(&row.task_name),
         Some(id),
         None,
         json!({ "note": request.note }),
@@ -344,7 +352,7 @@ pub(crate) async fn check_now(ops: &Operations, actor: &Actor, id: Uuid) -> Resu
         &mut connection,
         actor.audit_name(),
         AuditAction::CheckNow,
-        Some(&run.job_name),
+        Some(&run.task_name),
         Some(id),
         None,
         json!({}),
@@ -373,5 +381,5 @@ fn no_run(id: Uuid) -> Error {
 }
 
 fn chain_cancelled() -> Error {
-    Error::Conflict("the chain was cancelled; start the job again to begin a new chain".to_owned())
+    Error::Conflict("the chain was cancelled; start the task again to begin a new chain".to_owned())
 }

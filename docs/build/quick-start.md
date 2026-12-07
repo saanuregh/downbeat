@@ -1,19 +1,19 @@
 # Quick start
 
 For product developers adding downbeat to a Rust product. It takes you from an empty binary to a
-job that runs on a schedule on your machine.
+task that runs on a schedule on your machine.
 
 ## Words used on these pages
 
 | Word | Meaning |
 | --- | --- |
 | Product | Your program: the binary that embeds downbeat. |
-| Job | A typed function marked `#[job]` (Rust) or `#[program]` (done by another program). |
-| Run | One execution of a job, from the moment it is created until it ends. |
-| Pipeline | A function that names a group of jobs and says what starts each one. |
-| Definition | The whole description of your product's jobs, built by one function. |
+| Task | A typed function marked `#[task]` (Rust) or `#[program]` (done by another program). |
+| Run | One execution of a task, from the moment it is created until it ends. |
+| Pipeline | A function that names a group of tasks and says what starts each one. |
+| Definition | The whole description of your product's tasks, built by one function. |
 | Server | The role that fires schedules and serves the API and the console. |
-| Worker | The role that runs jobs, each run in a child process. |
+| Worker | The role that runs tasks, each run in a child process. |
 
 ## Requirements
 
@@ -34,21 +34,21 @@ serde = { version = "1", features = ["derive"] }
 - `serde` is needed because the `Serialize` and `Deserialize` derives name it.
 - Add `chrono` when you use its types beyond `NaiveDate` and `Weekday`, which the prelude
   re-exports: `DateTime` or `Datelike`.
-- Add `tokio` when your jobs use it directly.
+- Add `tokio` when your tasks use it directly.
 
-## A first job
+## A first task
 
 ```rust
 use downbeat::prelude::*;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JobData)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TaskData)]
 pub struct Report {
     pub date: NaiveDate,
     pub lines: u32,
 }
 
-#[job(attempts = 3)]
-async fn nightly_report(run: Run, date: ForDate) -> JobResult<Report> {
+#[task(attempts = 3)]
+async fn nightly_report(run: Run, date: ForDate) -> TaskResult<Report> {
     run.progress("counting");
     let lines = 42; // your work here
     if lines == 0 {
@@ -58,19 +58,19 @@ async fn nightly_report(run: Run, date: ForDate) -> JobResult<Report> {
 }
 ```
 
-- `#[job]` turns the function into a *handle* with the same name. Everything else refers to the
-  job through that handle, never through a string.
-- `run: Run` comes first. `date: ForDate` makes the job *dated*: each run is for one date. Every
-  calendar date is one of its dates, as it names no `dates` rule. What a job is on its own, such
-  as its dates and its policies, is written in its attribute.
-- Inputs and outputs are `JobData` types. See [Jobs](jobs.md).
+- `#[task]` turns the function into a *handle* with the same name. Everything else refers to the
+  task through that handle, never through a string.
+- `run: Run` comes first. `date: ForDate` makes the task *dated*: each run is for one date. Every
+  calendar date is one of its dates, as it names no `dates` rule. What a task is on its own, such
+  as its dates and its limits, is written in its attribute.
+- Inputs and outputs are `TaskData` types. See [Tasks](tasks.md).
 - `skip(…)` ends the run as skipped, with that reason.
 
 ## A pipeline and a definition
 
 ```rust
 fn reports(pipeline: &mut Pipeline) {
-    pipeline.job(nightly_report).schedule(daily_at(["02:30"]).for_previous_date());
+    pipeline.task(nightly_report).schedule(daily_at(["02:30"]).for_previous_date());
 }
 
 fn definition() -> Definition {
@@ -85,7 +85,7 @@ fn main() -> std::process::ExitCode {
 }
 ```
 
-- The pipeline names the job once and says what starts it: every day at 02:30 London time, for
+- The pipeline names the task once and says what starts it: every day at 02:30 London time, for
   the day before. See [Pipelines](pipelines.md) and [Schedules](schedules.md).
 - `Definition::new` takes the IANA zone schedules are written in. There is no implicit UTC.
 - The engine calls `definition()` in every process it starts, child processes included. Keep it
@@ -99,8 +99,8 @@ fn main() -> std::process::ExitCode {
 | --- | --- | --- |
 | `environments([…])` | The environments the product uses. | [Schedules](schedules.md#environments) |
 | `pipeline(name, function)` | A pipeline. | [Pipelines](pipelines.md) |
-| `provide(…)` | How to build a value jobs take by reference. | [Jobs](jobs.md#dependencies) |
-| `pass_env([…])`, `pass_secret_env([…])` | Variables every program gets. | [Jobs](jobs.md#program-jobs) |
+| `provide(…)` | How to build a value tasks take by reference. | [Tasks](tasks.md#dependencies) |
+| `pass_env([…])`, `pass_secret_env([…])` | Variables every program gets. | [Tasks](tasks.md#program-tasks) |
 | `on_event(callback)` | Called for every finished run and every event. | [Monitoring](../run/monitoring.md) |
 | `log_link(template)` | A link to your log system per run; `{run_id}` is replaced. | [Monitoring](../run/monitoring.md) |
 | `settings(Settings { … })` | The engine's timings: heartbeat, lease, kill grace, stop within, poll. | [Deploy](../run/deploy.md) |
@@ -113,8 +113,8 @@ cargo run -- check
 ```
 
 `check` builds the definition as a real start would, without connecting to anything. It prints
-every pipeline with its jobs, triggers and policies, and fails with a list of problems, such as a
-job no pipeline names or a time that does not parse. See [Testing](testing.md#check).
+every pipeline with its tasks, triggers and limits, and fails with a list of problems, such as a
+task no pipeline names or a time that does not parse. See [Testing](testing.md#check).
 
 ## Run it locally
 
@@ -142,7 +142,7 @@ cargo run -- server worker
 
 Open <http://127.0.0.1:7400> to see the runs. See [Console screens](../operate/screens.md).
 
-To call one job's function in the foreground, with no supervisor, history or limits:
+To call one task's function in the foreground, with no supervisor, history or limits:
 
 ```sh
 cargo run -- run-once nightly_report --date 2026-11-19
@@ -150,8 +150,8 @@ cargo run -- run-once nightly_report --date 2026-11-19
 
 ## Next
 
-- [Jobs](jobs.md): everything about writing a job.
-- [Pipelines](pipelines.md): links between jobs, and conditions.
-- [Schedules](schedules.md): when jobs start.
-- [Testing](testing.md): test jobs, schedules and the definition.
+- [Tasks](tasks.md): everything about writing a task.
+- [Pipelines](pipelines.md): links between tasks, and conditions.
+- [Schedules](schedules.md): when tasks start.
+- [Testing](testing.md): test tasks, schedules and the definition.
 - The [market example](../../crates/downbeat/examples/market/main.rs) is a small, complete product.

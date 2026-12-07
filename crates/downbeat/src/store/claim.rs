@@ -15,15 +15,15 @@ use super::runs::{Call, RunRow};
 /// Claims the most urgent due run in a queue that this worker can run, or nothing.
 ///
 /// The pauses are read once, not for each run: a paused queue ends the claim before the index is
-/// read, and the jobs it may take (its own, less the paused ones) are an index condition, so the
-/// runs of other jobs ahead of them are passed over inside the index. Runs waiting for a turn are
+/// read, and the tasks it may take (its own, less the paused ones) are an index condition, so the
+/// runs of other tasks ahead of them are passed over inside the index. Runs waiting for a turn are
 /// still read one by one.
 pub(crate) async fn claim(
     executor: impl sqlx::PgExecutor<'_>,
     queue: &str,
     worker: &str,
     lease: Duration,
-    jobs: &[String],
+    tasks: &[String],
 ) -> sqlx::Result<Option<RunRow>> {
     sqlx::query_as(concat!(
         "UPDATE downbeat.run r
@@ -38,9 +38,9 @@ pub(crate) async fn claim(
                                       AND ",
         pause_active!("p."),
         ")
-                   AND c.job_name = ANY(ARRAY(SELECT j FROM unnest($4::text[]) AS j
+                   AND c.task_name = ANY(ARRAY(SELECT j FROM unnest($4::text[]) AS j
                                                WHERE NOT EXISTS (SELECT 1 FROM downbeat.pause p
-                                                                  WHERE p.kind = 'job' AND p.name = j
+                                                                  WHERE p.kind = 'task' AND p.name = j
                                                                     AND ",
         pause_active!("p."),
         ")))
@@ -54,7 +54,7 @@ pub(crate) async fn claim(
     .bind(queue)
     .bind(worker)
     .bind(interval(lease))
-    .bind(jobs)
+    .bind(tasks)
     .fetch_optional(executor)
     .await
 }
@@ -80,7 +80,7 @@ pub(crate) async fn prepared(
         "UPDATE downbeat.run r SET input = $3, input_hash = $4, turn_key = $5,
                 joins_queued_work = joins_queued_work AND NOT EXISTS (
                     SELECT 1 FROM downbeat.run o
-                     WHERE o.job_name = r.job_name AND o.for_date IS NOT DISTINCT FROM r.for_date
+                     WHERE o.task_name = r.task_name AND o.for_date IS NOT DISTINCT FROM r.for_date
                        AND o.input_hash = $4 AND o.calls = 0 AND o.joins_queued_work AND o.run_id <> r.run_id)
           WHERE run_id = $1 AND fence = $2",
     )
@@ -171,7 +171,7 @@ pub(crate) struct Requeue {
 /// Which of a run's counters a requeue adds one to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Counts {
-    /// A failed call: counts toward the job's attempts.
+    /// A failed call: counts toward the task's attempts.
     Failure,
     /// Released on shutdown.
     Interruption,

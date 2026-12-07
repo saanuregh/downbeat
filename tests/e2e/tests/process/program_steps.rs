@@ -1,5 +1,5 @@
-//! Programs (spec 10.6 to 10.9): a program run as one step of a job (`run.run_program`), and
-//! `check`'s warning about a program job whose program passes no environment.
+//! Programs (spec 10.6 to 10.9): a program run as one step of a task (`run.run_program`), and
+//! `check`'s warning about a program task whose program passes no environment.
 
 use crate::support;
 
@@ -18,21 +18,21 @@ use support::{App, Database, SOON, e2e_app, eventually, finished, running};
 use uuid::Uuid;
 
 #[tokio::test]
-async fn a_job_runs_a_program_step_with_a_cleared_environment_and_reads_what_it_wrote() {
+async fn a_task_runs_a_program_step_with_a_cleared_environment_and_reads_what_it_wrote() {
     let database = Database::fresh().await;
     let rpc = local_rpc(&database).await;
     let dir = scratch_dir();
 
-    let run = rpc.start_job_with("runs_a_step", input(&Text { text: dir.display().to_string() })).await.run_id();
+    let run = rpc.start_task_with("runs_a_step", input(&Text { text: dir.display().to_string() })).await.run_id();
     let done = finished(&database.pool, run, SOON).await;
     let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(done.status, "succeeded", "{}", done.reason);
     assert_eq!(done.output, Some(json!({ "text": format!("{run} 1 unset (used)") })));
 
     let day = NaiveDate::from_ymd_opt(2030, 1, 3).unwrap();
-    let dated = rpc.start_job_with("runs_a_dated_step", input(()).for_date(day)).await.run_id();
+    let dated = rpc.start_task_with("runs_a_dated_step", input(()).for_date(day)).await.run_id();
     let done = finished(&database.pool, dated, SOON).await;
-    assert_eq!(done.status, "succeeded", "the step sees the run's date as JOB_DATE: {}", done.reason);
+    assert_eq!(done.status, "succeeded", "the step sees the run's date as TASK_DATE: {}", done.reason);
 }
 
 /// A new directory for a step to write into.
@@ -89,7 +89,7 @@ async fn a_step_that_exits_76_skips_the_run_with_the_last_line_of_stderr() {
     let done = finished(&database.pool, run, SOON).await;
     assert_eq!(
         (done.status.as_str(), done.skipped_because.as_deref()),
-        ("skipped", Some("job_skipped")),
+        ("skipped", Some("task_skipped")),
         "{}",
         done.reason
     );
@@ -127,7 +127,7 @@ async fn a_cancel_stops_a_step_with_sigterm_and_leaves_none_of_its_group() {
     let rpc = local_rpc(&database).await;
     let dir = scratch_dir();
 
-    let run = rpc.start_job_with("step_sleeps", input(&Text { text: dir.display().to_string() })).await.run_id();
+    let run = rpc.start_task_with("step_sleeps", input(&Text { text: dir.display().to_string() })).await.run_id();
     let pids_file = dir.join("pids");
     let deadline = tokio::time::Instant::now() + SOON;
     while !pids_file.exists() && tokio::time::Instant::now() < deadline {
@@ -178,7 +178,7 @@ fn run_once_runs_a_step_for_real() {
 }
 
 #[test]
-fn check_warns_about_a_program_job_whose_program_passes_no_environment() {
+fn check_warns_about_a_program_task_whose_program_passes_no_environment() {
     let (ok, printed) = e2e_app(&["check"]);
     assert!(ok, "{printed}");
     assert!(
@@ -253,7 +253,7 @@ async fn a_step_called_after_the_run_was_asked_to_stop_starts_nothing() {
     let rpc = local_rpc(&database).await;
     let dir = scratch_dir();
 
-    let run = rpc.start_job_with("step_after_stop", input(&Text { text: dir.display().to_string() })).await.run_id();
+    let run = rpc.start_task_with("step_after_stop", input(&Text { text: dir.display().to_string() })).await.run_id();
     eventually(
         &database.pool,
         &format!(
@@ -278,7 +278,7 @@ fn check_prints_no_panic_from_a_program_function_it_calls() {
 }
 
 #[test]
-fn run_once_starts_a_program_job_as_a_worker_would() {
+fn run_once_starts_a_program_task_as_a_worker_would() {
     let (ok, printed) = e2e_app(&["run-once", "dated_program", "--date", "2030-01-03"]);
     assert!(ok, "{printed}");
     assert!(printed.contains("2030-01-03 2030-01-03"), "{printed}");

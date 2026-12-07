@@ -10,29 +10,29 @@ use sqlx::PgPool;
 use support::{ALL_DELIVERED, App, Database, SOON, eventually, finished, finished_chain};
 use uuid::Uuid;
 
-/// Puts a chain straight into the tables, started by `first_job`, holding one finished run per
-/// `(job, minutes ago)`; returns the chain.
-async fn chain_of(pool: &PgPool, first_job: &str, runs: &[(&str, i32)]) -> Uuid {
+/// Puts a chain straight into the tables, started by `first_task`, holding one finished run per
+/// `(task, minutes ago)`; returns the chain.
+async fn chain_of(pool: &PgPool, first_task: &str, runs: &[(&str, i32)]) -> Uuid {
     let chain = Uuid::new_v4();
     sqlx::query(
-        "INSERT INTO downbeat.chain (chain_id, pipeline, first_job, started_at)
+        "INSERT INTO downbeat.chain (chain_id, pipeline, first_task, started_at)
          VALUES ($1, 'chain_rules', $2, now() - make_interval(mins => $3))",
     )
     .bind(chain)
-    .bind(first_job)
+    .bind(first_task)
     .bind(runs[0].1)
     .execute(pool)
     .await
     .unwrap();
-    for (job, minutes) in runs {
+    for (task, minutes) in runs {
         sqlx::query(
-            "INSERT INTO downbeat.run_history (run_id, job_name, queue, priority, due_at, started_by, chain_id,
+            "INSERT INTO downbeat.run_history (run_id, task_name, queue, priority, due_at, started_by, chain_id,
                     created_at, status, reason, finished_at)
              VALUES ($1, $2, 'default', 0, now(), 'person', $3, now() - make_interval(mins => $4),
                      'succeeded', 'Test.', now() - make_interval(mins => $4))",
         )
         .bind(Uuid::new_v4())
-        .bind(job)
+        .bind(task)
         .bind(chain)
         .bind(minutes)
         .execute(pool)
@@ -46,10 +46,10 @@ async fn kept(pool: &PgPool) -> Vec<Uuid> {
     sqlx::query_scalar("SELECT chain_id FROM downbeat.chain").fetch_all(pool).await.unwrap()
 }
 
-// 13.2: retention comes from the chain's first job: runs of the job in chains another job started
-// are not counted, and a pruned chain goes with the runs of other jobs in it.
+// 13.2: retention comes from the chain's first task: runs of the task in chains another task started
+// are not counted, and a pruned chain goes with the runs of other tasks in it.
 #[tokio::test]
-async fn keep_runs_at_most_counts_only_chains_the_job_started() {
+async fn keep_runs_at_most_counts_only_chains_the_task_started() {
     let database = Database::fresh().await;
     let pool = &database.pool;
     let mut started = Vec::new();
@@ -78,12 +78,12 @@ async fn keep_runs_at_most_counts_only_chains_the_job_started() {
 }
 
 // 13.2: a chain that may not be pruned still counts toward keep_runs_at_most, and a chain with
-// two runs of its first job counts once.
+// two runs of its first task counts once.
 #[tokio::test]
 async fn keep_runs_at_most_counts_chains_that_must_stay_and_each_chain_once() {
     let database = Database::fresh().await;
     let pool = &database.pool;
-    // `keeps_three`, oldest first. The newest holds the job's latest success; the one before it
+    // `keeps_three`, oldest first. The newest holds the task's latest success; the one before it
     // still owes a callback. Neither may be pruned.
     let oldest = finished_chain(pool, "chain_rules", "keeps_three", &[50], false).await;
     let older = finished_chain(pool, "chain_rules", "keeps_three", &[40], false).await;
@@ -105,7 +105,7 @@ async fn keep_runs_at_most_counts_chains_that_must_stay_and_each_chain_once() {
 async fn chains_of(database: &Database, status: &str) -> i64 {
     sqlx::query_scalar(
         "SELECT count(DISTINCT c.chain_id) FROM downbeat.chain c JOIN downbeat.run_history h USING (chain_id)
-          WHERE c.first_job = 'frequent_flop' AND h.status = $1",
+          WHERE c.first_task = 'frequent_flop' AND h.status = $1",
     )
     .bind(status)
     .fetch_one(&database.pool)

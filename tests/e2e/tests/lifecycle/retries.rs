@@ -6,7 +6,7 @@ use crate::support;
 use downbeat::InAppClient;
 use downbeat::rpc::Request;
 use downbeat::rpc::types::Done;
-use downbeat_e2e::runtime_jobs::*;
+use downbeat_e2e::runtime_tasks::*;
 use downbeat_e2e::*;
 use support::rpc::local_rpc;
 use support::{App, Database, SOON, eventually, execute, finished};
@@ -32,7 +32,7 @@ async fn a_panic_a_bad_input_and_a_too_large_output_never_get_another_attempt() 
     let chain = Uuid::new_v4();
     let bad = Uuid::new_v4();
     sqlx::query(
-        "INSERT INTO downbeat.chain (chain_id, pipeline, first_job)
+        "INSERT INTO downbeat.chain (chain_id, pipeline, first_task)
          VALUES ($1, 'runtime_rules', 'bad_input_with_attempts')",
     )
     .bind(chain)
@@ -40,7 +40,7 @@ async fn a_panic_a_bad_input_and_a_too_large_output_never_get_another_attempt() 
     .await
     .unwrap();
     sqlx::query(
-        "INSERT INTO downbeat.run (run_id, job_name, queue, priority, due_at, started_by, chain_id, input, input_hash, turn_key)
+        "INSERT INTO downbeat.run (run_id, task_name, queue, priority, due_at, started_by, chain_id, input, input_hash, turn_key)
          VALUES ($1, 'bad_input_with_attempts', 'default', 0, now(), 'client', $2, '{\"n\": \"not a number\"}', 'h', 'bad_input_with_attempts:h')",
     )
     .bind(bad)
@@ -74,7 +74,7 @@ async fn a_checkpoint_saved_just_before_a_failed_call_is_read_by_the_next_attemp
     assert_eq!(done.calls, 2);
 }
 
-// 4.2: `fail` ends the run as `job_failed` on its first call, whatever `attempts` and `retry_on` say.
+// 4.2: `fail` ends the run as `task_failed` on its first call, whatever `attempts` and `retry_on` say.
 #[tokio::test]
 async fn fail_ends_the_run_at_once_though_attempts_remain() {
     let database = Database::fresh().await;
@@ -85,7 +85,7 @@ async fn fail_ends_the_run_at_once_though_attempts_remain() {
     let done = finished(&database.pool, run, SOON).await;
     assert_eq!(
         (done.status.as_str(), done.failed_because.as_deref()),
-        ("failed", Some("job_failed")),
+        ("failed", Some("task_failed")),
         "{}",
         done.reason
     );

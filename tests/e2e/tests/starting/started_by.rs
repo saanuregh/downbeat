@@ -33,7 +33,7 @@ async fn a_schedule_starts_runs_as_schedule() {
     tokio::time::sleep(Duration::from_millis(1100)).await;
     downbeat::measure::fire_due_schedules(&database.pool, definition(), "schedules").await.unwrap();
 
-    let started_by: Vec<String> = sqlx::query_scalar("SELECT started_by FROM downbeat.run WHERE job_name = 'ticker'")
+    let started_by: Vec<String> = sqlx::query_scalar("SELECT started_by FROM downbeat.run WHERE task_name = 'ticker'")
         .fetch_all(&database.pool)
         .await
         .unwrap();
@@ -50,12 +50,12 @@ async fn a_backfill_starts_runs_as_backfill_and_never_joins_queued_work() {
     let queued = rpc.start("dated", &()).for_date(day).send().await.unwrap();
     let backfill = BackfillRequest::new("dated", day, day);
     rpc.client.call_as::<Done>(Request::BackfillsStart { request: backfill, preview: false }).await.unwrap();
-    eventually(&database.pool, "SELECT count(*) = 2 FROM downbeat.run WHERE job_name = 'dated'", SOON).await;
+    eventually(&database.pool, "SELECT count(*) = 2 FROM downbeat.run WHERE task_name = 'dated'", SOON).await;
 
     let (started_by, covered, same_input): (String, bool, bool) = sqlx::query_as(
         "SELECT b.started_by, b.joins_queued_work, b.input_hash = q.input_hash
            FROM downbeat.run b, downbeat.run q
-          WHERE b.job_name = 'dated' AND q.run_id = $1 AND b.run_id <> q.run_id",
+          WHERE b.task_name = 'dated' AND q.run_id = $1 AND b.run_id <> q.run_id",
     )
     .bind(queued.run_id())
     .fetch_one(&database.pool)
@@ -74,7 +74,7 @@ async fn a_backfill_starts_runs_as_backfill_and_never_joins_queued_work() {
 async fn a_caller_starts_runs_as_a_client() {
     let database = Database::fresh().await;
     let rpc = local_rpc(&database).await;
-    let own = rpc.start_job("echo", Text { text: "itself".into() }).await;
+    let own = rpc.start_task("echo", Text { text: "itself".into() }).await;
 
     assert_eq!(finished(&database.pool, own.run_id(), SOON).await.started_by, "client");
 }

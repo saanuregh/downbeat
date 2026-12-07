@@ -346,8 +346,8 @@ async fn events_reach_on_event_and_one_that_does_not_decode_is_skipped() {
 async fn on_event_hears_of_every_finished_run() {
     let database = Database::fresh().await;
     let rpc = local_rpc(&database).await;
-    let succeeded = rpc.start_job_with("echo", input(&Text { text: "told".into() })).await;
-    let failed = rpc.start_job_with("panics", input(())).await;
+    let succeeded = rpc.start_task_with("echo", input(&Text { text: "told".into() })).await;
+    let failed = rpc.start_task_with("panics", input(())).await;
     for (run, status) in [(succeeded.run_id(), "succeeded"), (failed.run_id(), "failed")] {
         finished(&database.pool, run, SOON).await;
         let file = rpc.app.finished_dir.join(run.to_string());
@@ -365,7 +365,7 @@ async fn on_event_hears_of_every_finished_run() {
 async fn on_event_hears_of_a_run_marked_as_succeeded_long_after_it_failed() {
     let database = Database::fresh().await;
     let rpc = local_rpc(&database).await;
-    let failed = rpc.start_job_with("panics", input(())).await;
+    let failed = rpc.start_task_with("panics", input(())).await;
     finished(&database.pool, failed.run_id(), SOON).await;
     let read_when = |id: String, wanted: &'static str| {
         let file = rpc.app.finished_dir.join(id);
