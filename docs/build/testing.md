@@ -6,8 +6,8 @@ For product developers testing their tasks, schedules and definition. Everything
 ## Testing a task
 
 `#[task]` adds a `.test(…)` method to the handle. It calls the function directly, in the test's
-process, with a `downbeat::testing::TestRun` and the dependencies passed as ordinary arguments.
-Afterwards the same `TestRun` says what the function did.
+process, with a `downbeat::testing::TestRun`, which also holds the state for a task that takes
+one. Afterwards the same `TestRun` says what the function did.
 
 ```rust
 use downbeat::testing::{Schedules, TestRun};
@@ -17,14 +17,17 @@ async fn skips_when_nothing_is_published() {
     use chrono::TimeZone;
     // Before the open: 08:30 in Mumbai is 03:00 UTC.
     let before_open = chrono::Utc.with_ymd_and_hms(2026, 11, 20, 3, 0, 0).unwrap();
-    let run = TestRun::new().clock_at(before_open).for_date(NaiveDate::from_ymd_opt(2026, 11, 20).unwrap());
-    let outcome = fetch_prices.test(&run, &Exchange).await;
+    let run = TestRun::new()
+        .clock_at(before_open)
+        .for_date(NaiveDate::from_ymd_opt(2026, 11, 20).unwrap())
+        .with_state(Market { exchange: Exchange });
+    let outcome = fetch_prices.test(&run).await;
     assert_eq!(outcome, Outcome::Skipped("the exchange has published nothing yet".into()));
     assert_eq!(run.progress_lines(), ["asking the exchange"]);
 }
 ```
 
-`.test(&run, input, dependencies…)` returns `Outcome::Succeeded(output)`, `Skipped(reason)`,
+`.test(&run, input)` returns `Outcome::Succeeded(output)`, `Skipped(reason)`,
 `NotReady(reason)` or `Failed(error)`; `fail(reason)` is `Failed(reason)`.
 
 The input and output go through JSON as in production, so a test fails where a run would:
@@ -51,6 +54,7 @@ Builders change that:
 | `.dry_run()` | `run.is_dry_run()` is true. |
 | `.last_checkpoint(&state)` | `run.last_checkpoint()` returns this state. |
 | `.program_ending(outcome)` | How the next program step ends; one per step, in order. See [Program steps](#program-steps). |
+| `.with_state(state)` | The `&S` a task that takes the definition's [state](tasks.md#state) gets. It makes a `TestRun<S>`. The test of a task that takes `&S` takes only a `TestRun<S>`, so leaving it out does not compile; a task with no state takes any `TestRun`. |
 
 ### Reading what the function did
 
@@ -153,7 +157,6 @@ the fix, on:
 - two pipelines or two schedules with the same name, or a task named in two pipelines;
 - two tasks compiled into the binary with the same name (give one another with `name = "…"`);
 - a `#[task]` or `#[program]` compiled into the binary that no pipeline names;
-- a dependency a task takes that the definition does not provide;
 - a link to a task no pipeline names, a parent listed twice, a cycle, or a join whose parents share
   no first task;
 - `if_changed` on a task whose input type is `()`, `.for_previous_date()` on a task that is not dated,
@@ -162,8 +165,7 @@ the fix, on:
 - `retry_on` or `backoff` on a task with one attempt, where they do nothing; `attempts = 0`; a
   backoff whose first delay is above its maximum; a zero `timeout`, `recheck_every` or
   `give_up_after`; `keep_runs_at_most = 0`;
-- a type the definition provides twice;
-- an empty or unknown zone, an empty weekday or day-of-month list, a time that does not parse, an interval under one second or over
+- an empty weekday or day-of-month list, a time that does not parse, an interval under one second or over
   one day, a day of the month outside 1 to 31, an `expire_after` under one minute, a second
   schedule with no name, `daily_at` with no times;
 - a `dates` rule, `not_before` rule, `not_after` rule or `.only_if` test written as a

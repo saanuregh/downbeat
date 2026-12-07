@@ -9,7 +9,7 @@ closure, which can capture a value such as the
 [deployment](schedules.md#different-deployments).
 
 ```rust
-fn market_hours(pipeline: &mut Pipeline) {
+fn market_hours(pipeline: &mut Pipeline<Market>) {
     pipeline.task(fetch_prices).schedule(every(30.minutes()));
     pipeline.task(build_candles).after(fetch_prices);
     pipeline.task(export_csv).after(build_candles);
@@ -18,6 +18,8 @@ fn market_hours(pipeline: &mut Pipeline) {
 definition.pipeline("market_hours", market_hours);
 ```
 
+- `Pipeline<Market>` names the definition's [state](tasks.md#state), which `fetch_prices` takes. A
+  pipeline of a definition without state is `&mut Pipeline`.
 - Every task is named in exactly one pipeline. A task that only people or programs start is named
   too, as a bare `pipeline.task(name);`. `check` fails on a task no pipeline names, and on a task
   named twice.

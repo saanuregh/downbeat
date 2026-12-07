@@ -6,7 +6,7 @@ use proc_macro2::TokenStream;
 use quote::quote;
 use syn::{ItemFn, PathArguments, ReturnType, Type};
 
-use crate::task::{Signature, description, inputs_and_dependencies, is_date_by_value};
+use crate::task::{Signature, description, input_and_state, is_date_by_value};
 
 /// Where a dated program's `date: ForDate` goes, said wherever another place is used.
 const PROGRAM_DATE_PLACE: &str = "a dated #[program] takes `date: ForDate` first, by value, then its input";
@@ -22,15 +22,15 @@ pub(crate) fn program_signature(function: &ItemFn) -> syn::Result<Signature> {
     }
     let mut parameters = function.sig.inputs.iter().peekable();
     let dated = parameters.next_if(|parameter| is_date_by_value(parameter)).is_some();
-    let (input, dependencies) = inputs_and_dependencies(parameters, PROGRAM_DATE_PLACE)?;
-    if let Some(dependency) = dependencies.first() {
+    let (input, state) = input_and_state(parameters, PROGRAM_DATE_PLACE)?;
+    if let Some(state) = &state {
         return Err(syn::Error::new_spanned(
-            dependency,
+            state,
             "a #[program] function takes only its input; the program gets what it needs from its environment",
         ));
     }
     returns_program(&function.sig.output)?;
-    Ok(Signature { dated, input, dependencies, output: syn::parse_quote!(()) })
+    Ok(Signature { dated, input, state, output: syn::parse_quote!(()) })
 }
 
 /// Refuses a return type other than `Program`.
@@ -93,9 +93,9 @@ pub(crate) fn program_parts(
     quote! {
         impl #handle {
             #[doc = #test_documentation]
-            #visibility fn test(
+            #visibility fn test<__S>(
                 self,
-                run: &::downbeat::testing::TestRun,
+                run: &::downbeat::testing::TestRun<__S>,
                 #parameter
             ) -> ::downbeat::Outcome<::downbeat::ProgramSpec> {
                 #test_date

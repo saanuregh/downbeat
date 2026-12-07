@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use downbeat::prelude::*;
 
-use crate::{Number, Text, shell};
+use crate::{AppState, Number, Text, shell};
 
 /// Starts a line of children with limits of their own, for tests of what a child takes.
 #[task]
@@ -65,14 +65,10 @@ pub fn fails_when_asked_to_stop() -> Program {
     shell("trap 'exit 3' TERM; sleep 60 & wait")
 }
 
-/// A dependency whose build always fails: the definition provides it with a builder that errs.
-#[derive(Debug)]
-pub struct Warehouse;
-
-/// Takes the warehouse, so its call fails while the dependency cannot be built.
+/// Takes the state, so its child builds it, and returns the id of the process that built it.
 #[task]
-pub async fn needs_the_warehouse(_run: Run, _warehouse: &Warehouse) -> TaskResult<()> {
-    Ok(())
+pub async fn reads_the_state(_run: Run, state: &AppState) -> TaskResult<u32> {
+    Ok(state.built_in)
 }
 
 /// Warns once for each comma-separated part of its input, then succeeds with the input.

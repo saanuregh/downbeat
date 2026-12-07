@@ -1,0 +1,25 @@
+error[E0277]: the task `reads_other` does not take the definition's state `AppState`
+  --> tests/compile_fail/a_task_runs_with_its_definitions_state.rs:15:23
+   |
+15 |         pipeline.task(reads_other);
+   |                  ---- ^^^^^^^^^^^ this task takes another state
+   |                  |
+   |                  required by a bound introduced by this call
+   |
+   = note: a task in a `Definition<AppState>` takes `&AppState` or no state; give the task `&AppState`, or name it in a definition whose state it takes
+   = note: if the type it takes by reference is its input, take the input by value instead
+help: the trait `RunsWith<AppState>` is not implemented for `reads_other`
+      but trait `RunsWith<Other>` is implemented for it
+  --> tests/compile_fail/a_task_runs_with_its_definitions_state.rs:6:1
+   |
+ 6 | #[task]
+   | ^^^^^^^
+   = help: for that trait implementation, expected `Other`, found `AppState`
+note: required by a bound in `Pipeline::<S>::task`
+  --> src/pipeline/mod.rs
+   |
+   | impl<S> Pipeline<S> {
+...
+   |     pub fn task<J: RunsWith<S>>(&mut self, _task: J) -> TaskBuilder<'_, J, NoParents> {
+   |                    ^^^^^^^^^^^ required by this bound in `Pipeline::<S>::task`
+   = note: this error originates in the attribute macro `task` (in Nightly builds, run with -Z macro-backtrace for more info)

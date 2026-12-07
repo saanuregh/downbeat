@@ -1,0 +1,16 @@
+error[E0308]: mismatched types
+  --> tests/compile_fail/a_test_run_of_a_task_with_state_needs_it.rs:15:31
+   |
+15 |     let _ = counts_lines.test(&run).await;
+   |                          ---- ^^^^ expected `&TestRun<AppState>`, found `&TestRun`
+   |                          |
+   |                          arguments to this method are incorrect
+   |
+   = note: expected reference `&TestRun<AppState>`
+              found reference `&TestRun<()>`
+note: method defined here
+  --> tests/compile_fail/a_test_run_of_a_task_with_state_needs_it.rs:8:1
+   |
+ 8 | #[task]
+   | ^^^^^^^
+   = note: this error originates in the attribute macro `task` (in Nightly builds, run with -Z macro-backtrace for more info)

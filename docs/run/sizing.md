@@ -21,8 +21,8 @@ A **queue** is a lane runs wait in, named by the task's `queue` limit (default `
 - A slot starts a child process for each function run, after it claims the run, so an idle slot
   costs no child, and each run waits for its child to start. Each busy child costs memory on the
   worker's machine; size the machine for its slots.
-- Each child builds the dependencies its run takes (`definition.provide(…)`), so a worker with
-  eight busy slots holds eight sets of them. Keep them small, and a dependency's own connection
+- Each child whose task takes the definition's state builds it (`Definition::new(zone, state)`), so
+  a worker with eight busy slots holds up to eight of them. Keep it small, and its own connection
   pool small too.
 
 ## Connections
@@ -33,7 +33,7 @@ A **queue** is a lane runs wait in, named by the task's `queue` limit (default `
 | A worker's heartbeat pool | 2 more, so a busy engine pool never delays a lease renewal. |
 | `<binary> health` | 1 while it runs. |
 | `InAppClient` | 4. |
-| The product's own dependencies | Whatever they open, once per busy child. |
+| The product's state | Whatever it opens, once per busy child whose task takes it. |
 
 - Lower `DOWNBEAT_CONNECTIONS` when your Postgres allows fewer connections in all, or put a connection
   pooler in front of it.

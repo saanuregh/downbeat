@@ -6,7 +6,7 @@ use std::time::Duration;
 use downbeat::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use crate::{Number, ScheduleGroup};
+use crate::{AppState, Number, ScheduleGroup};
 
 /// How many schedules `on_many_schedules` gets, each every minute, in the `Measured` schedule group
 /// only. The pipeline reads this; it is 0 except in the schedule measurement.
@@ -43,7 +43,7 @@ pub async fn on_slow_schedules(_run: Run, input: Number) -> TaskResult<()> {
     Ok(())
 }
 
-pub fn measured_tasks(pipeline: &mut Pipeline, group: ScheduleGroup) {
+pub fn measured_tasks(pipeline: &mut Pipeline<AppState>, group: ScheduleGroup) {
     const MEASURED: &[ScheduleGroup] = &[ScheduleGroup::Measured];
     pipeline.task(holds);
     let mut scheduled = pipeline.task(on_many_schedules);

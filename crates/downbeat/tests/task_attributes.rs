@@ -56,7 +56,7 @@ fn every_task(pipeline: &mut Pipeline) {
 
 /// What `check` prints for a definition that names every task here, as `check` requires.
 fn check_output_of_every_task() -> String {
-    let mut definition = Definition::new("UTC");
+    let mut definition = Definition::without_state(chrono_tz::UTC);
     definition.pipeline("all", every_task);
     definition.pipeline("deadlines", deadline_tasks);
     downbeat::testing::check(definition).unwrap().pipelines

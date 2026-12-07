@@ -35,7 +35,7 @@ use crate::task::{
 type Pending = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Option<Started>, String>>>>>;
 
 /// Runs the child until the worker closes the socket.
-pub(crate) fn main(definition: fn() -> Definition, descriptor: &str) -> std::process::ExitCode {
+pub(crate) fn main<S>(definition: fn() -> Definition<S>, descriptor: &str) -> std::process::ExitCode {
     // A task's log lines go to standard error, each inside a span that names its run.
     crate::cli::init_logging();
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("a tokio runtime");
@@ -50,7 +50,7 @@ pub(crate) fn main(definition: fn() -> Definition, descriptor: &str) -> std::pro
 
 /// Builds the definition, says it is ready, waits for the run, and serves it. Ends when the worker
 /// closes the socket, which it may do before the run, when the run loses its turn.
-async fn serve(definition: fn() -> Definition, descriptor: &str) -> Result<(), ProcessError> {
+async fn serve<S>(definition: fn() -> Definition<S>, descriptor: &str) -> Result<(), ProcessError> {
     let descriptor: i32 = descriptor.parse().map_err(|_| ProcessError::Descriptor(descriptor.to_owned()))?;
     let registry = Registry::build_or_explain(definition())?;
     let registry = Arc::new(registry);
@@ -155,7 +155,7 @@ fn go(
         last_checkpoint: checkpoint,
         link: Arc::clone(&link) as Arc<dyn RunLink>,
     };
-    let future = body(run, input, Arc::clone(&registry.dependencies));
+    let future = body(run, input);
     let outgoing = outgoing.clone();
     // ERROR level, so no log filter drops the span and a kept line always names its run.
     let span = tracing::error_span!("run", run_id = %run_id, task = %info.task);

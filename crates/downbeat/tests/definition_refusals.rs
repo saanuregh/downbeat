@@ -22,7 +22,7 @@ async fn left_out(_run: Run) -> TaskResult<()> {
 }
 
 fn sound() -> Definition {
-    let mut definition = Definition::new("UTC");
+    let mut definition = Definition::without_state(chrono_tz::UTC);
     definition.pipeline("all", |pipeline| {
         pipeline.task(marks);
         pipeline.task(left_out);
@@ -32,7 +32,7 @@ fn sound() -> Definition {
 
 /// `left_out` is named in no pipeline.
 fn broken() -> Definition {
-    let mut definition = Definition::new("UTC");
+    let mut definition = Definition::without_state(chrono_tz::UTC);
     definition.pipeline("all", |pipeline| {
         pipeline.task(marks);
     });

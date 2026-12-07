@@ -31,12 +31,18 @@ pub(crate) struct OhlcInput {
     broker_id: u32,
 }
 
+/// The definition's state: what its tasks share, built once in each process that needs it.
+struct Market {
+    exchange: Exchange,
+}
+
 struct Exchange {
     files: Vec<String>,
 }
 
 #[task(attempts = 3, backoff = 30.seconds()..=10.minutes())]
-async fn bhav_archive(run: Run, day: TradingDay, exchange: &Exchange) -> TaskResult<Archive> {
+async fn bhav_archive(run: Run, day: TradingDay, market: &Market) -> TaskResult<Archive> {
+    let exchange = &market.exchange;
     run.progress("downloading");
     if exchange.files.is_empty() {
         return skip("the exchange has not published yet");
@@ -100,7 +106,7 @@ fn has_files(archive: &Archive) -> bool {
     archive.count > 0
 }
 
-fn end_of_day(pipeline: &mut Pipeline) {
+fn end_of_day(pipeline: &mut Pipeline<Market>) {
     pipeline
         .task(bhav_archive)
         .schedule(every(30.minutes()).input(|o| TradingDay(o.date())))
@@ -127,7 +133,7 @@ fn export_statement(date: ForDate, broker_id: u32) -> Program {
     Program::new("/bin/export").arg(broker_id).arg(date)
 }
 
-fn pre_market(pipeline: &mut Pipeline, refresh_at: &str) {
+fn pre_market(pipeline: &mut Pipeline<Market>, refresh_at: &str) {
     pipeline.task(token_refresh).schedule(daily_at([refresh_at]).expire_after(1.hours()));
     pipeline
         .task(broker_statement)
@@ -143,15 +149,16 @@ async fn broker_dates(_run: Run, date: ForDate) -> TaskResult<()> {
     Ok(())
 }
 
-fn definition() -> Definition {
+fn definition() -> Definition<Market> {
     definition_refreshing_at("07:33")
 }
 
 /// The definition, with the token refreshed at this time: a value its pipeline captures.
-fn definition_refreshing_at(refresh_at: &str) -> Definition {
+fn definition_refreshing_at(refresh_at: &str) -> Definition<Market> {
     let refresh_at = refresh_at.to_owned();
-    let mut definition = Definition::new("Asia/Kolkata");
-    definition.provide(|| async { Ok::<_, std::convert::Infallible>(Exchange { files: vec!["a".into()] }) });
+    let mut definition = Definition::new(chrono_tz::Asia::Kolkata, || async {
+        Ok::<_, std::convert::Infallible>(Market { exchange: Exchange { files: vec!["a".into()] } })
+    });
     definition.pipeline("end_of_day", end_of_day);
     definition.pipeline("pre_market", move |pipeline| pre_market(pipeline, &refresh_at));
     // A callback that cannot fail returns nothing; one that can returns a `Result`.
@@ -190,8 +197,8 @@ fn an_on_event_closure_may_capture_values() {
 #[tokio::test]
 async fn a_task_function_can_be_called_directly() {
     let day = TradingDay(NaiveDate::from_ymd_opt(2026, 11, 20).unwrap());
-    let run = TestRun::new();
-    let outcome = bhav_archive.test(&run, day, &Exchange { files: vec![] }).await;
+    let run = TestRun::new().with_state(Market { exchange: Exchange { files: vec![] } });
+    let outcome = bhav_archive.test(&run, day).await;
     assert_eq!(outcome, Outcome::Skipped("the exchange has not published yet".into()));
     assert_eq!(run.progress_lines(), ["downloading"]);
 }
@@ -199,8 +206,8 @@ async fn a_task_function_can_be_called_directly() {
 #[tokio::test]
 async fn a_test_run_records_what_the_function_warned_about() {
     let day = TradingDay(NaiveDate::from_ymd_opt(2026, 11, 20).unwrap());
-    let run = TestRun::new();
-    let outcome = bhav_archive.test(&run, day, &Exchange { files: vec!["a".into(), String::new()] }).await;
+    let run = TestRun::new().with_state(Market { exchange: Exchange { files: vec!["a".into(), String::new()] } });
+    let outcome = bhav_archive.test(&run, day).await;
     assert!(matches!(outcome, Outcome::Succeeded(_)), "a run that warns still succeeds: {outcome:?}");
     assert_eq!(run.warnings(), ["the exchange listed an empty file; it is left out"]);
 }

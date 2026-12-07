@@ -1,9 +1,8 @@
-//! The checks of a whole definition once every pipeline is read: links, needs, cycles, joins, the
-//! dependencies tasks take, and the schedule options that need a dates rule.
+//! The checks of a whole definition once every pipeline is read: links, needs, cycles, joins, and
+//! the schedule options that need a dates rule.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use crate::dependencies::Dependencies;
 use crate::pipeline::NeedTest;
 use crate::schedule::CompiledSchedule;
 
@@ -101,36 +100,6 @@ fn ancestors_and_self<'a>(name: &'a str, parents_of: &impl Fn(&str) -> Vec<&'sta
         }
     }
     seen
-}
-
-/// For a task with no input, whose first missing dependency may be the input written by
-/// reference: the macro cannot tell an input from a dependency.
-fn if_an_input(task: &RegisteredTask, dependency: &crate::dependencies::Dependency) -> String {
-    if task.spec.takes_input || task.spec.dependencies.first() != Some(dependency) {
-        return String::new();
-    }
-    format!(", or if it is the task's input, take it by value: `{0}`, not `&{0}`", dependency.type_name)
-}
-
-pub(super) fn check_dependencies(
-    tasks: &BTreeMap<&'static str, RegisteredTask>,
-    dependencies: &Dependencies,
-    problems: &mut Problems,
-) {
-    for (name, task) in tasks {
-        for dependency in &task.spec.dependencies {
-            if !dependencies.provides(*dependency) {
-                problems.add(
-                    *name,
-                    format!(
-                        "it takes &{} but the definition does not provide one; add definition.provide(…){}",
-                        dependency.type_name,
-                        if_an_input(task, dependency)
-                    ),
-                );
-            }
-        }
-    }
 }
 
 /// `.only_after_task_dates()` needs a task with a dates rule.

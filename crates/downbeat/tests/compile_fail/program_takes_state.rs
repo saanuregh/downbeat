@@ -1,9 +1,9 @@
 use downbeat::prelude::*;
 
-struct Pool;
+struct AppState;
 
 #[program]
-fn lists_files(_pool: &Pool) -> Program {
+fn lists_files(_state: &AppState) -> Program {
     Program::new("/bin/ls")
 }
 

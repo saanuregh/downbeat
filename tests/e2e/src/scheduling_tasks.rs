@@ -7,7 +7,7 @@
 
 use downbeat::prelude::*;
 
-use crate::ScheduleGroup;
+use crate::{AppState, ScheduleGroup};
 
 /// The groups of the schedules that do not fire by themselves.
 const RULES: &[ScheduleGroup] = &[ScheduleGroup::Rules, ScheduleGroup::Firing];
@@ -62,7 +62,7 @@ pub fn only_the_31st(date: NaiveDate) -> DateIs {
     if chrono::Datelike::day(&date) == 31 { DateIs::Open } else { DateIs::Off("only the 31st".into()) }
 }
 
-pub(crate) fn scheduling_rules_tasks(pipeline: &mut Pipeline, schedules: ScheduleGroup) {
+pub(crate) fn scheduling_rules_tasks(pipeline: &mut Pipeline<AppState>, schedules: ScheduleGroup) {
     let at_three = || daily_at(["03:00"]);
     let all_day = || every(10.minutes());
     pipeline

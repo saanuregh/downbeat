@@ -15,7 +15,7 @@ use sqlx::PgPool;
 use support::Database;
 
 /// The test product with the schedules that fire all day.
-fn firing() -> downbeat::Definition {
+fn firing() -> downbeat::Definition<downbeat_e2e::AppState> {
     definition_for(ScheduleGroup::Firing)
 }
 

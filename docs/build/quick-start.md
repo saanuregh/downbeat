@@ -29,9 +29,11 @@ downbeat is not published yet. Depend on the repository:
 [dependencies]
 downbeat = { git = "https://github.com/downbeat-rs/downbeat" }
 serde = { version = "1", features = ["derive"] }
+chrono-tz = "0.10"
 ```
 
 - `serde` is needed because the `Serialize` and `Deserialize` derives name it.
+- `chrono-tz` names the zone your schedules are written in, such as `chrono_tz::Europe::London`.
 - Add `chrono` when you use its types beyond `NaiveDate` and `Weekday`, which the prelude
   re-exports: `DateTime` or `Datelike`.
 - Add `tokio` when your tasks use it directly.
@@ -74,7 +76,7 @@ fn reports(pipeline: &mut Pipeline) {
 }
 
 fn definition() -> Definition {
-    let mut definition = Definition::new("Europe/London");
+    let mut definition = Definition::without_state(chrono_tz::Europe::London);
     definition.pipeline("reports", reports);
     definition
 }
@@ -86,7 +88,9 @@ fn main() -> std::process::ExitCode {
 
 - The pipeline names the task once and says what starts it: every day at 02:30 London time, for
   the day before. See [Pipelines](pipelines.md) and [Schedules](schedules.md).
-- `Definition::new` takes the IANA zone schedules are written in. There is no implicit UTC.
+- `Definition::without_state` takes the zone schedules are written in, a `chrono_tz::Tz`. There is
+  no implicit UTC. A definition whose tasks share a state, such as a database pool, is
+  `Definition::new(zone, build_state)`; see [state](tasks.md#state).
 - The engine calls `definition()` in every process it starts, child processes included. Keep it
   free of side effects, and let `main` do nothing but call `downbeat::run`.
 - A product with its own command line calls `downbeat::child_process(definition)` first, then
@@ -97,7 +101,6 @@ fn main() -> std::process::ExitCode {
 | Method | Says | More |
 | --- | --- | --- |
 | `pipeline(name, function)` | A pipeline, written as a function or as a closure, such as one that captures the deployment. | [Pipelines](pipelines.md), [different deployments](schedules.md#different-deployments) |
-| `provide(…)` | How to build a value tasks take by reference. | [Tasks](tasks.md#dependencies) |
 | `pass_env([…])`, `pass_secret_env([…])` | Variables every program gets. | [Tasks](tasks.md#program-tasks) |
 | `on_event(callback)` | Called for every finished run and every event. | [Monitoring](../run/monitoring.md) |
 | `log_link(template)` | A link to your log system per run; `{run_id}` is replaced. | [Monitoring](../run/monitoring.md) |

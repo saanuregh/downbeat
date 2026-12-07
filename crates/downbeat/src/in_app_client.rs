@@ -35,7 +35,7 @@ impl InAppClient {
     ///
     /// When the definition has problems `check` would report, the URL is not a Postgres URL, the
     /// database cannot be reached, or its `downbeat` schema cannot be brought up to date.
-    pub async fn connect(definition: fn() -> Definition, database_url: &str) -> Result<InAppClient, Error> {
+    pub async fn connect<S>(definition: fn() -> Definition<S>, database_url: &str) -> Result<InAppClient, Error> {
         let registry = Registry::build_or_explain(definition())?;
         let store = Store::connect(database_url, 4, registry.migrations).await?;
         let registry = Arc::new(registry);

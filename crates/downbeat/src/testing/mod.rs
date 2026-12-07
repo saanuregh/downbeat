@@ -3,9 +3,9 @@
 //! no database and no waiting. The clock is whatever the test passes in.
 //!
 //! ```ignore
-//! let schedules = downbeat::testing::Schedules::of(definition(), Some("production")).unwrap();
+//! let schedules = downbeat::testing::Schedules::of(definition_for(Deployment::Production)).unwrap();
 //! let monday = NaiveDate::from_ymd_opt(2026, 11, 23).unwrap();
-//! let times = schedules.on("fetch_prices", monday).await.unwrap();
+//! let times = schedules.on("fetch_prices", monday).unwrap();
 //! assert_eq!(times.first().unwrap().local().time(), NaiveTime::from_hms_opt(9, 15, 0).unwrap());
 //! ```
 
@@ -56,7 +56,7 @@ pub struct Checked {
 /// # Errors
 ///
 /// The problems `check` would report.
-pub fn check(definition: Definition) -> Result<Checked, Problems> {
+pub fn check<S>(definition: Definition<S>) -> Result<Checked, Problems> {
     Registry::build(definition)
         .map(|registry| Checked {
             pipelines: crate::describe::pipelines(&registry),

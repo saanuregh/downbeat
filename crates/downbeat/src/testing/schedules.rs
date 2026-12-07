@@ -21,7 +21,7 @@ impl Schedules {
     /// # Errors
     ///
     /// The problems `check` would report.
-    pub fn of(definition: Definition) -> Result<Schedules, Problems> {
+    pub fn of<S>(definition: Definition<S>) -> Result<Schedules, Problems> {
         Registry::build(definition)
             .map(|registry| Schedules { registry })
             .map_err(|problems| Problems::of_build(&problems))

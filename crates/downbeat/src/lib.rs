@@ -10,7 +10,6 @@ mod child_process;
 mod cli;
 mod console;
 mod definition;
-mod dependencies;
 mod describe;
 mod env;
 mod error;
@@ -35,6 +34,7 @@ mod schedule;
 mod server;
 mod start_options;
 mod starting;
+mod state;
 mod store;
 mod task;
 pub mod testing;
@@ -50,7 +50,7 @@ pub use pipeline::{HasParents, MapExt, Mapped, Need, NeedOn, NoParents, Parents,
 pub use schedule::{DateIs, DateRule, Occurrence, Schedule, daily_at, every};
 pub use task::{
     EXIT_NOT_READY, EXIT_SKIP, FieldShape, ForDate, MAX_VALUE_BYTES, Outcome, Program, ProgramSpec, RetryOn, Run,
-    Shape, Start, Started, Task, TaskData, TaskError, TaskResult, fail, not_ready, skip,
+    RunsWith, Shape, Start, Started, Task, TaskData, TaskError, TaskResult, fail, not_ready, skip,
 };
 pub use units::DurationExt;
 
@@ -66,7 +66,7 @@ pub use downbeat_macros::{TaskData, program, task};
 ///     downbeat::run(definition)
 /// }
 /// ```
-pub fn run(definition: fn() -> Definition) -> std::process::ExitCode {
+pub fn run<S>(definition: fn() -> Definition<S>) -> std::process::ExitCode {
     if let Some(code) = child_process(definition) {
         return code;
     }
@@ -75,7 +75,7 @@ pub fn run(definition: fn() -> Definition) -> std::process::ExitCode {
 
 /// For a product with its own command line: runs downbeat's command line from these arguments,
 /// the first being the program's name. Call [`child_process`] first, before any parsing of your own.
-pub fn run_as<I, T>(args: I, definition: fn() -> Definition) -> std::process::ExitCode
+pub fn run_as<S, I, T>(args: I, definition: fn() -> Definition<S>) -> std::process::ExitCode
 where
     I: IntoIterator<Item = T>,
     T: Into<std::ffi::OsString>,
@@ -88,7 +88,7 @@ where
 
 /// When this process is a child a worker started to run task functions, runs it and returns its exit
 /// code. Otherwise returns `None`. [`run`] calls this itself.
-pub fn child_process(definition: fn() -> Definition) -> Option<std::process::ExitCode> {
+pub fn child_process<S>(definition: fn() -> Definition<S>) -> Option<std::process::ExitCode> {
     std::env::var(env::CHILD_FD).ok().map(|descriptor| child_process::main(definition, &descriptor))
 }
 
@@ -107,8 +107,8 @@ pub async fn migrate(database_url: &str) -> std::result::Result<(), Error> {
 pub mod prelude {
     pub use crate::{
         DateIs, Definition, DurationExt, Event, EventDelivery, FailedBecause, ForDate, MapExt, NeedOn, Occurrence,
-        Outcome, Pipeline, Program, RetryOn, Run, RunStatus, Schedule, Started, Task, TaskData, TaskError, TaskResult,
-        daily_at, every, fail, not_ready, program, skip, task,
+        Outcome, Pipeline, Program, RetryOn, Run, RunStatus, RunsWith, Schedule, Started, Task, TaskData, TaskError,
+        TaskResult, daily_at, every, fail, not_ready, program, skip, task,
     };
     pub use chrono::{NaiveDate, Weekday};
     pub use serde::{Deserialize, Serialize};
@@ -117,7 +117,7 @@ pub mod prelude {
 /// What the macros' generated code refers to. Not part of the public API.
 #[doc(hidden)]
 pub mod __private {
-    pub use crate::dependencies::{Dependencies, Dependency};
+    pub use crate::state::LazyState;
     pub use crate::task::{Backoff, Limits, OnePerField, RetryOnSet, Turn};
     pub use crate::task::{
         Choices, ProgramFn, TurnValueFn, choices, decode_input, decode_value, encode_output, field_text, program_date,
@@ -133,8 +133,14 @@ pub mod __private {
     pub use crate::testing::test_call::{test_call, test_program};
 
     /// The run a task's generated `.test(…)` calls its function with.
-    pub fn test_run(run: &crate::testing::TestRun) -> crate::Run {
+    pub fn test_run<S>(run: &crate::testing::TestRun<S>) -> crate::Run {
         run.to_run()
+    }
+
+    /// The state a task's generated `.test(…)` gives its function: the one given with
+    /// `TestRun::with_state`.
+    pub fn test_state<S>(run: &crate::testing::TestRun<S>) -> &S {
+        run.state()
     }
 
     /// The field `#[task(one_per = field)]` names, for its turn.

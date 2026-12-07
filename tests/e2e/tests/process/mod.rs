@@ -6,6 +6,7 @@ mod guarded_code;
 mod program_steps;
 mod programs;
 mod shutdown;
+mod state;
 mod timeouts;
 
 use std::time::Duration;

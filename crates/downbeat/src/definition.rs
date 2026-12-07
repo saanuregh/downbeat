@@ -5,25 +5,30 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
+use chrono_tz::Tz;
 use futures::future::BoxFuture;
 
-use crate::dependencies::Dependencies;
 use crate::events::EventDelivery;
 use crate::pipeline::Pipeline;
+use crate::state::LazyState;
 use crate::task::ProgramEnv;
 
 pub(crate) type OnEvent = Arc<dyn Fn(EventDelivery) -> BoxFuture<'static, Result<(), String>> + Send + Sync>;
-pub(crate) type PipelineFn = Arc<dyn Fn(&mut Pipeline) + Send + Sync>;
+pub(crate) type PipelineFn<S> = Arc<dyn Fn(&mut Pipeline<S>) + Send + Sync>;
 
-/// The complete description of one product's task system: its zone, how to build each dependency,
-/// its pipelines and through them every task, and its callbacks.
+/// The complete description of one product's task system: its zone, how to build its state, its
+/// pipelines and through them every task, and its callbacks.
 ///
-/// It describes; it does not run, and it holds no state. The engine calls the product's
+/// `S` is the state tasks take by reference (`state: &S`), such as a struct holding a database
+/// pool; `()` for a definition without one. A task that takes another state does not compile in
+/// its pipelines.
+///
+/// It describes; it does not run, and it holds no built state. The engine calls the product's
 /// describing function in every process it starts, so that function must have no effects of its own.
-pub struct Definition {
-    pub(crate) zone: String,
-    pub(crate) dependencies: Dependencies,
-    pub(crate) pipelines: Vec<(String, PipelineFn)>,
+pub struct Definition<S = ()> {
+    pub(crate) zone: Tz,
+    pub(crate) state: Arc<LazyState<S>>,
+    pub(crate) pipelines: Vec<(String, PipelineFn<S>)>,
     pub(crate) on_event: Option<OnEvent>,
     pub(crate) log_link: Option<String>,
     pub(crate) program_env: ProgramEnv,
@@ -31,20 +36,41 @@ pub struct Definition {
     pub(crate) migrations: Migrations,
 }
 
-impl std::fmt::Debug for Definition {
+impl<S> std::fmt::Debug for Definition<S> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let pipelines: Vec<&str> = self.pipelines.iter().map(|(name, _)| name.as_str()).collect();
-        f.debug_struct("Definition").field("zone", &self.zone).field("pipelines", &pipelines).finish_non_exhaustive()
+        f.debug_struct("Definition")
+            .field("zone", &self.zone)
+            .field("state", &std::any::type_name::<S>())
+            .field("pipelines", &pipelines)
+            .finish_non_exhaustive()
     }
 }
 
 impl Definition {
-    /// A definition whose schedules are written in this zone, an IANA name such as
-    /// `"Asia/Kolkata"`; there is no implicit UTC. `check` refuses a name that is not a zone.
-    pub fn new(zone: &str) -> Self {
+    /// A definition whose schedules are written in this zone, such as `chrono_tz::Asia::Kolkata`,
+    /// and whose tasks take no state. There is no implicit UTC.
+    pub fn without_state(zone: Tz) -> Self {
+        Definition::new(zone, || async { Ok::<_, std::convert::Infallible>(()) })
+    }
+}
+
+impl<S: Send + Sync + 'static> Definition<S> {
+    /// A definition whose schedules are written in this zone, such as `chrono_tz::Asia::Kolkata`,
+    /// and whose tasks may take `&S`, built by `state`. There is no implicit UTC.
+    ///
+    /// `state` runs lazily, at most once per process, when a task that takes the state is first
+    /// called there; never in the server, `check`, or a process that only builds the definition.
+    /// When it fails, that call fails as an error with its text, and the next call tries again.
+    pub fn new<F, Fut, E>(zone: Tz, state: F) -> Self
+    where
+        F: Fn() -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<S, E>> + Send + 'static,
+        E: Display,
+    {
         Definition {
-            zone: zone.to_owned(),
-            dependencies: Dependencies::default(),
+            zone,
+            state: Arc::new(LazyState::new(state)),
             pipelines: Vec::new(),
             on_event: None,
             log_link: None,
@@ -53,7 +79,9 @@ impl Definition {
             migrations: Migrations::default(),
         }
     }
+}
 
+impl<S> Definition<S> {
     /// The engine's timings, when the defaults do not fit.
     pub fn settings(&mut self, settings: Settings) {
         self.settings = settings;
@@ -65,20 +93,9 @@ impl Definition {
         self.migrations = migrations;
     }
 
-    /// How to build a value tasks take by reference. Built lazily, once per process.
-    pub fn provide<T, F, Fut, E>(&mut self, build: F)
-    where
-        T: Send + Sync + 'static,
-        F: Fn() -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Result<T, E>> + Send + 'static,
-        E: Display,
-    {
-        self.dependencies.provide(build);
-    }
-
     /// A pipeline: a named group of tasks written in one function, or in a closure that captures
     /// what the product's deployment needs, such as which schedules it has.
-    pub fn pipeline(&mut self, name: &str, pipeline: impl Fn(&mut Pipeline) + Send + Sync + 'static) {
+    pub fn pipeline(&mut self, name: &str, pipeline: impl Fn(&mut Pipeline<S>) + Send + Sync + 'static) {
         self.pipelines.push((name.to_owned(), Arc::new(pipeline)));
     }
 
@@ -104,20 +121,20 @@ impl Definition {
 
     /// Copy these variables from the worker's environment into every program, program tasks' and steps'
     /// alike, beside the names each program passes itself.
-    pub fn pass_env<I, S>(&mut self, names: I)
+    pub fn pass_env<I, N>(&mut self, names: I)
     where
-        I: IntoIterator<Item = S>,
-        S: Into<String>,
+        I: IntoIterator<Item = N>,
+        N: Into<String>,
     {
         self.program_env.pass.extend(names.into_iter().map(Into::into));
     }
 
     /// The same as [`Definition::pass_env`], for variables whose values downbeat hides wherever a
     /// program's standard output and standard error go, as `Program::pass_secret_env` does.
-    pub fn pass_secret_env<I, S>(&mut self, names: I)
+    pub fn pass_secret_env<I, N>(&mut self, names: I)
     where
-        I: IntoIterator<Item = S>,
-        S: Into<String>,
+        I: IntoIterator<Item = N>,
+        N: Into<String>,
     {
         self.program_env.secret.extend(names.into_iter().map(Into::into));
     }

@@ -6,6 +6,7 @@
 
 use downbeat::prelude::*;
 
+use crate::Market;
 use crate::accounts::Broker;
 
 /// Rebuilds the search index, on the heavy queue with an hour to finish, under a name of its own.
@@ -120,7 +121,7 @@ pub(crate) fn upload_report() -> Program {
         .pass_secret_env(["DEMO_UPLOAD_TOKEN"])
 }
 
-pub(crate) fn batch(pipeline: &mut Pipeline) {
+pub(crate) fn batch(pipeline: &mut Pipeline<Market>) {
     pipeline.task(rebuild_search_index);
     pipeline.task(fails_once);
     pipeline.task(times_out_once);

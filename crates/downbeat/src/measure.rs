@@ -38,7 +38,7 @@ impl std::fmt::Debug for Engine {
 }
 
 impl Engine {
-    pub fn new(definition: Definition) -> sqlx::Result<Engine> {
+    pub fn new<S>(definition: Definition<S>) -> sqlx::Result<Engine> {
         Ok(Engine { registry: registry(definition)? })
     }
 
@@ -90,22 +90,22 @@ pub async fn requeue(pool: &PgPool, run_id: Uuid, fence: i64) -> sqlx::Result<bo
 }
 
 /// One pass of pruning, as the hourly loop runs it.
-pub async fn prune(pool: &PgPool, definition: Definition) -> sqlx::Result<()> {
+pub async fn prune<S>(pool: &PgPool, definition: Definition<S>) -> sqlx::Result<()> {
     let registry = registry(definition)?;
     crate::store::pruning::prune(pool, &registry).await
 }
 
 /// One pass of callback delivery, as the server runs it every `poll`.
-pub async fn deliver_callbacks(pool: &PgPool, definition: Definition) -> sqlx::Result<()> {
+pub async fn deliver_callbacks<S>(pool: &PgPool, definition: Definition<S>) -> sqlx::Result<()> {
     let registry = registry(definition)?;
     crate::server::delivery::deliver(pool, &registry).await
 }
 
 /// Prunes one batch of a task's old chains with `between` awaited between pruning's two steps (taking
 /// the locks, then removing what may still go), so a test can change the data in that window.
-pub async fn prune_old_chains_with_a_pause<F: Future<Output = ()>>(
+pub async fn prune_old_chains_with_a_pause<S, F: Future<Output = ()>>(
     pool: &PgPool,
-    definition: Definition,
+    definition: Definition<S>,
     task: &str,
     between: impl FnOnce() -> F,
 ) -> sqlx::Result<i64> {
@@ -118,18 +118,18 @@ pub async fn prune_old_chains_with_a_pause<F: Future<Output = ()>>(
 }
 
 /// Registers the definition's schedules, as each server does at start and every minute.
-pub async fn register_schedules(pool: &PgPool, definition: Definition) -> sqlx::Result<()> {
+pub async fn register_schedules<S>(pool: &PgPool, definition: Definition<S>) -> sqlx::Result<()> {
     let registry = registry(definition)?;
     crate::server::fire::register(pool, &registry).await
 }
 
 /// One pass of firing the definition's due schedules, as the server runs it every `poll`.
-pub async fn fire_due_schedules(pool: &PgPool, definition: Definition) -> sqlx::Result<()> {
+pub async fn fire_due_schedules<S>(pool: &PgPool, definition: Definition<S>) -> sqlx::Result<()> {
     let registry = registry(definition)?;
     crate::server::fire::fire_due(pool, &registry).await
 }
 
 /// The registry a role would build from this definition, or the definition's problems as an error.
-fn registry(definition: Definition) -> sqlx::Result<Registry> {
+fn registry<S>(definition: Definition<S>) -> sqlx::Result<Registry> {
     Registry::build(definition).map_err(|problems| sqlx::Error::Protocol(format!("{problems:?}")))
 }

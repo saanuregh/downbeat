@@ -22,8 +22,9 @@ pub mod runtime_tasks;
 pub mod scheduling_tasks;
 
 pub use definition::{
-    DEFAULT_SETTINGS, DEFINITION_ENV, FINISHED_DIR, SCHEDULES, ScheduleGroup, WITHOUT_ON_EVENT, definition,
-    definition_for, definition_with_manual_migrations, definition_without_callbacks,
+    AppState, DEFAULT_SETTINGS, DEFINITION_ENV, FINISHED_DIR, SCHEDULES, STATE_BUILDS, STATE_BUILDS_DIR, STATE_FAILS,
+    ScheduleGroup, WITHOUT_ON_EVENT, definition, definition_for, definition_with_manual_migrations,
+    definition_without_callbacks,
 };
 pub use misc_tasks::*;
 
@@ -474,7 +475,7 @@ pub fn leaves_a_process_behind() -> Program {
     shell("sleep 300 & echo started")
 }
 
-fn basics(pipeline: &mut Pipeline) {
+fn basics(pipeline: &mut Pipeline<AppState>) {
     pipeline.task(echo);
     pipeline.task(shout).after(echo);
     pipeline.task(both).after((echo, shout));
@@ -495,7 +496,7 @@ fn basics(pipeline: &mut Pipeline) {
     pipeline.task(after_rehearses).after(rehearses).only_if(not_told_to_skip);
 }
 
-fn failures(pipeline: &mut Pipeline) {
+fn failures(pipeline: &mut Pipeline<AppState>) {
     pipeline.task(flaky);
     pipeline.task(panics);
     pipeline.task(after_panics).after(panics);
@@ -519,7 +520,7 @@ fn failures(pipeline: &mut Pipeline) {
     pipeline.task(stops_when_asked);
 }
 
-fn links(pipeline: &mut Pipeline) {
+fn links(pipeline: &mut Pipeline<AppState>) {
     pipeline.task(starts_line);
     pipeline.task(on_its_own_queue).after(starts_line);
     pipeline
@@ -529,7 +530,7 @@ fn links(pipeline: &mut Pipeline) {
     pipeline.task(frequent_flop);
     pipeline.task(naps);
     pipeline.task(fails_when_asked_to_stop);
-    pipeline.task(needs_the_warehouse);
+    pipeline.task(reads_the_state);
     pipeline.task(hands_on);
     pipeline.task(lines_up);
     pipeline.task(in_turn).after(lines_up.map(|_: Text| Text { text: "in turn".into() }));
@@ -545,7 +546,7 @@ fn links(pipeline: &mut Pipeline) {
     pipeline.task(fails_with_a_nul);
 }
 
-fn clock(pipeline: &mut Pipeline, schedules: ScheduleGroup) {
+fn clock(pipeline: &mut Pipeline<AppState>, schedules: ScheduleGroup) {
     // An hour's expiry, not the default one interval: a held run would otherwise expire just as
     // the next occurrence falls due, and a reaper sweep before that firing replaces it.
     pipeline

@@ -23,8 +23,10 @@ Modules: `task/`, `definition.rs`, `registry/`, `check.rs`, `env.rs`, `cli.rs`, 
 1. A task's name is its function's name, or the `name` given in its attribute. Names must be unique
    across the definition.
 2. A task function must be `async`, non-generic, take `Run` first, then `date: ForDate` if it is
-   dated, then at most one input by value, then any number of dependencies by shared reference,
-   and return `TaskResult<T>` with `T: TaskData`.
+   dated, then at most one input by value, then at most one shared reference, the definition's
+   state `&S`, and return `TaskResult<T>` with `T: TaskData`. A task that takes `&S` must compile
+   only in a pipeline of a `Definition<S>`, and one that takes no state in any, because a
+   mismatched state found at run time would fail every run of the task.
    A program task's function (`#[program]`) must not be `async`, must take `date: ForDate` first
    if it is dated, then at most its input, and must return `Program`; its output is `()`, because
    a program reports only its exit status. The macros reject
@@ -37,10 +39,13 @@ Modules: `task/`, `definition.rs`, `registry/`, `check.rs`, `env.rs`, `cli.rs`, 
    (which every role, `check`, `run-once`, `InAppClient` and every child process do) must fail on
    any problem listed in [Testing](../build/testing.md#check), and a role
    must refuse to start.
-4. The definition must be made with a zone (`Definition::new(zone)`); there is no default, and
-   building the registry must fail on an empty or unknown one.
-5. A dependency must be built at most once per process, on first use, by the definition's
-   builder. A failed build must fail the call that needed it, as an `error`.
+4. The definition must be made with a zone, a `chrono_tz::Tz` (`Definition::new(zone, state)` or
+   `Definition::without_state(zone)`); there is no default.
+5. The definition's state must be built at most once per process, lazily, by the definition's
+   builder, when a task that takes it is first called there; never by the server, `check`, an
+   `InAppClient`, or a process that only builds the registry, because a build may connect to the
+   product's services. A failed build must fail the call that needed it, as an `error` with the
+   builder's text, and is not kept, so the next call tries again.
 6. A value (input, output, checkpoint) must be at most 64 KiB as JSON (`MAX_VALUE_BYTES`).
    Progress text, and the text of an error, panic, skip or not-ready reason, is cut to 64 KiB in
    the child, ending in ` [cut]`. In that text, a warning and a program's stderr tail, a NUL
@@ -79,8 +84,7 @@ Modules: `task/`, `definition.rs`, `registry/`, `check.rs`, `env.rs`, `cli.rs`, 
 10. A task's `dates` rule (returning `DateIs`), `not_before` rule and `not_after` rule (each
     returning `Option<DateTime<Utc>>`) are each a named function of the date, `fn(NaiveDate)`, or
     of the date and the task's input, `fn(NaiveDate, &Input)`, called synchronously; a rule reads
-    no value the definition provides, so planning a schedule builds none of the product's
-    dependencies. Building the registry must fail on a closure or
+    no state, so planning a schedule never builds the definition's state. Building the registry must fail on a closure or
     any other function whose name is not an identifier, such as a function pointer, as it must for
     an `.only_if` test, because each is shown by its name. A generic
     function's name leaves out its type arguments.

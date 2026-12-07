@@ -16,7 +16,7 @@ fn tasks(pipeline: &mut Pipeline) {
 }
 
 fn definition(settings: Settings) -> Definition {
-    let mut definition = Definition::new("UTC");
+    let mut definition = Definition::without_state(chrono_tz::UTC);
     definition.settings(settings);
     definition.pipeline("tasks", tasks);
     definition

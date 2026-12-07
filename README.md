@@ -23,9 +23,9 @@ hours the product fetches prices; whenever they changed, it builds candles.
 
 ```rust
 #[task(dates = trading_days, attempts = 3, backoff = 10.seconds()..=2.minutes(), keep_runs_at_most = 50)]
-async fn fetch_prices(run: Run, date: ForDate, exchange: &Exchange) -> TaskResult<Prices> {
+async fn fetch_prices(run: Run, date: ForDate, market: &Market) -> TaskResult<Prices> {
     run.progress("asking the exchange");
-    let count = exchange.prices_for(*date, run.now());
+    let count = market.exchange.prices_for(*date, run.now());
     if count == 0 {
         return skip("the exchange has published nothing yet");
     }
@@ -53,7 +53,7 @@ fn half_hours_of_the_session() -> Vec<String> {
     (0..13).map(|step| (open + chrono::TimeDelta::minutes(30 * step)).format("%H:%M").to_string()).collect()
 }
 
-fn market_hours(pipeline: &mut Pipeline) {
+fn market_hours(pipeline: &mut Pipeline<Market>) {
     pipeline.task(fetch_prices).schedule(daily_at(half_hours_of_the_session()).expire_after(30.minutes()));
     pipeline.task(build_candles).after(fetch_prices);
     pipeline.task(export_csv).after(build_candles);
@@ -62,7 +62,8 @@ fn market_hours(pipeline: &mut Pipeline) {
 
 What a task is on its own is written on the task: how it runs (`attempts`, `timeout`, `queue`),
 which dates it has (`dates`) and whether an unchanged input skips it (`if_changed`).
-What starts it and what it follows are written in the pipeline.
+What starts it and what it follows are written in the pipeline. `Market` is the product's state,
+which a task takes by reference; a task that takes another state does not compile in this pipeline.
 
 ## Quick start
 

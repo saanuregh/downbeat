@@ -37,8 +37,8 @@ pub use run::{MAX_VALUE_BYTES, Run, Start};
 pub(crate) use run::{RunLink, RunStartRequest, decode, storable_text, without_nul};
 pub(crate) use warnings::Warnings;
 
-use crate::dependencies::{Dependencies, Dependency};
 use crate::schedule::{DateIs, DateRule, DatesRule, NotAfterRule, NotBeforeRule, erase};
+use crate::state::LazyState;
 
 /// Every `#[task]` and `#[program]` in the binary registers its name here, so `check` can name a
 /// task that no pipeline uses.
@@ -63,10 +63,22 @@ pub trait Task: Copy + Send + Sync + 'static {
     type Output: TaskData;
     /// The task's name, stored with every run.
     const NAME: &'static str;
+}
 
-    /// The task with its types erased, for the engine.
+/// A task that runs in a definition whose state is `S`: `#[task]` implements it for every `S` when
+/// the function takes no state, and for `S` alone when it takes `state: &S`. A pipeline of a
+/// `Definition<S>` names only tasks that implement it, so a task taking another state does not
+/// compile there.
+#[diagnostic::on_unimplemented(
+    message = "the task `{Self}` does not take the definition's state `{S}`",
+    label = "this task takes another state",
+    note = "a task in a `Definition<{S}>` takes `&{S}` or no state; give the task `&{S}`, or name it in a definition whose state it takes",
+    note = "if the type it takes by reference is its input, take the input by value instead"
+)]
+pub trait RunsWith<S>: Task {
+    /// The task with its types erased, for the engine, its body reading this state.
     #[doc(hidden)]
-    fn spec() -> TaskSpec;
+    fn spec(state: &Arc<LazyState<S>>) -> TaskSpec;
 }
 
 /// What the engine keeps about a task.
@@ -92,7 +104,6 @@ pub struct TaskSpec {
     pub(crate) not_after: Option<NotAfterRule>,
     /// `if_changed`: a run whose input is the one the task last succeeded on is skipped.
     pub(crate) if_changed: bool,
-    pub(crate) dependencies: Vec<Dependency>,
     pub(crate) body: Body,
     pub(crate) input_ops: InputOps,
     /// Decode and re-encode an output: for a person recording one by hand.
@@ -120,9 +131,9 @@ pub type ProgramFn = fn(Value, Option<chrono::NaiveDate>) -> std::result::Result
 /// For `one_per = field`: the field's value in an input, as text.
 pub type TurnValueFn = fn(&Value) -> std::result::Result<String, String>;
 
-/// A task function with its types erased: decode the input, fetch the dependencies, call it,
-/// encode the output.
-pub type FunctionBody = fn(Run, Value, Arc<Dependencies>) -> BoxFuture<'static, TaskResult<Value>>;
+/// A task function with its types erased: decode the input, build or read the state it takes, call
+/// it, encode the output.
+pub type FunctionBody = Arc<dyn Fn(Run, Value) -> BoxFuture<'static, TaskResult<Value>> + Send + Sync>;
 
 /// Operations on a task's input that need its type.
 pub(crate) struct InputOps {
@@ -164,11 +175,10 @@ impl TaskSpec {
     pub fn function<J: Task>(
         description: Option<&'static str>,
         limits: Limits,
-        dependencies: Vec<Dependency>,
         turn_value: Option<TurnValueFn>,
         body: FunctionBody,
     ) -> Self {
-        Self::new::<J>(description, limits, dependencies, turn_value, Body::Function(body))
+        Self::new::<J>(description, limits, turn_value, Body::Function(body))
     }
 
     /// A task done by a program. Used by `#[program]`.
@@ -179,13 +189,12 @@ impl TaskSpec {
         turn_value: Option<TurnValueFn>,
         program: ProgramFn,
     ) -> Self {
-        Self::new::<J>(description, limits, Vec::new(), turn_value, Body::Program(program))
+        Self::new::<J>(description, limits, turn_value, Body::Program(program))
     }
 
     fn new<J: Task>(
         description: Option<&'static str>,
         limits: Limits,
-        dependencies: Vec<Dependency>,
         turn_value: Option<TurnValueFn>,
         body: Body,
     ) -> Self {
@@ -202,7 +211,6 @@ impl TaskSpec {
             not_before: None,
             not_after: None,
             if_changed: false,
-            dependencies,
             body,
             input_ops: InputOps { normalize: normalize::<J::Input>, hash: hash::<J::Input>, turn_value },
             normalize_output: normalize::<J::Output>,

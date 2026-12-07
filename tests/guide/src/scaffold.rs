@@ -52,6 +52,18 @@ pub struct ReportRequest {
 #[derive(Debug)]
 pub struct Exchange;
 
+/// The market example's state, which its tasks take as `&Market`.
+#[derive(Debug)]
+pub struct Market {
+    pub exchange: Exchange,
+}
+
+impl Market {
+    pub async fn connect() -> anyhow::Result<Market> {
+        Ok(Market { exchange: Exchange })
+    }
+}
+
 impl Exchange {
     pub fn prices_for(&self, _date: NaiveDate, _now: chrono::DateTime<chrono::Utc>) -> u32 {
         0
@@ -70,8 +82,8 @@ pub fn trading_days(_date: NaiveDate) -> DateIs {
     DateIs::Open
 }
 
-pub fn definition() -> Definition {
-    Definition::new("UTC")
+pub fn definition() -> Definition<Market> {
+    Definition::new(chrono_tz::UTC, Market::connect)
 }
 
 /// A product's deployments, as the schedules page writes them.
@@ -81,8 +93,8 @@ pub enum AppEnv {
     Staging,
 }
 
-pub fn definition_for(_env: AppEnv) -> Definition {
-    Definition::new("UTC")
+pub fn definition_for(_env: AppEnv) -> Definition<Market> {
+    Definition::new(chrono_tz::UTC, Market::connect)
 }
 
 pub mod alerts {
@@ -97,9 +109,9 @@ pub mod metrics {
 
 /// As in the market example.
 #[task(dates = trading_days)]
-pub async fn fetch_prices(run: Run, date: ForDate, exchange: &Exchange) -> TaskResult<Prices> {
+pub async fn fetch_prices(run: Run, date: ForDate, market: &Market) -> TaskResult<Prices> {
     run.progress("asking the exchange");
-    let count = exchange.prices_for(*date, run.now());
+    let count = market.exchange.prices_for(*date, run.now());
     if count == 0 {
         return skip("the exchange has published nothing yet");
     }

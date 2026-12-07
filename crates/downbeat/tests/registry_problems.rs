@@ -35,7 +35,7 @@ async fn never_named(_run: Run) -> TaskResult<u32> {
 type NamedPipeline<'a> = (&'a str, fn(&mut Pipeline));
 
 fn problems_of(pipelines: &[NamedPipeline<'_>]) -> Vec<String> {
-    let mut definition = Definition::new("UTC");
+    let mut definition = Definition::without_state(chrono_tz::UTC);
     for (name, pipeline) in pipelines {
         definition.pipeline(name, *pipeline);
     }
@@ -159,16 +159,6 @@ fn empty_daily_at(pipeline: &mut Pipeline) {
 fn an_empty_daily_at_is_reported() {
     let problems = problems_of(&[("p", empty_daily_at)]);
     assert_reported(&problems, "plain: daily_at needs at least one time");
-}
-
-#[test]
-fn an_unknown_zone_is_reported_for_the_definition() {
-    let mut definition = Definition::new("Mars/Olympus_Mons");
-    definition.pipeline("p", only_plain);
-    assert_reported(
-        downbeat::testing::check(definition).unwrap_err().lines(),
-        "definition: 'Mars/Olympus_Mons' is not a time zone",
-    );
 }
 
 fn no_weekdays(pipeline: &mut Pipeline) {
@@ -388,14 +378,4 @@ fn a_limit_that_cannot_work_is_reported() {
     assert_reported(&problems, "zero_give_up: give_up_after must be more than zero");
     assert_reported(&problems, "keeps_no_runs: keep_runs_at_most must be 1 or more");
     assert_reported(&problems, "backoff_above_its_max: backoff starts at 10m, above its maximum of 1m");
-}
-
-#[test]
-fn a_type_provided_twice_is_reported() {
-    let mut definition = Definition::new("UTC");
-    definition.pipeline("p", only_plain);
-    definition.provide(|| async { Ok::<_, std::convert::Infallible>(7_u64) });
-    definition.provide(|| async { Ok::<_, std::convert::Infallible>(8_u64) });
-    let problems = downbeat::testing::check(definition).unwrap_err();
-    assert_reported(problems.lines(), "definition: u64 is provided twice");
 }

@@ -110,7 +110,7 @@ fn brokers(pipeline: &mut Pipeline, deployment: Deployment) {
 }
 
 fn definition_for(deployment: Deployment) -> Definition {
-    let mut definition = Definition::new("Asia/Kolkata");
+    let mut definition = Definition::without_state(chrono_tz::Asia::Kolkata);
     definition.pipeline("brokers", move |pipeline| brokers(pipeline, deployment));
     definition
 }

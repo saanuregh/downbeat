@@ -1,5 +1,5 @@
-//! How runs end: success, links and joins, conditions, retries, failures of every kind, a
-//! dependency that cannot be built, and text cut to fit.
+//! How runs end: success, links and joins, conditions, retries, failures of every kind, and text
+//! cut to fit.
 
 use crate::support;
 
@@ -334,21 +334,6 @@ async fn an_error_with_a_nul_character_is_stored_with_it_replaced() {
     let failed = finished(&database.pool, run, SOON).await;
     assert_eq!(failed.status, "failed");
     assert!(failed.reason.contains("bad row a\u{fffd}b"), "{}", failed.reason);
-}
-
-#[tokio::test]
-async fn a_dependency_that_cannot_be_built_fails_the_call_as_an_error() {
-    let database = Database::fresh().await;
-    let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let _app = App::start(&database);
-
-    let needs = client.start(needs_the_warehouse, ()).await.unwrap().run_id();
-    let done = finished(&database.pool, needs, SOON).await;
-    assert_eq!((done.status.as_str(), done.failed_because.as_deref()), ("failed", Some("error")));
-    assert!(done.reason.contains("the warehouse is closed"), "{}", done.reason);
-
-    let other = client.start(echo, Text { text: "unaffected".into() }).await.unwrap().run_id();
-    assert_eq!(finished(&database.pool, other, SOON).await.status, "succeeded", "other tasks still run");
 }
 
 #[tokio::test]

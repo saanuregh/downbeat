@@ -115,9 +115,9 @@ A list of clock times often stands in for something else. Say what you mean:
 
 ## Zones and clock changes
 
-- The definition takes its zone, an IANA name, when it is made: `Definition::new("Asia/Kolkata")`.
-  There is no implicit UTC. Every schedule uses it.
-- `check` fails on a zone it does not know.
+- The definition takes its zone, a `chrono_tz::Tz`, when it is made:
+  `Definition::without_state(chrono_tz::Asia::Kolkata)`. There is no implicit UTC. Every schedule
+  uses it. A zone that does not exist does not compile.
 
 Wall-clock times are resolved in the zone and stored in UTC:
 
@@ -234,7 +234,7 @@ pub fn definition() -> Definition {
 }
 
 pub fn definition_for(env: AppEnv) -> Definition {
-    let mut definition = Definition::new("Asia/Kolkata");
+    let mut definition = Definition::without_state(chrono_tz::Asia::Kolkata);
     definition.pipeline("upkeep", move |pipeline| upkeep(pipeline, env));
     definition
 }

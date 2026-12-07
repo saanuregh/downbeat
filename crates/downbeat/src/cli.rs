@@ -169,7 +169,7 @@ fn parse_queues(text: &str) -> Option<Vec<(String, u32)>> {
 }
 
 /// Runs the command line given in `args` (the first item is the program's name).
-pub(crate) fn run(args: Vec<OsString>, definition: fn() -> Definition) -> ExitCode {
+pub(crate) fn run<S>(args: Vec<OsString>, definition: fn() -> Definition<S>) -> ExitCode {
     if let Some(refusal) = env::unknown_variables(std::env::vars_os().map(|(name, _)| name)) {
         eprintln!("error: {refusal}");
         return ExitCode::FAILURE;
@@ -207,7 +207,7 @@ pub(crate) fn init_logging() {
     };
 }
 
-async fn dispatch(command: Command, definition: fn() -> Definition) -> Result<ExitCode, ProcessError> {
+async fn dispatch<S>(command: Command, definition: fn() -> Definition<S>) -> Result<ExitCode, ProcessError> {
     match command {
         Command::Check => Ok(crate::check::run(definition())),
         Command::RunOnce { task, input, date, dry_run } => {
@@ -236,13 +236,13 @@ async fn dispatch(command: Command, definition: fn() -> Definition) -> Result<Ex
     }
 }
 
-fn build_registry(definition: Definition) -> Result<Arc<Registry>, crate::Error> {
+fn build_registry<S>(definition: Definition<S>) -> Result<Arc<Registry>, crate::Error> {
     Ok(Arc::new(Registry::build_or_explain(definition)?))
 }
 
 /// Starts the server role, the worker role, or both, until SIGTERM or Ctrl-C.
-async fn serve(
-    definition: fn() -> Definition,
+async fn serve<S>(
+    definition: fn() -> Definition<S>,
     queues: Option<Vec<(String, u32)>>,
     listen: Option<Listen>,
 ) -> Result<ExitCode, ProcessError> {
@@ -330,7 +330,7 @@ async fn wait_for_signal(shutdown: Shutdown, stop_server: CancellationToken) {
 }
 
 /// `start`: checks the task and the input here, then calls `tasks.start` on the server.
-async fn start(args: StartArgs, definition: Definition) -> Result<ExitCode, ProcessError> {
+async fn start<S>(args: StartArgs, definition: Definition<S>) -> Result<ExitCode, ProcessError> {
     use crate::rpc::types::{Preview, StartRequest, Started};
     use crate::rpc::{Client, Request};
 
@@ -408,7 +408,7 @@ fn server_and_key(server_url: Option<String>, local: bool) -> Result<(String, St
     Ok((url, key))
 }
 
-async fn health(common: &Common, definition: Definition) -> Result<ExitCode, ProcessError> {
+async fn health<S>(common: &Common, definition: Definition<S>) -> Result<ExitCode, ProcessError> {
     let registry = build_registry(definition)?;
     let options: sqlx::postgres::PgConnectOptions = common.database_url.parse()?;
     let pool = sqlx::postgres::PgPoolOptions::new().max_connections(1).connect_with(options).await?;

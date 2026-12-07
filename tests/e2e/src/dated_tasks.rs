@@ -5,7 +5,7 @@
 
 use downbeat::prelude::*;
 
-use crate::{ScheduleGroup, Text};
+use crate::{AppState, ScheduleGroup, Text};
 
 /// A date is valid on odd days of the month only.
 pub fn odd_days(date: NaiveDate) -> DateIs {
@@ -252,7 +252,7 @@ pub async fn deadline_in_input(run: Run, deadline: Deadline) -> TaskResult<()> {
     Ok(())
 }
 
-pub(crate) fn dated_rules_tasks(pipeline: &mut Pipeline, schedules: ScheduleGroup) {
+pub(crate) fn dated_rules_tasks(pipeline: &mut Pipeline<AppState>, schedules: ScheduleGroup) {
     const RULES: &[ScheduleGroup] = &[ScheduleGroup::Rules];
     const FIRING: &[ScheduleGroup] = &[ScheduleGroup::Firing];
     pipeline

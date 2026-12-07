@@ -27,7 +27,7 @@ fn sessions(pipeline: &mut Pipeline) {
 
 /// Every task in this test binary must be in the definition, so both tests share one.
 fn definition() -> Definition {
-    let mut definition = Definition::new("Asia/Kolkata");
+    let mut definition = Definition::without_state(chrono_tz::Asia::Kolkata);
     definition.pipeline("sessions", sessions);
     definition.pipeline("markets", markets);
     definition

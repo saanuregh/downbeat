@@ -5,7 +5,7 @@
 use chrono::{DateTime, Datelike, Utc};
 use downbeat::prelude::*;
 
-use crate::{Deployment, trading_days};
+use crate::{Deployment, Market, trading_days};
 
 /// A broker the product holds accounts with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TaskData)]
@@ -137,7 +137,7 @@ fn every_refresh_succeeded(report: &RefreshReport) -> bool {
     report.failed == 0
 }
 
-pub(crate) fn accounts(pipeline: &mut Pipeline, deployment: Deployment) {
+pub(crate) fn accounts(pipeline: &mut Pipeline<Market>, deployment: Deployment) {
     // The brokers share API keys between deployments, so dev refreshes a minute after production.
     let refreshes = pipeline.task(refresh_token);
     match deployment {

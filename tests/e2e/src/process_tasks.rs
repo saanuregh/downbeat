@@ -5,7 +5,7 @@ use std::time::Duration;
 use downbeat::prelude::*;
 use serde::{Deserialize, Deserializer, Serialize};
 
-use crate::{Number, Text, shell};
+use crate::{AppState, Number, Text, shell};
 
 /// An output whose decoding panics for the text `panic`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TaskData)]
@@ -288,7 +288,7 @@ pub async fn names_its_downbeat_variables(_run: Run) -> TaskResult<Text> {
     Ok(Text { text: names.join(",") })
 }
 
-pub(crate) fn process_rules_tasks(pipeline: &mut Pipeline) {
+pub(crate) fn process_rules_tasks(pipeline: &mut Pipeline<AppState>) {
     pipeline.task(tells_its_runtime);
     pipeline.task(names_its_downbeat_variables);
     pipeline.task(names_its_program_slowly);

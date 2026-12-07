@@ -20,10 +20,17 @@ use chrono::Datelike;
 use downbeat::prelude::*;
 pub use exchange::{Candles, Exchange, Prices};
 
+/// The market's state: what its tasks share, built once in each process that runs one of them.
+#[derive(Debug)]
+pub struct Market {
+    /// The exchange the prices come from.
+    pub exchange: Exchange,
+}
+
 #[task(dates = trading_days, attempts = 3, backoff = 10.seconds()..=2.minutes(), keep_runs_at_most = 50)]
-pub async fn fetch_prices(run: Run, date: ForDate, exchange: &Exchange) -> TaskResult<Prices> {
+pub async fn fetch_prices(run: Run, date: ForDate, market: &Market) -> TaskResult<Prices> {
     run.progress("asking the exchange");
-    let count = exchange.prices_for(*date, run.now());
+    let count = market.exchange.prices_for(*date, run.now());
     if count == 0 {
         return skip("the exchange has published nothing yet");
     }
@@ -96,7 +103,7 @@ fn half_hours_of_the_session() -> Vec<String> {
     (0..13).map(|step| (open + chrono::TimeDelta::minutes(30 * step)).format("%H:%M").to_string()).collect()
 }
 
-fn market_hours(pipeline: &mut Pipeline, deployment: Deployment) {
+fn market_hours(pipeline: &mut Pipeline<Market>, deployment: Deployment) {
     // In the demo's dev deployment a schedule with its own name fetches every five minutes all
     // day, so there is always something to watch.
     let fetches = pipeline.task(fetch_prices);
@@ -112,11 +119,11 @@ fn market_hours(pipeline: &mut Pipeline, deployment: Deployment) {
     pipeline.task(export_csv).after(build_candles);
 }
 
-fn after_close(pipeline: &mut Pipeline) {
+fn after_close(pipeline: &mut Pipeline<Market>) {
     pipeline.task(daily_report).schedule(daily_at(["16:00"])).needs(fetch_prices.done_on_same_date());
 }
 
-fn upkeep(pipeline: &mut Pipeline) {
+fn upkeep(pipeline: &mut Pipeline<Market>) {
     pipeline.task(housekeeping).schedule(daily_at(["02:00"]));
 }
 
@@ -143,14 +150,15 @@ impl Deployment {
 
 /// The product's definition for the deployment this process runs in: every role and every child
 /// process builds it.
-pub fn definition() -> Definition {
+pub fn definition() -> Definition<Market> {
     definition_for(Deployment::current())
 }
 
 /// The product's definition in one deployment, so a test can check each.
-pub fn definition_for(deployment: Deployment) -> Definition {
-    let mut definition = Definition::new("Asia/Kolkata");
-    definition.provide(|| async { Ok::<_, std::convert::Infallible>(Exchange) });
+pub fn definition_for(deployment: Deployment) -> Definition<Market> {
+    let mut definition = Definition::new(chrono_tz::Asia::Kolkata, || async {
+        Ok::<_, std::convert::Infallible>(Market { exchange: Exchange })
+    });
     definition.settings(downbeat::Settings {
         // Look for work twice a second, so the console shows a start at once.
         poll: std::time::Duration::from_millis(500),

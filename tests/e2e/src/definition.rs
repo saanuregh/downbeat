@@ -1,6 +1,7 @@
-//! The test product's definition: its pipelines, settings, providers and hooks, and the group of
+//! The test product's definition: its state, pipelines, settings and hooks, and the group of
 //! test-only schedules each process has.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use downbeat::{Definition, Migrations, Schedule, Settings};
@@ -89,14 +90,48 @@ pub const DEFINITION_ENV: &str = "E2E_DEFINITION_ENV";
 /// When set, the test product runs with the engine's default settings instead of the fast test ones.
 pub const DEFAULT_SETTINGS: &str = "E2E_DEFAULT_SETTINGS";
 
+/// When set, each build of the state leaves a file in this directory: `built-<process id>-<count>`,
+/// the count being how many times this process has built it.
+pub const STATE_BUILDS_DIR: &str = "E2E_STATE_BUILDS_DIR";
+
+/// When set, building the state fails with this text.
+pub const STATE_FAILS: &str = "E2E_STATE_FAILS";
+
+/// How many times this process has built the state.
+pub static STATE_BUILDS: AtomicUsize = AtomicUsize::new(0);
+
+/// The test product's state, which `reads_the_state` takes.
+#[derive(Debug)]
+pub struct AppState {
+    /// The id of the process that built it.
+    pub built_in: u32,
+}
+
+impl AppState {
+    /// Builds the state, as the engine does on a task's first use of it in a process: counted, and
+    /// recorded or failed as `E2E_STATE_BUILDS_DIR` and `E2E_STATE_FAILS` ask.
+    async fn build() -> Result<AppState, String> {
+        let count = STATE_BUILDS.fetch_add(1, Ordering::SeqCst) + 1;
+        let built_in = std::process::id();
+        if let Some(dir) = std::env::var_os(STATE_BUILDS_DIR) {
+            let file = std::path::Path::new(&dir).join(format!("built-{built_in}-{count}"));
+            tokio::fs::write(file, "").await.map_err(|error| error.to_string())?;
+        }
+        match std::env::var(STATE_FAILS) {
+            Ok(text) => Err(text),
+            Err(_) => Ok(AppState { built_in }),
+        }
+    }
+}
+
 /// The test product's definition, with short timings so tests run quickly, and the schedules of
 /// the group `E2E_SCHEDULES` names.
-pub fn definition() -> Definition {
+pub fn definition() -> Definition<AppState> {
     definition_for(ScheduleGroup::current())
 }
 
 /// The test product's definition with the schedules of this group.
-pub fn definition_for(schedules: ScheduleGroup) -> Definition {
+pub fn definition_for(schedules: ScheduleGroup) -> Definition<AppState> {
     let mut definition = without_callbacks_for(schedules);
     // Each finished run is written to a file named by its id in this directory, when it is set,
     // holding its status, and to `<id>.json`, holding the delivered view; each other event to
@@ -139,20 +174,21 @@ async fn write_delivery(dir: Option<&std::path::Path>, delivery: downbeat::Event
 }
 
 /// The test product, set to leave migrating to a separate step.
-pub fn definition_with_manual_migrations() -> Definition {
+pub fn definition_with_manual_migrations() -> Definition<AppState> {
     let mut definition = definition();
     definition.migrations(Migrations::Manual);
     definition
 }
 
 /// The same pipelines and settings, with no `on_event`.
-pub fn definition_without_callbacks() -> Definition {
+pub fn definition_without_callbacks() -> Definition<AppState> {
     without_callbacks_for(ScheduleGroup::current())
 }
 
-fn without_callbacks_for(schedules: ScheduleGroup) -> Definition {
+fn without_callbacks_for(schedules: ScheduleGroup) -> Definition<AppState> {
     // `tests/dates/zones.rs` sets E2E_ZONE to run the product outside UTC.
-    let mut definition = Definition::new(&std::env::var("E2E_ZONE").unwrap_or_else(|_| "UTC".into()));
+    let zone = std::env::var("E2E_ZONE").map_or(chrono_tz::UTC, |zone| zone.parse().expect("E2E_ZONE names a zone"));
+    let mut definition = Definition::new(zone, AppState::build);
     // `tests/command_line/migrations.rs` sets E2E_MIGRATIONS to `manual` to start the product without migrating.
     if std::env::var("E2E_MIGRATIONS").as_deref() == Ok("manual") {
         definition.migrations(Migrations::Manual);
@@ -183,7 +219,6 @@ fn without_callbacks_for(schedules: ScheduleGroup) -> Definition {
     definition.pipeline("process_rules", process_tasks::process_rules_tasks);
     definition.pipeline("program_steps", program_steps::program_steps_tasks);
     definition.pipeline("measured", move |pipeline| measured::measured_tasks(pipeline, schedules));
-    definition.provide(|| async { Err::<Warehouse, _>("the warehouse is closed") });
     if std::env::var_os(DEFINITION_ENV).is_some() {
         definition.pass_env(["E2E_SHARED"]);
         definition.pass_secret_env(["E2E_DEFINITION_SECRET"]);

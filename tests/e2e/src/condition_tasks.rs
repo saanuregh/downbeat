@@ -3,7 +3,7 @@
 use downbeat::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use crate::{FINISHED_DIR, Number, Text, shell};
+use crate::{AppState, FINISHED_DIR, Number, Text, shell};
 
 /// A value with a key that decides its turn, and a flag that is left out of its comparison.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TaskData)]
@@ -126,7 +126,7 @@ pub fn fails_with_a_secret() -> Program {
     shell("echo \"the password is $E2E_SECRET\" >&2; exit 4").pass_secret_env(["E2E_SECRET"])
 }
 
-pub(crate) fn condition_rules_tasks(pipeline: &mut Pipeline) {
+pub(crate) fn condition_rules_tasks(pipeline: &mut Pipeline<AppState>) {
     pipeline.task(done_recently);
     pipeline.task(needs_recent_success).needs(done_recently.done_within(4.seconds()));
     pipeline.task(counts_its_tests).only_if(counted_only_if).needs(done_recently.done_within(4.seconds()));

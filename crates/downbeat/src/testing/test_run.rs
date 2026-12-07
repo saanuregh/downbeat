@@ -20,8 +20,11 @@ use crate::task::{
 /// A run for a task's test: give it to the task's generated `.test(&run, …)`, then read what the
 /// function did through it. Attempt 1, due now, on the real clock in UTC, never cancelled, with
 /// no date. Each `.test` call with the same `TestRun` adds to the same records.
-#[derive(Debug)]
-pub struct TestRun {
+///
+/// `S` is the state the function is given, set with [`TestRun::with_state`]; `()` without one. The
+/// test of a task that takes `&S` takes only a `TestRun<S>`, so leaving the state out does not
+/// compile.
+pub struct TestRun<S = ()> {
     attempt: u32,
     due_at: DateTime<Utc>,
     for_date: Option<NaiveDate>,
@@ -31,6 +34,24 @@ pub struct TestRun {
     cancelled: CancellationToken,
     last_checkpoint: Option<Value>,
     records: Arc<Records>,
+    state: S,
+}
+
+impl<S> std::fmt::Debug for TestRun<S> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TestRun")
+            .field("attempt", &self.attempt)
+            .field("due_at", &self.due_at)
+            .field("for_date", &self.for_date)
+            .field("dry_run", &self.dry_run)
+            .field("zone", &self.zone)
+            .field("clock", &self.clock)
+            .field("cancelled", &self.cancelled)
+            .field("last_checkpoint", &self.last_checkpoint)
+            .field("records", &self.records)
+            .field("state", &std::any::type_name::<S>())
+            .finish()
+    }
 }
 
 impl Default for TestRun {
@@ -52,9 +73,29 @@ impl TestRun {
             cancelled: CancellationToken::new(),
             last_checkpoint: None,
             records: Arc::new(Records::default()),
+            state: (),
         }
     }
 
+    /// With this state, which the function gets as its `&S`, as the definition's state would be
+    /// built in production. A task that takes `&S` is tested only with it.
+    pub fn with_state<S>(self, state: S) -> TestRun<S> {
+        TestRun {
+            attempt: self.attempt,
+            due_at: self.due_at,
+            for_date: self.for_date,
+            dry_run: self.dry_run,
+            zone: self.zone,
+            clock: self.clock,
+            cancelled: self.cancelled,
+            last_checkpoint: self.last_checkpoint,
+            records: self.records,
+            state,
+        }
+    }
+}
+
+impl<S> TestRun<S> {
     /// For this date: what a dated task's or program task's test needs. A dated task's test without it
     /// panics. The tasks the function starts are started for this date too.
     #[must_use]
@@ -118,7 +159,7 @@ impl TestRun {
     ///
     /// When the checkpoint cannot be encoded as JSON.
     #[must_use]
-    pub fn last_checkpoint<S: Serialize>(mut self, saved: &S) -> Self {
+    pub fn last_checkpoint<C: Serialize>(mut self, saved: &C) -> Self {
         self.last_checkpoint = Some(serde_json::to_value(saved).expect("a checkpoint encodes as JSON"));
         self
     }
@@ -193,12 +234,12 @@ impl TestRun {
         lock(&self.records.warnings).clone()
     }
 
-    /// The checkpoints the function saved with [`Run::checkpoint`], in order, each decoded as `S`.
+    /// The checkpoints the function saved with [`Run::checkpoint`], in order, each decoded as `C`.
     ///
     /// # Panics
     ///
-    /// When a checkpoint does not decode as `S`.
-    pub fn checkpoints<S: DeserializeOwned>(&self) -> Vec<S> {
+    /// When a checkpoint does not decode as `C`.
+    pub fn checkpoints<C: DeserializeOwned>(&self) -> Vec<C> {
         lock(&self.records.checkpoints)
             .iter()
             .map(|saved| {
@@ -212,6 +253,11 @@ impl TestRun {
     /// program task's `.test(…)` returns them. A run already cancelled starts, so records, none.
     pub fn programs(&self) -> Vec<ProgramSpec> {
         lock(&self.records.programs).clone()
+    }
+
+    /// The state given with [`TestRun::with_state`].
+    pub(crate) fn state(&self) -> &S {
+        &self.state
     }
 
     /// The date given with [`TestRun::for_date`], for a dated task's test.

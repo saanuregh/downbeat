@@ -4,7 +4,7 @@
 use downbeat::prelude::*;
 
 use crate::scheduling_tasks::only_the_31st;
-use crate::{ScheduleGroup, Text};
+use crate::{AppState, ScheduleGroup, Text};
 
 /// Fails when its text starts with `fail`, so a test chooses how it ends.
 #[task]
@@ -62,7 +62,7 @@ fn the_first_and_the_third(date: NaiveDate) -> DateIs {
     }
 }
 
-pub(crate) fn chain_rules_tasks(pipeline: &mut Pipeline, schedules: ScheduleGroup) {
+pub(crate) fn chain_rules_tasks(pipeline: &mut Pipeline<AppState>, schedules: ScheduleGroup) {
     const RULES: &[ScheduleGroup] = &[ScheduleGroup::Rules];
     pipeline.task(may_fail);
     pipeline.task(after_may_fail).after(may_fail);

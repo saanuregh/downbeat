@@ -119,8 +119,8 @@ same 1,500,000 runs of 200 tasks, as a person in `DOWNBEAT_LOCAL` mode loads it,
   the test product, 1 s by default); a run that just misses one waits for the next, so one run
   alone takes about 205 ms here. Throughput, not latency, is what the slots give.
 - **Short runs back to back are bound by child start-up and commits**, because every function run
-  starts a child of its own, after its claim, and waits for it to build the definition. A product with a heavy start-up (large dependencies, connections made
-  eagerly) pays it on every run; measure its own binary for frequent short tasks.
+  starts a child of its own, after its claim, and waits for it to build the definition. A product with a heavy start-up (a large state, connections made
+  eagerly) pays it on every run that takes it; measure its own binary for frequent short tasks.
 - **Pruning keeps up, with room.** It removes about 20,000 chains a second on disk, and a pass may
   run for five minutes an hour. A pass with nothing to remove reads the chains once for every
   task's age rule. Pruning turns off Postgres's `jit`, because compiling each batch's plan cost

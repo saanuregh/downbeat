@@ -20,7 +20,7 @@ fn reports(pipeline: &mut Pipeline) {
 
 #[test]
 fn two_tasks_with_the_same_name_are_refused() {
-    let mut definition = Definition::new("UTC");
+    let mut definition = Definition::without_state(chrono_tz::UTC);
     definition.pipeline("reports", reports);
     let problems = downbeat::testing::check(definition).unwrap_err();
     assert!(

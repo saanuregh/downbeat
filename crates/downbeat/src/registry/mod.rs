@@ -2,12 +2,10 @@
 //! process uses it. Building it is what `check` does; a role refuses to start if it finds problems.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::Arc;
 
 use chrono_tz::Tz;
 
 use crate::definition::{Definition, Migrations, OnEvent, Settings};
-use crate::dependencies::Dependencies;
 use crate::pipeline::{Condition, Entry, LinkSpec, NeedSpec, Pipeline};
 use crate::schedule::compile;
 use crate::schedule::{CompiledSchedule, unnamed};
@@ -16,7 +14,7 @@ use crate::task::{ProgramEnv, TaskSpec};
 mod checks;
 mod dates;
 
-use checks::{check_dependencies, check_graph, check_only_after_task_dates};
+use checks::{check_graph, check_only_after_task_dates};
 
 /// A task with everything the pipelines say about it.
 pub(crate) struct RegisteredTask {
@@ -39,7 +37,6 @@ pub(crate) struct Registry {
     pub(crate) children: HashMap<&'static str, Vec<&'static str>>,
     /// Each pipeline's tasks, in the order its function names them.
     pub(crate) pipelines: BTreeMap<String, Vec<&'static str>>,
-    pub(crate) dependencies: Arc<Dependencies>,
     pub(crate) on_event: Option<OnEvent>,
     pub(crate) log_link: Option<String>,
     pub(crate) program_env: ProgramEnv,
@@ -73,22 +70,23 @@ impl std::fmt::Display for Problem {
 impl Registry {
     /// [`Registry::build`], with the problems as one readable error, as every entry point that
     /// cannot go on without a registry reports them.
-    pub(crate) fn build_or_explain(definition: Definition) -> Result<Registry, crate::Error> {
+    pub(crate) fn build_or_explain<S>(definition: Definition<S>) -> Result<Registry, crate::Error> {
         Registry::build(definition).map_err(|problems| crate::Error::Definition {
             problems: problems.iter().map(ToString::to_string).collect(),
         })
     }
 
-    /// Runs the definition's pipelines and checks the result.
-    pub(crate) fn build(definition: Definition) -> Result<Registry, Vec<Problem>> {
+    /// Runs the definition's pipelines and checks the result. The state is not built: each task
+    /// body that takes it holds the definition's lazy state, which builds it on the first call.
+    pub(crate) fn build<S>(definition: Definition<S>) -> Result<Registry, Vec<Problem>> {
         let mut problems = Problems::default();
-        let zone = parse_zone(&definition.zone, "definition", &mut problems);
+        let zone = definition.zone;
 
         let mut tasks: BTreeMap<&'static str, RegisteredTask> = BTreeMap::new();
         let mut pipelines = BTreeMap::new();
         let mut schedules = BTreeMap::new();
         for (name, describe) in &definition.pipelines {
-            let mut pipeline = Pipeline::new(name);
+            let mut pipeline = Pipeline::new(name, &definition.state);
             describe(&mut pipeline);
             if pipelines.contains_key(name) {
                 problems.add(name, "two pipelines have this name");
@@ -127,18 +125,11 @@ impl Registry {
         }
         let children = check_graph(&tasks, &mut problems);
         check_only_after_task_dates(&tasks, &schedules, &mut problems);
-        check_dependencies(&tasks, &definition.dependencies, &mut problems);
         if let Some(problem) = definition.settings.shutdown_problem() {
             problems.add("settings", problem);
         }
         for problem in definition.settings.timing_problems() {
             problems.add("settings", problem);
-        }
-        for type_name in definition.dependencies.provided_twice() {
-            problems.add(
-                "definition",
-                format!("{type_name} is provided twice; the last replaces the first, so remove one"),
-            );
         }
 
         if !problems.0.is_empty() {
@@ -152,7 +143,6 @@ impl Registry {
             schedules,
             children,
             pipelines,
-            dependencies: Arc::new(definition.dependencies),
             on_event: definition.on_event,
             log_link: definition.log_link,
             program_env: definition.program_env,
@@ -193,17 +183,6 @@ impl Problems {
     pub(crate) fn add(&mut self, subject: impl Into<String>, message: impl Into<String>) {
         self.0.insert(Problem { subject: subject.into(), message: message.into() });
     }
-}
-
-pub(crate) fn parse_zone(zone: &str, subject: &str, problems: &mut Problems) -> Tz {
-    if zone.is_empty() {
-        problems.add(subject, "no zone is set; give Definition::new(\"Area/City\") one (there is no implicit UTC)");
-        return chrono_tz::UTC;
-    }
-    zone.parse().unwrap_or_else(|_| {
-        problems.add(subject, format!("'{zone}' is not a time zone; use an IANA name such as Asia/Kolkata"));
-        chrono_tz::UTC
-    })
 }
 
 fn register(

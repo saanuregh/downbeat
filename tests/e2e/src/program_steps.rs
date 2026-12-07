@@ -3,7 +3,7 @@
 
 use downbeat::prelude::*;
 
-use crate::{Text, shell};
+use crate::{AppState, Text, shell};
 
 /// Names no `pass_env` and no `env`, so `check` warns that its program starts with an empty
 /// environment.
@@ -121,7 +121,7 @@ pub fn program_function_panics() -> Program {
     panic!("this program function panics on purpose")
 }
 
-pub(crate) fn program_steps_tasks(pipeline: &mut Pipeline) {
+pub(crate) fn program_steps_tasks(pipeline: &mut Pipeline<AppState>) {
     pipeline.task(step_looks_for_descriptor_3);
     pipeline.task(step_not_ready_with_a_helper);
     pipeline.task(two_steps_at_once);

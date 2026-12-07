@@ -56,7 +56,7 @@ async fn intraday(_run: Run, market: Market) -> TaskResult<()> {
 }
 
 fn definition(pipeline: fn(&mut Pipeline)) -> Definition {
-    let mut definition = Definition::new("Asia/Kolkata");
+    let mut definition = Definition::without_state(chrono_tz::Asia::Kolkata);
     definition.pipeline("all", pipeline);
     definition
 }
@@ -89,7 +89,7 @@ enum Deployment {
 /// Every five minutes in production, every fifteen elsewhere: the pipeline captures the
 /// deployment and adds the schedule that fits it, named apart so the two never share a name.
 fn definition_for(deployment: Deployment) -> Definition {
-    let mut definition = Definition::new("Asia/Kolkata");
+    let mut definition = Definition::without_state(chrono_tz::Asia::Kolkata);
     definition.pipeline("all", move |pipeline| {
         the_rest(pipeline, &["sync_banners"]);
         let banners = pipeline.task(sync_banners);

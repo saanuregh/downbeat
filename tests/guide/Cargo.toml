@@ -12,6 +12,7 @@ downbeat.workspace = true
 downbeat-client.workspace = true
 anyhow.workspace = true
 chrono.workspace = true
+chrono-tz.workspace = true
 serde.workspace = true
 sqlx.workspace = true
 tokio.workspace = true

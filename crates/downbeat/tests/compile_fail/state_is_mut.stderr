@@ -1,0 +1,5 @@
+error: the state is shared: take it as `&S`
+ --> tests/compile_fail/state_is_mut.rs:6:39
+  |
+6 | async fn takes_mut(_run: Run, _state: &mut AppState) -> TaskResult<()> {
+  |                                       ^^^^^^^^^^^^^

@@ -1,7 +1,7 @@
 # Tasks
 
 For product developers writing tasks. It covers the task function, its inputs and outputs, how it
-ends, its limits, dated tasks, program tasks and dependencies. Everything a task is on its own is
+ends, its limits, dated tasks, program tasks and the state tasks share. Everything a task is on its own is
 written in its `#[task(…)]` attribute; what starts it and what it follows is in
 [Pipelines](pipelines.md) and [Schedules](schedules.md).
 
@@ -9,7 +9,7 @@ written in its `#[task(…)]` attribute; what starts it and what it follows is i
 
 ```rust
 #[task(…limits…)]
-async fn name(run: Run, date: ForDate /* if dated */, input: Input, dependency: &Dependency, …) -> TaskResult<Output>
+async fn name(run: Run, date: ForDate /* if dated */, input: Input, state: &State) -> TaskResult<Output>
 ```
 
 | Part | Rule |
@@ -18,12 +18,12 @@ async fn name(run: Run, date: ForDate /* if dated */, input: Input, dependency: 
 | `run: Run` | Always first. See [the `Run` value](#the-run-value). |
 | `date: ForDate` | Only for a dated task, right after `run`, by value. See [dated tasks](#dated-tasks). |
 | Input | At most one argument, by value. Leave it out for a task with no input. A task with several parents takes one tuple. |
-| Dependencies | Further arguments, by shared reference (`&T`). See [dependencies](#dependencies). |
+| State | At most one argument by shared reference: the definition's state, `&S`. Leave it out for a task that needs none. See [state](#state). |
 | Output | `TaskResult<T>`, where `T` is a `TaskData` type or `()`. `TaskResult<T>` is `Result<T, TaskError>`. |
 
 - `#[task]` replaces the function with a handle of the same name that implements the `Task` trait.
-- It fails to compile when the function is not async, is generic, takes `&mut`, takes two inputs,
-  or does not take `run: Run` first.
+- It fails to compile when the function is not async, is generic, takes `&mut`, takes two inputs
+  or two references, or does not take `run: Run` first.
 - The function's `///` comment is the task's description in the console.
 - Two tasks in one binary with the same name are a `check` problem.
 
@@ -509,26 +509,55 @@ async fn read_instruments(run: Run, date: ForDate) -> TaskResult<usize> {
   returns an error.
 - `run-once` runs it for real. A test run does not; see [Testing](testing.md#program-steps).
 
-## Dependencies
+## State
 
-A task takes values your product provides, such as a database pool or an HTTP client, by reference.
-The definition says how to build each one:
+A task takes what your product shares, such as a database pool or an HTTP client, through one
+value: the definition's *state*, a type you write. The definition says how to build it:
 
 ```rust
-definition.provide(|| async {
+struct AppState {
+    pool: sqlx::PgPool,
+    exchange: Exchange,
+}
+
+async fn connect() -> anyhow::Result<AppState> {
     let url = std::env::var("APP_DATABASE_URL")?;
-    Ok::<_, anyhow::Error>(sqlx::PgPool::connect(&url).await?)
-});
-definition.provide(|| async { Ok::<_, std::convert::Infallible>(Exchange) });
+    Ok(AppState { pool: sqlx::PgPool::connect_lazy(&url)?, exchange: Exchange })
+}
+
+#[task]
+async fn count_orders(_run: Run, state: &AppState) -> TaskResult<i64> {
+    Ok(sqlx::query_scalar("SELECT count(*) FROM orders").fetch_one(&state.pool).await?)
+}
+
+fn orders(pipeline: &mut Pipeline<AppState>) {
+    pipeline.task(count_orders).schedule(daily_at(["06:00"]));
+}
+
+fn app_definition() -> Definition<AppState> {
+    let mut definition = Definition::new(chrono_tz::Europe::London, connect);
+    definition.pipeline("orders", orders);
+    definition
+}
 ```
 
-- The builder is async and may fail. Its error type only needs `Display`.
-- It is called lazily, once per process, the first time a task in that process asks for the type.
-- Each run has a child process of its own, so each run builds the dependencies it takes, and runs
-  never share a pool. A dependency that is slow to build costs that time on every run.
+- A task takes `state: &AppState` after its input, or takes no state. It cannot take any other
+  reference.
+- `Definition<AppState>` names the state type, and so does each pipeline function:
+  `&mut Pipeline<AppState>`. A task that takes another state type does not compile in its pipeline.
+  A task with no state fits any definition.
+- A definition without state is `Definition::without_state(zone)`, a `Definition<()>`; its pipeline
+  functions take `&mut Pipeline`.
+- The builder is async and may fail. Its error type only needs `Display`. A failed build fails that
+  call as an `error`, with the builder's text, and the next call tries again.
+- It is called lazily, at most once per process, the first time a task in that process that takes
+  the state is called. The server, `check`, and an `InAppClient` never build it; `run-once` builds
+  it when the task it calls takes it.
+- Each run has a child process of its own, so each run of a task that takes the state builds all
+  of it, and runs never share a pool. A part that is slow to build or not needed by every task
+  stays lazy inside your type, as `connect_lazy` above connects on first use.
 - Size pools small, because a worker has one busy child per slot.
-- `check` fails when a task takes a type the definition does not provide. Date rules take none:
-  see [which dates a task has](#which-dates-a-task-has).
+- Date rules take no state: see [which dates a task has](#which-dates-a-task-has).
 - A child inherits the worker's environment, except `DOWNBEAT_COOKIE_KEY`,
   `DOWNBEAT_OIDC_CLIENT_SECRET` and `DOWNBEAT_API_KEY`, so a builder can read credentials from it.
 - Start anything that needs the async runtime (a connection, a background tokio task) in a builder, not

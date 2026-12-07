@@ -11,7 +11,7 @@ use crate::registry::Registry;
 use crate::task::{Body, Outcome, Run, TaskEnding, TaskError};
 
 /// Builds the definition with every schedule and prints it.
-pub(crate) fn run(definition: Definition) -> ExitCode {
+pub(crate) fn run<S>(definition: Definition<S>) -> ExitCode {
     let registry = match Registry::build(definition) {
         Ok(registry) => registry,
         Err(problems) => {
@@ -101,8 +101,8 @@ fn passes_no_environment(task: &crate::registry::RegisteredTask, env: &crate::ta
 }
 
 /// Calls one task's function here, in the foreground.
-pub(crate) async fn run_once(
-    definition: Definition,
+pub(crate) async fn run_once<S>(
+    definition: Definition<S>,
     task: &str,
     input: Option<&str>,
     date: Option<chrono::NaiveDate>,
@@ -126,12 +126,7 @@ pub(crate) async fn run_once(
         .map_err(|error| crate::Error::Dates { task: task.to_owned(), error })?;
     let result = match &found.spec.body {
         Body::Function(body) => {
-            body(
-                Run::for_run_once(date, registry.zone, dry_run, registry.program_env.clone()),
-                input,
-                Arc::clone(&registry.dependencies),
-            )
-            .await
+            body(Run::for_run_once(date, registry.zone, dry_run, registry.program_env.clone()), input).await
         }
         Body::Program(program) => {
             let spec = program(input.clone(), date).map_err(crate::Error::input)?;

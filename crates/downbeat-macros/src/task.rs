@@ -18,7 +18,8 @@ pub(crate) struct Signature {
     /// It takes `date: ForDate`: the task is dated.
     pub(crate) dated: bool,
     pub(crate) input: Option<Type>,
-    pub(crate) dependencies: Vec<Type>,
+    /// It takes `state: &S`: the definition's state, `S`.
+    pub(crate) state: Option<Type>,
     pub(crate) output: Type,
 }
 
@@ -79,6 +80,7 @@ pub(crate) fn expand(attribute: TokenStream, item: TokenStream, kind: Kind) -> s
         Kind::Function => function_parts(&function, &signature, &input_type, output_type, &turn_value, &facts),
         Kind::Program => crate::program::program_parts(&function, &signature, &input_type, &turn_value, &facts),
     };
+    let runs_with = runs_with(handle, signature.state.as_ref(), kind);
 
     let documentation = format!("The `{name}` task. Refer to it by this handle in pipelines.");
     Ok(quote! {
@@ -104,6 +106,10 @@ pub(crate) fn expand(attribute: TokenStream, item: TokenStream, kind: Kind) -> s
         #erased
 
         #(#conditions)*
+        #[allow(deprecated)]
+        #runs_with
+
+        #(#conditions)*
         ::downbeat::__private::inventory::submit! {
             ::downbeat::__private::CompiledTask { name: #name }
         }
@@ -114,10 +120,6 @@ pub(crate) fn expand(attribute: TokenStream, item: TokenStream, kind: Kind) -> s
             type Input = #input_type;
             type Output = #output_type;
             const NAME: &'static str = #name;
-
-            fn spec() -> ::downbeat::__private::TaskSpec {
-                Self::__spec()
-            }
         }
     })
 }
@@ -137,8 +139,8 @@ fn own_facts(arguments: &Arguments, dated: bool) -> TokenStream {
 /// Where a dated task's `date: ForDate` goes, said wherever another place is used.
 const TASK_DATE_PLACE: &str = "a dated task takes `date: ForDate` right after `run: Run`, by value";
 
-/// `async fn name(run: Run, date: ForDate, input: In, dep: &Dep, …) -> TaskResult<Out>`, with the
-/// date and the input optional.
+/// `async fn name(run: Run, date: ForDate, input: In, state: &S) -> TaskResult<Out>`, with the
+/// date, the input and the state optional.
 fn function_signature(function: &ItemFn) -> syn::Result<Signature> {
     if function.sig.asyncness.is_none() {
         return Err(syn::Error::new_spanned(
@@ -153,14 +155,14 @@ fn function_signature(function: &ItemFn) -> syn::Result<Signature> {
             return Err(syn::Error::new_spanned(
                 &function.sig,
                 "a task function takes `run: Run` first, then `date: ForDate` if it is dated, then its input (if any), \
-                 then dependencies by reference",
+                 then the definition's state by reference (if it takes it)",
             ));
         }
     }
     let dated = parameters.next_if(|parameter| is_date_by_value(parameter)).is_some();
-    let (input, dependencies) = inputs_and_dependencies(parameters, TASK_DATE_PLACE)?;
+    let (input, state) = input_and_state(parameters, TASK_DATE_PLACE)?;
     let output = result_output(&function.sig.output, "TaskResult")?;
-    Ok(Signature { dated, input, dependencies, output })
+    Ok(Signature { dated, input, state, output })
 }
 
 /// A parameter of type `ForDate`, by value: the task is dated.
@@ -173,12 +175,13 @@ fn is_date(ty: &Type) -> bool {
     last_segment(ty).is_some_and(|segment| segment == "ForDate")
 }
 
-pub(crate) fn inputs_and_dependencies<'a>(
+/// The input, by value, then the definition's state, by shared reference, each optional.
+pub(crate) fn input_and_state<'a>(
     parameters: impl Iterator<Item = &'a FnArg>,
     date_place: &str,
-) -> syn::Result<(Option<Type>, Vec<Type>)> {
+) -> syn::Result<(Option<Type>, Option<Type>)> {
     let mut input = None;
-    let mut dependencies = Vec::new();
+    let mut state: Option<Type> = None;
     for parameter in parameters {
         let FnArg::Typed(typed) = parameter else {
             return Err(syn::Error::new_spanned(parameter, "a task is a free function, not a method"));
@@ -193,20 +196,70 @@ pub(crate) fn inputs_and_dependencies<'a>(
         match &*typed.ty {
             Type::Reference(reference) => {
                 if reference.mutability.is_some() {
-                    return Err(syn::Error::new_spanned(reference, "dependencies are shared: take them as `&T`"));
+                    return Err(syn::Error::new_spanned(reference, "the state is shared: take it as `&S`"));
                 }
-                dependencies.push((*reference.elem).clone());
+                if state.is_some() {
+                    return Err(syn::Error::new_spanned(
+                        reference,
+                        "a task takes at most one reference, the definition's state (`state: &S`); \
+                         put what else it needs in that state",
+                    ));
+                }
+                state = Some((*reference.elem).clone());
             }
-            ty if input.is_none() && dependencies.is_empty() => input = Some(ty.clone()),
+            ty if input.is_none() && state.is_none() => input = Some(ty.clone()),
             ty => {
                 return Err(syn::Error::new_spanned(
                     ty,
-                    "a task or program takes one input, by value, before its dependencies; a task with several parents takes them as one tuple",
+                    "a task or program takes one input, by value, before the state; a task with several parents takes them as one tuple",
                 ));
             }
         }
     }
-    Ok((input, dependencies))
+    Ok((input, state))
+}
+
+/// The task's `RunsWith<S>`: for every `S` when it takes no state, and for its own `S` alone when
+/// it takes `&S`. Its spec's body is `__execute`, given the definition's state when it takes it.
+fn runs_with(handle: &syn::Ident, state: Option<&Type>, kind: Kind) -> TokenStream {
+    let lazy = |ty: TokenStream| quote!(::downbeat::__private::Arc<::downbeat::__private::LazyState<#ty>>);
+    match (kind, state) {
+        (Kind::Program, _) => {
+            let lazy = lazy(quote!(__S));
+            quote! {
+                impl<__S> ::downbeat::RunsWith<__S> for #handle {
+                    fn spec(_state: &#lazy) -> ::downbeat::__private::TaskSpec {
+                        Self::__spec()
+                    }
+                }
+            }
+        }
+        (Kind::Function, None) => {
+            let lazy = lazy(quote!(__S));
+            quote! {
+                impl<__S> ::downbeat::RunsWith<__S> for #handle {
+                    fn spec(_state: &#lazy) -> ::downbeat::__private::TaskSpec {
+                        Self::__spec(::downbeat::__private::Arc::new(Self::__execute))
+                    }
+                }
+            }
+        }
+        (Kind::Function, Some(state)) => {
+            let lazy = lazy(quote!(#state));
+            quote! {
+                impl ::downbeat::RunsWith<#state> for #handle {
+                    fn spec(state: &#lazy) -> ::downbeat::__private::TaskSpec {
+                        let state = ::downbeat::__private::Arc::clone(state);
+                        Self::__spec(::downbeat::__private::Arc::new(
+                            move |run: ::downbeat::Run, input: ::downbeat::__private::Value| {
+                                Self::__execute(run, input, ::downbeat::__private::Arc::clone(&state))
+                            },
+                        ))
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// `Out` from a return type written as `Wrapper<Out>`.
@@ -265,10 +318,6 @@ fn function_parts(
     let handle = &function.sig.ident;
     let description = description(function);
     let visibility = &function.vis;
-    let dependency_names: Vec<_> =
-        (0..signature.dependencies.len()).map(|index| format_ident!("__dependency_{index}")).collect();
-    let dependency_types = &signature.dependencies;
-    let test_dependency_names = test_parameter_names(dependency_types);
     let (decode, input_argument, input_parameter) = if signature.input.is_some() {
         (
             quote!(let __input: #input_type = ::downbeat::__private::decode_input(__input)?;),
@@ -293,6 +342,19 @@ fn function_parts(
     } else {
         (quote!(), quote!(), quote!())
     };
+    // A task that takes `&S` is tested with a `TestRun<S>` holding it; one that takes none, with any.
+    let (test_generics, test_state_type, test_state, state_parameter, state_get, state_argument) =
+        match &signature.state {
+            Some(state) => (
+                quote!(),
+                quote!(#state),
+                quote!(let __state = ::downbeat::__private::test_state(run);),
+                quote!(__state: ::downbeat::__private::Arc<::downbeat::__private::LazyState<#state>>,),
+                quote!(let __state = __state.get().await?;),
+                quote!(__state),
+            ),
+            None => (quote!(<__S>), quote!(__S), quote!(), quote!(), quote!(), quote!()),
+        };
     let test_documentation = if signature.dated {
         "Calls the function directly, in this process, for a test, with the settings of `run`, \
          and returns how the run would end. The input and output go through JSON and the stored \
@@ -307,16 +369,16 @@ fn function_parts(
     quote! {
         impl #handle {
             #[doc = #test_documentation]
-            #visibility async fn test(
+            #visibility async fn test #test_generics (
                 self,
-                run: &::downbeat::testing::TestRun,
+                run: &::downbeat::testing::TestRun<#test_state_type>,
                 #input_parameter
-                #(#test_dependency_names: &#dependency_types),*
             ) -> ::downbeat::Outcome<#output_type> {
                 #test_date
+                #test_state
                 let run = ::downbeat::__private::test_run(run);
                 ::downbeat::__private::test_call(#test_input_value, |#test_input_parameter| {
-                    Self::call(run, #date_argument #test_input #(#test_dependency_names),*)
+                    Self::call(run, #date_argument #test_input #state_argument)
                 })
                 .await
             }
@@ -324,90 +386,21 @@ fn function_parts(
             fn __execute(
                 run: ::downbeat::Run,
                 __input: ::downbeat::__private::Value,
-                __dependencies: ::downbeat::__private::Arc<::downbeat::__private::Dependencies>,
+                #state_parameter
             ) -> ::downbeat::__private::BoxFuture<'static, ::downbeat::TaskResult<::downbeat::__private::Value>> {
                 ::std::boxed::Box::pin(async move {
                     #run_date
                     #decode
-                    #(let #dependency_names = __dependencies.get::<#dependency_types>().await?;)*
-                    let output = Self::call(run, #date_argument #input_argument #(&*#dependency_names),*).await?;
+                    #state_get
+                    let output = Self::call(run, #date_argument #input_argument #state_argument).await?;
                     ::downbeat::__private::encode_output(&output)
                 })
             }
 
-            fn __spec() -> ::downbeat::__private::TaskSpec {
-                ::downbeat::__private::TaskSpec::function::<Self>(
-                    #description,
-                    Self::__limits(),
-                    vec![#(::downbeat::__private::Dependency::of::<#dependency_types>()),*],
-                    #turn_value,
-                    Self::__execute,
-                )
+            fn __spec(body: ::downbeat::__private::FunctionBody) -> ::downbeat::__private::TaskSpec {
+                ::downbeat::__private::TaskSpec::function::<Self>(#description, Self::__limits(), #turn_value, body)
                 #facts
             }
         }
-    }
-}
-
-/// The generated `.test(…)`'s dependency parameters, named after their types as a reader would
-/// name them (`&Exchange` is `exchange`), so editor hints and docs read as the function does. A
-/// type without a plain name, a repeated name, or one that is taken or a keyword is named by its
-/// position instead.
-fn test_parameter_names(types: &[Type]) -> Vec<syn::Ident> {
-    let mut taken = vec!["self".to_owned(), "run".to_owned(), "input".to_owned()];
-    types
-        .iter()
-        .enumerate()
-        .map(|(index, ty)| {
-            let name = last_segment(ty).map(|segment| snake_case(&segment));
-            match name.filter(|name| !taken.contains(name)).and_then(|name| syn::parse_str::<syn::Ident>(&name).ok()) {
-                Some(ident) => {
-                    taken.push(ident.to_string());
-                    ident
-                }
-                None => format_ident!("dependency_{index}"),
-            }
-        })
-        .collect()
-}
-
-/// `HttpClient` as `http_client`, `HTTPClient` too.
-fn snake_case(name: &str) -> String {
-    let characters: Vec<char> = name.chars().collect();
-    let mut text = String::new();
-    for (at, character) in characters.iter().enumerate() {
-        if character.is_uppercase() && at > 0 {
-            let after_lower = !characters[at - 1].is_uppercase() && characters[at - 1] != '_';
-            let before_lower = characters.get(at + 1).is_some_and(|next| next.is_lowercase());
-            if after_lower || (characters[at - 1].is_uppercase() && before_lower) {
-                text.push('_');
-            }
-        }
-        text.extend(character.to_lowercase());
-    }
-    text
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_test_parameter_is_named_after_its_dependency_type() {
-        let types: Vec<Type> = vec![
-            syn::parse_quote!(Exchange),
-            syn::parse_quote!(crate::HttpClient),
-            syn::parse_quote!(Pool),
-            syn::parse_quote!(Pool),
-            syn::parse_quote!([u8]),
-            syn::parse_quote!(Input),
-            syn::parse_quote!(Type),
-        ];
-        let names: Vec<String> = test_parameter_names(&types).iter().map(ToString::to_string).collect();
-        assert_eq!(
-            names,
-            ["exchange", "http_client", "pool", "dependency_3", "dependency_4", "dependency_5", "dependency_6"],
-            "a repeated type, a type without a name, and a name taken or reserved fall back to the position"
-        );
     }
 }

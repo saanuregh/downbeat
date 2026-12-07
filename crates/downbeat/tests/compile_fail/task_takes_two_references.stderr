@@ -1,0 +1,5 @@
+error: a task takes at most one reference, the definition's state (`state: &S`); put what else it needs in that state
+ --> tests/compile_fail/task_takes_two_references.rs:7:58
+  |
+7 | async fn reads_two(_run: Run, _state: &AppState, _other: &Other) -> TaskResult<()> {
+  |                                                          ^^^^^^

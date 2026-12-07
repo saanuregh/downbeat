@@ -62,6 +62,8 @@ limits, no database. It prints the `Outcome`, and exits with failure when the ou
 | `--date <YYYY-MM-DD>` | For a [dated task](../build/tasks.md#dated-tasks), the date the run is for. Default: its latest date. Refused for an undated task. |
 | `--dry-run` | A dry run. Refused for a task not marked `supports_dry_run`. |
 
+- A task that takes the definition's [state](../build/tasks.md#state) builds it first, in this
+  process. `check`, `start`, `health` and the server never build it.
 - A `run.start(…)` in the function fails the run, naming the task, because there is no database to
   start it in.
 - A program task's program starts as a worker would start it, with its input on standard input,

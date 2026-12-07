@@ -1,4 +1,4 @@
-error: a task function takes `run: Run` first, then `date: ForDate` if it is dated, then its input (if any), then dependencies by reference
+error: a task function takes `run: Run` first, then `date: ForDate` if it is dated, then its input (if any), then the definition's state by reference (if it takes it)
  --> tests/compile_fail/run_is_not_first.rs:4:1
   |
 4 | async fn takes_input_first(input: u32, _run: Run) -> TaskResult<u32> {

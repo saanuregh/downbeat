@@ -11,7 +11,8 @@ use std::sync::Arc;
 use serde_json::Value;
 
 use crate::schedule::{Schedule, ScheduleSpec, rule_name};
-use crate::task::{Task, TaskSpec, decode};
+use crate::state::LazyState;
+use crate::task::{RunsWith, Task, TaskSpec, decode};
 
 pub(crate) use link::LinkSpec;
 pub use link::{MapExt, Mapped, Parents};
@@ -19,16 +20,18 @@ pub use need::{Need, NeedOn};
 pub(crate) use need::{NeedSpec, NeedTest};
 
 /// A named group of tasks that belong to one flow. Its function names each task once and says what
-/// starts it and on what conditions.
-pub struct Pipeline {
+/// starts it and on what conditions. `S` is the definition's state: each task it names takes `&S`
+/// or no state.
+pub struct Pipeline<S = ()> {
     pub(crate) name: String,
     pub(crate) entries: Vec<Entry>,
+    state: Arc<LazyState<S>>,
 }
 
-impl std::fmt::Debug for Pipeline {
+impl<S> std::fmt::Debug for Pipeline<S> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let tasks: Vec<&str> = self.entries.iter().map(|entry| entry.task.name).collect();
-        f.debug_struct("Pipeline").field("name", &self.name).field("tasks", &tasks).finish()
+        f.debug_struct("Pipeline").field("name", &self.name).field("tasks", &tasks).finish_non_exhaustive()
     }
 }
 
@@ -51,15 +54,16 @@ pub(crate) struct Condition {
 
 pub(crate) type ConditionTest = Arc<dyn Fn(&Value) -> Result<bool, String> + Send + Sync>;
 
-impl Pipeline {
-    pub(crate) fn new(name: &str) -> Self {
-        Pipeline { name: name.to_owned(), entries: Vec::new() }
+impl<S> Pipeline<S> {
+    pub(crate) fn new(name: &str, state: &Arc<LazyState<S>>) -> Self {
+        Pipeline { name: name.to_owned(), entries: Vec::new(), state: Arc::clone(state) }
     }
 
-    /// Name a task in this pipeline, then say what starts it and on what conditions.
-    pub fn task<J: Task>(&mut self, _task: J) -> TaskBuilder<'_, J, NoParents> {
+    /// Name a task in this pipeline, then say what starts it and on what conditions. The task takes
+    /// the definition's state or none; a task that takes another does not compile here.
+    pub fn task<J: RunsWith<S>>(&mut self, _task: J) -> TaskBuilder<'_, J, NoParents> {
         self.entries.push(Entry {
-            task: J::spec(),
+            task: J::spec(&self.state),
             schedules: Vec::new(),
             link: None,
             needs: Vec::new(),

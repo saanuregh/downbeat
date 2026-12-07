@@ -1,0 +1,5 @@
+error: a task or program takes one input, by value, before the state; a task with several parents takes them as one tuple
+ --> tests/compile_fail/input_after_state.rs:6:54
+  |
+6 | async fn input_last(_run: Run, _state: &AppState, n: u32) -> TaskResult<u32> {
+  |                                                      ^^^

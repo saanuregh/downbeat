@@ -48,7 +48,7 @@ pub fn run_date(run: &Run) -> TaskResult<ForDate> {
 ///
 /// When the test run has no date.
 #[doc(hidden)]
-pub fn test_date(run: &TestRun) -> ForDate {
+pub fn test_date<S>(run: &TestRun<S>) -> ForDate {
     ForDate(run.date().expect("a dated task's test needs TestRun::new().for_date(date)"))
 }
 

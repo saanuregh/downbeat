@@ -72,7 +72,7 @@ message broker; [Performance](performance.md#at-scale) measures how far that goe
 | Module | Owns |
 | --- | --- |
 | `lib.rs` | The public API: re-exports, `run`, `run_as`, `child_process`, `migrate`, the prelude. |
-| `definition.rs` | `Definition` (zone, dependencies, pipelines, callbacks) and `Settings` (timings), with the shutdown-fit check. |
+| `definition.rs` | `Definition<S>` (zone, how to build the state `S`, pipelines, callbacks) and `Settings` (timings), with the shutdown-fit check. |
 | `cli.rs` | The product binary's command line; the unknown-variable check; reading the roles' settings; starting roles; signal handling; the `start`, `health` and `keygen` commands. |
 | `env.rs` | The name of every `DOWNBEAT_*` environment variable downbeat reads or sets, how a setting is read from one, and the refusal of any other. |
 | `guard.rs` | Calls into product code outside a child process (schedule inputs, dates rules, callbacks, evaluating a run, a program task's function), with a panic turned into an error that costs only that call. |
@@ -80,10 +80,10 @@ message broker; [Performance](performance.md#at-scale) measures how far that goe
 | `testing/` | The test kit: `TestRun` (`test_run.rs`), the run a task's `.test(…)` takes and the record of what the function did; `check`, which returns the pipelines and warnings `check` prints or fails with one `Problems` error (`mod.rs`); `test_call` and `test_program` (`test_call.rs`), which the generated `.test(…)` calls so a test applies production's JSON, size and argument checks; `Schedules` (`schedules.rs`), a definition's schedules on any date or instant, with no database. |
 | `measure.rs` | Hidden entry points that run one engine step (claim, prune, deliver, fire, sweep, watch) for the measurements and tests; built only with the `measure` cargo feature, which `tests/e2e` turns on, so a product cannot reach them. |
 | `check.rs` | `check` (print, warnings) and `run-once`. |
-| `registry/mod.rs` | Running the pipeline functions and checking the result: the `Registry` every process uses. Every `check` problem is found here, in `registry/checks.rs` (links, needs, cycles, joins, dependencies) or in `schedule/compile.rs`, which it calls. |
+| `registry/mod.rs` | Running the pipeline functions and checking the result: the `Registry` every process uses. Every `check` problem is found here, in `registry/checks.rs` (links, needs, cycles, joins) or in `schedule/compile.rs`, which it calls. |
 | `registry/dates.rs` | A task's valid dates (its `dates` rule; every date without one), when a date is ready (its `not_before` rule), a date's latest start (its `not_after` rule), the default date, the previous valid date, the date of a start, and an undated run's date. |
 | `describe.rs` | Tasks and schedules in words, for `check` and the views. |
-| `task/mod.rs` | The `Task` trait and `TaskSpec`, a task with its types erased, including the facts its attribute gives (`dates`, `not_before`, `not_after`, `if_changed`, `latest_date_only`); input normalising and hashing. |
+| `task/mod.rs` | The `Task` trait; `RunsWith<S>`, which `#[task]` implements for the state a task takes and `Pipeline<S>::task` requires; and `TaskSpec`, a task with its types erased (its body holds the definition's lazy state when it takes it, so the registry is not generic), including the facts its attribute gives (`dates`, `not_before`, `not_after`, `if_changed`, `latest_date_only`); input normalising and hashing. |
 | `task/data.rs` | `TaskData`, shapes, the canonical identity hash. |
 | `task/outcome.rs` | `TaskResult`, `TaskError`, `skip`, `not_ready`, `fail`, `Outcome`. |
 | `task/limits.rs` | `Limits`, its defaults, backoff and retry rules; the macros' generated code reaches it through `__private`. |
@@ -92,7 +92,7 @@ message broker; [Performance](performance.md#at-scale) measures how far that goe
 | `task/warnings.rs` | A call's `run.warn` warnings, bounded. |
 | `task/for_date.rs` | `ForDate`, the date a dated task's run is for. |
 | `task/choices.rs` | The values a person can pick for a field: an enum's unit variants, read from its serde code. |
-| `pipeline/mod.rs` | `Pipeline` and `TaskBuilder`: what starts a task and on what conditions (schedules, links, needs, `only_if`). A task's own facts are in its attribute, so a pipeline holds only relations. |
+| `pipeline/mod.rs` | `Pipeline<S>` and `TaskBuilder`: what starts a task and on what conditions (schedules, links, needs, `only_if`). A task's own facts are in its attribute, so a pipeline holds only relations. |
 | `pipeline/link.rs` | `.after` parents, tuples, `.map`. |
 | `pipeline/need.rs` | `done_within`, `done_on_same_date`. |
 | `schedule/mod.rs` | `daily_at`, `every`, the schedule builder `Schedule<I>`, `for_each_input`, `Occurrence` and a task's `DateIs`. |
@@ -100,7 +100,7 @@ message broker; [Performance](performance.md#at-scale) measures how far that goe
 | `schedule/rule.rs` | Rules about dates written by the product: a task's `dates`, `not_before` and `not_after` rules, the public `DateRule` trait that takes them with or without the task's input, the type-erased `Rule`, and the name a rule or an `.only_if` test is shown by. |
 | `schedule/times.rs` | Turning a schedule and a date into occurrences; zone resolution. Pure. |
 | `schedule/plan.rs` | A date's plan: override, the task's dates or normal times; occurrences between two instants; next occurrence; the times hash and an occurrence's expiry. No database: the caller reads the overrides. |
-| `dependencies.rs` | Lazily built, per-process values tasks take by reference. |
+| `state.rs` | `LazyState<S>`: the definition's state, built at most once per process, on the first call of a task that takes it. |
 | `units.rs` | `30.minutes()` and compact duration text. |
 | `reasons.rs` | Every reason sentence, in one place. |
 | `views.rs` | Rows into API views, with reasons for unstored states and whether a running run is slow; the RPC, the console and callback delivery use it. |
@@ -179,7 +179,7 @@ message broker; [Performance](performance.md#at-scale) measures how far that goe
 
 | Module | Owns |
 | --- | --- |
-| `task.rs` | `#[task]`: signature checks, the handle and `.test`. |
+| `task.rs` | `#[task]`: signature checks, the handle, `.test`, and the task's `RunsWith<S>`: for every `S` when it takes no state, for its own `S` alone when it takes `&S`. |
 | `program.rs` | `#[program]`'s signature and parts. |
 | `limits.rs` | Parsing the arguments both attributes take: limits, the name, and the task's own facts (`dates`, `not_before`, `not_after`, `latest_date_only`, `if_changed`). |
 | `data.rs` | `#[derive(TaskData)]`. |

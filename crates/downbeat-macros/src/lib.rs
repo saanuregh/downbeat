@@ -15,7 +15,7 @@ use proc_macro::TokenStream;
 ///
 /// ```ignore
 /// #[task(queue = "heavy", timeout = 2.hours(), attempts = 3)]
-/// async fn build_candles(run: Run, prices: Prices, pools: &Pools) -> TaskResult<Candles> { todo!() }
+/// async fn build_candles(run: Run, prices: Prices, state: &AppState) -> TaskResult<Candles> { todo!() }
 /// ```
 #[proc_macro_attribute]
 pub fn task(attribute: TokenStream, item: TokenStream) -> TokenStream {

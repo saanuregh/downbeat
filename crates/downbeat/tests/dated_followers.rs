@@ -49,7 +49,7 @@ fn closes(pipeline: &mut Pipeline) {
 
 #[test]
 fn a_follower_without_dates_runs_on_a_date_its_parent_s_rule_turns_off() {
-    let mut definition = Definition::new("Asia/Kolkata");
+    let mut definition = Definition::without_state(chrono_tz::Asia::Kolkata);
     definition.pipeline("closes", closes);
     let schedules = Schedules::of(definition).unwrap();
     let friday = NaiveDate::from_ymd_opt(2026, 11, 27).unwrap();

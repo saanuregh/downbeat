@@ -7,7 +7,7 @@
 use chrono::Timelike;
 use downbeat::prelude::*;
 
-use crate::{Candles, Deployment, Prices, build_candles, fetch_prices, trading_days};
+use crate::{Candles, Deployment, Market, Prices, build_candles, fetch_prices, trading_days};
 
 /// A session is ready once the market closes, at 15:30 in Mumbai (10:00 UTC).
 pub(crate) fn after_close(date: NaiveDate) -> Option<chrono::DateTime<chrono::Utc>> {
@@ -100,7 +100,7 @@ async fn clear_intraday_quotes(run: Run) -> TaskResult<()> {
     Ok(())
 }
 
-pub(crate) fn reports(pipeline: &mut Pipeline, deployment: Deployment) {
+pub(crate) fn reports(pipeline: &mut Pipeline<Market>, deployment: Deployment) {
     pipeline.task(day_report).after((fetch_prices, build_candles));
     pipeline.task(day_digest).after((fetch_prices, build_candles).map(|(prices, _)| prices.count));
     pipeline.task(refresh_cache).after(build_candles.map(|_| ()));
