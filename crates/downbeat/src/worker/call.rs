@@ -286,7 +286,7 @@ async fn run_program(
     };
     let env = &context.registry.program_env;
     let command = program_runner::command(spec, env, &variables);
-    let redaction = Redaction::of(spec, env, context.registry.redact.as_ref());
+    let redaction = Redaction::of(spec, env);
     let mut running =
         match program_runner::start(&context.spawner, command, redaction, Group::Own, input.to_string()).await {
             Ok(running) => running,

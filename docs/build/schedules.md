@@ -280,7 +280,7 @@ is next due. That makes deploys predictable:
 | A schedule that no server has registered for ten minutes comes back | It starts from now. |
 | Its times, weekdays, days of the month, the definition's zone or `.shifted(…)` offset change (in this environment's variant, if it has one) | It starts again from a few seconds before now, so a new time earlier today does not fire. |
 | It is removed | Runs it already created still run. |
-| A job is removed | Its queued runs fail as `job_not_registered` once no worker seen in the last hour has the job. |
+| A job is removed | Its queued runs fail as `job_not_registered` once they have waited 24 hours (the default `give_up_after`). |
 | A rolling deploy adds a job | Old workers do not claim its runs; new workers pick them up. |
 | The database clock steps backwards | A watermark never moves back, so nothing fires twice. |
 

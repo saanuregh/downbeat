@@ -10,7 +10,6 @@ use uuid::Uuid;
 
 use super::interval;
 use super::pauses::pause_active;
-use super::workers::seen_serving_jobs;
 
 /// A running run whose lease has lapsed.
 #[derive(sqlx::FromRow)]
@@ -90,13 +89,15 @@ pub(crate) async fn expired(
     .await
 }
 
-/// Up to `limit` queued runs after `after` of these jobs, each created and due longer ago than its
-/// job's limit (`limits`, in the order of `jobs`). `shortest`, the least of the limits, bounds the
-/// read of the `run_waiting` index, so one statement serves every limit.
+/// Up to `limit` queued runs after `after`, each created and due longer ago than its job's limit:
+/// `limits` for `jobs` (in the same order), `others` for a job not in `jobs`. `shortest`, the least
+/// of all the limits, bounds the read of the `run_waiting` index, so one statement serves every
+/// limit.
 pub(crate) async fn waited_too_long(
     executor: impl sqlx::PgExecutor<'_>,
     jobs: &[&str],
     limits: &[PgInterval],
+    others: PgInterval,
     shortest: PgInterval,
     limit: i64,
     after: Uuid,
@@ -104,9 +105,11 @@ pub(crate) async fn waited_too_long(
     sqlx::query_as(
         "SELECT r.run_id, r.job_name, r.chain_id, r.fence, r.due_at, r.expires_at, r.queued_reason,
                 r.queued_because
-           FROM downbeat.run r JOIN unnest($1::text[], $2::interval[]) AS l(job_name, waited) ON l.job_name = r.job_name
+           FROM downbeat.run r
+           LEFT JOIN unnest($1::text[], $2::interval[]) AS l(job_name, waited) ON l.job_name = r.job_name
           WHERE r.status = 'queued' AND r.created_at < now() - $5
-            AND r.created_at < now() - l.waited AND r.due_at < now() - l.waited AND r.run_id > $4
+            AND r.created_at < now() - COALESCE(l.waited, $6) AND r.due_at < now() - COALESCE(l.waited, $6)
+            AND r.run_id > $4
           ORDER BY r.run_id LIMIT $3",
     )
     .bind(jobs)
@@ -114,64 +117,7 @@ pub(crate) async fn waited_too_long(
     .bind(limit)
     .bind(after)
     .bind(shortest)
-    .fetch_all(executor)
-    .await
-}
-
-/// The queued jobs that no worker serves, while any worker has a row.
-///
-/// The names of the queued jobs come first, one index search each, so a sweep reads the runs only
-/// of jobs no worker serves, not the whole backlog of the ones it does.
-pub(crate) async fn unserved_jobs(executor: impl sqlx::PgExecutor<'_>) -> sqlx::Result<Vec<String>> {
-    sqlx::query_scalar(concat!(
-        "WITH RECURSIVE names AS (
-              SELECT min(job_name) AS name FROM downbeat.run WHERE status = 'queued'
-              UNION ALL
-              SELECT (SELECT min(job_name) FROM downbeat.run WHERE status = 'queued' AND job_name > names.name)
-                FROM names WHERE name IS NOT NULL)
-         SELECT name FROM names
-          WHERE name IS NOT NULL
-            AND EXISTS (SELECT 1 FROM downbeat.worker w)
-            AND NOT EXISTS (SELECT 1 FROM downbeat.worker w
-                             WHERE w.last_seen_at > now() - ",
-        seen_serving_jobs!(),
-        "
-                               AND names.name = ANY(w.jobs))"
-    ))
-    .fetch_all(executor)
-    .await
-}
-
-/// Up to `limit` queued runs after `after` of these jobs, queued longer than a worker may take to
-/// come up, while still no worker serves them.
-pub(crate) async fn unserved_runs(
-    executor: impl sqlx::PgExecutor<'_>,
-    jobs: &[String],
-    limit: i64,
-    after: Uuid,
-) -> sqlx::Result<Vec<QueuedRow>> {
-    // The jobs' queued runs are found through the job index first, so the order by `run_id`
-    // never walks the whole table; the workers are checked again, as one may have come up or
-    // every row may have gone.
-    sqlx::query_as(concat!(
-        "WITH theirs AS MATERIALIZED (
-                  SELECT run_id, job_name, chain_id, fence, due_at, expires_at, queued_reason, queued_because, created_at
-                    FROM downbeat.run WHERE status = 'queued' AND job_name = ANY($3) AND run_id > $2)
-             SELECT run_id, job_name, chain_id, fence, due_at, expires_at, queued_reason, queued_because FROM theirs r
-              WHERE r.created_at < now() - ",
-        seen_serving_jobs!(),
-        "
-                AND EXISTS (SELECT 1 FROM downbeat.worker w)
-                AND NOT EXISTS (SELECT 1 FROM downbeat.worker w
-                                 WHERE w.last_seen_at > now() - ",
-        seen_serving_jobs!(),
-        "
-                                   AND r.job_name = ANY(w.jobs))
-              ORDER BY run_id LIMIT $1"
-    ))
-    .bind(limit)
-    .bind(after)
-    .bind(jobs)
+    .bind(others)
     .fetch_all(executor)
     .await
 }

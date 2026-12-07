@@ -291,7 +291,6 @@ impl RunLink for ChildLink {
             run,
             program,
             &self.registry.program_env,
-            self.registry.redact.as_ref(),
             String::new(),
             self.kill_grace,
         ))

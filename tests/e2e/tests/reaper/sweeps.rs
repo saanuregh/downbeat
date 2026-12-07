@@ -1,6 +1,6 @@
-//! The reaper ends what nothing else will: runs past their expiry or `give_up_after`, runs of a job
-//! no worker has, and runs whose worker was lost with no attempt left; a run it cannot end holds up
-//! no other.
+//! The reaper ends what nothing else will: runs past their expiry or `give_up_after` (the default
+//! one for a job this build does not have), and runs whose worker was lost with no attempt left; a
+//! run it cannot end holds up no other.
 
 use crate::support;
 
@@ -92,24 +92,41 @@ async fn a_start_due_later_than_give_up_after_waits_until_due() {
     assert_eq!(due_at.timestamp_micros(), later.timestamp_micros(), "it is due when it may start");
 }
 
+// 9.6: a queued run of a job this build does not have is given up once it has waited the default
+// `give_up_after` past its due time, not before.
 #[tokio::test]
-async fn a_run_of_a_job_no_worker_has_ends_after_an_hour() {
+async fn a_run_of_a_job_this_build_does_not_have_is_given_up_after_the_default_wait() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    database.hold("echo").await;
-    let _app = App::start(&database);
-    eventually(&database.pool, "SELECT EXISTS (SELECT 1 FROM downbeat.worker)", SOON).await;
-
-    let run = queued_echo(&client, "from an older build").await;
+    let recent = queued_echo(&client, "queued two hours ago").await;
+    let old = queued_echo(&client, "queued over a day ago").await;
     sql(
         &database,
-        "UPDATE downbeat.run SET job_name = 'retired_job', created_at = now() - interval '2 hours' WHERE run_id = $1",
-        run,
+        "UPDATE downbeat.run SET job_name = 'retired_job', created_at = now() - interval '2 hours',
+                due_at = now() - interval '2 hours' WHERE run_id = $1",
+        recent,
+    )
+    .await;
+    sql(
+        &database,
+        "UPDATE downbeat.run SET job_name = 'retired_job', created_at = now() - interval '25 hours',
+                due_at = now() - interval '25 hours' WHERE run_id = $1",
+        old,
     )
     .await;
 
-    let done = finished(&database.pool, run, SOON).await;
+    let engine = downbeat::measure::Engine::new(definition(), Some("test")).unwrap();
+    assert_eq!(engine.sweep(&database.pool).await, Vec::<String>::new());
+
+    let done = finished(&database.pool, old, SOON).await;
     assert_eq!((done.status.as_str(), done.failed_because.as_deref()), ("failed", Some("job_not_registered")));
+    assert_eq!(done.reason, "Failed: gave up after 1d; this build does not have the job.");
+    let waiting: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE run_id = $1)")
+        .bind(recent)
+        .fetch_one(&database.pool)
+        .await
+        .unwrap();
+    assert!(waiting, "a run of an unknown job waits the default give_up_after");
 }
 
 /// As if worker `gone-1` had claimed the run and started its function an hour ago, then vanished.
@@ -293,31 +310,6 @@ async fn the_reaper_skips_a_lost_run_whose_row_is_locked() {
     assert_eq!(state_of(pool, locked).await.1, 1);
 }
 
-// 9.6: a worker row that lists the job but was last seen over an hour ago does not keep the run.
-#[tokio::test]
-async fn a_worker_last_seen_over_an_hour_ago_does_not_keep_a_job_registered() {
-    let database = Database::fresh().await;
-    let pool = &database.pool;
-    let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    sqlx::query(
-        "INSERT INTO downbeat.worker (worker_id, jobs, build, last_seen_at)
-         VALUES ('long-gone', '{echo}', 'old', now() - interval '61 minutes')",
-    )
-    .execute(pool)
-    .await
-    .unwrap();
-    let run = client.start(echo, Text { text: "old".into() }).await.unwrap().run_id();
-    sqlx::query("UPDATE downbeat.run SET created_at = now() - interval '2 hours' WHERE run_id = $1")
-        .bind(run)
-        .execute(pool)
-        .await
-        .unwrap();
-
-    let _reaper = App::with(&database, &["server"], "test");
-    let done = finished(pool, run, SOON).await;
-    assert_eq!((done.status.as_str(), done.failed_because.as_deref()), ("failed", Some("job_not_registered")));
-}
-
 // 9.5: a run the reaper cannot end holds up neither the other runs of its step nor the later steps.
 #[tokio::test]
 async fn a_run_that_cannot_be_ended_holds_up_no_other_sweep() {
@@ -428,8 +420,7 @@ async fn reads_of_runs(connection: &PgPool) -> (i64, i64) {
     .unwrap()
 }
 
-// 9.5, 9.6, 16.1: with a large backlog and nothing to do, a sweep and a watch pass read none of it,
-// even while a job no worker serves yet has runs queued, as during a deploy.
+// 9.5, 9.6, 16.1: with a large backlog and nothing to do, a sweep and a watch pass read none of it.
 #[tokio::test]
 async fn a_sweep_and_a_watch_pass_read_no_backlog_they_leave_alone() {
     // Every statement on one connection, so the statistics read count only the sweep's own reads.
@@ -437,7 +428,7 @@ async fn a_sweep_and_a_watch_pass_read_no_backlog_they_leave_alone() {
         sqlx::postgres::PgPoolOptions::new().max_connections(1).connect(&Database::fresh().await.url).await.unwrap();
     let database = Database { url: String::new(), pool };
     backlog_two_hours_old(&database, "noop", 20_000).await;
-    worker_serving(&database, &["noop"]).await;
+    worker_serving(&database).await;
     start_first_runs(&database, 5).await;
     seed_backlog(&database, Backlog::at_priority("echo", 5, 0)).await;
 
@@ -454,27 +445,4 @@ async fn a_sweep_and_a_watch_pass_read_no_backlog_they_leave_alone() {
         .await
         .unwrap();
     assert_eq!(queued, 20_000, "the sweep ended none of the backlog");
-}
-
-// 9.6: in one backlog, the runs of a job no worker serves end as job_not_registered; the others wait.
-#[tokio::test]
-async fn only_the_runs_of_a_job_no_worker_serves_end_as_not_registered() {
-    let database = Database::fresh().await;
-    backlog_two_hours_old(&database, "echo", 3).await;
-    backlog_two_hours_old(&database, "noop", 3).await;
-    worker_serving(&database, &["noop"]).await;
-
-    let engine = downbeat::measure::Engine::new(definition(), None).unwrap();
-    assert_eq!(engine.sweep(&database.pool).await, Vec::<String>::new());
-    let ended: Vec<(String, Option<String>)> =
-        sqlx::query_as("SELECT job_name, failed_because FROM downbeat.run_history ORDER BY job_name")
-            .fetch_all(&database.pool)
-            .await
-            .unwrap();
-    assert_eq!(ended, vec![("echo".to_owned(), Some("job_not_registered".to_owned())); 3]);
-    let waiting: Vec<String> = sqlx::query_scalar("SELECT job_name FROM downbeat.run WHERE status = 'queued'")
-        .fetch_all(&database.pool)
-        .await
-        .unwrap();
-    assert_eq!(waiting, ["noop"; 3]);
 }

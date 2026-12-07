@@ -77,8 +77,9 @@ Modules: `job/`, `definition.rs`, `registry/`, `check.rs`, `env.rs`, `cli.rs`, `
    every rule below that names the dates rule reads that rule. Building the registry must fail when
    such a job's dated parents follow different rules; a dated parent without a rule, or with one
    that takes the input, does not count. An undated job's runs carry no date. A run of a dated
-   job found with no date (queued before its job became dated) must take the default date, for
-   its input when it has one, when a worker claims it. `run-once` calls the function for the date
+   job found with no date (queued before its job became dated) must fail as `bad_input` when a
+   worker claims it, before its function is called, because the date it was meant for is unknown.
+   `run-once` calls the function for the date
    given or the default date, and neither skips an off date, waits for a ready time, nor expires
    past a latest start.
 10. A job's `dates` rule (returning `DateIs`), `not_before` rule and `not_after` rule (each
@@ -342,8 +343,8 @@ Modules: `worker/prepare.rs`, `evaluate.rs`, `store/history.rs`, `pipeline/need.
    parents (an inherited dates rule, or the same function), since the parent's run settled
    the date by it, so a chain started with `ignore_conditions` runs on past it.
    A date rule is product code of preparation: it runs under the run's timeout, cancel and the
-   worker's shutdown. A date rule that fails, here, for a `done_on_same_date()` need, or for the
-   default date of a run found with no date, is a failed call (`error`), tried again under the
+   worker's shutdown. A date rule that fails, here or for a `done_on_same_date()` need, is a failed
+   call (`error`), tried again under the
    job's `retry_on` and `attempts`. The input is built and the
    `only_if` tests are called in one step before the date is checked, so a false `only_if` on an
    off date is reported as `date_off`, while an `only_if` that fails or panics there fails the
@@ -593,10 +594,10 @@ sequenceDiagram
 
 6. The reaper must also end: queued runs past
    `expires_at` (`expired`), whether or not their function has been called; queued runs past
-   `give_up_after` (`gave_up`); and
-   queued runs created more than an hour ago whose job is in the build of no worker seen in the
-   last hour, when at least one worker row exists
-   (`job_not_registered`). Every duty runs on every sweep, and a run that cannot be handled is logged
+   `give_up_after` (`gave_up`); and queued runs of a job the sweeping process's build does not
+   have, past the default `give_up_after` of 24 hours (`job_not_registered`), because no process
+   knows such a job's own limit. A run is past a limit once both its creation and its due time
+   are that long ago. Every duty runs on every sweep, and a run that cannot be handled is logged
    and passed over, so a failing run holds up neither the other runs of its batch nor the other
    duties. Each duty walks its runs in `run_id` order, batch after batch while a batch comes back
    full, so runs that keep failing never fill every batch and hide the runs after them. Pruning (section 13) runs beside
@@ -619,9 +620,7 @@ Modules: `process.rs`, `worker/child_handle.rs`, `worker/call.rs`, `child_proces
      run's input (a link's adapter and the input type), its `only_if` tests (rule 3.2), and a program job's function (rule 10.7). A
      panic fails the run as `panic`. Code that hangs holds its thread until it returns, while the
      run fails at its timeout; code that aborts the process takes the worker down, and the
-     reaper takes its runs back (section 9). The definition's `redact` hook runs on the thread
-     that reads a program's output stream (rule 10.7), in the worker for a program job and in the
-     run's child for a step: if it panics on a line, that line is withheld;
+     reaper takes its runs back (section 9);
    - in the server process: a schedule's `.input(…)` function and its job's dates rule
      (section 8); decoding, hashing and reading the `one_per` field of an input before a run is
      created, and decoding an output set by hand; for the preview of a start with
@@ -662,10 +661,9 @@ Modules: `process.rs`, `worker/child_handle.rs`, `worker/call.rs`, `child_proces
    before it reaches the same stream of the process that started the program (so the worker's
    log) or the kept tail, and before the tail
    is cut to 16 KiB: the value (4 bytes or longer) of every `pass_secret_env` variable is replaced
-   with `[redacted]`, then the definition's `redact` hook runs over the line without its line
-   ending; a line is read as at most 64 KiB. A longer line's piece keeps back its last bytes that
-   could begin a secret value until the next piece is read, so a value split between two pieces is
-   still hidden; the hook sees each piece on its own. With nothing to hide, what is read passes on
+   with `[redacted]`; a line is read as at most 64 KiB. A longer line's piece keeps back its last
+   bytes that could begin a secret value until the next piece is read, so a value split between
+   two pieces is still hidden. With nothing to hide, what is read passes on
    at once, a partial line included. Neither stream may reach the worker's log unredacted, because a
    program prints what it is given.
 8. A program reports only its exit status, so a program job's output is `()`. Exit status 0 means
@@ -707,11 +705,9 @@ Modules: `cli.rs` (`wait_for_signal`, `serve`), `worker/mod.rs`, `definition.rs`
    counts as stopped. Otherwise the run must go back to the queue at once as `no_free_worker`, with
    `interruptions` raised by one and nothing else counted. A run being prepared goes back to the
    queue at once, as `no_free_worker`, with nothing counted.
-3. At a run's third interruption, and at each one after it, a `RunInterrupted` event must be
-   recorded.
-4. The worker must delete its own `worker` row before it exits. The server keeps no `worker`
+3. The worker must delete its own `worker` row before it exits. The server keeps no `worker`
    row.
-5. A definition whose `stop_within` is not more than `kill_grace + 5 s`, which leaves no time to
+4. A definition whose `stop_within` is not more than `kill_grace + 5 s`, which leaves no time to
    wait for slots, must be rejected.
 
 ## 12. Callback delivery
@@ -939,17 +935,18 @@ operations as the RPC.
 
 ## 16. Watching and health
 
-Modules: `server/watch.rs`, `store/history.rs`, `server/health.rs`,
+Modules: `server/watch.rs`, `store/history.rs`, `views.rs`, `server/health.rs`,
 `operations/schedules.rs` (`failing`), `cli.rs` (`health`).
 
-1. Every process with the server role must check, every 30 seconds, for slow runs and overdue
-   jobs, by the database's clock.
+1. Every process with the server role must check, every 30 seconds, for overdue jobs, by the
+   database's clock.
 2. A job's *expected duration* is the median, and its *slow threshold* 1.5 times the 90th
    percentile (at least one second), of the durations of its last 20 `succeeded` runs that were
    not dry runs. A run's duration is from its first start to its end, retries included. A job
    with fewer than five such runs has neither.
-3. A running function that has run longer than its job's slow threshold must raise `RunSlow`,
-   with how long it has run and the expected duration, once per run.
+3. A running run whose function has run longer than its job's slow threshold must be shown slow
+   (`RunView.slow`), worked out each time the run is read, because a stored flag would copy what
+   the function's start and the history already say. No event is raised for it.
 4. A job with `expect_success_every = d` is *overdue* when more than `d` has passed since its
    latest success, or, when it has never succeeded, since the earlier of its first run, finished
    or not, and the first registration of any of its schedules (`schedule_state.registered_at`).

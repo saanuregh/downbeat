@@ -99,12 +99,12 @@ async fn claim_in_a_mixed_queue() {
 async fn a_sweep_and_a_watch_pass_over_a_long_backlog() {
     let database = Database::fresh().await;
     let _ = sqlx::query("CREATE EXTENSION IF NOT EXISTS pg_stat_statements").execute(&database.pool).await;
-    // 300,000 runs queued two hours ago, of jobs a worker serves, and 64 running: nothing for the
+    // 300,000 runs queued two hours ago and 64 running: nothing for the
     // reaper or the watch to do, which is their usual case.
     seed_queued(&database, "noop", 300_000).await;
     queued_two_hours_ago(&database, "noop").await;
     start_first_runs(&database, 64).await;
-    worker_serving(&database, &["noop"]).await;
+    worker_serving(&database).await;
     sqlx::query("VACUUM ANALYZE downbeat.run").execute(&database.pool).await.unwrap();
     let engine = downbeat::measure::Engine::new(definition(), None).unwrap();
     let name = "a reaper sweep, 300,000 runs queued two hours ago and 64 running";

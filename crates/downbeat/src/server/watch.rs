@@ -1,42 +1,15 @@
-//! Watching for runs that are slow and jobs that are overdue or recovered, and telling `on_event`
-//! once.
+//! Watching for jobs that are overdue or recovered, and telling `on_event` once.
 
 use chrono::{DateTime, Utc};
 use sqlx::PgPool;
 
 use crate::events::Event;
 use crate::registry::Registry;
+use crate::store::audit;
 use crate::store::history::{self, Watched};
-use crate::store::{audit, runs};
 
 pub(crate) async fn watch_once(pool: &PgPool, registry: &Registry) -> sqlx::Result<()> {
-    slow_runs(pool).await?;
     overdue_jobs(pool, registry).await
-}
-
-async fn slow_runs(pool: &PgPool) -> sqlx::Result<()> {
-    // How long each has run is measured by the database's clock, like every time rule.
-    let running = runs::running_unreported(pool).await?;
-    if running.is_empty() {
-        return Ok(());
-    }
-    let jobs: Vec<String> = running.iter().map(|(_, job, _)| job.clone()).collect();
-    let expected_durations = history::expected_durations(pool, &jobs).await?;
-    for (run_id, job, seconds) in running {
-        let Some(&(expected, slow_after)) = expected_durations.get(&job) else { continue };
-        let running_for = std::time::Duration::from_secs_f64(seconds.max(0.0));
-        if running_for > slow_after && runs::mark_slow(pool, run_id).await? {
-            let event = Event::RunSlow {
-                run_id,
-                job: job.clone(),
-                running_seconds: i64::try_from(running_for.as_secs()).unwrap_or(i64::MAX),
-                expected_seconds: i64::try_from(expected.as_secs()).unwrap_or(i64::MAX),
-            };
-            let mut connection = pool.acquire().await?;
-            audit::event(&mut connection, &event, Some(&job), Some(run_id), None).await?;
-        }
-    }
-    Ok(())
 }
 
 async fn overdue_jobs(pool: &PgPool, registry: &Registry) -> sqlx::Result<()> {

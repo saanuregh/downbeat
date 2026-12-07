@@ -1,7 +1,7 @@
 //! The reaper and sweeps: recovery that runs in every engine process, safe in several at once.
 //!
-//! It takes back runs whose worker stopped renewing, ends runs that expired, gave up waiting or
-//! whose job no running worker knows, and prunes the history on a clock of its own.
+//! It takes back runs whose worker stopped renewing, ends runs that expired or gave up waiting,
+//! and prunes the history on a clock of its own.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -93,8 +93,6 @@ pub(crate) async fn sweep_once(pool: &PgPool, registry: &Registry) -> Vec<SweepE
     sweep.note("expiring queued runs", result);
     let result = give_up(&mut sweep).await;
     sweep.note("giving up on queued runs", result);
-    let result = unregistered(&mut sweep).await;
-    sweep.note("ending queued runs of unregistered jobs", result);
     sweep.failed
 }
 
@@ -278,39 +276,27 @@ async fn expire(sweep: &mut Sweep<'_>) -> sqlx::Result<()> {
     Ok(())
 }
 
-/// Queued runs still waiting past their job's `give_up_after`.
+/// Queued runs still waiting past their job's `give_up_after`. A run of a job this build does not
+/// have waits the default `give_up_after`, then fails as `job_not_registered`.
 async fn give_up(sweep: &mut Sweep<'_>) -> sqlx::Result<()> {
     let jobs = &sweep.registry.jobs;
-    let Some(shortest) = jobs.values().map(|job| job.spec.policy.give_up_after).min() else { return Ok(()) };
+    let others = Policy::DEFAULT.give_up_after;
+    let shortest = jobs.values().map(|job| job.spec.policy.give_up_after).fold(others, Duration::min);
     let (names, limits): (Vec<&str>, Vec<_>) =
         jobs.iter().map(|(name, job)| (*name, crate::store::interval(job.spec.policy.give_up_after))).unzip();
-    let shortest = crate::store::interval(shortest);
+    let (others_interval, shortest) = (crate::store::interval(others), crate::store::interval(shortest));
     let mut after = Some(Uuid::nil());
     while let Some(from) = after {
-        let rows = sweeps::waited_too_long(sweep.pool, &names, &limits, shortest, BATCH, from).await?;
+        let rows = sweeps::waited_too_long(sweep.pool, &names, &limits, others_interval, shortest, BATCH, from).await?;
         after = next_batch(&rows, |row| row.run_id);
         for row in rows {
-            let Some(job) = sweep.registry.job(&row.job_name) else { continue };
-            let reason = reasons::gave_up(job.spec.policy.give_up_after, row.queued_reason.as_deref());
-            sweep.end(row.run_id, row.chain_id, row.fence, Ending::failed(FailedBecause::GaveUp, reason)).await;
-        }
-    }
-    Ok(())
-}
-
-/// Queued runs of a job that no worker seen in the last hour has in its build
-/// ([`sweeps::unserved_jobs`]).
-async fn unregistered(sweep: &mut Sweep<'_>) -> sqlx::Result<()> {
-    let unserved = sweeps::unserved_jobs(sweep.pool).await?;
-    if unserved.is_empty() {
-        return Ok(());
-    }
-    let mut after = Some(Uuid::nil());
-    while let Some(from) = after {
-        let rows = sweeps::unserved_runs(sweep.pool, &unserved, BATCH, from).await?;
-        after = next_batch(&rows, |row| row.run_id);
-        for row in rows {
-            let ending = Ending::failed(FailedBecause::JobNotRegistered, reasons::not_registered());
+            let ending = match sweep.registry.job(&row.job_name) {
+                Some(job) => Ending::failed(
+                    FailedBecause::GaveUp,
+                    reasons::gave_up(job.spec.policy.give_up_after, row.queued_reason.as_deref()),
+                ),
+                None => Ending::failed(FailedBecause::JobNotRegistered, reasons::not_registered(others)),
+            };
             sweep.end(row.run_id, row.chain_id, row.fence, ending).await;
         }
     }

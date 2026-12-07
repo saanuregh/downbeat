@@ -14,16 +14,6 @@ macro_rules! seen_running {
     };
 }
 
-/// A job is served while a worker seen this recently has it in its build. The reaper ends the
-/// queued runs of a job no such worker has: long enough that a deploy that restarts every worker
-/// never counts as one.
-macro_rules! seen_serving_jobs {
-    () => {
-        "interval '1 hour'"
-    };
-}
-pub(crate) use seen_serving_jobs;
-
 /// A worker not seen for this long is gone: pruning removes its row.
 macro_rules! seen_gone {
     () => {
@@ -35,18 +25,11 @@ pub(crate) use seen_gone;
 /// A worker's row, for the queue views.
 pub(crate) type WorkerRow = (String, serde_json::Value, String, DateTime<Utc>);
 
-/// Records a worker that has just started: its queues with their slots, and the jobs in its build.
-pub(crate) async fn register(
-    pool: &PgPool,
-    worker: &str,
-    queues: serde_json::Value,
-    jobs: &[String],
-    build: &str,
-) -> sqlx::Result<()> {
-    sqlx::query("INSERT INTO downbeat.worker (worker_id, queues, jobs, build) VALUES ($1, $2, $3, $4)")
+/// Records a worker that has just started: its queues with their slots, and its build.
+pub(crate) async fn register(pool: &PgPool, worker: &str, queues: serde_json::Value, build: &str) -> sqlx::Result<()> {
+    sqlx::query("INSERT INTO downbeat.worker (worker_id, queues, build) VALUES ($1, $2, $3)")
         .bind(worker)
         .bind(queues)
-        .bind(jobs)
         .bind(build)
         .execute(pool)
         .await?;

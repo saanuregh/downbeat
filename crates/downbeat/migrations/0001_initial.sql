@@ -60,7 +60,6 @@ CREATE TABLE downbeat.run (
     checkpoint          jsonb,
     -- Who asked for the running function to stop; null when nobody has.
     cancel_requested_by text,
-    slow_reported       boolean NOT NULL DEFAULT false,
     call_log            jsonb NOT NULL DEFAULT '[]',
     actor               text,
     created_at          timestamptz NOT NULL DEFAULT now(),
@@ -74,8 +73,8 @@ CREATE TABLE downbeat.run (
 -- The claim: the most urgent due run in a queue. The job lets it pass over the runs of paused jobs,
 -- and of jobs its worker does not serve, without reading them.
 CREATE INDEX run_claim ON downbeat.run (queue, priority DESC, run_at, job_name) WHERE status = 'queued';
--- The reaper's sweeps and the watch read only the runs they may act on, not the whole queue:
--- the few running runs (lost leases, slow runs);
+-- The reaper's sweeps read only the runs they may act on, not the whole queue:
+-- the few running runs (lost leases);
 CREATE INDEX run_running ON downbeat.run (run_id) WHERE status = 'running';
 -- queued runs that can expire;
 CREATE INDEX run_expiring ON downbeat.run (expires_at) WHERE status = 'queued' AND expires_at IS NOT NULL;
@@ -200,7 +199,6 @@ CREATE TABLE downbeat.pause (
 CREATE TABLE downbeat.worker (
     worker_id    text PRIMARY KEY,
     queues       jsonb NOT NULL DEFAULT '{}',
-    jobs         text[] NOT NULL DEFAULT '{}',
     build        text NOT NULL,
     last_seen_at timestamptz NOT NULL DEFAULT now()
 );

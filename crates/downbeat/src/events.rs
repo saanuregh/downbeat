@@ -28,26 +28,6 @@ pub enum Event {
         /// The worker that stopped responding.
         worker: String,
     },
-    /// A run has been interrupted by deploys this many times.
-    RunInterrupted {
-        /// The interrupted run.
-        run_id: Uuid,
-        /// The run's job.
-        job: String,
-        /// How many times it has been interrupted.
-        times: i32,
-    },
-    /// A run has gone much longer than usual.
-    RunSlow {
-        /// The slow run.
-        run_id: Uuid,
-        /// The run's job.
-        job: String,
-        /// How long it has been running, in seconds.
-        running_seconds: i64,
-        /// How long the job's runs usually take, in seconds.
-        expected_seconds: i64,
-    },
     /// A job has not succeeded within its `expect_success_every`.
     JobOverdue {
         /// The overdue job.
@@ -115,10 +95,7 @@ impl Event {
             | Event::OccurrencesDropped { .. }
             | Event::ScheduleFailed { .. }
             | Event::DatabaseUnreachable { .. } => true,
-            Event::RunInterrupted { .. }
-            | Event::RunSlow { .. }
-            | Event::JobRecovered { .. }
-            | Event::RequestRefused { .. } => false,
+            Event::JobRecovered { .. } | Event::RequestRefused { .. } => false,
         }
     }
 
@@ -129,13 +106,6 @@ impl Event {
             Event::WorkerLost { run_id, job, worker } => {
                 format!("Worker {worker} stopped responding while {job} run {} was executing.", short(*run_id))
             }
-            Event::RunInterrupted { run_id, job, times } => {
-                format!("{job} run {} has been interrupted {times} times.", short(*run_id))
-            }
-            Event::RunSlow { run_id, job, running_seconds, expected_seconds } => format!(
-                "{job} run {} has run for {running_seconds} s; it usually takes {expected_seconds} s.",
-                short(*run_id)
-            ),
             Event::JobOverdue { job, last_success: Some(at) } => {
                 format!("{job} is overdue: it last succeeded at {}.", at.format("%Y-%m-%d %H:%M UTC"))
             }
@@ -258,16 +228,6 @@ mod tests {
                 Event::DatabaseUnreachable { worker: "w1".into() },
                 true,
                 "Worker w1 could not reach the database and stopped its running functions.",
-            ),
-            (
-                Event::RunInterrupted { run_id, job: "nightly".into(), times: 3 },
-                false,
-                "nightly run abcd1234 has been interrupted 3 times.",
-            ),
-            (
-                Event::RunSlow { run_id, job: "nightly".into(), running_seconds: 90, expected_seconds: 40 },
-                false,
-                "nightly run abcd1234 has run for 90 s; it usually takes 40 s.",
             ),
             (
                 Event::JobRecovered { job: "nightly".into(), overdue_since: at(4) },

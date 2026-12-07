@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use chrono_tz::Tz;
 
-use crate::definition::{Definition, Migrations, OnEvent, Redact, Settings};
+use crate::definition::{Definition, Migrations, OnEvent, Settings};
 use crate::dependencies::Dependencies;
 use crate::job::{JobSpec, ProgramEnv};
 use crate::pipeline::{Condition, Entry, LinkSpec, NeedSpec, Pipeline};
@@ -53,7 +53,6 @@ pub(crate) struct Registry {
     pub(crate) dependencies: Arc<Dependencies>,
     pub(crate) on_event: Option<OnEvent>,
     pub(crate) log_link: Option<String>,
-    pub(crate) redact: Option<Redact>,
     pub(crate) program_env: ProgramEnv,
     pub(crate) settings: Settings,
     pub(crate) migrations: Migrations,
@@ -191,7 +190,6 @@ impl Registry {
             dependencies: Arc::new(definition.dependencies),
             on_event: definition.on_event,
             log_link: definition.log_link,
-            redact: definition.redact,
             program_env: definition.program_env,
             settings: definition.settings,
             migrations: definition.migrations,

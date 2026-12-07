@@ -141,14 +141,6 @@ async fn in_dev_prices_are_fetched_every_five_minutes_all_day() {
 }
 
 #[test]
-fn passwords_are_hidden_in_what_programs_print() {
-    assert_eq!(
-        crate::hide_passwords("connecting to db password=hunter2 user=ops\npassword=x"),
-        "connecting to db password=*** user=ops\npassword=***"
-    );
-}
-
-#[test]
 fn the_definition_has_no_warnings() {
     let warnings = downbeat::testing::check_warnings(definition()).unwrap();
     assert!(warnings.is_empty(), "{warnings:#?}");

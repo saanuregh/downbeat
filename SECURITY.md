@@ -82,7 +82,7 @@ What downbeat does not protect against, and leaves to you:
   in a secret store, and rotating API keys by overlap. Changing the cookie key ends every session.
 - Who may sign in: the allowed domains and groups, and the identity provider's own security.
 - Secrets in data: never put secrets in inputs, outputs, progress, checkpoints or error messages.
-  Use the definition's `redact` hook for a failed program's standard error.
+  Only the values of secret variables passed to a program are hidden from its output.
 - Database roles: the engine needs its own schema only; what jobs can reach is the product's
   choice.
 

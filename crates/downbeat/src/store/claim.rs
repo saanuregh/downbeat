@@ -4,7 +4,6 @@
 use std::time::Duration;
 
 use crate::rpc::types::QueuedBecause;
-use chrono::NaiveDate;
 use serde_json::Value;
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -68,7 +67,8 @@ pub(crate) struct Held {
 }
 
 /// Stores what preparing a run produced: its input, input hash and turn. A run whose new hash is
-/// the same work as another queued run that rule 1 covers stops being covered, as `set_date`.
+/// the same work as another queued run that rule 1 covers stops being covered, rather than break
+/// rule 1's index; both run.
 pub(crate) async fn prepared(
     pool: &PgPool,
     held: Held,
@@ -217,25 +217,4 @@ pub(crate) async fn requeue(pool: &PgPool, held: Held, requeue: &Requeue) -> sql
         Some(Some(by)) => Requeued::CancelRequested(by),
         _ => Requeued::Lost,
     })
-}
-
-/// Gives a run of a job that became dated after it was queued the job's default date, while its
-/// fence is still `fence`. When another queued run that rule 1 covers is already the same work for
-/// that date, this run stops being covered rather than break rule 1's index; both run.
-pub(crate) async fn set_date(pool: &PgPool, run_id: Uuid, fence: i64, date: NaiveDate) -> sqlx::Result<()> {
-    sqlx::query(
-        "UPDATE downbeat.run r SET for_date = $3,
-                joins_queued_work = joins_queued_work AND NOT EXISTS (
-                    SELECT 1 FROM downbeat.run o
-                     WHERE o.job_name = r.job_name AND o.for_date = $3
-                       AND o.input_hash IS NOT DISTINCT FROM r.input_hash AND o.calls = 0
-                       AND o.joins_queued_work AND o.run_id <> r.run_id)
-          WHERE run_id = $1 AND fence = $2",
-    )
-    .bind(run_id)
-    .bind(fence)
-    .bind(date)
-    .execute(pool)
-    .await?;
-    Ok(())
 }

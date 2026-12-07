@@ -230,7 +230,7 @@ async fn a_latest_date_only_job_skips_a_date_older_than_one_that_ran_and_refuses
 }
 
 #[tokio::test]
-async fn a_run_queued_before_its_job_was_dated_takes_the_default_date() {
+async fn a_run_queued_before_its_job_was_dated_fails_as_bad_input() {
     let database = Database::fresh().await;
     let pool = &database.pool;
     database.hold("dated_target").await;
@@ -242,31 +242,18 @@ async fn a_run_queued_before_its_job_was_dated_takes_the_default_date() {
     database.release().await;
 
     let done = finished(pool, queued, SOON).await;
-    assert_eq!(done.status, "succeeded", "{}", done.reason);
-    assert_eq!(done.output, Some(json!(today())), "it ran for the default date");
-    assert_eq!(for_date(pool, queued).await, Some(today()));
-}
-
-#[tokio::test]
-async fn a_run_dated_late_runs_beside_a_queued_run_of_the_same_work() {
-    let database = Database::fresh().await;
-    let pool = &database.pool;
-    database.hold("dated_target").await;
-    let rpc = local_rpc(&database).await;
-
-    let undated = rpc.start_job("dated_target", ()).await.run_id();
-    sqlx::query("UPDATE downbeat.run SET for_date = NULL WHERE run_id = $1").bind(undated).execute(pool).await.unwrap();
-    // The same work for the default date: it does not join the undated run, so both are queued.
-    let dated = rpc.start_job("dated_target", ()).await.run_id();
-    assert_ne!(undated, dated);
-    database.release().await;
-
-    // Within the 3 s lease: dating the run must not fail and leave it to the reaper.
-    for run_id in [undated, dated] {
-        let done = finished(pool, run_id, std::time::Duration::from_secs(2)).await;
-        assert_eq!(done.status, "succeeded", "{}", done.reason);
-        assert_eq!(for_date(pool, run_id).await, Some(today()));
-    }
+    assert_eq!(
+        (done.status.as_str(), done.failed_because.as_deref()),
+        ("failed", Some("bad_input")),
+        "{}",
+        done.reason
+    );
+    assert_eq!(
+        done.reason,
+        "Failed: the input does not fit the job: the job became dated after this run was queued, so the run has no \
+         date."
+    );
+    assert_eq!(done.calls, 0, "its function was never called");
 }
 
 #[tokio::test]

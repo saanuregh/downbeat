@@ -137,8 +137,8 @@ same 1,500,000 runs of 200 jobs, as a person in `--local` mode loads it, with 5 
   day's runs of every job with percentiles, once per page view; sorting the runs by job and day
   takes most of it. It is a page people open, not one that refreshes.
 - **The reaper and the watch read only what they may act on**, through partial indexes, so a
-  backlog of 300,000 old runs costs a sweep under a millisecond. The watch reads the running runs,
-  their expected durations and every watched job in three statements.
+  backlog of 300,000 old runs costs a sweep under a millisecond. The watch reads every watched job
+  in one statement.
 - **An index on chains by first job and start time does not help pruning** (12.7 s with it against
   9 s without, measured 2026-11-23), so there is none.
 

@@ -49,7 +49,6 @@ pub(crate) struct RunRow {
     pub(crate) queued_reason: Option<String>,
     pub(crate) progress: Option<String>,
     pub(crate) checkpoint: Option<Value>,
-    pub(crate) slow_reported: bool,
     pub(crate) call_log: Value,
     pub(crate) actor: Option<String>,
     pub(crate) created_at: DateTime<Utc>,
@@ -284,15 +283,6 @@ pub(crate) async fn take_back_for_retry(
     Ok(())
 }
 
-/// Marks a run as reported slow, once.
-pub(crate) async fn mark_slow(pool: &PgPool, run_id: Uuid) -> sqlx::Result<bool> {
-    let done = sqlx::query("UPDATE downbeat.run SET slow_reported = true WHERE run_id = $1 AND NOT slow_reported")
-        .bind(run_id)
-        .execute(pool)
-        .await?;
-    Ok(done.rows_affected() == 1)
-}
-
 /// Asks the worker holding a run to stop it; seen at its next heartbeat.
 pub(crate) async fn request_cancel(connection: &mut PgConnection, run_id: Uuid, actor: &str) -> sqlx::Result<bool> {
     let done = sqlx::query("UPDATE downbeat.run SET cancel_requested_by = $2 WHERE run_id = $1")
@@ -364,17 +354,6 @@ pub(crate) async fn turn_holders(
         .await?
         .into_iter()
         .collect())
-}
-
-/// The running runs whose function has started and that are not yet reported slow: id, job, and
-/// how many seconds the function has run, by the database's clock.
-pub(crate) async fn running_unreported(executor: impl sqlx::PgExecutor<'_>) -> sqlx::Result<Vec<(Uuid, String, f64)>> {
-    sqlx::query_as(
-        "SELECT run_id, job_name, EXTRACT(EPOCH FROM now() - function_started_at)::float8 FROM downbeat.run
-          WHERE status = 'running' AND function_started_at IS NOT NULL AND NOT slow_reported",
-    )
-    .fetch_all(executor)
-    .await
 }
 
 /// The unfinished runs of a chain.

@@ -1,5 +1,4 @@
-//! Shutdown (spec 11.1, 11.3): SIGINT stops a process as SIGTERM does, and repeated interruptions
-//! are recorded.
+//! Shutdown (spec 11.1): SIGINT stops a process as SIGTERM does.
 
 use crate::support;
 
@@ -10,7 +9,7 @@ use downbeat::InAppClient;
 use downbeat_e2e::*;
 use sqlx::PgPool;
 use support::rpc::{Rpc, local_rpc_in};
-use support::{App, Database, SOON, eventually, finished_job};
+use support::{Database, SOON, eventually, finished_job};
 use uuid::Uuid;
 
 /// Whether a process has exited (gone, or a zombie its parent has not reaped).
@@ -63,31 +62,4 @@ async fn sigint_stops_the_worker_server_and_api_as_sigterm_does() {
     tokio::time::sleep(Duration::from_secs(3)).await;
     let after: i64 = sqlx::query_scalar(ticks).fetch_one(pool).await.unwrap();
     assert_eq!(after, before, "nothing fired after the stop");
-}
-
-async fn interrupted_event(pool: &PgPool, run: Uuid, times: i32) {
-    let reported = format!(
-        "SELECT EXISTS (SELECT 1 FROM downbeat.audit WHERE action = 'event'
-          AND detail->>'event' = 'run_interrupted' AND run_id = '{run}' AND (detail->>'times')::int = {times})"
-    );
-    eventually(pool, &reported, Duration::from_secs(10)).await;
-}
-
-// 11.3: RunInterrupted is recorded at the fourth interruption and the ones after it too.
-#[tokio::test]
-async fn run_interrupted_is_recorded_at_the_fourth_and_fifth_interruptions() {
-    let database = Database::fresh().await;
-    let pool = &database.pool;
-    let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    database.hold("counts").await;
-    let run = client.start(counts, Seconds { seconds: 30 }).await.unwrap().run_id();
-    sqlx::query("UPDATE downbeat.run SET interruptions = 3 WHERE run_id = $1").bind(run).execute(pool).await.unwrap();
-    database.release().await;
-
-    for times in [4, 5] {
-        let app = App::start(&database);
-        wait_started(pool, run, i16::try_from(times - 1).unwrap()).await;
-        app.stop();
-        interrupted_event(pool, run, times).await;
-    }
 }

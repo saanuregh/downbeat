@@ -304,8 +304,8 @@ pub(crate) fn gave_up(after: Duration, last_reason: Option<&str>) -> String {
     }
 }
 
-pub(crate) fn not_registered() -> String {
-    "Failed: no running worker has had this job in its build for an hour.".to_owned()
+pub(crate) fn not_registered(after: Duration) -> String {
+    format!("Failed: gave up after {}; this build does not have the job.", format_duration(after))
 }
 
 pub(crate) fn joined(run_id: Uuid) -> String {

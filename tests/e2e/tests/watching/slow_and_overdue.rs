@@ -1,12 +1,16 @@
-//! Watching (spec 16.1–16.5 and 16.8): slow runs, overdue jobs and their recovery are told once.
+//! Watching (spec 16.1–16.5 and 16.8): a running run is shown slow past its job's threshold, and
+//! overdue jobs and their recovery are told once.
 //! The health endpoints and command are in `health.rs`.
 
 use crate::support;
 
 use std::time::Duration;
 
+use downbeat::rpc::Request;
+use downbeat::rpc::types::RunView;
 use serde_json::Value;
 use sqlx::PgPool;
+use support::rpc::{Rpc, local_rpc_without_worker};
 use support::{App, Database, SOON};
 use uuid::Uuid;
 
@@ -98,6 +102,12 @@ async fn the_server_watches_by_itself() {
     .await;
 }
 
+/// What the views say about a run: whether it is slow, and its job's expected duration.
+async fn slow(rpc: &Rpc, run_id: Uuid) -> (bool, Option<i64>) {
+    let view = rpc.call::<RunView>(Request::RunsGet { id: run_id }).await;
+    (view.slow, view.expected_seconds)
+}
+
 /// 16.2: fewer than five successes give no slow threshold.
 #[tokio::test]
 async fn a_job_with_fewer_than_five_successes_is_never_slow() {
@@ -107,28 +117,24 @@ async fn a_job_with_fewer_than_five_successes_is_never_slow() {
     }
     // Failures do not count towards the five.
     finished_run(&database.pool, "echo", "failed", 90.0, 1.0).await;
-    running_run(&database.pool, "echo", 30.0).await;
-    watch(&database.pool).await;
-    assert!(events(&database.pool, "run_slow", "echo").await.is_empty());
+    let run = running_run(&database.pool, "echo", 30.0).await;
+    let rpc = local_rpc_without_worker(&database).await;
+    assert_eq!(slow(&rpc, run).await, (false, None));
 }
 
-/// 16.2 and 16.3: past 1.5 × p90 of the last successes, a run is slow, once.
+/// 16.2 and 16.3: past 1.5 × p90 of the last successes, a run is slow.
 #[tokio::test]
-async fn a_run_past_its_slow_threshold_is_told_once() {
+async fn a_run_past_its_slow_threshold_is_slow() {
     let database = Database::fresh().await;
     for n in 0..5 {
         finished_run(&database.pool, "echo", "succeeded", 100.0 + f64::from(n), 1.0).await;
     }
-    // Well within the threshold of 1.5 seconds, even after two slow passes.
-    running_run(&database.pool, "echo", 0.1).await;
-    let slow = running_run(&database.pool, "echo", 5.0).await;
-    watch(&database.pool).await;
-    watch(&database.pool).await;
-    let told = events(&database.pool, "run_slow", "echo").await;
-    assert_eq!(told.len(), 1, "{told:?}");
-    assert_eq!(told[0]["run_id"], slow.to_string());
-    assert!(told[0]["running_seconds"].as_i64().unwrap() >= 5, "{told:?}");
-    assert_eq!(told[0]["expected_seconds"], 1);
+    // Well within the threshold of 1.5 seconds.
+    let quick = running_run(&database.pool, "echo", 0.1).await;
+    let late = running_run(&database.pool, "echo", 5.0).await;
+    let rpc = local_rpc_without_worker(&database).await;
+    assert_eq!(slow(&rpc, quick).await, (false, Some(1)));
+    assert_eq!(slow(&rpc, late).await, (true, Some(1)));
 }
 
 /// 16.2: the expected duration is the median and the threshold 1.5 × p90, not the mean.
@@ -139,14 +145,11 @@ async fn the_expected_duration_is_the_median_and_the_threshold_follows_p90() {
     for (ago, took) in [(100.0, 1.0), (101.0, 1.0), (102.0, 1.0), (103.0, 1.0), (104.0, 10.0)] {
         finished_run(&database.pool, "echo", "succeeded", ago, took).await;
     }
-    running_run(&database.pool, "echo", 7.0).await;
-    watch(&database.pool).await;
-    assert!(events(&database.pool, "run_slow", "echo").await.is_empty(), "7 s is within 1.5 × p90");
-    running_run(&database.pool, "echo", 12.0).await;
-    watch(&database.pool).await;
-    let told = events(&database.pool, "run_slow", "echo").await;
-    assert_eq!(told.len(), 1, "{told:?}");
-    assert_eq!(told[0]["expected_seconds"], 1, "the median, not the mean");
+    let within = running_run(&database.pool, "echo", 7.0).await;
+    let past = running_run(&database.pool, "echo", 12.0).await;
+    let rpc = local_rpc_without_worker(&database).await;
+    assert_eq!(slow(&rpc, within).await, (false, Some(1)), "7 s is within 1.5 × p90; the median, not the mean");
+    assert_eq!(slow(&rpc, past).await, (true, Some(1)));
 }
 
 /// 16.2: only the last 20 successes count.
@@ -159,11 +162,9 @@ async fn only_the_last_twenty_successes_count() {
     for n in 0..20 {
         finished_run(&database.pool, "echo", "succeeded", 100.0 + f64::from(n), 1.0).await;
     }
-    running_run(&database.pool, "echo", 5.0).await;
-    watch(&database.pool).await;
-    let told = events(&database.pool, "run_slow", "echo").await;
-    assert_eq!(told.len(), 1, "the older 100-second runs would put the threshold past 5 s: {told:?}");
-    assert_eq!(told[0]["expected_seconds"], 1);
+    let run = running_run(&database.pool, "echo", 5.0).await;
+    let rpc = local_rpc_without_worker(&database).await;
+    assert_eq!(slow(&rpc, run).await, (true, Some(1)), "the older 100-second runs would put the threshold past 5 s");
 }
 
 /// 16.2: the slow threshold is at least one second, however quick the job usually is.
@@ -174,16 +175,11 @@ async fn the_slow_threshold_is_at_least_one_second() {
         finished_run(&database.pool, "echo", "succeeded", 100.0 + f64::from(n), 0.1).await;
     }
     // Past 1.5 × 0.1 seconds, but within the one-second floor.
-    let run_id = running_run(&database.pool, "echo", 0.4).await;
-    watch(&database.pool).await;
-    assert!(events(&database.pool, "run_slow", "echo").await.is_empty());
-    sqlx::query("UPDATE downbeat.run SET function_started_at = now() - interval '2 seconds' WHERE run_id = $1")
-        .bind(run_id)
-        .execute(&database.pool)
-        .await
-        .unwrap();
-    watch(&database.pool).await;
-    assert_eq!(events(&database.pool, "run_slow", "echo").await.len(), 1);
+    let within = running_run(&database.pool, "echo", 0.4).await;
+    let past = running_run(&database.pool, "echo", 2.0).await;
+    let rpc = local_rpc_without_worker(&database).await;
+    assert!(!slow(&rpc, within).await.0);
+    assert!(slow(&rpc, past).await.0);
 }
 
 /// 16.4: a job that has never run is never overdue; one that never succeeded is, from its first run.

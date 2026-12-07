@@ -120,16 +120,10 @@ pub fn takes_an_option(input: Text) -> Program {
     shell("exit 0").args(["sh"]).arg(input.text).values_may_be_options()
 }
 
-/// Fails with a secret on standard error.
+/// Fails with the value of `E2E_SECRET`, which it passes as a secret, on standard error.
 #[program]
 pub fn fails_with_a_secret() -> Program {
-    shell("echo 'the password is hunter2' >&2; exit 4")
-}
-
-/// Fails with standard error that makes the test product's `redact` hook panic.
-#[program]
-pub fn breaks_redact() -> Program {
-    shell("echo 'this breaks redact' >&2; exit 4")
+    shell("echo \"the password is $E2E_SECRET\" >&2; exit 4").pass_secret_env(["E2E_SECRET"])
 }
 
 pub(crate) fn condition_rules_jobs(pipeline: &mut Pipeline) {
@@ -144,5 +138,4 @@ pub(crate) fn condition_rules_jobs(pipeline: &mut Pipeline) {
     pipeline.job(takes_a_value);
     pipeline.job(takes_an_option);
     pipeline.job(fails_with_a_secret);
-    pipeline.job(breaks_redact);
 }

@@ -268,7 +268,7 @@ words! {
         JobFailed => "job_failed",
         /// Still queued `give_up_after` after it was created and due.
         GaveUp => "gave_up",
-        /// No running worker has had the job in its build for an hour.
+        /// The job is not in the build, and the run waited the default `give_up_after`.
         JobNotRegistered => "job_not_registered",
     }
 }

@@ -112,14 +112,11 @@ pub(crate) fn import_trades() -> Program {
 }
 
 /// Uploads the report with a secret token. It fails, so the console shows its stored standard
-/// error with the token and the password hidden.
+/// error with the token hidden.
 #[program]
 pub(crate) fn upload_report() -> Program {
     Program::new("/bin/sh")
-        .args([
-            "-c",
-            "echo \"uploading with token $DEMO_UPLOAD_TOKEN\" >&2; echo 'connecting with password=hunter2' >&2; exit 1",
-        ])
+        .args(["-c", "echo \"uploading with token $DEMO_UPLOAD_TOKEN\" >&2; exit 1"])
         .pass_secret_env(["DEMO_UPLOAD_TOKEN"])
 }
 

@@ -84,7 +84,7 @@ stored when the run was queued.
 | `output_too_large` | The function's output was over 64 KiB. | Never |
 | `job_failed` | The function returned `fail("…")`; the reason is its message. | Never, whatever `retry_on` says |
 | `gave_up` | Still queued `give_up_after` after it was created and after it was due. The reason ends with the last reason it was queued for. | Never |
-| `job_not_registered` | No running worker has had this job in its build for an hour. Usually a job that was removed or renamed. | Never |
+| `job_not_registered` | The job is not in the build, and the run waited 24 hours (the default `give_up_after`) after it was created and after it was due. Usually a job that was removed or renamed. | Never |
 
 ## Attempts, calls and interruptions
 

@@ -50,8 +50,12 @@ Old and new builds may run against one database at the same time.
 
 - A worker claims only runs of jobs its own build contains. A new job's runs wait for a new
   worker; a removed job's queued runs wait for an old one.
-- A queued run whose job no worker seen in the last hour has in its build fails as
-  `job_not_registered`. This is usually a job that was removed or renamed.
+- A queued run of a job a process's build does not have fails as `job_not_registered` once it has
+  waited 24 hours (the default `give_up_after`) past when it was created and due. This is usually
+  a job that was removed or renamed. During a long rolling deploy, an old process can end a new
+  job's runs this way too.
+- A job that becomes dated finds its queued runs without a date. Each fails as `bad_input` when a
+  worker claims it; start the runs again for the dates they were meant for.
 - Deploying a worker interrupts the runs it holds. They go back to the queue and never count as a
   failed attempt; see [shutdown timing](deploy.md#shutdown-and-deploy-timing).
 - Every server registers its schedules again every minute, so schedules added, changed or removed

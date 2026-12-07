@@ -61,9 +61,9 @@ pub(crate) async fn prepare(
 
     let policy = &job.spec.policy;
     let turn = turn_key(&run.job_name, policy, run.for_date, &prepared.input_hash, prepared.turn_value.as_deref());
-    // Most runs were created with exactly these values; only a linked child, a retried link, and a
-    // run whose job became dated after it was queued differ. Skipping the write loses no check of
-    // the hold: the function start right after it is fenced.
+    // Most runs were created with exactly these values; only a linked child and a retried link
+    // differ. Skipping the write loses no check of the hold: the function start right after it is
+    // fenced.
     let unchanged = run.input.as_ref() == Some(&prepared.input)
         && run.input_hash.as_deref() == Some(prepared.input_hash.as_str())
         && run.turn_key.as_deref() == Some(turn.as_str());

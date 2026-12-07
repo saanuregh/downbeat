@@ -134,25 +134,7 @@ pub fn definition() -> Definition {
         }
     });
     definition.log_link("https://logs.example.com/search?run={run_id}");
-    // Programs may print settings such as `password=…`; hide the value wherever their output is
-    // kept.
-    definition.redact(hide_passwords);
     definition
-}
-
-/// `text` with the value after each `password=` replaced by `***`, up to the next space.
-fn hide_passwords(text: &str) -> String {
-    let mut hidden = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(at) = rest.find("password=") {
-        let value = at + "password=".len();
-        hidden.push_str(&rest[..value]);
-        hidden.push_str("***");
-        rest = &rest[value..];
-        rest = &rest[rest.find(char::is_whitespace).unwrap_or(rest.len())..];
-    }
-    hidden.push_str(rest);
-    hidden
 }
 
 fn main() -> std::process::ExitCode {

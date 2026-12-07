@@ -12,7 +12,6 @@ use std::time::Duration;
 use chrono::NaiveDate;
 use uuid::Uuid;
 
-use crate::definition::Redact;
 use crate::job::{EXIT_NOT_READY, EXIT_SKIP, JobEnding, JobError, JobResult, ProgramEnv, ProgramSpec, Run, env_names};
 use crate::process::{self, Group, Launch, Process, Spawner};
 
@@ -20,25 +19,23 @@ use crate::process::{self, Group, Launch, Process, Spawner};
 const STDERR_TAIL: usize = 16 * 1024;
 
 /// The longest line redacted as one piece. A longer line is read in pieces of this size; a secret
-/// value is still hidden across two pieces, but the `redact` hook sees each piece on its own.
+/// value is still hidden across two pieces.
 const LONGEST_LINE: u64 = 64 * 1024;
 
 /// What is hidden in each line of a program's standard output and standard error, before the line
-/// reaches this process's own stream or the kept tail: first the values of the secret variables the
-/// program gets, then whatever the definition's `redact` hook replaces. A value spanning lines, such
-/// as a PEM key, is hidden line by line. Values shorter than four bytes are not hidden: a secret `1`
+/// reaches this process's own stream or the kept tail: the values of the secret variables the
+/// program gets. A value spanning lines, such as a PEM key, is hidden line by line. Values shorter than four bytes are not hidden: a secret `1`
 /// would blank every digit.
 pub(crate) struct Redaction {
     secrets: Vec<Vec<u8>>,
-    hook: Option<Redact>,
 }
 
 impl Redaction {
     const SHORTEST: usize = 4;
 
     /// The values, in this process's environment, of the definition's and the program's secret
-    /// variables, longest first, so a secret that contains another is hidden whole; and the hook.
-    pub(crate) fn of(spec: &ProgramSpec, env: &ProgramEnv, hook: Option<&Redact>) -> Redaction {
+    /// variables, longest first, so a secret that contains another is hidden whole.
+    pub(crate) fn of(spec: &ProgramSpec, env: &ProgramEnv) -> Redaction {
         use std::os::unix::ffi::OsStringExt;
         let mut secrets: Vec<Vec<u8>> = env
             .secret
@@ -56,11 +53,11 @@ impl Redaction {
             .collect();
         secrets.sort_by_key(|value| std::cmp::Reverse(value.len()));
         secrets.dedup();
-        Redaction { secrets, hook: hook.cloned() }
+        Redaction { secrets }
     }
 
     fn hides_nothing(&self) -> bool {
-        self.secrets.is_empty() && self.hook.is_none()
+        self.secrets.is_empty()
     }
 
     /// How many bytes at the end of a piece of a line may begin a secret that the next piece ends.
@@ -85,38 +82,6 @@ impl Redaction {
             }
         }
         (shown, text[at..].to_vec())
-    }
-
-    /// A line or a piece of one, its secrets hidden, as it may be shown. The hook is product code,
-    /// so it is guarded: if it panics, the text is withheld, since what it should have hidden cannot
-    /// be known.
-    fn hook(&self, hidden: Vec<u8>, stream: Stream) -> Vec<u8> {
-        let Some(hook) = &self.hook else { return hidden };
-        let (body, ending) = match hidden.strip_suffix(b"\n") {
-            Some(body) => (body, "\n"),
-            None => (&hidden[..], ""),
-        };
-        let text = String::from_utf8_lossy(body);
-        match crate::guard::guarded("the redact hook", || Ok(hook(&text))) {
-            Ok(redacted) => format!("{redacted}{ending}").into_bytes(),
-            Err(error) => format!("[{} withheld: {error}]{ending}", stream.name()).into_bytes(),
-        }
-    }
-}
-
-/// One of a program's two output streams.
-#[derive(Debug, Clone, Copy)]
-enum Stream {
-    Output,
-    Error,
-}
-
-impl Stream {
-    fn name(self) -> &'static str {
-        match self {
-            Stream::Output => "standard output",
-            Stream::Error => "standard error",
-        }
     }
 }
 
@@ -200,7 +165,7 @@ pub(crate) async fn start(
         Some(stdout) => {
             let redaction = Arc::clone(&redaction);
             let passed = std::thread::Builder::new()
-                .spawn(move || pass_on(stdout, &redaction, Stream::Output, |bytes| write_to(std::io::stdout(), bytes)));
+                .spawn(move || pass_on(stdout, &redaction, |bytes| write_to(std::io::stdout(), bytes)));
             match passed {
                 Ok(reader) => Some(reader),
                 Err(error) => {
@@ -273,7 +238,7 @@ impl Running {
 
 /// Passes a program's standard error on, keeping its last bytes in `tail` as they are passed.
 fn keep_tail(stderr: std::process::ChildStderr, tail: &Tail, redaction: &Redaction) {
-    pass_on(stderr, redaction, Stream::Error, |bytes| {
+    pass_on(stderr, redaction, |bytes| {
         write_to(std::io::stderr(), bytes);
         let mut tail = tail.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         tail.extend(bytes);
@@ -287,7 +252,7 @@ fn keep_tail(stderr: std::process::ChildStderr, tail: &Tail, redaction: &Redacti
 /// nothing past it sees a secret; a longer line's last bytes that could begin a secret wait for its
 /// next piece. Without, it passes what it reads at once, as a partial line such as a progress bar
 /// needs.
-fn pass_on(stream: impl Read, redaction: &Redaction, which: Stream, mut pass: impl FnMut(&[u8])) {
+fn pass_on(stream: impl Read, redaction: &Redaction, mut pass: impl FnMut(&[u8])) {
     if redaction.hides_nothing() {
         let mut stream = stream;
         let mut buffer = [0_u8; 8192];
@@ -307,7 +272,7 @@ fn pass_on(stream: impl Read, redaction: &Redaction, which: Stream, mut pass: im
         let keep = if at_end || text.ends_with(b"\n") { 0 } else { redaction.overlap() };
         let (hidden, rest) = redaction.hide_secrets(&text, keep);
         if !hidden.is_empty() {
-            pass(&redaction.hook(hidden, which));
+            pass(&hidden);
         }
         if at_end {
             break;
@@ -339,12 +304,11 @@ fn step_spawner() -> &'static Spawner {
 /// The program joins this process's group, so the worker's timeout and final kill of
 /// the run cover it. When the run is asked to stop, the group gets SIGTERM, and the program SIGKILL
 /// after `kill_grace`. A step called once the run has been asked to stop starts nothing. Its
-/// standard output and error are redacted with the definition's `redact` hook.
+/// standard output and error are redacted.
 pub(crate) async fn run_step(
     run: &Run,
     spec: ProgramSpec,
     env: &ProgramEnv,
-    redact: Option<&Redact>,
     input: String,
     kill_grace: Duration,
 ) -> JobResult<()> {
@@ -354,7 +318,7 @@ pub(crate) async fn run_step(
             spec.program
         ))));
     }
-    let redaction = Redaction::of(&spec, env, redact);
+    let redaction = Redaction::of(&spec, env);
     match run_started_step(run, &spec, env, redaction, input, kill_grace).await? {
         ProgramEnding::Succeeded => Ok(()),
         ProgramEnding::NotReady(reason) => Err(JobError(JobEnding::NotReady(reason))),
@@ -421,14 +385,14 @@ mod tests {
 
     fn shown(text: &[u8], redaction: &Redaction) -> Vec<u8> {
         let mut shown = Vec::new();
-        pass_on(text, redaction, Stream::Output, |bytes| shown.extend_from_slice(bytes));
+        pass_on(text, redaction, |bytes| shown.extend_from_slice(bytes));
         shown
     }
 
     #[test]
     fn a_secret_across_a_piece_boundary_of_a_long_line_is_hidden() {
         let secret = b"s3cret-value".to_vec();
-        let redaction = Redaction { secrets: vec![secret.clone()], hook: None };
+        let redaction = Redaction { secrets: vec![secret.clone()] };
         let before = usize::try_from(LONGEST_LINE).unwrap() - 5;
         let mut line = vec![b'x'; before];
         line.extend_from_slice(&secret);

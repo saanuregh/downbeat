@@ -13,7 +13,6 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::{Job, JobData, JobEnding, JobError, JobResult, Program, ProgramSpec, Started};
-use crate::definition::Redact;
 use crate::job::ProgramEnv;
 
 /// The run a job function is doing.
@@ -225,13 +224,7 @@ impl Run {
 
     /// A run for `run-once`, for this date: attempt 1, due now, and `run.start` fails, because
     /// `run-once` has no database to start another job in.
-    pub(crate) fn for_run_once(
-        for_date: Option<NaiveDate>,
-        zone: Tz,
-        dry_run: bool,
-        program_env: ProgramEnv,
-        redact: Option<Redact>,
-    ) -> Self {
+    pub(crate) fn for_run_once(for_date: Option<NaiveDate>, zone: Tz, dry_run: bool, program_env: ProgramEnv) -> Self {
         Run {
             id: Uuid::nil(),
             attempt: 1,
@@ -242,7 +235,7 @@ impl Run {
             clock: None,
             cancelled: CancellationToken::new(),
             last_checkpoint: None,
-            link: Arc::new(RunOnceLink { program_env, redact }),
+            link: Arc::new(RunOnceLink { program_env }),
         }
     }
 }
@@ -290,10 +283,9 @@ pub(crate) fn decode<T: JobData>(value: Value) -> std::result::Result<T, String>
 }
 
 /// The link of a `run-once` run: progress and checkpoints go nowhere, warnings go to stderr, and
-/// a start fails. Its program steps get the definition's variables and `redact` hook.
+/// a start fails. Its program steps get the definition's variables.
 struct RunOnceLink {
     program_env: ProgramEnv,
-    redact: Option<Redact>,
 }
 
 impl RunLink for RunOnceLink {
@@ -325,7 +317,6 @@ impl RunLink for RunOnceLink {
             run,
             program,
             &self.program_env,
-            self.redact.as_ref(),
             String::new(),
             crate::Settings::DEFAULT.kill_grace,
         ))

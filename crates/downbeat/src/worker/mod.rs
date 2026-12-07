@@ -12,13 +12,12 @@ mod prepare;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::rpc::types::{QueuedBecause, RunStatus, StartedBy};
+use crate::rpc::types::{FailedBecause, QueuedBecause, RunStatus, StartedBy};
 use chrono::Utc;
 use sqlx::PgPool;
 use tokio_util::sync::CancellationToken;
 
 use crate::child_process::protocol::ChildStart;
-use crate::events::Event;
 use crate::job::{Body, ProgramFn, Started};
 use crate::process::Spawner;
 use crate::reasons;
@@ -28,7 +27,7 @@ use crate::starting::{self, CheckedStart};
 use crate::store::claim::{self, Counts, FunctionStart, Held, Requeue};
 use crate::store::ending::{self, Ending};
 use crate::store::runs::RunRow;
-use crate::store::{audit, workers};
+use crate::store::workers;
 use child_handle::ChildHandle;
 use decide::{CallFacts, CallFailure, decide, unreachable};
 use lease::Lease;
@@ -130,8 +129,7 @@ pub(crate) async fn serve(
 async fn register(context: &WorkerContext, queues: &[(String, u32)]) -> sqlx::Result<()> {
     let queues: serde_json::Map<String, serde_json::Value> =
         queues.iter().map(|(name, slots)| (name.clone(), (*slots).into())).collect();
-    workers::register(&context.pool, &context.id, serde_json::Value::Object(queues), &context.jobs, &context.build)
-        .await
+    workers::register(&context.pool, &context.id, serde_json::Value::Object(queues), &context.build).await
 }
 
 async fn refresh(context: Arc<WorkerContext>) {
@@ -165,15 +163,18 @@ async fn serve_slot(context: Arc<WorkerContext>, queue: String) {
 }
 
 /// Executes one claimed run and records how its turn ended.
-async fn execute(context: &WorkerContext, mut run: RunRow) {
+async fn execute(context: &WorkerContext, run: RunRow) {
     let held = Held { run_id: run.run_id, fence: run.fence };
     let settings = &context.registry.settings;
     let mut lease = Lease::keep(&context.leases, held, settings.heartbeat, settings.lease);
     let decision = match context.registry.job(&run.job_name) {
-        Some(job) => match date_a_dateless_run(context, &mut run, job).await {
-            Ok(()) => drive(context, &run, job, &mut lease).await,
-            Err(decision) => decision,
-        },
+        // A dated job's run with no date was queued before its job became dated; it takes no
+        // default date, because the date it was meant for is unknown.
+        Some(job) if job.spec.dated && run.for_date.is_none() => Decision::End(Ending::failed(
+            FailedBecause::BadInput,
+            reasons::bad_input("the job became dated after this run was queued, so the run has no date"),
+        )),
+        Some(job) => drive(context, &run, job, &mut lease).await,
         None => Decision::child_failed("this worker's build does not have the job"),
     };
     // A run that goes back keeps its row, so what its call left for the next heartbeat is stored
@@ -183,25 +184,6 @@ async fn execute(context: &WorkerContext, mut run: RunRow) {
     }
     drop(lease);
     record(context, &run, decision).await;
-}
-
-/// A run of a job that became dated after the run was queued has no date: it takes the job's
-/// default date, as a start without one does, so a deploy that dates a job keeps its queued runs.
-/// A date rule that fails here is a failed call, as in preparation.
-#[allow(clippy::result_large_err)] // Once per run, as `prepare`; boxing the decision would only add noise.
-async fn date_a_dateless_run(context: &WorkerContext, run: &mut RunRow, job: &RegisteredJob) -> Result<(), Decision> {
-    if !job.spec.dated || run.for_date.is_some() {
-        return Ok(());
-    }
-    let started_at = Utc::now();
-    let date = context
-        .registry
-        .default_date(job, run.input.as_ref(), started_at)
-        .await
-        .map_err(|error| CallFacts::new(context, job, run, started_at).date_rule_failed(&error))?;
-    claim::set_date(&context.pool, run.run_id, run.fence, date).await.map_err(Decision::database)?;
-    run.for_date = Some(date);
-    Ok(())
 }
 
 /// Prepares the run if it has not begun, takes its turn, calls the function and decides. A
@@ -288,7 +270,6 @@ fn waiting_turn(job: &RegisteredJob) -> Decision {
 async fn record(context: &WorkerContext, run: &RunRow, mut decision: Decision) {
     const TRIES: u32 = 3;
     let held = Held { run_id: run.run_id, fence: run.fence };
-    let mut requeued = false;
     let mut failed_writes = 0;
     loop {
         let result = match &decision {
@@ -304,11 +285,7 @@ async fn record(context: &WorkerContext, run: &RunRow, mut decision: Decision) {
                     claim::Requeued::CancelRequested(by) => {
                         Some(Ending::new(RunStatus::Cancelled, reasons::cancelled(&by)).with_call(requeue.call.clone()))
                     }
-                    claim::Requeued::Queued => {
-                        requeued = true;
-                        None
-                    }
-                    claim::Requeued::Lost => None,
+                    claim::Requeued::Queued | claim::Requeued::Lost => None,
                 })
             }
         };
@@ -325,18 +302,6 @@ async fn record(context: &WorkerContext, run: &RunRow, mut decision: Decision) {
                 break;
             }
         }
-    }
-    if requeued
-        && let Decision::Requeue(Requeue { counts: Counts::Interruption, .. }) = decision
-        && run.interruptions + 1 >= 3
-        && let Ok(mut connection) = context.pool.acquire().await
-    {
-        let event = Event::RunInterrupted {
-            run_id: run.run_id,
-            job: run.job_name.clone(),
-            times: i32::from(run.interruptions) + 1,
-        };
-        let _ = audit::event(&mut connection, &event, Some(&run.job_name), Some(run.run_id), None).await;
     }
 }
 

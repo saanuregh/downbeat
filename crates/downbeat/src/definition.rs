@@ -14,7 +14,6 @@ use crate::pipeline::Pipeline;
 
 pub(crate) type OnEvent = Arc<dyn Fn(EventDelivery) -> BoxFuture<'static, Result<(), String>> + Send + Sync>;
 pub(crate) type PipelineFn = fn(&mut Pipeline);
-pub(crate) type Redact = Arc<dyn Fn(&str) -> String + Send + Sync>;
 
 /// The complete description of one product's job system: its zone, its environments, how to build
 /// each dependency, its pipelines and through them every job, and its callbacks.
@@ -28,7 +27,6 @@ pub struct Definition {
     pub(crate) pipelines: Vec<(String, PipelineFn)>,
     pub(crate) on_event: Option<OnEvent>,
     pub(crate) log_link: Option<String>,
-    pub(crate) redact: Option<Redact>,
     pub(crate) program_env: ProgramEnv,
     pub(crate) settings: Settings,
     pub(crate) migrations: Migrations,
@@ -56,7 +54,6 @@ impl Definition {
             pipelines: Vec::new(),
             on_event: None,
             log_link: None,
-            redact: None,
             program_env: ProgramEnv::default(),
             settings: Settings::DEFAULT,
             migrations: Migrations::default(),
@@ -95,8 +92,8 @@ impl Definition {
         self.pipelines.push((name.to_owned(), pipeline));
     }
 
-    /// Called for every finished run and every event (a lost worker, a slow run, an overdue job,
-    /// dropped occurrences), at least once. The callback returns nothing, or a `Result` whose
+    /// Called for every finished run and every event (a lost worker, an overdue job, dropped
+    /// occurrences), at least once. The callback returns nothing, or a `Result` whose
     /// error is retried five minutes later.
     pub fn on_event<F, Fut>(&mut self, callback: F)
     where
@@ -133,19 +130,6 @@ impl Definition {
         S: Into<String>,
     {
         self.program_env.secret.extend(names.into_iter().map(Into::into));
-    }
-
-    /// Runs over each line of every program's standard output and standard error, program jobs'
-    /// and steps' alike, without its line ending and after the secret variables' values are
-    /// hidden, before the line reaches the worker's log or the tail stored with a failed run. A
-    /// line that is not UTF-8 arrives with its invalid bytes replaced. A line over 64 KiB arrives
-    /// in pieces of about 64 KiB, so text split between two pieces is not seen whole. If the
-    /// function panics, the line is withheld.
-    pub fn redact<F>(&mut self, redact: F)
-    where
-        F: Fn(&str) -> String + Send + Sync + 'static,
-    {
-        self.redact = Some(Arc::new(redact));
     }
 }
 

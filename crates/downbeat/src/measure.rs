@@ -64,7 +64,7 @@ impl Engine {
         crate::reaper::sweep_once(pool, &self.registry).await.iter().map(ToString::to_string).collect()
     }
 
-    /// One pass of the watch for slow runs and overdue jobs, as the server runs it every 30 s.
+    /// One pass of the watch for overdue jobs, as the server runs it every 30 s.
     pub async fn watch(&self, pool: &PgPool) -> sqlx::Result<()> {
         crate::server::watch::watch_once(pool, &self.registry).await
     }

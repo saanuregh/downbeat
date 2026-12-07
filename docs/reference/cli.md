@@ -26,7 +26,7 @@ environment variable is in the [environment reference](environment.md).
 
 ## `server`
 
-Fires schedules, drives backfills, delivers `on_event`, watches for slow and overdue jobs, and
+Fires schedules, drives backfills, delivers `on_event`, watches for overdue jobs, and
 runs the reaper. With `--listen` or `--local` it also serves the API, the health checks and the
 console. Runs until SIGTERM or Ctrl-C.
 

@@ -169,34 +169,6 @@ async fn a_program_that_finishes_during_a_shutdown_is_recorded_as_finished() {
 }
 
 #[tokio::test]
-async fn a_run_interrupted_a_third_time_is_reported() {
-    let database = Database::fresh().await;
-    let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    // Held while the test makes it a run already interrupted twice by earlier deploys.
-    database.hold("counts").await;
-    let run = client.start(counts, Seconds { seconds: 30 }).await.unwrap().run_id();
-    sqlx::query("UPDATE downbeat.run SET interruptions = 2 WHERE run_id = $1")
-        .bind(run)
-        .execute(&database.pool)
-        .await
-        .unwrap();
-    database.release().await;
-    let app = App::start(&database);
-
-    let running = format!(
-        "SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE run_id = '{run}' AND function_started_at IS NOT NULL)"
-    );
-    eventually(&database.pool, &running, Duration::from_secs(20)).await;
-    app.stop();
-
-    let reported = format!(
-        "SELECT EXISTS (SELECT 1 FROM downbeat.audit WHERE action = 'event'
-          AND detail->>'event' = 'run_interrupted' AND run_id = '{run}' AND (detail->>'times')::int = 3)"
-    );
-    eventually(&database.pool, &reported, Duration::from_secs(10)).await;
-}
-
-#[tokio::test]
 async fn a_process_removes_its_own_worker_row_when_it_stops() {
     let database = Database::fresh().await;
     let app = App::start(&database);

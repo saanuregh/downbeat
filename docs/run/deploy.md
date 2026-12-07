@@ -11,7 +11,7 @@ every variable is in the [environment reference](../reference/environment.md).
 
 | Role | Started with | Does |
 | --- | --- | --- |
-| Server | `<binary> server` | Fires schedules, drives backfills, delivers finished runs and events to `on_event`, and watches for slow and overdue jobs. With `--listen` it also serves the API, the health checks and the console. |
+| Server | `<binary> server` | Fires schedules, drives backfills, delivers finished runs and events to `on_event`, and watches for overdue jobs. With `--listen` it also serves the API, the health checks and the console. |
 | Worker | `<binary> worker --queues default=8,heavy=1` | Claims runs from the named queues and runs each in a child process, with that many slots per queue. |
 | Both | `<binary> server worker --queues default=4` | Both roles in one process. Good for development and small setups. |
 
@@ -103,9 +103,9 @@ The settings apply to every queue.
 
 A long job cannot finish inside a short stop window, so every deploy of its worker interrupts
 it. That is cheap when the job saves checkpoints: the run goes back to the queue, a new worker
-claims it, and the function continues from `run.last_checkpoint()`. `on_event` receives
-`RunInterrupted` at a run's third interruption and at each one after it, so a job that never gets
-to finish is noticed. You can also deploy the workers of heavy queues less often.
+claims it, and the function continues from `run.last_checkpoint()`. A run's `interruptions`
+count, in the API and the console, shows a job that never gets to finish. You can also deploy the
+workers of heavy queues less often.
 
 ### A worker that dies
 

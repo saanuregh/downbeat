@@ -18,7 +18,6 @@ definition.on_event(|delivery: EventDelivery| async move {
 });
 
 definition.log_link("https://logs.example.com/search?run={run_id}");
-definition.redact(|line| line.replace(&secret_prefix(), "***"));
 ```
 
 - `on_event` is called with `Event::Finished` for every finished run. It carries the same
@@ -57,8 +56,6 @@ definition.redact(|line| line.replace(&secret_prefix(), "***"));
 | --- | --- |
 | `Finished` | A run finished, or a failed run was marked as succeeded. |
 | `WorkerLost` | A worker stopped renewing while a run's function executed. The run got another attempt or failed as `crash`. |
-| `RunInterrupted` | A run has been interrupted by shutdowns three or more times; sent at each interruption from the third. |
-| `RunSlow` | A running function has gone past 1.5 times the 90th percentile of the job's last 20 successful durations, once at least five exist. Once per run. |
 | `JobOverdue` | A job with `expect_success_every` has not succeeded for that long. A job that has never run counts from its first run or from when its first schedule was first registered, so a schedule that never fires is reported. Once per lapse, and not while the job, its queue or everything is paused. |
 | `JobRecovered` | A job told `JobOverdue` has succeeded again, with when it was told overdue. Once per lapse. |
 | `OccurrencesDropped` | A schedule's missed occurrences were dropped because no server ran in time, with the count and the first and last. |
@@ -70,11 +67,10 @@ definition.redact(|line| line.replace(&secret_prefix(), "***"));
 - `log_link` adds a link to your log system to every run the API and the console show and
   `on_event` receives. `{run_id}` is replaced with the run's id.
 - Every log line a function writes through `tracing` carries its `run_id` and `job`.
-- `redact` runs over each line of every program's standard output and standard error, program
-  jobs' and steps' alike, before the line reaches the worker's log or the tail stored with a failed
-  run. If it panics on a line, that line is withheld.
-- For secrets in environment variables, prefer `pass_secret_env` on a program or the definition:
-  downbeat then hides their values itself, before `redact` runs.
+- Pass secrets to programs with `pass_secret_env`, on a program or the definition: downbeat
+  replaces their values with `[redacted]` in each line of every program's standard output and
+  standard error, program jobs' and steps' alike, before the line reaches the worker's log or the
+  tail stored with a failed run.
 
 ## Process logs
 
@@ -109,8 +105,8 @@ morning look.
 | A worker was lost | `WorkerLost` | yes | Look for crashes or kills of worker machines. |
 | The database was unreachable | `DatabaseUnreachable` | yes | Look at the database and the network. |
 | A job was removed while runs waited | `Finished` with `failed_because` `job_not_registered` | yes (it failed) | Start the runs again under the job's new name, or let them go. |
-| A run is slow | `RunSlow` | no | Warn; it may be about to time out. |
-| A run keeps being interrupted | `RunInterrupted` | no | Add checkpoints, or deploy that worker less often. |
+| A run is slow | `slow` on a running run in `runs.list` and the console's Overview: it has run past 1.5 times the 90th percentile of the job's last 20 successful durations, once at least five exist | | Look at it; it may be about to time out. |
+| A run keeps being interrupted | `interruptions` on the run in `runs.list` and the console | | Add checkpoints, or deploy that worker less often. |
 | An overdue job succeeded again | `JobRecovered` | no | Resolve the overdue alert. |
 | Runs waiting long for a slot | `queues.list`'s `longest_wait_seconds` and `queued_because` | | Add slots or workers ([Sizing](sizing.md)). |
 

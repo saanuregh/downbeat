@@ -69,14 +69,15 @@ pub(crate) async fn unfinished(pool: &PgPool, registry: &Registry, rows: Vec<Run
     let reasons = queued_reasons(pool, registry, &rows).await?;
     let mut views = Vec::with_capacity(rows.len());
     for (row, queued) in rows.into_iter().zip(reasons) {
-        let (status, queued_because, reason) = if let Some((because, reason)) = queued {
-            (RunStatus::Queued, Some(because), reason)
+        let expected = durations.get(&row.job_name);
+        let (status, queued_because, reason, slow) = if let Some((because, reason)) = queued {
+            (RunStatus::Queued, Some(because), reason, false)
         } else {
             let running_for = row.function_started_at.map(running_since);
-            (RunStatus::Running, None, reasons::running(row.lease_owner.as_deref(), running_for))
+            let slow = matches!((running_for, expected), (Some(running_for), Some(&(_, slow_after))) if running_for > slow_after);
+            (RunStatus::Running, None, reasons::running(row.lease_owner.as_deref(), running_for), slow)
         };
         let job = registry.job(&row.job_name);
-        let expected = durations.get(&row.job_name);
         views.push(RunView {
             pipeline: job.map(|job| job.pipeline.clone()),
             log_link: registry.log_link_for(row.run_id),
@@ -104,7 +105,7 @@ pub(crate) async fn unfinished(pool: &PgPool, registry: &Registry, rows: Vec<Run
             dry_run: row.dry_run,
             progress: row.progress,
             has_checkpoint: row.checkpoint.is_some(),
-            slow: row.slow_reported,
+            slow,
             expected_seconds: expected.map(|(median, _)| i64::try_from(median.as_secs()).unwrap_or(i64::MAX)),
             input: row.input,
             output: None,

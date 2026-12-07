@@ -10,7 +10,7 @@ use downbeat::rpc::types::StartRequest;
 use downbeat_e2e::condition_jobs::*;
 use downbeat_e2e::process_jobs::*;
 use downbeat_e2e::program_steps::step_prints_secrets;
-use downbeat_e2e::{DEFINITION_ENV, Number, Text, child_pid, definition, echo};
+use downbeat_e2e::{DEFINITION_ENV, Number, Text, child_pid, definition};
 use serde_json::{Value, json};
 use support::rpc::local_rpc;
 use support::{App, Database, SOON, eventually, finished, one_slot};
@@ -75,10 +75,11 @@ async fn a_value_that_looks_like_an_option_fails_as_bad_input_unless_the_program
 }
 
 #[tokio::test]
-async fn a_failed_program_keeps_its_stderr_tail_after_redact() {
+async fn a_failed_program_keeps_its_stderr_tail_redacted() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let _app = App::start(&database);
+    let _app =
+        App::with_env(&database, &["server", "worker", "--queues", "default=2"], "test", &[("E2E_SECRET", "hunter2")]);
 
     let run = client.start(fails_with_a_secret, ()).await.unwrap().run_id();
     let done = finished(&database.pool, run, SOON).await;
@@ -86,24 +87,6 @@ async fn a_failed_program_keeps_its_stderr_tail_after_redact() {
     let tail = done.stderr_tail.unwrap_or_default();
     assert!(tail.contains("the password is [redacted]"), "{tail}");
     assert!(!tail.contains("hunter2"), "{tail}");
-}
-
-#[tokio::test]
-async fn a_redact_hook_that_panics_withholds_the_tail_and_costs_nothing_else() {
-    let database = Database::fresh().await;
-    let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let _app = App::with(&database, &["server", "worker", "--queues", "default=1"], "test");
-
-    let run = client.start(breaks_redact, ()).await.unwrap().run_id();
-    let done = finished(&database.pool, run, SOON).await;
-    assert_eq!(done.failed_because.as_deref(), Some("exit_code"), "{}", done.reason);
-    let tail = done.stderr_tail.unwrap_or_default();
-    assert!(tail.starts_with("[standard error withheld"), "{tail}");
-    assert!(!tail.contains("breaks redact"), "nothing the hook should have seen is kept: {tail}");
-
-    // The only worker slot still works.
-    let after = client.start(echo, Text { text: "still here".into() }).await.unwrap().run_id();
-    assert_eq!(finished(&database.pool, after, SOON).await.status, "succeeded");
 }
 
 #[tokio::test]
@@ -233,16 +216,11 @@ async fn standard_output_and_error_reach_the_worker_log_redacted_from_a_program_
     }
     let log = std::fs::read_to_string(app.finished_dir.join("app.log")).unwrap();
     app.stop();
-    for hidden in [SECRET, "hunter2"] {
-        assert!(!log.contains(hidden), "the worker's log hides {hidden}:\n{log}");
-    }
+    assert!(!log.contains(SECRET), "the worker's log hides the secret:\n{log}");
     for who in ["program", "step"] {
         for stream in ["stdout", "stderr"] {
-            for line in
-                [format!("{who} {stream} has [redacted]"), format!("{who} {stream} says the password is [redacted]")]
-            {
-                assert!(log.contains(&line), "the line still passes through: {line}\n{log}");
-            }
+            let line = format!("{who} {stream} has [redacted]");
+            assert!(log.contains(&line), "the line still passes through: {line}\n{log}");
         }
     }
 }

@@ -122,11 +122,5 @@ pub fn definition_without_callbacks() -> Definition {
         definition.pass_env(["E2E_SHARED"]);
         definition.pass_secret_env(["E2E_DEFINITION_SECRET"]);
     }
-    // Standard error kept from a failed program passes through this first.
-    // It panics on a marker, so a test can see that a broken hook costs nothing but the tail.
-    definition.redact(|text| {
-        assert!(!text.contains("breaks redact"), "the redact hook breaks on purpose");
-        text.replace("hunter2", "[redacted]")
-    });
     definition
 }

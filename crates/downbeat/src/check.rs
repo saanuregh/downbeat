@@ -136,7 +136,7 @@ pub(crate) async fn run_once(
     let result = match &found.spec.body {
         Body::Function(body) => {
             body(
-                Run::for_run_once(date, registry.zone, dry_run, registry.program_env.clone(), registry.redact.clone()),
+                Run::for_run_once(date, registry.zone, dry_run, registry.program_env.clone()),
                 input,
                 Arc::clone(&registry.dependencies),
             )
@@ -149,16 +149,9 @@ pub(crate) async fn run_once(
             match crate::program_runner::refused_argument(&spec) {
                 Some(refused) => Err(JobError(JobEnding::BadInput(refused))),
                 None => crate::program_runner::run_step(
-                    &Run::for_run_once(
-                        date,
-                        registry.zone,
-                        dry_run,
-                        registry.program_env.clone(),
-                        registry.redact.clone(),
-                    ),
+                    &Run::for_run_once(date, registry.zone, dry_run, registry.program_env.clone()),
                     spec,
                     &registry.program_env,
-                    registry.redact.as_ref(),
                     input.to_string(),
                     registry.settings.kill_grace,
                 )

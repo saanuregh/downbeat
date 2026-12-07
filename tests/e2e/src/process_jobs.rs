@@ -104,15 +104,12 @@ pub fn tells_secrets() -> Program {
     .pass_secret_env(["E2E_SECRET"])
 }
 
-/// Prints the value of `E2E_SECRET`, which it passes as a secret, and a password the test product's
-/// `redact` hook hides, to standard output and standard error, and succeeds.
+/// Prints the value of `E2E_SECRET`, which it passes as a secret, to standard output and standard
+/// error, and succeeds.
 #[program]
 pub fn prints_secrets() -> Program {
-    shell(
-        "echo \"program stdout has $E2E_SECRET\"; echo 'program stdout says the password is hunter2'; \
-         echo \"program stderr has $E2E_SECRET\" >&2; echo 'program stderr says the password is hunter2' >&2",
-    )
-    .pass_secret_env(["E2E_SECRET"])
+    shell("echo \"program stdout has $E2E_SECRET\"; echo \"program stderr has $E2E_SECRET\" >&2")
+        .pass_secret_env(["E2E_SECRET"])
 }
 
 /// Times out after a second, then takes two seconds to clean up, writing the file it is given: its

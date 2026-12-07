@@ -25,9 +25,7 @@ const SEED: &str = "
 INSERT INTO downbeat.chain (chain_id, pipeline, first_job)
 VALUES ('00000000-0000-0000-0000-000000000c00', 'basics', 'echo');
 
-INSERT INTO downbeat.worker (worker_id, queues, jobs, build)
-VALUES ('w1', '{\"default\": 2}',
-        '{echo,noop,single,per_account,counts,flaky,waits_for_file,sleeps}', 'test');
+INSERT INTO downbeat.worker (worker_id, queues, build) VALUES ('w1', '{\"default\": 2}', 'test');
 
 INSERT INTO downbeat.pause (kind, name, until, paused_by, note) VALUES
     ('job', 'echo', NULL, 'alice', 'deploy'),
@@ -42,46 +40,50 @@ SELECT gen_random_uuid(), 'noop', 'default', 0, now(), 'client', '00000000-0000-
 UNION ALL
 SELECT gen_random_uuid(), 'counts', 'default', 0, now(), 'client', '00000000-0000-0000-0000-000000000c00'::uuid, now(),
        'succeeded', 'Succeeded.', now() - interval '10 seconds', now(), false
-  FROM generate_series(1, 4);
+  FROM generate_series(1, 4)
+UNION ALL
+SELECT gen_random_uuid(), 'single', 'default', 0, now(), 'client', '00000000-0000-0000-0000-000000000c00'::uuid, now(),
+       'succeeded', 'Succeeded.', now() - interval '10 seconds', now(), false
+  FROM generate_series(1, 5);
 
 INSERT INTO downbeat.run (run_id, job_name, queue, status, run_at, due_at, started_by, chain_id, input, turn_key,
                           calls, failures, queued_because, queued_reason, lease_owner, lease_expires_at,
-                          function_started_at, started_at, progress, checkpoint, slow_reported, created_at)
+                          function_started_at, started_at, progress, checkpoint, created_at)
 SELECT run_id::uuid, job, queue, state, run_at, now() - interval '1 second' * n, 'client',
        '00000000-0000-0000-0000-000000000c00'::uuid, '{\"n\": 1}'::jsonb, turn_key, calls, failures, because, reason, owner,
        CASE WHEN state = 'running' THEN now() + interval '1 hour' END, function_started, first_started, progress,
-       checkpoint, slow, now() - interval '1 second' * n
+       checkpoint, now() - interval '1 second' * n
   FROM (VALUES
     (1, '00000000-0000-0000-0000-000000001001', 'echo', 'default', 'queued', '2026-01-01 00:00:00+00'::timestamptz,
-        NULL, 0, 0, NULL, NULL, NULL, NULL::timestamptz, NULL::timestamptz, NULL, NULL::jsonb, false),
+        NULL, 0, 0, NULL, NULL, NULL, NULL::timestamptz, NULL::timestamptz, NULL, NULL::jsonb),
     (2, '00000000-0000-0000-0000-000000001002', 'noop', 'quick', 'queued', '2999-01-01 00:00:00+00',
-        NULL, 0, 0, 'scheduled_later', NULL, NULL, NULL, NULL, NULL, NULL, false),
+        NULL, 0, 0, 'scheduled_later', NULL, NULL, NULL, NULL, NULL, NULL),
     (3, '00000000-0000-0000-0000-000000001003', 'single', 'default', 'queued', '2026-01-01 00:00:00+00',
-        'single', 0, 0, NULL, NULL, NULL, NULL, NULL, NULL, NULL, false),
+        'single', 0, 0, NULL, NULL, NULL, NULL, NULL, NULL, NULL),
     (4, '00000000-0000-0000-0000-000000001004', 'per_account', 'default', 'queued', '2026-01-01 00:00:00+00',
-        'per_account:acme', 0, 0, 'waiting_turn', NULL, NULL, NULL, NULL, NULL, NULL, false),
+        'per_account:acme', 0, 0, 'waiting_turn', NULL, NULL, NULL, NULL, NULL, NULL),
     (5, '00000000-0000-0000-0000-000000001005', 'counts', 'default', 'queued', '2999-01-01 00:00:00+00',
-        'counts:x', 0, 0, 'not_ready', 'told', NULL, NULL, NULL, NULL, NULL, false),
+        'counts:x', 0, 0, 'not_ready', 'told', NULL, NULL, NULL, NULL, NULL),
     (6, '00000000-0000-0000-0000-000000001006', 'flaky', 'default', 'queued', '2999-01-01 00:00:00+00',
-        'flaky:alone', 1, 1, 'waiting_turn', 'stale', NULL, NULL, '2026-01-01 00:00:00+00', NULL, NULL, false),
+        'flaky:alone', 1, 1, 'waiting_turn', 'stale', NULL, NULL, '2026-01-01 00:00:00+00', NULL, NULL),
     (7, '00000000-0000-0000-0000-000000001007', 'waits_for_file', 'default', 'queued', '2999-01-01 00:00:00+00',
-        NULL, 0, 0, 'not_ready', 'told to wait', NULL, NULL, NULL, NULL, NULL, false),
+        NULL, 0, 0, 'not_ready', 'told to wait', NULL, NULL, NULL, NULL, NULL),
     (8, '00000000-0000-0000-0000-000000001008', 'waits_for_file', 'default', 'queued', '2999-01-01 12:34:56+00',
-        NULL, 0, 0, 'scheduled_later', NULL, NULL, NULL, NULL, NULL, NULL, false),
+        NULL, 0, 0, 'scheduled_later', NULL, NULL, NULL, NULL, NULL, NULL),
     (9, '00000000-0000-0000-0000-000000001009', 'single', 'default', 'running', '2026-01-01 00:00:00+00',
-        'single', 1, 0, NULL, NULL, 'w1', now() - interval '2 hours', '2026-01-01 00:00:00+00', 'half', '{}', true),
+        'single', 1, 0, NULL, NULL, 'w1', now() - interval '2 hours', '2026-01-01 00:00:00+00', 'half', '{}'),
     (10, '00000000-0000-0000-0000-00000000100a', 'per_account', 'default', 'running', '2026-01-01 00:00:00+00',
-        'per_account:acme', 1, 0, NULL, NULL, 'w1', NULL, '2026-01-01 00:00:00+00', NULL, NULL, false),
+        'per_account:acme', 1, 0, NULL, NULL, 'w1', NULL, '2026-01-01 00:00:00+00', NULL, NULL),
     (11, '00000000-0000-0000-0000-00000000100b', 'counts', 'default', 'queued', '2026-01-01 00:00:00+00',
-        'counts:x', 1, 0, NULL, NULL, NULL, NULL, '2026-01-01 00:00:00+00', NULL, NULL, false),
+        'counts:x', 1, 0, NULL, NULL, NULL, NULL, '2026-01-01 00:00:00+00', NULL, NULL),
     (12, '00000000-0000-0000-0000-00000000100c', 'sleeps', 'nobody_serves', 'queued', '2026-01-01 00:00:00+00',
-        NULL, 0, 0, 'not_ready', 'told', NULL, NULL, NULL, NULL, NULL, false),
+        NULL, 0, 0, 'not_ready', 'told', NULL, NULL, NULL, NULL, NULL),
     (13, '00000000-0000-0000-0000-00000000100d', 'noop', 'default', 'running', '2026-01-01 00:00:00+00',
-        NULL, 1, 0, NULL, NULL, 'w1', NULL, '2026-01-01 00:00:00+00', NULL, NULL, false),
+        NULL, 1, 0, NULL, NULL, 'w1', NULL, '2026-01-01 00:00:00+00', NULL, NULL),
     (14, '00000000-0000-0000-0000-00000000100e', 'noop', 'default', 'queued', '2026-01-01 00:00:00+00',
-        NULL, 0, 0, NULL, NULL, NULL, NULL, NULL, NULL, NULL, false)
+        NULL, 0, 0, NULL, NULL, NULL, NULL, NULL, NULL, NULL)
   ) AS seed (n, run_id, job, queue, state, run_at, turn_key, calls, failures, because, reason, owner,
-             function_started, first_started, progress, checkpoint, slow);
+             function_started, first_started, progress, checkpoint);
 ";
 
 /// What a view says, with how long something has waited or run written as `{elapsed}`.
@@ -193,7 +195,7 @@ fn expected() -> Vec<Said> {
             Some("waiting_turn"),
             "Queued: waiting for run 00001009; this job runs one at a time per account.",
             (1, 2, 0),
-            None,
+            Some(10),
             "failures",
             plain,
         ),
@@ -226,7 +228,7 @@ fn expected() -> Vec<Said> {
             None,
             "Running on w1 for {elapsed}.",
             (1, 2, 1),
-            None,
+            Some(10),
             "failures",
             (true, true, Some("half")),
         ),

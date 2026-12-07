@@ -126,10 +126,9 @@ pub async fn start_first_runs(database: &Database, count: i64) {
     .unwrap();
 }
 
-/// A worker `serving`, seen just now, with these jobs in its build.
-pub async fn worker_serving(database: &Database, jobs: &[&str]) {
-    sqlx::query("INSERT INTO downbeat.worker (worker_id, jobs, build) VALUES ('serving', $1, 'b')")
-        .bind(jobs)
+/// A worker `serving`, seen just now.
+pub async fn worker_serving(database: &Database) {
+    sqlx::query("INSERT INTO downbeat.worker (worker_id, build) VALUES ('serving', 'b')")
         .execute(&database.pool)
         .await
         .unwrap();

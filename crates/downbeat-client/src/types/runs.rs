@@ -63,7 +63,7 @@ pub struct RunView {
     pub progress: Option<String>,
     /// Whether the function has saved a checkpoint.
     pub has_checkpoint: bool,
-    /// Whether it has been reported slow: running much longer than usual.
+    /// Whether it is running past its job's slow threshold: much longer than usual.
     pub slow: bool,
     /// How long a success of its job usually takes, in seconds.
     pub expected_seconds: Option<i64>,

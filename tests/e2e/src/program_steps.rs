@@ -48,10 +48,11 @@ pub async fn step_not_ready(run: Run) -> JobResult<()> {
     run.run_program(shell("echo 'the feed is late' >&2; exit 75")).await
 }
 
-/// Its program step fails with a secret on standard error.
+/// Its program step fails with the value of `E2E_SECRET`, which it passes as a secret, on standard
+/// error.
 #[job]
 pub async fn step_fails_with_a_secret(run: Run) -> JobResult<()> {
-    run.run_program(shell("echo 'the password is hunter2' >&2; exit 4")).await
+    run.run_program(shell("echo \"the password is $E2E_SECRET\" >&2; exit 4").pass_secret_env(["E2E_SECRET"])).await
 }
 
 /// Its program step writes `<own pid> <helper pid>` to `pids` in the directory its input names,
@@ -77,16 +78,13 @@ pub async fn step_skips(run: Run) -> JobResult<()> {
     run.run_program(shell("echo 'no file today' >&2; exit 76")).await
 }
 
-/// Its program step prints the value of `E2E_SECRET`, which it passes as a secret, and a password the
-/// test product's `redact` hook hides, to standard output and standard error, and succeeds.
+/// Its program step prints the value of `E2E_SECRET`, which it passes as a secret, to standard
+/// output and standard error, and succeeds.
 #[job]
 pub async fn step_prints_secrets(run: Run) -> JobResult<()> {
     run.run_program(
-        shell(
-            "echo \"step stdout has $E2E_SECRET\"; echo 'step stdout says the password is hunter2'; \
-             echo \"step stderr has $E2E_SECRET\" >&2; echo 'step stderr says the password is hunter2' >&2",
-        )
-        .pass_secret_env(["E2E_SECRET"]),
+        shell("echo \"step stdout has $E2E_SECRET\"; echo \"step stderr has $E2E_SECRET\" >&2")
+            .pass_secret_env(["E2E_SECRET"]),
     )
     .await
 }
