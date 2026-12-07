@@ -51,22 +51,22 @@ async fn each_account_schedule_syncs_its_own_account() {
     let monday = schedules.on("sync_account_3", date(2026, 11, 23)).await.unwrap();
     assert_eq!(
         schedules.input_for("sync_account_3", &monday[0]).unwrap(),
-        serde_json::json!({ "broker": "AngelBroking", "id": 3 })
+        serde_json::json!({ "broker": "South", "id": 3 })
     );
 }
 
 #[tokio::test]
 async fn tokens_expire_90_minutes_early_on_a_short_day() {
-    assert_eq!(times("production", "expire_tokens_zerodha", date(2026, 12, 24)).await, [time(14, 15)]);
-    assert_eq!(times("production", "expire_tokens_angelbroking", date(2026, 12, 23)).await, [time(15, 45)]);
+    assert_eq!(times("production", "expire_tokens_north", date(2026, 12, 24)).await, [time(14, 15)]);
+    assert_eq!(times("production", "expire_tokens_south", date(2026, 12, 23)).await, [time(15, 45)]);
 }
 
 #[tokio::test]
-async fn angel_broking_settles_only_on_mondays_wednesdays_and_fridays() {
+async fn south_settles_only_on_mondays_wednesdays_and_fridays() {
     let schedules = Schedules::of(crate::definition(), Some("production")).unwrap();
     let tuesday = NaiveDate::from_ymd_opt(2026, 11, 24).unwrap();
-    assert_eq!(schedules.on("settle_trades_zerodha", tuesday).await.unwrap().len(), 2);
-    assert!(schedules.on("settle_trades_angelbroking", tuesday).await.unwrap().is_empty());
+    assert_eq!(schedules.on("settle_trades_north", tuesday).await.unwrap().len(), 2);
+    assert!(schedules.on("settle_trades_south", tuesday).await.unwrap().is_empty());
 }
 
 #[test]
@@ -75,7 +75,7 @@ fn each_brokers_books_close_at_its_own_time() {
     let holidays = crate::Holidays(Vec::new());
     let at = |broker| crate::accounts::books_closed(monday, &broker, &holidays).unwrap().time().to_string();
     assert_eq!(
-        (at(crate::accounts::Broker::Zerodha), at(crate::accounts::Broker::AngelBroking)),
+        (at(crate::accounts::Broker::North), at(crate::accounts::Broker::South)),
         ("11:00:00".into(), "12:00:00".into())
     );
 }

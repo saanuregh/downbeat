@@ -11,12 +11,13 @@ cargo clippy -p downbeat-client --all-targets -- -D warnings
 # The workspace turns on downbeat's measure feature for the e2e tests; products build without it.
 cargo clippy -p downbeat --all-targets -- -D warnings
 cargo test -q -p downbeat-client
-shellcheck --external-sources mise-tasks/check mise-tasks/check-links mise-tasks/test-rust mise-tasks/demo mise-tasks/postgres.sh mise-tasks/vendor-htmx
+shellcheck --external-sources mise-tasks/check mise-tasks/check-links mise-tasks/check-vocabulary mise-tasks/test-rust mise-tasks/demo mise-tasks/postgres.sh mise-tasks/vendor-htmx
 # mise installs actionlint; CI's runners do not have it, and GitHub reads the workflow itself.
 if command -v actionlint >/dev/null; then
   actionlint
 fi
 mise-tasks/check-links
+mise-tasks/check-vocabulary
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps -p downbeat -p downbeat-client -p downbeat-macros
 cargo run -q -p downbeat --example market -- check >/dev/null
 

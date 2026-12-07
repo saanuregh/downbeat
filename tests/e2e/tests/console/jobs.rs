@@ -96,7 +96,7 @@ async fn the_screens_render_and_a_live_section_answers_a_refresh_with_the_page_a
     assert!(fragment.contains(r#"id="job-activity""#) && !fragment.contains("<html"), "{fragment}");
 
     let idle = console.page("/jobs/echo").await;
-    assert_eq!(idle.text("runs").as_deref(), Some("No runs yet."));
+    assert_eq!(idle.text("runs-table").as_deref(), Some("No runs yet."));
     assert_eq!(idle.attribute("#job-activity", "hx-get"), None, "nothing unfinished, so no refresh");
     assert_eq!(console.get("/jobs/no_such_job").await.status, 404);
 }

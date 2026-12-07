@@ -10,7 +10,7 @@ use chrono::{DateTime, NaiveDate, Utc};
 use serde_json::Value;
 
 use crate::registry::{Problems, RegisteredJob, Registry};
-use crate::schedule::{CompiledSchedule, DateIs, DatesRule, Occurrence};
+use crate::schedule::{CompiledSchedule, DateIs, DatesRule, NotBeforeRule, Occurrence};
 
 /// A dated follower without a `dates` rule takes its dated parents' rule, so a backfill of it alone
 /// passes over the dates its parents do not have. Resolved once every pipeline is
@@ -125,10 +125,7 @@ impl Registry {
         date: NaiveDate,
         input: Option<&Value>,
     ) -> Result<Option<DateTime<Utc>>, String> {
-        match job.spec.not_before.as_ref().filter(|rule| !rule.uses_input || input.is_some()) {
-            Some(rule) => rule.call(date, input, &self.dependencies).await,
-            None => Ok(None),
-        }
+        self.time_by(job.spec.not_before.as_ref(), date, input).await
     }
 
     /// The latest time a run for this date may start, by the job's `not_after` rule: `None` for
@@ -139,7 +136,18 @@ impl Registry {
         date: NaiveDate,
         input: Option<&Value>,
     ) -> Result<Option<DateTime<Utc>>, String> {
-        match job.spec.not_after.as_ref().filter(|rule| !rule.uses_input || input.is_some()) {
+        self.time_by(job.spec.not_after.as_ref(), date, input).await
+    }
+
+    /// The time a `not_before` or `not_after` rule gives a date: `None` without a rule, and when
+    /// the rule takes the input and `input` is `None`.
+    async fn time_by(
+        &self,
+        rule: Option<&NotBeforeRule>,
+        date: NaiveDate,
+        input: Option<&Value>,
+    ) -> Result<Option<DateTime<Utc>>, String> {
+        match rule.filter(|rule| !rule.uses_input || input.is_some()) {
             Some(rule) => rule.call(date, input, &self.dependencies).await,
             None => Ok(None),
         }
@@ -253,17 +261,12 @@ where
 
 /// The latest date on or before `from` that `valid` accepts, looking back [`LOOK_BACK_DAYS`] days;
 /// `from` itself when none of them is.
-async fn latest_date<F, Valid>(from: NaiveDate, mut valid: F) -> Result<NaiveDate, String>
+async fn latest_date<F, Valid>(from: NaiveDate, valid: F) -> Result<NaiveDate, String>
 where
     F: FnMut(NaiveDate) -> Valid,
     Valid: Future<Output = Result<bool, String>>,
 {
-    for date in from.iter_days().rev().take(LOOK_BACK_DAYS + 1) {
-        if valid(date).await? {
-            return Ok(date);
-        }
-    }
-    Ok(from)
+    latest_ready_date(from, DateTime::<Utc>::MIN_UTC, valid, |_| std::future::ready(Ok(None))).await
 }
 
 #[cfg(test)]

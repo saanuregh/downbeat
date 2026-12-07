@@ -89,8 +89,8 @@ value, whose runs get the value as their input.
 ```rust
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JobData)]
 enum Broker {
-    Zerodha,
-    AngelBroking,
+    North,
+    South,
 }
 
 impl std::fmt::Display for Broker {
@@ -105,9 +105,9 @@ async fn expire_tokens(_run: Run, broker: Broker) -> JobResult<()> {
 }
 
 fn tokens(pipeline: &mut Pipeline) {
-    // Schedules expire_tokens_zerodha and expire_tokens_angelbroking.
+    // Schedules expire_tokens_north and expire_tokens_south.
     pipeline.job(expire_tokens).schedules(
-        daily_at(["04:19", "06:19"]).day_rule(short_days).for_each_input([Broker::Zerodha, Broker::AngelBroking]),
+        daily_at(["04:19", "06:19"]).day_rule(short_days).for_each_input([Broker::North, Broker::South]),
     );
 }
 ```

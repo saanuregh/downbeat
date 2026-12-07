@@ -65,15 +65,10 @@ pub(crate) fn pause_request(fields: &Fields, zone: Tz) -> Result<PauseRequest, E
 }
 
 /// A date and time as a `datetime-local` field posts it (`2026-12-04T18:00`), read in `zone`;
-/// in a gap of a clock change, the time just after it.
+/// as [`super::wall_time_in_zone`] reads it.
 fn wall_time_in(text: &str, zone: Tz) -> Result<DateTime<Utc>, Error> {
     let wall = super::wall_time(text).ok_or_else(|| Error::BadInput(format!("{text} is not a date and time")))?;
-    let at = wall
-        .and_local_timezone(zone)
-        .earliest()
-        .or_else(|| (wall + chrono::TimeDelta::hours(1)).and_local_timezone(zone).earliest())
-        .ok_or_else(|| Error::BadInput(format!("{text} does not exist in {}", zone.name())))?;
-    Ok(at.with_timezone(&Utc))
+    super::wall_time_in_zone(wall, zone).map_err(|skipped| Error::BadInput(skipped.to_string()))
 }
 
 #[cfg(test)]
@@ -93,8 +88,11 @@ mod tests {
             wall_time_in("2026-12-04T18:00:30", kolkata).unwrap(),
             Utc.with_ymd_and_hms(2026, 12, 4, 12, 30, 30).unwrap()
         );
-        let gap = wall_time_in("2026-03-29T01:30", chrono_tz::Europe::London).unwrap();
-        assert_eq!(gap, Utc.with_ymd_and_hms(2026, 3, 29, 1, 30, 0).unwrap(), "in the spring gap: the time after it");
+        let gap = wall_time_in("2026-03-29T01:30", chrono_tz::Europe::London);
+        assert!(
+            matches!(&gap, Err(Error::BadInput(message)) if message == &super::super::SkippedTime.to_string()),
+            "in the spring gap: refused, {gap:?}"
+        );
         assert!(matches!(wall_time_in("tomorrow", kolkata), Err(Error::BadInput(_))));
     }
 }

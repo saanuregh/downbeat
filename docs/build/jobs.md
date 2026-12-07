@@ -416,21 +416,21 @@ fn closing(pipeline: &mut Pipeline) {
   [`expire_after`](schedules.md#late-and-missed-occurrences) holds for one occurrence.
 
 ```rust
-/// A session's reused tokens must be expired before the market opens, at 09:15 in Mumbai
+/// A session's accounts must be synced before the market opens, at 09:15 in Mumbai
 /// (03:45 UTC).
 fn before_open(date: NaiveDate, _holidays: &Holidays) -> Option<chrono::DateTime<chrono::Utc>> {
     date.and_hms_opt(3, 45, 0).map(|open| open.and_utc())
 }
 
-/// Expires the tokens a broker reused for the session; worthless once the session has opened.
+/// Syncs the accounts for the session; worthless once the session has opened.
 #[job(dates = trading_days, not_after = before_open)]
-async fn expire_reused_tokens(_run: Run, date: ForDate) -> JobResult<()> {
+async fn sync_accounts(_run: Run, date: ForDate) -> JobResult<()> {
     let _ = date;
     Ok(())
 }
 
 fn opening(pipeline: &mut Pipeline) {
-    pipeline.job(expire_reused_tokens).schedule(daily_at(["08:00"]));
+    pipeline.job(sync_accounts).schedule(daily_at(["08:00"]));
 }
 ```
 
@@ -531,7 +531,7 @@ takes the same `Program` a program job returns:
 pub struct Scrips { pub rows: u64 }
 
 #[job]
-async fn read_scripmaster(run: Run, date: ForDate) -> JobResult<u64> {
+async fn read_instruments(run: Run, date: ForDate) -> JobResult<u64> {
     let scrips: Scrips = run
         .run_program(Program::new("/opt/scrips/fetch").args(["--date"]).arg(*date).pass_env(["PATH", "HOME"]))
         .await?;

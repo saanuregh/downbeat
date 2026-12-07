@@ -1,5 +1,4 @@
-//! The RPC, through `downbeat::rpc::Client`: every call needs a listed key, and every action does
-//! what its preview says.
+//! The RPC's actions, through `downbeat::rpc::Client`: each does what its preview says.
 
 use crate::support;
 
@@ -7,17 +6,14 @@ use std::time::Duration;
 
 use chrono::NaiveDate;
 use downbeat::rpc::types::{
-    BackfillRequest, CalendarDay, ChainView, Done, ErrorCode, FailedBecause, JobView, MarkSucceededRequest,
-    OverrideChange, OverrideRequest, Page, PauseKind, PauseRequest, PipelineView, Preview, QueuedBecause, RunStatus,
-    RunView, RunsQuery, Started,
+    BackfillRequest, ChainView, Done, ErrorCode, FailedBecause, JobView, MarkSucceededRequest, Page, PauseKind,
+    PauseRequest, PipelineView, QueuedBecause, RunStatus, RunView, RunsQuery, Started,
 };
-use downbeat::rpc::{Client, Code, Error, Request};
+use downbeat::rpc::{Code, Error, Request};
 use downbeat_e2e::*;
 use serde_json::json;
-use support::rpc::{LOCAL, input, keyed_rpc, local_rpc, pause, refusal, resume, start_call};
+use support::rpc::{LOCAL, input, keyed_rpc, local_rpc, pause, refusal, resume};
 use support::{Database, SOON, eventually, finished};
-
-downbeat::declare_job!(echo: Text);
 
 /// The sentence of a refused call.
 fn message(error: &Error) -> &str {
@@ -25,40 +21,6 @@ fn message(error: &Error) -> &str {
         Error::Refused { message, .. } => message,
         other => panic!("not a JSON-RPC error: {other}"),
     }
-}
-
-#[tokio::test]
-async fn calls_without_a_listed_key_are_refused() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
-
-    let (status, _) = rpc.post(r#"{"jsonrpc":"2.0","id":1,"method":"jobs.list"}"#, None).await;
-    assert_eq!(status, 401);
-
-    let (stranger_key, _) = support::rpc::new_key();
-    let refused = Client::new(&rpc.base, stranger_key).call(Request::JobsList {}).await.unwrap_err();
-    assert_eq!(refusal(&refused).0, Code::Unauthenticated, "{refused}");
-
-    let health = reqwest::get(format!("{}/healthz", rpc.base)).await.unwrap();
-    assert_eq!(health.status(), 200);
-}
-
-#[tokio::test]
-async fn a_start_with_an_idempotency_key_creates_one_run() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
-    let first = rpc.client.start(echo, &Text { text: "once".into() }).idempotency_key("order-7").await.unwrap();
-    let again = rpc
-        .client
-        .start(echo, &Text { text: "once".into() })
-        .idempotency_key("order-7")
-        .even_if_queued()
-        .await
-        .unwrap();
-    assert_eq!(again, Started::Repeated(first.run_id()));
-
-    let wrong = rpc.refused(start_call("echo", input(json!({ "txt": "typo" })))).await;
-    assert_eq!(refusal(&wrong), (Code::BadInput, Some(ErrorCode::BadInput)), "{wrong}");
 }
 
 #[tokio::test]
@@ -136,25 +98,6 @@ async fn a_failed_step_can_be_retried_in_its_chain_or_marked_as_succeeded() {
     let marked = rpc.run(failed.run_id()).await;
     assert_eq!(marked.status, RunStatus::Succeeded);
     assert_eq!(marked.marked_by.as_deref(), Some(LOCAL));
-}
-
-#[tokio::test]
-async fn an_override_turns_a_day_off_and_the_calendar_shows_it() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
-    let day = NaiveDate::from_ymd_opt(2030, 1, 7).unwrap();
-
-    let normal: CalendarDay = rpc.call(Request::CalendarGet { date: Some(day) }).await;
-    assert_eq!(normal.entries.iter().filter(|entry| entry.schedule == "report").count(), 2);
-
-    let request = OverrideRequest::new(["report"], day, OverrideChange::Off, "exchange holiday");
-    let preview: Preview = rpc.call(Request::OverridesAdd { request: request.clone(), preview: true }).await;
-    assert_eq!(preview.effects, ["report on 2030-01-07: 0 occurrence(s) instead of 2."]);
-    let _: Done = rpc.call(Request::OverridesAdd { request, preview: false }).await;
-
-    let off: CalendarDay = rpc.call(Request::CalendarGet { date: Some(day) }).await;
-    assert!(off.entries.iter().all(|entry| entry.schedule != "report"));
-    assert!(off.days_off.iter().any(|gap| gap.schedule == "report" && gap.reason.contains("exchange holiday")));
 }
 
 #[tokio::test]

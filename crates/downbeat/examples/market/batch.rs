@@ -122,7 +122,7 @@ pub(crate) struct Scrips {
 
 /// Reads the scrip master with a program, as one step, and keeps the row count at once.
 #[job]
-pub(crate) async fn read_scripmaster(run: Run) -> JobResult<u64> {
+pub(crate) async fn read_instruments(run: Run) -> JobResult<u64> {
     let scrips: Scrips =
         run.run_program(Program::new("/bin/sh").args(["-c", "echo '{\"rows\": 42}' > \"$JOB_OUTPUT_FILE\""])).await?;
     run.checkpoint_now(&scrips.rows).await?;
@@ -163,7 +163,7 @@ pub(crate) fn batch(pipeline: &mut Pipeline) {
     pipeline.job(wait_for_upload);
     pipeline.job(fan_out_reports);
     pipeline.job(render_report);
-    pipeline.job(read_scripmaster);
+    pipeline.job(read_instruments);
     pipeline.job(import_trades);
     pipeline.job(upload_report);
 }

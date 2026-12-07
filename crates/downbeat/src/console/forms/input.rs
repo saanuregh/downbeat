@@ -2,7 +2,7 @@
 //! posted form. The shape gives the fields, their order and descriptions; the schema
 //! ([`Shape::json_schema`]) gives each field's kind.
 
-use chrono::{DateTime, NaiveDate, SecondsFormat, TimeZone, Utc};
+use chrono::{DateTime, NaiveDate, SecondsFormat, Utc};
 use chrono_tz::Tz;
 use serde_json::{Map, Value};
 
@@ -89,6 +89,8 @@ pub(crate) enum FieldError {
     Date,
     #[error("A time such as 2026-11-20T08:00:00Z.")]
     DateTime,
+    #[error(transparent)]
+    Skipped(#[from] super::SkippedTime),
     #[error("A time as HH:MM.")]
     Time,
     #[error("Not valid JSON.")]
@@ -298,17 +300,13 @@ fn read_text(kind: &Kind, required: bool, raw: &str, zone: Tz) -> Result<Value, 
             .filter(|_| text.len() == "YYYY-MM-DD".len())
             .map(|_| Value::from(text))
             .ok_or(FieldError::Date),
-        Kind::DateTime => DateTime::parse_from_rfc3339(text)
-            .map(|time| time.with_timezone(&Utc))
-            .ok()
-            .or_else(|| {
-                let wall = super::wall_time(text)?;
-                // A wall time skipped by a clock change has no instant; a repeated one takes the
-                // earlier.
-                zone.from_local_datetime(&wall).earliest().map(|time| time.with_timezone(&Utc))
-            })
-            .map(|time| Value::from(time.to_rfc3339_opts(SecondsFormat::Millis, true)))
-            .ok_or(FieldError::DateTime),
+        Kind::DateTime => {
+            let time = match DateTime::parse_from_rfc3339(text) {
+                Ok(time) => time.with_timezone(&Utc),
+                Err(_) => super::wall_time_in_zone(super::wall_time(text).ok_or(FieldError::DateTime)?, zone)?,
+            };
+            Ok(Value::from(time.to_rfc3339_opts(SecondsFormat::Millis, true)))
+        }
         Kind::Time => match text.len() {
             5 if is_clock(text) => Ok(Value::from(format!("{text}:00"))),
             8 if is_clock(text) => Ok(Value::from(text)),

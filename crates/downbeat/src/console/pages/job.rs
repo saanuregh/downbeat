@@ -7,7 +7,7 @@ mod backfill;
 mod pause;
 mod start;
 
-use crate::rpc::types::{BackfillState, BackfillView, JobKind, JobView, RunStatus, RunView, RunsQuery, ScheduleView};
+use crate::rpc::types::{BackfillState, BackfillView, JobKind, JobView, RunStatus, RunsQuery, ScheduleView};
 use chrono::Utc;
 use serde_json::Value;
 use topcoat::context::Cx;
@@ -15,15 +15,15 @@ use topcoat::router::{RouterBuilder, page, path_param, query_params};
 use topcoat::view::{View, component, view};
 
 use super::queues::{everything_paused, pause_of_everything};
+use super::runs::run_table;
 use super::says_more;
 use crate::console::components::{
-    Clock, csrf_field, data_table, duration, heading, live, live_mark, pager, path_segment, status_badge, tone, took,
+    Clock, csrf_field, data_table, duration, heading, live, live_mark, pager, path_segment, status_badge, tone,
     with_query,
 };
 use crate::console::{Section, operations};
 use crate::operations::backfills::{self, BackfillsQuery};
 use crate::operations::{jobs, runs, schedules};
-use crate::reasons;
 
 pub(super) fn register(router: RouterBuilder) -> RouterBuilder {
     let router = router.page(job);
@@ -124,13 +124,7 @@ async fn job(cx: &Cx) -> topcoat::Result<impl View> {
             </div>
 
             <h2>"Recent runs"</h2>
-            data_table(test: "runs", rows: runs.items.len(), empty: "No runs yet.",
-                <tr><th>"Run"</th><th>"Status"</th><th>"For date"</th><th>"Started by"</th><th>"Started"</th><th>"Took"</th></tr>
-                #[key(run.run_id.to_string())]
-                for run in &runs.items {
-                    run_row(run: run)
-                }
-            )
+            run_table(runs: &runs.items, show_job: false, empty: "No runs yet.")
             <p><a href=(with_query("/runs", "job", Some(&name))) id="all-runs">"All runs of " (name.as_str()) " →"</a></p>
 
             if show_backfills {
@@ -266,23 +260,6 @@ async fn schedule_table(cx: &Cx, path: &str, schedules: &[ScheduleView]) -> topc
             }
         )
 
-    })
-}
-
-#[component]
-async fn run_row(cx: &Cx, run: &RunView) -> topcoat::Result<impl View> {
-    let (clock, now) = (Clock::of(cx), Utc::now());
-    let started_by = run.actor.clone().unwrap_or_else(|| run.started_by.as_str().to_owned());
-    let took = took(run.started_at, run.finished_at, now);
-    Ok(view! {
-        <tr data-test="run">
-            <td><a class="mono" href=(format!("/runs/{}", run.run_id)) id=(format!("run-{}", run.run_id)) data-test="run-id">(reasons::short(run.run_id))</a></td>
-            <td>status_badge(status: run.status)</td>
-            <td>(run.for_date.map_or_else(|| "—".to_owned(), |date| date.to_string()))</td>
-            <td data-test="started-by">(started_by)</td>
-            <td>(clock.short(run.started_at.unwrap_or(run.created_at), now))</td>
-            <td>(took)</td>
-        </tr>
     })
 }
 

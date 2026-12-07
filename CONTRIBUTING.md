@@ -32,7 +32,7 @@ mise run check
 
 | Command | What it does |
 | --- | --- |
-| `mise run check` | Every check, in [`mise-tasks/check`](mise-tasks/check): `cargo fmt --check`; Clippy with warnings as errors; shellcheck and actionlint; the API docs with warnings as errors; `check` on the market example; `check-links`; and `test-rust`. Run it before you open a pull request. |
+| `mise run check` | Every check, in [`mise-tasks/check`](mise-tasks/check): `cargo fmt --check`; Clippy with warnings as errors; shellcheck and actionlint; the API docs with warnings as errors; `check` on the market example; `check-links`; `check-vocabulary`, which fails on a private company's names left in the repository; and `test-rust`. Run it before you open a pull request. |
 | `mise run fmt` | Format the Rust code. |
 | `mise run check-links` | Check the relative links and their anchors in the READMEs, `AGENTS.md`, `CONTRIBUTING.md`, `SECURITY.md`, `docs/` and `.github/`, with python3. |
 | `mise run test-rust [args]` | Every Rust test against a throwaway Postgres; arguments go to `cargo test`. |

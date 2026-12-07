@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+#MISE description="Check that no private company's names are left in the code, docs or tests"
+# Plain bash, so CI runs it without mise. The prefix catches names inside identifiers, such as
+# expire_tokens_zerodha, but not words like "changelog".
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+if git grep -n -i -E '(^|[^a-z])(sensibull|tickerconnect|compute-central|scripmaster|zerodha|angel|icici|upstox|kite)' -- ':!mise-tasks/check-vocabulary'; then
+  echo "check-vocabulary: remove the names above" >&2
+  exit 1
+fi

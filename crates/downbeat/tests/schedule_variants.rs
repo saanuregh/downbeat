@@ -12,9 +12,9 @@ use serde_json::json;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JobData)]
 enum Broker {
-    Zerodha,
-    AngelBroking,
-    Icici,
+    North,
+    South,
+    East,
 }
 
 impl fmt::Display for Broker {
@@ -158,14 +158,14 @@ fn input_before(pipeline: &mut Pipeline) {
     the_rest(pipeline, &["expire_tokens"]);
     pipeline
         .job(expire_tokens)
-        .schedule(daily_at(["04:19"]).input(|_| Broker::Zerodha).varies_in(["uat1"], |s| s.shifted(15.minutes())));
+        .schedule(daily_at(["04:19"]).input(|_| Broker::North).varies_in(["uat1"], |s| s.shifted(15.minutes())));
 }
 
 fn input_after(pipeline: &mut Pipeline) {
     the_rest(pipeline, &["expire_tokens"]);
     pipeline
         .job(expire_tokens)
-        .schedule(daily_at(["04:19"]).varies_in(["uat1"], |s| s.shifted(15.minutes())).input(|_| Broker::Zerodha));
+        .schedule(daily_at(["04:19"]).varies_in(["uat1"], |s| s.shifted(15.minutes())).input(|_| Broker::North));
 }
 
 #[tokio::test]
@@ -179,7 +179,7 @@ async fn a_variant_keeps_the_input_given_before_or_after_it() {
                 (firing.schedule.as_str(), firing.occurrence.local().format("%H:%M").to_string(), &firing.input)
             })
             .collect();
-        assert_eq!(seen, [("expire_tokens", "04:34".to_owned(), &json!("Zerodha"))]);
+        assert_eq!(seen, [("expire_tokens", "04:34".to_owned(), &json!("North"))]);
     }
 }
 
@@ -187,7 +187,7 @@ fn other_kind(pipeline: &mut Pipeline) {
     the_rest(pipeline, &["expire_tokens", "token_refresh"]);
     pipeline.job(expire_tokens).schedule(
         daily_at(["04:19"])
-            .input(|_| Broker::Zerodha)
+            .input(|_| Broker::North)
             .on_weekdays([chrono::Weekday::Mon])
             .varies_in(["uat1"], |s| s.every(6.hours())),
     );
@@ -206,15 +206,15 @@ async fn a_variant_of_the_other_kind_keeps_the_schedule_s_input_and_days() {
         .into_iter()
         .map(|firing| (firing.schedule, firing.occurrence.local().format("%H:%M").to_string(), firing.input))
         .collect();
-    let zerodha = |at: &str| ("expire_tokens".to_owned(), at.to_owned(), json!("Zerodha"));
+    let north = |at: &str| ("expire_tokens".to_owned(), at.to_owned(), json!("North"));
     assert_eq!(
         firings,
         [
-            zerodha("00:00"),
-            zerodha("06:00"),
+            north("00:00"),
+            north("06:00"),
             ("token_refresh".to_owned(), "11:00".to_owned(), json!(null)),
-            zerodha("12:00"),
-            zerodha("18:00"),
+            north("12:00"),
+            north("18:00"),
         ]
     );
     let tuesday = monday().succ_opt().unwrap();
@@ -225,9 +225,9 @@ async fn a_variant_of_the_other_kind_keeps_the_schedule_s_input_and_days() {
 fn per_broker(pipeline: &mut Pipeline) {
     the_rest(pipeline, &["expire_tokens", "intraday"]);
     pipeline.job(expire_tokens).schedules(daily_at(["04:19"]).for_each_input([
-        Broker::Zerodha,
-        Broker::AngelBroking,
-        Broker::Icici,
+        Broker::North,
+        Broker::South,
+        Broker::East,
     ]));
     pipeline.job(intraday).schedules(
         daily_at(["21:45"])
@@ -242,9 +242,9 @@ async fn for_each_input_makes_one_schedule_per_value_named_after_it() {
     assert_eq!(
         schedules.names(),
         [
-            "expire_tokens_angelbroking",
-            "expire_tokens_icici",
-            "expire_tokens_zerodha",
+            "expire_tokens_east",
+            "expire_tokens_north",
+            "expire_tokens_south",
             "intraday_timeseries_nse_equity",
             "intraday_timeseries_nse_f_o",
         ]
@@ -254,9 +254,9 @@ async fn for_each_input_makes_one_schedule_per_value_named_after_it() {
     assert_eq!(
         inputs,
         [
-            ("expire_tokens_angelbroking".to_owned(), json!("AngelBroking")),
-            ("expire_tokens_icici".to_owned(), json!("Icici")),
-            ("expire_tokens_zerodha".to_owned(), json!("Zerodha")),
+            ("expire_tokens_east".to_owned(), json!("East")),
+            ("expire_tokens_north".to_owned(), json!("North")),
+            ("expire_tokens_south".to_owned(), json!("South")),
             ("intraday_timeseries_nse_equity".to_owned(), json!({ "exchange": "NSE", "segment": "Equity" })),
             ("intraday_timeseries_nse_f_o".to_owned(), json!({ "exchange": "NSE", "segment": "F&O" })),
         ]
@@ -268,7 +268,7 @@ fn per_broker_with_variants(pipeline: &mut Pipeline) {
     pipeline.job(expire_tokens).schedules(
         daily_at(["04:19"])
             .varies_in(["uat1"], |s| s.shifted(1.minutes()))
-            .for_each_input([Broker::Zerodha, Broker::Icici]),
+            .for_each_input([Broker::North, Broker::East]),
     );
 }
 
@@ -282,10 +282,7 @@ async fn each_schedule_of_for_each_input_keeps_the_variants() {
         .into_iter()
         .map(|firing| (firing.schedule, firing.occurrence.local().format("%H:%M").to_string()))
         .collect();
-    assert_eq!(
-        times,
-        [("expire_tokens_icici".into(), "04:20".into()), ("expire_tokens_zerodha".into(), "04:20".into())]
-    );
+    assert_eq!(times, [("expire_tokens_east".into(), "04:20".into()), ("expire_tokens_north".into(), "04:20".into())]);
 }
 
 fn problems(pipeline: fn(&mut Pipeline)) -> Vec<String> {
@@ -331,7 +328,7 @@ fn misuses(pipeline: &mut Pipeline) {
             .for_previous_date()
             .varies_in(["uat1"], Schedule::only_after_job_dates),
     );
-    pipeline.job(expire_tokens).schedules(daily_at(["04:19"]).for_each_input([Broker::Zerodha, Broker::Zerodha]));
+    pipeline.job(expire_tokens).schedules(daily_at(["04:19"]).for_each_input([Broker::North, Broker::North]));
     pipeline.job(intraday).schedules(daily_at(["21:45"]).for_each_input([market("", "")]));
 }
 
@@ -352,7 +349,7 @@ fn check_refuses_each_misuse_of_variants_shifts_stretches_and_inputs() {
         "built_anew: a variant builds a new schedule; change the one it is given, such as |s| s.every(5.minutes()), so it keeps the schedule's other settings",
         "previous_day: a variant changes its .for_previous_date(); a variant changes only when the schedule fires, so change that on the schedule itself",
         "previous_day_after: a variant changes its .only_after_job_dates(); a variant changes only when the schedule fires, so change that on the schedule itself",
-        "expire_tokens_zerodha: for_each_input gave two inputs this name; each input's text must differ",
+        "expire_tokens_north: for_each_input gave two inputs this name; each input's text must differ",
         "intraday: for_each_input gave an input with no letters or digits to name its schedule by; give its type a Display that has some",
     ] {
         assert_reported(&problems, expected);

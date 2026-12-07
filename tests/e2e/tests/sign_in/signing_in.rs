@@ -77,19 +77,3 @@ async fn a_return_path_off_the_console_is_replaced_by_the_overview() {
     }
     assert_eq!(went_to("/runs?status=failed").await, "/runs?status=failed");
 }
-
-#[tokio::test]
-async fn the_console_has_no_pages_for_grants_or_people() {
-    let database = Database::fresh().await;
-    let (provider, console) = setup(&database, BY_DOMAIN).await;
-    *provider.next_email.lock().unwrap() = "boss@example.com".into();
-    let browser = Console::with_cookie(&console.base, &sign_in(&console.base).await.unwrap());
-    let csrf = browser.csrf().await;
-
-    for path in ["/api/grants", "/api/people", "/api/me", "/grants", "/access"] {
-        assert_eq!(browser.get(path).await.status, 404, "{path}");
-    }
-    let granted =
-        browser.post("/api/grants", &[("to_group", "operators"), ("scope", "administer"), ("csrf", &csrf)]).await;
-    assert_eq!(granted.status(), 404, "grants cannot be made over HTTP");
-}

@@ -10,8 +10,8 @@ use crate::{Holidays, ShortDays, trading_days};
 /// A broker the product holds accounts with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JobData)]
 pub(crate) enum Broker {
-    Zerodha,
-    AngelBroking,
+    North,
+    South,
 }
 
 impl std::fmt::Display for Broker {
@@ -103,27 +103,25 @@ async fn settle_trades(run: Run, date: ForDate, broker: Broker) -> JobResult<()>
     Ok(())
 }
 
-/// The dates a broker settles: trading days, and for Angel Broking only Mondays, Wednesdays and
+/// The dates a broker settles: trading days, and for South only Mondays, Wednesdays and
 /// Fridays.
 #[allow(clippy::trivially_copy_pass_by_ref, reason = "a rule takes the input by reference")]
 pub(crate) fn settlement_days(date: NaiveDate, broker: &Broker, holidays: &Holidays) -> DateIs {
     match (trading_days(date, holidays), broker) {
-        (DateIs::Open, Broker::AngelBroking)
-            if !matches!(date.weekday(), Weekday::Mon | Weekday::Wed | Weekday::Fri) =>
-        {
-            DateIs::Off("Angel Broking settles on Mondays, Wednesdays and Fridays".into())
+        (DateIs::Open, Broker::South) if !matches!(date.weekday(), Weekday::Mon | Weekday::Wed | Weekday::Fri) => {
+            DateIs::Off("South settles on Mondays, Wednesdays and Fridays".into())
         }
         (is, _) => is,
     }
 }
 
-/// When a broker's books for a date are closed: 16:30 in Mumbai for Zerodha, 17:30 for Angel
-/// Broking.
+/// When a broker's books for a date are closed: 16:30 in Mumbai for North, 17:30 for
+/// South.
 #[allow(clippy::trivially_copy_pass_by_ref, reason = "a rule takes the input by reference")]
 pub(crate) fn books_closed(date: NaiveDate, broker: &Broker, _holidays: &Holidays) -> Option<DateTime<Utc>> {
     let utc_hour = match broker {
-        Broker::Zerodha => 11,
-        Broker::AngelBroking => 12,
+        Broker::North => 11,
+        Broker::South => 12,
     };
     date.and_hms_opt(utc_hour, 0, 0).map(|closed| closed.and_utc())
 }
@@ -157,16 +155,14 @@ pub(crate) fn accounts(pipeline: &mut Pipeline) {
             daily_at(["08:00"])
                 .on_weekdays([Weekday::Mon, Weekday::Tue, Weekday::Wed, Weekday::Thu, Weekday::Fri])
                 .named(&format!("sync_account_{id}"))
-                .input(move |_| Account { broker: if id == 3 { Broker::AngelBroking } else { Broker::Zerodha }, id })
+                .input(move |_| Account { broker: if id == 3 { Broker::South } else { Broker::North }, id })
         }))
         .needs(refresh_token.done_within(18.hours()));
     pipeline.job(send_statement).needs(sync_account.done_for(|s: &Statement| s.account.clone()).or_fail());
     // Each broker's dates and ready time depend on the broker, so the rules take the input. At
-    // 17:00 Angel Broking's books are not closed yet: that run waits until 17:30.
-    pipeline
-        .job(settle_trades)
-        .schedules(daily_at(["17:00", "20:00"]).for_each_input([Broker::Zerodha, Broker::AngelBroking]));
+    // 17:00 South's books are not closed yet: that run waits until 17:30.
+    pipeline.job(settle_trades).schedules(daily_at(["17:00", "20:00"]).for_each_input([Broker::North, Broker::South]));
     pipeline
         .job(expire_tokens)
-        .schedules(daily_at(["15:45"]).day_rule(short_days).for_each_input([Broker::Zerodha, Broker::AngelBroking]));
+        .schedules(daily_at(["15:45"]).day_rule(short_days).for_each_input([Broker::North, Broker::South]));
 }

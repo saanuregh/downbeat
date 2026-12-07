@@ -1,13 +1,11 @@
-//! The RPC methods that no other test reaches: listing pauses, previewing an action, the runs
-//! list's typed filters, and the audit list paged by `cursor`.
+//! The RPC methods that no other test reaches: listing pauses, the runs list's typed filters, and
+//! the audit list paged by `cursor`.
 
 use crate::support;
 
-use chrono::NaiveDate;
 use downbeat::rpc::Request;
 use downbeat::rpc::types::{
-    ActivePause, AuditEntry, BackfillRequest, BackfillView, Done, Page, PauseKind, PauseRequest, Preview, RunStatus,
-    RunView, RunsQuery,
+    ActivePause, AuditEntry, Done, Page, PauseKind, PauseRequest, RunStatus, RunView, RunsQuery,
 };
 use downbeat_e2e::*;
 use support::rpc::{LOCAL, Rpc, local_rpc, pause, resume};
@@ -36,26 +34,6 @@ async fn the_rpc_lists_pauses_by_kind_and_name() {
     let _: Done = rpc.call(resume(PauseKind::All, None)).await;
     let _: Done = rpc.call(resume(PauseKind::Job, Some("echo"))).await;
     assert!(pauses(&rpc, None, None).await.items.is_empty());
-}
-
-#[tokio::test]
-async fn previewing_a_pause_and_a_backfill_changes_nothing() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
-    let request = PauseRequest::new("maintenance").until_resumed();
-    let paused: Preview =
-        rpc.call(Request::PausesAdd { kind: PauseKind::Job, name: Some("echo".into()), request, preview: true }).await;
-    assert!(!paused.effects.is_empty(), "{paused:?}");
-    let day = NaiveDate::from_ymd_opt(2030, 1, 7).unwrap();
-    let backfill: Preview =
-        rpc.call(Request::BackfillsStart { request: BackfillRequest::new("dated", day, day), preview: true }).await;
-    assert!(!backfill.effects.is_empty(), "{backfill:?}");
-
-    assert!(pauses(&rpc, None, None).await.items.is_empty());
-    let backfills: Page<BackfillView> = rpc.call(Request::BackfillsList { job: None, limit: None, cursor: None }).await;
-    assert!(backfills.items.is_empty());
-    let audit: Page<AuditEntry> = rpc.call(Request::AuditList { limit: None, cursor: None }).await;
-    assert!(audit.items.is_empty());
 }
 
 #[tokio::test]

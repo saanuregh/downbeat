@@ -38,7 +38,7 @@ mod tests {
     fn joins_the_lines_and_keeps_paragraphs() {
         let found = doc_text(&attributes(quote::quote! {
             /// Reads the broker's list.
-            /// ICICI's comes from `tickerconnect`.
+            /// Each broker's comes from `its_api`.
             ///
             ///   Indented stays indented.
             #[inline]
@@ -46,7 +46,7 @@ mod tests {
         }));
         assert_eq!(
             found.as_deref(),
-            Some("Reads the broker's list.\nICICI's comes from `tickerconnect`.\n\n  Indented stays indented.")
+            Some("Reads the broker's list.\nEach broker's comes from `its_api`.\n\n  Indented stays indented.")
         );
     }
 

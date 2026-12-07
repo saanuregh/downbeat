@@ -11,10 +11,13 @@ use downbeat::rpc::types::{
     Preview, QueueView, Report, RunStatus, RunView, RunsQuery, ScheduleView, StartRequest, Started,
 };
 use downbeat::rpc::{Client, Code, Request};
+use downbeat_e2e::Text;
 use serde_json::{Value, json};
 use support::rpc::{CALLER, Rpc, keyed_rpc, refusal};
 use support::{Database, with_api_keys};
 use uuid::Uuid;
+
+downbeat::declare_job!(echo: Text);
 
 /// How many audit rows name this actor.
 async fn audit_rows_of(database: &Database, actor: &str) -> i64 {
@@ -91,6 +94,9 @@ async fn a_call_without_a_listed_key_is_refused_with_401() {
     let stranger = Client::new(&rpc.base, "not-a-listed-key");
     let refused = stranger.call(Request::JobsList {}).await.unwrap_err();
     assert_eq!(refusal(&refused), (Code::Unauthenticated, Some(ErrorCode::Unauthenticated)), "{refused}");
+
+    let health = reqwest::get(format!("{}/healthz", rpc.base)).await.unwrap();
+    assert_eq!(health.status(), 200, "the health check needs no key");
 }
 
 #[tokio::test]
@@ -113,7 +119,13 @@ async fn jobs_and_pipelines_are_read_and_a_start_with_an_idempotency_key_creates
         idempotency_key: Some(key.into()),
         preview: false,
     };
-    let first: Started = rpc.call(start("order-7")).await;
+    let first = rpc
+        .client
+        .start(echo, &Text { text: "once".into() })
+        .idempotency_key("order-7")
+        .even_if_queued()
+        .await
+        .unwrap();
     assert!(matches!(first, Started::New(_)), "{first:?}");
     let again: Started = rpc.call(start("order-7")).await;
     assert_eq!(again, Started::Repeated(first.run_id()));
@@ -217,6 +229,7 @@ async fn schedules_the_calendar_and_overrides_are_read_and_changed() {
     assert_eq!((listed.items[0].override_id, listed.items[0].created_by.as_str()), (added.ids[0], CALLER));
     let off: CalendarDay = rpc.call(Request::CalendarGet { date: Some(day) }).await;
     assert!(off.entries.iter().all(|entry| entry.schedule != "report"));
+    assert!(off.days_off.iter().any(|gap| gap.schedule == "report" && gap.reason.contains("exchange holiday")));
 
     let _: Done = rpc.call(Request::OverridesRemove { id: added.ids[0], preview: false }).await;
     let listed: Page<OverrideView> =

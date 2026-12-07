@@ -16,7 +16,7 @@ use super::humanize;
 use crate::console::components::{
     CURSOR, Clock, breakable, data_table, heading, live, live_mark, pager, path_segment, status_badge, took,
 };
-use crate::console::forms::wall_time;
+use crate::console::forms::{wall_time, wall_time_in_zone};
 use crate::console::{Section, operations, zone};
 use crate::operations::{Error, runs};
 use crate::reasons;
@@ -45,7 +45,7 @@ async fn list(cx: &Cx) -> topcoat::Result<impl View> {
         filter_form(filters: &filters)
         live(id: "runs", unfinished: unfinished,
             <h2>"Runs" live_mark(unfinished: unfinished)</h2>
-            run_table(runs: &items, show_job: true)
+            run_table(runs: &items, show_job: true, empty: "No runs match these filters.")
             pager(next_cursor: next_cursor.as_deref())
         )
     })
@@ -57,21 +57,22 @@ pub(super) fn is_unfinished(status: RunStatus) -> bool {
 }
 
 /// Runs in a table, newest first as given, each linking to its run; the date column only when
-/// some run has a date.
+/// some run has a date. `empty` is the text shown when there are none.
 #[component]
-pub(super) async fn run_table(cx: &Cx, runs: &[RunView], show_job: bool) -> topcoat::Result<impl View> {
+pub(super) async fn run_table(cx: &Cx, runs: &[RunView], show_job: bool, empty: &str) -> topcoat::Result<impl View> {
     let clock = Clock::of(cx);
     let now = Utc::now();
     let show_date = runs.iter().any(|run| run.for_date.is_some());
     let rows: Vec<Row> = runs.iter().map(|run| Row::of(run, clock, now)).collect();
     Ok(view! {
-        data_table(test: "runs-table", rows: rows.len(), empty: "No runs match these filters.",
+        data_table(test: "runs-table", rows: rows.len(), empty: empty,
             <thead>
                 <tr>
                     <th>"Run"</th>
                     <th>"Status"</th>
                     if show_job { <th>"Job"</th> }
                     if show_date { <th>"For date"</th> }
+                    <th>"Started by"</th>
                     <th>"Created"</th>
                     <th>"Took"</th>
                     <th>"Reason"</th>
@@ -86,6 +87,7 @@ pub(super) async fn run_table(cx: &Cx, runs: &[RunView], show_job: bool) -> topc
                             <td class="name"><a href=(row.job_href) id=(format!("run-job-{}", row.id)) data-test="run-job">breakable(name: &row.job)</a></td>
                         }
                         if show_date { <td class="nowrap">(row.for_date)</td> }
+                        <td data-test="started-by">(row.started_by)</td>
                         <td class="nowrap" title=(row.created_full)>(row.created)</td>
                         <td class="nowrap">(row.took)</td>
                         <td class="text" data-test="run-reason">(row.reason)</td>
@@ -105,6 +107,7 @@ struct Row {
     job: String,
     job_href: String,
     for_date: String,
+    started_by: String,
     created: String,
     created_full: String,
     took: String,
@@ -132,6 +135,7 @@ impl Row {
             job: run.job.clone(),
             job_href: format!("/jobs/{}", path_segment(&run.job)),
             for_date: run.for_date.map_or_else(|| "–".to_owned(), |date| date.to_string()),
+            started_by: run.actor.clone().unwrap_or_else(|| run.started_by.as_str().to_owned()),
             created: clock.short(run.created_at, now),
             created_full: clock.full(run.created_at),
             took,
@@ -227,9 +231,7 @@ fn with_why(query: RunsQuery, why: &str) -> Result<RunsQuery, Error> {
 /// A time as a `datetime-local` field writes it, `YYYY-MM-DDTHH:MM[:SS]`, in `zone`.
 fn instant(text: &str, zone: Tz) -> Result<DateTime<Utc>, Error> {
     let wall = wall_time(text).ok_or_else(|| bad(format!("the time {text} is not a time as YYYY-MM-DDTHH:MM")))?;
-    let local =
-        wall.and_local_timezone(zone).earliest().ok_or_else(|| bad(format!("{text} does not exist in {zone}")))?;
-    Ok(local.with_timezone(&Utc))
+    wall_time_in_zone(wall, zone).map_err(|skipped| bad(skipped.to_string()))
 }
 
 /// The filter form; it submits by `GET`, so the filters land in the address and start a new list.

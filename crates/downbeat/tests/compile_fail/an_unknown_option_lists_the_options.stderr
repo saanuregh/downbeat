@@ -1,5 +1,5 @@
 error: `fresh_process` is not a job option; policies: attempts, backoff, expect_success_every, give_up_after, keep_runs_at_most, keep_runs_for, kill_grace, max_memory, one_at_a_time, one_per, priority, queue, recheck_every, retry_on, supports_dry_run, timeout; also: dates, environments, if_changed, latest_date_only, name, not_after, not_before, preset, serves
- --> tests/compile_fail/fresh_process_is_not_a_policy.rs:3:7
+ --> tests/compile_fail/an_unknown_option_lists_the_options.rs:3:7
   |
 3 | #[job(fresh_process)]
   |       ^^^^^^^^^^^^^

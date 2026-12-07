@@ -216,14 +216,14 @@ mod tests {
     #[serde(rename_all = "snake_case")]
     enum Broker {
         NotSet,
-        #[serde(alias = "zerodha_kite")]
-        Zerodha,
+        #[serde(alias = "north_desk")]
+        North,
         #[serde(rename = "NSE")]
         Nse,
         #[serde(skip)]
         #[allow(dead_code)]
         Internal,
-        Upstox,
+        South,
     }
 
     #[derive(Serialize, Deserialize)]
@@ -245,27 +245,27 @@ mod tests {
     #[serde(rename_all = "snake_case")]
     enum BrokerKey {
         NotSet,
-        #[serde(alias = "zerodha_kite")]
-        Zerodha,
+        #[serde(alias = "north_desk")]
+        North,
         #[serde(rename = "NSE")]
         Nse,
         #[serde(skip)]
         #[allow(dead_code)]
         Internal,
-        Upstox,
+        South,
     }
 
     #[test]
     fn lists_the_names_serde_writes_in_order_without_aliases_or_skipped_variants() {
-        assert_eq!(choices_of::<Broker>(), ["not_set", "zerodha", "NSE", "upstox"]);
+        assert_eq!(choices_of::<Broker>(), ["not_set", "north", "NSE", "south"]);
     }
 
     #[test]
     fn sees_through_an_option_and_a_newtype() {
         #[derive(Serialize, Deserialize)]
         struct Wrapped(Broker);
-        assert_eq!(choices_of::<Option<Broker>>(), ["not_set", "zerodha", "NSE", "upstox"]);
-        assert_eq!(choices_of::<Wrapped>(), ["not_set", "zerodha", "NSE", "upstox"]);
+        assert_eq!(choices_of::<Option<Broker>>(), ["not_set", "north", "NSE", "south"]);
+        assert_eq!(choices_of::<Wrapped>(), ["not_set", "north", "NSE", "south"]);
     }
 
     #[test]
@@ -286,7 +286,7 @@ mod tests {
 
     #[test]
     fn a_list_of_an_enum_lists_its_items_values() {
-        let names = ["not_set", "zerodha", "NSE", "upstox"];
+        let names = ["not_set", "north", "NSE", "south"];
         for found in [
             choices::<Vec<Broker>>(),
             choices::<std::collections::BTreeSet<BrokerKey>>(),

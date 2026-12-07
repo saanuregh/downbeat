@@ -384,7 +384,11 @@ fn reads_a_date_time_without_an_offset_in_the_definitions_zone() {
     assert_eq!(read("2026-11-20T08:00:00Z"), Ok(json!("2026-11-20T08:00:00.000Z")), "an offset wins");
     let new_york = chrono_tz::America::New_York;
     let skipped = read_text(&Kind::DateTime, true, "2026-03-08T02:30", new_york);
-    assert_eq!(skipped, Err(FieldError::DateTime), "02:30 does not exist on the day clocks go forward");
+    assert_eq!(
+        skipped,
+        Err(FieldError::Skipped(super::super::SkippedTime)),
+        "02:30 does not exist on the day clocks go forward"
+    );
 }
 
 #[test]

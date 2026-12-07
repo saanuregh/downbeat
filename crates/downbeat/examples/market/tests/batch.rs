@@ -3,7 +3,7 @@
 
 use crate::accounts::Broker;
 use crate::batch::{
-    ReportRequest, Scrips, fails_once, fan_out_reports, import_trades, page_oncall, read_scripmaster, render_report,
+    ReportRequest, Scrips, fails_once, fan_out_reports, import_trades, page_oncall, read_instruments, render_report,
     times_out_once, upload_report, wait_for_upload,
 };
 use chrono::{TimeZone, Utc};
@@ -52,17 +52,17 @@ async fn the_upload_is_not_ready_until_two_minutes_after_the_due_time() {
 #[tokio::test]
 async fn fan_out_starts_one_report_per_broker_ahead_of_other_work() {
     let run = TestRun::new();
-    let request = ReportRequest { brokers: vec![Broker::Zerodha, Broker::AngelBroking], note: None };
+    let request = ReportRequest { brokers: vec![Broker::North, Broker::South], note: None };
     assert_eq!(fan_out_reports.test(&run, request).await, Outcome::Succeeded(()));
     let started = run.started(render_report);
     let brokers: Vec<_> = started.iter().map(|start| (start.input, start.priority)).collect();
-    assert_eq!(brokers, [(Broker::Zerodha, Some(5)), (Broker::AngelBroking, Some(5))]);
+    assert_eq!(brokers, [(Broker::North, Some(5)), (Broker::South, Some(5))]);
 }
 
 #[tokio::test]
 async fn the_scrip_master_count_is_kept_as_a_checkpoint() {
     let run = TestRun::new().program_output(Outcome::Succeeded(Scrips { rows: 42 }));
-    assert_eq!(read_scripmaster.test(&run).await, Outcome::Succeeded(42));
+    assert_eq!(read_instruments.test(&run).await, Outcome::Succeeded(42));
     assert_eq!(run.checkpoints::<u64>(), [42]);
     assert_eq!(run.programs()[0].program(), "/bin/sh");
 }

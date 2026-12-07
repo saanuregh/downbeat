@@ -1,5 +1,0 @@
-error[E0425]: cannot find value `heavy` in this scope
- --> tests/compile_fail/a_built_in_preset_is_gone.rs:3:16
-  |
-3 | #[job(preset = heavy)]
-  |                ^^^^^ not found in this scope
