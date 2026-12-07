@@ -1,5 +1,5 @@
-//! The product binary's command line: start roles, check the definition, run one task, start one
-//! through a server, health, and a new RPC key.
+//! The product binary's command line: start roles, check the definition, preview its schedules,
+//! run one task, start one through a server, health, and a new RPC key.
 
 use crate::process_error::ProcessError;
 use std::ffi::OsString;
@@ -42,6 +42,14 @@ enum Command {
     Worker,
     /// Build the definition as a real start would, print every pipeline, and fail on problems.
     Check,
+    /// Print each schedule's next runs through its rule: the local time in the definition's zone,
+    /// the date the run is for and its delay. Works from the definition alone, so dated overrides
+    /// and pauses, which are in the database, are not applied.
+    Schedules {
+        /// How many runs of each schedule to print.
+        #[arg(long, value_name = "N", default_value_t = 5)]
+        next: usize,
+    },
     /// Call one task's function in this process: no supervisor, no history and no limits.
     #[command(after_help = SETTINGS)]
     RunOnce {
@@ -210,6 +218,7 @@ pub(crate) fn init_logging() {
 async fn dispatch<S>(command: Command, definition: fn() -> Definition<S>) -> Result<ExitCode, ProcessError> {
     match command {
         Command::Check => Ok(crate::check::run(definition())),
+        Command::Schedules { next } => crate::check::schedules(definition(), next),
         Command::RunOnce { task, input, date, dry_run } => {
             crate::check::run_once(definition(), &task, input.as_deref(), date, dry_run).await
         }

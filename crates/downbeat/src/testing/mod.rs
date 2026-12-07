@@ -13,7 +13,7 @@ mod schedules;
 pub(crate) mod test_call;
 mod test_run;
 
-pub use schedules::{Firing, ScheduleLookup, Schedules};
+pub use schedules::{Firing, ScheduleLookup, Schedules, TaskSchedules};
 pub use test_run::{RecordedStart, TestRun, TestState};
 
 use crate::definition::Definition;
@@ -51,16 +51,16 @@ pub struct Checked {
     pub warnings: Vec<String>,
 }
 
-/// What `check` reports for a definition.
+/// What `check` reports for a definition, with its year-ahead pass from today: every schedule's
+/// rule and its task's `dates` rule called for each occurrence of the next 366 days (7 for an
+/// `every` schedule), reporting a rule that panics, a delay that reaches the next occurrence and a
+/// schedule input the task's `accepts` rule rejects.
 ///
 /// # Errors
 ///
 /// The problems `check` would report.
 pub fn check<S>(definition: Definition<S>) -> Result<Checked, Problems> {
-    Registry::build(definition)
-        .map(|registry| Checked {
-            pipelines: crate::describe::pipelines(&registry),
-            warnings: crate::check::warnings(&registry),
-        })
-        .map_err(|problems| Problems::of_build(&problems))
+    let registry = Registry::build(definition).map_err(|problems| Problems::of_build(&problems))?;
+    let warnings = crate::check::look_ahead(&registry).map_err(|problems| Problems::of_build(&problems))?;
+    Ok(Checked { pipelines: crate::describe::pipelines(&registry), warnings })
 }

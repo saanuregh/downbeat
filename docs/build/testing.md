@@ -127,9 +127,11 @@ instant:
 | --- | --- |
 | `Schedules::of(definition())` | Builds the definition as a role would, or fails with `check`'s problems. |
 | `.names()` | The definition's schedules, sorted. |
-| `.day(date)` | Every occurrence of every schedule on a local date, sorted by instant and then schedule name, each decided as firing decides it: the schedule's [rule](schedules.md#deciding-each-occurrence) is called, and the task's dates rule asked about the run's date. Each `Firing` has the `schedule`, `task`, `occurrence`, `input` and `for_date`; `skipped`, the reason when the occurrence has no run (`None` when it runs); and `repeats`, true for an `every(…)` schedule, so a test can summarise frequent ones. |
+| `.day(date)` | Every occurrence of every schedule on a local date, sorted by instant and then schedule name, each decided as firing decides it: the schedule's [rule](schedules.md#deciding-each-occurrence) is called, and the task's dates rule asked about the run's date. Each `Firing` has the `schedule`, `task`, `occurrence`, `input` and `for_date`; `delay`, the rule's `.delayed` (zero without one); `skipped`, the reason when the occurrence has no run (`None` when it runs); and `repeats`, true for an `every(…)` schedule, so a test can summarise frequent ones. |
 | `.on(schedule, date)` | The occurrences on a local date that run. Dated overrides live in the database and are not applied. |
 | `.next_after(schedule, instant)` | The first of the schedule's times after an instant; its rule is not asked. |
+| `.next(schedule, after, n)` | The next `n` occurrences after an instant that run, each a `Firing` decided as `.day` decides it, with its `for_date` and `delay`. It stops after 1,000 occurrences or 400 days, as the console's next run does, so it returns fewer for a schedule that runs less often. |
+| `.of_task(task)` | The same questions about one task's schedules, named by the task itself: `.names()`, `.day(date)`, `.on(date)` (every one of its schedules' runs, by time) and `.next(after, n)` (the first `n` runs of any of them). Name a schedule only to ask about one of several. |
 | `.between(schedule, after, until)` | What a server that was down in between would find missed, before the rule decides each. |
 | `.input_of(schedule)` | The input every run of the schedule receives, as JSON. |
 | `.date_for(schedule, &occurrence)` | The date a run for that occurrence is for: `None` for an undated task and when the occurrence has no run; otherwise the date the schedule's rule gives, or the occurrence's date. |
@@ -142,6 +144,8 @@ let monday = NaiveDate::from_ymd_opt(2026, 11, 23).unwrap();
 let times = schedules.on("fetch_prices", monday).unwrap();
 assert_eq!(times.first().map(|occurrence| occurrence.local().time()), Some(time!("09:15")));
 let skipped: Vec<_> = schedules.day(monday).unwrap().into_iter().filter(|firing| firing.skipped.is_some()).collect();
+let friday_evening = chrono::TimeZone::with_ymd_and_hms(&chrono::Utc, 2026, 11, 27, 18, 0, 0).unwrap();
+let next_fetches = schedules.of_task(fetch_prices).next(friday_evening, 3).unwrap();
 ```
 
 The methods that name a schedule fail with `ScheduleLookup`:
@@ -181,12 +185,27 @@ the fix, on:
 - settings whose shutdown steps do not fit in `stop_within`, a lease shorter than two heartbeats,
   or a zero `poll` or `heartbeat`.
 
+Once the definition builds, `check` runs its year-ahead pass. From today in the definition's zone,
+it decides every occurrence of each schedule as firing would, calling the schedule's rule and its
+task's `dates` rule: 366 days of a `daily_at` schedule, and 7 days of an `every` schedule, at most
+100,000 occurrences. It fails, naming the schedule, on:
+
+- a rule or `dates` rule that panics, with the date;
+- a `.delayed` at or past the gap to the schedule's next occurrence;
+- a schedule's `.input` that its task's `accepts` rule rejects, so every run it creates would be
+  skipped.
+
+Only `check` runs the pass: a role builds the definition without it.
+
 It warns, without failing, about:
 
 - each task whose own `kill_grace` is longer than `stop_within`, which a deploy cannot give it;
 - each program task whose program gets no passed variable (its own or the definition's) and no
   `.env(…)`, so it starts with an empty environment. `check` calls the task's function to see its
-  program, so it can only look at a program task that takes no input.
+  program, so it can only look at a program task that takes no input;
+- each schedule whose rule's `.for_date` is a date its task's `dates` rule turns off on every
+  occurrence of the year-ahead pass, so it never runs. It is not a problem, because a task whose
+  dates begin later is right to have no run yet.
 
 ### In a test
 

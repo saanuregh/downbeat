@@ -18,7 +18,7 @@ Terms:
 
 ## 1. Tasks and the definition
 
-Modules: `task/`, `definition.rs`, `registry/`, `check.rs`, `env.rs`, `cli.rs`, `testing/`, `downbeat-macros`.
+Modules: `task/`, `definition.rs`, `registry/`, `check.rs`, `year_ahead.rs`, `env.rs`, `cli.rs`, `testing/`, `downbeat-macros`.
 
 1. A task's name is its function's name, or the `name` given in its attribute. Names must be unique
    across the definition.
@@ -133,6 +133,16 @@ Modules: `task/`, `definition.rs`, `registry/`, `check.rs`, `env.rs`, `cli.rs`, 
     because the server, each worker and each run's child process build it. A pipeline and
     `on_event` may be closures that capture such a value. `DOWNBEAT_ENVIRONMENT` is not a variable
     downbeat reads, so rule 11 refuses it.
+14. `check` and `testing::check` alone, after building, must run the year-ahead pass: from today in
+    the definition's zone, every occurrence of each schedule for 366 days (`daily_at`) or 7 days
+    (`every`, at most 100,000 occurrences per schedule) is decided as firing decides it, calling its
+    rule and its task's `dates` rule. They must fail on a rule that panics or fails, naming the
+    schedule and the date; on a `.delayed` at or past the gap to that schedule's next occurrence;
+    and on a schedule input its task's `accepts` rule rejects. They must warn, not fail, about a
+    schedule whose rule's `.for_date` its task's `dates` rule turns off on every occurrence of the
+    window, because a task whose dates begin later is right to have none. Building the registry
+    must never run the pass, because every role and child process builds it and must start
+    quickly.
 
 ## 2. Runs and statuses
 
@@ -465,9 +475,13 @@ Modules: `schedule/` (with `schedule/plan.rs`), `server/fire.rs`, `server/backfi
    date the run would be for (the rule's `.for_date`, else the occurrence's date), where an off
    date means no run. Only a dated task's schedule may give `.for_date`; it does not compile on
    another. The rule must be called when the occurrence fires, when Run now asks about an
-   occurrence now (rule 14.7), and by the calendar and the test kit; never to plan `next_due_at` or
-   the next occurrence the lists show, because planning would otherwise call it for every date
-   ahead. A rule that panics fails the schedule's firing (rule 10).
+   occurrence now (rule 14.7), by the calendar, the test kit and `check` (rule 1.14); never to plan
+   `next_due_at`, because planning would otherwise call it for every date ahead. The next
+   occurrence the lists, the `schedules` command and the test kit's `next` show is the first that
+   runs after now, after overrides (the command and the test kit apply none), walking forward
+   through the rule: at most 1,000 occurrences or 400 days per schedule, because a rule that skips
+   almost everything must not make a list call unbounded; with none in that bound, there is none.
+   A rule that panics fails the schedule's firing (rule 10).
 3. `daily_at`: each listed time on the date.
 4. `every(i)`: from local midnight, every `i` of elapsed time, while before the next local
    midnight.

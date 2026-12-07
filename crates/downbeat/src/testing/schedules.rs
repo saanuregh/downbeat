@@ -1,5 +1,7 @@
 //! [`Schedules`]: a definition's schedules, asked about any date or instant with no database.
 
+use std::time::Duration;
+
 use chrono::{DateTime, NaiveDate, Utc};
 use serde_json::Value;
 
@@ -8,6 +10,7 @@ use crate::definition::Definition;
 use crate::registry::Registry;
 use crate::schedule::plan::{self, Decision};
 use crate::schedule::{CompiledSchedule, Occurrence, Times};
+use crate::task::Task;
 
 /// A definition's schedules, ready to be asked about any date or instant.
 #[derive(Debug)]
@@ -39,34 +42,37 @@ impl Schedules {
     /// A schedule with no rule has no occurrences on a date its task's dates rule turns off, and
     /// dated overrides live in the database and are not applied.
     pub fn day(&self, date: NaiveDate) -> Result<Vec<Firing>, ScheduleLookup> {
+        self.day_of(self.registry.schedules.values(), date)
+    }
+
+    /// [`Schedules::day`] for these schedules only.
+    fn day_of<'a>(
+        &self,
+        schedules: impl Iterator<Item = &'a CompiledSchedule>,
+        date: NaiveDate,
+    ) -> Result<Vec<Firing>, ScheduleLookup> {
         let mut firings = Vec::new();
-        for (name, compiled) in &self.registry.schedules {
-            let repeats = matches!(compiled.times, Times::Every { .. });
+        for compiled in schedules {
             for occurrence in self.planned(compiled, date)? {
                 let decision = plan::decide(&self.registry, compiled, &occurrence).map_err(ScheduleLookup::Failed)?;
-                let (for_date, skipped) = match decision {
-                    Decision::Run { for_date, .. } => (for_date, None),
-                    no_run => (None, no_run.no_run_reason()),
+                let (for_date, delay, skipped) = match decision {
+                    Decision::Run { for_date, delay } => (for_date, delay, None),
+                    no_run => (None, Duration::ZERO, no_run.no_run_reason()),
                 };
-                firings.push(Firing {
-                    schedule: name.clone(),
-                    task: compiled.task.to_owned(),
-                    input: compiled.input.clone(),
-                    for_date,
-                    skipped,
-                    repeats,
-                    occurrence,
-                });
+                firings.push(Firing::of(compiled, occurrence, for_date, delay, skipped));
             }
         }
-        firings.sort_by(|a, b| (a.occurrence.at, &a.schedule).cmp(&(b.occurrence.at, &b.schedule)));
+        sort(&mut firings);
         Ok(firings)
     }
 
     /// The schedule's occurrences on a local date that would run, as [`Schedules::day`] decides
     /// them. Dated overrides live in the database and are not applied.
     pub fn on(&self, schedule: &str, date: NaiveDate) -> Result<Vec<Occurrence>, ScheduleLookup> {
-        let compiled = self.schedule(schedule)?;
+        self.runs_on(self.schedule(schedule)?, date)
+    }
+
+    fn runs_on(&self, compiled: &CompiledSchedule, date: NaiveDate) -> Result<Vec<Occurrence>, ScheduleLookup> {
         let mut runs = Vec::new();
         for occurrence in self.planned(compiled, date)? {
             if plan::decide(&self.registry, compiled, &occurrence).map_err(ScheduleLookup::Failed)?.runs() {
@@ -74,6 +80,35 @@ impl Schedules {
             }
         }
         Ok(runs)
+    }
+
+    /// The schedule's next `n` occurrences after `after` that would run, walking forward through
+    /// its rule and its task's dates rule as [`Schedules::day`] decides each one, with the date
+    /// each run is for and its delay. The walk stops after 1,000 occurrences or 400 days, as the
+    /// console's next run does, so it returns fewer when the schedule runs less often than that.
+    /// Dated overrides live in the database and are not applied.
+    pub fn next(&self, schedule: &str, after: DateTime<Utc>, n: usize) -> Result<Vec<Firing>, ScheduleLookup> {
+        self.next_of(self.schedule(schedule)?, after, n)
+    }
+
+    fn next_of(
+        &self,
+        compiled: &CompiledSchedule,
+        after: DateTime<Utc>,
+        n: usize,
+    ) -> Result<Vec<Firing>, ScheduleLookup> {
+        let runs = plan::next_runs(&self.registry, compiled, &[], after, n).map_err(ScheduleLookup::Failed)?;
+        Ok(runs
+            .into_iter()
+            .map(|(occurrence, for_date, delay)| Firing::of(compiled, occurrence, for_date, delay, None))
+            .collect())
+    }
+
+    /// The same questions, about `task`'s schedules only. A schedule is still asked about by name
+    /// when the task has several and the test means one of them.
+    pub fn of_task<J: Task>(&self, task: J) -> TaskSchedules<'_> {
+        let _ = task;
+        TaskSchedules { schedules: self, task: J::NAME }
     }
 
     /// The schedule's occurrences on a date before any rule is called: none on a date its task's
@@ -121,6 +156,55 @@ impl Schedules {
     }
 }
 
+/// One task's schedules, from [`Schedules::of_task`].
+#[derive(Debug, Clone, Copy)]
+pub struct TaskSchedules<'a> {
+    schedules: &'a Schedules,
+    task: &'static str,
+}
+
+impl TaskSchedules<'_> {
+    fn own(&self) -> impl Iterator<Item = &CompiledSchedule> {
+        self.schedules.registry.schedules.values().filter(|compiled| compiled.task == self.task)
+    }
+
+    /// The task's schedules, sorted by name.
+    pub fn names(&self) -> Vec<String> {
+        self.own().map(|compiled| compiled.name.clone()).collect()
+    }
+
+    /// [`Schedules::day`], for the task's schedules.
+    pub fn day(&self, date: NaiveDate) -> Result<Vec<Firing>, ScheduleLookup> {
+        self.schedules.day_of(self.own(), date)
+    }
+
+    /// [`Schedules::on`], for every one of the task's schedules, sorted by time.
+    pub fn on(&self, date: NaiveDate) -> Result<Vec<Occurrence>, ScheduleLookup> {
+        let mut runs = Vec::new();
+        for compiled in self.own() {
+            runs.extend(self.schedules.runs_on(compiled, date)?);
+        }
+        runs.sort_by_key(|occurrence| occurrence.at);
+        Ok(runs)
+    }
+
+    /// [`Schedules::next`], for the task's schedules together: the first `n` runs of any of them,
+    /// sorted by time and then by schedule name.
+    pub fn next(&self, after: DateTime<Utc>, n: usize) -> Result<Vec<Firing>, ScheduleLookup> {
+        let mut firings = Vec::new();
+        for compiled in self.own() {
+            firings.extend(self.schedules.next_of(compiled, after, n)?);
+        }
+        sort(&mut firings);
+        firings.truncate(n);
+        Ok(firings)
+    }
+}
+
+fn sort(firings: &mut [Firing]) {
+    firings.sort_by(|a, b| (a.occurrence.at, &a.schedule).cmp(&(b.occurrence.at, &b.schedule)));
+}
+
 /// One occurrence of one schedule, as [`Schedules::day`] lists it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Firing {
@@ -138,8 +222,32 @@ pub struct Firing {
     /// Why the occurrence has no run: the schedule's rule skipped it, or the run's date is not one
     /// of the task's dates. `None` when it runs.
     pub skipped: Option<String>,
+    /// How long after the occurrence its run starts: the rule's `.delayed`, zero without one and
+    /// when there is no run.
+    pub delay: Duration,
     /// True for an `every(…)` schedule, so a test can summarise frequent ones.
     pub repeats: bool,
+}
+
+impl Firing {
+    fn of(
+        compiled: &CompiledSchedule,
+        occurrence: Occurrence,
+        for_date: Option<NaiveDate>,
+        delay: Duration,
+        skipped: Option<String>,
+    ) -> Firing {
+        Firing {
+            schedule: compiled.name.clone(),
+            task: compiled.task.to_owned(),
+            input: compiled.input.clone(),
+            for_date,
+            skipped,
+            delay,
+            repeats: matches!(compiled.times, Times::Every { .. }),
+            occurrence,
+        }
+    }
 }
 
 /// Why the test kit could not answer for a schedule.

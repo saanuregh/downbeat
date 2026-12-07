@@ -91,7 +91,7 @@ async fn task_views(ops: &Operations, tasks: &[&RegisteredTask]) -> Result<Vec<T
         tasks.iter().flat_map(|task| &task.schedules).filter_map(|name| ops.registry.schedules.get(name)).collect();
     let schedule_names: Vec<&str> = schedules.iter().map(|schedule| schedule.name.as_str()).collect();
     let now = Utc::now();
-    let ahead = overrides::in_year_ahead(&ops.pool, &schedule_names, now)
+    let ahead = overrides::in_look_ahead(&ops.pool, &schedule_names, now)
         .await?
         .into_iter()
         .map(ScheduleOverride::from)

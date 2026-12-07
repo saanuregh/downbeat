@@ -1,6 +1,7 @@
 //! What a schedule does on a date, and with each occurrence. Planning a date looks only at dated
 //! overrides and, for a schedule with no rule, the task's dates rule; it never calls a schedule's
-//! rule, so the next due time is the next of its times. Each occurrence is then decided when it
+//! rule, so the engine's next due time is the next of its times. The lists and the previews walk
+//! forward through the rule instead ([`next_runs`]). Each occurrence is then decided when it
 //! fires ([`decide`]): an override first (in planning), then the schedule's rule, then the task's
 //! dates rule on the date the run would be for.
 
@@ -205,9 +206,58 @@ pub(crate) fn next_after(
     Ok(earliest.map(|(_, at)| at))
 }
 
-/// The next occurrence of each of these schedules after `after`, for the lists, from the overrides
-/// of all of them in the year ahead ([`crate::store::overrides::in_year_ahead`]). A schedule with no
-/// occurrence in that year, or whose dates rule fails, has none.
+/// The most occurrences a walk for a schedule's next runs decides, so a rule that skips most of a
+/// frequent schedule's occurrences costs at most this many calls.
+pub(crate) const MOST_OCCURRENCES_AHEAD: usize = 1000;
+/// How far ahead a walk for a schedule's next runs looks.
+pub(crate) const MOST_DAYS_AHEAD: i64 = 400;
+
+/// One occurrence that runs: the occurrence, the date its run is for (`None` for an undated task)
+/// and how long after it the run starts.
+pub(crate) type NextRun = (Occurrence, Option<NaiveDate>, Duration);
+
+/// The first `n` occurrences after `after` that run, walking forward through the schedule's rule
+/// and its task's dates rule, after these overrides. The walk stops after
+/// [`MOST_OCCURRENCES_AHEAD`] decided occurrences or [`MOST_DAYS_AHEAD`] days, so it may find fewer.
+/// An error is a rule that failed or panicked.
+pub(crate) fn next_runs(
+    registry: &Registry,
+    schedule: &CompiledSchedule,
+    overrides: &[ScheduleOverride],
+    after: DateTime<Utc>,
+    n: usize,
+) -> Result<Vec<NextRun>, String> {
+    let mut runs = Vec::new();
+    if n == 0 {
+        return Ok(runs);
+    }
+    let until = after + TimeDelta::days(MOST_DAYS_AHEAD);
+    // From the day before, since a time a clock change skips can fall on the next date.
+    let first = after.with_timezone(&schedule.zone).date_naive().pred_opt().unwrap_or(NaiveDate::MIN);
+    let days = usize::try_from(MOST_DAYS_AHEAD).unwrap_or(usize::MAX) + 3;
+    let mut decided = 0;
+    for date in first.iter_days().take(days) {
+        let (plan, _) = plan_for(registry, schedule, overrides, date)?;
+        for occurrence in schedule.occurrences_after(date, &plan, Some(after)) {
+            if occurrence.at > until || decided == MOST_OCCURRENCES_AHEAD {
+                return Ok(runs);
+            }
+            decided += 1;
+            if let Decision::Run { for_date, delay } = decide(registry, schedule, &occurrence)? {
+                runs.push((occurrence, for_date, delay));
+                if runs.len() == n {
+                    return Ok(runs);
+                }
+            }
+        }
+    }
+    Ok(runs)
+}
+
+/// The next run of each of these schedules after `after`, for the lists, through each schedule's
+/// rule ([`next_runs`]), from the overrides of all of them in the days the walk looks at
+/// ([`crate::store::overrides::in_look_ahead`]). A schedule with no run within the walk's bounds, or
+/// whose rule fails, has none. Each schedule costs at most [`MOST_OCCURRENCES_AHEAD`] rule calls.
 pub(crate) fn next_occurrences(
     registry: &Registry,
     schedules: &[&CompiledSchedule],
@@ -219,8 +269,10 @@ pub(crate) fn next_occurrences(
     let mut found = HashMap::new();
     for schedule in schedules.iter().copied() {
         let own = overrides.get(&schedule.name).map_or(&[][..], Vec::as_slice);
-        if let Ok(Some(next)) = next_after(registry, schedule, own, after) {
-            found.insert(schedule.name.clone(), next);
+        if let Ok(runs) = next_runs(registry, schedule, own, after, 1)
+            && let Some((next, ..)) = runs.into_iter().next()
+        {
+            found.insert(schedule.name.clone(), next.at);
         }
     }
     found

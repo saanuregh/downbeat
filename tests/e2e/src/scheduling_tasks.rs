@@ -102,12 +102,21 @@ pub(crate) fn scheduling_rules_tasks(pipeline: &mut Pipeline<AppState>, schedule
             schedules.when_in(FIRING, all_day().named("rule_panics").decide(|_| panic!("the rule panics on purpose"))),
         )
         .schedules(schedules.when_in(FIRING, midnight().named("staggered").decide(|_| Fire::run().delayed(STAGGER))));
-    pipeline.task(on_the_31st).schedules(
-        schedules.when_in(
+    pipeline
+        .task(on_the_31st)
+        .schedules(schedules.when_in(
             RULES,
             daily_at([time!("09:00"), time!("09:30"), time!("10:00")]).named("three_times_on_the_31st"),
-        ),
-    );
+        ))
+        // Its rule skips the 09:00 of each 31st, so its next run is a 09:30.
+        .schedules(
+            schedules.when_in(
+                RULES,
+                daily_at([time!("09:00"), time!("09:30")])
+                    .named("skips_nine_on_the_31st")
+                    .decide(|o| Fire::run_if(o.local().time() != time!("09:00"), "nine is skipped")),
+            ),
+        );
     let mut never = pipeline
         .task(never_on_the_clock)
         .schedules(schedules.when_in(RULES, at_three().named("never_fires")))

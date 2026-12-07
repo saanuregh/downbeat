@@ -1,0 +1,133 @@
+//! `check`'s year-ahead pass: every schedule's rule and its task's `dates` rule, called for each
+//! occurrence from today, so a rule that panics on some date, a delay that reaches the next
+//! occurrence, or a schedule input its task rejects shows before a deploy rather than at fire time.
+//! Only `check` and `testing::check` run it, never [`Registry::build`], because every role and
+//! child builds the definition and must start quickly.
+
+use std::time::Duration;
+
+use chrono::{Days, NaiveDate};
+
+use crate::registry::{Problem, RegisteredTask, Registry};
+use crate::schedule::plan::{self, Decision};
+use crate::schedule::{CompiledSchedule, Times};
+use crate::units::format_duration;
+
+/// How many days a `daily_at` schedule is looked at, from today: a year, and a leap day.
+const DAILY_DAYS: u64 = 366;
+/// How many days an `every` schedule is looked at, from today.
+const EVERY_DAYS: u64 = 7;
+/// The most occurrences the pass decides for one schedule, so `every(1.seconds())` stays quick.
+const MOST_CALLS: usize = 100_000;
+
+/// What the pass found.
+#[derive(Debug, Default)]
+pub(crate) struct Found {
+    pub(crate) problems: Vec<Problem>,
+    pub(crate) warnings: Vec<String>,
+}
+
+/// Looks at every schedule from `today`, a local date in the definition's zone.
+pub(crate) fn check(registry: &Registry, today: NaiveDate) -> Found {
+    // A rule that panics is reported as a problem; its default message would only repeat it.
+    let printing = std::panic::take_hook();
+    std::panic::set_hook(Box::new(|_| {}));
+    let mut found = Found::default();
+    for schedule in registry.schedules.values() {
+        if let Some(task) = registry.task(schedule.task) {
+            check_input(task, schedule, &mut found);
+        }
+        check_occurrences(registry, schedule, today, &mut found);
+    }
+    std::panic::set_hook(printing);
+    found.problems.sort();
+    found
+}
+
+fn problem(found: &mut Found, schedule: &CompiledSchedule, message: String) {
+    found.problems.push(Problem { subject: schedule.name.clone(), message });
+}
+
+/// A schedule's input is the same for every run, so a task whose `accepts` rule rejects it would
+/// skip every run the schedule creates.
+fn check_input(task: &RegisteredTask, schedule: &CompiledSchedule, found: &mut Found) {
+    let Some(rule) = &task.spec.accepts else { return };
+    // An input that does not fit the task's type is reported when the definition is built.
+    let Ok(keyed) = task.spec.input_ops.keyed(schedule.task, schedule.input.clone(), false) else { return };
+    match crate::evaluate::accepts(task, &keyed.input) {
+        Ok(true) | Err(crate::evaluate::NotEvaluated::LinkNotTaken { .. }) => {}
+        Ok(false) => problem(
+            found,
+            schedule,
+            format!(
+                "its input {} is one {}'s accepts rule {} rejects, so every run it creates would be skipped; give it an input the rule accepts",
+                schedule.input, schedule.task, rule.name
+            ),
+        ),
+        Err(crate::evaluate::NotEvaluated::Panic(error) | crate::evaluate::NotEvaluated::BadInput(error)) => {
+            problem(found, schedule, format!("its input could not be checked: {error}"));
+        }
+    }
+}
+
+/// Decides each occurrence in the window, stopping at the schedule's first failure.
+fn check_occurrences(registry: &Registry, schedule: &CompiledSchedule, today: NaiveDate, found: &mut Found) {
+    let days = match schedule.times {
+        Times::DailyAt(_) => DAILY_DAYS,
+        Times::Every { .. } => EVERY_DAYS,
+    };
+    let last = today.checked_add_days(Days::new(days - 1)).unwrap_or(NaiveDate::MAX);
+    let mut calls = 0;
+    let mut runs = false;
+    let mut off_on_chosen_date = None;
+    let mut delayed: Option<(crate::schedule::Occurrence, Duration)> = None;
+    for date in today.iter_days().take_while(|date| *date <= last) {
+        let plan = match plan::plan_for(registry, schedule, &[], date) {
+            Ok((plan, _)) => plan,
+            Err(error) => return problem(found, schedule, format!("on {date}, {error}")),
+        };
+        for occurrence in schedule.occurrences_on(date, &plan) {
+            if let Some((earlier, delay)) = delayed.take() {
+                let gap = (occurrence.at - earlier.at).to_std().unwrap_or_default();
+                if delay >= gap {
+                    return problem(
+                        found,
+                        schedule,
+                        format!(
+                            "on {}, its rule delays the run of {} by {}, which is at or past its next occurrence {} later; a delay must be shorter than the gap to the next occurrence",
+                            earlier.date,
+                            earlier.local.time(),
+                            format_duration(delay),
+                            format_duration(gap)
+                        ),
+                    );
+                }
+            }
+            if calls == MOST_CALLS {
+                return;
+            }
+            calls += 1;
+            match plan::decide(registry, schedule, &occurrence) {
+                Ok(Decision::Run { delay, .. }) => {
+                    runs = true;
+                    if !delay.is_zero() {
+                        delayed = Some((occurrence, delay));
+                    }
+                }
+                Ok(Decision::DateOff { date: chosen, rule, .. }) if chosen != occurrence.date => {
+                    off_on_chosen_date.get_or_insert(rule);
+                }
+                Ok(_) => {}
+                Err(error) => return problem(found, schedule, format!("on {date}, {error}")),
+            }
+        }
+    }
+    // Only a warning: a task whose dates have not begun yet, such as a market that opens next
+    // year, is right to have no run in the window.
+    if !runs && let Some(rule) = off_on_chosen_date {
+        found.warnings.push(format!(
+            "{}: its rule's .for_date is a date {}'s dates rule {rule} turns off on every occurrence from {today} to {last}, so it never runs",
+            schedule.name, schedule.task
+        ));
+    }
+}

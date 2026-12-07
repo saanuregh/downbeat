@@ -43,6 +43,7 @@ pub mod time;
 mod units;
 mod views;
 mod worker;
+mod year_ahead;
 
 pub use dates::DateIs;
 pub use definition::{CallbackResult, Definition, Migrations, Settings};

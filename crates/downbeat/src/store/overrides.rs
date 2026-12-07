@@ -40,9 +40,9 @@ pub(crate) async fn of_schedules(
         .await
 }
 
-/// The overrides of these schedules in the year after `after`, for their next occurrences: one
-/// statement for all of them.
-pub(crate) async fn in_year_ahead(
+/// The overrides of these schedules in the 400 days after `after`, as far as the lists look for
+/// their next runs ([`crate::schedule::plan::MOST_DAYS_AHEAD`]): one statement for all of them.
+pub(crate) async fn in_look_ahead(
     executor: impl sqlx::PgExecutor<'_>,
     schedules: &[&str],
     after: DateTime<Utc>,
@@ -50,7 +50,7 @@ pub(crate) async fn in_year_ahead(
     // A day either side of the look-ahead covers every zone's local dates.
     sqlx::query_as(
         "SELECT * FROM downbeat.schedule_override
-          WHERE schedule = ANY($1) AND date BETWEEN $2::date - 2 AND $2::date + 372",
+          WHERE schedule = ANY($1) AND date BETWEEN $2::date - 2 AND $2::date + 402",
     )
     .bind(schedules)
     .bind(after.date_naive())

@@ -165,8 +165,9 @@ For example:
   the task's. Empty when the `dates` rule fails (logged).
 - `ScheduleView.input_now` is the input Run now would use, read as the task's input type reads it;
   null when the schedule gives none.
-- `ScheduleView.next_occurrence` is the next of the schedule's times after dated overrides; its
-  rule is not asked.
+- `ScheduleView.next_occurrence`, and a task's `next_occurrence`, is the first occurrence after now
+  that runs, after dated overrides, through the schedule's rule and its task's `dates` rule. Null
+  when none runs within 1,000 occurrences or 400 days, or when a rule fails.
 - `ScheduleView.failing` is `{ since, error }` while the schedule's run could not be created since
   it last fired: `since` is the first failure since then, `error` the latest. It is null once a
   fire succeeds.

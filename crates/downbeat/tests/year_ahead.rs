@@ -1,0 +1,98 @@
+//! `check`'s year-ahead pass calls every schedule's rule and every `dates` rule over the year from
+//! today, and reports a rule that panics, a delay that reaches the next occurrence and a schedule
+//! input its task does not accept. Building a definition, as every role does, never runs the pass.
+
+use downbeat::prelude::*;
+use downbeat::testing::Schedules;
+
+/// Panics on Sundays, which the year pass reaches within a week.
+fn panics_on_sundays(date: NaiveDate) -> DateIs {
+    assert!(chrono::Datelike::weekday(&date) != Weekday::Sun, "no dates rule on Sundays");
+    DateIs::open()
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)] // An accepts rule takes the input by reference.
+fn positive(amount: &i32) -> bool {
+    *amount > 0
+}
+
+#[task]
+async fn rule_panics(_run: Run) -> TaskResult<()> {
+    Ok(())
+}
+
+#[task(dates = panics_on_sundays)]
+async fn dates_panic(_run: Run) -> TaskResult<()> {
+    Ok(())
+}
+
+#[task]
+async fn delayed_too_long(_run: Run) -> TaskResult<()> {
+    Ok(())
+}
+
+#[task(accepts = positive)]
+async fn takes_an_amount(_run: Run, amount: i32) -> TaskResult<()> {
+    let _ = amount;
+    Ok(())
+}
+
+fn troubles(pipeline: &mut Pipeline) {
+    pipeline.task(rule_panics).schedule(daily_at([time!("09:00")]).decide(|o| {
+        assert!(o.weekday() != Weekday::Sat, "no rule on Saturdays");
+        Fire::run()
+    }));
+    pipeline.task(dates_panic).schedule(daily_at([time!("09:00")]));
+    pipeline
+        .task(delayed_too_long)
+        .schedule(daily_at([time!("09:00"), time!("10:00")]).decide(|_| Fire::run().delayed(1.hours())))
+        .schedule(every(30.minutes()).named("every_delayed_ok").decide(|_| Fire::run().delayed(29.minutes())));
+    pipeline
+        .task(takes_an_amount)
+        .schedule(daily_at([time!("09:00")]).input(-5))
+        .schedule(daily_at([time!("09:00")]).input(5).named("a_good_amount"));
+}
+
+fn definition() -> Definition {
+    let mut definition = Definition::without_state(chrono_tz::Europe::London);
+    definition.pipeline("troubles", troubles);
+    definition
+}
+
+fn problems() -> Vec<String> {
+    downbeat::testing::check(definition()).unwrap_err().lines().to_vec()
+}
+
+fn has(problems: &[String], start: &str, part: &str) -> bool {
+    problems.iter().any(|problem| problem.starts_with(start) && problem.contains(part))
+}
+
+#[test]
+fn the_year_pass_reports_a_rule_that_panics_with_the_date() {
+    let problems = problems();
+    assert!(has(&problems, "rule_panics: ", "no rule on Saturdays"), "{problems:#?}");
+    let line = problems.iter().find(|problem| problem.starts_with("rule_panics: ")).unwrap();
+    let date = line.split_whitespace().find_map(|word| word.trim_matches(',').parse::<NaiveDate>().ok()).unwrap();
+    assert_eq!(chrono::Datelike::weekday(&date), Weekday::Sat, "{line}");
+    assert!(has(&problems, "dates_panic: ", "no dates rule on Sundays"), "{problems:#?}");
+}
+
+#[test]
+fn the_year_pass_reports_a_delay_that_reaches_the_next_occurrence() {
+    let problems = problems();
+    assert!(has(&problems, "delayed_too_long: ", "delay"), "{problems:#?}");
+    assert!(!problems.iter().any(|problem| problem.starts_with("every_delayed_ok")), "{problems:#?}");
+}
+
+#[test]
+fn the_year_pass_reports_a_schedule_input_the_task_does_not_accept() {
+    let problems = problems();
+    assert!(has(&problems, "takes_an_amount: ", "positive"), "{problems:#?}");
+    assert!(!problems.iter().any(|problem| problem.starts_with("a_good_amount")), "{problems:#?}");
+}
+
+#[test]
+fn building_the_definition_never_runs_the_year_pass() {
+    let schedules = Schedules::of(definition()).unwrap();
+    assert!(schedules.names().contains(&"rule_panics".to_owned()));
+}

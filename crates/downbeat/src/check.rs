@@ -1,4 +1,4 @@
-//! `check` and `run-once`: the two commands that work without the engine's tables.
+//! `check`, `schedules` and `run-once`: the commands that work without the engine's tables.
 
 use crate::process_error::ProcessError;
 use std::process::ExitCode;
@@ -10,7 +10,7 @@ use crate::definition::Definition;
 use crate::registry::Registry;
 use crate::task::{Body, Outcome, Run, TaskEnding, TaskError};
 
-/// Builds the definition with every schedule and prints it.
+/// Builds the definition with every schedule, runs the year-ahead pass, and prints it.
 pub(crate) fn run<S>(definition: Definition<S>) -> ExitCode {
     let registry = match Registry::build(definition) {
         Ok(registry) => registry,
@@ -22,15 +22,77 @@ pub(crate) fn run<S>(definition: Definition<S>) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    let warnings = match look_ahead(&registry) {
+        Ok(warnings) => warnings,
+        Err(problems) => {
+            eprintln!("The definition has {} problem(s):", problems.len());
+            for problem in problems {
+                eprintln!("  {problem}");
+            }
+            return ExitCode::FAILURE;
+        }
+    };
     print!("{}", crate::describe::pipelines(&registry));
-    for warning in warnings(&registry) {
+    for warning in warnings {
         eprintln!("warning: {warning}");
     }
     ExitCode::SUCCESS
 }
 
+/// What `check` finds in a built definition: every warning, or the year-ahead pass's problems
+/// ([`crate::year_ahead`]), from today in the definition's zone.
+pub(crate) fn look_ahead(registry: &Registry) -> Result<Vec<String>, Vec<crate::registry::Problem>> {
+    let today = chrono::Utc::now().with_timezone(&registry.zone).date_naive();
+    let found = crate::year_ahead::check(registry, today);
+    if !found.problems.is_empty() {
+        return Err(found.problems);
+    }
+    Ok(warnings(registry).into_iter().chain(found.warnings).collect())
+}
+
+/// `schedules --next n`: each schedule's next `n` runs after now, through its rule and its task's
+/// dates rule, from the definition alone. Dated overrides and pauses are in the database, so they
+/// are not applied. Fails when a rule fails.
+pub(crate) fn schedules<S>(definition: Definition<S>, n: usize) -> Result<ExitCode, ProcessError> {
+    use crate::schedule::plan;
+    use std::fmt::Write as _;
+    let registry = Registry::build_or_explain(definition)?;
+    let now = chrono::Utc::now();
+    let mut code = ExitCode::SUCCESS;
+    for schedule in registry.schedules.values() {
+        println!("{}: starts {}, {}", schedule.name, schedule.task, crate::describe::schedule(schedule));
+        match plan::next_runs(&registry, schedule, &[], now, n) {
+            Ok(runs) if runs.is_empty() && n > 0 => println!(
+                "  none soon: no run in the next {} occurrences or {} days",
+                plan::MOST_OCCURRENCES_AHEAD,
+                plan::MOST_DAYS_AHEAD
+            ),
+            Ok(runs) => {
+                for (occurrence, for_date, delay) in runs {
+                    let local = occurrence.local();
+                    let time = if local.format("%S").to_string() == "00" { "%H:%M" } else { "%H:%M:%S" };
+                    let mut line = format!("  {} {}", local.format("%a %Y-%m-%d"), local.format(time));
+                    if let Some(date) = for_date {
+                        let _ = write!(line, " for {date}");
+                    }
+                    if !delay.is_zero() {
+                        let _ = write!(line, ", starts {} later", crate::units::format_duration(delay));
+                    }
+                    println!("{line}");
+                }
+            }
+            Err(error) => {
+                println!("  cannot say: {error}");
+                code = ExitCode::FAILURE;
+            }
+        }
+    }
+    eprintln!("Dated overrides and pauses are in the database and are not applied here.");
+    Ok(code)
+}
+
 /// Things that are allowed but worth a second look. They do not fail `check`.
-pub(crate) fn warnings(registry: &Registry) -> Vec<String> {
+fn warnings(registry: &Registry) -> Vec<String> {
     // A shutdown cannot wait longer than the platform allows, so such a task is cut short there.
     let grace = registry.tasks.values().filter_map(|task| {
         let grace = task.spec.limits.kill_grace?;

@@ -109,7 +109,7 @@ async fn task(cx: &Cx) -> topcoat::Result<impl View> {
             <div class="facts">
                 <div class="fact">
                     <div class="k">"Next"</div>
-                    <div class="v">(shown.next_occurrence.map_or_else(|| "Not scheduled".to_owned(), |next| clock.short(next, now)))</div>
+                    <div class="v">(shown.next_occurrence.map_or_else(|| no_next(&schedules).to_owned(), |next| clock.short(next, now)))</div>
                 </div>
                 <div class="fact">
                     <div class="k">"Expected duration"</div>
@@ -215,6 +215,12 @@ async fn held_back(cx: &Cx, shown: &TaskView) -> topcoat::Result<impl View> {
     })
 }
 
+/// What the task's next run shows without one: a schedule whose rule or dates leave no run within
+/// the lists' look-ahead has none soon.
+fn no_next(schedules: &[ScheduleView]) -> &'static str {
+    if schedules.is_empty() { "Not scheduled" } else { "None soon" }
+}
+
 /// The task's schedules, each with Run now and Pause or Resume.
 #[component]
 async fn schedule_table(cx: &Cx, path: &str, schedules: &[ScheduleView]) -> topcoat::Result<impl View> {
@@ -236,7 +242,7 @@ async fn schedule_table(cx: &Cx, path: &str, schedules: &[ScheduleView]) -> topc
                         }
                     </td>
                     <td>(schedule.times.as_str())</td>
-                    <td>(schedule.next_occurrence.map_or_else(|| "None".to_owned(), |next| clock.short(next, now)))</td>
+                    <td>(schedule.next_occurrence.map_or_else(|| "None soon".to_owned(), |next| clock.short(next, now)))</td>
                     <td class="mono">(schedule.input_now.as_ref().map_or_else(String::new, Value::to_string))</td>
                     <td>
                         <div class="actions">

@@ -124,8 +124,13 @@ How an occurrence is decided, in order:
    `.for_date`, or the occurrence's date): a date it turns off has no run.
 
 - The rule runs when the occurrence fires, on the server, inside the transaction that fires the
-  schedule. It must be quick and must not block. It is not called to plan: the next time a
-  schedule is due, and the next occurrence the schedules list shows, are the next of its times.
+  schedule. It must be quick and must not block. It is not called to plan: the next time the
+  server looks at a schedule is the next of its times.
+- The console's and the API's next run walks forward through the rule and the task's dates rule,
+  after dated overrides, and shows the first occurrence that runs. It looks at most 1,000
+  occurrences or 400 days ahead; with no run in that, the console shows "None soon".
+- `check` calls the rule for every occurrence of the year ahead (a week for `every`) and fails on
+  a rule that panics, naming the date; see [Check](testing.md#check).
 - A rule that panics fails the schedule's firing, as `ScheduleFailed`, and it is tried again a
   minute later.
 - The calendar shows a day whose every occurrence has no run as off, with the first reason. On a day
@@ -136,7 +141,9 @@ How an occurrence is decided, in order:
 - Backfills do not ask the rule: a person chose the dates, and the task's dates rule decides which
   of them run.
 - The test kit's [`Schedules`](testing.md#testing-schedules) calls the rule: `day` gives each occurrence's
-  `skipped` reason, and `on` only the occurrences that run.
+  `skipped` reason, `on` only the occurrences that run, and `next` the next runs.
+- `<binary> schedules --next 5` prints each schedule's next five runs through its rule, from the
+  definition alone; see the [command line](../reference/cli.md#schedules).
 
 ### Deployment facts and occurrence facts
 
@@ -169,8 +176,9 @@ pipeline.task(sync_account).schedules([1, 2, 3].map(|id| {
 - Its due time and its date stay the occurrence's.
 - A start of the same work that [joins](pipelines.md#the-same-work-is-done-once) the waiting run ends the wait: the run starts
   at the earlier of the two.
-- Keep a delay shorter than the gap to the schedule's next occurrence. An `every` run expires one
-  interval after its occurrence, so a delay as long ends it as `expired`.
+- Keep a delay shorter than the gap to the schedule's next occurrence; `check` fails on one that is
+  not. An `every` run expires one interval after its occurrence, so a delay as long ends it as
+  `expired`.
 
 ### Helpers
 
