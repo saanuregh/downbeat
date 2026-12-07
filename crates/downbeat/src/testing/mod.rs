@@ -1,5 +1,5 @@
 //! The test kit: run a job function with a [`TestRun`] and read what it did, check a definition
-//! with [`check_problems`], and ask a definition's [`Schedules`] about any date or instant, with
+//! with [`check`], and ask a definition's [`Schedules`] about any date or instant, with
 //! no database and no waiting. The clock is whatever the test passes in.
 //!
 //! ```ignore
@@ -42,33 +42,25 @@ impl std::fmt::Display for Problems {
 
 impl std::error::Error for Problems {}
 
-/// Whether `check` would pass the definition.
-///
-/// # Errors
-///
-/// The problems `check` would report.
-pub fn check_problems(definition: Definition) -> Result<(), Problems> {
-    Registry::build(definition, None).map(|_| ()).map_err(|problems| Problems::of_build(&problems))
+/// What `check` prints for a definition that passes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Checked {
+    /// The pipelines `check` prints.
+    pub pipelines: String,
+    /// The warnings `check` prints, without `warning: `.
+    pub warnings: Vec<String>,
 }
 
-/// The pipelines `check` prints for a definition.
+/// What `check` reports for a definition.
 ///
 /// # Errors
 ///
 /// The problems `check` would report.
-pub fn check_output(definition: Definition) -> Result<String, Problems> {
+pub fn check(definition: Definition) -> Result<Checked, Problems> {
     Registry::build(definition, None)
-        .map(|registry| crate::describe::pipelines(&registry))
-        .map_err(|problems| Problems::of_build(&problems))
-}
-
-/// The warnings `check` prints for a definition, without `warning: `.
-///
-/// # Errors
-///
-/// The problems `check` would report.
-pub fn check_warnings(definition: Definition) -> Result<Vec<String>, Problems> {
-    Registry::build(definition, None)
-        .map(|registry| crate::check::warnings(&registry))
+        .map(|registry| Checked {
+            pipelines: crate::describe::pipelines(&registry),
+            warnings: crate::check::warnings(&registry),
+        })
         .map_err(|problems| Problems::of_build(&problems))
 }

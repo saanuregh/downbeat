@@ -22,7 +22,7 @@ fn reports(pipeline: &mut Pipeline) {
 fn two_jobs_with_the_same_name_are_refused() {
     let mut definition = Definition::new("UTC");
     definition.pipeline("reports", reports);
-    let problems = downbeat::testing::check_problems(definition).unwrap_err();
+    let problems = downbeat::testing::check(definition).unwrap_err();
     assert!(
         problems.lines().iter().any(|problem| problem.starts_with("report: two jobs in this binary have this name")),
         "{problems}"

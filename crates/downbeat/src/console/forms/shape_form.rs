@@ -75,22 +75,20 @@ enum Controls {
 impl ShapeForm {
     /// The form for `job`'s input, filled from `earlier` when given.
     pub(crate) fn input(job: &JobView, earlier: Option<&Value>) -> ShapeForm {
-        ShapeForm::of(Side::Input, &job.input_shape, Some(&job.input_schema), earlier)
+        ShapeForm::of(Side::Input, &job.input_shape, earlier)
     }
 
     /// The form for `job`'s output, filled from `earlier` when given.
     pub(crate) fn output(job: &JobView, earlier: Option<&Value>) -> ShapeForm {
-        ShapeForm::of(Side::Output, &job.output_shape, None, earlier)
+        ShapeForm::of(Side::Output, &job.output_shape, earlier)
     }
 
-    /// `schema` is the shape's JSON Schema when the caller has it already.
-    fn of(side: Side, shape: &Value, schema: Option<&Value>, earlier: Option<&Value>) -> ShapeForm {
+    fn of(side: Side, shape: &Value, earlier: Option<&Value>) -> ShapeForm {
         let controls = match serde_json::from_value::<Shape>(shape.clone()) {
             Err(_) => Controls::Json(earlier.map_or_else(String::new, Value::to_string)),
             Ok(shape) if shape.type_name == "()" => Controls::None,
             Ok(shape) => {
-                let schema = schema.cloned().unwrap_or_else(|| shape.json_schema());
-                let fields = input::fields(&shape, &schema, earlier);
+                let fields = input::fields(&shape, earlier);
                 if fields.is_empty() {
                     Controls::Json(earlier.filter(|value| !value.is_null()).map_or_else(String::new, Value::to_string))
                 } else {

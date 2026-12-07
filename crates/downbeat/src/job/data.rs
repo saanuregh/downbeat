@@ -111,8 +111,8 @@ impl FieldShape {
     }
 }
 
-/// The JSON Schema of a Rust type, written as `type_name` gives it. The console's start form takes
-/// each field's kind from it.
+/// The JSON Schema of a Rust type, written as `type_name` gives it. The console's forms read type
+/// names the same way (`console/forms/input.rs`).
 fn schema_of(type_name: &str) -> Value {
     use serde_json::json;
     let name = type_name.replace(' ', "");
@@ -123,20 +123,57 @@ fn schema_of(type_name: &str) -> Value {
     if let Some(inner) = inner("Vec<") {
         return json!({ "type": "array", "items": schema_of(&inner) });
     }
-    let last = name.rsplit("::").next().unwrap_or(&name);
-    match last {
-        "()" => json!({ "type": "null" }),
-        "bool" => json!({ "type": "boolean" }),
-        "String" | "str" | "&str" => json!({ "type": "string" }),
-        "char" => json!({ "type": "string", "minLength": 1, "maxLength": 1 }),
-        "i8" | "i16" | "i32" | "i64" | "i128" | "isize" => json!({ "type": "integer" }),
-        "u8" | "u16" | "u32" | "u64" | "u128" | "usize" => json!({ "type": "integer", "minimum": 0 }),
-        "f32" | "f64" => json!({ "type": "number" }),
-        "NaiveDate" => json!({ "type": "string", "format": "date" }),
-        "NaiveTime" => json!({ "type": "string", "format": "time" }),
-        "Uuid" => json!({ "type": "string", "format": "uuid" }),
-        _ if last.starts_with("DateTime<") => json!({ "type": "string", "format": "date-time" }),
-        _ => json!({}),
+    match ScalarType::of(&name) {
+        Some(ScalarType::Unit) => json!({ "type": "null" }),
+        Some(ScalarType::Bool) => json!({ "type": "boolean" }),
+        Some(ScalarType::Text) => json!({ "type": "string" }),
+        Some(ScalarType::Char) => json!({ "type": "string", "minLength": 1, "maxLength": 1 }),
+        Some(ScalarType::Integer) => json!({ "type": "integer" }),
+        Some(ScalarType::NotNegative) => json!({ "type": "integer", "minimum": 0 }),
+        Some(ScalarType::Number) => json!({ "type": "number" }),
+        Some(ScalarType::Date) => json!({ "type": "string", "format": "date" }),
+        Some(ScalarType::Time) => json!({ "type": "string", "format": "time" }),
+        Some(ScalarType::Uuid) => json!({ "type": "string", "format": "uuid" }),
+        Some(ScalarType::DateTime) => json!({ "type": "string", "format": "date-time" }),
+        None => json!({}),
+    }
+}
+
+/// A plain type a field's type name stands for, read from its last path segment, so the API's
+/// schema and the console's forms read a type name the same way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ScalarType {
+    Unit,
+    Bool,
+    Text,
+    Char,
+    Integer,
+    NotNegative,
+    Number,
+    Date,
+    Time,
+    Uuid,
+    DateTime,
+}
+
+impl ScalarType {
+    /// The plain type `name`, written without spaces, stands for; `None` for any other type.
+    pub(crate) fn of(name: &str) -> Option<ScalarType> {
+        let last = name.rsplit("::").next().unwrap_or(name);
+        Some(match last {
+            "()" => ScalarType::Unit,
+            "bool" => ScalarType::Bool,
+            "String" | "str" | "&str" => ScalarType::Text,
+            "char" => ScalarType::Char,
+            "i8" | "i16" | "i32" | "i64" | "i128" | "isize" => ScalarType::Integer,
+            "u8" | "u16" | "u32" | "u64" | "u128" | "usize" => ScalarType::NotNegative,
+            "f32" | "f64" => ScalarType::Number,
+            "NaiveDate" => ScalarType::Date,
+            "NaiveTime" => ScalarType::Time,
+            "Uuid" => ScalarType::Uuid,
+            _ if last.starts_with("DateTime<") => ScalarType::DateTime,
+            _ => return None,
+        })
     }
 }
 

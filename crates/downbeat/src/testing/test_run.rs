@@ -188,7 +188,7 @@ impl TestRun {
     }
 
     /// What the function warned about with [`Run::warn`], every call in order, uncut. Not to be
-    /// confused with [`check_warnings`](super::check_warnings), what `check` says about a definition.
+    /// confused with [`check`](super::check), what `check` says about a definition.
     pub fn warnings(&self) -> Vec<String> {
         lock(&self.records.warnings).clone()
     }

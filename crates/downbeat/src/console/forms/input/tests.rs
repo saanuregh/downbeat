@@ -12,9 +12,8 @@ fn shape(type_name: &str, fields: Vec<FieldShape>) -> Shape {
     Shape { type_name: type_name.to_owned(), fields }
 }
 
-// What the engine's `schema_of` writes for this shape.
-fn candles() -> (Shape, Value) {
-    let shape = shape(
+fn candles() -> Shape {
+    shape(
         "CandleInput",
         vec![
             field("day", "NaiveDate"),
@@ -22,24 +21,10 @@ fn candles() -> (Shape, Value) {
             field("limit", "Option<u32>"),
             FieldShape { compared: false, ..field("force", "bool") },
             field("symbols", "Vec<String>"),
-            field("since", "chrono::DateTime<chrono::Utc>"),
+            field("since", "DateTime<Utc>"),
             field("ratio", "f64"),
         ],
-    );
-    let schema = json!({
-        "title": "CandleInput", "type": "object",
-        "properties": {
-            "day": { "type": "string", "format": "date" },
-            "exchange": { "type": "string" },
-            "limit": { "anyOf": [{ "type": "integer", "minimum": 0 }, { "type": "null" }] },
-            "force": { "type": "boolean" },
-            "symbols": { "type": "array", "items": { "type": "string" } },
-            "since": { "type": "string", "format": "date-time" },
-            "ratio": { "type": "number" },
-        },
-        "required": ["day", "exchange", "force", "symbols", "since", "ratio"],
-    });
-    (shape, schema)
+    )
 }
 
 fn last_candles() -> Value {
@@ -49,12 +34,11 @@ fn last_candles() -> Value {
     })
 }
 
-/// A struct of one field, `x`, of this type and schema.
-fn one(type_name: &str, schema: Value, values: &[&str]) -> Field {
+/// A struct of one field, `x`, of this type.
+fn one(type_name: &str, values: &[&str]) -> Field {
     let values = values.iter().map(|value| (*value).to_owned()).collect();
     let shape = shape("One", vec![FieldShape { values, ..field("x", type_name) }]);
-    let properties = Map::from_iter([("x".to_owned(), schema)]);
-    fields(&shape, &json!({ "type": "object", "properties": properties }), None).remove(0)
+    fields(&shape, None).remove(0)
 }
 
 fn kinds(fields: &[Field]) -> Vec<(&str, Kind, bool)> {
@@ -98,10 +82,10 @@ fn names(errors: &FieldErrors) -> Vec<&str> {
 }
 
 #[test]
-fn chooses_an_editor_from_the_inputs_json_schema() {
-    let (shape, schema) = candles();
+fn chooses_an_editor_from_the_inputs_shape() {
+    let shape = candles();
     assert_eq!(
-        kinds(&fields(&shape, &schema, None)),
+        kinds(&fields(&shape, None)),
         [
             ("day", Kind::Date, true),
             ("exchange", Kind::Text(TextKind::Plain), true),
@@ -115,43 +99,32 @@ fn chooses_an_editor_from_the_inputs_json_schema() {
 }
 
 #[test]
-fn reads_an_optional_field_from_its_schema_whatever_the_type_is_written_as() {
-    let schema = json!({ "anyOf": [{ "type": "string", "format": "date" }, { "type": "null" }] });
-    let field = one("Option < chrono::NaiveDate >", schema, &[]);
+fn reads_an_optional_field_whatever_the_type_is_written_as() {
+    let field = one("Option < chrono::NaiveDate >", &[]);
     assert_eq!((field.kind, field.required), (Kind::Date, false));
 }
 
 #[test]
 fn gives_the_integer_character_and_text_types_the_engine_knows_their_editors() {
-    let unsigned = json!({ "type": "integer", "minimum": 0 });
-    let char_schema = json!({ "type": "string", "minLength": 1, "maxLength": 1 });
-    assert_eq!(one("i128", json!({ "type": "integer" }), &[]).kind, Kind::Integer(IntegerRange::Any));
-    assert_eq!(one("u128", unsigned, &[]).kind, Kind::Integer(IntegerRange::NotNegative));
-    assert_eq!(one("char", char_schema, &[]).kind, Kind::Text(TextKind::Plain));
-    assert_eq!(one("& str", json!({ "type": "string" }), &[]).kind, Kind::Text(TextKind::Plain));
+    assert_eq!(one("i128", &[]).kind, Kind::Integer(IntegerRange::Any));
+    assert_eq!(one("u128", &[]).kind, Kind::Integer(IntegerRange::NotNegative));
+    assert_eq!(one("char", &[]).kind, Kind::Text(TextKind::Plain));
+    assert_eq!(one("& str", &[]).kind, Kind::Text(TextKind::Plain));
 }
 
 #[test]
-fn edits_a_nested_struct_an_unknown_type_or_a_missing_schema_as_json() {
-    let nested = one("Lopsided", json!({}), &[]);
+fn edits_a_nested_struct_or_an_unknown_type_as_json() {
+    let nested = one("Lopsided", &[]);
     assert_eq!((nested.kind, nested.required), (Kind::Json(JsonKind::Any), true));
-    let optional = one("Option<Lopsided>", json!({ "anyOf": [{}, { "type": "null" }] }), &[]);
+    let optional = one("Option<Lopsided>", &[]);
     assert_eq!((optional.kind, optional.required), (Kind::Json(JsonKind::Any), false));
-    let (shape, _) = candles();
-    let unschemed = fields(&shape, &Value::Null, None);
-    assert!(unschemed.iter().all(|field| field.kind == Kind::Json(JsonKind::Any)), "{unschemed:?}");
-    assert_eq!(unschemed.len(), 7);
 }
 
 #[test]
 fn keeps_the_shapes_order_and_descriptions() {
     let alpha = FieldShape { description: Some("The first.".to_owned()), ..field("alpha", "i32") };
     let shape = shape("Pair", vec![field("zeta", "bool"), alpha]);
-    let schema = json!({
-        "type": "object",
-        "properties": { "alpha": { "type": "integer" }, "zeta": { "type": "boolean" } },
-    });
-    let fields = fields(&shape, &schema, None);
+    let fields = fields(&shape, None);
     assert_eq!(kinds(&fields), [("zeta", Kind::Boolean, true), ("alpha", Kind::Integer(IntegerRange::Any), true)]);
     assert_eq!(fields[1].description.as_deref(), Some("The first."));
 }
@@ -159,15 +132,15 @@ fn keeps_the_shapes_order_and_descriptions() {
 #[test]
 fn a_shape_without_fields_has_no_form_fields() {
     let shape = Shape::named("serde_json::Value");
-    assert_eq!(fields(&shape, &json!({ "title": "serde_json::Value" }), None), []);
-    assert_eq!(fields(&Shape::named("()"), &Value::Null, None), []);
+    assert_eq!(fields(&shape, None), []);
+    assert_eq!(fields(&Shape::named("()"), None), []);
 }
 
 #[test]
 fn is_prefilled_from_an_earlier_input_and_gives_the_same_input_back() {
-    let (shape, schema) = candles();
+    let shape = candles();
     let last = last_candles();
-    let fields = fields(&shape, &schema, Some(&last));
+    let fields = fields(&shape, Some(&last));
     assert_eq!(
         texts(&fields),
         [
@@ -187,16 +160,16 @@ fn is_prefilled_from_an_earlier_input_and_gives_the_same_input_back() {
 
 #[test]
 fn starts_empty_without_an_earlier_input() {
-    let (shape, schema) = candles();
-    let fields = fields(&shape, &schema, None);
+    let shape = candles();
+    let fields = fields(&shape, None);
     assert_eq!(fields[3].current, Current::Text("false".to_owned()), "force");
     assert_eq!(fields[0].current, Current::Text(String::new()), "day");
 }
 
 #[test]
 fn names_each_field_that_cannot_be_read() {
-    let (shape, schema) = candles();
-    let fields = fields(&shape, &schema, Some(&last_candles()));
+    let shape = candles();
+    let fields = fields(&shape, Some(&last_candles()));
     let mut form = posted(&fields);
     for (name, value) in &mut form {
         match name.as_str() {
@@ -227,18 +200,7 @@ fn market_day(earlier: Option<&Value>) -> Vec<Field> {
     };
     let compare_with = FieldShape { values: markets, ..field("compare_with", "Option<Market>") };
     let shape = shape("MarketDay", vec![market, compare_with, field("at", "chrono::NaiveTime")]);
-    let schema = json!({
-        "type": "object",
-        "properties": {
-            "market": {
-                "type": "string", "enum": ["nse", "bse"],
-                "description": "The market whose files to read.",
-            },
-            "compare_with": { "anyOf": [{ "type": "string", "enum": ["nse", "bse"] }, { "type": "null" }] },
-            "at": { "type": "string", "format": "time" },
-        },
-    });
-    fields(&shape, &schema, earlier)
+    fields(&shape, earlier)
 }
 
 #[test]
@@ -271,36 +233,27 @@ fn asks_for_a_choice_and_for_a_time_it_can_read() {
 
 #[test]
 fn says_each_type_in_plain_words() {
-    let words = |type_name: &str, schema: Value, values: &[&str]| one(type_name, schema, values).type_words();
-    let date = json!({ "type": "string", "format": "date" });
-    assert_eq!(words("bool", json!({ "type": "boolean" }), &[]), "yes or no");
-    assert_eq!(words("u32", json!({ "type": "integer", "minimum": 0 }), &[]), "whole number, 0 or more");
-    assert_eq!(words("i64", json!({ "type": "integer" }), &[]), "whole number");
-    assert_eq!(words("f64", json!({ "type": "number" }), &[]), "number");
-    assert_eq!(words("String", json!({ "type": "string" }), &[]), "text");
-    assert_eq!(words("chrono::NaiveDate", date.clone(), &[]), "date");
-    assert_eq!(words("NaiveTime", json!({ "type": "string", "format": "time" }), &[]), "time");
-    assert_eq!(words("DateTime<Utc>", json!({ "type": "string", "format": "date-time" }), &[]), "date and time");
-    assert_eq!(words("uuid::Uuid", json!({ "type": "string", "format": "uuid" }), &[]), "ID");
-    let market = json!({ "type": "string", "enum": ["nse", "bse"] });
-    assert_eq!(words("Market", market, &["nse", "bse"]), "one of 2");
-    let optional_date = json!({ "anyOf": [date, { "type": "null" }] });
-    assert_eq!(words("Option<NaiveDate>", optional_date, &[]), "date, optional");
-    let strings = json!({ "type": "array", "items": { "type": "string" } });
-    assert_eq!(words("Vec<String>", strings, &[]), "JSON list");
-    assert_eq!(words("Lopsided", json!({}), &[]), "JSON");
+    let words = |type_name: &str, values: &[&str]| one(type_name, values).type_words();
+    assert_eq!(words("bool", &[]), "yes or no");
+    assert_eq!(words("u32", &[]), "whole number, 0 or more");
+    assert_eq!(words("i64", &[]), "whole number");
+    assert_eq!(words("f64", &[]), "number");
+    assert_eq!(words("String", &[]), "text");
+    assert_eq!(words("chrono::NaiveDate", &[]), "date");
+    assert_eq!(words("NaiveTime", &[]), "time");
+    assert_eq!(words("DateTime<Utc>", &[]), "date and time");
+    assert_eq!(words("uuid::Uuid", &[]), "ID");
+    assert_eq!(words("Market", &["nse", "bse"]), "one of 2");
+    assert_eq!(words("Option<NaiveDate>", &[]), "date, optional");
+    assert_eq!(words("Vec<String>", &[]), "JSON list");
+    assert_eq!(words("Lopsided", &[]), "JSON");
 }
 
 fn fetch(earlier: Option<&Value>) -> Vec<Field> {
     let segments = vec!["Equity".to_owned(), "Currency".to_owned()];
     let required = FieldShape { values: segments.clone(), list: true, ..field("segments", "Vec<Segment>") };
     let optional = FieldShape { values: segments, list: true, ..field("also", "Option<Vec<Segment>>") };
-    let list = json!({ "type": "array", "items": { "type": "string", "enum": ["Equity", "Currency"] } });
-    let schema = json!({
-        "type": "object",
-        "properties": { "segments": list, "also": { "anyOf": [list, { "type": "null" }] } },
-    });
-    fields(&shape("Fetch", vec![required, optional]), &schema, earlier)
+    fields(&shape("Fetch", vec![required, optional]), earlier)
 }
 
 #[test]
@@ -346,13 +299,7 @@ fn keeps_an_earlier_value_that_is_no_longer_listed_after_the_listed_ones() {
 #[test]
 fn an_unchecked_box_is_false_and_a_missing_text_is_empty() {
     let shape = shape("Flags", vec![field("force", "bool"), field("note", "String"), field("count", "u32")]);
-    let schema = json!({
-        "type": "object",
-        "properties": {
-            "force": { "type": "boolean" }, "note": { "type": "string" }, "count": { "type": "integer" },
-        },
-    });
-    let fields = fields(&shape, &schema, None);
+    let fields = fields(&shape, None);
     let expected = json!({ "force": false, "note": "", "count": 7 });
     assert_eq!(input_from_form(&fields, &pairs(&[("count", " 7 ")]), UTC), Ok(expected));
     let missing = input_from_form(&fields, &[], UTC).expect_err("count is required");
@@ -402,8 +349,8 @@ fn shows_an_earlier_date_time_as_wall_time_in_the_zone_and_reads_it_back() {
 
 #[test]
 fn refills_the_form_with_what_was_posted() {
-    let (shape, schema) = candles();
-    let mut fields = fields(&shape, &schema, Some(&last_candles()));
+    let shape = candles();
+    let mut fields = fields(&shape, Some(&last_candles()));
     refill(&mut fields, &pairs(&[("day", "8 Nov"), ("symbols", "[")]));
     assert_eq!(fields[0].current, Current::Text("8 Nov".to_owned()), "day");
     assert_eq!(fields[3].current, Current::Text("false".to_owned()), "force, not posted, is unchecked");

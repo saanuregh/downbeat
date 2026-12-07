@@ -75,7 +75,7 @@ fn check_output_of_every_job() -> String {
     definition.environments(["production", "staging", "dev"]);
     definition.pipeline("all", every_job);
     definition.pipeline("deadlines", deadline_jobs);
-    downbeat::testing::check_output(definition).unwrap()
+    downbeat::testing::check(definition).unwrap().pipelines
 }
 
 #[test]

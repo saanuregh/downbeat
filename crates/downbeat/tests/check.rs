@@ -68,7 +68,7 @@ fn definition() -> Definition {
 
 #[test]
 fn check_names_each_problem_and_its_fix() {
-    let problems = downbeat::testing::check_problems(definition()).unwrap_err();
+    let problems = downbeat::testing::check(definition()).unwrap_err();
     let problems = problems.lines();
     let expect = [
         "definition: no zone is set",
@@ -95,7 +95,7 @@ fn check_refuses_shutdown_timings_that_cannot_fit_in_the_stop_window() {
     };
     let mut definition = Definition::new("UTC");
     definition.settings(settings);
-    let problems = downbeat::testing::check_problems(definition).unwrap_err();
+    let problems = downbeat::testing::check(definition).unwrap_err();
     let problems = problems.lines();
     assert!(
         problems.iter().any(|problem| problem.starts_with("settings:") && problem.contains("stop_within")),
@@ -144,7 +144,7 @@ fn misdated(pipeline: &mut Pipeline) {
 fn check_names_each_misuse_of_dates() {
     let mut definition = Definition::new("UTC");
     definition.pipeline("misdated", misdated);
-    let problems = downbeat::testing::check_problems(definition).unwrap_err();
+    let problems = downbeat::testing::check(definition).unwrap_err();
     let problems = problems.lines();
     let expect = [
         "undated: its schedule undated has .for_previous_date(), which needs a dated job: give its function a `date: ForDate` parameter",

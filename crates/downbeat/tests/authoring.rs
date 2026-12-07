@@ -158,7 +158,7 @@ fn definition() -> Definition {
 
 #[test]
 fn the_definition_is_described_without_problems() {
-    downbeat::testing::check_problems(definition()).unwrap();
+    downbeat::testing::check(definition()).unwrap();
 }
 
 #[tokio::test]

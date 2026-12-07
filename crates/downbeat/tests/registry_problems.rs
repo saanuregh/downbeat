@@ -39,7 +39,7 @@ fn problems_of(pipelines: &[NamedPipeline<'_>]) -> Vec<String> {
     for (name, pipeline) in pipelines {
         definition.pipeline(name, *pipeline);
     }
-    downbeat::testing::check_problems(definition).map_or_else(|problems| problems.lines().to_vec(), |()| Vec::new())
+    downbeat::testing::check(definition).map_or_else(|problems| problems.lines().to_vec(), |_| Vec::new())
 }
 
 fn assert_reported(problems: &[String], expected: &str) {
@@ -176,7 +176,7 @@ fn an_unknown_zone_is_reported_for_the_definition() {
     let mut definition = Definition::new("Mars/Olympus_Mons");
     definition.pipeline("p", only_plain);
     assert_reported(
-        downbeat::testing::check_problems(definition).unwrap_err().lines(),
+        downbeat::testing::check(definition).unwrap_err().lines(),
         "definition: 'Mars/Olympus_Mons' is not a time zone",
     );
 }
@@ -406,7 +406,7 @@ fn a_type_provided_twice_is_reported() {
     definition.pipeline("p", only_plain);
     definition.provide(|| async { Ok::<_, std::convert::Infallible>(7_u64) });
     definition.provide(|| async { Ok::<_, std::convert::Infallible>(8_u64) });
-    let problems = downbeat::testing::check_problems(definition).unwrap_err();
+    let problems = downbeat::testing::check(definition).unwrap_err();
     assert_reported(problems.lines(), "definition: u64 is provided twice");
 }
 
@@ -441,7 +441,7 @@ fn in_two_environments(pipeline: fn(&mut Pipeline)) -> Definition {
 
 #[test]
 fn a_job_s_empty_or_unknown_environments_and_a_schedule_outside_them_are_reported() {
-    let problems = downbeat::testing::check_problems(in_two_environments(job_environments)).unwrap_err();
+    let problems = downbeat::testing::check(in_two_environments(job_environments)).unwrap_err();
     let problems = problems.lines();
     assert_reported(problems, "exists_nowhere: its environments list is empty, so the job exists nowhere");
     assert_reported(problems, "misspelt_environment: environment 'prodution' is not one the definition lists");

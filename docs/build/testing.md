@@ -187,21 +187,17 @@ It warns, without failing, about:
 
 ### In a test
 
-| Function | Does |
-| --- | --- |
-| `downbeat::testing::check_problems(definition())` | `Ok(())` when `check` would pass. |
-| `downbeat::testing::check_warnings(definition())` | The warnings `check` prints. |
-| `downbeat::testing::check_output(definition())` | The pipelines `check` prints. |
-
-Each fails, as `Schedules::of` does, with `Problems`: an error whose text is one problem per line,
+`downbeat::testing::check(definition())` returns a `Checked` when `check` would pass: its
+`pipelines` field holds the pipelines `check` prints, and its `warnings` field the warnings, without
+`warning: `. It fails, as `Schedules::of` does, with `Problems`: an error whose text is one problem per line,
 also given by `.lines()`.
 
 A test binary holds only the jobs it compiles, so a job outside every pipeline is reported there
 too. In a `#[test]`:
 
 ```rust
-downbeat::testing::check_problems(definition()).unwrap();
-assert_eq!(downbeat::testing::check_warnings(definition()), Ok(Vec::new()));
+let checked = downbeat::testing::check(definition()).unwrap();
+assert_eq!(checked.warnings, Vec::<String>::new());
 ```
 
 The [authoring tests](../../crates/downbeat/tests/authoring.rs) show these in use.

@@ -5,7 +5,7 @@
 use std::fmt;
 
 use downbeat::prelude::*;
-use downbeat::testing::{ScheduleLookup, Schedules, check_problems};
+use downbeat::testing::{ScheduleLookup, Schedules, check};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -159,7 +159,7 @@ fn for_each_input_makes_one_schedule_per_value_named_after_it() {
 }
 
 fn problems(pipeline: fn(&mut Pipeline)) -> Vec<String> {
-    check_problems(definition(pipeline)).map_or_else(|problems| problems.lines().to_vec(), |()| Vec::new())
+    check(definition(pipeline)).map_or_else(|problems| problems.lines().to_vec(), |_| Vec::new())
 }
 
 fn assert_reported(problems: &[String], expected: &str) {

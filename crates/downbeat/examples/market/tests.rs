@@ -136,7 +136,7 @@ async fn fetching_finds_more_prices_as_the_day_goes_on() {
 
 #[test]
 fn the_definition_has_no_problems() {
-    assert_eq!(downbeat::testing::check_problems(definition()), Ok(()));
+    assert!(downbeat::testing::check(definition()).is_ok());
 }
 
 #[test]
@@ -147,6 +147,6 @@ fn in_dev_prices_are_fetched_every_five_minutes_all_day() {
 
 #[test]
 fn the_definition_has_no_warnings() {
-    let warnings = downbeat::testing::check_warnings(definition()).unwrap();
+    let warnings = downbeat::testing::check(definition()).unwrap().warnings;
     assert!(warnings.is_empty(), "{warnings:#?}");
 }

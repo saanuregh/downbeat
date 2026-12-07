@@ -1,23 +1,22 @@
-//! A start form from a job's input shape and its JSON Schema, and the input JSON back from the
-//! posted form. The shape gives the fields, their order and descriptions; the schema
-//! ([`Shape::json_schema`]) gives each field's kind.
+//! A start form from a job's input shape, and the input JSON back from the posted form. The shape
+//! gives the fields, their order, descriptions and kinds.
 
 use chrono::{DateTime, NaiveDate, SecondsFormat, Utc};
 use chrono_tz::Tz;
 use serde_json::{Map, Value};
 
-use crate::job::Shape;
+use crate::job::{FieldShape, ScalarType, Shape};
 
 /// One field of a start form.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Field {
     /// The input's key, and the form control's `name`.
     pub(crate) name: String,
-    /// The Rust type, shown beside the field; the kind comes from the schema.
+    /// The Rust type, shown beside the field.
     pub(crate) type_name: String,
     pub(crate) description: Option<String>,
     pub(crate) kind: Kind,
-    /// False when the schema allows null (an `Option`).
+    /// False for an `Option`, which may be left unset.
     pub(crate) required: bool,
     /// What the form shows now, from an earlier input or empty.
     pub(crate) current: Current,
@@ -135,19 +134,15 @@ impl Field {
     }
 }
 
-/// The fields of the form, in the shape's order, each edited as `schema` says and filled from
-/// `earlier` when given; empty when the shape has none (use the JSON box then). A field the
-/// schema does not describe is JSON.
-pub(crate) fn fields(shape: &Shape, schema: &Value, earlier: Option<&Value>) -> Vec<Field> {
-    let properties = schema.get("properties").and_then(Value::as_object);
+/// The fields of the form, in the shape's order, filled from `earlier` when given; empty when the
+/// shape has none (use the JSON box then).
+pub(crate) fn fields(shape: &Shape, earlier: Option<&Value>) -> Vec<Field> {
     let earlier = earlier.and_then(Value::as_object);
     shape
         .fields
         .iter()
         .map(|field| {
-            let field_schema = properties.and_then(|properties| properties.get(&field.name));
-            let (inner, required) = unwrap_nullable(field_schema);
-            let kind = kind_of(inner);
+            let (kind, required) = kind_of(field);
             let current = current_of(&kind, earlier.and_then(|input| input.get(&field.name)));
             Field {
                 name: field.name.clone(),
@@ -161,49 +156,49 @@ pub(crate) fn fields(shape: &Shape, schema: &Value, earlier: Option<&Value>) -> 
         .collect()
 }
 
-/// The schema inside `anyOf: [schema, { type: "null" }]`, and whether the field is required.
-fn unwrap_nullable(schema: Option<&Value>) -> (Option<&Value>, bool) {
-    let Some(options) = schema.and_then(|schema| schema.get("anyOf")).and_then(Value::as_array) else {
-        return (schema, true);
-    };
-    let other: Vec<&Value> = options.iter().filter(|option| option.get("type") != Some(&"null".into())).collect();
-    match other.as_slice() {
-        [inner] if options.len() == 2 && inner.is_object() => (Some(inner), false),
-        _ => (schema, true),
+/// How a field is edited, and false when it may be left unset (an `Option`). It reads the type
+/// name as [`Shape::json_schema`] does, so the form and the API's schema agree; a type it does not
+/// recognise is JSON.
+fn kind_of(field: &FieldShape) -> (Kind, bool) {
+    let name = field.type_name.replace(' ', "");
+    if !field.values.is_empty() {
+        let values = field.values.clone();
+        let kind = if field.list { Kind::Choices(values) } else { Kind::Choice(values) };
+        let outer = name.split('<').next().unwrap_or_default();
+        return (kind, outer.rsplit("::").next() != Some("Option"));
+    }
+    match wrapped(&name, "Option<") {
+        // `Option<()>` is null either way, so it has nothing to leave unset.
+        Some(inner) if inner.rsplit("::").next() == Some("()") => (Kind::Json(JsonKind::Any), true),
+        Some(inner) => (kind_of_type(inner), false),
+        None => (kind_of_type(&name), true),
     }
 }
 
-fn strings_of(value: Option<&Value>) -> Option<Vec<String>> {
-    value?.as_array()?.iter().map(|item| item.as_str().map(str::to_owned)).collect()
+/// The type inside `prefix…>`, such as `u32` in `Option<u32>`.
+fn wrapped<'a>(name: &'a str, prefix: &str) -> Option<&'a str> {
+    name.strip_prefix(prefix).and_then(|rest| rest.strip_suffix('>'))
 }
 
-/// How a field with this JSON Schema is edited; anything it does not recognise is JSON.
-fn kind_of(schema: Option<&Value>) -> Kind {
-    let Some(schema) = schema.filter(|schema| schema.is_object()) else {
+/// How a value of this type, written without spaces, is edited.
+fn kind_of_type(name: &str) -> Kind {
+    if wrapped(name, "Option<").is_some() {
         return Kind::Json(JsonKind::Any);
-    };
-    if let Some(values) = strings_of(schema.get("enum")) {
-        return Kind::Choice(values);
     }
-    match schema.get("type").and_then(Value::as_str) {
-        Some("boolean") => Kind::Boolean,
-        Some("integer") => match schema.get("minimum").and_then(Value::as_f64) {
-            Some(minimum) if minimum >= 0.0 => Kind::Integer(IntegerRange::NotNegative),
-            _ => Kind::Integer(IntegerRange::Any),
-        },
-        Some("number") => Kind::Number,
-        Some("array") => match strings_of(schema.get("items").and_then(|items| items.get("enum"))) {
-            Some(values) => Kind::Choices(values),
-            None => Kind::Json(JsonKind::List),
-        },
-        Some("string") => match schema.get("format").and_then(Value::as_str) {
-            Some("date") => Kind::Date,
-            Some("time") => Kind::Time,
-            Some("date-time") => Kind::DateTime,
-            Some("uuid") => Kind::Text(TextKind::Id),
-            _ => Kind::Text(TextKind::Plain),
-        },
-        _ => Kind::Json(JsonKind::Any),
+    if wrapped(name, "Vec<").is_some() {
+        return Kind::Json(JsonKind::List);
+    }
+    match ScalarType::of(name) {
+        Some(ScalarType::Bool) => Kind::Boolean,
+        Some(ScalarType::Text | ScalarType::Char) => Kind::Text(TextKind::Plain),
+        Some(ScalarType::Integer) => Kind::Integer(IntegerRange::Any),
+        Some(ScalarType::NotNegative) => Kind::Integer(IntegerRange::NotNegative),
+        Some(ScalarType::Number) => Kind::Number,
+        Some(ScalarType::Date) => Kind::Date,
+        Some(ScalarType::Time) => Kind::Time,
+        Some(ScalarType::Uuid) => Kind::Text(TextKind::Id),
+        Some(ScalarType::DateTime) => Kind::DateTime,
+        Some(ScalarType::Unit) | None => Kind::Json(JsonKind::Any),
     }
 }
 
