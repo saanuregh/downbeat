@@ -431,15 +431,11 @@ Modules: `schedule/` (with `schedule/plan.rs`), `server/fire.rs`, `server/backfi
    one of the job's dates.
 2. Weekday and day-of-month filters must apply to the normal times: a date that fails a filter
    has no occurrences.
-3. `daily_at`: each listed time on the date, moved by the schedule's `.shifted(…)` offset. A time
-   moved past midnight belongs to the date it was moved from.
-4. `every(i)` with a window `start..end`: from `start` on the date, every `i` of elapsed time,
-   while at or before `end` (on the next date when `end < start`). Every occurrence belongs to
-   the window's start date.
-5. `every(i)` with no window: from local midnight, every `i`, while before the next local
-   midnight. In both forms `i` must be from one second to one day;
-   building the registry must fail otherwise, because a longer interval would still fire once a
-   day.
+3. `daily_at`: each listed time on the date.
+4. `every(i)`: from local midnight, every `i` of elapsed time, while before the next local
+   midnight.
+5. `i` must be from one second to one day; building the registry must fail otherwise, because a
+   longer interval would still fire once a day.
 6. Wall-clock times must be resolved in the definition's zone, which every schedule uses. A time that does not exist must
    resolve to the first existing minute after it; a time that exists twice, to the earlier
    instant.
@@ -474,10 +470,10 @@ statement:
 13. A schedule with no state row starts with `watermark = now`, `next_due_at = now`.
 14. A schedule whose state was last registered more than ten minutes ago gets
     `watermark = max(watermark, now)`.
-15. A schedule whose hash of times, weekdays, days of the month, the definition's zone and `.shifted(…)` offset
-    changed gets `watermark = max(watermark, now − 5 s)` and `next_due_at = now`. The hash is of
-    the schedule as it fires in the server's environment (rule 22). The offset is hashed only
-    when it is set, so a schedule without one hashes as if `.shifted(…)` did not exist.
+15. A schedule whose hash of times, weekdays, days of the month and the definition's zone
+    changed gets `watermark = max(watermark, now − 5 s)` and `next_due_at = now`. The hash of
+    unchanged times must stay the same text from one version to the next, because a changed
+    hash starts every schedule again on deploy.
 
 **Overrides.**
 
@@ -505,33 +501,17 @@ statement:
     environment (rule 1.13); a job that takes an input needs an `input` or a schedule to take it
     from.
 
-**Variants and per-input schedules.**
+**Per-environment and per-input schedules.**
 
-22. A schedule with `.varies_in(environments, change)` must fire, register and hash, in an
-    environment a variant names, with the variant's kind, times, interval, window, weekdays, days
-    of the month, expiry, `.shifted(…)` and `.stretched(…)`, and with the
-    schedule's own name, input, environments, `.for_previous_date()` and
-    `.only_after_job_dates()`. In any other
-    environment, and in `check`, it is the schedule as written. A schedule's kind (`every` or
-    `daily_at`) is a type, so `.between(…)` and `.stretched(…)` exist only on `every` and
-    `.shifted(…)` only on `daily_at`. `.every(…)` and `.daily_at(…)` on a schedule make it that
-    kind, keeping every setting but its times, interval, window, shift and stretch, so a variant
-    of the other kind keeps the schedule's input, days and expiry.
-23. Building the registry must fail when a variant names no environment, an environment the
-    schedule does not exist in (outside its `.in_environments`, or its job's `environments` when
-    it has none of its own, rule 1.13, or the definition's list), or
-    an environment another variant names; when it changes the name, the environments, the input,
-    `.for_previous_date()` or `.only_after_job_dates()`, has variants of its own, or returns a
-    schedule it built anew rather than the one it was given, because a new one silently drops the schedule's other settings; on `.shifted(…)` by a day or more; and
-    on `.stretched(0)`. It checks every variant in every environment.
-24. `.for_each_input(values)` must make one schedule per value with that value as its input,
+22. A job that fires at other times in some environments has one schedule per set of times, each
+    with its own name and `.in_environments(…)`. `check` builds every schedule of every
+    environment and must fail when two share a name, because a pause, an override or a runbook
+    names one schedule.
+23. `.for_each_input(values)` must make one schedule per value with that value as its input,
     named `<name>_<text>`, where the name is the schedule's or the job's and the text is the
     value's `Display`, lower-cased, each run of other characters than ASCII letters and digits
     one `_`, trimmed of `_`. Building the registry must fail when two values give one name or a
     text is empty.
-25. `check` and the API's schedule and job descriptions must print a schedule with
-    variants as written, then, in parentheses, each variant's environments and times, with each
-    later part (weekdays, days of the month, expiry) only where it differs.
 
 ## 9. Leases, fencing, lost workers and the reaper
 

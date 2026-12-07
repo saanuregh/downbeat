@@ -154,9 +154,6 @@ For example:
   [Reading runs](../operate/runs.md#a-dated-jobs-dates). At most 200 unfinished runs of the job
   are read. A `dates` rule that takes the job's input cannot say here, so every date counts as
   the job's. Empty when the `dates` rule fails (logged).
-- A schedule with variants (`.varies_in`) is one `ScheduleView`. Its `times`, and its line in
-  `JobView.triggers`, describe it as written and then each variant in parentheses, such as
-  `Asia/Kolkata daily at 07:33 (uat1: daily at 07:34)`. `next_occurrence` is this environment's.
 - `ScheduleView.input_now` is the input Run now would use; null when the schedule gives none or
   its input function fails.
 - `ScheduleView.failing` is `{ since, error }` while the schedule's run could not be created since

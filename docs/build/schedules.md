@@ -15,7 +15,7 @@ A schedule is a value built from `daily_at` or `every` and passed to `.schedule(
 runs* is on the [job](jobs.md#policies).
 
 ```rust
-pipeline.job(fetch_prices).schedule(every(30.minutes()).between("09:15", "15:30"));
+pipeline.job(fetch_prices).schedule(daily_at(["09:15", "09:45", "10:15"]));
 pipeline.job(housekeeping).schedule(daily_at(["02:00"]));
 ```
 
@@ -23,30 +23,23 @@ pipeline.job(housekeeping).schedule(daily_at(["02:00"]));
 `#[job(dates = trading_days)]`, a rule that knows weekends and holidays. So the job's schedules
 fire only on its dates, and a run started any other way for a date that does not trade is skipped.
 
-`every(…)` makes a schedule of kind `Every` and `daily_at(…)` one of kind `Daily`. A method that
-belongs to the other kind, such as `.shifted(…)` on `every(…)`, does not compile.
-
 | Start with | Fires |
 | --- | --- |
-| `daily_at(["07:33", "16:00"])` | Every day at those wall-clock times, `HH:MM` or `HH:MM:SS`. Any list of strings works, such as a `Vec<String>` the product computes. |
-| `every(30.minutes())` | Every interval, counted from local midnight, or from the start of its window. From one second to one day. Intervals are real time, so `every(1.days())` fires twice on a day the clocks go back: write a daily job with `daily_at`, and a weekly or monthly one with `daily_at` and `.on_weekdays` or `.on_days_of_month`. |
+| `daily_at(["07:33", "16:00"])` | Every day at those wall-clock times, `HH:MM` or `HH:MM:SS`. Any list of strings works, such as a `Vec<String>` the product computes; for times during market hours only, compute the list. |
+| `every(30.minutes())` | Every interval, all day, counted from local midnight. From one second to one day. Intervals are real time, so `every(1.days())` fires twice on a day the clocks go back: write a daily job with `daily_at`, and a weekly or monthly one with `daily_at` and `.on_weekdays` or `.on_days_of_month`. |
 
 | Then, optionally | Meaning | Default |
 | --- | --- | --- |
-| `.between("18:45", "22:30")` | `every` only: a window. It fires at the first time, then every interval, up to and including the second time. A window may cross midnight; it then belongs to the date it started on. | All day |
 | `.on_weekdays([Weekday::Mon, Weekday::Tue, …])` | Only on these weekdays (`chrono::Weekday`, in the prelude). | Every day |
 | `.on_days_of_month([1, 15])` | Only on these days of the month, 1 to 31. | Every day |
 | `.input(\|occurrence\| …)` | The input of each run, computed from the `&Occurrence`. Required when the job takes an input: without it, the code does not compile. A fixed value is `\|_\| value`. | None |
-| `.in_environments(["production"])` | The schedule exists only in these environments. | Every environment |
+| `.in_environments(["production"])` | The schedule exists only in these environments; see [other times per environment](#other-times-per-environment). | Every environment |
 | `.expire_after(1.hours())` | An occurrence is only worth running within this long of its time; see [late and missed occurrences](#late-and-missed-occurrences). At least one minute, because firing comes at least a poll after the time. | `every`: one interval. `daily_at`: no limit. |
 | `.named("morning")` | The schedule's name. A job's second schedule needs one. | The job's name |
 | `.for_previous_date()` | For a [dated job](jobs.md#dated-jobs): each run is for the latest of the job's dates before the occurrence's date, such as a morning run that redoes last evening's session. It fires on every day its own times allow, so after a day off it runs the same date again. | The occurrence's date |
 | `.only_after_job_dates()` | With `.for_previous_date()`: no occurrences on a day unless the day before is one of the job's dates, so each date runs once, the morning after. A daily morning schedule then fires Tuesday to Saturday for a weekday job, not Sunday or Monday. The job needs a dates rule; a rule that takes the input is asked with the input the schedule gives at the start of the day. | Fires after any day |
-| `.shifted(15.minutes())` | `daily_at` only: every time this much later, by less than a day. A time moved past midnight fires early the next day and still belongs to the date it was moved from. Mostly used in a variant. | No shift |
-| `.stretched(3)` | `every` only: the interval multiplied by this factor (1 or more). Mostly used in a variant. | 1 |
-| `.varies_in(["uat1"], \|s\| …)` | Other times in these environments; see [variants](#one-schedule-other-times-per-environment). | The same times everywhere |
 
-`Occurrence` gives `date()` (the local date, or the window's start date), `local()` (the local date
+`Occurrence` gives `date()` (the local date), `local()` (the local date
 and time) and `at()` (the instant in UTC). When the input is the date itself,
 `.input(Occurrence::date)` is enough:
 
@@ -61,7 +54,7 @@ Each schedule has its own name, so it can be paused, overridden or run now on it
 ```rust
 pipeline
     .job(fetch_prices)
-    .schedule(every(30.minutes()).between("09:15", "15:30"))
+    .schedule(every(30.minutes()))
     .schedule(daily_at(["18:00"]).named("evening_check"));
 ```
 
@@ -82,7 +75,7 @@ value, whose runs get the value as their input.
   `Display` text in lower case, with each run of characters other than letters and digits made one
   `_`.
 - `check` fails when two values give one name.
-- Everything written before `.for_each_input(…)`, variants included, applies to each.
+- Everything written before `.for_each_input(…)` applies to each.
 
 ```rust
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JobData)]
@@ -118,7 +111,7 @@ A list of clock times often stands in for something else. Say what you mean:
 | --- | --- |
 | "Run once; if it fails, try again" | `daily_at(["07:33"])`, and `attempts = 3` on the job |
 | "It may not be ready yet; wait for it" | `daily_at(["17:15"])`, and the job returns `not_ready("…")` until it is |
-| "The source may change again; keep checking" | `every(30.minutes()).between(…)`; the job returns `skip` when there is nothing yet; `if_changed` on what follows |
+| "The source may change again; keep checking" | `every(30.minutes())`; the job returns `skip` when there is nothing yet; `if_changed` on what follows |
 | "Run after that other job" | `.after(job)`, not a time a few minutes later |
 
 ## Zones and clock changes
@@ -230,44 +223,31 @@ is with `DOWNBEAT_ENVIRONMENT` or `--environment`.
 - When the definition lists environments, a process started with another name refuses to start.
   So does a server or worker started with none, because it would register every schedule,
   production's included.
-- A schedule that differs in more than when it fires, such as its input, is another
-  `.schedule(…)` with its own name and `.in_environments`.
 
-### One schedule, other times per environment
+### Other times per environment
 
-`.varies_in(environments, |s| …)` gives the schedule other times in the environments it names. The
-closure gets the schedule as written so far and returns it changed. `|s| s.every(5.minutes())` or
-`|s| s.daily_at(["07:00"])` makes it the other kind, keeping its input, weekdays, days of the
-month and expiry, and dropping its times, interval, window, shift and stretch.
-Elsewhere the schedule fires as written. It stays one schedule, with one name and one input, so a
-pause, an override or a runbook names it the same way everywhere.
+A job that fires at other times in some environments has one schedule per set of times, each with
+its own name and `.in_environments(…)`, on lists that do not overlap. Each environment then
+registers only its own.
 
 ```rust
 // Shared API keys: each test environment calls a minute after the one before.
-pipeline.job(refresh_token).schedule(
-    daily_at(["07:33"])
-        .expire_after(1.hours())
-        .varies_in(["uat1"], |s| s.shifted(1.minutes()))
-        .varies_in(["uat2"], |s| s.shifted(2.minutes())),
-);
+pipeline
+    .job(refresh_token)
+    .schedule(daily_at(["07:33"]).expire_after(1.hours()).in_environments(["production"]))
+    .schedule(daily_at(["07:34"]).expire_after(1.hours()).named("refresh_token_uat1").in_environments(["uat1"]))
+    .schedule(daily_at(["07:35"]).expire_after(1.hours()).named("refresh_token_uat2").in_environments(["uat2"]));
 // Three times slower outside production.
 pipeline
     .job(refresh_cache)
-    .schedule(every(5.minutes()).varies_in(["staging", "development"], |s| s.stretched(3)));
+    .schedule(every(5.minutes()).in_environments(["production"]))
+    .schedule(every(15.minutes()).named("refresh_cache_slow").in_environments(["staging", "development"]));
 ```
 
-- A variant may change only when the schedule fires: its times or interval, window, weekdays, days
-  of the month and expiry. `check` fails on a variant that changes the name, the
-  environments, the input, `.for_previous_date()` or `.only_after_job_dates()`, and on one that returns a schedule it built
-  anew, such as `|_| every(5.minutes())`, because that drops every other setting.
-- Each environment a variant names must be one the schedule exists in (its `.in_environments`, or
-  the definition's list), and at most one variant may name it.
-- `.varies_in(…)` copies the schedule as it is at that point, so write it after everything every
-  environment shares. `.input(…)` may come before or after it.
-- `check` and the API print the schedule as written, then each variant's
-  times, such as
-  `Asia/Kolkata daily at 07:33, expires after 1h (uat1: daily at 07:34; uat2: daily at 07:35)`.
-  The next occurrence the API and the console show is this environment's.
+- Each schedule is paused, overridden and run now by its own name, so a runbook names the one of
+  the environment it is about.
+- `check` lists every schedule, each with its environments; the API and the console list this
+  environment's.
 
 ## Across deploys
 
@@ -278,7 +258,7 @@ is next due. That makes deploys predictable:
 | --- | --- |
 | A schedule appears for the first time | It starts from now. Nothing in the past fires. |
 | A schedule that no server has registered for ten minutes comes back | It starts from now. |
-| Its times, weekdays, days of the month, the definition's zone or `.shifted(…)` offset change (in this environment's variant, if it has one) | It starts again from a few seconds before now, so a new time earlier today does not fire. |
+| Its times, weekdays, days of the month or the definition's zone change | It starts again from a few seconds before now, so a new time earlier today does not fire. |
 | It is removed | Runs it already created still run. |
 | A job is removed | Its queued runs fail as `job_not_registered` once they have waited 24 hours (the default `give_up_after`). |
 | A rolling deploy adds a job | Old workers do not claim its runs; new workers pick them up. |

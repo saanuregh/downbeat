@@ -113,8 +113,11 @@ pub(crate) fn reports(pipeline: &mut Pipeline) {
     pipeline.job(export_ledger).after(close_ledger);
     pipeline.job(monthly_invoices).schedule(daily_at(["06:00"]).on_days_of_month([1, 15]));
     pipeline.job(backup_database).schedule(daily_at(["03:00"]).in_environments(["production"]));
-    // Fifteen times slower in dev, once per quarter hour when the feed publishes, so the demo's
-    // console is not flooded with skips.
-    pipeline.job(poll_feed).schedule(every(1.minutes()).varies_in(["dev"], |s| s.stretched(15)));
+    // In dev, once per quarter hour when the feed publishes, so the demo's console is not flooded
+    // with skips.
+    pipeline
+        .job(poll_feed)
+        .schedule(every(1.minutes()).in_environments(["production"]))
+        .schedule(every(15.minutes()).named("poll_feed_dev").in_environments(["dev"]));
     pipeline.job(clear_intraday_quotes).schedule(daily_at(["16:00"]));
 }

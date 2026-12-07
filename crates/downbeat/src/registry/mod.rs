@@ -276,7 +276,6 @@ fn register(
         if let Some(listed) = job_environments {
             keep_inside_job_environments(&name, &mut schedule, listed, problems);
         }
-        compile::check_variants(&name, &schedule, &definition.environments, problems);
         if let Some(environments) = &schedule.environments {
             if environments.is_empty() {
                 problems.add(
@@ -293,19 +292,18 @@ fn register(
             }
         }
         let from_inputs = schedule.name_suffix.is_some();
-        if let Some(compiled) = compile::compile(&name, job_name, schedule, zone, environment, problems) {
-            if schedules.insert(name.clone(), compiled).is_some() {
-                problems.add(
-                    &name,
-                    if from_inputs {
-                        "for_each_input gave two inputs this name; each input's text must differ"
-                    } else {
-                        "two schedules have this name"
-                    },
-                );
-            }
-            names.push(name);
+        let compiled = compile::compile(&name, job_name, schedule, zone, problems);
+        if schedules.insert(name.clone(), compiled).is_some() {
+            problems.add(
+                &name,
+                if from_inputs {
+                    "for_each_input gave two inputs this name; each input's text must differ"
+                } else {
+                    "two schedules have this name"
+                },
+            );
         }
+        names.push(name);
     }
     if entry.needs.iter().any(|need| need.job == job_name) {
         problems.add(job_name, "a job cannot need itself");

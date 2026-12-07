@@ -90,12 +90,19 @@ pub(crate) fn trading_days(date: NaiveDate) -> DateIs {
     }
 }
 
+/// Every half hour of the session, from the open at 09:15 to 15:15, the last before the close.
+fn half_hours_of_the_session() -> Vec<String> {
+    let open = chrono::NaiveTime::from_hms_opt(9, 15, 0).expect("a valid time");
+    (0..13).map(|step| (open + chrono::TimeDelta::minutes(30 * step)).format("%H:%M").to_string()).collect()
+}
+
 fn market_hours(pipeline: &mut Pipeline) {
-    // In the demo's `dev` environment it fetches every five minutes, all day, so there is always
-    // something to watch.
+    // In the demo's `dev` environment a second schedule, with its own name, fetches every five
+    // minutes all day, so there is always something to watch.
     pipeline
         .job(fetch_prices)
-        .schedule(every(30.minutes()).between("09:15", "15:30").varies_in(["dev"], |s| s.every(5.minutes())));
+        .schedule(daily_at(half_hours_of_the_session()).expire_after(30.minutes()).in_environments(["production"]))
+        .schedule(every(5.minutes()).named("fetch_prices_dev").in_environments(["dev"]));
     pipeline.job(build_candles).after(fetch_prices);
     pipeline.job(export_csv).after(build_candles);
 }

@@ -29,15 +29,20 @@ fn prices_are_fetched_every_half_hour_of_a_trading_day() {
 #[test]
 fn a_trading_day_and_a_saturday_at_a_glance() {
     let schedules = Schedules::of(definition(), Some("production")).unwrap();
-    // Each repeating schedule as one line with its count, then every other firing in order.
+    // Each schedule that fires more than twice a day as one line with its count, then every other
+    // firing in order.
     let summary = |firings: Vec<Firing>| -> Vec<String> {
-        let mut repeating = std::collections::BTreeMap::<String, usize>::new();
-        for firing in firings.iter().filter(|firing| firing.repeats) {
-            *repeating.entry(firing.schedule.clone()).or_default() += 1;
+        let mut counts = std::collections::BTreeMap::<String, usize>::new();
+        for firing in &firings {
+            *counts.entry(firing.schedule.clone()).or_default() += 1;
         }
-        let mut lines: Vec<String> =
-            repeating.into_iter().map(|(schedule, count)| format!("{schedule} x{count}")).collect();
-        let once = firings.iter().filter(|firing| !firing.repeats);
+        let often = |schedule: &str| counts[schedule] > 2;
+        let mut lines: Vec<String> = counts
+            .iter()
+            .filter(|(schedule, _)| often(schedule))
+            .map(|(schedule, count)| format!("{schedule} x{count}"))
+            .collect();
+        let once = firings.iter().filter(|firing| !often(&firing.schedule));
         lines.extend(once.map(|firing| format!("{} {}", firing.occurrence.local().time(), firing.schedule)));
         lines
     };
@@ -137,7 +142,7 @@ fn the_definition_has_no_problems() {
 #[test]
 fn in_dev_prices_are_fetched_every_five_minutes_all_day() {
     let schedules = Schedules::of(definition(), Some("dev")).unwrap();
-    assert_eq!(schedules.on("fetch_prices", date(2026, 11, 23)).unwrap().len(), 288);
+    assert_eq!(schedules.on("fetch_prices_dev", date(2026, 11, 23)).unwrap().len(), 288);
 }
 
 #[test]

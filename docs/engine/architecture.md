@@ -91,11 +91,11 @@ message broker; [Performance](performance.md#at-scale) measures how far that goe
 | `job/warnings.rs` | A call's `run.warn` warnings, bounded. |
 | `job/for_date.rs` | `ForDate`, the date a dated job's run is for. |
 | `job/choices.rs` | The values a person can pick for a field: an enum's unit variants, read from its serde code. |
-| `pipeline/mod.rs` | `Pipeline` and `JobBuilder`: what starts a job and on what conditions (schedules of either kind, links, needs, `only_if`). A job's own facts are in its attribute, so a pipeline holds only relations. |
+| `pipeline/mod.rs` | `Pipeline` and `JobBuilder`: what starts a job and on what conditions (schedules, links, needs, `only_if`). A job's own facts are in its attribute, so a pipeline holds only relations. |
 | `pipeline/link.rs` | `.after` parents, tuples, `.map`. |
 | `pipeline/need.rs` | `done_within`, `done_on_same_date`. |
-| `schedule/mod.rs` | `daily_at`, `every`, the schedule builder `Schedule<I, K>`, whose kind `K` (`Every` or `Daily`) decides which of `between`, `stretched` and `shifted` it has (`varies_in` may return either kind), `for_each_input`, `Occurrence` and a job's `DateIs`. |
-| `schedule/compile.rs` | A schedule as one environment runs it: its name, its variant for the environment, and the problems of its variants. |
+| `schedule/mod.rs` | `daily_at`, `every`, the schedule builder `Schedule<I>`, `for_each_input`, `Occurrence` and a job's `DateIs`. |
+| `schedule/compile.rs` | A schedule ready to fire: its name, and its times checked. |
 | `schedule/rule.rs` | Rules about dates written by the product: a job's `dates`, `not_before` and `not_after` rules, the public `DateRule` trait that takes them with or without the job's input, the type-erased `Rule`, and the name a rule or an `.only_if` test is shown by. |
 | `schedule/times.rs` | Turning a schedule and a date into occurrences; zone resolution. Pure. |
 | `schedule/plan.rs` | A date's plan: override, the job's dates or normal times; occurrences between two instants; next occurrence; the times hash and an occurrence's expiry. No database: the caller reads the overrides. |

@@ -168,9 +168,7 @@ the fix, on:
 - an empty or unknown zone, an environment the definition does not list, an empty environment,
   weekday or day-of-month list, a time that does not parse, an interval under one second or over
   one day, a day of the month outside 1 to 31, an `expire_after` under one minute, a second
-  schedule with no name, `daily_at` with no times, `.shifted` by a day or more, `.stretched(0)`;
-- a variant that changes more than when the schedule fires, or names an environment twice or one
-  the schedule does not exist in;
+  schedule with no name, `daily_at` with no times;
 - a job's `environments` list that is empty or names an environment the definition does not list,
   and a schedule of that job limited to an environment outside the list;
 - a `dates` rule, `not_before` rule, `not_after` rule or `.only_if` test written as a

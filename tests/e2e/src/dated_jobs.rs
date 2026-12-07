@@ -289,12 +289,6 @@ pub(crate) fn dated_rules_jobs(pipeline: &mut Pipeline) {
     pipeline.job(dated_program);
     pipeline
         .job(dated_by_its_schedule_only)
-        .schedule(daily_at(["04:00"]).on_weekdays([Weekday::Sat]).in_environments([CHECK_ONLY]).named("weekday_dates"))
-        .schedule(
-            daily_at(["05:00"])
-                .in_environments([CHECK_ONLY])
-                .varies_in([CHECK_ONLY], |s| s.shifted(15.minutes()))
-                .named("varied_times"),
-        );
+        .schedule(daily_at(["04:00"]).on_weekdays([Weekday::Sat]).in_environments([CHECK_ONLY]).named("weekday_dates"));
     pipeline.job(yesterday_at_most).schedule(daily_at(["03:00"]).in_environments(["rules"]).named("yesterday_at_most"));
 }

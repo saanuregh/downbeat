@@ -66,24 +66,17 @@ pub(crate) fn scheduling_rules_jobs(pipeline: &mut Pipeline) {
         .schedule(all_day().expire_after(1.hours()).named("every_ten_minutes"))
         .schedule(all_day().expire_after(1.minutes()).named("missed_and_expired"))
         .schedule(every(1.seconds()).expire_after(1.hours()).in_environments(["firing"]).named("every_second"))
-        // Fires on the 31st only, so the calendar of 2030-01-31 shows its normal window.
+        // Fires on the 31st only, so the calendar of 2030-01-31 shows its normal times.
         .schedule(
-            every(30.minutes())
-                .between("09:00", "10:00")
+            daily_at(["09:00", "09:30", "10:00"])
                 .on_days_of_month([31])
                 .in_environments(RULES)
-                .named("replaced_window"),
+                .named("three_times_on_the_31st"),
         );
     let mut never = pipeline
         .job(never_on_the_clock)
         .schedule(at_three().named("never_fires"))
-        .schedule(
-            every(10.minutes())
-                .between("03:00", "03:01")
-                .expire_after(1.hours())
-                .in_environments(RULES)
-                .named("missed_window"),
-        )
+        .schedule(daily_at(["03:00"]).expire_after(1.hours()).in_environments(RULES).named("missed_at_three"))
         .schedule(every(1.hours()).in_environments(RULES).named("all_day_every"));
     for index in 0..CROWD {
         never = never.schedule(at_three().named(&format!("crowd_{index:02}")));

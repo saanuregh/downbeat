@@ -92,16 +92,15 @@ impl<J, P> std::fmt::Debug for JobBuilder<'_, J, P> {
 // Each method records its effect at once, so ignoring the returned builder is fine.
 #[allow(clippy::return_self_not_must_use)]
 impl<J: Job, P> JobBuilder<'_, J, P> {
-    /// Start the job at a schedule's times, of either kind. The schedule must supply the job's
-    /// input.
-    pub fn schedule<K>(self, schedule: Schedule<J::Input, K>) -> Self {
+    /// Start the job at a schedule's times. The schedule must supply the job's input.
+    pub fn schedule(self, schedule: Schedule<J::Input>) -> Self {
         self.entry.schedules.push(schedule.spec);
         self
     }
 
     /// Start the job at each of these schedules' times, as [`JobBuilder::schedule`] does for one,
     /// such as one schedule per broker. Every schedule after a job's first needs a name.
-    pub fn schedules<K>(self, schedules: impl IntoIterator<Item = Schedule<J::Input, K>>) -> Self {
+    pub fn schedules(self, schedules: impl IntoIterator<Item = Schedule<J::Input>>) -> Self {
         self.entry.schedules.extend(schedules.into_iter().map(|schedule| schedule.spec));
         self
     }

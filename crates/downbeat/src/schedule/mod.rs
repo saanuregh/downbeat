@@ -19,37 +19,26 @@ use crate::job::JobData;
 pub use rule::DateRule;
 pub(crate) use rule::DatesRule;
 pub(crate) use rule::{NotAfterRule, NotBeforeRule, erase, rule_name, unnamed};
-pub(crate) use times::{CompiledSchedule, DayPlan, Times, Varied};
+pub(crate) use times::{CompiledSchedule, DayPlan, Times};
 
 /// Fire every day at these wall-clock times, such as `daily_at(["07:33", "08:01"])`. Any list of
 /// strings works, so computed times need no conversion.
-pub fn daily_at(times: impl IntoIterator<Item = impl AsRef<str>>) -> Schedule<(), Daily> {
+pub fn daily_at(times: impl IntoIterator<Item = impl AsRef<str>>) -> Schedule<()> {
     Schedule::new(ScheduleForm::daily_at(times))
 }
 
-/// Fire every interval, counted from local midnight, or from the start of a window when it has
-/// one. One second is the minimum.
-pub fn every(interval: Duration) -> Schedule<(), Every> {
+/// Fire every interval all day, counted from local midnight. One second is the minimum.
+pub fn every(interval: Duration) -> Schedule<()> {
     Schedule::new(ScheduleForm::Every(interval))
 }
 
-/// The kind of a schedule made by [`every`]: it has [`Schedule::between`] and
-/// [`Schedule::stretched`].
-#[derive(Debug, Clone, Copy)]
-pub struct Every;
-
-/// The kind of a schedule made by [`daily_at`]: it has [`Schedule::shifted`].
-#[derive(Debug, Clone, Copy)]
-pub struct Daily;
-
-/// A schedule whose runs take an input of type `I`. `I` is `()` until `.input(…)` is given. `K`
-/// is its kind, [`Every`] or [`Daily`], which decides the methods it has.
-pub struct Schedule<I, K> {
+/// A schedule whose runs take an input of type `I`. `I` is `()` until `.input(…)` is given.
+pub struct Schedule<I> {
     pub(crate) spec: ScheduleSpec,
-    marker: PhantomData<fn() -> (I, K)>,
+    marker: PhantomData<fn() -> I>,
 }
 
-impl<I, K> std::fmt::Debug for Schedule<I, K> {
+impl<I> std::fmt::Debug for Schedule<I> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Schedule").field("form", &self.spec.form).field("name", &self.spec.name).finish_non_exhaustive()
     }
@@ -64,8 +53,7 @@ pub struct Occurrence {
 }
 
 impl Occurrence {
-    /// The local date the occurrence belongs to. For a window that crosses midnight, the date it
-    /// started on.
+    /// The local date the occurrence belongs to.
     pub fn date(&self) -> NaiveDate {
         self.date
     }
@@ -123,7 +111,6 @@ pub(crate) type InputFn = Arc<dyn Fn(&Occurrence) -> Result<Value, String> + Sen
 pub(crate) struct ScheduleSpec {
     pub(crate) name: Option<String>,
     pub(crate) form: ScheduleForm,
-    pub(crate) window: Option<(String, String)>,
     pub(crate) weekdays: Option<Vec<Weekday>>,
     pub(crate) month_days: Option<Vec<u32>>,
     pub(crate) input: Option<InputFn>,
@@ -132,39 +119,16 @@ pub(crate) struct ScheduleSpec {
     pub(crate) for_previous_date: bool,
     /// `.only_after_job_dates()`: no occurrences on a day after one that is not the job's date.
     pub(crate) only_after_job_dates: bool,
-    /// `.shifted(…)`: how much later the daily times are.
-    pub(crate) shift: Duration,
-    /// `.stretched(…)`: what the interval is multiplied by.
-    pub(crate) stretch: u32,
-    /// `.varies_in(…)`, in the order written.
-    pub(crate) variants: Vec<Variant>,
     /// From `.for_each_input(…)`: the input's text, made fit for a name, ending the schedule's name.
     pub(crate) name_suffix: Option<String>,
-    /// Set on the schedule `.varies_in(…)` gives its change, so a schedule the change builds anew,
-    /// which has none of the schedule's other settings, is told apart.
-    pub(crate) given_to_variant: bool,
 }
 
-/// One `.varies_in(…)`: the environments it names and the schedule as its change left it. Only the
-/// fields that say when the schedule fires are used; the name, input, environments,
-/// `.for_previous_date()` and `.only_after_job_dates()` stay the schedule's own.
-#[derive(Clone)]
-pub(crate) struct Variant {
-    pub(crate) environments: Vec<String>,
-    pub(crate) spec: ScheduleSpec,
-    /// What the change altered that a variant must leave alone, for `check` to name.
-    pub(crate) refused_changes: Vec<&'static str>,
-    /// The change returned a schedule it built anew rather than the one it was given.
-    pub(crate) built_anew: bool,
-}
-
-impl<K> Schedule<(), K> {
+impl Schedule<()> {
     fn new(form: ScheduleForm) -> Self {
         Schedule {
             spec: ScheduleSpec {
                 name: None,
                 form,
-                window: None,
                 weekdays: None,
                 month_days: None,
                 input: None,
@@ -172,11 +136,7 @@ impl<K> Schedule<(), K> {
                 expire_after: None,
                 for_previous_date: false,
                 only_after_job_dates: false,
-                shift: Duration::ZERO,
-                stretch: 1,
-                variants: Vec::new(),
                 name_suffix: None,
-                given_to_variant: false,
             },
             marker: PhantomData,
         }
@@ -186,22 +146,19 @@ impl<K> Schedule<(), K> {
     /// `<name>_<value>`, where the name is the schedule's (default: the job's) and the value is its
     /// `Display` text in lower case, with each run of other characters than letters and digits made
     /// one `_`. Pass the list to `.schedules(…)`. Two values with one text are a `check` problem.
-    pub fn for_each_input<T: JobData + Display + Clone>(
-        self,
-        inputs: impl IntoIterator<Item = T>,
-    ) -> Vec<Schedule<T, K>> {
+    pub fn for_each_input<T: JobData + Display + Clone>(self, inputs: impl IntoIterator<Item = T>) -> Vec<Schedule<T>> {
         inputs
             .into_iter()
             .map(|value| {
                 let mut spec = self.spec.clone();
                 spec.name_suffix = Some(name_suffix(&value.to_string()));
-                Schedule::<(), K> { spec, marker: PhantomData }.input(move |_| value.clone())
+                Schedule::<()> { spec, marker: PhantomData }.input(move |_| value.clone())
             })
             .collect()
     }
 
     /// The input of each run, computed from the occurrence. Required when the job takes an input.
-    pub fn input<T, F>(self, input: F) -> Schedule<T, K>
+    pub fn input<T, F>(self, input: F) -> Schedule<T>
     where
         T: JobData,
         F: Fn(&Occurrence) -> T + Send + Sync + 'static,
@@ -214,57 +171,7 @@ impl<K> Schedule<(), K> {
     }
 }
 
-impl<I> Schedule<I, Every> {
-    /// Fire from the first time to the second, inclusive. A window that crosses midnight belongs
-    /// to the date it started on.
-    #[must_use]
-    pub fn between(mut self, start: &str, end: &str) -> Self {
-        self.spec.window = Some((start.to_owned(), end.to_owned()));
-        self
-    }
-
-    /// The interval multiplied by `factor`, such as three times slower outside production. Calls
-    /// multiply.
-    #[must_use]
-    pub fn stretched(mut self, factor: u32) -> Self {
-        self.spec.stretch = self.spec.stretch.saturating_mul(factor);
-        self
-    }
-}
-
-impl<I> Schedule<I, Daily> {
-    /// Every time this much later, such as one environment's runs a minute after another's. A
-    /// time moved past midnight fires early the next day and still belongs to the date it was
-    /// moved from, as a window that crosses midnight does. Less than a day; calls add up.
-    #[must_use]
-    pub fn shifted(mut self, by: Duration) -> Self {
-        self.spec.shift = self.spec.shift.saturating_add(by);
-        self
-    }
-}
-
-impl<I, K> Schedule<I, K> {
-    /// This schedule, firing every interval all day instead, as [`every`] would. It keeps its
-    /// name, input, environments, weekdays, days of the month, expiry,
-    /// `.for_previous_date()` and `.only_after_job_dates()`, and drops its times, window, stretch and shift. For a variant of the
-    /// other kind: `.varies_in(["dev"], |s| s.every(5.minutes()))`.
-    #[must_use]
-    pub fn every(self, interval: Duration) -> Schedule<I, Every> {
-        self.with_form(ScheduleForm::Every(interval))
-    }
-
-    /// This schedule, firing every day at these wall-clock times instead, as [`daily_at`] would.
-    /// It keeps what [`Schedule::every`] keeps, and drops its interval, window, stretch and shift.
-    #[must_use]
-    pub fn daily_at(self, times: impl IntoIterator<Item = impl AsRef<str>>) -> Schedule<I, Daily> {
-        self.with_form(ScheduleForm::daily_at(times))
-    }
-
-    fn with_form<New>(self, form: ScheduleForm) -> Schedule<I, New> {
-        let spec = ScheduleSpec { form, window: None, stretch: 1, shift: Duration::ZERO, ..self.spec };
-        Schedule { spec, marker: PhantomData }
-    }
-
+impl<I> Schedule<I> {
     /// Only on these weekdays.
     #[must_use]
     pub fn on_weekdays(mut self, weekdays: impl IntoIterator<Item = Weekday>) -> Self {
@@ -279,7 +186,9 @@ impl<I, K> Schedule<I, K> {
         self
     }
 
-    /// The schedule exists only in these environments.
+    /// The schedule exists only in these environments. For other times elsewhere, give the job a
+    /// second schedule with its own name, such as
+    /// `every(15.minutes()).named("poll_slow").in_environments(["dev"])`.
     #[must_use]
     pub fn in_environments(mut self, environments: impl IntoIterator<Item = impl AsRef<str>>) -> Self {
         self.spec.environments = Some(environments.into_iter().map(|name| name.as_ref().to_owned()).collect());
@@ -317,48 +226,6 @@ impl<I, K> Schedule<I, K> {
     #[must_use]
     pub fn named(mut self, name: &str) -> Self {
         self.spec.name = Some(name.to_owned());
-        self
-    }
-
-    /// In these environments, the schedule as `change` leaves it: the same schedule, with the same
-    /// name and input, firing at other times there. `change` may alter only when it fires (times,
-    /// interval, window, weekdays, days of the month, expiry), such as
-    /// `|s| s.shifted(15.minutes())` or `|s| s.stretched(3)`, or make it the other kind with
-    /// `|s| s.every(5.minutes())` or `|s| s.daily_at(["07:00"])`. It must change the schedule it
-    /// is given: one it builds anew is a `check` problem. Each environment must be one the
-    /// schedule exists in, and at most one variant may name it.
-    #[must_use]
-    pub fn varies_in<Changed>(
-        mut self,
-        environments: impl IntoIterator<Item = impl AsRef<str>>,
-        change: impl FnOnce(Self) -> Schedule<I, Changed>,
-    ) -> Self {
-        let mut before = self.spec.clone();
-        before.variants = Vec::new();
-        before.given_to_variant = true;
-        let after = change(Schedule { spec: before.clone(), marker: PhantomData }).spec;
-        let built_anew = !after.given_to_variant;
-        let same_input = match (&before.input, &after.input) {
-            (None, None) => true,
-            (Some(before), Some(after)) => Arc::ptr_eq(before, after),
-            _ => false,
-        };
-        let refused_changes = [
-            (after.name != before.name, "name"),
-            (after.environments != before.environments, "environments"),
-            (!same_input, "input"),
-            (after.for_previous_date != before.for_previous_date, ".for_previous_date()"),
-            (after.only_after_job_dates != before.only_after_job_dates, ".only_after_job_dates()"),
-        ]
-        .into_iter()
-        .filter_map(|(changed, what)| changed.then_some(what))
-        .collect();
-        self.spec.variants.push(Variant {
-            environments: environments.into_iter().map(|name| name.as_ref().to_owned()).collect(),
-            spec: after,
-            refused_changes,
-            built_anew,
-        });
         self
     }
 }

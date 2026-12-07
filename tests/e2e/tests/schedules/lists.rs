@@ -88,9 +88,8 @@ async fn the_schedules_list_keeps_one_job_s_schedules_when_asked() {
     assert_eq!(answer["error"]["code"], -32_602, "{answer}");
 }
 
-/// The first time of `replaced_window` after `after`: every half hour from 09:00 to 10:00 UTC on a
-/// 31st.
-fn next_replaced_window_time(after: DateTime<Utc>) -> DateTime<Utc> {
+/// The first time of `three_times_on_the_31st` after `after`: 09:00, 09:30 or 10:00 UTC on a 31st.
+fn next_time_on_the_31st(after: DateTime<Utc>) -> DateTime<Utc> {
     after
         .date_naive()
         .iter_days()
@@ -108,22 +107,22 @@ fn next_replaced_window_time(after: DateTime<Utc>) -> DateTime<Utc> {
 async fn the_next_occurrence_is_the_schedules_next_time_even_after_a_failed_fire() {
     let database = Database::fresh().await;
     let rpc = local_rpc_in(&database, "rules").await;
-    let registered = "SELECT EXISTS (SELECT 1 FROM downbeat.schedule_state WHERE schedule = 'replaced_window')";
+    let registered = "SELECT EXISTS (SELECT 1 FROM downbeat.schedule_state WHERE schedule = 'three_times_on_the_31st')";
     eventually(&database.pool, registered, SOON).await;
     // What a failed fire leaves behind: the server tries again in a minute.
     sqlx::query(
-        "UPDATE downbeat.schedule_state SET next_due_at = now() + interval '1 minute' WHERE schedule = 'replaced_window'",
+        "UPDATE downbeat.schedule_state SET next_due_at = now() + interval '1 minute' WHERE schedule = 'three_times_on_the_31st'",
     )
     .execute(&database.pool)
     .await
     .unwrap();
-    let expected = next_replaced_window_time(Utc::now());
+    let expected = next_time_on_the_31st(Utc::now());
 
     let schedules = rpc.call::<Vec<ScheduleView>>(Request::SchedulesList { job: None }).await;
     let job = rpc.call::<JobView>(Request::JobsGet { name: "on_the_clock".into() }).await;
 
     let view = |name: &str| schedules.iter().find(|schedule| schedule.name == name).unwrap();
-    assert_eq!(view("replaced_window").next_occurrence, Some(expected));
+    assert_eq!(view("three_times_on_the_31st").next_occurrence, Some(expected));
     assert_eq!(view("dates_rule_panics").next_occurrence, None, "a schedule whose dates rule fails has none");
     assert_eq!(job.next_occurrence, Some(expected), "the soonest of the job's schedules");
 }
@@ -208,14 +207,4 @@ async fn the_schedules_list_shows_a_schedule_that_cannot_fire_until_it_fires_aga
     let schedules = rpc.call::<Vec<ScheduleView>>(Request::SchedulesList { job: None }).await;
     let after = schedules.iter().find(|schedule| schedule.name == "dates_rule_panics").unwrap();
     assert_eq!(after.failing, None);
-}
-
-#[test]
-fn check_prints_a_schedule_s_variants_after_its_own_times() {
-    let (ok, printed) = support::e2e_app(&["check"]);
-    assert!(ok, "{printed}");
-    assert!(
-        printed.contains("schedule (varied_times): UTC daily at 05:00, in check_only (check_only: daily at 05:15)"),
-        "{printed}"
-    );
 }

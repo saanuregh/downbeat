@@ -51,7 +51,7 @@ pub use job::{
     Program, ProgramSpec, RetryOn, Run, Shape, Start, Started, fail, not_ready, skip,
 };
 pub use pipeline::{HasParents, JobBuilder, MapExt, Mapped, Need, NeedOn, NoParents, Parents, Pipeline};
-pub use schedule::{Daily, DateIs, DateRule, Every, Occurrence, Schedule, daily_at, every};
+pub use schedule::{DateIs, DateRule, Occurrence, Schedule, daily_at, every};
 pub use units::DurationExt;
 
 pub use crate::rpc::types::{FailedBecause, RunStatus, RunView, SkippedBecause, StartRequest, StartedBy};

@@ -141,7 +141,8 @@ pub(crate) fn accounts(pipeline: &mut Pipeline) {
     // The brokers share API keys between environments, so dev refreshes a minute after production.
     pipeline
         .job(refresh_token)
-        .schedule(daily_at(["07:33"]).expire_after(1.hours()).varies_in(["dev"], |s| s.shifted(1.minutes())));
+        .schedule(daily_at(["07:33"]).expire_after(1.hours()).in_environments(["production"]))
+        .schedule(daily_at(["07:34"]).expire_after(1.hours()).named("refresh_token_dev").in_environments(["dev"]));
     pipeline.job(notify_users).after(refresh_token).only_if(some_refreshes_failed);
     pipeline.job(confirm_refreshed).after(refresh_token).only_if(every_refresh_succeeded);
     pipeline

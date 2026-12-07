@@ -1,14 +1,9 @@
-//! Turning a schedule as written into one ready to fire: its name, its times checked, and with
-//! `.varies_in(…)` the variant of the environment the registry is built for.
+//! Turning a schedule as written into one ready to fire: its name and its times checked.
 
-use std::collections::BTreeSet;
-use std::sync::Arc;
-
-use chrono::TimeDelta;
 use chrono_tz::Tz;
 
 use super::times::parse_time;
-use super::{CompiledSchedule, ScheduleForm, ScheduleSpec, Times, Varied};
+use super::{CompiledSchedule, ScheduleForm, ScheduleSpec, Times};
 use crate::registry::Problems;
 
 /// The schedule's name: its own or the job's, ending with the input's text from
@@ -28,119 +23,18 @@ pub(crate) fn name_of(spec: &ScheduleSpec, job: &str, problems: &mut Problems) -
     }
 }
 
-/// The problems of a schedule's variants that need the definition's environments: each must name
-/// environments the schedule exists in, and no environment twice.
-pub(crate) fn check_variants(name: &str, spec: &ScheduleSpec, known: &[String], problems: &mut Problems) {
-    let mut named = BTreeSet::new();
-    for variant in &spec.variants {
-        if variant.environments.is_empty() {
-            problems.add(name, "a variant names no environment; name one or remove it");
-        }
-        for environment in &variant.environments {
-            if !named.insert(environment) {
-                problems.add(name, format!("two variants name {environment}; give each environment one"));
-            }
-            match &spec.environments {
-                Some(own) if !own.contains(environment) => problems.add(
-                    name,
-                    format!(
-                        "it varies in {environment}, where it does not exist: add {environment} to its .in_environments(…) or remove the variant"
-                    ),
-                ),
-                _ if !known.contains(environment) => {
-                    problems.add(name, format!("environment '{environment}' is not one the definition lists"));
-                }
-                _ => {}
-            }
-        }
-        if variant.built_anew {
-            problems.add(
-                name,
-                "a variant builds a new schedule; change the one it is given, such as |s| s.every(5.minutes()), so it keeps the schedule's other settings",
-            );
-            continue;
-        }
-        for what in &variant.refused_changes {
-            problems.add(
-                name,
-                format!("a variant changes its {what}; a variant changes only when the schedule fires, so change that on the schedule itself"),
-            );
-        }
-        if !variant.spec.variants.is_empty() {
-            problems.add(
-                name,
-                "a variant has variants of its own; a variant changes only when the schedule fires, so change that on the schedule itself",
-            );
-        }
-    }
-}
-
-/// The schedule as it fires in `environment`: the variant that names it, else the schedule as
-/// written. `None` for every environment (`check`) is the schedule as written. Every variant is
-/// checked whichever is picked, so each environment's build reports the same problems.
-pub(crate) fn compile(
-    name: &str,
-    job: &'static str,
-    mut spec: ScheduleSpec,
-    zone: Tz,
-    environment: Option<&str>,
-    problems: &mut Problems,
-) -> Option<CompiledSchedule> {
-    let variants = std::mem::take(&mut spec.variants);
-    if variants.is_empty() {
-        return compile_one(name, job, spec, zone, problems);
-    }
-    let mut compiled_variants = Vec::new();
-    for variant in variants {
-        // The variant's times, with everything else the schedule's own.
-        let times = ScheduleSpec {
-            name: spec.name.clone(),
-            input: spec.input.clone(),
-            environments: spec.environments.clone(),
-            for_previous_date: spec.for_previous_date,
-            only_after_job_dates: spec.only_after_job_dates,
-            variants: Vec::new(),
-            name_suffix: spec.name_suffix.clone(),
-            ..variant.spec
-        };
-        let subject = format!("{name} in {}", variant.environments.join(", "));
-        compiled_variants.push((variant.environments, compile_one(&subject, job, times, zone, problems)));
-    }
-    let base = compile_one(name, job, spec, zone, problems)?;
-    let mut variants = Vec::new();
-    for (environments, compiled) in compiled_variants {
-        let mut compiled = compiled?;
-        name.clone_into(&mut compiled.name);
-        variants.push((environments, compiled));
-    }
-    let picked = environment
-        .and_then(|current| variants.iter().find(|(environments, _)| environments.iter().any(|e| e == current)))
-        .map_or_else(|| base.clone(), |(_, variant)| variant.clone());
-    Some(CompiledSchedule { varied: Some(Arc::new(Varied { base, variants })), ..picked })
-}
-
 /// The shortest `expire_after`: firing comes at least a poll after the occurrence, so a shorter
 /// limit can drop every occurrence.
 const SHORTEST_EXPIRY: std::time::Duration = std::time::Duration::from_mins(1);
 
-fn compile_one(
+/// The schedule ready to fire; each problem with it goes to `problems`.
+pub(crate) fn compile(
     name: &str,
     job: &'static str,
     spec: ScheduleSpec,
     zone: Tz,
     problems: &mut Problems,
-) -> Option<CompiledSchedule> {
-    let window = match &spec.window {
-        Some((start, end)) => match (parse_time(start), parse_time(end)) {
-            (Ok(start), Ok(end)) => Some((start, end)),
-            (Err(error), _) | (_, Err(error)) => {
-                problems.add(name, error);
-                return None;
-            }
-        },
-        None => None,
-    };
-    shift_and_stretch_problems(name, &spec, problems);
+) -> CompiledSchedule {
     let times = match spec.form {
         ScheduleForm::DailyAt(texts) => {
             if texts.is_empty() {
@@ -157,7 +51,6 @@ fn compile_one(
             Times::DailyAt(times)
         }
         ScheduleForm::Every(interval) => {
-            let interval = interval.saturating_mul(spec.stretch.max(1));
             if interval.as_secs() < 1 {
                 problems.add(name, "the shortest interval is one second");
             }
@@ -169,7 +62,7 @@ fn compile_one(
                      .on_weekdays(…) or .on_days_of_month(…)",
                 );
             }
-            Times::Every { interval, window }
+            Times::Every { interval }
         }
     };
     if let Some(days) = &spec.month_days
@@ -191,7 +84,7 @@ fn compile_one(
             "expire_after is under one minute, so an occurrence can expire before the server fires it; give it a minute or more",
         );
     }
-    Some(CompiledSchedule {
+    CompiledSchedule {
         name: name.to_owned(),
         job,
         times,
@@ -203,18 +96,5 @@ fn compile_one(
         expire_after: spec.expire_after,
         for_previous_date: spec.for_previous_date,
         only_after_job_dates: spec.only_after_job_dates,
-        shift: TimeDelta::from_std(spec.shift).unwrap_or(TimeDelta::MAX),
-        varied: None,
-    })
-}
-
-/// `.shifted(…)` and `.stretched(…)` within their limits. Each exists only on its kind of
-/// schedule, so neither can reach the other kind.
-fn shift_and_stretch_problems(name: &str, spec: &ScheduleSpec, problems: &mut Problems) {
-    if spec.stretch == 0 {
-        problems.add(name, ".stretched(0) leaves no interval; give a factor of 1 or more");
-    }
-    if spec.shift >= std::time::Duration::from_hours(24) {
-        problems.add(name, ".shifted(…) moves times by less than a day; for another day use .on_weekdays(…)");
     }
 }

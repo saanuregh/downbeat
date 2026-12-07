@@ -36,9 +36,9 @@ pub async fn backfill_cannot_start(_run: Run, date: ForDate, input: Text) -> Job
     Ok(input)
 }
 
-/// Started by `hourly_window`, an hourly schedule with a window and no `expire_after`.
+/// Started by `every_hour`, an hourly schedule with no `expire_after`.
 #[job]
-pub async fn on_an_hourly_window(_run: Run) -> JobResult<()> {
+pub async fn every_hour_all_day(_run: Run) -> JobResult<()> {
     Ok(())
 }
 
@@ -79,9 +79,7 @@ pub(crate) fn chain_rules_jobs(pipeline: &mut Pipeline) {
             .in_environments(["rules"])
             .named("backfill_input_panics"),
     );
-    pipeline
-        .job(on_an_hourly_window)
-        .schedule(every(1.hours()).between("00:00", "23:00").in_environments(["hourly"]).named("hourly_window"));
+    pipeline.job(every_hour_all_day).schedule(every(1.hours()).in_environments(["hourly"]).named("every_hour"));
     pipeline.job(keeps_three);
     pipeline.job(backfilled_early_day).schedule(
         daily_at(["00:00"]).on_days_of_month([1, 2, 3]).in_environments(["rules"]).named("early_days_but_the_second"),

@@ -76,7 +76,7 @@ fn the_database_is_backed_up_only_in_production() {
 fn in_dev_the_feed_is_polled_every_quarter_hour() {
     assert_eq!(production().on("poll_feed", date(2026, 11, 23)).unwrap().len(), 1_440);
     let dev = Schedules::of(definition(), Some("dev")).unwrap();
-    assert_eq!(dev.on("poll_feed", date(2026, 11, 23)).unwrap().len(), 96);
+    assert_eq!(dev.on("poll_feed_dev", date(2026, 11, 23)).unwrap().len(), 96);
 }
 
 #[test]

@@ -36,7 +36,7 @@ async fn a_refresh_on_an_even_day_refreshes_every_token() {
 fn in_dev_tokens_are_refreshed_a_minute_after_production() {
     let monday = date(2026, 11, 23);
     assert_eq!(times("production", "refresh_token", monday), [time(7, 33)]);
-    assert_eq!(times("dev", "refresh_token", monday), [time(7, 34)]);
+    assert_eq!(times("dev", "refresh_token_dev", monday), [time(7, 34)]);
 }
 
 #[test]

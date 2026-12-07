@@ -30,21 +30,16 @@ async fn summary(_run: Run, date: ForDate) -> JobResult<()> {
 }
 
 /// Every schedule's name, as the reference needs them.
-const NAMES: [&str; 16] = [
+const NAMES: [&str; 11] = [
     "every_second",
     "every_seven_seconds",
     "every_ninety_minutes",
     "every_five_hours",
-    "window_over_the_changes",
-    "window_over_midnight",
-    "window_on_sessions",
+    "every_ten_minutes_on_sessions",
     "times_over_the_changes",
-    "shifted_past_midnight",
     "mondays_and_thursdays",
     "first_and_last_of_the_month",
     "evening_on_sessions",
-    "stretched_in_uat",
-    "shifted_in_uat",
     "summary_evening",
     "summary_next_morning",
 ];
@@ -56,27 +51,21 @@ fn all(pipeline: &mut Pipeline) {
         .schedule(every(7.seconds()).named("every_seven_seconds"))
         .schedule(every(90.minutes()).named("every_ninety_minutes"))
         .schedule(every(5.hours()).named("every_five_hours"))
-        .schedule(every(30.minutes()).between("00:30", "03:30").named("window_over_the_changes"))
-        .schedule(every(7.minutes()).between("23:00", "01:00").named("window_over_midnight"))
         .schedule(daily_at(["01:30", "02:30", "02:45", "23:59"]).named("times_over_the_changes"))
-        .schedule(daily_at(["07:33"]).shifted(17.hours()).named("shifted_past_midnight"))
         .schedule(daily_at(["09:00"]).on_weekdays([Weekday::Mon, Weekday::Thu]).named("mondays_and_thursdays"))
-        .schedule(daily_at(["06:00"]).on_days_of_month([1, 31]).named("first_and_last_of_the_month"))
-        .schedule(every(1.hours()).named("stretched_in_uat").varies_in(["uat"], |s| s.stretched(3)))
-        .schedule(daily_at(["08:00"]).named("shifted_in_uat").varies_in(["uat"], |s| s.shifted(15.minutes())));
+        .schedule(daily_at(["06:00"]).on_days_of_month([1, 31]).named("first_and_last_of_the_month"));
     pipeline
         .job(summary)
-        .schedule(every(10.minutes()).between("09:15", "15:30").named("window_on_sessions"))
+        .schedule(every(10.minutes()).named("every_ten_minutes_on_sessions"))
         .schedule(daily_at(["18:00", "23:30"]).named("evening_on_sessions"))
         .schedule(daily_at(["18:00"]).named("summary_evening"))
         .schedule(daily_at(["07:30"]).for_previous_date().named("summary_next_morning"));
 }
 
-fn schedules(environment: &str) -> Schedules {
+fn schedules() -> Schedules {
     let mut definition = Definition::new("America/New_York");
-    definition.environments(["production", "uat"]);
     definition.pipeline("all", all);
-    Schedules::of(definition, Some(environment)).unwrap()
+    Schedules::of(definition, None).unwrap()
 }
 
 /// The reference, worked out the plain way: each local date's occurrences, materialised once and
@@ -150,27 +139,21 @@ fn instants() -> Vec<DateTime<Utc>> {
 
 #[test]
 fn the_next_occurrence_is_the_first_occurrence_after_the_instant() {
-    for environment in ["production", "uat"] {
-        let schedules = schedules(environment);
-        assert_eq!(schedules.names().len(), NAMES.len());
-        for name in NAMES {
-            let mut plainly = Plainly::new(&schedules, name);
-            for after in instants() {
-                let expected = plainly.next(after);
-                assert!(expected.is_some(), "{name} has an occurrence after {after}");
-                assert_eq!(
-                    schedules.next_after(name, after).unwrap(),
-                    expected,
-                    "{name} in {environment} after {after}"
-                );
-            }
+    let schedules = schedules();
+    assert_eq!(schedules.names().len(), NAMES.len());
+    for name in NAMES {
+        let mut plainly = Plainly::new(&schedules, name);
+        for after in instants() {
+            let expected = plainly.next(after);
+            assert!(expected.is_some(), "{name} has an occurrence after {after}");
+            assert_eq!(schedules.next_after(name, after).unwrap(), expected, "{name} after {after}");
         }
     }
 }
 
 #[test]
 fn the_missed_occurrences_are_every_occurrence_in_the_span() {
-    let schedules = schedules("production");
+    let schedules = schedules();
     let spans = [TimeDelta::seconds(1), TimeDelta::seconds(61), TimeDelta::minutes(95), TimeDelta::hours(30)];
     for name in NAMES {
         let mut plainly = Plainly::new(&schedules, name);

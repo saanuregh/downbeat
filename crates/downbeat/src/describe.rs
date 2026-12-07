@@ -7,93 +7,31 @@ use crate::pipeline::NeedTest;
 use crate::registry::{RegisteredJob, Registry};
 use crate::schedule::{CompiledSchedule, Times};
 use crate::units::format_duration;
-use chrono::{NaiveTime, TimeDelta};
 
-/// A schedule's times in words: `Asia/Kolkata every 30m from 18:45 to 22:30 on Mon, Tue`. A
-/// schedule with variants is written as it is outside them, then each variant's times and what
-/// else it changes: `Asia/Kolkata daily at 07:33 (uat1: daily at 07:34; uat2: daily at 07:35)`.
+/// A schedule's times in words: `Asia/Kolkata every 30m on Mon, Tue, in production`.
 pub(crate) fn schedule(schedule: &CompiledSchedule) -> String {
-    let Some(varied) = &schedule.varied else { return written(schedule) };
-    let base = Parts::of(&varied.base);
-    let variants: Vec<String> = varied
-        .variants
-        .iter()
-        .map(|(environments, variant)| {
-            let parts = Parts::of(variant);
-            let differing: String =
-                parts.filters().zip(base.filters()).filter(|(own, base)| own != base).map(|(own, _)| own).collect();
-            format!("{}: {}{differing}", environments.join(", "), parts.times)
-        })
-        .collect();
-    format!("{} ({})", written(&varied.base), variants.join("; "))
-}
-
-fn written(schedule: &CompiledSchedule) -> String {
-    let parts = Parts::of(schedule);
-    let mut text = format!("{} {}", schedule.zone, parts.times);
-    text.extend(parts.filters());
+    let times = match &schedule.times {
+        Times::DailyAt(times) => {
+            let times: Vec<String> = times.iter().map(|time| time.format("%H:%M").to_string()).collect();
+            format!("daily at {}", times.join(", "))
+        }
+        Times::Every { interval } => format!("every {}", format_duration(*interval)),
+    };
+    let mut text = format!("{} {times}", schedule.zone);
+    let list = |values: &[String]| values.join(", ");
+    if let Some(days) = &schedule.weekdays {
+        write!(text, " on {}", list(&days.iter().map(ToString::to_string).collect::<Vec<_>>())).ok();
+    }
+    if let Some(days) = &schedule.month_days {
+        write!(text, " on day {} of the month", list(&days.iter().map(ToString::to_string).collect::<Vec<_>>())).ok();
+    }
+    if let Some(expire) = schedule.expire_after {
+        write!(text, ", expires after {}", format_duration(expire)).ok();
+    }
     if let Some(environments) = &schedule.environments {
-        write!(text, ", in {}", environments.join(", ")).ok();
+        write!(text, ", in {}", list(environments)).ok();
     }
     text
-}
-
-/// The pieces of a schedule's description that a variant can change, each with its leading
-/// separator, empty when the schedule has none.
-struct Parts {
-    times: String,
-    weekdays: String,
-    month_days: String,
-    expiry: String,
-}
-
-impl Parts {
-    fn of(schedule: &CompiledSchedule) -> Parts {
-        let times = match &schedule.times {
-            Times::DailyAt(times) => {
-                let times: Vec<String> = times.iter().map(|time| daily_time(*time, schedule.shift)).collect();
-                format!("daily at {}", times.join(", "))
-            }
-            Times::Every { interval, window: None } => format!("every {}", format_duration(*interval)),
-            Times::Every { interval, window: Some((start, end)) } => format!(
-                "every {} from {} to {}",
-                format_duration(*interval),
-                start.format("%H:%M"),
-                end.format("%H:%M")
-            ),
-        };
-        let list = |values: &Option<Vec<String>>, before: &str, after: &str| {
-            values.as_ref().map_or_default(|values| format!("{before}{}{after}", values.join(", ")))
-        };
-        Parts {
-            times,
-            weekdays: list(
-                &schedule.weekdays.as_ref().map(|days| days.iter().map(ToString::to_string).collect()),
-                " on ",
-                "",
-            ),
-            month_days: list(
-                &schedule.month_days.as_ref().map(|days| days.iter().map(ToString::to_string).collect()),
-                " on day ",
-                " of the month",
-            ),
-            expiry: schedule
-                .expire_after
-                .map_or_default(|expire| format!(", expires after {}", format_duration(expire))),
-        }
-    }
-
-    /// Everything after the times, in the order written.
-    fn filters(&self) -> impl Iterator<Item = &str> {
-        [&self.weekdays, &self.month_days, &self.expiry].into_iter().map(String::as_str)
-    }
-}
-
-/// A daily time moved by `.shifted(…)`; one moved past midnight says so.
-fn daily_time(time: NaiveTime, shift: TimeDelta) -> String {
-    let (moved, wrapped) = time.overflowing_add_signed(shift);
-    let next_day = if wrapped == 0 { "" } else { " the next day" };
-    format!("{}{next_day}", moved.format("%H:%M"))
 }
 
 /// What starts a job and on what conditions, one phrase each.
@@ -189,8 +127,6 @@ mod tests {
             expire_after: None,
             for_previous_date: false,
             only_after_job_dates: false,
-            shift: TimeDelta::zero(),
-            varied: None,
         }
     }
 
@@ -201,41 +137,14 @@ mod tests {
         assert_eq!(schedule(&at_seven(None)), "Asia/Kolkata daily at 07:00");
     }
 
-    /// The schedule as the registry compiles it in `environment`.
-    fn compiled<K>(schedule: crate::Schedule<(), K>, environment: Option<&str>) -> CompiledSchedule {
-        let mut problems = crate::registry::Problems::default();
-        let compiled = crate::schedule::compile::compile(
-            "token",
-            "token",
-            schedule.spec,
-            chrono_tz::Asia::Kolkata,
-            environment,
-            &mut problems,
-        );
-        compiled.expect("a sound schedule")
-    }
-
     #[test]
-    fn a_schedule_with_variants_prints_each_variant_s_times_in_every_environment() {
+    fn a_schedule_writes_its_days_and_expiry_after_its_times() {
         use crate::units::DurationExt;
-        let staggered = || {
-            crate::daily_at(["07:33"])
-                .in_environments(["production", "uat1", "uat2"])
-                .varies_in(["uat1"], |s| s.shifted(1.minutes()))
-                .varies_in(["uat2"], |s| s.shifted(2.minutes()).expire_after(1.hours()))
-        };
-        let expected = "Asia/Kolkata daily at 07:33, in production, uat1, uat2 \
-                        (uat1: daily at 07:34; uat2: daily at 07:35, expires after 1h)";
-        for environment in [None, Some("production"), Some("uat1")] {
-            assert_eq!(schedule(&compiled(staggered(), environment)), expected, "in {environment:?}");
-        }
-        let stretched =
-            crate::every(5.minutes()).on_days_of_month([1, 15]).varies_in(["staging", "staging4"], |s| s.stretched(3));
-        assert_eq!(
-            schedule(&compiled(stretched, None)),
-            "Asia/Kolkata every 5m on day 1, 15 of the month (staging, staging4: every 15m)"
-        );
-        let late = crate::daily_at(["23:50"]).varies_in(["uat1"], |s| s.shifted(30.minutes()));
-        assert_eq!(schedule(&compiled(late, None)), "Asia/Kolkata daily at 23:50 (uat1: daily at 00:20 the next day)");
+        let mut every = at_seven(None);
+        every.times = Times::Every { interval: 5.minutes() };
+        every.weekdays = Some(vec![chrono::Weekday::Mon, chrono::Weekday::Tue]);
+        every.month_days = Some(vec![1, 15]);
+        every.expire_after = Some(1.hours());
+        assert_eq!(schedule(&every), "Asia/Kolkata every 5m on Mon, Tue on day 1, 15 of the month, expires after 1h");
     }
 }

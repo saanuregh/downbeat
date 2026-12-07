@@ -84,7 +84,7 @@ fn brokers(pipeline: &mut Pipeline) {
     pipeline
         .job(fetch)
         .schedule(daily_at(["07:00"]).named("fetch_morning").in_environments(["production"]).input(|_| 3));
-    pipeline.job(ping).schedule(every(1.hours()).between("09:00", "11:00").named("hourly_ping"));
+    pipeline.job(ping).schedule(every(1.hours()).named("hourly_ping"));
     pipeline.job(seed).schedule(daily_at(["06:00"]).named("seed_dev").in_environments(["dev"]));
     pipeline.job(back_up).schedule(daily_at(["23:00"]).named("nightly_backup"));
     pipeline.job(fan_out);
@@ -134,8 +134,11 @@ fn a_day_lists_every_firing_by_time_then_name() {
     let mut sorted = order.clone();
     sorted.sort();
     assert_eq!(order, sorted);
+    let once: Vec<&Firing> = day.iter().filter(|firing| !firing.repeats).collect();
+    let once_order: Vec<(NaiveTime, &str)> =
+        once.iter().map(|firing| (firing.occurrence.local().time(), firing.schedule.as_str())).collect();
     assert_eq!(
-        &order[..2],
+        &once_order[..2],
         [
             (NaiveTime::from_hms_opt(7, 0, 0).unwrap(), "fetch_morning"),
             (NaiveTime::from_hms_opt(7, 0, 0).unwrap(), "statement_morning"),
@@ -143,12 +146,12 @@ fn a_day_lists_every_firing_by_time_then_name() {
     );
     assert!(day.iter().all(|firing| firing.schedule != "seed_dev"), "seed_dev is for dev only");
 
-    let fetch_firing = &day[0];
+    let fetch_firing = once[0];
     assert_eq!(
         (fetch_firing.job.as_str(), &fetch_firing.input, fetch_firing.for_date, fetch_firing.repeats),
         ("fetch", &json!(3), None, false)
     );
-    let statement_firing = &day[1];
+    let statement_firing = once[1];
     assert_eq!((statement_firing.job.as_str(), statement_firing.for_date), ("statement", Some(monday())));
 
     let pings: Vec<_> = day.iter().filter(|firing| firing.repeats).map(|firing| firing.occurrence.clone()).collect();

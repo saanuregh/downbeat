@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use chrono::{DateTime, NaiveDate, TimeDelta, Utc};
 
 use super::times::dates_covering;
-use super::{CompiledSchedule, DateIs, DatesRule, DayPlan, Occurrence};
+use super::{CompiledSchedule, DateIs, DatesRule, DayPlan, Occurrence, Times};
 use crate::registry::Registry;
 
 /// A dated override as planning reads it: its schedule is off on that date, for the note's reason.
@@ -91,8 +91,8 @@ pub(crate) fn occurrences_between(
 }
 
 /// The first occurrence after `after`, looking ahead at most a year and a few days. A date's times
-/// can fall on the next date (a window across midnight, or a time shifted past it), so the two
-/// dates after the first date with an occurrence are checked too.
+/// can fall on the next date (a time a clock change skips fires at the next valid instant), so the
+/// two dates after the first date with an occurrence are checked too.
 pub(crate) fn next_after(
     registry: &Registry,
     schedule: &CompiledSchedule,
@@ -146,10 +146,14 @@ pub(crate) fn by_schedule(rows: Vec<ScheduleOverride>) -> HashMap<String, Vec<Sc
 }
 
 /// A hash of a schedule's times in this environment, so a changed schedule starts again from now.
-/// A schedule without a shift hashes as it did before `.shifted(…)` existed.
+/// `every` is written as it was when it had an optional window, so its stored hash still matches
+/// and a deploy does not start it again.
 pub(crate) fn times_hash(schedule: &CompiledSchedule) -> String {
-    let hash = format!("{:?}|{:?}|{:?}|{}", schedule.times, schedule.weekdays, schedule.month_days, schedule.zone);
-    if schedule.shift.is_zero() { hash } else { format!("{hash}|shifted {}s", schedule.shift.num_seconds()) }
+    let times = match &schedule.times {
+        Times::DailyAt(times) => format!("DailyAt({times:?})"),
+        Times::Every { interval } => format!("Every {{ interval: {interval:?}, window: None }}"),
+    };
+    format!("{times}|{:?}|{:?}|{}", schedule.weekdays, schedule.month_days, schedule.zone)
 }
 
 /// When an occurrence of this schedule that counts from `from` stops being worth running. An

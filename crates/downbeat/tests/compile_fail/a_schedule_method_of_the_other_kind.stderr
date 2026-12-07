@@ -1,7 +1,0 @@
-error[E0599]: no method named `shifted` found for struct `downbeat::Schedule<(), Every>` in the current scope
-  --> tests/compile_fail/a_schedule_method_of_the_other_kind.rs:10:52
-   |
-10 |     pipeline.job(tick).schedule(every(5.minutes()).shifted(1.minutes()));
-   |                                                    ^^^^^^^ method not found in `downbeat::Schedule<(), Every>`
-   |
-   = note: the method was found for `downbeat::Schedule<I, Daily>`
