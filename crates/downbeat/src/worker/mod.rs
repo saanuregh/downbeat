@@ -1,6 +1,6 @@
 //! The worker: a supervisor that claims runs, keeps their leases, enforces their limits and records
-//! how they end. Each function run gets a child process of its own, which its slot started ahead
-//! as a spare; the worker itself calls only short product code, guarded: preparing a run, a
+//! how they end. Each function run gets a child process of its own, which its slot starts once it
+//! has claimed the run; the worker itself calls only short product code, guarded: preparing a run, a
 //! program job's function and its output check.
 
 mod call;
@@ -29,7 +29,7 @@ use crate::store::claim::{self, Counts, FunctionStart, Held, Requeue};
 use crate::store::ending::{self, Ending};
 use crate::store::runs::RunRow;
 use crate::store::{audit, workers};
-use child_handle::{ChildHandle, Spare};
+use child_handle::ChildHandle;
 use decide::{CallFacts, CallFailure, decide, unreachable};
 use lease::Lease;
 
@@ -144,14 +144,12 @@ async fn refresh(context: Arc<WorkerContext>) {
     }
 }
 
-/// One slot: claim a run from its queue, execute it, repeat. The spare is killed when the slot
-/// stops.
+/// One slot: claim a run from its queue, execute it, repeat.
 async fn serve_slot(context: Arc<WorkerContext>, queue: String) {
     let settings = &context.registry.settings;
-    let mut spare = Spare::start(&context.spawner, context.registry.environment.as_deref());
     while !context.shutdown.stop_claiming.is_cancelled() {
         match claim::claim(&context.pool, &queue, &context.id, settings.lease, &context.jobs).await {
-            Ok(Some(run)) => execute(&context, &mut spare, run).await,
+            Ok(Some(run)) => execute(&context, run).await,
             Ok(None) => {
                 tokio::select! {
                     () = tokio::time::sleep(settings.poll) => {}
@@ -167,13 +165,13 @@ async fn serve_slot(context: Arc<WorkerContext>, queue: String) {
 }
 
 /// Executes one claimed run and records how its turn ended.
-async fn execute(context: &WorkerContext, spare: &mut Spare, mut run: RunRow) {
+async fn execute(context: &WorkerContext, mut run: RunRow) {
     let held = Held { run_id: run.run_id, fence: run.fence };
     let settings = &context.registry.settings;
     let mut lease = Lease::keep(&context.leases, held, settings.heartbeat, settings.lease);
     let decision = match context.registry.job(&run.job_name) {
         Some(job) => match date_a_dateless_run(context, &mut run, job).await {
-            Ok(()) => drive(context, spare, &run, job, &mut lease).await,
+            Ok(()) => drive(context, &run, job, &mut lease).await,
             Err(decision) => decision,
         },
         None => Decision::child_failed("this worker's build does not have the job"),
@@ -207,16 +205,9 @@ async fn date_a_dateless_run(context: &WorkerContext, run: &mut RunRow, job: &Re
 }
 
 /// Prepares the run if it has not begun, takes its turn, calls the function and decides. A
-/// function is called in the slot's spare, taken once the run is prepared, so a run that a
-/// condition stops never waits for a child; the spare is killed when the call ends and the slot
-/// starts its next one.
-async fn drive(
-    context: &WorkerContext,
-    spare: &mut Spare,
-    run: &RunRow,
-    job: &RegisteredJob,
-    lease: &mut Lease,
-) -> Decision {
+/// function is called in a new child, started once the run is prepared, so a run that a condition
+/// stops never starts one; the child is killed when the call ends.
+async fn drive(context: &WorkerContext, run: &RunRow, job: &RegisteredJob, lease: &mut Lease) -> Decision {
     let input = if run.has_begun() {
         let input = run.input.clone().unwrap_or(serde_json::Value::Null);
         if let Err(decision) = prepare::check_latest_start_again(context, run, job, &input, lease).await {
@@ -230,25 +221,23 @@ async fn drive(
         }
     };
 
-    let environment = context.registry.environment.as_deref();
     // A program job needs no child: the worker calls its function and starts its program itself. The
-    // child is taken before the turn, so a child that fails to start never leaves a run that
+    // child is started before the turn, so a child that fails to start never leaves a run that
     // holds its turn without having been called.
     let call_in = match &job.spec.body {
         Body::Program { program, output } => CallIn::Worker(*program, *output),
-        Body::Function(_) => match spare.take(&context.spawner, environment).await {
-            Ok(child) => CallIn::Child(child),
-            Err(error) => {
-                return Decision::child_failed(&format!("the worker could not start a child process ({error})"));
+        Body::Function(_) => {
+            match ChildHandle::start(&context.spawner, context.registry.environment.as_deref()).await {
+                Ok(child) => CallIn::Child(child),
+                Err(error) => {
+                    return Decision::child_failed(&format!("the worker could not start a child process ({error})"));
+                }
             }
-        },
+        }
     };
 
+    // A run that lost its turn drops its unused child here, which kills it.
     if let Err(decision) = take_turn(context, run, job).await {
-        // The function was never called, so its child is still unused.
-        if let CallIn::Child(child) = call_in {
-            *spare = Spare::Ready(child);
-        }
         return decision;
     }
 
@@ -258,14 +247,7 @@ async fn drive(
         CallIn::Worker(program, output) => {
             (call::program(context, run, job, program, output, input, lease).await, Vec::new())
         }
-        CallIn::Child(mut child) => {
-            let ended = call::function(context, &mut child, run, job, input, lease).await;
-            drop(child);
-            if !context.shutdown.stop_claiming.is_cancelled() {
-                *spare = Spare::start(&context.spawner, environment);
-            }
-            ended
-        }
+        CallIn::Child(mut child) => call::function(context, &mut child, run, job, input, lease).await,
     };
     decide(context, run, job, outcome, warnings, started_at)
 }

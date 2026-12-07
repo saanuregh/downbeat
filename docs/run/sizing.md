@@ -18,7 +18,8 @@ A **queue** is a lane runs wait in, named by the job's `queue` policy (default `
 - Put heavy jobs on their own queue, so their slots, memory and machines are sized apart.
 - Every queue needs a running worker. A run whose queue no worker serves waits as
   `no_free_worker`, and the Queues screen says "No running worker serves this queue."
-- An idle slot keeps one spare child process ready for its next run. Each costs memory on the
+- A slot starts a child process for each function run, after it claims the run, so an idle slot
+  costs no child, and each run waits for its child to start. Each busy child costs memory on the
   worker's machine; size the machine for its slots.
 - Each child builds the dependencies its run takes (`definition.provide(…)`), so a worker with
   eight busy slots holds eight sets of them. Keep them small, and a dependency's own connection

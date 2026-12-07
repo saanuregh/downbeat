@@ -1,6 +1,7 @@
-//! Child processes (spec 10.1, 10.3, 10.4): every function run gets a new child, started ahead as
-//! the slot's spare and from one dedicated thread; a child serves one run, holds no database
-//! connection, and must say it is ready within a minute; a child that exits by itself is a crash.
+//! Child processes (spec 10.1, 10.3, 10.4): every function run gets a new child, started once its
+//! slot has claimed the run and from one dedicated thread; a child serves one run, holds no
+//! database connection, and must say it is ready within a minute; a child that exits by itself is
+//! a crash.
 
 use crate::support;
 
@@ -8,7 +9,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use downbeat::InAppClient;
-use downbeat_e2e::process_jobs::{starts_a_mapped_link, touchy_output, *};
+use downbeat_e2e::process_jobs::{starts_a_mapped_link, *};
 use downbeat_e2e::runtime_jobs::{records_its_span, *};
 use downbeat_e2e::{Number, Text, child_pid, definition, leaves_a_task, leaves_a_thread, naps, *};
 use support::{App, Database, SOON, eventually, finished, finished_job, running};
@@ -55,11 +56,28 @@ async fn every_function_run_gets_a_new_child() {
 }
 
 #[tokio::test]
-async fn the_next_child_is_started_when_a_run_ends_and_takes_the_next_run() {
-    let slot = OneSlot::start().await;
-    let first = slot.child().await;
-    let spare = slot.app.one_child_besides(&[first]).await;
-    assert_eq!(slot.child().await, spare, "the next run was called in the spare started after the first");
+async fn an_idle_slot_has_no_child_until_it_claims_a_run() {
+    let database = Database::fresh().await;
+    let client = InAppClient::connect(definition, &database.url).await.unwrap();
+    let app = App::with(&database, &["worker", "--queues", "default=2"], "test");
+    eventually(&database.pool, "SELECT EXISTS (SELECT 1 FROM downbeat.worker)", SOON).await;
+    // Long enough for a child started with the slots to show.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(app.children(), Vec::<u32>::new(), "idle slots started child processes");
+
+    let run = client.start(child_pid, Number { n: 1 }).await.unwrap().run_id();
+    let done = finished(&database.pool, run, SOON).await;
+    assert_eq!(done.status, "succeeded", "{}", done.reason);
+    let child = u32::try_from(done.output.unwrap().as_u64().unwrap()).unwrap();
+    assert_ne!(child, app.pid(), "the function ran in a child");
+
+    let deadline = tokio::time::Instant::now() + SOON;
+    while !app.children().is_empty() {
+        assert!(tokio::time::Instant::now() < deadline, "children after the run: {:?}", app.children());
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(app.children(), Vec::<u32>::new(), "the slot started a child after its run");
 }
 
 #[tokio::test]
@@ -81,17 +99,6 @@ async fn what_a_function_leaves_running_ends_with_its_run() {
 }
 
 #[tokio::test]
-async fn a_program_job_leaves_the_spare_alone() {
-    let slot = OneSlot::start().await;
-    let first = slot.child().await;
-    let spare = slot.app.one_child_besides(&[first]).await;
-
-    let run = slot.client.start(touchy_output, Text { text: "where".into() }).await.unwrap();
-    assert_eq!(slot.finished(run.run_id()).await.status, "succeeded");
-    assert_eq!(slot.child().await, spare, "the program job neither used nor replaced the spare");
-}
-
-#[tokio::test]
 async fn no_child_outlives_a_shutdown() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
@@ -105,11 +112,11 @@ async fn no_child_outlives_a_shutdown() {
         SOON,
     )
     .await;
-    // One busy child and the other slot's spare.
+    // The busy run's child; the idle slot has none.
     let deadline = tokio::time::Instant::now() + SOON;
     let mut busy = app.children();
-    while busy.len() != 2 {
-        assert!(tokio::time::Instant::now() < deadline, "not two children: {busy:?}");
+    while busy.len() != 1 {
+        assert!(tokio::time::Instant::now() < deadline, "not one child: {busy:?}");
         tokio::time::sleep(Duration::from_millis(20)).await;
         busy = app.children();
     }
@@ -144,29 +151,14 @@ async fn a_child_that_is_not_ready_within_a_minute_is_given_up_on() {
         "SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE run_id = '{run}' AND status = 'queued'
           AND queued_reason LIKE '%did not become ready within a minute%')"
     );
-    // The slot's first child takes a minute to be given up on, and the run's own another.
-    eventually(&database.pool, &given_up, Duration::from_secs(150)).await;
+    // The run's child takes a minute to be given up on.
+    eventually(&database.pool, &given_up, Duration::from_secs(90)).await;
     let (calls, failures): (i32, i16) = sqlx::query_as("SELECT calls, failures FROM downbeat.run WHERE run_id = $1")
         .bind(run)
         .fetch_one(&database.pool)
         .await
         .unwrap();
     assert_eq!((calls, failures), (0, 0), "the function was never called, and nothing was counted");
-}
-
-/// The threads of a running process.
-fn threads(pid: u32) -> usize {
-    std::fs::read_dir(format!("/proc/{pid}/task")).map_or(0, Iterator::count)
-}
-
-#[tokio::test]
-async fn an_idle_spare_child_holds_one_thread_until_its_run() {
-    let database = Database::fresh().await;
-    let app = App::with(&database, &["worker", "--queues", "default=1"], "test");
-    let spare = app.one_child_besides(&[]).await;
-    // Ready once its runtime is up; a moment more for any thread it would start.
-    tokio::time::sleep(Duration::from_secs(2)).await;
-    assert!(threads(spare) <= 2, "an idle spare child has {} threads", threads(spare));
 }
 
 #[tokio::test]
@@ -247,23 +239,16 @@ async fn every_process_is_started_from_one_dedicated_thread() {
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
     let app = App::start(&database);
 
-    let run = client.start(sleeps_a_minute, ()).await.unwrap().run_id();
-    eventually(
-        &database.pool,
-        &format!(
-            "SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE run_id = '{run}' AND function_started_at IS NOT NULL)"
-        ),
-        SOON,
-    )
-    .await;
-    // Two spare children (one per slot) and the program job's program.
+    client.start(sleeps_a_minute, ()).await.unwrap();
+    client.start(naps, Number { n: 60_000 }).await.unwrap();
+    // The program job's program and the function run's child, one in each slot.
     let deadline = tokio::time::Instant::now() + SOON;
     let by_thread = loop {
         let by_thread = children_by_thread(app.pid());
-        if by_thread.values().map(Vec::len).sum::<usize>() >= 3 {
+        if by_thread.values().map(Vec::len).sum::<usize>() >= 2 {
             break by_thread;
         }
-        assert!(tokio::time::Instant::now() < deadline, "fewer than three processes: {by_thread:?}");
+        assert!(tokio::time::Instant::now() < deadline, "fewer than two processes: {by_thread:?}");
         tokio::time::sleep(Duration::from_millis(100)).await;
     };
     let _reaper = Reaper(by_thread.values().flatten().copied().collect());

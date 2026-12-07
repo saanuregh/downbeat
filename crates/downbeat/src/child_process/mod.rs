@@ -1,8 +1,9 @@
 //! The child process: where job functions run.
 //!
-//! A worker starts its own binary with `DOWNBEAT_CHILD_FD` set. The child builds the definition,
-//! says it is ready, waits on one thread, and then calls the one function the worker asks for over
-//! the socket on that descriptor. The worker kills it when that run ends. It never touches the engine's tables.
+//! A worker starts its own binary with `DOWNBEAT_CHILD_FD` set once a slot has claimed a run. The
+//! child builds the definition, says it is ready, and then calls the one function the worker asks
+//! for over the socket on that descriptor. The worker kills it when that run ends. It never touches
+//! the engine's tables.
 
 pub(crate) mod protocol;
 
@@ -35,24 +36,11 @@ use crate::registry::Registry;
 type Pending = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Option<Started>, String>>>>>;
 
 /// Runs the child until the worker closes the socket.
-///
-/// A spare child waits for its run on a runtime of one thread, and starts the multi-thread
-/// runtime the function runs on only when the run arrives, so an idle slot costs one thread
-/// rather than one per core.
 pub(crate) fn main(definition: fn() -> Definition, descriptor: &str) -> std::process::ExitCode {
     // A job's log lines go to standard error, each inside a span that names its run.
     crate::cli::init_logging();
-    let waiting = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a tokio runtime");
-    let result = match waiting.block_on(wait_for_run(definition, descriptor)) {
-        Ok(Some(handed_over)) => {
-            drop(waiting);
-            let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("a tokio runtime");
-            runtime.block_on(serve(handed_over))
-        }
-        Ok(None) => Ok(()),
-        Err(error) => Err(error),
-    };
-    match result {
+    let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("a tokio runtime");
+    match runtime.block_on(serve(definition, descriptor)) {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("downbeat child: {error}");
@@ -61,17 +49,9 @@ pub(crate) fn main(definition: fn() -> Definition, descriptor: &str) -> std::pro
     }
 }
 
-/// What the waiting runtime hands to the one the run happens on.
-struct HandedOver {
-    registry: Arc<Registry>,
-    socket: std::os::unix::net::UnixStream,
-    /// The `Go` that ended the wait.
-    first: ToChild,
-}
-
-/// Builds the definition, says it is ready, and waits for the run. `None` when the worker closes
-/// the socket first, as it does to an idle spare when its slot stops.
-async fn wait_for_run(definition: fn() -> Definition, descriptor: &str) -> Result<Option<HandedOver>, ProcessError> {
+/// Builds the definition, says it is ready, waits for the run, and serves it. Ends when the worker
+/// closes the socket, which it may do before the run, when the run loses its turn.
+async fn serve(definition: fn() -> Definition, descriptor: &str) -> Result<(), ProcessError> {
     let descriptor: i32 = descriptor.parse().map_err(|_| ProcessError::Descriptor(descriptor.to_owned()))?;
     let environment = std::env::var(env::ENVIRONMENT).ok();
     let registry = Registry::build_or_explain(definition(), environment.as_deref())?;
@@ -94,24 +74,15 @@ async fn wait_for_run(definition: fn() -> Definition, descriptor: &str) -> Resul
     let mut stream = UnixStream::from_std(socket).map_err(socket_error)?;
     protocol::write(&mut stream, &FromChild::Ready).await.map_err(|_| ProcessError::WorkerGone)?;
 
-    match protocol::read::<_, ToChild>(&mut stream).await.map_err(socket_error)? {
-        None => Ok(None),
-        Some(first @ ToChild::Go { .. }) => {
-            // Messages are read whole, so nothing of the next one is held back here.
-            let socket = stream.into_std().map_err(socket_error)?;
-            Ok(Some(HandedOver { registry, socket, first }))
-        }
+    let first = match protocol::read::<_, ToChild>(&mut stream).await.map_err(socket_error)? {
+        None => return Ok(()),
+        Some(first @ ToChild::Go { .. }) => first,
         // The worker sends `Go` first; anything else is a broken protocol.
-        Some(other) => Err(socket_error(std::io::Error::other(format!("expected Go first, got {other:?}")))),
-    }
-}
+        Some(other) => return Err(socket_error(std::io::Error::other(format!("expected Go first, got {other:?}")))),
+    };
 
-async fn serve(handed_over: HandedOver) -> Result<(), ProcessError> {
-    let HandedOver { registry, socket, first } = handed_over;
     let cancelled = CancellationToken::new();
-    let socket_error = |source| ProcessError::io("the socket to the worker", source);
-    let (mut reader, writer) = UnixStream::from_std(socket).map_err(socket_error)?.into_split();
-
+    let (mut reader, writer) = stream.into_split();
     let (outgoing, receiver) = mpsc::unbounded_channel::<FromChild>();
     tokio::spawn(write_messages(writer, receiver));
 

@@ -79,15 +79,20 @@ fn children_of(pid: u32) -> Vec<u32> {
 #[tokio::test]
 async fn children_are_the_first_to_go_when_memory_runs_out_and_die_with_their_worker() {
     let database = Database::fresh().await;
+    let client = InAppClient::connect(definition, &database.url).await.unwrap();
     let app = App::start(&database);
     let pid = app.pid();
+    // A busy run in each of the two slots, each in a child of its own.
+    for n in [60_000, 60_001] {
+        client.start(naps, Number { n }).await.unwrap();
+    }
     let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
     let children = loop {
         let children = children_of(pid);
         if children.len() >= 2 {
             break children;
         }
-        assert!(tokio::time::Instant::now() < deadline, "the worker started no children");
+        assert!(tokio::time::Instant::now() < deadline, "the worker started fewer than two children");
         tokio::time::sleep(Duration::from_millis(200)).await;
     };
     for child in &children {

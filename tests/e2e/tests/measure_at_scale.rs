@@ -343,7 +343,7 @@ async fn idle_slots_polling() {
     for slots in ladder(&[64, 128, 256, 512, 1024, 2048]) {
         if let Some(per_slot) = memory_per_slot {
             let needed = per_slot * slots as u64;
-            // Each idle slot keeps a spare child; leave the machine a quarter of its memory.
+            // Leave the machine a quarter of its memory.
             if needed > available_memory() * 3 / 4 {
                 println!("{slots} idle slots: skipped, they would need about {} MiB", needed >> 20);
                 break;

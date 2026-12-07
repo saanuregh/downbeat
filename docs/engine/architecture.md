@@ -36,9 +36,8 @@ flowchart LR
 - **Child processes** are the same binary, started by a worker with `DOWNBEAT_CHILD_FD` set.
   `downbeat::run` sees the variable and runs `child_process::main` instead of the command line. A
   child talks to its worker over a Unix socket on descriptor 3, runs one job function's run, and
-  is killed with its process group when the run ends. Each worker slot keeps one spare child
-  started ahead, takes it for its next function run, and starts the next spare when that run
-  ends. One child per run, because a child that never served an earlier run cannot carry its
+  is killed with its process group when the run ends. A worker slot starts a child only once it
+  has claimed and prepared a function run, so an idle slot costs nothing. One child per run, because a child that never served an earlier run cannot carry its
   tasks, threads, processes or globals into the next.
 - **Product code in the worker.** Preparing a run (link adapters, the input type, conditions) and
   a program job's function and output check run in the worker, on blocking threads, guarded and
@@ -120,7 +119,7 @@ message broker; [Performance](performance.md#at-scale) measures how far that goe
 | `worker/prepare.rs` | Preparing a run: running `evaluate` on a blocking thread, storing the input, checking the job's `dates`, `not_after` and `not_before` rules for the run's date, then needs and `if_changed`; and checking the `not_after` rule again before each later call of a run that has begun. |
 | `worker/call.rs` | Calling a function in its child process (`function`), or a program job in the worker (`program`), under its timeout, memory limit, lease and shutdown; product code on blocking threads (`in_worker`). |
 | `worker/lease.rs` | Heartbeats, noticing when a run must stop, and storing the progress and checkpoint still pending before a requeue. |
-| `worker/child_handle.rs` | The worker's handle on a child process, and each slot's `Spare`. |
+| `worker/child_handle.rs` | The worker's handle on a child process: starting it and waiting for its `Ready`. |
 | `periodic.rs` | Running a task on an interval, with a failure or panic logged and the task run again: the server's tasks and the reaper's two clocks. |
 | `reaper.rs` | Taking back lost runs; ending expired, cancelled, given-up and unregistered runs; pruning, on a clock of its own. |
 | `server/mod.rs` | The server role's periodic tasks. |
@@ -255,15 +254,17 @@ sequenceDiagram
     S->>P: lock due schedules, create runs, move watermarks (every poll)
     W->>P: claim the most urgent run (fence raised, lease set)
     W->>W: prepare: input, turn key, conditions
+    W->>C: start a child process
+    C-->>W: Ready
     W->>P: store the input, record the function start (takes the turn)
-    W->>C: Go (the slot's spare child process, which sent Ready when it started)
+    W->>C: Go
     par the call
         C-->>W: Progress, Checkpoint, Start
     and the lease
         W->>P: heartbeat every 15 s (its own pool)
     end
     C-->>W: Ended, with the call's warnings
-    W->>C: kill the process group, start the next spare
+    W->>C: kill the process group
     W->>P: end the run: history row and children, under the chain lock
     S->>P: claim the run's delivery row
     S->>S: on_event(Finished)
@@ -288,14 +289,14 @@ sequenceDiagram
    `not_before` rules for the run's date (skipped as `date_off`, ended as `expired`, or back to the
    queue as `scheduled_later`), and checks needs and `if_changed` against `run_history`. A run
    that has begun is not prepared again; only its `not_after` rule is checked before its next call.
-5. **Start.** `claim::function_started` raises `calls`, which takes the turn (or fails on
-   `run_turn`, and the run is requeued as `waiting_turn`).
-6. **Call.** The slot takes its spare child process (`worker::child_handle::Spare`), and
-   `worker::call::function` sends it `Go`; it sent `Ready` when it started. The child calls the
+5. **Start.** For a function run, the slot starts a child process (`ChildHandle::start`) and
+   waits for its `Ready`; a child that cannot start re-queues the run uncounted. Then
+   `claim::function_started` raises `calls`, which takes the turn (or fails on `run_turn`, the
+   unused child is killed, and the run is requeued as `waiting_turn`).
+6. **Call.** `worker::call::function` sends the child `Go`. The child calls the
    function and sends `Progress`, `Checkpoint` and `Start` messages, and finally `Ended`, with what
    the call warned about (`run.warn`). Meanwhile `worker::lease` heartbeats, and `call` watches the
-   timeout, memory, lease and shutdown. The child is then killed with its process group, and the
-   slot starts its next spare. A program job instead goes through `worker::call::program`: the
+   timeout, memory, lease and shutdown. The child is then killed with its process group. A program job instead goes through `worker::call::program`: the
    worker calls its function, starts the program and checks its output file, with no child.
 7. **Decide and record.** `worker::decide` maps the ending to a `Decision`: `End`, `Requeue`, or
    `Nothing` when the worker no longer holds the run. An `End` keeps the call's warnings; a
@@ -340,7 +341,7 @@ A service's `runs.retry` through `POST /rpc` takes the same path from step 3 on,
    process (or SIGTERM to its program), waits `kill_grace`, and kills it; the run is requeued with
    `interruptions + 1`.
 3. The worker waits up to `kill_grace + 5 s` for the slots, deletes its `worker` row, and the
-   process exits. Each slot's idle spare is killed when the slot stops.
+   process exits.
 
 ## Concurrency and failure handling
 

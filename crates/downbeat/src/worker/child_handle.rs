@@ -1,5 +1,4 @@
-//! A worker's handle on one child process, which serves one run, and the spare each slot starts
-//! ahead for its next run.
+//! A worker's handle on one child process, which serves one run.
 
 use std::io;
 use std::os::fd::OwnedFd;
@@ -9,7 +8,6 @@ use std::time::Duration;
 use tokio::net::UnixStream;
 use tokio::net::unix::OwnedWriteHalf;
 use tokio::sync::mpsc;
-use tokio::task::JoinHandle;
 
 use crate::child_process::protocol::{self, FromChild, ToChild};
 use crate::env::{API_KEY, CHILD_FD, COOKIE_KEY, ENVIRONMENT, OIDC_CLIENT_SECRET};
@@ -79,49 +77,5 @@ impl ChildHandle {
     /// The next message, or `None` once the child has closed its end (it exited or crashed).
     pub(crate) async fn next(&mut self) -> Option<FromChild> {
         self.messages.recv().await
-    }
-}
-
-/// A slot's next child, started ahead so that a run does not wait for it.
-pub(crate) enum Spare {
-    Starting(Starting),
-    /// Started for a run whose function was never called, so it is still unused.
-    Ready(ChildHandle),
-    /// Taken by a run, or not started: the next run starts a child itself.
-    None,
-}
-
-/// A child being started in the background. Dropping it cuts the start short, which kills the
-/// child; a child already started goes with the task's output.
-pub(crate) struct Starting(JoinHandle<io::Result<ChildHandle>>);
-
-impl Drop for Starting {
-    fn drop(&mut self) {
-        self.0.abort();
-    }
-}
-
-impl Spare {
-    /// Starts a child in the background.
-    pub(crate) fn start(spawner: &Spawner, environment: Option<&str>) -> Spare {
-        let (spawner, environment) = (spawner.clone(), environment.map(str::to_owned));
-        Spare::Starting(Starting(tokio::spawn(
-            async move { ChildHandle::start(&spawner, environment.as_deref()).await },
-        )))
-    }
-
-    /// The spare once it is ready, or a new child when it did not start or has exited since.
-    pub(crate) async fn take(&mut self, spawner: &Spawner, environment: Option<&str>) -> io::Result<ChildHandle> {
-        let spare = match std::mem::replace(self, Spare::None) {
-            Spare::Starting(mut starting) => (&mut starting.0).await.unwrap_or_else(|join| Err(io::Error::other(join))),
-            Spare::Ready(child) => Ok(child),
-            Spare::None => return ChildHandle::start(spawner, environment).await,
-        };
-        match spare {
-            Ok(child) if !child.process.has_exited() => return Ok(child),
-            Ok(_) => tracing::warn!("the spare child process exited before its run; starting another"),
-            Err(error) => tracing::warn!(%error, "the spare child process did not start; starting another"),
-        }
-        ChildHandle::start(spawner, environment).await
     }
 }

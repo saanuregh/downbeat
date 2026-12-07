@@ -40,7 +40,9 @@ pub(crate) enum ToChild {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "message", rename_all = "snake_case")]
 pub(crate) enum FromChild {
-    /// The child has built the definition and is ready for its run.
+    /// The child has built the definition and is ready for its run. The worker waits for it before
+    /// it takes the run's turn, because a child that cannot start then puts the run back uncounted,
+    /// and the run's timeout starts only once its function can be called.
     Ready,
     Progress {
         text: String,

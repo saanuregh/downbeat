@@ -196,10 +196,6 @@ impl Process {
         self.signal_group(libc::SIGKILL);
     }
 
-    pub(crate) fn has_exited(&self) -> bool {
-        self.exited.load(Ordering::SeqCst)
-    }
-
     /// The resident memory of the process's whole group, in bytes, from `/proc`: the process and
     /// everything it started that is still in its group. Pages two processes share count for
     /// each. `None` when the group has no process left. It reads every process's status, which

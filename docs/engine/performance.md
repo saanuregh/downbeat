@@ -119,7 +119,7 @@ same 1,500,000 runs of 200 jobs, as a person in `--local` mode loads it, with 5 
   the test product, 1 s by default); a run that just misses one waits for the next, so one run
   alone takes about 205 ms here. Throughput, not latency, is what the slots give.
 - **Short runs back to back are bound by child start-up and commits**, because every function run
-  starts a child of its own. A product with a heavy start-up (large dependencies, connections made
+  starts a child of its own, after its claim, and waits for it to build the definition. A product with a heavy start-up (large dependencies, connections made
   eagerly) pays it on every run; measure its own binary for frequent short jobs.
 - **Pruning keeps up, with room.** It removes about 20,000 chains a second on disk, and a pass may
   run for five minutes an hour. A pass with nothing to remove reads the chains once for every
@@ -186,7 +186,6 @@ A claim costs the same with 100,000 and 1,000,000 runs queued (mean 1.4 and 1.3 
 | A busy slot, its run held for 90 s (16 and 64 workers × 8 slots; `workers_holding_long_runs`) | 0.28–0.70 statements a second per slot, about 0.01–0.02 ms of statement time |
 | An idle slot polling, 64 to 2,048 slots (`idle_slots_polling`) | 1 claim a second, about 0.011 ms of statement time; 2,048 idle slots use 2.3% of one core |
 | Connections | At most 42 per process (an engine pool of `8 + slots / 2`, at most 40, and 2 for heartbeats): 2,048 idle slots in processes of 64 held 1,313 backends |
-| An idle slot's spare child | 1 thread and about 12 MiB; the worker adds a thread per child |
 
 ### Schedules
 
@@ -218,7 +217,7 @@ the table on 2026-11-30.
 - **Connections do not grow with slots past 64 per process.** A process holds at most 42; 1,000
   slots in processes of 64 need about 700. Smaller processes hold up to `10 + slots / 2`, so fewer,
   larger workers use fewer connections.
-- **An idle slot costs about 12 MiB on its machine,** for its spare child, and one thread.
+- **An idle slot has no child process.** A slot starts one only for a function run it has claimed.
 - **Schedules fire in seconds or less.** 10,000 schedules take 74 ms to register and 4.3 s to fire
   all at once. Each server added shares the firing.
 - **Beyond about 256 claimers at once**, claims wait on each other (p95 from 27 to 93 ms). Real

@@ -90,19 +90,6 @@ impl App {
             .collect()
     }
 
-    /// Waits until exactly one of its running children is not in `other_than`, and returns it.
-    pub async fn one_child_besides(&self, other_than: &[u32]) -> u32 {
-        let deadline = tokio::time::Instant::now() + SOON;
-        loop {
-            let children: Vec<u32> = self.children().into_iter().filter(|child| !other_than.contains(child)).collect();
-            if let [child] = children[..] {
-                return child;
-            }
-            assert!(tokio::time::Instant::now() < deadline, "children besides {other_than:?}: {children:?}");
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    }
-
     /// Sends SIGTERM and waits for the process to stop.
     pub fn stop(mut self) {
         let pid = self.process.id().to_string();

@@ -657,18 +657,16 @@ Modules: `process.rs`, `worker/child_handle.rs`, `worker/call.rs`, `child_proces
    start, the process group must be killed and reaped, and the start fails like any other. When a
    thread that feeds a program's input or passes on its standard output or standard error cannot
    start, the program must be killed and the call ends as a program that did not start.
-3. A child must report ready within 60 seconds, and serves one run. Until its run arrives it waits
-   on one thread; the function runs on a multi-thread runtime started when the run arrives. Messages are length-framed
-   JSON over a Unix socket. A child must not touch the engine's tables. When
+3. A child must report ready within 60 seconds, and serves one run, on a multi-thread runtime.
+   Messages are length-framed JSON over a Unix socket. A child must not touch the engine's tables. When
    the worker can no longer read the child's messages (it exited, or sent one over 4 MiB), a child
    that has not exited within a second is killed, so the slot never waits on it.
 4. Every call of a function must get a child no earlier call used, and the child's process group
-   must be killed when the call ends, however it ended. Each slot keeps one spare child, started
-   when the slot starts and again when a function call ends, and takes it for its next function
-   run. A spare that did not become ready or has exited is replaced by a new child when the run
-   needs it; when that one cannot start either, the run is re-queued. A run that ends while it is
-   prepared, or that waits for its turn, leaves the spare unused for the next run. A program job's run
-   uses no child and leaves the spare alone. A slot's spare is killed when the slot stops.
+   must be killed when the call ends, however it ended. A slot starts a function run's child only
+   after the run is prepared, and waits for it to report ready before it takes the run's turn, so
+   an idle slot has no child, a run that ends while it is prepared never starts one, and a child
+   that cannot start re-queues the run without counting it. A run that then waits for its turn
+   kills its unused child. A program job's run uses no child.
 5. The timeout clock starts when the call starts. The timeout is the run's override when a person
    set one (`0` meaning none), else the job's `timeout`.
 6. With `max_memory`, the resident memory of the child's (or the program job's program's) whole process
