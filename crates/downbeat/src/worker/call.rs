@@ -4,6 +4,7 @@
 use std::time::Duration;
 
 use serde_json::Value;
+use tokio::sync::watch;
 use tokio::time::{Instant, sleep_until};
 use tokio_util::sync::CancellationToken;
 
@@ -32,7 +33,8 @@ impl From<Unfinished> for CallEnding {
             Unfinished::Panicked(message) => CallEnding::Panicked(message),
             Unfinished::TimedOut => CallEnding::TimedOut,
             Unfinished::Stopped(reason) => CallEnding::Stopped(reason),
-            Unfinished::Shutdown => CallEnding::Interrupted,
+            // Only a function stores a checkpoint, and only a program job's function is run in the worker.
+            Unfinished::Shutdown => CallEnding::Interrupted { has_checkpoint: false },
         }
     }
 }
@@ -68,13 +70,43 @@ pub(crate) async fn watched<T>(
     tokio::select! {
         done = work => Ok(done),
         () = deadline(deadline_at) => Err(Unfinished::TimedOut),
-        _ = lease.stop.changed() => Err(Unfinished::Stopped(lease.stopped().unwrap_or(StopReason::Lost))),
+        reason = lease_stops(&mut lease.stop) => Err(Unfinished::Stopped(reason)),
         () = shutdown.cancelled() => Err(Unfinished::Shutdown),
     }
 }
 
+/// Waits until the lease says the call must stop, and says why. Once the heartbeats have ended,
+/// nothing keeps the lease, so the run counts as lost unless it was unreachable.
+async fn lease_stops(stop: &mut watch::Receiver<Option<StopReason>>) -> StopReason {
+    match stop.changed().await {
+        Ok(()) => stop.borrow().clone().unwrap_or(StopReason::Lost),
+        Err(_) => match *stop.borrow() {
+            Some(StopReason::Unreachable) => StopReason::Unreachable,
+            _ => StopReason::Lost,
+        },
+    }
+}
+
+/// Waits until the lease says the run may be someone else's (lost or unreachable). Every wait of a
+/// call watches this, a grace or a database call for the function included, because the reaper
+/// takes the run back 10 s after its lease ends, whatever the call is doing.
+async fn lease_lost(stop: &mut watch::Receiver<Option<StopReason>>) -> StopReason {
+    loop {
+        let reason = lease_stops(stop).await;
+        if run_may_be_someone_elses(&reason) {
+            return reason;
+        }
+    }
+}
+
+/// Whether a call stopped for this reason is killed at once, with no grace, because a grace would
+/// let two copies of the run work side by side.
+fn run_may_be_someone_elses(reason: &StopReason) -> bool {
+    matches!(reason, StopReason::Lost | StopReason::Unreachable)
+}
+
 /// How long a database call made for a running function may take, so the call loop keeps watching
-/// its deadline and lease.
+/// its deadline and the worker's shutdown.
 const ANSWER_WITHIN: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// How one call ended.
@@ -90,8 +122,10 @@ pub(crate) enum CallEnding {
     TimedOut,
     /// The lease said stop.
     Stopped(StopReason),
-    /// The worker is shutting down.
-    Interrupted,
+    /// The worker is shutting down; whether the run has a checkpoint the next call continues from.
+    Interrupted {
+        has_checkpoint: bool,
+    },
     /// A program job's function, which the worker calls, panicked; the message names it.
     Panicked(String),
     /// A program job's program could not be started at all, and why.
@@ -106,9 +140,9 @@ pub(crate) enum CallEnding {
 
 impl CallEnding {
     /// Whether the lease said the run may already be someone else's: its call is then killed at
-    /// once, with no grace, because a grace would let two copies of the run work side by side.
+    /// once.
     fn lost_the_run(&self) -> bool {
-        matches!(self, CallEnding::Stopped(StopReason::Lost | StopReason::Unreachable))
+        matches!(self, CallEnding::Stopped(reason) if run_may_be_someone_elses(reason))
     }
 }
 
@@ -131,7 +165,7 @@ impl Limits {
     /// The grace a stopped call gets: the job's, but at a shutdown no longer than the
     /// definition's, which has to fit inside `stop_within`.
     fn grace(&self, stop: &CallEnding, registry: &Registry) -> Duration {
-        if matches!(stop, CallEnding::Interrupted) {
+        if matches!(stop, CallEnding::Interrupted { .. }) {
             self.kill_grace.min(registry.settings.kill_grace)
         } else {
             self.kill_grace
@@ -160,53 +194,90 @@ pub(crate) async fn function(
     if child.send(&go).await.is_err() {
         return (crashed(child).await, Vec::new());
     }
+    let mut has_checkpoint = run.checkpoint.is_some();
     let stop = loop {
         tokio::select! {
             message = child.next() => match message {
                 None => return (crashed(child).await, Vec::new()),
                 Some(FromChild::Ended { ending, warnings }) => return (CallEnding::Ended(ending), warnings),
-                Some(message) => answer(context, child, run, lease, message).await,
+                Some(message) => {
+                    if let Err(reason) = answer(context, child, run, lease, message, &mut has_checkpoint).await {
+                        break CallEnding::Stopped(reason);
+                    }
+                }
             },
             () = deadline(limits.deadline) => break CallEnding::TimedOut,
-            _ = lease.stop.changed() => break CallEnding::Stopped(lease.stopped().unwrap_or(StopReason::Lost)),
-            () = context.shutdown.stop_running.cancelled() => break CallEnding::Interrupted,
+            reason = lease_stops(&mut lease.stop) => break CallEnding::Stopped(reason),
+            () = context.shutdown.stop_running.cancelled() => break CallEnding::Interrupted { has_checkpoint },
         }
     };
     if stop.lost_the_run() {
         child.process.kill();
         return (stop, Vec::new());
     }
-    // Ask the function to stop, give it the grace period, then kill its process group.
+    // Ask the function to stop, give it the grace period, then kill its process group. A lease that
+    // is lost meanwhile kills it at once, and nothing is recorded, as at any other time.
     let _ = child.send(&ToChild::Cancel).await;
     let grace = Instant::now() + limits.grace(&stop, &context.registry);
+    // A checkpoint stored during the grace counts too.
+    let with_checkpoint = |stop: CallEnding, has_checkpoint: bool| match stop {
+        CallEnding::Interrupted { .. } => CallEnding::Interrupted { has_checkpoint },
+        stop => stop,
+    };
     loop {
         tokio::select! {
             message = child.next() => match message {
                 Some(FromChild::Ended { ending, warnings }) => {
                     // Work that finished during a shutdown is kept; a timeout or a cancel stands, and
                     // so does a shutdown that stopped a program step.
-                    let kept = matches!(stop, CallEnding::Interrupted) && !matches!(ending, ChildEnding::StepCancelled(_));
+                    let kept = matches!(stop, CallEnding::Interrupted { .. }) && !matches!(ending, ChildEnding::StepCancelled(_));
                     // A stop that stands decides the ending, so the call's warnings go with its own.
-                    return if kept { (CallEnding::Ended(ending), warnings) } else { (stop, Vec::new()) };
+                    return if kept { (CallEnding::Ended(ending), warnings) } else { (with_checkpoint(stop, has_checkpoint), Vec::new()) };
                 }
-                Some(message) => answer(context, child, run, lease, message).await,
-                None => return (stop, Vec::new()),
+                Some(message) => {
+                    if let Err(reason) = answer(context, child, run, lease, message, &mut has_checkpoint).await {
+                        child.process.kill();
+                        return (CallEnding::Stopped(reason), Vec::new());
+                    }
+                }
+                None => return (with_checkpoint(stop, has_checkpoint), Vec::new()),
             },
+            reason = lease_lost(&mut lease.stop) => {
+                child.process.kill();
+                return (CallEnding::Stopped(reason), Vec::new());
+            }
             () = sleep_until(grace) => {
                 child.process.kill();
-                return (stop, Vec::new());
+                return (with_checkpoint(stop, has_checkpoint), Vec::new());
             }
         }
     }
 }
 
-/// Handles what a running function sends besides its ending.
-async fn answer(context: &WorkerContext, child: &mut ChildHandle, run: &RunRow, lease: &Lease, message: FromChild) {
+/// Handles what a running function sends besides its ending, and notes a checkpoint it stores. Its
+/// database work stops when the lease says the run may be someone else's, which this returns.
+async fn answer(
+    context: &WorkerContext,
+    child: &mut ChildHandle,
+    run: &RunRow,
+    lease: &Lease,
+    message: FromChild,
+    has_checkpoint: &mut bool,
+) -> Result<(), StopReason> {
+    // A copy, so a cancel seen here is still seen by the call loop.
+    let mut stop = lease.stop.clone();
     match message {
         FromChild::Progress { text, .. } => lease.progress(text),
         FromChild::Checkpoint { request, state } => {
-            let result = match tokio::time::timeout(ANSWER_WITHIN, lease.checkpoint(&state)).await {
-                Ok(Ok(true)) => Ok(None),
+            let stored = tokio::select! {
+                stored = tokio::time::timeout(ANSWER_WITHIN, lease.checkpoint(&state)) => stored,
+                reason = lease_lost(&mut stop) => return Err(reason),
+            };
+            let result = match stored {
+                Ok(Ok(true)) => {
+                    *has_checkpoint = true;
+                    Ok(None)
+                }
                 Ok(Ok(false)) => Err("this worker no longer holds the run".to_owned()),
                 Ok(Err(error)) => Err(error.to_string()),
                 Err(_) => Err("storing the checkpoint took too long".to_owned()),
@@ -214,7 +285,11 @@ async fn answer(context: &WorkerContext, child: &mut ChildHandle, run: &RunRow, 
             let _ = child.send(&ToChild::Answer { request, result }).await;
         }
         FromChild::Start { request, start } => {
-            let result = match tokio::time::timeout(ANSWER_WITHIN, start_from_job(context, run, start)).await {
+            let started = tokio::select! {
+                started = tokio::time::timeout(ANSWER_WITHIN, start_from_job(context, run, start)) => started,
+                reason = lease_lost(&mut stop) => return Err(reason),
+            };
+            let result = match started {
                 Ok(result) => result.map(Some),
                 Err(_) => Err("starting the job took too long".to_owned()),
             };
@@ -223,6 +298,7 @@ async fn answer(context: &WorkerContext, child: &mut ChildHandle, run: &RunRow, 
         // `Ready` comes before the run and `Ended` is handled by the caller.
         FromChild::Ready | FromChild::Ended { .. } => {}
     }
+    Ok(())
 }
 
 /// How long a child whose messages stopped may take to exit by itself before it is killed.
@@ -298,18 +374,27 @@ async fn run_program(
     let stop = tokio::select! {
         status = running.process.wait() => return program_ended(running, status).await,
         () = deadline(limits.deadline) => CallEnding::TimedOut,
-        _ = lease.stop.changed() => CallEnding::Stopped(lease.stopped().unwrap_or(StopReason::Lost)),
-        () = context.shutdown.stop_running.cancelled() => CallEnding::Interrupted,
+        reason = lease_stops(&mut lease.stop) => CallEnding::Stopped(reason),
+        // Only a function stores a checkpoint.
+        () = context.shutdown.stop_running.cancelled() => CallEnding::Interrupted { has_checkpoint: false },
     };
     if stop.lost_the_run() {
         running.process.kill();
         return stop;
     }
     running.process.signal_group(libc::SIGTERM);
-    match tokio::time::timeout(limits.grace(&stop, &context.registry), running.process.wait()).await {
+    let waited = tokio::select! {
+        waited = tokio::time::timeout(limits.grace(&stop, &context.registry), running.process.wait()) => waited,
+        // As for a function: a lease lost during the grace kills the program at once.
+        reason = lease_lost(&mut lease.stop) => {
+            running.process.kill();
+            return CallEnding::Stopped(reason);
+        }
+    };
+    match waited {
         // Work that finished during a shutdown is kept, as for a function (spec 11.2). A program
         // that failed because it was asked to stop was interrupted, not failed.
-        Ok(status) if matches!(stop, CallEnding::Interrupted) => {
+        Ok(status) if matches!(stop, CallEnding::Interrupted { .. }) => {
             let ended = program_ended(running, status).await;
             if matches!(ended, CallEnding::Ended(_)) { ended } else { stop }
         }

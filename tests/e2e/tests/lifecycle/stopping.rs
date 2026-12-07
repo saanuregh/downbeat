@@ -7,6 +7,7 @@ use std::time::Duration;
 use downbeat::InAppClient;
 use downbeat::rpc::Request;
 use downbeat::rpc::types::Done;
+use downbeat_e2e::runtime_jobs::checkpoints_then_marks;
 use downbeat_e2e::*;
 use support::rpc::{input, local_rpc};
 use support::{App, Database, SOON, eventually, finished};
@@ -64,4 +65,30 @@ async fn a_run_being_prepared_at_shutdown_goes_back_to_the_queue_uncounted() {
     assert_eq!(because.as_deref(), Some("no_free_worker"), "it was stopped while being prepared");
     assert!(due_now, "the next worker may take it at once");
     assert_eq!((calls, failures, interruptions), (0, 0, 0), "nothing was counted");
+}
+
+// The run had no checkpoint when it was claimed; it stores one, then is interrupted.
+#[tokio::test]
+async fn a_run_interrupted_after_storing_its_first_checkpoint_says_it_continues_from_it() {
+    let database = Database::fresh().await;
+    let client = InAppClient::connect(definition, &database.url).await.unwrap();
+    let app = App::start(&database);
+    let marker = app.finished_dir.join("checkpointed");
+
+    let run = client.start(checkpoints_then_marks, Text { text: marker.display().to_string() }).await.unwrap().run_id();
+    let deadline = tokio::time::Instant::now() + SOON;
+    while !marker.exists() {
+        assert!(tokio::time::Instant::now() < deadline, "the job never returned from its checkpoint");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    // Drain (1 s), then the stop is asked and ignored, then kill_grace (1 s): the run sleeps on.
+    app.stop();
+
+    let reason: Option<String> = sqlx::query_scalar("SELECT queued_reason FROM downbeat.run WHERE run_id = $1")
+        .bind(run)
+        .fetch_one(&database.pool)
+        .await
+        .unwrap();
+    let reason = reason.unwrap_or_default();
+    assert!(reason.contains("continuing from its checkpoint"), "{reason}");
 }

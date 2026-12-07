@@ -552,7 +552,9 @@ sequenceDiagram
    definition's when it sets none; at a worker's shutdown no longer than the definition's), then
    kill the process group. A program step gets the job's `kill_grace` too. A call stopped as
    *lost* or *unreachable* must instead have its process group killed at once, with no grace,
-   because the run may already be another worker's.
+   because the run may already be another worker's. This holds whatever the call is doing: in its
+   grace after a timeout, a cancel or a shutdown, or while the worker stores a checkpoint or
+   starts a job for it. Such a call records nothing, however it was being stopped.
    Product code the worker runs itself (preparing a run, or calling a program job's function)
    cannot be stopped: the worker stops waiting for it, and its thread runs on
    until the code returns, its result dropped.

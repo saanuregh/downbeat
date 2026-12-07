@@ -17,7 +17,9 @@ use crate::registry::NAMED_RULE;
 /// `fn(NaiveDate, &I) -> Out`. `Out` is [`DateIs`] for `dates` and `Option<DateTime<Utc>>` for
 /// `not_before` and `not_after`. `M` tells the two shapes apart and is always inferred. Write it as
 /// a named function, so `check`, the calendar and the console can name it. A rule that reads
-/// something loaded, such as a holiday calendar, keeps it in a `static`.
+/// something loaded, such as a holiday calendar, keeps it in a `static` loaded before the
+/// definition is built: a rule must not block, because it runs on async threads, sometimes while
+/// a transaction holds a lock.
 ///
 /// ```
 /// use downbeat::prelude::*;

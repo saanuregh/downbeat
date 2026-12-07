@@ -284,14 +284,16 @@ async fn expire(sweep: &mut Sweep<'_>) -> sqlx::Result<()> {
 /// have waits the default `give_up_after`, then fails as `job_not_registered`.
 async fn give_up(sweep: &mut Sweep<'_>) -> sqlx::Result<()> {
     let jobs = &sweep.registry.jobs;
-    let others = Policy::DEFAULT.give_up_after;
-    let shortest = jobs.values().map(|job| job.spec.policy.give_up_after).fold(others, Duration::min);
+    let unknown_job_limit = Policy::DEFAULT.give_up_after;
+    let shortest = jobs.values().map(|job| job.spec.policy.give_up_after).fold(unknown_job_limit, Duration::min);
     let (names, limits): (Vec<&str>, Vec<_>) =
         jobs.iter().map(|(name, job)| (*name, crate::store::interval(job.spec.policy.give_up_after))).unzip();
-    let (others_interval, shortest) = (crate::store::interval(others), crate::store::interval(shortest));
+    let (unknown_job_interval, shortest) =
+        (crate::store::interval(unknown_job_limit), crate::store::interval(shortest));
     let mut after = Some(Uuid::nil());
     while let Some(from) = after {
-        let rows = sweeps::waited_too_long(sweep.pool, &names, &limits, others_interval, shortest, BATCH, from).await?;
+        let rows =
+            sweeps::waited_too_long(sweep.pool, &names, &limits, unknown_job_interval, shortest, BATCH, from).await?;
         after = next_batch(&rows, |row| row.run_id);
         for row in rows {
             let ending = match sweep.registry.job(&row.job_name) {
@@ -299,7 +301,7 @@ async fn give_up(sweep: &mut Sweep<'_>) -> sqlx::Result<()> {
                     FailedBecause::GaveUp,
                     reasons::gave_up(job.spec.policy.give_up_after, row.queued_reason.as_deref()),
                 ),
-                None => Ending::failed(FailedBecause::JobNotRegistered, reasons::not_registered(others)),
+                None => Ending::failed(FailedBecause::JobNotRegistered, reasons::not_registered(unknown_job_limit)),
             };
             sweep.end(row.run_id, row.chain_id, row.fence, ending).await;
         }

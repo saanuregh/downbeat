@@ -312,7 +312,10 @@ fn summaries(pipeline: &mut Pipeline) {
   rule, every date is.
 - The rule runs in every server, often. It must be quick and give the same answer for the same
   date everywhere: read a calendar the product has loaded, never the clock or the network. Keep
-  that calendar in a `static`, such as a `LazyLock` loaded on first use.
+  that calendar in a `static`. A rule must not block, because it runs on the server's and the
+  worker's async threads, sometimes while a transaction holds a lock: load a calendar that comes
+  from a database or the network in `main`, before `downbeat::run`; a `LazyLock` suits one that
+  is read from memory or a local file.
 - Every start obeys it: a schedule, a link, a person, a program, a backfill, `run.start` or a
   retry. A run for a date the job does not have is skipped as `date_off`, with the rule's reason.
 - Only a start with `ignore_conditions` runs it anyway. Its followers that share the rule run too,
@@ -494,7 +497,7 @@ so it must be quick.
 | Output | None: a program job's output is `()`, and a job linked after it receives `()`. A program that makes data leaves it where the next job reads it, such as a file or a table. |
 | Standard streams | Standard output passes on to the worker's and is never stored. Standard error passes on to the worker's too, and its last 16 KiB is stored with a failed run. Both are redacted first, as the next row says. |
 | Secrets | Each line of standard output and standard error is redacted before it reaches the worker's log or the stored tail: the value of every secret variable (`pass_secret_env`, the program's or the definition's) is replaced with `[redacted]`. Values under 4 bytes are not hidden. A line over 64 KiB is read in pieces of about 64 KiB, and a value split between two pieces is still hidden. |
-| Stopping | At a timeout or a cancel, the program's process group gets SIGTERM, then SIGKILL after the grace period. A lost lease kills the group at once. Anything it leaves running in its process group is killed when it exits. |
+| Stopping | At a timeout or a cancel, the program's process group gets SIGTERM, then SIGKILL after the grace period. A lost lease kills the group at once, even during the grace period. Anything it leaves running in its process group is killed when it exits. |
 | Not available | Progress, warnings, checkpoints and `run.start`. Another attempt starts the program again. |
 
 When the program's work is ported later, `#[program]` becomes `#[job]` on a function of the same

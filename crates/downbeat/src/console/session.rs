@@ -56,9 +56,9 @@ pub(crate) fn current(cx: &Cx) -> &Session {
     context::<Session>(cx)
 }
 
-/// What the session cookie holds. Times are Unix seconds.
+/// What the session cookie holds. Times are Unix seconds. Unknown fields are ignored, so a cookie
+/// written by an older console, which also held the person's name and groups, still opens.
 #[derive(Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub(super) struct SessionCookie {
     pub(super) email: String,
     pub(super) csrf_token: String,

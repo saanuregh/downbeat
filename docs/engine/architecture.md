@@ -350,7 +350,9 @@ A service's `runs.retry` through `POST /rpc` takes the same path from step 3 on,
   reaper's take-back, so the old holder's later writes change nothing. The ending routine deletes
   the run by fence, so a run ends exactly once.
 - **Self-stop before take-back.** A worker kills a call at once, with no grace, when it has not
-  *sent* a successful heartbeat for a whole lease or a heartbeat finds the run lost. The reaper
+  *sent* a successful heartbeat for a whole lease or a heartbeat finds the run lost. Every wait in
+  `worker/call.rs` (the call, its grace, and a checkpoint or a start for the function) watches the
+  lease through `lease_lost` or `lease_stops`. The reaper
   waits for the lease plus 10 s. So by the time another worker can claim the run, the old copy has
   been killed.
 - **A lost worker is a crash.** A run taken back after its function started counts a failed call

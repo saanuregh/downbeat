@@ -51,10 +51,6 @@ impl Lease {
     pub(crate) async fn checkpoint(&self, state: &Value) -> sqlx::Result<bool> {
         claim::store_checkpoint(&self.pool, self.held, state).await
     }
-
-    pub(crate) fn stopped(&self) -> Option<StopReason> {
-        self.stop.borrow().clone()
-    }
 }
 
 impl Drop for Lease {

@@ -1,13 +1,16 @@
 //! Grace periods: the reaper waits 10 s past an expired lease, whatever the jobs' `kill_grace`, a
-//! call whose lease is lost is killed with no grace, a call that ends by itself while being stopped
-//! is recorded as it ended, and a job's own `kill_grace` replaces the definition's.
+//! call whose lease is lost is killed with no grace, even during a grace or while a checkpoint is
+//! being stored, a call that ends by itself while being stopped is recorded as it ended, and a job's
+//! own `kill_grace` replaces the definition's.
 
 use crate::support;
 
 use std::time::Duration;
 
 use downbeat::InAppClient;
-use downbeat_e2e::process_jobs::{cleans_up_slowly, program_cleans_up_slowly};
+use downbeat_e2e::process_jobs::{
+    cleans_up_for_long, cleans_up_slowly, program_cleans_up_for_long, program_cleans_up_slowly, ticks_and_checkpoints,
+};
 use downbeat_e2e::*;
 use support::{App, Database, SOON, eventually, finished};
 use uuid::Uuid;
@@ -102,18 +105,90 @@ async fn a_call_whose_lease_is_lost_or_unreachable_is_killed_with_no_grace() {
         .execute(&database.pool)
         .await
         .unwrap();
-    let mut blocker = database.pool.begin().await.unwrap();
-    sqlx::query("SELECT 1 FROM downbeat.run WHERE run_id = $1 FOR UPDATE")
-        .bind(program)
-        .execute(&mut *blocker)
-        .await
-        .unwrap();
+    let blocker = hold_row(&database, program).await;
     tokio::time::sleep(Duration::from_secs(8)).await;
     blocker.commit().await.unwrap();
 
     for (what, file) in [("the lost function", &function_file), ("the unreachable program", &program_file)] {
         assert!(!file.exists(), "{what} was given its grace to clean up; the app logged:\n{}", app.log());
     }
+    app.stop();
+}
+
+/// Holds the run's row so no heartbeat of it succeeds, until the transaction is committed.
+async fn hold_row(database: &Database, run: Uuid) -> sqlx::Transaction<'static, sqlx::Postgres> {
+    let mut blocker = database.pool.begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM downbeat.run WHERE run_id = $1 FOR UPDATE")
+        .bind(run)
+        .execute(&mut *blocker)
+        .await
+        .unwrap();
+    blocker
+}
+
+// Both time out after a second and are given twenty seconds to clean up, which takes them eight.
+// A second into the grace the function's fence moves and the program's row is held so no heartbeat
+// succeeds for a whole lease (three seconds): each is killed then, before it writes its file.
+#[tokio::test]
+async fn a_call_whose_lease_is_lost_or_unreachable_during_its_grace_is_killed_at_once() {
+    let database = Database::fresh().await;
+    let client = InAppClient::connect(definition, &database.url).await.unwrap();
+    let app = App::logging_with_env(&database, &["server", "worker"], "test", &[("DOWNBEAT_QUEUES", "default=2")]);
+    let function_file = app.finished_dir.join("function-cleaned-up");
+    let program_file = app.finished_dir.join("program-cleaned-up");
+
+    let function =
+        client.start(cleans_up_for_long, Text { text: function_file.display().to_string() }).await.unwrap().run_id();
+    let program = client
+        .start(program_cleans_up_for_long, Text { text: program_file.display().to_string() })
+        .await
+        .unwrap()
+        .run_id();
+    eventually(&database.pool, &running_function(function), SOON).await;
+    eventually(&database.pool, &running_function(program), SOON).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+
+    sqlx::query("UPDATE downbeat.run SET fence = fence + 1 WHERE run_id = $1")
+        .bind(function)
+        .execute(&database.pool)
+        .await
+        .unwrap();
+    let blocker = hold_row(&database, program).await;
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    blocker.commit().await.unwrap();
+
+    for (what, file) in [("the lost function", &function_file), ("the unreachable program", &program_file)] {
+        assert!(!file.exists(), "{what} was let finish its grace; the app logged:\n{}", app.log());
+    }
+    app.stop();
+}
+
+// The function's checkpoint waits on the held row, and so do its heartbeats: once none has
+// succeeded for a whole lease (three seconds) the function is killed, though the checkpoint has
+// not been answered, so the count it writes stops growing.
+#[tokio::test]
+async fn a_call_waiting_for_its_checkpoint_is_killed_when_its_lease_becomes_unreachable() {
+    let database = Database::fresh().await;
+    let client = InAppClient::connect(definition, &database.url).await.unwrap();
+    let app = App::logging_with_env(&database, &["server", "worker"], "test", &[("DOWNBEAT_QUEUES", "default=2")]);
+    let count_file = app.finished_dir.join("count");
+
+    let run = client
+        .start(ticks_and_checkpoints, Text { text: count_file.display().to_string() })
+        .no_timeout()
+        .await
+        .unwrap()
+        .run_id();
+    eventually(&database.pool, &running_function(run), SOON).await;
+    let blocker = hold_row(&database, run).await;
+    tokio::time::sleep(Duration::from_secs(7)).await;
+    let before = std::fs::read_to_string(&count_file).unwrap_or_default();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let after = std::fs::read_to_string(&count_file).unwrap_or_default();
+    blocker.commit().await.unwrap();
+
+    assert!(!before.is_empty(), "the function never counted; the app logged:\n{}", app.log());
+    assert_eq!(before, after, "the function still runs; the app logged:\n{}", app.log());
     app.stop();
 }
 

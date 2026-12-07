@@ -130,6 +130,42 @@ pub fn program_cleans_up_slowly(input: Text) -> Program {
         .env("CLEANUP_FILE", input.text)
 }
 
+/// Times out after a second, then takes eight seconds to clean up, writing the file it is given. Its
+/// grace of twenty seconds is far past the test product's lease, so only a lease lost during the
+/// grace can cut the cleanup short.
+#[job(timeout = 1.seconds(), kill_grace = 20.seconds())]
+pub async fn cleans_up_for_long(run: Run, input: Text) -> JobResult<()> {
+    run.cancelled().await;
+    tokio::time::sleep(Duration::from_secs(8)).await;
+    std::fs::write(&input.text, "cleaned up").map_err(|error| JobError::msg(error.to_string()))?;
+    Ok(())
+}
+
+/// The same as `cleans_up_for_long`, for a program job's program.
+#[program(timeout = 1.seconds(), kill_grace = 20.seconds())]
+pub fn program_cleans_up_for_long(input: Text) -> Program {
+    shell("trap 'sleep 8; echo cleaned up > \"$CLEANUP_FILE\"; exit 0' TERM; sleep 60 & wait")
+        .env("CLEANUP_FILE", input.text)
+}
+
+/// Writes a count that grows every tenth of a second to the file it is given, from its start; after
+/// two seconds stores a checkpoint, then waits a minute.
+#[job]
+pub async fn ticks_and_checkpoints(run: Run, input: Text) -> JobResult<()> {
+    tokio::spawn(async move {
+        let mut count: u64 = 0;
+        loop {
+            let _ = std::fs::write(&input.text, count.to_string());
+            count += 1;
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    });
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    run.checkpoint(&"stored").await?;
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    Ok(())
+}
+
 /// Succeeds when the definition-wide variable `E2E_SHARED` reached it as `shared`, and otherwise
 /// fails, saying what it got.
 #[program]
@@ -251,6 +287,9 @@ pub(crate) fn process_rules_jobs(pipeline: &mut Pipeline) {
     pipeline.job(tells_shared);
     pipeline.job(cleans_up_slowly);
     pipeline.job(program_cleans_up_slowly);
+    pipeline.job(cleans_up_for_long);
+    pipeline.job(program_cleans_up_for_long);
+    pipeline.job(ticks_and_checkpoints);
     pipeline.job(not_ready_when_asked_to_stop);
     pipeline.job(sleeps_a_minute);
     pipeline.job(function_times_out_with_a_helper);

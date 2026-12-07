@@ -125,10 +125,10 @@ fn decide_call(
         ),
         CallEnding::Stopped(StopReason::Lost) => Decision::Nothing,
         CallEnding::Stopped(StopReason::Unreachable) => unreachable(context, run),
-        CallEnding::Interrupted => Decision::Requeue(Requeue {
+        CallEnding::Interrupted { has_checkpoint } => Decision::Requeue(Requeue {
             delay: Duration::ZERO,
             because: QueuedBecause::NoFreeWorker,
-            reason: reasons::interrupted(facts.ran_for(), run.checkpoint.is_some()),
+            reason: reasons::interrupted(facts.ran_for(), has_checkpoint),
             counts: Counts::Interruption,
             call: Some(facts.call(CallEnded::Interrupted)),
         }),

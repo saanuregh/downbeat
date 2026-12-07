@@ -90,14 +90,14 @@ pub(crate) async fn expired(
 }
 
 /// Up to `limit` queued runs after `after`, each created and due longer ago than its job's limit:
-/// `limits` for `jobs` (in the same order), `others` for a job not in `jobs`. `shortest`, the least
+/// `limits` for `jobs` (in the same order), `unknown_job_limit` for a job not in `jobs`. `shortest`, the least
 /// of all the limits, bounds the read of the `run_waiting` index, so one statement serves every
 /// limit.
 pub(crate) async fn waited_too_long(
     executor: impl sqlx::PgExecutor<'_>,
     jobs: &[&str],
     limits: &[PgInterval],
-    others: PgInterval,
+    unknown_job_limit: PgInterval,
     shortest: PgInterval,
     limit: i64,
     after: Uuid,
@@ -117,7 +117,7 @@ pub(crate) async fn waited_too_long(
     .bind(limit)
     .bind(after)
     .bind(shortest)
-    .bind(others)
+    .bind(unknown_job_limit)
     .fetch_all(executor)
     .await
 }
