@@ -84,8 +84,8 @@ receive it, and a child's `if_changed` compares it.
 | Returns `Ok(output)` | `succeeded` | Children linked with `.after` start, with the output. |
 | Returns `skip("reason")` | `skipped` (`job_skipped`) | Nothing that follows success runs. Use it for "there is nothing to do". |
 | Returns `not_ready("reason")` | Back to the queue | Called again after the job's `recheck_every`. Not a failure, and it spends no attempt. Use it for "what I need is not there yet". |
-| Returns `fail("reason")` | `failed` (`job_failed`) | Never tried again, whatever `attempts` and `retry_on` say. Use it when another attempt cannot help, such as a closed account. Children linked with `.after_ended` start. |
-| Returns an error (`?` on an error) | Another attempt after the backoff, while attempts remain; then `failed` (`error`) | Children linked with `.after_ended` start once it has failed for good. |
+| Returns `fail("reason")` | `failed` (`job_failed`) | Never tried again, whatever `attempts` and `retry_on` say. Use it when another attempt cannot help, such as a closed account. |
+| Returns an error (`?` on an error) | Another attempt after the backoff, while attempts remain; then `failed` (`error`) | |
 | Panics | `failed` (`panic`) | A panic is never retried. |
 | Crashes (including a kill by the kernel when memory runs out), or runs past its timeout | `failed` (`crash`, `timeout`), or another attempt if `retry_on` lists that kind | |
 
@@ -164,9 +164,8 @@ async fn rebuild_history(run: Run, date: ForDate) -> JobResult<()> { Ok(()) }
 | `attempts = 3` | How many failed calls a run may have before it fails for good. | 1 |
 | `backoff = 1.minutes()..=10.minutes()` | The delay before the next attempt. It doubles from the first value up to the second. A single duration is a constant delay. | 30 seconds up to 10 minutes |
 | `retry_on = [Error, Timeout]` | Which failures get another attempt: `Error`, `Timeout`, `Crash`. A panic never does. | `[Error]` |
-| `recheck_every = 5.minutes()` | How soon a waiting run is looked at again: after `not_ready`, or a need with `.or_wait()`. | 1 minute |
+| `recheck_every = 5.minutes()` | How soon a waiting run is looked at again after `not_ready`. | 1 minute |
 | `give_up_after = 4.hours()` | A run still queued this long after it was created, and after it was due, fails as `gave_up`. A start with `not_before` is due at that time, so a run booked days ahead does not give up early. | 24 hours |
-| `one_at_a_time` | No two runs of this job execute at once, whatever their input. | Off |
 | `one_per = field` | No two runs with the same value of this input field execute at once. | Off |
 | `keep_runs_for = 30.days()` | How long finished runs stay in the history. For a chain, the first job's setting decides. | 30 days |
 | `keep_runs_at_most = 20` | Also keep only the newest this many chains whose first run did not fail. | No limit |
@@ -179,20 +178,18 @@ async fn rebuild_history(run: Run, date: ForDate) -> JobResult<()> { Ok(()) }
 | `if_changed` | Skip a run whose input is the one the job last succeeded on: see [only when something changed](pipelines.md#only-when-something-changed). | Off |
 | `environments = ["production"]` | The only environments the job exists in: see [a job in some environments only](#a-job-in-some-environments-only). | Every environment |
 | `name = "…"` | The job's name, when it should differ from the function's. | The function's name |
-| `serves = shared::send_report` | The [`declare_job!` declaration](../integrate/rust-client.md) other services start this job by. Fails to compile unless its name and input type are the job's. | None |
-| `preset = NIGHTLY` | Start from one of the product's [presets](#presets), then apply the other policies. | `Policy::DEFAULT` |
 
-- The defaults are `Policy::DEFAULT` in
-  [`crates/downbeat/src/job/policy.rs`](../../crates/downbeat/src/job/policy.rs).
+- The table's last column gives each default. Jobs that share policies repeat them in each
+  attribute.
 - An unknown policy, or one set twice, fails to compile with the list of valid policies.
-- `one_at_a_time` with `one_per` fails to compile, because each chooses what the job takes turns on.
+- A job with no input runs one at a time without a policy, because all its runs are the same work.
 - `if_changed` on a function with no input, and `latest_date_only` on one that is not dated, fail
   to compile, because neither can do anything there.
 - `retry_on` or `backoff` with one attempt is a `check` problem, because they do nothing then.
 - `attempts = 0`, a zero `timeout`, `recheck_every` or `give_up_after`, `keep_runs_at_most = 0`,
   and a backoff whose first delay is above its maximum are `check` problems, because none of them
   can work as written.
-- Give a job with `one_at_a_time` or `one_per` a queue of its own when it can build up a backlog of
+- Give a job with `one_per` a queue of its own when it can build up a backlog of
   thousands, because every claim on its queue reads the runs waiting their turn.
 
 ### A job in some environments only
@@ -224,27 +221,6 @@ see the job.
 `check` and the API describe it as `in production`. `check` fails on an
 empty list, a name the definition does not list, and a schedule limited to an environment outside
 the job's. Where no environment is given (`check`, the test kit), the job exists.
-
-### Presets
-
-A preset is a named set of policies for a kind of job that recurs in your product. Define it as a
-constant of type `Policy`; a job starts from it and sets only what differs. downbeat ships none.
-
-```rust
-pub const NIGHTLY: downbeat::Policy = downbeat::Policy {
-    queue: "batch",
-    timeout: std::time::Duration::from_secs(4 * 3600),
-    ..downbeat::Policy::DEFAULT
-};
-
-#[job(preset = NIGHTLY, attempts = 2)]
-async fn rebuild_index(run: Run) -> JobResult<()> { Ok(()) }
-```
-
-A preset cannot take turns per field: write `one_per` on the job, because only the attribute
-generates the code that reads the field from each input. A preset may set
-`turn: Turn::OneAtATime`; a job that names it cannot also write `one_per` or `one_at_a_time`,
-which fails to compile, because one turn would silently replace the other.
 
 A start may give one run another timeout with `.timeout(…)` or `.no_timeout()`. That is the only
 way a run's policy differs from the job's.
@@ -405,8 +381,7 @@ fn closing(pipeline: &mut Pipeline) {
 - Only a start with `ignore_conditions` runs it anyway.
 - A follower that shares the rule with its parent does not check it, because its parent's run
   started in time and carries the chain, even when the parent ran with `ignore_conditions`. A
-  follower with a rule of its own checks it, and so does a follower of a parent that expired,
-  because that parent never ran.
+  follower with a rule of its own checks it.
 - A start without a date is still for the latest ready date, whose latest start may have passed:
   the run then expires. Name the date to run another one.
 - With `not_before` too, a date's runs start between the two times. A latest start not after the
@@ -440,7 +415,7 @@ without its type arguments.
 
 ### A follower has its parent's dates
 
-- A dated job linked with `.after` or `.after_ended` and no `dates` rule of its own, such as
+- A dated job linked with `.after` and no `dates` rule of its own, such as
   `publish_summary` above, takes its dated parent's rule. A follower of it takes it in turn.
 - So a backfill of `publish_summary` alone, its default date and its own schedules pass over the
   days `trading_days` turns off.
@@ -473,8 +448,7 @@ without its type arguments.
 An undated job may have `dates`, `not_before` and `not_after` rules too, such as a job that clears today's
 quotes only on a trading day (`clear_intraday_quotes` above).
 
-- Its run's date is the date it was due: in its schedule's zone for a scheduled run, in the
-  definition's zone otherwise.
+- Its run's date is the date it was due, in the definition's zone, as `run.due_date()` reads it.
 - A start by hand on a holiday is skipped, where a dated job would redo the latest trading day.
 - Its schedules do not fire on its off dates.
 

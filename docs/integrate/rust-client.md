@@ -97,19 +97,19 @@ mod shared {
 `declare_job!(pub name: Input)` makes a unit type that implements `JobDeclaration`, with the job's
 name in `NAME` and its input type in `Input`.
 
-In the product, mark the job with the declaration it serves:
+In the product, give the job the declaration's name and take its input type:
 
 ```rust
-#[job(serves = shared::send_report)]
+#[job]
 async fn send_report(run: Run, request: shared::ReportRequest) -> JobResult<()> {
     run.progress(format!("rendering the report for user {}", request.user_id));
     Ok(())
 }
 ```
 
-`serves` fails to compile unless the declaration's name and input type are the job's, so renaming
-the job or changing its input fails until the shared crate follows. A `#[program]` job takes
-`serves` too.
+Nothing ties the two at compile time. After the job is renamed, a start by the old declaration is
+refused as `not_found`; after its input changes, an input that no longer decodes is refused as
+`bad_input`.
 
 In the service, `Client::start` takes the declaration and its input, offers every start option as a
 setter, and adds `.idempotency_key(key)`:

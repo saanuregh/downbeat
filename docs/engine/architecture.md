@@ -76,7 +76,7 @@ message broker; [Performance](performance.md#at-scale) measures how far that goe
 | `cli.rs` | The product binary's command line; the unknown-variable check; starting roles; signal handling; the `start`, `health` and `keygen` commands. |
 | `env.rs` | The name of every `DOWNBEAT_*` environment variable downbeat reads or sets, and the refusal of any other. |
 | `guard.rs` | Calls into product code outside a child process (schedule inputs, dates rules, callbacks, `redact`, evaluating a run, a program job's function), with a panic turned into an error that costs only that call. |
-| `evaluate.rs` | Building a run's input, keying it, and evaluating its `only_if` conditions and `done_for` hashes, guarded; used by the worker and by a start preview. |
+| `evaluate.rs` | Building a run's input, keying it, and evaluating its `only_if` conditions, guarded; used by the worker and by a start preview. |
 | `testing/` | The test kit: `TestRun` (`test_run.rs`), the run a job's `.test(…)` takes and the record of what the function did; `check_problems`, `check_warnings` and `check_output`, which fail with one `Problems` error (`mod.rs`); `test_call` and `test_program` (`test_call.rs`), which the generated `.test(…)` calls so a test applies production's JSON, size and argument checks; `Schedules` (`schedules.rs`), a definition's schedules on any date or instant, with no database. |
 | `measure.rs` | Hidden entry points that run one engine step (claim, prune, deliver, fire, sweep, watch) for the measurements and tests; built only with the `measure` cargo feature, which `tests/e2e` turns on, so a product cannot reach them. |
 | `check.rs` | `check` (print, warnings) and `run-once`. |
@@ -86,15 +86,15 @@ message broker; [Performance](performance.md#at-scale) measures how far that goe
 | `job/mod.rs` | The `Job` trait and `JobSpec`, a job with its types erased, including the facts its attribute gives (`dates`, `not_before`, `not_after`, `if_changed`, `latest_date_only`); input normalising and hashing. |
 | `job/data.rs` | `JobData`, shapes, the canonical identity hash. |
 | `job/outcome.rs` | `JobResult`, `JobError`, `skip`, `not_ready`, `fail`, `Outcome`. |
-| `job/policy.rs` | `Policy`, its defaults, backoff and retry rules. |
+| `job/policy.rs` | `Policy`, its defaults, backoff and retry rules; the macros' generated code reaches it through `__private`. |
 | `job/program.rs` | `Program`, `ProgramSpec`, `ProgramEnv` (the variables every program gets), the program environment names. |
 | `job/run.rs` | `Run` and `run.start`. |
 | `job/warnings.rs` | A call's `run.warn` warnings, bounded. |
 | `job/for_date.rs` | `ForDate`, the date a dated job's run is for. |
 | `job/choices.rs` | The values a person can pick for a field: an enum's unit variants, read from its serde code. |
 | `pipeline/mod.rs` | `Pipeline` and `JobBuilder`: what starts a job and on what conditions (schedules of either kind, links, needs, `only_if`). A job's own facts are in its attribute, so a pipeline holds only relations. |
-| `pipeline/link.rs` | `.after` parents, tuples, `.map`, `Failure`, `Ended`. |
-| `pipeline/need.rs` | `done_for`, `done_within`, `done_on_same_date`, `or_wait`, `or_fail`. |
+| `pipeline/link.rs` | `.after` parents, tuples, `.map`. |
+| `pipeline/need.rs` | `done_within`, `done_on_same_date`. |
 | `schedule/mod.rs` | `daily_at`, `every`, the schedule builder `Schedule<I, K>`, whose kind `K` (`Every` or `Daily`) decides which of `between`, `stretched` and `shifted` it has (`varies_in` may return either kind), `for_each_input`, `Occurrence` and a job's `DateIs`. |
 | `schedule/compile.rs` | A schedule as one environment runs it: its name, its variant for the environment, and the problems of its variants. |
 | `schedule/rule.rs` | Rules about dates written by the product: a job's `dates`, `not_before` and `not_after` rules, the public `DateRule` trait that takes them with or without the job's input, the type-erased `Rule`, and the name a rule or an `.only_if` test is shown by. |
@@ -179,9 +179,9 @@ message broker; [Performance](performance.md#at-scale) measures how far that goe
 
 | Module | Owns |
 | --- | --- |
-| `job.rs` | `#[job]`: signature checks, the handle, `.test`, and the `serves` check. |
+| `job.rs` | `#[job]`: signature checks, the handle and `.test`. |
 | `program.rs` | `#[program]`'s signature and parts. |
-| `policy.rs` | Parsing the arguments both attributes take: policies, the name, `serves`, and the job's own facts (`dates`, `not_before`, `not_after`, `latest_date_only`, `if_changed`). |
+| `policy.rs` | Parsing the arguments both attributes take: policies, the name, and the job's own facts (`dates`, `not_before`, `not_after`, `latest_date_only`, `if_changed`). |
 | `data.rs` | `#[derive(JobData)]`. |
 | `doc.rs` | A function's or field's doc comment, as the console shows it. |
 

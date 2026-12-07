@@ -1,4 +1,4 @@
-//! Links: a child starts when its parents end, and receives what they produced.
+//! Links: a child starts when its parents have all succeeded, and receives what they produced.
 //!
 //! `.after(parent)` accepts anything that implements [`Parents`] for the child's input type: a job
 //! whose output is that type, a tuple of jobs whose outputs make that tuple, or either adapted with
@@ -7,33 +7,9 @@
 use std::marker::PhantomData;
 use std::sync::Arc;
 
-use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use uuid::Uuid;
 
-use crate::rpc::types::{FailedBecause, RunStatus};
-
-use crate::job::{Job, JobData, Shape, decode};
-
-/// How a link's parent must have ended for the child to start.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum LinkKind {
-    /// `.after`: every parent succeeded.
-    After,
-    /// `.after_ended`: the parent ended in any way.
-    AfterEnded,
-}
-
-impl LinkKind {
-    /// Whether a parent that ended with this status lets the child start.
-    pub(crate) fn accepts(self, status: RunStatus) -> bool {
-        match self {
-            LinkKind::After => status == RunStatus::Succeeded,
-            LinkKind::AfterEnded => true,
-        }
-    }
-}
+use crate::job::{Job, JobData, decode};
 
 /// Builds the child's input from what its parents handed over, in the order they are listed.
 pub(crate) type Adapter = Arc<dyn Fn(Vec<Value>) -> Result<Value, String> + Send + Sync>;
@@ -41,7 +17,6 @@ pub(crate) type Adapter = Arc<dyn Fn(Vec<Value>) -> Result<Value, String> + Send
 /// A link with its types erased.
 #[derive(Clone)]
 pub(crate) struct LinkSpec {
-    pub(crate) kind: LinkKind,
     pub(crate) parents: Vec<&'static str>,
     pub(crate) adapt: Adapter,
     /// Whether the link adapts its parents' data with `.map`.
@@ -133,53 +108,3 @@ macro_rules! tuple_map {
 tuple_map!(A, B);
 tuple_map!(A, B, C);
 tuple_map!(A, B, C, D);
-
-/// What an `.after_ended(…)` child receives in [`Ended::Failed`]: which run failed, how and why.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Failure {
-    /// The parent job.
-    pub job: String,
-    /// The parent's failed run.
-    pub run_id: Uuid,
-    /// How the parent failed.
-    pub failed_because: FailedBecause,
-    /// Why it failed, as its run records it.
-    pub reason: String,
-}
-
-impl Failure {
-    /// A failure for testing an `.after_ended(…)` child, with a nil run id, as
-    /// [`TestRun`](crate::testing::TestRun) is a run for testing a job.
-    pub fn for_test(job: impl Into<String>, failed_because: FailedBecause, reason: impl Into<String>) -> Self {
-        Failure { job: job.into(), run_id: Uuid::nil(), failed_because, reason: reason.into() }
-    }
-}
-
-impl JobData for Failure {
-    fn shape() -> Shape {
-        Shape::named("Failure")
-    }
-}
-
-/// What an `.after_ended(…)` child receives: how its parent ended.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "ended", content = "value", rename_all = "snake_case")]
-pub enum Ended<T> {
-    /// The parent succeeded with this output.
-    Succeeded(T),
-    /// The parent skipped, for this reason.
-    Skipped(String),
-    /// The parent failed.
-    Failed(Failure),
-    /// The parent was cancelled, for this reason.
-    Cancelled(String),
-    /// The parent did not start in time, for this reason: its occurrence expired, or its date's
-    /// latest start passed.
-    Expired(String),
-}
-
-impl<T: JobData> JobData for Ended<T> {
-    fn shape() -> Shape {
-        Shape::named(&format!("Ended<{}>", T::shape().type_name))
-    }
-}

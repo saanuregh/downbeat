@@ -288,7 +288,7 @@ async fn check_now_makes_a_waiting_run_due() {
     seed_queued(&database, "echo", 1).await;
     let run = runs_of(&database, "echo").await[0];
     sqlx::query(
-        "UPDATE downbeat.run SET queued_because = 'need_not_met', run_at = now() + interval '1 hour' WHERE run_id = $1",
+        "UPDATE downbeat.run SET queued_because = 'backing_off', run_at = now() + interval '1 hour' WHERE run_id = $1",
     )
     .bind(run)
     .execute(&database.pool)

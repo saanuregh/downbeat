@@ -132,7 +132,7 @@ again.
 
 ## Check now
 
-**Check now…** makes a queued run that waits as `not_ready`, `need_not_met` or `backing_off` due
+**Check now…** makes a queued run that waits as `not_ready` or `backing_off` due
 at once. The console offers it only on such a run.
 
 ## Cancel
@@ -144,7 +144,7 @@ after its grace period. The run's `.after` children do not run.
 ## Cancel the chain
 
 **Cancel the chain…** cancels everything queued or running in the chain, and nothing more is
-created in it, not even `.after_ended` children. The console offers it while the chain has
+created in it. The console offers it while the chain has
 unfinished runs.
 
 ## Pause and Resume

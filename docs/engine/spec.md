@@ -72,7 +72,7 @@ Modules: `job/`, `definition.rs`, `registry/`, `check.rs`, `env.rs`, `cli.rs`, `
    every date is. A date's latest start is the time the job's `not_after` rule returns; without
    one, or when it returns `None`, the date has none. The default date does not look at the
    latest start, so it may be a date whose runs then expire (rule 6.9). A rule may take `&()`, which needs nothing provided. A job's
-   dates rule is its own `dates` rule; a dated job linked with `.after` or `.after_ended` and
+   dates rule is its own `dates` rule; a dated job linked with `.after` and
    without one must take the rule of its dated parents, through any chain of such followers, and
    every rule below that names the dates rule reads that rule. Building the registry must fail when
    such a job's dated parents follow different rules; a dated parent without a rule, or with one
@@ -88,8 +88,8 @@ Modules: `job/`, `definition.rs`, `registry/`, `check.rs`, `env.rs`, `cli.rs`, `
     an `.only_if` test, because each is shown by its name. A generic
     function's name leaves out its type arguments.
     Undated jobs may
-    have these rules too; an undated run's date for them is the date it was due, in its schedule's zone for a
-    run a schedule created and in the definition's zone otherwise. Where a rule that takes the
+    have these rules too; an undated run's date for them is the date it was due, in the definition's zone, as
+    `Run::due_date()` reads it. Where a rule that takes the
     input is asked without it (a linked child's default date when it is created, the console's
     recent dates, another job's `done_on_same_date()` need), every date is valid and ready and has
     no latest start. A rule
@@ -145,11 +145,11 @@ Modules: `store/runs.rs`, `store/ending.rs`, `views.rs`.
    `not_latest_date` or `date_off`. A
    failed run must have one `failed_because`: `error`, `panic`, `crash`,
    `timeout`, `exit_code`, `signal`, `bad_input`,
-   `output_too_large`, `job_failed`, `need_not_met`, `gave_up` or `job_not_registered`.
+   `output_too_large`, `job_failed`, `gave_up` or `job_not_registered`.
 5. A queued run must report one `queued_because`, decided in this order when it is read:
    1. `paused`, when an active pause covers everything, its job or its queue;
    2. `waiting_turn`, when another run with `calls > 0` holds its turn key;
-   3. the stored value (`not_ready`, `need_not_met`, `backing_off`, `scheduled_later`), when the
+   3. the stored value (`not_ready`, `backing_off`, `scheduled_later`), when the
       run's next claim time is still in the future;
    4. otherwise `no_free_worker`, with a reason saying whether any worker seen in the last minute
       serves the queue.
@@ -236,8 +236,8 @@ Modules: `job/policy.rs`, `worker/mod.rs`, `worker/decide.rs`, `reaper.rs`.
    job's failure (`exit_code`, `signal`, or a program that could not start) is of kind `Error`.
 3. Another attempt must go back to the queue as `backing_off`, with `failures` raised by one,
    after `min(first × 2^(n−2), max)` for attempt `n`, where `first..=max` is the job's backoff.
-4. A wait (`not_ready`, a program's exit 75, an unmet need with `.or_wait()`) must go back to the
-   queue after `recheck_every`, with nothing counted.
+4. A wait (`not_ready`, a program's exit 75) must go back to the queue after `recheck_every`,
+   with nothing counted.
 5. A queued run whose `created_at` and `due_at` are both more than its job's `give_up_after` ago
    must end as `failed`
    (`gave_up`), whatever it is waiting for, with a reason that ends with its last stored queued
@@ -246,7 +246,7 @@ Modules: `job/policy.rs`, `worker/mod.rs`, `worker/decide.rs`, `reaper.rs`.
    `give_up_after` bounds how long any run waits in the queue and fails it; a job's `not_after`
    rule (rule 6.9) bounds when a date's runs may start, by the clock, and expires them.
 6. "Check now" must make a queued run due at once only when its stored `queued_because` is
-   `not_ready`, `need_not_met` or `backing_off`.
+   `not_ready` or `backing_off`.
 
 ## 5. The same-work rules
 
@@ -287,14 +287,10 @@ and their input hashes are equal.
    | Job policy | Turn key |
    | --- | --- |
    | Default | `<job>:<input hash>`, or `<job>@<date>:<input hash>` for a dated run |
-   | `one_at_a_time` | `<job>:*` |
    | `one_per = field` | `<job>:<field>=<the field's value as JSON>` |
 
-   `#[job]` must refuse `one_per` with `one_at_a_time` at compile time, and only `one_per` may
-   build a field turn (`Turn::OnePer` holds a `OnePerField` that only the macro makes), because
-   the field's value comes from a function the macro generates beside it. With a `preset`,
-   `one_per` or `one_at_a_time` must fail to compile unless the preset's turn is `SameWork`,
-   because the attribute's turn would silently replace the preset's.
+   Only `one_per` may build a field turn (`Turn::OnePer` holds a `OnePerField` that only the
+   macro makes), because the field's value comes from a function the macro generates beside it.
 
 8. At most one run with a given turn key and `calls > 0` may exist (a unique index). Because
    `calls` never decreases, a run holds its turn from its first call until it leaves
@@ -311,22 +307,20 @@ Modules: `worker/prepare.rs`, `evaluate.rs`, `store/history.rs`, `pipeline/need.
    skipped entirely when the run was started with `ignore_conditions`. The job's own date rules
    (rule 9) count as conditions here; of them, only the latest start is also checked before each
    later call of a run that has begun.
-2. With `ignore_conditions`, the worker must not call any `only_if` test or `done_for` closure,
-   so one that fails cannot fail the run.
+2. With `ignore_conditions`, the worker must not call any `only_if` test, so one that fails
+   cannot fail the run.
 3. Order: the job's date rules (rule 9: dates, then the latest start, then the ready time); then
    `only_if` conditions in the order written; then
    `latest_date_only` (rule 8); then needs in the order written; then `if_changed`. The first that
    stops the run decides.
 4. A false `only_if` must end the run as `skipped` (`condition_false`), naming the condition by
    its test function's name.
-5. A `done_for` need is met when the needed job has any `succeeded` history row whose input hash
-   equals the hash of the input the need's closure returns. A `done_within(d)` need is met when the
+5. A `done_within(d)` need is met when the
    needed job has a `succeeded` row that finished less than `d` ago, in a chain that no backfill
    started. A `done_on_same_date()` need, between two dated jobs, is met when the needed job has a
    `succeeded` row for this run's date, or when the needed job's dates rule takes no input and
    turns this run's date off, because the needed job has no run to wait for there.
-6. An unmet need must: skip the run (`need_not_met`) by default; with `.or_wait()`, requeue it as
-   `need_not_met` after `recheck_every`; with `.or_fail()`, fail it (`need_not_met`).
+6. An unmet need must skip the run (`need_not_met`), with a reason naming the needed job.
 7. `if_changed` applies only to runs started by `schedule` or `link`. It must skip the run
    (`input_unchanged`) when the job's latest `succeeded` row (for the same date, for a dated job)
    has the same input hash. With `one_per`, only succeeded rows with the same turn key count.
@@ -346,8 +340,7 @@ Modules: `worker/prepare.rs`, `evaluate.rs`, `store/history.rs`, `pipeline/need.
    claims it. A `not_after` time not after the `not_before` time leaves the date no time to start:
    its runs expire. A linked run must not check a rule it shares with one of its
    parents (an inherited dates rule, or the same function), since the parent's run settled
-   the date by it, so a chain started with `ignore_conditions` runs on past it; but a run whose
-   parent ended `expired` checks the latest start, because that parent never ran.
+   the date by it, so a chain started with `ignore_conditions` runs on past it.
    A date rule is product code of preparation: it runs under the run's timeout, cancel and the
    worker's shutdown. A date rule that fails, here, for a `done_on_same_date()` need, or for the
    default date of a run found with no date, is a failed call (`error`), tried again under the
@@ -383,17 +376,8 @@ all of these hold:
 | The chain is not cancelled | `chain.cancelled_at`, read with the lock, is null |
 | The child is not in the chain yet | No unfinished run, and no history row, of the child's job in this chain |
 | Every parent has finished in the chain | No parent job has an unfinished run in the chain |
-| Every parent's latest ending fits the link | `.after`: `succeeded`; `.after_ended`: any status |
+| Every parent's latest ending is `succeeded` | A skipped, failed, cancelled or expired parent creates no child |
 | The child exists in this environment | Its job has no `environments`, or they name this one (rule 1.13) |
-
-| Parent's latest ending | `.after` | `.after_ended` |
-| --- | --- | --- |
-| `succeeded` | Created (when every parent succeeded) | Created |
-| `skipped` | — | Created |
-| `failed` | — | Created |
-| `cancelled` | — | Created |
-| `expired` | — | Created |
-| No run in this chain | — | — |
 
 A created child must: belong to the chain; record its parents' run ids; take its priority and
 queue from its own policy; inherit `dry_run`; not inherit `ignore_conditions`; be
@@ -401,9 +385,7 @@ queue from its own policy; inherit `dry_run`; not inherit `ignore_conditions`; b
 children, so that flag never reaches one.)
 
 **Child input.** At preparation, the child receives one value per parent, in the link's order:
-for `.after`, the parent's output; for `.after_ended`, `Ended<T>`, tagged `ended` with content
-`value` (the output for `succeeded`, a `Failure { job, run_id, failed_because, reason }` for
-`failed`, and the reason otherwise).
+the parent's output.
 A single parent's value is passed as is; several parents' values form a tuple. A `.map` adapter
 is applied last. A value that does not fit must fail the child as `bad_input`.
 
@@ -458,7 +440,7 @@ Modules: `schedule/` (with `schedule/plan.rs`), `server/fire.rs`, `server/backfi
    midnight. In both forms `i` must be from one second to one day;
    building the registry must fail otherwise, because a longer interval would still fire once a
    day.
-6. Wall-clock times must be resolved in the schedule's zone. A time that does not exist must
+6. Wall-clock times must be resolved in the definition's zone, which every schedule uses. A time that does not exist must
    resolve to the first existing minute after it; a time that exists twice, to the earlier
    instant.
 
@@ -492,7 +474,7 @@ statement:
 13. A schedule with no state row starts with `watermark = now`, `next_due_at = now`.
 14. A schedule whose state was last registered more than ten minutes ago gets
     `watermark = max(watermark, now)`.
-15. A schedule whose hash of times, weekdays, days of the month, zone and `.shifted(…)` offset
+15. A schedule whose hash of times, weekdays, days of the month, the definition's zone and `.shifted(…)` offset
     changed gets `watermark = max(watermark, now − 5 s)` and `next_due_at = now`. The hash is of
     the schedule as it fires in the server's environment (rule 22). The offset is hashed only
     when it is set, so a schedule without one hashes as if `.shifted(…)` did not exist.
@@ -527,14 +509,14 @@ statement:
 
 22. A schedule with `.varies_in(environments, change)` must fire, register and hash, in an
     environment a variant names, with the variant's kind, times, interval, window, weekdays, days
-    of the month, zone, expiry, `.shifted(…)` and `.stretched(…)`, and with the
+    of the month, expiry, `.shifted(…)` and `.stretched(…)`, and with the
     schedule's own name, input, environments, `.for_previous_date()` and
     `.only_after_job_dates()`. In any other
     environment, and in `check`, it is the schedule as written. A schedule's kind (`every` or
     `daily_at`) is a type, so `.between(…)` and `.stretched(…)` exist only on `every` and
     `.shifted(…)` only on `daily_at`. `.every(…)` and `.daily_at(…)` on a schedule make it that
     kind, keeping every setting but its times, interval, window, shift and stretch, so a variant
-    of the other kind keeps the schedule's input, days, zone and expiry.
+    of the other kind keeps the schedule's input, days and expiry.
 23. Building the registry must fail when a variant names no environment, an environment the
     schedule does not exist in (outside its `.in_environments`, or its job's `environments` when
     it has none of its own, rule 1.13, or the definition's list), or
@@ -548,9 +530,8 @@ statement:
     one `_`, trimmed of `_`. Building the registry must fail when two values give one name or a
     text is empty.
 25. `check` and the API's schedule and job descriptions must print a schedule with
-    variants as written, then, in parentheses, each variant's environments and times, with the
-    zone and each later part (weekdays, days of the month, expiry) only where it
-    differs.
+    variants as written, then, in parentheses, each variant's environments and times, with each
+    later part (weekdays, days of the month, expiry) only where it differs.
 
 ## 9. Leases, fencing, lost workers and the reaper
 
@@ -635,8 +616,7 @@ Modules: `process.rs`, `worker/child_handle.rs`, `worker/call.rs`, `child_proces
    binary started with `DOWNBEAT_CHILD_FD`. Other product code runs outside a child, each call
    guarded so that a panic costs only that call:
    - in the worker, on a blocking thread bounded by the run's timeout and lease: building a
-     run's input (a link's adapter and the input type), its `only_if` tests and `done_for`
-     closures (rule 3.2), and a program job's function (rule 10.7). A
+     run's input (a link's adapter and the input type), its `only_if` tests (rule 3.2), and a program job's function (rule 10.7). A
      panic fails the run as `panic`. Code that hangs holds its thread until it returns, while the
      run fails at its timeout; code that aborts the process takes the worker down, and the
      reaper takes its runs back (section 9). The definition's `redact` hook runs on the thread
@@ -645,7 +625,7 @@ Modules: `process.rs`, `worker/child_handle.rs`, `worker/call.rs`, `child_proces
    - in the server process: a schedule's `.input(…)` function and its job's dates rule
      (section 8); decoding, hashing and reading the `one_per` field of an input before a run is
      created, and decoding an output set by hand; for the preview of a start with
-     `ignore_conditions` (14.17), the job's `only_if` tests and `done_for` closures, where a panic
+     `ignore_conditions` (14.17), the job's `only_if` tests, where a panic
      counts as false; and the `on_event` callback (section 12).
 
    When one process has both roles, that is also the worker's process.
@@ -843,7 +823,7 @@ Modules: `server/http.rs` (listener and routes), `rpc/` (`server.rs`, `api_keys.
    outside its set (written by a newer server) reads as `unknown`, because during a rolling
    deploy an older server reads what a newer one wrote. Running a
    schedule now must take its input from the schedule's input for an occurrence at the database's
-   now in the schedule's zone, decoded as firing decodes it; refuse an `input` in the request
+   now in the definition's zone, decoded as firing decodes it; refuse an `input` in the request
    (`bad_input`); answer `not_found` for a schedule not registered here; ignore dated
    overrides and a pause of the schedule; for a dated job, take the date an occurrence now
    would have, or the default date when the job does not have that date, while a

@@ -1,7 +1,7 @@
 //! An example product: a small market-data system.
 //!
 //! Every half hour during market hours it fetches the day's prices; whenever they changed it builds
-//! candles; after the close it writes a report, once that day's prices are in. A program job stands
+//! candles; after the close it writes a report, when that day's prices are in. A program job stands
 //! in for code not yet ported to Rust. Run it with `mise run demo` and open the console.
 //! `tests.rs` shows how a product tests its jobs and schedules. This file holds the market's jobs
 //! and the definition; `exchange.rs` holds the product code they schedule.
@@ -73,7 +73,8 @@ fn export_csv(candles: Candles) -> Program {
         .env("DAY", candles.date)
 }
 
-#[job(one_at_a_time)]
+/// Takes no input, so two of its runs are the same work and never run at once.
+#[job]
 async fn housekeeping(run: Run) -> JobResult<()> {
     run.progress("removing old files");
     Ok(())
@@ -100,7 +101,7 @@ fn market_hours(pipeline: &mut Pipeline) {
 }
 
 fn after_close(pipeline: &mut Pipeline) {
-    pipeline.job(daily_report).schedule(daily_at(["16:00"])).needs(fetch_prices.done_on_same_date().or_wait());
+    pipeline.job(daily_report).schedule(daily_at(["16:00"])).needs(fetch_prices.done_on_same_date());
 }
 
 fn upkeep(pipeline: &mut Pipeline) {

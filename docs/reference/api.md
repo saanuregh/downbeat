@@ -98,7 +98,7 @@ For example:
   each.
 - `StartRequest`'s options are described in [start options](../integrate/api.md#start-options).
 - `schedules.run_now` starts the schedule's job with the input the schedule gives an occurrence at
-  the database's now, in the schedule's zone. An `input` in its request is `bad_input`; a schedule
+  the database's now, in the definition's zone. An `input` in its request is `bad_input`; a schedule
   not registered in this environment is `not_found`; an input function that fails or panics is
   `bad_input`. Dated overrides and a pause of the schedule do not hold it back; the job's
   `dates`, `not_before` and `not_after` rules do. The run and its audit entry record the schedule, and its
@@ -113,8 +113,8 @@ For example:
   `even_if_queued: true`.
 - **`runs.mark_succeeded`** needs a `failed` run (`conflict` otherwise) and a `note` that is not
   empty (`bad_request`). The `output` must fit the job's output type (`bad_input`).
-- **`runs.check_now`** works only on a queued run that is `not_ready`, `need_not_met` or
-  `backing_off` (`conflict` otherwise).
+- **`runs.check_now`** works only on a queued run that is `not_ready` or `backing_off`
+  (`conflict` otherwise).
 - **`chains.cancel`** is `not_found` for a chain with no runs, and `conflict` when it was already
   cancelled.
 
@@ -207,7 +207,7 @@ A word from a closed set is an enum in Rust, written in JSON as the same text:
 | `JobKind` | `JobView.kind`: `function` or `program` |
 | `DateState` | `RecentDate.state` |
 | `BackfillState` | `BackfillView.state`: `running`, `done`, `failed` or `cancelled` |
-| `LinkKind` | `PipelineNode.link`: `after`, or `after_any` for a link made with `.after_ended` |
+| `LinkKind` | `PipelineNode.link`: `after` |
 | `AuditAction` | `AuditEntry.action` |
 | `OverrideChange` | `OverrideView.change` and `OverrideRequest.change`: `off` |
 | `ErrorCode` | An error's `data.code` |

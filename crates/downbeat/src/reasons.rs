@@ -91,7 +91,6 @@ pub(crate) fn waiting_turn(holder: Option<Uuid>, turn: Turn) -> String {
     let holder = holder.map_or_else(|| "another run".to_owned(), |id| format!("run {}", short(id)));
     match turn {
         Turn::SameWork => format!("Queued: waiting for {holder}, which is doing the same work."),
-        Turn::OneAtATime => format!("Queued: waiting for {holder}; this job runs one at a time."),
         Turn::OnePer(field) => format!("Queued: waiting for {holder}; this job runs one at a time per {}.", field.0),
     }
 }
@@ -213,14 +212,6 @@ pub(crate) fn skipped_need(unmet: &str) -> String {
     format!("Skipped: {unmet}.")
 }
 
-pub(crate) fn failed_need(unmet: &str) -> String {
-    format!("Failed: {unmet}.")
-}
-
-pub(crate) fn waiting_need(unmet: &str, recheck_every: Duration) -> String {
-    format!("Waiting: {unmet}; checking again every {}.", format_duration(recheck_every))
-}
-
 /// A running run: on its worker for `running_for` once its function has started, or being prepared.
 pub(crate) fn running(worker: Option<&str>, running_for: Option<Duration>) -> String {
     match (worker, running_for) {
@@ -298,7 +289,7 @@ pub(crate) fn expired(
         Some(QueuedBecause::Paused) => "it was paused",
         Some(QueuedBecause::WaitingTurn) => "it was waiting its turn",
         Some(QueuedBecause::BackingOff) => "it was waiting to try again",
-        Some(QueuedBecause::NotReady | QueuedBecause::NeedNotMet) => "it was not ready, or a need was not met",
+        Some(QueuedBecause::NotReady) => "it was not ready",
         _ => "no worker started it in time",
     };
     format!("Expired: due at {}, not started by {} ({why}).", clock(due_at, zone), clock(expires_at, zone))
@@ -351,7 +342,6 @@ mod tests {
     fn a_run_waiting_its_turn_says_which_rule_it_waits_under() {
         let holder = Some(Uuid::nil());
         assert!(waiting_turn(holder, Turn::SameWork).ends_with("which is doing the same work."));
-        assert!(waiting_turn(holder, Turn::OneAtATime).ends_with("this job runs one at a time."));
         assert!(waiting_turn(holder, Turn::OnePer(OnePerField("account"))).ends_with("one at a time per account."));
     }
     #[test]

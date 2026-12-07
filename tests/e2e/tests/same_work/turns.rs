@@ -1,5 +1,5 @@
-//! Turns: the same work never runs twice at once, and a run keeps its turn through a wait, a lost
-//! worker and an interruption.
+//! Turns: the same work never runs twice at once, nor two runs for one `one_per` value, and a run
+//! keeps its turn through a wait, a lost worker and an interruption.
 
 use crate::support;
 
@@ -22,7 +22,7 @@ async fn started_at(pool: &sqlx::PgPool, run: Uuid) -> (DateTime<Utc>, DateTime<
         .unwrap()
 }
 
-/// The second run of a one-at-a-time job started only after the first finished.
+/// The second run, which shared the first's turn, started only after the first finished.
 async fn ran_after(pool: &sqlx::PgPool, first: &Finished, second: &Finished) {
     let (_, first_finished) = started_at(pool, first.run_id).await;
     let (second_started, _) = started_at(pool, second.run_id).await;
@@ -30,6 +30,11 @@ async fn ran_after(pool: &sqlx::PgPool, first: &Finished, second: &Finished) {
         second_started >= first_finished,
         "the second run started at {second_started}, before the first finished at {first_finished}"
     );
+}
+
+/// Work for the one account every `single` run in these tests shares.
+fn one_account(seconds: u64) -> AccountWork {
+    AccountWork { account: "one".into(), seconds }
 }
 
 async fn wait_started(pool: &sqlx::PgPool, run: Uuid) {
@@ -46,7 +51,8 @@ async fn a_run_keeps_its_turn_while_it_waits_as_not_ready() {
     let present = std::env::temp_dir().join(format!("turn-{}", Uuid::new_v4()));
     std::fs::write(&present, "here").unwrap();
 
-    let first = client.start(waits_its_turn_for_file, Text { text: missing.display().to_string() }).await.unwrap();
+    let in_lane = |path: &std::path::Path| InLane { lane: "files".into(), text: path.display().to_string() };
+    let first = client.start(waits_its_turn_for_file, in_lane(&missing)).await.unwrap();
     eventually(
         &database.pool,
         &format!(
@@ -56,7 +62,7 @@ async fn a_run_keeps_its_turn_while_it_waits_as_not_ready() {
         SOON,
     )
     .await;
-    let second = client.start(waits_its_turn_for_file, Text { text: present.display().to_string() }).await.unwrap();
+    let second = client.start(waits_its_turn_for_file, in_lane(&present)).await.unwrap();
     tokio::time::sleep(Duration::from_secs(4)).await;
     let calls: i32 = sqlx::query_scalar("SELECT calls FROM downbeat.run WHERE run_id = $1")
         .bind(second.run_id())
@@ -80,9 +86,9 @@ async fn a_run_keeps_its_turn_when_its_worker_is_lost() {
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
     let lost = App::start(&database);
 
-    let first = client.start(single, Seconds { seconds: 6 }).await.unwrap().run_id();
+    let first = client.start(single, one_account(6)).await.unwrap().run_id();
     wait_started(&database.pool, first).await;
-    let second = client.start(single, Seconds { seconds: 1 }).await.unwrap().run_id();
+    let second = client.start(single, one_account(1)).await.unwrap().run_id();
     lost.kill();
     let _app = App::start(&database);
 
@@ -100,9 +106,9 @@ async fn a_run_keeps_its_turn_when_it_is_interrupted() {
     let stopping = App::start(&database);
 
     // Longer than the app's ten seconds to stop, so the run is interrupted.
-    let first = client.start(single, Seconds { seconds: 15 }).await.unwrap().run_id();
+    let first = client.start(single, one_account(15)).await.unwrap().run_id();
     wait_started(&database.pool, first).await;
-    let second = client.start(single, Seconds { seconds: 1 }).await.unwrap().run_id();
+    let second = client.start(single, one_account(1)).await.unwrap().run_id();
     stopping.stop();
     let _app = App::start(&database);
 
@@ -111,21 +117,6 @@ async fn a_run_keeps_its_turn_when_it_is_interrupted() {
     assert_eq!(first.interruptions, 1, "{}", first.reason);
     assert_eq!((first.status.as_str(), second.status.as_str()), ("succeeded", "succeeded"));
     ran_after(&database.pool, &first, &second).await;
-}
-
-#[tokio::test]
-async fn a_job_that_runs_one_at_a_time_never_overlaps() {
-    let database = Database::fresh().await;
-    let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let _app = App::start(&database);
-
-    let a = client.start(single, Seconds { seconds: 2 }).await.unwrap();
-    let b = client.start(single, Seconds { seconds: 1 }).await.unwrap();
-    let a = finished(&database.pool, a.run_id(), SOON).await;
-    let b = finished(&database.pool, b.run_id(), SOON).await;
-    assert_eq!((a.status.as_str(), b.status.as_str()), ("succeeded", "succeeded"));
-
-    assert!(!overlapped(&database, "single", "true").await, "two runs of a one-at-a-time job overlapped");
 }
 
 /// Whether two finished runs of `job` that match the SQL condition `which` (on `x` and `y`) ran
@@ -246,7 +237,7 @@ async fn a_run_whose_turn_is_taken_waits_uncounted_and_never_overlaps() {
     .fetch_one(&database.pool)
     .await
     .unwrap();
-    assert!(!overlap, "the two runs of a one-at-a-time job ran at the same time");
+    assert!(!overlap, "the two runs of the same work ran at the same time");
 }
 
 #[tokio::test]

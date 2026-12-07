@@ -49,7 +49,7 @@ async fn publish_summary(run: Run, date: ForDate, rows: u32) -> JobResult<()> {
     Ok(())
 }
 
-/// Closes the day's ledger at 23:30 UTC, every calendar day, trading or not.
+/// Closes the day's ledger at 23:30, every calendar day, trading or not.
 #[job(dates = every_day)]
 async fn close_ledger(run: Run, date: ForDate) -> JobResult<()> {
     run.progress(format!("closing the ledger of {date}"));
@@ -109,7 +109,7 @@ pub(crate) fn reports(pipeline: &mut Pipeline) {
         .schedule(daily_at(["18:00"]))
         .schedule(daily_at(["07:30"]).named("summarise_day_next_morning").for_previous_date());
     pipeline.job(publish_summary).after(summarise_day);
-    pipeline.job(close_ledger).schedule(daily_at(["23:30"]).in_zone("UTC"));
+    pipeline.job(close_ledger).schedule(daily_at(["23:30"]));
     pipeline.job(export_ledger).after(close_ledger);
     pipeline.job(monthly_invoices).schedule(daily_at(["06:00"]).on_days_of_month([1, 15]));
     pipeline.job(backup_database).schedule(daily_at(["03:00"]).in_environments(["production"]));

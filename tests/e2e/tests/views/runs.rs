@@ -191,7 +191,7 @@ fn expected() -> Vec<Said> {
             3,
             "queued",
             Some("waiting_turn"),
-            "Queued: waiting for run 00001009; this job runs one at a time.",
+            "Queued: waiting for run 00001009; this job runs one at a time per account.",
             (1, 2, 0),
             None,
             "failures",

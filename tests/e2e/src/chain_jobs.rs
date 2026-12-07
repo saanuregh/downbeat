@@ -15,20 +15,10 @@ pub async fn may_fail(_run: Run, input: Text) -> JobResult<Text> {
     Ok(input)
 }
 
-/// Follows `may_fail` however it ended, and returns what it was handed.
+/// Follows `may_fail` when it succeeds, so its chains can reach a second job.
 #[job]
-pub async fn tells_how_it_ended(_run: Run, ended: Ended<Text>) -> JobResult<Ended<Text>> {
-    Ok(ended)
-}
-
-/// Follows `may_fail` however it ended, but acts only on a failure: it returns the failure it was
-/// handed, and is skipped otherwise.
-#[job]
-pub async fn acts_on_failure(_run: Run, ended: Ended<Text>) -> JobResult<Failure> {
-    match ended {
-        Ended::Failed(failure) => Ok(failure),
-        _ => skip("may_fail did not fail"),
-    }
+pub async fn after_may_fail(_run: Run, input: Text) -> JobResult<Text> {
+    Ok(input)
 }
 
 /// Backfilled by date: only the 31st is a date it has, and its schedule fires on the 31st and gives
@@ -74,8 +64,7 @@ fn the_first_and_the_third(date: NaiveDate, _rules: &DayRules) -> DateIs {
 
 pub(crate) fn chain_rules_jobs(pipeline: &mut Pipeline) {
     pipeline.job(may_fail);
-    pipeline.job(tells_how_it_ended).after_ended(may_fail);
-    pipeline.job(acts_on_failure).after_ended(may_fail);
+    pipeline.job(after_may_fail).after(may_fail);
     pipeline.job(backfilled_day).schedule(
         daily_at(["00:00"])
             .on_days_of_month([31])

@@ -223,17 +223,10 @@ impl Registry {
     }
 
     /// The date a run's `dates`, `not_before` and `not_after` rules look at: a dated run's own, and an
-    /// undated run's due date, in its schedule's zone as the schedule planned it, otherwise in the
-    /// definition's. Not its creation date: a schedule that catches up after midnight, or fires in
-    /// another zone, creates the run on a different date than the one it planned.
-    pub(crate) fn date_of_run(
-        &self,
-        for_date: Option<NaiveDate>,
-        due_at: DateTime<Utc>,
-        schedule: Option<&str>,
-    ) -> NaiveDate {
-        let zone = schedule.and_then(|name| self.schedules.get(name)).map_or(self.zone, |schedule| schedule.zone);
-        for_date.unwrap_or_else(|| due_at.with_timezone(&zone).date_naive())
+    /// undated run's due date in the definition's zone. Not its creation date: a schedule that
+    /// catches up after midnight creates the run on a different date than the one it planned.
+    pub(crate) fn date_of_run(&self, for_date: Option<NaiveDate>, due_at: DateTime<Utc>) -> NaiveDate {
+        for_date.unwrap_or_else(|| due_at.with_timezone(&self.zone).date_naive())
     }
 }
 

@@ -1,5 +1,0 @@
-error: set one_per or one_at_a_time, not both: one_at_a_time already keeps every run of the job apart
- --> tests/compile_fail/one_per_with_one_at_a_time.rs:9:26
-  |
-9 | #[job(one_per = account, one_at_a_time)]
-  |                          ^^^^^^^^^^^^^

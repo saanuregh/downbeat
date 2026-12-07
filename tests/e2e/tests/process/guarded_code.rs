@@ -1,6 +1,6 @@
 //! Product code outside a child is guarded (spec 10.1): a panic while an input is decoded, hashed
-//! or read at start, in a start preview's condition or need, in `on_event`, or in marking as
-//! succeeded, costs only that call.
+//! or read at start, in a start preview's condition, in `on_event`, or in marking as succeeded,
+//! costs only that call.
 
 use crate::support;
 
@@ -77,27 +77,6 @@ async fn a_panic_while_an_input_is_started_is_an_error_and_the_server_keeps_work
     let fine = rpc.start("takes_fragile", &json!({ "stage": "fine", "account": "a" })).send().await.unwrap();
     let done = finished(&database.pool, fine.run_id(), SOON).await;
     assert_eq!(done.status, "succeeded", "the server still starts and runs work: {}", done.reason);
-}
-
-// 10.1: a start preview's `done_for` closure.
-#[tokio::test]
-async fn a_need_closure_that_panics_in_a_start_preview_counts_as_unmet() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
-    let echoed = rpc.start("echo", &json!({ "text": "fine" })).send().await.unwrap();
-    assert_eq!(finished(&database.pool, echoed.run_id(), SOON).await.status, "succeeded");
-    let preview = |text: &str| rpc.start("has_a_fragile_need", &json!({ "text": text })).ignore_conditions().preview();
-
-    let panicked: Preview = preview("panic").await.unwrap();
-    assert_eq!(panicked.false_conditions, ["needs echo"], "{panicked:?}");
-    let met: Preview = preview("fine").await.unwrap();
-    assert!(met.false_conditions.is_empty(), "the API still answers, and the need is met: {met:?}");
-    // Only the previewed job: echo's linked children may still be running.
-    let runs: i64 = sqlx::query_scalar("SELECT count(*) FROM downbeat.run WHERE job_name = 'has_a_fragile_need'")
-        .fetch_one(&database.pool)
-        .await
-        .unwrap();
-    assert_eq!(runs, 0, "a preview creates nothing");
 }
 
 // 10.1: `on_event`, for a finished run and for an event. The test product's own callbacks cannot panic, so this hands

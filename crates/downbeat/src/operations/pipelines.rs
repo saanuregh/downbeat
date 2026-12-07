@@ -2,11 +2,10 @@
 
 use std::collections::HashMap;
 
-use crate::rpc::types::{ChainSummary, PipelineNode, PipelineView};
+use crate::rpc::types::{ChainSummary, LinkKind, PipelineNode, PipelineView};
 use uuid::Uuid;
 
 use super::{Error, Operations};
-use crate::pipeline::LinkKind;
 use crate::store::chains::{self, ChainRow};
 
 pub(crate) async fn pipelines(ops: &Operations) -> Result<Vec<PipelineView>, Error> {
@@ -68,18 +67,10 @@ fn pipeline_view(ops: &Operations, name: &str) -> PipelineView {
         .filter_map(|job| ops.registry.job(job))
         .map(|job| PipelineNode {
             job: job.spec.name.to_owned(),
-            link: job.link.as_ref().map(|link| wire_link(link.kind)),
+            link: job.link.as_ref().map(|_| LinkKind::After),
             parents: super::parents(job),
             schedules: job.schedules.clone(),
         })
         .collect();
     PipelineView { name: name.to_owned(), jobs: nodes, recent_chains: Vec::new() }
-}
-
-/// The engine's link kind as the API writes it.
-fn wire_link(kind: LinkKind) -> crate::rpc::types::LinkKind {
-    match kind {
-        LinkKind::After => crate::rpc::types::LinkKind::After,
-        LinkKind::AfterEnded => crate::rpc::types::LinkKind::AfterAny,
-    }
 }

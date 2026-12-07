@@ -3,12 +3,12 @@
 
 use crate::accounts::Broker;
 use crate::batch::{
-    ReportRequest, fails_once, fan_out_reports, import_trades, page_oncall, read_instruments, render_report,
-    times_out_once, upload_report, wait_for_upload,
+    ReportRequest, fails_once, fan_out_reports, import_trades, read_instruments, render_report, times_out_once,
+    upload_report, wait_for_upload,
 };
 use chrono::{TimeZone, Utc};
+use downbeat::Outcome;
 use downbeat::testing::TestRun;
-use downbeat::{Ended, FailedBecause, Failure, Outcome};
 
 #[tokio::test]
 async fn fails_once_fails_the_first_attempt_and_succeeds_the_second() {
@@ -24,20 +24,6 @@ async fn times_out_once_returns_at_once_on_the_second_attempt() {
 #[tokio::test]
 async fn times_out_once_stops_when_asked() {
     assert!(matches!(times_out_once.test(&TestRun::new().already_cancelled()).await, Outcome::Failed(_)));
-}
-
-#[tokio::test]
-async fn page_oncall_names_the_failed_job() {
-    let run = TestRun::new();
-    let failure = Failure::for_test("crashes_on_purpose", FailedBecause::Crash, "aborted");
-    assert_eq!(page_oncall.test(&run, Ended::Failed(failure)).await, Outcome::Succeeded(()));
-    assert_eq!(run.progress_lines(), ["paging on call: crashes_on_purpose failed: aborted"]);
-}
-
-#[tokio::test]
-async fn page_oncall_skips_when_the_parent_did_not_fail() {
-    let outcome = page_oncall.test(&TestRun::new(), Ended::Succeeded(())).await;
-    assert_eq!(outcome, Outcome::Skipped("crashes_on_purpose did not fail".into()));
 }
 
 #[tokio::test]

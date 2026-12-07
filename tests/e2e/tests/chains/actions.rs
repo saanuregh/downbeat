@@ -52,7 +52,6 @@ async fn a_failed_run_in_a_cancelled_chain_cannot_be_retried() {
     let failed = rpc.start_job("panics", ()).await;
     let failed = finished(&database.pool, failed.run_id(), SOON).await;
     assert_eq!(failed.status, "failed");
-    finished_job(&database.pool, "on_failure", SOON).await;
 
     let _: Done = rpc.call(Request::ChainsCancel { id: failed.chain_id, preview: false }).await;
     let retry = rpc.refused(Request::RunsRetry { id: failed.run_id, preview: false }).await;
@@ -123,55 +122,6 @@ async fn a_linked_run_cancelled_before_it_ran_is_retried_with_its_parents_output
 }
 
 #[tokio::test]
-async fn an_after_ended_child_follows_its_parent_however_it_ended() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
-    let told = |parent: uuid::Uuid| {
-        let pool = database.pool.clone();
-        async move {
-            let sql = format!(
-                "SELECT EXISTS (SELECT 1 FROM downbeat.run_history WHERE job_name = 'tells_how_empty_ended'
-                  AND '{parent}' = ANY(parents) AND status = 'succeeded')"
-            );
-            support::eventually(&pool, &sql, SOON).await;
-            sqlx::query_scalar::<_, serde_json::Value>(
-                "SELECT output FROM downbeat.run_history WHERE job_name = 'tells_how_empty_ended' AND $1 = ANY(parents)",
-            )
-            .bind(parent)
-            .fetch_one(&pool)
-            .await
-            .unwrap()
-        }
-    };
-
-    let succeeded = rpc.start_job("empty", Text { text: "words".into() }).await;
-    assert_eq!(told(succeeded.run_id()).await, json!({ "text": "succeeded with words" }));
-    let skipped = rpc.start_job("empty", Text { text: String::new() }).await;
-    assert_eq!(told(skipped.run_id()).await, json!({ "text": "skipped: Skipped: there is nothing to do." }));
-}
-
-#[tokio::test]
-async fn a_cancelled_chain_starts_nothing_more() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
-    hold(&rpc, "empty").await;
-    let started = rpc.start_job("empty", Text { text: "held".into() }).await;
-    let chain = rpc.run(started.run_id()).await.chain_id;
-
-    let _: Done = rpc.call(Request::ChainsCancel { id: chain, preview: false }).await;
-    assert_eq!(finished(&database.pool, started.run_id(), SOON).await.status, "cancelled");
-    let children: i64 = sqlx::query_scalar(
-        "SELECT (SELECT count(*) FROM downbeat.run WHERE chain_id = $1)
-              + (SELECT count(*) FROM downbeat.run_history WHERE chain_id = $1 AND job_name <> 'empty')",
-    )
-    .bind(chain)
-    .fetch_one(&database.pool)
-    .await
-    .unwrap();
-    assert_eq!(children, 0, "even an .after_ended child, which a cancelled parent would otherwise start");
-}
-
-#[tokio::test]
 async fn a_run_that_would_go_back_to_the_queue_with_a_cancel_pending_ends_cancelled() {
     let database = Database::fresh().await;
     let rpc = local_rpc(&database).await;
@@ -211,28 +161,6 @@ async fn a_run_that_would_go_back_to_the_queue_with_a_cancel_pending_ends_cancel
     .await
     .unwrap();
     assert_eq!(last_call.as_deref(), Some("not_ready"), "the call ended as not ready; the re-queue saw the cancel");
-}
-
-#[tokio::test]
-async fn an_after_ended_child_follows_a_cancelled_parent_too() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
-    hold(&rpc, "empty").await;
-    let started = rpc.start_job("empty", Text { text: "held".into() }).await;
-    let _: Done = rpc.call(Request::RunsCancel { id: started.run_id(), preview: false }).await;
-
-    let told = format!(
-        "SELECT EXISTS (SELECT 1 FROM downbeat.run_history WHERE job_name = 'tells_how_empty_ended'
-          AND '{}' = ANY(parents) AND status = 'succeeded')",
-        started.run_id()
-    );
-    support::eventually(&database.pool, &told, SOON).await;
-    let output: serde_json::Value =
-        sqlx::query_scalar("SELECT output FROM downbeat.run_history WHERE job_name = 'tells_how_empty_ended'")
-            .fetch_one(&database.pool)
-            .await
-            .unwrap();
-    assert_eq!(output, json!({ "text": "ended: Cancelled by local." }));
 }
 
 #[tokio::test]

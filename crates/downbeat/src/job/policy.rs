@@ -1,15 +1,14 @@
-//! Policies: how a run of a job executes. Written in `#[job(…)]` or `#[program(…)]`, on top of a
-//! preset (a product's own `Policy` constant) when one is named.
+//! Policies: how a run of a job executes. Written in `#[job(…)]` or `#[program(…)]`, which build a
+//! [`Policy`] from the defaults; the macros' generated code reaches these types through
+//! `__private`.
 
 use std::ops::RangeInclusive;
 use std::time::Duration;
 
 use crate::units::format_duration;
 
-/// Every policy a job can set, with the defaults from the design.
-///
-/// `#[job(…)]` builds one of these from its arguments, starting from a preset when one is named:
-/// a product's own constant of this type.
+/// Every policy a job can set, with the defaults from the design. `#[job(…)]` builds one of these
+/// from its arguments, starting from [`Policy::DEFAULT`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Policy {
     /// The lane the run waits in. A worker serves chosen queues.
@@ -32,8 +31,7 @@ pub struct Policy {
     pub recheck_every: Duration,
     /// A run still waiting this long after it was created fails.
     pub give_up_after: Duration,
-    /// What a run takes turns on, beyond "the same work". A preset can leave it or choose
-    /// `Turn::OneAtATime`; only `one_per = field` builds a [`Turn::OnePer`].
+    /// What a run takes turns on: the same work, or with `one_per = field` that field's value.
     pub turn: Turn,
     /// How long finished runs stay in the history.
     pub keep_runs_for: Duration,
@@ -246,8 +244,6 @@ impl RetryOnSet {
 pub enum Turn {
     /// The default: runs for the same work (same input) take turns.
     SameWork,
-    /// `one_at_a_time`: no two runs of the job execute at once.
-    OneAtATime,
     /// `one_per = field`: no two runs with the same value of that input field execute at once.
     OnePer(OnePerField),
 }
@@ -262,7 +258,6 @@ impl Turn {
     pub(crate) fn describe(self) -> Option<String> {
         match self {
             Turn::SameWork => None,
-            Turn::OneAtATime => Some("one at a time".to_owned()),
             Turn::OnePer(field) => Some(format!("one per {}", field.0)),
         }
     }

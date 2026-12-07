@@ -203,17 +203,6 @@ pub async fn takes_fragile(_run: Run, input: Fragile) -> JobResult<()> {
     Ok(())
 }
 
-/// Needs `echo` done for its own text; the need's closure panics for the text `panic`.
-#[job]
-pub async fn has_a_fragile_need(_run: Run, input: Text) -> JobResult<Text> {
-    Ok(input)
-}
-
-fn fragile_need(input: &Text) -> Text {
-    assert!(input.text != "panic", "this need panics on purpose");
-    input.clone()
-}
-
 /// More than the four MiB a message from the child may hold.
 const OVER_A_MESSAGE: usize = 5 * 1024 * 1024;
 
@@ -273,7 +262,6 @@ pub(crate) fn process_rules_jobs(pipeline: &mut Pipeline) {
         .job(keeps_its_number)
         .after(starts_a_mapped_link.map(|_: Number| Number { n: i64::from(std::process::id()) }));
     pipeline.job(takes_fragile);
-    pipeline.job(has_a_fragile_need).needs(crate::echo.done_for(fragile_need));
     pipeline.job(names_a_huge_program);
     pipeline.job(says_too_much);
 }

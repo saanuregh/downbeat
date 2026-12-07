@@ -98,17 +98,6 @@ fn a_parent_listed_twice_is_reported() {
     assert_reported(&problems, "takes_pair: a parent is listed twice");
 }
 
-fn done_for_without_input(pipeline: &mut Pipeline) {
-    pipeline.job(plain);
-    pipeline.job(takes_number).needs(plain.done_for(|_: &u32| ()));
-}
-
-#[test]
-fn done_for_on_a_job_with_no_input_is_reported() {
-    let problems = problems_of(&[("p", done_for_without_input)]);
-    assert_reported(&problems, "takes_number: 'plain' takes no input; use done_within(…) instead of done_for(…)");
-}
-
 fn too_short_interval(pipeline: &mut Pipeline) {
     pipeline.job(plain).schedule(every(Duration::from_millis(500)));
 }
@@ -182,15 +171,8 @@ fn an_empty_daily_at_is_reported() {
     assert_reported(&problems, "plain: daily_at needs at least one time");
 }
 
-fn unknown_schedule_zone(pipeline: &mut Pipeline) {
-    pipeline.job(plain).schedule(daily_at(["07:00"]).in_zone("Mars/Olympus_Mons"));
-}
-
 #[test]
-fn an_unknown_zone_is_reported_for_a_schedule_and_for_the_definition() {
-    let problems = problems_of(&[("p", unknown_schedule_zone)]);
-    assert_reported(&problems, "plain: 'Mars/Olympus_Mons' is not a time zone");
-
+fn an_unknown_zone_is_reported_for_the_definition() {
     let mut definition = Definition::new("Mars/Olympus_Mons");
     definition.pipeline("p", only_plain);
     assert_reported(

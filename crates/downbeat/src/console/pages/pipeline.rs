@@ -29,7 +29,6 @@ async fn pipeline(cx: &Cx) -> topcoat::Result<impl View> {
         .map(|node| {
             let link = match node.link {
                 Some(LinkKind::After) => "after all of",
-                Some(LinkKind::AfterAny) => "after any of",
                 // No link, or a kind this version does not know.
                 _ => "",
             };

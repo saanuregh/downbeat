@@ -6,7 +6,7 @@ use downbeat::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::scheduling_jobs::never_a_date;
-use crate::{Number, Text, positive, shell};
+use crate::{InLane, Number, Text, positive, shell};
 
 /// Writes `written_only` but never reads it back, so a value it writes itself has a field its
 /// decoder does not know.
@@ -127,13 +127,18 @@ pub async fn on_an_unserved_queue(_run: Run) -> JobResult<()> {
     Ok(())
 }
 
-/// One at a time; not ready until the file its input names exists.
-#[job(one_at_a_time, recheck_every = 1.seconds())]
-pub async fn waits_its_turn_for_file(_run: Run, input: Text) -> JobResult<()> {
+/// One run per lane at a time; not ready until the file its text names exists.
+#[job(one_per = lane, recheck_every = 1.seconds())]
+pub async fn waits_its_turn_for_file(_run: Run, input: InLane) -> JobResult<()> {
     if !std::path::Path::new(&input.text).exists() {
         return not_ready(format!("{} is not there yet", input.text));
     }
     Ok(())
+}
+
+/// `counts_conditions` for a run in a lane.
+fn counts_lane_conditions(input: &InLane) -> bool {
+    crate::counts_conditions(&Text { text: input.text.clone() })
 }
 
 fn first(input: &Flags) -> bool {
@@ -152,17 +157,17 @@ pub async fn two_conditions(_run: Run, input: Flags) -> JobResult<Flags> {
 
 /// Needed first by `two_needs`.
 #[job]
-pub async fn needed_first(_run: Run, input: Text) -> JobResult<Text> {
-    Ok(input)
+pub async fn needed_first(_run: Run) -> JobResult<()> {
+    Ok(())
 }
 
 /// Needed second by `two_needs`.
 #[job]
-pub async fn needed_second(_run: Run, input: Text) -> JobResult<Text> {
-    Ok(input)
+pub async fn needed_second(_run: Run) -> JobResult<()> {
+    Ok(())
 }
 
-/// Needs `needed_first`, then `needed_second`, each done for the same input, or fails.
+/// Needs `needed_first`, then `needed_second`, each done within a minute, or is skipped.
 #[job]
 pub async fn two_needs(_run: Run, input: Text) -> JobResult<Text> {
     Ok(input)
@@ -199,10 +204,10 @@ pub async fn relays(_run: Run, input: Text) -> JobResult<Text> {
     Ok(input)
 }
 
-/// One at a time, after `relays`; its condition appends a line to `<text>.conditions` each time
-/// the run is prepared, and it takes three seconds.
-#[job(one_at_a_time)]
-pub async fn takes_turns_slowly(_run: Run, input: Text) -> JobResult<()> {
+/// One run per lane at a time, after `relays`, which puts every run in one lane; its condition
+/// appends a line to `<text>.conditions` each time the run is prepared, and it takes three seconds.
+#[job(one_per = lane)]
+pub async fn takes_turns_slowly(_run: Run, input: InLane) -> JobResult<()> {
     let _ = input;
     tokio::time::sleep(Duration::from_secs(3)).await;
     Ok(())
@@ -312,7 +317,7 @@ pub async fn records_its_span(_run: Run, input: Text) -> JobResult<()> {
 }
 
 /// Fails when its text starts with `fail`, is skipped when it starts with `skip`, and succeeds
-/// otherwise; `follows_success` and `follows_failure` follow it.
+/// otherwise; `follows_success` follows it.
 #[job]
 pub async fn ends_as_told(_run: Run, input: Text) -> JobResult<Text> {
     if input.text.starts_with("fail") {
@@ -327,14 +332,6 @@ pub async fn ends_as_told(_run: Run, input: Text) -> JobResult<Text> {
 #[job]
 pub async fn follows_success(_run: Run, input: Text) -> JobResult<Text> {
     Ok(input)
-}
-
-#[job]
-pub async fn follows_failure(_run: Run, ended: Ended<Text>) -> JobResult<Failure> {
-    match ended {
-        Ended::Failed(failure) => Ok(failure),
-        _ => skip("ends_as_told did not fail"),
-    }
 }
 
 /// Expected to succeed every two seconds, so a test sees it fall overdue quickly.
@@ -380,16 +377,16 @@ pub(crate) fn runtime_rules_jobs(pipeline: &mut Pipeline) {
     pipeline.job(two_conditions).only_if(first).only_if(second);
     pipeline.job(needed_first);
     pipeline.job(needed_second);
-    pipeline
-        .job(two_needs)
-        .needs(needed_first.done_for(|input: &Text| input.clone()).or_fail())
-        .needs(needed_second.done_for(|input: &Text| input.clone()).or_fail());
+    pipeline.job(two_needs).needs(needed_first.done_within(1.minutes())).needs(needed_second.done_within(1.minutes()));
     pipeline.job(only_when_changed);
     pipeline.job(starts_only_when_changed);
     pipeline.job(may_skip).only_if(positive);
     pipeline.job(after_may_skip).after(may_skip);
     pipeline.job(relays);
-    pipeline.job(takes_turns_slowly).after(relays).only_if(crate::counts_conditions);
+    pipeline
+        .job(takes_turns_slowly)
+        .after(relays.map(|relayed: Text| InLane { lane: "slow".into(), text: relayed.text }))
+        .only_if(counts_lane_conditions);
     pipeline.job(doubles_its_wait);
     pipeline.job(reports_progress);
     pipeline
@@ -414,6 +411,5 @@ pub(crate) fn runtime_rules_jobs(pipeline: &mut Pipeline) {
     pipeline.job(records_its_span);
     pipeline.job(ends_as_told);
     pipeline.job(follows_success).after(ends_as_told);
-    pipeline.job(follows_failure).after_ended(ends_as_told);
     pipeline.job(expected_often);
 }

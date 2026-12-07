@@ -56,6 +56,13 @@ pub struct AccountWork {
     pub seconds: u64,
 }
 
+/// Text for a job that runs one at a time per lane.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JobData)]
+pub struct InLane {
+    pub lane: String,
+    pub text: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JobData)]
 pub struct ExitPlan {
     pub code: i32,
@@ -81,12 +88,6 @@ pub async fn after_change(_run: Run, input: Text) -> JobResult<Text> {
     Ok(input)
 }
 
-#[job]
-pub async fn needs_echo(_run: Run, input: Text) -> JobResult<()> {
-    let _ = input;
-    Ok(())
-}
-
 /// Whether the number is above zero: the condition of `guarded` and `may_skip`.
 pub(crate) fn positive(input: &Number) -> bool {
     input.n > 0
@@ -103,18 +104,6 @@ pub async fn empty(_run: Run, input: Text) -> JobResult<Text> {
         return skip("there is nothing to do");
     }
     Ok(input)
-}
-
-/// Says how `empty` ended, which it learns through an `.after_ended` link.
-#[job]
-pub async fn tells_how_empty_ended(_run: Run, ended: Ended<Text>) -> JobResult<Text> {
-    let text = match ended {
-        Ended::Succeeded(output) => format!("succeeded with {}", output.text),
-        Ended::Skipped(reason) => format!("skipped: {reason}"),
-        Ended::Failed(failure) => format!("failed: {}", failure.reason),
-        Ended::Cancelled(reason) | Ended::Expired(reason) => format!("ended: {reason}"),
-    };
-    Ok(Text { text })
 }
 
 #[job(attempts = 3, backoff = 1.seconds())]
@@ -137,13 +126,6 @@ pub async fn panics(_run: Run) -> JobResult<()> {
 #[job]
 pub async fn after_panics(_run: Run) -> JobResult<()> {
     Ok(())
-}
-
-/// Follows `panics` however it ended, and acts only when it failed.
-#[job]
-pub async fn on_failure(_run: Run, ended: Ended<()>) -> JobResult<Text> {
-    let Ended::Failed(failure) = ended else { return skip("panics did not fail") };
-    Ok(Text { text: format!("{} failed: {}", failure.job, failure.failed_because) })
 }
 
 #[job]
@@ -188,8 +170,9 @@ pub async fn not_ready_when_told(_run: Run, input: Text) -> JobResult<()> {
     not_ready("told to wait")
 }
 
-#[job(one_at_a_time, attempts = 2, backoff = 1.seconds(), retry_on = [Error, Crash])]
-pub async fn single(_run: Run, input: Seconds) -> JobResult<()> {
+/// One run per account at a time; a lost worker's call is tried again.
+#[job(one_per = account, attempts = 2, backoff = 1.seconds(), retry_on = [Error, Crash])]
+pub async fn single(_run: Run, input: AccountWork) -> JobResult<()> {
     tokio::time::sleep(Duration::from_secs(input.seconds)).await;
     Ok(())
 }
@@ -448,8 +431,9 @@ pub async fn lines_up(_run: Run, input: Text) -> JobResult<Text> {
     Ok(input)
 }
 
-/// Runs one at a time, for three seconds, after `lines_up`.
-#[job(one_at_a_time)]
+/// Takes three seconds, after `lines_up`, which hands every run the same text, so its runs are
+/// the same work and take turns.
+#[job]
 pub async fn in_turn(_run: Run, input: Text) -> JobResult<Text> {
     tokio::time::sleep(Duration::from_secs(3)).await;
     Ok(input)
@@ -495,10 +479,8 @@ fn basics(pipeline: &mut Pipeline) {
     pipeline.job(shout).after(echo);
     pipeline.job(both).after((echo, shout));
     pipeline.job(after_change).after(echo);
-    pipeline.job(needs_echo).needs(echo.done_for(|input: &Text| input.clone()));
     pipeline.job(guarded).only_if(positive);
     pipeline.job(empty);
-    pipeline.job(tells_how_empty_ended).after_ended(empty);
     pipeline.job(starter);
     pipeline.job(starts_later);
     pipeline.job(starts_then_fails);
@@ -516,7 +498,6 @@ fn basics(pipeline: &mut Pipeline) {
 fn failures(pipeline: &mut Pipeline) {
     pipeline.job(flaky);
     pipeline.job(panics);
-    pipeline.job(on_failure).after_ended(panics);
     pipeline.job(after_panics).after(panics);
     pipeline.job(aborts);
     pipeline.job(sleeps);
@@ -551,7 +532,7 @@ fn links(pipeline: &mut Pipeline) {
     pipeline.job(needs_the_warehouse);
     pipeline.job(hands_on);
     pipeline.job(lines_up);
-    pipeline.job(in_turn).after(lines_up);
+    pipeline.job(in_turn).after(lines_up.map(|_: Text| Text { text: "in turn".into() }));
     pipeline.job(sings_loud).after(hands_on);
     pipeline.job(sings_soft).after(hands_on);
     pipeline.job(chorus).after((sings_loud, sings_soft));
@@ -573,7 +554,7 @@ fn clock(pipeline: &mut Pipeline) {
     pipeline.job(report).schedule(daily_at(["09:00", "17:00"]));
     pipeline.job(files_dated).after(dated);
     pipeline.job(notes_dated).after(dated.map(|_: NaiveDate| ()));
-    pipeline.job(needs_recent_note).needs(notes_dated.done_within(60.seconds()).or_fail());
+    pipeline.job(needs_recent_note).needs(notes_dated.done_within(60.seconds()));
     pipeline.job(dated).schedule(daily_at(["06:00"]).on_weekdays([
         Weekday::Mon,
         Weekday::Tue,

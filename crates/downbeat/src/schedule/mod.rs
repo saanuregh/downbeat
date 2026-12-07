@@ -70,7 +70,7 @@ impl Occurrence {
         self.date
     }
 
-    /// The local date and time, in the schedule's zone.
+    /// The local date and time, in the definition's zone.
     pub fn local(&self) -> NaiveDateTime {
         self.local
     }
@@ -134,7 +134,6 @@ pub(crate) struct ScheduleSpec {
     pub(crate) weekdays: Option<Vec<Weekday>>,
     pub(crate) month_days: Option<Vec<u32>>,
     pub(crate) input: Option<InputFn>,
-    pub(crate) zone: Option<String>,
     pub(crate) environments: Option<Vec<String>>,
     pub(crate) expire_after: Option<Duration>,
     pub(crate) for_previous_date: bool,
@@ -176,7 +175,6 @@ impl<K> Schedule<(), K> {
                 weekdays: None,
                 month_days: None,
                 input: None,
-                zone: None,
                 environments: None,
                 expire_after: None,
                 for_previous_date: false,
@@ -254,7 +252,7 @@ impl<I> Schedule<I, Daily> {
 
 impl<I, K> Schedule<I, K> {
     /// This schedule, firing every interval all day instead, as [`every`] would. It keeps its
-    /// name, input, environments, weekdays, days of the month, zone, expiry,
+    /// name, input, environments, weekdays, days of the month, expiry,
     /// `.for_previous_date()` and `.only_after_job_dates()`, and drops its times, window, stretch and shift. For a variant of the
     /// other kind: `.varies_in(["dev"], |s| s.every(5.minutes()))`.
     #[must_use]
@@ -285,13 +283,6 @@ impl<I, K> Schedule<I, K> {
     #[must_use]
     pub fn on_days_of_month(mut self, days: impl IntoIterator<Item = u32>) -> Self {
         self.spec.month_days = Some(days.into_iter().collect());
-        self
-    }
-
-    /// Use this zone for this schedule only, instead of the definition's.
-    #[must_use]
-    pub fn in_zone(mut self, zone: &str) -> Self {
-        self.spec.zone = Some(zone.to_owned());
         self
     }
 
@@ -338,7 +329,7 @@ impl<I, K> Schedule<I, K> {
 
     /// In these environments, the schedule as `change` leaves it: the same schedule, with the same
     /// name and input, firing at other times there. `change` may alter only when it fires (times,
-    /// interval, window, weekdays, days of the month, zone, expiry), such as
+    /// interval, window, weekdays, days of the month, expiry), such as
     /// `|s| s.shifted(15.minutes())` or `|s| s.stretched(3)`, or make it the other kind with
     /// `|s| s.every(5.minutes())` or `|s| s.daily_at(["07:00"])`. It must change the schedule it
     /// is given: one it builds anew is a `check` problem. Each environment must be one the

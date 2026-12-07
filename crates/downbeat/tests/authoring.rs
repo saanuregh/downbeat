@@ -47,16 +47,12 @@ async fn bhav_archive(run: Run, day: TradingDay, exchange: &Exchange) -> JobResu
     Ok(Archive { day, sha256: exchange.files.join(","), count: exchange.files.len(), fetched_at: "now".into() })
 }
 
-/// A product-defined preset: a long job on the `heavy` queue.
-const HEAVY: downbeat::Policy =
-    downbeat::Policy { queue: "heavy", timeout: std::time::Duration::from_hours(2), ..downbeat::Policy::DEFAULT };
-
-#[job(if_changed, preset = HEAVY, timeout = 3.hours())]
+#[job(if_changed, queue = "heavy", timeout = 3.hours())]
 async fn bhav_candles(_run: Run, archive: Archive) -> JobResult<Candles> {
     Ok(Candles { day: archive.day, rows: archive.count as u64 * 100 })
 }
 
-#[job(one_per = broker_id, attempts = 3, retry_on = [Error, Timeout], serves = shared::eod_report)]
+#[job(one_per = broker_id, attempts = 3, retry_on = [Error, Timeout])]
 async fn eod_report(_run: Run, input: OhlcInput) -> JobResult<()> {
     let _ = input;
     Ok(())
@@ -65,12 +61,6 @@ async fn eod_report(_run: Run, input: OhlcInput) -> JobResult<()> {
 #[job]
 async fn snapshot_candles(_run: Run, day: TradingDay) -> JobResult<Candles> {
     Ok(Candles { day, rows: 1 })
-}
-
-/// What a service that starts `eod_report` through the RPC shares with the product.
-mod shared {
-    downbeat::declare_job!(pub(crate) eod_report: super::OhlcInput);
-    downbeat::declare_job!(pub(crate) eod_ohlc: super::OhlcInput);
 }
 
 /// Asks for tomorrow's snapshot, to run alone a day after this run was due.
@@ -82,21 +72,8 @@ async fn snapshot_tomorrow(run: Run, day: TradingDay) -> JobResult<()> {
     Ok(())
 }
 
-#[job(preset = HEAVY, one_at_a_time, keep_runs_at_most = 20)]
+#[job(queue = "heavy", keep_runs_at_most = 20)]
 async fn token_refresh(_run: Run) -> JobResult<()> {
-    Ok(())
-}
-
-#[job]
-async fn page_oncall(_run: Run, ended: Ended<Archive>) -> JobResult<()> {
-    let Ended::Failed(failure) = ended else { return skip("the archive did not fail") };
-    let _ = failure;
-    Ok(())
-}
-
-#[job]
-async fn audit_trail(_run: Run, ended: Ended<Candles>) -> JobResult<()> {
-    let _ = ended;
     Ok(())
 }
 
@@ -106,7 +83,7 @@ async fn day_report(_run: Run, (archive, candles): (Archive, Candles)) -> JobRes
     Ok(())
 }
 
-#[program(preset = HEAVY, serves = shared::eod_ohlc)]
+#[program(queue = "heavy", timeout = 2.hours())]
 fn eod_ohlc(input: OhlcInput) -> Program {
     Program::new("./compute")
         .args(["eod-ohlc", "--date"])
@@ -128,19 +105,13 @@ fn end_of_day(pipeline: &mut Pipeline) {
         .job(bhav_archive)
         .schedule(every(30.minutes()).between("18:45", "22:30").input(|o| TradingDay(o.date())))
         .schedule(daily_at(["07:30"]).named("morning").input(|o| TradingDay(o.date())));
-    pipeline
-        .job(bhav_candles)
-        .after(bhav_archive)
-        .only_if(has_files)
-        .needs(snapshot_candles.done_for(|a: &Archive| a.day));
+    pipeline.job(bhav_candles).after(bhav_archive).only_if(has_files);
     pipeline
         .job(snapshot_candles)
         .schedule(daily_at(["17:15"]).expire_after(3.hours()).input(|o| TradingDay(o.date())));
     pipeline.job(eod_ohlc).after(bhav_archive.map(|a: Archive| OhlcInput { date: a.day.0, broker_id: 1 }));
     pipeline.job(eod_report).after(bhav_archive.map(|a: Archive| OhlcInput { date: a.day.0, broker_id: 2 }));
     pipeline.job(day_report).after((bhav_archive, bhav_candles));
-    pipeline.job(page_oncall).after_ended(bhav_archive);
-    pipeline.job(audit_trail).after_ended(bhav_candles);
     pipeline.job(snapshot_tomorrow);
 }
 
@@ -208,15 +179,6 @@ async fn a_test_run_records_what_the_function_warned_about() {
     assert_eq!(run.warnings(), ["the exchange listed an empty file; it is left out"]);
 }
 
-#[tokio::test]
-async fn a_failure_child_can_be_called_with_a_made_up_failure() {
-    let failure = Failure::for_test("bhav_archive", FailedBecause::Timeout, "took longer than 10m");
-    assert_eq!((failure.job.as_str(), failure.failed_because), ("bhav_archive", FailedBecause::Timeout));
-    assert_eq!(page_oncall.test(&TestRun::new(), Ended::Failed(failure)).await, Outcome::Succeeded(()));
-    let cancelled = Ended::Cancelled("cancelled by hand".into());
-    assert_eq!(page_oncall.test(&TestRun::new(), cancelled).await, Outcome::Skipped("the archive did not fail".into()));
-}
-
 #[test]
 fn a_finished_run_can_be_made_up_for_a_callback_test() {
     let mut run = downbeat::RunView::for_test("bhav_archive", RunStatus::Failed);
@@ -235,8 +197,7 @@ fn policies_come_from_the_attribute() {
     let policy = bhav_candles::__policy();
     assert_eq!(policy.queue, "heavy");
     assert_eq!(policy.timeout, 3.hours());
-    // A preset that leaves the turn alone takes the attribute's.
-    assert_eq!(token_refresh::__policy().turn, downbeat::Turn::OneAtATime);
+    assert_eq!(token_refresh::__policy().keep_runs_at_most, Some(20));
 }
 
 #[test]

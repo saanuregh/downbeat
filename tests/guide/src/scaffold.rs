@@ -133,12 +133,6 @@ pub async fn notify_users(_run: Run, _report: RefreshReport) -> JobResult<()> {
     Ok(())
 }
 
-#[job]
-pub async fn page_oncall(_run: Run, ended: Ended<RefreshReport>) -> JobResult<()> {
-    let Ended::Failed(_failure) = ended else { return skip("refresh_tokens did not fail") };
-    Ok(())
-}
-
 #[job(dates = trading_days)]
 pub async fn daily_report(_run: Run, _date: ForDate) -> JobResult<()> {
     Ok(())
@@ -151,11 +145,6 @@ pub async fn refresh_token(_run: Run) -> JobResult<()> {
 
 #[job]
 pub async fn sync_account(_run: Run, _account: Account) -> JobResult<()> {
-    Ok(())
-}
-
-#[job]
-pub async fn send_statement(_run: Run, _statement: Statement) -> JobResult<()> {
     Ok(())
 }
 

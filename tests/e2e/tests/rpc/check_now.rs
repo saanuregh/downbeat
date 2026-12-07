@@ -35,15 +35,15 @@ async fn check_now_calls_a_run_that_is_not_ready_again_at_once() {
 }
 
 #[tokio::test]
-async fn check_now_makes_a_run_waiting_on_a_need_due_and_refuses_any_other_run() {
+async fn check_now_makes_a_run_backing_off_due_and_refuses_any_other_run() {
     let database = Database::fresh().await;
     let rpc = local_rpc(&database).await;
     database.hold("echo").await;
 
-    let waiting = rpc.start_job("echo", Text { text: "needs".into() }).await.run_id();
+    let waiting = rpc.start_job("echo", Text { text: "backs off".into() }).await.run_id();
     sql(
         &database,
-        "UPDATE downbeat.run SET queued_because = 'need_not_met', run_at = now() + interval '1 hour' WHERE run_id = $1",
+        "UPDATE downbeat.run SET queued_because = 'backing_off', run_at = now() + interval '1 hour' WHERE run_id = $1",
         waiting,
     )
     .await;

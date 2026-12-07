@@ -231,7 +231,7 @@ pub(crate) async fn mark_succeeded(
     .await
 }
 
-/// Creates each child whose parents have now all ended the way its link asks, in this chain,
+/// Creates each child whose parents have now all succeeded, in this chain,
 /// unless the chain was cancelled or the child does not exist in this environment. The caller holds
 /// the chain's lock.
 pub(crate) async fn create_children(
@@ -253,9 +253,9 @@ pub(crate) async fn create_children(
         let Some(parents) = parents_handing_over(connection, child_name, &link.parents, ended.chain_id).await? else {
             continue;
         };
-        // Every parent has ended, and its latest ending fits the link.
+        // Every parent has ended, and its latest ending is a success.
         let fits = parents.len() == link.parents.len()
-            && parents.iter().all(|parent| parent.is_some_and(|(_, status)| link.kind.accepts(status)));
+            && parents.iter().all(|parent| parent.is_some_and(|(_, status)| status == RunStatus::Succeeded));
         if !fits {
             continue;
         }

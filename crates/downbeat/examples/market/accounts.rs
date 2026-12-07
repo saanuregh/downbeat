@@ -1,6 +1,6 @@
 //! The brokers' accounts: a morning token refresh that branches on how it went, account syncs with
-//! one schedule per account that need a fresh token, statements people ask for, which need their
-//! account synced, and token expiry per broker on trading days.
+//! one schedule per account that need a fresh token, statements people and services ask for, and
+//! token expiry per broker on trading days.
 
 use chrono::{DateTime, Datelike, Utc};
 use downbeat::prelude::*;
@@ -82,8 +82,9 @@ pub(crate) async fn sync_account(run: Run, account: Account) -> JobResult<()> {
     Ok(())
 }
 
-/// Sends an account's monthly statement. People start it; it needs the account synced first.
-#[job(serves = shared::send_statement)]
+/// Sends an account's monthly statement. People start it in the console, and services through the
+/// RPC with [`shared::send_statement`].
+#[job]
 async fn send_statement(run: Run, statement: Statement) -> JobResult<()> {
     run.progress(format!("sending the {} statement of account {}", statement.month, statement.account.id));
     Ok(())
@@ -152,7 +153,7 @@ pub(crate) fn accounts(pipeline: &mut Pipeline) {
                 .input(move |_| Account { broker: if id == 3 { Broker::South } else { Broker::North }, id })
         }))
         .needs(refresh_token.done_within(18.hours()));
-    pipeline.job(send_statement).needs(sync_account.done_for(|s: &Statement| s.account.clone()).or_fail());
+    pipeline.job(send_statement);
     // Each broker's dates and ready time depend on the broker, so the rules take the input. At
     // 17:00 South's books are not closed yet: that run waits until 17:30.
     pipeline.job(settle_trades).schedules(daily_at(["17:00", "20:00"]).for_each_input([Broker::North, Broker::South]));

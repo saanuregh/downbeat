@@ -22,12 +22,6 @@ pub struct OrderCase {
     pub passes: bool,
 }
 
-/// The job other jobs need `done_for` an input.
-#[job]
-pub async fn needed_for(_run: Run, input: Text) -> JobResult<Text> {
-    Ok(input)
-}
-
 /// Fails while a `fail-done-recently` file is in the app's finished directory; needed by
 /// `done_within`.
 #[job]
@@ -40,26 +34,14 @@ pub async fn done_recently(_run: Run) -> JobResult<()> {
     Ok(())
 }
 
-/// Needs `needed_for` the same input, and waits for it.
-#[job(recheck_every = 1.seconds())]
-pub async fn waits_for_need(_run: Run, input: Text) -> JobResult<Text> {
-    Ok(input)
-}
-
-/// Needs `needed_for` the same input, and fails without it.
-#[job]
-pub async fn fails_without_need(_run: Run, input: Text) -> JobResult<Text> {
-    Ok(input)
-}
-
-/// Needs a success of `done_recently` in the last four seconds, and fails without it.
+/// Needs a success of `done_recently` in the last four seconds, and is skipped without it.
 #[job]
 pub async fn needs_recent_success(_run: Run, input: Number) -> JobResult<Number> {
     Ok(input)
 }
 
-/// Its `only_if` and its need's closure each append a line to `<input>.only_if` and
-/// `<input>.done_for`; the condition is true, and the need (with `.or_fail()`) is never met.
+/// Its `only_if` appends a line to `<input>.only_if` and is true; its need, a success of
+/// `done_recently` within four seconds, is not met in a fresh database.
 #[job]
 pub async fn counts_its_tests(_run: Run, input: Text) -> JobResult<Text> {
     Ok(input)
@@ -77,11 +59,6 @@ fn counted_only_if(input: &Text) -> bool {
     true
 }
 
-fn counted_done_for(input: &Text) -> Text {
-    count_in(input, "done_for");
-    Text { text: format!("{} never done", input.text) }
-}
-
 /// Hands its input to `checked_in_order`.
 #[job]
 pub async fn order_parent(_run: Run, input: OrderCase) -> JobResult<OrderCase> {
@@ -92,7 +69,7 @@ fn passes(input: &OrderCase) -> bool {
     input.passes
 }
 
-/// `only_if` passes, a need of `done_recently` within ten seconds (`.or_fail()`), and
+/// `only_if` passes, a need of `done_recently` within ten seconds, and
 /// `if_changed`, after `order_parent`.
 #[job(if_changed)]
 pub async fn checked_in_order(_run: Run, input: OrderCase) -> JobResult<OrderCase> {
@@ -156,18 +133,11 @@ pub fn breaks_redact() -> Program {
 }
 
 pub(crate) fn condition_rules_jobs(pipeline: &mut Pipeline) {
-    pipeline.job(needed_for);
     pipeline.job(done_recently);
-    pipeline.job(waits_for_need).needs(needed_for.done_for(|input: &Text| input.clone()).or_wait());
-    pipeline.job(fails_without_need).needs(needed_for.done_for(|input: &Text| input.clone()).or_fail());
-    pipeline.job(needs_recent_success).needs(done_recently.done_within(4.seconds()).or_fail());
-    pipeline.job(counts_its_tests).only_if(counted_only_if).needs(needed_for.done_for(counted_done_for).or_fail());
+    pipeline.job(needs_recent_success).needs(done_recently.done_within(4.seconds()));
+    pipeline.job(counts_its_tests).only_if(counted_only_if).needs(done_recently.done_within(4.seconds()));
     pipeline.job(order_parent);
-    pipeline
-        .job(checked_in_order)
-        .after(order_parent)
-        .only_if(passes)
-        .needs(done_recently.done_within(10.seconds()).or_fail());
+    pipeline.job(checked_in_order).after(order_parent).only_if(passes).needs(done_recently.done_within(10.seconds()));
     pipeline.job(keyed_parent);
     pipeline.job(changed_per_key).after(keyed_parent);
     pipeline.job(shows_what_it_gets);

@@ -34,7 +34,7 @@ fn unique(prefix: &str) -> String {
 }
 
 #[tokio::test]
-async fn with_ignore_conditions_neither_only_if_nor_a_done_for_closure_is_called() {
+async fn with_ignore_conditions_only_if_is_not_called() {
     let database = Database::fresh().await;
     let rpc = local_rpc(&database).await;
     let start_from = async |body: serde_json::Value| {
@@ -46,21 +46,15 @@ async fn with_ignore_conditions_neither_only_if_nor_a_done_for_closure_is_called
     let tested = unique("tested");
     let start = json!({ "input": { "text": tested } });
     let done = finished(&database.pool, start_from(start).await, SOON).await;
-    assert_eq!(done.failed_because.as_deref(), Some("need_not_met"), "{}", done.reason);
-    assert_eq!((lines(format!("{tested}.only_if")), lines(format!("{tested}.done_for"))), (1, 1));
+    assert_eq!(done.skipped_because.as_deref(), Some("need_not_met"), "{}", done.reason);
+    assert_eq!(lines(format!("{tested}.only_if")), 1);
 
     let ignored = unique("ignored");
     let start = json!({ "input": { "text": ignored }, "ignore_conditions": true });
     let done = finished(&database.pool, start_from(start).await, SOON).await;
     assert_eq!(done.status, "succeeded", "{}", done.reason);
-    assert_eq!(
-        (lines(format!("{ignored}.only_if")), lines(format!("{ignored}.done_for"))),
-        (0, 0),
-        "(only_if calls, done_for calls) with ignore_conditions"
-    );
-    for path in [format!("{tested}.only_if"), format!("{tested}.done_for")] {
-        let _ = std::fs::remove_file(path);
-    }
+    assert_eq!(lines(format!("{ignored}.only_if")), 0, "only_if calls with ignore_conditions");
+    let _ = std::fs::remove_file(format!("{tested}.only_if"));
 }
 
 /// Runs `order_parent` with this case and returns how its `checked_in_order` child ended.
@@ -116,7 +110,7 @@ async fn the_first_condition_that_stops_a_run_decides_only_if_then_needs_then_if
     );
     assert_eq!(
         checked(&client, &database, true).await,
-        ("failed".into(), None, some("need_not_met")),
+        ("skipped".into(), some("need_not_met"), None),
         "an unmet need comes before if_changed"
     );
 }

@@ -40,7 +40,7 @@ async fn conditions_skip_with_a_reason() {
     assert_eq!((skipped.status.as_str(), skipped.skipped_because.as_deref()), ("skipped", Some("condition_false")));
     assert_eq!(skipped.reason, "Skipped: condition 'positive' was false.");
 
-    let need = client.start(needs_echo, Text { text: "never echoed".into() }).await.unwrap();
+    let need = client.start(condition_jobs::needs_recent_success, Number { n: 1 }).await.unwrap();
     let unmet = finished(&database.pool, need.run_id(), SOON).await;
     assert_eq!(unmet.skipped_because.as_deref(), Some("need_not_met"));
 
@@ -48,19 +48,6 @@ async fn conditions_skip_with_a_reason() {
     let skipped = finished(&database.pool, nothing.run_id(), SOON).await;
     assert_eq!(skipped.skipped_because.as_deref(), Some("job_skipped"));
     assert_eq!(skipped.reason, "Skipped: there is nothing to do.");
-}
-
-#[tokio::test]
-async fn a_need_is_met_once_the_needed_work_has_succeeded() {
-    let database = Database::fresh().await;
-    let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let _app = App::start(&database);
-
-    let input = Text { text: "day 1".into() };
-    let echoed = client.start(echo, input.clone()).await.unwrap();
-    finished(&database.pool, echoed.run_id(), SOON).await;
-    let need = client.start(needs_echo, input).await.unwrap();
-    assert_eq!(finished(&database.pool, need.run_id(), SOON).await.status, "succeeded");
 }
 
 #[tokio::test]
@@ -134,7 +121,7 @@ async fn a_job_that_keeps_failing_fails_after_its_attempts() {
 }
 
 #[tokio::test]
-async fn a_panic_fails_the_run_and_starts_its_failure_child() {
+async fn a_panic_fails_the_run_and_the_next_run_works() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
     let _app = App::start(&database);
@@ -143,9 +130,6 @@ async fn a_panic_fails_the_run_and_starts_its_failure_child() {
     let done = finished(&database.pool, run.run_id(), SOON).await;
     assert_eq!(done.failed_because.as_deref(), Some("panic"));
     assert!(done.reason.contains("this job panics on purpose"), "{}", done.reason);
-
-    let child = finished_job(&database.pool, "on_failure", SOON).await;
-    assert_eq!(child.output.unwrap()["text"], "panics failed: panic");
 
     // The slot's child process was replaced; the next run works.
     let next = client.start(echo, Text { text: "after a panic".into() }).await.unwrap();

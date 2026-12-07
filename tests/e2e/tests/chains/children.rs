@@ -7,10 +7,10 @@ use downbeat::InAppClient;
 use downbeat::rpc::Request;
 use downbeat::rpc::types::Done;
 use downbeat_e2e::{Text, *};
-use serde_json::{Value, json};
+use serde_json::json;
 use sqlx::PgPool;
 use support::rpc::local_rpc;
-use support::{App, Database, Finished, SOON, chain_of, eventually, finished, finished_job};
+use support::{App, Database, SOON, chain_of, eventually, finished, finished_job};
 use uuid::Uuid;
 
 #[tokio::test]
@@ -103,21 +103,6 @@ async fn after_a_retry_only_children_that_have_not_run_follow() {
     assert_eq!(letters, 1, "the child that ran is not created again");
 }
 
-/// The output of the run of `job` whose parent is `parent`, once it has succeeded.
-async fn output_of_child(pool: &PgPool, job: &str, parent: Uuid) -> Value {
-    let sql = format!(
-        "SELECT EXISTS (SELECT 1 FROM downbeat.run_history WHERE job_name = '{job}'
-          AND '{parent}' = ANY(parents) AND status = 'succeeded')"
-    );
-    eventually(pool, &sql, SOON).await;
-    sqlx::query_scalar("SELECT output FROM downbeat.run_history WHERE job_name = $1 AND $2 = ANY(parents)")
-        .bind(job)
-        .bind(parent)
-        .fetch_one(pool)
-        .await
-        .unwrap()
-}
-
 /// How many runs of `job`, finished or not, are in the chain.
 async fn runs_in_chain(pool: &PgPool, job: &str, chain: Uuid) -> i64 {
     sqlx::query_scalar(
@@ -129,82 +114,6 @@ async fn runs_in_chain(pool: &PgPool, job: &str, chain: Uuid) -> i64 {
     .fetch_one(pool)
     .await
     .unwrap()
-}
-
-fn failure_of(parent: &Finished) -> Value {
-    json!({
-        "job": "may_fail",
-        "run_id": parent.run_id,
-        "failed_because": parent.failed_because.as_deref().unwrap(),
-        "reason": parent.reason,
-    })
-}
-
-// Child creation (`.after_ended` after `failed`) and child input (`Ended::Failed`).
-#[tokio::test]
-async fn children_of_a_failed_parent_are_handed_its_failure() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
-    let started = rpc.start_job("may_fail", Text { text: "fail now".into() }).await;
-    let parent = finished(&database.pool, started.run_id(), SOON).await;
-    assert_eq!((parent.status.as_str(), parent.failed_because.as_deref()), ("failed", Some("error")));
-
-    let ended = output_of_child(&database.pool, "tells_how_it_ended", parent.run_id).await;
-    assert_eq!(ended, json!({ "ended": "failed", "value": failure_of(&parent) }));
-}
-
-// Child creation: `.after_ended` after `expired`.
-#[tokio::test]
-async fn an_after_ended_child_follows_an_expired_parent() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
-    database.hold("may_fail").await;
-    let started = rpc.start_job("may_fail", Text { text: "too late".into() }).await;
-    sqlx::query("UPDATE downbeat.run SET expires_at = now() - interval '1 minute' WHERE run_id = $1")
-        .bind(started.run_id())
-        .execute(&database.pool)
-        .await
-        .unwrap();
-
-    let parent = finished(&database.pool, started.run_id(), SOON).await;
-    assert_eq!(parent.status, "expired", "{}", parent.reason);
-    let ended = output_of_child(&database.pool, "tells_how_it_ended", parent.run_id).await;
-    assert_eq!(ended, json!({ "ended": "expired", "value": parent.reason }));
-}
-
-// Child creation: `.after_ended` is created when the parent succeeds.
-/// How the `acts_on_failure` run after `parent` ended: its status, output and reason.
-async fn acts_on_failure(pool: &PgPool, parent: Uuid) -> (String, Option<Value>, String) {
-    let sql = format!(
-        "SELECT EXISTS (SELECT 1 FROM downbeat.run_history WHERE job_name = 'acts_on_failure'
-          AND '{parent}' = ANY(parents))"
-    );
-    eventually(pool, &sql, SOON).await;
-    sqlx::query_as(
-        "SELECT status, output, reason FROM downbeat.run_history WHERE job_name = 'acts_on_failure' AND $1 = ANY(parents)",
-    )
-    .bind(parent)
-    .fetch_one(pool)
-    .await
-    .unwrap()
-}
-
-// Child creation: an `.after_ended` child that matches `Ended::Failed` acts only on a failure.
-#[tokio::test]
-async fn an_after_ended_child_matching_ended_failed_acts_only_on_failure() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
-    let failed = rpc.start_job("may_fail", Text { text: "fail now".into() }).await;
-    let failed = finished(&database.pool, failed.run_id(), SOON).await;
-    assert_eq!(failed.status, "failed", "{}", failed.reason);
-    let (status, output, _) = acts_on_failure(&database.pool, failed.run_id).await;
-    assert_eq!((status.as_str(), output), ("succeeded", Some(failure_of(&failed))));
-
-    let fine = rpc.start_job("may_fail", Text { text: "fine".into() }).await;
-    let fine = finished(&database.pool, fine.run_id(), SOON).await;
-    assert_eq!(fine.status, "succeeded", "{}", fine.reason);
-    let (status, output, reason) = acts_on_failure(&database.pool, fine.run_id).await;
-    assert_eq!((status.as_str(), output, reason.as_str()), ("skipped", None, "Skipped: may_fail did not fail."));
 }
 
 // 7, child creation: "a parent has no run in this chain". `both` follows `echo` and `shout`.
@@ -270,39 +179,36 @@ async fn an_after_child_is_not_created_after_a_parent_that_was_skipped_cancelled
     }
 }
 
-// Section 7, child creation: `.after` needs `succeeded`; `.after_ended` follows every ending.
-// Children are created in the transaction that ends the parent, so the counts are final once the
-// parent's history row exists.
+// Section 7, child creation: `.after` needs `succeeded`. Children are created in the transaction
+// that ends the parent, so the counts are final once the parent's history row exists.
 #[tokio::test]
-async fn only_the_link_that_fits_the_parents_ending_creates_a_child() {
+async fn a_child_is_created_only_when_its_parent_succeeds() {
     let database = Database::fresh().await;
     let rpc = local_rpc(&database).await;
     let pool = &database.pool;
-    let children = |chain: Uuid| async move {
-        (runs_in_chain(pool, "follows_success", chain).await, runs_in_chain(pool, "follows_failure", chain).await)
-    };
+    let children = |chain: Uuid| async move { runs_in_chain(pool, "follows_success", chain).await };
 
     let failed = rpc.start("ends_as_told", &Text { text: "fail".into() }).send().await.unwrap().run_id();
     let failed = finished(pool, failed, SOON).await;
     assert_eq!(failed.status, "failed", "{}", failed.reason);
-    assert_eq!(children(failed.chain_id).await, (0, 1), "a failed parent: no `.after` child, one `.after_ended`");
+    assert_eq!(children(failed.chain_id).await, 0, "a failed parent: no child");
 
     let skipped = rpc.start("ends_as_told", &Text { text: "skip".into() }).send().await.unwrap().run_id();
     let skipped = finished(pool, skipped, SOON).await;
     assert_eq!(skipped.status, "skipped", "{}", skipped.reason);
-    assert_eq!(children(skipped.chain_id).await, (0, 1), "a skipped parent: only the `.after_ended` child");
+    assert_eq!(children(skipped.chain_id).await, 0, "a skipped parent: no child");
 
     database.hold("ends_as_told").await;
     let cancelled = rpc.start("ends_as_told", &Text { text: "cancel".into() }).send().await.unwrap().run_id();
     rpc.client.call_as::<Done>(Request::RunsCancel { id: cancelled, preview: false }).await.unwrap();
     let cancelled = finished(pool, cancelled, SOON).await;
     assert_eq!(cancelled.status, "cancelled", "{}", cancelled.reason);
-    assert_eq!(children(cancelled.chain_id).await, (0, 1), "a cancelled parent: only the `.after_ended` child");
+    assert_eq!(children(cancelled.chain_id).await, 0, "a cancelled parent: no child");
     database.release().await;
 
     let succeeded = rpc.start("ends_as_told", &Text { text: "fine".into() }).send().await.unwrap().run_id();
     let succeeded = finished(pool, succeeded, SOON).await;
-    assert_eq!(children(succeeded.chain_id).await, (1, 1), "a succeeded parent: both children");
+    assert_eq!(children(succeeded.chain_id).await, 1, "a succeeded parent: its child");
 }
 
 #[tokio::test]

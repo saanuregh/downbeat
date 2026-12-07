@@ -111,14 +111,14 @@ async fn a_run_waiting_for_its_turn_says_so_before_its_stored_reason_and_after_a
     let database = Database::fresh().await;
     let rpc = local_rpc(&database).await;
 
-    let holder = rpc.start_job("single", Seconds { seconds: 30 }).await;
+    let holder = rpc.start_job("single", AccountWork { account: "one".into(), seconds: 30 }).await;
     eventually(
         &database.pool,
         &format!("SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE run_id = '{}' AND calls > 0)", holder.run_id()),
         SOON,
     )
     .await;
-    let waiting = start_later(&rpc, "single", json!({ "seconds": 1 })).await;
+    let waiting = start_later(&rpc, "single", json!({ "account": "one", "seconds": 1 })).await;
     assert_eq!(queued_because(&rpc, waiting).await, "waiting_turn");
 
     let _: Done = rpc.call(pause(PauseKind::Job, Some("single"), until_resumed())).await;

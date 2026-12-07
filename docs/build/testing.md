@@ -67,22 +67,10 @@ Each `.test` with the same `TestRun` adds to its records:
 
 A job function receives a `Run`, which has none of these, so only the test reads them.
 
-### Values a child or a callback receives
+### Values a callback receives
 
-- `Failure::for_test(job, FailedBecause::Timeout, reason)` is what an `.after_ended(…)` child
-  receives in `Ended::Failed`.
-- `RunView::for_test(job, RunStatus::Failed)` is what an `on_event` callback receives inside
-  `Event::Finished`. Set any other field on the value.
-- Both have nil ids, as a test run does.
-
-```rust
-#[tokio::test]
-async fn pages_when_the_refresh_fails() {
-    let failure = Failure::for_test("refresh_tokens", FailedBecause::Timeout, "ran past its timeout");
-    let outcome = page_oncall.test(&TestRun::new(), Ended::Failed(failure)).await;
-    assert_eq!(outcome, Outcome::Succeeded(()));
-}
-```
+`RunView::for_test(job, RunStatus::Failed)` is what an `on_event` callback receives inside
+`Event::Finished`, with nil ids, as a test run has. Set any other field on the value.
 
 ### Program jobs
 
@@ -174,8 +162,7 @@ the fix, on:
 - `if_changed` on a job whose input type is `()`, `.for_previous_date()` on a job that is not dated,
   `.only_after_job_dates()` without `.for_previous_date()` or on a job with no dates rule of its
   own or its parents',
-  `done_on_same_date()` unless both jobs are dated, `done_for` on a needed job with no input, a job
-  that needs itself;
+  `done_on_same_date()` unless both jobs are dated, a job that needs itself;
 - `retry_on` or `backoff` on a job with one attempt, where they do nothing; `attempts = 0`; a
   backoff whose first delay is above its maximum; a zero `timeout`, `recheck_every` or
   `give_up_after`; `keep_runs_at_most = 0`;

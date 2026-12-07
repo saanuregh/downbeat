@@ -153,7 +153,7 @@ async fn the_report_counts_only_kept_history() {
         }
     };
     let (echo_kept, panics_kept) = (kept("echo", "succeeded").await, kept("panics", "failed").await);
-    // A chain holding a job's latest success stays, so one panics chain (its on_failure run) stays.
+    // A chain holding a job's latest success stays.
     assert!(echo_kept < 4 && panics_kept < 2, "some runs were pruned: {echo_kept} echo, {panics_kept} panics");
 
     let report = rpc.call::<Report>(Request::ReportGet { days: Some(7) }).await;

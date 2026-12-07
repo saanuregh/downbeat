@@ -2,8 +2,7 @@
 //! program path's own signature and parts are in [`crate::program`].
 
 use proc_macro2::TokenStream;
-use quote::{format_ident, quote, quote_spanned};
-use syn::spanned::Spanned as _;
+use quote::{format_ident, quote};
 use syn::{FnArg, GenericArgument, ItemFn, PathArguments, ReturnType, Type};
 
 use crate::policy::{self, Arguments};
@@ -81,8 +80,6 @@ pub(crate) fn expand(attribute: TokenStream, item: TokenStream, kind: Kind) -> s
         Kind::Program => crate::program::program_parts(&function, &signature, &input_type, &turn_value, &facts),
     };
 
-    let serves =
-        arguments.serves.as_ref().map(|declaration| serves_checks(declaration, &name, &input_type, &conditions));
     let documentation = format!("The `{name}` job. Refer to it by this handle in pipelines.");
     Ok(quote! {
         #(#conditions)*
@@ -111,8 +108,6 @@ pub(crate) fn expand(attribute: TokenStream, item: TokenStream, kind: Kind) -> s
             ::downbeat::__private::CompiledJob { name: #name }
         }
 
-        #serves
-
         #(#conditions)*
         #[allow(deprecated)]
         impl ::downbeat::Job for #handle {
@@ -138,34 +133,6 @@ fn own_facts(arguments: &Arguments, dated: bool) -> TokenStream {
     let if_changed = arguments.if_changed.is_some().then(|| quote!(.if_changed()));
     let environments = arguments.environments.as_ref().map(|list| quote!(.with_environments(#list)));
     quote!(#dated #dates_rule #ready_rule #latest_start_rule #if_changed #environments)
-}
-
-/// For `serves = declaration`: fails to compile unless the `declare_job!` declaration has this job's
-/// name and input type, so a service's shared declaration cannot drift from the job.
-fn serves_checks(
-    declaration: &syn::Path,
-    name: &str,
-    input_type: &syn::Type,
-    conditions: &[&syn::Attribute],
-) -> TokenStream {
-    // The message is a format string: braces in a pinned name must not read as placeholders.
-    let shown = name.replace('{', "{{").replace('}', "}}");
-    let message = format!("`{shown}` serves a declare_job! declaration with another name; the names must be equal");
-    quote_spanned! {declaration.span()=>
-        #(#conditions)*
-        const _: () = {
-            #[allow(dead_code)]
-            fn the_declared_input_is_the_job_input(
-                __declared: <#declaration as ::downbeat::__private::JobDeclaration>::Input,
-            ) -> #input_type {
-                __declared
-            }
-            ::core::assert!(
-                ::downbeat::__private::same_text(<#declaration as ::downbeat::__private::JobDeclaration>::NAME, #name),
-                #message,
-            );
-        };
-    }
 }
 
 /// Where a dated job's `date: ForDate` goes, said wherever another place is used.

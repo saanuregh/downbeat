@@ -29,8 +29,7 @@ definition.pipeline("market_hours", market_hours);
 | --- | --- |
 | A schedule | `.schedule(daily_at([…]))` or `.schedule(every(…))`, or a list with `.schedules(…)`; see [Schedules](schedules.md) |
 | Another job succeeding | `.after(parent)` |
-| Another job ending in any way, such as failing | `.after_ended(parent)` |
-| Another job having done its part | `.needs(job.done_for(…))`, `.needs(job.done_within(…))`, `.needs(job.done_on_same_date())` |
+| Another job having done its part | `.needs(job.done_within(…))`, `.needs(job.done_on_same_date())` |
 | A test of the input | `.only_if(test)`, a named `fn(&Input) -> bool` |
 | An input that changed | `#[job(if_changed)]` on the job |
 | The job's own dates, when each is ready, and its latest start | `#[job(dates = rule, not_before = rule, not_after = rule)]` on the job; see [dated jobs](jobs.md#dated-jobs) |
@@ -41,33 +40,12 @@ definition.pipeline("market_hours", market_hours);
 pipeline.job(build_candles).after(fetch_prices);
 ```
 
-- The child's input is the parent's output. The compiler checks that the types match.
+- The child starts when the parent succeeds. Its input is the parent's output. The compiler checks
+  that the types match.
 - A job has one link. A second `.after` does not compile.
 - A [dated](jobs.md#dated-jobs) child is for its parent's date.
-
-| Link | The child starts when the parent | The child's input |
-| --- | --- | --- |
-| `.after(parent)` | Succeeded | The parent's output |
-| `.after_ended(parent)` | Ended in any way: succeeded, skipped, failed, cancelled, expired | `Ended<T>`: `Succeeded(T)`, `Skipped(reason)`, `Failed(Failure)`, `Cancelled(reason)`, `Expired(reason)` |
-
-- `Failure` has `job`, `run_id`, `failed_because` (a `FailedBecause` such as `Error`, `Timeout` or
-  `Crash`) and `reason`.
-- A parent counts as failed only for good, with its attempts used up.
-- A child that should act only on a failure matches `Ended::Failed` and skips otherwise:
-
-```rust
-#[job]
-async fn page_oncall(_run: Run, ended: Ended<RefreshReport>) -> JobResult<()> {
-    let Ended::Failed(failure) = ended else { return skip("refresh_tokens did not fail") };
-    eprintln!("{} failed: {}", failure.job, failure.reason);
-    Ok(())
-}
-
-pipeline.job(page_oncall).after_ended(refresh_tokens);
-```
-
-A job that reacts to the failure of many jobs, such as paging someone, is better written as an
-`on_event` callback; see [Monitoring](../run/monitoring.md).
+- To react to a failure, such as paging someone, write an `on_event` callback; see
+  [Monitoring](../run/monitoring.md).
 
 ### Adapting with `.map`
 
@@ -95,8 +73,6 @@ pipeline.job(day_report).after((fetch_prices, build_candles));
 pipeline.job(day_digest).after((fetch_prices, build_candles).map(|(p, _)| p.date));
 ```
 
-`.after_ended` takes one parent.
-
 ## Chains
 
 A **chain** is one starting run and every run it leads to through links.
@@ -116,15 +92,9 @@ A **chain** is one starting run and every run it leads to through links.
 ## When a run ends
 
 Every way a run can end goes through one routine, in one database transaction, under a lock on its
-chain. It records the ending and creates the children that the ending starts:
-
-| Parent ended as | `.after` children | `.after_ended` children |
-| --- | --- | --- |
-| Succeeded | Start, once every parent has succeeded | Start |
-| Skipped | | Start |
-| Failed | | Start |
-| Cancelled | | Start |
-| Expired | | Start |
+chain. It records the ending and, when the run succeeded, creates the children that wait only for
+it: a child starts once every parent has succeeded. A run that was skipped, failed, cancelled or
+expired starts no child.
 
 No child is created when:
 
@@ -133,8 +103,8 @@ No child is created when:
 - the child already has a run in this chain; or
 - a parent still has an unfinished run in this chain.
 
-A skip stops a chain: nothing linked with `.after` follows it. That is why a function with nothing
-to do returns `skip`, not an empty `Ok`.
+A skip stops a chain: nothing follows it. That is why a function with nothing to do returns `skip`,
+not an empty `Ok`.
 
 A child is created knowing only its parents' run ids. Its input is built in the worker just before
 it first runs, through the link's `map`. A child of a dry run is a dry run too.
@@ -167,32 +137,21 @@ pipeline.job(notify_users).after(refresh_tokens).only_if(some_refreshes_failed);
 ## Needs: preconditions
 
 A need says "this job is only worth running if that other job has done its part". It starts
-nothing.
+nothing. A run whose need is not met ends as `skipped` (`need_not_met`), with a reason that names
+the needed job.
 
 ```rust
-pipeline.job(daily_report).schedule(daily_at(["16:00"])).needs(fetch_prices.done_on_same_date().or_wait());
-
-pipeline.job(send_statement).needs(sync_account.done_for(|statement: &Statement| statement.account));
+pipeline.job(daily_report).schedule(daily_at(["16:00"])).needs(fetch_prices.done_on_same_date());
 
 pipeline.job(sync_accounts).needs(refresh_token.done_within(18.hours()));
 ```
 
 | Form | For a needed job that | Met when |
 | --- | --- | --- |
-| `job.done_for(\|input\| …)` | takes an input | It has ever succeeded for exactly the input the closure returns, given this run's input. The compiler checks the types. |
 | `job.done_on_same_date()` | is [dated](jobs.md#dated-jobs), as is this job | It has succeeded for this run's date, for any input; or the date is not one of its dates, so there is nothing to wait for. |
 | `job.done_within(duration)` | takes no input | It has succeeded within that time, outside a backfill. A run in a backfill's chain does not count, because a backfill redoes past dates. |
 
-If the need is not met:
-
-| Written | The run |
-| --- | --- |
-| Nothing more (the default) | Ends as `skipped` (`need_not_met`) |
-| `.or_wait()` | Goes back to the queue and is checked again every `recheck_every`, until `give_up_after` |
-| `.or_fail()` | Ends as `failed` (`need_not_met`) |
-
-- `done_within` compiles only for a job with no input. `done_for` compiles on any job, but `check`
-  rejects it on a job with no input.
+- `done_within` compiles only for a job with no input.
 - `done_on_same_date` on a job that is not dated, or on a need for one, is a `check` problem.
 - A job cannot need itself.
 
@@ -282,10 +241,10 @@ and a request made with `even_if_queued`, `dry_run`, `without_children`, `ignore
   request is the schedule's next occurrence, the run shows there; when it is a person's or a
   program's start, such as Run now, it shows under no occurrence.
 
-**Rule 2 has no exceptions.** Two policies widen it:
+**Rule 2 has no exceptions.** One policy widens it:
 
-- `one_at_a_time` makes the whole job one turn.
-- `one_per = field` makes each value of that field one turn.
+- `one_per = field` makes each value of that field one turn. A job with no input already runs
+  one at a time, because all its runs are the same work.
 - A run waiting its turn shows `queued_because = waiting_turn`. Waiting counts toward
   `give_up_after`.
 - A run holds its turn while it waits, so a job that returns `not_ready` and takes turns holds back

@@ -2,14 +2,12 @@
 
 use std::collections::VecDeque;
 
-use crate::rpc::types::{AuditAction, ChainNode, ChainView, RunSummary};
+use crate::rpc::types::{AuditAction, ChainNode, ChainView, RunStatus, RunSummary};
 use serde_json::json;
 use uuid::Uuid;
 
 use super::{Acted, Actor, Error, Mode, Operations};
-use crate::pipeline::LinkKind;
 use crate::reasons::{self, NotInChain};
-use crate::registry::Registry;
 use crate::store::chains::{self, ChainRow};
 use crate::store::ending::{HistoryRow, lock_chain};
 use crate::store::runs::{self, RunRow};
@@ -54,33 +52,24 @@ pub(crate) async fn chain(ops: &Operations, id: Uuid) -> Result<ChainView, Error
             .collect();
         runs.extend(ended.iter().filter(|row| &row.job_name == job).map(views::summary));
         let parents = ops.registry.job(job).map_or_default(super::parents);
-        let reason =
-            runs.is_empty().then(|| why_not(&ops.registry, job, &parents, &ended, &unfinished, cancelled_at.is_some()));
+        let reason = runs.is_empty().then(|| why_not(&parents, &ended, &unfinished, cancelled_at.is_some()));
         nodes.push(ChainNode { job: job.clone(), parents, runs, reason });
     }
     Ok(ChainView { chain_id: id, pipeline, first_job, started_at, cancelled_at, cancelled_by, nodes })
 }
 
 /// Why a job the chain could reach has no run in it.
-fn why_not(
-    registry: &Registry,
-    job: &str,
-    parents: &[String],
-    ended: &[HistoryRow],
-    unfinished: &[RunRow],
-    cancelled: bool,
-) -> String {
+fn why_not(parents: &[String], ended: &[HistoryRow], unfinished: &[RunRow], cancelled: bool) -> String {
     if cancelled {
         return reasons::not_in_chain(NotInChain::ChainCancelled);
     }
-    let kind = registry.job(job).and_then(|job| job.link.as_ref()).map_or(LinkKind::After, |link| link.kind);
     for parent in parents {
         if unfinished.iter().any(|run| &run.job_name == parent) {
             return reasons::not_in_chain(NotInChain::ParentUnfinished(parent));
         }
         match ended.iter().find(|row| &row.job_name == parent) {
             None => return reasons::not_in_chain(NotInChain::ParentNotRun(parent)),
-            Some(row) if !kind.accepts(row.status) => {
+            Some(row) if row.status != RunStatus::Succeeded => {
                 return reasons::not_in_chain(NotInChain::ParentEnded(parent, row.status));
             }
             Some(_) => {}

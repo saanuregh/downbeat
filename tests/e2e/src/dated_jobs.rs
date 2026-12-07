@@ -217,12 +217,6 @@ pub async fn follows_by_midnight(_run: Run, date: ForDate) -> JobResult<NaiveDat
     Ok(*date)
 }
 
-/// Follows however `starts_by_midnight` ended, with the same latest start.
-#[job(not_after = by_its_midnight)]
-pub async fn ends_after_by_midnight(_run: Run, date: ForDate, _parent: downbeat::Ended<()>) -> JobResult<NaiveDate> {
-    Ok(*date)
-}
-
 /// The same latest start as `by_its_midnight`, by another rule.
 fn by_its_own_midnight(date: NaiveDate, rules: &DayRules) -> Option<chrono::DateTime<chrono::Utc>> {
     by_its_midnight(date, rules)
@@ -266,7 +260,6 @@ pub(crate) fn dated_rules_jobs(pipeline: &mut Pipeline) {
         .schedule(every(10.minutes()).in_environments(["firing"]).named("starts_by_midnight_today"));
     pipeline.job(follows_by_midnight).after(starts_by_midnight);
     pipeline.job(follows_by_own_midnight).after(starts_by_midnight);
-    pipeline.job(ends_after_by_midnight).after_ended(starts_by_midnight);
     pipeline.job(deadline_in_input);
     pipeline.job(needs_odd_root).needs(odd_root.done_on_same_date());
     pipeline

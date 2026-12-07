@@ -37,7 +37,6 @@ belongs to the other kind, such as `.shifted(…)` on `every(…)`, does not com
 | `.on_weekdays([Weekday::Mon, Weekday::Tue, …])` | Only on these weekdays (`chrono::Weekday`, in the prelude). | Every day |
 | `.on_days_of_month([1, 15])` | Only on these days of the month, 1 to 31. | Every day |
 | `.input(\|occurrence\| …)` | The input of each run, computed from the `&Occurrence`. Required when the job takes an input: without it, the code does not compile. A fixed value is `\|_\| value`. | None |
-| `.in_zone("UTC")` | A zone for this schedule only. | The definition's zone |
 | `.in_environments(["production"])` | The schedule exists only in these environments. | Every environment |
 | `.expire_after(1.hours())` | An occurrence is only worth running within this long of its time; see [late and missed occurrences](#late-and-missed-occurrences). At least one minute, because firing comes at least a poll after the time. | `every`: one interval. `daily_at`: no limit. |
 | `.named("morning")` | The schedule's name. A job's second schedule needs one. | The job's name |
@@ -125,8 +124,7 @@ A list of clock times often stands in for something else. Say what you mean:
 ## Zones and clock changes
 
 - The definition takes its zone, an IANA name, when it is made: `Definition::new("Asia/Kolkata")`.
-  There is no implicit UTC.
-- `.in_zone(…)` overrides it for one schedule.
+  There is no implicit UTC. Every schedule uses it.
 - `check` fails on a zone it does not know.
 
 Wall-clock times are resolved in the zone and stored in UTC:
@@ -153,7 +151,7 @@ as a market, and works on undated jobs too; see
 
 ### A dated override, at runtime
 
-A dated override names one or more schedules, a local date in each schedule's zone, and a note.
+A dated override names one or more schedules, a local date in the definition's zone, and a note.
 That date has no occurrences of those schedules. People add them on the console's Calendar screen,
 and programs through the API; see [Actions](../operate/actions.md).
 
@@ -240,7 +238,7 @@ is with `DOWNBEAT_ENVIRONMENT` or `--environment`.
 `.varies_in(environments, |s| …)` gives the schedule other times in the environments it names. The
 closure gets the schedule as written so far and returns it changed. `|s| s.every(5.minutes())` or
 `|s| s.daily_at(["07:00"])` makes it the other kind, keeping its input, weekdays, days of the
-month, zone and expiry, and dropping its times, interval, window, shift and stretch.
+month and expiry, and dropping its times, interval, window, shift and stretch.
 Elsewhere the schedule fires as written. It stays one schedule, with one name and one input, so a
 pause, an override or a runbook names it the same way everywhere.
 
@@ -259,7 +257,7 @@ pipeline
 ```
 
 - A variant may change only when the schedule fires: its times or interval, window, weekdays, days
-  of the month, zone and expiry. `check` fails on a variant that changes the name, the
+  of the month and expiry. `check` fails on a variant that changes the name, the
   environments, the input, `.for_previous_date()` or `.only_after_job_dates()`, and on one that returns a schedule it built
   anew, such as `|_| every(5.minutes())`, because that drops every other setting.
 - Each environment a variant names must be one the schedule exists in (its `.in_environments`, or
@@ -280,7 +278,7 @@ is next due. That makes deploys predictable:
 | --- | --- |
 | A schedule appears for the first time | It starts from now. Nothing in the past fires. |
 | A schedule that no server has registered for ten minutes comes back | It starts from now. |
-| Its times, weekdays, days of the month, zone or `.shifted(…)` offset change (in this environment's variant, if it has one) | It starts again from a few seconds before now, so a new time earlier today does not fire. |
+| Its times, weekdays, days of the month, the definition's zone or `.shifted(…)` offset change (in this environment's variant, if it has one) | It starts again from a few seconds before now, so a new time earlier today does not fire. |
 | It is removed | Runs it already created still run. |
 | A job is removed | Its queued runs fail as `job_not_registered` once no worker seen in the last hour has the job. |
 | A rolling deploy adds a job | Old workers do not claim its runs; new workers pick them up. |

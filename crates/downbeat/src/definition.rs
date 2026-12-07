@@ -205,8 +205,7 @@ impl Default for Settings {
 }
 
 impl Settings {
-    /// The defaults, a constant like [`Policy::DEFAULT`](crate::Policy::DEFAULT), so a product
-    /// changes some timings with `..Settings::DEFAULT`.
+    /// The defaults, so a product changes some timings with `..Settings::DEFAULT`.
     pub const DEFAULT: Settings = Settings {
         heartbeat: Duration::from_secs(15),
         lease: Duration::from_secs(180),

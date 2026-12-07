@@ -13,10 +13,8 @@ use serde_json::Value;
 use crate::job::{Job, JobSpec, decode};
 use crate::schedule::{Schedule, ScheduleSpec, rule_name};
 
-pub(crate) use link::LinkKind;
 pub(crate) use link::LinkSpec;
-pub use link::{Ended, Failure, MapExt, Mapped, Parents};
-pub(crate) use need::WhenUnmet;
+pub use link::{MapExt, Mapped, Parents};
 pub use need::{Need, NeedOn};
 pub(crate) use need::{NeedSpec, NeedTest};
 
@@ -133,28 +131,7 @@ impl<'a, J: Job> JobBuilder<'a, J, NoParents> {
     /// Several parents are listed as a tuple.
     pub fn after<Ps: Parents<J::Input>>(self, parents: Ps) -> JobBuilder<'a, J, HasParents> {
         let (parents, adapt, mapped) = parents.into_link();
-        self.link(LinkSpec { kind: LinkKind::After, parents, adapt, mapped })
-    }
-
-    /// Start the job when its parent has ended in any way, with how it ended as its input.
-    pub fn after_ended<Parent: Job>(self, _parent: Parent) -> JobBuilder<'a, J, HasParents>
-    where
-        J: Job<Input = Ended<Parent::Output>>,
-    {
-        self.link(LinkSpec {
-            kind: LinkKind::AfterEnded,
-            parents: vec![Parent::NAME],
-            adapt: first_value(),
-            mapped: false,
-        })
-    }
-
-    fn link(self, link: LinkSpec) -> JobBuilder<'a, J, HasParents> {
-        self.entry.link = Some(link);
+        self.entry.link = Some(LinkSpec { parents, adapt, mapped });
         JobBuilder { entry: self.entry, state: PhantomData }
     }
-}
-
-fn first_value() -> link::Adapter {
-    Arc::new(|mut values| Ok(values.remove(0)))
 }

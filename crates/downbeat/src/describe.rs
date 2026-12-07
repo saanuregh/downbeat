@@ -3,7 +3,7 @@
 
 use std::fmt::Write as _;
 
-use crate::pipeline::{LinkKind, NeedTest, WhenUnmet};
+use crate::pipeline::NeedTest;
 use crate::registry::{RegisteredJob, Registry};
 use crate::schedule::{CompiledSchedule, Times};
 use crate::units::format_duration;
@@ -20,10 +20,9 @@ pub(crate) fn schedule(schedule: &CompiledSchedule) -> String {
         .iter()
         .map(|(environments, variant)| {
             let parts = Parts::of(variant);
-            let zone = if variant.zone == varied.base.zone { String::new() } else { format!("{} ", variant.zone) };
             let differing: String =
                 parts.filters().zip(base.filters()).filter(|(own, base)| own != base).map(|(own, _)| own).collect();
-            format!("{}: {zone}{}{differing}", environments.join(", "), parts.times)
+            format!("{}: {}{differing}", environments.join(", "), parts.times)
         })
         .collect();
     format!("{} ({})", written(&varied.base), variants.join("; "))
@@ -111,26 +110,17 @@ pub(crate) fn triggers_and_conditions(registry: &Registry, job: &RegisteredJob) 
     if let Some(link) = &job.link {
         let parents = link.parents.join(" and ");
         let adapted = if link.mapped { ", adapted" } else { "" };
-        lines.push(match link.kind {
-            LinkKind::After => format!("after {parents}{adapted}"),
-            LinkKind::AfterEnded => format!("after {parents} ends in any way"),
-        });
+        lines.push(format!("after {parents}{adapted}"));
     }
     if job.spec.if_changed {
         lines.push("if its input changed".to_owned());
     }
     for need in &job.needs {
         let what = match need.test {
-            NeedTest::DoneFor(_) => "for the input this run needs".to_owned(),
             NeedTest::DoneWithin(within) => format!("within {}", format_duration(within)),
             NeedTest::DoneOnSameDate => "for the same date".to_owned(),
         };
-        let unmet = match need.when_unmet {
-            WhenUnmet::Skip => "",
-            WhenUnmet::Wait => ", or wait",
-            WhenUnmet::Fail => ", or fail",
-        };
-        lines.push(format!("needs {} {what}{unmet}", need.job));
+        lines.push(format!("needs {} {what}", need.job));
     }
     for condition in &job.conditions {
         lines.push(format!("only if '{}'", condition.name));
@@ -240,12 +230,11 @@ mod tests {
         for environment in [None, Some("production"), Some("uat1")] {
             assert_eq!(schedule(&compiled(staggered(), environment)), expected, "in {environment:?}");
         }
-        let stretched = crate::every(5.minutes())
-            .on_days_of_month([1, 15])
-            .varies_in(["staging", "staging4"], |s| s.stretched(3).in_zone("UTC"));
+        let stretched =
+            crate::every(5.minutes()).on_days_of_month([1, 15]).varies_in(["staging", "staging4"], |s| s.stretched(3));
         assert_eq!(
             schedule(&compiled(stretched, None)),
-            "Asia/Kolkata every 5m on day 1, 15 of the month (staging, staging4: UTC every 15m)"
+            "Asia/Kolkata every 5m on day 1, 15 of the month (staging, staging4: every 15m)"
         );
         let late = crate::daily_at(["23:50"]).varies_in(["uat1"], |s| s.shifted(30.minutes()));
         assert_eq!(schedule(&compiled(late, None)), "Asia/Kolkata daily at 23:50 (uat1: daily at 00:20 the next day)");

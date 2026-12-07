@@ -33,7 +33,7 @@ pub(crate) struct CheckedStart {
 }
 
 /// The key a run takes turns on (rule 2), given its job's policy. Only the same work is per date:
-/// `one_at_a_time` and `one_per` take turns across a dated job's dates. An undated job's same-work
+/// `one_per` takes turns across a dated job's dates. An undated job's same-work
 /// key has no date, so its format is the one it always had.
 pub(crate) fn turn_key(
     job: &str,
@@ -47,7 +47,6 @@ pub(crate) fn turn_key(
             Some(date) => format!("{job}@{date}:{input_hash}"),
             None => format!("{job}:{input_hash}"),
         },
-        Turn::OneAtATime => format!("{job}:*"),
         Turn::OnePer(field) => format!("{job}:{}={}", field.0, turn_value.unwrap_or("")),
     }
 }
@@ -170,7 +169,6 @@ mod tests {
             turn_key("job", &policy(Turn::SameWork), None, "", None),
             turn_key("job", &policy(Turn::SameWork), day, hash, None),
             turn_key("job", &policy(Turn::SameWork), day, "", None),
-            turn_key("job", &policy(Turn::OneAtATime), None, hash, None),
             turn_key("job", &policy(Turn::OnePer(OnePerField("account"))), None, hash, Some("*")),
             turn_key("job", &policy(Turn::OnePer(OnePerField("account"))), None, hash, Some(hash)),
             turn_key("job", &policy(Turn::OnePer(OnePerField("account"))), None, hash, Some("")),
@@ -191,10 +189,8 @@ mod tests {
         assert_eq!(same_work(monday), "job@2030-01-07:abc");
         assert_ne!(same_work(monday), same_work(tuesday));
         assert_ne!(same_work(monday), same_work(None));
-        for turn in [Turn::OneAtATime, Turn::OnePer(OnePerField("account"))] {
-            let across = |date| turn_key("job", &policy(turn), date, "abc", Some("7"));
-            assert_eq!(across(monday), across(tuesday), "{turn:?} takes turns across dates");
-            assert_eq!(across(monday), across(None), "{turn:?} has no date in its key");
-        }
+        let across = |date| turn_key("job", &policy(Turn::OnePer(OnePerField("account"))), date, "abc", Some("7"));
+        assert_eq!(across(monday), across(tuesday), "one_per takes turns across dates");
+        assert_eq!(across(monday), across(None), "one_per has no date in its key");
     }
 }

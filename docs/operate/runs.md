@@ -41,8 +41,8 @@ stateDiagram-v2
     expired --> [*]
 ```
 
-A running run goes back to the queue when another run holds its turn, when it is not ready or a
-need written with `.or_wait()` is unmet, when it failed and has another attempt, when its worker
+A running run goes back to the queue when another run holds its turn, when it is not ready, when
+it failed and has another attempt, when its worker
 shuts down, or when its worker is lost and the reaper takes it back. `queued_because` says which.
 
 ## Why a run waits: `queued_because`
@@ -50,9 +50,8 @@ shuts down, or when its worker is lost and the reaper takes it back. `queued_bec
 | Value | Meaning | What to do |
 | --- | --- | --- |
 | `no_free_worker` | Due, and waiting for a slot. The reason says whether every slot on the queue is busy or no running worker serves the queue. Also a run just released by a shutdown, or taken back from a worker lost before its function started. | Add slots or workers for the queue, or check that a worker serving it runs. |
-| `waiting_turn` | Another run holds its turn: the same work, the whole job with `one_at_a_time`, or the same value with `one_per`. The reason names the run it waits for. | Usually nothing. If the holder is stuck, look at it. |
+| `waiting_turn` | Another run holds its turn: the same work, or the same value with `one_per`. The reason names the run it waits for. | Usually nothing. If the holder is stuck, look at it. |
 | `paused` | Its job or queue is paused, or everything is. The reason says by whom, until when, and why. | Resume when ready. |
-| `need_not_met` | A need written with `.or_wait()` is not met yet. It is checked again every `recheck_every`. | Look at the needed job. **Check now** checks again at once. |
 | `not_ready` | The function returned `not_ready`, or the program exited with status 75. The reason gives its message and the next check. | **Check now** checks again at once. |
 | `backing_off` | A call failed and the next attempt waits for its backoff. The reason gives the error and when the next attempt is. | **Check now** runs it at once. |
 | `scheduled_later` | Started with a `not_before` that has not come yet, or its date is not ready yet by the job's `not_before` rule; the reason says until when. | Nothing; or start it again with **Ignore conditions** to run it now. |
@@ -66,7 +65,7 @@ stored when the run was queued.
 | --- | --- |
 | `job_skipped` | The function returned `skip("…")`, or a program exited with status 76; the reason is the last line of its standard error. |
 | `condition_false` | An `only_if` condition was false; the reason names it. |
-| `need_not_met` | A need was not met, and the need does not wait. |
+| `need_not_met` | A need was not met; the reason names the needed job. |
 | `input_unchanged` | `if_changed`: the input equals the input of the job's last success (for the same date, for a dated job). |
 | `not_latest_date` | A `latest_date_only` job's run is for a date older than one it has already succeeded for. |
 | `date_off` | The run's date is not one of the job's: its `dates` rule turns it off, and the reason gives the rule's. An undated job's run is for the date it was created. |
@@ -84,7 +83,6 @@ stored when the run was queued.
 | `bad_input` | The input did not fit the job's type, a link's data did not fit, or a program's argument looked like an option. | Never |
 | `output_too_large` | The function's output was over 64 KiB. | Never |
 | `job_failed` | The function returned `fail("…")`; the reason is its message. | Never, whatever `retry_on` says |
-| `need_not_met` | A need written with `.or_fail()` was not met. | Never |
 | `gave_up` | Still queued `give_up_after` after it was created and after it was due. The reason ends with the last reason it was queued for. | Never |
 | `job_not_registered` | No running worker has had this job in its build for an hour. Usually a job that was removed or renamed. | Never |
 

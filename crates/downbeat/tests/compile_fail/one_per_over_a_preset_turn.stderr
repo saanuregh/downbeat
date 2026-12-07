@@ -1,5 +1,0 @@
-error[E0080]: evaluation panicked: the preset already sets the turn, which one_per or one_at_a_time would replace: set the turn in one place
-  --> tests/compile_fail/one_per_over_a_preset_turn.rs:11:16
-   |
-11 | #[job(preset = ALONE, one_per = account)]
-   |                ^^^^^ evaluation of `place_order::__policy::_` failed here

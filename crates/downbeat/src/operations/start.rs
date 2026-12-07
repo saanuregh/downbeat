@@ -168,7 +168,7 @@ async fn start_asked(
         let date = registry.start_date(found, for_date, Some(&input), now).await.map_err(Error::RuleFailed)?;
         // The run is prepared once it is due, and an undated run's date is the date it is due.
         let due = options.not_before.map_or(now, |at| at.max(now));
-        let rules_date = registry.date_of_run(date, due, schedule.as_deref());
+        let rules_date = registry.date_of_run(date, due);
         let ignore = options.ignore_conditions;
         effects.extend(date_effects(registry, found, Some(&input), rules_date, ignore, due).await?);
         return preview_start(ops, found, &input, &input_hash, &options, date, effects).await;
@@ -252,11 +252,9 @@ async fn false_conditions(
         }
     }
     for need in &found.needs {
-        let met = match (&need.test, evaluate::need_hash(need, input)) {
-            (NeedTest::DoneWithin(within), _) => history::succeeded_within(&ops.pool, need.job, *within).await?,
-            (NeedTest::DoneFor(_), Ok(Some(hash))) => history::succeeded_for(&ops.pool, need.job, &hash).await?,
-            (NeedTest::DoneFor(_), _) => false,
-            (NeedTest::DoneOnSameDate, _) => match for_date {
+        let met = match need.test {
+            NeedTest::DoneWithin(within) => history::succeeded_within(&ops.pool, need.job, within).await?,
+            NeedTest::DoneOnSameDate => match for_date {
                 Some(date) => {
                     ops.registry.needed_date_off(need.job, date).await.map_err(Error::RuleFailed)?
                         || history::succeeded_on_date(&ops.pool, need.job, date).await?

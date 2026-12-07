@@ -1,6 +1,6 @@
 //! The `batch` pipeline: jobs started by hand in the console that show policies, failures and
 //! programs. Some fail on purpose, so the console has a retry that recovers, a timeout, a panic and
-//! a crash to show. Others show a preset, a job that waits for its input to arrive, runs started
+//! a crash to show. Others show a job on the heavy queue, a job that waits for its input to arrive, runs started
 //! from a job, a program run as one step, a program job that skips or is not ready, and a secret
 //! hidden in a failed program's output.
 
@@ -8,12 +8,8 @@ use downbeat::prelude::*;
 
 use crate::accounts::Broker;
 
-/// The policies of the product's heavy batch jobs: the `heavy` queue and an hour to finish.
-pub(crate) const BATCH: downbeat::Policy =
-    downbeat::Policy { queue: "heavy", timeout: std::time::Duration::from_secs(3600), ..downbeat::Policy::DEFAULT };
-
-/// Rebuilds the search index, with the product's batch preset and a name of its own.
-#[job(preset = BATCH, name = "rebuild_index", attempts = 2)]
+/// Rebuilds the search index, on the heavy queue with an hour to finish, under a name of its own.
+#[job(name = "rebuild_index", queue = "heavy", timeout = 1.hours(), attempts = 2)]
 async fn rebuild_search_index(run: Run) -> JobResult<()> {
     run.progress("rebuilding the search index");
     Ok(())
@@ -50,22 +46,11 @@ async fn panics_on_purpose(_run: Run) -> JobResult<()> {
     panic!("this job panics on purpose");
 }
 
-/// Exists to show a crash in the demo: it aborts its process, which then pages someone.
+/// Exists to show a crash in the demo: it aborts its process, and the definition's event callback
+/// prints an alert.
 #[job]
 pub(crate) async fn crashes_on_purpose(_run: Run) -> JobResult<()> {
     std::process::abort();
-}
-
-/// Pages whoever is on call when `crashes_on_purpose` fails for good, and skips otherwise.
-#[job(priority = 10)]
-pub(crate) async fn page_oncall(run: Run, ended: Ended<()>) -> JobResult<()> {
-    match ended {
-        Ended::Failed(failure) => {
-            run.progress(format!("paging on call: {} failed: {}", failure.job, failure.reason));
-            Ok(())
-        }
-        _ => skip("crashes_on_purpose did not fail"),
-    }
 }
 
 /// Waits for the day's upload, which arrives two minutes after the run is due.
@@ -144,7 +129,6 @@ pub(crate) fn batch(pipeline: &mut Pipeline) {
     pipeline.job(times_out_once);
     pipeline.job(panics_on_purpose);
     pipeline.job(crashes_on_purpose);
-    pipeline.job(page_oncall).after_ended(crashes_on_purpose);
     pipeline.job(wait_for_upload);
     pipeline.job(fan_out_reports);
     pipeline.job(render_report);

@@ -9,7 +9,7 @@ use chrono_tz::Tz;
 
 use super::times::parse_time;
 use super::{CompiledSchedule, ScheduleForm, ScheduleSpec, Times, Varied};
-use crate::registry::{Problems, parse_zone};
+use crate::registry::Problems;
 
 /// The schedule's name: its own or the job's, ending with the input's text from
 /// `.for_each_input(…)`.
@@ -130,10 +130,6 @@ fn compile_one(
     zone: Tz,
     problems: &mut Problems,
 ) -> Option<CompiledSchedule> {
-    let zone = match &spec.zone {
-        Some(own) => parse_zone(own, name, problems),
-        None => zone,
-    };
     let window = match &spec.window {
         Some((start, end)) => match (parse_time(start), parse_time(end)) {
             (Ok(start), Ok(end)) => Some((start, end)),

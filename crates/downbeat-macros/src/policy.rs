@@ -1,10 +1,8 @@
-//! The arguments of `#[job(…)]` and `#[program(…)]`: policies, the job's name, its dates, and the
-//! `declare_job!` declaration it serves.
+//! The arguments of `#[job(…)]` and `#[program(…)]`: policies, the job's name and its dates.
 
 use proc_macro2::TokenStream;
-use quote::{quote, quote_spanned};
+use quote::quote;
 use syn::punctuated::Punctuated;
-use syn::spanned::Spanned;
 use syn::{Expr, Ident, LitStr, Meta, Token};
 
 /// What the attribute says.
@@ -13,13 +11,8 @@ pub(crate) struct Arguments {
     pub(crate) name: Option<LitStr>,
     /// For `one_per = field`: the field.
     pub(crate) one_per: Option<Ident>,
-    /// `one_per` or `one_at_a_time` chooses the turn, which the preset then must leave alone.
-    pub(crate) sets_turn: bool,
     /// Statements that set the policies on `policy`.
     pub(crate) settings: Vec<TokenStream>,
-    pub(crate) preset: Option<Expr>,
-    /// For `serves = path`: the `declare_job!` declaration whose name and input must match the job.
-    pub(crate) serves: Option<syn::Path>,
     /// `latest_date_only`, with where it was written, for an error on an undated function.
     pub(crate) latest_date_only: Option<syn::Path>,
     /// `dates = rule`: the function that says which dates the job has.
@@ -35,15 +28,13 @@ pub(crate) struct Arguments {
     pub(crate) if_changed: Option<syn::Path>,
 }
 
-const FLAGS: &[&str] = &["if_changed", "latest_date_only", "one_at_a_time", "supports_dry_run"];
+const FLAGS: &[&str] = &["if_changed", "latest_date_only", "supports_dry_run"];
 const VALUES: &[&str] = &[
     "dates",
     "not_before",
     "not_after",
     "environments",
     "name",
-    "preset",
-    "serves",
     "queue",
     "priority",
     "timeout",
@@ -81,11 +72,6 @@ pub(crate) fn parse(attribute: TokenStream) -> syn::Result<Arguments> {
                         continue;
                     }
                     "supports_dry_run" => quote!(policy.supports_dry_run = true;),
-                    "one_at_a_time" => {
-                        refuse_both_turns(&path, &seen)?;
-                        arguments.sets_turn = true;
-                        quote!(policy.turn = ::downbeat::Turn::OneAtATime;)
-                    }
                     _ => return Err(unknown(&path, &key)),
                 };
                 arguments.settings.push(setting);
@@ -95,10 +81,6 @@ pub(crate) fn parse(attribute: TokenStream) -> syn::Result<Arguments> {
                 let setting = match key.as_str() {
                     "name" => {
                         arguments.name = Some(syn::parse2(quote!(#value))?);
-                        continue;
-                    }
-                    "preset" => {
-                        arguments.preset = Some(value);
                         continue;
                     }
                     "dates" => {
@@ -117,32 +99,20 @@ pub(crate) fn parse(attribute: TokenStream) -> syn::Result<Arguments> {
                         arguments.environments = Some(environments(value)?);
                         continue;
                     }
-                    "serves" => {
-                        let path = syn::parse2(quote!(#value)).map_err(|_| {
-                            syn::Error::new_spanned(
-                                &value,
-                                "serves names a declare_job! declaration: `serves = shared::send_report`",
-                            )
-                        })?;
-                        arguments.serves = Some(path);
-                        continue;
-                    }
                     "one_per" => {
-                        refuse_both_turns(&pair.path, &seen)?;
                         let field: Ident = syn::parse2(quote!(#value)).map_err(|_| {
                             syn::Error::new_spanned(&value, "one_per names a field of the input: `one_per = broker_id`")
                         })?;
                         let text = field.to_string();
                         arguments.one_per = Some(field);
-                        arguments.sets_turn = true;
-                        quote!(policy.turn = ::downbeat::Turn::OnePer(::downbeat::__private::one_per_field(#text));)
+                        quote!(policy.turn = ::downbeat::__private::Turn::OnePer(::downbeat::__private::one_per_field(#text));)
                     }
                     "queue" => quote!(policy.queue = #value;),
                     "priority" => quote!(policy.priority = #value;),
                     "timeout" => quote!(policy.timeout = #value;),
                     "kill_grace" => quote!(policy.kill_grace = ::core::option::Option::Some(#value);),
                     "attempts" => quote!(policy.attempts = #value;),
-                    "backoff" => quote!(policy.backoff = ::downbeat::Backoff::from(#value);),
+                    "backoff" => quote!(policy.backoff = ::downbeat::__private::Backoff::from(#value);),
                     "retry_on" => retry_on(&value)?,
                     "recheck_every" => quote!(policy.recheck_every = #value;),
                     "give_up_after" => quote!(policy.give_up_after = #value;),
@@ -159,17 +129,6 @@ pub(crate) fn parse(attribute: TokenStream) -> syn::Result<Arguments> {
         }
     }
     Ok(arguments)
-}
-
-/// `one_per` and `one_at_a_time` each choose the turn, so with both one would silently lose.
-fn refuse_both_turns(path: &syn::Path, seen: &[String]) -> syn::Result<()> {
-    if seen.iter().any(|key| key == "one_per") && seen.iter().any(|key| key == "one_at_a_time") {
-        return Err(syn::Error::new_spanned(
-            path,
-            "set one_per or one_at_a_time, not both: one_at_a_time already keeps every run of the job apart",
-        ));
-    }
-    Ok(())
 }
 
 /// `environments = ["production", "staging"]`, or a constant such as `NOT_PRODUCTION` of type
@@ -201,12 +160,12 @@ fn retry_on(value: &Expr) -> syn::Result<TokenStream> {
         }
         kinds.push(quote!(::downbeat::RetryOn::#kind));
     }
-    Ok(quote!(policy.retry_on = ::downbeat::RetryOnSet::of(&[#(#kinds),*]);))
+    Ok(quote!(policy.retry_on = ::downbeat::__private::RetryOnSet::of(&[#(#kinds),*]);))
 }
 
 /// The attribute's arguments that say what the job is rather than how it runs.
 const NOT_POLICIES: &[&str] =
-    &["dates", "environments", "if_changed", "latest_date_only", "name", "not_after", "not_before", "preset", "serves"];
+    &["dates", "environments", "if_changed", "latest_date_only", "name", "not_after", "not_before"];
 
 fn unknown(path: &syn::Path, key: &str) -> syn::Error {
     let mut policies: Vec<&str> =
@@ -218,28 +177,15 @@ fn unknown(path: &syn::Path, key: &str) -> syn::Error {
     )
 }
 
-/// The function that builds the job's policy. When the attribute chooses the turn and names a
-/// preset, the preset must leave the turn at its default, checked as the crate compiles, because
-/// the attribute's turn would otherwise silently replace the preset's.
+/// The function that builds the job's policy from the defaults.
 pub(crate) fn policy_function(arguments: &Arguments) -> TokenStream {
-    let base = arguments.preset.as_ref().map_or_else(|| quote!(::downbeat::Policy::DEFAULT), |preset| quote!(#preset));
     let settings = &arguments.settings;
-    let preset_leaves_the_turn = match &arguments.preset {
-        Some(preset) if arguments.sets_turn => quote_spanned! {preset.span()=>
-            const _: () = ::core::assert!(
-                ::core::matches!((#preset).turn, ::downbeat::Turn::SameWork),
-                "the preset already sets the turn, which one_per or one_at_a_time would replace: set the turn in one place"
-            );
-        },
-        _ => TokenStream::new(),
-    };
     quote! {
-        fn __policy() -> ::downbeat::Policy {
-            #preset_leaves_the_turn
+        fn __policy() -> ::downbeat::__private::Policy {
             #[allow(unused_imports)]
             use ::downbeat::DurationExt as _;
             #[allow(unused_mut)]
-            let mut policy: ::downbeat::Policy = #base;
+            let mut policy = ::downbeat::__private::Policy::DEFAULT;
             #(#settings)*
             policy
         }

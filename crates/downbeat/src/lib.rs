@@ -47,13 +47,10 @@ pub use error::{DatabaseError, Error};
 pub use events::{Event, EventDelivery};
 pub use in_app_client::{InAppClient, InAppStart};
 pub use job::{
-    Backoff, EXIT_NOT_READY, EXIT_SKIP, FieldShape, ForDate, Job, JobData, JobError, JobResult, MAX_VALUE_BYTES,
-    OnePerField, Outcome, Policy, Program, ProgramSpec, RetryOn, RetryOnSet, Run, Shape, Start, Started, Turn, fail,
-    not_ready, skip,
+    EXIT_NOT_READY, EXIT_SKIP, FieldShape, ForDate, Job, JobData, JobError, JobResult, MAX_VALUE_BYTES, Outcome,
+    Program, ProgramSpec, RetryOn, Run, Shape, Start, Started, fail, not_ready, skip,
 };
-pub use pipeline::{
-    Ended, Failure, HasParents, JobBuilder, MapExt, Mapped, Need, NeedOn, NoParents, Parents, Pipeline,
-};
+pub use pipeline::{HasParents, JobBuilder, MapExt, Mapped, Need, NeedOn, NoParents, Parents, Pipeline};
 pub use schedule::{Daily, DateIs, DateRule, Every, Occurrence, Schedule, daily_at, every, every_day};
 pub use units::DurationExt;
 
@@ -109,9 +106,9 @@ pub async fn migrate(database_url: &str) -> std::result::Result<(), Error> {
 /// Everything a product's job and pipeline code uses, in one import.
 pub mod prelude {
     pub use crate::{
-        DateIs, Definition, DurationExt, Ended, Event, EventDelivery, FailedBecause, Failure, ForDate, Job, JobData,
-        JobError, JobResult, MapExt, NeedOn, Occurrence, Outcome, Pipeline, Program, RetryOn, Run, RunStatus, Schedule,
-        Started, daily_at, every, every_day, fail, job, not_ready, program, skip,
+        DateIs, Definition, DurationExt, Event, EventDelivery, FailedBecause, ForDate, Job, JobData, JobError,
+        JobResult, MapExt, NeedOn, Occurrence, Outcome, Pipeline, Program, RetryOn, Run, RunStatus, Schedule, Started,
+        daily_at, every, every_day, fail, job, not_ready, program, skip,
     };
     pub use chrono::{NaiveDate, Weekday};
     pub use serde::{Deserialize, Serialize};
@@ -121,12 +118,12 @@ pub mod prelude {
 #[doc(hidden)]
 pub mod __private {
     pub use crate::dependencies::{Dependencies, Dependency};
+    pub use crate::job::{Backoff, OnePerField, Policy, RetryOnSet, Turn};
     pub use crate::job::{
         Choices, ProgramFn, TurnValueFn, choices, decode_input, decode_value, encode_output, field_text, program_date,
         program_spec, run_date, test_date, without_fields,
     };
     pub use crate::job::{CompiledJob, FunctionBody, JobSpec};
-    pub use crate::rpc::JobDeclaration;
     pub use chrono::NaiveDate;
     pub use futures::future::BoxFuture;
     pub use inventory;
@@ -141,36 +138,7 @@ pub mod __private {
     }
 
     /// The field `#[job(one_per = field)]` names, for its turn.
-    pub const fn one_per_field(name: &'static str) -> crate::OnePerField {
-        crate::OnePerField(name)
-    }
-
-    /// Whether two names are the same, at compile time, for `serves`.
-    pub const fn same_text(left: &str, right: &str) -> bool {
-        let (left, right) = (left.as_bytes(), right.as_bytes());
-        if left.len() != right.len() {
-            return false;
-        }
-        let mut at = 0;
-        while at < left.len() {
-            if left[at] != right[at] {
-                return false;
-            }
-            at += 1;
-        }
-        true
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::__private::same_text;
-
-    #[test]
-    fn same_text_is_true_only_for_equal_names() {
-        const { assert!(same_text("send_report", "send_report")) };
-        assert!(!same_text("send_report", "send_reports"), "a longer name");
-        assert!(!same_text("send_report", "send_repory"), "the same length, one byte apart");
-        assert!(same_text("", ""));
+    pub const fn one_per_field(name: &'static str) -> OnePerField {
+        OnePerField(name)
     }
 }

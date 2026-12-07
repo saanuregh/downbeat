@@ -46,10 +46,11 @@ async fn the_next_morning_summary_on_a_monday_is_for_friday() {
 }
 
 #[tokio::test]
-async fn the_ledger_closes_on_a_saturday_at_half_past_eleven_utc() {
+async fn the_ledger_closes_on_a_saturday_at_half_past_eleven() {
     let saturday = production().on("close_ledger", date(2026, 11, 21)).await.unwrap();
     assert_eq!(saturday.len(), 1);
-    assert_eq!(saturday[0].at(), Utc.with_ymd_and_hms(2026, 11, 21, 23, 30, 0).unwrap());
+    // 23:30 in Kolkata is 18:00 UTC.
+    assert_eq!(saturday[0].at(), Utc.with_ymd_and_hms(2026, 11, 21, 18, 0, 0).unwrap());
 }
 
 #[tokio::test]

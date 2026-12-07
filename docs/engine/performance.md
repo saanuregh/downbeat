@@ -110,7 +110,7 @@ same 1,500,000 runs of 200 jobs, as a person in `--local` mode loads it, with 5 
   and of jobs the worker does not serve ahead of it, because the claim index holds the job, so the
   claim passes over them inside the index.
 - **Runs waiting for a turn are read one by one**, about 0.6 µs each: 10,000 of them ahead add
-  about 6 ms to every claim of their queue. A `one_at_a_time` or `one_per` job that can build a
+  about 6 ms to every claim of their queue. A `one_per` job that can build a
   large backlog belongs in a queue of its own.
 - **Durable commits set the cost of every write.** A claim or a heartbeat is about 1 ms here, with
   each commit flushed to disk. An hour-long run's 240 heartbeats cost about a quarter of a second

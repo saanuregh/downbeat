@@ -203,12 +203,10 @@ words! {
     QueuedBecause {
         /// Due, and waiting for a free slot on its queue.
         NoFreeWorker => "no_free_worker",
-        /// Another run holds its turn: the same work, `one_at_a_time` or `one_per`.
+        /// Another run holds its turn: the same work or `one_per`.
         WaitingTurn => "waiting_turn",
         /// Its job or queue is paused, or everything is.
         Paused => "paused",
-        /// A need written with `.or_wait()` is not met yet.
-        NeedNotMet => "need_not_met",
         /// The function returned `not_ready`, or the program exited with status 75.
         NotReady => "not_ready",
         /// A call failed, and the next attempt waits for its backoff.
@@ -220,9 +218,8 @@ words! {
 
 impl QueuedBecause {
     /// The reasons whose run waits on a check that "check now" can bring forward: it was not
-    /// ready, a need was not met, or its next attempt.
-    pub const WAITING_ON_A_CHECK: &'static [QueuedBecause] =
-        &[QueuedBecause::NotReady, QueuedBecause::NeedNotMet, QueuedBecause::BackingOff];
+    /// ready, or its next attempt.
+    pub const WAITING_ON_A_CHECK: &'static [QueuedBecause] = &[QueuedBecause::NotReady, QueuedBecause::BackingOff];
 
     /// Whether "check now" applies to a queued run waiting for this reason.
     pub fn waits_on_a_check(self) -> bool {
@@ -237,7 +234,7 @@ words! {
         JobSkipped => "job_skipped",
         /// An `only_if` condition was false.
         ConditionFalse => "condition_false",
-        /// A need that does not wait was not met.
+        /// A need was not met.
         NeedNotMet => "need_not_met",
         /// `if_changed`: the input equals the input of the job's last success.
         InputUnchanged => "input_unchanged",
@@ -269,8 +266,6 @@ words! {
         OutputTooLarge => "output_too_large",
         /// The function returned `fail(…)`: never tried again.
         JobFailed => "job_failed",
-        /// A need written with `.or_fail()` was not met.
-        NeedNotMet => "need_not_met",
         /// Still queued `give_up_after` after it was created and due.
         GaveUp => "gave_up",
         /// No running worker has had the job in its build for an hour.
@@ -391,8 +386,6 @@ words! {
     LinkKind {
         /// `.after`: every parent succeeded.
         After => "after",
-        /// `.after_ended`: the parent ended in any way.
-        AfterAny => "after_any",
     }
 }
 
@@ -488,7 +481,7 @@ mod tests {
         assert_eq!(BackfillState::Done.to_string(), "done");
         assert_eq!(serde_json::to_value(AuditAction::pause(PauseKind::All)).unwrap(), json!("pause_all"));
         assert_eq!(AuditAction::resume(PauseKind::Schedule).as_str(), "resume_schedule");
-        assert_eq!(serde_json::to_value(LinkKind::AfterAny).unwrap(), json!("after_any"));
+        assert_eq!(serde_json::to_value(LinkKind::After).unwrap(), json!("after"));
         assert_eq!(serde_json::to_value(OverrideChange::Off).unwrap(), json!("off"));
     }
 
@@ -527,9 +520,9 @@ mod tests {
     }
 
     #[test]
-    fn check_now_applies_to_a_condition_a_need_or_a_backoff() {
+    fn check_now_applies_to_a_condition_or_a_backoff() {
         let waiting: Vec<&str> = QueuedBecause::WAITING_ON_A_CHECK.iter().map(|because| because.as_str()).collect();
-        assert_eq!(waiting, ["not_ready", "need_not_met", "backing_off"]);
+        assert_eq!(waiting, ["not_ready", "backing_off"]);
         assert!(!QueuedBecause::Paused.waits_on_a_check());
     }
 

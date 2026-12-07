@@ -35,9 +35,6 @@ pub(super) fn check_graph(
         for need in &job.needs {
             if !jobs.contains_key(need.job) {
                 problems.add(*name, format!("it needs '{}', which is named in no pipeline", need.job));
-            } else if matches!(need.test, NeedTest::DoneFor(_)) && !jobs[need.job].spec.takes_input {
-                problems
-                    .add(*name, format!("'{}' takes no input; use done_within(…) instead of done_for(…)", need.job));
             } else if matches!(need.test, NeedTest::DoneOnSameDate)
                 && let Some(undated) = [*name, need.job].into_iter().find(|job| !jobs[job].spec.dated)
             {
