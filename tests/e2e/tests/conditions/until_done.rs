@@ -213,3 +213,63 @@ async fn an_occurrence_whose_work_is_done_makes_no_run_and_shows_already_done() 
         assert!(run.reason.starts_with("Skipped: already done by run"), "{schedule}: {}", run.reason);
     }
 }
+
+/// How many runs of `task` have finished.
+async fn finished_runs(database: &Database, task: &str) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM downbeat.run_history WHERE task_name = $1")
+        .bind(task)
+        .fetch_one(&database.pool)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_child_runs_once_for_the_day_s_work_and_not_for_a_skipped_occurrence() {
+    let database = Database::fresh().await;
+    let _product = product(&database).await;
+    fire(&database, UNDATED).await;
+    assert_eq!(scheduled_outcome(&database, UNDATED).await, ran());
+    let child = "SELECT EXISTS (SELECT 1 FROM downbeat.run_history
+                                 WHERE task_name = 'after_tries_until_done' AND status = 'succeeded')";
+    eventually(&database.pool, child, SOON).await;
+
+    // The same occurrence again: its work is done, so it makes no run and starts no child.
+    fire(&database, UNDATED).await;
+    let recorded = format!(
+        "SELECT EXISTS (SELECT 1 FROM downbeat.occurrence_without_run
+                         WHERE schedule = '{UNDATED}' AND skipped_because = 'already_done')"
+    );
+    eventually(&database.pool, &recorded, SOON).await;
+    let settled = "SELECT NOT EXISTS (SELECT 1 FROM downbeat.run)";
+    eventually(&database.pool, settled, SOON).await;
+    assert_eq!(finished_runs(&database, UNDATED).await, 1, "one run of the task");
+    assert_eq!(finished_runs(&database, "after_tries_until_done").await, 1, "one run of its child");
+}
+
+#[tokio::test]
+async fn a_run_its_link_started_counts_as_the_work_done() {
+    let database = Database::fresh().await;
+    let rpc = product(&database).await;
+    let parent = rpc.start("hands_over_same", &json!(null)).send().await.unwrap().run_id();
+    let chain = finished(&database.pool, parent, SOON).await.chain_id;
+    let linked = format!(
+        "SELECT EXISTS (SELECT 1 FROM downbeat.run_history
+                         WHERE task_name = 'linked_until_done' AND chain_id = '{chain}' AND status = 'succeeded')"
+    );
+    eventually(&database.pool, &linked, SOON).await;
+    let by: Uuid = sqlx::query_scalar(
+        "SELECT run_id FROM downbeat.run_history WHERE task_name = 'linked_until_done' AND chain_id = $1",
+    )
+    .bind(chain)
+    .fetch_one(&database.pool)
+    .await
+    .unwrap();
+
+    fire(&database, "linked_until_done").await;
+    let recorded = format!(
+        "SELECT EXISTS (SELECT 1 FROM downbeat.occurrence_without_run
+                         WHERE schedule = 'linked_until_done' AND run_id = '{by}' AND skipped_because = 'already_done')"
+    );
+    eventually(&database.pool, &recorded, SOON).await;
+    assert_eq!(finished_runs(&database, "linked_until_done").await, 1, "the linked run did the day's work");
+}

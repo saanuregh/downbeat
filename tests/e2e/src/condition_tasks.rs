@@ -141,6 +141,24 @@ pub async fn tries_until_done(_run: Run, input: Text) -> TaskResult<Text> {
     Ok(input)
 }
 
+/// Follows `tries_until_done`, so it runs once for each success of it.
+#[task]
+pub async fn after_tries_until_done(_run: Run, input: Text) -> TaskResult<Text> {
+    Ok(input)
+}
+
+/// Hands the text `same` to `linked_until_done`.
+#[task]
+pub async fn hands_over_same(_run: Run) -> TaskResult<Text> {
+    Ok(Text { text: "same".into() })
+}
+
+/// Linked after `hands_over_same`, and also scheduled with `.until_done()` and the same input.
+#[task]
+pub async fn linked_until_done(_run: Run, input: Text) -> TaskResult<Text> {
+    Ok(input)
+}
+
 /// A dated task scheduled with `.until_done()`.
 #[task]
 pub async fn dated_tries_until_done(_run: Run, date: ForDate) -> TaskResult<()> {
@@ -166,4 +184,9 @@ pub(crate) fn condition_rules_tasks(pipeline: &mut Pipeline<AppState>, schedules
         schedules.when_in(RULES, daily_at([time!("00:00")]).input(Text { text: "same".into() }).until_done()),
     );
     pipeline.task(dated_tries_until_done).schedules(schedules.when_in(RULES, daily_at([time!("00:00")]).until_done()));
+    pipeline.task(after_tries_until_done).after(tries_until_done);
+    pipeline.task(hands_over_same);
+    pipeline.task(linked_until_done).after(hands_over_same).schedules(
+        schedules.when_in(RULES, daily_at([time!("00:00")]).input(Text { text: "same".into() }).until_done()),
+    );
 }
