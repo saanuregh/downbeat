@@ -1,8 +1,8 @@
 # Schedules
 
-For product developers saying when tasks start. It covers `daily_at` and `every`, trying until the
-work is done, a schedule's rule, zones, special days, late occurrences, pausing, deployments with different schedules, and
-where deploys are covered.
+For product developers saying when tasks start. It covers `daily_at` and `every`, helpers that
+build schedules, trying until the work is done, a schedule's rule, zones, special days, late
+occurrences, pausing, deployments with different schedules, and where deploys are covered.
 
 Two words used here, with the rest in the [glossary](../reference/glossary.md):
 
@@ -54,6 +54,24 @@ account, build the list in a loop or a `map`, and name each after its input:
 pipeline.task(sync_account).schedules(
     [1, 2, 3].map(|id| daily_at([time!("08:00")]).input(Account { id }).named(&format!("sync_account_{id}"))),
 );
+```
+
+### Helpers that build schedules
+
+A schedule takes its date kind, dated or undated, from the task it is added to. A helper that
+builds schedules for both kinds of task is a generic function. A closure cannot be one: its kind is
+fixed at its first use, so using it on a task of the other kind does not compile.
+
+```rust
+/// At the market's close, for a task of either kind.
+fn at_close<D: downbeat::DateKind>() -> Schedule<(), D> {
+    daily_at([time!("16:00")])
+}
+
+fn closing(pipeline: &mut Pipeline) {
+    pipeline.task(daily_report).schedule(at_close());
+    pipeline.task(housekeeping).schedule(at_close().named("housekeeping_at_close"));
+}
 ```
 
 ### Say why, not when
