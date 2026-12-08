@@ -92,6 +92,9 @@ export DOWNBEAT_LOCAL=true
 cargo run -p downbeat --example market -- server worker
 ```
 
+`MARKET_ENV=dev` is the example's own variable: it picks the example's dev deployment, which fetches
+prices every five minutes all day so there is always something to watch.
+
 Then open <http://127.0.0.1:7400>.
 
 ## Pick your path

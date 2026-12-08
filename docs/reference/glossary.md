@@ -9,6 +9,7 @@ a link to the page that explains it.
 | --- | --- |
 | Definition | Everything the product tells downbeat: the zone, the state, the settings, the pipelines and `on_event`. Every downbeat process builds it, so it must come out the same in each process of one deployment. See [Tasks](../build/tasks.md#state). |
 | Task | A unit of work: a `#[task] async fn` with its input, its output and, for a dated task, its date. Its name is the function's name. See [Tasks](../build/tasks.md). |
+| Handle | The value `#[task]` or `#[program]` puts in place of the function, under the same name. Pipelines, starts and tests name the task through it, never through a string. See [Tasks](../build/tasks.md). |
 | Program task | A task whose work is an outside program: a `#[program] fn` that returns a `Program`. See [program tasks](../build/program-tasks.md). |
 | State | The one value of the product's own, such as connections and clients, that a definition holds and its tasks take as `&State`. It is built once per process, when a task first needs it. See [state](../build/tasks.md#state). |
 | Task rules | What a task is and how far it may go, written in its `#[task(…)]` attribute and nowhere else: its limits, its `dates` and `accepts` rules, `if_changed` and `latest_date_only`. Every run obeys them, however it was started. |
@@ -34,8 +35,10 @@ a link to the page that explains it.
 | Call | One invocation of the task's function or program for a run. A run can have several: another attempt, a wait after `not_ready`, a call cut short by a lost worker. |
 | Attempt | A run's attempt number is its failed calls plus one. Only failures count. |
 | Chain | A run and every run its links started, transitively. Cancelling and retrying act on a chain. See [chains](../build/pipelines.md#chains). |
+| First task | The task of the run that began a chain. Its `keep_runs_for` and `keep_runs_at_most` decide how long the chain is kept, and a join's parents must share one. See [chains](../build/pipelines.md#chains). |
+| Due time | When a run was due: its occurrence for a scheduled run, the `wait_until` time for a start that sets one, and when it was created for any other run. `run.due_at()` reads it. See [the `Run` value](../build/tasks.md#the-run-value). |
 | Same work | Two runs of one task with an equal input and the same date. A start of work already queued joins that run; work that has begun waits its turn. See [the same work is done once](../build/pipelines.md#the-same-work-is-done-once). |
-| Overlap policy | What happens when a start arrives while the same work is running: one more run is queued and waits for the running one to end. It is the same for every task. |
+| Overlap policy | What happens when a start arrives for the same work: a start of work already queued joins that run, and a start of work that has begun queues one more run, which waits for the first to end. It is the same for every task. See [the same work is done once](../build/pipelines.md#the-same-work-is-done-once). |
 | Backfill | Runs a dated task for each date in a range, one date at a time and in order, stopping at the first failure unless `continue_on_failure`. See [Actions](../operate/actions.md). |
 | Event | What downbeat tells the product's `on_event`: a run finished, a worker was lost, a task is overdue or recovered, a schedule dropped occurrences or failed, the database is unreachable. See [Monitoring](../run/monitoring.md). |
 
@@ -45,6 +48,7 @@ a link to the page that explains it.
 | --- | --- |
 | Server | The process that fires schedules, runs backfills, delivers events, and serves the API and the console. See [Deploy](../run/deploy.md). |
 | Worker | The process that claims runs from the queues it serves and calls their tasks, each call in a child process. |
+| Slot | One place in a worker for a run of a queue: a worker with four slots on a queue runs at most four of its runs at once. `DOWNBEAT_QUEUES` sets them. See [Sizing](../run/sizing.md#queues-and-slots). |
 | Queue | A named line of runs. Each task names one as a limit, and a worker serves the queues it is given. See [Sizing](../run/sizing.md). |
 | Lease | A worker's time-limited claim on a running run, renewed by heartbeats. When a dead worker's lease expires, the server takes the run back. See [Deploy](../run/deploy.md). |
 | Pause | An operator's stop on everything, a task, a queue or a schedule. Runs wait; nothing is lost. See [Actions](../operate/actions.md). |

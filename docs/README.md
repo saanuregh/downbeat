@@ -12,7 +12,7 @@ Every page, grouped by reader. Each page opens with who it is for and what it gi
 | [Dated tasks](build/dated-tasks.md) | Tasks that do one day's work, a task's `dates` rule, the date helpers, and which date a run is for. |
 | [Program tasks](build/program-tasks.md) | Running another program as a task, or as one step of a task. |
 | [Pipelines](build/pipelines.md) | Links, joins, chains, branches with `.when`, needs, `if_changed`, and the same-work rules. |
-| [Schedules](build/schedules.md) | `daily_at`, `every`, a schedule's rule (`.decide`), special days, zones, different deployments, late occurrences, deploys. |
+| [Schedules](build/schedules.md) | `daily_at`, `every`, a schedule's rule (`.decide`), special days, zones, different deployments, late occurrences. |
 | [Testing](build/testing.md) | Testing tasks and schedules without a database, and `check`. |
 
 ## Run: operators deploying the product
@@ -22,7 +22,7 @@ Every page, grouped by reader. Each page opens with who it is for and what it gi
 | [Deploy](run/deploy.md) | Roles, processes, service files, TLS at the proxy, shutdown timing, health checks. |
 | [Console](run/console.md) | Serving the console and setting up OpenID Connect sign-in. |
 | [Sizing](run/sizing.md) | Queues, slots, connections and memory limits. |
-| [Upgrades](run/upgrades.md) | Migrations and rolling deploys. |
+| [Upgrades](run/upgrades.md) | Migrations, rolling deploys and what a deploy does to schedules. |
 | [Monitoring](run/monitoring.md) | Callbacks, events, logs, and what to alert on. |
 
 ## Operate: people handling runs

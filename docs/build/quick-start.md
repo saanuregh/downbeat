@@ -19,7 +19,7 @@ Every other word is in the [glossary](../reference/glossary.md).
 
 ## Requirements
 
-- Linux, because the worker relies on process groups, the parent-death signal and `/proc`.
+- Linux; the [README](../../README.md#status) says why.
 - Rust at the workspace's `rust-version` or newer; see [`Cargo.toml`](../../Cargo.toml).
 - PostgreSQL. downbeat keeps its tables in a schema named `downbeat` in your database.
 
@@ -64,9 +64,9 @@ async fn nightly_report(run: Run, date: ForDate) -> TaskResult<Report> {
 
 - `#[task]` turns the function into a *handle* with the same name. Everything else refers to the
   task through that handle, never through a string.
-- `run: Run` comes first. `date: ForDate` makes the task *dated*: each run is for one date. Every
-  calendar date is one of its dates, as it names no `dates` rule. What a task is on its own, such
-  as its dates and its limits, is written in its attribute.
+- `run: Run` comes first. `date: ForDate` makes the task *dated*: each run is for one date. With
+  no `dates` rule, every calendar date is one of its dates; see [dated tasks](dated-tasks.md). What
+  a task is on its own, such as its dates and its limits, is written in its attribute.
 - Inputs and outputs are `TaskData` types. See [Tasks](tasks.md).
 - `skip(…)` ends the run as skipped, with that reason.
 
@@ -76,7 +76,7 @@ async fn nightly_report(run: Run, date: ForDate) -> TaskResult<Report> {
 fn reports(pipeline: &mut Pipeline) {
     pipeline
         .task(nightly_report)
-        .schedule(daily_at([time!("02:30")]).decide(|o| Fire::run().for_date(o.date().pred_opt().unwrap())));
+        .schedule(daily_at([time!("23:30")]));
 }
 
 fn definition() -> Definition {
@@ -90,11 +90,15 @@ fn main() -> std::process::ExitCode {
 }
 ```
 
-- The pipeline names the task once and says what starts it: every day at 02:30 London time, and
-  its rule makes each run for the day before. `time!("02:30")` is checked when the code is built. See [Pipelines](pipelines.md) and [Schedules](schedules.md).
-- `Definition::without_state` takes the zone schedules are written in, a `chrono_tz::Tz`. There is
-  no implicit UTC. A definition whose tasks share a state, such as a database pool, is
-  `Definition::new(zone, build_state)`; see [state](tasks.md#state).
+- The pipeline names the task once and says what starts it: every day at 23:30 London time, each
+  run for that day. `time!("23:30")` is checked when the code is built. See
+  [Pipelines](pipelines.md) and [Schedules](schedules.md).
+- A schedule's rule, `.decide(…)`, can make a run for another date, such as the day before; see
+  [deciding each occurrence](schedules.md#deciding-each-occurrence).
+- `Definition::without_state` takes the zone schedules are written in, a `chrono_tz::Tz`, with no
+  implicit UTC; see [zones](schedules.md#zones-and-clock-changes). A definition whose tasks share
+  a state, such as a database pool, is `Definition::new(zone, build_state)`; see
+  [state](tasks.md#state).
 - The engine calls `definition()` in every process it starts, child processes included. Keep it
   free of side effects, and let `main` do nothing but call `downbeat::run`.
 - A product with its own command line calls `downbeat::child_process(definition)` first, then
@@ -108,8 +112,10 @@ fn main() -> std::process::ExitCode {
 | `pass_env([…])`, `pass_secret_env([…])` | Variables every program gets. | [Program tasks](program-tasks.md) |
 | `on_event(callback)` | Called for every finished run and every event. | [Monitoring](../run/monitoring.md) |
 | `log_link(template)` | A link to your log system per run; `{run_id}` is replaced. | [Monitoring](../run/monitoring.md) |
-| `settings(Settings { … })` | The engine's timings: heartbeat, lease, kill grace, stop within, poll. | [Deploy](../run/deploy.md) |
-| `migrations(Migrations::Manual)` | Migrate only as a separate deploy step. | [Upgrades](../run/upgrades.md) |
+
+The definition also takes the engine's timings and how it migrates, which the operator decides;
+see [Deploy](../run/deploy.md#shutdown-and-deploy-timing) and
+[Upgrades](../run/upgrades.md#migrating-as-a-separate-step).
 
 ## Check it
 

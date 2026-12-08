@@ -80,8 +80,8 @@ rule, every date is, at any time.
 - A linked run whose task names the same rule as its parent's does not check it at all, because
   its parent's run settled the date by it, or ran past it with `ignore_conditions`, which then
   carries the whole chain. A task with several links skips it only when each link has a parent
-  that names the rule, because which link created the run is not known before each call. A follower that names a rule of its own checks all of it, even when it
-  gives the same times.
+  that names the rule, because which link created the run is not known before each call. A
+  linked task that names a rule of its own checks all of it, even when it gives the same times.
 - A rule that panics, such as one whose calendar did not load, is a failed call, tried again under
   `retry_on`.
 - The task's schedules create no run for a date it does not have. A schedule whose
@@ -91,7 +91,7 @@ rule, every date is, at any time.
 - A rule may take the task's input too, `fn(NaiveDate, &Input) -> DateIs`, such as one market's
   sessions for a task that takes the market. Where the input is not known yet, every date counts,
   at any time; the run is still checked when it is prepared.
-- A task has only its own rule. A follower linked with `.after`, such as `publish_summary` above,
+- A task has only its own rule. A child linked with `.after`, such as `publish_summary` above,
   names its parent's rule itself when it has the same dates; without one it has every date, so a
   backfill of it alone, its default date and its own schedules count every date.
 
@@ -174,7 +174,7 @@ let open = downbeat::dates::is_open(trading_days, christmas);
 | A linked child | Its chain's date, even through an undated task in between. |
 | `run.start(task, input)` | The calling run's date, unless `.for_date(date)` names another. |
 | A **Retry this step** or a **Restart from here** | The original run's date. |
-| Any other start | The date it names, or the task's latest date up to today whose `from` has passed. A start by hand before today's close is then for the last closed session. |
+| Any other start | The date it names, or the task's latest date up to today whose `from` has passed. A person's start before today's close is then for the last closed session. |
 
 - Two runs for different dates are never the same work, and `if_changed` compares only within a
   date.
@@ -183,8 +183,9 @@ let open = downbeat::dates::is_open(trading_days, christmas);
 - `#[task(latest_date_only)]` is for work that only makes sense for the newest date, such as filling
   a live cache. A run for a date older than one the task has already succeeded for is skipped as
   `not_latest_date`, so older results never overwrite newer ones. Such a task cannot be backfilled.
-- Making a task dated needs no other step: a run of it queued before the deploy takes the default
-  date when a worker picks it up.
+- Making a task dated needs no other step, except for its runs queued before the deploy: they have
+  no date, so each fails as `bad_input` when a worker claims it. See
+  [rolling deploys](../run/upgrades.md#rolling-deploys).
 - Only a dated task has `.for_date(date)` on a typed start, the `done_on_same_date()`
   [need](pipelines.md#needs-preconditions), and `TestRun::dated`. Using one on an undated task fails to compile,
   with an error that says the task is not dated.
@@ -195,5 +196,5 @@ An undated task may have a `dates` rule too, such as a task that clears today's 
 trading day (`clear_intraday_quotes` above).
 
 - Its run's date is the date it was due, in the definition's zone, as `run.due_date()` reads it.
-- A start by hand on a holiday is skipped, where a dated task would redo the latest trading day.
+- A person's start on a holiday is skipped, where a dated task would redo the latest trading day.
 - Its schedules do not fire on its off dates.

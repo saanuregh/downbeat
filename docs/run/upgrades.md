@@ -1,7 +1,8 @@
 # Upgrades
 
 For operators rolling out a new build of the product. It covers schema migrations, migrating as a
-separate deploy step, database users, and what happens while old and new builds run side by side.
+separate deploy step, database users, what happens while old and new builds run side by side, and
+what a deploy does to schedules.
 
 ## Migrations
 
@@ -59,7 +60,26 @@ Old and new builds may run against one database at the same time.
 - Deploying a worker interrupts the runs it holds. They go back to the queue and never count as a
   failed attempt; see [shutdown timing](deploy.md#shutdown-and-deploy-timing).
 - Every server registers its schedules again every minute, so schedules added, changed or removed
-  take effect as servers restart. What deploys do to schedules is in
-  [Schedules](../build/schedules.md#across-deploys).
+  take effect as servers restart; see [schedules across deploys](#schedules-across-deploys).
 - An answer from the API may carry a word an older client does not know; the Rust client reads it
   as `Unknown` ([API reference](../reference/api.md#words)).
+
+## Schedules across deploys
+
+Each schedule's state is stored in the database: the time up to which it has fired, and when it is
+next due. That makes deploys predictable:
+
+| Event | Behaviour |
+| --- | --- |
+| A schedule appears for the first time | It starts from now. Nothing in the past fires. |
+| A schedule that no server has registered for ten minutes comes back | It starts from now. |
+| Its times or the definition's zone change | It starts again from a few seconds before now, so a new time earlier today does not fire. |
+| Its rule changes | Nothing starts again: the new rule decides from the next occurrence. |
+| It is renamed | It is a new schedule: it starts from now. Its pauses, overrides and calendar history stay under the old name. |
+| It is removed | Runs it already created still run. |
+| A task is removed | Its queued runs fail as `task_not_registered`; see [rolling deploys](#rolling-deploys). |
+| The database clock steps backwards | The time up to which a schedule has fired never moves back, so nothing fires twice. |
+
+Any number of servers may run at once. Each schedule's state row is locked while it fires, so an
+occurrence fires once, without a leader. The exact rules are in
+[section 8 of the specification](../engine/spec.md#8-schedules-and-occurrences).

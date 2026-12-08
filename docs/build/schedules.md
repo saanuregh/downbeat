@@ -1,8 +1,7 @@
 # Schedules
 
 For product developers saying when tasks start. It covers `daily_at` and `every`, a schedule's
-rule, special days, zones, deployments with different schedules, late occurrences, and what
-deploys do to schedules.
+rule, special days, zones, deployments with different schedules, and late occurrences.
 
 Two words used here, with the rest in the [glossary](../reference/glossary.md):
 
@@ -126,24 +125,18 @@ How an occurrence is decided, in order:
 - The rule runs when the occurrence fires, on the server, inside the transaction that fires the
   schedule. It must be quick and must not block. It is not called to plan: the next time the
   server looks at a schedule is the next of its times.
-- The console's and the API's next run walks forward through the rule and the task's dates rule,
-  after dated overrides, and shows the first occurrence that runs. It looks at most 1,000
-  occurrences or 400 days ahead; with no run in that, the console shows "None soon".
-- `check` calls the rule for every occurrence of the year ahead (a week for `every`) and fails on
-  a rule that panics, naming the date; see [Check](testing.md#check).
 - A rule that panics fails the schedule's firing, as `ScheduleFailed`, and it is tried again a
-  minute later.
-- The calendar shows a day whose every occurrence has no run as off, with the first reason. On a day
-  some run, it lists only those; their times are the occurrences', whatever their delay.
-- [Run now](../operate/actions.md#run-now) asks the rule about an occurrence now. A skip refuses it,
-  with the reason; start the task itself to run it anyway. A run is for the rule's date, and starts
-  at once, whatever its delay.
+  minute later. `check` fails on a rule that panics in the year ahead.
 - Backfills do not ask the rule: a person chose the dates, and the task's dates rule decides which
   of them run.
-- The test kit's [`Schedules`](testing.md#testing-schedules) calls the rule: `day` gives each occurrence's
-  `skipped` reason, `on` only the occurrences that run, and `next` the next runs.
-- `<binary> schedules --next 5` prints each schedule's next five runs through its rule, from the
-  definition alone; see the [command line](../reference/cli.md#schedules).
+- Its answers show in the console and the API: the next run walks forward through the rule and the
+  task's dates rule, after dated overrides, at most 1,000 occurrences or 400 days ahead, and shows
+  "None soon" when none runs in that. The calendar shows a day whose every occurrence has no run as
+  off, with the first reason; on a day some run, it lists only those, at the occurrences' times,
+  whatever their delay.
+- The rule is also called by [Run now](../operate/actions.md#run-now), by
+  [`check`](testing.md#check), by [`<binary> schedules`](../reference/cli.md#schedules) and by the
+  test kit's [`Schedules`](testing.md#testing-schedules).
 
 ### Deployment facts and occurrence facts
 
@@ -182,17 +175,9 @@ pipeline.task(sync_account).schedules([1, 2, 3].map(|id| {
 
 ### Helpers
 
-| Helper | Gives |
-| --- | --- |
-| `time!("09:15")` | A `NaiveTime` checked when the code is built. |
-| `date!("2030-01-07")` | A `NaiveDate` checked when the code is built, for tests and rules. |
-| `Occurrence::weekday()` | The weekday of the occurrence's date. |
-| `Fire::run_if(condition, reason)` | A run, or a skip for the reason. |
-| `downbeat::dates::latest_open_before(rule, date)` | The latest date before `date` that a dates rule says is open, looking back 31 days. |
-| `downbeat::dates::is_open(rule, date)` | Whether a dates rule says the date is open. |
-| `downbeat::time::at(date, time, zone)` | The instant of a wall-clock time on a date, by the engine's rule for clock changes. |
-
-A dates rule that takes the task's input is passed as a closure: `|date| sessions(date, &market)`.
+A rule reads its occurrence through the `Occurrence` methods above. For a rule that asks a task's
+`dates` rule about a date (`is_open`, `latest_open_before`), and for `date!` and `time::at`, see
+[helpers for dates](dated-tasks.md#helpers-for-dates).
 
 ## Zones and clock changes
 
@@ -216,7 +201,7 @@ Two layers handle days that differ from the usual:
 - a **dated override** at runtime, for a day nobody put in the calendar.
 
 Put the calendar on the task with `#[task(dates = rule)]`. It is the one rule every start obeys (a
-schedule, a start by hand, Run now, a backfill, a link, a retry), and the task's schedules do not
+schedule, a person, a program, Run now, a backfill, a link, a retry), and the task's schedules do not
 fire on a date it turns off. It returns `DateIs` (`DateIs::open()` or `DateIs::off(reason)`), may
 take the task's input, such as a market, and works on undated tasks too; see
 [a task's dates](dated-tasks.md#a-tasks-dates). A schedule's [rule](#deciding-each-occurrence) limits only
@@ -275,15 +260,13 @@ run ends as `expired`, which is not a failure, and `Event::needs_attention` does
 queued that long after it was created and due fails as `gave_up`, and is flagged. A scheduled run
 ends at whichever it reaches first.
 
-A task's [`dates` rule](dated-tasks.md#a-tasks-dates) may also end a run as `expired`, with
-`.until(at)`: no call of a run for that date starts after that time, whether a schedule, a person,
-a retry or a backfill started it. Use it when a date's work is worthless after a time, such as a
-morning report at noon.
+A task's `dates` rule may also end a run as `expired`, with `.until(at)`, for every start of a
+date; see [a task's dates](dated-tasks.md#a-tasks-dates).
 
 ## Pausing
 
 A paused schedule creates nothing, and its position still moves forward, so resuming never
-releases a backlog. The task can still be started by hand. Pausing a *task* is stronger: it holds
+releases a backlog. A person or a program can still start the task. Pausing a *task* is stronger: it holds
 every run of the task, however it was started. See [Actions](../operate/actions.md).
 
 ## Different deployments
@@ -337,36 +320,21 @@ fn upkeep(pipeline: &mut Pipeline, env: AppEnv) {
 
 - Whatever the definition reads must give the same answer in every process of a deployment,
   because the server, each worker and each run's child process build it. A child inherits the
-  worker's environment, except three secrets, so a variable such as `APP_ENV` set on the worker
-  reaches it.
+  worker's environment, except downbeat's secrets ([environment](../reference/environment.md)), so
+  a variable such as `APP_ENV` set on the worker reaches it.
 - Every task exists in every deployment. A task with no schedule in one deployment still runs
-  there when a person, a program or a link starts it; a task that must never run somewhere checks
-  that in its own code.
+  there when a person, a program or a link starts it. A task that must never run somewhere, such
+  as a cleanup that deletes data, checks that in its own code.
 - Name a schedule that exists in some deployments only, such as `refresh_token_staging`, so a
   pause, an override or a runbook names the one it is about.
 - Whether a schedule exists in a deployment is decided here; whether one occurrence runs is the
   schedule's [rule](#deployment-facts-and-occurrence-facts).
-- `check` and the [test kit](testing.md#checking-each-deployment) see the definition they are
-  given: check each deployment's.
+- `check` and the test kit see the definition they are given: check each deployment's; see
+  [checking each deployment](testing.md#checking-each-deployment).
 
 ## Across deploys
 
-Each schedule's state is stored in the database: how far it has fired (its *watermark*) and when it
-is next due. That makes deploys predictable:
-
-| Event | Behaviour |
-| --- | --- |
-| A schedule appears for the first time | It starts from now. Nothing in the past fires. |
-| A schedule that no server has registered for ten minutes comes back | It starts from now. |
-| Its times or the definition's zone change | It starts again from a few seconds before now, so a new time earlier today does not fire. |
-| Its rule changes | Nothing starts again: the new rule decides from the next occurrence. |
-| It is renamed | It is a new schedule: it starts from now. Its pauses, overrides and calendar history stay under the old name. |
-| It is removed | Runs it already created still run. |
-| A task is removed | Its queued runs fail as `task_not_registered` once they have waited 24 hours (the default `give_up_after`). |
-| A rolling deploy adds a task | Old workers do not claim its runs; new workers pick them up. |
-| The database clock steps backwards | A watermark never moves back, so nothing fires twice. |
-
-Any number of servers may run at once. Each schedule's state row is locked while it fires, so an
-occurrence fires once, without a leader.
+What a deploy does to a schedule, such as adding, renaming or removing it, is in
+[Upgrades](../run/upgrades.md#schedules-across-deploys).
 
 The exact rules are in [section 8 of the specification](../engine/spec.md#8-schedules-and-occurrences).

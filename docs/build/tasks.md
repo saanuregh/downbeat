@@ -69,7 +69,7 @@ pub struct Prices {
   named by its path.
 
 The console's start form is built from the input type. Write it for the person who starts the task
-by hand:
+from the console:
 
 - A field's `///` comment shows under the field.
 - A field whose type is an enum of unit variants is a select of the names serde writes. A list of
@@ -176,8 +176,7 @@ async fn load_closing_quotes(run: Run, venue: Venue) -> TaskResult<()> {
 
 - It is the task's own test, so every start obeys it: a schedule, a link, a person, a program, a
   backfill, `run.start` or a retry.
-- It is checked when the run is prepared, after the task's `dates` rule and before
-  `latest_date_only`, needs and `if_changed`: see
+- It is checked when the run is prepared, with the other conditions; see
   [the order conditions are checked in](pipelines.md#the-order-conditions-are-checked-in).
 - Only a start with `ignore_conditions` runs it anyway, and the rule is then not called. The
   preview of such a start lists it among the conditions that are false now.
@@ -185,7 +184,7 @@ async fn load_closing_quotes(run: Run, venue: Venue) -> TaskResult<()> {
   only on the input. A panic fails the run as `panic`. One that hangs fails the run at the task's
   timeout but holds a worker thread until it returns. One that aborts stops the worker.
 - `accepts` on a function with no input fails to compile, because there is nothing to test.
-- A test of what one link handed over, which a start by hand should not obey, is that link's
+- A test of what one link handed over, which a person's start should not obey, is that link's
   `.when` instead; see [`accepts` or `.when`?](pipelines.md#accepts-or-when).
 
 ## The `Run` value

@@ -115,10 +115,11 @@ pipeline.task(roll_up_candles).after(nse_candles).or_after(bse_candles);
   all the link's parents have succeeded there. Each chain creates its own child, with its own input:
   above, the NSE chain and the BSE chain each roll up once. Runs of two chains are never merged,
   and [rule 2](#the-same-work-is-done-once) still runs the same work one at a time.
-- `check` refuses a task named as a parent in two links of one child.
-- `check` refuses two links whose parents one task leads to, such as `.after(a).or_after(b)` where
-  `b` follows `a`, because one chain could then create the child twice. Alternative links start
-  from different first tasks, such as the two schedules above. To wait for both instead, join them.
+- Links of one child must not overlap: a task is a parent in at most one of them, and no task
+  leads to the parents of two of them, such as `.after(a).or_after(b)` where `b` follows `a`,
+  because one chain could then create the child twice; see [Check](testing.md#check). Alternative
+  links start from different first tasks, such as the two schedules above. To wait for both
+  instead, join them.
 
 ### Taking a link only sometimes: `.when`
 
@@ -141,23 +142,24 @@ pipeline.task(send_summary).after(build_candles.when(has_rows).map(|c: Candles| 
 - A false rule ends the child as `skipped` (`link_not_taken`), with the reason "Skipped: after
   build_candles, has_rows was false." A skip stops the chain there.
 - A panic in `.when` or `.map` fails the child as `panic`; the parent is untouched.
-- A start by hand has no link, so `.when` does not hold it back.
+- A start that no link made, such as a person's, never calls `.when`.
 - Retrying a child that ended before it was prepared, such as one that `.when` skipped, tests its
   link again.
 
 ### `accepts` or `.when`?
 
-Both skip a run whose data is not worth working on. Ask: would a start by hand with this input
-also be wrong?
+Both skip a run whose data is not worth working on. Ask: would a person's or a program's start
+with this input also be wrong?
 
 - Yes: it is the task's own rule. Write `#[task(accepts = rule)]`, which binds every start; see
   [accepting an input](tasks.md#accepting-an-input).
-- No: it is about this link only. Write `.when(rule)` on the link, which a start by hand, a
-  schedule and other links never see.
+- No: it is about this link only. Write `.when(rule)` on the link, which no other start, schedule
+  or link sees.
 
 ## Chains
 
-A **chain** is one starting run and every run it leads to through links.
+A **chain** is one starting run and every run it leads to through links. The starting run's task
+is the chain's **first task**.
 
 - A run that a schedule, a person, a program, a backfill or `run.start` starts begins a new chain.
 - A linked child belongs to its parent's chain, and so does a step a person retries.
@@ -173,10 +175,10 @@ A **chain** is one starting run and every run it leads to through links.
 
 ## When a run ends
 
-Every way a run can end goes through one routine, in one database transaction, under a lock on its
-chain. It records the ending and, when the run succeeded, creates the children that wait only for
-it: a child starts once every parent has succeeded. A run that was skipped, failed, cancelled or
-expired starts no child.
+When a run succeeds, each child whose link it completes starts: a child starts once every parent
+of its link has succeeded in the chain. A run that was skipped, failed, cancelled or expired starts
+no child. The engine records the ending and creates the children in one step; the exact rules are
+in [section 7 of the specification](../engine/spec.md#7-links-and-chains).
 
 No child is created when:
 
@@ -188,8 +190,7 @@ No child is created when:
 A skip stops a chain: nothing follows it. That is why a function with nothing to do returns `skip`,
 not an empty `Ok`.
 
-A child is created knowing only its parents' run ids, whose tasks also name the link that created
-it. Its input is built in the worker just before it first runs: the link's `.when`, then its
+A child's input is built in the worker just before it first runs: the link's `.when`, then its
 `map`. A child of a dry run is a dry run too.
 
 ## Branching
@@ -217,8 +218,8 @@ pipeline.task(notify_users).after(refresh_tokens.when(some_refreshes_failed));
 pipeline.task(record_success).after(refresh_tokens.when(every_refresh_succeeded));
 ```
 
-- A person can still start `notify_users` by hand with any report, because a start by hand has no
-  link. A test that every start must obey is the task's own
+- A person can still start `notify_users` with any report, because a start that no link made
+  never calls `.when`. A test that every start must obey is the task's own
   [`accepts`](tasks.md#accepting-an-input); see [`accepts` or `.when`?](#accepts-or-when).
 - For one run per item of a list, call [`run.start`](tasks.md#starting-other-tasks) once per item.
 
@@ -267,14 +268,14 @@ produced something new".
 
 - "Equal" is decided by `TaskData`. A `not_compared` field, such as a timestamp, does not defeat it.
 - It compares with the last *success*. An input that changes and changes back is processed again,
-  and a task whose last run failed gets another turn on the same input.
+  and a task whose last run failed tries the same input again.
 - For a dated task it compares only within the run's date.
 - For a task with `one_per = field`, it compares with the last success for the same value of that
   field.
 - It applies only to runs a schedule or a link started. A run that a person or program starts,
   retries or backfills does the work.
-- `if_changed` on a function with no input fails to compile. `check` rejects it on a task whose
-  input type is `()`.
+- `if_changed` on a task with no input fails to compile or [`check`](testing.md#check); see
+  [limits](limits.md).
 
 ## The order conditions are checked in
 
@@ -305,9 +306,8 @@ every task, with nothing to write:
 1. **The same work is never queued twice.** A request for work that already has a run which has
    not begun joins that run, and nothing is added. A run has begun once its function has been
    called. The run keeps the higher priority and the later due time of the two.
-2. **The same work never runs twice at once.** A run takes its *turn* when its function is first
-   called, and keeps it until the run ends, through every attempt and every wait. Another run for
-   the same work waits its turn.
+2. **The same work never runs twice at once.** Once a run's function has been called, another run
+   of the same work waits until that run ends, through every attempt and every wait of the first.
 
 Together they give what a request during a run should get: one more run, after the current one.
 That is downbeat's [overlap policy](../reference/glossary.md#what-happens), the same for every task.
@@ -331,19 +331,19 @@ and a request made with `even_if_queued`, `dry_run`, `without_children`, `ignore
 
 - A scheduled request that joins is not a run. The calendar shows its occurrence as skipped, naming
   the run it joined, for two days.
-- The calendar finds an occurrence's run by its due time. A run that a later request joined has
-  that request's due time, so the occurrence it was created for shows no run. When the later
-  request is the schedule's next occurrence, the run shows there; when it is a person's or a
-  program's start, such as Run now, it shows under no occurrence.
+- A run that a later request joined no longer shows under the occurrence it was created for: it
+  shows under the schedule's next occurrence when that joined it, and under no occurrence when a
+  person's or a program's start, such as Run now, joined it.
 
 **Rule 2 has no exceptions.** One limit widens it:
 
-- `one_per = field` makes each value of that field one turn. A task with no input already runs
-  one at a time, because all its runs are the same work.
-- A run waiting its turn shows `queued_because = waiting_turn`. Waiting counts toward
+- `one_per = field` makes every run with the same value of that field wait for the others, whatever
+  the rest of its input. A task with no input already runs one at a time, because all its runs are
+  the same work.
+- A run that waits for this rule shows `queued_because = waiting_turn`. Waiting counts toward
   `give_up_after`.
-- A run holds its turn while it waits, so a task that returns `not_ready` and takes turns holds back
-  its other runs.
-- Runs waiting their turn have no promised order.
+- A run that has begun keeps holding back the same work while it waits, such as after
+  `not_ready`.
+- Runs waiting for the same work have no promised order.
 
 The exact rules are in [section 5 of the specification](../engine/spec.md#5-the-same-work-rules).

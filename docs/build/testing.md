@@ -130,7 +130,7 @@ instant:
 | `.day(date)` | Every occurrence of every schedule on a local date, sorted by instant and then schedule name, each decided as firing decides it: the schedule's [rule](schedules.md#deciding-each-occurrence) is called, and the task's dates rule asked about the run's date. Each `Firing` has the `schedule`, `task`, `occurrence`, `input` and `for_date`; `delay`, the rule's `.delayed` (zero without one); `skipped`, the reason when the occurrence has no run (`None` when it runs); and `repeats`, true for an `every(…)` schedule, so a test can summarise frequent ones. |
 | `.on(schedule, date)` | The occurrences on a local date that run. Dated overrides live in the database and are not applied. |
 | `.next_after(schedule, instant)` | The first of the schedule's times after an instant; its rule is not asked. |
-| `.next(schedule, after, n)` | The next `n` occurrences after an instant that run, each a `Firing` decided as `.day` decides it, with its `for_date` and `delay`. It stops after 1,000 occurrences or 400 days, as the console's next run does, so it returns fewer for a schedule that runs less often. |
+| `.next(schedule, after, n)` | The next `n` occurrences after an instant that run, each a `Firing` decided as `.day` decides it, with its `for_date` and `delay`. It looks as far ahead as the console's [next run](schedules.md#deciding-each-occurrence), so it returns fewer for a schedule that runs less often. |
 | `.of_task(task)` | The same questions about one task's schedules, named by the task itself: `.names()`, `.day(date)`, `.on(date)` (every one of its schedules' runs, by time) and `.next(after, n)` (the first `n` runs of any of them). Name a schedule only to ask about one of several. |
 | `.between(schedule, after, until)` | What a server that was down in between would find missed, before the rule decides each. |
 | `.input_of(schedule)` | The input every run of the schedule receives, as JSON. |
@@ -171,14 +171,15 @@ the fix, on:
 - a `#[task]` or `#[program]` compiled into the binary that no pipeline names;
 - a link to a task no pipeline names, a parent listed twice, a cycle, or a join whose parents share
   no first task;
-- a task named as a parent in two links of one child, two links of one child whose parents one
-  task leads to, and a link's `.when` rule written as a closure (see
+- a task named as a parent in two links of one child, two links of one child where one task leads
+  to the parents of both, and a link's `.when` rule written as a closure (see
   [several links](pipelines.md#several-links-or_after));
 - `if_changed` on a task whose input type is `()`, a task that needs itself;
 - limits that cannot work, when written as a const or another expression rather than a literal,
   which fails to compile instead (see [limits](limits.md)): `retry_on` or `backoff` on a
   task with one attempt, where they do nothing; `attempts = 0`; a backoff whose first delay is
-  above its maximum; a zero `timeout`, `recheck_every` or `give_up_after`; `keep_runs_at_most = 0`;
+  above its maximum; a zero `timeout`, `recheck_every` or `give_up_after`; `keep_runs_at_most = 0`
+  (a zero `kill_grace`, `keep_runs_for` or `expect_success_every` written that way is not checked);
 - an interval under one second or over one day, a second schedule with no name, `daily_at` with no
   times, an input that cannot be written as JSON (a time that does not exist fails to compile with
   `time!`, and `.for_date` on an undated task's schedule does not compile);

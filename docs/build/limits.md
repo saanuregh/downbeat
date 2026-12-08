@@ -55,10 +55,12 @@ async fn rebuild_history(run: Run, date: ForDate) -> TaskResult<()> { Ok(()) }
   - `retry_on` or `backoff` with one attempt (`attempts` left out, or `1`), because they do
     nothing then;
   - a backoff whose first delay is above its maximum, such as `2.hours()..=10.minutes()`.
-- The same values written any other way, such as with a `const`, are `check` problems, except a
-  zero `kill_grace`, `keep_runs_for` or `expect_success_every`, which nothing checks.
+- The same values written any other way, such as with a `const`, are
+  [`check` problems](testing.md#check) instead.
 - Give a task with `one_per` a queue of its own when it can build up a backlog of
   thousands, because every claim on its queue reads the runs waiting their turn.
+- A start may give one run another timeout with `.timeout(…)` or `.no_timeout()`. That is the only
+  way a run's limits differ from the task's.
 
 ## Queues
 
@@ -71,13 +73,3 @@ async fn rebuild_history(run: Run, date: ForDate) -> TaskResult<()> { Ok(()) }
   compile.
 - A worker serves the queues `DOWNBEAT_QUEUES` names ([environment](../reference/environment.md)).
   It warns about a name that no task in its build uses, and still serves it.
-
-## A task in some deployments only
-
-Every task exists in every deployment. To run a task on a schedule in some deployments only, add
-its schedule only in their definitions: see [different deployments](schedules.md#different-deployments).
-A task that must never run in some deployment, such as a cleanup that deletes data, checks that in
-its own code, because a person, a program or a link can still start it there.
-
-A start may give one run another timeout with `.timeout(…)` or `.no_timeout()`. That is the only
-way a run's limits differ from the task's.
