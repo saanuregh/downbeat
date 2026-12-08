@@ -142,14 +142,14 @@ pipeline.task(send_summary).after(build_candles.when(has_rows).map(|c: Candles| 
 - A false rule ends the child as `skipped` (`link_not_taken`), with the reason "Skipped: after
   build_candles, has_rows was false." A skip stops the chain there.
 - A panic in `.when` or `.map` fails the child as `panic`; the parent is untouched.
-- A start that no link made, such as a person's, never calls `.when`.
+- Only a link calls `.when`; any other start, such as a person's, does not.
 - Retrying a child that ended before it was prepared, such as one that `.when` skipped, tests its
   link again.
 
 ### `accepts` or `.when`?
 
-Both skip a run whose data is not worth working on. Ask: would a person's or a program's start
-with this input also be wrong?
+Both skip a run whose data is not worth working on. Ask: would any other start with this input,
+such as a person's or a program's, also be wrong?
 
 - Yes: it is the task's own rule. Write `#[task(accepts = rule)]`, which binds every start; see
   [accepting an input](tasks.md#accepting-an-input).
@@ -218,8 +218,8 @@ pipeline.task(notify_users).after(refresh_tokens.when(some_refreshes_failed));
 pipeline.task(record_success).after(refresh_tokens.when(every_refresh_succeeded));
 ```
 
-- A person can still start `notify_users` with any report, because a start that no link made
-  never calls `.when`. A test that every start must obey is the task's own
+- A person can still start `notify_users` with any report, because only a link calls `.when`.
+  A test that every start must obey is the task's own
   [`accepts`](tasks.md#accepting-an-input); see [`accepts` or `.when`?](#accepts-or-when).
 - For one run per item of a list, call [`run.start`](tasks.md#starting-other-tasks) once per item.
 
@@ -332,8 +332,8 @@ and a request made with `even_if_queued`, `dry_run`, `without_children`, `ignore
 - A scheduled request that joins is not a run. The calendar shows its occurrence as skipped, naming
   the run it joined, for two days.
 - A run that a later request joined no longer shows under the occurrence it was created for: it
-  shows under the schedule's next occurrence when that joined it, and under no occurrence when a
-  person's or a program's start, such as Run now, joined it.
+  shows under the schedule's next occurrence when that joined it, and under no occurrence when any
+  other start, such as Run now, joined it.
 
 **Rule 2 has no exceptions.** One limit widens it:
 

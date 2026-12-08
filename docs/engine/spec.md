@@ -437,7 +437,7 @@ output. A single parent's value is passed as is; several parents' values form a 
    <rule> was false.", and build no input. With `ignore_conditions` it is not called.
 2. Then the `.map` adapter is applied. A value that does not fit must fail the child as
    `bad_input`; a panic in `.when` or `.map` fails it as `panic`, and leaves the parent as it was.
-3. A start that no link made, such as a person's, never calls `.when`.
+3. Only a link calls `.when`; any other start, such as a person's, does not.
 
 **Chain actions.**
 
