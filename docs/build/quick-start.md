@@ -31,13 +31,14 @@ downbeat is not published yet. Depend on the repository:
 [dependencies]
 downbeat = { git = "https://github.com/downbeat-rs/downbeat" }
 serde = { version = "1", features = ["derive"] }
-chrono-tz = "0.10"
 ```
 
 - `serde` is needed because the `Serialize` and `Deserialize` derives name it.
-- `chrono-tz` names the zone your schedules are written in, such as `chrono_tz::Europe::London`.
-- Add `chrono` when you use its types beyond `NaiveDate` and `Weekday`, which the prelude
-  re-exports: `DateTime` or `Datelike`.
+- Zones and dates come through downbeat, so their versions always match its own: the zone your
+  schedules are written in is `downbeat::chrono_tz::Europe::London`, and `chrono`'s types beyond
+  `NaiveDate` and `Weekday` (which the prelude has) are `downbeat::chrono::DateTime` or
+  `downbeat::chrono::Datelike`. Depending on `chrono` or `chrono-tz` yourself works only with the
+  same versions.
 - Add `tokio` when your tasks use it directly.
 
 ## A first task
@@ -80,7 +81,7 @@ fn reports(pipeline: &mut Pipeline) {
 }
 
 fn definition() -> Definition {
-    let mut definition = Definition::without_state(chrono_tz::Europe::London);
+    let mut definition = Definition::without_state(downbeat::chrono_tz::Europe::London);
     definition.pipeline("reports", reports);
     definition
 }
@@ -95,7 +96,7 @@ fn main() -> std::process::ExitCode {
   [Pipelines](pipelines.md) and [Schedules](schedules.md).
 - A schedule's rule, `.decide(…)`, can make a run for another date, such as the day before; see
   [deciding each occurrence](schedules.md#deciding-each-occurrence).
-- `Definition::without_state` takes the zone schedules are written in, a `chrono_tz::Tz`, with no
+- `Definition::without_state` takes the zone schedules are written in, a `downbeat::chrono_tz::Tz`, with no
   implicit UTC; see [zones](schedules.md#zones-and-clock-changes). A definition whose tasks share
   a state, such as a database pool, is `Definition::new(zone, build_state)`; see
   [state](tasks.md#state).

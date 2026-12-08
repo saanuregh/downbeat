@@ -26,7 +26,7 @@ fire only on its dates, and a run started any other way for a date that does not
 
 | Start with | Fires |
 | --- | --- |
-| `daily_at([time!("07:33"), time!("16:00")])` | Every day at those wall-clock times. `time!("HH:MM")` or `time!("HH:MM:SS")` is a `chrono::NaiveTime` checked when the code is built, so `time!("25:00")` does not compile. Any list of `NaiveTime` works, such as one the product computes. |
+| `daily_at([time!("07:33"), time!("16:00")])` | Every day at those wall-clock times. `time!("HH:MM")` or `time!("HH:MM:SS")` is a `downbeat::chrono::NaiveTime` checked when the code is built, so `time!("25:00")` does not compile. Any list of `NaiveTime` works, such as one the product computes. |
 | `every(30.minutes())` | Every interval, all day, counted from local midnight. From one second to one day. Intervals are real time, so `every(1.days())` fires twice on a day the clocks go back: write a daily task with `daily_at`, and a weekly or monthly one with `daily_at` and a rule that skips the other days. |
 
 | Then, optionally | Meaning | Default |
@@ -144,7 +144,7 @@ fn reports(pipeline: &mut Pipeline<Market>) {
     pipeline.task(daily_report).schedule(daily_at([time!("07:30")]).decide(the_trading_day_before));
     // Monthly: on the 1st and the 15th.
     pipeline.task(refresh_cache).schedule(daily_at([time!("06:00")]).decide(|o| {
-        use chrono::Datelike as _;
+        use downbeat::chrono::Datelike as _;
         Fire::run_if(matches!(o.date().day(), 1 | 15), "only the 1st and the 15th")
     }));
 }
@@ -224,9 +224,9 @@ A rule reads its occurrence through the `Occurrence` methods above. For a rule t
 
 ## Zones and clock changes
 
-- The definition takes its zone, a `chrono_tz::Tz`, when it is made:
-  `Definition::without_state(chrono_tz::Asia::Kolkata)`. There is no implicit UTC. Every schedule
-  uses it. A zone that does not exist does not compile.
+- The definition takes its zone, a `downbeat::chrono_tz::Tz`, when it is made:
+  `Definition::without_state(downbeat::chrono_tz::Asia::Kolkata)`. There is no implicit UTC. Every
+  schedule uses it. A zone that does not exist does not compile.
 
 Wall-clock times are resolved in the zone and stored in UTC:
 
@@ -342,7 +342,7 @@ pub fn definition() -> Definition {
 }
 
 pub fn definition_for(env: AppEnv) -> Definition {
-    let mut definition = Definition::without_state(chrono_tz::Asia::Kolkata);
+    let mut definition = Definition::without_state(downbeat::chrono_tz::Asia::Kolkata);
     definition.pipeline("upkeep", move |pipeline| upkeep(pipeline, env));
     definition
 }

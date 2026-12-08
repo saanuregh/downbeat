@@ -65,7 +65,7 @@ impl Market {
 }
 
 impl Exchange {
-    pub fn prices_for(&self, _date: NaiveDate, _now: chrono::DateTime<chrono::Utc>) -> u32 {
+    pub fn prices_for(&self, _date: NaiveDate, _now: downbeat::chrono::DateTime<downbeat::chrono::Utc>) -> u32 {
         0
     }
 }
@@ -83,7 +83,7 @@ pub fn trading_days(_date: NaiveDate) -> DateIs {
 }
 
 pub fn definition() -> Definition<Market> {
-    Definition::new(chrono_tz::UTC, Market::connect)
+    Definition::new(downbeat::chrono_tz::UTC, Market::connect)
 }
 
 /// A product's deployments, as the schedules page writes them.
@@ -94,7 +94,7 @@ pub enum AppEnv {
 }
 
 pub fn definition_for(_env: AppEnv) -> Definition<Market> {
-    Definition::new(chrono_tz::UTC, Market::connect)
+    Definition::new(downbeat::chrono_tz::UTC, Market::connect)
 }
 
 pub mod alerts {

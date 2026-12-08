@@ -101,7 +101,7 @@ static HOLIDAYS: std::sync::LazyLock<Vec<NaiveDate>> = std::sync::LazyLock::new(
 
 /// The exchange's sessions: weekdays that are not holidays.
 fn trading_days(date: NaiveDate) -> DateIs {
-    use chrono::Datelike as _;
+    use downbeat::chrono::Datelike as _;
     if matches!(date.weekday(), Weekday::Sat | Weekday::Sun) {
         DateIs::off("weekend")
     } else {
@@ -111,14 +111,14 @@ fn trading_days(date: NaiveDate) -> DateIs {
 
 /// The sessions, each ready once the market closes at 15:30 in Mumbai.
 fn closed_sessions(date: NaiveDate) -> DateIs {
-    let close = chrono::NaiveTime::from_hms_opt(15, 30, 0).unwrap();
-    trading_days(date).from(downbeat::time::at(date, close, chrono_tz::Asia::Kolkata))
+    let close = downbeat::chrono::NaiveTime::from_hms_opt(15, 30, 0).unwrap();
+    trading_days(date).from(downbeat::time::at(date, close, downbeat::chrono_tz::Asia::Kolkata))
 }
 
 /// The sessions, each worth syncing only before the market opens at 09:15 in Mumbai.
 fn sessions_before_open(date: NaiveDate) -> DateIs {
-    let open = chrono::NaiveTime::from_hms_opt(9, 15, 0).unwrap();
-    trading_days(date).until(downbeat::time::at(date, open, chrono_tz::Asia::Kolkata))
+    let open = downbeat::chrono::NaiveTime::from_hms_opt(9, 15, 0).unwrap();
+    trading_days(date).until(downbeat::time::at(date, open, downbeat::chrono_tz::Asia::Kolkata))
 }
 
 /// The day's report, once the market has closed.

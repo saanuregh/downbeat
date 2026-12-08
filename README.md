@@ -50,8 +50,8 @@ async fn build_candles(run: Run, prices: Prices) -> TaskResult<Candles> {
 }
 
 /// Every half hour of the session, from the open at 09:15 to 15:15, the last before the close.
-fn half_hours_of_the_session() -> Vec<chrono::NaiveTime> {
-    (0..13).map(|step| time!("09:15") + chrono::TimeDelta::minutes(30 * step)).collect()
+fn half_hours_of_the_session() -> Vec<downbeat::chrono::NaiveTime> {
+    (0..13).map(|step| time!("09:15") + downbeat::chrono::TimeDelta::minutes(30 * step)).collect()
 }
 
 fn market_hours(pipeline: &mut Pipeline<Market>) {

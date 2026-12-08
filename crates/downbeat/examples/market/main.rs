@@ -15,7 +15,7 @@ mod batch;
 mod exchange;
 mod reports;
 
-use chrono::Datelike;
+use downbeat::chrono::Datelike;
 
 use downbeat::prelude::*;
 pub use exchange::{Candles, Exchange, Prices};
@@ -101,8 +101,8 @@ pub(crate) fn trading_days(date: NaiveDate) -> DateIs {
 }
 
 /// Every half hour of the session, from the open at 09:15 to 15:15, the last before the close.
-fn half_hours_of_the_session() -> Vec<chrono::NaiveTime> {
-    (0..13).map(|step| time!("09:15") + chrono::TimeDelta::minutes(30 * step)).collect()
+fn half_hours_of_the_session() -> Vec<downbeat::chrono::NaiveTime> {
+    (0..13).map(|step| time!("09:15") + downbeat::chrono::TimeDelta::minutes(30 * step)).collect()
 }
 
 fn market_hours(pipeline: &mut Pipeline<Market>, deployment: Deployment) {
@@ -158,7 +158,7 @@ pub fn definition() -> Definition<Market> {
 
 /// The product's definition in one deployment, so a test can check each.
 pub fn definition_for(deployment: Deployment) -> Definition<Market> {
-    let mut definition = Definition::new(chrono_tz::Asia::Kolkata, || async {
+    let mut definition = Definition::new(downbeat::chrono_tz::Asia::Kolkata, || async {
         Ok::<_, std::convert::Infallible>(Market { exchange: Exchange })
     });
     definition.settings(downbeat::Settings {

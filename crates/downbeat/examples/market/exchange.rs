@@ -3,7 +3,7 @@
 
 use std::sync::LazyLock;
 
-use chrono::{DateTime, FixedOffset, NaiveTime, Utc};
+use downbeat::chrono::{DateTime, FixedOffset, NaiveTime, Utc};
 use downbeat::prelude::*;
 
 /// What a fetch found: how many prices, and a hash that changes when they do.

@@ -57,7 +57,7 @@ pub(crate) async fn crashes_on_purpose(_run: Run) -> TaskResult<()> {
 /// Waits for the day's upload, which arrives two minutes after the run is due.
 #[task(recheck_every = 30.seconds(), give_up_after = 1.hours())]
 pub(crate) async fn wait_for_upload(run: Run) -> TaskResult<()> {
-    if run.now() < run.due_at() + chrono::Duration::minutes(2) {
+    if run.now() < run.due_at() + downbeat::chrono::Duration::minutes(2) {
         return not_ready("the upload has not arrived");
     }
     run.progress("the upload has arrived");

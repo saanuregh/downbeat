@@ -4,15 +4,15 @@
 //! cares about the newest date, a task run twice for one date, and the other forms a schedule can
 //! take: in another zone, on days of the month, in production only, slower in dev.
 
-use chrono::{Datelike as _, Timelike};
+use downbeat::chrono::{Datelike as _, Timelike};
 use downbeat::prelude::*;
 
 use crate::{Candles, Deployment, Market, Prices, build_candles, fetch_prices, trading_days};
 
 /// The trading days, each ready once the market closes, at 15:30 in Mumbai.
 pub(crate) fn sessions_after_close(date: NaiveDate) -> DateIs {
-    let close = chrono::NaiveTime::from_hms_opt(15, 30, 0).unwrap_or_default();
-    trading_days(date).from(downbeat::time::at(date, close, chrono_tz::Asia::Kolkata))
+    let close = downbeat::chrono::NaiveTime::from_hms_opt(15, 30, 0).unwrap_or_default();
+    trading_days(date).from(downbeat::time::at(date, close, downbeat::chrono_tz::Asia::Kolkata))
 }
 
 /// The day's report, from its prices and its candles, written once the market has closed.

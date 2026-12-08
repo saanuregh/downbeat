@@ -14,9 +14,9 @@ use downbeat::testing::{Schedules, TestRun};
 
 #[tokio::test]
 async fn skips_when_nothing_is_published() {
-    use chrono::TimeZone;
+    use downbeat::chrono::TimeZone;
     // Before the open: 08:30 in Mumbai is 03:00 UTC.
-    let before_open = chrono::Utc.with_ymd_and_hms(2026, 11, 20, 3, 0, 0).unwrap();
+    let before_open = downbeat::chrono::Utc.with_ymd_and_hms(2026, 11, 20, 3, 0, 0).unwrap();
     let run = TestRun::dated(fetch_prices, downbeat::date!("2026-11-20"))
         .clock_at(before_open)
         .with_state(Market { exchange: Exchange });
@@ -54,7 +54,7 @@ that:
 | --- | --- |
 | `.due(instant)` | `run.due_at()`, and so `run.due_date()`. It does not move the clock. |
 | `.clock_at(instant)` | `run.now()` and `run.today()` read this instant. It does not change the due time. |
-| `.in_zone(chrono_tz::Asia::Kolkata)` | The zone `run.today()` and `run.due_date()` use (UTC otherwise). |
+| `.in_zone(downbeat::chrono_tz::Asia::Kolkata)` | The zone `run.today()` and `run.due_date()` use (UTC otherwise). |
 | `.attempt(n)` | `run.attempt()`. |
 | `.already_cancelled()` | A run already asked to stop. |
 | `.dry_run()` | `run.is_dry_run()` is true. Only for a task marked `supports_dry_run`; on another task it fails to compile. |
@@ -148,7 +148,7 @@ let monday = NaiveDate::from_ymd_opt(2026, 11, 23).unwrap();
 let times = schedules.on("fetch_prices", monday).unwrap();
 assert_eq!(times.first().map(|occurrence| occurrence.local().time()), Some(time!("09:15")));
 let skipped: Vec<_> = schedules.day(monday).unwrap().into_iter().filter(|firing| firing.skipped.is_some()).collect();
-let friday_evening = chrono::TimeZone::with_ymd_and_hms(&chrono::Utc, 2026, 11, 27, 18, 0, 0).unwrap();
+let friday_evening = downbeat::chrono::TimeZone::with_ymd_and_hms(&downbeat::chrono::Utc, 2026, 11, 27, 18, 0, 0).unwrap();
 let next_fetches = schedules.of_task(fetch_prices).next(friday_evening, 3).unwrap();
 ```
 

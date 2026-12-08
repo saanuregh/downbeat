@@ -1,6 +1,6 @@
 //! The reports pipeline: its tasks called directly, and its schedules asked about any date.
 
-use chrono::{NaiveTime, TimeZone, Utc};
+use downbeat::chrono::{NaiveTime, TimeZone, Utc};
 use downbeat::testing::{ScheduleLookup, Schedules, TestRun};
 use downbeat::{DateIs, Outcome};
 

@@ -2,8 +2,8 @@
 //! are asked about any date, with no database and no waiting.
 
 use crate::{Deployment, Exchange, Market, definition_for, fetch_prices};
-use chrono::{NaiveDate, NaiveTime, TimeZone, Utc};
 use downbeat::Outcome;
+use downbeat::chrono::{NaiveDate, NaiveTime, TimeZone, Utc};
 use downbeat::testing::{Firing, Schedules, TestRun};
 
 mod accounts;
@@ -130,7 +130,7 @@ async fn fetching_finds_more_prices_as_the_day_goes_on() {
     };
     let morning = fetch_at(4, 15).await;
     assert_eq!(morning.count, 300, "half an hour after the open");
-    assert!(chrono::DateTime::parse_from_rfc3339(&morning.fetched_at).is_ok(), "{}", morning.fetched_at);
+    assert!(downbeat::chrono::DateTime::parse_from_rfc3339(&morning.fetched_at).is_ok(), "{}", morning.fetched_at);
     assert_eq!(fetch_at(10, 0).await.count, 3_750, "the whole day at the close");
     let evening = fetch_at(18, 0).await;
     assert_eq!((evening.count, evening.digest), (3_750, fetch_at(10, 0).await.digest), "and no more after it");

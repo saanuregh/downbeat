@@ -6,8 +6,8 @@ use crate::batch::{
     ReportRequest, fails_once, fan_out_reports, import_trades, read_instruments, render_report, times_out_once,
     upload_report, wait_for_upload,
 };
-use chrono::{TimeZone, Utc};
 use downbeat::Outcome;
+use downbeat::chrono::{TimeZone, Utc};
 use downbeat::testing::TestRun;
 
 #[tokio::test]
@@ -29,9 +29,9 @@ async fn times_out_once_stops_when_asked() {
 #[tokio::test]
 async fn the_upload_is_not_ready_until_two_minutes_after_the_due_time() {
     let due = Utc.with_ymd_and_hms(2026, 12, 4, 10, 0, 0).unwrap();
-    let early = TestRun::new(wait_for_upload).due(due).clock_at(due + chrono::Duration::seconds(119));
+    let early = TestRun::new(wait_for_upload).due(due).clock_at(due + downbeat::chrono::Duration::seconds(119));
     assert_eq!(wait_for_upload.test(&early).await, Outcome::NotReady("the upload has not arrived".into()));
-    let later = TestRun::new(wait_for_upload).due(due).clock_at(due + chrono::Duration::minutes(2));
+    let later = TestRun::new(wait_for_upload).due(due).clock_at(due + downbeat::chrono::Duration::minutes(2));
     assert_eq!(wait_for_upload.test(&later).await, Outcome::Succeeded(()));
 }
 

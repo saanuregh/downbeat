@@ -2,7 +2,7 @@
 //! one schedule per account that need a fresh token, statements people and services ask for, and
 //! token expiry per broker on trading days.
 
-use chrono::{DateTime, Datelike, Utc};
+use downbeat::chrono::{DateTime, Datelike, Utc};
 use downbeat::prelude::*;
 
 use crate::{Deployment, Market, trading_days};
@@ -124,8 +124,8 @@ pub(crate) fn books_closed(date: NaiveDate, broker: &Broker) -> DateTime<Utc> {
         Broker::North => (16, 30),
         Broker::South => (17, 30),
     };
-    let closed = chrono::NaiveTime::from_hms_opt(hour, minute, 0).unwrap_or_default();
-    downbeat::time::at(date, closed, chrono_tz::Asia::Kolkata)
+    let closed = downbeat::chrono::NaiveTime::from_hms_opt(hour, minute, 0).unwrap_or_default();
+    downbeat::time::at(date, closed, downbeat::chrono_tz::Asia::Kolkata)
 }
 
 /// Whether some of the morning's token refreshes failed.

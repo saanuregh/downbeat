@@ -61,6 +61,13 @@ pub use task::{
 };
 pub use units::DurationExt;
 
+/// The `chrono` downbeat's API is written in. Name dates and times through it, as
+/// `downbeat::chrono::NaiveTime`, so their version always matches downbeat's.
+pub use chrono;
+/// The `chrono-tz` a [`Definition`] takes its zone from: `downbeat::chrono_tz::Asia::Kolkata`. A
+/// product needs no `chrono-tz` of its own, whose version could differ.
+pub use chrono_tz;
+
 /// A `NaiveTime` from an `"HH:MM"` or `"HH:MM:SS"` literal, checked when the code is built: a
 /// malformed or impossible time, such as `time!("25:00")`, fails `cargo check`. `daily_at` takes
 /// its times this way: `daily_at([time!("09:15"), time!("15:30")])`.

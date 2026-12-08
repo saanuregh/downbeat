@@ -886,8 +886,6 @@ name = "downbeat-guide-check"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "chrono",
- "chrono-tz",
  "downbeat",
  "downbeat-client",
  "serde",

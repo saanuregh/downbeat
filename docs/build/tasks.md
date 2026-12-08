@@ -263,7 +263,7 @@ fn orders(pipeline: &mut Pipeline<AppState>) {
 }
 
 fn app_definition() -> Definition<AppState> {
-    let mut definition = Definition::new(chrono_tz::Europe::London, connect);
+    let mut definition = Definition::new(downbeat::chrono_tz::Europe::London, connect);
     definition.pipeline("orders", orders);
     definition
 }

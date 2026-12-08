@@ -1,7 +1,7 @@
 //! The accounts pipeline: its branches and its schedules.
 
-use chrono::{NaiveDate, NaiveTime, TimeZone, Utc};
 use downbeat::Outcome;
+use downbeat::chrono::{NaiveDate, NaiveTime, TimeZone, Utc};
 use downbeat::testing::{Schedules, TestRun};
 
 use crate::accounts::{RefreshReport, refresh_token};
