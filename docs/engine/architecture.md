@@ -325,7 +325,8 @@ sequenceDiagram
 
 1. In the parent's ending transaction (`store::ending::end_locked`), under the chain's lock, which
    read whether the chain is cancelled, `create_children` looks up the parent task's children in
-   the registry, and for each the one link that names the parent. One statement says whether the
+   the registry (`Registry::children_created`, which for a dry run keeps only the tasks that take
+   `DryRun`, as the previews do), and for each the one link that names the parent. One statement says whether the
    child has a run in the chain and how each of the link's parents last ended there, and the
    child is created when every parent's latest ending fits the link: with `started_by = link`, its
    parents' run ids, no input and no turn key. Checking for the child rather than for the link
@@ -335,7 +336,8 @@ sequenceDiagram
    the link's `.when`, then applies its adapter (`.map`), and the rest is the same as any run. The
    child's turn key is set when it is prepared.
 3. The chain view (`operations::chains`) shows, for each task, the parents of the link whose
-   parents the chain can reach.
+   parents the chain can reach, and why a task has no run. A dry chain's left-out tasks are worked
+   out there from the chain's runs and the registry, with no column of their own.
 
 ### An action in the console
 

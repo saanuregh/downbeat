@@ -232,9 +232,10 @@ pub(crate) async fn mark_succeeded(
 }
 
 /// Creates each child one of whose links now has all its parents succeeded in this chain, unless
-/// the chain was cancelled. The caller holds the chain's lock. A chain holds one run of a child at
-/// most: `check` lets no task lead to the parents of two links of one child, so at most one of
-/// its links can be satisfied in a chain, and once per chain per child is once per chain per link.
+/// the chain was cancelled; a dry run creates only children that take `DryRun`. The caller holds
+/// the chain's lock. A chain holds one run of a child at most: `check` lets no task lead to the
+/// parents of two links of one child, so at most one of its links can be satisfied in a chain, and
+/// once per chain per child is once per chain per link.
 pub(crate) async fn create_children(
     connection: &mut PgConnection,
     registry: &Registry,
@@ -244,9 +245,8 @@ pub(crate) async fn create_children(
     if chain.cancelled {
         return Ok(());
     }
-    let Some(children) = registry.children.get(ended.task_name.as_str()) else { return Ok(()) };
-    for child_name in children {
-        let Some(child) = registry.task(child_name) else { continue };
+    for child in registry.children_created(&ended.task_name, ended.dry_run) {
+        let child_name = child.spec.name;
         // A task is a parent in one link of a child at most, which `check` makes sure of.
         let Some(link) = child.links.iter().find(|link| link.parents.contains(&ended.task_name.as_str())) else {
             continue;

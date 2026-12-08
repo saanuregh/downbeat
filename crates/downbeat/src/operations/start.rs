@@ -226,7 +226,8 @@ async fn preview_start(
         }
         _ => effects.push(format!("Would create a run of {name} on queue {}.", found.spec.limits.queue)),
     }
-    let children = ops.registry.children.get(name).cloned().unwrap_or_default();
+    let children: Vec<&str> =
+        ops.registry.children_created(name, options.dry_run).map(|child| child.spec.name).collect();
     if options.without_children || children.is_empty() {
         effects.push("Nothing would follow it.".to_owned());
     } else {

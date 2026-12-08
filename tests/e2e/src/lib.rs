@@ -229,8 +229,9 @@ fn not_told_to_skip(input: &Text) -> bool {
     input.text != "skip the child"
 }
 
+/// Follows `rehearses`, in a dry chain too.
 #[task]
-pub async fn after_rehearses(_run: Run, input: Text) -> TaskResult<Text> {
+pub async fn after_rehearses(_run: Run, _dry_run: DryRun, input: Text) -> TaskResult<Text> {
     Ok(input)
 }
 

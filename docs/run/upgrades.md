@@ -61,6 +61,9 @@ Old and new builds may run against one database at the same time.
   [`task_not_registered`](../operate/runs.md#how-a-run-failed-failed_because).
 - A task that becomes dated finds its queued runs without a date. Each fails as `bad_input` when a
   worker claims it; start the runs again for the dates they were meant for.
+- A task that stops taking `DryRun` may still have dry runs queued. Each fails as `bad_input` when
+  a worker claims it, before its function is called, because the function can no longer be told
+  it is a dry run.
 - Deploying a worker interrupts the runs it holds. They go back to the queue and never count as a
   failed attempt; see [shutdown timing](deploy.md#shutdown-and-deploy-timing).
 - Every server registers its schedules again every minute, so schedules added, changed or removed

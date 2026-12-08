@@ -268,6 +268,11 @@ async fn post_payouts(run: Run, dry_run: DryRun) -> TaskResult<()> {
 
 - Only such a task accepts a dry run. `.dry_run()` on a typed start of another task (`run.start`,
   `InAppClient`, `TestRun`) fails to compile, and the API refuses it.
+- A child of a dry run is a dry run too, so a dry run creates only the children whose task takes
+  `DryRun`. The others, and every task below them, are left out of the chain, and the chain view
+  says why. Give a child `dry_run: DryRun` once it honours it.
+- A queued dry run of a task that no longer takes `DryRun` fails as `bad_input` when a worker
+  claims it, before its function is called.
 - A test of a helper that takes the flag makes one with `DryRun::from(true)`.
 
 

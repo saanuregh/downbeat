@@ -1,6 +1,6 @@
 //! Chains: one chain's runs, and why a task it could reach has none, and cancelling it.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 
 use crate::rpc::types::{AuditAction, ChainNode, ChainView, RunStatus, RunSummary};
 use serde_json::json;
@@ -39,6 +39,9 @@ pub(crate) async fn chain(ops: &Operations, id: Uuid) -> Result<ChainView, Error
         }
         order.push(task);
     }
+    // Every run in a chain is a dry run or none is.
+    let dry_run = ended.iter().any(|row| row.dry_run) || unfinished.iter().any(|run| run.dry_run);
+    let left_out = if dry_run { left_out_of_dry_chain(ops, &order, &first_task) } else { HashMap::new() };
     let mut nodes = Vec::new();
     for task in &order {
         let mut runs: Vec<RunSummary> = unfinished
@@ -53,7 +56,10 @@ pub(crate) async fn chain(ops: &Operations, id: Uuid) -> Result<ChainView, Error
             .collect();
         runs.extend(ended.iter().filter(|row| &row.task_name == task).map(views::summary));
         let parents = ops.registry.task(task).map_or_default(|found| parents_in_chain(found, &order));
-        let reason = runs.is_empty().then(|| why_not(&parents, &ended, &unfinished, cancelled_at.is_some()));
+        let reason = runs.is_empty().then(|| {
+            let left_out_for = left_out.get(task.as_str()).copied();
+            why_not(&parents, &ended, &unfinished, cancelled_at.is_some(), left_out_for)
+        });
         nodes.push(ChainNode { task: task.clone(), parents, runs, reason });
     }
     Ok(ChainView { chain_id: id, pipeline, first_task, started_at, cancelled_at, cancelled_by, nodes })
@@ -71,10 +77,57 @@ fn parents_in_chain(task: &RegisteredTask, reachable: &[String]) -> Vec<String> 
     }
 }
 
-/// Why a task the chain could reach has no run in it.
-fn why_not(parents: &[String], ended: &[HistoryRow], unfinished: &[RunRow], cancelled: bool) -> String {
+/// The tasks a dry chain leaves out, each with the task it is left out for: a task below a
+/// left-out task is left out for the one above it, and otherwise a task that does not fit a dry
+/// chain is left out for itself. The chain's first task is never left out: the chain began with it.
+fn left_out_of_dry_chain<'a>(ops: &Operations, order: &'a [String], first_task: &str) -> HashMap<&'a str, &'a str> {
+    let mut found = HashMap::new();
+    for task in order {
+        left_out_for(ops, order, first_task, task, &mut found);
+    }
+    found.into_iter().filter_map(|(task, left_out)| Some((task, left_out?))).collect()
+}
+
+/// The task a dry chain leaves `task` out for, if any, remembered in `found`. Links form no cycle
+/// (`check`), so the walk up through the parents ends.
+fn left_out_for<'a>(
+    ops: &Operations,
+    order: &'a [String],
+    first_task: &str,
+    task: &'a str,
+    found: &mut HashMap<&'a str, Option<&'a str>>,
+) -> Option<&'a str> {
+    if let Some(known) = found.get(task) {
+        return *known;
+    }
+    let left_out = match ops.registry.task(task) {
+        Some(registered) if task != first_task => {
+            let parents = parents_in_chain(registered, order);
+            let parents = parents.iter().filter_map(|parent| order.iter().find(|at| *at == parent));
+            let above =
+                parents.map(String::as_str).find_map(|parent| left_out_for(ops, order, first_task, parent, found));
+            above.or_else(|| (!registered.fits_chain(true)).then_some(task))
+        }
+        _ => None,
+    };
+    found.insert(task, left_out);
+    left_out
+}
+
+/// Why a task the chain could reach has no run in it. `left_out_for` is the task a dry chain left
+/// it out for, if it did.
+fn why_not(
+    parents: &[String],
+    ended: &[HistoryRow],
+    unfinished: &[RunRow],
+    cancelled: bool,
+    left_out_for: Option<&str>,
+) -> String {
     if cancelled {
         return reasons::not_in_chain(NotInChain::ChainCancelled);
+    }
+    if let Some(task) = left_out_for {
+        return reasons::not_in_chain(NotInChain::NoDryRun(task));
     }
     for parent in parents {
         if unfinished.iter().any(|run| &run.task_name == parent) {

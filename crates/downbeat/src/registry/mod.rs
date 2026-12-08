@@ -40,6 +40,12 @@ impl RegisteredTask {
         parents
     }
 
+    /// Whether a chain of dry runs, or of real runs, as `dry_run` says, can hold a run of it: a dry
+    /// chain holds only tasks that take `DryRun`, because every run in a chain is a dry run or none is.
+    pub(crate) fn fits_chain(&self, dry_run: bool) -> bool {
+        !dry_run || self.spec.supports_dry_run
+    }
+
     /// The link that created a run whose parent runs are of these tasks, in this order: the one
     /// whose parents they are, or the only link of a task that has one. A task is a parent in at
     /// most one link of a child, so its parents' tasks name the link.
@@ -186,6 +192,13 @@ impl Registry {
 
     pub(crate) fn task(&self, name: &str) -> Option<&RegisteredTask> {
         self.tasks.get(name)
+    }
+
+    /// The tasks linked after `parent` that a run of it can create: for a dry run, only those that
+    /// fit a dry chain.
+    pub(crate) fn children_created(&self, parent: &str, dry_run: bool) -> impl Iterator<Item = &RegisteredTask> {
+        let children = self.children.get(parent).into_iter().flatten();
+        children.filter_map(|child| self.task(child)).filter(move |child| child.fits_chain(dry_run))
     }
 
     /// The task a schedule starts; an error names it when the registry has no such task.

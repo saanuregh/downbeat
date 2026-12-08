@@ -1,5 +1,5 @@
-//! Tasks for tests of chains, a task with several links, backfills, delivery and retention. Schedules here exist only in
-//! the `Rules` and `Hourly` schedule groups, so they fire in no other test.
+//! Tasks for tests of chains, dry chains, a task with several links, backfills, delivery and retention. Schedules here
+//! exist only in the `Rules` and `Hourly` schedule groups, so they fire in no other test.
 
 use downbeat::prelude::*;
 
@@ -85,10 +85,42 @@ fn rolled(written: Text) -> Text {
     Text { text: format!("rolled {}", written.text) }
 }
 
+/// Begins dry chains: fails when its text starts with `fail`, and is followed by `rehearsed_child`, which
+/// takes `DryRun`, and by `not_rehearsed_child`, which does not.
+#[task]
+pub async fn rehearsal_parent(_run: Run, _dry_run: DryRun, input: Text) -> TaskResult<Text> {
+    if input.text.starts_with("fail") {
+        return Err(TaskError::msg(format!("{} on purpose", input.text)));
+    }
+    Ok(input)
+}
+
+/// Follows `rehearsal_parent`, in a dry chain too.
+#[task]
+pub async fn rehearsed_child(_run: Run, _dry_run: DryRun, input: Text) -> TaskResult<Text> {
+    Ok(input)
+}
+
+/// Follows `rehearsal_parent` only in a real chain: it does not take `DryRun`.
+#[task]
+pub async fn not_rehearsed_child(_run: Run, input: Text) -> TaskResult<Text> {
+    Ok(input)
+}
+
+/// Follows `not_rehearsed_child`, so a dry chain leaves it out though it takes `DryRun`.
+#[task]
+pub async fn below_not_rehearsed(_run: Run, _dry_run: DryRun, input: Text) -> TaskResult<Text> {
+    Ok(input)
+}
+
 pub(crate) fn chain_rules_tasks(pipeline: &mut Pipeline<AppState>, schedules: ScheduleGroup) {
     const RULES: &[ScheduleGroup] = &[ScheduleGroup::Rules];
     pipeline.task(may_fail);
     pipeline.task(after_may_fail).after(may_fail);
+    pipeline.task(rehearsal_parent);
+    pipeline.task(rehearsed_child).after(rehearsal_parent);
+    pipeline.task(not_rehearsed_child).after(rehearsal_parent);
+    pipeline.task(below_not_rehearsed).after(not_rehearsed_child);
     pipeline.task(first_writer);
     pipeline.task(second_writer);
     pipeline.task(rolls_up).after(first_writer).or_after(second_writer.when(wrote_rows).map(rolled));

@@ -51,6 +51,10 @@ Modules: `task/`, `definition.rs`, `registry/`, `check.rs`, `year_ahead.rs`, `en
       a digit, `_` or `-`, because a misspelt queue is one no worker serves.
    - h. A task whose function takes `dry_run: DryRun` implements `SupportsDryRun`; only such a
       task accepts a dry run.
+   - i. A dry run of a task whose function does not take `dry_run: DryRun` (queued before its task
+      stopped taking it, or retried from such a run) must fail as `bad_input` when a worker claims
+      it, before its function is called, as rule 1.9e does for a run with no date, because the
+      function cannot be told it is a dry run.
 3. Every task compiled into the binary must be named in exactly one pipeline. Building the registry
    (which every role, `check`, `run-once`, `InAppClient` and every child process do) must fail on
    any problem listed in [Testing](../build/testing.md#check), and a role
@@ -441,13 +445,23 @@ it, a child must be created when all of these hold:
 | The child is not in the chain yet | No unfinished run, and no history row, of the child's task in this chain |
 | Every parent of the link has finished in the chain | No parent task has an unfinished run in the chain |
 | Every parent's latest ending is `succeeded` | A skipped, failed, cancelled or expired parent creates no child |
+| A dry run's child takes `DryRun` | The ended run is not a dry run, or the child's task takes `dry_run: DryRun` |
 
 No product code runs at creation: `.when` and `.map` run when the child is prepared.
 
 A created child must: belong to the chain; record its parents' run ids; take its priority and
 queue from its own limits; inherit `dry_run`; not inherit `ignore_conditions`; be
 `started_by = link`; and never join other work. (A run started `without_children` has no
-children, so that flag never reaches one.)
+children, so that flag never reaches one.) Every run in a chain is a dry run or none is, so a dry
+run creates only the children whose task takes `DryRun`, because another task cannot be told it is
+a dry run.
+
+**The chain view.** A task the chain can reach that has no run in it gets one reason, the first
+that holds: the chain was cancelled; the chain is a dry run and the task, or a task above it that
+was left out, does not take `DryRun` ("Left out: this chain is a dry run, and <task> does not take
+`DryRun`.", naming the left-out task); a parent has not finished, has not run, or ended other than
+`succeeded`; otherwise "Did not run.". It is worked out when the chain is read, from the chain's
+runs and the definition.
 
 **Child input.** At preparation, the child's link is the one whose parents are its parent runs'
 tasks, in order. The child receives one value per parent, in the link's order: the parent's

@@ -185,6 +185,7 @@ No child is created when:
 
 - the chain was cancelled;
 - the run that ended was started "without children";
+- the chain is a dry run and the child's task does not take `DryRun`;
 - the child already has a run in this chain; or
 - a parent still has an unfinished run in this chain.
 
@@ -192,7 +193,9 @@ A skip stops a chain: nothing follows it. That is why a function with nothing to
 not an empty `Ok`.
 
 A child's input is built in the worker just before it first runs: the link's `.when`, then its
-`map`. A child of a dry run is a dry run too.
+`map`. A child of a dry run is a dry run too, so a dry run creates only the children whose task
+takes `DryRun` ([dry runs](tasks.md#dry-runs)). The chain view says why it left out the others, and
+every task below them.
 
 ## Branching
 

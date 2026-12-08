@@ -290,7 +290,8 @@ pub(crate) async fn mark_succeeded(
             Error::BadInput(format!("the output does not match {}'s output type: {error}", row.task_name))
         })?;
     if mode == Mode::Preview {
-        let children = ops.registry.children.get(row.task_name.as_str()).cloned().unwrap_or_default();
+        let children: Vec<&str> =
+            ops.registry.children_created(&row.task_name, row.dry_run).map(|child| child.spec.name).collect();
         return Ok(Acted::preview(
             vec![format!(
                 "Would record run {} as succeeded, marked by you, and start what follows it: {}.",
