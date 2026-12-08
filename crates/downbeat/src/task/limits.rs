@@ -104,12 +104,20 @@ impl Limits {
             ));
         }
         // A zero timeout ends every call at once, a zero recheck requeues a waiting run without a
-        // pause, and a zero give-up fails every queued run at once.
-        let zero =
-            [("timeout", self.timeout), ("recheck_every", self.recheck_every), ("give_up_after", self.give_up_after)]
-                .into_iter()
-                .filter(|(_, duration)| duration.is_zero())
-                .map(|(name, _)| format!("{name} must be more than zero"));
+        // pause, a zero give-up fails every queued run at once, a zero kill grace kills a call as
+        // soon as it is asked to stop, a zero keep prunes every run as it ends, and a zero expected
+        // success reports the task overdue all the time.
+        let zero = [
+            ("timeout", Some(self.timeout)),
+            ("recheck_every", Some(self.recheck_every)),
+            ("give_up_after", Some(self.give_up_after)),
+            ("kill_grace", self.kill_grace),
+            ("keep_runs_for", Some(self.keep_runs_for)),
+            ("expect_success_every", self.expect_success_every),
+        ]
+        .into_iter()
+        .filter(|(_, duration)| duration.is_some_and(|duration| duration.is_zero()))
+        .map(|(name, _)| format!("{name} must be more than zero"));
         problems.extend(zero);
         if self.keep_runs_at_most == Some(0) {
             problems.push(

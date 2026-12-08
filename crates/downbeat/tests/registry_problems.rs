@@ -276,6 +276,21 @@ async fn keeps_no_runs(_run: Run) -> TaskResult<()> {
     Ok(())
 }
 
+#[task(kill_grace = Duration::ZERO)]
+async fn zero_kill_grace(_run: Run) -> TaskResult<()> {
+    Ok(())
+}
+
+#[task(keep_runs_for = Duration::ZERO)]
+async fn keeps_runs_for_no_time(_run: Run) -> TaskResult<()> {
+    Ok(())
+}
+
+#[task(expect_success_every = Duration::ZERO)]
+async fn expects_success_at_once(_run: Run) -> TaskResult<()> {
+    Ok(())
+}
+
 #[task(attempts = 2, backoff = TEN_MINUTES..=ONE_MINUTE)]
 async fn backoff_above_its_max(_run: Run) -> TaskResult<()> {
     Ok(())
@@ -288,6 +303,9 @@ fn zero_limits(pipeline: &mut Pipeline) {
     pipeline.task(zero_give_up);
     pipeline.task(keeps_no_runs);
     pipeline.task(backoff_above_its_max);
+    pipeline.task(zero_kill_grace);
+    pipeline.task(keeps_runs_for_no_time);
+    pipeline.task(expects_success_at_once);
 }
 
 #[test]
@@ -299,4 +317,7 @@ fn a_limit_that_cannot_work_is_reported() {
     assert_reported(&problems, "zero_give_up: give_up_after must be more than zero");
     assert_reported(&problems, "keeps_no_runs: keep_runs_at_most must be 1 or more");
     assert_reported(&problems, "backoff_above_its_max: backoff starts at 10m, above its maximum of 1m");
+    assert_reported(&problems, "zero_kill_grace: kill_grace must be more than zero");
+    assert_reported(&problems, "keeps_runs_for_no_time: keep_runs_for must be more than zero");
+    assert_reported(&problems, "expects_success_at_once: expect_success_every must be more than zero");
 }
