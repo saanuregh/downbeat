@@ -355,3 +355,18 @@ fn a_limit_that_cannot_work_is_reported() {
     assert_reported(&problems, "keeps_runs_for_no_time: keep_runs_for must be more than zero");
     assert_reported(&problems, "expects_success_at_once: expect_success_every must be more than zero");
 }
+
+#[allow(clippy::trivially_copy_pass_by_ref, reason = "an accepts rule takes the input by reference")]
+fn always(_input: &()) -> bool {
+    true
+}
+
+fn accepts_without_input(pipeline: &mut Pipeline) {
+    pipeline.task(plain).accepts(always);
+}
+
+#[test]
+fn accepts_without_an_input_is_reported() {
+    let problems = problems_of(&[("p", accepts_without_input)]);
+    assert_reported(&problems, "plain: accepts needs a task that takes an input; it tests the input");
+}

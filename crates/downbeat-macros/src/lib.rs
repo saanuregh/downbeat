@@ -3,21 +3,24 @@
 //! Each turns what a product writes into the handle and trait implementations the engine uses.
 //! The generated code refers to the `downbeat` crate by its absolute path.
 
+mod arguments;
 mod data;
 mod doc;
-mod limits;
 mod program;
 mod task;
 
 use proc_macro::TokenStream;
 
-/// Turns an async function into a task: a handle of the same name that pipelines refer to.
+/// Turns an async function into a task: a handle of the same name that pipelines refer to. The
+/// attribute takes only an optional `name = "…"`; the task's settings go on its pipeline entry.
 ///
 /// ```ignore
-/// const HEAVY: Queue = Queue::named("heavy");
-///
-/// #[task(queue = HEAVY, timeout = 2.hours(), attempts = 3)]
+/// #[task]
 /// async fn build_candles(run: Run, prices: Prices, state: &AppState) -> TaskResult<Candles> { todo!() }
+///
+/// fn candles(pipeline: &mut Pipeline<AppState>) {
+///     pipeline.task(build_candles).queue(HEAVY).timeout(2.hours()).attempts(3);
+/// }
 /// ```
 #[proc_macro_attribute]
 pub fn task(attribute: TokenStream, item: TokenStream) -> TokenStream {
@@ -29,7 +32,7 @@ pub fn task(attribute: TokenStream, item: TokenStream) -> TokenStream {
 /// Turns a function that returns a `downbeat::Program` into a task done by that program.
 ///
 /// ```ignore
-/// #[program(queue = HEAVY)]
+/// #[program]
 /// fn export_csv(input: Candles) -> Program { Program::new("./export").arg(input.day) }
 /// ```
 #[proc_macro_attribute]

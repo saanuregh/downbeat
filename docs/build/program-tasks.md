@@ -13,7 +13,7 @@ const HEAVY: Queue = Queue::named("heavy");
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TaskData)]
 pub struct Export { pub date: NaiveDate, pub region: String }
 
-#[program(queue = HEAVY)]
+#[program]
 fn export_ledger(input: Export) -> Program {
     Program::new("./bin/ledger")
         .args(["export", "--date"])
@@ -23,10 +23,13 @@ fn export_ledger(input: Export) -> Program {
         .pass_env(["DATABASE_URL"])
         .dir("/opt/ledger")
 }
+
+pipeline.task(export_ledger).queue(HEAVY);
 ```
 
-The function is not async, takes only its input (a dated one takes `date: ForDate` first), and
-does not do the work. It describes the program to start. The worker calls it in its own process,
+The function is not async, takes only its input (a dated one takes `date: ForDate` first, and one
+that supports dry runs takes `dry_run: DryRun` after its date, before its input), and does not do
+the work. Its settings are on its pipeline entry, as for any task. It describes the program to start. The worker calls it in its own process,
 so it must be quick.
 
 | Rule | Detail |

@@ -38,7 +38,7 @@ impl DateKind for Undated {
     message = "the task `{Self}` is not dated",
     label = "this needs a dated task",
     note = "a dated task's function takes `date: ForDate` right after `run: Run` (a `#[program]` takes it first)",
-    note = "only a dated task has `.for_date(…)` on a start, `done_on_same_date()` and `TestRun::dated`; test an undated task with `TestRun::new(task)`"
+    note = "only a dated task has `.for_date(…)` on a start, `.latest_date_only()`, `done_on_same_date()` and `TestRun::dated`; test an undated task with `TestRun::new(task)`"
 )]
 pub trait DatedTask: Task<Date = Dated> {}
 

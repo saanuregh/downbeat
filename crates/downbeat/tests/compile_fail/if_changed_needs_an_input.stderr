@@ -1,5 +1,0 @@
-error: if_changed needs a task that takes an input; with none, every run is the same
- --> tests/compile_fail/if_changed_needs_an_input.rs:3:8
-  |
-3 | #[task(if_changed)]
-  |        ^^^^^^^^^^

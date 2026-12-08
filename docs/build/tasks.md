@@ -1,17 +1,17 @@
 # Tasks
 
 For product developers writing tasks. It covers the task function, its inputs and outputs, how it
-ends, accepting an input, the `Run` value and the state tasks share. A task's [limits](limits.md),
-[dated tasks](dated-tasks.md) and [program tasks](program-tasks.md) have pages of their own.
-Everything a task is on its own is written in its `#[task(…)]` attribute; what starts it and what
-it follows is in [Pipelines](pipelines.md) and [Schedules](schedules.md). Its words are defined in
-the [glossary](../reference/glossary.md).
+ends, accepting an input, the `Run` value and the state tasks share. A task's
+[settings](limits.md), [dated tasks](dated-tasks.md) and [program tasks](program-tasks.md) have
+pages of their own. A task's settings, and what starts it and what it follows, are written on its
+pipeline entry: see [Pipelines](pipelines.md) and [Schedules](schedules.md). Its words are defined
+in the [glossary](../reference/glossary.md).
 
 ## The task function
 
 ```rust
-#[task(…limits…)]
-async fn name(run: Run, date: ForDate /* if dated */, input: Input, state: &State) -> TaskResult<Output>
+#[task]
+async fn name(run: Run, date: ForDate /* if dated */, dry_run: DryRun /* if it supports dry runs */, input: Input, state: &State) -> TaskResult<Output> { … }
 ```
 
 | Part | Rule |
@@ -19,11 +19,14 @@ async fn name(run: Run, date: ForDate /* if dated */, input: Input, state: &Stat
 | Name | The function's name is the task's name, stored with every run. Renaming the function renames the task. `#[task(name = "…")]` pins the name. |
 | `run: Run` | Always first. See [the `Run` value](#the-run-value). |
 | `date: ForDate` | Only for a dated task, right after `run`, by value. See [dated tasks](dated-tasks.md). |
+| `dry_run: DryRun` | Only for a task that supports dry runs, right after `run` and its date. See [dry runs](#dry-runs). |
 | Input | At most one argument, by value. Leave it out for a task with no input. A task with several parents takes one tuple. |
 | State | At most one argument by shared reference: the definition's state, `&S`. Leave it out for a task that needs none. See [state](#state). |
 | Output | `TaskResult<T>`, where `T` is a `TaskData` type or `()`. `TaskResult<T>` is `Result<T, TaskError>`. |
 
 - `#[task]` replaces the function with a handle of the same name that implements the `Task` trait.
+- The attribute takes only `name = "…"`. Every other setting is on the
+  [pipeline entry](limits.md); another key fails to compile and names the setter to call.
 - It fails to compile when the function is not async, is generic, takes `&mut`, takes two inputs
   or two references, or does not take `run: Run` first.
 - The function's `///` comment is the task's description in the console.
@@ -104,7 +107,7 @@ receive it, and a child's `if_changed` compares it.
 - Use `not_ready` when this run is the only one that will ask, such as a task scheduled once a day.
 
 ```rust
-#[task(recheck_every = 5.minutes())]
+#[task]
 async fn load_settlement(run: Run, date: ForDate) -> TaskResult<u64> {
     let path = format!("/data/settlement-{date}.csv");
     if !std::path::Path::new(&path).exists() {
@@ -122,7 +125,7 @@ async fn load_settlement(run: Run, date: ForDate) -> TaskResult<u64> {
 A failure that another attempt cannot fix, and an error with its cause:
 
 ```rust
-#[task(attempts = 3, backoff = 1.minutes())]
+#[task]
 async fn post_statement(_run: Run, input: Statement) -> TaskResult<()> {
     use anyhow::Context;
     if input.account.id == 0 {
@@ -134,6 +137,9 @@ async fn post_statement(_run: Run, input: Statement) -> TaskResult<()> {
     let _ = text;
     Ok(())
 }
+
+pipeline.task(load_settlement).recheck_every(5.minutes());
+pipeline.task(post_statement).attempts(3).backoff(1.minutes());
 ```
 
 ### The contract every task accepts
@@ -152,9 +158,9 @@ async fn post_statement(_run: Run, input: Statement) -> TaskResult<()> {
 
 ## Accepting an input
 
-`#[task(accepts = rule)]` names a function of the input, `fn(&Input) -> bool`. A run whose input it
-does not accept is skipped as `not_accepted`, with the reason "Skipped: <rule> does not accept this
-input." Without a rule, every input is accepted.
+`.accepts(rule)` on the task's pipeline entry names a function of the input,
+`fn(&Input) -> bool`. A run whose input it does not accept is skipped as `not_accepted`, with the
+reason "Skipped: <rule> does not accept this input." Without a rule, every input is accepted.
 
 ```rust
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TaskData)]
@@ -170,11 +176,13 @@ fn is_nse_or_bse(venue: &Venue) -> bool {
 }
 
 /// Loads one exchange's closing quotes. MCX sends another format, which this task does not read.
-#[task(accepts = is_nse_or_bse)]
+#[task]
 async fn load_closing_quotes(run: Run, venue: Venue) -> TaskResult<()> {
     run.progress(format!("loading {venue:?}"));
     Ok(())
 }
+
+pipeline.task(load_closing_quotes).accepts(is_nse_or_bse);
 ```
 
 - It is the task's own test, so every start obeys it: a schedule, a link, a person, a program, a
@@ -186,7 +194,9 @@ async fn load_closing_quotes(run: Run, venue: Venue) -> TaskResult<()> {
 - The rule runs in the worker process itself, like a link's `map`, so it must be quick and depend
   only on the input. A panic fails the run as `panic`. One that hangs fails the run at the task's
   timeout but holds a worker thread until it returns. One that aborts stops the worker.
-- `accepts` on a function with no input fails to compile, because there is nothing to test.
+- `accepts` on a task with no input is a [`check` problem](testing.md#check), because there is
+  nothing to test. So is a rule that is a closure, a function pointer, a reference or a box: write
+  it as a named function, because its name is shown in the reason.
 - A test of what one link handed over, which a person's start should not obey, is that link's
   `.when` instead; see [`accepts` or `.when`?](pipelines.md#accepts-or-when).
 
@@ -201,7 +211,6 @@ async fn load_closing_quotes(run: Run, venue: Venue) -> TaskResult<()> {
 | `run.last_checkpoint::<S>()` | What an earlier call of this run last saved. A checkpoint that no longer decodes as `S` reads as none, so the run starts over. |
 | `run.run_program(program).await?` | Run a program as one step of this task. See [a program as one step](program-tasks.md#a-program-as-one-step-of-a-task). |
 | `run.start(task, input).await?` | Start another task. See [starting other tasks](#starting-other-tasks). |
-| `run.is_dry_run()` | True when a dry run was asked for. |
 | `run.due_at()`, `run.attempt()`, `run.id()` | When the run was due; which attempt this is (1 for the first, counting failed calls); its id. |
 | `run.now()`, `run.today()` | The current time, and its date in the definition's zone. Read them instead of `Utc::now()`, so a test can set the time. |
 | `run.due_date()` | The date `run.due_at()` falls on in the definition's zone: the date an undated task's `dates` rule judged the run by, when its schedule is in that zone. Read it for "the day the run was due", because `run.today()` moves on when a run is late or retried after midnight. |
@@ -237,8 +246,30 @@ async fn sync_all_accounts(run: Run) -> TaskResult<()> {
 - A dated task is started for the calling run's date, unless `.for_date(date)` names another.
 - Set any [start option](../integrate/api.md#start-options), such as `.priority(n)` or
   `.wait_until(at)`, before awaiting. `.for_date(date)` exists only on a start of a dated task, and
-  `.dry_run()` only on a start of a task marked `supports_dry_run`; either one on another task
-  fails to compile. `InAppClient::start` is typed the same way.
+  `.dry_run()` only on a start of a task whose function takes `dry_run: DryRun`; either one on
+  another task fails to compile. `InAppClient::start` is typed the same way.
+- A start from a dry run is a real run unless it adds `.dry_run()`.
+
+### Dry runs
+
+A task supports dry runs when its function takes `dry_run: DryRun`, right after `run` and its
+date. `dry_run.is_on()` is true when a dry run was asked for; the task then writes nothing.
+
+```rust
+#[task]
+async fn post_payouts(run: Run, dry_run: DryRun) -> TaskResult<()> {
+    if dry_run.is_on() {
+        run.progress("would post 12 payouts");
+        return Ok(());
+    }
+    Ok(())
+}
+```
+
+- Only such a task accepts a dry run. `.dry_run()` on a typed start of another task (`run.start`,
+  `InAppClient`, `TestRun`) fails to compile, and the API refuses it.
+- A test of a helper that takes the flag makes one with `DryRun::from(true)`.
+
 
 ## State
 

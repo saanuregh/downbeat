@@ -5,7 +5,7 @@ use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use syn::{FnArg, GenericArgument, ItemFn, PathArguments, ReturnType, Type};
 
-use crate::limits::{self, Arguments, Rule};
+use crate::arguments;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Kind {
@@ -26,7 +26,7 @@ pub(crate) struct Signature {
 }
 
 pub(crate) fn expand(attribute: TokenStream, item: TokenStream, kind: Kind) -> syn::Result<TokenStream> {
-    let arguments = limits::parse(attribute)?;
+    let arguments = arguments::parse(attribute)?;
     let function: ItemFn = syn::parse2(item)?;
     let signature = match kind {
         Kind::Function => function_signature(&function)?,
@@ -35,31 +35,6 @@ pub(crate) fn expand(attribute: TokenStream, item: TokenStream, kind: Kind) -> s
     if !function.sig.generics.params.is_empty() {
         return Err(syn::Error::new_spanned(&function.sig.generics, "a task function cannot be generic"));
     }
-    if let Some(path) = &arguments.latest_date_only
-        && !signature.dated
-    {
-        return Err(syn::Error::new_spanned(
-            path,
-            "latest_date_only needs a dated task: give the function a `date: ForDate` parameter",
-        ));
-    }
-    if let Some(path) = &arguments.if_changed
-        && signature.input.is_none()
-    {
-        return Err(syn::Error::new_spanned(
-            path,
-            "if_changed needs a task that takes an input; with none, every run is the same",
-        ));
-    }
-    if let Some((path, _)) = &arguments.accepts
-        && signature.input.is_none()
-    {
-        return Err(syn::Error::new_spanned(
-            path,
-            "accepts needs a task that takes an input; it tests the input, and with none there is nothing to test",
-        ));
-    }
-
     let handle = &function.sig.ident;
     let visibility = &function.vis;
     let is = |attribute: &&syn::Attribute, names: &[&str]| names.iter().any(|name| attribute.path().is_ident(name));
@@ -68,7 +43,6 @@ pub(crate) fn expand(attribute: TokenStream, item: TokenStream, kind: Kind) -> s
     let name = arguments.name.as_ref().map_or_else(|| handle.to_string(), syn::LitStr::value);
     let input_type = signature.input.clone().unwrap_or_else(|| syn::parse_quote!(()));
     let output_type = &signature.output;
-    let limits_function = limits::limits_function(&arguments);
 
     let mut call = function.clone();
     call.sig.ident = format_ident!("call");
@@ -84,12 +58,11 @@ pub(crate) fn expand(attribute: TokenStream, item: TokenStream, kind: Kind) -> s
         clippy::unused_async_trait_impl
     )]));
 
-    let facts = own_facts(&arguments);
     let date_kind = if signature.dated { quote!(::downbeat::Dated) } else { quote!(::downbeat::Undated) };
     let marker_impls = marker_impls(handle, &conditions, signature.dated, signature.dry_run);
     let erased = match kind {
-        Kind::Function => function_parts(&function, &signature, &input_type, output_type, &facts),
-        Kind::Program => crate::program::program_parts(&function, &signature, &input_type, &facts),
+        Kind::Function => function_parts(&function, &signature, &input_type, output_type),
+        Kind::Program => crate::program::program_parts(&function, &signature, &input_type),
     };
     let runs_with = runs_with(handle, signature.state.as_ref(), kind);
     let parents = parents_impl(handle, &conditions, &output_type, &name);
@@ -109,8 +82,6 @@ pub(crate) fn expand(attribute: TokenStream, item: TokenStream, kind: Kind) -> s
             /// The task's function, as written. Private, so a product calls it only through the
             /// engine or `.test`.
             #call
-
-            #limits_function
         }
 
         #(#conditions)*
@@ -183,18 +154,6 @@ fn marker_impls(
 
         #dry_run
     }
-}
-
-/// The calls that give the task's spec what its attribute says the task is: `latest_date_only`,
-/// its `dates` and `accepts` rules, each with its name, and `if_changed`. Whether it is dated comes
-/// from its `Task::Date`.
-fn own_facts(arguments: &Arguments) -> TokenStream {
-    let latest_date_only = arguments.latest_date_only.is_some().then(|| quote!(.latest_date_only()));
-    let dates_rule = arguments.dates.as_ref().map(|Rule { path, name }| quote!(.with_dates::<Self, _>(#path, #name)));
-    let accepts_rule =
-        arguments.accepts.as_ref().map(|(_, Rule { path, name })| quote!(.with_accepts::<Self>(#path, #name)));
-    let if_changed = arguments.if_changed.is_some().then(|| quote!(.if_changed()));
-    quote!(#latest_date_only #dates_rule #accepts_rule #if_changed)
 }
 
 /// Where a dated task's `date: ForDate` and a task's `dry_run: DryRun` go, said wherever another
@@ -384,13 +343,7 @@ pub(crate) fn description(function: &ItemFn) -> TokenStream {
         .map_or_else(|| quote!(::core::option::Option::None), |text| quote!(::core::option::Option::Some(#text)))
 }
 
-fn function_parts(
-    function: &ItemFn,
-    signature: &Signature,
-    input_type: &Type,
-    output_type: &Type,
-    facts: &TokenStream,
-) -> TokenStream {
+fn function_parts(function: &ItemFn, signature: &Signature, input_type: &Type, output_type: &Type) -> TokenStream {
     let handle = &function.sig.ident;
     let description = description(function);
     let visibility = &function.vis;
@@ -492,8 +445,7 @@ fn function_parts(
             }
 
             fn __spec(body: ::downbeat::__private::FunctionBody) -> ::downbeat::__private::TaskSpec {
-                ::downbeat::__private::TaskSpec::function::<Self>(#description, Self::__limits(), body)
-                #facts
+                ::downbeat::__private::TaskSpec::function::<Self>(#description, body)
                 #dry_run_fact
             }
         }

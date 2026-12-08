@@ -96,7 +96,7 @@ definition.settings(downbeat::Settings {
 | --- | --- | --- |
 | `heartbeat` | 15 s | How often a worker renews the leases of its runs. |
 | `lease` | 3 min | How long a run stays owned without a renewal. At least two heartbeats, or `check` fails. |
-| `kill_grace` | 10 s | How long a function has to stop after it is asked to, before it is killed. A task may set its own ([limits](../build/limits.md)). In a shutdown it still gets at most this one. |
+| `kill_grace` | 10 s | How long a function has to stop after it is asked to, before it is killed. A task may set its own ([task settings](../build/limits.md)). In a shutdown it still gets at most this one. |
 | `stop_within` | 30 s | The time the platform allows between SIGTERM and SIGKILL. |
 | `poll` | 1 s | How often servers and worker slots look for work. |
 

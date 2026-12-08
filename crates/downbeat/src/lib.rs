@@ -153,7 +153,6 @@ pub mod __private {
         run_dry_run, test_date, test_dry_run, without_fields,
     };
     pub use crate::task::{CompiledTask, FunctionBody, TaskSpec};
-    pub use crate::task::{Limits, OnePerField, RetryOnSet, Turn};
     pub use crate::time::parse_time;
     pub use chrono::{NaiveDate, NaiveTime};
     pub use futures::future::BoxFuture;
@@ -179,10 +178,5 @@ pub mod __private {
     /// `TestRun::with_state`.
     pub fn test_state<J: crate::Task, S>(run: &crate::testing::TestRun<J, S>) -> &S {
         run.state()
-    }
-
-    /// The field the macro's `one_per` key names, for its turn.
-    pub const fn one_per_field(name: &'static str) -> OnePerField {
-        OnePerField(name)
     }
 }

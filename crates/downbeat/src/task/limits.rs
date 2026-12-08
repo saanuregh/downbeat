@@ -1,6 +1,4 @@
-//! Limits: how a run of a task executes. Set on the task's pipeline entry, or by the `#[task]` and
-//! `#[program]` macros' keys, which build a [`Limits`] from the defaults; the macros' generated code
-//! reaches these types through `__private`.
+//! Limits: how a run of a task executes, set on the task's pipeline entry from the defaults.
 
 use std::ops::RangeInclusive;
 use std::time::Duration;
@@ -8,10 +6,10 @@ use std::time::Duration;
 use super::Queue;
 use crate::units::format_duration;
 
-/// Every limit a task can set, with the defaults from the design. `#[task]` builds one of these
-/// from its keys, starting from [`Limits::DEFAULT`], and the pipeline entry's setters change it.
+/// Every limit a task can set, with the defaults from the design. A task starts from
+/// [`Limits::DEFAULT`], and its pipeline entry's setters change it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Limits {
+pub(crate) struct Limits {
     /// The lane the run waits in. A worker serves chosen queues.
     pub queue: Queue,
     /// Higher is picked first within a queue.
@@ -44,7 +42,7 @@ pub struct Limits {
 
 impl Limits {
     /// The defaults every task starts from.
-    pub const DEFAULT: Limits = Limits {
+    pub(crate) const DEFAULT: Limits = Limits {
         queue: Queue::DEFAULT,
         priority: 0,
         timeout: Duration::from_mins(5),
@@ -204,16 +202,16 @@ pub enum RetryOn {
     Crash,
 }
 
-/// A set of [`RetryOn`] kinds, written `retry_on = [Error, Timeout]`.
+/// A set of [`RetryOn`] kinds, written `.retry_on([RetryOn::Error, RetryOn::Timeout])`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RetryOnSet(u8);
+pub(crate) struct RetryOnSet(u8);
 
 impl RetryOnSet {
     /// Retry on [`RetryOn::Error`] only: the default.
-    pub const ERROR: RetryOnSet = RetryOnSet::of(&[RetryOn::Error]);
+    pub(crate) const ERROR: RetryOnSet = RetryOnSet::of(&[RetryOn::Error]);
 
     /// The set of these kinds.
-    pub const fn of(kinds: &[RetryOn]) -> Self {
+    pub(crate) const fn of(kinds: &[RetryOn]) -> Self {
         let mut bits = 0;
         let mut index = 0;
         while index < kinds.len() {
@@ -224,7 +222,7 @@ impl RetryOnSet {
     }
 
     /// Whether a failure of this kind is retried.
-    pub const fn contains(self, kind: RetryOn) -> bool {
+    pub(crate) const fn contains(self, kind: RetryOn) -> bool {
         self.0 & (1 << kind as u8) != 0
     }
 
@@ -244,7 +242,7 @@ impl RetryOnSet {
 
 /// What a run takes turns on, so two runs never execute at once.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Turn {
+pub(crate) enum Turn {
     /// The default: runs for the same work (same input) take turns.
     SameWork,
     /// `one_per = field`: no two runs with the same value of that input field execute at once.
@@ -253,7 +251,7 @@ pub enum Turn {
 
 /// The input field `one_per` names, as the input's JSON spells it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct OnePerField(pub(crate) &'static str);
+pub(crate) struct OnePerField(pub(crate) &'static str);
 
 impl Turn {
     /// The turn in words, or `None` for the default.

@@ -252,13 +252,14 @@ impl<J: Task, P> TaskBuilder<'_, J, P> {
         self.entry.task.if_changed = true;
         self
     }
-}
 
-#[allow(clippy::return_self_not_must_use)]
-impl<J: DatedTask, P> TaskBuilder<'_, J, P> {
     /// Skip a run for a date older than one the task has succeeded for, so older results never
-    /// overwrite newer ones; such a task is never backfilled.
-    pub fn latest_date_only(self) -> Self {
+    /// overwrite newer ones; such a task is never backfilled. Only for a dated task.
+    // The bound is on the method, not an impl, so an undated task gets `DatedTask`'s message.
+    pub fn latest_date_only(self) -> Self
+    where
+        J: DatedTask,
+    {
         self.entry.task.latest_date_only = true;
         self
     }

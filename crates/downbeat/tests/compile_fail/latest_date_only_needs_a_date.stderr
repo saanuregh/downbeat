@@ -1,5 +1,23 @@
-error: latest_date_only needs a dated task: give the function a `date: ForDate` parameter
- --> tests/compile_fail/latest_date_only_needs_a_date.rs:3:8
+error[E0277]: the task `undated` is not dated
+ --> tests/compile_fail/latest_date_only_needs_a_date.rs:9:28
   |
-3 | #[task(latest_date_only)]
-  |        ^^^^^^^^^^^^^^^^
+9 |     pipeline.task(undated).latest_date_only();
+  |                            ^^^^^^^^^^^^^^^^ this needs a dated task
+  |
+help: the trait `DatedTask` is not implemented for `undated`
+ --> tests/compile_fail/latest_date_only_needs_a_date.rs:3:1
+  |
+3 | #[task]
+  | ^^^^^^^
+  = note: a dated task's function takes `date: ForDate` right after `run: Run` (a `#[program]` takes it first)
+  = note: only a dated task has `.for_date(…)` on a start, `.latest_date_only()`, `done_on_same_date()` and `TestRun::dated`; test an undated task with `TestRun::new(task)`
+note: required by a bound in `TaskBuilder::<'_, J, P>::latest_date_only`
+ --> src/pipeline/mod.rs
+  |
+  | impl<J: Task, P> TaskBuilder<'_, J, P> {
+...
+  |     pub fn latest_date_only(self) -> Self
+  |     where
+  |         J: DatedTask,
+  |            ^^^^^^^^^ required by this bound in `TaskBuilder::<'_, J, P>::latest_date_only`
+  = note: this error originates in the attribute macro `task` (in Nightly builds, run with -Z macro-backtrace for more info)

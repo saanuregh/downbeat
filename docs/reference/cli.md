@@ -82,7 +82,7 @@ limits, no database. It prints the `Outcome`, and exits with failure when the ou
 | `<task>` (positional) | Required. The task's name. |
 | `--input <json>` | The input, as JSON. Default `null`. |
 | `--date <YYYY-MM-DD>` | For a [dated task](../build/dated-tasks.md), the date the run is for. Default: its latest date. Refused for an undated task. |
-| `--dry-run` | A dry run. Refused for a task not marked `supports_dry_run`. |
+| `--dry-run` | A dry run. Refused for a task whose function does not take `dry_run: DryRun`. |
 
 - A task that takes the definition's [state](../build/tasks.md#state) builds it first, in this
   process. `check`, `start`, `health` and the server never build it.

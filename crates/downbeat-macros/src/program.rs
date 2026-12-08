@@ -1,5 +1,5 @@
 //! `#[program]`: a function that returns a `downbeat::Program` becomes a task done by that program.
-//! It shares the handle, limits and registration with `#[task]` ([`crate::task`]); this module has
+//! It shares the handle and registration with `#[task]` ([`crate::task`]); this module has
 //! the program's own signature and generated parts.
 
 use proc_macro2::TokenStream;
@@ -55,12 +55,7 @@ fn returns_program(output: &ReturnType) -> syn::Result<()> {
     if is_program { Ok(()) } else { Err(syn::Error::new_spanned(ty, message)) }
 }
 
-pub(crate) fn program_parts(
-    function: &ItemFn,
-    signature: &Signature,
-    input_type: &Type,
-    facts: &TokenStream,
-) -> TokenStream {
+pub(crate) fn program_parts(function: &ItemFn, signature: &Signature, input_type: &Type) -> TokenStream {
     let handle = &function.sig.ident;
     let description = description(function);
     let visibility = &function.vis;
@@ -131,8 +126,7 @@ pub(crate) fn program_parts(
             }
 
             fn __spec() -> ::downbeat::__private::TaskSpec {
-                ::downbeat::__private::TaskSpec::program::<Self>(#description, Self::__limits(), Self::__program)
-                #facts
+                ::downbeat::__private::TaskSpec::program::<Self>(#description, Self::__program)
                 #dry_run_fact
             }
         }

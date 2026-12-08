@@ -259,7 +259,7 @@ fn a_finished_run_can_be_made_up_for_a_callback_test() {
 }
 
 #[test]
-fn limits_come_from_the_attribute() {
+fn limits_come_from_the_pipeline_entry() {
     // The pipeline entry's setters write the task's limits, which check prints under the task.
     let printed = downbeat::testing::check(definition()).unwrap().pipelines;
     assert!(printed.contains("    queue heavy\n    timeout 3h\n  day_report\n"), "{printed}");

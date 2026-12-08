@@ -1,0 +1,5 @@
+error: `fresh_process` is not a task option; a task takes only `name = "…"`
+ --> tests/compile_fail/an_unknown_option_is_refused.rs:3:8
+  |
+3 | #[task(fresh_process)]
+  |        ^^^^^^^^^^^^^

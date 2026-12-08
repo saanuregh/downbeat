@@ -1,5 +1,0 @@
-error: accepts needs a task that takes an input; it tests the input, and with none there is nothing to test
- --> tests/compile_fail/accepts_needs_an_input.rs:7:8
-  |
-7 | #[task(accepts = always)]
-  |        ^^^^^^^

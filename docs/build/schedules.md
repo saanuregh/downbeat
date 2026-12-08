@@ -13,15 +13,18 @@ Two words used here, with the rest in the [glossary](../reference/glossary.md):
 
 A schedule is a value built from `daily_at` or `every` and passed to `.schedule(…)` in a
 [pipeline](pipelines.md). Everything about *when* is in that value. Everything about *how the task
-runs* is on the [task](limits.md).
+runs* is in the task's [settings](limits.md), on the same entry.
 
 ```rust
-pipeline.task(fetch_prices).schedule(daily_at([time!("09:15"), time!("09:45"), time!("10:15")]));
+pipeline
+    .task(fetch_prices)
+    .dates(trading_days)
+    .schedule(daily_at([time!("09:15"), time!("09:45"), time!("10:15")]));
 pipeline.task(housekeeping).schedule(daily_at([time!("02:00")]));
 ```
 
-`fetch_prices` is a [dated task](dated-tasks.md) written with
-`#[task(dates = trading_days)]`, a rule that knows weekends and holidays. So the task's schedules
+`fetch_prices` is a [dated task](dated-tasks.md) with `.dates(trading_days)`, a rule that knows
+weekends and holidays. So the task's schedules
 fire only on its dates, and a run started any other way for a date that does not trade is skipped.
 
 | Start with | Fires |
@@ -261,7 +264,7 @@ Two layers handle days that differ from the usual:
 - the task's **dates rule** in code, for what your product's calendar knows;
 - a **dated override** at runtime, for a day nobody put in the calendar.
 
-Put the calendar on the task with `#[task(dates = rule)]`. It is the one rule every start obeys (a
+Put the calendar on the task with `.dates(rule)` on its pipeline entry. It is the one rule every start obeys (a
 schedule, a person, a program, Run now, a backfill, a link, a retry), and the task's schedules do not
 fire on a date it turns off. It returns `DateIs` (`DateIs::open()` or `DateIs::off(reason)`), may
 take the task's input, such as a market, and works on undated tasks too; see

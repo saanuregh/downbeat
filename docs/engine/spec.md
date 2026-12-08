@@ -22,32 +22,35 @@ Modules: `task/`, `definition.rs`, `registry/`, `check.rs`, `year_ahead.rs`, `en
 
 1. A task's name is its function's name, or the `name` given in its attribute. Names must be unique
    across the definition.
-2. A task's function and attribute must follow these rules; the macros reject anything else at
-   compile time:
+2. A task's function, attribute and pipeline entry must follow these rules; the macros reject a
+   wrong function or attribute at compile time:
    - a. A task function must be `async`, non-generic, take `Run` first, then `date: ForDate` if it
-      is dated, then at most one input by value, then at most one shared reference, the
-      definition's state `&S`, and return `TaskResult<T>` with `T: TaskData`.
+      is dated, then `dry_run: DryRun` if it supports dry runs, then at most one input by value,
+      then at most one shared reference, the definition's state `&S`, and return `TaskResult<T>` with `T: TaskData`.
    - b. A task that takes `&S` must compile only in a pipeline of a `Definition<S>`, and one that
       takes no state in any, because a mismatched state found at run time would fail every run of
       the task.
    - c. A program task's function (`#[program]`) must not be `async`, must take `date: ForDate`
-      first if it is dated, then at most its input, and must return `Program`; its output is `()`,
-      because a program reports only its exit status.
-   - d. What a task is on its own (its limits, `dates`, `accepts`, `latest_date_only` and
-      `if_changed`) is written in its attribute, because those facts hold however the task is
-      started; a pipeline says only what starts it and what it follows (schedules, links, needs).
-   - e. The macros must refuse `latest_date_only` on a function that is not dated, and `if_changed`
-      or `accepts` on one with no input, because none of them can do anything there.
-   - f. They must refuse a limit written as a literal that cannot work (`attempts = 0`; a zero
-      `DurationExt` duration for `timeout`, `kill_grace`, `recheck_every`, `give_up_after`,
-      `keep_runs_for` or `expect_success_every`; `keep_runs_at_most = 0`; `retry_on` or `backoff`
-      with `attempts` left out or `1`; a backoff range whose first value is above its maximum),
-      because a mistake caught at compile time never reaches a deployment. A value that is not a
-      literal, such as a const, is left to building the registry.
-   - g. `queue` must be the path of a `Queue` const; the macros refuse a string, and `Queue::named`
-      refuses, in a const at compile time, a name that is empty or has a character other than an
-      ASCII letter, a digit, `_` or `-`, because a misspelt queue is one no worker serves.
-   - h. A task with `supports_dry_run` implements `SupportsDryRun`.
+      first if it is dated, then `dry_run: DryRun` if it supports dry runs, then at most its
+      input, and must return `Program`; its output is `()`, because a program reports only its
+      exit status.
+   - d. A task's settings (its limits, `dates`, `accepts`, `latest_date_only` and `if_changed`)
+      are written on its pipeline entry, beside what starts it and what it follows; they bind
+      every start, because a task is in exactly one pipeline. A second call of a setter replaces
+      the first. The attribute takes only `name`, and must refuse any other key with an error
+      that names the setter.
+   - e. `latest_date_only` must compile only on a dated task. Building the registry must refuse
+      `if_changed` or `accepts` on a task with no input, because neither can do anything there.
+   - f. Building the registry must refuse a setting that cannot work (`attempts` 0; a zero
+      `timeout`, `kill_grace`, `recheck_every`, `give_up_after`, `keep_runs_for` or
+      `expect_success_every`; `keep_runs_at_most` 0; `retry_on` or `backoff` with one attempt; a
+      backoff whose first value is above its maximum), because a role then refuses to start and
+      the mistake never reaches a deployment.
+   - g. `queue` takes a `Queue`, so a string does not compile, and `Queue::named` refuses, in a
+      const at compile time, a name that is empty or has a character other than an ASCII letter,
+      a digit, `_` or `-`, because a misspelt queue is one no worker serves.
+   - h. A task whose function takes `dry_run: DryRun` implements `SupportsDryRun`; only such a
+      task accepts a dry run.
 3. Every task compiled into the binary must be named in exactly one pipeline. Building the registry
    (which every role, `check`, `run-once`, `InAppClient` and every child process do) must fail on
    any problem listed in [Testing](../build/testing.md#check), and a role
@@ -104,9 +107,9 @@ Modules: `task/`, `definition.rs`, `registry/`, `check.rs`, `year_ahead.rs`, `en
 10. A task's `dates` rule, returning `DateIs`, is a named function of the date, `fn(NaiveDate)`,
     or of the date and the task's input, `fn(NaiveDate, &Input)`, called synchronously; a rule
     reads no state, so planning a schedule never builds the definition's state. A task's `accepts`
-    rule is a named function of the input, `fn(&Input) -> bool`. The attribute must take each as a
-    path, and the macro must refuse a closure or any other expression, because each rule is shown
-    by its name, the path's last segment. `DateIs` is opaque: `DateIs::open()`,
+    rule is a named function of the input, `fn(&Input) -> bool`. Building the registry must refuse
+    a rule that is a closure, a function pointer, a reference or a box, because each rule is shown
+    by its function's name. `DateIs` is opaque: `DateIs::open()`,
     `DateIs::off(reason)` and `DateIs::open_if(condition, reason)`, then `.from(at)` and
     `.until(at)`, which do nothing to an off date. Undated tasks may have a `dates` rule too; an
     undated run's date for them is the date it was due, in the definition's zone, as
@@ -314,10 +317,12 @@ and their input hashes are equal.
    | Task limit | Turn key |
    | --- | --- |
    | Default | `<task>:<input hash>`, or `<task>@<date>:<input hash>` for a dated run |
-   | `one_per = field` | `<task>:<field>=<the field's value as JSON>` |
+   | `.one_per("field")` | `<task>:<field>=<the field's value as JSON>` |
 
-   Only `one_per` may build a field turn (`Turn::OnePer` holds a `OnePerField` that only the
-   macro makes), because the field's value comes from a function the macro generates beside it.
+   The field is named as the input's JSON spells it, and its value is read from the stored input,
+   so reading it runs no product code. Only `.one_per` builds a field turn, and building the
+   registry must refuse a field that is not one of the input's fields (`TaskData::shape()`),
+   because a missing field would give every run the same turn.
 
 8. At most one run with a given turn key and `calls > 0` may exist (a unique index). Because
    `calls` never decreases, a run holds its turn from its first call until it leaves
@@ -424,8 +429,8 @@ then a `.map`.
 2. `check` must refuse two links of one child whose parents share a task among their ancestors or
    themselves, because one chain could then create the child once through each. So a chain can
    satisfy at most one link of a child, and once per chain per child is once per chain per link.
-3. A link's `.when` rule must be a named function; `check` refuses a closure, because the skip
-   reason and the console show its name.
+3. A link's `.when` rule must be a named function; `check` refuses a closure, a function pointer,
+   a reference or a box, because the skip reason and the console show its name.
 
 **Child creation.** For each task linked after the ended run's task, through the link that names
 it, a child must be created when all of these hold:
@@ -684,8 +689,8 @@ Modules: `process.rs`, `worker/child_handle.rs`, `worker/call.rs`, `child_proces
      panic fails the run as `panic`. Code that hangs holds its thread until it returns, while the
      run fails at its timeout; code that aborts the process takes the worker down, and the
      reaper takes its runs back (section 9);
-   - in the server process: a schedule's rule and its task's dates rule (section 8); decoding, hashing and reading the `one_per` field of an input before a run is
-     created, and decoding an output set by hand; for the preview of a start with
+   - in the server process: a schedule's rule and its task's dates rule (section 8); decoding and
+     hashing an input before a run is created, and decoding an output set by hand; for the preview of a start with
      `ignore_conditions` (rule 14.9), the task's `accepts` rule, where a panic
      counts as false; and the `on_event` callback (section 12).
 
@@ -882,11 +887,12 @@ Modules: `server/http.rs` (listener and routes), `rpc/` (`server.rs`, `api_keys.
 **Requests.**
 
 7. A start's input must be decoded strictly into the task's input type; failure is `bad_input`. A
-   dry run of a task without `supports_dry_run` is `bad_input`. An unknown task is `not_found`. A
+   dry run of a task whose function does not take `dry_run: DryRun` is `bad_input`. An unknown task is `not_found`. A
    `for_date` for an undated task must be refused as `bad_request`, naming the field. The typed
    starts (`run.start`, `InAppClient`) must offer `.for_date` only for a dated task and `.dry_run()`
-   only for a task marked `supports_dry_run`, so neither mistake compiles there; `run.start` gives
-   the calling run's date only to a dated task, because a dated run's children may be undated. A word outside its set in a filter of `runs.list`
+   only for a task whose function takes `dry_run: DryRun`, so neither mistake compiles there;
+   `run.start` gives the calling run's date only to a dated task, because a dated run's children
+   may be undated, and starts a real run, even from a dry run, unless it adds `.dry_run()`. A word outside its set in a filter of `runs.list`
    (`unknown` included) must be refused as `bad_request` naming the words it takes; a stored word
    outside its set (written by a newer server) reads as `unknown`, because during a rolling
    deploy an older server reads what a newer one wrote. Running a

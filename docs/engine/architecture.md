@@ -89,10 +89,11 @@ message broker; [Performance](performance.md#at-scale) measures how far that goe
 | `registry/checks.rs` | The checks of the whole definition once every pipeline is read: links, needs, cycles and joins; returns each task's children. |
 | `registry/dates.rs` | What a task's one `dates` rule says about a date (every date, at any time, without one): its valid dates, when a date is ready (`from`), its latest start (`until`), the default date, the previous valid date, the date of a start, an undated run's date, and the day a run's work is for (`work_day`). |
 | `describe.rs` | Tasks and schedules in words, for `check` and the views. |
-| `task/mod.rs` | The `Task` trait, with its date kind `Task::Date`; `SupportsDryRun`, which `#[task(supports_dry_run)]` implements and a typed start's `.dry_run()` requires; `RunsWith<S>`, which `#[task]` implements for the state a task takes and `Pipeline<S>::task` requires; and `TaskSpec`, a task with its types erased (its body holds the definition's lazy state when it takes it, so the registry is not generic), including the facts its attribute gives (`dates`, `accepts`, `if_changed`, `latest_date_only`); input normalising and hashing. |
+| `task/mod.rs` | The `Task` trait, with its date kind `Task::Date`; `SupportsDryRun`, which `#[task]` and `#[program]` implement for a function that takes `dry_run: DryRun` and a typed start's `.dry_run()` requires; `RunsWith<S>`, which `#[task]` implements for the state a task takes and `Pipeline<S>::task` requires; and `TaskSpec`, a task with its types erased (its body holds the definition's lazy state when it takes it, so the registry is not generic), including the settings its pipeline entry gives (limits, `dates`, `accepts`, `if_changed`, `latest_date_only`); input normalising and hashing, and reading a `one_per` field from the input's JSON. |
+| `task/dry_run.rs` | `DryRun`, the dry-run flag a task's function may take, and the helpers the macros' generated code calls to give it. |
 | `task/data.rs` | `TaskData`, shapes, the canonical identity hash. |
 | `task/outcome.rs` | `TaskResult`, `TaskError`, `skip`, `not_ready`, `fail`, `Outcome`. |
-| `task/limits.rs` | `Limits`, its defaults, backoff and retry rules; the macros' generated code reaches it through `__private`. |
+| `task/limits.rs` | `Limits`, its defaults, `Backoff` and `RetryOn`, and the problems of settings that cannot work, which `check` reports. |
 | `task/queue.rs` | `Queue`, a queue named once as a const, its name checked when the const is built. |
 | `task/date_kind.rs` | The sealed `DateKind` (`Dated`, `Undated`), and `DatedTask` and `UndatedTask`, which the macros implement, so what only a dated task has (`.for_date`, `done_on_same_date`, `TestRun::dated`) does not compile for another. |
 | `task/program.rs` | `Program`, `ProgramSpec`, `ProgramEnv` (the variables every program gets), the program environment names. |
@@ -100,13 +101,13 @@ message broker; [Performance](performance.md#at-scale) measures how far that goe
 | `task/warnings.rs` | A call's `run.warn` warnings, bounded. |
 | `task/for_date.rs` | `ForDate`, the date a dated task's run is for. |
 | `task/choices.rs` | The values a person can pick for a field: an enum's unit variants, read from its serde code. |
-| `pipeline/mod.rs` | `Pipeline<S>` and `TaskBuilder`: what starts a task and on what conditions (schedules, links, needs). A task's own facts, `accepts` among them, are in its attribute, so a pipeline holds only relations. |
-| `pipeline/link.rs` | Link parents (one task or a tuple), `.when`, `.map`, and the `.when` rule's name. `.after` and `.or_after` are in `pipeline/mod.rs`. |
+| `pipeline/mod.rs` | `Pipeline<S>` and `TaskBuilder`: what starts a task and on what conditions (schedules, links, needs), and the task's settings (limits, `dates`, `accepts`, `if_changed`, `latest_date_only`). |
+| `pipeline/link.rs` | Link parents (one task or a tuple), `.when`, `.map`, and the `.when` rule's name; `unnamed`, which tells `check` when a `.when`, `dates` or `accepts` rule is not a named function. `.after` and `.or_after` are in `pipeline/mod.rs`. |
 | `pipeline/need.rs` | `done_within`, `done_on_same_date`; a `Need` carries the needing task, so `done_on_same_date` requires both tasks dated. |
 | `schedule/mod.rs` | `daily_at`, `every`, the schedule builder `Schedule<I, D>` (its input `.input(value)`, `.named`, `.decide`) and `Occurrence`. `D` is the task's date kind, so only a dated task's rule can choose a date. |
 | `schedule/decide.rs` | A schedule's rule: the public `Fire<D>` it returns, and its erased form, `Verdict`, that firing acts on. |
 | `schedule/compile.rs` | A schedule ready to fire: its name, and its times checked. |
-| `schedule/rule.rs` | A task's `dates` rule as the product writes it: the public `DateRule` trait that takes it with or without the task's input, and the type-erased `DatesRule`, named by the attribute and compared by its function for linked tasks. |
+| `schedule/rule.rs` | A task's `dates` rule as the product writes it: the public `DateRule` trait that takes it with or without the task's input, and the type-erased `DatesRule`, given by the pipeline entry's `.dates(…)` and compared by its function for linked tasks. |
 | `schedule/times.rs` | Turning a schedule and a date into occurrences; zone resolution. Pure. |
 | `schedule/plan.rs` | A date's plan and deciding one occurrence ([spec, rules 8.1-8.2](spec.md#8-schedules-and-occurrences)); occurrences between two instants; the next runs through the rule (`next_runs`); the catch-up walk over missed occurrences and the dropped ones; the times hash and an occurrence's expiry. No database: the caller reads the overrides. Every caller decides an occurrence through `plan::decide`. |
 | `state.rs` | `LazyState<S>`: the definition's state, built at most once per process, on the first call of a task that takes it. |
@@ -191,7 +192,7 @@ message broker; [Performance](performance.md#at-scale) measures how far that goe
 | `lib.rs` | The entry points of `#[task]`, `#[program]` and `#[derive(TaskData)]`, each handing over to its module below, with their doc comments. |
 | `task.rs` | `#[task]`: signature checks, the handle, `.test`, and the task's `RunsWith<S>`: for every `S` when it takes no state, for its own `S` alone when it takes `&S`. |
 | `program.rs` | `#[program]`'s signature and parts. |
-| `limits.rs` | Parsing the arguments both attributes take: limits, refusing a literal value that cannot work; the name; and the task's own facts (`dates` and `accepts`, each a path named by its last segment, `latest_date_only`, `if_changed`). |
+| `arguments.rs` | Parsing the arguments both attributes take: only `name`. Any other key is refused with an error that names the pipeline entry's setter. |
 | `data.rs` | `#[derive(TaskData)]`. |
 | `doc.rs` | A function's or field's doc comment, as the console shows it. |
 

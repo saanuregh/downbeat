@@ -5,8 +5,8 @@ For product developers wiring tasks together. It covers links, joins, several li
 order conditions are checked in, and the rules that keep the same work from running twice. Its words are defined in the [glossary](../reference/glossary.md).
 
 A pipeline is a function that names a group of tasks belonging to one flow, and says for each task
-what starts it and on what conditions. It reads from top to bottom as the flow. It may also be a
-closure, which can capture a value such as the
+what starts it, on what conditions, and the task's [settings](limits.md). It reads from top to
+bottom as the flow. It may also be a closure, which can capture a value such as the
 [deployment](schedules.md#different-deployments).
 
 ```rust
@@ -24,9 +24,9 @@ definition.pipeline("market_hours", market_hours);
 - Every task is named in exactly one pipeline. A task that only people or programs start is named
   too, as a bare `pipeline.task(name);`. `check` fails on a task no pipeline names, and on a task
   named twice.
-- A pipeline says nothing about what a task is on its own. Its limits, its `dates` and `accepts`
-  rules and `if_changed` live in its [attribute](limits.md), because they hold however the
-  task is started.
+- A task's [settings](limits.md), such as `.queue(…)`, `.timeout(…)`, its `dates` and `accepts`
+  rules and `if_changed`, are written on its entry too. They bind every start, however the task is
+  started, because a task is in exactly one pipeline.
 - A false condition ends the run as `skipped`, with a sentence that names the condition, so there
   is always a row that says what happened.
 
@@ -36,9 +36,9 @@ definition.pipeline("market_hours", market_hours);
 | Another task succeeding | `.after(parent)`, and `.or_after(other)` for each other link |
 | A test of what one link's parents handed over | `.after(parent.when(rule))`, a named `fn(&Output) -> bool` |
 | Another task having done its part | `.needs(task.done_within(…))`, `.needs(task.done_on_same_date())` |
-| A test of the input | `#[task(accepts = rule)]` on the task, a named `fn(&Input) -> bool`; see [accepting an input](tasks.md#accepting-an-input) |
-| An input that changed | `#[task(if_changed)]` on the task |
-| The task's own dates, when each is ready, and its latest start | `#[task(dates = rule)]` on the task; see [a task's dates](dated-tasks.md#a-tasks-dates) |
+| A test of the input | `.accepts(rule)`, a named `fn(&Input) -> bool`; see [accepting an input](tasks.md#accepting-an-input) |
+| An input that changed | `.if_changed()` |
+| The task's own dates, when each is ready, and its latest start | `.dates(rule)`; see [a task's dates](dated-tasks.md#a-tasks-dates) |
 
 ## Links: data flows from parent to child
 
@@ -135,7 +135,8 @@ pipeline.task(send_summary).after(build_candles.when(has_rows).map(|c: Candles| 
 ```
 
 - The rule is a named `fn(&Output) -> bool` of the parent's output, or of the tuple of a join's
-  outputs. `check` refuses a closure, because the skip reason and the console show its name.
+  outputs. `check` refuses a closure, a function pointer, a reference or a box, because the skip
+  reason and the console show its name.
 - It runs in the worker when the child is prepared, under the child's timeout, before `.map` and
   before [every other condition](#the-order-conditions-are-checked-in). No product code runs when
   the child is created.
@@ -151,7 +152,7 @@ pipeline.task(send_summary).after(build_candles.when(has_rows).map(|c: Candles| 
 Both skip a run whose data is not worth working on. Ask: would any other start with this input,
 such as a person's or a program's, also be wrong?
 
-- Yes: it is the task's own rule. Write `#[task(accepts = rule)]`, which binds every start; see
+- Yes: it is the task's own rule. Write `.accepts(rule)` on the task's entry, which binds every start; see
   [accepting an input](tasks.md#accepting-an-input).
 - No: it is about this link only. Write `.when(rule)` on the link, which no other start, schedule
   or link sees.
@@ -255,15 +256,15 @@ pipeline.task(sync_accounts).needs(refresh_token.done_within(18.hours()));
 ## Only when something changed
 
 ```rust
-#[task(if_changed)]
+#[task]
 async fn build_candles(_run: Run, prices: Prices) -> TaskResult<Candles> {
     Ok(Candles { date: prices.date, rows: prices.count })
 }
 
-pipeline.task(build_candles).after(fetch_prices);
+pipeline.task(build_candles).if_changed().after(fetch_prices);
 ```
 
-`#[task(if_changed)]` skips a run whose input equals the input this task last succeeded on, as
+`.if_changed()` skips a run whose input equals the input this task last succeeded on, as
 `input_unchanged`. Since a child's input is its parent's output, it reads as "only when the parent
 produced something new".
 
@@ -271,15 +272,15 @@ produced something new".
 - It compares with the last *success*. An input that changes and changes back is processed again,
   and a task whose last run failed tries the same input again. A dry run's success does not count.
 - For a dated task it compares only within the run's date.
-- For a task with `one_per = field`, it compares with the last success for the same value of that
+- For a task with `.one_per("field")`, it compares with the last success for the same value of that
   field.
 - It applies only to runs a schedule or a link started. A run that a person or program starts,
   retries or backfills does the work.
 - For a schedule whose later times only try again once the work is done, use
   [`.until_done()`](schedules.md#trying-until-the-work-is-done) on the schedule instead: it counts a
   success of any start, and leaves links alone.
-- `if_changed` on a task with no input fails to compile or [`check`](testing.md#check); see
-  [limits](limits.md).
+- `if_changed` on a task with no input is a [`check`](testing.md#check) problem; see
+  [task settings](limits.md#what-check-refuses).
 
 ## The order conditions are checked in
 
@@ -342,9 +343,9 @@ and a request made with `even_if_queued`, `dry_run`, `without_children`, `ignore
   shows under the schedule's next occurrence when that joined it, and under no occurrence when any
   other start, such as Run now, joined it.
 
-**Rule 2 has no exceptions.** One limit widens it:
+**Rule 2 has no exceptions.** One setting widens it:
 
-- `one_per = field` makes every run with the same value of that field wait for the others, whatever
+- `.one_per("field")` makes every run with the same value of that field wait for the others, whatever
   the rest of its input. A task with no input already runs one at a time, because all its runs are
   the same work.
 - A run that waits for this rule shows `queued_because = waiting_turn`. Waiting counts toward

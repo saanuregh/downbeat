@@ -85,8 +85,7 @@ where
     }
 }
 
-/// Erases a rule written in either shape, named `name`, the function's name as the attribute
-/// writes it.
+/// Erases a rule written in either shape, named `name`, the function's own name.
 pub(crate) fn erase<I, M>(rule: impl DateRule<I, M>, name: &'static str) -> DatesRule {
     sealed::Erase::erase(rule, name).0
 }

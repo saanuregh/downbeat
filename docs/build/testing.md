@@ -59,7 +59,7 @@ that:
 | `.in_zone(downbeat::chrono_tz::Asia::Kolkata)` | The zone `run.today()` and `run.due_date()` use (UTC otherwise). |
 | `.attempt(n)` | `run.attempt()`. |
 | `.already_cancelled()` | A run already asked to stop. |
-| `.dry_run()` | `run.is_dry_run()` is true. Only for a task marked `supports_dry_run`; on another task it fails to compile. |
+| `.dry_run()` | `dry_run.is_on()` is true. Only for a task whose function takes `dry_run: DryRun`; on another task it fails to compile. A test of a helper that takes the flag makes one with `DryRun::from(true)`. |
 | `.last_checkpoint(&state)` | `run.last_checkpoint()` returns this state. |
 | `.program_ending(outcome)` | How the next program step ends; one per step, in order. See [Program steps](#program-steps). |
 | `.with_state(state)` | The `&S` a task that takes the definition's [state](tasks.md#state) gets. The test of a task that takes `&S` takes only a run holding an `S`, so leaving it out fails to compile, with an error that names `.with_state`; a task with no state takes a run with any state. |
@@ -174,19 +174,20 @@ evening, and two missed during an hour's outage.
 the fix, on:
 
 - two pipelines or two schedules with the same name, or a task named in two pipelines;
-- two tasks compiled into the binary with the same name (give one another with `name = "…"`);
+- two tasks compiled into the binary with the same name (give one another with `#[task(name = "…")]`);
 - a `#[task]` or `#[program]` compiled into the binary that no pipeline names;
 - a link to a task no pipeline names, a parent listed twice, a cycle, or a join whose parents share
   no first task;
 - a task named as a parent in two links of one child, two links of one child where one task leads
-  to the parents of both, and a link's `.when` rule written as a closure (see
-  [several links](pipelines.md#several-links-or_after));
-- `if_changed` on a task whose input type is `()`, a task that needs itself;
-- limits that cannot work, when written as a const or another expression rather than a literal,
-  which fails to compile instead (see [limits](limits.md)): `retry_on` or `backoff` on a
-  task with one attempt, where they do nothing; `attempts = 0`; a backoff whose first delay is
-  above its maximum; a zero `timeout`, `recheck_every` or `give_up_after`; `keep_runs_at_most = 0`
-  (a zero `kill_grace`, `keep_runs_for` or `expect_success_every` written that way is not checked);
+  to the parents of both, and a link's `.when` rule written as a closure, a function pointer, a
+  reference or a box (see [several links](pipelines.md#several-links-or_after));
+- a task that needs itself;
+- [settings that cannot work](limits.md#what-check-refuses): `retry_on` or `backoff` on a task
+  with one attempt, where they do nothing; `.attempts(0)`; a backoff whose first delay is above
+  its maximum; a zero `timeout`, `kill_grace`, `recheck_every`, `give_up_after`, `keep_runs_for`
+  or `expect_success_every`; `.keep_runs_at_most(0)`; `if_changed` or `accepts` on a task with no
+  input; a `one_per` field that is not one of the input's fields; a `dates` or `accepts` rule
+  written as a closure, a function pointer, a reference or a box;
 - an interval under one second or over one day, a second schedule with no name, `daily_at` with no
   times, an input that cannot be written as JSON (a time that does not exist fails to compile with
   `time!`, and `.for_date` on an undated task's schedule does not compile);

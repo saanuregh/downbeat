@@ -1,5 +1,0 @@
-error: backoff starts at 2.hours(), above its maximum of 10.minutes(); write it first..=max
- --> tests/compile_fail/backoff_starts_above_its_max.rs:3:32
-  |
-3 | #[task(attempts = 3, backoff = 2.hours()..=10.minutes())]
-  |                                ^^^^^^^^^^^^^^^^^^^^^^^^

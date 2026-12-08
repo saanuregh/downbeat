@@ -35,7 +35,8 @@ pub use dry_run::{run_dry_run, test_dry_run};
 pub use for_date::ForDate;
 #[doc(hidden)]
 pub use for_date::{program_date, run_date, test_date};
-pub use limits::{Backoff, Limits, OnePerField, RetryOn, RetryOnSet, Turn};
+pub use limits::{Backoff, RetryOn};
+pub(crate) use limits::{Limits, OnePerField, RetryOnSet, Turn};
 pub(crate) use outcome::TaskEnding;
 pub use outcome::{Outcome, TaskError, TaskResult, fail, not_ready, skip};
 pub use program::{EXIT_NOT_READY, EXIT_SKIP, Program, ProgramSpec, program_spec};
@@ -46,7 +47,7 @@ pub use run::{MAX_VALUE_BYTES, Run, Start};
 pub(crate) use run::{RunLink, RunStartRequest, decode, storable_text, without_nul};
 pub(crate) use warnings::Warnings;
 
-use crate::schedule::{DateRule, DatesRule, erase};
+use crate::schedule::DatesRule;
 use crate::state::LazyState;
 
 /// Every `#[task]` and `#[program]` in the binary registers its name here, so `check` can name a
@@ -141,7 +142,7 @@ impl std::fmt::Debug for TaskSpec {
 /// input could not be read.
 #[derive(Clone)]
 pub(crate) struct AcceptsRule {
-    /// The rule function's name, as the attribute writes it.
+    /// The rule function's name.
     pub(crate) name: &'static str,
     pub(crate) test: AcceptsTest,
 }
@@ -218,21 +219,23 @@ fn field_value_text(input: &Value, field: &str) -> std::result::Result<String, S
 impl TaskSpec {
     /// A task done by a Rust function. Used by `#[task]`.
     #[doc(hidden)]
-    pub fn function<J: Task>(description: Option<&'static str>, limits: Limits, body: FunctionBody) -> Self {
-        Self::new::<J>(description, limits, Body::Function(body))
+    pub fn function<J: Task>(description: Option<&'static str>, body: FunctionBody) -> Self {
+        Self::new::<J>(description, Body::Function(body))
     }
 
     /// A task done by a program. Used by `#[program]`.
     #[doc(hidden)]
-    pub fn program<J: Task>(description: Option<&'static str>, limits: Limits, program: ProgramFn) -> Self {
-        Self::new::<J>(description, limits, Body::Program(program))
+    pub fn program<J: Task>(description: Option<&'static str>, program: ProgramFn) -> Self {
+        Self::new::<J>(description, Body::Program(program))
     }
 
-    fn new<J: Task>(description: Option<&'static str>, limits: Limits, body: Body) -> Self {
+    /// The task as its function makes it, with the default limits and rules; its pipeline entry
+    /// sets the rest.
+    fn new<J: Task>(description: Option<&'static str>, body: Body) -> Self {
         TaskSpec {
             name: J::NAME,
             description,
-            limits,
+            limits: Limits::DEFAULT,
             input: J::Input::shape(),
             output: J::Output::shape(),
             takes_input: TypeId::of::<J::Input>() != TypeId::of::<()>(),
@@ -246,40 +249,6 @@ impl TaskSpec {
             input_ops: InputOps { normalize: normalize::<J::Input>, hash: hash::<J::Input> },
             normalize_output: normalize::<J::Output>,
         }
-    }
-
-    /// The same task, `latest_date_only`. Used by `#[task]` and `#[program]` on a dated task.
-    #[doc(hidden)]
-    #[must_use]
-    pub fn latest_date_only(mut self) -> Self {
-        self.latest_date_only = true;
-        self
-    }
-
-    /// The same task with a `dates` rule, the function named `name`. Used by `#[task]` and
-    /// `#[program]`.
-    #[doc(hidden)]
-    #[must_use]
-    pub fn with_dates<J: Task, M>(mut self, rule: impl DateRule<J::Input, M>, name: &'static str) -> Self {
-        self.dates = Some(erase(rule, name));
-        self
-    }
-
-    /// The same task with an `accepts` rule, the function named `name`. Used by `#[task]` and
-    /// `#[program]`.
-    #[doc(hidden)]
-    #[must_use]
-    pub fn with_accepts<J: Task>(mut self, rule: fn(&J::Input) -> bool, name: &'static str) -> Self {
-        self.accepts = Some(accepts_rule::<J::Input, _>(rule, name));
-        self
-    }
-
-    /// The same task, skipping a run whose input has not changed. Used by `#[task]` and `#[program]`.
-    #[doc(hidden)]
-    #[must_use]
-    pub fn if_changed(mut self) -> Self {
-        self.if_changed = true;
-        self
     }
 
     /// The same task, accepting a dry run. Used by `#[task]` and `#[program]` on a function that

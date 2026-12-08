@@ -5,10 +5,14 @@ fn weekdays(_date: NaiveDate) -> bool {
     true
 }
 
-#[task(dates = weekdays)]
+#[task]
 async fn summary(_run: Run, date: ForDate) -> TaskResult<()> {
     let _ = date;
     Ok(())
+}
+
+fn summaries(pipeline: &mut Pipeline) {
+    pipeline.task(summary).dates(weekdays);
 }
 
 fn main() {}

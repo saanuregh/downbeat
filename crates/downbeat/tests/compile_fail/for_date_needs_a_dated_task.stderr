@@ -10,7 +10,7 @@ help: the trait `DatedTask` is not implemented for `undated_target`
  4 | #[task]
    | ^^^^^^^
    = note: a dated task's function takes `date: ForDate` right after `run: Run` (a `#[program]` takes it first)
-   = note: only a dated task has `.for_date(…)` on a start, `done_on_same_date()` and `TestRun::dated`; test an undated task with `TestRun::new(task)`
+   = note: only a dated task has `.for_date(…)` on a start, `.latest_date_only()`, `done_on_same_date()` and `TestRun::dated`; test an undated task with `TestRun::new(task)`
 help: the trait `DatedTask` is implemented for `starts_it`
   --> tests/compile_fail/for_date_needs_a_dated_task.rs:9:1
    |
@@ -39,7 +39,7 @@ help: the trait `DatedTask` is not implemented for `undated_target`
  4 | #[task]
    | ^^^^^^^
    = note: a dated task's function takes `date: ForDate` right after `run: Run` (a `#[program]` takes it first)
-   = note: only a dated task has `.for_date(…)` on a start, `done_on_same_date()` and `TestRun::dated`; test an undated task with `TestRun::new(task)`
+   = note: only a dated task has `.for_date(…)` on a start, `.latest_date_only()`, `done_on_same_date()` and `TestRun::dated`; test an undated task with `TestRun::new(task)`
 help: the trait `DatedTask` is implemented for `starts_it`
   --> tests/compile_fail/for_date_needs_a_dated_task.rs:9:1
    |

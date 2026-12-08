@@ -9,14 +9,14 @@ after `run`. Every run of it is then *for* a date, and downbeat carries that dat
 
 ```rust
 /// The day's summary, from that day's candles.
-#[task(dates = trading_days)]
+#[task]
 async fn summarise_day(run: Run, date: ForDate) -> TaskResult<u32> {
     run.progress(format!("summarising {date}"));
     Ok(0)
 }
 
 /// Publishes what `summarise_day` made, for the same day.
-#[task(dates = trading_days)]
+#[task]
 async fn publish_summary(run: Run, date: ForDate, rows: u32) -> TaskResult<()> {
     run.progress(format!("publishing {rows} rows for {date}"));
     Ok(())
@@ -25,6 +25,7 @@ async fn publish_summary(run: Run, date: ForDate, rows: u32) -> TaskResult<()> {
 fn summaries(pipeline: &mut Pipeline) {
     pipeline
         .task(summarise_day)
+        .dates(trading_days)
         .schedule(daily_at([time!("18:00")]))
         .schedule(daily_at([time!("07:30")]).named("summarise_day_next_morning").decide(|o| {
             match downbeat::dates::latest_open_before(trading_days, o.date()) {
@@ -32,7 +33,7 @@ fn summaries(pipeline: &mut Pipeline) {
                 None => Fire::skip("no trading day in the month before"),
             }
         }));
-    pipeline.task(publish_summary).after(summarise_day);
+    pipeline.task(publish_summary).dates(trading_days).after(summarise_day);
 }
 ```
 
@@ -40,9 +41,9 @@ fn summaries(pipeline: &mut Pipeline) {
 
 ## A task's dates
 
-`#[task(dates = rule)]` names a function of the date, `fn(NaiveDate) -> DateIs`. For each date it
-says whether the date is one of the task's, when a run for it may start, and by when. Without a
-rule, every date is, at any time.
+`.dates(rule)` on the task's pipeline entry names a function of the date,
+`fn(NaiveDate) -> DateIs`. For each date it says whether the date is one of the task's, when a run
+for it may start, and by when. Without a rule, every date is, at any time.
 
 | `DateIs` | Meaning |
 | --- | --- |
@@ -82,6 +83,8 @@ rule, every date is, at any time.
   carries the whole chain. A task with several links skips it only when each link has a parent
   that names the rule, because which link created the run is not known before each call. A
   linked task that names a rule of its own checks all of it, even when it gives the same times.
+- The rule is a named function, because its name is shown wherever it has an effect. A closure,
+  a function pointer, a reference or a box is a [`check` problem](testing.md#check).
 - A rule that panics, such as one whose calendar did not load, is a failed call, tried again under
   `retry_on`.
 - The task's schedules create no run for a date it does not have. A schedule whose
@@ -120,29 +123,35 @@ fn sessions_before_open(date: NaiveDate) -> DateIs {
 }
 
 /// The day's report, once the market has closed.
-#[task(dates = closed_sessions)]
+#[task]
 async fn daily_report(_run: Run, date: ForDate) -> TaskResult<()> {
     let _ = date;
     Ok(())
 }
 
 /// Syncs the accounts for the session; worthless once the session has opened.
-#[task(dates = sessions_before_open)]
+#[task]
 async fn sync_accounts(_run: Run, date: ForDate) -> TaskResult<()> {
     let _ = date;
     Ok(())
 }
 
 /// Clears the intraday quotes of today, a trading day.
-#[task(dates = trading_days)]
+#[task]
 async fn clear_intraday_quotes(_run: Run) -> TaskResult<()> {
     Ok(())
 }
 
 fn sessions(pipeline: &mut Pipeline) {
-    pipeline.task(daily_report);
-    pipeline.task(sync_accounts).schedule(daily_at([time!("08:00")]));
-    pipeline.task(clear_intraday_quotes).schedule(daily_at([time!("16:00")]));
+    pipeline.task(daily_report).dates(closed_sessions);
+    pipeline
+        .task(sync_accounts)
+        .dates(sessions_before_open)
+        .schedule(daily_at([time!("08:00")]));
+    pipeline
+        .task(clear_intraday_quotes)
+        .dates(trading_days)
+        .schedule(daily_at([time!("16:00")]));
 }
 ```
 
@@ -178,15 +187,15 @@ let open = downbeat::dates::is_open(trading_days, christmas);
   date.
 - Any dated task can be [backfilled](../operate/actions.md), including one that only follows
   another.
-- `#[task(latest_date_only)]` is for work that only makes sense for the newest date, such as filling
-  a live cache. A run for a date older than one the task has already succeeded for, not as a dry
+- `.latest_date_only()` is for work that only makes sense for the newest date, such as filling a
+  live cache. A run for a date older than one the task has already succeeded for, not as a dry
   run, is skipped as `not_latest_date`, so older results never overwrite newer ones. Such a task
   cannot be backfilled.
 - Making a task dated needs no other step, except for its runs queued before the deploy: they have
   no date, so each fails as `bad_input` when a worker claims it. See
   [rolling deploys](../run/upgrades.md#rolling-deploys).
-- Only a dated task has `.for_date(date)` on a typed start, the `done_on_same_date()`
-  [need](pipelines.md#needs-preconditions), and `TestRun::dated`. Using one on an undated task fails to compile,
+- Only a dated task has `.latest_date_only()` on its pipeline entry, `.for_date(date)` on a typed
+  start, the `done_on_same_date()` [need](pipelines.md#needs-preconditions), and `TestRun::dated`. Using one on an undated task fails to compile,
   with an error that says the task is not dated.
 
 ## An undated task with dates

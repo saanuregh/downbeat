@@ -12,8 +12,8 @@ a link to the page that explains it.
 | Handle | The value `#[task]` or `#[program]` puts in place of the function, under the same name. Pipelines, starts and tests name the task through it, never through a string. See [Tasks](../build/tasks.md). |
 | Program task | A task whose work is an outside program: a `#[program] fn` that returns a `Program`. See [program tasks](../build/program-tasks.md). |
 | State | The one value of the product's own, such as connections and clients, that a definition holds and its tasks take as `&State`. It is built once per process, when a task first needs it. See [state](../build/tasks.md#state). |
-| Task rules | What a task is and how far it may go, written in its `#[task(…)]` attribute and nowhere else: its limits, its `dates` and `accepts` rules, `if_changed` and `latest_date_only`. Every run obeys them, however it was started. |
-| Limit | One task rule about how a run is done, such as `queue`, `timeout`, `attempts` or `one_per`. See [limits](../build/limits.md). |
+| Task settings | What a task is and how far it may go, written on its pipeline entry and nowhere else: its limits, its `dates` and `accepts` rules, `if_changed` and `latest_date_only`. Every run obeys them, however it was started. See [task settings](../build/limits.md). |
+| Limit | One task setting about how a run is done, such as `queue`, `timeout`, `attempts` or `one_per`. See [task settings](../build/limits.md). |
 | `dates` rule | A task rule: a function of a date, and of the input if the task takes one, that says whether the date is one of the task's and, if so, from when and until when its runs may start. See [a task's dates](../build/dated-tasks.md#a-tasks-dates). |
 | `accepts` rule | A task rule: a function of the input that says whether the task does this input. A run whose input it rejects is skipped as `not_accepted`. See [accepting an input](../build/tasks.md#accepting-an-input). |
 | Dated task | A task that takes `date: ForDate`. Each of its runs is for one date, which links carry down the chain. See [dated tasks](../build/dated-tasks.md). |
@@ -24,7 +24,7 @@ a link to the page that explains it.
 | Schedule | A named source of runs for one task: its times (`daily_at` or `every`, in the definition's zone), the input it gives, and its rule. Its state, pauses and overrides are stored under its name. See [Schedules](../build/schedules.md). |
 | Occurrence | One moment a schedule's times name, with its local time and date. |
 | Until done | `.until_done()` on a schedule: its times within a date are tries at one piece of work, so an occurrence whose work already succeeded for its date makes no run, or its run is skipped as `already_done`. See [trying until the work is done](../build/schedules.md#trying-until-the-work-is-done). |
-| Schedule rule | `.decide(…)`: a function of an occurrence that says whether it runs and how: skip with a reason, or run, optionally for another date (`.for_date`) and after a delay (`.delayed`). It can only narrow what the task rules allow. See [deciding each occurrence](../build/schedules.md#deciding-each-occurrence). |
+| Schedule rule | `.decide(…)`: a function of an occurrence that says whether it runs and how: skip with a reason, or run, optionally for another date (`.for_date`) and after a delay (`.delayed`). It can only narrow what the task settings allow. See [deciding each occurrence](../build/schedules.md#deciding-each-occurrence). |
 | Condition | A check made before a run's first call: its link's `.when`, its `dates` rule, `accepts`, `latest_date_only`, its schedule's `.until_done()`, needs and `if_changed`. A false condition skips the run, with a reason that names it. See [the order conditions are checked in](../build/pipelines.md#the-order-conditions-are-checked-in). |
 
 ## What happens
@@ -50,7 +50,7 @@ a link to the page that explains it.
 | Server | The process that fires schedules, runs backfills, delivers events, and serves the API and the console. See [Deploy](../run/deploy.md). |
 | Worker | The process that claims runs from the queues it serves and calls their tasks, each call in a child process. |
 | Slot | One place in a worker for a run of a queue: a worker with four slots on a queue runs at most four of its runs at once. `DOWNBEAT_QUEUES` sets them. See [Sizing](../run/sizing.md#queues-and-slots). |
-| Queue | A named line of runs. Each task names one as a limit, and a worker serves the queues it is given. See [Sizing](../run/sizing.md). |
+| Queue | A named line of runs. Each task names one in its settings, and a worker serves the queues it is given. See [Sizing](../run/sizing.md). |
 | Lease | A worker's time-limited claim on a running run, renewed by heartbeats. When a dead worker's lease expires, the server takes the run back. See [Deploy](../run/deploy.md). |
 | Pause | An operator's stop on everything, a task, a queue or a schedule. Runs wait; nothing is lost. See [Actions](../operate/actions.md). |
 | Override | An operator's note that turns one or more schedules off on one date. See [a dated override](../build/schedules.md#a-dated-override-at-runtime). |

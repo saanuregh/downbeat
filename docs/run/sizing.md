@@ -5,7 +5,7 @@ slots, database connections, memory limits, and what the database keeps.
 
 ## Queues and slots
 
-A **queue** is a lane runs wait in, named by the task's `queue` limit (default `default`). A
+A **queue** is a lane runs wait in, named by the task's `.queue(…)` setting (default `default`). A
 **slot** runs one run at a time; each function run gets a new child process.
 
 - `DOWNBEAT_QUEUES=heavy=1,default=8` gives a worker one slot on `heavy` and eight on `default`. Each

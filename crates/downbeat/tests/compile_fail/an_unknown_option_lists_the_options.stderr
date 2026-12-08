@@ -1,5 +1,0 @@
-error: `fresh_process` is not a task option; limits: attempts, backoff, expect_success_every, give_up_after, keep_runs_at_most, keep_runs_for, kill_grace, one_per, priority, queue, recheck_every, retry_on, timeout; also: accepts, dates, if_changed, latest_date_only, name
- --> tests/compile_fail/an_unknown_option_lists_the_options.rs:3:8
-  |
-3 | #[task(fresh_process)]
-  |        ^^^^^^^^^^^^^
