@@ -56,11 +56,14 @@ definition.log_link("https://logs.example.com/search?run={run_id}");
 | --- | --- |
 | `Finished` | A run finished, or a failed run was marked as succeeded. |
 | `WorkerLost` | A worker stopped renewing while a run's function executed. The run got another attempt or failed as `crash`. |
-| `TaskOverdue` | A task with `expect_success_every` has not succeeded for that long. A task that has never run counts from its first run or from when its first schedule was first registered, so a schedule that never fires is reported. Once per lapse, and not while the task, its queue or everything is paused. |
+| `TaskOverdue` | A task with `expect_success_every` has not succeeded for that long. A task that has never run counts from its first run, or from when its first schedule was first registered. So a schedule that never fires is reported. It is sent once per lapse. It is not sent while the task, its queue or everything is paused. |
 | `TaskRecovered` | A task told `TaskOverdue` has succeeded again, with when it was told overdue. Once per lapse. |
-| `OccurrencesDropped` | A schedule's missed occurrences that its rule would have run were dropped because no server ran in time, with the count and the first and last; `at_least` is true when counting stopped at 1,000 rule calls or left out an occurrence whose rule failed. |
+| `OccurrencesDropped` | No server ran in time, so a schedule's missed occurrences were dropped. Only those its rule would have run count. It carries the count and the first and last. `at_least` says the count may be low (see below). |
 | `ScheduleFailed` | Creating a schedule's run failed, for example its rule or its task's dates rule panicked, or the input does not fit the task. It is tried again a minute later; other schedules go on. |
 | `DatabaseUnreachable` | A worker could not renew a lease for a whole lease length and stopped its functions. Sent once the database is back. |
+
+`OccurrencesDropped.at_least` is true when counting stopped at 1,000 rule calls, or left out an
+occurrence whose rule failed ([rule 8.8](../engine/spec.md#8-schedules-and-occurrences)).
 
 ## Log links and redaction
 
@@ -93,7 +96,7 @@ yesterday's failed runs and runs that succeeded with warnings.
 ## What to alert on
 
 `Event::needs_attention()` is true for the rows marked **yes**. The rest are for a dashboard or a
-morning look.
+morning look; a row that is not an event is never delivered to `on_event`.
 
 | Signal | Source | `needs_attention` | Suggested action |
 | --- | --- | --- | --- |
@@ -104,10 +107,10 @@ morning look.
 | A schedule cannot fire | `ScheduleFailed`; `ScheduleView.failing` and the console's Overview while it lasts | yes | A bug in the schedule's rule or its task's dates rule. |
 | A worker was lost | `WorkerLost` | yes | Look for crashes or kills of worker machines. |
 | The database was unreachable | `DatabaseUnreachable` | yes | Look at the database and the network. |
-| A task was removed while runs waited | `Finished` with `failed_because` `task_not_registered` | yes (it failed) | Start the runs again under the task's new name, or let them go. |
-| A run is slow | `slow` on a running run in `runs.list` and the console's Overview: it has run past 1.5 times the 90th percentile of the task's last 20 successful durations, once at least five exist | | Look at it; it may be about to time out. |
-| A run keeps being interrupted | `interruptions` on the run in `runs.list` and the console | | Add checkpoints, or deploy that worker less often. |
+| A task was removed while runs waited | `Finished` with `failed_because` [`task_not_registered`](../operate/runs.md#how-a-run-failed-failed_because) | yes (it failed) | Start the runs again under the task's new name, or let them go. |
+| A run is slow | `slow` on a running run in `runs.list` and the console's Overview: it has run past 1.5 times the 90th percentile of the task's last 20 successful durations, once at least five exist | no (not an event) | Look at it; it may be about to time out. |
+| A run keeps being interrupted | `interruptions` on the run in `runs.list` and the console | no (not an event) | Add checkpoints, or deploy that worker less often. |
 | An overdue task succeeded again | `TaskRecovered` | no | Resolve the overdue alert. |
-| Runs waiting long for a slot | `queues.list`'s `longest_wait_seconds` and `queued_because` | | Add slots or workers ([Sizing](sizing.md)). |
+| Runs waiting long for a slot | `queues.list`'s `longest_wait_seconds` and `queued_because` | no (not an event) | Add slots or workers ([Sizing](sizing.md)). |
 
 Health checks for the processes themselves are in [Deploy](deploy.md#health-checks).

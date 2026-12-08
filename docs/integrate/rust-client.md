@@ -13,7 +13,7 @@ errors) is in [The API](api.md); every method is in the [API reference](../refer
 
 All three check the input against the task's input type before anything is stored, apply
 [the same-work rules](../build/pipelines.md#the-same-work-is-done-once), take the same
-[start options](api.md#start-options), and record who asked.
+[start options](../reference/api.md#start-options), and record who asked.
 
 ## The `downbeat-client` crate
 
@@ -155,7 +155,7 @@ match started {
 - It connects by URL, so it works whatever `sqlx` version the product uses.
 - Its runs are `started_by = client`. `.actor(name)` names who asked, for the audit (default
   `app`). Idempotency keys are separate per actor and per task.
-- Beside the [start options](api.md#start-options) it takes `.actor(name)` and
+- Beside the [start options](../reference/api.md#start-options) it takes `.actor(name)` and
   `.idempotency_key(key)`. It applies every check `tasks.start` applies. It is typed by the task, so
   `.for_date(date)` exists only for a dated task and `.dry_run()` only for a task marked
   `supports_dry_run`; either one on another task fails to compile.

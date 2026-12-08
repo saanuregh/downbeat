@@ -7,11 +7,11 @@ and backfilling. How to read a run first is in [Reading runs](runs.md).
 ## How every action works
 
 - **A preview first.** Each action is a form. Posting it shows what the action would do, one
-  sentence per effect, and for a start that ignores conditions, the conditions that are false now.
-  Nothing changes until you confirm. A refusal says why, with a link back. Resume, Remove (an
-  override) and Check now always do one fixed thing, so their confirm step says that thing
-  without looking at the data, and a refusal, such as resuming something not paused, comes after
-  you confirm.
+  sentence per effect. For a start that ignores conditions, it also lists the conditions that are
+  false now. Nothing changes until you confirm. A refusal says why, with a link back.
+- **Resume, Remove and Check now** have no preview. Each always does one fixed thing, so its
+  confirm step names that thing without looking at the data. A refusal, such as resuming something
+  that is not paused, comes after you confirm. (Remove takes away a dated override.)
 - **The same through the API.** Every action is an [API method](../reference/api.md). Each
   method with a preview in the console takes `preview: true`, which answers the same preview and
   changes nothing.
@@ -61,28 +61,15 @@ The console offers these options:
 | Dry run | The task is told it is a dry run; what it leaves out is up to the task. Only for a task that supports dry runs. |
 | Without children | Nothing linked after this task starts when the run ends. |
 | Even if the same work is already queued | Otherwise a start with the same input joins the run already queued. |
-| Ignore conditions | Run even when the task's `accepts` or `dates` rule, a need, `if_changed` or `latest_date_only` would skip it, and even when the date is not ready. |
+| Ignore conditions | Run even when one of the task's checks would skip it, and even when the date is not ready. The checks are: whether the task takes this input (`accepts`), whether the date is one of its dates (`dates`), whether another task it needs succeeded (a need), whether the input changed (`if_changed`), and whether a newer date already succeeded (`latest_date_only`). |
 
-Through the API a start also takes a priority, a `wait_until` time and a timeout for this run;
-see [start options](../integrate/api.md#start-options).
+Through the API a start also takes a priority, a time to wait until and a timeout for this run;
+see [start options](../reference/api.md#start-options).
 
 ### From a terminal
 
-The product's binary starts a task through the server too, with the same preview, history and
-audit, for tasks started by hand, such as creating a topic or a backfill tool:
-
-```sh
-export DOWNBEAT_SERVER_URL=https://downbeat.internal DOWNBEAT_API_KEY=<a key from keygen>
-<binary> start create_topic --input '{"name":"orders"}' --preview
-<binary> start create_topic --input '{"name":"orders"}'
-```
-
-- The preview prints what the start would do and changes nothing; the second line starts it and
-  prints `created run <id>`, or `joined run <id>` when the same work is already queued.
-- It takes `--for-date` and `--ignore-conditions` as the form's date and option do. The audit
-  records the key's name. Every argument is in the [command line reference](../reference/cli.md#start).
-- `run-once` is different: it calls the function in the terminal's process, with no history and
-  no limits.
+An operator can start a task from a terminal with the product's binary, with the same preview,
+history and audit; see [`<binary> start`](../reference/cli.md#start).
 
 ## Run now
 
@@ -96,9 +83,9 @@ input, as an occurrence now would, such as one broker's read for today.
 - The preview shows the input.
 - Today being off for the schedule by a dated override does not hold it back,
   and neither does a pause of the schedule; the preview says when either applies.
-- The task's own `dates` and `accepts` rules apply, as for any start. When the date the rule gives,
-  or today, is not one of a dated task's dates, the run is for its latest date, and the preview
-  says so.
+- The task's own checks of its dates and its input (its `dates` and `accepts` rules) apply, as for
+  any start. When the date the schedule's rule gives, or today, is not one of a dated task's dates,
+  the run is for its latest date, and the preview says so.
 - When the same work is already queued, it joins that run.
 - The run and its audit entry record the schedule's name.
 
@@ -138,14 +125,14 @@ again.
 
 ## Check now
 
-**Check now…** makes a queued run that waits as `not_ready` or `backing_off` due
-at once. The console offers it only on such a run.
+**Check now…** makes a waiting run due at once, when it waits because it is not ready yet
+(`not_ready`) or waits to try again (`backing_off`). The console offers it only on such a run.
 
 ## Cancel
 
 **Cancel…** ends a waiting run at once as `cancelled`. A running one is asked to stop: the
 worker sees the request at its next heartbeat (15 seconds by default) and kills the function
-after its grace period. The run's `.after` children do not run.
+after its grace period. The runs linked after it (its `.after` children) do not run.
 
 ## Cancel the chain
 
@@ -191,12 +178,14 @@ preview: the preview says how many occurrences the day loses.
 A backfill runs a [dated task](../build/dated-tasks.md) once for each of its dates in a range:
 a scheduled task, or one that only follows another.
 
-- Only a dated task can be backfilled, because only its runs do a given date's work. A
-  `latest_date_only` task cannot be. The console offers **Backfill…** on every other dated task.
+- Only a dated task can be backfilled, because only its runs do a given date's work. A task that
+  runs only for its newest date (`latest_date_only`) cannot be. The console offers **Backfill…** on
+  every other dated task.
 - The dates are the task's own: a date its `dates` rule turns off is passed over. A rule that
   takes the input is asked with the input that date would start with. Dated overrides do not
-  apply. A date whose `from`, by the task's `dates` rule, has not come yet waits until it has, and
-  a date whose `until` has passed ends `expired`.
+  apply.
+- A date whose earliest start (`from`) has not come yet waits until it has. A date whose latest
+  start (`until`) has passed ends `expired`. Both come from the task's `dates` rule.
 - The task's other input, such as a market or a broker, is the same for every date. The console
   fills it in from one of the task's schedules. Through the API, send `input`, or name a `schedule`
   to take each date's input from it, as that schedule would have given it on the date.

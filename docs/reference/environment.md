@@ -26,7 +26,7 @@ with them is in [Deploy](../run/deploy.md) and [Console setup](../run/console.md
 | Variable | Read by | Default | Meaning |
 | --- | --- | --- | --- |
 | `DOWNBEAT_LISTEN` | `server` | Off | Where to serve the API (`POST /rpc`), `/healthz`, `/readyz` and the console, such as `0.0.0.0:7400`. Plain HTTP; put a proxy that terminates TLS in front ([Deploy](../run/deploy.md#the-listener-and-tls)). Needs `DOWNBEAT_API_KEYS` or the console. |
-| `DOWNBEAT_LOCAL` | `server`, `start` | `false` | `true` or `false`. For trying downbeat out. A server listens on `127.0.0.1:7400`, or on `DOWNBEAT_LISTEN`, which must then be a loopback address; its API trusts the development key below, and its console runs without sign-in: everyone is `local@localhost`, and it answers only requests whose `Host` is `127.0.0.1`, `localhost` or `[::1]` on that port. `start` calls such a server with that key, at `DOWNBEAT_SERVER_URL` or `http://127.0.0.1:7400`. Refused with `DOWNBEAT_CONSOLE_URL`. |
+| `DOWNBEAT_LOCAL` | `server`, `start` | `false` | `true` or `false`. For trying downbeat out on one machine: no sign-in and a published key. See [below](#downbeat_local). |
 | `DOWNBEAT_API_KEYS` | `server` | None | The programs that may call the API, as `name=<sha256>` items separated by commas: each program's name and the SHA-256 of its key as 64 hex digits, so the server never holds a key. |
 
 ```sh
@@ -43,6 +43,19 @@ DOWNBEAT_API_KEYS=billing-service=<64 hex digits>,ops-dashboard=<64 hex digits>
 - With the console on and no API keys, every API call is refused.
 - `DOWNBEAT_LOCAL=true` trusts one key instead, named `local`: the published development key
   `downbeat::rpc::LOCAL_DEVELOPMENT_KEY`. Any `DOWNBEAT_API_KEYS` is ignored then.
+
+### `DOWNBEAT_LOCAL`
+
+`DOWNBEAT_LOCAL=true` is for trying downbeat out only.
+
+- A server listens on `127.0.0.1:7400`, or on `DOWNBEAT_LISTEN`, which must then be a loopback
+  address.
+- Its API trusts one published key, `downbeat_local_development_key`.
+- Its console skips sign-in. Every visitor is one stand-in person, `local@localhost`.
+- The console answers only requests whose `Host` is `127.0.0.1`, `localhost` or `[::1]` on that
+  port, so another site cannot reach it through the browser.
+- `start` calls such a server with that key, at `DOWNBEAT_SERVER_URL` or `http://127.0.0.1:7400`.
+- It is refused with `DOWNBEAT_CONSOLE_URL`.
 
 ## Calling a server
 

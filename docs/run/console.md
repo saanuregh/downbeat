@@ -5,8 +5,7 @@ sign-in, the secrets, and how sessions work. What the screens show is in [Screen
 
 The console is part of the server. A server with `DOWNBEAT_LISTEN` serves it on that address,
 beside the API and the health checks, when `DOWNBEAT_CONSOLE_URL` is set or with
-`DOWNBEAT_LOCAL=true`. There
-is nothing else to install.
+`DOWNBEAT_LOCAL=true`. There is nothing else to install.
 
 - The pages are rendered on the server as plain HTML. The only script is a vendored copy of htmx,
   which refreshes the live parts of a page.
@@ -25,12 +24,8 @@ export DOWNBEAT_LOCAL=true
 ```
 
 Then open the address the server logs as `listening`, by default <http://127.0.0.1:7400>.
-
-- `DOWNBEAT_LOCAL=true` skips sign-in. Every visitor is one stand-in person, `local@localhost`.
-- It listens on `127.0.0.1:7400`, or on `DOWNBEAT_LISTEN`, which must then be a loopback address.
-- The console answers only requests whose `Host` is `127.0.0.1`, `localhost` or `[::1]` on that
-  port, so another site cannot reach it through the browser.
-- `DOWNBEAT_LOCAL=true` is refused with `DOWNBEAT_CONSOLE_URL`.
+`DOWNBEAT_LOCAL=true` skips sign-in and listens on this machine only; what else it does is in
+[`DOWNBEAT_LOCAL`](../reference/environment.md#downbeat_local).
 
 ## Turn it on
 
@@ -72,14 +67,14 @@ The server checks all of this at start and refuses to start, naming the problem,
 
 ### Secrets
 
-- `DOWNBEAT_OIDC_CLIENT_SECRET` and `DOWNBEAT_COOKIE_KEY` are never shown, and a task
-  function's child process does not get them.
-- A refusal names the variable but never shows its value.
-- The child process that runs a task function does not get either variable. This stops
-  accidental leaks only: task code runs as the same user and can read the worker's own
-  environment, and conditions, links' `map` and `on_event` run inside the worker. To keep the
-  secrets from task code, run the console in a `server` process and the tasks in separate `worker`
-  processes started without the console's variables.
+- `DOWNBEAT_OIDC_CLIENT_SECRET` and `DOWNBEAT_COOKIE_KEY` are never shown. A refusal names the
+  variable but never shows its value.
+- The child process that runs a task function does not get either variable
+  ([environment](../reference/environment.md#the-console)). This stops accidental leaks only: task
+  code runs as the same user and can read the worker's own environment, and some product code runs
+  inside the worker itself ([threat model](../../SECURITY.md#threat-model-in-brief)). To keep the
+  secrets from task code, run the console in a `server` process and the tasks in separate
+  `worker` processes started without the console's variables.
 - Every server behind one console URL needs the same cookie key, because each must open the
   cookies the others wrote.
 - Changing the cookie key signs everyone out.

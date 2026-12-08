@@ -13,7 +13,9 @@ By default every role brings the `downbeat` schema up to date when it starts, an
 - Migrations are additive, so an engine one version older keeps working against the newer schema
   during a rolling deploy.
 - An engine refuses to start against a schema that has a migration it does not know and that is
-  marked as breaking (`downbeat::Error::NewerSchema`). Deploy the newer build instead.
+  marked as breaking. Its log says "the database's downbeat schema is at version N, which this
+  engine (schema M) cannot use; deploy a newer build" (`downbeat::Error::NewerSchema`). Deploy the
+  newer build instead.
 
 ## Migrating as a separate step
 
@@ -33,9 +35,11 @@ Then run the step before you roll out:
 - `migrate` brings the schema up to date and exits. Several at once are safe, and running it
   again changes nothing. From code, `downbeat::migrate(&database_url).await` does the same.
 - With `Manual`, no role and no `InAppClient` migrates. One whose schema lacks a migration it
-  knows refuses to start with `downbeat::Error::OlderSchema`, which names both versions and says
-  to run `migrate`, rather than run and fail later on a missing table.
-- `downbeat::Error::Database` means the database could not be reached.
+  knows refuses to start, rather than run and fail later on a missing table. Its log says "the
+  database's downbeat schema is at version N, but this engine needs version M; … run
+  `<binary> migrate` (or downbeat::migrate) first" (`downbeat::Error::OlderSchema`).
+- When the database cannot be reached, the log shows the database library's own error
+  (`downbeat::Error::Database`).
 
 ## Database users
 
@@ -51,10 +55,10 @@ Old and new builds may run against one database at the same time.
 
 - A worker claims only runs of tasks its own build contains. A new task's runs wait for a new
   worker; a removed task's queued runs wait for an old one.
-- A queued run of a task a process's build does not have fails as `task_not_registered` once it has
-  waited 24 hours (the default `give_up_after`) past when it was created and due. This is usually
-  a task that was removed or renamed. During a long rolling deploy, an old process can end a new
-  task's runs this way too.
+- A queued run of a task a process's build does not have fails once it has waited long enough,
+  usually because the task was removed or renamed. During a long rolling deploy, an old process
+  can end a new task's runs this way too. How long it waits is in
+  [`task_not_registered`](../operate/runs.md#how-a-run-failed-failed_because).
 - A task that becomes dated finds its queued runs without a date. Each fails as `bad_input` when a
   worker claims it; start the runs again for the dates they were meant for.
 - Deploying a worker interrupts the runs it holds. They go back to the queue and never count as a

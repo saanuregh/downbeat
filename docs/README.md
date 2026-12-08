@@ -37,7 +37,7 @@ Every page, grouped by reader. Each page opens with who it is for and what it gi
 
 | Page | Gives you |
 | --- | --- |
-| [The API](integrate/api.md) | Calling downbeat from any language: keys, start options, idempotency, previews. |
+| [The API](integrate/api.md) | Calling downbeat from any language: a walkthrough of keys, a first call and a start, and a dated task's dates. |
 | [The Rust client](integrate/rust-client.md) | The `downbeat-client` crate, typed task declarations, and `InAppClient`. |
 
 ## Reference: looking something up
@@ -47,7 +47,7 @@ Every page, grouped by reader. Each page opens with who it is for and what it gi
 | [Glossary](reference/glossary.md) | Every word downbeat uses, with its one meaning. |
 | [Command line](reference/cli.md) | Every command of a product binary and its arguments. |
 | [Environment](reference/environment.md) | Every setting downbeat reads. |
-| [API](reference/api.md) | Every API method, with its params, result, preview support and errors. |
+| [API](reference/api.md) | The API's conventions, every method with its params, result and preview support, the start options and the errors. |
 
 ## Engine: contributors
 

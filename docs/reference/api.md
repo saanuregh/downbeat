@@ -1,11 +1,13 @@
 # API reference
 
-For anyone looking up an API method. It lists every method with its params, its result, whether
-it takes a preview, and its errors. How to call the API, with keys, start options and examples,
-is in [The API](../integrate/api.md); the Rust client is in [The Rust client](../integrate/rust-client.md).
+For anyone looking up an API method. It lists the conventions every call follows, every method
+with its params, its result, whether it takes a preview, the start options, and the errors. A
+walkthrough with a key and a first call is in [The API](../integrate/api.md); the Rust client is in
+[The Rust client](../integrate/rust-client.md).
 
-A server with `DOWNBEAT_LISTEN` or `DOWNBEAT_LOCAL=true` serves the API on `POST /rpc`, with one method for
-each operation the console offers; [The API](../integrate/api.md) explains the protocol. Sources:
+A server with `DOWNBEAT_LISTEN` or `DOWNBEAT_LOCAL=true` serves the API on `POST /rpc`. Its protocol
+is JSON-RPC 2.0. It has one method for each operation the console offers, and both run the same
+code. [The API](../integrate/api.md) walks through a first call. Sources:
 
 - Methods and their params: [`crates/downbeat-client/src/request.rs`](../../crates/downbeat-client/src/request.rs) (`Request`).
 - Params and result types: [`crates/downbeat-client/src/types/`](../../crates/downbeat-client/src/types/mod.rs), re-exported as `downbeat::rpc::types`.
@@ -13,6 +15,7 @@ each operation the console offers; [The API](../integrate/api.md) explains the p
 
 ## Conventions
 
+- **Method names** are `<resource>.<verb>`, such as `tasks.start`, `runs.cancel` or `pauses.add`.
 - **One call per request.** The body is one request object with `jsonrpc: "2.0"`,
   `method`, `params` and an `id` (a string, a number or null), which the answer echoes. Batches and
   notifications (no `id`) are refused. The body is limited to 256 KiB.
@@ -31,9 +34,16 @@ each operation the console offers; [The API](../integrate/api.md) explains the p
   `effects`, one sentence each, and `false_conditions`, the conditions that are false now for a
   start that ignores them. `runs.check_now`, `pauses.remove`, `overrides.remove` and
   `backfills.cancel` always do one fixed thing, so they take no `preview`.
-- **Idempotency.** `tasks.start` and `schedules.run_now` take an optional `idempotency_key`. A start
-  with the key of an earlier start by the same key holder, for the same task (and schedule), answers
-  that start's run as `repeated` and creates nothing. Keys are kept for seven days.
+- **Idempotency.** `tasks.start` and `schedules.run_now` take an optional `idempotency_key`.
+  - The server stores the key beside the run it produced, in the same transaction.
+  - A start with the key of an earlier start by the same key holder, for the same task (and, for
+    `schedules.run_now`, the same schedule), answers that start's run as `repeated` and creates
+    nothing, even when the run has finished since.
+  - Keys are kept for seven days.
+  - Two retries in flight at once are safe: the second waits for the first to commit, then answers
+    its run.
+  - Without a key, a start that is not deliberate still joins a queued run of the same work and
+    answers `joined`.
 - **Pages.** A list that answers a `Page` (`items` and `next_cursor`) takes `limit` (default 50,
   kept between 1 and 200) and the previous page's `next_cursor` as `cursor`. A cursor the API did
   not return is refused. The last page has no `next_cursor`.
@@ -96,7 +106,7 @@ For example:
   `scheduled_later`. When the rule's `until` for the date has passed by the time it may start, it
   ends `expired`. When the task's `accepts` rule does not accept the input, it ends `skipped` with
   `not_accepted`. `ignore_conditions` runs it anyway. A preview says each.
-- `StartRequest`'s options are described in [start options](../integrate/api.md#start-options).
+- `StartRequest`'s options are described in [start options](#start-options).
 - `schedules.run_now` starts the schedule's task with the schedule's input, for an occurrence at
   the database's now, in the definition's zone. The schedule's rule is asked about that occurrence:
   a skip is `conflict`, with the rule's reason, and the preview is refused the same way; a run is
@@ -105,6 +115,29 @@ For example:
   is `rule_failed`. Dated overrides and a pause of the schedule do not hold it back; the task's
   `dates` and `accepts` rules do. The run and its audit entry record the schedule, and its
   `idempotency_key` is scoped to the schedule as well as the task. See [Run now](../operate/actions.md#run-now).
+
+### Start options
+
+`tasks.start` takes a `request`, a `StartRequest`. Its `input` is the task's input as JSON (leave it
+out for a task without one). `schedules.run_now` takes the same request without `input`: the
+schedule supplies it. Every way of starting a task takes the same options under the same names:
+the API's JSON fields, and in Rust the setters of `StartRequest`, `Client::start`, `InAppClient`'s
+start and `run.start`. The console's options are in [Start](../operate/actions.md#start).
+
+| JSON field | Rust setter | Effect |
+| --- | --- | --- |
+| `priority` | `.priority(n)` | The run's priority in its queue (an `i16`, higher first), in place of the task's. |
+| `wait_until` | `.wait_until(at)` | The run waits in the queue until this time (RFC 3339). |
+| `dry_run` | `.dry_run()` | A dry run. Only a task marked `supports_dry_run` accepts one: the API refuses it for another task, and the typed starts (`run.start`, `InAppClient`) offer `.dry_run()` only for such a task. |
+| `without_children` | `.without_children()` | Nothing linked after the task starts when the run ends. |
+| `even_if_queued` | `.even_if_queued()` | Create a run even when the same work is already queued. |
+| `ignore_conditions` | `.ignore_conditions()` | Run even when the task's `accepts` rule, a need, `if_changed`, `latest_date_only` or the task's `dates` rule would skip it or hold it back. |
+| `timeout_seconds` | `.timeout(duration)`, `.no_timeout()` | A timeout for this run only, in whole seconds; `0` means none. |
+| `for_date` | `.for_date(date)` | For a [dated task](../build/dated-tasks.md), the date the run is for (`YYYY-MM-DD`), in place of its latest ready date. The API refuses it for an undated task, and the typed starts (`run.start`, `InAppClient`) offer `.for_date(date)` only for a dated task. |
+
+- **Deliberate starts.** Any option except `priority` and `for_date` makes the start deliberate,
+  so it never joins work already queued ([the same-work rules](../build/pipelines.md#the-same-work-is-done-once)).
+- A date is part of what the same work is, so a start joins only a queued run for the same date.
 
 ### Runs and chains
 
@@ -122,13 +155,13 @@ For example:
 
 ### Pauses and overrides
 
-- `pauses.add` pauses and `pauses.remove` resumes. `note` must not be empty; give a future `until`,
-  or `until_resumed: true` (`bad_request` otherwise). Pausing again replaces the earlier pause.
+- `pauses.add` pauses and `pauses.remove` resumes. What each kind of pause holds is in
+  [Pause and Resume](../operate/actions.md#pause-and-resume).
+- `note` must not be empty; give a future `until`, or `until_resumed: true` (`bad_request`
+  otherwise).
 - The pause of everything is `kind` `all` with no `name`. A `name` with `all`, or none with
   another kind, is refused (`-32602`). A queue no task in this build uses is `not_found`.
 - Resuming something not paused, or whose pause has already ended, is `conflict`.
-- The audit records every pause as `pause` and every resume as `resume`, with the pause's `kind`
-  in `detail`.
 - `overrides.add` turns a date off for each schedule it names. `note` must not be empty and
   `schedules` must name at least one (`bad_request`). One override per schedule and date: a second
   replaces the first.
@@ -160,7 +193,7 @@ For example:
   `dates` names the task's `dates` rule; null without one.
 - `recent_dates`, only from `tasks.get` and only for a dated task: its 30 dates ending at its default
   date, oldest first, each with `date`, `state` and `run_id`. The states are in
-  [Reading runs](../operate/runs.md#a-dated-tasks-dates). At most 200 unfinished runs of the task
+  [a dated task's dates](../integrate/api.md#a-dated-tasks-dates). At most 200 unfinished runs of the task
   are read. A `dates` rule that takes the task's input cannot say here, so every date counts as
   the task's. Empty when the `dates` rule fails (logged).
 - `ScheduleView.input_now` is the input Run now would use, read as the task's input type reads it;
@@ -245,14 +278,33 @@ rows, a word in `data.code`:
 | -32600 | | Not one request object with an `id`: a batch, a notification, a wrong `jsonrpc`, an unknown member. |
 | -32601 | | No method of that name. |
 | -32600 | `too_large` | The body is over 256 KiB. |
-| -32602 | `bad_request` | The params do not fit the method: not an object, a missing or unknown field, a word outside its set, a pause `name` that does not fit its `kind`. Or a rule about the call is broken: a pause with no note or no end, an override with no note or no schedule, a bad cursor, `for_date` without `task`, a `for_date` in a start of an undated task, a backfill the [notes](#backfills) refuse, `days` outside 1 to 30. |
+| -32602 | `bad_request` | The params do not fit the method, or a rule about the call is broken. See [below](#bad-requests). |
 | -32000 | `unauthenticated` | No key, or one `DOWNBEAT_API_KEYS` does not list. HTTP 401. |
 | -32000 | `not_found` | No such task, pipeline, chain, run, schedule, queue, override or backfill. |
 | -32000 | `conflict` | The call does not fit the current state, such as retrying an unfinished run. |
 | -32000 | `bad_input` | The input or output does not fit the task's type, or a dry run of a task that does not support it. |
 | -32000 | `rule_failed` | A rule of the product, a `dates` rule or a schedule's rule, failed while the call was answered: it panicked, or the input does not fit it. The product's code failed, not the call; the message names the rule. |
-| -32000 | `database` | The server's database could not answer just now: unreachable, a deadlock or serialisation failure, a statement or lock timeout, or a read-only server. Try again. |
+| -32000 | `database` | The server's database could not answer just now: unreachable, a deadlock or serialisation failure, a statement or lock timeout, or a read-only server. Try again; retry a start only with an idempotency key, so a start that did happen is not made twice. |
 | -32000 | `internal` | The server failed to answer for another reason; its log has the error. |
 
 `-32000` is every application error; branch on its `data.code`. In Rust, `code` is a
 `downbeat::rpc::Code` (`Code::Application` for `-32000`) and `data.code` an `ErrorCode`.
+
+### Bad requests
+
+`bad_request` is the answer when the params do not fit the method:
+
+- params that are not an object;
+- a missing or unknown field;
+- a word outside its set;
+- a pause `name` that does not fit its `kind`.
+
+It is also the answer when a rule about the call is broken:
+
+- a pause with no note or no end;
+- an override with no note or no schedule;
+- a bad cursor;
+- `for_date` without `task` in `runs.list`;
+- a `for_date` in a start of an undated task;
+- a backfill the [notes](#backfills) refuse;
+- `days` outside 1 to 30.

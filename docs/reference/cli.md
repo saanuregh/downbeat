@@ -95,19 +95,31 @@ limits, no database. It prints the `Outcome`, and exits with failure when the ou
 ## `start`
 
 Starts one task through a running server's API (`tasks.start`), as the console's
-[Start…](../operate/actions.md#start) does: the run has history, limits and an audit entry under
-the key's name. It needs no database. It checks the task's name against this binary's definition
-and reads `--input` as JSON before it calls, so a typo fails here, naming the task.
+[Start…](../operate/actions.md#start) does: the run has the same preview, history, limits and an
+audit entry under the key's name. Use it for tasks started by hand, such as creating a topic, or
+for a backfill tool. It needs no database. It checks the task's name against this binary's
+definition and reads `--input` as JSON before it calls, so a typo fails here, naming the task.
+
+```sh
+export DOWNBEAT_SERVER_URL=https://downbeat.internal DOWNBEAT_API_KEY=<a key from keygen>
+<binary> start create_topic --input '{"name":"orders"}' --preview
+<binary> start create_topic --input '{"name":"orders"}'
+```
+
+The first command prints what the start would do and changes nothing; the second starts it.
+`run-once` is different: it calls the function in the terminal's process, with no history and no
+limits.
 
 | Argument | Meaning |
 | --- | --- |
 | `<task>` (positional) | Required. The task's name. |
 | `--input <json>` | The input, as JSON. Default `null`. The server checks it against the task's input type. |
-| `--for-date <YYYY-MM-DD>` | For a [dated task](../build/dated-tasks.md), the date the run is for. Default: its latest date. The server refuses it for an undated task. |
-| `--ignore-conditions` | Run even when the task's conditions or date rules would skip it or hold it back. |
-| `--preview` | Print what the start would do and, with `--ignore-conditions`, the conditions that are false now; start nothing. |
+| `--for-date <YYYY-MM-DD>` | The start option `for_date`. |
+| `--ignore-conditions` | The start option `ignore_conditions`. |
+| `--preview` | A preview: print what the start would do and, with `--ignore-conditions`, the conditions that are false now; start nothing. |
 
-It calls the server in `DOWNBEAT_SERVER_URL` with the key in `DOWNBEAT_API_KEY`, or with
+The options mean what they mean in the API; see [start options](api.md#start-options). It calls
+the server in `DOWNBEAT_SERVER_URL` with the key in `DOWNBEAT_API_KEY`, or with
 `DOWNBEAT_LOCAL=true` a local server with the development key ([Calling a
 server](environment.md#calling-a-server)).
 
@@ -130,9 +142,9 @@ once are safe, and running it again changes nothing. It reads `DOWNBEAT_DATABASE
 
 ## `health`
 
-Exits with success when a worker on this host, matched by the host name in its worker id, has
-refreshed its row within two heartbeats; otherwise with failure. Run it as a worker's health
-check ([Deploy](../run/deploy.md#health-checks)). It reads `DOWNBEAT_DATABASE_URL`.
+Exits with success when a worker on this host is alive, and with failure otherwise. Run it as a
+worker's health check; what alive means is in [health checks](../run/deploy.md#health-checks). It
+reads `DOWNBEAT_DATABASE_URL`.
 
 ## `keygen`
 

@@ -29,7 +29,7 @@ A **queue** is a lane runs wait in, named by the task's `queue` limit (default `
 
 | Pool | Size |
 | --- | --- |
-| The engine's pool, in every process | 8, plus one for every two slots, at most 40. Set it with `DOWNBEAT_CONNECTIONS`. |
+| The engine's pool, in every process | Grows with the worker's slots, up to a ceiling. Set it with `DOWNBEAT_CONNECTIONS`; its default is in the [environment reference](../reference/environment.md#every-role). |
 | A worker's heartbeat pool | 2 more, so a busy engine pool never delays a lease renewal. |
 | `<binary> health` | 1 while it runs. |
 | `InAppClient` | 4. |
@@ -38,7 +38,7 @@ A **queue** is a lane runs wait in, named by the task's `queue` limit (default `
 - Lower `DOWNBEAT_CONNECTIONS` when your Postgres allows fewer connections in all, or put a connection
   pooler in front of it.
 - Fewer, larger workers use fewer connections than many small ones, because the engine pool stops
-  growing at 40.
+  growing at its ceiling.
 - Every engine connection has a 60-second statement timeout and the application name `downbeat`.
 
 ## Memory limits

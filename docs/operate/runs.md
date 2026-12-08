@@ -42,50 +42,56 @@ stateDiagram-v2
 ```
 
 A running run goes back to the queue when another run holds its turn, when it is not ready, when
-it failed and has another attempt, when its worker
-shuts down, or when its worker is lost and the reaper takes it back. `queued_because` says which.
+it failed and has another attempt, when its worker shuts down, or when its worker is lost and the
+reaper takes it back. The reaper is the part of every downbeat process that takes back lost runs.
+`queued_because` says which.
 
 ## Why a run waits: `queued_because`
 
-| Value | Meaning | What to do |
+| Why | Meaning | What to do |
 | --- | --- | --- |
-| `no_free_worker` | Due, and waiting for a slot. The reason says whether every slot on the queue is busy or no running worker serves the queue. Also a run just released by a shutdown, or taken back from a worker lost before its function started. | Add slots or workers for the queue, or check that a worker serving it runs. |
-| `waiting_turn` | Another run holds its turn: the same work, or the same value with `one_per`. The reason names the run it waits for. | Usually nothing. If the holder is stuck, look at it. |
-| `paused` | Its task or queue is paused, or everything is. The reason says by whom, until when, and why. | Resume when ready. |
-| `not_ready` | The function returned `not_ready`, or the program exited with status 75. The reason gives its message and the next check. | **Check now** checks again at once. |
-| `backing_off` | A call failed and the next attempt waits for its backoff. The reason gives the error and when the next attempt is. | **Check now** runs it at once. |
-| `scheduled_later` | Started with a `wait_until` that has not come yet, or its date's `from`, by the task's `dates` rule, has not come yet; the reason says until when. | Nothing; or start it again with **Ignore conditions** to run it now. |
+| No free slot (`no_free_worker`) | Due, and waiting for a slot. The reason says whether every slot on the queue is busy or no running worker serves the queue. Also a run just released by a shutdown, or taken back from a worker lost before its function started. | Add slots or workers for the queue, or check that a worker serving it runs. |
+| Waiting its turn (`waiting_turn`) | Another run holds its turn. It does the same work, or the task allows one run at a time per value of an input field (`one_per`) and that run has the same value. The reason names the run it waits for. | Usually nothing. If the holder is stuck, look at it. |
+| Paused (`paused`) | Its task or queue is paused, or everything is. The reason says by whom, until when, and why. | Resume when ready. |
+| Not ready yet (`not_ready`) | The task said what it needs is not there yet, and it will check again later. In code, the function returned `not_ready`, or the program exited with status 75. The reason gives its message and the next check. | **Check now** checks again at once. |
+| Waiting to try again (`backing_off`) | An attempt failed, and the next one waits for a pause the developer set (the backoff). The reason gives the error and when the next attempt is. | **Check now** runs it at once. |
+| Not due yet (`scheduled_later`) | Started to wait until a later time (`wait_until`), or the earliest start for its date has not come yet (the `from` of the task's `dates` rule). The reason says until when. | Nothing; or start it again with **Ignore conditions** to run it now. |
 
-`paused`, `waiting_turn` and `no_free_worker` are worked out when you read the run. The others were
+Paused, waiting its turn and no free slot are worked out when you read the run. The others were
 stored when the run was queued.
 
 ## Why a run was skipped: `skipped_because`
 
-| Value | Meaning |
+A skipped run did not do its work. Nothing that follows it in the chain runs.
+
+| Why | Meaning |
 | --- | --- |
-| `task_skipped` | The function returned `skip("…")`, or a program exited with status 76; the reason is the last line of its standard error. |
-| `not_accepted` | The task's `accepts` rule did not accept the run's input; the reason names the rule. |
-| `need_not_met` | A need was not met; the reason names the needed task. |
-| `input_unchanged` | `if_changed`: the input equals the input of the task's last success (for the same date, for a dated task). |
-| `not_latest_date` | A `latest_date_only` task's run is for a date older than one it has already succeeded for. |
-| `date_off` | The run's date is not one of the task's: its `dates` rule turns it off, and the reason gives the rule's. An undated task's run is for the date it was created. |
-| `link_not_taken` | A linked run's link has a `.when` rule that was false for what its parents handed over; the reason names the parents and the rule. A start by hand is never skipped this way. |
+| Nothing to do (`task_skipped`) | The task said there was nothing to do. The reason is its message. In code, the function returned `skip("…")`, or the program exited with status 76 and the reason is the last line of its standard error. |
+| Input not accepted (`not_accepted`) | The task does not take this input: the input failed the task's own test of what it accepts (its `accepts` rule). The reason names the test. |
+| Need not met (`need_not_met`) | The task needs another task to have succeeded first, and it had not. The reason names the needed task. |
+| Input unchanged (`input_unchanged`) | The task runs only when its input changed (`if_changed`), and the input is the same as at the task's last success. For a dated task, the last success for the same date. |
+| Not the latest date (`not_latest_date`) | The task runs only for its newest date (`latest_date_only`), and it already succeeded for a newer date than this run's. |
+| Date off (`date_off`) | The run's date is not one of the task's dates: the task's `dates` rule turns it off, and the reason gives the rule's. An undated task's run is for the date it was created. |
+| Link not taken (`link_not_taken`) | The run came after other runs in its chain (its parents), and the developer made that step happen only sometimes (a `.when` rule on the link). For what the parents handed over, the answer was no. The reason names the parents and the rule. A start by hand is never skipped this way. |
 
 ## How a run failed: `failed_because`
 
-| Value | Meaning | Retried? |
+Whether a failure gets another attempt depends on the task's attempts limit and on which kinds of
+failure the developer allowed to retry (`retry_on`).
+
+| How | Meaning | Tried again? |
 | --- | --- | --- |
-| `error` | The function returned an error; the run's page shows the error chain. Also a program that could not be started; the reason says why. | While attempts remain (`retry_on` lists `Error` by default) |
-| `panic` | The function panicked. Also a panic in code the worker calls for the run: a condition, a link's `map`, the input type, or a program task's function. | Never |
-| `crash` | The child process died without the worker killing it: an abort, a signal, the kernel's out-of-memory killer. Also a worker that stopped renewing its lease while the function ran; the reason names the lost worker. | Only with `Crash` in `retry_on` |
-| `timeout` | The function ran past its timeout. Also preparing the run, or a program task's function, taking longer than the timeout. | Only with `Timeout` in `retry_on` |
-| `exit_code` | A program exited with a status other than 0, 75 or 76. The run's page shows the end of its standard error. | Like `error` |
-| `signal` | A program was killed by a signal the worker did not send. | Like `error` |
-| `bad_input` | The input did not fit the task's type, a link's data did not fit, or a program's argument looked like an option. | Never |
-| `output_too_large` | The function's output was over 64 KiB. | Never |
-| `task_failed` | The function returned `fail("…")`; the reason is its message. | Never, whatever `retry_on` says |
-| `gave_up` | Still queued `give_up_after` after it was created and after it was due. The reason ends with the last reason it was queued for. | Never |
-| `task_not_registered` | The task is not in the build, and the run waited 24 hours (the default `give_up_after`) after it was created and after it was due. Usually a task that was removed or renamed. | Never |
+| Error (`error`) | The task's code reported an error; the run's page shows it, with its causes. Also a program that could not be started; the reason says why. | While attempts remain. Errors are retried by default (`Error` in `retry_on`). |
+| Panic (`panic`) | The task's code crashed with a panic (a Rust program's own crash). Also a panic in the product's code that the worker calls to prepare the run, such as the code that adapts a parent's output into this run's input (a link's `map`) or reads the input, or in a program task's function. | Never |
+| Crash (`crash`) | The process running the task died without the worker stopping it: an abort, a signal, or the machine running out of memory. Also a worker that stopped responding while the task ran; the reason names the lost worker. | Only if the developer allowed it (`Crash` in `retry_on`) |
+| Timeout (`timeout`) | The task ran past its time limit. Also preparing the run, or a program task's function, taking longer than the limit. | Only if the developer allowed it (`Timeout` in `retry_on`) |
+| Exit code (`exit_code`) | A program ended with a failure status: any status other than 0, 75 or 76. The run's page shows the end of its standard error. | Like an error |
+| Signal (`signal`) | A program was killed by a signal the worker did not send. | Like an error |
+| Bad input (`bad_input`) | The input did not fit what the task takes, the data handed over from a parent did not fit, or a program's argument looked like an option. | Never |
+| Output too large (`output_too_large`) | The task's output was over 64 KiB. | Never |
+| Task failed (`task_failed`) | The task said the run failed for good. The reason is its message. In code, the function returned `fail("…")`. | Never, whatever `retry_on` says |
+| Gave up (`gave_up`) | Still waiting in the queue when its waiting limit (`give_up_after`) passed, counted from when it was created and from when it was due. The reason ends with the last reason it waited for. | Never |
+| Task not in the build (`task_not_registered`) | The build of the process that checked the run does not have its task, and the run waited 24 hours (the default `give_up_after`) after it was created and after it was due. Usually a task that was removed or renamed. During a long rolling deploy, an old build can end a new task's runs this way too. | Never |
 
 ## Attempts, calls and interruptions
 
@@ -112,12 +118,5 @@ The run's page names the person or program, and the schedule when someone ran a 
 
 ## A dated task's dates
 
-The API's `tasks.get` lists a [dated task](../build/dated-tasks.md)'s last 30 dates in
-`recent_dates`, each with where it stands:
-
-| State | Meaning |
-| --- | --- |
-| `succeeded`, `failed`, `skipped` | How the latest finished run for the date ended. |
-| `queued`, `running` | A run for the date is unfinished. |
-| `missing` | No run did or decided the date's work; cancelled and expired runs count as none. |
-| `off` | Not one of the task's dates: its `dates` rule turns it off. |
+For a [dated task](../build/dated-tasks.md), where each of its recent dates stands is in the API's
+`tasks.get`; see [a dated task's dates](../integrate/api.md#a-dated-tasks-dates).

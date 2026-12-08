@@ -94,7 +94,7 @@ definition.settings(downbeat::Settings {
 | --- | --- | --- |
 | `heartbeat` | 15 s | How often a worker renews the leases of its runs. |
 | `lease` | 3 min | How long a run stays owned without a renewal. At least two heartbeats, or `check` fails. |
-| `kill_grace` | 10 s | How long a function has to stop after it is asked to, before it is killed. A task may set its own with `#[task(kill_grace = …)]`; a shutdown still gives it at most this one. |
+| `kill_grace` | 10 s | How long a function has to stop after it is asked to, before it is killed. A task may set its own ([limits](../build/limits.md)). In a shutdown it still gets at most this one. |
 | `stop_within` | 30 s | The time the platform allows between SIGTERM and SIGKILL. |
 | `poll` | 1 s | How often servers and worker slots look for work. |
 
@@ -122,7 +122,7 @@ limits (one attempt), the first lost worker fails the run. `on_event` receives `
 | --- | --- |
 | Server alive | `GET /healthz` on the server's `DOWNBEAT_LISTEN` address. Answers `{"ok": true}`. Needs no key. |
 | Server ready | `GET /readyz`. Answers `{"ok": true}` while the database answers; otherwise 503 with `{"error": "database", "message": …}`, or 500 with `internal` for an error retrying cannot help. |
-| Worker alive | `<binary> health`, run on the worker's machine or in its container. It succeeds when a worker on this host has refreshed its row within two heartbeats. It needs `DOWNBEAT_DATABASE_URL`. |
+| Worker alive | `<binary> health`, run on the worker's machine or in its container. It succeeds when a worker on this host has refreshed its row within two heartbeats. A worker is matched to the host by the host name in its worker id. It needs `DOWNBEAT_DATABASE_URL`. |
 
 Workers serve no HTTP.
 
@@ -186,7 +186,8 @@ drop it and point `DOWNBEAT_DATABASE_URL` at your database.
 # compose.yaml
 services:
   postgres:
-    image: postgres:18
+    # Pin the major version you run, such as postgres:<major>, so a pull never upgrades it.
+    image: postgres
     environment:
       POSTGRES_USER: market
       POSTGRES_PASSWORD: market
@@ -274,11 +275,11 @@ volumes:
 - **A program's background processes** are killed when the program exits only if they stayed in
   its process group. A program that detaches them is not contained; run such a worker in a
   container whose teardown kills everything inside.
-- **Only task functions run in children.** Preparing a run (a link's `map`, the input type,
-  the task's `accepts` rule and needs) and a program task's function run in the worker
-  itself, guarded and bounded by the run's timeout. A panic there fails the run as `panic`. Code
-  that hangs fails the run at its timeout but holds a worker thread until it returns. Code that
-  aborts the process, such as a stack overflow, stops the worker; the reaper then takes its runs
-  back. Keep that code short and pure.
+- **Only task functions run in children.** The product code that prepares a run, and a program
+  task's function, run in the worker itself, guarded and bounded by the run's timeout; which code
+  that is is in [rule 10.1 of the specification](../engine/spec.md#10-child-processes-and-limits).
+  A panic there fails the run as `panic`. Code that hangs fails the run at its timeout but holds a
+  worker thread until it returns. Code that aborts the process, such as a stack overflow, stops
+  the worker; the reaper then takes its runs back.
 - **No sandbox.** Every child runs as the same operating-system user, with the same credentials.
 - **No per-task memory or CPU limit** inside a worker; see [Sizing](sizing.md#memory-limits).
