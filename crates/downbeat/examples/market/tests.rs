@@ -2,9 +2,9 @@
 //! are asked about any date, with no database and no waiting.
 
 use crate::{Deployment, Exchange, Market, definition_for, fetch_prices};
-use downbeat::Outcome;
 use downbeat::chrono::{NaiveDate, NaiveTime, TimeZone, Utc};
 use downbeat::testing::{Firing, Schedules, TestRun};
+use downbeat::{Outcome, time};
 
 mod accounts;
 mod batch;
@@ -19,8 +19,8 @@ fn prices_are_fetched_every_half_hour_of_a_trading_day() {
     let schedules = Schedules::of(definition_for(Deployment::Production)).unwrap();
     let monday = schedules.on("fetch_prices", date(2026, 11, 23)).unwrap();
     let times: Vec<NaiveTime> = monday.iter().map(|occurrence| occurrence.local().time()).collect();
-    assert_eq!(times.first(), Some(&NaiveTime::from_hms_opt(9, 15, 0).unwrap()));
-    assert_eq!(times.last(), Some(&NaiveTime::from_hms_opt(15, 15, 0).unwrap()));
+    assert_eq!(times.first(), Some(&time!("09:15")));
+    assert_eq!(times.last(), Some(&time!("15:15")));
     assert_eq!(times.len(), 13);
 
     assert_eq!(schedules.date_for("fetch_prices", &monday[0]).unwrap(), Some(date(2026, 11, 23)));

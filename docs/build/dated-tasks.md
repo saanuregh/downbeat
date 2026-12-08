@@ -111,14 +111,12 @@ fn trading_days(date: NaiveDate) -> DateIs {
 
 /// The sessions, each ready once the market closes at 15:30 in Mumbai.
 fn closed_sessions(date: NaiveDate) -> DateIs {
-    let close = downbeat::chrono::NaiveTime::from_hms_opt(15, 30, 0).unwrap();
-    trading_days(date).from(downbeat::time::at(date, close, downbeat::chrono_tz::Asia::Kolkata))
+    trading_days(date).from(downbeat::time::at(date, time!("15:30"), downbeat::chrono_tz::Asia::Kolkata))
 }
 
 /// The sessions, each worth syncing only before the market opens at 09:15 in Mumbai.
 fn sessions_before_open(date: NaiveDate) -> DateIs {
-    let open = downbeat::chrono::NaiveTime::from_hms_opt(9, 15, 0).unwrap();
-    trading_days(date).until(downbeat::time::at(date, open, downbeat::chrono_tz::Asia::Kolkata))
+    trading_days(date).until(downbeat::time::at(date, time!("09:15"), downbeat::chrono_tz::Asia::Kolkata))
 }
 
 /// The day's report, once the market has closed.

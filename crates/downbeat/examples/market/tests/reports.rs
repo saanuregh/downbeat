@@ -1,8 +1,8 @@
 //! The reports pipeline: its tasks called directly, and its schedules asked about any date.
 
-use downbeat::chrono::{NaiveTime, TimeZone, Utc};
+use downbeat::chrono::{TimeZone, Utc};
 use downbeat::testing::{ScheduleLookup, Schedules, TestRun};
-use downbeat::{DateIs, Outcome};
+use downbeat::{DateIs, Outcome, time};
 
 use super::date;
 use crate::reports::{day_report, poll_feed, sessions_after_close};
@@ -41,7 +41,7 @@ fn the_next_morning_summary_on_a_monday_is_for_friday() {
     let schedules = production();
     let monday = schedules.on("summarise_day_next_morning", date(2026, 11, 23)).unwrap();
     assert_eq!(monday.len(), 1);
-    assert_eq!(monday[0].local().time(), NaiveTime::from_hms_opt(7, 30, 0).unwrap());
+    assert_eq!(monday[0].local().time(), time!("07:30"));
     let summarised = schedules.date_for("summarise_day_next_morning", &monday[0]).unwrap();
     assert_eq!(summarised, Some(date(2026, 11, 20)));
 }

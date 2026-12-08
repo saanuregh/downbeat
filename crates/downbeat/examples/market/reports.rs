@@ -11,7 +11,7 @@ use crate::{Candles, Deployment, Market, Prices, build_candles, fetch_prices, tr
 
 /// The trading days, each ready once the market closes, at 15:30 in Mumbai.
 pub(crate) fn sessions_after_close(date: NaiveDate) -> DateIs {
-    let close = downbeat::chrono::NaiveTime::from_hms_opt(15, 30, 0).unwrap_or_default();
+    let close = time!("15:30");
     trading_days(date).from(downbeat::time::at(date, close, downbeat::chrono_tz::Asia::Kolkata))
 }
 
