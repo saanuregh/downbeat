@@ -215,8 +215,9 @@ the table on 2026-11-30.
 - **Polling costs nearly nothing.** Even 2,048 idle slots use 2.3% of one core. LISTEN/NOTIFY would
   only lower start latency, not load.
 - **Connections do not grow with slots past 64 per process.** A process holds at most 42; 1,000
-  slots in processes of 64 need about 700. Smaller processes hold up to `10 + slots / 2`, so fewer,
-  larger workers use fewer connections.
+  slots in processes of 64 need about 700. Smaller processes hold up to the engine pool's
+  `8 + slots / 2` ([`DOWNBEAT_CONNECTIONS`](../reference/environment.md)) plus 2 for heartbeats,
+  so fewer, larger workers use fewer connections.
 - **An idle slot has no child process.** A slot starts one only for a function run it has claimed.
 - **Schedules fire in seconds or less.** 10,000 schedules take 74 ms to register and 4.3 s to fire
   all at once. Each server added shares the firing.

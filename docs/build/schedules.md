@@ -273,8 +273,9 @@ every run of the task, however it was started. See [Actions](../operate/actions.
 
 A product often runs in several deployments, such as production, staging and a developer's
 machine, with different schedules in each. The product builds one definition per deployment:
-`definition_for(env)` takes the deployment, a pipeline is a closure that captures it, and a
-schedule that belongs to some deployments only is added with an `if` or a `match`.
+`definition_for(env)` takes the deployment, a pipeline (and `on_event`) is a closure that may
+capture it, and a schedule that belongs to some deployments only is added with an `if` or a
+`match`.
 
 ```rust
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -325,8 +326,9 @@ fn upkeep(pipeline: &mut Pipeline, env: AppEnv) {
 - Every task exists in every deployment. A task with no schedule in one deployment still runs
   there when a person, a program or a link starts it. A task that must never run somewhere, such
   as a cleanup that deletes data, checks that in its own code.
-- Name a schedule that exists in some deployments only, such as `refresh_token_staging`, so a
-  pause, an override or a runbook names the one it is about.
+- A task that fires at other times in some deployments has one schedule per set of times. Name
+  a schedule that exists in some deployments only, such as `refresh_token_staging`, so a pause, an
+  override or a runbook names the one it is about.
 - Whether a schedule exists in a deployment is decided here; whether one occurrence runs is the
   schedule's [rule](#deployment-facts-and-occurrence-facts).
 - `check` and the test kit see the definition they are given: check each deployment's; see
