@@ -17,6 +17,8 @@ pub(crate) enum Kind {
 pub(crate) struct Signature {
     /// It takes `date: ForDate`: the task is dated.
     pub(crate) dated: bool,
+    /// It takes `dry_run: DryRun`: the task supports dry runs.
+    pub(crate) dry_run: bool,
     pub(crate) input: Option<Type>,
     /// It takes `state: &S`: the definition's state, `S`.
     pub(crate) state: Option<Type>,
@@ -84,7 +86,7 @@ pub(crate) fn expand(attribute: TokenStream, item: TokenStream, kind: Kind) -> s
 
     let facts = own_facts(&arguments);
     let date_kind = if signature.dated { quote!(::downbeat::Dated) } else { quote!(::downbeat::Undated) };
-    let marker_impls = marker_impls(handle, &conditions, signature.dated, arguments.supports_dry_run);
+    let marker_impls = marker_impls(handle, &conditions, signature.dated, signature.dry_run);
     let erased = match kind {
         Kind::Function => function_parts(&function, &signature, &input_type, output_type, &facts),
         Kind::Program => crate::program::program_parts(&function, &signature, &input_type, &facts),
@@ -159,7 +161,7 @@ fn parents_impl(
 }
 
 /// The marker traits the typed starts and `TestRun` ask for: `DatedTask` or `UndatedTask`, and
-/// `SupportsDryRun` for a task marked `supports_dry_run`.
+/// `SupportsDryRun` for a task whose function takes `dry_run: DryRun`.
 fn marker_impls(
     handle: &syn::Ident,
     conditions: &[&syn::Attribute],
@@ -195,11 +197,22 @@ fn own_facts(arguments: &Arguments) -> TokenStream {
     quote!(#latest_date_only #dates_rule #accepts_rule #if_changed)
 }
 
-/// Where a dated task's `date: ForDate` goes, said wherever another place is used.
-const TASK_DATE_PLACE: &str = "a dated task takes `date: ForDate` right after `run: Run`, by value";
+/// Where a dated task's `date: ForDate` and a task's `dry_run: DryRun` go, said wherever another
+/// place is used.
+const TASK_PLACES: Places = Places {
+    date: "a dated task takes `date: ForDate` right after `run: Run`, by value",
+    dry_run: "a task takes `dry_run: DryRun` right after `run: Run` and its date, by value",
+};
 
-/// `async fn name(run: Run, date: ForDate, input: In, state: &S) -> TaskResult<Out>`, with the
-/// date, the input and the state optional.
+/// Where the parameters the engine gives (the date and the dry-run flag) go, for an error naming
+/// the place of one written elsewhere.
+pub(crate) struct Places {
+    pub(crate) date: &'static str,
+    pub(crate) dry_run: &'static str,
+}
+
+/// `async fn name(run: Run, date: ForDate, dry_run: DryRun, input: In, state: &S) ->
+/// TaskResult<Out>`, with the date, the dry-run flag, the input and the state optional.
 fn function_signature(function: &ItemFn) -> syn::Result<Signature> {
     if function.sig.asyncness.is_none() {
         return Err(syn::Error::new_spanned(
@@ -213,15 +226,17 @@ fn function_signature(function: &ItemFn) -> syn::Result<Signature> {
         _ => {
             return Err(syn::Error::new_spanned(
                 &function.sig,
-                "a task function takes `run: Run` first, then `date: ForDate` if it is dated, then its input (if any), \
-                 then the definition's state by reference (if it takes it)",
+                "a task function takes `run: Run` first, then `date: ForDate` if it is dated, then `dry_run: DryRun` \
+                 if it honours dry runs, then its input (if any), then the definition's state by reference (if it \
+                 takes it)",
             ));
         }
     }
     let dated = parameters.next_if(|parameter| is_date_by_value(parameter)).is_some();
-    let (input, state) = input_and_state(parameters, TASK_DATE_PLACE)?;
+    let dry_run = parameters.next_if(|parameter| is_dry_run_by_value(parameter)).is_some();
+    let (input, state) = input_and_state(parameters, &TASK_PLACES)?;
     let output = result_output(&function.sig.output, "TaskResult")?;
-    Ok(Signature { dated, input, state, output })
+    Ok(Signature { dated, dry_run, input, state, output })
 }
 
 /// A parameter of type `ForDate`, by value: the task is dated.
@@ -234,10 +249,20 @@ fn is_date(ty: &Type) -> bool {
     last_segment(ty).is_some_and(|segment| segment == "ForDate")
 }
 
+/// A parameter of type `DryRun`, by value: the task supports dry runs.
+pub(crate) fn is_dry_run_by_value(parameter: &FnArg) -> bool {
+    matches!(parameter, FnArg::Typed(typed) if is_dry_run(&typed.ty))
+}
+
+/// `DryRun`, recognised by its last path segment, as `ForDate` is.
+fn is_dry_run(ty: &Type) -> bool {
+    last_segment(ty).is_some_and(|segment| segment == "DryRun")
+}
+
 /// The input, by value, then the definition's state, by shared reference, each optional.
 pub(crate) fn input_and_state<'a>(
     parameters: impl Iterator<Item = &'a FnArg>,
-    date_place: &str,
+    places: &Places,
 ) -> syn::Result<(Option<Type>, Option<Type>)> {
     let mut input = None;
     let mut state: Option<Type> = None;
@@ -245,12 +270,15 @@ pub(crate) fn input_and_state<'a>(
         let FnArg::Typed(typed) = parameter else {
             return Err(syn::Error::new_spanned(parameter, "a task is a free function, not a method"));
         };
-        let date_elsewhere = match &*typed.ty {
-            Type::Reference(reference) => is_date(&reference.elem),
-            ty => is_date(ty),
+        let given = match &*typed.ty {
+            Type::Reference(reference) => &*reference.elem,
+            ty => ty,
         };
-        if date_elsewhere {
-            return Err(syn::Error::new_spanned(&typed.ty, date_place));
+        if is_date(given) {
+            return Err(syn::Error::new_spanned(&typed.ty, places.date));
+        }
+        if is_dry_run(given) {
+            return Err(syn::Error::new_spanned(&typed.ty, places.dry_run));
         }
         match &*typed.ty {
             Type::Reference(reference) => {
@@ -390,6 +418,16 @@ fn function_parts(
     } else {
         (quote!(), quote!(), quote!())
     };
+    let (test_dry_run, run_dry_run, dry_run_argument, dry_run_fact) = if signature.dry_run {
+        (
+            quote!(let __dry_run = ::downbeat::__private::test_dry_run(run);),
+            quote!(let __dry_run = ::downbeat::__private::run_dry_run(&run);),
+            quote!(__dry_run,),
+            quote!(.supports_dry_run()),
+        )
+    } else {
+        (quote!(), quote!(), quote!(), quote!())
+    };
     // A task that takes `&S` is tested with a `TestRun` holding an `S`; one that takes none, with any.
     let (test_generics, test_state_type, test_state, state_parameter, state_get, state_argument) = match &signature
         .state
@@ -426,12 +464,13 @@ fn function_parts(
                 #input_parameter
             ) -> ::core::pin::Pin<::std::boxed::Box<dyn ::core::future::Future<Output = ::downbeat::Outcome<#output_type>> + '_>> {
                 #test_date
+                #test_dry_run
                 #test_state
                 let run = ::downbeat::__private::test_run(run);
                 let asked_to_stop = ::downbeat::__private::asked_to_stop(&run);
                 ::std::boxed::Box::pin(async move {
                     ::downbeat::__private::test_call(#test_input_value, asked_to_stop, |#test_input_parameter| {
-                        Self::call(run, #date_argument #test_input #state_argument)
+                        Self::call(run, #date_argument #dry_run_argument #test_input #state_argument)
                     })
                     .await
                 })
@@ -444,9 +483,10 @@ fn function_parts(
             ) -> ::downbeat::__private::BoxFuture<'static, ::downbeat::TaskResult<::downbeat::__private::Value>> {
                 ::std::boxed::Box::pin(async move {
                     #run_date
+                    #run_dry_run
                     #decode
                     #state_get
-                    let output = Self::call(run, #date_argument #input_argument #state_argument).await?;
+                    let output = Self::call(run, #date_argument #dry_run_argument #input_argument #state_argument).await?;
                     ::downbeat::__private::encode_output(&output)
                 })
             }
@@ -454,6 +494,7 @@ fn function_parts(
             fn __spec(body: ::downbeat::__private::FunctionBody) -> ::downbeat::__private::TaskSpec {
                 ::downbeat::__private::TaskSpec::function::<Self>(#description, Self::__limits(), body)
                 #facts
+                #dry_run_fact
             }
         }
     }

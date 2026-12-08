@@ -43,7 +43,7 @@ pub struct TaskView {
     /// Draft 2020-12. A type downbeat does not recognise accepts any value there, but the server
     /// still checks the real type.
     pub input_schema: Value,
-    /// Whether the task accepts a dry run (`supports_dry_run`).
+    /// Whether the task accepts a dry run: its function takes `DryRun`.
     pub supports_dry_run: bool,
     /// Its newest run, if any.
     pub last_run: Option<RunSummary>,

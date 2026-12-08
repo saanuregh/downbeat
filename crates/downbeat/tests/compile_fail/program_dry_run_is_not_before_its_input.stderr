@@ -1,0 +1,5 @@
+error: a #[program] takes `dry_run: DryRun` after its date and before its input, by value
+ --> tests/compile_fail/program_dry_run_is_not_before_its_input.rs:4:34
+  |
+4 | fn export(account: u32, dry_run: &DryRun) -> Program {
+  |                                  ^^^^^^^

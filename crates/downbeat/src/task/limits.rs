@@ -40,8 +40,6 @@ pub struct Limits {
     pub keep_runs_at_most: Option<u32>,
     /// Tell the product, once, when the task has not succeeded for this long.
     pub expect_success_every: Option<Duration>,
-    /// The task honours `run.is_dry_run()`; only such a task accepts a dry run.
-    pub supports_dry_run: bool,
 }
 
 impl Limits {
@@ -60,7 +58,6 @@ impl Limits {
         keep_runs_for: Duration::from_hours(30 * 24),
         keep_runs_at_most: None,
         expect_success_every: None,
-        supports_dry_run: false,
     };
 
     /// The delay before attempt `next_attempt` (2 for the first retry): doubling from the first
@@ -169,9 +166,6 @@ impl Limits {
         }
         if let Some(every) = self.expect_success_every {
             lines.push(format!("expect success every {}", format_duration(every)));
-        }
-        if self.supports_dry_run {
-            lines.push("supports dry run".to_owned());
         }
         lines
     }

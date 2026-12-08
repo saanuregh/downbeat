@@ -74,9 +74,15 @@ async fn count_up(run: Run, steps: u32) -> TaskResult<u32> {
 }
 
 /// Writes nothing on a dry run.
-#[task(supports_dry_run)]
-async fn write_report(run: Run) -> TaskResult<String> {
-    Ok(if run.is_dry_run() { "would write".into() } else { "written".into() })
+#[task]
+async fn write_report(_run: Run, dry_run: DryRun) -> TaskResult<String> {
+    Ok(if dry_run.is_on() { "would write".into() } else { "written".into() })
+}
+
+/// Whether its run is dry, for an account.
+#[task]
+async fn preview_payout(_run: Run, dry_run: DryRun, account: u32) -> TaskResult<String> {
+    Ok(format!("payout {account} dry={}", dry_run.is_on()))
 }
 
 /// The deployments the product's definition is built for.
@@ -111,6 +117,7 @@ fn brokers(pipeline: &mut Pipeline, deployment: Deployment) {
     pipeline.task(read_dates);
     pipeline.task(count_up);
     pipeline.task(write_report);
+    pipeline.task(preview_payout);
     pipeline.task(stops_as_told);
 }
 
@@ -303,4 +310,13 @@ async fn a_dry_test_run_is_a_dry_run() {
         Outcome::Succeeded("would write".into())
     );
     assert_eq!(write_report.test(&TestRun::new(write_report)).await, Outcome::Succeeded("written".into()));
+}
+
+#[tokio::test]
+async fn a_test_run_passes_its_dry_run_flag() {
+    let dry = TestRun::new(preview_payout).dry_run();
+    assert_eq!(preview_payout.test(&dry, 4).await, Outcome::Succeeded("payout 4 dry=true".into()));
+    let real = TestRun::new(preview_payout);
+    assert_eq!(preview_payout.test(&real, 4).await, Outcome::Succeeded("payout 4 dry=false".into()));
+    assert!(DryRun::from(true).is_on() && !DryRun::from(false).is_on(), "a helper's test makes its own");
 }

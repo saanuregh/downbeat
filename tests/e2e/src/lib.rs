@@ -219,8 +219,8 @@ pub async fn too_big(_run: Run) -> TaskResult<String> {
 }
 
 /// A task that may be asked for a dry run, followed by `after_rehearses`.
-#[task(supports_dry_run)]
-pub async fn rehearses(_run: Run, input: Text) -> TaskResult<Text> {
+#[task]
+pub async fn rehearses(_run: Run, _dry_run: DryRun, input: Text) -> TaskResult<Text> {
     Ok(input)
 }
 
@@ -235,9 +235,9 @@ pub async fn after_rehearses(_run: Run, input: Text) -> TaskResult<Text> {
 }
 
 /// Says whether it was asked for a dry run, for `run-once --dry-run`.
-#[task(supports_dry_run)]
-pub async fn says_if_dry(run: Run) -> TaskResult<bool> {
-    Ok(run.is_dry_run())
+#[task]
+pub async fn says_if_dry(_run: Run, dry_run: DryRun) -> TaskResult<bool> {
+    Ok(dry_run.is_on())
 }
 
 #[task(timeout = 1.minutes(), keep_runs_at_most = 20)]

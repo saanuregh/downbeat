@@ -346,10 +346,11 @@ pub(crate) async fn program(
     lease: &mut Lease,
 ) -> CallEnding {
     let limits = Limits::of(run, task, &context.registry);
-    let (given, for_date) = (input.clone(), run.for_date);
+    let (given, for_date, dry_run) = (input.clone(), run.for_date, run.dry_run);
     let what = format!("the program function of {}", run.task_name);
-    let named =
-        in_worker(&what, lease, limits.deadline, &context.shutdown.stop_running, move || program(given, for_date));
+    let named = in_worker(&what, lease, limits.deadline, &context.shutdown.stop_running, move || {
+        program(given, for_date, dry_run)
+    });
     let spec = match named.await {
         Ok(Ok(spec)) => spec,
         Ok(Err(error)) => return CallEnding::Ended(ChildEnding::BadInput(error)),

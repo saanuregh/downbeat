@@ -179,11 +179,6 @@ impl Run {
         self.link.run_program(self, spec).await
     }
 
-    /// True when a dry run was asked for. Only a task marked `supports_dry_run` is ever asked.
-    pub fn is_dry_run(&self) -> bool {
-        self.dry_run
-    }
-
     /// When the run was due: its schedule's occurrence, or when it was requested.
     pub fn due_at(&self) -> DateTime<Utc> {
         self.due_at
@@ -240,7 +235,7 @@ impl Run {
 
 /// A pending `run.start(…)` of the task `J`. Await it, optionally after setting the start's
 /// options, such as `.priority(…)`, `.wait_until(…)` or `.without_children()`; `.dry_run()` only
-/// for a task marked `supports_dry_run`, and `.for_date(…)` only for a dated task.
+/// for a task whose function takes `dry_run: DryRun`, and `.for_date(…)` only for a dated task.
 #[must_use = "a start request does nothing until it is awaited"]
 pub struct Start<'a, J> {
     run: &'a Run,
@@ -257,7 +252,7 @@ impl<J> fmt::Debug for Start<'_, J> {
 impl<J: Task> Start<'_, J> {
     downbeat_client::start_setters!(common, |this| this.request.as_mut().ok().map(|start| &mut start.request));
 
-    /// A dry run: the run's `run.is_dry_run()` is true. Only for a task marked `supports_dry_run`.
+    /// A dry run: the function's `dry_run: DryRun` is on. Only for a task that takes `DryRun`.
     pub fn dry_run(mut self) -> Self
     where
         J: SupportsDryRun,

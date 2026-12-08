@@ -1,15 +1,15 @@
 error[E0277]: the task `writes_for_real` does not support dry runs
-  --> tests/compile_fail/dry_run_needs_supports_dry_run.rs:12:36
+  --> tests/compile_fail/dry_run_needs_a_dry_run_parameter.rs:12:36
    |
 12 |     run.start(writes_for_real, ()).dry_run().await?;
-   |                                    ^^^^^^^ this needs a task marked `supports_dry_run`
+   |                                    ^^^^^^^ this needs a task whose function takes `dry_run: DryRun`
    |
 help: the trait `SupportsDryRun` is not implemented for `writes_for_real`
-  --> tests/compile_fail/dry_run_needs_supports_dry_run.rs:5:1
+  --> tests/compile_fail/dry_run_needs_a_dry_run_parameter.rs:5:1
    |
  5 | #[task]
    | ^^^^^^^
-   = note: mark the task `#[task(supports_dry_run)]` once its function honours `run.is_dry_run()`, or start it without `.dry_run()`
+   = note: give the function a `dry_run: DryRun` parameter once it honours it, or start it without `.dry_run()`
 note: required by a bound in `downbeat::Start::<'_, J>::dry_run`
   --> src/task/run.rs
    |
@@ -22,17 +22,17 @@ note: required by a bound in `downbeat::Start::<'_, J>::dry_run`
    = note: this error originates in the attribute macro `task` (in Nightly builds, run with -Z macro-backtrace for more info)
 
 error[E0277]: the task `writes_for_real` does not support dry runs
-  --> tests/compile_fail/dry_run_needs_supports_dry_run.rs:17:47
+  --> tests/compile_fail/dry_run_needs_a_dry_run_parameter.rs:17:47
    |
 17 |     let _ = client.start(writes_for_real, ()).dry_run().await;
-   |                                               ^^^^^^^ this needs a task marked `supports_dry_run`
+   |                                               ^^^^^^^ this needs a task whose function takes `dry_run: DryRun`
    |
 help: the trait `SupportsDryRun` is not implemented for `writes_for_real`
-  --> tests/compile_fail/dry_run_needs_supports_dry_run.rs:5:1
+  --> tests/compile_fail/dry_run_needs_a_dry_run_parameter.rs:5:1
    |
  5 | #[task]
    | ^^^^^^^
-   = note: mark the task `#[task(supports_dry_run)]` once its function honours `run.is_dry_run()`, or start it without `.dry_run()`
+   = note: give the function a `dry_run: DryRun` parameter once it honours it, or start it without `.dry_run()`
 note: required by a bound in `InAppStart::<'_, J>::dry_run`
   --> src/in_app_client.rs
    |
@@ -45,17 +45,17 @@ note: required by a bound in `InAppStart::<'_, J>::dry_run`
    = note: this error originates in the attribute macro `task` (in Nightly builds, run with -Z macro-backtrace for more info)
 
 error[E0277]: the task `writes_for_real` does not support dry runs
-  --> tests/compile_fail/dry_run_needs_supports_dry_run.rs:21:43
+  --> tests/compile_fail/dry_run_needs_a_dry_run_parameter.rs:21:43
    |
 21 |     let _ = TestRun::new(writes_for_real).dry_run();
-   |                                           ^^^^^^^ this needs a task marked `supports_dry_run`
+   |                                           ^^^^^^^ this needs a task whose function takes `dry_run: DryRun`
    |
 help: the trait `SupportsDryRun` is not implemented for `writes_for_real`
-  --> tests/compile_fail/dry_run_needs_supports_dry_run.rs:5:1
+  --> tests/compile_fail/dry_run_needs_a_dry_run_parameter.rs:5:1
    |
  5 | #[task]
    | ^^^^^^^
-   = note: mark the task `#[task(supports_dry_run)]` once its function honours `run.is_dry_run()`, or start it without `.dry_run()`
+   = note: give the function a `dry_run: DryRun` parameter once it honours it, or start it without `.dry_run()`
 note: required by a bound in `TestRun::<J, S>::dry_run`
   --> src/testing/test_run.rs
    |

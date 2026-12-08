@@ -58,8 +58,8 @@ impl InAppClient {
     }
 }
 
-/// A pending start of the task `J`; await it. `.dry_run()` is only for a task marked
-/// `supports_dry_run`, and `.for_date(…)` only for a dated task.
+/// A pending start of the task `J`; await it. `.dry_run()` is only for a task whose function takes
+/// `dry_run: DryRun`, and `.for_date(…)` only for a dated task.
 #[must_use = "a start does nothing until it is awaited"]
 pub struct InAppStart<'a, J> {
     client: &'a InAppClient,
@@ -79,7 +79,7 @@ impl<J> fmt::Debug for InAppStart<'_, J> {
 impl<J: Task> InAppStart<'_, J> {
     downbeat_client::start_setters!(common, |this| this.request.as_mut().ok());
 
-    /// A dry run: the run's `run.is_dry_run()` is true. Only for a task marked `supports_dry_run`.
+    /// A dry run: the function's `dry_run: DryRun` is on. Only for a task that takes `DryRun`.
     pub fn dry_run(mut self) -> Self
     where
         J: SupportsDryRun,

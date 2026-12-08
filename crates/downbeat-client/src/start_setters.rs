@@ -14,8 +14,8 @@ macro_rules! start_setters {
     (|$this:ident| $request:expr) => {
         $crate::start_setters!(common, |$this| $request);
 
-        /// A dry run, for a task marked `supports_dry_run`; the server refuses it for any other
-        /// task.
+        /// A dry run; only a task that takes `DryRun` accepts one, and the server refuses it for
+        /// any other task.
         #[must_use]
         pub fn dry_run(mut self) -> Self {
             let $this = &mut self;

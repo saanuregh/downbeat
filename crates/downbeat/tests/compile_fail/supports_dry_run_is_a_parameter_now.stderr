@@ -1,0 +1,5 @@
+error: take `dry_run: DryRun` in the function instead
+ --> tests/compile_fail/supports_dry_run_is_a_parameter_now.rs:3:8
+  |
+3 | #[task(supports_dry_run)]
+  |        ^^^^^^^^^^^^^^^^

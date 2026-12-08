@@ -66,9 +66,9 @@ pub(crate) async fn build_candles(run: Run, prices: Prices) -> TaskResult<Candle
     Ok(Candles { date: prices.date, rows: built })
 }
 
-#[task(dates = trading_days, expect_success_every = 26.hours(), supports_dry_run)]
-async fn daily_report(run: Run, date: ForDate) -> TaskResult<String> {
-    if run.is_dry_run() {
+#[task(dates = trading_days, expect_success_every = 26.hours())]
+async fn daily_report(_run: Run, date: ForDate, dry_run: DryRun) -> TaskResult<String> {
+    if dry_run.is_on() {
         return Ok(format!("would write the report for {date}"));
     }
     Ok(format!("report for {date} written"))

@@ -119,7 +119,9 @@ fn passes_no_environment(task: &crate::registry::RegisteredTask, env: &crate::ta
     let date = task.spec.dated.then(|| chrono::Utc::now().date_naive());
     // A panic only means no warning here.
     let spec = crate::guard::without_panic_messages(|| {
-        crate::guard::guarded(&format!("the program function of {}", task.spec.name), || program(Value::Null, date))
+        crate::guard::guarded(&format!("the program function of {}", task.spec.name), || {
+            program(Value::Null, date, false)
+        })
     })
     .ok()?;
     let passes_nothing = env.pass.is_empty()
@@ -164,7 +166,7 @@ pub(crate) async fn run_once<S>(
             body(Run::for_run_once(date, registry.zone, dry_run, registry.program_env.clone()), input).await
         }
         Body::Program(program) => {
-            let spec = program(input.clone(), date).map_err(crate::Error::input)?;
+            let spec = program(input.clone(), date, dry_run).map_err(crate::Error::input)?;
             println!("starting {} {:?}", spec.program, spec.args);
             // The program starts as a worker would start it, with this process's grace period.
             match crate::program_runner::refused_argument(&spec) {

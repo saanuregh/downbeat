@@ -155,20 +155,20 @@ pub async fn two_needs(_run: Run, input: Text) -> TaskResult<Text> {
 }
 
 /// Followed by `changed_after_rehearsal`; may be asked for a dry run.
-#[task(supports_dry_run)]
-pub async fn rehearses_a_change(_run: Run, input: Text) -> TaskResult<Text> {
+#[task]
+pub async fn rehearses_a_change(_run: Run, _dry_run: DryRun, input: Text) -> TaskResult<Text> {
     Ok(input)
 }
 
 /// `if_changed`, linked after `rehearses_a_change`, so a dry-run chain reaches it too.
-#[task(if_changed, supports_dry_run)]
-pub async fn changed_after_rehearsal(_run: Run, input: Text) -> TaskResult<Text> {
+#[task(if_changed)]
+pub async fn changed_after_rehearsal(_run: Run, _dry_run: DryRun, input: Text) -> TaskResult<Text> {
     Ok(input)
 }
 
 /// Needed by `needs_a_rehearsed_task`; may be asked for a dry run.
-#[task(supports_dry_run)]
-pub async fn rehearsed_need(_run: Run) -> TaskResult<()> {
+#[task]
+pub async fn rehearsed_need(_run: Run, _dry_run: DryRun) -> TaskResult<()> {
     Ok(())
 }
 

@@ -55,9 +55,9 @@ pub use pipeline::{
 };
 pub use schedule::{ChoosesDate, DateRule, Fire, Occurrence, Schedule, daily_at, every};
 pub use task::{
-    Backoff, DateKind, Dated, DatedTask, EXIT_NOT_READY, EXIT_SKIP, FieldShape, ForDate, MAX_VALUE_BYTES, Outcome,
-    Program, ProgramSpec, Queue, RetryOn, Run, RunsWith, Shape, Start, Started, SupportsDryRun, Task, TaskData,
-    TaskError, TaskResult, Undated, UndatedTask, fail, not_ready, skip,
+    Backoff, DateKind, Dated, DatedTask, DryRun, EXIT_NOT_READY, EXIT_SKIP, FieldShape, ForDate, MAX_VALUE_BYTES,
+    Outcome, Program, ProgramSpec, Queue, RetryOn, Run, RunsWith, Shape, Start, Started, SupportsDryRun, Task,
+    TaskData, TaskError, TaskResult, Undated, UndatedTask, fail, not_ready, skip,
 };
 pub use units::DurationExt;
 
@@ -130,9 +130,10 @@ pub async fn migrate(database_url: &str) -> std::result::Result<(), Error> {
 /// Everything a product's task and pipeline code uses, in one import.
 pub mod prelude {
     pub use crate::{
-        DateIs, Dated, Definition, DurationExt, Event, EventDelivery, FailedBecause, Fire, ForDate, MapExt, NeedOn,
-        Occurrence, Outcome, Pipeline, Program, Queue, RetryOn, Run, RunStatus, RunsWith, Schedule, Started, Task,
-        TaskData, TaskError, TaskResult, Undated, WhenExt, daily_at, date, every, fail, not_ready, program, skip, task,
+        DateIs, Dated, Definition, DryRun, DurationExt, Event, EventDelivery, FailedBecause, Fire, ForDate, MapExt,
+        NeedOn, Occurrence, Outcome, Pipeline, Program, Queue, RetryOn, Run, RunStatus, RunsWith, Schedule, Started,
+        Task, TaskData, TaskError, TaskResult, Undated, WhenExt, daily_at, date, every, fail, not_ready, program, skip,
+        task,
     };
     // Only the macro: the `time` module stays out of the prelude, so it cannot clash with a `time`
     // crate.
@@ -149,7 +150,7 @@ pub mod __private {
     pub use crate::state::LazyState;
     pub use crate::task::{
         Choices, ProgramFn, choices, decode_input, decode_value, encode_output, program_date, program_spec, run_date,
-        test_date, without_fields,
+        run_dry_run, test_date, test_dry_run, without_fields,
     };
     pub use crate::task::{CompiledTask, FunctionBody, TaskSpec};
     pub use crate::task::{Limits, OnePerField, RetryOnSet, Turn};

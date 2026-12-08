@@ -159,7 +159,8 @@ impl<J: Task, S> TestRun<J, S> {
         self
     }
 
-    /// As a dry run: [`Run::is_dry_run`] is true. Only for a task marked `supports_dry_run`.
+    /// As a dry run: the function's `dry_run: DryRun` is on. Only for a task whose function takes
+    /// `dry_run: DryRun`.
     #[must_use]
     pub fn dry_run(mut self) -> Self
     where
@@ -295,6 +296,11 @@ impl<J: Task, S> TestRun<J, S> {
     /// The date given with [`TestRun::dated`]; `None` for an undated task's run.
     pub(crate) fn date(&self) -> Option<NaiveDate> {
         self.for_date
+    }
+
+    /// Whether [`TestRun::dry_run`] asked for a dry run.
+    pub(crate) fn is_dry(&self) -> bool {
+        self.dry_run
     }
 
     /// The [`Run`] a task's test calls its function with: this run's settings, reporting to its

@@ -80,7 +80,7 @@ pub(crate) fn pipelines(registry: &Registry) -> String {
             for line in triggers_and_conditions(registry, task) {
                 writeln!(text, "    {line}").ok();
             }
-            for line in task.spec.limits.describe() {
+            for line in task.spec.describe_limits() {
                 writeln!(text, "    {line}").ok();
             }
         }

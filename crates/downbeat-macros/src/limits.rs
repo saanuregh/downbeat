@@ -23,8 +23,6 @@ pub(crate) struct Arguments {
     /// `if_changed`: skip a run whose input is the one the task last succeeded on. Kept with where
     /// it was written, for an error on a function with no input.
     pub(crate) if_changed: Option<syn::Path>,
-    /// `supports_dry_run`: the task implements `SupportsDryRun`.
-    pub(crate) supports_dry_run: bool,
 }
 
 /// A rule the attribute names: the path of a function, and that function's own name, which is
@@ -34,7 +32,7 @@ pub(crate) struct Rule {
     pub(crate) name: String,
 }
 
-const FLAGS: &[&str] = &["if_changed", "latest_date_only", "supports_dry_run"];
+const FLAGS: &[&str] = &["if_changed", "latest_date_only"];
 const VALUES: &[&str] = &[
     "accepts",
     "dates",
@@ -61,29 +59,19 @@ pub(crate) fn parse(attribute: TokenStream) -> syn::Result<Arguments> {
     let mut literals = Literals { one_attempt: true, retry_on: None, backoff: None };
     for meta in metas {
         let key = meta.path().get_ident().map_or_default(ToString::to_string);
+        if key == "supports_dry_run" {
+            return Err(syn::Error::new_spanned(meta.path(), "take `dry_run: DryRun` in the function instead"));
+        }
         if seen.contains(&key) {
             return Err(syn::Error::new_spanned(meta.path(), format!("`{key}` is set twice")));
         }
         seen.push(key.clone());
         match meta {
-            Meta::Path(path) => {
-                let setting = match key.as_str() {
-                    "latest_date_only" => {
-                        arguments.latest_date_only = Some(path);
-                        continue;
-                    }
-                    "if_changed" => {
-                        arguments.if_changed = Some(path);
-                        continue;
-                    }
-                    "supports_dry_run" => {
-                        arguments.supports_dry_run = true;
-                        quote!(limits.supports_dry_run = true;)
-                    }
-                    _ => return Err(unknown(&path, &key)),
-                };
-                arguments.settings.push(setting);
-            }
+            Meta::Path(path) => match key.as_str() {
+                "latest_date_only" => arguments.latest_date_only = Some(path),
+                "if_changed" => arguments.if_changed = Some(path),
+                _ => return Err(unknown(&path, &key)),
+            },
             Meta::NameValue(pair) => {
                 let value = pair.value;
                 let setting = match key.as_str() {

@@ -9,6 +9,7 @@
 mod choices;
 mod data;
 mod date_kind;
+mod dry_run;
 mod for_date;
 mod limits;
 mod outcome;
@@ -28,6 +29,9 @@ pub use choices::{Choices, choices};
 pub use data::{FieldShape, Shape, TaskData, without_fields};
 pub(crate) use data::{ScalarType, decode_strict, identity_hash};
 pub use date_kind::{DateKind, Dated, DatedTask, Undated, UndatedTask};
+pub use dry_run::DryRun;
+#[doc(hidden)]
+pub use dry_run::{run_dry_run, test_dry_run};
 pub use for_date::ForDate;
 #[doc(hidden)]
 pub use for_date::{program_date, run_date, test_date};
@@ -72,12 +76,12 @@ pub trait Task: Copy + Send + Sync + 'static {
     const NAME: &'static str;
 }
 
-/// A task that honours `run.is_dry_run()`. `#[task]` and `#[program]` implement it for a task
-/// marked `supports_dry_run`; a typed start's `.dry_run()` and `TestRun::dry_run` ask for it.
+/// A task that honours a dry run. `#[task]` and `#[program]` implement it for a task whose
+/// function takes `dry_run: DryRun`; a typed start's `.dry_run()` and `TestRun::dry_run` ask for it.
 #[diagnostic::on_unimplemented(
     message = "the task `{Self}` does not support dry runs",
-    label = "this needs a task marked `supports_dry_run`",
-    note = "mark the task `#[task(supports_dry_run)]` once its function honours `run.is_dry_run()`, or start it without `.dry_run()`"
+    label = "this needs a task whose function takes `dry_run: DryRun`",
+    note = "give the function a `dry_run: DryRun` parameter once it honours it, or start it without `.dry_run()`"
 )]
 pub trait SupportsDryRun: Task {}
 
@@ -98,7 +102,7 @@ pub trait RunsWith<S>: Task {
 }
 
 /// What the engine keeps about a task.
-#[expect(clippy::struct_excessive_bools, reason = "independent facts of the task, as its attribute writes them")]
+#[expect(clippy::struct_excessive_bools, reason = "independent facts of the task")]
 pub struct TaskSpec {
     pub(crate) name: &'static str,
     /// The task function's doc comment.
@@ -119,6 +123,8 @@ pub struct TaskSpec {
     pub(crate) accepts: Option<AcceptsRule>,
     /// `if_changed`: a run whose input is the one the task last succeeded on is skipped.
     pub(crate) if_changed: bool,
+    /// Its function takes `dry_run: DryRun`: only such a task accepts a dry run.
+    pub(crate) supports_dry_run: bool,
     pub(crate) body: Body,
     pub(crate) input_ops: InputOps,
     /// Decode and re-encode an output: for a person recording one by hand.
@@ -160,9 +166,9 @@ pub(crate) enum Body {
     Program(ProgramFn),
 }
 
-/// A program task's function with its types erased: from the input and, for a dated one, the
-/// run's date, the program to start.
-pub type ProgramFn = fn(Value, Option<chrono::NaiveDate>) -> std::result::Result<ProgramSpec, String>;
+/// A program task's function with its types erased: from the input, for a dated one the run's
+/// date, and whether the run is dry, the program to start.
+pub type ProgramFn = fn(Value, Option<chrono::NaiveDate>, bool) -> std::result::Result<ProgramSpec, String>;
 
 /// A task function with its types erased: decode the input, build or read the state it takes, call
 /// it, encode the output.
@@ -235,6 +241,7 @@ impl TaskSpec {
             dates: None,
             accepts: None,
             if_changed: false,
+            supports_dry_run: false,
             body,
             input_ops: InputOps { normalize: normalize::<J::Input>, hash: hash::<J::Input> },
             normalize_output: normalize::<J::Output>,
@@ -273,6 +280,25 @@ impl TaskSpec {
     pub fn if_changed(mut self) -> Self {
         self.if_changed = true;
         self
+    }
+
+    /// The same task, accepting a dry run. Used by `#[task]` and `#[program]` on a function that
+    /// takes `dry_run: DryRun`.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn supports_dry_run(mut self) -> Self {
+        self.supports_dry_run = true;
+        self
+    }
+
+    /// Its limits as `check` and the API list them, then "supports dry run" for a task that
+    /// accepts one.
+    pub(crate) fn describe_limits(&self) -> Vec<String> {
+        let mut lines = self.limits.describe();
+        if self.supports_dry_run {
+            lines.push("supports dry run".to_owned());
+        }
+        lines
     }
 
     pub(crate) fn is_program(&self) -> bool {

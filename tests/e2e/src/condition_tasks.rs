@@ -128,8 +128,8 @@ pub fn fails_with_a_secret() -> Program {
 
 /// Scheduled with `.until_done()`. Waits while a `hold-tries` file is in the app's finished
 /// directory, then fails while a `fail-tries` file is there.
-#[task(supports_dry_run)]
-pub async fn tries_until_done(_run: Run, input: Text) -> TaskResult<Text> {
+#[task]
+pub async fn tries_until_done(_run: Run, _dry_run: DryRun, input: Text) -> TaskResult<Text> {
     if let Some(dir) = std::env::var_os(FINISHED_DIR).map(std::path::PathBuf::from) {
         while dir.join("hold-tries").exists() {
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;

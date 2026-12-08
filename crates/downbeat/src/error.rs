@@ -36,8 +36,8 @@ pub enum Error {
     /// The task is not in this definition.
     #[error("there is no task named {0}")]
     UnknownTask(String),
-    /// A dry run of a task not marked `supports_dry_run`.
-    #[error("{0} does not support dry runs; only a task marked supports_dry_run can be asked")]
+    /// A dry run of a task whose function does not take `dry_run: DryRun`.
+    #[error("{0} does not support dry runs; only a task whose function takes `dry_run: DryRun` can be asked")]
     NoDryRun(String),
     /// The input could not be written as JSON, or does not fit the task.
     #[error("{message}")]

@@ -60,7 +60,7 @@ enum Command {
         /// For a dated task, the date to run it for (YYYY-MM-DD); default its latest date.
         #[arg(long)]
         date: Option<chrono::NaiveDate>,
-        /// Ask for a dry run; only a task marked `supports_dry_run` accepts one.
+        /// Ask for a dry run; only a task that takes `DryRun` accepts one.
         #[arg(long)]
         dry_run: bool,
     },

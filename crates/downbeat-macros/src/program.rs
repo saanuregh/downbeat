@@ -6,13 +6,17 @@ use proc_macro2::TokenStream;
 use quote::quote;
 use syn::{ItemFn, PathArguments, ReturnType, Type};
 
-use crate::task::{Signature, description, input_and_state, is_date_by_value};
+use crate::task::{Places, Signature, description, input_and_state, is_date_by_value, is_dry_run_by_value};
 
-/// Where a dated program's `date: ForDate` goes, said wherever another place is used.
-const PROGRAM_DATE_PLACE: &str = "a dated #[program] takes `date: ForDate` first, by value, then its input";
+/// Where a dated program's `date: ForDate` and a program's `dry_run: DryRun` go, said wherever
+/// another place is used.
+const PROGRAM_PLACES: Places = Places {
+    date: "a dated #[program] takes `date: ForDate` first, by value, then its input",
+    dry_run: "a #[program] takes `dry_run: DryRun` after its date and before its input, by value",
+};
 
-/// `fn name(date: ForDate, input: In) -> Program`, with the date and the input optional. A program
-/// reports only its exit status, so the task's output is `()`.
+/// `fn name(date: ForDate, dry_run: DryRun, input: In) -> Program`, with the date, the dry-run flag
+/// and the input optional. A program reports only its exit status, so the task's output is `()`.
 pub(crate) fn program_signature(function: &ItemFn) -> syn::Result<Signature> {
     if function.sig.asyncness.is_some() {
         return Err(syn::Error::new_spanned(
@@ -22,7 +26,8 @@ pub(crate) fn program_signature(function: &ItemFn) -> syn::Result<Signature> {
     }
     let mut parameters = function.sig.inputs.iter().peekable();
     let dated = parameters.next_if(|parameter| is_date_by_value(parameter)).is_some();
-    let (input, state) = input_and_state(parameters, PROGRAM_DATE_PLACE)?;
+    let dry_run = parameters.next_if(|parameter| is_dry_run_by_value(parameter)).is_some();
+    let (input, state) = input_and_state(parameters, &PROGRAM_PLACES)?;
     if let Some(state) = &state {
         return Err(syn::Error::new_spanned(
             state,
@@ -30,7 +35,7 @@ pub(crate) fn program_signature(function: &ItemFn) -> syn::Result<Signature> {
         ));
     }
     returns_program(&function.sig.output)?;
-    Ok(Signature { dated, input, state, output: syn::parse_quote!(()) })
+    Ok(Signature { dated, dry_run, input, state, output: syn::parse_quote!(()) })
 }
 
 /// Refuses a return type other than `Program`.
@@ -77,6 +82,16 @@ pub(crate) fn program_parts(
     } else {
         (quote!(let _ = run;), quote!(let _ = __date;), quote!())
     };
+    let (test_dry_run, run_dry_run, dry_run_argument, dry_run_fact) = if signature.dry_run {
+        (
+            quote!(let __dry_run = ::downbeat::__private::test_dry_run(run);),
+            quote!(let __dry_run = ::downbeat::DryRun::from(__dry_run);),
+            quote!(__dry_run,),
+            quote!(.supports_dry_run()),
+        )
+    } else {
+        (quote!(), quote!(let _ = __dry_run;), quote!(), quote!())
+    };
     let (test_input_value, test_input_parameter) =
         if signature.input.is_some() { (quote!(&input), quote!(input)) } else { (quote!(&()), quote!(_)) };
     let test_documentation = if signature.dated {
@@ -97,24 +112,28 @@ pub(crate) fn program_parts(
                 #parameter
             ) -> ::downbeat::Outcome<::downbeat::ProgramSpec> {
                 #test_date
+                #test_dry_run
                 ::downbeat::__private::test_program(#test_input_value, |#test_input_parameter| {
-                    Self::call(#date_argument #argument)
+                    Self::call(#date_argument #dry_run_argument #argument)
                 })
             }
 
             fn __program(
                 input: ::downbeat::__private::Value,
                 __date: ::core::option::Option<::downbeat::__private::NaiveDate>,
+                __dry_run: bool,
             ) -> ::core::result::Result<::downbeat::ProgramSpec, ::std::string::String> {
                 #run_date
+                #run_dry_run
                 #decode
-                let program: ::downbeat::Program = Self::call(#date_argument #argument);
+                let program: ::downbeat::Program = Self::call(#date_argument #dry_run_argument #argument);
                 ::core::result::Result::Ok(::downbeat::__private::program_spec(program))
             }
 
             fn __spec() -> ::downbeat::__private::TaskSpec {
                 ::downbeat::__private::TaskSpec::program::<Self>(#description, Self::__limits(), Self::__program)
                 #facts
+                #dry_run_fact
             }
         }
     }
