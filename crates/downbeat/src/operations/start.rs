@@ -81,7 +81,7 @@ pub(crate) async fn start_schedule(
     refuse_date_of_undated(found, request)?;
     let now = crate::store::database_now(&ops.pool).await?;
     let occurrence = Occurrence::at_instant(now, schedule.zone);
-    let (chosen, delay) = match schedule.decide(&occurrence).map_err(Error::RuleFailed)? {
+    let (chosen, delay) = match plan::ask(schedule, found.spec.dated, &occurrence).map_err(Error::RuleFailed)? {
         Verdict::Skip(reason) => return Err(Error::Conflict(reasons::run_now_skipped(name, &reason, found.spec.name))),
         Verdict::Run { for_date, delay } => (for_date, delay),
     };
@@ -89,22 +89,18 @@ pub(crate) async fn start_schedule(
     // Run now is for the date the schedule would give an occurrence now, unless the request names
     // one. On a date the task does not have, it is for the task's latest date, as any start is.
     let mut effects = vec![format!("Would take the input {input} from schedule {name}.")];
-    let for_date = match request.for_date {
-        Some(date) => Some(date),
-        None if found.spec.dated => {
-            let date = chosen.unwrap_or(occurrence.date());
-            if found.has_date(date, Some(&input)).map_err(Error::RuleFailed)? {
-                Some(date)
-            } else {
-                let latest = ops.registry.default_date(found, Some(&input), now).map_err(Error::RuleFailed)?;
-                effects.push(format!(
-                    "{date} is not one of {}'s dates; the run is for {latest}, its latest.",
-                    found.spec.name
-                ));
-                Some(latest)
-            }
+    let for_date = match (request.for_date, chosen) {
+        (Some(date), _) => Some(date),
+        (None, None) => None,
+        (None, Some(date)) if found.has_date(date, Some(&input)).map_err(Error::RuleFailed)? => Some(date),
+        (None, Some(date)) => {
+            let latest = ops.registry.default_date(found, Some(&input), now).map_err(Error::RuleFailed)?;
+            effects.push(format!(
+                "{date} is not one of {}'s dates; the run is for {latest}, its latest.",
+                found.spec.name
+            ));
+            Some(latest)
         }
-        None => None,
     };
     if mode == Mode::Preview {
         if !delay.is_zero() {

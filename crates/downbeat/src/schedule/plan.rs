@@ -82,20 +82,31 @@ impl Decision {
     }
 }
 
-/// Decides one occurrence, after its overrides: the schedule's rule, then the task's dates rule on
-/// the date the run would be for, the rule's `.for_date` or the occurrence's own date. An error
+/// The schedule's rule asked about an occurrence, with a run's date settled: for a dated task the
+/// rule's `.for_date` or else the occurrence's own date, and `None` for an undated one. Firing and
+/// Run now both ask this way; each then decides what a date its task does not have means. An error
 /// is a rule that failed or panicked.
+pub(crate) fn ask(schedule: &CompiledSchedule, dated: bool, occurrence: &Occurrence) -> Result<Verdict, String> {
+    Ok(match schedule.decide(occurrence)? {
+        Verdict::Run { for_date, delay } => {
+            Verdict::Run { for_date: dated.then(|| for_date.unwrap_or(occurrence.date)), delay }
+        }
+        skip @ Verdict::Skip(_) => skip,
+    })
+}
+
+/// Decides one occurrence, after its overrides: the schedule's rule ([`ask`]), then the task's
+/// dates rule on the date the run would be for. An error is a rule that failed or panicked.
 pub(crate) fn decide(
     registry: &Registry,
     schedule: &CompiledSchedule,
     occurrence: &Occurrence,
 ) -> Result<Decision, String> {
     let task = registry.task_of(schedule)?;
-    let (chosen, delay) = match schedule.decide(occurrence)? {
+    let (for_date, delay) = match ask(schedule, task.spec.dated, occurrence)? {
         Verdict::Skip(reason) => return Ok(Decision::Skipped(reason)),
         Verdict::Run { for_date, delay } => (for_date, delay),
     };
-    let for_date = task.spec.dated.then(|| chosen.unwrap_or(occurrence.date));
     // An undated run's dates rule looks at the date it is due, the occurrence's.
     let date = for_date.unwrap_or(occurrence.date);
     if let Some(rule) = &task.spec.dates
