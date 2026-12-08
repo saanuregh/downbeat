@@ -105,7 +105,7 @@ fn main() -> std::process::ExitCode {
 | Method | Says | More |
 | --- | --- | --- |
 | `pipeline(name, function)` | A pipeline, written as a function or as a closure, such as one that captures the deployment. | [Pipelines](pipelines.md), [different deployments](schedules.md#different-deployments) |
-| `pass_env([…])`, `pass_secret_env([…])` | Variables every program gets. | [Tasks](tasks.md#program-tasks) |
+| `pass_env([…])`, `pass_secret_env([…])` | Variables every program gets. | [Program tasks](program-tasks.md) |
 | `on_event(callback)` | Called for every finished run and every event. | [Monitoring](../run/monitoring.md) |
 | `log_link(template)` | A link to your log system per run; `{run_id}` is replaced. | [Monitoring](../run/monitoring.md) |
 | `settings(Settings { … })` | The engine's timings: heartbeat, lease, kill grace, stop within, poll. | [Deploy](../run/deploy.md) |

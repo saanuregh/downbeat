@@ -1,0 +1,199 @@
+# Dated tasks
+
+For product developers writing a task that does one day's work. It covers `date: ForDate`, a
+task's `dates` rule, the helpers for dates, which date a run is for, and an undated task with
+dates. Its words are defined in the [glossary](../reference/glossary.md).
+
+A task that does a given day's work (a day's prices, a night's invoices) takes `date: ForDate` right
+after `run`. Every run of it is then *for* a date, and downbeat carries that date for you.
+
+```rust
+/// The day's summary, from that day's candles.
+#[task(dates = trading_days)]
+async fn summarise_day(run: Run, date: ForDate) -> TaskResult<u32> {
+    run.progress(format!("summarising {date}"));
+    Ok(0)
+}
+
+/// Publishes what `summarise_day` made, for the same day.
+#[task(dates = trading_days)]
+async fn publish_summary(run: Run, date: ForDate, rows: u32) -> TaskResult<()> {
+    run.progress(format!("publishing {rows} rows for {date}"));
+    Ok(())
+}
+
+fn summaries(pipeline: &mut Pipeline) {
+    pipeline
+        .task(summarise_day)
+        .schedule(daily_at([time!("18:00")]))
+        .schedule(daily_at([time!("07:30")]).named("summarise_day_next_morning").decide(|o| {
+            match downbeat::dates::latest_open_before(trading_days, o.date()) {
+                Some(date) => Fire::run().for_date(date),
+                None => Fire::skip("no trading day in the month before"),
+            }
+        }));
+    pipeline.task(publish_summary).after(summarise_day);
+}
+```
+
+`ForDate` reads as the `NaiveDate` it holds: `date.year()`, and `*date` for the date itself.
+
+## A task's dates
+
+`#[task(dates = rule)]` names a function of the date, `fn(NaiveDate) -> DateIs`. For each date it
+says whether the date is one of the task's, when a run for it may start, and by when. Without a
+rule, every date is, at any time.
+
+| `DateIs` | Meaning |
+| --- | --- |
+| `DateIs::open()` | One of the task's dates. Its run may start at any time. |
+| `DateIs::off(reason)` | Not one of the task's dates. The reason is shown wherever the gap is shown. |
+| `DateIs::open_if(condition, reason)` | Open when the condition holds, otherwise off with the reason. |
+| `.from(at)` | A run for the date waits until `at`, such as its market's close. |
+| `.until(at)` | No call of a run for the date starts after `at`, such as the next session's open. |
+
+- `.from` and `.until` take an instant (`DateTime<Utc>`). On an off date they do nothing.
+- The rule runs in every server, often. It must be quick and give the same answer for the same
+  date everywhere: read a calendar the product has loaded, never the clock or the network. Keep
+  that calendar in a `static`. A rule must not block, because it runs on the server's and the
+  worker's async threads, sometimes while a transaction holds a lock: load a calendar that comes
+  from a database or the network in `main`, before `downbeat::run`; a `LazyLock` suits one that
+  is read from memory or a local file.
+- Every start obeys it: a schedule, a link, a person, a program, a backfill, `run.start` or a
+  retry. When a run is prepared, the rule is called once for the run's date, and its answer is
+  read in this order:
+  1. An off date skips the run as `date_off`, with the rule's reason.
+  2. A date whose `until` has passed ends the run as `expired`, with the reason "Expired: its
+     latest start for <date> was <time> (<rule>)."
+  3. A date whose `from` has not come sends the run back to the queue as `scheduled_later` until
+     then, spending no attempt.
+- `until` is checked again before every later call of the run: its retries and its own next
+  attempt. A call due after that time does not start, and the run expires. A call already running
+  is not stopped. The time is checked when a worker picks the run up, so a run past it waits in
+  the queue until then.
+- An `until` not after the `from` leaves no time, so the date's runs expire.
+- A start without a date is for the latest date whose `from` has passed, whose `until` may have
+  passed too: the run then expires. Name the date to run another one.
+- `until` holds for every start of a date. A schedule's
+  [expiry](schedules.md#late-and-missed-occurrences) holds for one occurrence.
+- Only a start with `ignore_conditions` runs it anyway.
+- A linked run whose task names the same rule as its parent's does not check it at all, because
+  its parent's run settled the date by it, or ran past it with `ignore_conditions`, which then
+  carries the whole chain. A task with several links skips it only when each link has a parent
+  that names the rule, because which link created the run is not known before each call. A follower that names a rule of its own checks all of it, even when it
+  gives the same times.
+- A rule that panics, such as one whose calendar did not load, is a failed call, tried again under
+  `retry_on`.
+- The task's schedules create no run for a date it does not have. A schedule whose
+  [rule](schedules.md#deciding-each-occurrence) gives another date, such as the date before, is
+  checked on that date, so it fires on a day off too. A rule that runs only when the day before
+  is one of the task's dates runs each date once, the morning after.
+- A rule may take the task's input too, `fn(NaiveDate, &Input) -> DateIs`, such as one market's
+  sessions for a task that takes the market. Where the input is not known yet, every date counts,
+  at any time; the run is still checked when it is prepared.
+- A task has only its own rule. A follower linked with `.after`, such as `publish_summary` above,
+  names its parent's rule itself when it has the same dates; without one it has every date, so a
+  backfill of it alone, its default date and its own schedules count every date.
+
+```rust
+/// The exchange's holidays, loaded once, on first use.
+static HOLIDAYS: std::sync::LazyLock<Vec<NaiveDate>> = std::sync::LazyLock::new(load_holidays);
+
+/// The exchange's sessions: weekdays that are not holidays.
+fn trading_days(date: NaiveDate) -> DateIs {
+    use chrono::Datelike as _;
+    if matches!(date.weekday(), Weekday::Sat | Weekday::Sun) {
+        DateIs::off("weekend")
+    } else {
+        DateIs::open_if(!HOLIDAYS.contains(&date), "exchange holiday")
+    }
+}
+
+/// The sessions, each ready once the market closes at 15:30 in Mumbai.
+fn closed_sessions(date: NaiveDate) -> DateIs {
+    let close = chrono::NaiveTime::from_hms_opt(15, 30, 0).unwrap();
+    trading_days(date).from(downbeat::time::at(date, close, chrono_tz::Asia::Kolkata))
+}
+
+/// The sessions, each worth syncing only before the market opens at 09:15 in Mumbai.
+fn sessions_before_open(date: NaiveDate) -> DateIs {
+    let open = chrono::NaiveTime::from_hms_opt(9, 15, 0).unwrap();
+    trading_days(date).until(downbeat::time::at(date, open, chrono_tz::Asia::Kolkata))
+}
+
+/// The day's report, once the market has closed.
+#[task(dates = closed_sessions)]
+async fn daily_report(_run: Run, date: ForDate) -> TaskResult<()> {
+    let _ = date;
+    Ok(())
+}
+
+/// Syncs the accounts for the session; worthless once the session has opened.
+#[task(dates = sessions_before_open)]
+async fn sync_accounts(_run: Run, date: ForDate) -> TaskResult<()> {
+    let _ = date;
+    Ok(())
+}
+
+/// Clears the intraday quotes of today, a trading day.
+#[task(dates = trading_days)]
+async fn clear_intraday_quotes(_run: Run) -> TaskResult<()> {
+    Ok(())
+}
+
+fn sessions(pipeline: &mut Pipeline) {
+    pipeline.task(daily_report);
+    pipeline.task(sync_accounts).schedule(daily_at([time!("08:00")]));
+    pipeline.task(clear_intraday_quotes).schedule(daily_at([time!("16:00")]));
+}
+```
+
+## Helpers for dates
+
+| Helper | What it gives |
+| --- | --- |
+| `downbeat::time::at(date, time, zone)` | The instant of a local time on a date, for `.from` and `.until`. It reads a clock change as the engine reads a schedule's times: a time the clocks skip is the next valid instant, and a time that happens twice is the first. |
+| `downbeat::dates::is_open(rule, date)` | Whether a `dates` rule says the date is one of its dates, whatever its `from` and `until`. |
+| `downbeat::dates::latest_open_before(rule, date)` | The latest date before `date` that the rule says is open, looking back at most 31 days, as the engine does; `None` when there is none. |
+| `downbeat::date!("2030-01-07")` | A `NaiveDate` checked when the code is built: a date that does not exist, such as `date!("2030-02-30")`, fails `cargo check`. For tests and fixed dates. |
+
+A rule that takes the input is passed to `is_open` and `latest_open_before` as a closure:
+`|date| sessions(date, &market)`.
+
+```rust
+let christmas = downbeat::date!("2030-12-25");
+let last_session = downbeat::dates::latest_open_before(trading_days, christmas);
+let open = downbeat::dates::is_open(trading_days, christmas);
+```
+
+## Which date a run is for
+
+| The run | Its date |
+| --- | --- |
+| A scheduled run | Its occurrence's date, or the date the schedule's [rule](schedules.md#deciding-each-occurrence) gives with `.for_date`. |
+| A linked child | Its chain's date, even through an undated task in between. |
+| `run.start(task, input)` | The calling run's date, unless `.for_date(date)` names another. |
+| A **Retry this step** or a **Restart from here** | The original run's date. |
+| Any other start | The date it names, or the task's latest date up to today whose `from` has passed. A start by hand before today's close is then for the last closed session. |
+
+- Two runs for different dates are never the same work, and `if_changed` compares only within a
+  date.
+- Any dated task can be [backfilled](../operate/actions.md), including one that only follows
+  another.
+- `#[task(latest_date_only)]` is for work that only makes sense for the newest date, such as filling
+  a live cache. A run for a date older than one the task has already succeeded for is skipped as
+  `not_latest_date`, so older results never overwrite newer ones. Such a task cannot be backfilled.
+- Making a task dated needs no other step: a run of it queued before the deploy takes the default
+  date when a worker picks it up.
+- Only a dated task has `.for_date(date)` on a typed start, the `done_on_same_date()`
+  [need](pipelines.md#needs-preconditions), and `TestRun::dated`. Using one on an undated task fails to compile,
+  with an error that says the task is not dated.
+
+## An undated task with dates
+
+An undated task may have a `dates` rule too, such as a task that clears today's quotes only on a
+trading day (`clear_intraday_quotes` above).
+
+- Its run's date is the date it was due, in the definition's zone, as `run.due_date()` reads it.
+- A start by hand on a holiday is skipped, where a dated task would redo the latest trading day.
+- Its schedules do not fire on its off dates.

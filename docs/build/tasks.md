@@ -1,10 +1,11 @@
 # Tasks
 
 For product developers writing tasks. It covers the task function, its inputs and outputs, how it
-ends, its limits, dated tasks, program tasks and the state tasks share. Everything a task is on its own is
-written in its `#[task(…)]` attribute; what starts it and what it follows is in
-[Pipelines](pipelines.md) and [Schedules](schedules.md). Its words are defined in the
-[glossary](../reference/glossary.md).
+ends, accepting an input, the `Run` value and the state tasks share. A task's [limits](limits.md),
+[dated tasks](dated-tasks.md) and [program tasks](program-tasks.md) have pages of their own.
+Everything a task is on its own is written in its `#[task(…)]` attribute; what starts it and what
+it follows is in [Pipelines](pipelines.md) and [Schedules](schedules.md). Its words are defined in
+the [glossary](../reference/glossary.md).
 
 ## The task function
 
@@ -17,7 +18,7 @@ async fn name(run: Run, date: ForDate /* if dated */, input: Input, state: &Stat
 | --- | --- |
 | Name | The function's name is the task's name, stored with every run. Renaming the function renames the task. `#[task(name = "…")]` pins the name. |
 | `run: Run` | Always first. See [the `Run` value](#the-run-value). |
-| `date: ForDate` | Only for a dated task, right after `run`, by value. See [dated tasks](#dated-tasks). |
+| `date: ForDate` | Only for a dated task, right after `run`, by value. See [dated tasks](dated-tasks.md). |
 | Input | At most one argument, by value. Leave it out for a task with no input. A task with several parents takes one tuple. |
 | State | At most one argument by shared reference: the definition's state, `&S`. Leave it out for a task that needs none. See [state](#state). |
 | Output | `TaskResult<T>`, where `T` is a `TaskData` type or `()`. `TaskResult<T>` is `Result<T, TaskError>`. |
@@ -96,7 +97,7 @@ receive it, and a child's `if_changed` compares it.
   with, as thiserror's `"…: {0}"` with `#[from]` writes, is not repeated.
 - For an error without an error value, use `TaskError::msg("…")`.
 - `error.outcome()` says how a `TaskError` would end the run, such as the `not_ready` of a
-  [program step](#a-program-as-one-step-of-a-task), so the function can handle one ending itself
+  [program step](program-tasks.md#a-program-as-one-step-of-a-task), so the function can handle one ending itself
   and return the others.
 - Use `skip` when something else will ask again, such as a schedule that checks every half hour.
 - Use `not_ready` when this run is the only one that will ask, such as a task scheduled once a day.
@@ -145,86 +146,6 @@ async fn post_statement(_run: Run, input: Statement) -> TaskResult<()> {
    success.
 4. **No secrets in what is stored.** Inputs, outputs, progress, warnings, checkpoints and error
    messages are stored and shown.
-
-## Limits
-
-Limits say how a run of the task executes. They are written in `#[task(…)]` and nowhere else. None
-is required. Values are Rust expressions: `30.seconds()`, `5.minutes()`, `2.hours()` and
-`30.days()` come from `DurationExt`.
-
-```rust
-const HEAVY: Queue = Queue::named("heavy");
-
-#[task(queue = HEAVY, timeout = 3.hours(), attempts = 3, backoff = 1.minutes()..=10.minutes())]
-async fn rebuild_history(run: Run, date: ForDate) -> TaskResult<()> { Ok(()) }
-```
-
-| Limit | Meaning | Default |
-| --- | --- | --- |
-| `queue = HEAVY` | The queue the run waits in, a `Queue` const: see [queues](#queues). | `Queue::DEFAULT`, named `default` |
-| `priority = 10` | Higher is claimed first within a queue (an `i16`). | `0` |
-| `timeout = 2.hours()` | The function is asked to stop, then killed, after this long. The clock starts when the function is called. Preparing the run (building its input, testing its conditions) has a timeout of the same length. | 5 minutes |
-| `kill_grace = 10.minutes()` | How long the function or program has to stop once asked, before it is killed. At a worker's shutdown it gets at most the definition's `kill_grace`, so a deploy fits in `stop_within`; `check` warns when it is longer than `stop_within`. | The definition's `kill_grace` |
-| `attempts = 3` | How many failed calls a run may have before it fails for good. | 1 |
-| `backoff = 1.minutes()..=10.minutes()` | The delay before the next attempt. It doubles from the first value up to the second. A single duration is a constant delay. | 30 seconds up to 10 minutes |
-| `retry_on = [Error, Timeout]` | Which failures get another attempt: `Error`, `Timeout`, `Crash`. A panic never does. | `[Error]` |
-| `recheck_every = 5.minutes()` | How soon a waiting run is looked at again after `not_ready`. | 1 minute |
-| `give_up_after = 4.hours()` | A run still queued this long after it was created, and after it was due, fails as `gave_up`. A start with `wait_until` is due at that time, so a run booked days ahead does not give up early. | 24 hours |
-| `one_per = field` | No two runs with the same value of this input field execute at once. | Off |
-| `keep_runs_for = 30.days()` | How long finished runs stay in the history. For a chain, the first task's setting decides. | 30 days |
-| `keep_runs_at_most = 20` | Also keep only the newest this many chains whose first run did not fail. | No limit |
-| `expect_success_every = 26.hours()` | Tell `on_event` once when the task has not succeeded for this long. Not while it, its queue or everything is paused. Dry runs do not count as successes. | Off |
-| `supports_dry_run` | The task checks `run.is_dry_run()` and writes nothing when it is set. Only such a task accepts a dry run: `.dry_run()` on a typed start of another task (`run.start`, `InAppClient`, `TestRun`) fails to compile, and the API refuses it. | Off |
-| `dates = trading_days` | Which dates the task has, when each date's run may start, and by when: see [a task's dates](#a-tasks-dates). | Every date, at any time |
-| `accepts = is_nse_or_bse` | Which inputs the task accepts: see [accepting an input](#accepting-an-input). | Every input |
-| `latest_date_only` | For a dated task: see [dated tasks](#dated-tasks). | Off |
-| `if_changed` | Skip a run whose input is the one the task last succeeded on: see [only when something changed](pipelines.md#only-when-something-changed). | Off |
-| `name = "…"` | The task's name, when it should differ from the function's. | The function's name |
-
-- The table's last column gives each default. Tasks that share limits repeat them in each
-  attribute.
-- An unknown limit, or one set twice, fails to compile with the list of valid limits.
-- A task with no input runs one at a time without a limit, because all its runs are the same work.
-- `if_changed` or `accepts` on a function with no input, and `latest_date_only` on one that is not
-  dated, fail to compile, because none of them can do anything there.
-- `dates` and `accepts` take the path of a named function, such as `calendars::trading_days`. A
-  closure or any other expression fails to compile, because the rule's name, the path's last
-  segment, is shown wherever the rule has an effect.
-- A limit written as a literal that cannot work fails to compile, because none of them can work as
-  written:
-  - `attempts = 0`;
-  - a zero duration, such as `0.seconds()`, for `timeout`, `kill_grace`, `recheck_every`,
-    `give_up_after`, `keep_runs_for` or `expect_success_every`;
-  - `keep_runs_at_most = 0`;
-  - `retry_on` or `backoff` with one attempt (`attempts` left out, or `1`), because they do
-    nothing then;
-  - a backoff whose first delay is above its maximum, such as `2.hours()..=10.minutes()`.
-- The same values written any other way, such as with a `const`, are `check` problems, except a
-  zero `kill_grace`, `keep_runs_for` or `expect_success_every`, which nothing checks.
-- Give a task with `one_per` a queue of its own when it can build up a backlog of
-  thousands, because every claim on its queue reads the runs waiting their turn.
-
-### Queues
-
-- Name each queue once, as a `Queue` const, and give the const to the tasks that use it:
-  `const HEAVY: Queue = Queue::named("heavy");` then `#[task(queue = HEAVY)]`. A misspelt const
-  fails to compile, because a misspelt name would make a queue no worker serves, whose runs wait
-  until `give_up_after`.
-- `queue = "heavy"` fails to compile, and the error shows the const to write.
-- A queue name has ASCII letters, digits, `_` and `-`, at least one. Another character fails to
-  compile.
-- A worker serves the queues `DOWNBEAT_QUEUES` names ([environment](../reference/environment.md)).
-  It warns about a name that no task in its build uses, and still serves it.
-
-### A task in some deployments only
-
-Every task exists in every deployment. To run a task on a schedule in some deployments only, add
-its schedule only in their definitions: see [different deployments](schedules.md#different-deployments).
-A task that must never run in some deployment, such as a cleanup that deletes data, checks that in
-its own code, because a person, a program or a link can still start it there.
-
-A start may give one run another timeout with `.timeout(…)` or `.no_timeout()`. That is the only
-way a run's limits differ from the task's.
 
 ## Accepting an input
 
@@ -276,7 +197,7 @@ async fn load_closing_quotes(run: Run, venue: Venue) -> TaskResult<()> {
 | `run.warn("12 rows had no price; left out")` | Something people should look at although the run succeeds. See [warnings](#warnings). |
 | `run.checkpoint(&state).await?` | State a later call of the same run reads to continue. At most 64 KiB. Stored before it returns, in place of the last one. An error when this worker no longer holds the run. Each call is a database write, so save one per step of real work, not per row. |
 | `run.last_checkpoint::<S>()` | What an earlier call of this run last saved. A checkpoint that no longer decodes as `S` reads as none, so the run starts over. |
-| `run.run_program(program).await?` | Run a program as one step of this task. See [a program as one step](#a-program-as-one-step-of-a-task). |
+| `run.run_program(program).await?` | Run a program as one step of this task. See [a program as one step](program-tasks.md#a-program-as-one-step-of-a-task). |
 | `run.start(task, input).await?` | Start another task. See [starting other tasks](#starting-other-tasks). |
 | `run.is_dry_run()` | True when a dry run was asked for. |
 | `run.due_at()`, `run.attempt()`, `run.id()` | When the run was due; which attempt this is (1 for the first, counting failed calls); its id. |
@@ -316,273 +237,6 @@ async fn sync_all_accounts(run: Run) -> TaskResult<()> {
   `.wait_until(at)`, before awaiting. `.for_date(date)` exists only on a start of a dated task, and
   `.dry_run()` only on a start of a task marked `supports_dry_run`; either one on another task
   fails to compile. `InAppClient::start` is typed the same way.
-
-## Dated tasks
-
-A task that does a given day's work (a day's prices, a night's invoices) takes `date: ForDate` right
-after `run`. Every run of it is then *for* a date, and downbeat carries that date for you.
-
-```rust
-/// The day's summary, from that day's candles.
-#[task(dates = trading_days)]
-async fn summarise_day(run: Run, date: ForDate) -> TaskResult<u32> {
-    run.progress(format!("summarising {date}"));
-    Ok(0)
-}
-
-/// Publishes what `summarise_day` made, for the same day.
-#[task(dates = trading_days)]
-async fn publish_summary(run: Run, date: ForDate, rows: u32) -> TaskResult<()> {
-    run.progress(format!("publishing {rows} rows for {date}"));
-    Ok(())
-}
-
-fn summaries(pipeline: &mut Pipeline) {
-    pipeline
-        .task(summarise_day)
-        .schedule(daily_at([time!("18:00")]))
-        .schedule(daily_at([time!("07:30")]).named("summarise_day_next_morning").decide(|o| {
-            match downbeat::dates::latest_open_before(trading_days, o.date()) {
-                Some(date) => Fire::run().for_date(date),
-                None => Fire::skip("no trading day in the month before"),
-            }
-        }));
-    pipeline.task(publish_summary).after(summarise_day);
-}
-```
-
-`ForDate` reads as the `NaiveDate` it holds: `date.year()`, and `*date` for the date itself.
-
-### A task's dates
-
-`#[task(dates = rule)]` names a function of the date, `fn(NaiveDate) -> DateIs`. For each date it
-says whether the date is one of the task's, when a run for it may start, and by when. Without a
-rule, every date is, at any time.
-
-| `DateIs` | Meaning |
-| --- | --- |
-| `DateIs::open()` | One of the task's dates. Its run may start at any time. |
-| `DateIs::off(reason)` | Not one of the task's dates. The reason is shown wherever the gap is shown. |
-| `DateIs::open_if(condition, reason)` | Open when the condition holds, otherwise off with the reason. |
-| `.from(at)` | A run for the date waits until `at`, such as its market's close. |
-| `.until(at)` | No call of a run for the date starts after `at`, such as the next session's open. |
-
-- `.from` and `.until` take an instant (`DateTime<Utc>`). On an off date they do nothing.
-- The rule runs in every server, often. It must be quick and give the same answer for the same
-  date everywhere: read a calendar the product has loaded, never the clock or the network. Keep
-  that calendar in a `static`. A rule must not block, because it runs on the server's and the
-  worker's async threads, sometimes while a transaction holds a lock: load a calendar that comes
-  from a database or the network in `main`, before `downbeat::run`; a `LazyLock` suits one that
-  is read from memory or a local file.
-- Every start obeys it: a schedule, a link, a person, a program, a backfill, `run.start` or a
-  retry. When a run is prepared, the rule is called once for the run's date, and its answer is
-  read in this order:
-  1. An off date skips the run as `date_off`, with the rule's reason.
-  2. A date whose `until` has passed ends the run as `expired`, with the reason "Expired: its
-     latest start for <date> was <time> (<rule>)."
-  3. A date whose `from` has not come sends the run back to the queue as `scheduled_later` until
-     then, spending no attempt.
-- `until` is checked again before every later call of the run: its retries and its own next
-  attempt. A call due after that time does not start, and the run expires. A call already running
-  is not stopped. The time is checked when a worker picks the run up, so a run past it waits in
-  the queue until then.
-- An `until` not after the `from` leaves no time, so the date's runs expire.
-- A start without a date is for the latest date whose `from` has passed, whose `until` may have
-  passed too: the run then expires. Name the date to run another one.
-- `until` holds for every start of a date. A schedule's
-  [expiry](schedules.md#late-and-missed-occurrences) holds for one occurrence.
-- Only a start with `ignore_conditions` runs it anyway.
-- A linked run whose task names the same rule as its parent's does not check it at all, because
-  its parent's run settled the date by it, or ran past it with `ignore_conditions`, which then
-  carries the whole chain. A task with several links skips it only when each link has a parent
-  that names the rule, because which link created the run is not known before each call. A follower that names a rule of its own checks all of it, even when it
-  gives the same times.
-- A rule that panics, such as one whose calendar did not load, is a failed call, tried again under
-  `retry_on`.
-- The task's schedules create no run for a date it does not have. A schedule whose
-  [rule](schedules.md#deciding-each-occurrence) gives another date, such as the date before, is
-  checked on that date, so it fires on a day off too. A rule that runs only when the day before
-  is one of the task's dates runs each date once, the morning after.
-- A rule may take the task's input too, `fn(NaiveDate, &Input) -> DateIs`, such as one market's
-  sessions for a task that takes the market. Where the input is not known yet, every date counts,
-  at any time; the run is still checked when it is prepared.
-- A task has only its own rule. A follower linked with `.after`, such as `publish_summary` above,
-  names its parent's rule itself when it has the same dates; without one it has every date, so a
-  backfill of it alone, its default date and its own schedules count every date.
-
-```rust
-/// The exchange's holidays, loaded once, on first use.
-static HOLIDAYS: std::sync::LazyLock<Vec<NaiveDate>> = std::sync::LazyLock::new(load_holidays);
-
-/// The exchange's sessions: weekdays that are not holidays.
-fn trading_days(date: NaiveDate) -> DateIs {
-    use chrono::Datelike as _;
-    if matches!(date.weekday(), Weekday::Sat | Weekday::Sun) {
-        DateIs::off("weekend")
-    } else {
-        DateIs::open_if(!HOLIDAYS.contains(&date), "exchange holiday")
-    }
-}
-
-/// The sessions, each ready once the market closes at 15:30 in Mumbai.
-fn closed_sessions(date: NaiveDate) -> DateIs {
-    let close = chrono::NaiveTime::from_hms_opt(15, 30, 0).unwrap();
-    trading_days(date).from(downbeat::time::at(date, close, chrono_tz::Asia::Kolkata))
-}
-
-/// The sessions, each worth syncing only before the market opens at 09:15 in Mumbai.
-fn sessions_before_open(date: NaiveDate) -> DateIs {
-    let open = chrono::NaiveTime::from_hms_opt(9, 15, 0).unwrap();
-    trading_days(date).until(downbeat::time::at(date, open, chrono_tz::Asia::Kolkata))
-}
-
-/// The day's report, once the market has closed.
-#[task(dates = closed_sessions)]
-async fn daily_report(_run: Run, date: ForDate) -> TaskResult<()> {
-    let _ = date;
-    Ok(())
-}
-
-/// Syncs the accounts for the session; worthless once the session has opened.
-#[task(dates = sessions_before_open)]
-async fn sync_accounts(_run: Run, date: ForDate) -> TaskResult<()> {
-    let _ = date;
-    Ok(())
-}
-
-/// Clears the intraday quotes of today, a trading day.
-#[task(dates = trading_days)]
-async fn clear_intraday_quotes(_run: Run) -> TaskResult<()> {
-    Ok(())
-}
-
-fn sessions(pipeline: &mut Pipeline) {
-    pipeline.task(daily_report);
-    pipeline.task(sync_accounts).schedule(daily_at([time!("08:00")]));
-    pipeline.task(clear_intraday_quotes).schedule(daily_at([time!("16:00")]));
-}
-```
-
-### Helpers for dates
-
-| Helper | What it gives |
-| --- | --- |
-| `downbeat::time::at(date, time, zone)` | The instant of a local time on a date, for `.from` and `.until`. It reads a clock change as the engine reads a schedule's times: a time the clocks skip is the next valid instant, and a time that happens twice is the first. |
-| `downbeat::dates::is_open(rule, date)` | Whether a `dates` rule says the date is one of its dates, whatever its `from` and `until`. |
-| `downbeat::dates::latest_open_before(rule, date)` | The latest date before `date` that the rule says is open, looking back at most 31 days, as the engine does; `None` when there is none. |
-| `downbeat::date!("2030-01-07")` | A `NaiveDate` checked when the code is built: a date that does not exist, such as `date!("2030-02-30")`, fails `cargo check`. For tests and fixed dates. |
-
-A rule that takes the input is passed to `is_open` and `latest_open_before` as a closure:
-`|date| sessions(date, &market)`.
-
-```rust
-let christmas = downbeat::date!("2030-12-25");
-let last_session = downbeat::dates::latest_open_before(trading_days, christmas);
-let open = downbeat::dates::is_open(trading_days, christmas);
-```
-
-### Which date a run is for
-
-| The run | Its date |
-| --- | --- |
-| A scheduled run | Its occurrence's date, or the date the schedule's [rule](schedules.md#deciding-each-occurrence) gives with `.for_date`. |
-| A linked child | Its chain's date, even through an undated task in between. |
-| `run.start(task, input)` | The calling run's date, unless `.for_date(date)` names another. |
-| A **Retry this step** or a **Restart from here** | The original run's date. |
-| Any other start | The date it names, or the task's latest date up to today whose `from` has passed. A start by hand before today's close is then for the last closed session. |
-
-- Two runs for different dates are never the same work, and `if_changed` compares only within a
-  date.
-- Any dated task can be [backfilled](../operate/actions.md), including one that only follows
-  another.
-- `#[task(latest_date_only)]` is for work that only makes sense for the newest date, such as filling
-  a live cache. A run for a date older than one the task has already succeeded for is skipped as
-  `not_latest_date`, so older results never overwrite newer ones. Such a task cannot be backfilled.
-- Making a task dated needs no other step: a run of it queued before the deploy takes the default
-  date when a worker picks it up.
-- Only a dated task has `.for_date(date)` on a typed start, the `done_on_same_date()`
-  [need](pipelines.md#needs-preconditions), and `TestRun::dated`. Using one on an undated task fails to compile,
-  with an error that says the task is not dated.
-
-### An undated task with dates
-
-An undated task may have a `dates` rule too, such as a task that clears today's quotes only on a
-trading day (`clear_intraday_quotes` above).
-
-- Its run's date is the date it was due, in the definition's zone, as `run.due_date()` reads it.
-- A start by hand on a holiday is skipped, where a dated task would redo the latest trading day.
-- Its schedules do not fire on its off dates.
-
-## Program tasks
-
-A program task is a task whose work is done by another program: code that is not Rust, or not ported
-yet. It is scheduled, linked, retried and observed like any other task. A program reports only its
-exit status, so a program task's output is `()`.
-
-```rust
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TaskData)]
-pub struct Export { pub date: NaiveDate, pub region: String }
-
-#[program(queue = HEAVY)]
-fn export_ledger(input: Export) -> Program {
-    Program::new("./bin/ledger")
-        .args(["export", "--date"])
-        .arg(input.date)
-        .args(["--region"])
-        .arg(input.region)
-        .pass_env(["DATABASE_URL"])
-        .dir("/opt/ledger")
-}
-```
-
-The function is not async, takes only its input (a dated one takes `date: ForDate` first), and
-does not do the work. It describes the program to start. The worker calls it in its own process,
-so it must be quick.
-
-| Rule | Detail |
-| --- | --- |
-| Arguments | `.args([…])` takes fixed words and options, written in the code: it accepts only string literals (`&'static str`), so a value cannot pass through it unchecked. `.arg(value)` takes exactly one value, whatever it contains. There is no shell. A value that begins with `-` fails the run (`bad_input`), unless the program calls `.values_may_be_options()`, so a value cannot smuggle in an option. |
-| Environment | The program starts with an empty environment. It gets only: the variables named in `.pass_env([…])` or `.pass_secret_env([…])`, copied from the worker when set there; those the definition names for every program with `pass_env` or `pass_secret_env`; `.env(name, value)`; and `TASK_RUN_ID`, `TASK_ATTEMPT`, `TASK_DRY_RUN` (`1` or `0`), and `TASK_DATE` for a dated run. With none of the first three it has no `PATH`; `check` warns about such a program task when it takes no input. |
-| Input | The whole input is written as JSON to its standard input. |
-| Ending | Exit status 0 is success. Status 75 (`EXIT_NOT_READY`) means not ready, and status 76 (`EXIT_SKIP`) skips the run (`task_skipped`); the last line of standard error is the reason for either. 75 and 76 are sysexits' `EX_TEMPFAIL` and `EX_PROTOCOL`, so a program that wraps a third-party tool should map the tool's exit statuses. Any other status fails the run as `exit_code`, or `signal` when a signal killed it. A program that cannot start fails as `error`. Each is retried like an `Error`. |
-| Output | None: a program task's output is `()`, and a task linked after it receives `()`. A program that makes data leaves it where the next task reads it, such as a file or a table. |
-| Standard streams | Standard output passes on to the worker's and is never stored. Standard error passes on to the worker's too, and its last 16 KiB is stored with a failed run. Both are redacted first, as the next row says. |
-| Secrets | Each line of standard output and standard error is redacted before it reaches the worker's log or the stored tail: the value of every secret variable (`pass_secret_env`, the program's or the definition's) is replaced with `[redacted]`. Values under 4 bytes are not hidden. A line over 64 KiB is read in pieces of about 64 KiB, and a value split between two pieces is still hidden. |
-| Stopping | At a timeout or a cancel, the program's process group gets SIGTERM, then SIGKILL after the grace period. A lost lease kills the group at once, even during the grace period. Anything it leaves running in its process group is killed when it exits. |
-| Not available | Progress, warnings, checkpoints and `run.start`. Another attempt starts the program again. |
-
-When the program's work is ported later, `#[program]` becomes `#[task]` on a function of the same
-name. Its history and its place in every pipeline carry over.
-
-### A program as one step of a task
-
-A task that does one step of its work in a program runs it with `run.run_program(program)`, which
-takes the same `Program` a program task returns:
-
-```rust
-#[task]
-async fn read_instruments(run: Run, date: ForDate) -> TaskResult<usize> {
-    let file = format!("/var/lib/scrips/{}.csv", *date);
-    let fetch = Program::new("/opt/scrips/fetch").args(["--date"]).arg(*date).args(["--to"]).arg(&file);
-    run.run_program(fetch.pass_env(["PATH", "HOME"])).await?;
-    let rows = std::fs::read_to_string(&file)?.lines().count();
-    run.progress(format!("{rows} scrips"));
-    Ok(rows)
-}
-```
-
-- The program runs as a program task's does: the same rules for arguments, environment (`TASK_*`
-  describe this run), and redacted standard output and error. Its standard input is empty, while
-  a program task's is its input as JSON; pass what a step needs as arguments or variables.
-- It reports only its exit status: status 0 returns `Ok(())`, 75 returns `not_ready`, 76 returns
-  `skip`, and any other failure an error. Returned with `?`, each ends the run as a program task's
-  would. The function can also handle them itself; `error.outcome()` tells them apart. Data the
-  program makes, the task reads from where the program left it, as the file above.
-- A value that looks like an option fails the run as `bad_input`, as a program task's does.
-- The program runs in the run's process group, so the task's `timeout` covers it,
-  and it is stopped with the run. A step called after the run was asked to stop starts nothing and
-  returns an error.
-- `run-once` runs it for real. A test run does not; see [Testing](testing.md#program-steps).
 
 ## State
 
@@ -632,7 +286,7 @@ fn app_definition() -> Definition<AppState> {
   of it, and runs never share a pool. A part that is slow to build or not needed by every task
   stays lazy inside your type, as `connect_lazy` above connects on first use.
 - Size pools small, because a worker has one busy child per slot.
-- Date rules take no state: see [a task's dates](#a-tasks-dates).
+- Date rules take no state: see [a task's dates](dated-tasks.md#a-tasks-dates).
 - A child inherits the worker's environment, except `DOWNBEAT_COOKIE_KEY`,
   `DOWNBEAT_OIDC_CLIENT_SECRET` and `DOWNBEAT_API_KEY`, so a builder can read credentials from it.
 - Start anything that needs the async runtime (a connection, a background tokio task) in a builder, not

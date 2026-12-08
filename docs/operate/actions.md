@@ -188,7 +188,7 @@ preview: the preview says how many occurrences the day loses.
 
 ## Backfill
 
-A backfill runs a [dated task](../build/tasks.md#dated-tasks) once for each of its dates in a range:
+A backfill runs a [dated task](../build/dated-tasks.md) once for each of its dates in a range:
 a scheduled task, or one that only follows another.
 
 - Only a dated task can be backfilled, because only its runs do a given date's work. A

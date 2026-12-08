@@ -7,7 +7,10 @@ Every page, grouped by reader. Each page opens with who it is for and what it gi
 | Page | Gives you |
 | --- | --- |
 | [Quick start](build/quick-start.md) | The crate, a first task, a pipeline and a definition, running on your machine. |
-| [Tasks](build/tasks.md) | The task function, `TaskData`, how a function ends, limits, dated tasks, program tasks, state. |
+| [Tasks](build/tasks.md) | The task function, `TaskData`, how a function ends, accepting an input, the `Run` value, state. |
+| [Limits](build/limits.md) | Queues, timeouts, attempts, backoff and the other limits, with their defaults. |
+| [Dated tasks](build/dated-tasks.md) | Tasks that do one day's work, a task's `dates` rule, the date helpers, and which date a run is for. |
+| [Program tasks](build/program-tasks.md) | Running another program as a task, or as one step of a task. |
 | [Pipelines](build/pipelines.md) | Links, joins, chains, branches with `.when`, needs, `if_changed`, and the same-work rules. |
 | [Schedules](build/schedules.md) | `daily_at`, `every`, a schedule's rule (`.decide`), special days, zones, different deployments, late occurrences, deploys. |
 | [Testing](build/testing.md) | Testing tasks and schedules without a database, and `check`. |

@@ -1,0 +1,83 @@
+# Limits
+
+For product developers setting how a task's runs execute. It covers the limits a `#[task(…)]`
+attribute takes, their defaults, the ones that fail to compile, and queues. Its words are defined in
+the [glossary](../reference/glossary.md).
+
+Limits say how a run of the task executes. They are written in `#[task(…)]` and nowhere else. None
+is required. Values are Rust expressions: `30.seconds()`, `5.minutes()`, `2.hours()` and
+`30.days()` come from `DurationExt`.
+
+```rust
+const HEAVY: Queue = Queue::named("heavy");
+
+#[task(queue = HEAVY, timeout = 3.hours(), attempts = 3, backoff = 1.minutes()..=10.minutes())]
+async fn rebuild_history(run: Run, date: ForDate) -> TaskResult<()> { Ok(()) }
+```
+
+| Limit | Meaning | Default |
+| --- | --- | --- |
+| `queue = HEAVY` | The queue the run waits in, a `Queue` const: see [queues](#queues). | `Queue::DEFAULT`, named `default` |
+| `priority = 10` | Higher is claimed first within a queue (an `i16`). | `0` |
+| `timeout = 2.hours()` | The function is asked to stop, then killed, after this long. The clock starts when the function is called. Preparing the run (building its input, testing its conditions) has a timeout of the same length. | 5 minutes |
+| `kill_grace = 10.minutes()` | How long the function or program has to stop once asked, before it is killed. At a worker's shutdown it gets at most the definition's `kill_grace`, so a deploy fits in `stop_within`; `check` warns when it is longer than `stop_within`. | The definition's `kill_grace` |
+| `attempts = 3` | How many failed calls a run may have before it fails for good. | 1 |
+| `backoff = 1.minutes()..=10.minutes()` | The delay before the next attempt. It doubles from the first value up to the second. A single duration is a constant delay. | 30 seconds up to 10 minutes |
+| `retry_on = [Error, Timeout]` | Which failures get another attempt: `Error`, `Timeout`, `Crash`. A panic never does. | `[Error]` |
+| `recheck_every = 5.minutes()` | How soon a waiting run is looked at again after `not_ready`. | 1 minute |
+| `give_up_after = 4.hours()` | A run still queued this long after it was created, and after it was due, fails as `gave_up`. A start with `wait_until` is due at that time, so a run booked days ahead does not give up early. | 24 hours |
+| `one_per = field` | No two runs with the same value of this input field execute at once. | Off |
+| `keep_runs_for = 30.days()` | How long finished runs stay in the history. For a chain, the first task's setting decides. | 30 days |
+| `keep_runs_at_most = 20` | Also keep only the newest this many chains whose first run did not fail. | No limit |
+| `expect_success_every = 26.hours()` | Tell `on_event` once when the task has not succeeded for this long. Not while it, its queue or everything is paused. Dry runs do not count as successes. | Off |
+| `supports_dry_run` | The task checks `run.is_dry_run()` and writes nothing when it is set. Only such a task accepts a dry run: `.dry_run()` on a typed start of another task (`run.start`, `InAppClient`, `TestRun`) fails to compile, and the API refuses it. | Off |
+| `dates = trading_days` | Which dates the task has, when each date's run may start, and by when: see [a task's dates](dated-tasks.md#a-tasks-dates). | Every date, at any time |
+| `accepts = is_nse_or_bse` | Which inputs the task accepts: see [accepting an input](tasks.md#accepting-an-input). | Every input |
+| `latest_date_only` | For a dated task: see [dated tasks](dated-tasks.md). | Off |
+| `if_changed` | Skip a run whose input is the one the task last succeeded on: see [only when something changed](pipelines.md#only-when-something-changed). | Off |
+| `name = "…"` | The task's name, when it should differ from the function's. | The function's name |
+
+- The table's last column gives each default. Tasks that share limits repeat them in each
+  attribute.
+- An unknown limit, or one set twice, fails to compile with the list of valid limits.
+- A task with no input runs one at a time without a limit, because all its runs are the same work.
+- `if_changed` or `accepts` on a function with no input, and `latest_date_only` on one that is not
+  dated, fail to compile, because none of them can do anything there.
+- `dates` and `accepts` take the path of a named function, such as `calendars::trading_days`. A
+  closure or any other expression fails to compile, because the rule's name, the path's last
+  segment, is shown wherever the rule has an effect.
+- A limit written as a literal that cannot work fails to compile, because none of them can work as
+  written:
+  - `attempts = 0`;
+  - a zero duration, such as `0.seconds()`, for `timeout`, `kill_grace`, `recheck_every`,
+    `give_up_after`, `keep_runs_for` or `expect_success_every`;
+  - `keep_runs_at_most = 0`;
+  - `retry_on` or `backoff` with one attempt (`attempts` left out, or `1`), because they do
+    nothing then;
+  - a backoff whose first delay is above its maximum, such as `2.hours()..=10.minutes()`.
+- The same values written any other way, such as with a `const`, are `check` problems, except a
+  zero `kill_grace`, `keep_runs_for` or `expect_success_every`, which nothing checks.
+- Give a task with `one_per` a queue of its own when it can build up a backlog of
+  thousands, because every claim on its queue reads the runs waiting their turn.
+
+## Queues
+
+- Name each queue once, as a `Queue` const, and give the const to the tasks that use it:
+  `const HEAVY: Queue = Queue::named("heavy");` then `#[task(queue = HEAVY)]`. A misspelt const
+  fails to compile, because a misspelt name would make a queue no worker serves, whose runs wait
+  until `give_up_after`.
+- `queue = "heavy"` fails to compile, and the error shows the const to write.
+- A queue name has ASCII letters, digits, `_` and `-`, at least one. Another character fails to
+  compile.
+- A worker serves the queues `DOWNBEAT_QUEUES` names ([environment](../reference/environment.md)).
+  It warns about a name that no task in its build uses, and still serves it.
+
+## A task in some deployments only
+
+Every task exists in every deployment. To run a task on a schedule in some deployments only, add
+its schedule only in their definitions: see [different deployments](schedules.md#different-deployments).
+A task that must never run in some deployment, such as a cleanup that deletes data, checks that in
+its own code, because a person, a program or a link can still start it there.
+
+A start may give one run another timeout with `.timeout(…)` or `.no_timeout()`. That is the only
+way a run's limits differ from the task's.

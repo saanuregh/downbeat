@@ -112,7 +112,7 @@ The run's page names the person or program, and the schedule when someone ran a 
 
 ## A dated task's dates
 
-The API's `tasks.get` lists a [dated task](../build/tasks.md#dated-tasks)'s last 30 dates in
+The API's `tasks.get` lists a [dated task](../build/dated-tasks.md)'s last 30 dates in
 `recent_dates`, each with where it stands:
 
 | State | Meaning |

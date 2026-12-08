@@ -13,14 +13,14 @@ Two words used here, with the rest in the [glossary](../reference/glossary.md):
 
 A schedule is a value built from `daily_at` or `every` and passed to `.schedule(…)` in a
 [pipeline](pipelines.md). Everything about *when* is in that value. Everything about *how the task
-runs* is on the [task](tasks.md#limits).
+runs* is on the [task](limits.md).
 
 ```rust
 pipeline.task(fetch_prices).schedule(daily_at([time!("09:15"), time!("09:45"), time!("10:15")]));
 pipeline.task(housekeeping).schedule(daily_at([time!("02:00")]));
 ```
 
-`fetch_prices` is a [dated task](tasks.md#dated-tasks) written with
+`fetch_prices` is a [dated task](dated-tasks.md) written with
 `#[task(dates = trading_days)]`, a rule that knows weekends and holidays. So the task's schedules
 fire only on its dates, and a run started any other way for a date that does not trade is skipped.
 
@@ -76,7 +76,7 @@ may be a closure or a named function.
 | `Fire::run()` | Run the occurrence, for its own date, at its time. |
 | `Fire::skip(reason)` | No run. The calendar shows the reason on a day the rule skips entirely. |
 | `Fire::run_if(condition, reason)` | `run()` when the condition holds, otherwise `skip(reason)`. |
-| `.for_date(date)` | The run is for this date instead of the occurrence's, such as the previous session. Only on a [dated task](tasks.md#dated-tasks)'s schedule: on an undated task's schedule it does not compile. |
+| `.for_date(date)` | The run is for this date instead of the occurrence's, such as the previous session. Only on a [dated task](dated-tasks.md)'s schedule: on an undated task's schedule it does not compile. |
 | `.delayed(duration)` | Create the run at the occurrence, but start it this much later; see [staggering](#staggering-with-delayed). |
 
 `Occurrence` gives `date()` (the local date), `weekday()`, `local()` (the local date and time) and
@@ -120,7 +120,7 @@ How an occurrence is decided, in order:
 
 1. a [dated override](#a-dated-override-at-runtime) turns its date off;
 2. the schedule's rule: a skip means no run;
-3. the task's [dates rule](tasks.md#a-tasks-dates), on the date the run would be for (the rule's
+3. the task's [dates rule](dated-tasks.md#a-tasks-dates), on the date the run would be for (the rule's
    `.for_date`, or the occurrence's date): a date it turns off has no run.
 
 - The rule runs when the occurrence fires, on the server, inside the transaction that fires the
@@ -219,7 +219,7 @@ Put the calendar on the task with `#[task(dates = rule)]`. It is the one rule ev
 schedule, a start by hand, Run now, a backfill, a link, a retry), and the task's schedules do not
 fire on a date it turns off. It returns `DateIs` (`DateIs::open()` or `DateIs::off(reason)`), may
 take the task's input, such as a market, and works on undated tasks too; see
-[a task's dates](tasks.md#a-tasks-dates). A schedule's [rule](#deciding-each-occurrence) limits only
+[a task's dates](dated-tasks.md#a-tasks-dates). A schedule's [rule](#deciding-each-occurrence) limits only
 that schedule.
 
 ### A dated override, at runtime
@@ -268,14 +268,14 @@ How long an occurrence stays worth running is built in:
   and so does one still waiting then for another attempt or a recheck. A call already running is
   never stopped for its expiry.
 
-An expiry and the task's [`give_up_after`](tasks.md#limits) both end a run that waits too long, for
+An expiry and the task's [`give_up_after`](limits.md) both end a run that waits too long, for
 different reasons. The expiry belongs to the schedule and says a late occurrence is worthless: its
 run ends as `expired`, which is not a failure, and `Event::needs_attention` does not flag it.
 `give_up_after` belongs to the task and covers every run however it was started: a run still
 queued that long after it was created and due fails as `gave_up`, and is flagged. A scheduled run
 ends at whichever it reaches first.
 
-A task's [`dates` rule](tasks.md#a-tasks-dates) may also end a run as `expired`, with
+A task's [`dates` rule](dated-tasks.md#a-tasks-dates) may also end a run as `expired`, with
 `.until(at)`: no call of a run for that date starts after that time, whether a schedule, a person,
 a retry or a backfill started it. Use it when a date's work is worthless after a time, such as a
 morning report at noon.

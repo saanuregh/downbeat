@@ -81,7 +81,7 @@ limits, no database. It prints the `Outcome`, and exits with failure when the ou
 | --- | --- |
 | `<task>` (positional) | Required. The task's name. |
 | `--input <json>` | The input, as JSON. Default `null`. |
-| `--date <YYYY-MM-DD>` | For a [dated task](../build/tasks.md#dated-tasks), the date the run is for. Default: its latest date. Refused for an undated task. |
+| `--date <YYYY-MM-DD>` | For a [dated task](../build/dated-tasks.md), the date the run is for. Default: its latest date. Refused for an undated task. |
 | `--dry-run` | A dry run. Refused for a task not marked `supports_dry_run`. |
 
 - A task that takes the definition's [state](../build/tasks.md#state) builds it first, in this
@@ -103,7 +103,7 @@ and reads `--input` as JSON before it calls, so a typo fails here, naming the ta
 | --- | --- |
 | `<task>` (positional) | Required. The task's name. |
 | `--input <json>` | The input, as JSON. Default `null`. The server checks it against the task's input type. |
-| `--for-date <YYYY-MM-DD>` | For a [dated task](../build/tasks.md#dated-tasks), the date the run is for. Default: its latest date. The server refuses it for an undated task. |
+| `--for-date <YYYY-MM-DD>` | For a [dated task](../build/dated-tasks.md), the date the run is for. Default: its latest date. The server refuses it for an undated task. |
 | `--ignore-conditions` | Run even when the task's conditions or date rules would skip it or hold it back. |
 | `--preview` | Print what the start would do and, with `--ignore-conditions`, the conditions that are false now; start nothing. |
 

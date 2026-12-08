@@ -9,13 +9,13 @@ a link to the page that explains it.
 | --- | --- |
 | Definition | Everything the product tells downbeat: the zone, the state, the settings, the pipelines and `on_event`. Every downbeat process builds it, so it must come out the same in each process of one deployment. See [Tasks](../build/tasks.md#state). |
 | Task | A unit of work: a `#[task] async fn` with its input, its output and, for a dated task, its date. Its name is the function's name. See [Tasks](../build/tasks.md). |
-| Program task | A task whose work is an outside program: a `#[program] fn` that returns a `Program`. See [program tasks](../build/tasks.md#program-tasks). |
+| Program task | A task whose work is an outside program: a `#[program] fn` that returns a `Program`. See [program tasks](../build/program-tasks.md). |
 | State | The one value of the product's own, such as connections and clients, that a definition holds and its tasks take as `&State`. It is built once per process, when a task first needs it. See [state](../build/tasks.md#state). |
 | Task rules | What a task is and how far it may go, written in its `#[task(…)]` attribute and nowhere else: its limits, its `dates` and `accepts` rules, `if_changed` and `latest_date_only`. Every run obeys them, however it was started. |
-| Limit | One task rule about how a run is done, such as `queue`, `timeout`, `attempts` or `one_per`. See [limits](../build/tasks.md#limits). |
-| `dates` rule | A task rule: a function of a date, and of the input if the task takes one, that says whether the date is one of the task's and, if so, from when and until when its runs may start. See [a task's dates](../build/tasks.md#a-tasks-dates). |
+| Limit | One task rule about how a run is done, such as `queue`, `timeout`, `attempts` or `one_per`. See [limits](../build/limits.md). |
+| `dates` rule | A task rule: a function of a date, and of the input if the task takes one, that says whether the date is one of the task's and, if so, from when and until when its runs may start. See [a task's dates](../build/dated-tasks.md#a-tasks-dates). |
 | `accepts` rule | A task rule: a function of the input that says whether the task does this input. A run whose input it rejects is skipped as `not_accepted`. See [accepting an input](../build/tasks.md#accepting-an-input). |
-| Dated task | A task that takes `date: ForDate`. Each of its runs is for one date, which links carry down the chain. See [dated tasks](../build/tasks.md#dated-tasks). |
+| Dated task | A task that takes `date: ForDate`. Each of its runs is for one date, which links carry down the chain. See [dated tasks](../build/dated-tasks.md). |
 | Pipeline | A named group of tasks with their links, needs and schedules. Each task is in exactly one pipeline. See [Pipelines](../build/pipelines.md). |
 | Link | `.after(…)` or `.or_after(…)`: when its parents succeed, a run of this task starts in their chain, with their output, adapted by `.map`, as its input. A link is one parent or a join of up to four. See [links](../build/pipelines.md#links-data-flows-from-parent-to-child). |
 | `.when` | A rule on one link: the link is taken only when the rule holds for what its parents handed over. Otherwise the child is skipped as `link_not_taken`. See [`.when`](../build/pipelines.md#taking-a-link-only-sometimes-when). |

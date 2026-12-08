@@ -25,7 +25,7 @@ definition.pipeline("market_hours", market_hours);
   too, as a bare `pipeline.task(name);`. `check` fails on a task no pipeline names, and on a task
   named twice.
 - A pipeline says nothing about what a task is on its own. Its limits, its `dates` and `accepts`
-  rules and `if_changed` live in its [attribute](tasks.md#limits), because they hold however the
+  rules and `if_changed` live in its [attribute](limits.md), because they hold however the
   task is started.
 - A false condition ends the run as `skipped`, with a sentence that names the condition, so there
   is always a row that says what happened.
@@ -38,7 +38,7 @@ definition.pipeline("market_hours", market_hours);
 | Another task having done its part | `.needs(task.done_within(…))`, `.needs(task.done_on_same_date())` |
 | A test of the input | `#[task(accepts = rule)]` on the task, a named `fn(&Input) -> bool`; see [accepting an input](tasks.md#accepting-an-input) |
 | An input that changed | `#[task(if_changed)]` on the task |
-| The task's own dates, when each is ready, and its latest start | `#[task(dates = rule)]` on the task; see [a task's dates](tasks.md#a-tasks-dates) |
+| The task's own dates, when each is ready, and its latest start | `#[task(dates = rule)]` on the task; see [a task's dates](dated-tasks.md#a-tasks-dates) |
 
 ## Links: data flows from parent to child
 
@@ -50,7 +50,7 @@ pipeline.task(build_candles).after(fetch_prices);
   that the types match.
 - A task's first link is `.after`; each further link is `.or_after`, and a second `.after` does
   not compile. See [several links](#several-links-or_after).
-- A [dated](tasks.md#dated-tasks) child is for its parent's date. Its dates are its own: it does not
+- A [dated](dated-tasks.md) child is for its parent's date. Its dates are its own: it does not
   take its parent's `dates` rule, so name the same rule on it when it has the same dates.
 - To react to a failure, such as paging someone, write an `on_event` callback; see
   [Monitoring](../run/monitoring.md).
@@ -236,7 +236,7 @@ pipeline.task(sync_accounts).needs(refresh_token.done_within(18.hours()));
 
 | Form | For a needed task that | Met when |
 | --- | --- | --- |
-| `task.done_on_same_date()` | is [dated](tasks.md#dated-tasks), as is this task | It has succeeded for this run's date, for any input; or the date is not one of its dates, so there is nothing to wait for. |
+| `task.done_on_same_date()` | is [dated](dated-tasks.md), as is this task | It has succeeded for this run's date, for any input; or the date is not one of its dates, so there is nothing to wait for. |
 | `task.done_within(duration)` | takes no input | It has succeeded within that time, outside a backfill. A run in a backfill's chain does not count, because a backfill redoes past dates. |
 
 - `done_within` compiles only for a task with no input.

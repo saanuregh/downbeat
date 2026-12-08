@@ -176,7 +176,7 @@ the fix, on:
   [several links](pipelines.md#several-links-or_after));
 - `if_changed` on a task whose input type is `()`, a task that needs itself;
 - limits that cannot work, when written as a const or another expression rather than a literal,
-  which fails to compile instead (see [limits](tasks.md#limits)): `retry_on` or `backoff` on a
+  which fails to compile instead (see [limits](limits.md)): `retry_on` or `backoff` on a
   task with one attempt, where they do nothing; `attempts = 0`; a backoff whose first delay is
   above its maximum; a zero `timeout`, `recheck_every` or `give_up_after`; `keep_runs_at_most = 0`;
 - an interval under one second or over one day, a second schedule with no name, `daily_at` with no

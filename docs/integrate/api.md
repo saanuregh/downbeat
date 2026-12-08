@@ -78,7 +78,7 @@ names: the API's JSON fields, and in Rust the setters of `StartRequest`, `Client
 | `even_if_queued` | `.even_if_queued()` | Create a run even when the same work is already queued. |
 | `ignore_conditions` | `.ignore_conditions()` | Run even when the task's `accepts` rule, a need, `if_changed`, `latest_date_only` or the task's `dates` rule would skip it or hold it back. |
 | `timeout_seconds` | `.timeout(duration)`, `.no_timeout()` | A timeout for this run only, in whole seconds; `0` means none. |
-| `for_date` | `.for_date(date)` | For a [dated task](../build/tasks.md#dated-tasks), the date the run is for (`YYYY-MM-DD`), in place of its latest ready date. The API refuses it for an undated task, and the typed starts (`run.start`, `InAppClient`) offer `.for_date(date)` only for a dated task. |
+| `for_date` | `.for_date(date)` | For a [dated task](../build/dated-tasks.md), the date the run is for (`YYYY-MM-DD`), in place of its latest ready date. The API refuses it for an undated task, and the typed starts (`run.start`, `InAppClient`) offer `.for_date(date)` only for a dated task. |
 
 - **Deliberate starts.** Any option except `priority` and `for_date` makes the start deliberate,
   so it never joins work already queued ([the same-work rules](../build/pipelines.md#the-same-work-is-done-once)).
