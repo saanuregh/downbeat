@@ -71,5 +71,5 @@ async fn read_instruments(run: Run, date: ForDate) -> TaskResult<usize> {
 - A value that looks like an option fails the run as `bad_input`, as a program task's does.
 - The program runs in the run's process group, so the task's `timeout` covers it,
   and it is stopped with the run. A step called after the run was asked to stop starts nothing and
-  returns an error.
+  returns an error. Either error, returned, leaves the run's stop to decide how it ends.
 - `run-once` runs it for real. A test run does not; see [Testing](testing.md#program-steps).

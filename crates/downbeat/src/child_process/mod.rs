@@ -180,7 +180,6 @@ fn ending_of(result: Result<Value, TaskError>) -> ChildEnding {
         Err(TaskError(TaskEnding::Fail(reason))) => ChildEnding::Fail(cap_text(reason)),
         Err(TaskError(TaskEnding::BadInput(error))) => ChildEnding::BadInput(cap_text(error)),
         Err(TaskError(TaskEnding::Error(error))) => ChildEnding::Error(cap_text(error)),
-        Err(TaskError(TaskEnding::StepCancelled(reason))) => ChildEnding::StepCancelled(cap_text(reason)),
         Err(TaskError(TaskEnding::ProgramFailed { code, signal, stderr_tail, .. })) => {
             ChildEnding::ProgramFailed { code, signal, stderr_tail }
         }

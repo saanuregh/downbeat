@@ -91,14 +91,30 @@ pub(crate) enum ChildEnding {
     OutputTooLarge(usize),
     /// The input did not decode into the task's type.
     BadInput(String),
-    /// A program step was stopped because the run was asked to stop.
-    StepCancelled(String),
     /// A program step exited with a failure status, and the end of its standard error.
     ProgramFailed {
         code: Option<i32>,
         signal: Option<i32>,
         stderr_tail: String,
     },
+}
+
+impl ChildEnding {
+    /// Whether the function ended with a failure that an earlier stop of its run may have caused:
+    /// an error, or a program step's failure, which then reads as the stop (spec 11.2). `fail(…)`,
+    /// a panic and a too-large output are the function's own doing.
+    pub(crate) fn may_be_the_stop(&self) -> bool {
+        match self {
+            ChildEnding::Error(_) | ChildEnding::ProgramFailed { .. } => true,
+            ChildEnding::Output(_)
+            | ChildEnding::Skip(_)
+            | ChildEnding::NotReady(_)
+            | ChildEnding::Fail(_)
+            | ChildEnding::Panic(_)
+            | ChildEnding::OutputTooLarge(_)
+            | ChildEnding::BadInput(_) => false,
+        }
+    }
 }
 
 pub(crate) async fn write<W: AsyncWrite + Unpin, M: Serialize>(writer: &mut W, message: &M) -> std::io::Result<()> {

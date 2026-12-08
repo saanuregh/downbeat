@@ -174,7 +174,8 @@ Modules: `store/runs.rs`, `store/ending.rs`, `views.rs`.
 6. A finished run must keep the warnings (`run.warn`) of the call that ended it, and only those:
    a call that is requeued (not ready, retried, interrupted) loses its warnings, and a call that
    crashes, times out or is stopped has none, even when its function returns
-   in its grace period. At most 20 are kept, each cut to 1,000 bytes with a NUL character replaced
+   in its grace period (after a timeout or a cancel, whatever it returns; at a shutdown, an
+   error; rules 9.4 and 11.2). At most 20 are kept, each cut to 1,000 bytes with a NUL character replaced
    by U+FFFD, then one line counting the rest. A run with none stores none. A succeeded run
    with warnings must have the reason "Succeeded with a warning: <first>." or "Succeeded with N
    warnings; the first: <first>.", naming the first line of the first warning, or no warning when
@@ -222,7 +223,7 @@ Modules: `worker/mod.rs`, `worker/prepare.rs`, `evaluate.rs`, `worker/call.rs`, 
    | `skip(reason)` | `skipped` (`task_skipped`) |
    | `not_ready(reason)` | Back to the queue as `not_ready`, after `recheck_every`; nothing counted |
    | `fail(reason)` | `failed` (`task_failed`), with the reason "Failed: <reason>." |
-   | Error | `error`: another attempt or `failed` (section 4) |
+   | Error | `error`: another attempt or `failed` (section 4); after the run was asked to stop, the stop decides (rules 9.4, 11.2) |
    | Panic | `failed` (`panic`) |
    | Output over 64 KiB | `failed` (`output_too_large`) |
    | Input did not decode | `failed` (`bad_input`) |
@@ -629,7 +630,9 @@ sequenceDiagram
    *unreachable*), record nothing, and later record a `DatabaseUnreachable` event.
 4. Stopping a call means: ask the function to stop, wait the task's `kill_grace` (its own, or the
    definition's when it sets none; at a worker's shutdown no longer than the definition's), then
-   kill the process group. A program step gets the task's `kill_grace` too. A call stopped as
+   kill the process group. A program step gets the task's `kill_grace` too. After a timeout or a
+   cancel, the stop decides how the call ends, whatever the function returns in its grace,
+   because a person or the task's limit chose to end it. A call stopped as
    *lost* or *unreachable* must instead have its process group killed at once, with no grace,
    because the run may already be another worker's. This holds whatever the call is doing: in its
    grace after a timeout, a cancel or a shutdown, or while the worker stores a checkpoint or
@@ -744,12 +747,14 @@ Modules: `process.rs`, `worker/child_handle.rs`, `worker/call.rs`, `child_proces
    the function returns it, fails the run as `exit_code` or `signal` with the standard error tail
    stored as rule 10.8 says. When the run is asked to stop, the child must catch SIGTERM, send it
    to its process group, and SIGKILL the program after `kill_grace`; the step then returns an
-   error that leaves the stop to decide the ending, so a step stopped by a shutdown counts as
-   interrupted (rule 11.2). A step whose program exits once the run has been asked to stop returns
-   that same error, and a step called after it starts nothing. The program's leftovers end with
-   the run's group. A test run (`downbeat::testing::TestRun`) starts nothing: it records the
-   program and ends the step as the test said (success, not ready, skip or a failure), with the
-   same refusal once the run is asked to stop.
+   error, which, returned by the function after the stop, leaves the stop to decide the ending
+   (rule 11.2). A step whose program exits once the run has been asked to stop returns that same
+   error, and a step called after it starts nothing. The program's leftovers end with the run's
+   group. A test run (`downbeat::testing::TestRun`) starts nothing: it records the program and
+   ends the step as the test said (success, not ready, skip or a failure), with the same refusal
+   once the run is asked to stop; a step given `Outcome::Stopped` asks the test run to stop and
+   returns an error. A test run reads a failure (rule 11.2's) returned once it was asked to stop
+   as `Outcome::Stopped`.
 
 ## 11. Shutdown
 
@@ -758,11 +763,17 @@ Modules: `cli.rs` (`wait_for_signal`, `serve`), `worker/mod.rs`, `definition.rs`
 1. On SIGTERM or SIGINT, the worker must stop claiming, and the server's loops, the reaper and the
    listener must stop.
 2. The worker must wait up to `stop_within - kill_grace - 5 s` for its slots to finish. Then it
-   must stop each running call (rule 9.4). A call that ends by itself during the grace
-   period must be recorded as it ended. A program task's program is asked to stop with SIGTERM, so it is recorded as ended only when
-   it exits 0, 75 or 76 within the grace period; any other exit
-   counts as stopped. Otherwise the run must go back to the queue at once as `no_free_worker`, with
-   `interruptions` raised by one and nothing else counted. A run being prepared goes back to the
+   must stop each running call (rule 9.4). A call that ends by itself during the grace period
+   must be recorded as it ended, except a failure, which counts as stopped, because a failure
+   after the stop is most often the stop's doing. For a function, a failure is an error (from `?`,
+   `TaskError::msg` or a program step); `Ok`, `skip`, `not_ready` and `fail(…)` are kept, and a
+   panic or an output over the limit is recorded as it is. A program task's program is asked to
+   stop with SIGTERM, so it is recorded as ended only when it exits 0, 75 or 76 within the grace
+   period; any other exit counts as stopped. "During the grace period" means an ending the worker
+   receives after it began stopping the call. Otherwise the run must go back to the queue at once
+   as `no_free_worker`, with `interruptions` raised by one and nothing else counted; the first
+   line of an error the function stopped with is kept in the reason (not a program step's
+   failure, which carries no text to the worker). A run being prepared goes back to the
    queue at once, as `no_free_worker`, with nothing counted.
 3. The worker must delete its own `worker` row before it exits. The server keeps no `worker`
    row.

@@ -111,6 +111,7 @@ fn brokers(pipeline: &mut Pipeline, deployment: Deployment) {
     pipeline.task(read_dates);
     pipeline.task(count_up);
     pipeline.task(write_report);
+    pipeline.task(stops_as_told);
 }
 
 fn definition_for(deployment: Deployment) -> Definition {
@@ -266,6 +267,33 @@ async fn a_cancelled_test_run_is_asked_to_stop() {
     let run = TestRun::new(count_up).already_cancelled();
     assert_eq!(count_up.test(&run, 2).await, Outcome::NotReady("asked to stop".into()));
     assert!(run.checkpoints::<u32>().is_empty());
+}
+
+/// Once asked to stop, ends as `how` says: 0 an error, 1 `fail`, 2 `Ok`. Before that, an error.
+#[task]
+async fn stops_as_told(run: Run, how: u32) -> TaskResult<u32> {
+    if !run.is_cancelled() {
+        return Err(TaskError::msg("broke"));
+    }
+    match how {
+        0 => Err(TaskError::msg("stopped at row 500")),
+        1 => fail("the account closed"),
+        _ => Ok(how),
+    }
+}
+
+// Spec 11.2: a failure once the run was asked to stop is the stop's; a decision or a result stands.
+#[tokio::test]
+async fn a_test_run_asked_to_stop_reads_an_error_as_stopped() {
+    let asked = || TestRun::new(stops_as_told).already_cancelled();
+    assert_eq!(stops_as_told.test(&asked(), 0).await, Outcome::Stopped("stopped at row 500".into()));
+    assert_eq!(stops_as_told.test(&asked(), 1).await, Outcome::Failed("the account closed".into()));
+    assert_eq!(stops_as_told.test(&asked(), 2).await, Outcome::Succeeded(2));
+    assert_eq!(
+        stops_as_told.test(&TestRun::new(stops_as_told), 0).await,
+        Outcome::Failed("broke".into()),
+        "never asked to stop, an error is a failure"
+    );
 }
 
 #[tokio::test]

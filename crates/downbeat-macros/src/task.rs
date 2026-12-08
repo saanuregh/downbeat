@@ -440,8 +440,9 @@ fn function_parts(
                 #test_date
                 #test_state
                 let run = ::downbeat::__private::test_run(run);
+                let asked_to_stop = ::downbeat::__private::asked_to_stop(&run);
                 ::std::boxed::Box::pin(async move {
-                    ::downbeat::__private::test_call(#test_input_value, |#test_input_parameter| {
+                    ::downbeat::__private::test_call(#test_input_value, asked_to_stop, |#test_input_parameter| {
                         Self::call(run, #date_argument #test_input #state_argument)
                     })
                     .await

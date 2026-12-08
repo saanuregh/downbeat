@@ -1,18 +1,21 @@
 //! Grace periods: the reaper waits 10 s past an expired lease, whatever the tasks' `kill_grace`, a
 //! call whose lease is lost is killed with no grace, even during a grace or while a checkpoint is
-//! being stored, a call that ends by itself while being stopped is recorded as it ended, and a task's
-//! own `kill_grace` replaces the definition's.
+//! being stored, a call that ends by itself while being stopped is recorded as it ended unless it
+//! failed, when the stop decides, and a task's own `kill_grace` replaces the definition's.
 
 use crate::support;
 
 use std::time::Duration;
 
 use downbeat::InAppClient;
+use downbeat::rpc::Request;
+use downbeat::rpc::types::Done;
 use downbeat_e2e::process_tasks::{
     TickFiles, cleans_up_for_long, cleans_up_slowly, program_cleans_up_for_long, program_cleans_up_slowly,
     ticks_and_checkpoints,
 };
 use downbeat_e2e::*;
+use support::rpc::{Rpc, input, local_rpc};
 use support::{App, Database, SOON, eventually, finished};
 use uuid::Uuid;
 
@@ -293,4 +296,85 @@ fn check_warns_about_a_kill_grace_longer_than_stop_within() {
         "{printed}"
     );
     assert!(!printed.contains("warning: cleans_up_slowly:"), "a grace inside stop_within is fine: {printed}");
+}
+
+/// Starts `stops_as_told` with this text and waits until it has stored its checkpoint, so its
+/// function is running.
+async fn running_stops_as_told(rpc: &Rpc, database: &Database, text: &str, timeout: Option<u64>) -> Uuid {
+    let mut request = input(&Text { text: text.into() });
+    request.timeout_seconds = timeout;
+    let run = rpc.start_task_with("stops_as_told", request).await.run_id();
+    let stored =
+        format!("SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE run_id = '{run}' AND checkpoint IS NOT NULL)");
+    eventually(&database.pool, &stored, SOON).await;
+    run
+}
+
+// Rule 11.2: an error after the stop is the stop's doing, so a shutdown requeues the run.
+#[tokio::test]
+async fn an_error_after_a_shutdown_asked_the_function_to_stop_is_an_interruption() {
+    let database = Database::fresh().await;
+    let rpc = local_rpc(&database).await;
+    let run = running_stops_as_told(&rpc, &database, "error", None).await;
+    rpc.app.stop();
+
+    let (state, because, failures, interruptions, reason): (String, Option<String>, i16, i16, Option<String>) =
+        sqlx::query_as(
+            "SELECT status, queued_because, failures, interruptions, queued_reason FROM downbeat.run WHERE run_id = $1",
+        )
+        .bind(run)
+        .fetch_one(&database.pool)
+        .await
+        .unwrap();
+    assert_eq!((state.as_str(), because.as_deref()), ("queued", Some("no_free_worker")), "back to the queue");
+    assert_eq!((failures, interruptions), (0, 1), "an interruption, not a failed attempt");
+    let reason = reason.unwrap_or_default();
+    assert!(reason.contains("continuing from its checkpoint"), "{reason}");
+    assert!(reason.contains("stopped at row 500"), "the function's own words are kept: {reason}");
+}
+
+// Rule 11.2: `fail` is the function's own decision, so a shutdown keeps it, as it keeps `Ok`.
+#[tokio::test]
+async fn fail_after_a_shutdown_asked_the_function_to_stop_is_kept() {
+    let database = Database::fresh().await;
+    let rpc = local_rpc(&database).await;
+    let run = running_stops_as_told(&rpc, &database, "fail", None).await;
+    rpc.app.stop();
+    let done = finished(&database.pool, run, SOON).await;
+    assert_eq!(
+        (done.status.as_str(), done.failed_because.as_deref()),
+        ("failed", Some("task_failed")),
+        "{}",
+        done.reason
+    );
+}
+
+// Rule 9.4: after a timeout, the timeout decides the ending, whatever the function returns.
+#[tokio::test]
+async fn an_error_after_a_timeout_asked_the_function_to_stop_is_a_timeout() {
+    let database = Database::fresh().await;
+    let rpc = local_rpc(&database).await;
+    let run = running_stops_as_told(&rpc, &database, "error", Some(1)).await;
+    let done = finished(&database.pool, run, SOON).await;
+    assert_eq!((done.status.as_str(), done.failed_because.as_deref()), ("failed", Some("timeout")), "{}", done.reason);
+}
+
+// Rule 9.4: after a cancel, the cancel decides the ending, whatever the function returns.
+#[tokio::test]
+async fn an_error_after_a_cancel_asked_the_function_to_stop_is_a_cancel() {
+    let database = Database::fresh().await;
+    let rpc = local_rpc(&database).await;
+    let run = running_stops_as_told(&rpc, &database, "error", None).await;
+    rpc.call::<Done>(Request::RunsCancel { id: run, preview: false }).await;
+    let done = finished(&database.pool, run, SOON).await;
+    assert_eq!(done.status, "cancelled", "{}", done.reason);
+}
+
+#[tokio::test]
+async fn the_same_error_before_any_stop_fails_the_run() {
+    let database = Database::fresh().await;
+    let rpc = local_rpc(&database).await;
+    let run = rpc.start_task_with("stops_as_told", input(&Text { text: "error now".into() })).await.run_id();
+    let done = finished(&database.pool, run, SOON).await;
+    assert_eq!((done.status.as_str(), done.failed_because.as_deref()), ("failed", Some("error")), "{}", done.reason);
 }

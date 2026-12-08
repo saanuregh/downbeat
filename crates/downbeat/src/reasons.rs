@@ -280,9 +280,15 @@ pub(crate) fn not_in_chain(why: NotInChain<'_>) -> String {
     }
 }
 
-pub(crate) fn interrupted(running_for: Duration, has_checkpoint: bool) -> String {
+/// A run a shutdown interrupted, with the first line of the error the function stopped with, if it
+/// returned one.
+pub(crate) fn interrupted(running_for: Duration, has_checkpoint: bool, stopped_with: Option<&str>) -> String {
     let continuing = if has_checkpoint { "; continuing from its checkpoint" } else { "" };
-    format!("Re-queued: interrupted by a shutdown {} into the run{continuing}.", format_duration(running_for))
+    let stopped_with = stopped_with.map_or_default(|error| format!(" It stopped with: {}.", first_line(error)));
+    format!(
+        "Re-queued: interrupted by a shutdown {} into the run{continuing}.{stopped_with}",
+        format_duration(running_for)
+    )
 }
 
 /// What happened to a call whose worker stopped renewing its lease, for [`failed`] and

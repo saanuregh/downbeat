@@ -23,7 +23,10 @@ async fn times_out_once_returns_at_once_on_the_second_attempt() {
 
 #[tokio::test]
 async fn times_out_once_stops_when_asked() {
-    assert!(matches!(times_out_once.test(&TestRun::new(times_out_once).already_cancelled()).await, Outcome::Failed(_)));
+    assert_eq!(
+        times_out_once.test(&TestRun::new(times_out_once).already_cancelled()).await,
+        Outcome::Stopped("stopped on request".into())
+    );
 }
 
 #[tokio::test]

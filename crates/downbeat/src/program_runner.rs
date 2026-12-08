@@ -315,10 +315,7 @@ pub(crate) async fn run_step(
     kill_grace: Duration,
 ) -> TaskResult<()> {
     if run.is_cancelled() {
-        return Err(TaskError(TaskEnding::StepCancelled(format!(
-            "{} was not started: the run was asked to stop",
-            spec.program
-        ))));
+        return Err(TaskError::msg(format!("{} was not started: the run was asked to stop", spec.program)));
     }
     let redaction = Redaction::of(&spec, env);
     match run_started_step(run, &spec, env, redaction, input, kill_grace).await? {
@@ -350,8 +347,7 @@ async fn run_started_step(
         Ok(running) => running,
         Err(error) => return Err(not_started(&format!("{}: {error}", spec.program))),
     };
-    let stopped =
-        || TaskError(TaskEnding::StepCancelled(format!("{} was stopped: the run was asked to stop", spec.program)));
+    let stopped = || TaskError::msg(format!("{} was stopped: the run was asked to stop", spec.program));
     // The stop is looked at first: another step of the same run may have sent this program SIGTERM
     // already, and its exit must not read as a failure of its own.
     tokio::select! {

@@ -73,9 +73,9 @@ fn decide_call(
                 call: Some(facts.call(CallEnded::NotReady)),
             })
         }
-        // A program step is stopped only after the worker asked the run to stop, which then decides
-        // how the call ends; a function that returns that error before then failed with it.
-        CallEnding::Ended(ChildEnding::Error(error) | ChildEnding::StepCancelled(error)) => {
+        // An error after the worker asked the run to stop never gets here: the stop decides (spec
+        // 11.2), so this is an error the function returned on its own.
+        CallEnding::Ended(ChildEnding::Error(error)) => {
             let reason = reasons::failed(&error, facts.attempt, limits.attempts);
             facts.fail_or_retry(RetryOn::Error, CallFailure::Error, reason, error)
         }
@@ -125,10 +125,10 @@ fn decide_call(
         ),
         CallEnding::Stopped(StopReason::Lost) => Decision::Nothing,
         CallEnding::Stopped(StopReason::Unreachable) => unreachable(context, run),
-        CallEnding::Interrupted { has_checkpoint } => Decision::Requeue(Requeue {
+        CallEnding::Interrupted { has_checkpoint, stopped_with } => Decision::Requeue(Requeue {
             delay: Duration::ZERO,
             because: QueuedBecause::NoFreeWorker,
-            reason: reasons::interrupted(facts.ran_for(), has_checkpoint),
+            reason: reasons::interrupted(facts.ran_for(), has_checkpoint, stopped_with.as_deref()),
             counts: Counts::Interruption,
             call: Some(facts.call(CallEnded::Interrupted)),
         }),

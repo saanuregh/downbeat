@@ -88,6 +88,7 @@ receive it, and a child's `if_changed` compares it.
 | Returns `not_ready("reason")` | Back to the queue | Called again after the task's `recheck_every`. Not a failure, and it spends no attempt. Use it for "what I need is not there yet". |
 | Returns `fail("reason")` | `failed` (`task_failed`) | Never tried again, whatever `attempts` and `retry_on` say. Use it when another attempt cannot help, such as a closed account. |
 | Returns an error (`?` on an error) | Another attempt after the backoff, while attempts remain; then `failed` (`error`) | |
+| Returns an error after its run was asked to stop | As the stop decides: back to the queue at a shutdown (interrupted, no attempt spent, continuing from its last checkpoint, if it stored one), `timeout` at a timeout, `cancelled` at a cancel | Use it to stop early with the work half done. |
 | Panics | `failed` (`panic`) | A panic is never retried. |
 | Crashes (including a kill by the kernel when memory runs out), or runs past its timeout | `failed` (`crash`, `timeout`), or another attempt if `retry_on` lists that kind | |
 
@@ -139,9 +140,11 @@ async fn post_statement(_run: Run, input: Statement) -> TaskResult<()> {
 
 1. **Safe to run twice.** Runs are at least once: another attempt, or a lost worker, calls the
    function again.
-2. **Safe to kill.** At a timeout, a cancel or a shutdown, `run.is_cancelled()` turns true. After
-   the grace period the process is killed. A worker that loses the run's lease, or its database
-   for a whole lease, kills the process at once.
+2. **Safe to kill.** At a timeout, a cancel or a shutdown, `run.is_cancelled()` turns true. To stop
+   early with the work half done, return an error: the stop then decides how the run ends, and a
+   shutdown puts it back in the queue. Return `Ok` only when the work is done, because at a
+   shutdown it is kept as succeeded. After the grace period the process is killed. A worker that
+   loses the run's lease, or its database for a whole lease, kills the process at once.
 3. **Nothing to do means `skip`.** Never return `Ok` with an empty output, because children follow
    success.
 4. **No secrets in what is stored.** Inputs, outputs, progress, warnings, checkpoints and error

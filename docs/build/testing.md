@@ -27,7 +27,9 @@ async fn skips_when_nothing_is_published() {
 ```
 
 `.test(&run, input)` returns `Outcome::Succeeded(output)`, `Skipped(reason)`,
-`NotReady(reason)` or `Failed(error)`; `fail(reason)` is `Failed(reason)`.
+`NotReady(reason)`, `Failed(error)` or `Stopped(error)`; `fail(reason)` is `Failed(reason)`.
+`Stopped` is an error returned once the run was asked to stop (`.already_cancelled()`, or a step
+given `Outcome::Stopped`), which a worker leaves to the stop to decide.
 
 The input and output go through JSON as in production, so a test fails where a run would:
 
@@ -114,9 +116,10 @@ A test run starts no program. Each `run.run_program(…)` ends as the next
 | `Outcome::NotReady(reason)` | `not_ready`, as exit status 75 does. |
 | `Outcome::Skipped(reason)` | `skip`, as exit status 76 does. |
 | `Outcome::Failed(error)` | An error, as another failure status does. |
+| `Outcome::Stopped(reason)` | An error, as a step the run's stop ended does; the run is asked to stop then, and stays so for every later `.test` with that `TestRun`. |
 
-A run already asked to stop does not start the step: it fails, and its ending is kept for the next
-step. Read what the task asked to run with `run.programs()`.
+A run already asked to stop does not start the step: it returns an error, read as `Stopped`, and its
+ending is kept for the next step. Read what the task asked to run with `run.programs()`.
 
 ## Testing schedules
 

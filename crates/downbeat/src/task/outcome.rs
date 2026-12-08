@@ -23,7 +23,6 @@ impl TaskError {
             | TaskEnding::Fail(text)
             | TaskEnding::Error(text)
             | TaskEnding::BadInput(text)
-            | TaskEnding::StepCancelled(text)
             | TaskEnding::ProgramFailed { message: text, .. } => text,
         }
     }
@@ -38,8 +37,6 @@ pub(crate) enum TaskEnding {
     Error(String),
     /// The input did not decode into the task's type.
     BadInput(String),
-    /// A program step (`run.run_program`) was stopped because the run was asked to stop.
-    StepCancelled(String),
     /// A program step exited with a failure status: stored as a program task's failure is.
     ProgramFailed {
         message: String,
@@ -70,16 +67,25 @@ impl<E: Into<Box<dyn std::error::Error + Send + Sync>>> From<E> for TaskError {
 
 impl TaskError {
     /// How the run would end if the function returned this error, such as a program step's
-    /// `not_ready`, so task code can handle one ending and return the others.
+    /// `not_ready`, so task code can handle one ending and return the others. An error or a
+    /// program step's failure reads as `Failed` here; returned after the run was asked to stop, the
+    /// stop decides instead ([`Outcome::Stopped`]).
     pub fn outcome(&self) -> Outcome<()> {
         match &self.0 {
             TaskEnding::Skip(reason) => Outcome::Skipped(reason.clone()),
             TaskEnding::NotReady(reason) => Outcome::NotReady(reason.clone()),
-            TaskEnding::Fail(_)
-            | TaskEnding::Error(_)
-            | TaskEnding::BadInput(_)
-            | TaskEnding::StepCancelled(_)
-            | TaskEnding::ProgramFailed { .. } => Outcome::Failed(self.message().to_owned()),
+            TaskEnding::Fail(_) | TaskEnding::Error(_) | TaskEnding::BadInput(_) | TaskEnding::ProgramFailed { .. } => {
+                Outcome::Failed(self.message().to_owned())
+            }
+        }
+    }
+
+    /// Whether a run asked to stop reads this as the stop's doing: an error, or a program step's
+    /// failure. `fail(…)` is the function's own decision.
+    pub(crate) fn may_be_the_stop(&self) -> bool {
+        match self.0 {
+            TaskEnding::Error(_) | TaskEnding::ProgramFailed { .. } => true,
+            TaskEnding::Skip(_) | TaskEnding::NotReady(_) | TaskEnding::Fail(_) | TaskEnding::BadInput(_) => false,
         }
     }
 
@@ -117,6 +123,11 @@ pub enum Outcome<T> {
     NotReady(String),
     /// The call failed, with this error text.
     Failed(String),
+    /// The call failed after its run was asked to stop, with this error text: the stop decides how
+    /// the run ends (back to the queue at a shutdown, `timeout`, or `cancelled`). A test run is
+    /// asked to stop by [`TestRun::already_cancelled`](crate::testing::TestRun::already_cancelled),
+    /// or by a program step given `Outcome::Stopped`.
+    Stopped(String),
 }
 
 impl<T> From<TaskResult<T>> for Outcome<T> {
@@ -129,7 +140,6 @@ impl<T> From<TaskResult<T>> for Outcome<T> {
                 TaskEnding::Fail(error)
                 | TaskEnding::Error(error)
                 | TaskEnding::BadInput(error)
-                | TaskEnding::StepCancelled(error)
                 | TaskEnding::ProgramFailed { message: error, .. },
             )) => Outcome::Failed(error),
         }

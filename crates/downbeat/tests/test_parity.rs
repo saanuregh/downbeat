@@ -92,12 +92,16 @@ async fn a_program_step_ends_as_the_test_says() {
 
     let run = TestRun::new(counts_rows).program_ending(Outcome::Failed("wc exited with status 1".into()));
     assert_eq!(counts_rows.test(&run).await, Outcome::Failed("wc exited with status 1".into()));
+
+    // A step the run's stop ended asks the run to stop, so the error it returns is the stop's.
+    let run = TestRun::new(counts_rows).program_ending(Outcome::Stopped("wc was stopped".into()));
+    assert_eq!(counts_rows.test(&run).await, Outcome::Stopped("wc was stopped".into()));
 }
 
 #[tokio::test]
 async fn a_cancelled_run_does_not_start_its_program_step() {
     let run = TestRun::new(counts_rows).already_cancelled().program_ending(Outcome::Succeeded(()));
-    let Outcome::Failed(error) = counts_rows.test(&run).await else { panic!("not started") };
+    let Outcome::Stopped(error) = counts_rows.test(&run).await else { panic!("not started, and stopped") };
     assert!(error.contains("was not started"), "{error}");
     assert!(run.programs().is_empty(), "a program that was not started is not recorded");
 }

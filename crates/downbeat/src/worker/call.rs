@@ -34,7 +34,7 @@ impl From<Unfinished> for CallEnding {
             Unfinished::TimedOut => CallEnding::TimedOut,
             Unfinished::Stopped(reason) => CallEnding::Stopped(reason),
             // Only a function stores a checkpoint, and only a program task's function is run in the worker.
-            Unfinished::Shutdown => CallEnding::Interrupted { has_checkpoint: false },
+            Unfinished::Shutdown => CallEnding::Interrupted { has_checkpoint: false, stopped_with: None },
         }
     }
 }
@@ -123,9 +123,11 @@ pub(crate) enum CallEnding {
     TimedOut,
     /// The lease said stop.
     Stopped(StopReason),
-    /// The worker is shutting down; whether the run has a checkpoint the next call continues from.
+    /// The worker is shutting down; whether the run has a checkpoint the next call continues from,
+    /// and the error the function stopped with, if it returned one.
     Interrupted {
         has_checkpoint: bool,
+        stopped_with: Option<String>,
     },
     /// A program task's function, which the worker calls, panicked; the message names it.
     Panicked(String),
@@ -210,7 +212,7 @@ pub(crate) async fn function(
             () = deadline(limits.deadline) => break CallEnding::TimedOut,
             reason = lease_stops(&mut lease.stop) => break CallEnding::Stopped(reason),
             // Every way out of the grace replaces this `has_checkpoint` with a fresh one.
-            () = context.shutdown.stop_running.cancelled() => break CallEnding::Interrupted { has_checkpoint },
+            () = context.shutdown.stop_running.cancelled() => break CallEnding::Interrupted { has_checkpoint, stopped_with: None },
         }
     };
     if stop.lost_the_run() {
@@ -221,20 +223,29 @@ pub(crate) async fn function(
     // is lost meanwhile kills it at once, and nothing is recorded, as at any other time.
     let _ = child.send(&ToChild::Cancel).await;
     let grace = Instant::now() + limits.grace(&stop, &context.registry);
-    // A checkpoint stored during the grace counts too.
-    let with_checkpoint = |stop: CallEnding, has_checkpoint: bool| match stop {
-        CallEnding::Interrupted { .. } => CallEnding::Interrupted { has_checkpoint },
+    // A checkpoint stored during the grace counts too, and so does the error the function stopped
+    // with.
+    let with_latest = |stop: CallEnding, has_checkpoint: bool, stopped_with: Option<String>| match stop {
+        CallEnding::Interrupted { .. } => CallEnding::Interrupted { has_checkpoint, stopped_with },
         stop => stop,
     };
     loop {
         tokio::select! {
             message = child.next() => match message {
                 Some(FromChild::Ended { ending, warnings }) => {
-                    // Work that finished during a shutdown is kept; a timeout or a cancel stands, and
-                    // so does a shutdown that stopped a program step.
-                    let kept = matches!(stop, CallEnding::Interrupted { .. }) && !matches!(ending, ChildEnding::StepCancelled(_));
+                    // Work that finished during a shutdown is kept, and so is a decision the
+                    // function made; a failure after the stop is the stop's doing, as a program
+                    // task's failing exit is (spec 11.2). A timeout or a cancel stands whatever ends.
+                    let kept = matches!(stop, CallEnding::Interrupted { .. }) && !ending.may_be_the_stop();
+                    if kept {
+                        return (CallEnding::Ended(ending), warnings);
+                    }
                     // A stop that stands decides the ending, so the call's warnings go with its own.
-                    return if kept { (CallEnding::Ended(ending), warnings) } else { (with_checkpoint(stop, has_checkpoint), Vec::new()) };
+                    let stopped_with = match ending {
+                        ChildEnding::Error(error) => Some(error),
+                        _ => None,
+                    };
+                    return (with_latest(stop, has_checkpoint, stopped_with), Vec::new());
                 }
                 Some(message) => {
                     if let Err(reason) = answer(context, child, run, lease, message, &mut has_checkpoint).await {
@@ -242,7 +253,7 @@ pub(crate) async fn function(
                         return (CallEnding::Stopped(reason), Vec::new());
                     }
                 }
-                None => return (with_checkpoint(stop, has_checkpoint), Vec::new()),
+                None => return (with_latest(stop, has_checkpoint, None), Vec::new()),
             },
             reason = lease_lost(&mut lease.stop) => {
                 child.process.kill();
@@ -250,7 +261,7 @@ pub(crate) async fn function(
             }
             () = sleep_until(grace) => {
                 child.process.kill();
-                return (with_checkpoint(stop, has_checkpoint), Vec::new());
+                return (with_latest(stop, has_checkpoint, None), Vec::new());
             }
         }
     }
@@ -378,7 +389,7 @@ async fn run_program(
         () = deadline(limits.deadline) => CallEnding::TimedOut,
         reason = lease_stops(&mut lease.stop) => CallEnding::Stopped(reason),
         // Only a function stores a checkpoint.
-        () = context.shutdown.stop_running.cancelled() => CallEnding::Interrupted { has_checkpoint: false },
+        () = context.shutdown.stop_running.cancelled() => CallEnding::Interrupted { has_checkpoint: false, stopped_with: None },
     };
     if stop.lost_the_run() {
         running.process.kill();

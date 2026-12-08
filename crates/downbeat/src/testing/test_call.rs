@@ -10,7 +10,8 @@ use crate::task::{
 };
 
 /// Calls a `#[task]` function with `input` as a run would receive it, and returns how the run
-/// would end, with the output as a reader would decode it.
+/// would end, with the output as a reader would decode it. A failure once the run was asked to stop
+/// (`asked_to_stop` is read after the call) is [`Outcome::Stopped`], as the worker reads it.
 ///
 /// # Panics
 ///
@@ -18,6 +19,7 @@ use crate::task::{
 /// its type, or is over the stored value limit.
 pub async fn test_call<I: TaskData, O: TaskData, F: Future<Output = TaskResult<O>>>(
     input: &I,
+    asked_to_stop: impl Fn() -> bool,
     call: impl FnOnce(I) -> F,
 ) -> Outcome<O> {
     let input = match as_received(input) {
@@ -26,6 +28,7 @@ pub async fn test_call<I: TaskData, O: TaskData, F: Future<Output = TaskResult<O
     };
     match call(input).await {
         Ok(output) => as_read(&output),
+        Err(error) if error.may_be_the_stop() && asked_to_stop() => Outcome::Stopped(error.message().to_owned()),
         Err(error) => Outcome::from(Err(error)),
     }
 }

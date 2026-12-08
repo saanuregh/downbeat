@@ -162,6 +162,13 @@ pub mod __private {
 
     pub use crate::testing::test_call::{test_call, test_program};
 
+    /// Whether the run a task's generated `.test(…)` calls has been asked to stop, read after the
+    /// call, which takes the run.
+    pub fn asked_to_stop(run: &crate::Run) -> impl Fn() -> bool + use<> {
+        let cancelled = run.cancelled.clone();
+        move || cancelled.is_cancelled()
+    }
+
     /// The run a task's generated `.test(…)` calls its function with.
     pub fn test_run<J: crate::Task, S>(run: &crate::testing::TestRun<J, S>) -> crate::Run {
         run.to_run()

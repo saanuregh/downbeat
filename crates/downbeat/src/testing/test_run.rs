@@ -195,9 +195,11 @@ impl<J: Task, S> TestRun<J, S> {
     }
 
     /// With how the next program step ends, as its exit status would say: `Outcome::Succeeded(())`
-    /// for exit status 0, or not ready, skipped or failed. Call it once for each step, in order. A
-    /// step with no ending left fails. As in production, a step of a run already asked to stop is
-    /// not started.
+    /// for exit status 0, or not ready, skipped or failed. `Outcome::Stopped(reason)` is a step the
+    /// run's stop ended: the run is asked to stop then, and stays so for every later `.test` with
+    /// this `TestRun`, and the step returns an error with the reason. Call it once for each step,
+    /// in order. A step with no ending left fails. As in
+    /// production, a step of a run already asked to stop is not started.
     #[must_use]
     pub fn program_ending(self, ending: Outcome<()>) -> Self {
         lock(&self.records.program_endings).push_back(ending);
@@ -382,12 +384,13 @@ impl RunLink for Records {
     ) -> Pin<Box<dyn Future<Output = TaskResult<()>> + Send + 'a>> {
         // As in production, a cancelled run starts nothing, so nothing is recorded.
         let ending = if run.is_cancelled() {
-            Err(TaskError(TaskEnding::StepCancelled(format!(
-                "{} was not started: the run was asked to stop",
-                program.program
-            ))))
+            Err(TaskError::msg(format!("{} was not started: the run was asked to stop", program.program)))
         } else {
-            let ending = step_ending(&program.program, lock(&self.program_endings).pop_front());
+            let given = lock(&self.program_endings).pop_front();
+            if matches!(given, Some(Outcome::Stopped(_))) {
+                run.cancelled.cancel();
+            }
+            let ending = step_ending(&program.program, given);
             lock(&self.programs).push(program);
             ending
         };
@@ -407,5 +410,6 @@ fn step_ending(program: &str, given: Option<Outcome<()>>) -> TaskResult<()> {
         Some(Outcome::Failed(message)) => {
             Err(TaskError(TaskEnding::ProgramFailed { message, code: None, signal: None, stderr_tail: String::new() }))
         }
+        Some(Outcome::Stopped(reason)) => Err(TaskError::msg(reason)),
     }
 }

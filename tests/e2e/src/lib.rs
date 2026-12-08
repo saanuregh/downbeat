@@ -533,6 +533,7 @@ fn links(pipeline: &mut Pipeline<AppState>) {
     pipeline.task(frequent_flop);
     pipeline.task(naps);
     pipeline.task(fails_when_asked_to_stop);
+    pipeline.task(stops_as_told);
     pipeline.task(reads_the_state);
     pipeline.task(hands_on);
     pipeline.task(lines_up);

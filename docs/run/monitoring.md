@@ -109,7 +109,7 @@ morning look; a row that is not an event is never delivered to `on_event`.
 | The database was unreachable | `DatabaseUnreachable` | yes | Look at the database and the network. |
 | A task was removed while runs waited | `Finished` with `failed_because` [`task_not_registered`](../operate/runs.md#how-a-run-failed-failed_because) | yes (it failed) | Start the runs again under the task's new name, or let them go. |
 | A run is slow | `slow` on a running run in `runs.list` and the console's Overview: it has run past 1.5 times the 90th percentile of the task's last 20 successful durations, once at least five exist | no (not an event) | Look at it; it may be about to time out. |
-| A run keeps being interrupted | `interruptions` on the run in `runs.list` and the console | no (not an event) | Add checkpoints, or deploy that worker less often. |
+| A run keeps being interrupted | `interruptions` on the run in `runs.list` and the console; the reason quotes the error a function stopped with | no (not an event) | Add checkpoints, or deploy that worker less often. |
 | An overdue task succeeded again | `TaskRecovered` | no | Resolve the overdue alert. |
 | Runs waiting long for a slot | `queues.list`'s `longest_wait_seconds` and `queued_because` | no (not an event) | Add slots or workers ([Sizing](sizing.md)). |
 
