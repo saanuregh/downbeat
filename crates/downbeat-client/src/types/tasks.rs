@@ -64,7 +64,7 @@ pub struct TaskView {
     /// dated parents; null when every date is one of its dates (no rule).
     pub dates: Option<String>,
     /// Only in the single-task view, and only for a dated task: its 30 dates ending at its default
-    /// date, oldest first. Empty otherwise.
+    /// date, oldest first, each by its latest run that is not a dry run. Empty otherwise.
     pub recent_dates: Vec<RecentDate>,
 }
 

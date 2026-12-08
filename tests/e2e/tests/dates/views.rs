@@ -84,6 +84,18 @@ async fn a_dated_task_s_view_shows_each_recent_date_s_latest_run_or_why_it_has_n
     let database = Database::fresh().await;
     let latest = latest_odd_on_or_before(Utc::now().date_naive());
     seed(&database, latest).await;
+    // A dry run did none of the date's work, so its success leaves the date missing.
+    sqlx::query(
+        "INSERT INTO downbeat.run_history (run_id, task_name, queue, priority, due_at, started_by, chain_id,
+                                           created_at, status, reason, started_at, finished_at, dry_run, for_date)
+         VALUES ($1, 'dated_child', 'default', 0, now(), 'client', '00000000-0000-0000-0000-000000000d00',
+                 now(), 'succeeded', 'Seeded.', now(), now(), true, $2)",
+    )
+    .bind(id(17))
+    .bind(before(latest, 10))
+    .execute(&database.pool)
+    .await
+    .unwrap();
     let rpc = local_rpc_without_worker(&database).await;
 
     let task = rpc.task("dated_child").await;
@@ -101,7 +113,7 @@ async fn a_dated_task_s_view_shows_each_recent_date_s_latest_run_or_why_it_has_n
     assert_eq!(on(4), (DateState::Succeeded, Some(id(12))));
     assert_eq!(on(6), (DateState::Failed, Some(id(14))));
     assert_eq!(on(8), (DateState::Skipped, Some(id(15))), "a skipped run decided the date");
-    assert_eq!(on(10), (DateState::Missing, None));
+    assert_eq!(on(10), (DateState::Missing, None), "a dry run's success is not the date's work");
     assert_eq!(on(3), (DateState::Off, None));
 
     let listed: Vec<TaskView> = rpc.call(Request::TasksList {}).await;

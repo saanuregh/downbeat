@@ -103,7 +103,7 @@ with where it stands:
 | --- | --- |
 | `succeeded`, `failed`, `skipped` | How the latest finished run for the date ended. |
 | `queued`, `running` | A run for the date is unfinished. |
-| `missing` | No run did or decided the date's work; cancelled and expired runs count as none. |
+| `missing` | No run did or decided the date's work; cancelled and expired runs, and dry runs, count as none. |
 | `off` | Not one of the task's dates: its `dates` rule turns it off. |
 
 The console uses them only to fill in a start's date. What else `recent_dates` holds is in

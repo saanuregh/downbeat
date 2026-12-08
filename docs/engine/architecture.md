@@ -149,7 +149,7 @@ message broker; [Performance](performance.md#at-scale) measures how far that goe
 | `store/claim.rs` | Claiming a run, and every write its worker makes while it holds it, fenced (`Held`). |
 | `store/ending.rs` | The one ending routine, the chain lock, creating children, and marking a failed run as succeeded. |
 | `store/cancel.rs` | Cancelling a run or a chain. |
-| `store/history.rs` | Questions about finished runs: last success, needs, the same work done on a day (`done_for`, for `.until_done()`), expected duration, and the history the views read. Needs, `if_changed`, `latest_date_only` and `done_for` leave dry runs out. |
+| `store/history.rs` | Questions about finished runs: last success, needs, the same work done on a day (`done_for`, for `.until_done()`), expected duration, and the history the views read. Needs, `if_changed`, `latest_date_only`, `done_for` and a dated task's recent dates leave dry runs out. |
 | `store/chains.rs` | Reading chains and the runs in them, for the views. |
 | `store/run_lists.rs` | The one list of runs, filtered and paged. |
 | `store/queues.rs` | Each queue's longest-waiting runs and running counts. |

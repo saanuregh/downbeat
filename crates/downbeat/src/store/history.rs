@@ -298,7 +298,7 @@ pub(crate) async fn of_occurrences(
 /// A dated task's latest runs for each date from `first` to `last`: date, status (a state for an
 /// unfinished run) and id. Unfinished runs come before finished ones for the same date, and newer
 /// before older; at most `unfinished` of its unfinished runs are read, and a cancelled or expired
-/// run is left out.
+/// run is left out, as is a dry run, which does none of the date's work.
 pub(crate) async fn latest_by_date(
     executor: impl sqlx::PgExecutor<'_>,
     task: &str,
@@ -308,11 +308,12 @@ pub(crate) async fn latest_by_date(
     sqlx::query_as(
         "SELECT for_date, status, run_id FROM (
             (SELECT for_date, status, run_id, 0 AS finished, created_at AS at FROM downbeat.run
-              WHERE task_name = $1 AND for_date BETWEEN $2 AND $3
+              WHERE task_name = $1 AND for_date BETWEEN $2 AND $3 AND NOT dry_run
               ORDER BY created_at DESC LIMIT $4)
             UNION ALL
             (SELECT DISTINCT ON (for_date) for_date, status, run_id, 1, finished_at FROM downbeat.run_history
               WHERE task_name = $1 AND for_date BETWEEN $2 AND $3 AND status IN ('succeeded', 'failed', 'skipped')
+                AND NOT dry_run
               ORDER BY for_date, finished_at DESC)
          ) dated
          ORDER BY for_date, finished, at DESC",
