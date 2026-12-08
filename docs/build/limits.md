@@ -92,6 +92,12 @@ failed run fails for good.
   `on_event` callback ([Monitoring](../run/monitoring.md)). A person can retry the step or restart
   from it ([Actions](../operate/actions.md)).
 
+`check`, the API's task view and the console's task page start a task's settings with the longest
+a run can work: every try up to its timeout, plus the waits between tries. With `.timeout(75.minutes())`
+and `.attempts(2)` it reads "each try up to 1h15m; up to 2 tries on error, 30s apart; at most
+2h30m30s of work". It leaves out time spent queued, waiting for a turn or until ready, the kill
+grace, and a deploy's interruption, which spends no attempt.
+
 How each ending of a function counts is in [how a function ends](tasks.md#how-a-function-ends);
 every failure reason is in [Runs](../operate/runs.md#how-a-run-failed-failed_because).
 

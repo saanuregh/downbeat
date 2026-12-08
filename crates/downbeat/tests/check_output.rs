@@ -59,5 +59,6 @@ fn a_for_date_the_task_never_has_is_a_warning_not_a_problem() {
     assert_eq!(checked.warnings.len(), 1, "{:#?}", checked.warnings);
 }
 
-/// Recorded from `check` before the year-ahead pass existed.
-const PINNED: &str = "weekdays\n  after_weekdays\n    after on_weekdays\n  on_weekdays\n    schedule (weekday_mornings): Europe/London daily at 09:00, 17:30\n    schedule (quarter_hours): Europe/London every 15m\n    for dates by weekdays_only\n";
+/// Recorded from `check` before the year-ahead pass existed, with each task's longest run, which
+/// `check` prints since.
+const PINNED: &str = "weekdays\n  after_weekdays\n    after on_weekdays\n    each try up to 5m; no retry; at most 5m of work\n  on_weekdays\n    schedule (weekday_mornings): Europe/London daily at 09:00, 17:30\n    schedule (quarter_hours): Europe/London every 15m\n    for dates by weekdays_only\n    each try up to 5m; no retry; at most 5m of work\n";

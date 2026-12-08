@@ -260,10 +260,11 @@ impl TaskSpec {
         self
     }
 
-    /// Its limits as `check` and the API list them, then "supports dry run" for a task that
-    /// accepts one.
+    /// Its limits as `check` and the API list them: the longest a run can work, the limits that
+    /// differ from the defaults, then "supports dry run" for a task that accepts one.
     pub(crate) fn describe_limits(&self) -> Vec<String> {
-        let mut lines = self.limits.describe();
+        let mut lines = vec![self.limits.longest_run()];
+        lines.extend(self.limits.describe());
         if self.supports_dry_run {
             lines.push("supports dry run".to_owned());
         }

@@ -31,7 +31,8 @@ pub struct TaskView {
     pub queue: String,
     /// What starts it and on what conditions, in words.
     pub triggers: Vec<String>,
-    /// Its limits that differ from the defaults, in words.
+    /// Its limits in words: first the longest a run can work, retries included, then the limits
+    /// that differ from the defaults.
     pub limits: Vec<String>,
     /// The input's shape: `type_name`, and `fields`, each with `name`, `type_name` and `compared`,
     /// and when there are any, `values` (an enum's values to pick from; with `list`, each item's)

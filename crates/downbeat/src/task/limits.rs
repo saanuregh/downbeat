@@ -122,6 +122,26 @@ impl Limits {
         problems
     }
 
+    /// The longest a run can work, in words: every try up to its timeout, and the waits between
+    /// tries. Time spent waiting in the queue, for a turn or until ready, the kill grace and a
+    /// shutdown's requeue, which spends no try, are not counted.
+    pub(crate) fn longest_run(&self) -> String {
+        let each = format!("each try up to {}", format_duration(self.timeout));
+        let waits: Vec<Duration> = (2..=u32::from(self.attempts)).map(|attempt| self.backoff_before(attempt)).collect();
+        let total = self.timeout.saturating_mul(u32::from(self.attempts)) + waits.iter().sum::<Duration>();
+        let total = format!("at most {} of work", format_duration(total));
+        let (Some(shortest), Some(longest)) = (waits.first(), waits.last()) else {
+            return format!("{each}; no retry; {total}");
+        };
+        let apart = if shortest == longest {
+            format_duration(*shortest)
+        } else {
+            format!("{} to {}", format_duration(*shortest), format_duration(*longest))
+        };
+        let on = self.retry_on.describe();
+        format!("{each}; up to {} tries on {on}, {apart} apart; {total}", self.attempts)
+    }
+
     /// The limits that differ from the defaults, in words, for `check` and the API.
     pub(crate) fn describe(&self) -> Vec<String> {
         let default = &Limits::DEFAULT;
@@ -284,6 +304,27 @@ mod tests {
         assert!(limits.retries(RetryOn::Timeout, 1));
         assert!(!limits.retries(RetryOn::Crash, 1));
         assert!(!limits.retries(RetryOn::Error, 3));
+    }
+
+    #[test]
+    fn the_longest_run_counts_every_try_and_the_waits_between() {
+        assert_eq!(Limits::DEFAULT.longest_run(), "each try up to 5m; no retry; at most 5m of work");
+        let twice = Limits { attempts: 2, timeout: 75.minutes(), ..Limits::DEFAULT };
+        assert_eq!(
+            twice.longest_run(),
+            "each try up to 1h15m; up to 2 tries on error, 30s apart; at most 2h30m30s of work"
+        );
+        let three = Limits {
+            attempts: 3,
+            timeout: 2.hours(),
+            backoff: (1.minutes()..=20.minutes()).into(),
+            retry_on: RetryOnSet::of(&[RetryOn::Error, RetryOn::Timeout]),
+            ..Limits::DEFAULT
+        };
+        assert_eq!(
+            three.longest_run(),
+            "each try up to 2h; up to 3 tries on error, timeout, 1m to 2m apart; at most 6h3m of work"
+        );
     }
 
     #[test]
