@@ -68,7 +68,7 @@ pub(crate) fn evaluate(
                 let what = format!("the condition '{}' of the link to {name}", when.name);
                 let taken = caught_as_not_evaluated(&what, || (when.test)(&outputs))?.map_err(link_data_unfit)?;
                 if !taken {
-                    return Err(NotEvaluated::LinkNotTaken { after: link.parents.clone(), rule: when.name.clone() });
+                    return Err(NotEvaluated::LinkNotTaken { after: link.parents.clone(), rule: when.name.to_owned() });
                 }
             }
             caught_as_not_evaluated(&format!("the link to {name}"), || (link.adapt)(outputs))?

@@ -32,7 +32,7 @@ pub struct LinkSpec {
 
 impl std::fmt::Debug for LinkSpec {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let when = self.when.as_ref().map(|when| &when.name);
+        let when = self.when.as_ref().map(|when| when.name);
         f.debug_struct("LinkSpec").field("parents", &self.parents).field("when", &when).finish_non_exhaustive()
     }
 }
@@ -40,34 +40,49 @@ impl std::fmt::Debug for LinkSpec {
 /// A link's `.when` rule with its types erased.
 #[derive(Clone)]
 pub(crate) struct WhenRule {
-    /// The function's name; [`CLOSURE_NAME`] for a closure, which `check` refuses.
-    pub(crate) name: String,
+    /// The function's name; [`CLOSURE_NAME`] or [`POINTER_NAME`] for a rule `check` refuses.
+    pub(crate) name: &'static str,
     pub(crate) test: WhenTest,
 }
 
 /// What [`rule_name`] gives for a closure, which has no name to show.
 pub(crate) const CLOSURE_NAME: &str = "{{closure}}";
 
-/// A function's own name, from the path `type_name` gives for its type, without generic
-/// arguments, which may hold paths of their own. The `>` of a `->` closes nothing.
-fn rule_name(type_name: &str) -> String {
-    let mut path = String::with_capacity(type_name.len());
-    let mut depth = 0_usize;
-    let mut previous = ' ';
-    for character in type_name.chars() {
+/// What [`rule_name`] gives for a function pointer, a reference or a box: its type names no
+/// function, and two such rules share one type, so a rule could not be told apart from another.
+pub(crate) const POINTER_NAME: &str = "{{pointer}}";
+
+/// The name of a rule of type `R`: the function's own name for a function item, which is the only
+/// zero-sized rule with a name, or [`CLOSURE_NAME`] or [`POINTER_NAME`].
+pub(crate) fn rule_name<R>() -> &'static str {
+    let name = last_segment(std::any::type_name::<R>());
+    if name == CLOSURE_NAME || size_of::<R>() == 0 { name } else { POINTER_NAME }
+}
+
+/// The last segment of the path `type_name` gives, without generic arguments, which may hold paths
+/// of their own. The `>` of a `->` closes nothing.
+fn last_segment(type_name: &'static str) -> &'static str {
+    let (mut depth, mut previous) = (0_usize, ' ');
+    let (mut start, mut end) = (0, None);
+    for (index, character) in type_name.char_indices() {
         match character {
-            '<' => depth += 1,
+            '<' => {
+                if depth == 0 && end.is_none() {
+                    end = Some(index);
+                }
+                depth += 1;
+            }
             '>' if previous != '-' && depth > 0 => depth -= 1,
-            _ if depth == 0 => path.push(character),
+            ':' if previous == ':' && depth == 0 => (start, end) = (index + 1, None),
             _ => {}
         }
         previous = character;
     }
-    path.rsplit("::").next().unwrap_or(&path).to_owned()
+    &type_name[start..end.unwrap_or(type_name.len())]
 }
 
-/// What a `.when` rule of this name is when it is not a named function, which `check` refuses
-/// because the skip reason and the console show its name.
+/// What a rule of this name is when it is not a named function, which `check` refuses because the
+/// skip reason and the console show its name.
 pub(crate) fn unnamed(name: &str) -> Option<&'static str> {
     let mut characters = name.chars();
     let is_identifier = characters.next().is_some_and(|first| first.is_alphabetic() || first == '_')
@@ -76,6 +91,8 @@ pub(crate) fn unnamed(name: &str) -> Option<&'static str> {
         None
     } else if name == CLOSURE_NAME {
         Some("a closure")
+    } else if name == POINTER_NAME {
+        Some("a function pointer or reference")
     } else {
         Some("not a named function")
     }
@@ -167,7 +184,7 @@ where
             let data: Data = decode(combine(values.to_vec())?)?;
             Ok(rule(&data))
         });
-        LinkSpec { when: Some(WhenRule { name: rule_name(std::any::type_name::<R>()), test }), ..link }
+        LinkSpec { when: Some(WhenRule { name: rule_name::<R>(), test }), ..link }
     }
 }
 
@@ -229,19 +246,48 @@ mod tests {
 
     #[test]
     fn a_rule_is_named_by_its_function_without_its_path_or_generic_arguments() {
-        assert_eq!(rule_name("market::calendar::is_open"), "is_open");
-        assert_eq!(rule_name("market::is_nonzero<u32>"), "is_nonzero");
-        assert_eq!(rule_name("market::is_nonzero<alloc::vec::Vec<market::Row>>"), "is_nonzero");
-        assert_eq!(rule_name("<market::Calendar as market::Days>::is_open"), "is_open");
-        assert_eq!(rule_name("market::f::{{closure}}"), CLOSURE_NAME);
-        assert_eq!(rule_name("fn(&'_ market::Row) -> bool"), "Row) -> bool");
-        assert_eq!(rule_name("market::takes<fn() -> u8>"), "takes");
+        assert_eq!(last_segment("market::calendar::is_open"), "is_open");
+        assert_eq!(last_segment("market::is_nonzero<u32>"), "is_nonzero");
+        assert_eq!(last_segment("market::is_nonzero<alloc::vec::Vec<market::Row>>"), "is_nonzero");
+        assert_eq!(last_segment("<market::Calendar as market::Days>::is_open"), "is_open");
+        assert_eq!(last_segment("market::f::{{closure}}"), CLOSURE_NAME);
+        assert_eq!(last_segment("fn(&'_ market::Row) -> bool"), "Row) -> bool");
+        assert_eq!(last_segment("market::takes<fn() -> u8>"), "takes");
+        assert_eq!(last_segment("market::Days<u8>::is_open<u32>"), "is_open");
+    }
+
+    #[allow(clippy::trivially_copy_pass_by_ref, reason = "a rule takes what it tests by reference")]
+    fn is_open(_: &u8) -> bool {
+        true
+    }
+
+    fn is_even<T: Into<u64> + Copy>(n: &T) -> bool {
+        (*n).into() % 2 == 0
+    }
+
+    fn named<R: Fn(&u8) -> bool>(_: R) -> &'static str {
+        rule_name::<R>()
+    }
+
+    #[test]
+    fn only_a_function_item_keeps_its_name() {
+        let pointer: fn(&u8) -> bool = is_open;
+        let least = 0_u8;
+        assert_eq!(named(is_open), "is_open");
+        assert_eq!(named(is_even::<u8>), "is_even", "a generic function keeps its name");
+        assert_eq!(named(|_: &u8| true), CLOSURE_NAME);
+        assert_eq!(named(move |n: &u8| *n > least), CLOSURE_NAME, "a capturing closure is still a closure");
+        #[allow(clippy::needless_borrows_for_generic_args, reason = "the reference is what is tested")]
+        let by_reference = named(&is_open);
+        assert_eq!(by_reference, POINTER_NAME);
+        assert_eq!(named(pointer), POINTER_NAME);
     }
 
     #[test]
     fn only_a_named_function_is_named() {
         assert_eq!(unnamed("is_open"), None);
         assert_eq!(unnamed(CLOSURE_NAME), Some("a closure"));
+        assert_eq!(unnamed(POINTER_NAME), Some("a function pointer or reference"));
         assert_eq!(unnamed("Row) -> bool"), Some("not a named function"));
     }
 }

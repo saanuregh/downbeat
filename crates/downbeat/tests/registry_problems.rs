@@ -156,6 +156,44 @@ fn when_by_function(pipeline: &mut Pipeline) {
     pipeline.task(takes_number).after(plain.when(is_positive));
 }
 
+fn when_by_reference(pipeline: &mut Pipeline) {
+    pipeline.task(plain);
+    pipeline.task(takes_number).after(plain.when(&is_positive));
+}
+
+fn when_by_box(pipeline: &mut Pipeline) {
+    pipeline.task(plain);
+    pipeline.task(takes_number).after(plain.when(Box::new(is_positive)));
+}
+
+fn when_by_pointer(pipeline: &mut Pipeline) {
+    let rule: fn(&u32) -> bool = is_positive;
+    pipeline.task(plain);
+    pipeline.task(takes_number).after(plain.when(rule));
+}
+
+fn when_by_capturing_closure(pipeline: &mut Pipeline) {
+    let least = std::hint::black_box(0_u32);
+    pipeline.task(plain);
+    pipeline.task(takes_number).after(plain.when(move |n: &u32| *n > least));
+}
+
+#[test]
+fn a_when_rule_by_reference_box_or_pointer_is_refused() {
+    let pointer =
+        "takes_number: its .when rule after plain is a function pointer or reference; write it as a named function";
+    for (form, pipeline) in [
+        ("a reference", when_by_reference as fn(&mut Pipeline)),
+        ("a box", when_by_box),
+        ("a pointer", when_by_pointer),
+    ] {
+        let problems = problems_of(&[("p", pipeline)]);
+        assert!(problems.iter().any(|problem| problem.starts_with(pointer)), "{form}: {problems:#?}");
+    }
+    let problems = problems_of(&[("p", when_by_capturing_closure)]);
+    assert_reported(&problems, "takes_number: its .when rule after plain is a closure; write it as a named function");
+}
+
 #[test]
 fn a_when_rule_written_as_a_closure_is_reported() {
     let problems = problems_of(&[("p", when_by_closure)]);

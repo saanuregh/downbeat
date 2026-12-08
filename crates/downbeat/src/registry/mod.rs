@@ -244,7 +244,7 @@ fn register(
     }
     for link in &entry.links {
         let Some(when) = &link.when else { continue };
-        if let Some(is) = unnamed(&when.name) {
+        if let Some(is) = unnamed(when.name) {
             let after = link.parents.join(" and ");
             problems.add(task_name, format!("its .when rule after {after} is {is}; write it as a named function"));
         }

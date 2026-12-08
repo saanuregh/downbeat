@@ -75,7 +75,7 @@ fn pipeline_view(ops: &Operations, name: &str) -> PipelineView {
                 .iter()
                 .map(|link| LinkView {
                     parents: link.parents.iter().map(|parent| (*parent).to_owned()).collect(),
-                    when: link.when.as_ref().map(|when| when.name.clone()),
+                    when: link.when.as_ref().map(|when| when.name.to_owned()),
                 })
                 .collect(),
         })
