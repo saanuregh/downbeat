@@ -94,8 +94,7 @@ async fn start_next_date(
         // A date the task's `dates` rule turns off is passed over; dated overrides of its schedules
         // do not apply to the past.
         if task.has_date(date, Some(&input))? {
-            let KeyedInput { input, hash: input_hash, turn_value } =
-                task.spec.input_ops.keyed(name, input.clone(), false)?;
+            let KeyedInput { input, hash: input_hash, turn_value } = task.spec.keyed(input.clone(), false)?;
             let limits = &task.spec.limits;
             // A person asked for this date, so no occurrence expiry applies; `give_up_after` does.
             let run = NewRun {

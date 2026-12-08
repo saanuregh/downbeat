@@ -166,8 +166,7 @@ async fn start_asked(
     let name = found.spec.name;
     let KeyedInput { input, hash: input_hash, turn_value } = found
         .spec
-        .input_ops
-        .keyed(name, input, strict)
+        .keyed(input, strict)
         .map_err(|error| Error::BadInput(format!("the input does not match {name}'s input type: {error}")))?;
     starting::refuse_dry_run(found, request.dry_run).map_err(|error| Error::BadInput(error.to_string()))?;
     let options = StartOptions::from_request(request);

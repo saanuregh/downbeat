@@ -11,8 +11,6 @@ use syn::{Expr, Ident, LitStr, Meta, Token};
 #[derive(Default)]
 pub(crate) struct Arguments {
     pub(crate) name: Option<LitStr>,
-    /// For `one_per = field`: the field.
-    pub(crate) one_per: Option<Ident>,
     /// Statements that set the limits on `limits`.
     pub(crate) settings: Vec<TokenStream>,
     /// `latest_date_only`, with where it was written, for an error on an undated function.
@@ -106,7 +104,6 @@ pub(crate) fn parse(attribute: TokenStream) -> syn::Result<Arguments> {
                             syn::Error::new_spanned(&value, "one_per names a field of the input: `one_per = broker_id`")
                         })?;
                         let text = field.to_string();
-                        arguments.one_per = Some(field);
                         quote!(limits.turn = ::downbeat::__private::Turn::OnePer(::downbeat::__private::one_per_field(#text));)
                     }
                     _ => limit(&key, &value, &pair.path, &mut literals)?,
@@ -147,7 +144,7 @@ fn limit(key: &str, value: &Expr, path: &syn::Path, literals: &mut Literals) -> 
         "backoff" => {
             refuse_backoff_above_its_max(value)?;
             literals.backoff = Some(path.clone());
-            quote!(limits.backoff = ::downbeat::__private::Backoff::from(#value);)
+            quote!(limits.backoff = ::downbeat::Backoff::from(#value);)
         }
         "retry_on" => {
             literals.retry_on = Some(path.clone());

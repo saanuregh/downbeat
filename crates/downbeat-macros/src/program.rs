@@ -54,7 +54,6 @@ pub(crate) fn program_parts(
     function: &ItemFn,
     signature: &Signature,
     input_type: &Type,
-    turn_value: &TokenStream,
     facts: &TokenStream,
 ) -> TokenStream {
     let handle = &function.sig.ident;
@@ -114,7 +113,7 @@ pub(crate) fn program_parts(
             }
 
             fn __spec() -> ::downbeat::__private::TaskSpec {
-                ::downbeat::__private::TaskSpec::program::<Self>(#description, Self::__limits(), #turn_value, Self::__program)
+                ::downbeat::__private::TaskSpec::program::<Self>(#description, Self::__limits(), Self::__program)
                 #facts
             }
         }

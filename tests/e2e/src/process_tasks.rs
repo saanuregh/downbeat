@@ -200,30 +200,13 @@ pub fn sleeps_a_minute() -> Program {
 }
 
 /// An input that panics at one stage of being started, by its `stage`: `decode` when it is
-/// decoded, `identity` when it is hashed, `one_per` when its `one_per` field is read. Any other
-/// stage is harmless.
+/// decoded, `identity` when it is hashed. Any other stage is harmless. Its `TaskData` is written by
+/// hand, so it lists its fields itself, as `one_per` needs.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Fragile {
     #[serde(deserialize_with = "fragile_stage")]
     pub stage: String,
-    /// Written as plain text with the whole input; only its own `Serialize`, which `one_per`
-    /// uses alone, panics.
-    #[serde(serialize_with = "plain_account")]
-    pub account: Account,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-pub struct Account(pub String);
-
-impl Serialize for Account {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
-        assert!(self.0 != "one_per", "this one_per field panics on purpose");
-        serializer.serialize_str(&self.0)
-    }
-}
-
-fn plain_account<S: serde::Serializer>(account: &Account, serializer: S) -> std::result::Result<S::Ok, S::Error> {
-    serializer.serialize_str(&account.0)
+    pub account: String,
 }
 
 fn fragile_stage<'de, D: Deserializer<'de>>(deserializer: D) -> std::result::Result<String, D::Error> {
@@ -239,11 +222,17 @@ impl TaskData for Fragile {
     }
 
     fn shape() -> downbeat::Shape {
-        downbeat::Shape { type_name: "Fragile".into(), fields: Vec::new() }
+        let field = |name: &str| downbeat::FieldShape {
+            name: name.into(),
+            type_name: "String".into(),
+            compared: true,
+            ..downbeat::FieldShape::default()
+        };
+        downbeat::Shape { type_name: "Fragile".into(), fields: vec![field("stage"), field("account")] }
     }
 }
 
-/// One per account, so starting it reads its input's `one_per` field.
+/// One per account, so starting it reads its input's `one_per` field from the stored input.
 #[task(one_per = account)]
 pub async fn takes_fragile(_run: Run, input: Fragile) -> TaskResult<()> {
     let _ = input;

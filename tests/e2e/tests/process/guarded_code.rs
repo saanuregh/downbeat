@@ -53,13 +53,14 @@ async fn an_output_that_panics_when_marked_as_succeeded_is_refused_cleanly() {
     assert!(marked.is_ok(), "the RPC still works after the panic: {marked:?}");
 }
 
-// 10.1: decoding, hashing and reading `one_per` of an input at start.
+// 10.1: decoding and hashing an input at start. Its `one_per` field is read from the stored input,
+// which runs no product code.
 #[tokio::test]
 async fn a_panic_while_an_input_is_started_is_an_error_and_the_server_keeps_working() {
     let database = Database::fresh().await;
     let rpc = local_rpc(&database).await;
 
-    for stage in ["decode", "identity", "one_per"] {
+    for stage in ["decode", "identity"] {
         let refused = rpc.start("takes_fragile", &json!({ "stage": stage, "account": stage })).send().await;
         let refused = refused.unwrap_err();
         assert_eq!(refusal(&refused), (Code::Application, Some(ErrorCode::BadInput)), "{stage}: {refused}");

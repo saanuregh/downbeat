@@ -55,9 +55,9 @@ pub use pipeline::{
 };
 pub use schedule::{ChoosesDate, DateRule, Fire, Occurrence, Schedule, daily_at, every};
 pub use task::{
-    DateKind, Dated, DatedTask, EXIT_NOT_READY, EXIT_SKIP, FieldShape, ForDate, MAX_VALUE_BYTES, Outcome, Program,
-    ProgramSpec, Queue, RetryOn, Run, RunsWith, Shape, Start, Started, SupportsDryRun, Task, TaskData, TaskError,
-    TaskResult, Undated, UndatedTask, fail, not_ready, skip,
+    Backoff, DateKind, Dated, DatedTask, EXIT_NOT_READY, EXIT_SKIP, FieldShape, ForDate, MAX_VALUE_BYTES, Outcome,
+    Program, ProgramSpec, Queue, RetryOn, Run, RunsWith, Shape, Start, Started, SupportsDryRun, Task, TaskData,
+    TaskError, TaskResult, Undated, UndatedTask, fail, not_ready, skip,
 };
 pub use units::DurationExt;
 
@@ -147,12 +147,12 @@ pub mod __private {
     pub use crate::dates::parse_date;
     pub use crate::pipeline::{LinkSpec, one_parent};
     pub use crate::state::LazyState;
-    pub use crate::task::{Backoff, Limits, OnePerField, RetryOnSet, Turn};
     pub use crate::task::{
-        Choices, ProgramFn, TurnValueFn, choices, decode_input, decode_value, encode_output, field_text, program_date,
-        program_spec, run_date, test_date, without_fields,
+        Choices, ProgramFn, choices, decode_input, decode_value, encode_output, program_date, program_spec, run_date,
+        test_date, without_fields,
     };
     pub use crate::task::{CompiledTask, FunctionBody, TaskSpec};
+    pub use crate::task::{Limits, OnePerField, RetryOnSet, Turn};
     pub use crate::time::parse_time;
     pub use chrono::{NaiveDate, NaiveTime};
     pub use futures::future::BoxFuture;

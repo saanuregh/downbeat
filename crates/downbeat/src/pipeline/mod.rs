@@ -1,20 +1,22 @@
-//! Pipelines: when each task runs, after what, and on what conditions, written as one function per
-//! flow that reads from top to bottom. What a task is on its own (its `dates` and `accepts` rules,
-//! `if_changed`) is in its `#[task(…)]` attribute instead, and binds every start.
+//! Pipelines: how, when and where each task runs, after what, and on what conditions, written as
+//! one function per flow that reads from top to bottom. A task is named in exactly one pipeline, so
+//! the settings on its entry (its limits, its `dates` and `accepts` rules, `if_changed`) bind every
+//! start, whoever makes it.
 
 mod link;
 mod need;
 
 use std::marker::PhantomData;
 use std::sync::Arc;
+use std::time::Duration;
 
-use crate::schedule::{Schedule, ScheduleSpec};
+use crate::schedule::{DateRule, Schedule, ScheduleSpec};
 use crate::state::LazyState;
-use crate::task::{RunsWith, Task, TaskSpec};
+use crate::task::{Backoff, DatedTask, OnePerField, Queue, RetryOn, RetryOnSet, RunsWith, Task, TaskSpec, Turn};
 
-pub(crate) use link::unnamed;
 pub use link::{LinkSpec, one_parent};
 pub use link::{MapExt, Mapped, Parents, When, WhenExt};
+pub(crate) use link::{rule_name, unnamed};
 pub use need::{Need, NeedOn};
 pub(crate) use need::{NeedSpec, NeedTest};
 
@@ -139,6 +141,125 @@ impl<J: Task> TaskBuilder<'_, J, HasParents> {
     /// creates the task through the one link its parents are in.
     pub fn or_after<Ps: Parents<J::Input>>(self, parents: Ps) -> Self {
         self.entry.links.push(parents.into_link());
+        self
+    }
+}
+
+// The task's settings. Each records its value at once and replaces an earlier call of the same
+// setter, so a pipeline may set a default and override it, for example by environment.
+#[allow(clippy::return_self_not_must_use)]
+impl<J: Task, P> TaskBuilder<'_, J, P> {
+    /// The queue its runs wait in; a worker serves chosen queues. Default: `default`.
+    pub fn queue(self, queue: Queue) -> Self {
+        self.entry.task.limits.queue = queue;
+        self
+    }
+
+    /// Higher is picked first within a queue. Default: 0.
+    pub fn priority(self, priority: i16) -> Self {
+        self.entry.task.limits.priority = priority;
+        self
+    }
+
+    /// How long one call may run before it is asked to stop. Default: 5 minutes.
+    pub fn timeout(self, timeout: Duration) -> Self {
+        self.entry.task.limits.timeout = timeout;
+        self
+    }
+
+    /// How long a call has to stop once asked, before it is killed. Default: the definition's.
+    pub fn kill_grace(self, kill_grace: Duration) -> Self {
+        self.entry.task.limits.kill_grace = Some(kill_grace);
+        self
+    }
+
+    /// How many calls a run may make before a failure is final. Default: 1.
+    pub fn attempts(self, attempts: u16) -> Self {
+        self.entry.task.limits.attempts = attempts;
+        self
+    }
+
+    /// The delay before another attempt: one duration for a constant delay, or `first..=max`
+    /// doubling up to `max`. Default: 30 seconds doubling up to 10 minutes.
+    pub fn backoff(self, backoff: impl Into<Backoff>) -> Self {
+        self.entry.task.limits.backoff = backoff.into();
+        self
+    }
+
+    /// Which failures deserve another attempt. Default: `[RetryOn::Error]`.
+    pub fn retry_on(self, kinds: impl IntoIterator<Item = RetryOn>) -> Self {
+        let kinds: Vec<RetryOn> = kinds.into_iter().collect();
+        self.entry.task.limits.retry_on = RetryOnSet::of(&kinds);
+        self
+    }
+
+    /// How often a waiting run is looked at again. Default: 1 minute.
+    pub fn recheck_every(self, every: Duration) -> Self {
+        self.entry.task.limits.recheck_every = every;
+        self
+    }
+
+    /// A run still waiting this long after it was created fails. Default: 24 hours.
+    pub fn give_up_after(self, after: Duration) -> Self {
+        self.entry.task.limits.give_up_after = after;
+        self
+    }
+
+    /// No two runs with the same value of this input field execute at once: the field as the
+    /// input's JSON spells it. Default: runs for the same work take turns.
+    pub fn one_per(self, field: &'static str) -> Self {
+        self.entry.task.limits.turn = Turn::OnePer(OnePerField(field));
+        self
+    }
+
+    /// How long finished runs stay in the history. Default: 30 days.
+    pub fn keep_runs_for(self, keep_for: Duration) -> Self {
+        self.entry.task.limits.keep_runs_for = keep_for;
+        self
+    }
+
+    /// Also keep only this many of the newest runs that did not fail. Default: no count.
+    pub fn keep_runs_at_most(self, count: u32) -> Self {
+        self.entry.task.limits.keep_runs_at_most = Some(count);
+        self
+    }
+
+    /// Tell the product once when the task has not succeeded for this long. Default: never.
+    pub fn expect_success_every(self, every: Duration) -> Self {
+        self.entry.task.limits.expect_success_every = Some(every);
+        self
+    }
+
+    /// Which dates the task has, and when each date's runs may start and by when: a named
+    /// function of the date, or of the date and the input. Every start obeys it.
+    pub fn dates<R: DateRule<J::Input, M>, M>(self, rule: R) -> Self {
+        self.entry.task.dates = Some(crate::schedule::erase(rule, rule_name::<R>()));
+        self
+    }
+
+    /// Whether the task accepts a run's input: a named function of the input. A run whose input
+    /// it rejects is skipped. Every start obeys it.
+    pub fn accepts<R>(self, rule: R) -> Self
+    where
+        R: Fn(&J::Input) -> bool + Send + Sync + 'static,
+    {
+        self.entry.task.accepts = Some(crate::task::accepts_rule::<J::Input, R>(rule, rule_name::<R>()));
+        self
+    }
+
+    /// Skip a run whose input is the one the task last succeeded on.
+    pub fn if_changed(self) -> Self {
+        self.entry.task.if_changed = true;
+        self
+    }
+}
+
+#[allow(clippy::return_self_not_must_use)]
+impl<J: DatedTask, P> TaskBuilder<'_, J, P> {
+    /// Skip a run for a date older than one the task has succeeded for, so older results never
+    /// overwrite newer ones; such a task is never backfilled.
+    pub fn latest_date_only(self) -> Self {
+        self.entry.task.latest_date_only = true;
         self
     }
 }

@@ -224,6 +224,24 @@ fn register(
     if entry.task.if_changed && !entry.task.takes_input {
         problems.add(task_name, "if_changed needs a task that takes an input; with none, every run is the same");
     }
+    if entry.task.accepts.is_some() && !entry.task.takes_input {
+        problems.add(
+            task_name,
+            "accepts needs a task that takes an input; it tests the input, and with none there is nothing to test",
+        );
+    }
+    if let Some(problem) = one_per_problem(&entry.task) {
+        problems.add(task_name, problem);
+    }
+    let rules = [
+        ("dates", entry.task.dates.as_ref().map(|rule| rule.name)),
+        ("accepts", entry.task.accepts.as_ref().map(|rule| rule.name)),
+    ];
+    for (which, name) in rules {
+        if let Some(is) = name.and_then(unnamed) {
+            problems.add(task_name, format!("its {which} rule is {is}; write it as a named function"));
+        }
+    }
     let mut names = Vec::new();
     for (index, schedule) in entry.schedules.into_iter().enumerate() {
         let name = compile::name_of(&schedule, task_name);
@@ -256,4 +274,23 @@ fn register(
         needs: entry.needs,
         schedules: names,
     }
+}
+
+/// Why a task's `one_per` field cannot be read from its input: a name its input does not have.
+fn one_per_problem(task: &crate::task::TaskSpec) -> Option<String> {
+    let crate::task::Turn::OnePer(field) = task.limits.turn else { return None };
+    let fields: Vec<&str> = task.input.fields.iter().map(|shape| shape.name.as_str()).collect();
+    if fields.contains(&field.0) {
+        return None;
+    }
+    let input = &task.input.type_name;
+    Some(if fields.is_empty() {
+        format!("one_per names \"{}\", which is not a field of its input ({input}), which lists no fields", field.0)
+    } else {
+        format!(
+            "one_per names \"{}\", which is not a field of its input ({input}); its fields are {}",
+            field.0,
+            fields.join(", ")
+        )
+    })
 }

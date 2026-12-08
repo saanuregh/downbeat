@@ -140,8 +140,7 @@ async fn create_run(
     delay: Duration,
 ) -> Result<(), String> {
     let task = registry.task_of(schedule)?;
-    let KeyedInput { input, hash: input_hash, turn_value } =
-        task.spec.input_ops.keyed(schedule.task, schedule.input.clone(), false)?;
+    let KeyedInput { input, hash: input_hash, turn_value } = task.spec.keyed(schedule.input.clone(), false)?;
     if schedule.until_done {
         let day = registry.work_day(for_date, occurrence.at);
         let done = history::done_for(&mut *connection, schedule.task, &input_hash, day).await;

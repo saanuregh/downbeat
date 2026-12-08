@@ -258,11 +258,8 @@ impl RunLink for ChildLink {
                 .task(&request.task)
                 .ok_or_else(|| TaskError::msg(format!("there is no task named {}", request.task)))?;
             let mut options = request.request;
-            let KeyedInput { input, hash: input_hash, turn_value } = task
-                .spec
-                .input_ops
-                .keyed(&request.task, std::mem::take(&mut options.input), true)
-                .map_err(TaskError::msg)?;
+            let KeyedInput { input, hash: input_hash, turn_value } =
+                task.spec.keyed(std::mem::take(&mut options.input), true).map_err(TaskError::msg)?;
             options.input = input;
             let position = self.starts.fetch_add(1, Ordering::SeqCst);
             let start = ChildStart { task: request.task, request: options, input_hash, turn_value, position };

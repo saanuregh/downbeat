@@ -72,8 +72,7 @@ pub(crate) async fn start_backfill(
         Some(input) => Some(
             found
                 .spec
-                .input_ops
-                .keyed(name, input.clone(), true)
+                .keyed(input.clone(), true)
                 .map_err(|error| Error::BadInput(format!("the input does not match {name}'s input type: {error}")))?
                 .input,
         ),

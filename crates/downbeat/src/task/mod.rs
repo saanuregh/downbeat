@@ -140,6 +140,15 @@ pub(crate) struct AcceptsRule {
     pub(crate) test: AcceptsTest,
 }
 
+/// An `accepts` rule with its types erased, named `name`.
+pub(crate) fn accepts_rule<I: TaskData, R>(rule: R, name: &'static str) -> AcceptsRule
+where
+    R: Fn(&I) -> bool + Send + Sync + 'static,
+{
+    let test = Arc::new(move |input: &Value| decode::<I>(input.clone()).map(|input| rule(&input)));
+    AcceptsRule { name, test }
+}
+
 /// Whether an input is accepted, or why it could not be read.
 pub(crate) type AcceptsTest = Arc<dyn Fn(&Value) -> std::result::Result<bool, String> + Send + Sync>;
 
@@ -155,9 +164,6 @@ pub(crate) enum Body {
 /// run's date, the program to start.
 pub type ProgramFn = fn(Value, Option<chrono::NaiveDate>) -> std::result::Result<ProgramSpec, String>;
 
-/// For `one_per = field`: the field's value in an input, as text.
-pub type TurnValueFn = fn(&Value) -> std::result::Result<String, String>;
-
 /// A task function with its types erased: decode the input, build or read the state it takes, call
 /// it, encode the output.
 pub type FunctionBody = Arc<dyn Fn(Run, Value) -> BoxFuture<'static, TaskResult<Value>> + Send + Sync>;
@@ -168,8 +174,6 @@ pub(crate) struct InputOps {
     pub(crate) normalize: fn(Value, bool) -> std::result::Result<Value, String>,
     /// The hash that identifies an input's work.
     pub(crate) hash: fn(&Value) -> std::result::Result<String, String>,
-    /// For `one_per = field`: the field's value, as text.
-    pub(crate) turn_value: Option<TurnValueFn>,
 }
 
 /// An input ready to become a run: as its type writes it, the hash of its work, and its `one_per`
@@ -180,51 +184,45 @@ pub(crate) struct KeyedInput {
     pub(crate) turn_value: Option<String>,
 }
 
-impl InputOps {
+impl TaskSpec {
     /// Decodes, hashes and reads `one_per` from an input, outside a child process. These call the
-    /// product's types, so a panic is caught and becomes an error that names `task`.
-    pub(crate) fn keyed(&self, task: &str, value: Value, strict: bool) -> std::result::Result<KeyedInput, String> {
-        crate::guard::guarded(&format!("the input type of {task}"), || self.key(value, strict))
+    /// product's types, so a panic is caught and becomes an error that names the task.
+    pub(crate) fn keyed(&self, value: Value, strict: bool) -> std::result::Result<KeyedInput, String> {
+        crate::guard::guarded(&format!("the input type of {}", self.name), || self.key(value, strict))
     }
 
-    /// [`InputOps::keyed`] without the guard, for a caller that guards it and tells a panic apart.
+    /// [`TaskSpec::keyed`] without the guard, for a caller that guards it and tells a panic apart.
     pub(crate) fn key(&self, value: Value, strict: bool) -> std::result::Result<KeyedInput, String> {
-        let input = (self.normalize)(value, strict)?;
-        let hash = (self.hash)(&input)?;
-        let turn_value = self.turn_value.map(|value_of| value_of(&input)).transpose()?;
+        let input = (self.input_ops.normalize)(value, strict)?;
+        let hash = (self.input_ops.hash)(&input)?;
+        let turn_value = match self.limits.turn {
+            Turn::SameWork => None,
+            Turn::OnePer(field) => Some(field_value_text(&input, field.0)?),
+        };
         Ok(KeyedInput { input, hash, turn_value })
     }
+}
+
+/// The value of one field of an input as its type writes it, as JSON text: `null` for a field the
+/// type leaves out, as it writes a `None` it skips.
+fn field_value_text(input: &Value, field: &str) -> std::result::Result<String, String> {
+    serde_json::to_string(input.get(field).unwrap_or(&Value::Null)).map_err(|error| error.to_string())
 }
 
 impl TaskSpec {
     /// A task done by a Rust function. Used by `#[task]`.
     #[doc(hidden)]
-    pub fn function<J: Task>(
-        description: Option<&'static str>,
-        limits: Limits,
-        turn_value: Option<TurnValueFn>,
-        body: FunctionBody,
-    ) -> Self {
-        Self::new::<J>(description, limits, turn_value, Body::Function(body))
+    pub fn function<J: Task>(description: Option<&'static str>, limits: Limits, body: FunctionBody) -> Self {
+        Self::new::<J>(description, limits, Body::Function(body))
     }
 
     /// A task done by a program. Used by `#[program]`.
     #[doc(hidden)]
-    pub fn program<J: Task>(
-        description: Option<&'static str>,
-        limits: Limits,
-        turn_value: Option<TurnValueFn>,
-        program: ProgramFn,
-    ) -> Self {
-        Self::new::<J>(description, limits, turn_value, Body::Program(program))
+    pub fn program<J: Task>(description: Option<&'static str>, limits: Limits, program: ProgramFn) -> Self {
+        Self::new::<J>(description, limits, Body::Program(program))
     }
 
-    fn new<J: Task>(
-        description: Option<&'static str>,
-        limits: Limits,
-        turn_value: Option<TurnValueFn>,
-        body: Body,
-    ) -> Self {
+    fn new<J: Task>(description: Option<&'static str>, limits: Limits, body: Body) -> Self {
         TaskSpec {
             name: J::NAME,
             description,
@@ -238,7 +236,7 @@ impl TaskSpec {
             accepts: None,
             if_changed: false,
             body,
-            input_ops: InputOps { normalize: normalize::<J::Input>, hash: hash::<J::Input>, turn_value },
+            input_ops: InputOps { normalize: normalize::<J::Input>, hash: hash::<J::Input> },
             normalize_output: normalize::<J::Output>,
         }
     }
@@ -265,8 +263,7 @@ impl TaskSpec {
     #[doc(hidden)]
     #[must_use]
     pub fn with_accepts<J: Task>(mut self, rule: fn(&J::Input) -> bool, name: &'static str) -> Self {
-        let test = Arc::new(move |input: &Value| decode::<J::Input>(input.clone()).map(|input| rule(&input)));
-        self.accepts = Some(AcceptsRule { name, test });
+        self.accepts = Some(accepts_rule::<J::Input, _>(rule, name));
         self
     }
 
@@ -319,8 +316,41 @@ pub fn decode_value<T: TaskData>(value: &Value) -> std::result::Result<T, String
     decode(value.clone())
 }
 
-/// The value of one input field as text, for `one_per`; used by the code `#[task]` generates.
-#[doc(hidden)]
-pub fn field_text<T: serde::Serialize>(field: &T) -> std::result::Result<String, String> {
-    serde_json::to_string(field).map_err(|error| error.to_string())
+#[cfg(test)]
+mod tests {
+    use serde::Serialize;
+
+    #[derive(Serialize)]
+    enum Region {
+        North,
+    }
+
+    #[derive(Serialize)]
+    struct Order {
+        account: String,
+        amount: u32,
+        live: bool,
+        region: Region,
+        note: Option<u8>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        tag: Option<u8>,
+    }
+
+    /// `one_per` read the field from the typed input with `serde_json::to_string(&input.field)`
+    /// until it moved to the pipeline entry; its text must not change, or a run queued before a
+    /// deploy and one after it could execute at once.
+    #[test]
+    fn one_per_reads_the_same_text_as_the_typed_field_gave() {
+        let order =
+            Order { account: "acme".into(), amount: 7, live: true, region: Region::North, note: None, tag: None };
+        let input = serde_json::to_value(&order).unwrap();
+        let read = |field| super::field_value_text(&input, field).unwrap();
+        let before = |value: Result<String, serde_json::Error>| value.unwrap();
+        assert_eq!(read("account"), before(serde_json::to_string(&order.account)));
+        assert_eq!(read("amount"), before(serde_json::to_string(&order.amount)));
+        assert_eq!(read("live"), before(serde_json::to_string(&order.live)));
+        assert_eq!(read("region"), before(serde_json::to_string(&order.region)));
+        assert_eq!(read("note"), before(serde_json::to_string(&order.note)));
+        assert_eq!(read("tag"), before(serde_json::to_string(&order.tag)), "a skipped None reads as null");
+    }
 }

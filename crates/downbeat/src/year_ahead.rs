@@ -67,7 +67,7 @@ fn problem(found: &mut Found, schedule: &CompiledSchedule, message: String) {
 fn check_input(task: &RegisteredTask, schedule: &CompiledSchedule, found: &mut Found) {
     let Some(rule) = &task.spec.accepts else { return };
     // An input that does not fit the task's type is reported when the definition is built.
-    let Ok(keyed) = task.spec.input_ops.keyed(schedule.task, schedule.input.clone(), false) else { return };
+    let Ok(keyed) = task.spec.keyed(schedule.input.clone(), false) else { return };
     match crate::evaluate::accepts(task, &keyed.input) {
         Ok(true) | Err(crate::evaluate::NotEvaluated::LinkNotTaken { .. }) => {}
         Ok(false) => problem(

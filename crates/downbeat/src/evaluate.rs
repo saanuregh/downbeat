@@ -77,7 +77,7 @@ pub(crate) fn evaluate(
         None => input.unwrap_or(Value::Null),
     };
     let KeyedInput { input, hash: input_hash, turn_value } =
-        caught_as_not_evaluated(&format!("the input type of {name}"), || task.spec.input_ops.key(input, false))?
+        caught_as_not_evaluated(&format!("the input type of {name}"), || task.spec.key(input, false))?
             .map_err(NotEvaluated::BadInput)?;
     let mut prepared = Evaluated { input, input_hash, turn_value, not_accepted: None };
     if ignore_conditions {

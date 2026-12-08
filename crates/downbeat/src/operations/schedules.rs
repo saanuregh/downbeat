@@ -53,6 +53,6 @@ pub(crate) async fn schedules(ops: &Operations, task: Option<&str>) -> Result<Ve
 /// `None` without one, and when the type fails, which Run now reports.
 fn input_now(ops: &Operations, schedule: &CompiledSchedule) -> Option<serde_json::Value> {
     let task = ops.registry.task(schedule.task)?;
-    let keyed = task.spec.input_ops.keyed(schedule.task, schedule.input.clone(), false).ok()?;
+    let keyed = task.spec.keyed(schedule.input.clone(), false).ok()?;
     Some(keyed.input).filter(|input| !input.is_null())
 }

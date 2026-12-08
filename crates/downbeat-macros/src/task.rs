@@ -67,7 +67,6 @@ pub(crate) fn expand(attribute: TokenStream, item: TokenStream, kind: Kind) -> s
     let input_type = signature.input.clone().unwrap_or_else(|| syn::parse_quote!(()));
     let output_type = &signature.output;
     let limits_function = limits::limits_function(&arguments);
-    let turn_value = turn_value(&arguments, &input_type);
 
     let mut call = function.clone();
     call.sig.ident = format_ident!("call");
@@ -87,8 +86,8 @@ pub(crate) fn expand(attribute: TokenStream, item: TokenStream, kind: Kind) -> s
     let date_kind = if signature.dated { quote!(::downbeat::Dated) } else { quote!(::downbeat::Undated) };
     let marker_impls = marker_impls(handle, &conditions, signature.dated, arguments.supports_dry_run);
     let erased = match kind {
-        Kind::Function => function_parts(&function, &signature, &input_type, output_type, &turn_value, &facts),
-        Kind::Program => crate::program::program_parts(&function, &signature, &input_type, &turn_value, &facts),
+        Kind::Function => function_parts(&function, &signature, &input_type, output_type, &facts),
+        Kind::Program => crate::program::program_parts(&function, &signature, &input_type, &facts),
     };
     let runs_with = runs_with(handle, signature.state.as_ref(), kind);
     let parents = parents_impl(handle, &conditions, &output_type, &name);
@@ -351,16 +350,6 @@ fn last_segment(ty: &Type) -> Option<String> {
     }
 }
 
-fn turn_value(arguments: &Arguments, input_type: &Type) -> TokenStream {
-    let Some(field) = &arguments.one_per else { return quote!(::core::option::Option::None) };
-    quote! {
-        ::core::option::Option::Some(|value: &::downbeat::__private::Value| {
-            let input: #input_type = ::downbeat::__private::decode_value(value)?;
-            ::downbeat::__private::field_text(&input.#field)
-        })
-    }
-}
-
 /// The function's doc comment, as an `Option<&'static str>` expression.
 pub(crate) fn description(function: &ItemFn) -> TokenStream {
     crate::doc::doc_text(&function.attrs)
@@ -372,7 +361,6 @@ fn function_parts(
     signature: &Signature,
     input_type: &Type,
     output_type: &Type,
-    turn_value: &TokenStream,
     facts: &TokenStream,
 ) -> TokenStream {
     let handle = &function.sig.ident;
@@ -464,7 +452,7 @@ fn function_parts(
             }
 
             fn __spec(body: ::downbeat::__private::FunctionBody) -> ::downbeat::__private::TaskSpec {
-                ::downbeat::__private::TaskSpec::function::<Self>(#description, Self::__limits(), #turn_value, body)
+                ::downbeat::__private::TaskSpec::function::<Self>(#description, Self::__limits(), body)
                 #facts
             }
         }
