@@ -4,8 +4,8 @@ For anyone looking up an API method. It lists every method with its params, its 
 it takes a preview, and its errors. How to call the API, with keys, start options and examples,
 is in [The API](../integrate/api.md); the Rust client is in [The Rust client](../integrate/rust-client.md).
 
-A server with `DOWNBEAT_LISTEN` or `DOWNBEAT_LOCAL=true` serves the API on `POST /rpc`. Its protocol is
-One method for each operation the console offers ([protocol](../integrate/api.md)). Sources:
+A server with `DOWNBEAT_LISTEN` or `DOWNBEAT_LOCAL=true` serves the API on `POST /rpc`, with one method for
+each operation the console offers; [The API](../integrate/api.md) explains the protocol. Sources:
 
 - Methods and their params: [`crates/downbeat-client/src/request.rs`](../../crates/downbeat-client/src/request.rs) (`Request`).
 - Params and result types: [`crates/downbeat-client/src/types/`](../../crates/downbeat-client/src/types/mod.rs), re-exported as `downbeat::rpc::types`.

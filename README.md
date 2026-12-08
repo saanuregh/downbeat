@@ -12,9 +12,9 @@ You embed it as a library in your own binary, and it needs only your existing Po
 - **Child processes contain failures.** Each run happens in a child process the worker supervises.
   A function that panics, leaks memory or hangs breaks only its own run. Leases and fencing make
   sure a run is recorded as ended exactly once.
-- **The console and the API are built in.** The server serves both: server-rendered pages with a
-  confirm step, most with a preview, before every action and OpenID Connect sign-in, and an HTTP API with a bearer key per
-  caller.
+- **The console and the API are built in.** The server serves both. The console's pages sign
+  people in with OpenID Connect and ask for a confirm, most with a preview, before every action.
+  The HTTP API takes a bearer key per caller.
 
 ## A taste
 

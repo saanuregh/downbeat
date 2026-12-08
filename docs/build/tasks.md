@@ -183,7 +183,7 @@ async fn rebuild_history(run: Run, date: ForDate) -> TaskResult<()> { Ok(()) }
 
 - The table's last column gives each default. Tasks that share limits repeat them in each
   attribute.
-- An unknown limits, or one set twice, fails to compile with the list of valid limits.
+- An unknown limit, or one set twice, fails to compile with the list of valid limits.
 - A task with no input runs one at a time without a limit, because all its runs are the same work.
 - `if_changed` or `accepts` on a function with no input, and `latest_date_only` on one that is not
   dated, fail to compile, because none of them can do anything there.
@@ -224,7 +224,7 @@ A task that must never run in some deployment, such as a cleanup that deletes da
 its own code, because a person, a program or a link can still start it there.
 
 A start may give one run another timeout with `.timeout(…)` or `.no_timeout()`. That is the only
-way a run's limits differs from the task's.
+way a run's limits differ from the task's.
 
 ## Accepting an input
 

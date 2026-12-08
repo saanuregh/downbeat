@@ -10,8 +10,8 @@ with you.
 
 ## Supported versions
 
-downbeat is at 0.1 and not yet released. Until 1.0, only the latest release (and the default
-branch) receives security fixes.
+downbeat is not yet released. Until 1.0, only the latest release (and the default branch)
+receives security fixes.
 
 ## Threat model in brief
 
@@ -21,7 +21,7 @@ product's environment, not for tenants who distrust each other. The full set of 
 
 | Party | Trusted to |
 | --- | --- |
-| Code in the product (tasks, program tasks, callbacks, day and date rules) | Do anything; it is reviewed and deployed like any code. |
+| Code in the product (tasks, program tasks, callbacks, schedule, `dates` and `accepts` rules, links' `.when` and `map`) | Do anything; it is reviewed and deployed like any code. |
 | A service with an API key | Call every API method. There are no scopes: a key is trust in that service. |
 | A person who signs in to the console | Do everything the console offers. There are no roles: the allowed domains and groups decide who gets in. |
 | The identity provider | Say who a person is, that their email is verified, and which groups they belong to. |
@@ -48,8 +48,8 @@ What downbeat protects against:
   retry, mark as succeeded), pauses, dated overrides and backfills, each previewed first and
   audited.
 - **Console sign-in.** OpenID Connect with the authorization-code flow, PKCE, `state` and `nonce`.
-  Identity tokens must be signed with RS256, RS384, RS512, PS256, PS384, PS512 or ES384; the
-  server refuses to start when the provider lists none of them. The email must be verified by the
+  Identity tokens must be signed with RS256; the server refuses to start when the provider does
+  not list it. The email must be verified by the
   provider, and its domain or one of the person's groups allowed. Calls to the provider follow no
   redirects and fail after 30 seconds.
 - **Console sessions.** The session is an encrypted, authenticated `HttpOnly; Secure;
@@ -60,12 +60,13 @@ What downbeat protects against:
   The console's client secret and cookie key are read only from the environment and never shown,
   and the child process that runs a task function does not get them. This stops
   accidental leaks only: task code runs as the same user and can read the worker's own
-  environment, and conditions, links' `map` and `on_event` run inside the worker. To keep the
+  environment, and the worker itself runs `dates` and `accepts` rules and links' `.when` and `map`
+  (the server runs schedule rules, `dates` rules and `on_event`). To keep the
   secrets from task code, run the console in a `server` process and the tasks in separate `worker`
   processes started without the console's variables.
   A `DOWNBEAT_` variable the binary does not read stops it at start, so a misspelt setting is not
   silently ignored. The value of every secret variable passed to a program is replaced with
-  `[redacted]` in its standard error before it is logged or stored.
+  `[redacted]` in its standard output and standard error before they are logged or stored.
 - **The local try-out mode used for real.** `DOWNBEAT_LOCAL=true` trusts a published development key and signs
   in no one, so it listens on a loopback address only, and its console answers only requests
   addressed to this machine.

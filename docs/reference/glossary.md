@@ -37,7 +37,7 @@ a link to the page that explains it.
 | Same work | Two runs of one task with an equal input and the same date. A start of work already queued joins that run; work that has begun waits its turn. See [the same work is done once](../build/pipelines.md#the-same-work-is-done-once). |
 | Overlap policy | What happens when a start arrives while the same work is running: one more run is queued and waits for the running one to end. It is the same for every task. |
 | Backfill | Runs a dated task for each date in a range, one date at a time and in order, stopping at the first failure unless `continue_on_failure`. See [Actions](../operate/actions.md). |
-| Event | What downbeat tells the product's `on_event`: a run finished, a worker was lost, a task is overdue or recovered, a schedule dropped occurrences or failed, the database is unreachable, a request was refused. See [Monitoring](../run/monitoring.md). |
+| Event | What downbeat tells the product's `on_event`: a run finished, a worker was lost, a task is overdue or recovered, a schedule dropped occurrences or failed, the database is unreachable. See [Monitoring](../run/monitoring.md). |
 
 ## Operating
 

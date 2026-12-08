@@ -84,8 +84,9 @@ In the shared crate, which depends on `downbeat-client` and `serde`:
 ```rust
 mod shared {
     use serde::{Deserialize, Serialize};
-    // The product also needs `TaskData` on the input. Derive it behind a cargo feature that only the
-    // product turns on, such as `#[cfg_attr(feature = "engine", derive(downbeat::TaskData))]`.
+    // The product needs `TaskData` on the input. To keep `downbeat` out of the services' builds,
+    // derive it behind a cargo feature only the product turns on, such as
+    // `#[cfg_attr(feature = "engine", derive(downbeat::TaskData))]`; this sample derives it plainly.
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, downbeat::TaskData)]
     pub struct ReportRequest {
         pub user_id: u64,

@@ -6,7 +6,7 @@ The engine of [downbeat](https://github.com/downbeat-rs/downbeat): tasks written
 use downbeat::prelude::*;
 
 #[task(attempts = 3, timeout = 10.minutes())]
-async fn send_report(run: Run, day: NaiveDate) -> TaskResult<()> {
+async fn send_report(run: Run, date: ForDate) -> TaskResult<()> {
     run.progress("rendering");
     Ok(())
 }

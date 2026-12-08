@@ -16,6 +16,7 @@ through `downbeat::run` ([`crates/downbeat/src/cli.rs`](../../crates/downbeat/sr
 <binary> server [worker]
 <binary> worker
 <binary> check
+<binary> schedules [--next <N>]
 <binary> run-once <task> [--input <json>] [--date <YYYY-MM-DD>] [--dry-run]
 <binary> start <task> [--input <json>] [--for-date <YYYY-MM-DD>] [--ignore-conditions] [--preview]
 <binary> migrate

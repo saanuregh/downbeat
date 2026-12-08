@@ -131,8 +131,7 @@ Modules: `task/`, `definition.rs`, `registry/`, `check.rs`, `year_ahead.rs`, `en
     definition per deployment, adding a schedule only in the deployments that have it, and
     whatever the definition reads must give the same answer in every process of a deployment,
     because the server, each worker and each run's child process build it. A pipeline and
-    `on_event` may be closures that capture such a value. `DOWNBEAT_ENVIRONMENT` is not a variable
-    downbeat reads, so rule 11 refuses it.
+    `on_event` may be closures that capture such a value.
 14. `check` and `testing::check` alone, after building, must run the year-ahead pass: from today in
     the definition's zone, every occurrence of each schedule for 366 days (`daily_at`) or 7 days
     (`every`, at most 100,000 occurrences per schedule) is decided as firing decides it, calling its
@@ -657,13 +656,14 @@ Modules: `process.rs`, `worker/child_handle.rs`, `worker/call.rs`, `child_proces
    binary started with `DOWNBEAT_CHILD_FD`. Other product code runs outside a child, each call
    guarded so that a panic costs only that call:
    - in the worker, on a blocking thread bounded by the run's timeout and lease: building a
-     run's input (a link's adapter and the input type), its task's `accepts` rule (rule 3.2), and a program task's function (rule 10.7). A
+     run's input (a link's `.when` rule, its adapter and the input type), its task's `dates` rule
+     (rule 6.9) and `accepts` rule (rule 3.2), and a program task's function (rule 10.7). A
      panic fails the run as `panic`. Code that hangs holds its thread until it returns, while the
      run fails at its timeout; code that aborts the process takes the worker down, and the
      reaper takes its runs back (section 9);
    - in the server process: a schedule's rule and its task's dates rule (section 8); decoding, hashing and reading the `one_per` field of an input before a run is
      created, and decoding an output set by hand; for the preview of a start with
-     `ignore_conditions` (14.17), the task's `accepts` rule, where a panic
+     `ignore_conditions` (rule 14.9), the task's `accepts` rule, where a panic
      counts as false; and the `on_event` callback (section 12).
 
    When one process has both roles, that is also the worker's process.
