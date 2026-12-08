@@ -111,12 +111,12 @@ async fn a_queued_dry_run_of_a_task_without_dry_run_ends_as_bad_input() {
         "{}",
         done.reason
     );
-    assert_eq!(
-        done.reason,
-        "Failed: the input does not fit the task: not_rehearsed_child does not take `DryRun`, so it cannot do a dry \
-         run."
-    );
+    assert_eq!(done.reason, "Failed: not_rehearsed_child does not take `DryRun`, so it cannot do a dry run.");
     assert_eq!(done.calls, 0, "its function was never called");
+
+    // Retrying it would only fail the same way, so it is refused as starting one is.
+    let refused = rpc.retry(queued).await.unwrap_err();
+    assert!(refused.to_string().contains("does not support dry runs"), "{refused}");
 }
 
 #[tokio::test]

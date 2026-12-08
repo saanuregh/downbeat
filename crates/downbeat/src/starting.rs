@@ -55,7 +55,7 @@ pub(crate) fn turn_key(
 /// Refuses a dry run of a task whose function does not take `dry_run: DryRun` with
 /// [`Error::NoDryRun`].
 pub(crate) fn refuse_dry_run(task: &RegisteredTask, dry_run: bool) -> Result<(), Error> {
-    if dry_run && !task.spec.supports_dry_run { Err(Error::NoDryRun(task.spec.name.to_owned())) } else { Ok(()) }
+    if task.can_run(dry_run) { Ok(()) } else { Err(Error::NoDryRun(task.spec.name.to_owned())) }
 }
 
 /// Starts a run, or refuses as an operation does: a task not in the definition, a dry run the task does not support, or a `dates` rule that failed.

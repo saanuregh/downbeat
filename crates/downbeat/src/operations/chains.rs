@@ -106,7 +106,7 @@ fn left_out_for<'a>(
             let parents = parents.iter().filter_map(|parent| order.iter().find(|at| *at == parent));
             let above =
                 parents.map(String::as_str).find_map(|parent| left_out_for(ops, order, first_task, parent, found));
-            above.or_else(|| (!registered.fits_chain(true)).then_some(task))
+            above.or_else(|| (!registered.can_run(true)).then_some(task))
         }
         _ => None,
     };

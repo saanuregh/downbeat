@@ -88,7 +88,7 @@ failure the developer allowed to retry (`retry_on`).
 | Timeout (`timeout`) | The task ran past its time limit. Also preparing the run, or a program task's function, taking longer than the limit. | Only if the developer allowed it (`Timeout` in `retry_on`) |
 | Exit code (`exit_code`) | A program ended with a failure status: any status other than 0, 75 or 76. The run's page shows the end of its standard error. | Like an error |
 | Signal (`signal`) | A program was killed by a signal the worker did not send. | Like an error |
-| Bad input (`bad_input`) | The input did not fit what the task takes, the data handed over from a parent did not fit, or a program's argument looked like an option. Also a dry run of a task that no longer supports dry runs, queued before a deploy. | Never |
+| Bad input (`bad_input`) | The input did not fit what the task takes, the data handed over from a parent did not fit, or a program's argument looked like an option. Also a dry run of a task that does not take `DryRun`, queued before a deploy: one queued before the task stopped supporting dry runs, or a child an older build created in a dry chain. | Never |
 | Output too large (`output_too_large`) | The task's output was over 64 KiB. | Never |
 | Task failed (`task_failed`) | The task said the run failed for good. The reason is its message. In code, the function returned `fail("…")`. | Never, whatever `retry_on` says |
 | Gave up (`gave_up`) | Still waiting in the queue when its waiting limit (`give_up_after`) passed, counted from when it was created and from when it was due. The reason ends with the last reason it waited for. | Never |

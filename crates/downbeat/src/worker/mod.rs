@@ -196,10 +196,9 @@ async fn execute(context: &WorkerContext, run: RunRow) {
         )),
         // A dry run reaches a task that does not take `DryRun` when it was queued before the task
         // stopped taking it, or retried from such a run; the function cannot be told it is a dry run.
-        Some(task) if run.dry_run && !task.spec.supports_dry_run => Decision::End(Ending::failed(
-            FailedBecause::BadInput,
-            reasons::bad_input(&format!("{} does not take `DryRun`, so it cannot do a dry run", task.spec.name)),
-        )),
+        Some(task) if !task.can_run(run.dry_run) => {
+            Decision::End(Ending::failed(FailedBecause::BadInput, reasons::cannot_dry_run(task.spec.name)))
+        }
         Some(task) => drive(context, &run, task, &mut lease).await,
         None => Decision::child_failed("this worker's build does not have the task"),
     };

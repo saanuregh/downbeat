@@ -40,9 +40,10 @@ impl RegisteredTask {
         parents
     }
 
-    /// Whether a chain of dry runs, or of real runs, as `dry_run` says, can hold a run of it: a dry
-    /// chain holds only tasks that take `DryRun`, because every run in a chain is a dry run or none is.
-    pub(crate) fn fits_chain(&self, dry_run: bool) -> bool {
+    /// Whether it can do a run that is a dry run, or a real one, as `dry_run` says: only a task that
+    /// takes `DryRun` can do a dry run, so a dry chain holds only such tasks, because every run in a
+    /// chain is a dry run or none is.
+    pub(crate) fn can_run(&self, dry_run: bool) -> bool {
         !dry_run || self.spec.supports_dry_run
     }
 
@@ -198,7 +199,7 @@ impl Registry {
     /// fit a dry chain.
     pub(crate) fn children_created(&self, parent: &str, dry_run: bool) -> impl Iterator<Item = &RegisteredTask> {
         let children = self.children.get(parent).into_iter().flatten();
-        children.filter_map(|child| self.task(child)).filter(move |child| child.fits_chain(dry_run))
+        children.filter_map(|child| self.task(child)).filter(move |child| child.can_run(dry_run))
     }
 
     /// The task a schedule starts; an error names it when the registry has no such task.

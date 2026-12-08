@@ -8,6 +8,7 @@ use uuid::Uuid;
 
 use super::{Acted, Actor, Error, Mode, Operations, bad_cursor, done, page_size, task};
 use crate::reasons;
+use crate::starting;
 use crate::store::cancel::{self, Cancelled};
 use crate::store::ending::{self, HistoryRow, lock_chain};
 use crate::store::run_lists::{self, RunFilters};
@@ -207,6 +208,7 @@ pub(crate) async fn retry(ops: &Operations, actor: &Actor, mode: Mode, id: Uuid)
         return Err(Error::Conflict("the run has not finished; cancel it first or wait".to_owned()));
     };
     let found = task(&ops.registry, &row.task_name)?;
+    starting::refuse_dry_run(found, row.dry_run).map_err(|error| Error::BadInput(error.to_string()))?;
     if mode == Mode::Preview {
         if chains::cancelled(&ops.pool, row.chain_id).await? {
             return Err(chain_cancelled());

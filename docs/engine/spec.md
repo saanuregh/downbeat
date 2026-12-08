@@ -52,9 +52,10 @@ Modules: `task/`, `definition.rs`, `registry/`, `check.rs`, `year_ahead.rs`, `en
    - h. A task whose function takes `dry_run: DryRun` implements `SupportsDryRun`; only such a
       task accepts a dry run.
    - i. A dry run of a task whose function does not take `dry_run: DryRun` (queued before its task
-      stopped taking it, or retried from such a run) must fail as `bad_input` when a worker claims
-      it, before its function is called, as rule 1.9e does for a run with no date, because the
-      function cannot be told it is a dry run.
+      stopped taking it, or a child an older build created in a dry chain) must fail as `bad_input`
+      when a worker claims it, before its function is called, as rule 1.9e does for a run with no
+      date, because the function cannot be told it is a dry run. Retrying such a run must be
+      refused, as starting one is.
 3. Every task compiled into the binary must be named in exactly one pipeline. Building the registry
    (which every role, `check`, `run-once`, `InAppClient` and every child process do) must fail on
    any problem listed in [Testing](../build/testing.md#check), and a role

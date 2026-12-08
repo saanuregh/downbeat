@@ -191,31 +191,21 @@ fn function_signature(function: &ItemFn) -> syn::Result<Signature> {
             ));
         }
     }
-    let dated = parameters.next_if(|parameter| is_date_by_value(parameter)).is_some();
-    let dry_run = parameters.next_if(|parameter| is_dry_run_by_value(parameter)).is_some();
+    let dated = parameters.next_if(|parameter| is_by_value(parameter, "ForDate")).is_some();
+    let dry_run = parameters.next_if(|parameter| is_by_value(parameter, "DryRun")).is_some();
     let (input, state) = input_and_state(parameters, &TASK_PLACES)?;
     let output = result_output(&function.sig.output, "TaskResult")?;
     Ok(Signature { dated, dry_run, input, state, output })
 }
 
-/// A parameter of type `ForDate`, by value: the task is dated.
-pub(crate) fn is_date_by_value(parameter: &FnArg) -> bool {
-    matches!(parameter, FnArg::Typed(typed) if is_date(&typed.ty))
+/// A parameter of the type named `name` (`ForDate` or `DryRun`), by value.
+pub(crate) fn is_by_value(parameter: &FnArg, name: &str) -> bool {
+    matches!(parameter, FnArg::Typed(typed) if is_named(&typed.ty, name))
 }
 
-/// `ForDate`, recognised by its last path segment, as `Run` is.
-fn is_date(ty: &Type) -> bool {
-    last_segment(ty).is_some_and(|segment| segment == "ForDate")
-}
-
-/// A parameter of type `DryRun`, by value: the task supports dry runs.
-pub(crate) fn is_dry_run_by_value(parameter: &FnArg) -> bool {
-    matches!(parameter, FnArg::Typed(typed) if is_dry_run(&typed.ty))
-}
-
-/// `DryRun`, recognised by its last path segment, as `ForDate` is.
-fn is_dry_run(ty: &Type) -> bool {
-    last_segment(ty).is_some_and(|segment| segment == "DryRun")
+/// A type recognised by its last path segment, as `Run` is.
+fn is_named(ty: &Type, name: &str) -> bool {
+    last_segment(ty).is_some_and(|segment| segment == name)
 }
 
 /// The input, by value, then the definition's state, by shared reference, each optional.
@@ -233,10 +223,10 @@ pub(crate) fn input_and_state<'a>(
             Type::Reference(reference) => &*reference.elem,
             ty => ty,
         };
-        if is_date(given) {
+        if is_named(given, "ForDate") {
             return Err(syn::Error::new_spanned(&typed.ty, places.date));
         }
-        if is_dry_run(given) {
+        if is_named(given, "DryRun") {
             return Err(syn::Error::new_spanned(&typed.ty, places.dry_run));
         }
         match &*typed.ty {

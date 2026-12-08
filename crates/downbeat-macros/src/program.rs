@@ -6,7 +6,7 @@ use proc_macro2::TokenStream;
 use quote::quote;
 use syn::{ItemFn, PathArguments, ReturnType, Type};
 
-use crate::task::{Places, Signature, description, input_and_state, is_date_by_value, is_dry_run_by_value};
+use crate::task::{Places, Signature, description, input_and_state, is_by_value};
 
 /// Where a dated program's `date: ForDate` and a program's `dry_run: DryRun` go, said wherever
 /// another place is used.
@@ -25,8 +25,8 @@ pub(crate) fn program_signature(function: &ItemFn) -> syn::Result<Signature> {
         ));
     }
     let mut parameters = function.sig.inputs.iter().peekable();
-    let dated = parameters.next_if(|parameter| is_date_by_value(parameter)).is_some();
-    let dry_run = parameters.next_if(|parameter| is_dry_run_by_value(parameter)).is_some();
+    let dated = parameters.next_if(|parameter| is_by_value(parameter, "ForDate")).is_some();
+    let dry_run = parameters.next_if(|parameter| is_by_value(parameter, "DryRun")).is_some();
     let (input, state) = input_and_state(parameters, &PROGRAM_PLACES)?;
     if let Some(state) = &state {
         return Err(syn::Error::new_spanned(
