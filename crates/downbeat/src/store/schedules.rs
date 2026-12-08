@@ -1,5 +1,5 @@
 //! Schedules' state: each schedule's watermark and next due time in `schedule_state`, and the
-//! scheduled requests that joined a queued run, in `joined_request`.
+//! scheduled requests that made no run, in `occurrence_without_run`.
 
 use std::time::Duration;
 
@@ -132,42 +132,87 @@ pub(crate) async fn states(
     .await
 }
 
-/// Records a scheduled request that joined a queued run, apart from runs, so the calendar can show
-/// where the occurrence went.
-pub(crate) async fn record_joined(
+/// Records a scheduled request that made no run, apart from runs, so the calendar can show where
+/// the occurrence went: the run it joined, or the run that had already done its work.
+pub(crate) async fn record_no_run(
     connection: &mut PgConnection,
     schedule: &str,
     due_at: DateTime<Utc>,
-    joined: Uuid,
+    run_id: Uuid,
+    because: NoRunBecause,
 ) -> sqlx::Result<()> {
     sqlx::query(
-        "INSERT INTO downbeat.joined_request (schedule, due_at, joined_run_id) VALUES ($1, $2, $3)
-         ON CONFLICT (schedule, due_at) DO UPDATE SET joined_run_id = EXCLUDED.joined_run_id, joined_at = now()",
+        "INSERT INTO downbeat.occurrence_without_run (schedule, due_at, run_id, skipped_because) VALUES ($1, $2, $3, $4)
+         ON CONFLICT (schedule, due_at) DO UPDATE
+            SET run_id = EXCLUDED.run_id, recorded_at = now(), skipped_because = EXCLUDED.skipped_because",
     )
     .bind(schedule)
     .bind(due_at)
-    .bind(joined)
+    .bind(run_id)
+    .bind(because.as_str())
     .execute(connection)
     .await?;
     Ok(())
 }
 
-/// The requests of each schedule due between its first and last time that joined a run: schedule,
-/// due time, the run joined, and when.
-pub(crate) async fn joined_between(
+/// Why a scheduled request made no run; `run_id` in [`record_no_run`] names the run it refers to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NoRunBecause {
+    /// It joined that queued run of the same work.
+    Joined,
+    /// `.until_done()`: that run already did the same work for the date.
+    AlreadyDone,
+}
+
+impl NoRunBecause {
+    fn as_str(self) -> &'static str {
+        match self {
+            NoRunBecause::Joined => "joined",
+            NoRunBecause::AlreadyDone => "already_done",
+        }
+    }
+
+    /// Reads a stored word; `None` for one a newer build wrote, which this build does not know.
+    fn from_stored(word: &str) -> Option<Self> {
+        [NoRunBecause::Joined, NoRunBecause::AlreadyDone].into_iter().find(|because| because.as_str() == word)
+    }
+}
+
+/// A scheduled request that made no run, as the calendar reads it.
+pub(crate) struct NoRun {
+    pub(crate) schedule: String,
+    pub(crate) due_at: DateTime<Utc>,
+    pub(crate) run_id: Uuid,
+    pub(crate) at: DateTime<Utc>,
+    pub(crate) because: NoRunBecause,
+}
+
+/// An `occurrence_without_run` row as read: schedule, due time, run, when, and why it made no run.
+type NoRunRow = (String, DateTime<Utc>, Uuid, DateTime<Utc>, String);
+
+/// The requests of each schedule due between its first and last time that made no run. A row whose
+/// reason this build does not know, written by a newer one during a rolling deploy, is left out,
+/// so one new word never fails the calendar: its occurrence shows without what it became.
+pub(crate) async fn no_runs_between(
     executor: impl sqlx::PgExecutor<'_>,
     schedules: &[&str],
     firsts: &[DateTime<Utc>],
     lasts: &[DateTime<Utc>],
-) -> sqlx::Result<Vec<(String, DateTime<Utc>, Uuid, DateTime<Utc>)>> {
-    sqlx::query_as(
-        "SELECT j.schedule, j.due_at, j.joined_run_id, j.joined_at
+) -> sqlx::Result<Vec<NoRun>> {
+    let rows: Vec<NoRunRow> = sqlx::query_as(
+        "SELECT o.schedule, o.due_at, o.run_id, o.recorded_at, o.skipped_because
            FROM unnest($1::text[], $2::timestamptz[], $3::timestamptz[]) AS w(schedule, first_at, last_at)
-           JOIN downbeat.joined_request j ON j.schedule = w.schedule AND j.due_at BETWEEN w.first_at AND w.last_at",
+           JOIN downbeat.occurrence_without_run o ON o.schedule = w.schedule AND o.due_at BETWEEN w.first_at AND w.last_at",
     )
     .bind(schedules)
     .bind(firsts)
     .bind(lasts)
     .fetch_all(executor)
-    .await
+    .await?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|(schedule, due_at, run_id, at, because)| {
+            Some(NoRun { schedule, due_at, run_id, at, because: NoRunBecause::from_stored(&because)? })
+        })
+        .collect())
 }

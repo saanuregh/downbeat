@@ -8,7 +8,7 @@ use crate::registry::{RegisteredTask, Registry};
 use crate::schedule::{CompiledSchedule, Times};
 use crate::units::format_duration;
 
-/// A schedule's times in words: `Asia/Kolkata daily at 17:00, decided by a rule`.
+/// A schedule's times in words: `Asia/Kolkata daily at 17:00, decided by a rule, until done`.
 pub(crate) fn schedule(schedule: &CompiledSchedule) -> String {
     let times = match &schedule.times {
         Times::DailyAt(times) => {
@@ -18,7 +18,8 @@ pub(crate) fn schedule(schedule: &CompiledSchedule) -> String {
         Times::Every { interval } => format!("every {}", format_duration(*interval)),
     };
     let rule = if schedule.rule.is_some() { ", decided by a rule" } else { "" };
-    format!("{} {times}{rule}", schedule.zone)
+    let until_done = if schedule.until_done { ", until done" } else { "" };
+    format!("{} {times}{rule}{until_done}", schedule.zone)
 }
 
 /// What starts a task and on what conditions, one phrase each.
@@ -100,16 +101,19 @@ mod tests {
             zone: chrono_tz::Asia::Kolkata,
             input: serde_json::Value::Null,
             rule: None,
+            until_done: false,
         }
     }
 
     #[test]
-    fn a_schedule_writes_its_zone_and_times_and_whether_a_rule_decides() {
+    fn a_schedule_writes_its_zone_and_times_whether_a_rule_decides_and_until_done() {
         use crate::units::DurationExt;
         assert_eq!(schedule(&at_seven()), "Asia/Kolkata daily at 07:00, 17:30");
         let mut every = at_seven();
         every.times = Times::Every { interval: 5.minutes() };
         every.rule = Some(std::sync::Arc::new(|_: &crate::schedule::Occurrence| Verdict::RUN));
         assert_eq!(schedule(&every), "Asia/Kolkata every 5m, decided by a rule");
+        every.until_done = true;
+        assert_eq!(schedule(&every), "Asia/Kolkata every 5m, decided by a rule, until done");
     }
 }

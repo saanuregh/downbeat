@@ -238,6 +238,8 @@ words! {
         DateOff => "date_off",
         /// A linked run whose link's `.when` rule was false for what its parents handed over.
         LinkNotTaken => "link_not_taken",
+        /// A run of a schedule with `.until_done()` whose work had already succeeded for its date.
+        AlreadyDone => "already_done",
     }
 }
 

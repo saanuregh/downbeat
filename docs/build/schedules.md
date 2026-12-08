@@ -1,7 +1,7 @@
 # Schedules
 
-For product developers saying when tasks start. It covers `daily_at` and `every`, a schedule's
-rule, zones, special days, late occurrences, pausing, deployments with different schedules, and
+For product developers saying when tasks start. It covers `daily_at` and `every`, trying until the
+work is done, a schedule's rule, zones, special days, late occurrences, pausing, deployments with different schedules, and
 where deploys are covered.
 
 Two words used here, with the rest in the [glossary](../reference/glossary.md):
@@ -34,6 +34,7 @@ fire only on its dates, and a run started any other way for a date that does not
 | `.input(value)` | The input of every run the schedule creates. Required when the task takes an input: without it, the code does not compile. | None |
 | `.named("morning")` | The schedule's name. A task's second schedule needs one. | The task's name |
 | `.decide(rule)` | The schedule's rule: called for each occurrence, it says whether to run it, for which date, and how much later; see [deciding each occurrence](#deciding-each-occurrence). | Every occurrence runs, for its own date, at once |
+| `.until_done()` | The schedule's times within a date are tries at one piece of work: once it has succeeded for the date, the later times make no run; see [trying until the work is done](#trying-until-the-work-is-done). | Every occurrence runs |
 
 ### Several schedules for one task
 
@@ -65,6 +66,42 @@ A list of clock times often stands in for something else. Say what you mean:
 | "It may not be ready yet; wait for it" | `daily_at([time!("17:15")])`, and the task returns `not_ready("…")` until it is |
 | "The source may change again; keep checking" | `every(30.minutes())`; the task returns `skip` when there is nothing yet; `if_changed` on what follows |
 | "Run after that other task" | `.after(task)`, not a time a few minutes later |
+| "Try at these times until it works for the day" | `daily_at([time!("17:15"), time!("18:15")]).until_done()`, and the task returns `not_ready`, `skip` or an error, never `Ok`, when it did nothing |
+
+## Trying until the work is done
+
+`.until_done()` says that a schedule's times within a date are tries at one piece of work. Once the
+task has succeeded for the date with the schedule's input, the later times make no run.
+
+```rust
+pipeline
+    .task(fetch_prices)
+    .schedule(daily_at([time!("17:15"), time!("18:15")]).named("fetch_prices_until_done").until_done());
+```
+
+| Earlier, for the occurrence's date | The occurrence |
+| --- | --- |
+| The same work succeeded, however it was started: this schedule, another one, a person, a link or a backfill | Makes no run. The calendar shows it as skipped, naming the run that did the work. |
+| The same work is still running, or waiting to try again | Its run waits for that run. It is then skipped (`already_done`) if that run succeeded, and runs if it failed. |
+| The same work failed, was skipped, cancelled or expired, succeeded only as a dry run, or succeeded with another input | Runs |
+| Nothing | Runs |
+
+- The same work is the same task, input and date. An undated task's date is the day its run was
+  due, in the definition's zone.
+- A success ends the day's tries, so the task must not return `Ok` when it did nothing, such as when
+  its file is not there yet. Return `not_ready`, `skip` or an error instead.
+- Only the schedule's own occurrences look. Run now, a start by hand, a backfill and a link run as
+  usual, except a start that joins the schedule's queued run: it becomes that run, which still
+  looks, so it is skipped if the work was done meanwhile.
+- A run of the same work that has not begun when a later time fires is joined, as any request for
+  queued work is ([the same work](pipelines.md#the-same-work-is-done-once)). If that run then fails,
+  that later time does not try again.
+- Adding `.until_done()` to a schedule does not start it again from now, because its times did not
+  change.
+- With `every`, it checks every interval until the work is done. To wait for something outside the
+  product, a single time and `not_ready` is usually simpler.
+- [`if_changed`](pipelines.md#only-when-something-changed) answers another question: whether an
+  input is new since the task's last success, whatever started the run.
 
 ## Deciding each occurrence
 
@@ -121,7 +158,9 @@ How an occurrence is decided, in order:
 1. a [dated override](#a-dated-override-at-runtime) turns its date off;
 2. the schedule's rule: a skip means no run;
 3. the task's [dates rule](dated-tasks.md#a-tasks-dates), on the date the run would be for (the rule's
-   `.for_date`, or the occurrence's date): a date it turns off has no run.
+   `.for_date`, or the occurrence's date): a date it turns off has no run;
+4. with [`.until_done()`](#trying-until-the-work-is-done), the same work already succeeded for that
+   date: no run.
 
 - The rule runs when the occurrence fires, on the server, inside the transaction that fires the
   schedule. It must be quick and must not block. It is not called to plan: the next time the
@@ -172,8 +211,10 @@ pipeline.task(sync_account).schedules([1, 2, 3].map(|id| {
 - A start of the same work that [joins](pipelines.md#the-same-work-is-done-once) the waiting run ends the wait: the run starts
   at the earlier of the two.
 - Keep a delay shorter than the gap to the schedule's next occurrence; `check` fails on one that is
-  not. An `every` run expires one interval after its occurrence, so a delay as long ends it as
-  `expired`.
+  not.
+- A delayed `every` run expires one interval after its delayed start, not after its occurrence, so
+  a long stagger still leaves it a whole interval to be claimed. The next occurrence joins it while
+  it waits, so runs never pile up.
 
 ### Helpers
 
@@ -240,7 +281,7 @@ How long an occurrence stays worth running is built in:
 
 | Schedule | Expires | Because |
 | --- | --- | --- |
-| `every(…)` | One interval after its time | A check a whole interval late is pointless; the next one is already due. |
+| `every(…)` | One interval after its time, or after its delayed start with `.delayed` | A check a whole interval late is pointless; the next one is already due. |
 | `daily_at(…)` | Never | Late is better than never. |
 
 - When a schedule has missed several occurrences, only **one** runs. Firing walks them from the

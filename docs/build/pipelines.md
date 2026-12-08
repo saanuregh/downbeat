@@ -243,6 +243,7 @@ pipeline.task(sync_accounts).needs(refresh_token.done_within(18.hours()));
 - `done_within` compiles only for a task with no input.
 - `done_on_same_date` compiles only when both tasks are dated; otherwise the error names the task
   that is not.
+- A dry run's success does not meet a need, because it did none of the work.
 - A task cannot need itself; `check` reports it.
 
 | Situation | Use |
@@ -268,12 +269,15 @@ produced something new".
 
 - "Equal" is decided by `TaskData`. A `not_compared` field, such as a timestamp, does not defeat it.
 - It compares with the last *success*. An input that changes and changes back is processed again,
-  and a task whose last run failed tries the same input again.
+  and a task whose last run failed tries the same input again. A dry run's success does not count.
 - For a dated task it compares only within the run's date.
 - For a task with `one_per = field`, it compares with the last success for the same value of that
   field.
 - It applies only to runs a schedule or a link started. A run that a person or program starts,
   retries or backfills does the work.
+- For a schedule whose later times only try again once the work is done, use
+  [`.until_done()`](schedules.md#trying-until-the-work-is-done) on the schedule instead: it counts a
+  success of any start, and leaves links alone.
 - `if_changed` on a task with no input fails to compile or [`check`](testing.md#check); see
   [limits](limits.md).
 
@@ -287,8 +291,11 @@ Conditions are checked once, before the function is first called:
    has not come sends it back to the queue until it has.
 3. The task's `accepts` rule. A false one skips the run (`not_accepted`).
 4. `latest_date_only`, for a dated task.
-5. Needs, in the order written.
-6. `if_changed`.
+5. For a run its schedule started, the schedule's
+   [`.until_done()`](schedules.md#trying-until-the-work-is-done): the same work already succeeded
+   for the date skips the run (`already_done`).
+6. Needs, in the order written.
+7. `if_changed`.
 
 - This order holds whatever order the pipeline writes them in.
 - A run started with `ignore_conditions` skips all of them. Its linked children check their own

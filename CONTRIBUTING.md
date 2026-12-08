@@ -51,7 +51,8 @@ skipped there.
 named in [`mise-tasks/postgres.sh`](mise-tasks/postgres.sh)), with its data in memory, trust
 authentication and its port on 127.0.0.1 only, and removes it on exit; `DEV_PG_ON_DISK=1` puts
 the data in a volume on disk instead, as `mise run measure` does. It exports
-`TESTS_DATABASE_URL`, and runs `cargo test --workspace`. Arguments are passed to `cargo test`:
+`TESTS_DATABASE_URL`, and runs `cargo test`, with `--workspace` unless a `-p` or `--package`
+names one package. Arguments are passed to `cargo test`:
 
 ```sh
 mise run test-rust -p downbeat-e2e --test e2e rpc::   # one subject's end-to-end tests (a folder module)

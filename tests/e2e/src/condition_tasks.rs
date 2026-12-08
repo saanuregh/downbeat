@@ -3,7 +3,7 @@
 use downbeat::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use crate::{AppState, FINISHED_DIR, Number, Text, shell};
+use crate::{AppState, FINISHED_DIR, Number, ScheduleGroup, Text, shell};
 
 /// A value with a key that decides its turn, and a flag that is left out of its comparison.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TaskData)]
@@ -126,7 +126,30 @@ pub fn fails_with_a_secret() -> Program {
     shell("echo \"the password is $E2E_SECRET\" >&2; exit 4").pass_secret_env(["E2E_SECRET"])
 }
 
-pub(crate) fn condition_rules_tasks(pipeline: &mut Pipeline<AppState>) {
+/// Scheduled with `.until_done()`. Waits while a `hold-tries` file is in the app's finished
+/// directory, then fails while a `fail-tries` file is there.
+#[task(supports_dry_run)]
+pub async fn tries_until_done(_run: Run, input: Text) -> TaskResult<Text> {
+    if let Some(dir) = std::env::var_os(FINISHED_DIR).map(std::path::PathBuf::from) {
+        while dir.join("hold-tries").exists() {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        if dir.join("fail-tries").exists() {
+            return Err(TaskError::msg("told to fail"));
+        }
+    }
+    Ok(input)
+}
+
+/// A dated task scheduled with `.until_done()`.
+#[task]
+pub async fn dated_tries_until_done(_run: Run, date: ForDate) -> TaskResult<()> {
+    let _ = date;
+    Ok(())
+}
+
+pub(crate) fn condition_rules_tasks(pipeline: &mut Pipeline<AppState>, schedules: ScheduleGroup) {
+    const RULES: &[ScheduleGroup] = &[ScheduleGroup::Rules];
     pipeline.task(done_recently);
     pipeline.task(needs_recent_success).needs(done_recently.done_within(4.seconds()));
     pipeline.task(counts_its_tests).needs(done_recently.done_within(4.seconds()));
@@ -138,4 +161,9 @@ pub(crate) fn condition_rules_tasks(pipeline: &mut Pipeline<AppState>) {
     pipeline.task(takes_a_value);
     pipeline.task(takes_an_option);
     pipeline.task(fails_with_a_secret);
+    // Daily at midnight, so they fire only when a test moves their state back.
+    pipeline.task(tries_until_done).schedules(
+        schedules.when_in(RULES, daily_at([time!("00:00")]).input(Text { text: "same".into() }).until_done()),
+    );
+    pipeline.task(dated_tries_until_done).schedules(schedules.when_in(RULES, daily_at([time!("00:00")]).until_done()));
 }

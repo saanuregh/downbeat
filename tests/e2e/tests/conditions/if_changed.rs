@@ -151,3 +151,39 @@ async fn if_changed_leaves_runs_started_by_a_client_a_caller_or_a_task_alone() {
     let done = finished(&database.pool, by_task, SOON).await;
     assert_eq!((done.started_by.as_str(), done.status.as_str()), ("task", "succeeded"), "{}", done.reason);
 }
+
+// Rule 6.7: a dry run's success is not the input's last success.
+#[tokio::test]
+async fn if_changed_ignores_a_dry_run_success() {
+    let database = Database::fresh().await;
+    let client = InAppClient::connect(definition, &database.url).await.unwrap();
+    let _app = App::start(&database);
+    let child_of = |dry: bool| {
+        let client = client.clone();
+        let pool = database.pool.clone();
+        async move {
+            let start = client.start(rehearses_a_change, Text { text: "same".into() });
+            let parent = if dry { start.dry_run().await } else { start.await }.unwrap().run_id();
+            let chain = finished(&pool, parent, SOON).await.chain_id;
+            let child = format!(
+                "SELECT EXISTS (SELECT 1 FROM downbeat.run_history
+                                 WHERE task_name = 'changed_after_rehearsal' AND chain_id = '{chain}')"
+            );
+            eventually(&pool, &child, SOON).await;
+            let row: (String, Option<String>) = sqlx::query_as(
+                "SELECT status, skipped_because FROM downbeat.run_history
+                  WHERE task_name = 'changed_after_rehearsal' AND chain_id = $1",
+            )
+            .bind(chain)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            row
+        }
+    };
+    let ran = ("succeeded".to_owned(), None);
+
+    assert_eq!(child_of(true).await, ran, "the dry run");
+    assert_eq!(child_of(false).await, ran, "the dry run's success is not a baseline");
+    assert_eq!(child_of(false).await, ("skipped".to_owned(), Some("input_unchanged".to_owned())));
+}

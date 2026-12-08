@@ -98,3 +98,31 @@ async fn needs_are_checked_in_the_order_written() {
     assert_eq!(done.skipped_because.as_deref(), Some("need_not_met"), "{}", done.reason);
     assert!(done.reason.contains("needed_second"), "{}", done.reason);
 }
+
+#[tokio::test]
+async fn a_dry_run_success_does_not_meet_a_need() {
+    let database = Database::fresh().await;
+    let client = InAppClient::connect(definition, &database.url).await.unwrap();
+    let _app = App::start(&database);
+    let outcome = || {
+        let client = client.clone();
+        let pool = database.pool.clone();
+        async move {
+            let run = client.start(needs_a_rehearsed_task, ()).await.unwrap().run_id();
+            let done = finished(&pool, run, SOON).await;
+            (done.status, done.skipped_because)
+        }
+    };
+
+    let rehearsal = client.start(rehearsed_need, ()).dry_run().await.unwrap().run_id();
+    assert_eq!(finished(&database.pool, rehearsal, SOON).await.status, "succeeded");
+    assert_eq!(
+        outcome().await,
+        ("skipped".to_owned(), Some("need_not_met".to_owned())),
+        "a dry run did none of the work"
+    );
+
+    let real = client.start(rehearsed_need, ()).await.unwrap().run_id();
+    assert_eq!(finished(&database.pool, real, SOON).await.status, "succeeded");
+    assert_eq!(outcome().await, ("succeeded".to_owned(), None));
+}

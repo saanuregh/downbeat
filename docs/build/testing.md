@@ -136,6 +136,10 @@ instant:
 | `.input_of(schedule)` | The input every run of the schedule receives, as JSON. |
 | `.date_for(schedule, &occurrence)` | The date a run for that occurrence is for: `None` for an undated task and when the occurrence has no run; otherwise the date the schedule's rule gives, or the occurrence's date. |
 
+`Schedules` reads no run history, so it lists every occurrence of an
+[`.until_done()`](schedules.md#trying-until-the-work-is-done) schedule as running. Test what the
+option skips against a real database, with the product running.
+
 In a test:
 
 ```rust

@@ -31,7 +31,7 @@ pub(crate) async fn prune(pool: &PgPool, registry: &Registry) -> sqlx::Result<()
             while prune_beyond_count(pool, name, i64::from(count)).await? == BATCH && started.elapsed() < PASS_BUDGET {}
         }
     }
-    sqlx::query("DELETE FROM downbeat.joined_request WHERE joined_at < now() - interval '2 days'")
+    sqlx::query("DELETE FROM downbeat.occurrence_without_run WHERE recorded_at < now() - interval '2 days'")
         .execute(pool)
         .await?;
     sqlx::query("DELETE FROM downbeat.idempotency WHERE created_at < now() - interval '7 days'").execute(pool).await?;

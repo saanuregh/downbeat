@@ -23,8 +23,9 @@ a link to the page that explains it.
 | Need | `.needs(…)`: a run goes ahead only if another task has succeeded for the same date, or within a given time; otherwise it is skipped. A need starts nothing. See [needs](../build/pipelines.md#needs-preconditions). |
 | Schedule | A named source of runs for one task: its times (`daily_at` or `every`, in the definition's zone), the input it gives, and its rule. Its state, pauses and overrides are stored under its name. See [Schedules](../build/schedules.md). |
 | Occurrence | One moment a schedule's times name, with its local time and date. |
+| Until done | `.until_done()` on a schedule: its times within a date are tries at one piece of work, so an occurrence whose work already succeeded for its date makes no run, or its run is skipped as `already_done`. See [trying until the work is done](../build/schedules.md#trying-until-the-work-is-done). |
 | Schedule rule | `.decide(…)`: a function of an occurrence that says whether it runs and how: skip with a reason, or run, optionally for another date (`.for_date`) and after a delay (`.delayed`). It can only narrow what the task rules allow. See [deciding each occurrence](../build/schedules.md#deciding-each-occurrence). |
-| Condition | A check made before a run's first call: its link's `.when`, its `dates` rule, `accepts`, `latest_date_only`, needs and `if_changed`. A false condition skips the run, with a reason that names it. See [the order conditions are checked in](../build/pipelines.md#the-order-conditions-are-checked-in). |
+| Condition | A check made before a run's first call: its link's `.when`, its `dates` rule, `accepts`, `latest_date_only`, its schedule's `.until_done()`, needs and `if_changed`. A false condition skips the run, with a reason that names it. See [the order conditions are checked in](../build/pipelines.md#the-order-conditions-are-checked-in). |
 
 ## What happens
 

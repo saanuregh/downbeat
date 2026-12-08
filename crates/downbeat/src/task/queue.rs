@@ -32,16 +32,7 @@ impl Queue {
     #[must_use]
     pub const fn named(name: &'static str) -> Queue {
         assert!(!name.is_empty(), "a queue name has at least one character");
-        let bytes = name.as_bytes();
-        let mut index = 0;
-        while index < bytes.len() {
-            let byte = bytes[index];
-            assert!(
-                byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-',
-                "a queue name has only ASCII letters, digits, `_` and `-`"
-            );
-            index += 1;
-        }
+        assert!(is_queue_name(name), "a queue name has only ASCII letters, digits, `_` and `-`");
         Queue(name)
     }
 
@@ -50,6 +41,24 @@ impl Queue {
     pub const fn name(self) -> &'static str {
         self.0
     }
+}
+
+/// Whether `name` is a queue name: ASCII letters, digits, `_` and `-`, at least one. The one rule
+/// for `#[task(queue)]` and `DOWNBEAT_QUEUES`.
+pub(crate) const fn is_queue_name(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    if bytes.is_empty() {
+        return false;
+    }
+    let mut index = 0;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if !(byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-') {
+            return false;
+        }
+        index += 1;
+    }
+    true
 }
 
 impl fmt::Debug for Queue {

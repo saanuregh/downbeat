@@ -68,10 +68,11 @@ A skipped run did not do its work. Nothing that follows it in the chain runs.
 | --- | --- |
 | Nothing to do (`task_skipped`) | The task said there was nothing to do. The reason is its message. In code, the function returned `skip("…")`, or the program exited with status 76 and the reason is the last line of its standard error. |
 | Input not accepted (`not_accepted`) | The task does not take this input: the input failed the task's own test of what it accepts (its `accepts` rule). The reason names the test. |
-| Need not met (`need_not_met`) | The task needs another task to have succeeded first, and it had not. The reason names the needed task. |
-| Input unchanged (`input_unchanged`) | The task runs only when its input changed (`if_changed`), and the input is the same as at the task's last success. For a dated task, the last success for the same date. |
-| Not the latest date (`not_latest_date`) | The task runs only for its newest date (`latest_date_only`), and it already succeeded for a newer date than this run's. |
+| Need not met (`need_not_met`) | The task needs another task to have succeeded first, and it had not. A dry run of it does not count. The reason names the needed task. |
+| Input unchanged (`input_unchanged`) | The task runs only when its input changed (`if_changed`), and the input is the same as at the task's last success. For a dated task, the last success for the same date. A dry run's success does not count. |
+| Not the latest date (`not_latest_date`) | The task runs only for its newest date (`latest_date_only`), and it already succeeded for a newer date than this run's, not as a dry run. |
 | Date off (`date_off`) | The run's date is not one of the task's dates: the task's `dates` rule turns it off, and the reason gives the rule's. An undated task's run is for the date it was created. |
+| Already done (`already_done`) | The run came from a schedule whose times are tries at one piece of work (`.until_done()`), and that work had already succeeded for its date, with the same input, by the run the reason names. When the work is already done as the schedule fires, the occurrence makes no run at all, and the calendar shows it skipped with the same reason. |
 | Link not taken (`link_not_taken`) | The run came after other runs in its chain (its parents), and the developer made that step happen only sometimes (a `.when` rule on the link). For what the parents handed over, the answer was no. The reason names the parents and the rule. A start by hand is never skipped this way. |
 
 ## How a run failed: `failed_because`

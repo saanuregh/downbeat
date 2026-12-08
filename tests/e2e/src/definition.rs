@@ -208,7 +208,7 @@ fn without_callbacks_for(schedules: ScheduleGroup) -> Definition<AppState> {
     definition.pipeline("links", links);
     definition
         .pipeline("scheduling_rules", move |pipeline| scheduling_tasks::scheduling_rules_tasks(pipeline, schedules));
-    definition.pipeline("condition_rules", condition_tasks::condition_rules_tasks);
+    definition.pipeline("condition_rules", move |pipeline| condition_tasks::condition_rules_tasks(pipeline, schedules));
     definition.pipeline("runtime_rules", move |pipeline| runtime_tasks::runtime_rules_tasks(pipeline, schedules));
     definition.pipeline("chain_rules", move |pipeline| chain_tasks::chain_rules_tasks(pipeline, schedules));
     definition.pipeline("dated_rules", move |pipeline| dated_tasks::dated_rules_tasks(pipeline, schedules));

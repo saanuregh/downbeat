@@ -46,5 +46,5 @@ pub(crate) fn compile(
         problems.add(name, format!("its input cannot be written as JSON: {error}"));
         Value::Null
     });
-    CompiledSchedule { name: name.to_owned(), task, times, zone, input, rule: spec.rule }
+    CompiledSchedule { name: name.to_owned(), task, times, zone, input, rule: spec.rule, until_done: spec.until_done }
 }

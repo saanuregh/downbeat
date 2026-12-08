@@ -1,8 +1,8 @@
 //! Preparing a run, before its function is first called: for a linked run, test its link's `.when`
 //! rule; build its input and test it with the task's `accepts` rule in the worker, store the
-//! input, check the task's `dates` rule about the run's date, and check needs and `if_changed`
-//! against history. A run that has begun its work is never prepared again; only its latest start
-//! is checked again before each later call.
+//! input, check the task's `dates` rule about the run's date, and check `.until_done()`, needs and
+//! `if_changed` against history. A run that has begun its work is never prepared again; only its
+//! latest start is checked again before each later call.
 
 use std::sync::Arc;
 
@@ -254,6 +254,14 @@ async fn check_conditions(
         )));
     }
     let pool = &context.pool;
+    if run.started_by == StartedBy::Schedule && until_done(context, run) {
+        let day = context.registry.work_day(run.for_date, run.due_at);
+        if let Some(by) =
+            history::done_for(pool, &run.task_name, &prepared.input_hash, day).await.map_err(Decision::database)?
+        {
+            return Err(Decision::End(Ending::skipped(SkippedBecause::AlreadyDone, reasons::already_done(by))));
+        }
+    }
     for need in &task.needs {
         let (met, what) = match need.test {
             NeedTest::DoneWithin(within) => (
@@ -294,6 +302,12 @@ async fn check_conditions(
         }
     }
     Ok(())
+}
+
+/// Whether the run's schedule, in this build, has `.until_done()`. A schedule a deploy removed has
+/// not: its run goes ahead.
+fn until_done(context: &WorkerContext, run: &RunRow) -> bool {
+    run.schedule.as_deref().and_then(|name| context.registry.schedules.get(name)).is_some_and(|s| s.until_done)
 }
 
 /// A `done_on_same_date` need is met by the needed task's success for the date, or when the date

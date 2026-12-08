@@ -99,11 +99,16 @@ pub(crate) struct ScheduleSpec {
     pub(crate) input: Result<Value, String>,
     /// From `.decide(…)`; without one, every occurrence runs.
     pub(crate) rule: Option<Rule>,
+    /// From `.until_done()`.
+    pub(crate) until_done: bool,
 }
 
 impl<D: DateKind> Schedule<(), D> {
     fn new(form: ScheduleForm) -> Self {
-        Schedule { spec: ScheduleSpec { name: None, form, input: Ok(Value::Null), rule: None }, marker: PhantomData }
+        Schedule {
+            spec: ScheduleSpec { name: None, form, input: Ok(Value::Null), rule: None, until_done: false },
+            marker: PhantomData,
+        }
     }
 
     /// The input of every run the schedule creates. Required when the task takes an input. For one
@@ -132,6 +137,18 @@ impl<I, D: DateKind> Schedule<I, D> {
     #[must_use]
     pub fn decide(mut self, rule: impl Fn(&Occurrence) -> Fire<D> + Send + Sync + 'static) -> Self {
         self.spec.rule = Some(decide::erase(rule));
+        self
+    }
+
+    /// The schedule's times within a date are tries at one piece of work: an occurrence is skipped
+    /// (`already_done`) once its task has succeeded for the date with the same input, however that
+    /// run was started. A dry run's success does not count. A run of that work that has begun is
+    /// waited for, and the occurrence goes ahead only if it fails; one still queued and not begun
+    /// is joined, as any request for queued work is, so if it fails this occurrence does not try
+    /// again.
+    #[must_use]
+    pub fn until_done(mut self) -> Self {
+        self.spec.until_done = true;
         self
     }
 }

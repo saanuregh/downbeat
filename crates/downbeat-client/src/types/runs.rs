@@ -146,8 +146,8 @@ pub struct RunSummary {
     pub status: RunStatus,
     /// What is happening or happened, and why, in one sentence.
     pub reason: String,
-    /// When it finished; for an unfinished run, when it was created; for a start that joined
-    /// another run, when it joined.
+    /// When it finished; for an unfinished run, when it was created; for a scheduled start that
+    /// joined another run, or found its work already done, when that was recorded.
     pub at: DateTime<Utc>,
 }
 

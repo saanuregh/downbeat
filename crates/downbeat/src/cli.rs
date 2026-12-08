@@ -135,7 +135,8 @@ fn connections() -> Result<Option<u32>, ProcessError> {
 fn queues() -> Result<Vec<(String, u32)>, ProcessError> {
     let queues = env::parsed(
         env::QUEUES,
-        "queues and their slots, such as heavy=1,default=8, each with at least one slot",
+        "queues and their slots, such as heavy=1,default=8: each name of ASCII letters, digits, `_` and `-`, \
+         each with at least one slot",
         parse_queues,
     )
     .map_err(ProcessError::Refused)?;
@@ -164,14 +165,15 @@ impl Listen {
     }
 }
 
-/// Queues and slots such as `heavy=1,default=8`, or `None` when the text is not that or a queue has
-/// no slots.
+/// Queues and slots such as `heavy=1,default=8`, or `None` when the text is not that, a name is not
+/// a queue name (as `#[task(queue)]` requires), or a queue has no slots.
 fn parse_queues(text: &str) -> Option<Vec<(String, u32)>> {
     let mut queues = Vec::new();
     for part in text.split(',').filter(|part| !part.trim().is_empty()) {
         let (name, slots) = part.split_once('=')?;
+        let name = Some(name.trim()).filter(|name| crate::task::is_queue_name(name))?;
         let slots: u32 = slots.trim().parse().ok().filter(|slots| *slots > 0)?;
-        queues.push((name.trim().to_owned(), slots));
+        queues.push((name.to_owned(), slots));
     }
     Some(queues)
 }
@@ -426,4 +428,18 @@ async fn health<S>(common: &Common, definition: Definition<S>) -> Result<ExitCod
         crate::store::workers::seen_on_host(&pool, &crate::worker::host_name(), registry.settings.heartbeat * 2)
             .await?;
     Ok(if fresh { ExitCode::SUCCESS } else { ExitCode::FAILURE })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_queues;
+
+    #[test]
+    fn queues_need_a_queue_name_and_at_least_one_slot() {
+        let parsed = parse_queues(" heavy_io = 1 , default=8,").unwrap();
+        assert_eq!(parsed, [("heavy_io".to_owned(), 1), ("default".to_owned(), 8)]);
+        for bad in ["=4", " =4", "heavy work=1", "a.b=1", "heavy=0", "heavy", "heavy=x"] {
+            assert_eq!(parse_queues(bad), None, "{bad:?}");
+        }
+    }
 }

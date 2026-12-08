@@ -1,10 +1,21 @@
 #!/usr/bin/env bash
 #MISE description="Run the Rust tests against a throwaway Postgres; arguments go to cargo test"
 # Plain bash, so CI runs it without mise. Arguments go to `cargo test`, for example
-# `mise run test-rust -p downbeat-e2e --test e2e runs::`.
+# `mise run test-rust -p downbeat-e2e --test e2e runs::`. Without `-p`/`--package` it tests the
+# whole workspace; with one, only that package.
 set -euo pipefail
 # shellcheck source=mise-tasks/postgres.sh
 source "$(dirname "$0")/postgres.sh"
 
 export TESTS_DATABASE_URL="$DEV_PG_URL"
-cargo test --workspace "$@"
+scope=(--workspace)
+for arg in "$@"; do
+  case "$arg" in
+    --) break ;;
+    -p* | --package | --package=*)
+      scope=()
+      break
+      ;;
+  esac
+done
+cargo test ${scope[@]+"${scope[@]}"} "$@"

@@ -154,6 +154,30 @@ pub async fn two_needs(_run: Run, input: Text) -> TaskResult<Text> {
     Ok(input)
 }
 
+/// Followed by `changed_after_rehearsal`; may be asked for a dry run.
+#[task(supports_dry_run)]
+pub async fn rehearses_a_change(_run: Run, input: Text) -> TaskResult<Text> {
+    Ok(input)
+}
+
+/// `if_changed`, linked after `rehearses_a_change`, so a dry-run chain reaches it too.
+#[task(if_changed, supports_dry_run)]
+pub async fn changed_after_rehearsal(_run: Run, input: Text) -> TaskResult<Text> {
+    Ok(input)
+}
+
+/// Needed by `needs_a_rehearsed_task`; may be asked for a dry run.
+#[task(supports_dry_run)]
+pub async fn rehearsed_need(_run: Run) -> TaskResult<()> {
+    Ok(())
+}
+
+/// Needs `rehearsed_need` done within a minute, or is skipped.
+#[task]
+pub async fn needs_a_rehearsed_task(_run: Run) -> TaskResult<()> {
+    Ok(())
+}
+
 /// `if_changed`, with no link.
 #[task(if_changed)]
 pub async fn only_when_changed(_run: Run, input: Text) -> TaskResult<Text> {
@@ -361,6 +385,10 @@ pub(crate) fn runtime_rules_tasks(pipeline: &mut Pipeline<AppState>, schedules: 
     pipeline.task(needed_second);
     pipeline.task(two_needs).needs(needed_first.done_within(1.minutes())).needs(needed_second.done_within(1.minutes()));
     pipeline.task(only_when_changed);
+    pipeline.task(rehearses_a_change);
+    pipeline.task(changed_after_rehearsal).after(rehearses_a_change);
+    pipeline.task(rehearsed_need);
+    pipeline.task(needs_a_rehearsed_task).needs(rehearsed_need.done_within(1.minutes()));
     pipeline.task(starts_only_when_changed);
     // Its input is zero, which `positive` does not accept, so every run it starts is skipped.
     pipeline.task(may_skip).schedules(

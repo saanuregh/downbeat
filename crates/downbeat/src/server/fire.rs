@@ -16,7 +16,8 @@ use crate::schedule::{CompiledSchedule, Occurrence};
 use crate::starting::turn_key;
 use crate::store::overrides;
 use crate::store::runs::{self, Created, NewRun, Place};
-use crate::store::{audit, pauses, schedules};
+use crate::store::schedules::NoRunBecause;
+use crate::store::{audit, history, pauses, schedules};
 use crate::task::KeyedInput;
 
 /// A schedule whose run could not be created is tried again this much later.
@@ -128,7 +129,8 @@ async fn fire(
 
 /// Creates the run for an occurrence, for `for_date`, to start `delay` after the occurrence,
 /// applying rule 1: a request for work already queued joins it. A delayed run waits as scheduled
-/// for later; its due time stays the occurrence's.
+/// for later; its due time stays the occurrence's, and its expiry counts from its delayed start. For a `.until_done()` schedule, work that has
+/// already succeeded for the date makes no run.
 async fn create_run(
     connection: &mut PgConnection,
     registry: &Registry,
@@ -136,13 +138,24 @@ async fn create_run(
     occurrence: &Occurrence,
     for_date: Option<NaiveDate>,
     delay: Duration,
-) -> Result<Created, String> {
+) -> Result<(), String> {
     let task = registry.task_of(schedule)?;
     let KeyedInput { input, hash: input_hash, turn_value } =
         task.spec.input_ops.keyed(schedule.task, schedule.input.clone(), false)?;
+    if schedule.until_done {
+        let day = registry.work_day(for_date, occurrence.at);
+        let done = history::done_for(&mut *connection, schedule.task, &input_hash, day).await;
+        if let Some(by) = done.map_err(|error| error.to_string())? {
+            return schedules::record_no_run(connection, &schedule.name, occurrence.at, by, NoRunBecause::AlreadyDone)
+                .await
+                .map_err(|error| error.to_string());
+        }
+    }
     let limits = &task.spec.limits;
-    let expires_at = plan::expires_at(schedule, occurrence.at);
     let not_before = if delay.is_zero() { None } else { Some(delayed(occurrence.at, delay)?) };
+    // A delayed run's expiry counts from when it may start, so a long stagger still leaves it a
+    // whole interval; the next occurrence joins it while it waits, so nothing piles up.
+    let expires_at = plan::expires_at(schedule, not_before.unwrap_or(occurrence.at));
     let run = NewRun {
         turn_key: Some(turn_key(schedule.task, limits, for_date, &input_hash, turn_value.as_deref())),
         input: Some(input),
@@ -162,11 +175,11 @@ async fn create_run(
     };
     let created = runs::create(connection, &run).await.map_err(|error| error.to_string())?;
     if let Created::Joined { run_id, .. } = created {
-        schedules::record_joined(connection, &schedule.name, occurrence.at, run_id)
+        schedules::record_no_run(connection, &schedule.name, occurrence.at, run_id, NoRunBecause::Joined)
             .await
             .map_err(|error| error.to_string())?;
     }
-    Ok(created)
+    Ok(())
 }
 
 /// `delay` after `at`, the start of a delayed run.

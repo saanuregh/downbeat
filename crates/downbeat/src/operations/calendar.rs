@@ -4,7 +4,6 @@ use std::collections::HashMap;
 
 use crate::rpc::types::{CalendarDay, CalendarEntry, DayOff, PauseKind, RunStatus, RunSummary};
 use chrono::{DateTime, NaiveDate, Utc};
-use uuid::Uuid;
 
 use super::{Error, Operations};
 use crate::reasons;
@@ -12,6 +11,7 @@ use crate::registry::Registry;
 use crate::schedule::plan::{self, PlanSource, ScheduleOverride};
 use crate::schedule::{CompiledSchedule, DayPlan, Occurrence};
 use crate::store::ending::HistoryRow;
+use crate::store::schedules::{NoRun, NoRunBecause};
 use crate::store::{history, overrides, schedules};
 use crate::views;
 
@@ -20,7 +20,7 @@ use crate::views;
 /// none. An occurrence the schedule's rule skips, or whose run's date is off, is left out, and a
 /// schedule with none left that day shows as off, with the first one's reason. Times are the
 /// occurrences' own, whatever delay a rule gives their runs. Four statements whatever the number of
-/// schedules: overrides, pauses, finished runs and joined requests. `date` is today in the
+/// schedules: overrides, pauses, finished runs and requests that made no run. `date` is today in the
 /// product's zone when not given.
 pub(crate) async fn calendar(ops: &Operations, date: Option<NaiveDate>) -> Result<CalendarDay, Error> {
     let registry = &ops.registry;
@@ -44,7 +44,7 @@ pub(crate) async fn calendar(ops: &Operations, date: Option<NaiveDate>) -> Resul
             }),
         }
     }
-    let (became_runs, became_joined) = what_occurrences_became(ops, &planned).await?;
+    let (became_runs, became_no_run) = what_occurrences_became(ops, &planned).await?;
     let mut entries = Vec::new();
     for (schedule, occurrences) in planned {
         let paused = paused_schedules.contains_key(&schedule.name);
@@ -55,7 +55,7 @@ pub(crate) async fn calendar(ops: &Operations, date: Option<NaiveDate>) -> Resul
                 task: schedule.task.to_owned(),
                 at: occurrence.at,
                 paused,
-                run: became(became_runs.get(&key), became_joined.get(&key)),
+                run: became(became_runs.get(&key), became_no_run.get(&key)),
             });
         }
     }
@@ -112,35 +112,36 @@ fn day_of(
 /// An occurrence: its schedule and due time.
 type OccurrenceKey = (String, DateTime<Utc>);
 
-/// The latest finished run of each planned occurrence, and the run each joined, read for every
-/// schedule at once between its first and last occurrence of the day.
+/// The latest finished run of each planned occurrence, and the request of each that made no run,
+/// read for every schedule at once between its first and last occurrence of the day.
 async fn what_occurrences_became(
     ops: &Operations,
     planned: &[(&CompiledSchedule, Vec<Occurrence>)],
-) -> Result<(HashMap<OccurrenceKey, HistoryRow>, HashMap<OccurrenceKey, (Uuid, DateTime<Utc>)>), Error> {
+) -> Result<(HashMap<OccurrenceKey, HistoryRow>, HashMap<OccurrenceKey, NoRun>), Error> {
     let schedules: Vec<&str> = planned.iter().map(|(schedule, ..)| schedule.name.as_str()).collect();
     let firsts: Vec<DateTime<Utc>> =
         planned.iter().filter_map(|(.., occurrences)| occurrences.first()).map(|o| o.at).collect();
     let lasts: Vec<DateTime<Utc>> =
         planned.iter().filter_map(|(.., occurrences)| occurrences.last()).map(|o| o.at).collect();
     let runs = history::of_occurrences(&ops.pool, &schedules, &firsts, &lasts).await?;
-    let joined = schedules::joined_between(&ops.pool, &schedules, &firsts, &lasts).await?;
+    let no_runs = schedules::no_runs_between(&ops.pool, &schedules, &firsts, &lasts).await?;
     let runs = runs.into_iter().filter_map(|run| Some(((run.schedule.clone()?, run.due_at), run))).collect();
-    let joined = joined
-        .into_iter()
-        .map(|(schedule, due_at, joined_run_id, joined_at)| ((schedule, due_at), (joined_run_id, joined_at)))
-        .collect();
-    Ok((runs, joined))
+    let no_runs = no_runs.into_iter().map(|no_run| ((no_run.schedule.clone(), no_run.due_at), no_run)).collect();
+    Ok((runs, no_runs))
 }
 
-/// What an occurrence became: its latest run, or the run it joined, whichever came later.
-fn became(run: Option<&HistoryRow>, joined: Option<&(Uuid, DateTime<Utc>)>) -> Option<RunSummary> {
+/// What an occurrence became: its latest run, or the request that made no run, whichever came
+/// later.
+fn became(run: Option<&HistoryRow>, no_run: Option<&NoRun>) -> Option<RunSummary> {
     let run = run.map(views::summary);
-    let join = joined.map(|(joined_run_id, joined_at)| RunSummary {
-        run_id: *joined_run_id,
+    let no_run = no_run.map(|no_run| RunSummary {
+        run_id: no_run.run_id,
         status: RunStatus::Skipped,
-        reason: reasons::joined(*joined_run_id),
-        at: *joined_at,
+        reason: match no_run.because {
+            NoRunBecause::Joined => reasons::joined(no_run.run_id),
+            NoRunBecause::AlreadyDone => reasons::already_done(no_run.run_id),
+        },
+        at: no_run.at,
     });
-    run.into_iter().chain(join).max_by_key(|summary| summary.at)
+    run.into_iter().chain(no_run).max_by_key(|summary| summary.at)
 }

@@ -11,9 +11,11 @@ use uuid::Uuid;
 
 use super::ending::HistoryRow;
 use super::interval;
+use crate::registry::WorkDay;
 
-/// The task's latest success for this date (none for an undated task): its input hash and when it
-/// finished. With a turn key, only runs that held that turn count (for `one_per`, "the same value").
+/// The task's latest real success, not a dry run, for this date (none for an undated task): its
+/// input hash and when it finished. With a turn key, only runs that held that turn count (for
+/// `one_per`, "the same value").
 pub(crate) async fn last_success(
     pool: &PgPool,
     task: &str,
@@ -24,11 +26,13 @@ pub(crate) async fn last_success(
     // `run_history_dated` index and an undated task's reads as it always did.
     let statement = if for_date.is_some() {
         "SELECT input_hash, finished_at FROM downbeat.run_history
-          WHERE task_name = $1 AND status = 'succeeded' AND ($2::text IS NULL OR turn_key = $2) AND for_date = $3
+          WHERE task_name = $1 AND status = 'succeeded' AND NOT dry_run AND ($2::text IS NULL OR turn_key = $2)
+            AND for_date = $3
           ORDER BY finished_at DESC LIMIT 1"
     } else {
         "SELECT input_hash, finished_at FROM downbeat.run_history
-          WHERE task_name = $1 AND status = 'succeeded' AND ($2::text IS NULL OR turn_key = $2) AND for_date IS NULL
+          WHERE task_name = $1 AND status = 'succeeded' AND NOT dry_run AND ($2::text IS NULL OR turn_key = $2)
+            AND for_date IS NULL
           ORDER BY finished_at DESC LIMIT 1"
     };
     let query = sqlx::query_as(statement).bind(task).bind(turn_key);
@@ -39,11 +43,11 @@ pub(crate) async fn last_success(
     query.fetch_optional(pool).await
 }
 
-/// Whether the task has succeeded for this date.
+/// Whether the task has succeeded for this date, not as a dry run.
 pub(crate) async fn succeeded_on_date(pool: &PgPool, task: &str, for_date: NaiveDate) -> sqlx::Result<bool> {
     sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM downbeat.run_history
-                         WHERE task_name = $1 AND for_date = $2 AND status = 'succeeded')",
+                         WHERE task_name = $1 AND for_date = $2 AND status = 'succeeded' AND NOT dry_run)",
     )
     .bind(task)
     .bind(for_date)
@@ -51,14 +55,15 @@ pub(crate) async fn succeeded_on_date(pool: &PgPool, task: &str, for_date: Naive
     .await
 }
 
-/// The newest date after `for_date` the task has succeeded for, if any.
+/// The newest date after `for_date` the task has succeeded for, not as a dry run, if any.
 pub(crate) async fn newest_success_after(
     pool: &PgPool,
     task: &str,
     for_date: NaiveDate,
 ) -> sqlx::Result<Option<NaiveDate>> {
     sqlx::query_scalar(
-        "SELECT max(for_date) FROM downbeat.run_history WHERE task_name = $1 AND for_date > $2 AND status = 'succeeded'",
+        "SELECT max(for_date) FROM downbeat.run_history WHERE task_name = $1 AND for_date > $2 AND status = 'succeeded'
+           AND NOT dry_run",
     )
     .bind(task)
     .bind(for_date)
@@ -66,12 +71,53 @@ pub(crate) async fn newest_success_after(
     .await
 }
 
-/// Whether the task has succeeded within this long, outside a backfill: a backfill redoes a past
-/// date, so its runs say nothing about how fresh the task's work is now.
+/// The latest run that did this work, not as a dry run, on that day: the same task and input,
+/// succeeded, for the same date, or due that day for an undated task. For `.until_done()`.
+pub(crate) async fn done_for(
+    executor: impl sqlx::PgExecutor<'_>,
+    task: &str,
+    input_hash: &str,
+    day: WorkDay,
+) -> sqlx::Result<Option<Uuid>> {
+    match day {
+        // Served by `run_history_dated`.
+        WorkDay::Dated(date) => {
+            sqlx::query_scalar(
+                "SELECT run_id FROM downbeat.run_history
+                  WHERE task_name = $1 AND for_date = $2 AND status = 'succeeded' AND NOT dry_run
+                    AND input_hash = $3
+                  ORDER BY finished_at DESC LIMIT 1",
+            )
+            .bind(task)
+            .bind(date)
+            .bind(input_hash)
+            .fetch_optional(executor)
+            .await
+        }
+        // Served by `run_history_task`: a run due that day finished after the day began.
+        WorkDay::Due { from, until } => {
+            sqlx::query_scalar(
+                "SELECT run_id FROM downbeat.run_history
+                  WHERE task_name = $1 AND for_date IS NULL AND status = 'succeeded' AND NOT dry_run
+                    AND input_hash = $2 AND due_at >= $3 AND due_at < $4 AND finished_at >= $3
+                  ORDER BY finished_at DESC LIMIT 1",
+            )
+            .bind(task)
+            .bind(input_hash)
+            .bind(from)
+            .bind(until)
+            .fetch_optional(executor)
+            .await
+        }
+    }
+}
+
+/// Whether the task has succeeded within this long, not as a dry run and outside a backfill: a
+/// backfill redoes a past date, so its runs say nothing about how fresh the task's work is now.
 pub(crate) async fn succeeded_within(pool: &PgPool, task: &str, within: Duration) -> sqlx::Result<bool> {
     sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM downbeat.run_history history
-                         WHERE history.task_name = $1 AND history.status = 'succeeded'
+                         WHERE history.task_name = $1 AND history.status = 'succeeded' AND NOT history.dry_run
                            AND history.finished_at > now() - $2
                            AND NOT EXISTS (SELECT 1 FROM downbeat.chain
                                             WHERE chain.chain_id = history.chain_id

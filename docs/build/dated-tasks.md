@@ -181,8 +181,9 @@ let open = downbeat::dates::is_open(trading_days, christmas);
 - Any dated task can be [backfilled](../operate/actions.md), including one that only follows
   another.
 - `#[task(latest_date_only)]` is for work that only makes sense for the newest date, such as filling
-  a live cache. A run for a date older than one the task has already succeeded for is skipped as
-  `not_latest_date`, so older results never overwrite newer ones. Such a task cannot be backfilled.
+  a live cache. A run for a date older than one the task has already succeeded for, not as a dry
+  run, is skipped as `not_latest_date`, so older results never overwrite newer ones. Such a task
+  cannot be backfilled.
 - Making a task dated needs no other step, except for its runs queued before the deploy: they have
   no date, so each fails as `bad_input` when a worker claims it. See
   [rolling deploys](../run/upgrades.md#rolling-deploys).

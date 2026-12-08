@@ -27,6 +27,8 @@ pub(crate) struct CompiledSchedule {
     pub(crate) input: Value,
     /// Its rule, `.decide(…)`; without one, every occurrence runs.
     pub(crate) rule: Option<Rule>,
+    /// `.until_done()`: an occurrence whose work already succeeded for its date makes no run.
+    pub(crate) until_done: bool,
 }
 
 /// What happens on one date, after dated overrides, and for a schedule with no rule its task's
@@ -160,7 +162,15 @@ mod tests {
     use crate::units::DurationExt;
 
     fn schedule(times: Times, zone: Tz) -> CompiledSchedule {
-        CompiledSchedule { name: "test".into(), task: "test", times, zone, input: Value::Null, rule: None }
+        CompiledSchedule {
+            name: "test".into(),
+            task: "test",
+            times,
+            zone,
+            input: Value::Null,
+            rule: None,
+            until_done: false,
+        }
     }
 
     fn date(text: &str) -> NaiveDate {

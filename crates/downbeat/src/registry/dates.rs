@@ -32,6 +32,15 @@ impl RegisteredTask {
     }
 }
 
+/// The day a run's work is for, as [`Registry::work_day`] gives it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WorkDay {
+    /// A dated run's date.
+    Dated(NaiveDate),
+    /// An undated run's due date in the definition's zone: due from `from`, before `until`.
+    Due { from: DateTime<Utc>, until: DateTime<Utc> },
+}
+
 impl Registry {
     /// Whether a date is not one of the named task's, for a `done_on_same_date()` need on it: the
     /// needed task's input is not known here, so a rule that takes the input cannot say.
@@ -78,6 +87,22 @@ impl Registry {
     pub(crate) fn date_of_run(&self, for_date: Option<NaiveDate>, due_at: DateTime<Utc>) -> NaiveDate {
         for_date.unwrap_or_else(|| due_at.with_timezone(&self.zone).date_naive())
     }
+
+    /// The day a run's work is for, to look for the same work done that day: a dated run's date, or
+    /// the bounds of an undated run's due date in the definition's zone, from one local midnight to
+    /// the next, read as a schedule's times are read across a clock change.
+    pub(crate) fn work_day(&self, for_date: Option<NaiveDate>, due_at: DateTime<Utc>) -> WorkDay {
+        match for_date {
+            Some(date) => WorkDay::Dated(date),
+            None => due_day(self.date_of_run(None, due_at), self.zone),
+        }
+    }
+}
+
+/// An undated run's due date as instants: from its local midnight to the next one.
+fn due_day(date: NaiveDate, zone: chrono_tz::Tz) -> WorkDay {
+    let midnight = |date: NaiveDate| crate::time::at(date, chrono::NaiveTime::MIN, zone);
+    WorkDay::Due { from: midnight(date), until: midnight(date + chrono::Days::new(1)) }
 }
 
 /// The latest date on or before `from` that `date_is` says is open, with a `from` (if any) not
@@ -94,7 +119,7 @@ fn latest_ready_date(
 
 #[cfg(test)]
 mod tests {
-    use super::latest_ready_date;
+    use super::{WorkDay, due_day, latest_ready_date};
     use crate::dates::DateIs;
     use chrono::{DateTime, Datelike as _, NaiveDate, Utc, Weekday};
 
@@ -130,5 +155,37 @@ mod tests {
         );
         let never = |_| Some(DateTime::<Utc>::MAX_UTC);
         assert_eq!(latest_ready(monday, "2030-01-07T09:00:00Z", never), date(monday), "none ready: the start");
+    }
+
+    fn due_day_in(date_text: &str, zone: chrono_tz::Tz) -> (String, String) {
+        match due_day(date(date_text), zone) {
+            WorkDay::Due { from, until } => (from.to_rfc3339(), until.to_rfc3339()),
+            WorkDay::Dated(_) => unreachable!("an undated run's day"),
+        }
+    }
+
+    #[test]
+    fn an_undated_run_s_day_runs_from_its_local_midnight_to_the_next_across_clock_changes() {
+        use chrono_tz::America::{New_York, Santiago};
+        let day = |from: &str, until: &str| (from.to_owned(), until.to_owned());
+        assert_eq!(
+            due_day_in("2030-01-07", chrono_tz::UTC),
+            day("2030-01-07T00:00:00+00:00", "2030-01-08T00:00:00+00:00")
+        );
+        assert_eq!(
+            due_day_in("2030-03-10", New_York),
+            day("2030-03-10T05:00:00+00:00", "2030-03-11T04:00:00+00:00"),
+            "clocks go forward: a 23-hour day"
+        );
+        assert_eq!(
+            due_day_in("2030-11-03", New_York),
+            day("2030-11-03T04:00:00+00:00", "2030-11-04T05:00:00+00:00"),
+            "clocks go back: a 25-hour day"
+        );
+        assert_eq!(
+            due_day_in("2030-09-07", Santiago),
+            day("2030-09-07T04:00:00+00:00", "2030-09-08T04:00:00+00:00"),
+            "the next midnight does not exist: the day ends at the first instant after it"
+        );
     }
 }

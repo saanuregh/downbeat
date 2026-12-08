@@ -132,7 +132,8 @@ CREATE TABLE downbeat.run_history (
     note             text
 );
 
--- A task's runs; "last success" for needs, if_changed and expect_success_every.
+-- A task's runs; "last success" for needs, if_changed and expect_success_every, and an undated
+-- task's work done on a day for `.until_done()`.
 CREATE INDEX run_history_task ON downbeat.run_history (task_name, finished_at DESC);
 -- The runs list.
 CREATE INDEX run_history_finished ON downbeat.run_history (finished_at DESC);
@@ -143,7 +144,7 @@ CREATE INDEX run_history_attention ON downbeat.run_history (finished_at DESC)
     WHERE status = 'failed' OR warnings IS NOT NULL;
 -- The calendar: what each occurrence of a schedule became.
 CREATE INDEX run_history_schedule ON downbeat.run_history (schedule, due_at) WHERE schedule IS NOT NULL;
--- A dated task's runs by date: if_changed and done_on_same_date ask about one date.
+-- A dated task's runs by date: if_changed, done_on_same_date and `.until_done()` ask about one date.
 CREATE INDEX run_history_dated ON downbeat.run_history (task_name, for_date, finished_at DESC) WHERE for_date IS NOT NULL;
 -- Finished runs waiting for on_event: the ending adds one, and marking a run as succeeded adds it
 -- again; delivery claims it by pushing deliver_after ahead and deletes it once delivered. A narrow
@@ -154,12 +155,14 @@ CREATE TABLE downbeat.run_delivery (
     deliver_after timestamptz NOT NULL DEFAULT now()
 );
 
--- Scheduled requests that joined a queued run, kept two days for the calendar.
-CREATE TABLE downbeat.joined_request (
-    schedule      text NOT NULL,
-    due_at        timestamptz NOT NULL,
-    joined_run_id uuid NOT NULL,
-    joined_at     timestamptz NOT NULL DEFAULT now(),
+-- Scheduled requests that made no run, kept two days for the calendar: they joined a queued run
+-- of the same work, or found it already done (`.until_done()`). `run_id` is that run.
+CREATE TABLE downbeat.occurrence_without_run (
+    schedule        text NOT NULL,
+    due_at          timestamptz NOT NULL,
+    run_id          uuid NOT NULL,
+    recorded_at     timestamptz NOT NULL DEFAULT now(),
+    skipped_because text NOT NULL CHECK (skipped_because IN ('joined', 'already_done')),
     -- The calendar: what each occurrence of a schedule became.
     PRIMARY KEY (schedule, due_at)
 );

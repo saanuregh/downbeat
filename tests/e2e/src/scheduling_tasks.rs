@@ -51,6 +51,9 @@ pub const NOT_ITS_DAY: &str = "not its day";
 /// How far `staggered` delays each run.
 pub const STAGGER: std::time::Duration = std::time::Duration::from_hours(2);
 
+/// How far `staggered_every`, every ten minutes, delays each run: most of its interval.
+pub const STAGGER_EVERY: std::time::Duration = std::time::Duration::from_mins(9);
+
 /// The reason `rule_always_skips` gives.
 pub const ALWAYS_SKIPS: &str = "this schedule's rule skips every occurrence";
 
@@ -101,7 +104,11 @@ pub(crate) fn scheduling_rules_tasks(pipeline: &mut Pipeline<AppState>, schedule
         .schedules(
             schedules.when_in(FIRING, all_day().named("rule_panics").decide(|_| panic!("the rule panics on purpose"))),
         )
-        .schedules(schedules.when_in(FIRING, midnight().named("staggered").decide(|_| Fire::run().delayed(STAGGER))));
+        .schedules(schedules.when_in(FIRING, midnight().named("staggered").decide(|_| Fire::run().delayed(STAGGER))))
+        .schedules(
+            schedules
+                .when_in(FIRING, all_day().named("staggered_every").decide(|_| Fire::run().delayed(STAGGER_EVERY))),
+        );
     pipeline
         .task(on_the_31st)
         .schedules(schedules.when_in(

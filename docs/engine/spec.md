@@ -160,7 +160,7 @@ Modules: `store/runs.rs`, `store/ending.rs`, `views.rs`.
    `InAppClient` starts runs as `client`; `run.start` as `task`.
 4. A finished run must have exactly one reason sentence. A skipped run must have one
    `skipped_because`: `task_skipped`, `not_accepted`, `need_not_met`, `input_unchanged`,
-   `not_latest_date`, `date_off` or `link_not_taken`. A
+   `not_latest_date`, `date_off`, `link_not_taken` or `already_done`. A
    failed run must have one `failed_because`: `error`, `panic`, `crash`,
    `timeout`, `exit_code`, `signal`, `bad_input`,
    `output_too_large`, `task_failed`, `gave_up` or `task_not_registered`.
@@ -297,10 +297,12 @@ and their input hashes are equal.
 4. A request is deliberate when it sets any of `even_if_queued`, `dry_run`, `without_children`,
    `ignore_conditions`, `wait_until` or a timeout. Rule 1 must not cover deliberate requests,
    linked children, backfill runs or retries.
-5. A scheduled request that joins must write a `joined_request` row naming its schedule, its
-   occurrence's due time and the run it joined, and no run or history row. The calendar must show
+5. A scheduled request that joins must write an `occurrence_without_run` row naming its schedule,
+   its occurrence's due time and the run it joined, and no run or history row. The calendar must show
    that occurrence as `skipped` with the joined run's id, unless a run of the occurrence finished
-   later. Such rows must be pruned after two days.
+   later. Such rows must be pruned after two days. An occurrence that makes no run because its work
+   is already done (rule 8.8) writes the same row, marked `already_done`, naming the run that did
+   the work.
 6. A person's or program's request that joins must write an audit row `start_joined`, and the
    start must answer `Started::Joined` with the joined run's id.
 
@@ -336,7 +338,8 @@ Modules: `worker/prepare.rs`, `evaluate.rs`, `store/history.rs`, `pipeline/need.
    fails cannot fail the run.
 3. Order: for a linked run, its link's `.when`; then the task's `dates` rule (rule 1.9:
    off, then the latest start, then the ready time); then its `accepts` rule; then
-   `latest_date_only` (rule 6.8); then needs in the order written; then `if_changed`. The first that
+   `latest_date_only` (rule 6.8); then a schedule's `.until_done()` (rule 6.10); then needs in the
+   order written; then `if_changed`. The first that
    stops the run decides. An `accepts` rule that panics or fails stops the run in its own place, so
    a date off still skips the run, because the date decides before the input is judged.
 4. An input the task's `accepts` rule does not accept must end the run as `skipped`
@@ -346,13 +349,14 @@ Modules: `worker/prepare.rs`, `evaluate.rs`, `store/history.rs`, `pipeline/need.
    needed task has a `succeeded` row that finished less than `d` ago, in a chain that no backfill
    started. A `done_on_same_date()` need, between two dated tasks, is met when the needed task has a
    `succeeded` row for this run's date, or when the needed task's dates rule takes no input and
-   turns this run's date off, because the needed task has no run to wait for there.
+   turns this run's date off, because the needed task has no run to wait for there. A dry run's
+   `succeeded` row meets neither, because a dry run does none of the work.
 6. An unmet need must skip the run (`need_not_met`), with a reason naming the needed task.
 7. `if_changed` applies only to runs started by `schedule` or `link`. It must skip the run
-   (`input_unchanged`) when the task's latest `succeeded` row (for the same date, for a dated task)
-   has the same input hash. With `one_per`, only succeeded rows with the same turn key count.
+   (`input_unchanged`) when the task's latest `succeeded` row that is not a dry run (for the same
+   date, for a dated task) has the same input hash. With `one_per`, only succeeded rows with the same turn key count.
 8. A run of a `latest_date_only` task must be skipped (`not_latest_date`) when the task has a
-   `succeeded` run for a newer date.
+   `succeeded` run, not a dry run, for a newer date.
 9. Whatever started a run, its date (an undated run's due date, rule 1.10) is checked against
    the task's `dates` rule, called once with the run's prepared input:
    - a. A date it turns off must end the run as `skipped` (`date_off`), with the rule's reason.
@@ -378,6 +382,17 @@ Modules: `worker/prepare.rs`, `evaluate.rs`, `store/history.rs`, `pipeline/need.
    - g. The input is built and the `accepts` rule is called in one step before the date is checked,
       but the rule's answer is acted on only in its place in rule 6.3's order, so a false or
       failing `accepts` on an off date still ends the run as `date_off`.
+10. A run started by `schedule`, whose schedule in the worker's build has `.until_done()`, must be
+    skipped (`already_done`) when the task has a `succeeded` row that is not a dry run, with the
+    same input hash, for the same date: the same `for_date` for a dated task, or a `due_at` on the
+    same local date in the definition's zone for an undated one. Any start's row counts, because
+    the work is done whoever did it. The reason names that row's run. The firing checks the same
+    first (rule 8.8); this check covers a run created while the same work had begun, which
+    same-work rule 2 makes wait for it. A request made while the same work is queued and not begun
+    joins it (same-work rule 1) and makes no run, so if that run fails the occurrence is not tried
+    again. Run now, though it names the schedule, starts as `person` and is not checked; a start
+    that joins a queued scheduled run joins a run that is (same-work rule 1 keeps its
+    `started_by`).
 
 ## 7. Links and chains
 
@@ -502,7 +517,10 @@ Modules: `schedule/` (with `schedule/plan.rs`), `server/fire.rs`, `server/backfi
 8. For each locked schedule, inside its own savepoint: if the schedule is paused, create nothing.
    Otherwise take the occurrences after its watermark up to now, and walk them newest first: pass
    over each that has no run (rule 8.2), and stop at the first that runs, which creates a run
-   (same-work rule 1 of section 5 applies), or at the first whose expiry applies with
+   (same-work rule 1 of section 5 applies) unless its schedule has `.until_done()` and the same
+   work already succeeded for the run's date by rule 6.10's test: that occurrence then makes no
+   run and is recorded beside the requests that joined a run, as `already_done`, naming the run
+   that did the work. Or stop at the first whose expiry applies with
    `occurrence + expiry < now`, which does not. At most one run is created, because a backlog of
    the same work run one after another is never wanted. The other occurrences the rule would have
    run are dropped: those more than ten seconds old, and an expired one where the walk stopped,
@@ -518,7 +536,9 @@ Modules: `schedule/` (with `schedule/plan.rs`), `server/fire.rs`, `server/backfi
 11. A scheduled run has `due_at` = the occurrence, and `expires_at` = occurrence + expiry, where
     expiry is one interval for `every`, or none for `daily_at`. A run the rule gives
     `.delayed(d)` is created at the occurrence with `run_at = occurrence + d`, waiting as
-    `scheduled_later`; its `due_at` and its date stay the occurrence's. When a request joins a
+    `scheduled_later`; its `due_at` and its date stay the occurrence's, and its `expires_at` is
+    `occurrence + d + expiry`, because a stagger must not shorten the time to claim it. The next
+    occurrence joins it while it waits (rule 5.1), so a delay piles up no runs. When a request joins a
     queued run, the run's `run_at` becomes the earlier of the two, with that request's reason to
     wait, so a start that joins a delayed run ends the delay. The expiry belongs to one occurrence
     of one schedule; a date's `until`, by its task's `dates` rule
@@ -803,9 +823,10 @@ Modules: `store/pruning.rs`.
    success, and a run marked as succeeded counts from when it was marked). Pruning must take the
    chain's lock without waiting, pass over a chain whose lock is held, and check these conditions
    again after the lock is held, in a statement that sees the data as it is then.
-4. Also removed: joined requests after two days; idempotency keys after seven days; overrides 30
-   days after their date; delivered audit rows after a year; pauses that have ended; worker rows
-   not seen for a day; backfills that are not `running`, 30 days after they were created.
+4. Also removed: scheduled requests that made no run (`occurrence_without_run`) after two days;
+   idempotency keys after seven days; overrides 30 days after their date; delivered audit rows
+   after a year; pauses that have ended; worker rows not seen for a day; backfills that are not
+   `running`, 30 days after they were created.
 
 ## 14. The RPC
 

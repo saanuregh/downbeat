@@ -37,6 +37,7 @@ pub use outcome::{Outcome, TaskError, TaskResult, fail, not_ready, skip};
 pub use program::{EXIT_NOT_READY, EXIT_SKIP, Program, ProgramSpec, program_spec};
 pub(crate) use program::{ProgramEnv, env_names};
 pub use queue::Queue;
+pub(crate) use queue::is_queue_name;
 pub use run::{MAX_VALUE_BYTES, Run, Start};
 pub(crate) use run::{RunLink, RunStartRequest, decode, storable_text, without_nul};
 pub(crate) use warnings::Warnings;

@@ -55,6 +55,12 @@ pub(crate) fn input_unchanged(since: DateTime<Utc>, zone: Tz) -> String {
     format!("Skipped: input unchanged since the run at {}.", clock(since, zone))
 }
 
+/// A scheduled run, or an occurrence, of a `.until_done()` schedule whose work run `by` had done
+/// for the date. The date is left out: the calendar does not know which date a rule chose.
+pub(crate) fn already_done(by: Uuid) -> String {
+    format!("Skipped: already done by run {}.", short(by))
+}
+
 pub(crate) fn not_latest_date(date: NaiveDate, newer: NaiveDate) -> String {
     format!("Skipped: only the latest date runs; {date} is older than {newer}, which has run.")
 }

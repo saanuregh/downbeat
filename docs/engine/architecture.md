@@ -87,7 +87,7 @@ message broker; [Performance](performance.md#at-scale) measures how far that goe
 | `year_ahead.rs` | `check`'s year-ahead pass: each schedule's occurrences from today decided through its rule and its task's `dates` rule, for panics, delays that reach the next occurrence, rejected inputs and an always-off `.for_date`. Called by `check` and `testing::check` only, never by `Registry::build`, because every process builds the registry. |
 | `registry/mod.rs` | Running the pipeline functions and checking the result: the `Registry` every process uses. Every `check` problem is found here, in `registry/checks.rs` (links, needs, cycles, joins) or in `schedule/compile.rs`, which it calls. |
 | `registry/checks.rs` | The checks of the whole definition once every pipeline is read: links, needs, cycles and joins; returns each task's children. |
-| `registry/dates.rs` | What a task's one `dates` rule says about a date (every date, at any time, without one): its valid dates, when a date is ready (`from`), its latest start (`until`), the default date, the previous valid date, the date of a start, and an undated run's date. |
+| `registry/dates.rs` | What a task's one `dates` rule says about a date (every date, at any time, without one): its valid dates, when a date is ready (`from`), its latest start (`until`), the default date, the previous valid date, the date of a start, an undated run's date, and the day a run's work is for (`work_day`). |
 | `describe.rs` | Tasks and schedules in words, for `check` and the views. |
 | `task/mod.rs` | The `Task` trait, with its date kind `Task::Date`; `SupportsDryRun`, which `#[task(supports_dry_run)]` implements and a typed start's `.dry_run()` requires; `RunsWith<S>`, which `#[task]` implements for the state a task takes and `Pipeline<S>::task` requires; and `TaskSpec`, a task with its types erased (its body holds the definition's lazy state when it takes it, so the registry is not generic), including the facts its attribute gives (`dates`, `accepts`, `if_changed`, `latest_date_only`); input normalising and hashing. |
 | `task/data.rs` | `TaskData`, shapes, the canonical identity hash. |
@@ -125,14 +125,14 @@ message broker; [Performance](performance.md#at-scale) measures how far that goe
 | `child_process/protocol.rs` | The messages between a worker and its child process, and their framing. |
 | `worker/mod.rs` | The worker role: the warning about a queue no task uses, slots, claiming, driving a run (`drive`), recording how a call ended (`record`), shutdown. |
 | `worker/decide.rs` | Deciding how a call ended against the task's limits (`decide`, `CallFacts`): an ending or a re-queue. |
-| `worker/prepare.rs` | Preparing a run: running `evaluate` on a blocking thread, storing the input, checking the task's `dates` rule for the run's date (off, then `until`, then `from`), then `accepts`, `latest_date_only`, needs and `if_changed`; and checking the date's `until` again before each later call of a run that has begun. |
+| `worker/prepare.rs` | Preparing a run: running `evaluate` on a blocking thread, storing the input, checking the task's `dates` rule for the run's date (off, then `until`, then `from`), then `accepts`, `latest_date_only`, a schedule's `.until_done()`, needs and `if_changed`; and checking the date's `until` again before each later call of a run that has begun. |
 | `worker/call.rs` | Calling a function in its child process (`function`), or a program task in the worker (`program`), under its timeout, lease and shutdown; product code on blocking threads (`in_worker`). |
 | `worker/lease.rs` | Heartbeats carrying the latest progress, noticing when a run must stop, and storing checkpoints, fenced. |
 | `worker/child_handle.rs` | The worker's handle on a child process: starting it and waiting for its `Ready`. |
 | `periodic.rs` | Running a loop on an interval, with a failure or panic logged and the loop run again: the server's loops and the reaper's two clocks. |
 | `reaper.rs` | Taking back lost runs; ending expired, cancelled and given-up runs (a task missing from the build gives up after the default wait); pruning, on a clock of its own. |
 | `server/mod.rs` | The server role's periodic loops. |
-| `server/fire.rs` | Registering and firing schedules; creating scheduled runs, a delayed one with its later `run_at`. |
+| `server/fire.rs` | Registering and firing schedules; creating scheduled runs, a delayed one with its later `run_at`; for a `.until_done()` schedule, making no run when the same work already succeeded for the date, and recording that in `occurrence_without_run`. |
 | `server/backfill.rs` | Driving backfills. |
 | `server/delivery.rs` | Delivering finished runs and events to `on_event`. |
 | `server/watch.rs` | Overdue and recovered tasks. |
@@ -149,13 +149,13 @@ message broker; [Performance](performance.md#at-scale) measures how far that goe
 | `store/claim.rs` | Claiming a run, and every write its worker makes while it holds it, fenced (`Held`). |
 | `store/ending.rs` | The one ending routine, the chain lock, creating children, and marking a failed run as succeeded. |
 | `store/cancel.rs` | Cancelling a run or a chain. |
-| `store/history.rs` | Questions about finished runs: last success, needs, expected duration, and the history the views read. |
+| `store/history.rs` | Questions about finished runs: last success, needs, the same work done on a day (`done_for`, for `.until_done()`), expected duration, and the history the views read. Needs, `if_changed`, `latest_date_only` and `done_for` leave dry runs out. |
 | `store/chains.rs` | Reading chains and the runs in them, for the views. |
 | `store/run_lists.rs` | The one list of runs, filtered and paged. |
 | `store/queues.rs` | Each queue's longest-waiting runs and running counts. |
 | `store/pauses.rs` | Pauses, and the one rule for when a pause is in force (`pause_active!`), which every statement that reads pauses uses. |
 | `store/overrides.rs` | Dated overrides of schedules. |
-| `store/schedules.rs` | Schedules' state (watermark, next due time, times hash) and the requests that joined a run. |
+| `store/schedules.rs` | Schedules' state (watermark, next due time, times hash) and the scheduled requests that made no run (`occurrence_without_run`). |
 | `store/backfills.rs` | Backfills, for the driver and the operations. |
 | `store/workers.rs` | Workers' rows, and the windows in which a worker counts as seen: running (a minute), gone (a day). |
 | `store/sweeps.rs` | What the reaper's sweeps read: lost, expired and given-up runs. |
@@ -205,9 +205,9 @@ Every engine table is in schema `downbeat`, created by the migrations in
 | --- | --- | --- | --- |
 | `chain` | One row per chain: pipeline, first task, start time, backfill id, cancellation. | `store::runs::create`, `store::cancel` | Ending routine (cancelled?), chain and pipeline views, pruning |
 | `run` | Unfinished runs (`queued`, `running`) with their lease, fence, counters, keys, progress, checkpoint, call log. | Every start, the worker, the reaper | Claim, reaper, sweeps, RPC and console, backfill |
-| `run_history` | Finished runs with status, reasons, output, error chain, stderr tail, warnings, and who marked a run as succeeded and when. | The ending routine, mark as succeeded | Needs, `if_changed`, children's input, RPC and console, callbacks, pruning |
+| `run_history` | Finished runs with status, reasons, output, error chain, stderr tail, warnings, and who marked a run as succeeded and when. | The ending routine, mark as succeeded | Needs, `if_changed`, `.until_done()` (in the worker and in firing), children's input, RPC and console, callbacks, pruning |
 | `run_delivery` | The finished runs waiting for `on_event`, and when each is next due. | The ending routine and mark as succeeded, when there is an `on_event` | Callback delivery, which deletes a row once delivered; pruning |
-| `joined_request` | Scheduled requests that joined a queued run: schedule, due time, the run joined, when. Kept two days. | Firing | Calendar, pruning |
+| `occurrence_without_run` | Scheduled requests that made no run: schedule, due time, the run they joined or that had already done the work (`skipped_because`), when. Kept two days. | Firing | Calendar, pruning |
 | `schedule_state` | Per schedule: watermark, next due time, first and last registration, times hash. | Server registration and firing, override changes | Firing, task and schedule views |
 | `schedule_override` | Dated overrides. Unique per schedule and date. | RPC and console | Firing, calendar, previews |
 | `pause` | Active pauses of schedules, tasks and queues, and of everything (`kind = 'all'`). | RPC and console | Claim, firing, views, overdue check |
@@ -231,13 +231,13 @@ Indexes and what uses them:
 | `run_turn` unique on `run (turn_key) WHERE calls > 0` | Rule 2 (the function-start write fails on it) |
 | `run_task_chain` on `run (task_name, chain_id)` | "Is this child already in the chain?" |
 | `run_chain` on `run (chain_id)` | Reading and cancelling a chain; backfill progress |
-| `run_history_task` on `(task_name, finished_at DESC)` | A task's runs; last success for needs, `if_changed`, overdue |
+| `run_history_task` on `(task_name, finished_at DESC)` | A task's runs; last success for needs, `if_changed`, overdue; an undated task's work done on a day for `.until_done()` |
 | `run_history_finished` on `(finished_at DESC)` | The runs list |
 | `run_history_chain` on `(chain_id)` | Reading a chain; parents' endings; pruning |
 | `run_history_attention` on `(finished_at DESC) WHERE status = 'failed' OR warnings IS NOT NULL` | Failure lists; the report's warned runs |
 | `run_history_schedule` on `(schedule, due_at) WHERE schedule IS NOT NULL` | The calendar |
-| `run_history_dated` on `(task_name, for_date, finished_at DESC) WHERE for_date IS NOT NULL` | A dated task's last 30 dates; `if_changed` and `done_on_same_date` for a date; the Runs filter by date |
-| `joined_request` primary key `(schedule, due_at)` | The calendar |
+| `run_history_dated` on `(task_name, for_date, finished_at DESC) WHERE for_date IS NOT NULL` | A dated task's last 30 dates; `if_changed`, `done_on_same_date` and `.until_done()` for a date; the Runs filter by date |
+| `occurrence_without_run` primary key `(schedule, due_at)` | The calendar |
 | `audit_at` on `audit (at DESC)` | Pruning's delete of entries older than a year |
 | `audit_lapses` on `audit (task_name, schedule, at)` for the `task_overdue`, `task_recovered` and `schedule_failed` events | The watch's overdue and recovered checks; the schedules list's failing schedules |
 

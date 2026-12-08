@@ -130,7 +130,7 @@ async fn a_scheduled_request_that_joins_lowers_neither_priority_nor_due_time_nor
     fire().await.unwrap();
     let (runs, joins): (i64, i64) = sqlx::query_as(
         "SELECT (SELECT count(*) FROM downbeat.run WHERE task_name = 'ticker'),
-                (SELECT count(*) FROM downbeat.joined_request WHERE schedule = 'ticker' AND joined_run_id = $1)",
+                (SELECT count(*) FROM downbeat.occurrence_without_run WHERE schedule = 'ticker' AND run_id = $1)",
     )
     .bind(first)
     .fetch_one(&database.pool)
@@ -167,10 +167,11 @@ async fn a_scheduled_run_that_joins_keeps_the_later_expiry() {
     assert_eq!(runs, 1, "the second occurrence joined the queued run");
     let joined = joined.expect("both had an expiry, so the join keeps one");
     assert!(joined > first, "the join kept {joined}, not the later expiry; the first was {first}");
-    let joins: i64 = sqlx::query_scalar("SELECT count(*) FROM downbeat.joined_request WHERE schedule = 'ticker'")
-        .fetch_one(&database.pool)
-        .await
-        .unwrap();
+    let joins: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM downbeat.occurrence_without_run WHERE schedule = 'ticker'")
+            .fetch_one(&database.pool)
+            .await
+            .unwrap();
     assert_eq!(joins, 1);
 }
 
@@ -238,7 +239,7 @@ async fn a_joined_scheduled_request_shows_only_in_the_calendar_and_goes_after_tw
     let rpc = local_rpc_in(&database, ScheduleGroup::Ticker).await;
 
     // Each second the schedule asks for the same work again, and joins the one held run.
-    let joined = "SELECT count(*) >= 2 FROM downbeat.joined_request WHERE schedule = 'ticker'";
+    let joined = "SELECT count(*) >= 2 FROM downbeat.occurrence_without_run WHERE schedule = 'ticker'";
     support::eventually(&database.pool, joined, SOON).await;
     let (only, chain): (Uuid, Uuid) =
         sqlx::query_as("SELECT run_id, chain_id FROM downbeat.run WHERE task_name = 'ticker'")
@@ -247,15 +248,12 @@ async fn a_joined_scheduled_request_shows_only_in_the_calendar_and_goes_after_tw
             .unwrap();
     assert_eq!(only, held, "every occurrence joined the run started by hand");
     let requests: Vec<(DateTime<Utc>, Uuid)> = sqlx::query_as(
-        "SELECT due_at, joined_run_id FROM downbeat.joined_request WHERE schedule = 'ticker' ORDER BY due_at",
+        "SELECT due_at, run_id FROM downbeat.occurrence_without_run WHERE schedule = 'ticker' ORDER BY due_at",
     )
     .fetch_all(&database.pool)
     .await
     .unwrap();
-    assert!(
-        requests.iter().all(|(_, joined_run_id)| *joined_run_id == held),
-        "each names the run it joined: {requests:?}"
-    );
+    assert!(requests.iter().all(|(_, run_id)| *run_id == held), "each names the run it joined: {requests:?}");
     let in_history: i64 =
         sqlx::query_scalar("SELECT count(*) FROM downbeat.run_history WHERE skipped_because = 'joined'")
             .fetch_one(&database.pool)
@@ -297,16 +295,17 @@ async fn a_joined_scheduled_request_shows_only_in_the_calendar_and_goes_after_tw
         .sum();
     assert_eq!(skipped, 0, "the report counts no joined request");
 
-    sqlx::query("UPDATE downbeat.joined_request SET joined_at = now() - interval '3 days'")
+    sqlx::query("UPDATE downbeat.occurrence_without_run SET recorded_at = now() - interval '3 days'")
         .execute(&database.pool)
         .await
         .unwrap();
     downbeat::measure::prune(&database.pool, definition()).await.unwrap();
-    let left: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM downbeat.joined_request WHERE joined_at < now() - interval '2 days'")
-            .fetch_one(&database.pool)
-            .await
-            .unwrap();
+    let left: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM downbeat.occurrence_without_run WHERE recorded_at < now() - interval '2 days'",
+    )
+    .fetch_one(&database.pool)
+    .await
+    .unwrap();
     assert_eq!(left, 0, "joined requests go after two days");
 }
 
