@@ -1,8 +1,8 @@
 # Limits
 
 For product developers setting how a task's runs execute. It covers the limits a `#[task(…)]`
-attribute takes, their defaults, the ones that fail to compile, and queues. Its words are defined in
-the [glossary](../reference/glossary.md).
+attribute takes, their defaults, the ones that fail to compile, what happens when a run fails, and
+queues. Its words are defined in the [glossary](../reference/glossary.md).
 
 Limits say how a run of the task executes. They are written in `#[task(…)]` and nowhere else. None
 is required. Values are Rust expressions: `30.seconds()`, `5.minutes()`, `2.hours()` and
@@ -58,9 +58,26 @@ async fn rebuild_history(run: Run, date: ForDate) -> TaskResult<()> { Ok(()) }
 - The same values written any other way, such as with a `const`, are
   [`check` problems](testing.md#check) instead.
 - Give a task with `one_per` a queue of its own when it can build up a backlog of
-  thousands, because every claim on its queue reads the runs waiting their turn.
+  thousands, because every claim on its queue reads the runs waiting for the same work.
 - A start may give one run another timeout with `.timeout(…)` or `.no_timeout()`. That is the only
   way a run's limits differ from the task's.
+
+## When a run fails
+
+A run gets another attempt only when its task allows one. With the default `attempts = 1`, a
+failed run fails for good.
+
+- `attempts` counts failed calls. A wait (`not_ready`) or an interruption by a deploy is not one.
+- `retry_on` says which failures get another attempt: an error by default, a timeout or a crash
+  only when listed. A panic, `fail("…")`, a bad input or an output that is too large never does.
+- Between attempts the run waits in the queue as `backing_off`, for a delay that doubles from the
+  backoff's first value up to its maximum.
+- A run that fails for good starts no child, and its schedules fire as usual. To be told, write an
+  `on_event` callback ([Monitoring](../run/monitoring.md)). A person can retry the step or restart
+  from it ([Actions](../operate/actions.md)).
+
+How each ending of a function counts is in [how a function ends](tasks.md#how-a-function-ends);
+every failure reason is in [Runs](../operate/runs.md#how-a-run-failed-failed_because).
 
 ## Queues
 

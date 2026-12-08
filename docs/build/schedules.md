@@ -1,7 +1,8 @@
 # Schedules
 
 For product developers saying when tasks start. It covers `daily_at` and `every`, a schedule's
-rule, special days, zones, deployments with different schedules, and late occurrences.
+rule, zones, special days, late occurrences, pausing, deployments with different schedules, and
+where deploys are covered.
 
 Two words used here, with the rest in the [glossary](../reference/glossary.md):
 
@@ -126,7 +127,8 @@ How an occurrence is decided, in order:
   schedule. It must be quick and must not block. It is not called to plan: the next time the
   server looks at a schedule is the next of its times.
 - A rule that panics fails the schedule's firing, as `ScheduleFailed`, and it is tried again a
-  minute later. `check` fails on a rule that panics in the year ahead.
+  minute later. [`check`](testing.md#check) calls the rule ahead of time and fails on one that
+  panics.
 - Backfills do not ask the rule: a person chose the dates, and the task's dates rule decides which
   of them run.
 - Its answers show in the console and the API: the next run walks forward through the rule and the

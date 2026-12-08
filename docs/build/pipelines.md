@@ -1,8 +1,8 @@
 # Pipelines
 
 For product developers wiring tasks together. It covers links, joins, several links with
-`.or_after`, `.when` and branches, chains, needs, `if_changed`, and the rules that keep
-the same work from running twice. Its words are defined in the [glossary](../reference/glossary.md).
+`.or_after`, `.when` and branches, chains, what happens when a run ends, needs, `if_changed`, the
+order conditions are checked in, and the rules that keep the same work from running twice. Its words are defined in the [glossary](../reference/glossary.md).
 
 A pipeline is a function that names a group of tasks belonging to one flow, and says for each task
 what starts it and on what conditions. It reads from top to bottom as the flow. It may also be a
