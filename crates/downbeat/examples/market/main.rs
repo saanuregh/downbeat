@@ -30,7 +30,7 @@ pub struct Market {
     pub exchange: Exchange,
 }
 
-#[task(dates = trading_days, attempts = 3, backoff = 10.seconds()..=2.minutes(), keep_runs_at_most = 50)]
+#[task]
 pub async fn fetch_prices(run: Run, date: ForDate, market: &Market) -> TaskResult<Prices> {
     run.progress("asking the exchange");
     let count = market.exchange.prices_for(*date, run.now());
@@ -45,7 +45,7 @@ pub async fn fetch_prices(run: Run, date: ForDate, market: &Market) -> TaskResul
     })
 }
 
-#[task(if_changed, queue = HEAVY, timeout = 30.minutes())]
+#[task]
 pub(crate) async fn build_candles(run: Run, prices: Prices) -> TaskResult<Candles> {
     let mut built: u32 = run.last_checkpoint().unwrap_or(0);
     while built < prices.count {
@@ -66,7 +66,7 @@ pub(crate) async fn build_candles(run: Run, prices: Prices) -> TaskResult<Candle
     Ok(Candles { date: prices.date, rows: built })
 }
 
-#[task(dates = trading_days, expect_success_every = 26.hours())]
+#[task]
 async fn daily_report(_run: Run, date: ForDate, dry_run: DryRun) -> TaskResult<String> {
     if dry_run.is_on() {
         return Ok(format!("would write the report for {date}"));
@@ -108,7 +108,12 @@ fn half_hours_of_the_session() -> Vec<downbeat::chrono::NaiveTime> {
 fn market_hours(pipeline: &mut Pipeline<Market>, deployment: Deployment) {
     // In the demo's dev deployment a schedule with its own name fetches every five minutes all
     // day, so there is always something to watch.
-    let fetches = pipeline.task(fetch_prices);
+    let fetches = pipeline
+        .task(fetch_prices)
+        .dates(trading_days)
+        .attempts(3)
+        .backoff(10.seconds()..=2.minutes())
+        .keep_runs_at_most(50);
     match deployment {
         Deployment::Production => {
             fetches.schedule(daily_at(half_hours_of_the_session()));
@@ -117,12 +122,17 @@ fn market_hours(pipeline: &mut Pipeline<Market>, deployment: Deployment) {
             fetches.schedule(every(5.minutes()).named("fetch_prices_dev"));
         }
     }
-    pipeline.task(build_candles).after(fetch_prices);
+    pipeline.task(build_candles).if_changed().queue(HEAVY).timeout(30.minutes()).after(fetch_prices);
     pipeline.task(export_csv).after(build_candles);
 }
 
 fn after_close(pipeline: &mut Pipeline<Market>) {
-    pipeline.task(daily_report).schedule(daily_at([time!("16:00")])).needs(fetch_prices.done_on_same_date());
+    pipeline
+        .task(daily_report)
+        .dates(trading_days)
+        .expect_success_every(26.hours())
+        .schedule(daily_at([time!("16:00")]))
+        .needs(fetch_prices.done_on_same_date());
 }
 
 fn upkeep(pipeline: &mut Pipeline<Market>) {

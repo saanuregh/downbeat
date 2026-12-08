@@ -249,33 +249,29 @@ fn an_empty_daily_at_is_reported() {
     assert_reported(&problems, "plain: daily_at needs at least one time");
 }
 
-// A literal limit that cannot work does not compile, so these are written as consts, which only
-// `check` reads.
-const ONE_ATTEMPT: u16 = 1;
-const NO_ATTEMPTS: u16 = 0;
-const NO_RUNS: u32 = 0;
-const TEN_MINUTES: Duration = Duration::from_mins(10);
-const ONE_MINUTE: Duration = Duration::from_mins(1);
-
-#[task(attempts = ONE_ATTEMPT, retry_on = [Error, Timeout])]
+#[task]
 async fn retries_without_attempts(_run: Run) -> TaskResult<()> {
     Ok(())
 }
 
-#[task(attempts = ONE_ATTEMPT, backoff = 1.minutes())]
+#[task]
 async fn backs_off_without_attempts(_run: Run) -> TaskResult<()> {
     Ok(())
 }
 
-#[task(attempts = 2, retry_on = [Error, Timeout], backoff = 1.minutes())]
+#[task]
 async fn retries_with_attempts(_run: Run) -> TaskResult<()> {
     Ok(())
 }
 
 fn retry_limits(pipeline: &mut Pipeline) {
-    pipeline.task(retries_without_attempts);
-    pipeline.task(backs_off_without_attempts);
-    pipeline.task(retries_with_attempts);
+    pipeline.task(retries_without_attempts).attempts(1).retry_on([RetryOn::Error, RetryOn::Timeout]);
+    pipeline.task(backs_off_without_attempts).attempts(1).backoff(Duration::from_mins(1));
+    pipeline
+        .task(retries_with_attempts)
+        .attempts(2)
+        .retry_on([RetryOn::Error, RetryOn::Timeout])
+        .backoff(Duration::from_mins(1));
 }
 
 #[test]
@@ -289,61 +285,61 @@ fn a_retry_limit_with_one_attempt_is_reported() {
     );
 }
 
-#[task(attempts = NO_ATTEMPTS)]
+#[task]
 async fn no_attempts(_run: Run) -> TaskResult<()> {
     Ok(())
 }
 
-#[task(timeout = Duration::ZERO)]
+#[task]
 async fn zero_timeout(_run: Run) -> TaskResult<()> {
     Ok(())
 }
 
-#[task(recheck_every = Duration::ZERO)]
+#[task]
 async fn zero_recheck(_run: Run) -> TaskResult<()> {
     Ok(())
 }
 
-#[task(give_up_after = Duration::ZERO)]
+#[task]
 async fn zero_give_up(_run: Run) -> TaskResult<()> {
     Ok(())
 }
 
-#[task(keep_runs_at_most = NO_RUNS)]
+#[task]
 async fn keeps_no_runs(_run: Run) -> TaskResult<()> {
     Ok(())
 }
 
-#[task(kill_grace = Duration::ZERO)]
+#[task]
 async fn zero_kill_grace(_run: Run) -> TaskResult<()> {
     Ok(())
 }
 
-#[task(keep_runs_for = Duration::ZERO)]
+#[task]
 async fn keeps_runs_for_no_time(_run: Run) -> TaskResult<()> {
     Ok(())
 }
 
-#[task(expect_success_every = Duration::ZERO)]
+#[task]
 async fn expects_success_at_once(_run: Run) -> TaskResult<()> {
     Ok(())
 }
 
-#[task(attempts = 2, backoff = TEN_MINUTES..=ONE_MINUTE)]
+#[task]
 async fn backoff_above_its_max(_run: Run) -> TaskResult<()> {
     Ok(())
 }
 
 fn zero_limits(pipeline: &mut Pipeline) {
-    pipeline.task(no_attempts);
-    pipeline.task(zero_timeout);
-    pipeline.task(zero_recheck);
-    pipeline.task(zero_give_up);
-    pipeline.task(keeps_no_runs);
-    pipeline.task(backoff_above_its_max);
-    pipeline.task(zero_kill_grace);
-    pipeline.task(keeps_runs_for_no_time);
-    pipeline.task(expects_success_at_once);
+    pipeline.task(no_attempts).attempts(0);
+    pipeline.task(zero_timeout).timeout(Duration::ZERO);
+    pipeline.task(zero_recheck).recheck_every(Duration::ZERO);
+    pipeline.task(zero_give_up).give_up_after(Duration::ZERO);
+    pipeline.task(keeps_no_runs).keep_runs_at_most(0);
+    pipeline.task(backoff_above_its_max).attempts(2).backoff(Duration::from_mins(10)..=Duration::from_mins(1));
+    pipeline.task(zero_kill_grace).kill_grace(Duration::ZERO);
+    pipeline.task(keeps_runs_for_no_time).keep_runs_for(Duration::ZERO);
+    pipeline.task(expects_success_at_once).expect_success_every(Duration::ZERO);
 }
 
 #[test]

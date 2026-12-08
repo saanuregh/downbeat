@@ -14,7 +14,7 @@ pub async fn starts_line(_run: Run, input: Text) -> TaskResult<Text> {
 }
 
 /// On its own queue (served by no worker in the tests) and priority, after `starts_line`.
-#[task(queue = crate::QUICK, priority = 5)]
+#[task]
 pub async fn on_its_own_queue(_run: Run, input: Text) -> TaskResult<Text> {
     Ok(input)
 }
@@ -27,7 +27,7 @@ pub async fn counts_letters(_run: Run, input: Number) -> TaskResult<Number> {
 
 /// Its condition appends one line to `<input>.conditions` each time it is tested; its function
 /// takes three seconds. A test can see whether the run was prepared more than once.
-#[task(accepts = counts_conditions, attempts = 2, backoff = 1.seconds(), retry_on = [Error, Crash])]
+#[task]
 pub async fn prepared_once(_run: Run, input: Text) -> TaskResult<()> {
     let _ = input;
     tokio::time::sleep(Duration::from_secs(3)).await;
@@ -44,7 +44,7 @@ pub(crate) fn counts_conditions(input: &Text) -> bool {
 }
 
 /// Fails for a negative number.
-#[task(timeout = 1.minutes(), keep_runs_at_most = 20)]
+#[task]
 pub async fn frequent_flop(_run: Run, input: Number) -> TaskResult<Number> {
     if input.n < 0 {
         return Err(TaskError::msg("a negative number fails on purpose"));
@@ -105,7 +105,7 @@ pub async fn after_warns(_run: Run, input: Text) -> TaskResult<Text> {
 
 /// Its first call warns, leaves the file its input names and fails; the next call succeeds without
 /// warning.
-#[task(attempts = 2, backoff = 1.seconds())]
+#[task]
 pub async fn warns_then_recovers(run: Run, input: Text) -> TaskResult<()> {
     if std::path::Path::new(&input.text).exists() {
         return Ok(());
@@ -123,7 +123,7 @@ pub async fn warns_then_fails(run: Run) -> TaskResult<()> {
 }
 
 /// Warns, then outlasts its one-second timeout and returns once asked to stop, inside its grace.
-#[task(timeout = 1.seconds())]
+#[task]
 pub async fn warns_then_times_out(run: Run) -> TaskResult<()> {
     run.warn("fell back before timing out");
     run.cancelled().await;

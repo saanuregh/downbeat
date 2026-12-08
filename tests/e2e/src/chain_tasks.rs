@@ -22,7 +22,7 @@ pub async fn after_may_fail(_run: Run, input: Text) -> TaskResult<Text> {
 }
 
 /// Backfilled by date: only the 31st is a date it has, so its schedule fires on the 31st only.
-#[task(dates = only_the_31st)]
+#[task]
 pub async fn backfilled_day(_run: Run, date: ForDate) -> TaskResult<NaiveDate> {
     Ok(*date)
 }
@@ -34,14 +34,14 @@ pub async fn every_hour_all_day(_run: Run) -> TaskResult<()> {
 }
 
 /// Keeps at most three chains; tests put its history straight into the tables.
-#[task(keep_runs_at_most = 3)]
+#[task]
 pub async fn keeps_three(_run: Run) -> TaskResult<()> {
     Ok(())
 }
 
 /// Backfilled by date: its dates are the 1st and the 3rd of each month, and its schedule fires on
 /// the 1st to the 3rd.
-#[task(dates = the_first_and_the_third)]
+#[task]
 pub async fn backfilled_early_day(_run: Run, date: ForDate) -> TaskResult<NaiveDate> {
     Ok(*date)
 }
@@ -94,12 +94,13 @@ pub(crate) fn chain_rules_tasks(pipeline: &mut Pipeline<AppState>, schedules: Sc
     pipeline.task(rolls_up).after(first_writer).or_after(second_writer.when(wrote_rows).map(rolled));
     pipeline
         .task(backfilled_day)
+        .dates(only_the_31st)
         .schedules(schedules.when_in(RULES, daily_at([time!("00:00")]).named("backfilled_on_the_31st")));
     pipeline
         .task(every_hour_all_day)
         .schedules(schedules.when_in(&[ScheduleGroup::Hourly], every(1.hours()).named("every_hour")));
-    pipeline.task(keeps_three);
-    pipeline.task(backfilled_early_day).schedules(
+    pipeline.task(keeps_three).keep_runs_at_most(3);
+    pipeline.task(backfilled_early_day).dates(the_first_and_the_third).schedules(
         schedules.when_in(
             RULES,
             daily_at([time!("00:00")]).named("early_days_but_the_second").decide(|o| {

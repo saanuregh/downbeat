@@ -10,14 +10,14 @@ use crate::accounts::Broker;
 use crate::{HEAVY, Market};
 
 /// Rebuilds the search index, on the heavy queue with an hour to finish, under a name of its own.
-#[task(name = "rebuild_index", queue = HEAVY, timeout = 1.hours(), attempts = 2)]
+#[task(name = "rebuild_index")]
 async fn rebuild_search_index(run: Run) -> TaskResult<()> {
     run.progress("rebuilding the search index");
     Ok(())
 }
 
 /// Exists to show a retry in the demo: the first attempt fails, the second succeeds.
-#[task(attempts = 3, backoff = 5.seconds()..=20.seconds())]
+#[task]
 pub(crate) async fn fails_once(run: Run) -> TaskResult<()> {
     if run.attempt() == 1 {
         return Err(TaskError::msg("the first attempt fails on purpose"));
@@ -28,7 +28,7 @@ pub(crate) async fn fails_once(run: Run) -> TaskResult<()> {
 
 /// Exists to show a timeout in the demo: the first attempt runs past its three seconds and is
 /// tried again, and the second returns at once.
-#[task(timeout = 3.seconds(), retry_on = [Error, Timeout], attempts = 2, kill_grace = 2.seconds())]
+#[task]
 pub(crate) async fn times_out_once(run: Run) -> TaskResult<()> {
     if run.attempt() == 1 {
         run.progress("sleeping for 10 seconds");
@@ -55,7 +55,7 @@ pub(crate) async fn crashes_on_purpose(_run: Run) -> TaskResult<()> {
 }
 
 /// Waits for the day's upload, which arrives two minutes after the run is due.
-#[task(recheck_every = 30.seconds(), give_up_after = 1.hours())]
+#[task]
 pub(crate) async fn wait_for_upload(run: Run) -> TaskResult<()> {
     if run.now() < run.due_at() + downbeat::chrono::Duration::minutes(2) {
         return not_ready("the upload has not arrived");
@@ -122,12 +122,17 @@ pub(crate) fn upload_report() -> Program {
 }
 
 pub(crate) fn batch(pipeline: &mut Pipeline<Market>) {
-    pipeline.task(rebuild_search_index);
-    pipeline.task(fails_once);
-    pipeline.task(times_out_once);
+    pipeline.task(rebuild_search_index).queue(HEAVY).timeout(1.hours()).attempts(2);
+    pipeline.task(fails_once).attempts(3).backoff(5.seconds()..=20.seconds());
+    pipeline
+        .task(times_out_once)
+        .timeout(3.seconds())
+        .retry_on([RetryOn::Error, RetryOn::Timeout])
+        .attempts(2)
+        .kill_grace(2.seconds());
     pipeline.task(panics_on_purpose);
     pipeline.task(crashes_on_purpose);
-    pipeline.task(wait_for_upload);
+    pipeline.task(wait_for_upload).recheck_every(30.seconds()).give_up_after(1.hours());
     pipeline.task(fan_out_reports);
     pipeline.task(render_report);
     pipeline.task(read_instruments);

@@ -34,7 +34,7 @@ pub async fn on_the_clock(_run: Run) -> TaskResult<()> {
 }
 
 /// Has only the 31sts, so its schedule's calendar of 2030-01-31 shows its normal times.
-#[task(dates = only_the_31st)]
+#[task]
 pub async fn on_the_31st(_run: Run) -> TaskResult<()> {
     Ok(())
 }
@@ -58,14 +58,14 @@ pub const STAGGER_EVERY: std::time::Duration = std::time::Duration::from_mins(9)
 pub const ALWAYS_SKIPS: &str = "this schedule's rule skips every occurrence";
 
 /// Started by most schedules here, which never fire: its dates rule turns every date off.
-#[task(dates = never_a_date)]
+#[task]
 pub async fn never_on_the_clock(_run: Run) -> TaskResult<()> {
     Ok(())
 }
 
 /// Dated, with a dates rule that panics, so its dates cannot be read and its schedule
 /// `dates_rule_panics` cannot fire.
-#[task(dates = panics_on_purpose)]
+#[task]
 pub async fn on_a_panicking_rule(_run: Run, date: ForDate) -> TaskResult<NaiveDate> {
     Ok(*date)
 }
@@ -77,7 +77,7 @@ pub async fn takes_a_day(_run: Run, day: NaiveDate) -> TaskResult<NaiveDate> {
 }
 
 /// Always fails, so a backfill of it stops at its first date. Its dates are the 31sts.
-#[task(dates = only_the_31st)]
+#[task]
 pub async fn fails_on_its_day(_run: Run, date: ForDate) -> TaskResult<NaiveDate> {
     Err(TaskError::msg(format!("{date} fails on purpose")))
 }
@@ -111,6 +111,7 @@ pub(crate) fn scheduling_rules_tasks(pipeline: &mut Pipeline<AppState>, schedule
         );
     pipeline
         .task(on_the_31st)
+        .dates(only_the_31st)
         .schedules(schedules.when_in(
             RULES,
             daily_at([time!("09:00"), time!("09:30"), time!("10:00")]).named("three_times_on_the_31st"),
@@ -126,6 +127,7 @@ pub(crate) fn scheduling_rules_tasks(pipeline: &mut Pipeline<AppState>, schedule
         );
     let mut never = pipeline
         .task(never_on_the_clock)
+        .dates(never_a_date)
         .schedules(schedules.when_in(RULES, at_three().named("never_fires")))
         .schedules(schedules.when_in(RULES, at_three().named("missed_at_three")))
         .schedules(schedules.when_in(RULES, every(1.hours()).named("all_day_every")))
@@ -135,7 +137,10 @@ pub(crate) fn scheduling_rules_tasks(pipeline: &mut Pipeline<AppState>, schedule
     for index in 0..CROWD {
         never = never.schedules(schedules.when_in(RULES, at_three().named(&format!("crowd_{index:02}"))));
     }
-    pipeline.task(on_a_panicking_rule).schedules(schedules.when_in(RULES, at_three().named("dates_rule_panics")));
+    pipeline
+        .task(on_a_panicking_rule)
+        .dates(panics_on_purpose)
+        .schedules(schedules.when_in(RULES, at_three().named("dates_rule_panics")));
     // Fires at 03:00 only, which no test waits for; its input is a date. The other two each run on
     // every other date and skip the dates between, so of two days in a row one runs under each;
     // their inputs differ, so neither joins the other's run.
@@ -161,5 +166,5 @@ pub(crate) fn scheduling_rules_tasks(pipeline: &mut Pipeline<AppState>, schedule
             ),
         );
     // Its task has only the 31sts, so a backfill over a range has few dates.
-    pipeline.task(fails_on_its_day).schedules(schedules.when_in(RULES, midnight()));
+    pipeline.task(fails_on_its_day).dates(only_the_31st).schedules(schedules.when_in(RULES, midnight()));
 }

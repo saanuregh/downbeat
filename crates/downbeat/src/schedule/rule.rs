@@ -11,9 +11,9 @@ use serde_json::Value;
 use crate::dates::DateIs;
 use crate::task::{TaskData, decode};
 
-/// A task's `dates` rule, as `#[task(dates = …)]` takes it: a function of the date,
+/// A task's `dates` rule, as `.dates(…)` on its pipeline entry takes it: a function of the date,
 /// `fn(NaiveDate) -> DateIs`, or of the date and the task's input, `fn(NaiveDate, &I) -> DateIs`.
-/// `M` tells the two shapes apart and is always inferred. The attribute takes the function's path,
+/// `M` tells the two shapes apart and is always inferred. The setter takes the named function,
 /// and shows its name wherever the rule has an effect. A rule that reads something loaded, such as
 /// a holiday calendar, keeps it in a `static` loaded before the definition is built: a rule must
 /// not block, because it runs on async threads, sometimes while a transaction holds a lock.

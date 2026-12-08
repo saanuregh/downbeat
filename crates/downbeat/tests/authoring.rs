@@ -42,7 +42,7 @@ struct Exchange {
     files: Vec<String>,
 }
 
-#[task(attempts = 3, backoff = 30.seconds()..=10.minutes())]
+#[task]
 async fn bhav_archive(run: Run, date: ForDate, market: &Market) -> TaskResult<Archive> {
     let day = TradingDay(*date);
     let exchange = &market.exchange;
@@ -56,12 +56,12 @@ async fn bhav_archive(run: Run, date: ForDate, market: &Market) -> TaskResult<Ar
     Ok(Archive { day, sha256: exchange.files.join(","), count: exchange.files.len(), fetched_at: "now".into() })
 }
 
-#[task(accepts = has_files, if_changed, queue = HEAVY, timeout = 3.hours())]
+#[task]
 async fn bhav_candles(_run: Run, archive: Archive) -> TaskResult<Candles> {
     Ok(Candles { day: archive.day, rows: archive.count as u64 * 100 })
 }
 
-#[task(one_per = broker_id, attempts = 3, retry_on = [Error, Timeout])]
+#[task]
 async fn eod_report(_run: Run, input: OhlcInput) -> TaskResult<()> {
     let _ = input;
     Ok(())
@@ -81,7 +81,7 @@ async fn snapshot_tomorrow(run: Run, day: TradingDay) -> TaskResult<()> {
     Ok(())
 }
 
-#[task(queue = HEAVY, keep_runs_at_most = 20)]
+#[task]
 async fn token_refresh(_run: Run) -> TaskResult<()> {
     Ok(())
 }
@@ -92,7 +92,7 @@ async fn day_report(_run: Run, (archive, candles): (Archive, Candles)) -> TaskRe
     Ok(())
 }
 
-#[program(queue = HEAVY, timeout = 2.hours())]
+#[program]
 fn eod_ohlc(input: OhlcInput) -> Program {
     Program::new("./compute")
         .args(["eod-ohlc", "--date"])
@@ -112,25 +112,36 @@ fn has_files(archive: &Archive) -> bool {
 fn end_of_day(pipeline: &mut Pipeline<Market>) {
     pipeline
         .task(bhav_archive)
+        .attempts(3)
+        .backoff(30.seconds()..=10.minutes())
         .schedule(every(30.minutes()))
         .schedule(daily_at([time!("07:30")]).named("morning"))
         .schedule(daily_at([time!("19:00")]).named("evening").decide(always));
-    pipeline.task(bhav_candles).after(bhav_archive);
+    pipeline.task(bhav_candles).accepts(has_files).if_changed().queue(HEAVY).timeout(3.hours()).after(bhav_archive);
     pipeline.task(snapshot_candles);
-    pipeline.task(eod_ohlc).after(bhav_archive.map(|a: Archive| OhlcInput { date: a.day.0, broker_id: 1 }));
-    pipeline.task(eod_report).after(bhav_archive.map(|a: Archive| OhlcInput { date: a.day.0, broker_id: 2 }));
+    pipeline
+        .task(eod_ohlc)
+        .queue(HEAVY)
+        .timeout(2.hours())
+        .after(bhav_archive.map(|a: Archive| OhlcInput { date: a.day.0, broker_id: 1 }));
+    pipeline
+        .task(eod_report)
+        .one_per("broker_id")
+        .attempts(3)
+        .retry_on([RetryOn::Error, RetryOn::Timeout])
+        .after(bhav_archive.map(|a: Archive| OhlcInput { date: a.day.0, broker_id: 2 }));
     pipeline.task(day_report).after((bhav_archive, bhav_candles));
     pipeline.task(snapshot_tomorrow);
 }
 
 /// A dated task: it works for one date, and takes a broker as its other input.
-#[task(dates = nse_dates)]
+#[task]
 async fn broker_statement(_run: Run, date: ForDate, broker_id: u32) -> TaskResult<String> {
     Ok(format!("broker {broker_id} on {date}"))
 }
 
 /// A dated program task, run for the latest date only.
-#[program(latest_date_only)]
+#[program]
 fn export_statement(date: ForDate, broker_id: u32) -> Program {
     Program::new("/bin/export").arg(broker_id).arg(date)
 }
@@ -152,14 +163,17 @@ fn pre_market(pipeline: &mut Pipeline<Market>, refresh_at: chrono::NaiveTime) {
     // A rule's date kind is inferred from the task: a closure, a named fn or a generic fn.
     pipeline
         .task(token_refresh)
+        .queue(HEAVY)
+        .keep_runs_at_most(20)
         .schedule(daily_at([refresh_at]))
         .schedule(daily_at([time!("12:00")]).named("token_refresh_noon").decide(|_| Fire::run()))
         .schedule(every(6.hours()).named("token_refresh_often").decide(always));
     pipeline
         .task(broker_statement)
+        .dates(nse_dates)
         .schedule(daily_at([time!("07:00")]).input(7).decide(the_nse_date_before))
         .needs(broker_dates.done_on_same_date());
-    pipeline.task(export_statement).after(broker_statement.map(|_: String| 7));
+    pipeline.task(export_statement).latest_date_only().after(broker_statement.map(|_: String| 7));
     pipeline.task(broker_dates);
 }
 
@@ -246,11 +260,10 @@ fn a_finished_run_can_be_made_up_for_a_callback_test() {
 
 #[test]
 fn limits_come_from_the_attribute() {
-    // The attribute writes the limits into a hidden function on the task's handle.
-    let limits = bhav_candles::__limits();
-    assert_eq!(limits.queue, HEAVY);
-    assert_eq!(limits.timeout, 3.hours());
-    assert_eq!(token_refresh::__limits().keep_runs_at_most, Some(20));
+    // The pipeline entry's setters write the task's limits, which check prints under the task.
+    let printed = downbeat::testing::check(definition()).unwrap().pipelines;
+    assert!(printed.contains("    queue heavy\n    timeout 3h\n  day_report\n"), "{printed}");
+    assert!(printed.contains("    queue heavy\n    keep at most 20 runs\n"), "{printed}");
 }
 
 #[test]

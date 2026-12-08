@@ -22,7 +22,7 @@ fn all_but_yesterday(date: NaiveDate) -> DateIs {
 
 /// Started by two schedules: one for its occurrence's date, one whose rule chooses the valid date
 /// before it.
-#[task(dates = all_but_yesterday)]
+#[task]
 pub async fn dated_clock(_run: Run, date: ForDate) -> TaskResult<NaiveDate> {
     Ok(*date)
 }
@@ -34,13 +34,13 @@ pub async fn dated_parent(_run: Run, date: ForDate, input: Text) -> TaskResult<T
 }
 
 /// Follows `dated_parent`; only odd dates are valid for it.
-#[task(dates = odd_days)]
+#[task]
 pub async fn dated_child(_run: Run, date: ForDate, input: Text) -> TaskResult<Text> {
     Ok(Text { text: format!("{} then {date}", input.text) })
 }
 
 /// Follows `dated_parent`, skipped when its input is the one it last succeeded on for the date.
-#[task(if_changed)]
+#[task]
 pub async fn dated_if_changed(_run: Run, date: ForDate, input: Text) -> TaskResult<Text> {
     let _ = date;
     Ok(input)
@@ -94,7 +94,7 @@ pub async fn needs_same_date(_run: Run, date: ForDate) -> TaskResult<NaiveDate> 
 }
 
 /// Runs only for the latest date.
-#[task(latest_date_only)]
+#[task]
 pub async fn latest_only(_run: Run, date: ForDate) -> TaskResult<NaiveDate> {
     Ok(*date)
 }
@@ -115,27 +115,27 @@ fn before_today(date: NaiveDate) -> DateIs {
 }
 
 /// Dated, with no date of today: running its schedule now is for its latest date, yesterday.
-#[task(dates = before_today)]
+#[task]
 pub async fn yesterday_at_most(_run: Run, date: ForDate) -> TaskResult<NaiveDate> {
     Ok(*date)
 }
 
 /// The root of a chain whose followers name the same `dates` rule: only odd dates are its.
-#[task(dates = odd_days)]
+#[task]
 pub async fn odd_root(_run: Run, date: ForDate) -> TaskResult<()> {
     let _ = date;
     Ok(())
 }
 
 /// Follows `odd_root` and names the same `dates` rule.
-#[task(dates = odd_days)]
+#[task]
 pub async fn odd_follower(_run: Run, date: ForDate) -> TaskResult<()> {
     let _ = date;
     Ok(())
 }
 
 /// Follows `odd_follower` and names the same `dates` rule.
-#[task(dates = odd_days)]
+#[task]
 pub async fn odd_last(_run: Run, date: ForDate) -> TaskResult<NaiveDate> {
     Ok(*date)
 }
@@ -152,7 +152,7 @@ fn today_off(date: NaiveDate) -> DateIs {
 }
 
 /// Undated, with dates that leave out today.
-#[task(dates = today_off)]
+#[task]
 pub async fn undated_today_off(_run: Run) -> TaskResult<()> {
     Ok(())
 }
@@ -163,7 +163,7 @@ fn panics_when_asked(_market: &Text) -> bool {
 }
 
 /// Undated, with dates that leave out today, and an `accepts` rule that panics.
-#[task(dates = today_off, accepts = panics_when_asked)]
+#[task]
 pub async fn today_off_accepts_panics(_run: Run, market: Text) -> TaskResult<()> {
     let _ = market;
     Ok(())
@@ -175,7 +175,7 @@ fn market_open(_date: NaiveDate, market: &Text) -> DateIs {
 }
 
 /// Dated, for one market, with the market's own dates.
-#[task(dates = market_open)]
+#[task]
 pub async fn market_dated(_run: Run, date: ForDate, market: Text) -> TaskResult<Text> {
     Ok(Text { text: format!("{} on {date}", market.text) })
 }
@@ -189,7 +189,7 @@ fn ready_in_a_century(date: NaiveDate) -> DateIs {
 }
 
 /// Dated, with dates that are never ready.
-#[task(dates = ready_in_a_century)]
+#[task]
 pub async fn never_ready(_run: Run, date: ForDate) -> TaskResult<NaiveDate> {
     Ok(*date)
 }
@@ -203,7 +203,7 @@ fn ready_after_its_day(date: NaiveDate) -> DateIs {
 }
 
 /// Dated, each date ready once it has ended.
-#[task(dates = ready_after_its_day)]
+#[task]
 pub async fn ready_when_ended(_run: Run, date: ForDate) -> TaskResult<NaiveDate> {
     Ok(*date)
 }
@@ -220,14 +220,14 @@ fn by_its_midnight(date: NaiveDate) -> DateIs {
 }
 
 /// Dated, with runs that may start no later than their date's midnight.
-#[task(dates = by_its_midnight)]
+#[task]
 pub async fn starts_by_midnight(_run: Run, date: ForDate) -> TaskResult<()> {
     let _ = date;
     Ok(())
 }
 
 /// Follows `starts_by_midnight` with the same `dates` rule.
-#[task(dates = by_its_midnight)]
+#[task]
 pub async fn follows_by_midnight(_run: Run, date: ForDate) -> TaskResult<NaiveDate> {
     Ok(*date)
 }
@@ -238,7 +238,7 @@ fn by_its_own_midnight(date: NaiveDate) -> DateIs {
 }
 
 /// Follows `starts_by_midnight` with a `dates` rule of its own.
-#[task(dates = by_its_own_midnight)]
+#[task]
 pub async fn follows_by_own_midnight(_run: Run, date: ForDate) -> TaskResult<NaiveDate> {
     Ok(*date)
 }
@@ -258,7 +258,7 @@ fn by_the_input(_date: NaiveDate, deadline: &Deadline) -> DateIs {
 }
 
 /// Undated; its first call outlasts its latest start and fails, so its second may not start.
-#[task(dates = by_the_input, attempts = 2, backoff = 1.seconds())]
+#[task]
 pub async fn deadline_in_input(run: Run, deadline: Deadline) -> TaskResult<()> {
     if run.attempt() == 1 {
         let left = deadline.at.map_or_default(|at| (at - chrono::Utc::now()).to_std().unwrap_or_default());
@@ -281,7 +281,7 @@ fn in_the_window(_date: NaiveDate, window: &Window) -> DateIs {
 }
 
 /// Undated; a run waits for its window to open, and expires once it has closed.
-#[task(dates = in_the_window)]
+#[task]
 pub async fn waits_then_expires(_run: Run, window: Window) -> TaskResult<()> {
     let _ = window;
     Ok(())
@@ -292,21 +292,24 @@ pub(crate) fn dated_rules_tasks(pipeline: &mut Pipeline<AppState>, schedules: Sc
     const FIRING: &[ScheduleGroup] = &[ScheduleGroup::Firing];
     pipeline
         .task(undated_today_off)
+        .dates(today_off)
         .schedules(schedules.when_in(RULES, daily_at([time!("03:00")]).named("undated_today_off")));
-    pipeline.task(today_off_accepts_panics);
-    pipeline.task(market_dated);
-    pipeline.task(never_ready);
-    pipeline.task(ready_when_ended);
+    pipeline.task(today_off_accepts_panics).dates(today_off).accepts(panics_when_asked);
+    pipeline.task(market_dated).dates(market_open);
+    pipeline.task(never_ready).dates(ready_in_a_century);
+    pipeline.task(ready_when_ended).dates(ready_after_its_day);
     pipeline
         .task(starts_by_midnight)
+        .dates(by_its_midnight)
         .schedules(schedules.when_in(FIRING, every(10.minutes()).named("starts_by_midnight_today")));
-    pipeline.task(follows_by_midnight).after(starts_by_midnight);
-    pipeline.task(follows_by_own_midnight).after(starts_by_midnight);
-    pipeline.task(deadline_in_input);
-    pipeline.task(waits_then_expires);
+    pipeline.task(follows_by_midnight).dates(by_its_midnight).after(starts_by_midnight);
+    pipeline.task(follows_by_own_midnight).dates(by_its_own_midnight).after(starts_by_midnight);
+    pipeline.task(deadline_in_input).dates(by_the_input).attempts(2).backoff(1.seconds());
+    pipeline.task(waits_then_expires).dates(in_the_window);
     pipeline.task(needs_odd_root).needs(odd_root.done_on_same_date());
     pipeline
         .task(dated_clock)
+        .dates(all_but_yesterday)
         .schedules(schedules.when_in(FIRING, every(10.minutes()).named("dated_today")))
         .schedules(schedules.when_in(
             FIRING,
@@ -318,12 +321,12 @@ pub(crate) fn dated_rules_tasks(pipeline: &mut Pipeline<AppState>, schedules: Sc
             }),
         ));
     pipeline.task(dated_parent);
-    pipeline.task(dated_child).after(dated_parent);
-    pipeline.task(odd_root);
-    pipeline.task(odd_follower).after(odd_root);
-    pipeline.task(odd_last).after(odd_follower);
+    pipeline.task(dated_child).dates(odd_days).after(dated_parent);
+    pipeline.task(odd_root).dates(odd_days);
+    pipeline.task(odd_follower).dates(odd_days).after(odd_root);
+    pipeline.task(odd_last).dates(odd_days).after(odd_follower);
     pipeline.task(every_date_follower).after(odd_root);
-    pipeline.task(dated_if_changed).after(dated_parent);
+    pipeline.task(dated_if_changed).if_changed().after(dated_parent);
     pipeline.task(undated_parent);
     pipeline.task(dated_after_undated).after(undated_parent);
     pipeline.task(undated_middle).after(dated_parent);
@@ -331,9 +334,10 @@ pub(crate) fn dated_rules_tasks(pipeline: &mut Pipeline<AppState>, schedules: Sc
     pipeline.task(dated_target);
     pipeline.task(dated_starter);
     pipeline.task(needs_same_date).needs(dated_parent.done_on_same_date());
-    pipeline.task(latest_only);
+    pipeline.task(latest_only).latest_date_only();
     pipeline.task(dated_program);
     pipeline
         .task(yesterday_at_most)
+        .dates(before_today)
         .schedules(schedules.when_in(RULES, daily_at([time!("03:00")]).named("yesterday_at_most")));
 }

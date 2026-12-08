@@ -1,6 +1,6 @@
-//! Limits: how a run of a task executes. Written in `#[task(…)]` or `#[program(…)]`, which build a
-//! [`Limits`] from the defaults; the macros' generated code reaches these types through
-//! `__private`.
+//! Limits: how a run of a task executes. Set on the task's pipeline entry, or by the `#[task]` and
+//! `#[program]` macros' keys, which build a [`Limits`] from the defaults; the macros' generated code
+//! reaches these types through `__private`.
 
 use std::ops::RangeInclusive;
 use std::time::Duration;
@@ -8,8 +8,8 @@ use std::time::Duration;
 use super::Queue;
 use crate::units::format_duration;
 
-/// Every limit a task can set, with the defaults from the design. `#[task(…)]` builds one of these
-/// from its arguments, starting from [`Limits::DEFAULT`].
+/// Every limit a task can set, with the defaults from the design. `#[task]` builds one of these
+/// from its keys, starting from [`Limits::DEFAULT`], and the pipeline entry's setters change it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Limits {
     /// The lane the run waits in. A worker serves chosen queues.
@@ -251,8 +251,7 @@ pub enum Turn {
     OnePer(OnePerField),
 }
 
-/// The input field `one_per` names. Only `#[task(one_per = field)]` builds one, because a turn on a
-/// field needs the function that reads the field's value, which the macro generates beside it.
+/// The input field `one_per` names, as the input's JSON spells it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OnePerField(pub(crate) &'static str);
 

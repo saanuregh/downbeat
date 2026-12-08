@@ -16,35 +16,35 @@ pub(crate) fn sessions_after_close(date: NaiveDate) -> DateIs {
 }
 
 /// The day's report, from its prices and its candles, written once the market has closed.
-#[task(dates = sessions_after_close)]
+#[task]
 pub(crate) async fn day_report(run: Run, date: ForDate, (prices, candles): (Prices, Candles)) -> TaskResult<String> {
     run.progress(format!("{} prices, {} candles", prices.count, candles.rows));
     Ok(format!("report for {date}: {} prices in {} candles", prices.count, candles.rows))
 }
 
 /// A one-line digest of the day for the morning email: just how many prices traded.
-#[task(dates = trading_days)]
+#[task]
 async fn day_digest(run: Run, date: ForDate, count: u32) -> TaskResult<String> {
     run.progress(format!("digesting {date}"));
     Ok(format!("{date}: {count} prices"))
 }
 
 /// Refreshes the website's cache of the newest candles; an older date never overwrites it.
-#[task(latest_date_only)]
+#[task]
 async fn refresh_cache(run: Run, date: ForDate) -> TaskResult<()> {
     run.progress(format!("caching the candles of {date}"));
     Ok(())
 }
 
 /// The day's summary, written in the evening and again the next morning once late trades are in.
-#[task(dates = trading_days)]
+#[task]
 async fn summarise_day(run: Run, date: ForDate) -> TaskResult<u32> {
     run.progress(format!("summarising {date}"));
     Ok(12)
 }
 
 /// Publishes what `summarise_day` made, for the same day.
-#[task(dates = trading_days)]
+#[task]
 async fn publish_summary(run: Run, date: ForDate, rows: u32) -> TaskResult<()> {
     run.progress(format!("publishing {rows} rows for {date}"));
     Ok(())
@@ -83,7 +83,7 @@ async fn backup_database(run: Run) -> TaskResult<()> {
 
 /// Polls the news feed, which publishes every quarter of an hour; between those it skips. Its
 /// runs are many and small, so they are kept for two days only.
-#[task(keep_runs_for = 2.days())]
+#[task]
 pub(crate) async fn poll_feed(run: Run) -> TaskResult<u32> {
     let minute = run.now().minute() % 15;
     if minute >= 3 {
@@ -95,7 +95,7 @@ pub(crate) async fn poll_feed(run: Run) -> TaskResult<u32> {
 }
 
 /// Clears today's intraday quotes after the close, on trading days only.
-#[task(dates = trading_days)]
+#[task]
 async fn clear_intraday_quotes(run: Run) -> TaskResult<()> {
     run.progress(format!("clearing the intraday quotes of {}", run.today()));
     Ok(())
@@ -110,14 +110,15 @@ fn the_trading_day_before(o: &Occurrence) -> Fire<Dated> {
 }
 
 pub(crate) fn reports(pipeline: &mut Pipeline<Market>, deployment: Deployment) {
-    pipeline.task(day_report).after((fetch_prices, build_candles));
-    pipeline.task(day_digest).after((fetch_prices, build_candles).map(|(prices, _)| prices.count));
-    pipeline.task(refresh_cache).after(build_candles.map(|_| ()));
+    pipeline.task(day_report).dates(sessions_after_close).after((fetch_prices, build_candles));
+    pipeline.task(day_digest).dates(trading_days).after((fetch_prices, build_candles).map(|(prices, _)| prices.count));
+    pipeline.task(refresh_cache).latest_date_only().after(build_candles.map(|_| ()));
     pipeline
         .task(summarise_day)
+        .dates(trading_days)
         .schedule(daily_at([time!("18:00")]))
         .schedule(daily_at([time!("07:30")]).named("summarise_day_next_morning").decide(the_trading_day_before));
-    pipeline.task(publish_summary).after(summarise_day);
+    pipeline.task(publish_summary).dates(trading_days).after(summarise_day);
     pipeline.task(close_ledger).schedule(daily_at([time!("23:30")]));
     pipeline.task(export_ledger).after(close_ledger);
     pipeline.task(monthly_invoices).schedule(
@@ -130,10 +131,10 @@ pub(crate) fn reports(pipeline: &mut Pipeline<Market>, deployment: Deployment) {
     if deployment == Deployment::Production {
         backups.schedule(daily_at([time!("03:00")]));
     }
-    let polls = pipeline.task(poll_feed);
+    let polls = pipeline.task(poll_feed).keep_runs_for(2.days());
     match deployment {
         Deployment::Production => polls.schedule(every(1.minutes())),
         Deployment::Dev => polls.schedule(every(15.minutes()).named("poll_feed_dev")),
     };
-    pipeline.task(clear_intraday_quotes).schedule(daily_at([time!("16:00")]));
+    pipeline.task(clear_intraday_quotes).dates(trading_days).schedule(daily_at([time!("16:00")]));
 }

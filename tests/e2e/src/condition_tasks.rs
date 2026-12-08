@@ -42,7 +42,7 @@ pub async fn needs_recent_success(_run: Run, input: Number) -> TaskResult<Number
 
 /// Its `accepts` test appends a line to `<input>.accepts` and is true; its need, a success of
 /// `done_recently` within four seconds, is not met in a fresh database.
-#[task(accepts = counted_accepts)]
+#[task]
 pub async fn counts_its_tests(_run: Run, input: Text) -> TaskResult<Text> {
     Ok(input)
 }
@@ -71,7 +71,7 @@ fn passes(input: &OrderCase) -> bool {
 
 /// `accepts` by `passes`, a need of `done_recently` within ten seconds, and
 /// `if_changed`, after `order_parent`.
-#[task(accepts = passes, if_changed)]
+#[task]
 pub async fn checked_in_order(_run: Run, input: OrderCase) -> TaskResult<OrderCase> {
     Ok(input)
 }
@@ -83,7 +83,7 @@ pub async fn keyed_parent(_run: Run, input: Keyed) -> TaskResult<Keyed> {
 }
 
 /// One run per key at a time, `if_changed`, after `keyed_parent`; fails when told to.
-#[task(one_per = key, if_changed)]
+#[task]
 pub async fn changed_per_key(_run: Run, input: Keyed) -> TaskResult<Keyed> {
     if input.fail {
         return Err(TaskError::msg("told to fail"));
@@ -170,11 +170,16 @@ pub(crate) fn condition_rules_tasks(pipeline: &mut Pipeline<AppState>, schedules
     const RULES: &[ScheduleGroup] = &[ScheduleGroup::Rules];
     pipeline.task(done_recently);
     pipeline.task(needs_recent_success).needs(done_recently.done_within(4.seconds()));
-    pipeline.task(counts_its_tests).needs(done_recently.done_within(4.seconds()));
+    pipeline.task(counts_its_tests).accepts(counted_accepts).needs(done_recently.done_within(4.seconds()));
     pipeline.task(order_parent);
-    pipeline.task(checked_in_order).after(order_parent).needs(done_recently.done_within(10.seconds()));
+    pipeline
+        .task(checked_in_order)
+        .accepts(passes)
+        .if_changed()
+        .after(order_parent)
+        .needs(done_recently.done_within(10.seconds()));
     pipeline.task(keyed_parent);
-    pipeline.task(changed_per_key).after(keyed_parent);
+    pipeline.task(changed_per_key).if_changed().one_per("key").after(keyed_parent);
     pipeline.task(shows_what_it_gets);
     pipeline.task(takes_a_value);
     pipeline.task(takes_an_option);

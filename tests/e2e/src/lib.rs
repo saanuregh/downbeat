@@ -87,7 +87,7 @@ pub async fn both(_run: Run, (quiet, loud): (Text, Text)) -> TaskResult<Text> {
     Ok(Text { text: format!("{} {}", quiet.text, loud.text) })
 }
 
-#[task(if_changed)]
+#[task]
 pub async fn after_change(_run: Run, input: Text) -> TaskResult<Text> {
     Ok(input)
 }
@@ -97,7 +97,7 @@ pub(crate) fn positive(input: &Number) -> bool {
     input.n > 0
 }
 
-#[task(accepts = positive)]
+#[task]
 pub async fn guarded(_run: Run, input: Number) -> TaskResult<Number> {
     Ok(input)
 }
@@ -110,7 +110,7 @@ pub async fn empty(_run: Run, input: Text) -> TaskResult<Text> {
     Ok(input)
 }
 
-#[task(attempts = 3, backoff = 1.seconds())]
+#[task]
 pub async fn flaky(_run: Run, input: Flaky) -> TaskResult<u32> {
     let calls: u32 =
         std::fs::read_to_string(&input.counter).ok().and_then(|text| text.trim().parse().ok()).unwrap_or(0) + 1;
@@ -137,14 +137,14 @@ pub async fn aborts(_run: Run) -> TaskResult<()> {
     std::process::abort();
 }
 
-#[task(timeout = 2.seconds())]
+#[task]
 pub async fn sleeps(_run: Run, input: Seconds) -> TaskResult<()> {
     tokio::time::sleep(Duration::from_secs(input.seconds)).await;
     Ok(())
 }
 
 /// Saves a checkpoint every second, and continues from the last one. A lost worker is retried.
-#[task(timeout = 1.minutes(), attempts = 3, backoff = 1.seconds(), retry_on = [Error, Crash])]
+#[task]
 pub async fn counts(run: Run, input: Seconds) -> TaskResult<u64> {
     let mut done: u64 = run.last_checkpoint().unwrap_or(0);
     while done < input.seconds {
@@ -156,7 +156,7 @@ pub async fn counts(run: Run, input: Seconds) -> TaskResult<u64> {
     Ok(done)
 }
 
-#[task(recheck_every = 1.seconds())]
+#[task]
 pub async fn waits_for_file(_run: Run, input: Text) -> TaskResult<Text> {
     if !std::path::Path::new(&input.text).exists() {
         return not_ready(format!("{} is not there yet", input.text));
@@ -166,7 +166,7 @@ pub async fn waits_for_file(_run: Run, input: Text) -> TaskResult<Text> {
 
 /// Waits for the file its input names, then says it is not ready, so a test controls the moment
 /// its run goes back to the queue.
-#[task(recheck_every = 1.minutes())]
+#[task]
 pub async fn not_ready_when_told(_run: Run, input: Text) -> TaskResult<()> {
     while !std::path::Path::new(&input.text).exists() {
         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -175,13 +175,13 @@ pub async fn not_ready_when_told(_run: Run, input: Text) -> TaskResult<()> {
 }
 
 /// One run per account at a time; a lost worker's call is tried again.
-#[task(one_per = account, attempts = 2, backoff = 1.seconds(), retry_on = [Error, Crash])]
+#[task]
 pub async fn single(_run: Run, input: AccountWork) -> TaskResult<()> {
     tokio::time::sleep(Duration::from_secs(input.seconds)).await;
     Ok(())
 }
 
-#[task(one_per = account)]
+#[task]
 pub async fn per_account(_run: Run, input: AccountWork) -> TaskResult<()> {
     tokio::time::sleep(Duration::from_secs(input.seconds)).await;
     Ok(())
@@ -189,7 +189,7 @@ pub async fn per_account(_run: Run, input: AccountWork) -> TaskResult<()> {
 
 /// Starts `echo`, then fails its first attempt; the second attempt's same start returns what the
 /// first one started, and the output says how it answered.
-#[task(attempts = 2, backoff = 1.seconds())]
+#[task]
 pub async fn starts_then_fails(run: Run) -> TaskResult<Text> {
     let started = run.start(echo, Text { text: "started once".into() }).await?;
     if run.attempt() == 1 {
@@ -229,7 +229,7 @@ fn not_told_to_skip(input: &Text) -> bool {
     input.text != "skip the child"
 }
 
-#[task(accepts = not_told_to_skip)]
+#[task]
 pub async fn after_rehearses(_run: Run, input: Text) -> TaskResult<Text> {
     Ok(input)
 }
@@ -240,7 +240,7 @@ pub async fn says_if_dry(_run: Run, dry_run: DryRun) -> TaskResult<bool> {
     Ok(dry_run.is_on())
 }
 
-#[task(timeout = 1.minutes(), keep_runs_at_most = 20)]
+#[task]
 pub async fn ticker(_run: Run) -> TaskResult<()> {
     Ok(())
 }
@@ -263,7 +263,7 @@ fn weekdays(date: NaiveDate) -> DateIs {
 }
 
 /// A dated task, backfilled by date; its dates and its schedule's days are the weekdays.
-#[task(dates = weekdays)]
+#[task]
 pub async fn dated(_run: Run, date: ForDate) -> TaskResult<NaiveDate> {
     Ok(*date)
 }
@@ -365,7 +365,7 @@ fn add_a_line(path: &str) {
 
 /// Its condition adds a line to the file the input names, then panics. Every kind of failure it
 /// can retry is listed, so only the rule that a panic is never retried keeps it from a second try.
-#[task(accepts = tested_then_panics, attempts = 2, backoff = 1.seconds(), retry_on = [Error, Crash, Timeout])]
+#[task]
 pub async fn panics_while_prepared(_run: Run, input: Text) -> TaskResult<Text> {
     Ok(input)
 }
@@ -379,7 +379,7 @@ fn tested_then_panics(input: &Text) -> bool {
 }
 
 /// Its condition sleeps for three seconds, past the task's one-second timeout, every time.
-#[task(accepts = hangs_when_tested, timeout = 1.seconds())]
+#[task]
 pub async fn hangs_while_prepared(_run: Run, input: Text) -> TaskResult<Text> {
     Ok(input)
 }
@@ -391,7 +391,7 @@ fn hangs_when_tested(_input: &Text) -> bool {
 
 /// Its condition sleeps past the task's timeout the first time it is tested for an input (it leaves
 /// the file the input names), so the run is prepared twice.
-#[task(accepts = slow_the_first_time, timeout = 1.seconds(), attempts = 2, backoff = 1.seconds(), retry_on = [Timeout])]
+#[task]
 pub async fn times_out_while_prepared(_run: Run, input: Text) -> TaskResult<Text> {
     Ok(input)
 }
@@ -405,7 +405,7 @@ fn slow_the_first_time(input: &Text) -> bool {
 }
 
 /// Its condition takes five seconds, so a test can act while the run is being prepared.
-#[task(accepts = after_five_seconds)]
+#[task]
 pub async fn slow_to_prepare(_run: Run, input: Text) -> TaskResult<Text> {
     Ok(input)
 }
@@ -468,7 +468,7 @@ pub fn finishes_when_asked_to_stop() -> Program {
 /// Starts a helper that ignores SIGTERM in the background, writes its process id to the file the
 /// input names, then runs past its one-second timeout. Only killing the process group ends the
 /// helper.
-#[program(timeout = 1.seconds())]
+#[program]
 pub fn times_out_with_a_helper(input: Text) -> Program {
     shell("(trap '' TERM; exec sleep 300) & echo $! > \"$PID_FILE\"; sleep 300").env("PID_FILE", input.text)
 }
@@ -482,12 +482,12 @@ fn basics(pipeline: &mut Pipeline<AppState>) {
     pipeline.task(echo);
     pipeline.task(shout).after(echo);
     pipeline.task(both).after((echo, shout));
-    pipeline.task(after_change).after(echo);
-    pipeline.task(guarded);
+    pipeline.task(after_change).if_changed().after(echo);
+    pipeline.task(guarded).accepts(positive);
     pipeline.task(empty);
     pipeline.task(starter);
     pipeline.task(starts_later);
-    pipeline.task(starts_then_fails);
+    pipeline.task(starts_then_fails).attempts(2).backoff(1.seconds());
     pipeline.task(noop);
     pipeline.task(tells_today);
     pipeline.task(child_pid);
@@ -496,41 +496,66 @@ fn basics(pipeline: &mut Pipeline<AppState>) {
     pipeline.task(leaves_a_thread);
     pipeline.task(says_if_dry);
     pipeline.task(rehearses);
-    pipeline.task(after_rehearses).after(rehearses);
+    pipeline.task(after_rehearses).accepts(not_told_to_skip).after(rehearses);
 }
 
 fn failures(pipeline: &mut Pipeline<AppState>) {
-    pipeline.task(flaky);
+    pipeline.task(flaky).attempts(3).backoff(1.seconds());
     pipeline.task(panics);
     pipeline.task(after_panics).after(panics);
     pipeline.task(aborts);
-    pipeline.task(sleeps);
-    pipeline.task(counts);
-    pipeline.task(waits_for_file);
-    pipeline.task(not_ready_when_told);
-    pipeline.task(single);
-    pipeline.task(per_account);
+    pipeline.task(sleeps).timeout(2.seconds());
+    pipeline
+        .task(counts)
+        .timeout(1.minutes())
+        .attempts(3)
+        .backoff(1.seconds())
+        .retry_on([RetryOn::Error, RetryOn::Crash]);
+    pipeline.task(waits_for_file).recheck_every(1.seconds());
+    pipeline.task(not_ready_when_told).recheck_every(1.minutes());
+    pipeline
+        .task(single)
+        .one_per("account")
+        .attempts(2)
+        .backoff(1.seconds())
+        .retry_on([RetryOn::Error, RetryOn::Crash]);
+    pipeline.task(per_account).one_per("account");
     pipeline.task(exits);
     pipeline.task(fails_with_a_text_output);
     pipeline.task(leaves_a_process_behind);
-    pipeline.task(times_out_with_a_helper);
-    pipeline.task(panics_while_prepared);
-    pipeline.task(hangs_while_prepared);
+    pipeline.task(times_out_with_a_helper).timeout(1.seconds());
+    pipeline.task(panics_while_prepared).accepts(tested_then_panics).attempts(2).backoff(1.seconds()).retry_on([
+        RetryOn::Error,
+        RetryOn::Crash,
+        RetryOn::Timeout,
+    ]);
+    pipeline.task(hangs_while_prepared).accepts(hangs_when_tested).timeout(1.seconds());
     pipeline.task(finishes_when_asked_to_stop);
     pipeline.task(too_big);
-    pipeline.task(times_out_while_prepared);
-    pipeline.task(slow_to_prepare);
+    pipeline
+        .task(times_out_while_prepared)
+        .accepts(slow_the_first_time)
+        .timeout(1.seconds())
+        .attempts(2)
+        .backoff(1.seconds())
+        .retry_on([RetryOn::Timeout]);
+    pipeline.task(slow_to_prepare).accepts(after_five_seconds);
     pipeline.task(stops_when_asked);
 }
 
 fn links(pipeline: &mut Pipeline<AppState>) {
     pipeline.task(starts_line);
-    pipeline.task(on_its_own_queue).after(starts_line);
+    pipeline.task(on_its_own_queue).queue(crate::QUICK).priority(5).after(starts_line);
     pipeline
         .task(counts_letters)
         .after(starts_line.map(|line: Text| Number { n: i64::try_from(line.text.len()).unwrap_or(0) }));
-    pipeline.task(prepared_once);
-    pipeline.task(frequent_flop);
+    pipeline
+        .task(prepared_once)
+        .accepts(counts_conditions)
+        .attempts(2)
+        .backoff(1.seconds())
+        .retry_on([RetryOn::Error, RetryOn::Crash]);
+    pipeline.task(frequent_flop).timeout(1.minutes()).keep_runs_at_most(20);
     pipeline.task(naps);
     pipeline.task(fails_when_asked_to_stop);
     pipeline.task(stops_as_told);
@@ -543,9 +568,9 @@ fn links(pipeline: &mut Pipeline<AppState>) {
     pipeline.task(chorus).after((sings_loud, sings_soft));
     pipeline.task(warns);
     pipeline.task(after_warns).after(warns);
-    pipeline.task(warns_then_recovers);
+    pipeline.task(warns_then_recovers).attempts(2).backoff(1.seconds());
     pipeline.task(warns_then_fails);
-    pipeline.task(warns_then_times_out);
+    pipeline.task(warns_then_times_out).timeout(1.seconds());
     pipeline.task(warns_with_a_nul);
     pipeline.task(fails_with_a_nul);
 }
@@ -553,12 +578,16 @@ fn links(pipeline: &mut Pipeline<AppState>) {
 fn clock(pipeline: &mut Pipeline<AppState>, schedules: ScheduleGroup) {
     // Each run expires after one interval, a second: a test that holds one gives it no expiry by
     // starting it by hand first, so the reaper cannot replace it between two occurrences.
-    pipeline.task(ticker).schedules(schedules.when_in(&[ScheduleGroup::Ticker], every(1.seconds())));
+    pipeline
+        .task(ticker)
+        .timeout(1.minutes())
+        .keep_runs_at_most(20)
+        .schedules(schedules.when_in(&[ScheduleGroup::Ticker], every(1.seconds())));
     pipeline.task(report).schedule(daily_at([time!("09:00"), time!("17:00")]));
     pipeline.task(files_dated).after(dated);
     pipeline.task(notes_dated).after(dated.map(|_: NaiveDate| ()));
     pipeline.task(needs_recent_note).needs(notes_dated.done_within(60.seconds()));
-    pipeline.task(dated).schedule(
+    pipeline.task(dated).dates(weekdays).schedule(
         daily_at([time!("06:00")])
             .decide(|o| Fire::run_if(!matches!(o.weekday(), Weekday::Sat | Weekday::Sun), "the weekend")),
     );

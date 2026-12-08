@@ -10,7 +10,7 @@ fn weekdays_only(date: NaiveDate) -> DateIs {
     if date.weekday().number_from_monday() > 5 { DateIs::off("the weekend") } else { DateIs::open() }
 }
 
-#[task(dates = weekdays_only)]
+#[task]
 async fn session_close(_run: Run, date: ForDate) -> TaskResult<()> {
     let _ = date;
     Ok(())
@@ -31,21 +31,25 @@ async fn close_archive(_run: Run, date: ForDate) -> TaskResult<()> {
 }
 
 /// Follows `session_close` and names the same rule itself.
-#[task(dates = weekdays_only)]
+#[task]
 async fn close_note(_run: Run, date: ForDate) -> TaskResult<()> {
     let _ = date;
     Ok(())
 }
 
 fn closes(pipeline: &mut Pipeline) {
-    pipeline.task(session_close);
+    pipeline.task(session_close).dates(weekdays_only);
     pipeline.task(close_publish).after(session_close).schedule(daily_at([time!("19:00")]).named("publish_evening"));
     pipeline.task(close_archive).after(close_publish).schedule(
         daily_at([time!("07:30")])
             .named("archive_next_morning")
             .decide(|o| Fire::run().for_date(o.date().pred_opt().unwrap())),
     );
-    pipeline.task(close_note).after(session_close).schedule(daily_at([time!("20:00")]).named("note_evening"));
+    pipeline
+        .task(close_note)
+        .dates(weekdays_only)
+        .after(session_close)
+        .schedule(daily_at([time!("20:00")]).named("note_evening"));
 }
 
 #[test]

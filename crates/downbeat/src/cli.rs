@@ -166,7 +166,7 @@ impl Listen {
 }
 
 /// Queues and slots such as `heavy=1,default=8`, or `None` when the text is not that, a name is not
-/// a queue name (as `#[task(queue)]` requires), or a queue has no slots.
+/// a queue name (as [`crate::Queue::named`] requires), or a queue has no slots.
 fn parse_queues(text: &str) -> Option<Vec<(String, u32)>> {
     let mut queues = Vec::new();
     for part in text.split(',').filter(|part| !part.trim().is_empty()) {

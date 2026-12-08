@@ -22,7 +22,7 @@ fn touchy_text<'de, D: Deserializer<'de>>(deserializer: D) -> std::result::Resul
 
 /// Writes the id of the process its function runs in to the file its input names, then takes five
 /// seconds to name its program, past its one-second timeout.
-#[program(timeout = 1.seconds())]
+#[program]
 pub fn names_its_program_slowly(input: Text) -> Program {
     let _ = std::fs::write(&input.text, std::process::id().to_string());
     std::thread::sleep(Duration::from_secs(5));
@@ -40,7 +40,7 @@ pub async fn touchy_output(_run: Run, input: Text) -> TaskResult<Touchy> {
 }
 
 /// Its condition panics for the text `panic`.
-#[task(accepts = calm)]
+#[task]
 pub async fn panics_when_tested(_run: Run, input: Text) -> TaskResult<Text> {
     Ok(input)
 }
@@ -65,7 +65,7 @@ pub async fn keeps_its_number(_run: Run, input: Number) -> TaskResult<Number> {
 /// Starts a helper that ignores SIGTERM, writes `<helper pid> <own pid> <own process group>` to
 /// the file its input names, then runs past its one-second timeout. Only killing the child's
 /// process group ends the helper.
-#[task(timeout = 1.seconds())]
+#[task]
 pub async fn function_times_out_with_a_helper(_run: Run, input: Text) -> TaskResult<()> {
     #[expect(clippy::zombie_processes, reason = "the helper must outlive this call until its group is killed")]
     let helper = std::process::Command::new("/bin/sh")
@@ -114,7 +114,7 @@ pub fn prints_secrets() -> Program {
 
 /// Times out after a second, then takes two seconds to clean up, writing the file it is given: its
 /// own grace of three seconds lets it finish, where the definition's one second would not.
-#[task(timeout = 1.seconds(), kill_grace = 3.seconds())]
+#[task]
 pub async fn cleans_up_slowly(run: Run, input: Text) -> TaskResult<()> {
     run.cancelled().await;
     tokio::time::sleep(Duration::from_secs(2)).await;
@@ -124,7 +124,7 @@ pub async fn cleans_up_slowly(run: Run, input: Text) -> TaskResult<()> {
 
 /// The same as `cleans_up_slowly`, for a program task's program. Its grace is longer than the test
 /// product's `stop_within`, so `check` warns about it.
-#[program(timeout = 1.seconds(), kill_grace = 8.seconds())]
+#[program]
 pub fn program_cleans_up_slowly(input: Text) -> Program {
     shell("trap 'sleep 2; echo cleaned up > \"$CLEANUP_FILE\"; exit 0' TERM; sleep 60 & wait")
         .env("CLEANUP_FILE", input.text)
@@ -133,7 +133,7 @@ pub fn program_cleans_up_slowly(input: Text) -> Program {
 /// Times out after a second, then takes eight seconds to clean up, writing the file it is given. Its
 /// grace of twenty seconds is far past the test product's lease, so only a lease lost during the
 /// grace can cut the cleanup short.
-#[task(timeout = 1.seconds(), kill_grace = 20.seconds())]
+#[task]
 pub async fn cleans_up_for_long(run: Run, input: Text) -> TaskResult<()> {
     run.cancelled().await;
     tokio::time::sleep(Duration::from_secs(8)).await;
@@ -142,7 +142,7 @@ pub async fn cleans_up_for_long(run: Run, input: Text) -> TaskResult<()> {
 }
 
 /// The same as `cleans_up_for_long`, for a program task's program.
-#[program(timeout = 1.seconds(), kill_grace = 20.seconds())]
+#[program]
 pub fn program_cleans_up_for_long(input: Text) -> Program {
     shell("trap 'sleep 8; echo cleaned up > \"$CLEANUP_FILE\"; exit 0' TERM; sleep 60 & wait")
         .env("CLEANUP_FILE", input.text)
@@ -233,7 +233,7 @@ impl TaskData for Fragile {
 }
 
 /// One per account, so starting it reads its input's `one_per` field from the stored input.
-#[task(one_per = account)]
+#[task]
 pub async fn takes_fragile(_run: Run, input: Fragile) -> TaskResult<()> {
     let _ = input;
     Ok(())
@@ -280,27 +280,27 @@ pub async fn names_its_downbeat_variables(_run: Run) -> TaskResult<Text> {
 pub(crate) fn process_rules_tasks(pipeline: &mut Pipeline<AppState>) {
     pipeline.task(tells_its_runtime);
     pipeline.task(names_its_downbeat_variables);
-    pipeline.task(names_its_program_slowly);
+    pipeline.task(names_its_program_slowly).timeout(1.seconds());
     pipeline.task(touchy_output);
-    pipeline.task(panics_when_tested);
+    pipeline.task(panics_when_tested).accepts(calm);
     pipeline.task(leaves_a_helper);
     pipeline.task(long_stderr);
     pipeline.task(tells_secrets);
     pipeline.task(prints_secrets);
     pipeline.task(tells_shared);
-    pipeline.task(cleans_up_slowly);
-    pipeline.task(program_cleans_up_slowly);
-    pipeline.task(cleans_up_for_long);
-    pipeline.task(program_cleans_up_for_long);
+    pipeline.task(cleans_up_slowly).timeout(1.seconds()).kill_grace(3.seconds());
+    pipeline.task(program_cleans_up_slowly).timeout(1.seconds()).kill_grace(8.seconds());
+    pipeline.task(cleans_up_for_long).timeout(1.seconds()).kill_grace(20.seconds());
+    pipeline.task(program_cleans_up_for_long).timeout(1.seconds()).kill_grace(20.seconds());
     pipeline.task(ticks_and_checkpoints);
     pipeline.task(not_ready_when_asked_to_stop);
     pipeline.task(sleeps_a_minute);
-    pipeline.task(function_times_out_with_a_helper);
+    pipeline.task(function_times_out_with_a_helper).timeout(1.seconds());
     pipeline.task(starts_a_mapped_link);
     pipeline
         .task(keeps_its_number)
         .after(starts_a_mapped_link.map(|_: Number| Number { n: i64::from(std::process::id()) }));
-    pipeline.task(takes_fragile);
+    pipeline.task(takes_fragile).one_per("account");
     pipeline.task(names_a_huge_program);
     pipeline.task(says_too_much);
 }

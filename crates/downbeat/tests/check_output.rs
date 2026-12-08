@@ -9,7 +9,7 @@ fn weekdays_only(date: NaiveDate) -> DateIs {
     DateIs::open_if(!matches!(date.weekday(), Weekday::Sat | Weekday::Sun), "the weekend")
 }
 
-#[task(dates = weekdays_only)]
+#[task]
 async fn on_weekdays(_run: Run, date: ForDate) -> TaskResult<()> {
     let _ = date;
     Ok(())
@@ -30,6 +30,7 @@ fn definition(with_rule: bool) -> Definition {
     definition.pipeline("weekdays", move |pipeline: &mut Pipeline| {
         let mut task = pipeline
             .task(on_weekdays)
+            .dates(weekdays_only)
             .schedule(daily_at([time!("09:00"), time!("17:30")]).named("weekday_mornings"))
             .schedule(every(15.minutes()).named("quarter_hours"));
         if with_rule {

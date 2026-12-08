@@ -11,9 +11,13 @@ use std::fmt;
 ///
 /// const HEAVY: Queue = Queue::named("heavy");
 ///
-/// #[task(queue = HEAVY)]
+/// #[task]
 /// async fn build_candles(_run: Run) -> TaskResult<()> {
 ///     Ok(())
+/// }
+///
+/// fn nightly(pipeline: &mut Pipeline) {
+///     pipeline.task(build_candles).queue(HEAVY).schedule(daily_at([time!("02:00")]));
 /// }
 /// ```
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -44,7 +48,7 @@ impl Queue {
 }
 
 /// Whether `name` is a queue name: ASCII letters, digits, `_` and `-`, at least one. The one rule
-/// for `#[task(queue)]` and `DOWNBEAT_QUEUES`.
+/// for [`Queue::named`] and `DOWNBEAT_QUEUES`.
 pub(crate) const fn is_queue_name(name: &str) -> bool {
     let bytes = name.as_bytes();
     if bytes.is_empty() {

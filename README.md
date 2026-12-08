@@ -22,7 +22,7 @@ From the [market example](crates/downbeat/examples/market/main.rs): every half h
 hours the product fetches prices; whenever they changed, it builds candles.
 
 ```rust
-#[task(dates = trading_days, attempts = 3, backoff = 10.seconds()..=2.minutes(), keep_runs_at_most = 50)]
+#[task]
 async fn fetch_prices(run: Run, date: ForDate, market: &Market) -> TaskResult<Prices> {
     run.progress("asking the exchange");
     let count = market.exchange.prices_for(*date, run.now());
@@ -34,7 +34,7 @@ async fn fetch_prices(run: Run, date: ForDate, market: &Market) -> TaskResult<Pr
 
 const HEAVY: Queue = Queue::named("heavy");
 
-#[task(if_changed, queue = HEAVY, timeout = 30.minutes())]
+#[task]
 async fn build_candles(run: Run, prices: Prices) -> TaskResult<Candles> {
     let mut built: u32 = run.last_checkpoint().unwrap_or(0);
     while built < prices.count {
@@ -55,15 +55,20 @@ fn half_hours_of_the_session() -> Vec<downbeat::chrono::NaiveTime> {
 }
 
 fn market_hours(pipeline: &mut Pipeline<Market>) {
-    pipeline.task(fetch_prices).schedule(daily_at(half_hours_of_the_session()));
-    pipeline.task(build_candles).after(fetch_prices);
+    pipeline
+        .task(fetch_prices)
+        .dates(trading_days)
+        .attempts(3)
+        .backoff(10.seconds()..=2.minutes())
+        .keep_runs_at_most(50)
+        .schedule(daily_at(half_hours_of_the_session()));
+    pipeline.task(build_candles).if_changed().queue(HEAVY).timeout(30.minutes()).after(fetch_prices);
     pipeline.task(export_csv).after(build_candles);
 }
 ```
 
-What a task is on its own is written on the task: how it runs (`attempts`, `timeout`, `queue`),
-which dates it has (`dates`) and whether an unchanged input skips it (`if_changed`).
-What starts it and what it follows are written in the pipeline. `Market` is the product's state,
+A task's pipeline entry says which dates it has (`dates`), whether an unchanged input skips it
+(`if_changed`), how it runs (`attempts`, `timeout`, `queue`), what starts it and what it follows. `Market` is the product's state,
 which a task takes by reference; a task that takes another state does not compile in this pipeline.
 
 ## Quick start

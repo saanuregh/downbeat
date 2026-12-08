@@ -11,7 +11,7 @@ fn weekdays_only(date: NaiveDate) -> DateIs {
     DateIs::open_if(date.weekday().number_from_monday() <= 5, "the weekend")
 }
 
-#[task(dates = weekdays_only)]
+#[task]
 async fn summary(_run: Run, date: ForDate) -> TaskResult<()> {
     let _ = date;
     Ok(())
@@ -36,6 +36,7 @@ fn the_day_before(o: &Occurrence) -> Fire<Dated> {
 fn sessions(pipeline: &mut Pipeline) {
     pipeline
         .task(summary)
+        .dates(weekdays_only)
         .schedule(daily_at([time!("07:30")]).named("morning").decide(the_day_before))
         .schedule(daily_at([time!("18:00")]).named("evening"))
         .schedule(

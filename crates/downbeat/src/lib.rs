@@ -2,7 +2,7 @@
 //! Postgres as the only dependency.
 //!
 //! See the docs in `docs/` for a tour. In short: write each task as a function with
-//! `#[task(…)]`, say when it runs in a pipeline function, describe the product in a
+//! `#[task]`, say when it runs and how in a pipeline function, describe the product in a
 //! [`Definition`], and start it with [`run`].
 
 mod check;
@@ -181,7 +181,7 @@ pub mod __private {
         run.state()
     }
 
-    /// The field `#[task(one_per = field)]` names, for its turn.
+    /// The field the macro's `one_per` key names, for its turn.
     pub const fn one_per_field(name: &'static str) -> OnePerField {
         OnePerField(name)
     }

@@ -74,25 +74,25 @@ fn market_hours(date: NaiveDate, market: &String) -> DateIs {
     if market == "closed" { DateIs::off("closed") } else { by_noon(date).from(one) }
 }
 
-#[task(dates = by_noon)]
+#[task]
 async fn dated_by_noon(_run: Run, date: ForDate) -> TaskResult<NaiveDate> {
     Ok(*date)
 }
 
-#[task(dates = market_hours)]
+#[task]
 async fn market_by_noon(_run: Run, market: String) -> TaskResult<String> {
     Ok(market)
 }
 
-#[task(dates = by_noon)]
+#[task]
 async fn undated_by_noon(_run: Run) -> TaskResult<()> {
     Ok(())
 }
 
 fn deadline_tasks(pipeline: &mut Pipeline) {
-    pipeline.task(dated_by_noon);
-    pipeline.task(market_by_noon);
-    pipeline.task(undated_by_noon);
+    pipeline.task(dated_by_noon).dates(by_noon);
+    pipeline.task(market_by_noon).dates(market_hours);
+    pipeline.task(undated_by_noon).dates(by_noon);
 }
 
 #[test]

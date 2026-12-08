@@ -1,6 +1,6 @@
 //! Tasks: typed async functions, and what the engine keeps about each.
 //!
-//! A product writes a task as a function with `#[task(…)]` (or `#[program(…)]`). The macro replaces
+//! A product writes a task as a function with `#[task]` (or `#[program]`). The macro replaces
 //! the function with a handle of the same name that implements [`Task`]; everything else refers to
 //! the task by that handle. The engine itself works with [`TaskSpec`], the same task with its types
 //! erased, so it can store inputs and outputs as JSON and call the function by name in a child

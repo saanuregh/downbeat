@@ -12,7 +12,7 @@ fn weekdays_only(date: NaiveDate) -> DateIs {
     if date.weekday().number_from_monday() > 5 { DateIs::off("the weekend") } else { DateIs::open() }
 }
 
-#[task(dates = weekdays_only)]
+#[task]
 async fn session_summary(_run: Run, date: ForDate) -> TaskResult<()> {
     let _ = date;
     Ok(())
@@ -35,6 +35,7 @@ fn after_a_session(o: &Occurrence) -> Fire<Dated> {
 fn sessions(pipeline: &mut Pipeline) {
     pipeline
         .task(session_summary)
+        .dates(weekdays_only)
         .schedule(daily_at([time!("18:00")]).named("summary_evening"))
         .schedule(daily_at([time!("07:30")]).named("summary_next_morning").decide(the_session_before))
         .schedule(daily_at([time!("06:00")]).named("summary_after_a_session").decide(after_a_session));
@@ -87,7 +88,7 @@ fn a_rule_can_run_only_the_morning_after_each_session() {
 }
 
 /// Undated: it acts on "today", but only on a session's dates.
-#[task(dates = weekdays_only)]
+#[task]
 async fn session_clear(_run: Run) -> TaskResult<()> {
     Ok(())
 }
@@ -98,15 +99,15 @@ fn market_days(date: NaiveDate, market: &String) -> DateIs {
 }
 
 /// Dated, for one market's session, by the market's own dates.
-#[task(dates = market_days)]
+#[task]
 async fn market_summary(_run: Run, date: ForDate, market: String) -> TaskResult<()> {
     let _ = (date, market);
     Ok(())
 }
 
 fn markets(pipeline: &mut Pipeline) {
-    pipeline.task(session_clear).schedule(daily_at([time!("08:00")]));
-    let mut summary = pipeline.task(market_summary);
+    pipeline.task(session_clear).dates(weekdays_only).schedule(daily_at([time!("08:00")]));
+    let mut summary = pipeline.task(market_summary).dates(market_days);
     for market in ["open", "closed"] {
         let input = market.to_owned();
         summary = summary

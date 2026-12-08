@@ -108,7 +108,7 @@ pub mod metrics {
 }
 
 /// As in the market example.
-#[task(dates = trading_days)]
+#[task]
 pub async fn fetch_prices(run: Run, date: ForDate, market: &Market) -> TaskResult<Prices> {
     run.progress("asking the exchange");
     let count = market.exchange.prices_for(*date, run.now());
@@ -118,7 +118,7 @@ pub async fn fetch_prices(run: Run, date: ForDate, market: &Market) -> TaskResul
     Ok(Prices { date: *date, count, digest: String::new(), fetched_at: String::new() })
 }
 
-#[task(if_changed)]
+#[task]
 pub async fn build_candles(_run: Run, prices: Prices) -> TaskResult<Candles> {
     Ok(Candles { date: prices.date, rows: prices.count })
 }
@@ -153,7 +153,7 @@ pub async fn notify_users(_run: Run, _report: RefreshReport) -> TaskResult<()> {
     Ok(())
 }
 
-#[task(dates = trading_days)]
+#[task]
 pub async fn daily_report(_run: Run, _date: ForDate) -> TaskResult<()> {
     Ok(())
 }

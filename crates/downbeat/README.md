@@ -5,10 +5,14 @@ The engine of [downbeat](https://github.com/downbeat-rs/downbeat): tasks written
 ```rust
 use downbeat::prelude::*;
 
-#[task(attempts = 3, timeout = 10.minutes())]
+#[task]
 async fn send_report(run: Run, date: ForDate) -> TaskResult<()> {
     run.progress("rendering");
     Ok(())
+}
+
+fn reports(pipeline: &mut Pipeline) {
+    pipeline.task(send_report).attempts(3).timeout(10.minutes()).schedule(daily_at([time!("18:00")]));
 }
 ```
 

@@ -76,7 +76,7 @@ async fn confirm_refreshed(run: Run, report: RefreshReport) -> TaskResult<()> {
 }
 
 /// Copies an account's positions and orders from its broker, one account per broker at a time.
-#[task(one_per = broker)]
+#[task]
 pub(crate) async fn sync_account(run: Run, account: Account) -> TaskResult<()> {
     run.progress(format!("syncing account {} at {}", account.id, account.broker));
     Ok(())
@@ -91,14 +91,14 @@ async fn send_statement(run: Run, statement: Statement) -> TaskResult<()> {
 }
 
 /// Expires the day's tokens at a broker after trading ends.
-#[task(dates = trading_days)]
+#[task]
 async fn expire_tokens(run: Run, broker: Broker) -> TaskResult<()> {
     run.progress(format!("expiring the tokens at {broker}"));
     Ok(())
 }
 
 /// Settles the day's trades at a broker, once the broker has closed its books.
-#[task(dates = settlement_days)]
+#[task]
 async fn settle_trades(run: Run, date: ForDate, broker: Broker) -> TaskResult<()> {
     run.progress(format!("settling the trades of {date} at {broker}"));
     Ok(())
@@ -155,6 +155,7 @@ pub(crate) fn accounts(pipeline: &mut Pipeline<Market>, deployment: Deployment) 
     pipeline.task(confirm_refreshed).after(refresh_token.when(every_refresh_succeeded));
     pipeline
         .task(sync_account)
+        .one_per("broker")
         .schedules(ACCOUNT_IDS.map(|id| {
             daily_at([time!("08:00")])
                 .input(Account { broker: if id == 3 { Broker::South } else { Broker::North }, id })
@@ -166,10 +167,10 @@ pub(crate) fn accounts(pipeline: &mut Pipeline<Market>, deployment: Deployment) 
     // Each broker's dates and ready time depend on the broker, so the rules take the input. At
     // 17:00 South's books are not closed yet: that run waits until 17:30.
     let brokers = [(Broker::North, "north"), (Broker::South, "south")];
-    pipeline.task(settle_trades).schedules(brokers.map(|(broker, name)| {
+    pipeline.task(settle_trades).dates(settlement_days).schedules(brokers.map(|(broker, name)| {
         daily_at([time!("17:00"), time!("20:00")]).input(broker).named(&format!("settle_trades_{name}"))
     }));
-    pipeline.task(expire_tokens).schedules(
+    pipeline.task(expire_tokens).dates(trading_days).schedules(
         brokers.map(|(broker, name)| daily_at([time!("15:45")]).input(broker).named(&format!("expire_tokens_{name}"))),
     );
 }

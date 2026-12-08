@@ -33,7 +33,7 @@ async fn rule_panics(_run: Run) -> TaskResult<()> {
     Ok(())
 }
 
-#[task(dates = panics_on_sundays)]
+#[task]
 async fn dates_panic(_run: Run) -> TaskResult<()> {
     Ok(())
 }
@@ -43,17 +43,17 @@ async fn delayed_too_long(_run: Run) -> TaskResult<()> {
     Ok(())
 }
 
-#[task(dates = closes_before_it_opens)]
+#[task]
 async fn window_backwards(_run: Run) -> TaskResult<()> {
     Ok(())
 }
 
-#[task(dates = office_hours)]
+#[task]
 async fn window_forwards(_run: Run) -> TaskResult<()> {
     Ok(())
 }
 
-#[task(accepts = positive)]
+#[task]
 async fn takes_an_amount(_run: Run, amount: i32) -> TaskResult<()> {
     let _ = amount;
     Ok(())
@@ -64,15 +64,16 @@ fn troubles(pipeline: &mut Pipeline) {
         assert!(o.weekday() != Weekday::Sat, "no rule on Saturdays");
         Fire::run()
     }));
-    pipeline.task(dates_panic).schedule(daily_at([time!("09:00")]));
+    pipeline.task(dates_panic).dates(panics_on_sundays).schedule(daily_at([time!("09:00")]));
     pipeline
         .task(delayed_too_long)
         .schedule(daily_at([time!("09:00"), time!("10:00")]).decide(|_| Fire::run().delayed(1.hours())))
         .schedule(every(30.minutes()).named("every_delayed_ok").decide(|_| Fire::run().delayed(29.minutes())));
-    pipeline.task(window_backwards).schedule(daily_at([time!("09:00")]));
-    pipeline.task(window_forwards).schedule(daily_at([time!("09:00")]));
+    pipeline.task(window_backwards).dates(closes_before_it_opens).schedule(daily_at([time!("09:00")]));
+    pipeline.task(window_forwards).dates(office_hours).schedule(daily_at([time!("09:00")]));
     pipeline
         .task(takes_an_amount)
+        .accepts(positive)
         .schedule(daily_at([time!("09:00")]).input(-5))
         .schedule(daily_at([time!("09:00")]).input(5).named("a_good_amount"));
 }
