@@ -34,7 +34,7 @@ pub(crate) async fn times_out_once(run: Run) -> TaskResult<()> {
         run.progress("sleeping for 10 seconds");
         tokio::select! {
             () = tokio::time::sleep(std::time::Duration::from_secs(10)) => {}
-            () = run.cancelled() => return Err(TaskError::msg("stopped on request")),
+            () = run.stop_requested() => return Err(TaskError::msg("stopped on request")),
         }
     }
     run.progress(format!("done on attempt {}", run.attempt()));

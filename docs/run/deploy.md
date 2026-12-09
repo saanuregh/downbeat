@@ -71,7 +71,7 @@ On SIGTERM or Ctrl-C:
 1. The worker stops claiming. The server, the reaper and the listener stop at once.
 2. The worker waits for running functions to end on their own, for what steps 3 and 4 leave of
    `stop_within`: `stop_within - kill_grace - 5 s`.
-3. It asks the functions still running to stop (`run.is_cancelled()` turns true), waits
+3. It asks the functions still running to stop (`run.asked_to_stop()` turns true), waits
    `kill_grace`, then kills their process groups. A function that ends meanwhile is kept as it
    ended, except one that returns an error, which counts as interrupted, as a program's failing
    exit does.

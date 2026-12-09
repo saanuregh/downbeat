@@ -68,7 +68,7 @@ pub async fn stops_as_told(run: Run, input: Text) -> TaskResult<Text> {
         return Err(TaskError::msg("stopped at row 500"));
     }
     run.checkpoint(&"half done").await?;
-    run.cancelled().await;
+    run.stop_requested().await;
     match input.text.as_str() {
         "ok" => Ok(input),
         "fail" => fail("the account closed"),
@@ -126,7 +126,7 @@ pub async fn warns_then_fails(run: Run) -> TaskResult<()> {
 #[task]
 pub async fn warns_then_times_out(run: Run) -> TaskResult<()> {
     run.warn("fell back before timing out");
-    run.cancelled().await;
+    run.stop_requested().await;
     Err(TaskError::msg("stopped on request"))
 }
 

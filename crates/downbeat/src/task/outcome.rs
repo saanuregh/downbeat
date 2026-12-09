@@ -125,7 +125,7 @@ pub enum Outcome<T> {
     Failed(String),
     /// The call failed after its run was asked to stop, with this error text: the stop decides how
     /// the run ends (back to the queue at a shutdown, `timeout`, or `cancelled`). A test run is
-    /// asked to stop by [`TestRun::already_cancelled`](crate::testing::TestRun::already_cancelled),
+    /// asked to stop by [`TestRun::already_asked_to_stop`](crate::testing::TestRun::already_asked_to_stop),
     /// or by a program step given `Outcome::Stopped`.
     Stopped(String),
 }

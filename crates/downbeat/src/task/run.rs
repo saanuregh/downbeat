@@ -88,13 +88,13 @@ pub(crate) fn storable_text(text: String, max_bytes: usize) -> String {
 }
 
 impl Run {
-    /// True once this run has been asked to stop: a timeout, a cancel or shutdown.
-    pub fn is_cancelled(&self) -> bool {
+    /// True once this run has been asked to stop: a timeout, a cancel or a shutdown.
+    pub fn asked_to_stop(&self) -> bool {
         self.cancelled.is_cancelled()
     }
 
     /// Completes when this run is asked to stop, for use in `tokio::select!`.
-    pub async fn cancelled(&self) {
+    pub async fn stop_requested(&self) {
         self.cancelled.cancelled().await;
     }
 

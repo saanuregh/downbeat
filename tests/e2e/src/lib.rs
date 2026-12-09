@@ -401,7 +401,7 @@ fn after_five_seconds(_input: &Text) -> bool {
 /// Waits until it is asked to stop, then leaves the file its input names and returns.
 #[task]
 pub async fn stops_when_asked(run: Run, input: Text) -> TaskResult<()> {
-    run.cancelled().await;
+    run.stop_requested().await;
     std::fs::write(&input.text, "asked")?;
     Ok(())
 }

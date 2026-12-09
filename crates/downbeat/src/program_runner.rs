@@ -314,7 +314,7 @@ pub(crate) async fn run_step(
     input: String,
     kill_grace: Duration,
 ) -> TaskResult<()> {
-    if run.is_cancelled() {
+    if run.asked_to_stop() {
         return Err(TaskError::msg(format!("{} was not started: the run was asked to stop", spec.program)));
     }
     let redaction = Redaction::of(&spec, env);
@@ -352,9 +352,9 @@ async fn run_started_step(
     // already, and its exit must not read as a failure of its own.
     tokio::select! {
         biased;
-        () = run.cancelled() => {}
+        () = run.stop_requested() => {}
         status = running.process.wait() => {
-            if run.is_cancelled() {
+            if run.asked_to_stop() {
                 return Err(stopped());
             }
             return Ok(running.ended(status).await);

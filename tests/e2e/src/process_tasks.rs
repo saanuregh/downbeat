@@ -116,7 +116,7 @@ pub fn prints_secrets() -> Program {
 /// own grace of three seconds lets it finish, where the definition's one second would not.
 #[task]
 pub async fn cleans_up_slowly(run: Run, input: Text) -> TaskResult<()> {
-    run.cancelled().await;
+    run.stop_requested().await;
     tokio::time::sleep(Duration::from_secs(2)).await;
     std::fs::write(&input.text, "cleaned up").map_err(|error| TaskError::msg(error.to_string()))?;
     Ok(())
@@ -135,7 +135,7 @@ pub fn program_cleans_up_slowly(input: Text) -> Program {
 /// grace can cut the cleanup short.
 #[task]
 pub async fn cleans_up_for_long(run: Run, input: Text) -> TaskResult<()> {
-    run.cancelled().await;
+    run.stop_requested().await;
     tokio::time::sleep(Duration::from_secs(8)).await;
     std::fs::write(&input.text, "cleaned up").map_err(|error| TaskError::msg(error.to_string()))?;
     Ok(())

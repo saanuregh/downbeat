@@ -107,7 +107,7 @@ pub async fn two_steps_at_once(run: Run) -> TaskResult<()> {
 /// tried to start it says it could not be started.
 #[task]
 pub async fn step_after_stop(run: Run, input: Text) -> TaskResult<()> {
-    run.cancelled().await;
+    run.stop_requested().await;
     let result = run.run_program(Program::new("/nonexistent/program")).await;
     if let Err(error) = result {
         std::fs::write(std::path::Path::new(&input.text).join("error"), error.message())?;

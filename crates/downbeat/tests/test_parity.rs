@@ -100,7 +100,7 @@ async fn a_program_step_ends_as_the_test_says() {
 
 #[tokio::test]
 async fn a_cancelled_run_does_not_start_its_program_step() {
-    let run = TestRun::new(counts_rows).already_cancelled().program_ending(Outcome::Succeeded(()));
+    let run = TestRun::new(counts_rows).already_asked_to_stop().program_ending(Outcome::Succeeded(()));
     let Outcome::Stopped(error) = counts_rows.test(&run).await else { panic!("not started, and stopped") };
     assert!(error.contains("was not started"), "{error}");
     assert!(run.programs().is_empty(), "a program that was not started is not recorded");

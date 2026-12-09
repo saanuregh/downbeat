@@ -52,7 +52,7 @@ async fn read_dates(run: Run) -> TaskResult<(NaiveDate, NaiveDate)> {
 async fn count_up(run: Run, steps: u32) -> TaskResult<u32> {
     let mut count = run.last_checkpoint::<u32>().unwrap_or(0);
     for _ in 0..steps {
-        if run.is_cancelled() {
+        if run.asked_to_stop() {
             return not_ready("asked to stop");
         }
         count += 1;
@@ -239,7 +239,7 @@ async fn a_test_run_continues_from_a_checkpoint_and_records_the_ones_saved() {
 
 #[tokio::test]
 async fn a_cancelled_test_run_is_asked_to_stop() {
-    let run = TestRun::new(count_up).already_cancelled();
+    let run = TestRun::new(count_up).already_asked_to_stop();
     assert_eq!(count_up.test(&run, 2).await, Outcome::NotReady("asked to stop".into()));
     assert!(run.checkpoints::<u32>().is_empty());
 }
@@ -247,7 +247,7 @@ async fn a_cancelled_test_run_is_asked_to_stop() {
 /// Once asked to stop, ends as `how` says: 0 an error, 1 `fail`, 2 `Ok`. Before that, an error.
 #[task]
 async fn stops_as_told(run: Run, how: u32) -> TaskResult<u32> {
-    if !run.is_cancelled() {
+    if !run.asked_to_stop() {
         return Err(TaskError::msg("broke"));
     }
     match how {
@@ -260,7 +260,7 @@ async fn stops_as_told(run: Run, how: u32) -> TaskResult<u32> {
 // Spec 11.2: a failure once the run was asked to stop is the stop's; a decision or a result stands.
 #[tokio::test]
 async fn a_test_run_asked_to_stop_reads_an_error_as_stopped() {
-    let asked = || TestRun::new(stops_as_told).already_cancelled();
+    let asked = || TestRun::new(stops_as_told).already_asked_to_stop();
     assert_eq!(stops_as_told.test(&asked(), 0).await, Outcome::Stopped("stopped at row 500".into()));
     assert_eq!(stops_as_told.test(&asked(), 1).await, Outcome::Failed("the account closed".into()));
     assert_eq!(stops_as_told.test(&asked(), 2).await, Outcome::Succeeded(2));

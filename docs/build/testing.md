@@ -28,7 +28,7 @@ async fn skips_when_nothing_is_published() {
 
 `.test(&run, input)` returns `Outcome::Succeeded(output)`, `Skipped(reason)`,
 `NotReady(reason)`, `Failed(error)` or `Stopped(error)`; `fail(reason)` is `Failed(reason)`.
-`Stopped` is an error returned once the run was asked to stop (`.already_cancelled()`, or a step
+`Stopped` is an error returned once the run was asked to stop (`.already_asked_to_stop()`, or a step
 given `Outcome::Stopped`), which a worker leaves to the stop to decide.
 
 The input and output go through JSON as in production, so a test fails where a run would:
@@ -58,7 +58,7 @@ that:
 | `.clock_at(instant)` | `run.now()` and `run.today()` read this instant. It does not change the due time. |
 | `.in_zone(downbeat::chrono_tz::Asia::Kolkata)` | The zone `run.today()` and `run.due_date()` use (UTC otherwise). |
 | `.attempt(n)` | `run.attempt()`. |
-| `.already_cancelled()` | A run already asked to stop. |
+| `.already_asked_to_stop()` | A run already asked to stop. |
 | `.dry_run()` | `dry_run.is_on()` is true. Only for a task whose function takes `dry_run: DryRun`; on another task it fails to compile. A test of a helper that takes the flag makes one with `DryRun::from(true)`. |
 | `.last_checkpoint(&state)` | `run.last_checkpoint()` returns this state. |
 | `.program_ending(outcome)` | How the next program step ends; one per step, in order. See [Program steps](#program-steps). |

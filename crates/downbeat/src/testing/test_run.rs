@@ -176,7 +176,7 @@ impl<J: Task, S> TestRun<J, S> {
 
     /// Already asked to stop: for a task that must notice.
     #[must_use]
-    pub fn already_cancelled(self) -> Self {
+    pub fn already_asked_to_stop(self) -> Self {
         self.cancelled.cancel();
         self
     }
@@ -303,7 +303,7 @@ impl RunLink for Records {
         program: ProgramSpec,
     ) -> Pin<Box<dyn Future<Output = TaskResult<()>> + Send + 'a>> {
         // As in production, a cancelled run starts nothing, so nothing is recorded.
-        let ending = if run.is_cancelled() {
+        let ending = if run.asked_to_stop() {
             Err(TaskError::msg(format!("{} was not started: the run was asked to stop", program.program)))
         } else {
             let given = lock(&self.program_endings).pop_front();

@@ -146,7 +146,7 @@ pipeline.task(post_statement).attempts(3).backoff(1.minutes());
 
 1. **Safe to run twice.** Runs are at least once: another attempt, or a lost worker, calls the
    function again.
-2. **Safe to kill.** At a timeout, a cancel or a shutdown, `run.is_cancelled()` turns true. To stop
+2. **Safe to kill.** At a timeout, a cancel or a shutdown, `run.asked_to_stop()` turns true. To stop
    early with the work half done, return an error: the stop then decides how the run ends, and a
    shutdown puts it back in the queue. Return `Ok` only when the work is done, because at a
    shutdown it is kept as succeeded. After the grace period the process is killed. A worker that
@@ -205,7 +205,7 @@ pipeline.task(load_closing_quotes).accepts(is_nse_or_bse);
 
 | Member | Purpose |
 | --- | --- |
-| `run.is_cancelled()`, `run.cancelled().await` | True, or complete, once this run has been asked to stop: a timeout, a cancel or a shutdown. |
+| `run.asked_to_stop()`, `run.stop_requested().await` | True, or complete, once this run has been asked to stop: a timeout, a cancel or a shutdown. |
 | `run.progress("41 of 200")` | A line for people, shown with the run. Each call replaces the last. Cut at 64 KiB. Saved with the next heartbeat, so a line reported just before the call ends may not be saved. |
 | `run.warn("12 rows had no price; left out")` | Something people should look at although the run succeeds. See [warnings](#warnings). |
 | `run.checkpoint(&state).await?` | State a later call of the same run reads to continue. At most 64 KiB. Stored before it returns, in place of the last one. An error when this worker no longer holds the run. Each call is a database write, so save one per step of real work, not per row. |

@@ -42,7 +42,7 @@ async fn build_candles(run: Run, prices: Prices) -> TaskResult<Candles> {
         run.progress(format!("{built} of {} candles", prices.count));
         run.checkpoint(&built).await?;
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-        if run.is_cancelled() {
+        if run.asked_to_stop() {
             return Err(TaskError::msg("stopped on request"));
         }
     }
