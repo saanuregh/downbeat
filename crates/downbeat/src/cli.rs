@@ -213,22 +213,28 @@ pub(crate) fn run<S>(args: Vec<OsString>, definition: fn() -> Definition<S>) -> 
     runtime.shutdown_background();
     match result {
         Ok(code) => code,
+        // Once, in the format the process writes: a JSON line for a log pipeline, plain text for
+        // a person.
         Err(error) => {
-            tracing::error!(%error, "stopped");
-            eprintln!("error: {error}");
+            if json_logs() {
+                tracing::error!(%error, "stopped");
+            } else {
+                eprintln!("error: {error}");
+            }
             ExitCode::FAILURE
         }
     }
 }
 
+/// `DOWNBEAT_LOG_FORMAT=json`: logs are JSON lines.
+fn json_logs() -> bool {
+    std::env::var(env::LOG_FORMAT).is_ok_and(|format| format == "json")
+}
+
 pub(crate) fn init_logging() {
     let filter = tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info,sqlx=warn".into());
     let builder = tracing_subscriber::fmt().with_env_filter(filter).with_writer(std::io::stderr);
-    let _ = if std::env::var(env::LOG_FORMAT).is_ok_and(|format| format == "json") {
-        builder.json().try_init()
-    } else {
-        builder.try_init()
-    };
+    let _ = if json_logs() { builder.json().try_init() } else { builder.try_init() };
 }
 
 async fn dispatch<S>(
@@ -253,11 +259,11 @@ async fn dispatch<S>(
         }
         Command::RunOnce { task, input, for_date: date, dry_run, ignore_conditions } => {
             let registry = Registry::build_or_explain(definition())?;
-            let name = match task_named(&registry, task.as_deref(), binary) {
-                Ok(task) => task.spec.name,
+            let found = match task_named(&registry, task.as_deref(), binary) {
+                Ok(task) => task,
                 Err(code) => return Ok(code),
             };
-            crate::check::run_once(registry, name, input.as_deref(), date, dry_run, ignore_conditions).await
+            crate::check::run_once(&registry, found, input.as_deref(), date, dry_run, ignore_conditions).await
         }
         Command::Migrate => {
             crate::migrate(&database_url()?).await?;

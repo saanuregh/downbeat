@@ -1,6 +1,7 @@
 //! Every command refuses a `DOWNBEAT_` variable it does not read, naming it, so a misspelt setting
 //! is never silently ignored; a setting it cannot read is refused naming the variable; and
-//! `DOWNBEAT_QUEUES` sets a worker's queues.
+//! `DOWNBEAT_QUEUES` sets a worker's queues; a command that stops with an error says it once, in
+//! `DOWNBEAT_LOG_FORMAT`'s format.
 
 use downbeat_e2e::ScheduleGroup;
 use std::process::Command;
@@ -110,4 +111,19 @@ async fn a_queue_no_task_uses_is_warned_about_and_the_others_are_still_served() 
     let queues: serde_json::Value =
         sqlx::query_scalar("SELECT queues FROM downbeat.worker").fetch_one(&database.pool).await.unwrap();
     assert_eq!(queues, serde_json::json!({"quick": 1, "quik": 1}), "the worker still serves every queue it was given");
+}
+
+#[test]
+fn a_command_that_stops_with_an_error_says_it_once_in_its_log_format() {
+    let (ok, printed) = support::e2e_app(&["run-once", "echo", "--input", "{text"]);
+    assert!(!ok, "{printed}");
+    assert_eq!(printed.matches("key must be a string").count(), 1, "said once: {printed}");
+    assert!(printed.starts_with("error: "), "as plain text: {printed}");
+
+    let (ok, printed) =
+        support::e2e_app_with(&["run-once", "echo", "--input", "{text"], &[("DOWNBEAT_LOG_FORMAT", "json")]);
+    assert!(!ok, "{printed}");
+    assert_eq!(printed.matches("key must be a string").count(), 1, "said once: {printed}");
+    let line: serde_json::Value = serde_json::from_str(printed.trim()).expect("one JSON log line");
+    assert_eq!(line["level"], "ERROR", "{printed}");
 }

@@ -2,7 +2,6 @@
 
 use crate::process_error::ProcessError;
 use std::process::ExitCode;
-use std::sync::Arc;
 
 use serde_json::Value;
 
@@ -148,15 +147,14 @@ fn passes_no_environment(task: &crate::registry::RegisteredTask, env: &crate::ta
 
 /// Calls one task's function here, in the foreground.
 pub(crate) async fn run_once(
-    registry: Registry,
-    task: &str,
+    registry: &Registry,
+    found: &RegisteredTask,
     input: Option<&str>,
     date: Option<chrono::NaiveDate>,
     dry_run: bool,
     ignore_conditions: bool,
 ) -> Result<ExitCode, ProcessError> {
-    let registry = Arc::new(registry);
-    let found = registry.task(task).ok_or_else(|| crate::Error::UnknownTask(task.to_owned()))?;
+    let task = found.spec.name;
     crate::starting::refuse_off(found)?;
     crate::starting::refuse_dry_run(found, dry_run)?;
     let input: Value = match input {
@@ -171,7 +169,7 @@ pub(crate) async fn run_once(
     let date = registry
         .start_date(found, date, Some(&input), chrono::Utc::now())
         .map_err(|error| crate::Error::Dates { task: task.to_owned(), error })?;
-    if !ignore_conditions && let Some(stopped) = stopped_by_task_rules(&registry, found, date, &input) {
+    if !ignore_conditions && let Some(stopped) = stopped_by_task_rules(registry, found, date, &input) {
         return Ok(print_outcome(&stopped));
     }
     let result = match &found.spec.body {

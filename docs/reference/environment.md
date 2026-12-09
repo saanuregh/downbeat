@@ -19,7 +19,7 @@ with them is in [Deploy](../run/deploy.md) and [Console setup](../run/console.md
 | --- | --- | --- | --- |
 | `DOWNBEAT_DATABASE_URL` | `server`, `worker`, `migrate`, `health` | Required | The product's Postgres ([version](../run/deploy.md#roles)). The engine's tables are in its `downbeat` schema. |
 | `DOWNBEAT_CONNECTIONS` | `server`, `worker` | 8, plus one for every two slots, at most 40 | The most connections the engine's pool opens; at least 1. A worker's heartbeats use two more of their own. See [Sizing](../run/sizing.md#connections). |
-| `DOWNBEAT_LOG_FORMAT` | every command | Text | `json` for JSON log lines. Logs go to standard error; `RUST_LOG` filters them (default `info,sqlx=warn`). |
+| `DOWNBEAT_LOG_FORMAT` | every command | Text | `json` for JSON log lines. Logs go to standard error; `RUST_LOG` filters them (default `info,sqlx=warn`). A command that stops with an error says it once: as `error: …` in text, or as an `ERROR` log line in JSON. |
 
 ## The listener and API keys
 
