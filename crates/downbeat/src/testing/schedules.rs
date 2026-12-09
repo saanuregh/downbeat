@@ -222,7 +222,7 @@ pub struct Firing {
     /// Why the occurrence has no run: the schedule's rule skipped it, or the run's date is not one
     /// of the task's dates. `None` when it runs.
     pub skipped: Option<String>,
-    /// How long after the occurrence its run starts: the rule's `.delayed`, zero without one and
+    /// How long after the occurrence its run starts: the schedule's `.delayed`, zero without one and
     /// when there is no run.
     pub delay: Duration,
     /// True for an `every(…)` schedule, so a test can summarise frequent ones.

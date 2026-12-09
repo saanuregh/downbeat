@@ -94,12 +94,12 @@ pub(crate) fn ask(
     task: &RegisteredTask,
     occurrence: &Occurrence,
 ) -> Result<Verdict, String> {
-    let (for_date, delay) = match schedule.decide(occurrence)? {
-        Verdict::Run { for_date, delay } => (for_date, delay),
+    let for_date = match schedule.decide(occurrence)? {
+        Verdict::Run { for_date } => for_date,
         skip @ Verdict::Skip(_) => return Ok(skip),
     };
     if !task.spec.dated {
-        return Ok(Verdict::Run { for_date: None, delay });
+        return Ok(Verdict::Run { for_date: None });
     }
     let date = match (for_date, schedule.runs_for) {
         (Some(_), Some(_)) => {
@@ -115,7 +115,7 @@ pub(crate) fn ask(
         }
         (None, None) => occurrence.date,
     };
-    Ok(Verdict::Run { for_date: Some(date), delay })
+    Ok(Verdict::Run { for_date: Some(date) })
 }
 
 /// Decides one occurrence, after its overrides: the schedule's rule ([`ask`]), then the task's
@@ -126,9 +126,9 @@ pub(crate) fn decide(
     occurrence: &Occurrence,
 ) -> Result<Decision, String> {
     let task = registry.task_of(schedule)?;
-    let (for_date, delay) = match ask(registry, schedule, task, occurrence)? {
+    let for_date = match ask(registry, schedule, task, occurrence)? {
         Verdict::Skip(reason) => return Ok(Decision::Skipped(reason)),
-        Verdict::Run { for_date, delay } => (for_date, delay),
+        Verdict::Run { for_date } => for_date,
     };
     // An undated run's dates rule looks at the date it is due, the occurrence's.
     let date = for_date.unwrap_or(occurrence.date);
@@ -137,7 +137,7 @@ pub(crate) fn decide(
     {
         return Ok(Decision::DateOff { date, rule: rule.name, reason: reason.to_owned() });
     }
-    Ok(Decision::Run { for_date, delay })
+    Ok(Decision::Run { for_date, delay: schedule.delay })
 }
 
 /// Missed occurrences younger than this are not reported dropped: they were only a tick apart.

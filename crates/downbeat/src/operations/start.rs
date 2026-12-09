@@ -63,7 +63,7 @@ pub(crate) async fn start(
 /// Starts schedule `name`'s task now, with the schedule's input, as an occurrence now would: its
 /// rule is asked, and a skip is refused with the rule's reason, since the person can start the task
 /// itself instead. A run is for the date the rule gives, or the occurrence's own, and starts at
-/// once, whatever delay the rule gives. Dated overrides do not hold it back; the preview says when
+/// once, whatever delay the schedule has. Dated overrides do not hold it back; the preview says when
 /// today is off.
 pub(crate) async fn start_schedule(
     ops: &Operations,
@@ -81,9 +81,9 @@ pub(crate) async fn start_schedule(
     refuse_date_of_undated(found, request)?;
     let now = crate::store::database_now(&ops.pool).await?;
     let occurrence = Occurrence::at_instant(now, schedule.zone);
-    let (chosen, delay) = match plan::ask(&ops.registry, schedule, found, &occurrence).map_err(Error::RuleFailed)? {
+    let chosen = match plan::ask(&ops.registry, schedule, found, &occurrence).map_err(Error::RuleFailed)? {
         Verdict::Skip(reason) => return Err(Error::Conflict(reasons::run_now_skipped(name, &reason, found.spec.name))),
-        Verdict::Run { for_date, delay } => (for_date, delay),
+        Verdict::Run { for_date } => for_date,
     };
     let input = schedule.input.clone();
     // Run now is for the date the schedule would give an occurrence now, unless the request names
@@ -105,10 +105,10 @@ pub(crate) async fn start_schedule(
         }
     };
     if mode == Mode::Preview {
-        if !delay.is_zero() {
+        if !schedule.delay.is_zero() {
             effects.push(format!(
-                "The schedule's rule would start an occurrence's run {} late; running it now starts it at once.",
-                format_duration(delay)
+                "The schedule would start an occurrence's run {} late; running it now starts it at once.",
+                format_duration(schedule.delay)
             ));
         }
         if pauses::schedule_paused(&ops.pool, name).await? {

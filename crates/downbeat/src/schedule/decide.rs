@@ -3,7 +3,6 @@
 
 use std::marker::PhantomData;
 use std::sync::Arc;
-use std::time::Duration;
 
 use chrono::NaiveDate;
 
@@ -44,13 +43,13 @@ impl<D> std::fmt::Debug for Fire<D> {
 /// [`Fire`] with its date kind erased: what the engine acts on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Verdict {
-    Run { for_date: Option<NaiveDate>, delay: Duration },
+    Run { for_date: Option<NaiveDate> },
     Skip(String),
 }
 
 impl Verdict {
-    /// A run for the occurrence's own date, at once: what a schedule with no rule does.
-    pub(crate) const RUN: Verdict = Verdict::Run { for_date: None, delay: Duration::ZERO };
+    /// A run for the occurrence's own date: what a schedule with no rule does.
+    pub(crate) const RUN: Verdict = Verdict::Run { for_date: None };
 }
 
 impl<D: DateKind> Fire<D> {
@@ -76,7 +75,7 @@ impl<D: DateKind> Fire<D> {
     where
         D: ChoosesDate,
     {
-        if let Verdict::Run { for_date, .. } = &mut self.verdict {
+        if let Verdict::Run { for_date } = &mut self.verdict {
             *for_date = Some(date);
         }
         self
@@ -118,6 +117,6 @@ mod tests {
         let skip = Fire::<Dated>::skip("held").for_date(date);
         assert_eq!(skip.verdict, Verdict::Skip("held".into()));
         let run = Fire::<Dated>::run().for_date(date);
-        assert_eq!(run.verdict, Verdict::Run { for_date: Some(date), delay: Duration::ZERO });
+        assert_eq!(run.verdict, Verdict::Run { for_date: Some(date) });
     }
 }

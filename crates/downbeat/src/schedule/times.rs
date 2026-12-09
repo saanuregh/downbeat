@@ -44,17 +44,13 @@ pub(crate) enum DayPlan {
 }
 
 impl CompiledSchedule {
-    /// What the schedule's rule says about this occurrence, with the schedule's delay: a run for
-    /// its own date, without a rule. A rule that panics is an error that names the schedule.
+    /// What the schedule's rule says about this occurrence: a run for its own date, without a
+    /// rule. A rule that panics is an error that names the schedule.
     pub(crate) fn decide(&self, occurrence: &Occurrence) -> Result<Verdict, String> {
-        let verdict = match &self.rule {
-            Some(rule) => crate::guard::caught(&format!("the rule of schedule {}", self.name), || rule(occurrence))?,
-            None => Verdict::RUN,
-        };
-        Ok(match verdict {
-            Verdict::Run { for_date, .. } => Verdict::Run { for_date, delay: self.delay },
-            skip @ Verdict::Skip(_) => skip,
-        })
+        match &self.rule {
+            Some(rule) => crate::guard::caught(&format!("the rule of schedule {}", self.name), || rule(occurrence)),
+            None => Ok(Verdict::RUN),
+        }
     }
 
     /// How long an occurrence stays worth running: one interval for `every`, for ever for `daily_at`.
