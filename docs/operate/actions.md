@@ -17,6 +17,9 @@ and backfilling. How to read a run first is in [Reading runs](runs.md).
   changes nothing.
 - **The audit.** Every action is recorded with who did it: a person by email, or a program by its
   key's name. The Audit screen lists them.
+- **A task that is off.** A task [switched off](../build/schedules.md#different-deployments) in
+  this deployment says so on its screen and offers no Start, Backfill or Run now; through the API,
+  each start, retry and backfill of it is refused as `conflict`, with the reason.
 
 | Action | Where in the console | API method |
 | --- | --- | --- |

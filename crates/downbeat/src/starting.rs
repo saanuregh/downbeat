@@ -8,6 +8,7 @@ use sqlx::PgPool;
 
 use crate::Error;
 use crate::operations;
+use crate::reasons;
 use crate::registry::{RegisteredTask, Registry};
 use crate::start_options::StartOptions;
 use crate::store::idempotency;
@@ -49,6 +50,15 @@ pub(crate) fn turn_key(
             None => format!("{task}:{input_hash}"),
         },
         Turn::OnePer(field) => format!("{task}:{}={}", field.0, turn_value.unwrap_or("")),
+    }
+}
+
+/// Refuses every start of a task that is off in this deployment, before a run exists, with
+/// [`Error::Refused`]. Not a condition, so ignoring conditions does not lift it.
+pub(crate) fn refuse_off(task: &RegisteredTask) -> Result<(), Error> {
+    match task.off() {
+        Some(reason) => Err(Error::Refused(reasons::off(task.spec.name, reason))),
+        None => Ok(()),
     }
 }
 

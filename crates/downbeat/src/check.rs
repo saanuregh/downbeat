@@ -63,6 +63,10 @@ pub(crate) fn schedules<S>(definition: Definition<S>, n: usize) -> Result<ExitCo
     let mut code = ExitCode::SUCCESS;
     for schedule in registry.schedules.values() {
         println!("{}: starts {}, {}", schedule.name, schedule.task, crate::describe::schedule(schedule));
+        if let Some(reason) = registry.task(schedule.task).and_then(RegisteredTask::off) {
+            println!("  never: {}", crate::reasons::off(schedule.task, reason));
+            continue;
+        }
         match plan::next_runs(&registry, schedule, &[], now, n) {
             Ok(runs) if runs.is_empty() && n > 0 => println!(
                 "  none soon: no run in the next {} occurrences or {} days",
@@ -113,12 +117,12 @@ fn warnings(registry: &Registry) -> Vec<String> {
 
 /// A program task whose program gets no passed variable (its own or the definition's) and no `env`
 /// starts with an empty environment, so a
-/// missing `PATH` or credential shows only when it runs. Only a program task with no input can be
-/// looked at here: its function is called as a run would call it (for today, when it is dated),
-/// guarded, and a program task whose function fails or panics is not warned about.
+/// missing `PATH` or credential shows only when it runs. Only a program task with no input that is
+/// not off can be looked at here: its function is called as a run would call it (for today, when it
+/// is dated), guarded, and a program task whose function fails or panics is not warned about.
 fn passes_no_environment(task: &crate::registry::RegisteredTask, env: &crate::task::ProgramEnv) -> Option<String> {
     let Body::Program(program) = &task.spec.body else { return None };
-    if task.spec.takes_input {
+    if task.spec.takes_input || task.off().is_some() {
         return None;
     }
     let date = task.spec.dated.then(|| chrono::Utc::now().date_naive());
@@ -154,6 +158,7 @@ pub(crate) async fn run_once<S>(
     let registry = Registry::build_or_explain(definition)?;
     let registry = Arc::new(registry);
     let found = registry.task(task).ok_or_else(|| crate::Error::UnknownTask(task.to_owned()))?;
+    crate::starting::refuse_off(found)?;
     crate::starting::refuse_dry_run(found, dry_run)?;
     let input: Value = match input {
         Some(text) => serde_json::from_str(text)?,

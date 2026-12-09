@@ -59,7 +59,9 @@ Prints each schedule's next runs, walking forward through its
 line is a run's local time in the definition's zone, the date the run is for (for a dated task),
 and its delay when the schedule has one. It needs no database, so dated overrides and pauses are not
 applied; a note on standard error says so. A schedule with no run within 1,000 occurrences or 400
-days prints `none soon`. It fails when a rule panics.
+days prints `none soon`, and one whose task is
+[off](../build/schedules.md#different-deployments) prints `never:` with the reason. It fails when
+a rule panics.
 
 | Argument | Meaning |
 | --- | --- |
@@ -84,6 +86,9 @@ limits, no database. It prints the `Outcome`, and exits with failure when the ou
 | `--for-date <YYYY-MM-DD>` | For a [dated task](../build/dated-tasks.md), the date the run is for. Default: its latest date. Refused for an undated task. |
 | `--dry-run` | A dry run. Refused for a task whose function does not take `dry_run: DryRun`. |
 | `--ignore-conditions` | Call the function even when the task's `dates` or `accepts` rule would stop it. |
+
+- A task that is [off in this deployment](../build/schedules.md#different-deployments) is
+  refused, with or without `--ignore-conditions`.
 
 - Before the call it asks the task's own rules, as a worker does before a run's first call, and
   prints the outcome instead of calling when one stops it:

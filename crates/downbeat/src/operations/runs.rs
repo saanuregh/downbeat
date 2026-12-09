@@ -208,6 +208,7 @@ pub(crate) async fn retry(ops: &Operations, actor: &Actor, mode: Mode, id: Uuid)
         return Err(Error::Conflict("the run has not finished; cancel it first or wait".to_owned()));
     };
     let found = task(&ops.registry, &row.task_name)?;
+    super::refuse_off(found)?;
     starting::refuse_dry_run(found, row.dry_run).map_err(|error| Error::BadInput(error.to_string()))?;
     if mode == Mode::Preview {
         if chains::cancelled(&ops.pool, row.chain_id).await? {

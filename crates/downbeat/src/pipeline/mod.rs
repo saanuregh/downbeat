@@ -243,6 +243,14 @@ impl<J: Task, P> TaskBuilder<'_, J, P> {
         self
     }
 
+    /// Switch the task off in this deployment, for `reason`: every start is refused before a run
+    /// exists, its schedules never fire and a link creates no child. Write it under an `if`, as a
+    /// schedule for some deployments only is.
+    pub fn off(self, reason: impl Into<String>) -> Self {
+        self.entry.task.off = Some(reason.into());
+        self
+    }
+
     /// Skip a run whose input is the one the task last succeeded on.
     pub fn if_changed(self) -> Self {
         self.entry.task.if_changed = true;

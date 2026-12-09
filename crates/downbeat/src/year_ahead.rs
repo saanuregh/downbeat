@@ -36,9 +36,9 @@ pub(crate) fn check(registry: &Registry, today: NaiveDate) -> Found {
     let mut found = Found::default();
     crate::guard::without_panic_messages(|| {
         for schedule in registry.schedules.values() {
-            if let Some(task) = registry.task(schedule.task) {
-                check_input(task, schedule, &mut found);
-            }
+            // A task that is off never runs here, so its schedules and dates rule are not asked.
+            let Some(task) = registry.task(schedule.task).filter(|task| task.off().is_none()) else { continue };
+            check_input(task, schedule, &mut found);
             check_occurrences(registry, schedule, today, &mut found);
         }
         check_unscheduled(registry, today, &mut found);
@@ -74,7 +74,7 @@ fn check_unscheduled(registry: &Registry, today: NaiveDate, found: &mut Found) {
     let last = today.checked_add_days(Days::new(DAILY_DAYS - 1)).unwrap_or(NaiveDate::MAX);
     for (name, task) in &registry.tasks {
         let Some(rule) = task.spec.dates.as_ref().filter(|rule| !rule.uses_input) else { continue };
-        if !task.schedules.is_empty() {
+        if !task.schedules.is_empty() || task.off().is_some() {
             continue;
         }
         let first = today.iter_days().take_while(|date| *date <= last).find_map(|date| {

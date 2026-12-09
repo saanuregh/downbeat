@@ -55,10 +55,12 @@ pub(crate) async fn chain(ops: &Operations, id: Uuid) -> Result<ChainView, Error
             })
             .collect();
         runs.extend(ended.iter().filter(|row| &row.task_name == task).map(views::summary));
-        let parents = ops.registry.task(task).map_or_default(|found| parents_in_chain(found, &order));
+        let found = ops.registry.task(task);
+        let parents = found.map_or_default(|found| parents_in_chain(found, &order));
         let reason = runs.is_empty().then(|| {
             let left_out_for = left_out.get(task.as_str()).copied();
-            why_not(&parents, &ended, &unfinished, cancelled_at.is_some(), left_out_for)
+            let off = found.and_then(RegisteredTask::off).map(|reason| (task.as_str(), reason));
+            why_not(&parents, &ended, &unfinished, cancelled_at.is_some(), left_out_for, off)
         });
         nodes.push(ChainNode { task: task.clone(), parents, runs, reason });
     }
@@ -122,9 +124,13 @@ fn why_not(
     unfinished: &[RunRow],
     cancelled: bool,
     left_out_for: Option<&str>,
+    off: Option<(&str, &str)>,
 ) -> String {
     if cancelled {
         return reasons::not_in_chain(NotInChain::ChainCancelled);
+    }
+    if let Some((task, reason)) = off {
+        return reasons::not_in_chain(NotInChain::Off(task, reason));
     }
     if let Some(task) = left_out_for {
         return reasons::not_in_chain(NotInChain::NoDryRun(task));

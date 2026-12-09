@@ -58,6 +58,15 @@ Modules: `task/`, `definition.rs`, `registry/`, `check.rs`, `year_ahead.rs`, `en
       when a worker claims it, before its function is called, as rule 1.9e does for a run with no
       date, because the function cannot be told it is a dry run. Retrying such a run must be
       refused, as starting one is.
+   - j. `.off(reason)` switches a task off in this deployment. Every start of it (by hand, a
+      program, Run now, a backfill, a retry, `run-once`) must be refused before a run exists with
+      "<task> is off in this deployment: <reason>", whatever `ignore_conditions` says, because it
+      is not a condition. A queued run of it must be skipped as `task_skipped` with
+      "Skipped: <task> is off in this deployment: <reason>." when a worker claims it, before
+      rule 1.2i and before its function is called, because such a run was queued before the
+      deploy that switched it off. `check` must refuse a task that is on with a `done_within` need
+      on a task that is off, because the need could never be met; a `done_on_same_date` need on
+      it is met, as on a date it does not have.
 3. Every task compiled into the binary must be named in exactly one pipeline. Building the registry
    (which every role, `check`, `run-once`, `InAppClient` and every child process do) must fail on
    any problem listed in [Testing](../build/testing.md#check), and a role
@@ -156,7 +165,7 @@ Modules: `task/`, `definition.rs`, `registry/`, `check.rs`, `year_ahead.rs`, `en
 14. `check` and `testing::check` alone, after building, must run the year-ahead pass: from today in
     the definition's zone, every occurrence of each schedule for 366 days (`daily_at`) or 7 days
     (`every`, at most 100,000 occurrences per schedule) is decided as firing decides it, calling its
-    rule and its task's `dates` rule. The `dates` rule of each task no schedule starts is called for
+    rule and its task's `dates` rule. A task that is off (rule 1.2j) is left out: it never runs. The `dates` rule of each task no schedule starts is called for
     each of the 366 days, unless it reads the task's input, because a link, a person or a program
     may start that task for any date and only a schedule's input is known before a run exists.
     They must fail on a rule that panics or fails, naming the schedule (or that task) and the date; on a `.delayed` at or past the gap to that schedule's next occurrence;
@@ -466,6 +475,7 @@ it, a child must be created when all of these hold:
 | Every parent of the link has finished in the chain | No parent task has an unfinished run in the chain |
 | Every parent's latest ending is `succeeded` | A skipped, failed, cancelled or expired parent creates no child |
 | A dry run's child takes `DryRun` | The ended run is not a dry run, or the child's task takes `dry_run: DryRun` |
+| The child's task is on | It is not off in this deployment (rule 1.2j) |
 
 No product code runs at creation: `.when` and `.map` run when the child is prepared.
 
@@ -477,7 +487,8 @@ run creates only the children whose task takes `DryRun`, because another task ca
 a dry run.
 
 **The chain view.** A task the chain can reach that has no run in it gets one reason, the first
-that holds: the chain was cancelled; the chain is a dry run and the task, or a task above it that
+that holds: the chain was cancelled; the task is off ("Left out: <task> is off in this deployment:
+<reason>."); the chain is a dry run and the task, or a task above it that
 was left out, does not take `DryRun` ("Left out: this chain is a dry run, and <task> does not take
 `DryRun`.", naming the left-out task); a parent has not finished, has not run, or ended other than
 `succeeded`; otherwise "Did not run.". It is worked out when the chain is read, from the chain's
@@ -527,7 +538,9 @@ Modules: `schedule/` (with `schedule/plan.rs`), `server/fire.rs`, `server/backfi
    (dated or undated), `Off` when the task's dates rule, asked with the schedule's input, turns the
    date off, because the run would only be skipped; else the normal times. A schedule with a rule
    or `.runs_for` is not planned by its task's dates, because its runs may be for another date.
-2. A schedule's rule (`.decide`) must decide each planned occurrence, in this order: the rule,
+2. A schedule of a task that is off (rule 1.2j) makes no run and its rule is not called; the
+   calendar and `schedules` give the reason. Otherwise a schedule's rule (`.decide`) must decide
+   each planned occurrence, in this order: the rule,
    where a skip means no run; then the task's dates rule, asked with the schedule's input, on the
    date the run would be for (the rule's `.for_date`, else the date `.runs_for` picks, else the
    occurrence's date), where an off date means no run. Only a dated task's schedule may give
@@ -930,7 +943,8 @@ Modules: `server/http.rs` (listener and routes), `rpc/` (`server.rs`, `api_keys.
 **Requests.**
 
 7. A start's input must be decoded strictly into the task's input type; failure is `bad_input`. A
-   dry run of a task whose function does not take `dry_run: DryRun` is `bad_input`. An unknown task is `not_found`. A
+   dry run of a task whose function does not take `dry_run: DryRun` is `bad_input`. A start, Run
+   now, retry or backfill of a task that is off (rule 1.2j) is `conflict`. An unknown task is `not_found`. A
    `for_date` for an undated task must be refused as `bad_request`, naming the field. The typed
    start (`InAppClient`) must offer `.for_date` only for a dated task and `.dry_run()` only for a
    task whose function takes `dry_run: DryRun`, so neither mistake compiles there. A word outside its set in a filter of `runs.list`
@@ -1076,7 +1090,8 @@ Modules: `server/watch.rs`, `store/history.rs`, `views.rs`, `server/health.rs`,
 4. A task with `expect_success_every = d` is *overdue* when more than `d` has passed since its
    latest success, or, when it has never succeeded, since the earlier of its first run, finished
    or not, and the first registration of any of its schedules (`schedule_state.registered_at`).
-   A task that has never run and has no registered schedule is never overdue. A dry run is not a success here. A run marked as
+   A task that has never run and has no registered schedule is never overdue, nor is a task that
+   is off (rule 1.2j). A dry run is not a success here. A run marked as
    succeeded is a success from when it was marked. A run that has not started yet counts from when
    it may first start.
 5. An overdue task must raise `TaskOverdue`, with its latest success if any, once per lapse, however
@@ -1088,8 +1103,9 @@ Modules: `server/watch.rs`, `store/history.rs`, `views.rs`, `server/health.rs`,
    `worker` row within two heartbeats, and with failure otherwise. The host is the worker id's
    host part, compared whole; a server keeps no row, so it does not count.
 8. A task whose latest `TaskOverdue` or `TaskRecovered` event is a `TaskOverdue`, and that has
-   succeeded since it, must raise `TaskRecovered`, with when `TaskOverdue` was raised, once
-   however many servers watch, paused or not.
+   succeeded since it or is off (rule 1.2j), must raise `TaskRecovered`, with when `TaskOverdue`
+   was raised, once however many servers watch, paused or not, because a task that is off is no
+   longer expected to succeed and its incident must close.
 9. `ScheduleView.failing` must be set while a schedule has `ScheduleFailed` events after its
    watermark, which only a fire that succeeds (rule 8.9) or a registration (rules 8.14 and 8.15)
    moves: `since` is the first of those events, `error` the latest one's error. It is read in the

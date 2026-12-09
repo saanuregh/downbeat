@@ -56,6 +56,7 @@ pub(crate) async fn start_backfill(
     request: BackfillRequest,
 ) -> Result<Acted, Error> {
     let found = task(&ops.registry, &request.task)?;
+    super::refuse_off(found)?;
     let name = &request.task;
     if !found.spec.dated {
         return Err(Error::BadRequest(format!("{name} is not dated: give its function a `date: ForDate` parameter")));

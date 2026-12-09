@@ -9,6 +9,7 @@ use crate::definition::{Definition, Migrations, OnEvent, Settings};
 use crate::pipeline::{Entry, LinkSpec, NeedSpec, Pipeline, unnamed};
 use crate::schedule::CompiledSchedule;
 use crate::schedule::compile;
+use crate::store::history::Watched;
 use crate::task::{ProgramEnv, TaskSpec};
 
 mod checks;
@@ -45,6 +46,18 @@ impl RegisteredTask {
     /// chain is a dry run or none is.
     pub(crate) fn can_run(&self, dry_run: bool) -> bool {
         !dry_run || self.spec.supports_dry_run
+    }
+
+    /// How often it must succeed, when it has an `expect_success_every`; a task that is off never
+    /// runs, so it is never watched.
+    pub(crate) fn watched(&self) -> Option<Watched<'_>> {
+        let every = self.spec.limits.expect_success_every?;
+        self.off().is_none().then_some(Watched { task: self.spec.name, schedules: &self.schedules, every })
+    }
+
+    /// Why the task is off in this deployment, when it is (`.off(reason)`).
+    pub(crate) fn off(&self) -> Option<&str> {
+        self.spec.off.as_deref()
     }
 
     /// The link that created a run whose parent runs are of these tasks, in this order: the one
@@ -195,11 +208,13 @@ impl Registry {
         self.tasks.get(name)
     }
 
-    /// The tasks linked after `parent` that a run of it can create: for a dry run, only those that
-    /// fit a dry chain.
+    /// The tasks linked after `parent` that a run of it can create: none that is off, and for a dry
+    /// run, only those that fit a dry chain.
     pub(crate) fn children_created(&self, parent: &str, dry_run: bool) -> impl Iterator<Item = &RegisteredTask> {
         let children = self.children.get(parent).into_iter().flatten();
-        children.filter_map(|child| self.task(child)).filter(move |child| child.can_run(dry_run))
+        children
+            .filter_map(|child| self.task(child))
+            .filter(move |child| child.off().is_none() && child.can_run(dry_run))
     }
 
     /// The task a schedule starts; an error names it when the registry has no such task.

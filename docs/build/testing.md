@@ -214,7 +214,8 @@ It warns, without failing, about:
 - each task whose own `kill_grace` is longer than `stop_within`, which a deploy cannot give it;
 - each program task whose program gets no passed variable (its own or the definition's) and no
   `.env(…)`, so it starts with an empty environment. `check` calls the task's function to see its
-  program, so it can only look at a program task that takes no input;
+  program, so it can only look at a program task that takes no input and is not
+  [off](schedules.md#different-deployments);
 - each schedule whose runs are for a date (from its rule's `.for_date` or its `.runs_for`) that its
   task's `dates` rule turns off on every occurrence of the year-ahead pass, so it never runs. It is not a problem, because a task whose
   dates begin later is right to have no run yet;
@@ -255,4 +256,5 @@ assert!(!staging.names().contains(&"refresh_cache".to_owned()), "staging does no
 ```
 
 `<binary> check` builds the definition of the deployment its process is in, so run it once per
-deployment, such as `APP_ENV=staging <binary> check`.
+deployment, such as `APP_ENV=staging <binary> check`. It prints a task that is
+[off](schedules.md#different-deployments) in that deployment as "off in this deployment: <reason>".

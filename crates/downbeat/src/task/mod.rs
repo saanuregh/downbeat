@@ -126,6 +126,8 @@ pub struct TaskSpec {
     pub(crate) if_changed: bool,
     /// Its function takes `dry_run: DryRun`: only such a task accepts a dry run.
     pub(crate) supports_dry_run: bool,
+    /// `.off(reason)`: the task is off in this deployment, for this reason; every start is refused.
+    pub(crate) off: Option<String>,
     pub(crate) body: Body,
     pub(crate) input_ops: InputOps,
     /// Decode and re-encode an output: for a person recording one by hand.
@@ -245,6 +247,7 @@ impl TaskSpec {
             accepts: None,
             if_changed: false,
             supports_dry_run: false,
+            off: None,
             body,
             input_ops: InputOps { normalize: normalize::<J::Input>, hash: hash::<J::Input> },
             normalize_output: normalize::<J::Output>,

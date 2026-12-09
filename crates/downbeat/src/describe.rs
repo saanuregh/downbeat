@@ -36,6 +36,9 @@ pub(crate) fn schedule(schedule: &CompiledSchedule) -> String {
 /// What starts a task and on what conditions, one phrase each.
 pub(crate) fn triggers_and_conditions(registry: &Registry, task: &RegisteredTask) -> Vec<String> {
     let mut lines = Vec::new();
+    if let Some(reason) = task.off() {
+        lines.push(format!("off in this deployment: {reason}"));
+    }
     for name in &task.schedules {
         if let Some(compiled) = registry.schedules.get(name) {
             let label = if name == task.spec.name { String::new() } else { format!(" ({name})") };

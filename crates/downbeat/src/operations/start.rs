@@ -5,7 +5,7 @@ use crate::rpc::types::{StartRequest, Started};
 use chrono::NaiveDate;
 use serde_json::Value;
 
-use super::{Acted, Actor, Error, Mode, Operations, known_schedule, task};
+use super::{Acted, Actor, Error, Mode, Operations, known_schedule, refuse_off, task};
 use crate::evaluate;
 use crate::pipeline::NeedTest;
 use crate::reasons;
@@ -48,6 +48,7 @@ pub(crate) async fn start(
     idempotency: Option<Idempotency>,
 ) -> Result<Acted<Started>, Error> {
     let found = task(&ops.registry, name)?;
+    refuse_off(found)?;
     refuse_date_of_undated(found, request)?;
     let asked = Asked {
         task: found,
@@ -74,10 +75,11 @@ pub(crate) async fn start_schedule(
     idempotency: Option<Idempotency>,
 ) -> Result<Acted<Started>, Error> {
     let schedule = known_schedule(&ops.registry, name)?;
+    let found = task(&ops.registry, schedule.task)?;
+    refuse_off(found)?;
     if !request.input.is_null() {
         return Err(Error::BadInput(format!("schedule {name} supplies the input; leave `input` out")));
     }
-    let found = task(&ops.registry, schedule.task)?;
     refuse_date_of_undated(found, request)?;
     let now = crate::store::database_now(&ops.pool).await?;
     let occurrence = Occurrence::at_instant(now, schedule.zone);

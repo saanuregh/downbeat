@@ -76,6 +76,9 @@ async fn start_next_date(
 ) -> Result<Option<(Uuid, NaiveDate)>, String> {
     let name = &backfill.task_name;
     let task = registry.task(name).ok_or_else(|| format!("task {name} is not in this build"))?;
+    if let Some(reason) = task.off() {
+        return Err(reasons::off(name, reason));
+    }
     let schedule = match &backfill.schedule {
         Some(schedule) => {
             Some(registry.schedules.get(schedule).ok_or_else(|| format!("schedule {schedule} is not in this build"))?)

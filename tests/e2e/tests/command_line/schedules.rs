@@ -28,5 +28,10 @@ fn schedules_next_prints_each_schedule_s_next_fires_through_its_rule() {
         assert!(fire.contains(&format!("for {date}")), "a dated task's run is for the occurrence's date: {fire}");
     }
     assert_eq!(fires_of(&printed, "report").len(), 3, "{printed}");
+    assert_eq!(
+        fires_of(&printed, "switched_off_daily"),
+        ["  never: switched_off is off in this deployment: the tests switch it off"],
+        "a schedule of a task that is off never fires: {printed}"
+    );
     assert!(printed.contains("Dated overrides and pauses are in the database"), "{printed}");
 }

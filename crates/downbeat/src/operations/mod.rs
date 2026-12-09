@@ -166,6 +166,12 @@ pub(crate) fn task<'a>(registry: &'a Registry, name: &str) -> Result<&'a Registe
     registry.task(name).ok_or_else(|| Error::NotFound(format!("there is no task named {name}")))
 }
 
+/// Refuses every start of a task that is off in this deployment as `conflict`, before its rules
+/// or the input are looked at.
+pub(crate) fn refuse_off(found: &RegisteredTask) -> Result<(), Error> {
+    crate::starting::refuse_off(found).map_err(|error| Error::Conflict(error.to_string()))
+}
+
 pub(crate) fn known_schedule<'a>(registry: &'a Registry, name: &str) -> Result<&'a CompiledSchedule, Error> {
     registry.schedules.get(name).ok_or_else(|| Error::NotFound(format!("there is no schedule named {name}")))
 }

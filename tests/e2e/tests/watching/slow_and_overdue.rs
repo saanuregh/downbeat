@@ -419,3 +419,24 @@ async fn an_overdue_task_that_succeeds_again_is_told_recovered_once() {
     assert_eq!(events(&database.pool, "task_overdue", "expected_often").await.len(), 2, "a new lapse");
     assert_eq!(events(&database.pool, "task_recovered", "expected_often").await.len(), 1, "not yet recovered");
 }
+
+/// 16.8: a task told overdue that a deploy then switches off is told recovered once, since it is no
+/// longer expected to succeed, so its incident closes.
+#[tokio::test]
+async fn an_overdue_task_that_is_switched_off_is_told_recovered_once() {
+    let database = Database::fresh().await;
+    // As told before the deploy that switched it off.
+    sqlx::query(
+        "INSERT INTO downbeat.audit (actor, action, task_name, detail)
+         VALUES ('engine', 'event', 'switched_off', '{\"event\": \"task_overdue\", \"task\": \"switched_off\"}')",
+    )
+    .execute(&database.pool)
+    .await
+    .unwrap();
+
+    watch(&database.pool).await;
+    watch(&database.pool).await;
+    let recovered = events(&database.pool, "task_recovered", "switched_off").await;
+    assert_eq!(recovered.len(), 1, "{recovered:?}");
+    assert!(events(&database.pool, "task_overdue", "switched_off").await.len() == 1, "never told overdue again");
+}

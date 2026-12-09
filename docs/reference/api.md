@@ -191,6 +191,10 @@ start. The console's options are in [Start](../operate/actions.md#start).
   the word reads it as `unknown`.
 - `dated` says each run is for a date, `latest_date_only` that only the latest date runs, and
   `dates` names the task's `dates` rule; null without one.
+- `off` is the reason the task is [off in this deployment](../build/schedules.md#different-deployments),
+  or null when it is on; an older server leaves it out, which reads as on. Starting, running a
+  schedule of, retrying or backfilling a task that is off is `conflict`, with "<task> is off in
+  this deployment: <reason>".
 - `recent_dates`, only from `tasks.get` and only for a dated task: its 30 dates ending at its default
   date, oldest first, each with `date`, `state` and `run_id`. The states are in
   [a dated task's dates](../integrate/api.md#a-dated-tasks-dates). At most 200 unfinished runs of the task

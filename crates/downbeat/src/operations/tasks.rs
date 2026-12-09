@@ -35,10 +35,11 @@ const RECENT_UNFINISHED: i64 = 200;
 
 /// A dated task's recent dates, oldest first, each off by its `dates` rule or with its latest run:
 /// an unfinished one, else the last succeeded, failed or skipped one in the history (a cancelled
-/// or expired run leaves the date missing). One query. Empty for an undated task, and when its `dates` rule fails, which is
-/// logged, so the task's page still shows.
+/// or expired run leaves the date missing). One query. Empty for an undated task, for a task that is
+/// off, whose rule is not called, and when its `dates` rule fails, which is logged, so the task's
+/// page still shows.
 async fn recent_dates(ops: &Operations, task: &RegisteredTask) -> Result<Vec<RecentDate>, Error> {
-    if !task.spec.dated {
+    if !task.spec.dated || task.off().is_some() {
         return Ok(Vec::new());
     }
     let name = task.spec.name;
@@ -99,13 +100,7 @@ async fn task_views(ops: &Operations, tasks: &[&RegisteredTask]) -> Result<Vec<T
     let next = plan::next_occurrences(&ops.registry, &schedules, ahead, now);
     let expected = history::expected_durations(&ops.pool, &names).await?;
     let mut paused_tasks = views::active_pauses_of_kind(&ops.pool, PauseKind::Task, &names).await?;
-    let watched: Vec<Watched> = tasks
-        .iter()
-        .filter_map(|task| {
-            let every = task.spec.limits.expect_success_every?;
-            Some(Watched { task: task.spec.name, schedules: &task.schedules, every })
-        })
-        .collect();
+    let watched: Vec<Watched> = tasks.iter().filter_map(|task| task.watched()).collect();
     let waits = history::waits_for_success(&ops.pool, &watched).await?;
     let mut views = Vec::with_capacity(tasks.len());
     for task in tasks {
@@ -133,6 +128,7 @@ async fn task_views(ops: &Operations, tasks: &[&RegisteredTask]) -> Result<Vec<T
             dates: task.spec.dates.as_ref().map(|rule| rule.name.to_owned()),
             // Only `tasks.get` reads a task's recent dates.
             recent_dates: Vec::new(),
+            off: task.off().map(str::to_owned),
         });
     }
     Ok(views)

@@ -409,8 +409,21 @@ fn upkeep(pipeline: &mut Pipeline, env: AppEnv) {
   worker's environment, except downbeat's secrets ([environment](../reference/environment.md)), so
   a variable such as `APP_ENV` set on the worker reaches it.
 - Every task exists in every deployment. A task with no schedule in one deployment still runs
-  there when a person, a program or a link starts it. A task that must never run somewhere, such
-  as a cleanup that deletes data, checks that in its own code.
+  there when a person, a program or a link starts it.
+- A task that must never run somewhere, such as a backup that only production makes, is switched
+  off there with `.off(reason)` on its entry, under the same `if`:
+  `if env != AppEnv::Production { backup.off("backed up in production only"); }`. Keep the check
+  out of the task's code, where `check` and the console cannot show it.
+  - Every start is refused before a run exists, with "<task> is off in this deployment: <reason>":
+    by hand, by a program, Run now, a backfill, a retry and `run-once`, even with
+    `--ignore-conditions`, because it is not a condition.
+  - Its schedules stay but never fire, and their rules are not called; the calendar and
+    `schedules` say why. It is never overdue; one told overdue before is told recovered once.
+  - A link to it creates no child; the chain view says why. A run queued before the deploy that
+    switched it off is skipped as `task_skipped`, with the same reason.
+  - `check` and the console show it as off. A task that is on cannot need it
+    `done_within(…)`, because that need could never be met; `check` refuses it. A
+    `done_on_same_date()` need on it is met, as on a date the needed task does not have.
 - A task that fires at other times in some deployments has one schedule per set of times. Name
   a schedule that exists in some deployments only, such as `refresh_token_staging`, so a pause, an
   override or a runbook names the one it is about.

@@ -47,6 +47,7 @@ pub(crate) fn plan_for(
     if schedule.rule.is_none()
         && schedule.runs_for.is_none()
         && let Some(task) = registry.task(schedule.task)
+        && task.off().is_none()
         && let Some(rule) = &task.spec.dates
         && let Some(reason) = rule.call(date, Some(&schedule.input), registry.zone)?.off_reason()
     {
@@ -65,6 +66,8 @@ pub(crate) enum Decision {
     /// No run: the task's dates rule, named `rule`, turns `date`, the date the run would be for,
     /// off for `reason`.
     DateOff { date: NaiveDate, rule: &'static str, reason: String },
+    /// No run: the task is off in this deployment; why, in words. The schedule's rule is not called.
+    TaskOff(String),
 }
 
 impl Decision {
@@ -79,6 +82,7 @@ impl Decision {
             Decision::Run { .. } => None,
             Decision::Skipped(reason) => Some(format!("{reason} (the schedule's rule)")),
             Decision::DateOff { date, rule, reason } => Some(format!("{date} is off: {reason} (rule {rule})")),
+            Decision::TaskOff(reason) => Some(reason.clone()),
         }
     }
 }
@@ -126,6 +130,9 @@ pub(crate) fn decide(
     occurrence: &Occurrence,
 ) -> Result<Decision, String> {
     let task = registry.task_of(schedule)?;
+    if let Some(reason) = task.off() {
+        return Ok(Decision::TaskOff(crate::reasons::off(task.spec.name, reason)));
+    }
     let for_date = match ask(registry, schedule, task, occurrence)? {
         Verdict::Skip(reason) => return Ok(Decision::Skipped(reason)),
         Verdict::Run { for_date } => for_date,
@@ -264,7 +271,7 @@ pub(crate) fn next_runs(
     n: usize,
 ) -> Result<Vec<NextRun>, String> {
     let mut runs = Vec::new();
-    if n == 0 {
+    if n == 0 || registry.task_of(schedule)?.off().is_some() {
         return Ok(runs);
     }
     let until = after + TimeDelta::days(MOST_DAYS_AHEAD);

@@ -109,7 +109,7 @@ async fn task(cx: &Cx) -> topcoat::Result<impl View> {
             <div class="facts">
                 <div class="fact">
                     <div class="k">"Next"</div>
-                    <div class="v">(shown.next_occurrence.map_or_else(|| no_next(&schedules).to_owned(), |next| clock.short(next, now)))</div>
+                    <div class="v">(shown.next_occurrence.map_or_else(|| no_next(&schedules, shown.off.is_some()).to_owned(), |next| clock.short(next, now)))</div>
                 </div>
                 <div class="fact">
                     <div class="k">"Expected duration"</div>
@@ -139,7 +139,7 @@ async fn task(cx: &Cx) -> topcoat::Result<impl View> {
         )
 
         <h2>"Schedules"</h2>
-        schedule_table(path: &path, schedules: &schedules)
+        schedule_table(path: &path, schedules: &schedules, off: shown.off.is_some())
         about(shown: &shown)
     })
 }
@@ -179,10 +179,14 @@ fn subtitle(shown: &TaskView) -> String {
 /// The task's actions.
 #[component]
 async fn task_actions(cx: &Cx, path: &str, shown: &TaskView) -> topcoat::Result<impl View> {
-    let can_backfill = shown.dated && !shown.latest_date_only;
+    // A task that is off refuses every start, so none is offered.
+    let on = shown.off.is_none();
+    let can_backfill = on && shown.dated && !shown.latest_date_only;
     Ok(view! {
         <div class="actions" data-test="task-actions">
-            <a class="button primary" href=(format!("{path}/start")) id="start" data-test="start">"Start…"</a>
+            if on {
+                <a class="button primary" href=(format!("{path}/start")) id="start" data-test="start">"Start…"</a>
+            }
             if can_backfill {
                 <a class="button" href=(format!("{path}/backfill")) id="backfill" data-test="backfill">"Backfill…"</a>
             }
@@ -198,11 +202,14 @@ async fn task_actions(cx: &Cx, path: &str, shown: &TaskView) -> topcoat::Result<
     })
 }
 
-/// Why the task is held back: its pause, and whether it is overdue.
+/// Why the task is held back: whether it is off here, its pause, and whether it is overdue.
 #[component]
 async fn held_back(cx: &Cx, shown: &TaskView) -> topcoat::Result<impl View> {
     let clock = Clock::of(cx);
     Ok(view! {
+        if let Some(reason) = &shown.off {
+            <p class="message paused" data-test="off">"Off in this deployment: " (reason.as_str()) "."</p>
+        }
         if let Some(pause) = &shown.paused {
             <p class="message paused" data-test="paused">
                 "Paused by " (pause.paused_by.as_str()) ": " (pause.note.as_str()) ". "
@@ -215,15 +222,21 @@ async fn held_back(cx: &Cx, shown: &TaskView) -> topcoat::Result<impl View> {
     })
 }
 
-/// What the task's next run shows without one: a schedule whose rule or dates leave no run within
-/// the lists' look-ahead has none soon.
-fn no_next(schedules: &[ScheduleView]) -> &'static str {
-    if schedules.is_empty() { "Not scheduled" } else { "None soon" }
+/// What the task's next run shows without one: a task that is off never runs, and a schedule whose
+/// rule or dates leave no run within the lists' look-ahead has none soon.
+fn no_next(schedules: &[ScheduleView], off: bool) -> &'static str {
+    if off {
+        "Never: off"
+    } else if schedules.is_empty() {
+        "Not scheduled"
+    } else {
+        "None soon"
+    }
 }
 
 /// The task's schedules, each with Run now and Pause or Resume.
 #[component]
-async fn schedule_table(cx: &Cx, path: &str, schedules: &[ScheduleView]) -> topcoat::Result<impl View> {
+async fn schedule_table(cx: &Cx, path: &str, schedules: &[ScheduleView], off: bool) -> topcoat::Result<impl View> {
     let (clock, now) = (Clock::of(cx), Utc::now());
     Ok(view! {
         data_table(test: "schedules", rows: schedules.len(), empty: "No schedule starts this task.",
@@ -242,14 +255,16 @@ async fn schedule_table(cx: &Cx, path: &str, schedules: &[ScheduleView]) -> topc
                         }
                     </td>
                     <td>(schedule.times.as_str())</td>
-                    <td>(schedule.next_occurrence.map_or_else(|| "None soon".to_owned(), |next| clock.short(next, now)))</td>
+                    <td>(schedule.next_occurrence.map_or_else(|| no_next(schedules, off).to_owned(), |next| clock.short(next, now)))</td>
                     <td class="mono">(schedule.input_now.as_ref().map_or_else(String::new, Value::to_string))</td>
                     <td>
                         <div class="actions">
-                            <form class="inline" method="post" action=(format!("{schedule_path}/run-now"))>
-                                csrf_field()
-                                <button data-test="run-now">"Run now…"</button>
-                            </form>
+                            if !off {
+                                <form class="inline" method="post" action=(format!("{schedule_path}/run-now"))>
+                                    csrf_field()
+                                    <button data-test="run-now">"Run now…"</button>
+                                </form>
+                            }
                             if schedule.paused.is_some() {
                                 <form class="inline" method="post" action=(format!("{schedule_path}/resume"))>
                                     csrf_field()

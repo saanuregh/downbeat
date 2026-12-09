@@ -46,6 +46,9 @@ async fn tasks(cx: &Cx) -> topcoat::Result<impl View> {
                 <tr data-test="task-row">
                     <td class="text">
                         <a href=(format!("/tasks/{}", path_segment(&task.name))) data-test="task-name">breakable(name: &task.name)</a>
+                        if task.off.is_some() {
+                            " " <span class="badge wait" data-test="off-badge" title=(task.off.as_deref().unwrap_or_default())>"off"</span>
+                        }
                         if task.paused.is_some() {
                             " " <span class="badge wait">"paused"</span>
                         }
@@ -71,6 +74,7 @@ async fn tasks(cx: &Cx) -> topcoat::Result<impl View> {
                     <td class="nowrap">
                         match task.next_occurrence {
                             Some(next) => (clock.short(next, now)),
+                            None if task.off.is_some() => <span class="muted">"Never: off"</span>,
                             None => <span class="muted">"Not scheduled"</span>,
                         }
                     </td>

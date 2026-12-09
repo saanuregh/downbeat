@@ -45,9 +45,11 @@ pub(crate) enum WorkDay {
 
 impl Registry {
     /// Whether a date is not one of the named task's, for a `done_on_same_date()` need on it: the
-    /// needed task's input is not known here, so a rule that takes the input cannot say.
+    /// needed task's input is not known here, so a rule that takes the input cannot say. No date is
+    /// one of a task's that is off, and its rule is not called.
     pub(crate) fn needed_date_off(&self, needed: &str, date: NaiveDate) -> Result<bool, String> {
         match self.task(needed) {
+            Some(task) if task.off().is_some() => Ok(true),
             Some(task) => Ok(!task.has_date(date, None, self.zone)?),
             None => Ok(false),
         }

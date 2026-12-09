@@ -3,6 +3,8 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use super::{Problems, RegisteredTask};
+use crate::pipeline::NeedTest;
+use crate::units::format_duration;
 
 /// Checks links and needs, and returns each task's children.
 pub(super) fn check_graph(
@@ -28,8 +30,26 @@ pub(super) fn check_graph(
             }
         }
         for need in &task.needs {
-            if !tasks.contains_key(need.task) {
-                problems.add(*name, format!("it needs '{}', which is named in no pipeline", need.task));
+            match tasks.get(need.task) {
+                None => problems.add(*name, format!("it needs '{}', which is named in no pipeline", need.task)),
+                // A need for the same date is met on a date the needed task does not have, as for an
+                // off date; one within a time could never be met.
+                Some(needed)
+                    if task.off().is_none()
+                        && let NeedTest::DoneWithin(within) = need.test
+                        && let Some(reason) = needed.off() =>
+                {
+                    problems.add(
+                        *name,
+                        format!(
+                            "it needs {} done within {}, but {}",
+                            need.task,
+                            format_duration(within),
+                            crate::reasons::off(need.task, reason)
+                        ),
+                    );
+                }
+                Some(_) => {}
             }
         }
     }

@@ -283,3 +283,21 @@ async fn a_backfill_is_previewed_then_started_by_the_person() {
     let page = console.page(&format!("/runs/{run}")).await;
     assert_eq!(page.text("Started by"), Some(format!("local@localhost, backfill {backfill}")), "names the backfill");
 }
+
+#[tokio::test]
+async fn a_task_that_is_off_says_why_and_offers_no_start() {
+    let database = Database::fresh().await;
+    let (_app, console) = local_console(&database).await;
+
+    let task = console.page("/tasks/switched_off").await;
+    assert_eq!(task.text("off").as_deref(), Some("Off in this deployment: the tests switch it off."));
+    for action in ["start", "backfill", "run-now"] {
+        assert_eq!(task.text(action), None, "{action} is not offered");
+    }
+    assert!(task.text("pause").is_some(), "a pause is still offered");
+    let list = console.page("/tasks").await;
+    assert_eq!(list.text("off-badge").as_deref(), Some("off"), "the Tasks list marks it too");
+    let on = console.page("/tasks/echo").await;
+    assert_eq!(on.text("off"), None);
+    assert!(on.text("start").is_some());
+}

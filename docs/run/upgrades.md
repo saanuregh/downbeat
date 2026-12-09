@@ -66,6 +66,11 @@ Old and new builds may run against one database at the same time.
   build gave every child of a dry run the flag. Each fails as `bad_input` when a new worker claims
   it, before its function is called, because the function cannot be told it is a dry run. Retrying
   such a run is refused for the same reason.
+- A deploy that switches a task [off](../build/schedules.md#different-deployments) leaves runs
+  queued before it: each is skipped as `task_skipped` when a new worker claims it, before its
+  function is called. A call already running finishes; a retry it leads to is skipped the same
+  way, as is a run an old server creates during the deploy. A backfill still running stops, with
+  the same reason. A task told overdue before is told recovered once, so its incident closes.
 - A run stored with `started_by = task` came from `run.start`, which earlier versions had. It stays
   readable, and the API and console show it as started by `task`. An older build's workers still
   start runs this way until they are replaced.

@@ -4,7 +4,7 @@ use chrono::{DateTime, Utc};
 use sqlx::PgPool;
 
 use crate::events::Event;
-use crate::registry::Registry;
+use crate::registry::{RegisteredTask, Registry};
 use crate::store::audit;
 use crate::store::history::{self, Watched};
 
@@ -13,14 +13,7 @@ pub(crate) async fn watch_once(pool: &PgPool, registry: &Registry) -> sqlx::Resu
 }
 
 async fn overdue_tasks(pool: &PgPool, registry: &Registry) -> sqlx::Result<()> {
-    let watched: Vec<Watched> = registry
-        .tasks
-        .iter()
-        .filter_map(|(name, task)| {
-            let every = task.spec.limits.expect_success_every?;
-            Some(Watched { task: name, schedules: &task.schedules, every })
-        })
-        .collect();
+    let watched: Vec<Watched> = registry.tasks.values().filter_map(RegisteredTask::watched).collect();
     let waits = history::waits_for_success(pool, &watched).await?;
     for (name, task) in &registry.tasks {
         let Some(&wait) = waits.get(*name) else { continue };
@@ -29,6 +22,11 @@ async fn overdue_tasks(pool: &PgPool, registry: &Registry) -> sqlx::Result<()> {
         } else if let Some(last_success) = wait.last_success {
             report_recovered(pool, name, last_success).await?;
         }
+    }
+    // A task told overdue before a deploy switched it off is no longer expected to succeed, so its
+    // lapse is closed once, as a success would close it.
+    for task in registry.tasks.values().filter(|task| task.off().is_some()) {
+        report_recovered(pool, task.spec.name, Utc::now()).await?;
     }
     Ok(())
 }

@@ -12,7 +12,7 @@ mod prepare;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::rpc::types::{FailedBecause, QueuedBecause, RunStatus};
+use crate::rpc::types::{FailedBecause, QueuedBecause, RunStatus, SkippedBecause};
 use chrono::Utc;
 use sqlx::PgPool;
 use tokio_util::sync::CancellationToken;
@@ -184,6 +184,10 @@ async fn execute(context: &WorkerContext, run: RunRow) {
     let settings = &context.registry.settings;
     let mut lease = Lease::keep(&context.leases, held, settings.heartbeat, settings.lease);
     let decision = match context.registry.task(&run.task_name) {
+        // A run queued before a deploy switched its task off; the task's own code is not called.
+        Some(task) if let Some(reason) = task.off() => {
+            Decision::End(Ending::skipped(SkippedBecause::TaskSkipped, reasons::skipped_off(task.spec.name, reason)))
+        }
         // A dated task's run with no date was queued before its task became dated; it takes no
         // default date, because the date it was meant for is unknown.
         Some(task) if task.spec.dated && run.for_date.is_none() => {

@@ -271,6 +271,16 @@ pub(crate) fn no_free_worker(waited: Duration, queue: &str, served: bool) -> Str
     }
 }
 
+/// Why every start of a task that is off is refused.
+pub(crate) fn off(task: &str, reason: &str) -> String {
+    format!("{task} is off in this deployment: {reason}")
+}
+
+/// A run queued before its task was switched off, skipped when a worker picks it up.
+pub(crate) fn skipped_off(task: &str, reason: &str) -> String {
+    format!("Skipped: {}.", off(task, reason))
+}
+
 /// Why a task a chain could reach has no run in it.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum NotInChain<'a> {
@@ -278,6 +288,8 @@ pub(crate) enum NotInChain<'a> {
     /// The chain is a dry run and this task, or the task above it that was left out, does not take
     /// `DryRun`: that task's name.
     NoDryRun(&'a str),
+    /// The task is off in this deployment: its name and why.
+    Off(&'a str, &'a str),
     ParentUnfinished(&'a str),
     ParentNotRun(&'a str),
     /// A parent ended in a way the link does not accept: its name and status.
@@ -289,6 +301,7 @@ pub(crate) fn not_in_chain(why: NotInChain<'_>) -> String {
     match why {
         NotInChain::ChainCancelled => "Did not run: the chain was cancelled.".to_owned(),
         NotInChain::NoDryRun(task) => format!("Left out: this chain is a dry run, and {task} does not take `DryRun`."),
+        NotInChain::Off(task, reason) => format!("Left out: {}.", off(task, reason)),
         NotInChain::ParentUnfinished(parent) => format!("Waiting: {parent} has not finished in this chain."),
         NotInChain::ParentNotRun(parent) => format!("Waiting: {parent} has not run in this chain."),
         NotInChain::ParentEnded(parent, status) => format!("Did not run: {parent} {status} in this chain."),

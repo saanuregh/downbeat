@@ -78,6 +78,37 @@ pub async fn tallies(_run: Run) -> TaskResult<()> {
     Ok(())
 }
 
+/// What `switched_off` is off for in every deployment of the test product.
+pub const SWITCHED_OFF: &str = "the tests switch it off";
+
+/// Starts a chain whose child, `switched_off`, is off, so the child is never created.
+#[task]
+pub async fn before_switched_off(_run: Run) -> TaskResult<()> {
+    Ok(())
+}
+
+/// Off in this deployment: every start is refused, and its schedule never fires.
+#[task]
+pub async fn switched_off(_run: Run, _date: ForDate) -> TaskResult<()> {
+    Ok(())
+}
+
+/// Needs `switched_off` for the same date, which is met because `switched_off` is off.
+#[task]
+pub async fn needs_switched_off(_run: Run, _date: ForDate) -> TaskResult<()> {
+    Ok(())
+}
+
+/// `switched_off`'s dates rule, never asked because the task is off.
+fn never_asked_for_dates(_date: chrono::NaiveDate) -> DateIs {
+    panic!("the dates rule of a task that is off is not called")
+}
+
+/// `switched_off_daily`'s rule, never asked because the task is off.
+fn never_asked_to_fire(_occurrence: &Occurrence) -> Fire<Dated> {
+    panic!("the rule of a schedule whose task is off is not called")
+}
+
 /// Whether a writer wrote rows: not when its text starts with `empty`.
 pub fn wrote_rows(written: &Text) -> bool {
     !written.text.starts_with("empty")
@@ -131,6 +162,15 @@ pub(crate) fn chain_rules_tasks(pipeline: &mut Pipeline<AppState>, schedules: Sc
     pipeline.task(second_writer);
     pipeline.task(rolls_up).after(first_writer).or_after(second_writer.when(wrote_rows).map(rolled));
     pipeline.task(tallies).after(second_writer.when(wrote_rows));
+    pipeline.task(before_switched_off);
+    pipeline
+        .task(switched_off)
+        .after(before_switched_off)
+        .dates(never_asked_for_dates)
+        .expect_success_every(1.days())
+        .schedule(daily_at([time!("00:00")]).named("switched_off_daily").decide(never_asked_to_fire))
+        .off(SWITCHED_OFF);
+    pipeline.task(needs_switched_off).needs(switched_off.done_on_same_date());
     pipeline
         .task(backfilled_day)
         .dates(only_the_31st)
