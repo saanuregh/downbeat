@@ -186,10 +186,9 @@ async fn execute(context: &WorkerContext, run: RunRow) {
     let decision = match context.registry.task(&run.task_name) {
         // A dated task's run with no date was queued before its task became dated; it takes no
         // default date, because the date it was meant for is unknown.
-        Some(task) if task.spec.dated && run.for_date.is_none() => Decision::End(Ending::failed(
-            FailedBecause::BadInput,
-            reasons::bad_input("the task became dated after this run was queued, so the run has no date"),
-        )),
+        Some(task) if task.spec.dated && run.for_date.is_none() => {
+            Decision::End(Ending::failed(FailedBecause::BadInput, reasons::became_dated()))
+        }
         // A dry run reaches a task that does not take `DryRun` when it was queued before the task
         // stopped taking it, or retried from such a run; the function cannot be told it is a dry run.
         Some(task) if !task.can_run(run.dry_run) => {

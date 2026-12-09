@@ -4,7 +4,7 @@
 use crate::support;
 
 use downbeat::rpc::types::{
-    Done, ErrorCode, MarkSucceededRequest, PauseKind, PauseRequest, RunView, StartRequest, Started,
+    Done, ErrorCode, MarkSucceededRequest, PauseKind, PauseRequest, Preview, RunView, StartRequest, Started,
 };
 use downbeat::rpc::{Code, Request};
 use downbeat_e2e::Text;
@@ -345,8 +345,15 @@ async fn marking_as_succeeded_starts_children_unless_the_run_was_started_without
     let rpc = local_rpc(&database).await;
     let mark = MarkSucceededRequest::new("fixed by hand");
 
+    let effects = |id| {
+        let request = Request::RunsMarkSucceeded { id, request: mark.clone(), preview: true };
+        async { rpc.call::<Preview>(request).await.effects }
+    };
+
     let alone = rpc.start_task_with("panics", input(()).without_children()).await;
     assert_eq!(finished(&database.pool, alone.run_id(), SOON).await.status, "failed");
+    let previewed = effects(alone.run_id()).await;
+    assert!(previewed.contains(&"Nothing would follow it.".to_owned()), "{previewed:?}");
     rpc.call::<Done>(Request::RunsMarkSucceeded { id: alone.run_id(), request: mark.clone(), preview: false }).await;
     let marked = rpc.call::<RunView>(Request::RunsGet { id: alone.run_id() }).await;
     assert_eq!(marked.marked_by.as_deref(), Some(LOCAL));
@@ -354,6 +361,8 @@ async fn marking_as_succeeded_starts_children_unless_the_run_was_started_without
 
     let linked = rpc.start_task_with("panics", input(()).even_if_queued()).await;
     assert_eq!(finished(&database.pool, linked.run_id(), SOON).await.status, "failed");
+    let previewed = effects(linked.run_id()).await;
+    assert!(previewed.iter().any(|effect| effect.ends_with("start what follows it: after_panics.")), "{previewed:?}");
     rpc.call::<Done>(Request::RunsMarkSucceeded { id: linked.run_id(), request: mark.clone(), preview: false }).await;
 
     let child = finished_task(&database.pool, "after_panics", SOON).await;

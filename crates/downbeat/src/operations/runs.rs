@@ -291,17 +291,26 @@ pub(crate) async fn mark_succeeded(
         crate::guard::guarded(&what, || (found.spec.normalize_output)(request.output, true)).map_err(|error| {
             Error::BadInput(format!("the output does not match {}'s output type: {error}", row.task_name))
         })?;
+    // A run started without children starts none when it is marked, as when it ends.
+    let children: Vec<&str> = if row.without_children {
+        Vec::new()
+    } else {
+        ops.registry.children_created(&row.task_name, row.dry_run).map(|child| child.spec.name).collect()
+    };
     if mode == Mode::Preview {
-        let children: Vec<&str> =
-            ops.registry.children_created(&row.task_name, row.dry_run).map(|child| child.spec.name).collect();
-        return Ok(Acted::preview(
+        let short = reasons::short(id);
+        let effects = if children.is_empty() {
+            vec![
+                format!("Would record run {short} as succeeded, marked by you."),
+                "Nothing would follow it.".to_owned(),
+            ]
+        } else {
             vec![format!(
-                "Would record run {} as succeeded, marked by you, and start what follows it: {}.",
-                reasons::short(id),
+                "Would record run {short} as succeeded, marked by you, and start what follows it: {}.",
                 children.join(", ")
-            )],
-            Vec::new(),
-        ));
+            )]
+        };
+        return Ok(Acted::preview(effects, Vec::new()));
     }
     let by = actor.audit_name();
     let mut transaction = ops.pool.begin().await?;
@@ -333,7 +342,12 @@ pub(crate) async fn mark_succeeded(
     )
     .await?;
     transaction.commit().await?;
-    Ok(Acted::done("Marked as succeeded; what follows it has started.", Some(id), None))
+    let said = if children.is_empty() {
+        "Marked as succeeded; nothing follows it."
+    } else {
+        "Marked as succeeded; what follows it has started."
+    };
+    Ok(Acted::done(said, Some(id), None))
 }
 
 /// Makes a run that waits on a check due at once, so it is looked at again now.

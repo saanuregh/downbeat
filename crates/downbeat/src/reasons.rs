@@ -176,6 +176,13 @@ pub(crate) fn bad_input(error: &str) -> String {
     format!("Failed: the input does not fit the task: {}.", first_line(error))
 }
 
+/// A run of a dated task with no date, queued before its task became dated, which fails as
+/// `bad_input`: the date it was meant for is unknown.
+pub(crate) fn became_dated() -> String {
+    "Failed: the task became dated after this run was queued, so the run has no date; start it again for a date."
+        .to_owned()
+}
+
 /// A dry run of a task whose function does not take `DryRun`, which fails as `bad_input`.
 pub(crate) fn cannot_dry_run(task: &str) -> String {
     format!("Failed: {task} does not take `DryRun`, so it cannot do a dry run.")

@@ -243,8 +243,7 @@ async fn a_run_queued_before_its_task_was_dated_fails_as_bad_input() {
     );
     assert_eq!(
         done.reason,
-        "Failed: the input does not fit the task: the task became dated after this run was queued, so the run has no \
-         date."
+        "Failed: the task became dated after this run was queued, so the run has no date; start it again for a date."
     );
     assert_eq!(done.calls, 0, "its function was never called");
 }
