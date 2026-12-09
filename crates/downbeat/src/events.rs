@@ -104,6 +104,29 @@ impl Event {
         }
     }
 
+    /// What the event is about, for grouping alerts: the task or schedule and the kind of event,
+    /// never a run, worker, time or reason, so a task that keeps failing adds to one open incident
+    /// instead of opening one per run. `TaskRecovered` has its overdue alert's key, and a run a
+    /// person marked as succeeded its failure's key, so each can resolve that incident.
+    pub fn group_key(&self) -> String {
+        match self {
+            // Marking a failed run as succeeded delivers it again, to resolve its failure's alert.
+            Event::Finished(run) if run.marked_by.is_some() => format!("{} failed", run.task),
+            Event::Finished(run) if run.status == RunStatus::Succeeded && !run.warnings.is_empty() => {
+                format!("{} succeeded with warnings", run.task)
+            }
+            Event::Finished(run) => format!("{} {}", run.task, run.status.as_str()),
+            Event::WorkerLost { task, .. } => format!("{task} lost its worker"),
+            Event::TaskOverdue { task, .. } | Event::TaskRecovered { task, .. } => format!("{task} is overdue"),
+            Event::OccurrencesDropped { schedule, .. } => format!("schedule {schedule} dropped occurrences"),
+            Event::ScheduleFailed { schedule, .. } => format!("schedule {schedule} cannot fire"),
+            Event::DatabaseUnreachable { .. } => "a worker could not reach the database".to_owned(),
+            Event::RequestRefused { caller, .. } => {
+                format!("the control API refused requests from {}", caller.as_deref().unwrap_or("an unknown caller"))
+            }
+        }
+    }
+
     /// One plain sentence naming the task, schedule or worker and what happened.
     pub fn summary(&self) -> String {
         match self {
@@ -190,6 +213,43 @@ mod tests {
         assert!(!warned(RunStatus::Succeeded, false, true).needs_attention());
         assert!(!warned(RunStatus::Succeeded, true, false).needs_attention());
         assert!(!warned(RunStatus::Skipped, false, false).needs_attention(), "only success is told about warnings");
+    }
+
+    #[test]
+    fn group_keys_name_the_task_or_schedule_and_never_a_run() {
+        let run_id = Uuid::from_u128(0xabcd_1234);
+        let other_run = Uuid::from_u128(0xffff_0000);
+        let cases = [
+            (run(RunStatus::Failed, false), "nightly failed"),
+            (warned(RunStatus::Succeeded, false, false), "nightly succeeded with warnings"),
+            (run(RunStatus::Succeeded, false), "nightly succeeded"),
+            (warned(RunStatus::Succeeded, false, true), "nightly failed"),
+            (run(RunStatus::Expired, false), "nightly expired"),
+            (Event::WorkerLost { run_id, task: "nightly".into(), worker: "w1".into() }, "nightly lost its worker"),
+            (Event::TaskOverdue { task: "nightly".into(), last_success: None }, "nightly is overdue"),
+            (Event::TaskRecovered { task: "nightly".into(), overdue_since: at(4) }, "nightly is overdue"),
+            (
+                Event::OccurrencesDropped {
+                    schedule: "hourly".into(),
+                    count: 3,
+                    at_least: false,
+                    first: at(1),
+                    last: at(3),
+                },
+                "schedule hourly dropped occurrences",
+            ),
+            (Event::ScheduleFailed { schedule: "hourly".into(), error: "boom".into() }, "schedule hourly cannot fire"),
+            (Event::DatabaseUnreachable { worker: "w1".into() }, "a worker could not reach the database"),
+            (
+                Event::RequestRefused { caller: Some("cron".into()), status: 401, count: 2, reason: "bad".into() },
+                "the control API refused requests from cron",
+            ),
+        ];
+        for (event, key) in cases {
+            assert_eq!(event.group_key(), key, "{event:?}");
+        }
+        let lost_again = Event::WorkerLost { run_id: other_run, task: "nightly".into(), worker: "w2".into() };
+        assert_eq!(lost_again.group_key(), "nightly lost its worker", "another run and worker, the same key");
     }
 
     #[test]

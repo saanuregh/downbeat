@@ -843,6 +843,9 @@ are not rewritten by delivery.
     and for `TaskOverdue`, `OccurrencesDropped`, `ScheduleFailed`, `WorkerLost` and
     `DatabaseUnreachable`; false for every other event. `Event::summary` must be one plain
     sentence naming the task, schedule or worker; for a finished run it ends with the run's reason.
+    `Event::group_key` must name only the task or schedule and the kind of event, never a run,
+    worker, time or reason, so alerts group by it; `TaskRecovered` must share `TaskOverdue`'s key,
+    and a run marked as succeeded its task's failure key, so each can resolve that alert.
 
 ## 13. Pruning and retention
 

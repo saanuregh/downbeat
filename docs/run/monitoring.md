@@ -11,7 +11,7 @@ product do that its own way.
 ```rust
 definition.on_event(|delivery: EventDelivery| async move {
     if delivery.event.needs_attention() {
-        alerts::page(&delivery.id, &delivery.event.summary()).await?;
+        alerts::page(&delivery.event.group_key(), &delivery.event.summary()).await?;
     }
     metrics::record(&delivery.event);
     Ok::<_, anyhow::Error>(())
@@ -30,6 +30,11 @@ definition.log_link("https://logs.example.com/search?run={run_id}");
 - `event.needs_attention()` says whether to tell someone now ([What to alert on](#what-to-alert-on)).
 - `event.summary()` is one plain sentence for the alert: the task, schedule or worker and what
   happened, ending with the run's reason for a finished run.
+- `event.group_key()` names what the event is about, such as "nightly failed" or "schedule hourly
+  cannot fire", never a run, worker, time or reason. Use it as the alert's grouping or
+  deduplication key, so a task that keeps failing adds to one open incident. A recovered task
+  shares its overdue alert's key, and a run a person marks as succeeded its failure's key, so either
+  can resolve that incident.
 - The callback is a closure, so it can capture the deployment the definition is built for
   ([different deployments](../build/schedules.md#different-deployments)) and send staging's alerts
   somewhere other than production's.
