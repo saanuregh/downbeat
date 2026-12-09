@@ -11,15 +11,17 @@ in the [glossary](../reference/glossary.md).
 
 ```rust
 #[task]
-async fn name(run: Run, date: ForDate /* if dated */, dry_run: DryRun /* if it supports dry runs */, input: Input, state: &State) -> TaskResult<Output> { … }
+async fn name(run: Run, date: ForDate, dry_run: DryRun, input: Input, state: &State) -> TaskResult<Output> { … }
 ```
+
+Each argument is optional and comes in this order: the signature says what the function needs.
 
 | Part | Rule |
 | --- | --- |
 | Name | The function's name is the task's name, stored with every run. Renaming the function renames the task. `#[task(name = "…")]` pins the name. |
-| `run: Run` | Always first. See [the `Run` value](#the-run-value). |
-| `date: ForDate` | Only for a dated task, right after `run`, by value. See [dated tasks](dated-tasks.md). |
-| `dry_run: DryRun` | Only for a task that supports dry runs, right after `run` and its date. See [dry runs](#dry-runs). |
+| `run: Run` | First, when the function uses it: to report progress, warn, save a checkpoint, run a program step or notice it was asked to stop. See [the `Run` value](#the-run-value). |
+| `date: ForDate` | Only for a dated task, by value. See [dated tasks](dated-tasks.md). |
+| `dry_run: DryRun` | Only for a task that supports dry runs, by value. See [dry runs](#dry-runs). |
 | Input | At most one argument, by value. Leave it out for a task with no input. A task with several parents takes one tuple. |
 | State | At most one argument by shared reference: the definition's state, `&S`. Leave it out for a task that needs none. See [state](#state). |
 | Output | `TaskResult<T>`, where `T` is a `TaskData` type or `()`. `TaskResult<T>` is `Result<T, TaskError>`. |
@@ -28,7 +30,7 @@ async fn name(run: Run, date: ForDate /* if dated */, dry_run: DryRun /* if it s
 - The attribute takes only `name = "…"`. Every other setting is on the
   [pipeline entry](limits.md); another key fails to compile and names the setter to call.
 - It fails to compile when the function is not async, is generic, takes `&mut`, takes two inputs
-  or two references, or does not take `run: Run` first.
+  or two references, or takes `run: Run`, `date: ForDate` or `dry_run: DryRun` out of order.
 - The function's `///` comment is the task's description in the console.
 - Two tasks in one binary with the same name are a `check` problem.
 
@@ -126,7 +128,7 @@ A failure that another attempt cannot fix, and an error with its cause:
 
 ```rust
 #[task]
-async fn post_statement(_run: Run, input: Statement) -> TaskResult<()> {
+async fn post_statement(input: Statement) -> TaskResult<()> {
     use anyhow::Context;
     if input.account.id == 0 {
         return fail("account 0 is closed");
@@ -229,7 +231,7 @@ pipeline.task(load_closing_quotes).accepts(is_nse_or_bse);
 
 ### Dry runs
 
-A task supports dry runs when its function takes `dry_run: DryRun`, right after `run` and its
+A task supports dry runs when its function takes `dry_run: DryRun`, after `run` and its
 date. `dry_run.is_on()` is true when a dry run was asked for; the task then writes nothing.
 
 ```rust
@@ -270,7 +272,7 @@ async fn connect() -> anyhow::Result<AppState> {
 }
 
 #[task]
-async fn count_orders(_run: Run, state: &AppState) -> TaskResult<i64> {
+async fn count_orders(state: &AppState) -> TaskResult<i64> {
     Ok(sqlx::query_scalar("SELECT count(*) FROM orders").fetch_one(&state.pool).await?)
 }
 

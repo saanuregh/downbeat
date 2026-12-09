@@ -24,9 +24,11 @@ Modules: `task/`, `definition.rs`, `registry/`, `check.rs`, `year_ahead.rs`, `en
    across the definition.
 2. A task's function, attribute and pipeline entry must follow these rules; the macros reject a
    wrong function or attribute at compile time:
-   - a. A task function must be `async`, non-generic, take `Run` first, then `date: ForDate` if it
-      is dated, then `dry_run: DryRun` if it supports dry runs, then at most one input by value,
-      then at most one shared reference, the definition's state `&S`, and return `TaskResult<T>` with `T: TaskData`.
+   - a. A task function must be `async`, non-generic, and take, in this order and each only if it
+      needs it: `run: Run`, `date: ForDate` (a dated task), `dry_run: DryRun` (a task that supports
+      dry runs), at most one input by value, and at most one shared reference, the definition's
+      state `&S`; it returns `TaskResult<T>` with `T: TaskData`. A `#[program]` function takes no
+      `Run`, because the worker starts and watches its program.
    - b. A task that takes `&S` must compile only in a pipeline of a `Definition<S>`, and one that
       takes no state in any, because a mismatched state found at run time would fail every run of
       the task.

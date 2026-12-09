@@ -43,14 +43,14 @@ pub(crate) async fn times_out_once(run: Run) -> TaskResult<()> {
 
 /// Exists to show a panic in the demo: it always panics, and a panic is never tried again.
 #[task]
-async fn panics_on_purpose(_run: Run) -> TaskResult<()> {
+async fn panics_on_purpose() -> TaskResult<()> {
     panic!("this task panics on purpose");
 }
 
 /// Exists to show a crash in the demo: it aborts its process, and the definition's event callback
 /// prints an alert.
 #[task]
-pub(crate) async fn crashes_on_purpose(_run: Run) -> TaskResult<()> {
+pub(crate) async fn crashes_on_purpose() -> TaskResult<()> {
     std::process::abort();
 }
 

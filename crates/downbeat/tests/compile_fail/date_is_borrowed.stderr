@@ -1,4 +1,4 @@
-error: a dated task takes `date: ForDate` right after `run: Run`, by value
+error: a dated task takes `date: ForDate` first, or right after `run: Run`, by value
  --> tests/compile_fail/date_is_borrowed.rs:4:44
   |
 4 | async fn borrows_its_date(_run: Run, date: &ForDate) -> TaskResult<()> {

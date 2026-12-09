@@ -11,6 +11,7 @@ use crate::task::{Places, Signature, description, input_and_state, is_by_value};
 /// Where a dated program's `date: ForDate` and a program's `dry_run: DryRun` go, said wherever
 /// another place is used.
 const PROGRAM_PLACES: Places = Places {
+    run: "a #[program] takes no `run: Run`: the worker starts its program and watches it",
     date: "a dated #[program] takes `date: ForDate` first, by value, then its input",
     dry_run: "a #[program] takes `dry_run: DryRun` after its date and before its input, by value",
 };
@@ -35,7 +36,7 @@ pub(crate) fn program_signature(function: &ItemFn) -> syn::Result<Signature> {
         ));
     }
     returns_program(&function.sig.output)?;
-    Ok(Signature { dated, dry_run, input, state, output: syn::parse_quote!(()) })
+    Ok(Signature { takes_run: false, dated, dry_run, input, state, output: syn::parse_quote!(()) })
 }
 
 /// Refuses a return type other than `Program`.

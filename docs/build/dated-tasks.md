@@ -125,21 +125,21 @@ fn sessions_before_open(date: NaiveDate) -> DateIs {
 
 /// The day's report, once the market has closed.
 #[task]
-async fn daily_report(_run: Run, date: ForDate) -> TaskResult<()> {
+async fn daily_report(date: ForDate) -> TaskResult<()> {
     let _ = date;
     Ok(())
 }
 
 /// Syncs the accounts for the session; worthless once the session has opened.
 #[task]
-async fn sync_accounts(_run: Run, date: ForDate) -> TaskResult<()> {
+async fn sync_accounts(date: ForDate) -> TaskResult<()> {
     let _ = date;
     Ok(())
 }
 
 /// Clears the intraday quotes of today, a trading day.
 #[task]
-async fn clear_intraday_quotes(_run: Run) -> TaskResult<()> {
+async fn clear_intraday_quotes() -> TaskResult<()> {
     Ok(())
 }
 

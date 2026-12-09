@@ -67,7 +67,7 @@ pub(crate) async fn build_candles(run: Run, prices: Prices) -> TaskResult<Candle
 }
 
 #[task]
-async fn daily_report(_run: Run, date: ForDate, dry_run: DryRun) -> TaskResult<String> {
+async fn daily_report(date: ForDate, dry_run: DryRun) -> TaskResult<String> {
     if dry_run.is_on() {
         return Ok(format!("would write the report for {date}"));
     }

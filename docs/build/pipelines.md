@@ -90,17 +90,17 @@ whichever ends:
 
 ```rust
 #[task]
-async fn nse_candles(_run: Run) -> TaskResult<Candles> {
+async fn nse_candles() -> TaskResult<Candles> {
     Ok(Candles { date: NaiveDate::MIN, rows: 1 })
 }
 
 #[task]
-async fn bse_candles(_run: Run) -> TaskResult<Candles> {
+async fn bse_candles() -> TaskResult<Candles> {
     Ok(Candles { date: NaiveDate::MIN, rows: 1 })
 }
 
 #[task]
-async fn roll_up_candles(_run: Run, candles: Candles) -> TaskResult<()> {
+async fn roll_up_candles(candles: Candles) -> TaskResult<()> {
     let _ = candles;
     Ok(())
 }
@@ -214,7 +214,7 @@ fn every_refresh_succeeded(report: &RefreshReport) -> bool {
 }
 
 #[task]
-async fn record_success(_run: Run, report: RefreshReport) -> TaskResult<()> {
+async fn record_success(report: RefreshReport) -> TaskResult<()> {
     let _ = report;
     Ok(())
 }
@@ -260,7 +260,7 @@ pipeline.task(sync_accounts).needs(refresh_token.done_within(18.hours()));
 
 ```rust
 #[task]
-async fn build_candles(_run: Run, prices: Prices) -> TaskResult<Candles> {
+async fn build_candles(prices: Prices) -> TaskResult<Candles> {
     Ok(Candles { date: prices.date, rows: prices.count })
 }
 

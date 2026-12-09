@@ -1,4 +1,4 @@
-error: a task takes `dry_run: DryRun` right after `run: Run` and its date, by value
+error: a task takes `dry_run: DryRun` right after `run: Run` and its date, each if it takes them, by value
  --> tests/compile_fail/dry_run_is_not_after_the_date.rs:4:66
   |
 4 | async fn settle(_run: Run, date: ForDate, account: u32, dry_run: DryRun) -> TaskResult<u32> {

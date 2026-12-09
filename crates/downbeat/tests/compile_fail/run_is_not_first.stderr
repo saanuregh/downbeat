@@ -1,5 +1,5 @@
-error: a task function takes `run: Run` first, then `date: ForDate` if it is dated, then `dry_run: DryRun` if it honours dry runs, then its input (if any), then the definition's state by reference (if it takes it)
- --> tests/compile_fail/run_is_not_first.rs:4:1
+error: a task takes `run: Run` first, by value, and only when it uses it
+ --> tests/compile_fail/run_is_not_first.rs:4:46
   |
 4 | async fn takes_input_first(input: u32, _run: Run) -> TaskResult<u32> {
-  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |                                              ^^^
