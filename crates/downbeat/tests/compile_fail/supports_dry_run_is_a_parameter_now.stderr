@@ -1,5 +1,0 @@
-error: `supports_dry_run` is not a task option: a task takes only `name = "…"`; its settings are written on its pipeline entry, `pipeline.task(…)`
- --> tests/compile_fail/supports_dry_run_is_a_parameter_now.rs:3:8
-  |
-3 | #[task(supports_dry_run)]
-  |        ^^^^^^^^^^^^^^^^
