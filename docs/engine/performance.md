@@ -26,7 +26,7 @@ mise run measure-scale
   With `MEASURE_SCALE_QUICK` set, each ladder runs its first step only, to check that the
   measurements work.
 - Each timed call follows 5 warm-up calls. The API measurements read 30 days of history at 50,000
-  runs a day (1,500,000 runs over the test product's 200 tasks), the sizing target of the design.
+  runs a day (1,500,000 runs over the test product's 213 tasks), the sizing target of the design.
 - A statement count is counted per statement over every run, without the worker's idle claims and
   its start-up pruning pass; the claim's and the heartbeat's are read from the code. Statement
   time is Postgres's own, without round trips or waits for the disk. An API call's count includes
@@ -35,41 +35,47 @@ mise run measure-scale
 
 ## Hot paths
 
-Measured on 2026-12-04 with `mise run measure` at commit e3076f5, on one laptop (16 cores, 61 GB,
-NVMe disk), with Postgres 18 on the same machine over TCP, every API row through the API.
+Measured on 2026-12-09 with `mise run measure` at commit 7d90cee, on one laptop (16 cores, 61 GB,
+NVMe disk, the `performance` power profile), with Postgres 18 on the same machine over TCP, every
+API row through the API.
 
 | What | Mean | p50 / p95 / p99 | Samples | Statements |
 | --- | --- | --- | --- | --- |
-| Claiming a run, 100,000 queued in one queue | 1.06 ms | 1.03 / 1.20 / 1.50 ms | 500 | 1 |
-| Claiming a run with 200,000 runs of a paused task and of a task the worker does not serve ahead of it | 1.14 ms | 1.12 / 1.29 / 2.02 ms | 500 | 1 |
-| The same, with 10,000 runs waiting for a turn also ahead | 6.38 ms | 6.22 / 7.26 / 8.88 ms | 200 | 1 |
-| A heartbeat of a running run | 0.96 ms | 0.95 / 1.05 / 1.27 ms | 500 | 1 |
-| A no-op run on one slot, from its claim to its ending: statement time | 0.54 ms | | 200 | 6 |
-| A chain of four runs (`echo`, two children, and a join of those two): statement time | 2.6 ms | | 100 | 38 |
-| 2,000 queued no-op runs on one worker with 8 slots, a child each | 3.23 s, 618 runs a second | | 1 | |
-| One run alone, from the request to its end, on its own child | 205 ms | 205 / 209 / 209 ms | 20 | |
-| One pruning pass over 60,000 chains past their retention | 2.6 s | | 1 | |
-| A pruning pass with almost nothing to remove, over the 1,500,000 runs of 200 tasks | 283 ms | 279 / 297 / 297 ms | 5 | 24 |
-| Delivering a finished run to `on_event`: statement time, and 250 to 450 bytes of WAL | 0.03 ms | | 2,000 | 1.1 |
+| Claiming a run, 100,000 queued in one queue | 1.23 ms | 1.17 / 1.65 / 2.44 ms | 500 | 1 |
+| Claiming a run with 200,000 runs of a paused task and of a task the worker does not serve ahead of it | 1.27 ms | 1.23 / 1.62 / 1.97 ms | 500 | 1 |
+| The same, with 10,000 runs waiting for a turn also ahead | 8.20 ms | 8.09 / 10.5 / 11.5 ms | 200 | 1 |
+| A heartbeat of a running run | 1.10 ms | 1.03 / 1.37 / 2.43 ms | 500 | 1 |
+| A no-op run on one slot, from its claim to its ending: statement time | 0.65 ms | | 200 | 6 |
+| A chain of four runs (`echo`, two children, and a join of those two): statement time | 3.3 ms | | 100 | 38 |
+| 2,000 queued no-op runs on one worker with 8 slots, a child each | 9.50 s, 211 runs a second | | 1 | |
+| One run alone, from the request to its end, on its own child | 218 ms | 207 / 407 / 407 ms | 20 | |
+| One pruning pass over 60,000 chains past their retention | 3.1 s | | 1 | |
+| A pruning pass with almost nothing to remove, over the 1,500,000 runs of 213 tasks | 386 ms | 356 / 561 / 561 ms | 5 | 23 |
+| Delivering a finished run to `on_event`: statement time, and about 250 bytes of WAL | 0.04 ms | | 2,000 | 1.1 |
 | A finished run without `on_event` adds no delivery row, so delivery writes nothing | 0 ms | | 2,000 | 0 |
-| A reaper sweep, 300,000 runs queued two hours ago and 64 running | 0.58 ms | 0.53 / 0.79 / 1.47 ms | 50 | 6 |
-| A watch pass, the same runs | 1.23 ms | 1.07 / 1.75 / 2.75 ms | 50 | 3 |
-| `runs.cancel`, a queued run | 5.14 ms | 5.19 / 5.51 / 8.91 ms | 100 | 7 |
-| `chains.cancel`, a chain with one queued run | 5.25 ms | 5.31 / 5.68 / 7.96 ms | 100 | 8 |
-| `runs.retry`, a failed run | 5.31 ms | 5.26 / 5.99 / 9.09 ms | 100 | 7 |
-| `runs.list`, a page of 100 queued runs | 2.85 ms | 2.75 / 3.44 / 4.71 ms | 200 | 5 |
-| `runs.list`, the 100 newest finished runs | 2.31 ms | 2.32 / 2.61 / 2.82 ms | 200 | 3 |
-| `runs.list`, one task's 100 newest runs | 4.58 ms | 4.48 / 5.51 / 6.15 ms | 200 | 3 |
-| `runs.list`, the 100 newest failed runs | 2.00 ms | 2.03 / 2.24 / 2.35 ms | 200 | 1 |
-| `tasks.list`, 200 tasks | 22.1 ms | 21.6 / 25.3 / 34.0 ms | 200 | 5 |
-| `queues.list`, 3 queues | 0.88 ms | 0.83 / 1.28 / 1.35 ms | 200 | 5 |
-| `queues.list`, 100,000 queued runs in one queue (no history) | 69.5 ms | 69.4 / 74.5 / 81.4 ms | 200 | 8 |
-| `schedules.list`, 100 schedules, every tenth paused (no history) | 1.93 ms | 1.85 / 2.43 / 3.49 ms | 200 | 3 |
-| `schedules.list`, 1,000 schedules | 10.3 ms | 10.7 / 11.7 / 13.3 ms | 200 | 3 |
-| `calendar.get` for today, 10 schedules every minute, with today's runs and a month of history | 65.4 ms | 64.8 / 69.4 / 78.6 ms | 200 | 4 |
-| `calendar.get` for today, 100 schedules every minute (144,000 entries), with today's runs and a month of history | 717 ms | 713 / 754 / 923 ms | 50 | 22 |
-| `report.get`, 7 days | 374 ms | 372 / 390 / 391 ms | 50 | 13 |
-| `report.get`, 30 days | 1.25 s | 1.14 / 1.68 / 1.96 s | 50 | 49 |
+| A reaper sweep, 300,000 runs queued two hours ago and 64 running | 0.53 ms | 0.46 / 0.88 / 1.10 ms | 50 | 5 |
+| A watch pass, the same runs | 1.14 ms | 1.01 / 2.40 / 2.72 ms | 50 | 1 |
+| `runs.cancel`, a queued run | 4.53 ms | 4.38 / 6.23 / 7.54 ms | 100 | 7 |
+| `chains.cancel`, a chain with one queued run | 4.16 ms | 3.69 / 6.30 / 6.85 ms | 100 | 8 |
+| `runs.retry`, a failed run | 4.10 ms | 3.61 / 5.73 / 6.46 ms | 100 | 7 |
+| `runs.list`, a page of 100 queued runs | 2.98 ms | 2.79 / 4.29 / 5.46 ms | 200 | 5 |
+| `runs.list`, the 100 newest finished runs | 2.51 ms | 2.28 / 4.23 / 6.35 ms | 200 | 3 |
+| `runs.list`, one task's 100 newest runs | 5.91 ms | 5.52 / 10.3 / 12.5 ms | 200 | 3 |
+| `runs.list`, the 100 newest failed runs | 2.38 ms | 2.11 / 4.19 / 6.83 ms | 200 | 1 |
+| `tasks.list`, 213 tasks | 25.9 ms | 25.1 / 35.3 / 43.5 ms | 200 | 5 |
+| `queues.list`, 3 queues | 1.05 ms | 0.91 / 2.09 / 2.82 ms | 200 | 5 |
+| `queues.list`, 100,000 queued runs in one queue (no history) | 45.5 ms | 44.8 / 57.3 / 66.6 ms | 200 | 8 |
+| `schedules.list`, 100 schedules, every tenth paused (no history) | 1.87 ms | 1.69 / 3.07 / 4.35 ms | 200 | 3 |
+| `schedules.list`, 1,000 schedules | 11.2 ms | 10.9 / 16.1 / 17.9 ms | 200 | 3 |
+| `calendar.get` for today, 10 schedules every minute, with today's runs and a month of history | 60.3 ms | 59.3 / 73.6 / 79.9 ms | 200 | 4 |
+| `calendar.get` for today, 100 schedules every minute (144,000 entries), with today's runs and a month of history | 651 ms | 641 / 772 / 1,028 ms | 50 | 22 |
+| `report.get`, 7 days | 436 ms | 428 / 454 / 749 ms | 50 | 22 |
+| `report.get`, 30 days | 1.41 s | 1.23 / 2.15 / 2.87 s | 50 | 49 |
+
+The two rows of runs on children vary most between measurements, because each run starts a
+process and each ending waits for the disk: in six alternating measurements on 2026-12-09, the
+2,000 runs took 193 to 254 runs a second at both e3076f5 and 7d90cee, and one or two of the 20
+single runs missed a poll and took about 410 ms. Compare these rows only within one sitting.
 
 A production database adds a network round trip to every statement (multiply it by the statements
 column) and is usually on slower storage than a laptop's NVMe, so writes cost more there; the shape
@@ -81,43 +87,43 @@ only by the round trips.
 
 ### Console pages
 
-Measured on 2026-12-04, same laptop and setup, with `measure::console_pages`: each page over the
-same 1,500,000 runs of 200 tasks, as a person in `DOWNBEAT_LOCAL` mode loads it, with 5 warm-up loads and
+Measured on 2026-12-09, same laptop and setup, with `measure::console_pages`: each page over the
+same 1,500,000 runs of 213 tasks, as a person in `DOWNBEAT_LOCAL` mode loads it, with 5 warm-up loads and
 50 timed ones. A count over about 10 overlaps the server's own statements.
 
 | Page | Mean | p50 / p95 | Statements |
 | --- | --- | --- | --- |
-| Overview `/` (also its 5-second refresh) | 19.2 ms | 18.4 / 23.8 ms | 16 |
-| Tasks `/tasks` | 21.2 ms | 20.8 / 24.5 ms | 5 |
-| A task `/tasks/noop` | 1.36 ms | 1.34 / 1.54 ms | 8 |
-| A task's start form | 1.19 ms | 1.13 / 1.41 ms | 7 |
-| Runs `/runs`, newest | 1.38 ms | 1.31 / 1.70 ms | 3 |
-| Runs of one task | 2.56 ms | 2.46 / 3.12 ms | 3 |
-| Failed runs | 1.11 ms | 1.03 / 1.66 ms | 1 |
-| A run | 0.50 ms | 0.49 / 0.62 ms | 3 |
-| A chain | 0.68 ms | 0.60 / 1.03 ms | 5 |
-| Pipelines `/pipelines` | 0.65 ms | 0.65 / 0.81 ms | 2 |
-| A pipeline | 0.84 ms | 0.82 / 1.05 ms | 2 |
-| Queues (also its refresh) | 0.91 ms | 0.88 / 1.03 ms | 6 |
-| Calendar, today | 0.87 ms | 0.86 / 1.12 ms | 5 |
-| Report, 7 days | 382 ms | 381 / 390 ms | 13 |
-| Report, 30 days | 1.33 s | 1.19 / 1.76 s | many |
-| Audit, first page | 0.29 ms | 0.27 / 0.49 ms | 1 |
+| Overview `/` (also its 5-second refresh) | 22.3 ms | 21.0 / 30.7 ms | 16 |
+| Tasks `/tasks` | 23.8 ms | 23.3 / 28.0 ms | 5 |
+| A task `/tasks/noop` | 1.90 ms | 1.78 / 2.74 ms | 9 |
+| A task's start form | 1.69 ms | 1.67 / 2.53 ms | 8 |
+| Runs `/runs`, newest | 2.08 ms | 1.92 / 3.46 ms | 3 |
+| Runs of one task | 3.60 ms | 3.33 / 6.24 ms | 3 |
+| Failed runs | 1.52 ms | 1.46 / 2.12 ms | 1 |
+| A run | 0.76 ms | 0.72 / 1.12 ms | 4 |
+| A chain | 0.86 ms | 0.83 / 1.11 ms | 5 |
+| Pipelines `/pipelines` | 0.87 ms | 0.81 / 1.29 ms | 2 |
+| A pipeline | 1.02 ms | 0.90 / 1.95 ms | 2 |
+| Queues (also its refresh) | 1.15 ms | 1.02 / 1.84 ms | 6 |
+| Calendar, today | 1.19 ms | 1.10 / 1.96 ms | 5 |
+| Report, 7 days | 441 ms | 443 / 475 ms | 22 |
+| Report, 30 days | 1.35 s | 1.19 / 2.10 s | 49 |
+| Audit, first page | 0.33 ms | 0.31 / 0.50 ms | 1 |
 
 ### What the hot paths say
 
 - **A claim costs the same with a long queue**, and with the runs of paused tasks, of paused queues
   and of tasks the worker does not serve ahead of it, because the claim index holds the task, so the
   claim passes over them inside the index.
-- **Runs waiting for a turn are read one by one**, about 0.6 µs each: 10,000 of them ahead add
-  about 6 ms to every claim of their queue. A `one_per` task that can build a
+- **Runs waiting for a turn are read one by one**, about 0.7 µs each: 10,000 of them ahead add
+  about 7 ms to every claim of their queue. A `one_per` task that can build a
   large backlog belongs in a queue of its own.
 - **Durable commits set the cost of every write.** A claim or a heartbeat is about 1 ms here, with
   each commit flushed to disk. An hour-long run's 240 heartbeats cost about a quarter of a second
   of database time.
 - **A single run's latency is the poll interval.** Workers look for work every `poll` (200 ms in
   the test product, 1 s by default); a run that just misses one waits for the next, so one run
-  alone takes about 205 ms here. Throughput, not latency, is what the slots give.
+  alone usually takes about 207 ms here. Throughput, not latency, is what the slots give.
 - **Short runs back to back are bound by child start-up and commits**, because every function run
   starts a child of its own, after its claim, and waits for it to build the definition. A product with a heavy start-up (a large state, connections made
   eagerly) pays it on every run that takes it; measure its own binary for frequent short tasks.
