@@ -19,6 +19,7 @@ chrono.workspace = true
 chrono-tz.workspace = true
 cookie.workspace = true
 futures.workspace = true
+libc.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sqlx.workspace = true

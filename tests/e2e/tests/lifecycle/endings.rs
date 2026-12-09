@@ -140,8 +140,9 @@ async fn a_panic_fails_the_run_and_the_next_run_works() {
 async fn a_crash_is_recorded_and_harms_nothing_else() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    // It once failed under the full suite with a run still running after 20 s; the app's log is
-    // printed if it does again.
+    // It once failed under the full suite with a run still running after 20 s, while the crashed
+    // child's core dump was being written; `aborts` now leaves none. The app's log is printed if it
+    // fails again.
     let app = App::logging_with_env(
         &database,
         &["server", "worker"],

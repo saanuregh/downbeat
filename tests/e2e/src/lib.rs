@@ -132,8 +132,15 @@ pub async fn after_panics(_run: Run) -> TaskResult<()> {
     Ok(())
 }
 
+/// Crashes with SIGABRT, leaving no core dump: the kernel keeps a dumping process alive until its
+/// dump is written, which on a busy machine took longer than a test waits for the crash.
 #[task]
 pub async fn aborts(_run: Run) -> TaskResult<()> {
+    // SAFETY: `prctl(PR_SET_DUMPABLE, 0)` changes only this process's own dump flag.
+    #[allow(unsafe_code)]
+    unsafe {
+        libc::prctl(libc::PR_SET_DUMPABLE, 0);
+    }
     std::process::abort();
 }
 
