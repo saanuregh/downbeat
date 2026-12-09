@@ -17,8 +17,6 @@ pub(crate) enum ProcessError {
     /// The console could not start.
     #[error(transparent)]
     Console(#[from] crate::console::Error),
-    #[error(transparent)]
-    Json(#[from] serde_json::Error),
     /// A command-line option that should hold JSON does not.
     #[error("{what} is not JSON: {source}")]
     NotJson {

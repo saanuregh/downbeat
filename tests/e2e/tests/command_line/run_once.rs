@@ -1,4 +1,5 @@
-//! `run-once`: a dry run only of a task that supports one, and never a task that is off.
+//! `run-once`: a dry run only of a task that supports one, never a task that is off, and an input
+//! that is not JSON named as `start` names it.
 
 use crate::support;
 
@@ -19,4 +20,11 @@ fn run_once_refuses_a_task_that_is_off_even_ignoring_conditions() {
         support::e2e_app(&["run-once", "switched_off", "--for-date", "2026-01-05", "--ignore-conditions"]);
     assert!(!ok, "{printed}");
     assert!(printed.contains("switched_off is off in this deployment: the tests switch it off"), "{printed}");
+}
+
+#[test]
+fn run_once_says_which_option_is_not_json() {
+    let (ok, printed) = support::e2e_app(&["run-once", "echo", "--input", "{text"]);
+    assert!(!ok, "{printed}");
+    assert!(printed.contains("error: --input is not JSON: key must be a string"), "as start says it: {printed}");
 }

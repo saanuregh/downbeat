@@ -117,13 +117,13 @@ async fn a_queue_no_task_uses_is_warned_about_and_the_others_are_still_served() 
 fn a_command_that_stops_with_an_error_says_it_once_in_its_log_format() {
     let (ok, printed) = support::e2e_app(&["run-once", "echo", "--input", "{text"]);
     assert!(!ok, "{printed}");
-    assert_eq!(printed.matches("key must be a string").count(), 1, "said once: {printed}");
+    assert_eq!(printed.matches("--input is not JSON").count(), 1, "said once: {printed}");
     assert!(printed.starts_with("error: "), "as plain text: {printed}");
 
     let (ok, printed) =
         support::e2e_app_with(&["run-once", "echo", "--input", "{text"], &[("DOWNBEAT_LOG_FORMAT", "json")]);
     assert!(!ok, "{printed}");
-    assert_eq!(printed.matches("key must be a string").count(), 1, "said once: {printed}");
+    assert_eq!(printed.matches("--input is not JSON").count(), 1, "said once: {printed}");
     let line: serde_json::Value = serde_json::from_str(printed.trim()).expect("one JSON log line");
     assert_eq!(line["level"], "ERROR", "{printed}");
 }

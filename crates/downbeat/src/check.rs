@@ -158,7 +158,7 @@ pub(crate) async fn run_once(
     crate::starting::refuse_off(found)?;
     crate::starting::refuse_dry_run(found, dry_run)?;
     let input: Value = match input {
-        Some(text) => serde_json::from_str(text)?,
+        Some(text) => serde_json::from_str(text).map_err(|source| ProcessError::NotJson { what: "--input", source })?,
         None => Value::Null,
     };
     let input = (found.spec.input_ops.normalize)(input, true)
