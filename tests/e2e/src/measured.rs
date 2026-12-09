@@ -50,16 +50,16 @@ pub fn measured_tasks(pipeline: &mut Pipeline<AppState>, group: ScheduleGroup) {
     for index in 0..MEASURED_SCHEDULES.load(Ordering::Relaxed) {
         // A distinct input per schedule, so their runs are not joined as the same work.
         let n = i64::try_from(index).unwrap_or(i64::MAX);
-        scheduled = scheduled.schedules(
-            group.when_in(MEASURED, every(1.minutes()).named(&format!("every_minute_{index}")).input(Number { n })),
+        scheduled = scheduled.schedule(
+            group.when_in(MEASURED, every(1.minutes()).named(format!("every_minute_{index}")).input(Number { n })),
         );
     }
     let mut slow = pipeline.task(on_slow_schedules);
     for index in 0..SLOW_SCHEDULES.load(Ordering::Relaxed) {
         let n = i64::try_from(index).unwrap_or(i64::MAX);
-        slow = slow.schedules(group.when_in(
+        slow = slow.schedule(group.when_in(
             MEASURED,
-            every(1.seconds()).named(&format!("slow_every_second_{index}")).input(Number { n }).decide(|_| {
+            every(1.seconds()).named(format!("slow_every_second_{index}")).input(Number { n }).decide(|_| {
                 std::thread::sleep(Duration::from_millis(30));
                 Fire::run()
             }),

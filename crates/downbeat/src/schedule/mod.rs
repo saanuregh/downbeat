@@ -139,6 +139,16 @@ impl RunDate {
     }
 }
 
+/// One schedule is a list of one, so `.schedule(…)` on a pipeline entry takes one or many.
+impl<I, D> IntoIterator for Schedule<I, D> {
+    type Item = Self;
+    type IntoIter = std::iter::Once<Self>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        std::iter::once(self)
+    }
+}
+
 impl<D: DateKind> Schedule<(), D> {
     fn new(form: ScheduleForm) -> Self {
         Schedule {
@@ -167,8 +177,8 @@ impl<D: DateKind> Schedule<(), D> {
 impl<I, D: DateKind> Schedule<I, D> {
     /// The schedule's name, needed from a task's second schedule on. Default: the task's name.
     #[must_use]
-    pub fn named(mut self, name: &str) -> Self {
-        self.spec.name = Some(name.to_owned());
+    pub fn named(mut self, name: impl Into<String>) -> Self {
+        self.spec.name = Some(name.into());
         self
     }
 

@@ -98,26 +98,25 @@ pub(crate) fn scheduling_rules_tasks(pipeline: &mut Pipeline<AppState>, schedule
     let all_day = || every(10.minutes());
     pipeline
         .task(on_the_clock)
-        .schedules(schedules.when_in(FIRING, all_day().named("every_ten_minutes")))
-        .schedules(schedules.when_in(FIRING, all_day().named("missed_and_expired")))
-        .schedules(schedules.when_in(FIRING, every(1.seconds()).named("every_second")))
-        .schedules(
+        .schedule(schedules.when_in(FIRING, all_day().named("every_ten_minutes")))
+        .schedule(schedules.when_in(FIRING, all_day().named("missed_and_expired")))
+        .schedule(schedules.when_in(FIRING, every(1.seconds()).named("every_second")))
+        .schedule(
             schedules.when_in(FIRING, all_day().named("rule_panics").decide(|_| panic!("the rule panics on purpose"))),
         )
-        .schedules(schedules.when_in(FIRING, midnight().named("staggered").decide(|_| Fire::run().delayed(STAGGER))))
-        .schedules(
+        .schedule(schedules.when_in(FIRING, midnight().named("staggered").decide(|_| Fire::run().delayed(STAGGER))))
+        .schedule(
             schedules
                 .when_in(FIRING, all_day().named("staggered_every").decide(|_| Fire::run().delayed(STAGGER_EVERY))),
         );
     pipeline
         .task(on_the_31st)
         .dates(only_the_31st)
-        .schedules(schedules.when_in(
+        .schedule(schedules.when_in(
             RULES,
             daily_at([time!("09:00"), time!("09:30"), time!("10:00")]).named("three_times_on_the_31st"),
         ))
-        // Its rule skips the 09:00 of each 31st, so its next run is a 09:30.
-        .schedules(
+        .schedule(
             schedules.when_in(
                 RULES,
                 daily_at([time!("09:00"), time!("09:30")])
@@ -128,17 +127,15 @@ pub(crate) fn scheduling_rules_tasks(pipeline: &mut Pipeline<AppState>, schedule
     let mut never = pipeline
         .task(never_on_the_clock)
         .dates(never_a_date)
-        .schedules(schedules.when_in(RULES, at_three().named("never_fires")))
-        .schedules(schedules.when_in(RULES, at_three().named("missed_at_three")))
-        .schedules(schedules.when_in(RULES, every(1.hours()).named("all_day_every")))
-        .schedules(
-            schedules.when_in(RULES, at_three().named("rule_always_skips").decide(|_| Fire::skip(ALWAYS_SKIPS))),
-        );
+        .schedule(schedules.when_in(RULES, at_three().named("never_fires")))
+        .schedule(schedules.when_in(RULES, at_three().named("missed_at_three")))
+        .schedule(schedules.when_in(RULES, every(1.hours()).named("all_day_every")))
+        .schedule(schedules.when_in(RULES, at_three().named("rule_always_skips").decide(|_| Fire::skip(ALWAYS_SKIPS))));
     for index in 0..CROWD {
-        never = never.schedules(schedules.when_in(RULES, at_three().named(&format!("crowd_{index:02}"))));
+        never = never.schedule(schedules.when_in(RULES, at_three().named(format!("crowd_{index:02}"))));
     }
     let panicking =
-        pipeline.task(on_a_panicking_rule).schedules(schedules.when_in(RULES, at_three().named("dates_rule_panics")));
+        pipeline.task(on_a_panicking_rule).schedule(schedules.when_in(RULES, at_three().named("dates_rule_panics")));
     // Only beside its schedule: elsewhere the task has no schedule, so `check`'s year-ahead pass
     // would call the rule and refuse the definition that the other groups' tests check.
     if RULES.contains(&schedules) {
@@ -149,8 +146,8 @@ pub(crate) fn scheduling_rules_tasks(pipeline: &mut Pipeline<AppState>, schedule
     // their inputs differ, so neither joins the other's run.
     pipeline
         .task(takes_a_day)
-        .schedules(schedules.when_in(RULES, at_three().input(downbeat::date!("2030-01-07")).named("on_a_date")))
-        .schedules(
+        .schedule(schedules.when_in(RULES, at_three().input(downbeat::date!("2030-01-07")).named("on_a_date")))
+        .schedule(
             schedules.when_in(
                 FIRING,
                 midnight()
@@ -159,7 +156,7 @@ pub(crate) fn scheduling_rules_tasks(pipeline: &mut Pipeline<AppState>, schedule
                     .decide(|o| Fire::run_if(is_odd_day(o.date()), NOT_ITS_DAY)),
             ),
         )
-        .schedules(
+        .schedule(
             schedules.when_in(
                 FIRING,
                 midnight()
@@ -169,5 +166,5 @@ pub(crate) fn scheduling_rules_tasks(pipeline: &mut Pipeline<AppState>, schedule
             ),
         );
     // Its task has only the 31sts, so a backfill over a range has few dates.
-    pipeline.task(fails_on_its_day).dates(only_the_31st).schedules(schedules.when_in(RULES, midnight()));
+    pipeline.task(fails_on_its_day).dates(only_the_31st).schedule(schedules.when_in(RULES, midnight()));
 }

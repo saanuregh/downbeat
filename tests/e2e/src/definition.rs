@@ -66,7 +66,7 @@ impl ScheduleGroup {
             .unwrap_or_else(|| panic!("{SCHEDULES}={name} names no schedule group"))
     }
 
-    /// `schedule`, when this group is one of `groups`, for `.schedules(…)` to add.
+    /// `schedule`, when this group is one of `groups`, for `.schedule(…)` to add.
     pub fn when_in<I, D>(self, groups: &[ScheduleGroup], schedule: Schedule<I, D>) -> Option<Schedule<I, D>> {
         groups.contains(&self).then_some(schedule)
     }

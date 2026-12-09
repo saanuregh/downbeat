@@ -343,12 +343,12 @@ pub(crate) fn runtime_rules_tasks(pipeline: &mut Pipeline<AppState>, schedules: 
         .schedule(daily_at([time!("03:00")]));
     // Fires at 03:00 only, which no test waits for; run now builds its input, which has a field the
     // decoder does not read back.
-    pipeline.task(takes_lopsided).schedules(schedules.when_in(
+    pipeline.task(takes_lopsided).schedule(schedules.when_in(
         RULES,
         daily_at([time!("03:00")]).input(Wrapped { inner: Lopsided { kept: "a".into(), written_only: "b".into() } }),
     ));
     // Fires at 03:00 only, which no test waits for; its input shows in the console's start form.
-    pipeline.task(reads_a_market).schedules(schedules.when_in(
+    pipeline.task(reads_a_market).schedule(schedules.when_in(
         RULES,
         daily_at([time!("03:00")]).named("reads_bse").input(MarketDay {
             market: Market::Bse,
@@ -386,7 +386,7 @@ pub(crate) fn runtime_rules_tasks(pipeline: &mut Pipeline<AppState>, schedules: 
     pipeline.task(rehearsed_need);
     pipeline.task(needs_a_rehearsed_task).needs(rehearsed_need.done_within(1.minutes()));
     // Its input is zero, which `positive` does not accept, so every run it starts is skipped.
-    pipeline.task(may_skip).accepts(positive).schedules(
+    pipeline.task(may_skip).accepts(positive).schedule(
         schedules.when_in(&[ScheduleGroup::Firing], every(10.minutes()).named("may_skip_zero").input(Number { n: 0 })),
     );
     pipeline.task(after_may_skip).after(may_skip);
@@ -401,9 +401,7 @@ pub(crate) fn runtime_rules_tasks(pipeline: &mut Pipeline<AppState>, schedules: 
     pipeline
         .task(ticks_unless_unchanged)
         .if_changed()
-        // Daily, so its runs never expire: under a loaded test run a worker may take longer than a
-        // second to claim a run, which would expire one from a schedule every second.
-        .schedules(schedules.when_in(RULES, daily_at([time!("00:00")]).input(Text { text: "same".into() })));
+        .schedule(schedules.when_in(RULES, daily_at([time!("00:00")]).input(Text { text: "same".into() })));
     pipeline
         .task(naps_on_the_quick_queue)
         .queue(crate::QUICK)

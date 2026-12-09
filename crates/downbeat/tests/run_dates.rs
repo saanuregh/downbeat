@@ -34,7 +34,7 @@ async fn clash(_run: Run, date: ForDate) -> TaskResult<()> {
 }
 
 fn picks(pipeline: &mut Pipeline) {
-    pipeline.task(report).dates(weekdays).schedules([
+    pipeline.task(report).dates(weekdays).schedule([
         daily_at([time!("07:00")]).named("before").runs_for(RunDate::LatestBefore),
         daily_at([time!("21:00")]).named("up_to").runs_for(RunDate::LatestUpTo),
         daily_at([time!("06:00")]).named("day_before").runs_for(RunDate::DayBeforeIfOpen),

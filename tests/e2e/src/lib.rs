@@ -562,7 +562,7 @@ fn clock(pipeline: &mut Pipeline<AppState>, schedules: ScheduleGroup) {
         .task(ticker)
         .timeout(1.minutes())
         .keep_runs_at_most(20)
-        .schedules(schedules.when_in(&[ScheduleGroup::Ticker], every(1.seconds())));
+        .schedule(schedules.when_in(&[ScheduleGroup::Ticker], every(1.seconds())));
     pipeline.task(report).schedule(daily_at([time!("09:00"), time!("17:00")]));
     pipeline.task(files_dated).after(dated);
     pipeline.task(notes_dated).after(dated);

@@ -282,7 +282,7 @@ pub(crate) fn dated_rules_tasks(pipeline: &mut Pipeline<AppState>, schedules: Sc
     pipeline
         .task(undated_today_off)
         .dates(today_off)
-        .schedules(schedules.when_in(RULES, daily_at([time!("03:00")]).named("undated_today_off")));
+        .schedule(schedules.when_in(RULES, daily_at([time!("03:00")]).named("undated_today_off")));
     pipeline.task(today_off_accepts_panics).dates(today_off).accepts(panics_when_asked);
     pipeline.task(market_dated).dates(market_open);
     pipeline.task(never_ready).dates(ready_in_a_century);
@@ -290,7 +290,7 @@ pub(crate) fn dated_rules_tasks(pipeline: &mut Pipeline<AppState>, schedules: Sc
     pipeline
         .task(starts_by_midnight)
         .dates(by_its_midnight)
-        .schedules(schedules.when_in(FIRING, every(10.minutes()).named("starts_by_midnight_today")));
+        .schedule(schedules.when_in(FIRING, every(10.minutes()).named("starts_by_midnight_today")));
     pipeline.task(follows_by_midnight).dates(by_its_midnight).after(starts_by_midnight);
     pipeline.task(follows_by_own_midnight).dates(by_its_own_midnight).after(starts_by_midnight);
     pipeline.task(deadline_in_input).dates(by_the_input).attempts(2).backoff(1.seconds());
@@ -299,8 +299,8 @@ pub(crate) fn dated_rules_tasks(pipeline: &mut Pipeline<AppState>, schedules: Sc
     pipeline
         .task(dated_clock)
         .dates(all_but_yesterday)
-        .schedules(schedules.when_in(FIRING, every(10.minutes()).named("dated_today")))
-        .schedules(schedules.when_in(
+        .schedule(schedules.when_in(FIRING, every(10.minutes()).named("dated_today")))
+        .schedule(schedules.when_in(
             FIRING,
             every(10.minutes()).named("dated_previous").decide(|o| {
                 match latest_open_before(all_but_yesterday, o.date()) {
@@ -327,5 +327,5 @@ pub(crate) fn dated_rules_tasks(pipeline: &mut Pipeline<AppState>, schedules: Sc
     pipeline
         .task(yesterday_at_most)
         .dates(before_today)
-        .schedules(schedules.when_in(RULES, daily_at([time!("03:00")]).named("yesterday_at_most")));
+        .schedule(schedules.when_in(RULES, daily_at([time!("03:00")]).named("yesterday_at_most")));
 }

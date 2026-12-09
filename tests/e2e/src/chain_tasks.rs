@@ -127,12 +127,12 @@ pub(crate) fn chain_rules_tasks(pipeline: &mut Pipeline<AppState>, schedules: Sc
     pipeline
         .task(backfilled_day)
         .dates(only_the_31st)
-        .schedules(schedules.when_in(RULES, daily_at([time!("00:00")]).named("backfilled_on_the_31st")));
+        .schedule(schedules.when_in(RULES, daily_at([time!("00:00")]).named("backfilled_on_the_31st")));
     pipeline
         .task(every_hour_all_day)
-        .schedules(schedules.when_in(&[ScheduleGroup::Hourly], every(1.hours()).named("every_hour")));
+        .schedule(schedules.when_in(&[ScheduleGroup::Hourly], every(1.hours()).named("every_hour")));
     pipeline.task(keeps_three).keep_runs_at_most(3);
-    pipeline.task(backfilled_early_day).dates(the_first_and_the_third).schedules(
+    pipeline.task(backfilled_early_day).dates(the_first_and_the_third).schedule(
         schedules.when_in(
             RULES,
             daily_at([time!("00:00")]).named("early_days_but_the_second").decide(|o| {

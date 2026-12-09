@@ -50,12 +50,13 @@ pipeline
     .schedule(daily_at([time!("18:00")]).named("evening_check"));
 ```
 
-`.schedules(list)` adds each schedule of a list. For one schedule per input, such as one per
-account, build the list in a loop or a `map`, and name each after its input:
+`.schedule(…)` takes one schedule, or a list, an array or an `Option` of them, and adds each. For
+one schedule per input, such as one per account, build the list in a loop or a `map`, and name
+each after its input:
 
 ```rust
-pipeline.task(sync_account).schedules(
-    [1, 2, 3].map(|id| daily_at([time!("08:00")]).input(Account { id }).named(&format!("sync_account_{id}"))),
+pipeline.task(sync_account).schedule(
+    [1, 2, 3].map(|id| daily_at([time!("08:00")]).input(Account { id }).named(format!("sync_account_{id}"))),
 );
 ```
 
@@ -234,11 +235,11 @@ Two ways can keep a schedule from running somewhere; use each for its own kind o
 gives a deployment its own offset:
 
 ```rust
-pipeline.task(sync_account).schedules([1, 2, 3].map(|id| {
+pipeline.task(sync_account).schedule([1, 2, 3].map(|id| {
     let offset = std::time::Duration::from_secs(60 * id);
     daily_at([time!("08:00")])
         .input(Account { id })
-        .named(&format!("sync_account_{id}"))
+        .named(format!("sync_account_{id}"))
         .decide(move |_| Fire::run().delayed(offset))
 }));
 ```

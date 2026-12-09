@@ -138,3 +138,23 @@ fn a_rule_must_be_a_named_function() {
             .contains(&"place_order: its dates rule is a closure; write it as a named function".to_owned())
     );
 }
+
+fn schedules_three_ways(pipeline: &mut Pipeline) {
+    let brokers = ["north", "south"];
+    pipeline
+        .task(plain)
+        .schedule(daily_at([time!("01:00")]))
+        .schedule(brokers.map(|broker| daily_at([time!("02:00")]).named(format!("plain_{broker}"))))
+        .schedule(Some(daily_at([time!("03:00")]).named("plain_late")))
+        .schedule(None);
+    pipeline.task(place_order);
+}
+
+#[test]
+fn one_schedule_method_takes_one_or_many() {
+    let printed = checked(schedules_three_ways).unwrap();
+    for name in ["plain_north", "plain_south", "plain_late"] {
+        assert!(printed.contains(&format!("schedule ({name})")), "missing {name} in\n{printed}");
+    }
+    assert_eq!(printed.matches("schedule").count(), 4, "{printed}");
+}

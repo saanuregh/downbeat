@@ -1,4 +1,4 @@
-//! `.schedules(…)` adds a list of schedules to a task, such as one per broker.
+//! `.schedule(…)` adds a list of schedules to a task, such as one per broker.
 
 use downbeat::prelude::*;
 use downbeat::testing::Schedules;
@@ -11,8 +11,8 @@ async fn quote(_run: Run, broker_id: u32) -> TaskResult<()> {
 }
 
 fn quotes(pipeline: &mut Pipeline) {
-    pipeline.task(quote).schedules(
-        [3, 7].map(|broker_id| daily_at([time!("08:00")]).named(&format!("quote_{broker_id}")).input(broker_id)),
+    pipeline.task(quote).schedule(
+        [3, 7].map(|broker_id| daily_at([time!("08:00")]).named(format!("quote_{broker_id}")).input(broker_id)),
     );
 }
 
