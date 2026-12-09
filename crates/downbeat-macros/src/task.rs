@@ -120,6 +120,22 @@ fn parents_impl(
     output_type: &impl quote::ToTokens,
     name: &impl quote::ToTokens,
 ) -> TokenStream {
+    // A child that takes no input follows any task without `.map(|_| ())`. Skipped when the
+    // output is written `()`, which the impl above already covers; an alias of `()` would clash,
+    // a rare corner left to `.map`.
+    let unit: syn::Type = syn::parse_quote!(());
+    let is_unit = syn::parse2::<syn::Type>(output_type.to_token_stream()).is_ok_and(|output| output == unit);
+    let ignored = (!is_unit).then(|| {
+        quote! {
+            #(#conditions)*
+            #[allow(deprecated)]
+            impl ::downbeat::Parents<()> for #handle {
+                fn into_link(self) -> ::downbeat::__private::LinkSpec {
+                    ::downbeat::__private::one_parent_ignored(#name)
+                }
+            }
+        }
+    });
     quote! {
         #(#conditions)*
         #[allow(deprecated)]
@@ -128,6 +144,7 @@ fn parents_impl(
                 ::downbeat::__private::one_parent(#name)
             }
         }
+        #ignored
     }
 }
 

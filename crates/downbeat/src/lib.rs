@@ -146,7 +146,7 @@ pub mod prelude {
 #[doc(hidden)]
 pub mod __private {
     pub use crate::dates::parse_date;
-    pub use crate::pipeline::{LinkSpec, one_parent};
+    pub use crate::pipeline::{LinkSpec, one_parent, one_parent_ignored};
     pub use crate::state::LazyState;
     pub use crate::task::{
         Choices, ProgramFn, choices, decode_input, decode_value, encode_output, program_date, program_spec, run_date,

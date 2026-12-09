@@ -117,6 +117,14 @@ pub fn one_parent(name: &'static str) -> LinkSpec {
     LinkSpec { parents: vec![name], adapt: Arc::new(|mut values| Ok(values.remove(0))), mapped: false, when: None }
 }
 
+/// The link to one task by a child that takes no input: the parent's output is not handed over.
+/// `#[task]` implements `Parents<()>` with it for each task whose output is not `()`, so such a
+/// child needs no `.map(|_| ())`.
+#[doc(hidden)]
+pub fn one_parent_ignored(name: &'static str) -> LinkSpec {
+    LinkSpec { parents: vec![name], adapt: Arc::new(|_| Ok(Value::Null)), mapped: false, when: None }
+}
+
 macro_rules! tuple_parents {
     ($($name:ident),+) => {
         impl<$($name: Task),+> Parents<($($name::Output,)+)> for ($($name,)+) {

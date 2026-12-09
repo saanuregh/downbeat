@@ -112,7 +112,7 @@ fn the_trading_day_before(o: &Occurrence) -> Fire<Dated> {
 pub(crate) fn reports(pipeline: &mut Pipeline<Market>, deployment: Deployment) {
     pipeline.task(day_report).dates(sessions_after_close).after((fetch_prices, build_candles));
     pipeline.task(day_digest).dates(trading_days).after((fetch_prices, build_candles).map(|(prices, _)| prices.count));
-    pipeline.task(refresh_cache).latest_date_only().after(build_candles.map(|_| ()));
+    pipeline.task(refresh_cache).latest_date_only().after(build_candles);
     pipeline
         .task(summarise_day)
         .dates(trading_days)

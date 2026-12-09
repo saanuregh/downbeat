@@ -14,7 +14,7 @@ use crate::schedule::{DateRule, Schedule, ScheduleSpec};
 use crate::state::LazyState;
 use crate::task::{Backoff, DatedTask, OnePerField, Queue, RetryOn, RetryOnSet, RunsWith, Task, TaskSpec, Turn};
 
-pub use link::{LinkSpec, one_parent};
+pub use link::{LinkSpec, one_parent, one_parent_ignored};
 pub use link::{MapExt, Mapped, Parents, When, WhenExt};
 pub(crate) use link::{rule_name, unnamed};
 pub use need::{Need, NeedOn};

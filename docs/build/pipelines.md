@@ -58,11 +58,12 @@ pipeline.task(build_candles).after(fetch_prices);
 ### Adapting with `.map`
 
 When the child wants a different shape, the link adapts the parent's output with `.map`. Nothing
-is converted silently.
+is converted silently, except that a child with no input follows any one parent as it is: there
+is nothing to hand over. A join, or a `.when`, still needs `.map(|_| ())` for such a child.
 
 ```rust
 pipeline.task(send_summary).after(build_candles.map(|c: Candles| Summary { date: c.date }));
-pipeline.task(refresh_cache).after(build_candles.map(|_| ()));   // a child with no input
+pipeline.task(refresh_cache).after(build_candles);   // a child with no input
 ```
 
 ### Joins: several parents

@@ -593,7 +593,7 @@ fn clock(pipeline: &mut Pipeline<AppState>, schedules: ScheduleGroup) {
         .schedules(schedules.when_in(&[ScheduleGroup::Ticker], every(1.seconds())));
     pipeline.task(report).schedule(daily_at([time!("09:00"), time!("17:00")]));
     pipeline.task(files_dated).after(dated);
-    pipeline.task(notes_dated).after(dated.map(|_: NaiveDate| ()));
+    pipeline.task(notes_dated).after(dated);
     pipeline.task(needs_recent_note).needs(notes_dated.done_within(60.seconds()));
     pipeline.task(dated).dates(weekdays).schedule(
         daily_at([time!("06:00")])

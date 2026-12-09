@@ -6,14 +6,20 @@ error[E0277]: `bse_report` does not hand over what this task takes (`u32`)
    |                                                 |
    |                                                 required by a bound introduced by this call
    |
-   = note: adapt it with `.map(|output| …)`, as in `.after(parent.map(…))` or `.or_after(parent.map(…))`, or list several parents as a tuple: `.after((first, second))`
 help: the trait `Parents<u32>` is not implemented for `bse_report`
-      but trait `Parents<String>` is implemented for it
   --> tests/compile_fail/or_after_hands_over_the_input.rs:8:1
    |
  8 | #[task]
    | ^^^^^^^
-   = help: for that trait implementation, expected `String`, found `u32`
+   = note: adapt it with `.map(|output| …)`, as in `.after(parent.map(…))` or `.or_after(parent.map(…))`, or list several parents as a tuple: `.after((first, second))`
+help: `bse_report` implements trait `Parents<In>`
+  --> tests/compile_fail/or_after_hands_over_the_input.rs:8:1
+   |
+ 8 | #[task]
+   | ^^^^^^^
+   | |
+   | `Parents<()>`
+   | `Parents<String>`
 note: required by a bound in `TaskBuilder::<'_, J, HasParents>::or_after`
   --> src/pipeline/mod.rs
    |
