@@ -13,9 +13,9 @@ fn production() -> Schedules {
 }
 
 #[test]
-fn a_session_is_ready_at_the_close_in_mumbai() {
-    let close = Utc.with_ymd_and_hms(2026, 11, 23, 10, 0, 0).unwrap();
-    assert_eq!(sessions_after_close(date(2026, 11, 23)), DateIs::open().from(close));
+fn a_session_is_ready_at_the_close() {
+    let monday = date(2026, 11, 23);
+    assert_eq!(sessions_after_close(monday), DateIs::open().from(monday.and_time(time!("15:30"))));
     assert_eq!(sessions_after_close(date(2026, 11, 22)), DateIs::off("weekend"), "a Sunday has no session");
 }
 

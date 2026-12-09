@@ -47,7 +47,7 @@ pub(crate) fn plan_for(
     if schedule.rule.is_none()
         && let Some(task) = registry.task(schedule.task)
         && let Some(rule) = &task.spec.dates
-        && let Some(reason) = rule.call(date, Some(&schedule.input))?.off_reason()
+        && let Some(reason) = rule.call(date, Some(&schedule.input), registry.zone)?.off_reason()
     {
         return Ok((DayPlan::Off(reason.to_owned()), PlanSource::TaskDates(rule.name.to_owned())));
     }
@@ -110,7 +110,7 @@ pub(crate) fn decide(
     // An undated run's dates rule looks at the date it is due, the occurrence's.
     let date = for_date.unwrap_or(occurrence.date);
     if let Some(rule) = &task.spec.dates
-        && let Some(reason) = rule.call(date, Some(&schedule.input))?.off_reason()
+        && let Some(reason) = rule.call(date, Some(&schedule.input), registry.zone)?.off_reason()
     {
         return Ok(Decision::DateOff { date, rule: rule.name, reason: reason.to_owned() });
     }

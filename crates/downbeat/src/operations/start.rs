@@ -92,7 +92,9 @@ pub(crate) async fn start_schedule(
     let for_date = match (request.for_date, chosen) {
         (Some(date), _) => Some(date),
         (None, None) => None,
-        (None, Some(date)) if found.has_date(date, Some(&input)).map_err(Error::RuleFailed)? => Some(date),
+        (None, Some(date)) if found.has_date(date, Some(&input), ops.registry.zone).map_err(Error::RuleFailed)? => {
+            Some(date)
+        }
         (None, Some(date)) => {
             let latest = ops.registry.default_date(found, Some(&input), now).map_err(Error::RuleFailed)?;
             effects.push(format!(
@@ -284,7 +286,7 @@ pub(crate) fn date_effects(
     at: chrono::DateTime<chrono::Utc>,
 ) -> Result<Vec<String>, Error> {
     let Some(rule) = &found.spec.dates else { return Ok(Vec::new()) };
-    let Some(is) = found.date_is(date, input).map_err(Error::RuleFailed)? else { return Ok(Vec::new()) };
+    let Some(is) = found.date_is(date, input, registry.zone).map_err(Error::RuleFailed)? else { return Ok(Vec::new()) };
     let (name, rule) = (found.spec.name, rule.name);
     let anyway = "it would run anyway, as conditions are ignored";
     if let Some(reason) = is.off_reason() {

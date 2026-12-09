@@ -12,7 +12,7 @@ use serde_json::Value;
 use super::call::{Limits, Unfinished, in_worker};
 use super::lease::{Lease, StopReason};
 use super::{CallFailure, Decision, WorkerContext};
-use crate::dates::{CallAt, DateIs};
+use crate::dates::{CallAt, ResolvedDate};
 use crate::evaluate::{self, Evaluated, HandedOver, NotAccepted, NotEvaluated};
 use crate::pipeline::NeedTest;
 use crate::reasons;
@@ -151,7 +151,8 @@ fn check_date(
     }
     let registry = &context.registry;
     let date = registry.date_of_run(run.for_date, run.due_at);
-    let Some(is) = task.date_is(date, Some(input)).map_err(|error| facts.date_rule_failed(&error))? else {
+    let Some(is) = task.date_is(date, Some(input), registry.zone).map_err(|error| facts.date_rule_failed(&error))?
+    else {
         return Ok(());
     };
     let now = chrono::Utc::now();
@@ -190,7 +191,7 @@ fn shares_dates_rule(context: &WorkerContext, run: &RunRow, task: &RegisteredTas
 /// starts. Checked before every call, retries of a run that has begun included, because no call of
 /// a run for a date may start after that time.
 #[allow(clippy::result_large_err)]
-fn past_latest_start(context: &WorkerContext, rule: &str, date: NaiveDate, is: &DateIs) -> Result<(), Decision> {
+fn past_latest_start(context: &WorkerContext, rule: &str, date: NaiveDate, is: &ResolvedDate) -> Result<(), Decision> {
     match is.latest_start() {
         Some(latest) if chrono::Utc::now() > latest => Err(expired(context, rule, date, latest)),
         _ => Ok(()),
@@ -221,7 +222,7 @@ pub(crate) fn check_latest_start_again(
     }
     let facts = super::CallFacts::new(context, task, run, chrono::Utc::now());
     let date = context.registry.date_of_run(run.for_date, run.due_at);
-    match task.date_is(date, Some(input)).map_err(|error| facts.date_rule_failed(&error))? {
+    match task.date_is(date, Some(input), context.registry.zone).map_err(|error| facts.date_rule_failed(&error))? {
         Some(is) => past_latest_start(context, rule.name, date, &is),
         None => Ok(()),
     }

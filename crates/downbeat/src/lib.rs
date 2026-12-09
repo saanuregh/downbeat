@@ -45,7 +45,7 @@ mod views;
 mod worker;
 mod year_ahead;
 
-pub use dates::DateIs;
+pub use dates::{At, DateIs};
 pub use definition::{CallbackResult, Definition, Migrations, Settings};
 pub use error::{DatabaseError, Error};
 pub use events::{Event, EventDelivery};

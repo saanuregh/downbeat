@@ -5,7 +5,8 @@ use chrono::{DateTime, NaiveDate, NaiveTime, Utc};
 
 /// The instant `time` on `date` in `zone`, by the engine's own rule for clock changes: a local time
 /// that does not exist (clocks moved forward) is the next valid instant, and one that happens twice
-/// (clocks moved back) is the first. Use it to build a `dates` rule's `from` and `until`.
+/// (clocks moved back) is the first. Use it for a `dates` rule's `from` or `until` in a zone other
+/// than the definition's; one in the definition's zone takes the local date-time itself.
 pub fn at(date: NaiveDate, time: NaiveTime, zone: chrono_tz::Tz) -> DateTime<Utc> {
     crate::schedule::times::resolve(zone, date.and_time(time))
 }

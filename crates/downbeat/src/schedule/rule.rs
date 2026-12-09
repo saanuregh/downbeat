@@ -6,9 +6,10 @@ use std::any::TypeId;
 use std::sync::Arc;
 
 use chrono::NaiveDate;
+use chrono_tz::Tz;
 use serde_json::Value;
 
-use crate::dates::DateIs;
+use crate::dates::{DateIs, ResolvedDate};
 use crate::task::{TaskData, decode};
 
 /// A task's `dates` rule, as `.dates(…)` on its pipeline entry takes it: a function of the date,
@@ -114,12 +115,13 @@ impl DatesRule {
         self.function == other.function
     }
 
-    /// What the rule says about a date for this input, guarded: a panic or an input that does not
-    /// fit is an error naming the rule. A rule that takes the input fails without one; callers
-    /// that may not know it check [`DatesRule::uses_input`] first.
-    pub(crate) fn call(&self, date: NaiveDate, input: Option<&Value>) -> Result<DateIs, String> {
+    /// What the rule says about a date for this input, with its local times read in `zone`, the
+    /// definition's, guarded: a panic or an input that does not fit is an error naming the rule. A
+    /// rule that takes the input fails without one; callers that may not know it check
+    /// [`DatesRule::uses_input`] first.
+    pub(crate) fn call(&self, date: NaiveDate, input: Option<&Value>, zone: Tz) -> Result<ResolvedDate, String> {
         let what = format!("dates rule {}", self.name);
         let input = if self.uses_input { input.cloned() } else { None };
-        crate::guard::guarded(&what, || (self.call)(date, input))
+        crate::guard::guarded(&what, || (self.call)(date, input)).map(|is| is.resolve(zone))
     }
 }

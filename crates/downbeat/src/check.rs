@@ -214,7 +214,7 @@ fn stopped_by_task_rules(
     let now = chrono::Utc::now();
     if let Some(rule) = &task.spec.dates {
         let date = registry.date_of_run(date, now);
-        let is = match rule.call(date, Some(input)) {
+        let is = match rule.call(date, Some(input), registry.zone) {
             Ok(is) => is,
             Err(error) => return Some(Outcome::Failed(reasons::date_rule_failed(&error))),
         };

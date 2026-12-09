@@ -122,7 +122,10 @@ Modules: `task/`, `definition.rs`, `registry/`, `check.rs`, `year_ahead.rs`, `en
     a rule that is a closure, a function pointer, a reference or a box, because each rule is shown
     by its function's name. `DateIs` is opaque: `DateIs::open()`,
     `DateIs::off(reason)` and `DateIs::open_if(condition, reason)`, then `.from(at)` and
-    `.until(at)`, which do nothing to an off date. Undated tasks may have a `dates` rule too; an
+    `.until(at)`, which do nothing to an off date. Each `at` is an instant or a local date-time;
+    the engine reads a local one in the definition's zone, by the clock-change rule of a
+    schedule's times, where it calls the rule, so no reader of a rule's times sees an unread
+    local time. Undated tasks may have a `dates` rule too; an
     undated run's date for them is the date it was due, in the definition's zone, as
     `Run::due_date()` reads it. Where a rule that takes the input is asked without it (a linked
     child's default date when it is created, the console's recent dates, another task's

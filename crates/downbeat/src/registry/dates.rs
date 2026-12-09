@@ -3,32 +3,39 @@
 //! names one (the default date).
 
 use chrono::{DateTime, NaiveDate, Utc};
+use chrono_tz::Tz;
 use serde_json::Value;
 
+use crate::dates::ResolvedDate;
 use crate::dates::latest_on_or_before;
 use crate::registry::{RegisteredTask, Registry};
-use crate::schedule::DateIs;
 
 impl RegisteredTask {
-    /// What the task's `dates` rule says about a date. `None` without a rule, and when the rule
-    /// takes the input and `input` is `None`, not known yet: such a date counts as the task's,
-    /// ready at any time, until the run is prepared.
-    pub(crate) fn date_is(&self, date: NaiveDate, input: Option<&Value>) -> Result<Option<DateIs>, String> {
+    /// What the task's `dates` rule says about a date, with its local times read in `zone`, the
+    /// definition's. `None` without a rule, and when the rule takes the input and `input` is
+    /// `None`, not known yet: such a date counts as the task's, ready at any time, until the run is
+    /// prepared.
+    pub(crate) fn date_is(
+        &self,
+        date: NaiveDate,
+        input: Option<&Value>,
+        zone: Tz,
+    ) -> Result<Option<ResolvedDate>, String> {
         match self.spec.dates.as_ref().filter(|rule| !rule.uses_input || input.is_some()) {
-            Some(rule) => rule.call(date, input).map(Some),
+            Some(rule) => rule.call(date, input, zone).map(Some),
             None => Ok(None),
         }
     }
 
     /// Why a date is not one of the task's: the reason its `dates` rule turns it off. `None` when
     /// it is one, and when the rule cannot say yet, as [`RegisteredTask::date_is`].
-    pub(crate) fn date_off(&self, date: NaiveDate, input: Option<&Value>) -> Result<Option<String>, String> {
-        Ok(self.date_is(date, input)?.and_then(|is| is.off_reason().map(str::to_owned)))
+    pub(crate) fn date_off(&self, date: NaiveDate, input: Option<&Value>, zone: Tz) -> Result<Option<String>, String> {
+        Ok(self.date_is(date, input, zone)?.and_then(|is| is.off_reason().map(str::to_owned)))
     }
 
     /// Whether a date is one of the task's: its `dates` rule, if it has one, does not turn it off.
-    pub(crate) fn has_date(&self, date: NaiveDate, input: Option<&Value>) -> Result<bool, String> {
-        Ok(self.date_off(date, input)?.is_none())
+    pub(crate) fn has_date(&self, date: NaiveDate, input: Option<&Value>, zone: Tz) -> Result<bool, String> {
+        Ok(self.date_off(date, input, zone)?.is_none())
     }
 }
 
@@ -46,7 +53,7 @@ impl Registry {
     /// needed task's input is not known here, so a rule that takes the input cannot say.
     pub(crate) fn needed_date_off(&self, needed: &str, date: NaiveDate) -> Result<bool, String> {
         match self.task(needed) {
-            Some(task) => Ok(!task.has_date(date, None)?),
+            Some(task) => Ok(!task.has_date(date, None, self.zone)?),
             None => Ok(false),
         }
     }
@@ -60,7 +67,7 @@ impl Registry {
         now: DateTime<Utc>,
     ) -> Result<NaiveDate, String> {
         let today = now.with_timezone(&self.zone).date_naive();
-        latest_ready_date(today, now, |date| task.date_is(date, input))
+        latest_ready_date(today, now, |date| task.date_is(date, input, self.zone))
     }
 
     /// The date a start of this task with this input is for: `None` for an undated task, which
@@ -111,7 +118,7 @@ fn due_day(date: NaiveDate, zone: chrono_tz::Tz) -> WorkDay {
 fn latest_ready_date(
     from: NaiveDate,
     now: DateTime<Utc>,
-    mut date_is: impl FnMut(NaiveDate) -> Result<Option<DateIs>, String>,
+    mut date_is: impl FnMut(NaiveDate) -> Result<Option<ResolvedDate>, String>,
 ) -> Result<NaiveDate, String> {
     let found = latest_on_or_before(from, |date| Ok::<_, String>(date_is(date)?.is_none_or(|is| is.is_ready_by(now))))?;
     Ok(found.unwrap_or(from))
@@ -137,7 +144,8 @@ mod tests {
         let weekdays = |day: NaiveDate| !matches!(day.weekday(), Weekday::Sat | Weekday::Sun);
         let date_is = |day: NaiveDate| {
             let open = ready_at(day).map_or_else(DateIs::open, |ready| DateIs::open().from(ready));
-            Ok(Some(if weekdays(day) { open } else { DateIs::off("weekend") }))
+            let is = if weekdays(day) { open } else { DateIs::off("weekend") };
+            Ok(Some(is.resolve(chrono_tz::UTC)))
         };
         latest_ready_date(date(from), now, date_is).unwrap()
     }

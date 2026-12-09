@@ -2,7 +2,8 @@
 //! about dates the way the engine does, and [`date!`](crate::date), a date checked when the code is
 //! built.
 
-use chrono::{DateTime, NaiveDate, Utc};
+use chrono::{DateTime, NaiveDate, NaiveDateTime, TimeZone, Utc};
+use chrono_tz::Tz;
 
 /// How many days before a date the latest of a task's dates is looked for.
 pub(crate) const LOOK_BACK_DAYS: usize = 31;
@@ -13,23 +14,67 @@ pub(crate) const LOOK_BACK_DAYS: usize = 31;
 ///
 /// ```
 /// use downbeat::prelude::*;
-/// use downbeat::time::at;
 ///
 /// fn sessions(date: NaiveDate) -> DateIs {
 ///     use chrono::Datelike as _;
-///     let zone = chrono_tz::Asia::Kolkata;
 ///     DateIs::open_if(!matches!(date.weekday(), Weekday::Sat | Weekday::Sun), "weekend")
-///         .from(at(date, time!("15:30"), zone))
-///         .until(at(date, time!("23:00"), zone))
+///         .from(date.and_time(time!("15:30")))
+///         .until(date.and_time(time!("23:00")))
 /// }
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DateIs(Verdict);
+pub struct DateIs(Verdict<At>);
 
+/// A time given to [`DateIs::from`] or [`DateIs::until`]: an instant, a `DateTime` in any zone, or a
+/// local date-time, a `NaiveDateTime`, read in the definition's zone. A local time is read by the
+/// rule of [`time::at`](crate::time::at) for clock changes: one that does not exist (clocks moved
+/// forward) is the next valid instant, and one that happens twice (clocks moved back) is the first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct At(Moment);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Moment {
+    Instant(DateTime<Utc>),
+    Local(NaiveDateTime),
+}
+
+impl<Z: TimeZone> From<DateTime<Z>> for At {
+    fn from(at: DateTime<Z>) -> At {
+        At(Moment::Instant(at.to_utc()))
+    }
+}
+
+impl From<NaiveDateTime> for At {
+    fn from(at: NaiveDateTime) -> At {
+        At(Moment::Local(at))
+    }
+}
+
+impl At {
+    /// The instant, with a local time read in `zone`.
+    fn resolve(self, zone: Tz) -> DateTime<Utc> {
+        match self.0 {
+            Moment::Instant(at) => at,
+            Moment::Local(local) => crate::schedule::times::resolve(zone, local),
+        }
+    }
+}
+
+/// What a rule says about a date, with its times as `T`: [`At`] as the rule gives them, or instants
+/// once read in the definition's zone.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum Verdict {
+enum Verdict<T> {
     Off(String),
-    Open { from: Option<DateTime<Utc>>, until: Option<DateTime<Utc>> },
+    Open { from: Option<T>, until: Option<T> },
+}
+
+impl<T> Verdict<T> {
+    fn off_reason(&self) -> Option<&str> {
+        match self {
+            Verdict::Off(reason) => Some(reason),
+            Verdict::Open { .. } => None,
+        }
+    }
 }
 
 impl DateIs {
@@ -49,32 +94,53 @@ impl DateIs {
         if condition { DateIs::open() } else { DateIs::off(reason) }
     }
 
-    /// A run for the date waits until `at` before its first call. Default date choices pass over a
-    /// date whose `from` has not come. Does nothing to an off date.
+    /// A run for the date waits until `at` before its first call; `at` is an instant or a local
+    /// date-time in the definition's zone, as [`At`] says. Default date choices pass over a date
+    /// whose `from` has not come. Does nothing to an off date.
     #[must_use]
-    pub fn from(self, at: DateTime<Utc>) -> DateIs {
+    pub fn from(self, at: impl Into<At>) -> DateIs {
         match self.0 {
-            Verdict::Open { until, .. } => DateIs(Verdict::Open { from: Some(at), until }),
+            Verdict::Open { until, .. } => DateIs(Verdict::Open { from: Some(at.into()), until }),
             off @ Verdict::Off(_) => DateIs(off),
         }
     }
 
-    /// No call of a run for the date may start after `at`: a run that would ends as expired. Does
-    /// nothing to an off date.
+    /// No call of a run for the date may start after `at`, an instant or a local date-time in the
+    /// definition's zone, as [`At`] says: a run that would ends as expired. Does nothing to an off
+    /// date.
     #[must_use]
-    pub fn until(self, at: DateTime<Utc>) -> DateIs {
+    pub fn until(self, at: impl Into<At>) -> DateIs {
         match self.0 {
-            Verdict::Open { from, .. } => DateIs(Verdict::Open { from, until: Some(at) }),
+            Verdict::Open { from, .. } => DateIs(Verdict::Open { from, until: Some(at.into()) }),
             off @ Verdict::Off(_) => DateIs(off),
         }
     }
 
     /// The reason the date is off; `None` when it is open.
     pub(crate) fn off_reason(&self) -> Option<&str> {
-        match &self.0 {
-            Verdict::Off(reason) => Some(reason),
-            Verdict::Open { .. } => None,
-        }
+        self.0.off_reason()
+    }
+
+    /// The answer with its times read in `zone`, the definition's.
+    pub(crate) fn resolve(self, zone: Tz) -> ResolvedDate {
+        ResolvedDate(match self.0 {
+            Verdict::Off(reason) => Verdict::Off(reason),
+            Verdict::Open { from, until } => {
+                Verdict::Open { from: from.map(|at| at.resolve(zone)), until: until.map(|at| at.resolve(zone)) }
+            }
+        })
+    }
+}
+
+/// What a task's `dates` rule says about one date, with its times read in the definition's zone:
+/// the only form the engine reads a rule's times in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ResolvedDate(Verdict<DateTime<Utc>>);
+
+impl ResolvedDate {
+    /// The reason the date is off; `None` when it is open.
+    pub(crate) fn off_reason(&self) -> Option<&str> {
+        self.0.off_reason()
     }
 
     /// The time a run for an open date may start from, if it must wait.
@@ -110,7 +176,7 @@ impl DateIs {
     }
 }
 
-/// What a task's `dates` rule allows a run's first call, from [`DateIs::call_at`].
+/// What a task's `dates` rule allows a run's first call, from [`ResolvedDate::call_at`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum CallAt<'a> {
     /// The date is off, for this reason.
@@ -221,12 +287,57 @@ mod tests {
     #[test]
     fn from_and_until_set_an_open_date_s_times_and_do_nothing_to_an_off_one() {
         let (from, until) = (crate::date!("2030-01-07").and_hms_opt(9, 0, 0).unwrap().and_utc(), DateTime::UNIX_EPOCH);
-        let open = DateIs::open().from(from).until(until);
+        let open = DateIs::open().from(from).until(until).resolve(chrono_tz::UTC);
         assert_eq!((open.ready_at(), open.latest_start()), (Some(from), Some(until)));
         let off = DateIs::off("holiday").from(from).until(until);
         assert_eq!(off, DateIs::off("holiday"));
+        let off = off.resolve(chrono_tz::UTC);
+        assert_eq!(off.off_reason(), Some("holiday"));
         assert!(!off.is_ready_by(from));
         assert!(open.is_ready_by(from) && !open.is_ready_by(from - chrono::TimeDelta::seconds(1)));
+    }
+
+    fn utc(text: &str) -> DateTime<Utc> {
+        DateTime::parse_from_rfc3339(text).unwrap().to_utc()
+    }
+
+    #[test]
+    fn a_local_time_is_read_in_the_zone() {
+        let date = crate::date!("2030-01-07");
+        let is = DateIs::open()
+            .from(date.and_time(crate::time!("18:00")))
+            .until(date.and_time(crate::time!("23:00")))
+            .resolve(chrono_tz::Asia::Kolkata);
+        assert_eq!(is.ready_at(), Some(utc("2030-01-07T12:30:00Z")));
+        assert_eq!(is.latest_start(), Some(utc("2030-01-07T17:30:00Z")));
+    }
+
+    #[test]
+    fn a_local_time_the_clocks_skip_is_read_as_time_at_reads_it() {
+        // 2030-03-31 01:00 GMT becomes 02:00 BST in London, so 01:30 does not exist.
+        let (date, time) = (crate::date!("2030-03-31"), crate::time!("01:30"));
+        let zone = chrono_tz::Europe::London;
+        let is = DateIs::open().from(date.and_time(time)).resolve(zone);
+        assert_eq!(is.ready_at(), Some(crate::time::at(date, time, zone)));
+        assert_eq!(is.ready_at(), Some(utc("2030-03-31T01:00:00Z")), "the next valid instant");
+    }
+
+    #[test]
+    fn an_instant_in_any_zone_is_the_same_instant_in_every_zone() {
+        let instant = DateTime::parse_from_rfc3339("2030-01-07T18:00:00+05:30").unwrap();
+        let is = DateIs::open().from(instant).until(instant).resolve(chrono_tz::America::New_York);
+        assert_eq!(is.ready_at(), Some(utc("2030-01-07T12:30:00Z")));
+        assert_eq!(is.latest_start(), Some(utc("2030-01-07T12:30:00Z")));
+    }
+
+    #[test]
+    fn an_off_date_ignores_local_times() {
+        let local = crate::date!("2030-01-07").and_time(crate::time!("18:00"));
+        let off = DateIs::off("holiday").from(local).until(local);
+        assert_eq!(off, DateIs::off("holiday"));
+        let resolved = off.resolve(chrono_tz::Asia::Kolkata);
+        assert_eq!((resolved.ready_at(), resolved.latest_start()), (None, None));
+        assert_eq!(resolved.call_at(DateTime::UNIX_EPOCH), CallAt::Off("holiday"));
     }
 
     #[test]

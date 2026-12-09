@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use chrono::{Days, NaiveDate};
 
-use crate::dates::DateIs;
+use crate::dates::ResolvedDate;
 use crate::registry::{Problem, RegisteredTask, Registry};
 use crate::schedule::plan::{self, Decision};
 use crate::schedule::{CompiledSchedule, DatesRule, Times};
@@ -51,13 +51,13 @@ pub(crate) fn check(registry: &Registry, today: NaiveDate) -> Found {
 /// date would wait for the `from` and then expire.
 fn closes_before_it_opens(registry: &Registry, schedule: &CompiledSchedule, date: NaiveDate) -> Option<String> {
     let rule = registry.task(schedule.task)?.spec.dates.as_ref()?;
-    let is = rule.call(date, Some(&schedule.input)).ok()?;
+    let is = rule.call(date, Some(&schedule.input), registry.zone).ok()?;
     backwards(schedule.task, rule, &is, date)
 }
 
 /// The problem with `is`, what `task`'s `dates` rule said about `date`, when its `until` is before
 /// its `from`.
-fn backwards(task: &str, rule: &DatesRule, is: &DateIs, date: NaiveDate) -> Option<String> {
+fn backwards(task: &str, rule: &DatesRule, is: &ResolvedDate, date: NaiveDate) -> Option<String> {
     let (from, until) = (is.ready_at()?, is.latest_start()?);
     (until < from).then(|| {
         format!(
@@ -77,9 +77,11 @@ fn check_unscheduled(registry: &Registry, today: NaiveDate, found: &mut Found) {
         if !task.schedules.is_empty() {
             continue;
         }
-        let first = today.iter_days().take_while(|date| *date <= last).find_map(|date| match rule.call(date, None) {
-            Ok(is) => backwards(name, rule, &is, date),
-            Err(error) => Some(format!("on {date}, {error}")),
+        let first = today.iter_days().take_while(|date| *date <= last).find_map(|date| {
+            match rule.call(date, None, registry.zone) {
+                Ok(is) => backwards(name, rule, &is, date),
+                Err(error) => Some(format!("on {date}, {error}")),
+            }
         });
         if let Some(message) = first {
             found.problems.push(Problem { subject: (*name).to_owned(), message });

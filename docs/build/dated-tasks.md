@@ -53,7 +53,10 @@ for it may start, and by when. Without a rule, every date is, at any time.
 | `.from(at)` | A run for the date waits until `at`, such as its market's close. |
 | `.until(at)` | No call of a run for the date starts after `at`, such as the next session's open. |
 
-- `.from` and `.until` take an instant (`DateTime<Utc>`). On an off date they do nothing.
+- `.from` and `.until` take a local date-time, such as `date.and_time(time!("15:30"))`, read in
+  the definition's zone, or an instant, a `DateTime` in any zone. A local time the clocks skip is
+  the next valid instant, and one that happens twice is the first, as for a schedule's times. For
+  a time in another zone, use [`time::at`](#helpers-for-dates). On an off date they do nothing.
 - The rule runs in every server, often. It must be quick and give the same answer for the same
   date everywhere: read a calendar the product has loaded, never the clock or the network. Keep
   that calendar in a `static`. A rule must not block, because it runs on the server's and the
@@ -113,14 +116,14 @@ fn trading_days(date: NaiveDate) -> DateIs {
     }
 }
 
-/// The sessions, each ready once the market closes at 15:30 in Mumbai.
+/// The sessions, each ready once the market closes at 15:30 in the definition's zone, Mumbai's.
 fn closed_sessions(date: NaiveDate) -> DateIs {
-    trading_days(date).from(downbeat::time::at(date, time!("15:30"), downbeat::chrono_tz::Asia::Kolkata))
+    trading_days(date).from(date.and_time(time!("15:30")))
 }
 
 /// The sessions, each worth syncing only before the market opens at 09:15 in Mumbai.
 fn sessions_before_open(date: NaiveDate) -> DateIs {
-    trading_days(date).until(downbeat::time::at(date, time!("09:15"), downbeat::chrono_tz::Asia::Kolkata))
+    trading_days(date).until(date.and_time(time!("09:15")))
 }
 
 /// The day's report, once the market has closed.
@@ -160,7 +163,7 @@ fn sessions(pipeline: &mut Pipeline) {
 
 | Helper | What it gives |
 | --- | --- |
-| `downbeat::time::at(date, time, zone)` | The instant of a local time on a date, for `.from` and `.until`. It reads a clock change as the engine reads a schedule's times: a time the clocks skip is the next valid instant, and a time that happens twice is the first. |
+| `downbeat::time::at(date, time, zone)` | The instant of a local time on a date in `zone`, for a `.from` or `.until` in a zone other than the definition's. It reads a clock change as the engine reads a schedule's times: a time the clocks skip is the next valid instant, and a time that happens twice is the first. |
 | `downbeat::dates::is_open(rule, date)` | Whether a `dates` rule says the date is one of its dates, whatever its `from` and `until`. |
 | `downbeat::dates::latest_open_before(rule, date)` | The latest date before `date` that the rule says is open, looking back at most 31 days, as the engine does; `None` when there is none. |
 | `downbeat::date!("2030-01-07")` | A `NaiveDate` checked when the code is built: a date that does not exist, such as `date!("2030-02-30")`, fails `cargo check`. For tests and fixed dates. |

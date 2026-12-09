@@ -71,6 +71,6 @@ fn each_brokers_books_close_at_its_own_time() {
     let at = |broker| crate::accounts::books_closed(monday, &broker).time().to_string();
     assert_eq!(
         (at(crate::accounts::Broker::North), at(crate::accounts::Broker::South)),
-        ("11:00:00".into(), "12:00:00".into())
+        ("16:30:00".into(), "17:30:00".into())
     );
 }

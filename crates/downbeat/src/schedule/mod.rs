@@ -15,7 +15,6 @@ use serde_json::Value;
 
 use crate::task::{DateKind, TaskData};
 
-pub(crate) use crate::dates::DateIs;
 pub use decide::{ChoosesDate, Fire};
 pub(crate) use decide::{Rule, Verdict};
 pub use rule::DateRule;

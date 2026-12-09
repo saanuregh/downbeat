@@ -2,7 +2,7 @@
 //! one schedule per account that need a fresh token, statements people and services ask for, and
 //! token expiry per broker on trading days.
 
-use downbeat::chrono::{DateTime, Datelike, Utc};
+use downbeat::chrono::{Datelike, NaiveDateTime};
 use downbeat::prelude::*;
 
 use crate::{Deployment, Market, trading_days};
@@ -116,16 +116,15 @@ pub(crate) fn settlement_days(date: NaiveDate, broker: &Broker) -> DateIs {
     is.from(books_closed(date, broker))
 }
 
-/// When a broker's books for a date are closed: 16:30 in Mumbai for North, 17:30 for
-/// South.
+/// When a broker's books for a date are closed, in the definition's zone: 16:30 for North, 17:30
+/// for South.
 #[allow(clippy::trivially_copy_pass_by_ref, reason = "a rule takes the input by reference")]
-pub(crate) fn books_closed(date: NaiveDate, broker: &Broker) -> DateTime<Utc> {
-    let (hour, minute) = match broker {
-        Broker::North => (16, 30),
-        Broker::South => (17, 30),
+pub(crate) fn books_closed(date: NaiveDate, broker: &Broker) -> NaiveDateTime {
+    let closed = match broker {
+        Broker::North => time!("16:30"),
+        Broker::South => time!("17:30"),
     };
-    let closed = downbeat::chrono::NaiveTime::from_hms_opt(hour, minute, 0).unwrap_or_default();
-    downbeat::time::at(date, closed, downbeat::chrono_tz::Asia::Kolkata)
+    date.and_time(closed)
 }
 
 /// Whether some of the morning's token refreshes failed.

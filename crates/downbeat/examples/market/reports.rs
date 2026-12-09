@@ -9,10 +9,9 @@ use downbeat::prelude::*;
 
 use crate::{Candles, Deployment, Market, Prices, build_candles, fetch_prices, trading_days};
 
-/// The trading days, each ready once the market closes, at 15:30 in Mumbai.
+/// The trading days, each ready once the market closes, at 15:30 in the definition's zone.
 pub(crate) fn sessions_after_close(date: NaiveDate) -> DateIs {
-    let close = time!("15:30");
-    trading_days(date).from(downbeat::time::at(date, close, downbeat::chrono_tz::Asia::Kolkata))
+    trading_days(date).from(date.and_time(time!("15:30")))
 }
 
 /// The day's report, from its prices and its candles, written once the market has closed.
