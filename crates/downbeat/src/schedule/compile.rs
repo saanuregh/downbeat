@@ -55,5 +55,6 @@ pub(crate) fn compile(
         rule: spec.rule,
         until_done: spec.until_done,
         runs_for: spec.runs_for,
+        delay: spec.delay,
     }
 }

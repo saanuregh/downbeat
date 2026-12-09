@@ -31,6 +31,8 @@ pub(crate) struct CompiledSchedule {
     pub(crate) until_done: bool,
     /// `.runs_for(…)`: the run's date comes from the task's `dates` rule.
     pub(crate) runs_for: Option<super::RunDate>,
+    /// `.delayed(…)`: how long after its occurrence each run starts.
+    pub(crate) delay: Duration,
 }
 
 /// What happens on one date, after dated overrides, and for a schedule with no rule its task's
@@ -42,13 +44,17 @@ pub(crate) enum DayPlan {
 }
 
 impl CompiledSchedule {
-    /// What the schedule's rule says about this occurrence: a run, for its own date at once,
-    /// without a rule. A rule that panics is an error that names the schedule.
+    /// What the schedule's rule says about this occurrence, with the schedule's delay: a run for
+    /// its own date, without a rule. A rule that panics is an error that names the schedule.
     pub(crate) fn decide(&self, occurrence: &Occurrence) -> Result<Verdict, String> {
-        match &self.rule {
-            Some(rule) => crate::guard::caught(&format!("the rule of schedule {}", self.name), || rule(occurrence)),
-            None => Ok(Verdict::RUN),
-        }
+        let verdict = match &self.rule {
+            Some(rule) => crate::guard::caught(&format!("the rule of schedule {}", self.name), || rule(occurrence))?,
+            None => Verdict::RUN,
+        };
+        Ok(match verdict {
+            Verdict::Run { for_date, .. } => Verdict::Run { for_date, delay: self.delay },
+            skip @ Verdict::Skip(_) => skip,
+        })
     }
 
     /// How long an occurrence stays worth running: one interval for `every`, for ever for `daily_at`.
@@ -173,6 +179,7 @@ mod tests {
             rule: None,
             until_done: false,
             runs_for: None,
+            delay: Duration::ZERO,
         }
     }
 

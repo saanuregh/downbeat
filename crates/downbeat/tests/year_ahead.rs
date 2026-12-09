@@ -94,8 +94,8 @@ fn troubles(pipeline: &mut Pipeline) {
     pipeline.task(dates_panic).dates(panics_on_sundays).schedule(daily_at([time!("09:00")]));
     pipeline
         .task(delayed_too_long)
-        .schedule(daily_at([time!("09:00"), time!("10:00")]).decide(|_| Fire::run().delayed(1.hours())))
-        .schedule(every(30.minutes()).named("every_delayed_ok").decide(|_| Fire::run().delayed(29.minutes())));
+        .schedule(daily_at([time!("09:00"), time!("10:00")]).delayed(1.hours()))
+        .schedule(every(30.minutes()).named("every_delayed_ok").delayed(29.minutes()));
     pipeline.task(window_backwards).dates(closes_before_it_opens).schedule(daily_at([time!("09:00")]));
     pipeline.task(window_forwards).dates(office_hours).schedule(daily_at([time!("09:00")]));
     pipeline

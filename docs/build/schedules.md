@@ -136,7 +136,6 @@ may be a closure or a named function.
 | `Fire::skip(reason)` | No run. The calendar shows the reason on a day the rule skips entirely. |
 | `Fire::run_if(condition, reason)` | `run()` when the condition holds, otherwise `skip(reason)`. |
 | `.for_date(date)` | The run is for this date instead of the occurrence's. Only on a [dated task](dated-tasks.md)'s schedule: on an undated task's schedule it does not compile. To pick one of the task's own dates, such as the previous session, use [`.runs_for`](#picking-the-runs-date) instead. |
-| `.delayed(duration)` | Create the run at the occurrence, but start it this much later; see [staggering](#staggering-with-delayed). |
 
 `Occurrence` gives `date()` (the local date), `weekday()`, `local()` (the local date and time) and
 `at()` (the instant in UTC).
@@ -226,13 +225,14 @@ Two ways can keep a schedule from running somewhere; use each for its own kind o
   definition is built: add the schedule only there, with an `if` ([different
   deployments](#different-deployments)). The schedule then does not exist elsewhere, so it is not
   listed, paused or overdue there.
-- **A fact about one occurrence**, such as its weekday or a stagger, is the schedule's rule. Which
-  of the task's dates a run is for is [`.runs_for`](#picking-the-runs-date).
+- **A fact about one occurrence**, such as its weekday, is the schedule's rule. Which of the task's
+  dates a run is for is [`.runs_for`](#picking-the-runs-date), and a stagger is
+  [`.delayed`](#staggering-with-delayed); both belong to the schedule.
 
 ### Staggering with `.delayed`
 
-`.delayed(duration)` spreads the runs of schedules that share a time, such as one per account, or
-gives a deployment its own offset:
+`.delayed(duration)` on a schedule spreads the runs of schedules that share a time, such as one per
+account, or gives a deployment its own offset:
 
 ```rust
 pipeline.task(sync_account).schedule([1, 2, 3].map(|id| {
@@ -240,7 +240,7 @@ pipeline.task(sync_account).schedule([1, 2, 3].map(|id| {
     daily_at([time!("08:00")])
         .input(Account { id })
         .named(format!("sync_account_{id}"))
-        .decide(move |_| Fire::run().delayed(offset))
+        .delayed(offset)
 }));
 ```
 

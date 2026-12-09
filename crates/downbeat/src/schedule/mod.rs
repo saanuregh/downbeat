@@ -102,6 +102,8 @@ pub(crate) struct ScheduleSpec {
     pub(crate) until_done: bool,
     /// From `.runs_for(…)`.
     pub(crate) runs_for: Option<RunDate>,
+    /// From `.delayed(…)`; zero without one.
+    pub(crate) delay: Duration,
 }
 
 /// Which of its task's dates a schedule's run is for, picked by [`Schedule::runs_for`] from the
@@ -159,6 +161,7 @@ impl<D: DateKind> Schedule<(), D> {
                 rule: None,
                 until_done: false,
                 runs_for: None,
+                delay: Duration::ZERO,
             },
             marker: PhantomData,
         }
@@ -183,7 +186,7 @@ impl<I, D: DateKind> Schedule<I, D> {
     }
 
     /// The schedule's rule: called for each occurrence when it fires, it says whether to run it,
-    /// and may choose the run's date and delay its start ([`Fire`]). It must be quick and must not
+    /// and may choose the run's date ([`Fire`]). It must be quick and must not
     /// block: it runs on the server's async threads, inside the transaction that fires the
     /// schedule. A rule that panics fails the schedule's firing, which is tried again a minute later.
     /// Where a schedule is wanted in only some deployments, add it only there instead.
@@ -202,6 +205,16 @@ impl<I, D: DateKind> Schedule<I, D> {
         D: ChoosesDate,
     {
         self.spec.runs_for = Some(date);
+        self
+    }
+
+    /// Create each run at its occurrence, but start it `delay` later, such as to stagger
+    /// deployments or schedules that share a time. The run is shown as scheduled for later; its
+    /// due time and date stay the occurrence's, and a start of the same work that joins it ends the
+    /// wait. A delay must be shorter than the gap to the schedule's next occurrence (`check`).
+    #[must_use]
+    pub fn delayed(mut self, delay: Duration) -> Self {
+        self.spec.delay = delay;
         self
     }
 

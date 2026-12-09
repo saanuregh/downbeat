@@ -11,8 +11,9 @@ use super::Occurrence;
 use crate::task::{DateKind, Dated};
 
 /// What a schedule's rule, `.decide(…)`, says about one occurrence: run it, or skip it with a
-/// reason. A run may be for another date (`.for_date`, only on a dated task's schedule) and may
-/// start later (`.delayed`). `D` is the task's date kind, inferred where the schedule is added.
+/// reason. A run may be for another date (`.for_date`, only on a dated task's schedule); a delay is
+/// the schedule's own, [`Schedule::delayed`](crate::Schedule::delayed). `D` is the task's date
+/// kind, inferred where the schedule is added.
 ///
 /// ```
 /// use downbeat::prelude::*;
@@ -69,17 +70,6 @@ impl<D: DateKind> Fire<D> {
         if condition { Fire::run() } else { Fire::skip(reason) }
     }
 
-    /// Create the run at the occurrence, but start it `delay` later, such as to stagger
-    /// deployments. The run is shown as scheduled for later; its due time and date stay the
-    /// occurrence's, and a start of the same work that joins it ends the wait. Does nothing to a
-    /// skip.
-    pub fn delayed(mut self, delay: Duration) -> Fire<D> {
-        if let Verdict::Run { delay: own, .. } = &mut self.verdict {
-            *own = delay;
-        }
-        self
-    }
-
     /// The run is for `date` rather than the occurrence's own date, such as the previous trading
     /// session. Only a dated task's schedule has it. Does nothing to a skip.
     pub fn for_date(mut self, date: NaiveDate) -> Fire<D>
@@ -115,7 +105,6 @@ pub(crate) fn erase<D: DateKind>(rule: impl Fn(&Occurrence) -> Fire<D> + Send + 
 mod tests {
     use super::*;
     use crate::task::Undated;
-    use crate::units::DurationExt;
 
     #[test]
     fn run_if_runs_when_the_condition_holds_and_skips_with_the_reason_otherwise() {
@@ -126,9 +115,9 @@ mod tests {
     #[test]
     fn a_skip_stays_a_skip_whatever_follows() {
         let date = crate::date!("2030-01-04");
-        let skip = Fire::<Dated>::skip("held").for_date(date).delayed(5.minutes());
+        let skip = Fire::<Dated>::skip("held").for_date(date);
         assert_eq!(skip.verdict, Verdict::Skip("held".into()));
-        let run = Fire::<Dated>::run().for_date(date).delayed(5.minutes());
-        assert_eq!(run.verdict, Verdict::Run { for_date: Some(date), delay: 5.minutes() });
+        let run = Fire::<Dated>::run().for_date(date);
+        assert_eq!(run.verdict, Verdict::Run { for_date: Some(date), delay: Duration::ZERO });
     }
 }

@@ -103,6 +103,7 @@ mod tests {
             rule: None,
             until_done: false,
             runs_for: None,
+            delay: std::time::Duration::ZERO,
         }
     }
 

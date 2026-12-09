@@ -578,7 +578,7 @@ Modules: `schedule/` (with `schedule/plan.rs`), `server/fire.rs`, `server/backfi
     `next_due_at` must become now + 60 seconds and a `ScheduleFailed` event recorded. Other
     schedules fire.
 11. A scheduled run has `due_at` = the occurrence, and `expires_at` = occurrence + expiry, where
-    expiry is one interval for `every`, or none for `daily_at`. A run the rule gives
+    expiry is one interval for `every`, or none for `daily_at`. A run of a schedule with
     `.delayed(d)` is created at the occurrence with `run_at = occurrence + d`, waiting as
     `scheduled_later`; its `due_at` and its date stay the occurrence's, and its `expires_at` is
     `occurrence + d + expiry`, because a stagger must not shorten the time to claim it. The next

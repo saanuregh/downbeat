@@ -24,20 +24,20 @@ async fn ping(_run: Run) -> TaskResult<()> {
 
 const STAGGER: std::time::Duration = std::time::Duration::from_mins(15);
 
-/// For the day before, 15 minutes late; Mondays are skipped. The day before a Sunday or a Monday
+/// For the day before; Mondays are skipped. The day before a Sunday or a Monday
 /// is a weekend date, which the task does not have.
 fn the_day_before(o: &Occurrence) -> Fire<Dated> {
     if o.weekday() == Weekday::Mon {
         return Fire::skip("Monday is quiet");
     }
-    Fire::run().for_date(o.date().pred_opt().unwrap()).delayed(STAGGER)
+    Fire::run().for_date(o.date().pred_opt().unwrap())
 }
 
 fn sessions(pipeline: &mut Pipeline) {
     pipeline
         .task(summary)
         .dates(weekdays_only)
-        .schedule(daily_at([time!("07:30")]).named("morning").decide(the_day_before))
+        .schedule(daily_at([time!("07:30")]).named("morning").decide(the_day_before).delayed(STAGGER))
         .schedule(daily_at([time!("18:00")]).named("evening"))
         .schedule(
             daily_at([time!("06:00")])

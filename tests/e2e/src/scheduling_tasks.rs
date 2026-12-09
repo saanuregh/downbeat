@@ -104,11 +104,8 @@ pub(crate) fn scheduling_rules_tasks(pipeline: &mut Pipeline<AppState>, schedule
         .schedule(
             schedules.when_in(FIRING, all_day().named("rule_panics").decide(|_| panic!("the rule panics on purpose"))),
         )
-        .schedule(schedules.when_in(FIRING, midnight().named("staggered").decide(|_| Fire::run().delayed(STAGGER))))
-        .schedule(
-            schedules
-                .when_in(FIRING, all_day().named("staggered_every").decide(|_| Fire::run().delayed(STAGGER_EVERY))),
-        );
+        .schedule(schedules.when_in(FIRING, midnight().named("staggered").delayed(STAGGER)))
+        .schedule(schedules.when_in(FIRING, all_day().named("staggered_every").delayed(STAGGER_EVERY)));
     pipeline
         .task(on_the_31st)
         .dates(only_the_31st)
