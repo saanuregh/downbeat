@@ -113,6 +113,7 @@ pub(crate) fn scheduling_rules_tasks(pipeline: &mut Pipeline<AppState>, schedule
             RULES,
             daily_at([time!("09:00"), time!("09:30"), time!("10:00")]).named("three_times_on_the_31st"),
         ))
+        // Its rule skips the 09:00 of each 31st, so its next run is a 09:30.
         .schedule(
             schedules.when_in(
                 RULES,

@@ -57,7 +57,7 @@ error and do not fail it. It needs no database. What it reports is in [Testing](
 Prints each schedule's next runs, walking forward through its
 [rule](../build/schedules.md#deciding-each-occurrence) and its task's `dates` rule from now. Each
 line is a run's local time in the definition's zone, the date the run is for (for a dated task),
-and its delay when the rule gives one. It needs no database, so dated overrides and pauses are not
+and its delay when the schedule has one. It needs no database, so dated overrides and pauses are not
 applied; a note on standard error says so. A schedule with no run within 1,000 occurrences or 400
 days prints `none soon`. It fails when a rule panics.
 

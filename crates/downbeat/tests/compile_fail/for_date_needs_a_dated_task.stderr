@@ -9,7 +9,7 @@ help: the trait `DatedTask` is not implemented for `undated_target`
    |
  4 | #[task]
    | ^^^^^^^
-   = note: a dated task's function takes `date: ForDate` right after `run: Run` (a `#[program]` takes it first)
+   = note: a dated task's function takes `date: ForDate` first, or right after `run: Run`
    = note: only a dated task has `.for_date(…)` on a start, `.latest_date_only()`, `done_on_same_date()` and `TestRun::dated`; test an undated task with `TestRun::new(task)`
 note: required by a bound in `InAppStart::<'_, J>::for_date`
   --> src/in_app_client.rs

@@ -144,7 +144,7 @@ fn check_occurrences(registry: &Registry, schedule: &CompiledSchedule, today: Na
                         found,
                         schedule,
                         format!(
-                            "on {}, its rule delays the run of {} by {}, which is at or past its next occurrence {} later; a delay must be shorter than the gap to the next occurrence",
+                            "on {}, its .delayed starts the run of {} {} late, which is at or past its next occurrence {} later; a delay must be shorter than the gap to the next occurrence",
                             earlier.date,
                             earlier.local.time(),
                             format_duration(delay),

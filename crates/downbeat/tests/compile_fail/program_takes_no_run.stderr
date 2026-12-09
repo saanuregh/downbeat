@@ -1,0 +1,5 @@
+error: a #[program] takes no `run: Run`: the worker starts its program and watches it
+ --> tests/compile_fail/program_takes_no_run.rs:4:16
+  |
+4 | fn export(run: Run) -> Program {
+  |                ^^^

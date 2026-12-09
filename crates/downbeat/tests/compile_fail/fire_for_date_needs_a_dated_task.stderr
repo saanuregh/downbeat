@@ -5,7 +5,7 @@ error[E0277]: this schedule's task is not dated, so its rule cannot choose a dat
    |                                                                                                   ^^^^^^^^ only a dated task's schedule has `.for_date(…)`
    |
    = help: the trait `ChoosesDate` is not implemented for `Undated`
-   = note: a dated task's function takes `date: ForDate` right after `run: Run`; an undated task's runs have no date
+   = note: a dated task's function takes `date: ForDate` first, or right after `run: Run`; an undated task's runs have no date
 help: the trait `ChoosesDate` is implemented for `Dated`
   --> src/schedule/decide.rs
    |

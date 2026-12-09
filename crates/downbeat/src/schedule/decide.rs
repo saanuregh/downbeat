@@ -86,7 +86,7 @@ impl<D: DateKind> Fire<D> {
 #[diagnostic::on_unimplemented(
     message = "this schedule's task is not dated, so its rule cannot choose a date",
     label = "only a dated task's schedule has `.for_date(…)`",
-    note = "a dated task's function takes `date: ForDate` right after `run: Run`; an undated task's runs have no date"
+    note = "a dated task's function takes `date: ForDate` first, or right after `run: Run`; an undated task's runs have no date"
 )]
 pub trait ChoosesDate: DateKind {}
 

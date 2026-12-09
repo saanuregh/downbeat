@@ -19,7 +19,7 @@ use crate::views;
 /// rules, the tasks' dates rules and pauses; past occurrences show their run, or why there was
 /// none. An occurrence the schedule's rule skips, or whose run's date is off, is left out, and a
 /// schedule with none left that day shows as off, with the first one's reason. Times are the
-/// occurrences' own, whatever delay a rule gives their runs. Four statements whatever the number of
+/// occurrences' own, whatever the schedule's delay. Four statements whatever the number of
 /// schedules: overrides, pauses, finished runs and requests that made no run. `date` is today in the
 /// product's zone when not given.
 pub(crate) async fn calendar(ops: &Operations, date: Option<NaiveDate>) -> Result<CalendarDay, Error> {

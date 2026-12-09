@@ -1,0 +1,5 @@
+error: a task takes `run: Run` first, by value, and only when it uses it
+ --> tests/compile_fail/run_is_borrowed.rs:4:22
+  |
+4 | async fn report(run: &Run) -> TaskResult<()> {
+  |                      ^^^^

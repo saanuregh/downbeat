@@ -9,7 +9,7 @@ help: the trait `DatedTask` is not implemented for `undated_report`
    |
  8 | #[task]
    | ^^^^^^^
-   = note: a dated task's function takes `date: ForDate` right after `run: Run` (a `#[program]` takes it first)
+   = note: a dated task's function takes `date: ForDate` first, or right after `run: Run`
    = note: only a dated task has `.for_date(…)` on a start, `.latest_date_only()`, `done_on_same_date()` and `TestRun::dated`; test an undated task with `TestRun::new(task)`
 help: the trait `DatedTask` is implemented for `dated_prices`
   --> tests/compile_fail/done_on_same_date_needs_a_dated_needing_task.rs:3:1
