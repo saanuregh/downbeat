@@ -202,9 +202,12 @@ stays on the task, where every start obeys it:
 pipeline
     .task(daily_report)
     .dates(trading_days)
-    .schedule(daily_at([time!("07:30")]).runs_for(RunDate::LatestBefore));
+    .schedule(daily_at([time!("07:30")]).runs_for(RunDate::LatestBefore).until_done());
 ```
 
+- `LatestBefore` and `LatestUpTo` pick the same date on each day off: Saturday, Sunday and Monday
+  mornings all pick Friday. Add [`.until_done()`](#trying-until-the-work-is-done) so the date runs
+  once, or use `DayBeforeIfOpen`, which makes no run after a day off.
 - A date counts when the dates rule does not turn it off, whatever its `from` and `until`. The
   rule is asked with the schedule's input. The search looks back at most 31 days; when none is
   found, the nearest candidate is asked, and the rule turns it off with its own reason.

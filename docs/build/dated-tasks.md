@@ -27,7 +27,9 @@ fn summaries(pipeline: &mut Pipeline) {
         .task(summarise_day)
         .dates(trading_days)
         .schedule(daily_at([time!("18:00")]))
-        .schedule(daily_at([time!("07:30")]).named("summarise_day_next_morning").runs_for(RunDate::LatestBefore));
+        .schedule(
+            daily_at([time!("07:30")]).named("summarise_day_next_morning").runs_for(RunDate::LatestBefore).until_done(),
+        );
     pipeline.task(publish_summary).dates(trading_days).after(summarise_day);
 }
 ```

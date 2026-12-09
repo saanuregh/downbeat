@@ -421,3 +421,29 @@ async fn the_api_shows_a_queued_run_as_queued_and_a_running_run_as_running() {
     finished(&database.pool, run, SOON).await;
     assert_eq!(rpc.call::<RunView>(Request::RunsGet { id: run }).await.status, RunStatus::Succeeded);
 }
+
+// Spec 2.3: earlier versions' `run.start` stored runs as started by `task`; they stay readable.
+#[tokio::test]
+async fn a_run_an_earlier_version_started_from_a_task_stays_readable() {
+    let database = Database::fresh().await;
+    let rpc = local_rpc_without_worker(&database).await;
+    let run = Uuid::new_v4();
+    sqlx::query(
+        "WITH c AS (INSERT INTO downbeat.chain (chain_id, pipeline, first_task) VALUES (gen_random_uuid(), 'basics', 'echo')
+                    RETURNING chain_id)
+         INSERT INTO downbeat.run_history (run_id, task_name, queue, priority, due_at, started_by, chain_id, created_at,
+                                           status, reason, started_at, finished_at)
+         SELECT $1, 'echo', 'default', 0, now(), 'task', chain_id, now(), 'succeeded', 'Succeeded.', now(), now() FROM c",
+    )
+    .bind(run)
+    .execute(&database.pool)
+    .await
+    .unwrap();
+
+    let view = rpc.call::<RunView>(Request::RunsGet { id: run }).await;
+    assert_eq!((view.status, view.started_by), (RunStatus::Succeeded, StartedBy::Task));
+    let listed = rpc.call::<Page<RunView>>(Request::RunsList(RunsQuery::new().started_by(StartedBy::Task))).await;
+    assert_eq!(listed.items.iter().map(|view| view.run_id).collect::<Vec<_>>(), [run]);
+    let page = support::Console::new(&rpc.base).page(&format!("/runs/{run}")).await;
+    assert_eq!(page.status, 200, "{}", page.html.html());
+}

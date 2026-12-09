@@ -193,7 +193,7 @@ fn check_occurrences(registry: &Registry, schedule: &CompiledSchedule, today: Na
     // year, is right to have no run in the window.
     if !runs && let Some(rule) = off_on_chosen_date {
         found.warnings.push(format!(
-            "{}: its rule's .for_date is a date {}'s dates rule {rule} turns off on every occurrence from {today} to {last}, so it never runs",
+            "{}: the date its runs are for (from its rule's .for_date or its .runs_for) is one {}'s dates rule {rule} turns off on every occurrence from {today} to {last}, so it never runs",
             schedule.name, schedule.task
         ));
     }

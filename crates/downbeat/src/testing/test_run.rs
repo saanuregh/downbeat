@@ -70,8 +70,7 @@ impl<J: UndatedTask> TestRun<J> {
 
 impl<J: DatedTask> TestRun<J> {
     /// A run of a dated task for this date, which the function gets as its `ForDate`, on attempt
-    /// 1, due now, on the real clock in UTC, never cancelled. The dated tasks the function starts
-    /// are started for this date too, as in production.
+    /// 1, due now, on the real clock in UTC, never cancelled.
     pub fn dated(task: J, date: NaiveDate) -> Self {
         let _ = task;
         TestRun::with_date(Some(date))

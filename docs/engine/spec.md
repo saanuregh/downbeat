@@ -160,11 +160,13 @@ Modules: `task/`, `definition.rs`, `registry/`, `check.rs`, `year_ahead.rs`, `en
     They must fail on a rule that panics or fails, naming the schedule (or that task) and the date; on a `.delayed` at or past the gap to that schedule's next occurrence;
     on a schedule input its task's `accepts` rule rejects; and on a date of a run that its task's
     `dates` rule gives an `until` before its `from`. They must warn, not fail, about a
-    schedule whose rule's `.for_date` its task's `dates` rule turns off on every occurrence of the
-    window, because a task whose dates begin later is right to have none; and about a schedule
-    whose rule gives a dated task with no `dates` rule a date other than the occurrence's, because
-    that calendar binds only the schedule, so a start by hand or a backfill runs on any date. Building the registry
-    must never run the pass, because every role and child process builds it and must start
+    schedule whose runs' date (from its rule's `.for_date` or its `.runs_for`) its task's `dates`
+    rule turns off on every occurrence of the window, because a task whose dates begin later is
+    right to have none; and about a schedule whose rule gives a dated task with no `dates` rule a
+    date other than the occurrence's, because that calendar binds only the schedule, so a start by
+    hand or a backfill runs on any date. A `.for_date` beside `.runs_for` that the window does not
+    reach fails only when that occurrence fires. Building the registry must never run the pass,
+    because every role and child process builds it and must start
     quickly.
 
 ## 2. Runs and statuses

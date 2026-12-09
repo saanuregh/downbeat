@@ -121,10 +121,9 @@ fn parents_impl(
     name: &impl quote::ToTokens,
 ) -> TokenStream {
     // A child that takes no input follows any task without `.map(|_| ())`. Skipped when the
-    // output is written `()`, which the impl above already covers; an alias of `()` would clash,
-    // a rare corner left to `.map`.
-    let unit: syn::Type = syn::parse_quote!(());
-    let is_unit = syn::parse2::<syn::Type>(output_type.to_token_stream()).is_ok_and(|output| output == unit);
+    // output is `()`, which the impl above already covers, also when a macro passed it wrapped in
+    // a group or parentheses; an alias of `()` would clash, a rare corner left to `.map`.
+    let is_unit = syn::parse2::<Type>(output_type.to_token_stream()).is_ok_and(|output| is_unit_type(&output));
     let ignored = (!is_unit).then(|| {
         quote! {
             #(#conditions)*
@@ -145,6 +144,16 @@ fn parents_impl(
             }
         }
         #ignored
+    }
+}
+
+/// Whether `ty` is `()`, seen through the groups and parentheses a macro may wrap it in.
+fn is_unit_type(ty: &Type) -> bool {
+    match ty {
+        Type::Tuple(tuple) => tuple.elems.is_empty(),
+        Type::Group(group) => is_unit_type(&group.elem),
+        Type::Paren(paren) => is_unit_type(&paren.elem),
+        _ => false,
     }
 }
 

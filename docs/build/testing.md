@@ -46,7 +46,7 @@ A `TestRun` is made for the task it tests, and its date kind decides how:
 | Constructor | For |
 | --- | --- |
 | `TestRun::new(task)` | An undated task. |
-| `TestRun::dated(task, date)` | A dated task or program task: the date its run is for, which it gets as its `ForDate`. Tasks the function starts are started for this date too. |
+| `TestRun::dated(task, date)` | A dated task or program task: the date its run is for, which it gets as its `ForDate`. |
 
 Either one on the other kind of task fails to compile, so a dated task's test cannot leave its date
 out. The run is attempt 1, due now, on the real clock in UTC and never cancelled. Builders change
@@ -215,8 +215,8 @@ It warns, without failing, about:
 - each program task whose program gets no passed variable (its own or the definition's) and no
   `.env(…)`, so it starts with an empty environment. `check` calls the task's function to see its
   program, so it can only look at a program task that takes no input;
-- each schedule whose rule's `.for_date` is a date its task's `dates` rule turns off on every
-  occurrence of the year-ahead pass, so it never runs. It is not a problem, because a task whose
+- each schedule whose runs are for a date (from its rule's `.for_date` or its `.runs_for`) that its
+  task's `dates` rule turns off on every occurrence of the year-ahead pass, so it never runs. It is not a problem, because a task whose
   dates begin later is right to have no run yet;
 - each schedule whose rule gives a dated task with no `dates` rule a date other than the
   occurrence's: the calendar is then only in that schedule, so a start by hand or a backfill runs
