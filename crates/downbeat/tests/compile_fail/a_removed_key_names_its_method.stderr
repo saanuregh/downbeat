@@ -1,5 +1,0 @@
-error: `timeout` is set on the pipeline entry now: `pipeline.task(…).timeout(…)`
- --> tests/compile_fail/a_removed_key_names_its_method.rs:3:8
-  |
-3 | #[task(timeout = 10.minutes())]
-  |        ^^^^^^^

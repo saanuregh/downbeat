@@ -47,7 +47,7 @@ pipeline
 - A second call of a setter replaces the first, so a pipeline may set a default and override it,
   for example by environment.
 - The task's own attribute takes only `name = "…"`, for a task name that differs from the
-  function's. Any other key fails to compile, and the error names the setter to call instead.
+  function's. Any other key fails to compile, and the error points to the pipeline entry.
 - A task supports dry runs when its function takes `dry_run: DryRun`: see
   [dry runs](tasks.md#dry-runs). Only such a task accepts a dry run.
 - A task with no input runs one at a time without `one_per`, because all its runs are the same

@@ -1,0 +1,5 @@
+error: `timeout` is not a task option: a task takes only `name = "…"`; its settings are written on its pipeline entry, `pipeline.task(…)`
+ --> tests/compile_fail/an_attribute_takes_only_name.rs:3:8
+  |
+3 | #[task(timeout = 10.minutes())]
+  |        ^^^^^^^

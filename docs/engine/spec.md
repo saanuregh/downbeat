@@ -40,7 +40,7 @@ Modules: `task/`, `definition.rs`, `registry/`, `check.rs`, `year_ahead.rs`, `en
       are written on its pipeline entry, beside what starts it and what it follows; they bind
       every start, because a task is in exactly one pipeline. A second call of a setter replaces
       the first. The attribute takes only `name`, and must refuse any other key with an error
-      that names the setter.
+      that points to the pipeline entry.
    - e. `latest_date_only` must compile only on a dated task. Building the registry must refuse
       `if_changed` or `accepts` on a task with no input, because neither can do anything there.
    - f. Building the registry must refuse a setting that cannot work (`attempts` 0; a zero

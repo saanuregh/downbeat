@@ -28,7 +28,7 @@ Each argument is optional and comes in this order: the signature says what the f
 
 - `#[task]` replaces the function with a handle of the same name that implements the `Task` trait.
 - The attribute takes only `name = "…"`. Every other setting is on the
-  [pipeline entry](limits.md); another key fails to compile and names the setter to call.
+  [pipeline entry](limits.md); another key fails to compile and points there.
 - It fails to compile when the function is not async, is generic, takes `&mut`, takes two inputs
   or two references, or takes `run: Run`, `date: ForDate` or `dry_run: DryRun` out of order.
 - The function's `///` comment is the task's description in the console.

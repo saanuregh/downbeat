@@ -1,4 +1,4 @@
-error: `fresh_process` is not a task option; a task takes only `name = "…"`
+error: `fresh_process` is not a task option: a task takes only `name = "…"`; its settings are written on its pipeline entry, `pipeline.task(…)`
  --> tests/compile_fail/an_unknown_option_is_refused.rs:3:8
   |
 3 | #[task(fresh_process)]
