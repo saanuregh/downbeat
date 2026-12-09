@@ -218,7 +218,8 @@ impl<J: Task, P> TaskBuilder<'_, J, P> {
         self
     }
 
-    /// Also keep only this many of the newest runs that did not fail. Default: no count.
+    /// Also keep only the newest this many chains it started whose first run did not fail. Default:
+    /// no count.
     pub fn keep_runs_at_most(self, count: u32) -> Self {
         self.entry.task.limits.keep_runs_at_most = Some(count);
         self

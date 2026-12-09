@@ -4,9 +4,9 @@
 //!
 //! ```ignore
 //! let schedules = downbeat::testing::Schedules::of(definition_for(Deployment::Production)).unwrap();
-//! let monday = NaiveDate::from_ymd_opt(2026, 11, 23).unwrap();
+//! let monday = date!("2026-11-23");
 //! let times = schedules.on("fetch_prices", monday).unwrap();
-//! assert_eq!(times.first().unwrap().local().time(), NaiveTime::from_hms_opt(9, 15, 0).unwrap());
+//! assert_eq!(times.first().unwrap().local().time(), time!("09:15"));
 //! ```
 
 mod schedules;

@@ -130,10 +130,10 @@ pub async fn migrate(database_url: &str) -> std::result::Result<(), Error> {
 /// Everything a product's task and pipeline code uses, in one import.
 pub mod prelude {
     pub use crate::{
-        DateIs, Dated, Definition, DryRun, DurationExt, Event, EventDelivery, FailedBecause, Fire, ForDate, MapExt,
-        NeedOn, Occurrence, Outcome, Pipeline, Program, Queue, RetryOn, Run, RunStatus, RunsWith, Schedule, Started,
-        Task, TaskData, TaskError, TaskResult, Undated, WhenExt, daily_at, date, every, fail, not_ready, program, skip,
-        task,
+        DateIs, DateKind, Dated, Definition, DryRun, DurationExt, Event, EventDelivery, FailedBecause, Fire, ForDate,
+        MapExt, Migrations, NeedOn, Occurrence, Outcome, Pipeline, Program, Queue, RetryOn, Run, RunStatus, RunsWith,
+        Schedule, Settings, Started, Task, TaskData, TaskError, TaskResult, Undated, WhenExt, daily_at, date, every,
+        fail, not_ready, program, skip, task,
     };
     // Only the macro: the `time` module stays out of the prelude, so it cannot clash with a `time`
     // crate.

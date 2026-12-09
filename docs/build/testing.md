@@ -98,7 +98,7 @@ As in production, the input goes through JSON, and a value passed with `.arg(…
 ```rust
 #[test]
 fn exports_every_row() {
-    let candles = Candles { date: NaiveDate::from_ymd_opt(2026, 11, 20).unwrap(), rows: 40 };
+    let candles = Candles { date: date!("2026-11-20"), rows: 40 };
     let Outcome::Succeeded(program) = export_csv.test(&TestRun::new(export_csv), candles) else { panic!("refused") };
     assert_eq!(program.program(), "./export");
     assert_eq!(program.args(), ["40"]);
@@ -147,7 +147,7 @@ In a test:
 
 ```rust
 let schedules = Schedules::of(definition_for(AppEnv::Production)).unwrap();
-let monday = NaiveDate::from_ymd_opt(2026, 11, 23).unwrap();
+let monday = date!("2026-11-23");
 let times = schedules.on("fetch_prices", monday).unwrap();
 assert_eq!(times.first().map(|occurrence| occurrence.local().time()), Some(time!("09:15")));
 let skipped: Vec<_> = schedules.day(monday).unwrap().into_iter().filter(|firing| firing.skipped.is_some()).collect();

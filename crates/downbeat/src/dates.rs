@@ -19,8 +19,8 @@ pub(crate) const LOOK_BACK_DAYS: usize = 31;
 ///     use chrono::Datelike as _;
 ///     let zone = chrono_tz::Asia::Kolkata;
 ///     DateIs::open_if(!matches!(date.weekday(), Weekday::Sat | Weekday::Sun), "weekend")
-///         .from(at(date, chrono::NaiveTime::from_hms_opt(15, 30, 0).unwrap(), zone))
-///         .until(at(date, chrono::NaiveTime::from_hms_opt(23, 0, 0).unwrap(), zone))
+///         .from(at(date, time!("15:30"), zone))
+///         .until(at(date, time!("23:00"), zone))
 /// }
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
