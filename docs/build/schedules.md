@@ -89,6 +89,7 @@ A list of clock times often stands in for something else. Say what you mean:
 | "The source may change again; keep checking" | `every(30.minutes())`; the task returns `skip` when there is nothing yet; `if_changed` on what follows |
 | "Run after that other task" | `.after(task)`, not a time a few minutes later |
 | "Try at these times until it works for the day" | `daily_at([time!("17:15"), time!("18:15")]).until_done()`, and the task returns `not_ready`, `skip` or an error, never `Ok`, when it did nothing |
+| "Try again an hour after a failure, whenever the date becomes ready" | `daily_at([time!("17:15")])`, and `.attempts(2).backoff(1.hours())` on the task; a `finish_by` in its `dates` rule bounds the retry |
 
 ## Trying until the work is done
 
@@ -117,7 +118,9 @@ pipeline
   looks, so it is skipped if the work was done meanwhile.
 - A run of the same work that has not begun when a later time fires is joined, as any request for
   queued work is ([the same work](pipelines.md#the-same-work-is-done-once)). If that run then fails,
-  that later time does not try again.
+  that later time does not try again. So on a date whose [`from`](dated-tasks.md#a-tasks-dates)
+  comes after several of the times, such as a late session's, those times make one run. To try
+  again after a failure whenever the date becomes ready, use `attempts` and `backoff` instead.
 - Adding `.until_done()` to a schedule does not start it again from now, because its times did not
   change.
 - With `every`, it checks every interval until the work is done. To wait for something outside the
