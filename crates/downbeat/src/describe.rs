@@ -102,6 +102,7 @@ mod tests {
             input: serde_json::Value::Null,
             rule: None,
             until_done: false,
+            runs_for: None,
         }
     }
 

@@ -100,12 +100,56 @@ pub(crate) struct ScheduleSpec {
     pub(crate) rule: Option<Rule>,
     /// From `.until_done()`.
     pub(crate) until_done: bool,
+    /// From `.runs_for(…)`.
+    pub(crate) runs_for: Option<RunDate>,
+}
+
+/// Which of its task's dates a schedule's run is for, picked by [`Schedule::runs_for`] from the
+/// task's own `dates` rule, asked with the schedule's input. A date counts when the rule does not
+/// turn it off, whatever its `from` and `until`; the search looks back at most 31 days.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunDate {
+    /// The latest of the task's dates before the occurrence's date: a morning run for the
+    /// previous session.
+    LatestBefore,
+    /// The latest of the task's dates on or before the occurrence's date: an evening run that, on
+    /// a day off, is for the last session.
+    LatestUpTo,
+    /// The day before the occurrence's date, so each of the task's dates runs once, the morning
+    /// after; when the day before is not one of them, the occurrence makes no run.
+    DayBeforeIfOpen,
+}
+
+impl RunDate {
+    /// The date for an occurrence on `date`, given whether a date is one of the task's. When no
+    /// date in the window is, the nearest candidate, which the task's rule then turns off with
+    /// its own reason.
+    pub(crate) fn pick(
+        self,
+        date: NaiveDate,
+        is_one: impl FnMut(NaiveDate) -> Result<bool, String>,
+    ) -> Result<NaiveDate, String> {
+        let day_before = date.pred_opt().unwrap_or(date);
+        let latest_from = match self {
+            RunDate::DayBeforeIfOpen => return Ok(day_before),
+            RunDate::LatestBefore => day_before,
+            RunDate::LatestUpTo => date,
+        };
+        Ok(crate::dates::latest_on_or_before(latest_from, is_one)?.unwrap_or(latest_from))
+    }
 }
 
 impl<D: DateKind> Schedule<(), D> {
     fn new(form: ScheduleForm) -> Self {
         Schedule {
-            spec: ScheduleSpec { name: None, form, input: Ok(Value::Null), rule: None, until_done: false },
+            spec: ScheduleSpec {
+                name: None,
+                form,
+                input: Ok(Value::Null),
+                rule: None,
+                until_done: false,
+                runs_for: None,
+            },
             marker: PhantomData,
         }
     }
@@ -136,6 +180,18 @@ impl<I, D: DateKind> Schedule<I, D> {
     #[must_use]
     pub fn decide(mut self, rule: impl Fn(&Occurrence) -> Fire<D> + Send + Sync + 'static) -> Self {
         self.spec.rule = Some(decide::erase(rule));
+        self
+    }
+
+    /// Pick each run's date from the task's own `dates` rule, as [`RunDate`] says, instead of the
+    /// occurrence's own date. The task must have a `dates` rule, and the schedule's rule, if any,
+    /// must not also give a date with `.for_date`.
+    #[must_use]
+    pub fn runs_for(mut self, date: RunDate) -> Self
+    where
+        D: ChoosesDate,
+    {
+        self.spec.runs_for = Some(date);
         self
     }
 

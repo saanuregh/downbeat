@@ -53,7 +53,7 @@ pub use in_app_client::{InAppClient, InAppStart};
 pub use pipeline::{
     HasParents, MapExt, Mapped, Need, NeedOn, NoParents, Parents, Pipeline, TaskBuilder, When, WhenExt,
 };
-pub use schedule::{ChoosesDate, DateRule, Fire, Occurrence, Schedule, daily_at, every};
+pub use schedule::{ChoosesDate, DateRule, Fire, Occurrence, RunDate, Schedule, daily_at, every};
 pub use task::{
     Backoff, DateKind, Dated, DatedTask, DryRun, EXIT_NOT_READY, EXIT_SKIP, FieldShape, ForDate, MAX_VALUE_BYTES,
     Outcome, Program, ProgramSpec, Queue, RetryOn, Run, RunsWith, Shape, Started, SupportsDryRun, Task, TaskData,
@@ -131,9 +131,9 @@ pub async fn migrate(database_url: &str) -> std::result::Result<(), Error> {
 pub mod prelude {
     pub use crate::{
         DateIs, DateKind, Dated, Definition, DryRun, DurationExt, Event, EventDelivery, FailedBecause, Fire, ForDate,
-        MapExt, Migrations, NeedOn, Occurrence, Outcome, Pipeline, Program, Queue, RetryOn, Run, RunStatus, RunsWith,
-        Schedule, Settings, Started, Task, TaskData, TaskError, TaskResult, Undated, WhenExt, daily_at, date, every,
-        fail, not_ready, program, skip, task,
+        MapExt, Migrations, NeedOn, Occurrence, Outcome, Pipeline, Program, Queue, RetryOn, Run, RunDate, RunStatus,
+        RunsWith, Schedule, Settings, Started, Task, TaskData, TaskError, TaskResult, Undated, WhenExt, daily_at, date,
+        every, fail, not_ready, program, skip, task,
     };
     // Only the macro: the `time` module stays out of the prelude, so it cannot clash with a `time`
     // crate.

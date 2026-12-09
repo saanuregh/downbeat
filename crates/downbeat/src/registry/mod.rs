@@ -262,6 +262,14 @@ fn register(
         if index > 0 && schedule.name.is_none() {
             problems.add(task_name, "a task's second schedule needs a name: add .named(\"…\")");
         }
+        if schedule.runs_for.is_some() && entry.task.dates.is_none() {
+            problems.add(
+                &name,
+                format!(
+                    "runs_for needs a dates rule on {task_name}, which it picks each run's date from; add .dates(…)"
+                ),
+            );
+        }
         let compiled = compile::compile(&name, task_name, schedule, zone, problems);
         if schedules.insert(name.clone(), compiled).is_some() {
             problems.add(&name, "two schedules have this name");

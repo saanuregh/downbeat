@@ -12,7 +12,7 @@ use chrono::{DateTime, NaiveDate, TimeDelta, Utc};
 
 use super::times::{dates_covering, day_before};
 use super::{CompiledSchedule, DayPlan, Occurrence, Times, Verdict};
-use crate::registry::Registry;
+use crate::registry::{RegisteredTask, Registry};
 
 /// A dated override as planning reads it: its schedule is off on that date, for the note's reason.
 #[derive(Debug, Clone)]
@@ -31,10 +31,10 @@ pub(crate) enum PlanSource {
     Override,
 }
 
-/// The plan for one date: off by a dated override; for a schedule with no rule, off on a date its
-/// task's dates rule turns off, since that is the date its runs would be for. A schedule with a
-/// rule may choose another date, so its task's dates are asked about when each occurrence is
-/// decided.
+/// The plan for one date: off by a dated override; for a schedule with no rule and no
+/// `.runs_for`, off on a date its task's dates rule turns off, since that is the date its runs
+/// would be for. Any other schedule may give its runs another date, so its task's dates are asked
+/// about when each occurrence is decided.
 pub(crate) fn plan_for(
     registry: &Registry,
     schedule: &CompiledSchedule,
@@ -45,6 +45,7 @@ pub(crate) fn plan_for(
         return Ok((DayPlan::Off(row.note.clone()), PlanSource::Override));
     }
     if schedule.rule.is_none()
+        && schedule.runs_for.is_none()
         && let Some(task) = registry.task(schedule.task)
         && let Some(rule) = &task.spec.dates
         && let Some(reason) = rule.call(date, Some(&schedule.input), registry.zone)?.off_reason()
@@ -83,16 +84,38 @@ impl Decision {
 }
 
 /// The schedule's rule asked about an occurrence, with a run's date settled: for a dated task the
-/// rule's `.for_date` or else the occurrence's own date, and `None` for an undated one. Firing and
-/// Run now both ask this way; each then decides what a date its task does not have means. An error
-/// is a rule that failed or panicked.
-pub(crate) fn ask(schedule: &CompiledSchedule, dated: bool, occurrence: &Occurrence) -> Result<Verdict, String> {
-    Ok(match schedule.decide(occurrence)? {
-        Verdict::Run { for_date, delay } => {
-            Verdict::Run { for_date: dated.then(|| for_date.unwrap_or(occurrence.date)), delay }
+/// rule's `.for_date`, else the date `.runs_for` picks from the task's dates rule, else the
+/// occurrence's own date; `None` for an undated task. Firing and Run now both ask this way; each
+/// then decides what a date its task does not have means. An error is a rule that failed or
+/// panicked, or a rule that gives a date on a schedule that picks it with `.runs_for`.
+pub(crate) fn ask(
+    registry: &Registry,
+    schedule: &CompiledSchedule,
+    task: &RegisteredTask,
+    occurrence: &Occurrence,
+) -> Result<Verdict, String> {
+    let (for_date, delay) = match schedule.decide(occurrence)? {
+        Verdict::Run { for_date, delay } => (for_date, delay),
+        skip @ Verdict::Skip(_) => return Ok(skip),
+    };
+    if !task.spec.dated {
+        return Ok(Verdict::Run { for_date: None, delay });
+    }
+    let date = match (for_date, schedule.runs_for) {
+        (Some(_), Some(_)) => {
+            return Err(format!(
+                "the rule of schedule {} gives a date with .for_date, but the schedule picks its runs' date with \
+                 .runs_for; use one of them",
+                schedule.name
+            ));
         }
-        skip @ Verdict::Skip(_) => skip,
-    })
+        (Some(date), None) => date,
+        (None, Some(runs_for)) => {
+            runs_for.pick(occurrence.date, |date| task.has_date(date, Some(&schedule.input), registry.zone))?
+        }
+        (None, None) => occurrence.date,
+    };
+    Ok(Verdict::Run { for_date: Some(date), delay })
 }
 
 /// Decides one occurrence, after its overrides: the schedule's rule ([`ask`]), then the task's
@@ -103,7 +126,7 @@ pub(crate) fn decide(
     occurrence: &Occurrence,
 ) -> Result<Decision, String> {
     let task = registry.task_of(schedule)?;
-    let (for_date, delay) = match ask(schedule, task.spec.dated, occurrence)? {
+    let (for_date, delay) = match ask(registry, schedule, task, occurrence)? {
         Verdict::Skip(reason) => return Ok(Decision::Skipped(reason)),
         Verdict::Run { for_date, delay } => (for_date, delay),
     };

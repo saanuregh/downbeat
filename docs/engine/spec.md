@@ -84,7 +84,7 @@ Modules: `task/`, `definition.rs`, `registry/`, `check.rs`, `year_ahead.rs`, `en
    no date. A dated task's dates follow these rules:
    - a. Every run of a dated task carries the date it is for (`for_date`), fixed when the run is
       created: a scheduled run's occurrence date, or the date its schedule's rule gives with
-      `.for_date` (rule 8.2); a linked child's chain's date (every dated run of a chain is for the
+      `.for_date` or picks with `.runs_for` (rule 8.2); a linked child's chain's date (every dated run of a chain is for the
       same date: the ended parent's, or any dated run's already in the chain), or the default date
       when the chain has none;
       a retry's and a start again's original date; otherwise the date the start names, or the
@@ -161,7 +161,9 @@ Modules: `task/`, `definition.rs`, `registry/`, `check.rs`, `year_ahead.rs`, `en
     on a schedule input its task's `accepts` rule rejects; and on a date of a run that its task's
     `dates` rule gives an `until` before its `from`. They must warn, not fail, about a
     schedule whose rule's `.for_date` its task's `dates` rule turns off on every occurrence of the
-    window, because a task whose dates begin later is right to have none. Building the registry
+    window, because a task whose dates begin later is right to have none; and about a schedule
+    whose rule gives a dated task with no `dates` rule a date other than the occurrence's, because
+    that calendar binds only the schedule, so a start by hand or a backfill runs on any date. Building the registry
     must never run the pass, because every role and child process builds it and must start
     quickly.
 
@@ -517,15 +519,21 @@ Modules: `schedule/` (with `schedule/plan.rs`), `server/fire.rs`, `server/backfi
 **Occurrences of a date.**
 
 1. A date's plan is, in order of precedence: the dated override for that schedule and date
-   (`off`); else, for a schedule with no rule of a task with a dates rule (dated or undated),
-   `Off` when the task's dates rule, asked with the schedule's input, turns the date off, because
-   the run would only be skipped; else the normal times. A schedule with a rule is not planned by
-   its task's dates, because its rule may choose another date.
+   (`off`); else, for a schedule with no rule and no `.runs_for` of a task with a dates rule
+   (dated or undated), `Off` when the task's dates rule, asked with the schedule's input, turns the
+   date off, because the run would only be skipped; else the normal times. A schedule with a rule
+   or `.runs_for` is not planned by its task's dates, because its runs may be for another date.
 2. A schedule's rule (`.decide`) must decide each planned occurrence, in this order: the rule,
    where a skip means no run; then the task's dates rule, asked with the schedule's input, on the
-   date the run would be for (the rule's `.for_date`, else the occurrence's date), where an off
-   date means no run. Only a dated task's schedule may give `.for_date`; it does not compile on
-   another. The rule must be called when the occurrence fires, when Run now asks about an
+   date the run would be for (the rule's `.for_date`, else the date `.runs_for` picks, else the
+   occurrence's date), where an off date means no run. Only a dated task's schedule may give
+   `.for_date` or `.runs_for`; neither compiles on another. `.runs_for` picks from the task's
+   dates rule, asked with the schedule's input, by whether a date is off: `LatestBefore` the
+   latest date before the occurrence's, `LatestUpTo` the latest on or before it, each looking back
+   at most 31 days and else the nearest candidate (which the dates rule then turns off), and
+   `DayBeforeIfOpen` the day before. Building the registry must refuse `.runs_for` on a task with
+   no dates rule; a rule that gives `.for_date` on a schedule with `.runs_for` fails the occurrence
+   as a failed rule, because a schedule has one way to pick its runs' date. The rule must be called when the occurrence fires, when Run now asks about an
    occurrence now (rule 14.7), by the calendar, the test kit and `check` (rule 1.14); never to plan
    `next_due_at`, because planning would otherwise call it for every date ahead. The next
    occurrence the lists, the `schedules` command and the test kit's `next` show is the first that

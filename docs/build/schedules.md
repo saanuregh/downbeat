@@ -134,7 +134,7 @@ may be a closure or a named function.
 | `Fire::run()` | Run the occurrence, for its own date, at its time. |
 | `Fire::skip(reason)` | No run. The calendar shows the reason on a day the rule skips entirely. |
 | `Fire::run_if(condition, reason)` | `run()` when the condition holds, otherwise `skip(reason)`. |
-| `.for_date(date)` | The run is for this date instead of the occurrence's, such as the previous session. Only on a [dated task](dated-tasks.md)'s schedule: on an undated task's schedule it does not compile. |
+| `.for_date(date)` | The run is for this date instead of the occurrence's. Only on a [dated task](dated-tasks.md)'s schedule: on an undated task's schedule it does not compile. To pick one of the task's own dates, such as the previous session, use [`.runs_for`](#picking-the-runs-date) instead. |
 | `.delayed(duration)` | Create the run at the occurrence, but start it this much later; see [staggering](#staggering-with-delayed). |
 
 `Occurrence` gives `date()` (the local date), `weekday()`, `local()` (the local date and time) and
@@ -146,23 +146,8 @@ fn on_weekdays(o: &Occurrence) -> Fire<Undated> {
     Fire::run_if(!matches!(o.weekday(), Weekday::Sat | Weekday::Sun), "the weekend")
 }
 
-/// For the latest trading day before the occurrence's date: Friday's on a Monday morning.
-fn the_trading_day_before(o: &Occurrence) -> Fire<Dated> {
-    match downbeat::dates::latest_open_before(trading_days, o.date()) {
-        Some(date) => Fire::run().for_date(date),
-        None => Fire::skip("no trading day in the month before"),
-    }
-}
-
-/// For the day before, only when it traded, so each trading day runs once, the morning after.
-fn after_a_trading_day(o: &Occurrence) -> Fire<Dated> {
-    let day_before = o.date().pred_opt().unwrap();
-    Fire::run_if(downbeat::dates::is_open(trading_days, day_before), "no trading the day before").for_date(day_before)
-}
-
 fn reports(pipeline: &mut Pipeline<Market>) {
     pipeline.task(housekeeping).schedule(daily_at([time!("02:00")]).decide(on_weekdays));
-    pipeline.task(daily_report).schedule(daily_at([time!("07:30")]).decide(the_trading_day_before));
     // Monthly: on the 1st and the 15th.
     pipeline.task(refresh_cache).schedule(daily_at([time!("06:00")]).decide(|o| {
         use downbeat::chrono::Datelike as _;
@@ -179,7 +164,8 @@ How an occurrence is decided, in order:
 1. a [dated override](#a-dated-override-at-runtime) turns its date off;
 2. the schedule's rule: a skip means no run;
 3. the task's [dates rule](dated-tasks.md#a-tasks-dates), on the date the run would be for (the rule's
-   `.for_date`, or the occurrence's date): a date it turns off has no run;
+   `.for_date`, the date `.runs_for` picks, or the occurrence's date): a date it turns off has no
+   run;
 4. with [`.until_done()`](#trying-until-the-work-is-done), the same work already succeeded for that
    date: no run.
 
@@ -200,6 +186,34 @@ How an occurrence is decided, in order:
   [`check`](testing.md#check), by [`<binary> schedules`](../reference/cli.md#schedules) and by the
   test kit's [`Schedules`](testing.md#testing-schedules).
 
+### Picking the run's date
+
+A dated task's run is for its occurrence's date. `.runs_for(RunDate::…)` picks another of the
+task's own dates instead, from its [dates rule](dated-tasks.md#a-tasks-dates), so the calendar
+stays on the task, where every start obeys it:
+
+| `RunDate` | The run is for |
+| --- | --- |
+| `LatestBefore` | the latest of the task's dates before the occurrence's date: Friday's session on a Monday morning |
+| `LatestUpTo` | the latest of the task's dates on or before the occurrence's date: on a day off, the last session |
+| `DayBeforeIfOpen` | the day before, so each of the task's dates runs once, the morning after; when the day before is not one of them, no run |
+
+```rust
+pipeline
+    .task(daily_report)
+    .dates(trading_days)
+    .schedule(daily_at([time!("07:30")]).runs_for(RunDate::LatestBefore));
+```
+
+- A date counts when the dates rule does not turn it off, whatever its `from` and `until`. The
+  rule is asked with the schedule's input. The search looks back at most 31 days; when none is
+  found, the nearest candidate is asked, and the rule turns it off with its own reason.
+- The task must have a dates rule, and a schedule rule beside `.runs_for` must not also call
+  `.for_date`; `check` refuses either.
+- `check` warns about a dated task with no dates rule whose schedule's rule picks another date with
+  `.for_date`: the calendar is then only in that schedule, so a start by hand or a backfill runs on
+  any date.
+
 ### Deployment facts and occurrence facts
 
 Two ways can keep a schedule from running somewhere; use each for its own kind of fact:
@@ -208,8 +222,8 @@ Two ways can keep a schedule from running somewhere; use each for its own kind o
   definition is built: add the schedule only there, with an `if` ([different
   deployments](#different-deployments)). The schedule then does not exist elsewhere, so it is not
   listed, paused or overdue there.
-- **A fact about one occurrence**, such as its weekday, the previous session or a stagger, is the
-  schedule's rule.
+- **A fact about one occurrence**, such as its weekday or a stagger, is the schedule's rule. Which
+  of the task's dates a run is for is [`.runs_for`](#picking-the-runs-date).
 
 ### Staggering with `.delayed`
 

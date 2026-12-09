@@ -81,7 +81,7 @@ pub(crate) async fn start_schedule(
     refuse_date_of_undated(found, request)?;
     let now = crate::store::database_now(&ops.pool).await?;
     let occurrence = Occurrence::at_instant(now, schedule.zone);
-    let (chosen, delay) = match plan::ask(schedule, found.spec.dated, &occurrence).map_err(Error::RuleFailed)? {
+    let (chosen, delay) = match plan::ask(&ops.registry, schedule, found, &occurrence).map_err(Error::RuleFailed)? {
         Verdict::Skip(reason) => return Err(Error::Conflict(reasons::run_now_skipped(name, &reason, found.spec.name))),
         Verdict::Run { for_date, delay } => (for_date, delay),
     };

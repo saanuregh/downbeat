@@ -27,12 +27,7 @@ fn summaries(pipeline: &mut Pipeline) {
         .task(summarise_day)
         .dates(trading_days)
         .schedule(daily_at([time!("18:00")]))
-        .schedule(daily_at([time!("07:30")]).named("summarise_day_next_morning").decide(|o| {
-            match downbeat::dates::latest_open_before(trading_days, o.date()) {
-                Some(date) => Fire::run().for_date(date),
-                None => Fire::skip("no trading day in the month before"),
-            }
-        }));
+        .schedule(daily_at([time!("07:30")]).named("summarise_day_next_morning").runs_for(RunDate::LatestBefore));
     pipeline.task(publish_summary).dates(trading_days).after(summarise_day);
 }
 ```
@@ -181,7 +176,7 @@ let open = downbeat::dates::is_open(trading_days, christmas);
 
 | The run | Its date |
 | --- | --- |
-| A scheduled run | Its occurrence's date, or the date the schedule's [rule](schedules.md#deciding-each-occurrence) gives with `.for_date`. |
+| A scheduled run | Its occurrence's date, the one of the task's dates the schedule picks with [`.runs_for`](schedules.md#picking-the-runs-date), or the date the schedule's [rule](schedules.md#deciding-each-occurrence) gives with `.for_date`. |
 | A linked child | Its chain's date, even through an undated task in between. |
 | A **Retry this step** or a **Restart from here** | The original run's date. |
 | Any other start | The date it names, or the task's latest date up to today whose `from` has passed. A person's start before today's close is then for the last closed session. |

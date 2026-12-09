@@ -125,6 +125,10 @@ fn check_occurrences(registry: &Registry, schedule: &CompiledSchedule, today: Na
     let mut calls = 0;
     let mut runs = false;
     let mut off_on_chosen_date = None;
+    let task = registry.task(schedule.task);
+    // A dated task whose dates only the schedule's rule knows: other starts run on any date.
+    let without_dates = task.is_some_and(|task| task.spec.dated && task.spec.dates.is_none());
+    let mut picks_a_date = None;
     let mut delayed: Option<(crate::schedule::Occurrence, Duration)> = None;
     let mut window_checked = None;
     for date in today.iter_days().take_while(|date| *date <= last) {
@@ -157,6 +161,9 @@ fn check_occurrences(registry: &Registry, schedule: &CompiledSchedule, today: Na
                 Ok(Decision::Run { for_date, delay }) => {
                     runs = true;
                     let chosen = for_date.unwrap_or(occurrence.date);
+                    if without_dates && chosen != occurrence.date {
+                        picks_a_date.get_or_insert((chosen, occurrence.date));
+                    }
                     if window_checked != Some(chosen) {
                         window_checked = Some(chosen);
                         if let Some(message) = closes_before_it_opens(registry, schedule, chosen) {
@@ -174,6 +181,13 @@ fn check_occurrences(registry: &Registry, schedule: &CompiledSchedule, today: Na
                 Err(error) => return problem(found, schedule, format!("on {date}, {error}")),
             }
         }
+    }
+    if let Some((chosen, date)) = picks_a_date {
+        found.warnings.push(format!(
+            "{}: its rule picks its runs' date ({chosen} for the occurrence on {date}), but {} has no dates rule, so a \
+             start by hand or a backfill runs on any date; give {} a dates rule and pick the date with .runs_for",
+            schedule.name, schedule.task, schedule.task
+        ));
     }
     // Only a warning: a task whose dates have not begun yet, such as a market that opens next
     // year, is right to have no run in the window.

@@ -29,6 +29,8 @@ pub(crate) struct CompiledSchedule {
     pub(crate) rule: Option<Rule>,
     /// `.until_done()`: an occurrence whose work already succeeded for its date makes no run.
     pub(crate) until_done: bool,
+    /// `.runs_for(…)`: the run's date comes from the task's `dates` rule.
+    pub(crate) runs_for: Option<super::RunDate>,
 }
 
 /// What happens on one date, after dated overrides, and for a schedule with no rule its task's
@@ -170,6 +172,7 @@ mod tests {
             input: Value::Null,
             rule: None,
             until_done: false,
+            runs_for: None,
         }
     }
 

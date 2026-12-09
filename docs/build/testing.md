@@ -217,7 +217,11 @@ It warns, without failing, about:
   program, so it can only look at a program task that takes no input;
 - each schedule whose rule's `.for_date` is a date its task's `dates` rule turns off on every
   occurrence of the year-ahead pass, so it never runs. It is not a problem, because a task whose
-  dates begin later is right to have no run yet.
+  dates begin later is right to have no run yet;
+- each schedule whose rule gives a dated task with no `dates` rule a date other than the
+  occurrence's: the calendar is then only in that schedule, so a start by hand or a backfill runs
+  on any date. Give the task a `dates` rule and pick the date with
+  [`.runs_for`](schedules.md#picking-the-runs-date).
 
 ### In a test
 
