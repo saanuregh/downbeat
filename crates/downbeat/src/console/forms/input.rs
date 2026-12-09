@@ -115,7 +115,13 @@ pub(crate) struct JsonBoxError(#[source] pub(crate) serde_json::Error);
 impl Field {
     /// The field's type in plain words, such as "date, optional" or "one of 5".
     pub(crate) fn type_words(&self) -> String {
-        let words = match &self.kind {
+        let words = self.kind_words();
+        if self.required { words } else { format!("{words}, optional") }
+    }
+
+    /// The field's kind in plain words, such as "date" or "one of 5".
+    pub(crate) fn kind_words(&self) -> String {
+        match &self.kind {
             Kind::Boolean => "yes or no".to_owned(),
             Kind::Integer(IntegerRange::NotNegative) => "whole number, 0 or more".to_owned(),
             Kind::Integer(IntegerRange::Any) => "whole number".to_owned(),
@@ -129,8 +135,7 @@ impl Field {
             Kind::Choices(values) => format!("any of {}", values.len()),
             Kind::Json(JsonKind::List) => "JSON list".to_owned(),
             Kind::Json(JsonKind::Any) => "JSON".to_owned(),
-        };
-        if self.required { words } else { format!("{words}, optional") }
+        }
     }
 }
 
@@ -138,22 +143,21 @@ impl Field {
 /// shape has none (use the JSON box then).
 pub(crate) fn fields(shape: &Shape, earlier: Option<&Value>) -> Vec<Field> {
     let earlier = earlier.and_then(Value::as_object);
-    shape
-        .fields
-        .iter()
-        .map(|field| {
-            let (kind, required) = kind_of(field);
-            let current = current_of(&kind, earlier.and_then(|input| input.get(&field.name)));
-            Field {
-                name: field.name.clone(),
-                type_name: field.type_name.clone(),
-                description: field.description.clone(),
-                kind,
-                required,
-                current,
-            }
-        })
-        .collect()
+    shape.fields.iter().map(|field| field_of(field, earlier.and_then(|input| input.get(&field.name)))).collect()
+}
+
+/// One field of the form, filled from `earlier` when given.
+pub(crate) fn field_of(field: &FieldShape, earlier: Option<&Value>) -> Field {
+    let (kind, required) = kind_of(field);
+    let current = current_of(&kind, earlier);
+    Field {
+        name: field.name.clone(),
+        type_name: field.type_name.clone(),
+        description: field.description.clone(),
+        kind,
+        required,
+        current,
+    }
 }
 
 /// How a field is edited, and false when it may be left unset (an `Option`). It reads the type

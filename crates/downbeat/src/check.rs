@@ -147,15 +147,14 @@ fn passes_no_environment(task: &crate::registry::RegisteredTask, env: &crate::ta
 }
 
 /// Calls one task's function here, in the foreground.
-pub(crate) async fn run_once<S>(
-    definition: Definition<S>,
+pub(crate) async fn run_once(
+    registry: Registry,
     task: &str,
     input: Option<&str>,
     date: Option<chrono::NaiveDate>,
     dry_run: bool,
     ignore_conditions: bool,
 ) -> Result<ExitCode, ProcessError> {
-    let registry = Registry::build_or_explain(definition)?;
     let registry = Arc::new(registry);
     let found = registry.task(task).ok_or_else(|| crate::Error::UnknownTask(task.to_owned()))?;
     crate::starting::refuse_off(found)?;

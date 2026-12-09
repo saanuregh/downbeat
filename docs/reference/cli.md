@@ -17,6 +17,7 @@ through `downbeat::run` ([`crates/downbeat/src/cli.rs`](../../crates/downbeat/sr
 <binary> worker
 <binary> check
 <binary> schedules [--next <N>]
+<binary> tasks [<task>]
 <binary> run-once <task> [--input <json>] [--for-date <YYYY-MM-DD>] [--dry-run] [--ignore-conditions]
 <binary> start <task> [--input <json>] [--for-date <YYYY-MM-DD>] [--ignore-conditions] [--preview]
 <binary> migrate
@@ -74,6 +75,51 @@ summarise_day: starts summarise_day, Asia/Kolkata daily at 18:00, decided by a r
   Tue 2026-12-08 18:00 for 2026-12-08, starts 15m later
 ```
 
+## `tasks`
+
+Lists the tasks, or shows how to run one. It needs no database and builds no state.
+
+- `tasks` prints each pipeline's tasks, sorted, one line each: the name, tags (`input <type>`,
+  `dated`, `dry run`, `program`, `off`), and the first sentence of the task's doc comment.
+- `tasks <task>` prints:
+  - the task's pipeline and whole doc comment;
+  - its input: for a struct, each field with whether it is required, its type in words, every
+    value an enum field takes, and the field's doc comment;
+  - what starts it and its conditions, as `check` prints them;
+  - whether it is dated or takes a dry run;
+  - commands to paste: `run-once`, then `start` with and without `--preview`.
+- The commands' example input holds only the required fields: an enum field's first value, an
+  empty list, `false`, or a placeholder such as `"<date>"` to replace. A text placeholder such as
+  `"<text>"` is valid text, so replace it before you run the command.
+- A task that is [off](../build/schedules.md#different-deployments) shows its reason and no
+  commands, because every start is refused.
+
+```text
+$ my-product tasks request_report
+request_report, in pipeline batch
+  Takes a request for a report and passes its broker to `render_report`, which follows it.
+
+Input: ReportRequest, as JSON
+  broker  required  one of "North", "South"  The broker to render a report for.
+  note    optional  text                     A note for the people who read the report.
+
+Starts and conditions:
+  started only by people and programs
+
+Run it here, with no history or limits:
+  my-product run-once request_report --input '{"broker":"North"}'
+Start it through the server; --preview changes nothing:
+  my-product start request_report --input '{"broker":"North"}' --preview
+  my-product start request_report --input '{"broker":"North"}'
+```
+
+### A wrong or missing task name
+
+`tasks`, `run-once` and `start` refuse a name the definition lacks and suggest the closest one:
+`there is no task named reprot; did you mean report?`, then where to list every task. They exit 1.
+`run-once` or `start` with no task name lists every task's name and exits 2, as a usage mistake
+does.
+
 ## `run-once`
 
 Calls one task's function in this process, in the foreground: no supervisor, no history, no
@@ -81,7 +127,7 @@ limits, no database. It prints the `Outcome`, and exits with failure when the ou
 
 | Argument | Meaning |
 | --- | --- |
-| `<task>` (positional) | Required. The task's name. |
+| `<task>` (positional) | Required. The task's name; `tasks` lists them. |
 | `--input <json>` | The input, as JSON. Default `null`. |
 | `--for-date <YYYY-MM-DD>` | For a [dated task](../build/dated-tasks.md), the date the run is for. Default: its latest date. Refused for an undated task. |
 | `--dry-run` | A dry run. Refused for a task whose function does not take `dry_run: DryRun`. |
@@ -125,7 +171,7 @@ limits, after only the task's `dates` and `accepts` rules.
 
 | Argument | Meaning |
 | --- | --- |
-| `<task>` (positional) | Required. The task's name. |
+| `<task>` (positional) | Required. The task's name; `tasks` lists them. |
 | `--input <json>` | The input, as JSON. Default `null`. The server checks it against the task's input type. |
 | `--for-date <YYYY-MM-DD>` | The start option `for_date`. |
 | `--ignore-conditions` | The start option `ignore_conditions`. |

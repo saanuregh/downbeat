@@ -13,7 +13,7 @@
 mod assets;
 mod components;
 mod config;
-mod forms;
+pub(crate) mod forms;
 mod layout;
 mod pages;
 mod provider_http;

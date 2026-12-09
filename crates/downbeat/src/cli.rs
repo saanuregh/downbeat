@@ -1,5 +1,6 @@
 //! The product binary's command line: start roles, check the definition, preview its schedules,
-//! run one task, start one through a server, health, and a new RPC key.
+//! list the tasks and show how to run one, run one task, start one through a server, health, and a
+//! new RPC key.
 
 use crate::process_error::ProcessError;
 use std::ffi::OsString;
@@ -12,7 +13,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::definition::Definition;
 use crate::env;
-use crate::registry::Registry;
+use crate::registry::{RegisteredTask, Registry};
 use crate::store::Store;
 use crate::worker::Shutdown;
 
@@ -50,10 +51,16 @@ enum Command {
         #[arg(long, value_name = "N", default_value_t = 5)]
         next: usize,
     },
+    /// List the tasks, or show how to run one: its input, what starts it, and commands to paste.
+    Tasks {
+        /// The task to show; leave it out to list every task.
+        task: Option<String>,
+    },
     /// Call one task's function in this process: no supervisor, no history and no limits.
     #[command(after_help = SETTINGS)]
     RunOnce {
-        task: String,
+        /// The task's name; `tasks` lists them.
+        task: Option<String>,
         /// The input, as JSON.
         #[arg(long)]
         input: Option<String>,
@@ -89,8 +96,8 @@ enum Command {
 
 #[derive(Debug, Args)]
 struct StartArgs {
-    /// The task's name.
-    task: String,
+    /// The task's name; `tasks` lists them.
+    task: Option<String>,
     /// The input, as JSON. Default `null`.
     #[arg(long)]
     input: Option<String>,
@@ -187,6 +194,10 @@ pub(crate) fn run<S>(args: Vec<OsString>, definition: fn() -> Definition<S>) -> 
         eprintln!("error: {refusal}");
         return ExitCode::FAILURE;
     }
+    let binary = args
+        .first()
+        .and_then(|program| std::path::Path::new(program).file_name())
+        .map_or_else(|| "downbeat".to_owned(), |name| name.to_string_lossy().into_owned());
     let cli = match Cli::try_parse_from(args) {
         Ok(cli) => cli,
         Err(error) => {
@@ -196,7 +207,7 @@ pub(crate) fn run<S>(args: Vec<OsString>, definition: fn() -> Definition<S>) -> 
     };
     init_logging();
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("a tokio runtime");
-    let result = runtime.block_on(dispatch(cli.command, definition));
+    let result = runtime.block_on(dispatch(cli.command, definition, &binary));
     // Product code the worker gave up waiting for (a condition that hangs, say) still holds a
     // blocking thread; dropping the runtime would wait for it forever.
     runtime.shutdown_background();
@@ -220,18 +231,39 @@ pub(crate) fn init_logging() {
     };
 }
 
-async fn dispatch<S>(command: Command, definition: fn() -> Definition<S>) -> Result<ExitCode, ProcessError> {
+async fn dispatch<S>(
+    command: Command,
+    definition: fn() -> Definition<S>,
+    binary: &str,
+) -> Result<ExitCode, ProcessError> {
     match command {
         Command::Check => Ok(crate::check::run(definition())),
         Command::Schedules { next } => crate::check::schedules(definition(), next),
+        Command::Tasks { task } => {
+            let registry = Registry::build_or_explain(definition())?;
+            let text = match task {
+                None => crate::task_usage::list(&registry, binary),
+                Some(name) => match task_named(&registry, Some(&name), binary) {
+                    Ok(task) => crate::task_usage::usage(&registry, task, binary),
+                    Err(code) => return Ok(code),
+                },
+            };
+            print!("{text}");
+            Ok(ExitCode::SUCCESS)
+        }
         Command::RunOnce { task, input, for_date: date, dry_run, ignore_conditions } => {
-            crate::check::run_once(definition(), &task, input.as_deref(), date, dry_run, ignore_conditions).await
+            let registry = Registry::build_or_explain(definition())?;
+            let name = match task_named(&registry, task.as_deref(), binary) {
+                Ok(task) => task.spec.name,
+                Err(code) => return Ok(code),
+            };
+            crate::check::run_once(registry, name, input.as_deref(), date, dry_run, ignore_conditions).await
         }
         Command::Migrate => {
             crate::migrate(&database_url()?).await?;
             Ok(ExitCode::SUCCESS)
         }
-        Command::Start(args) => start(args, definition()).await,
+        Command::Start(args) => start(args, definition(), binary).await,
         Command::Health => health(&Common::read()?, definition()).await,
         Command::Keygen { name } => {
             let (key, item) = crate::rpc::api_keys::new_key(&name).map_err(ProcessError::Refused)?;
@@ -248,6 +280,20 @@ async fn dispatch<S>(command: Command, definition: fn() -> Definition<S>) -> Res
             serve(definition, queues, Some(Listen::read()?)).await
         }
     }
+}
+
+/// The task `name` names, or the refusal, printed once without a log line because it is a usage
+/// mistake: exit 2 when no name was given, as clap's usage errors, and 1 for a name the definition
+/// lacks.
+fn task_named<'r>(registry: &'r Registry, name: Option<&str>, binary: &str) -> Result<&'r RegisteredTask, ExitCode> {
+    let Some(name) = name else {
+        eprintln!("error: {}", crate::task_usage::no_task_named(registry, binary));
+        return Err(ExitCode::from(2));
+    };
+    registry.task(name).ok_or_else(|| {
+        eprintln!("error: {}", crate::task_usage::unknown_task(registry, name, binary));
+        ExitCode::FAILURE
+    })
 }
 
 fn build_registry<S>(definition: Definition<S>) -> Result<Arc<Registry>, crate::Error> {
@@ -344,14 +390,15 @@ async fn wait_for_signal(shutdown: Shutdown, stop_server: CancellationToken) {
 }
 
 /// `start`: checks the task and the input here, then calls `tasks.start` on the server.
-async fn start<S>(args: StartArgs, definition: Definition<S>) -> Result<ExitCode, ProcessError> {
+async fn start<S>(args: StartArgs, definition: Definition<S>, binary: &str) -> Result<ExitCode, ProcessError> {
     use crate::rpc::types::{Preview, StartRequest, Started};
     use crate::rpc::{Client, Request};
 
     let registry = Registry::build_or_explain(definition)?;
-    if registry.task(&args.task).is_none() {
-        return Err(crate::Error::UnknownTask(args.task).into());
-    }
+    let name = match task_named(&registry, args.task.as_deref(), binary) {
+        Ok(task) => task.spec.name.to_owned(),
+        Err(code) => return Ok(code),
+    };
     let input = match &args.input {
         Some(text) => serde_json::from_str(text).map_err(|source| ProcessError::NotJson { what: "--input", source })?,
         None => serde_json::Value::Null,
@@ -366,7 +413,7 @@ async fn start<S>(args: StartArgs, definition: Definition<S>) -> Result<ExitCode
     let server_url = env::text(env::SERVER_URL).map_err(ProcessError::Refused)?;
     let (url, key) = server_and_key(server_url, env::switch(env::LOCAL).map_err(ProcessError::Refused)?)?;
     let client = Client::new(&url, key);
-    let call = Request::TasksStart { name: args.task, request, idempotency_key: None, preview: args.preview };
+    let call = Request::TasksStart { name, request, idempotency_key: None, preview: args.preview };
     if args.preview {
         let preview: Preview = client.call_as(call).await?;
         for effect in &preview.effects {

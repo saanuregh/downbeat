@@ -161,6 +161,9 @@ To call one task's function in the foreground, with no supervisor, history or li
 cargo run -- run-once nightly_report --for-date 2026-11-19
 ```
 
+`cargo run -- tasks` lists every task, and `cargo run -- tasks nightly_report` shows its input
+and commands to paste.
+
 ## Next
 
 - [Tasks](tasks.md): everything about writing a task.

@@ -38,6 +38,7 @@ mod starting;
 mod state;
 mod store;
 mod task;
+mod task_usage;
 pub mod testing;
 pub mod time;
 mod units;
