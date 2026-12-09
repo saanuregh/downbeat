@@ -12,7 +12,7 @@ use serde_json::Value;
 use super::call::{Limits, Unfinished, in_worker};
 use super::lease::{Lease, StopReason};
 use super::{CallFailure, Decision, WorkerContext};
-use crate::dates::DateIs;
+use crate::dates::{CallAt, DateIs};
 use crate::evaluate::{self, Evaluated, HandedOver, NotAccepted, NotEvaluated};
 use crate::pipeline::NeedTest;
 use crate::reasons;
@@ -154,23 +154,21 @@ fn check_date(
     let Some(is) = task.date_is(date, Some(input)).map_err(|error| facts.date_rule_failed(&error))? else {
         return Ok(());
     };
-    if let Some(reason) = is.off_reason() {
-        return Err(Decision::End(Ending::skipped(SkippedBecause::DateOff, reasons::date_off(date, reason))));
-    }
-    past_latest_start(context, rule.name, date, &is)?;
     let now = chrono::Utc::now();
-    if let Some(ready) = is.ready_at()
-        && ready > now
-    {
-        return Err(Decision::Requeue(Requeue {
+    match is.call_at(now) {
+        CallAt::Off(reason) => {
+            Err(Decision::End(Ending::skipped(SkippedBecause::DateOff, reasons::date_off(date, reason))))
+        }
+        CallAt::PastLatestStart(latest) => Err(expired(context, rule.name, date, latest)),
+        CallAt::NotReadyUntil(ready) => Err(Decision::Requeue(Requeue {
             delay: (ready - now).to_std().unwrap_or_default(),
             because: QueuedBecause::ScheduledLater,
             reason: reasons::waiting_for_date(date, ready, rule.name, registry.zone),
             counts: Counts::Neither,
             call: None,
-        }));
+        })),
+        CallAt::Go => Ok(()),
     }
-    Ok(())
 }
 
 /// Whether a run its link started shares its task's `dates` rule with one of its parents. Which
@@ -194,12 +192,17 @@ fn shares_dates_rule(context: &WorkerContext, run: &RunRow, task: &RegisteredTas
 #[allow(clippy::result_large_err)]
 fn past_latest_start(context: &WorkerContext, rule: &str, date: NaiveDate, is: &DateIs) -> Result<(), Decision> {
     match is.latest_start() {
-        Some(latest) if chrono::Utc::now() > latest => Err(Decision::End(Ending::new(
-            RunStatus::Expired,
-            reasons::past_latest_start(date, latest, rule, context.registry.zone),
-        ))),
+        Some(latest) if chrono::Utc::now() > latest => Err(expired(context, rule, date, latest)),
         _ => Ok(()),
     }
+}
+
+/// The end of a run whose date's latest start, `latest`, has passed.
+fn expired(context: &WorkerContext, rule: &str, date: NaiveDate, latest: chrono::DateTime<chrono::Utc>) -> Decision {
+    Decision::End(Ending::new(
+        RunStatus::Expired,
+        reasons::past_latest_start(date, latest, rule, context.registry.zone),
+    ))
 }
 
 /// Checks the latest start again before another call of a run that has begun, which is not

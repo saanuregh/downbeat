@@ -17,7 +17,7 @@ through `downbeat::run` ([`crates/downbeat/src/cli.rs`](../../crates/downbeat/sr
 <binary> worker
 <binary> check
 <binary> schedules [--next <N>]
-<binary> run-once <task> [--input <json>] [--date <YYYY-MM-DD>] [--dry-run]
+<binary> run-once <task> [--input <json>] [--date <YYYY-MM-DD>] [--dry-run] [--ignore-conditions]
 <binary> start <task> [--input <json>] [--for-date <YYYY-MM-DD>] [--ignore-conditions] [--preview]
 <binary> migrate
 <binary> health
@@ -83,7 +83,17 @@ limits, no database. It prints the `Outcome`, and exits with failure when the ou
 | `--input <json>` | The input, as JSON. Default `null`. |
 | `--date <YYYY-MM-DD>` | For a [dated task](../build/dated-tasks.md), the date the run is for. Default: its latest date. Refused for an undated task. |
 | `--dry-run` | A dry run. Refused for a task whose function does not take `dry_run: DryRun`. |
+| `--ignore-conditions` | Call the function even when the task's `dates` or `accepts` rule would stop it. |
 
+- Before the call it asks the task's own rules, as a worker does before a run's first call, and
+  prints the outcome instead of calling when one stops it:
+  - the [`dates` rule](../build/dated-tasks.md) about the date (an undated task's is today):
+    an off date prints `Skipped`, a date past its latest start prints `Failed` with
+    "Expired: …", and a date whose ready time is still to come prints `NotReady` with that time,
+    without waiting;
+  - then the [`accepts` rule](../build/tasks.md) about the input: a rejected input prints `Skipped`.
+- A rule that panics prints `Failed`. The rules that read the run history do not apply, because
+  there is no database: needs, `if_changed`, `latest_date_only` and `.until_done()`.
 - A task that takes the definition's [state](../build/tasks.md#state) builds it first, in this
   process. `check`, `start`, `health` and the server never build it.
 - A `run.start(…)` in the function fails the run, naming the task, because there is no database to
@@ -108,7 +118,7 @@ export DOWNBEAT_SERVER_URL=https://downbeat.internal DOWNBEAT_API_KEY=<a key fro
 
 The first command prints what the start would do and changes nothing; the second starts it.
 `run-once` is different: it calls the function in the terminal's process, with no history and no
-limits.
+limits, after only the task's `dates` and `accepts` rules.
 
 | Argument | Meaning |
 | --- | --- |

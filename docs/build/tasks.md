@@ -160,7 +160,8 @@ pipeline.task(post_statement).attempts(3).backoff(1.minutes());
 
 `.accepts(rule)` on the task's pipeline entry names a function of the input,
 `fn(&Input) -> bool`. A run whose input it does not accept is skipped as `not_accepted`, with the
-reason "Skipped: <rule> does not accept this input." Without a rule, every input is accepted.
+reason "Skipped: <rule> does not accept this input." Every start obeys it, `run-once` included.
+Without a rule, every input is accepted.
 
 ```rust
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TaskData)]

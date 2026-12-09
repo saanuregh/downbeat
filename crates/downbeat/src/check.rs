@@ -6,8 +6,13 @@ use std::sync::Arc;
 
 use serde_json::Value;
 
+use chrono::NaiveDate;
+
+use crate::dates::CallAt;
 use crate::definition::Definition;
-use crate::registry::Registry;
+use crate::evaluate::NotEvaluated;
+use crate::reasons;
+use crate::registry::{RegisteredTask, Registry};
 use crate::task::{Body, Outcome, Run, TaskEnding, TaskError};
 
 /// Builds the definition with every schedule, runs the year-ahead pass, and prints it.
@@ -144,6 +149,7 @@ pub(crate) async fn run_once<S>(
     input: Option<&str>,
     date: Option<chrono::NaiveDate>,
     dry_run: bool,
+    ignore_conditions: bool,
 ) -> Result<ExitCode, ProcessError> {
     let registry = Registry::build_or_explain(definition)?;
     let registry = Arc::new(registry);
@@ -161,6 +167,9 @@ pub(crate) async fn run_once<S>(
     let date = registry
         .start_date(found, date, Some(&input), chrono::Utc::now())
         .map_err(|error| crate::Error::Dates { task: task.to_owned(), error })?;
+    if !ignore_conditions && let Some(stopped) = stopped_by_task_rules(&registry, found, date, &input) {
+        return Ok(print_outcome(&stopped));
+    }
     let result = match &found.spec.body {
         Body::Function(body) => {
             body(Run::for_run_once(date, registry.zone, dry_run, registry.program_env.clone()), input).await
@@ -183,7 +192,49 @@ pub(crate) async fn run_once<S>(
             }
         }
     };
-    let outcome: Outcome<Value> = result.into();
+    Ok(print_outcome(&result.into()))
+}
+
+/// Prints `outcome`, failing only for `Failed`.
+fn print_outcome(outcome: &Outcome<Value>) -> ExitCode {
     println!("{outcome:?}");
-    Ok(if matches!(outcome, Outcome::Failed(_)) { ExitCode::FAILURE } else { ExitCode::SUCCESS })
+    if matches!(outcome, Outcome::Failed(_)) { ExitCode::FAILURE } else { ExitCode::SUCCESS }
+}
+
+/// What stops `run-once` before its call, as preparing a run stops it before its first call (spec
+/// 6.3 and 6.9): the task's `dates` rule about the date (an undated task's is today in the
+/// definition's zone), then its `accepts` rule. A date not ready yet is reported, not waited for,
+/// because a person at a terminal can run it again. `None` lets the call go ahead.
+fn stopped_by_task_rules(
+    registry: &Registry,
+    task: &RegisteredTask,
+    date: Option<NaiveDate>,
+    input: &Value,
+) -> Option<Outcome<Value>> {
+    let now = chrono::Utc::now();
+    if let Some(rule) = &task.spec.dates {
+        let date = registry.date_of_run(date, now);
+        let is = match rule.call(date, Some(input)) {
+            Ok(is) => is,
+            Err(error) => return Some(Outcome::Failed(reasons::date_rule_failed(&error))),
+        };
+        match is.call_at(now) {
+            CallAt::Off(reason) => return Some(Outcome::Skipped(reasons::date_off(date, reason))),
+            CallAt::PastLatestStart(latest) => {
+                return Some(Outcome::Failed(reasons::past_latest_start(date, latest, rule.name, registry.zone)));
+            }
+            CallAt::NotReadyUntil(ready) => {
+                return Some(Outcome::NotReady(reasons::waiting_for_date(date, ready, rule.name, registry.zone)));
+            }
+            CallAt::Go => {}
+        }
+    }
+    let rule = task.spec.accepts.as_ref()?;
+    match crate::evaluate::accepts(task, input) {
+        // `accepts` never answers LinkNotTaken, which only a link's `.when` rule does.
+        Ok(true) | Err(NotEvaluated::LinkNotTaken { .. }) => None,
+        Ok(false) => Some(Outcome::Skipped(reasons::not_accepted(rule.name))),
+        Err(NotEvaluated::Panic(message)) => Some(Outcome::Failed(reasons::code_panicked(&message))),
+        Err(NotEvaluated::BadInput(error)) => Some(Outcome::Failed(reasons::bad_input(&error))),
+    }
 }

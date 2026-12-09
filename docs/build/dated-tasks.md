@@ -60,8 +60,9 @@ for it may start, and by when. Without a rule, every date is, at any time.
   worker's async threads, sometimes while a transaction holds a lock: load a calendar that comes
   from a database or the network in `main`, before `downbeat::run`; a `LazyLock` suits one that
   is read from memory or a local file.
-- Every start obeys it: a schedule, a link, a person, a program, a backfill, `run.start` or a
-  retry. When a run is prepared, the rule is called once for the run's date, and its answer is
+- Every start obeys it: a schedule, a link, a person, a program, a backfill, `run.start`, a
+  retry, and [`run-once`](../reference/cli.md#run-once), which reports a date not ready yet
+  instead of waiting for it. When a run is prepared, the rule is called once for the run's date, and its answer is
   read in this order:
   1. An off date skips the run as `date_off`, with the rule's reason.
   2. A date whose `until` has passed ends the run as `expired`, with the reason "Expired: its

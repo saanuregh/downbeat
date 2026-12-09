@@ -93,10 +93,34 @@ impl DateIs {
         }
     }
 
+    /// What the date allows a run's first call at `now`, in the order a run acts on it (spec 6.9):
+    /// an off date, then a latest start that has passed, then a ready time still to come.
+    pub(crate) fn call_at(&self, now: DateTime<Utc>) -> CallAt<'_> {
+        match &self.0 {
+            Verdict::Off(reason) => CallAt::Off(reason),
+            Verdict::Open { until: Some(until), .. } if now > *until => CallAt::PastLatestStart(*until),
+            Verdict::Open { from: Some(from), .. } if *from > now => CallAt::NotReadyUntil(*from),
+            Verdict::Open { .. } => CallAt::Go,
+        }
+    }
+
     /// Whether the date is open and its `from`, if any, is not after `now`.
     pub(crate) fn is_ready_by(&self, now: DateTime<Utc>) -> bool {
         self.off_reason().is_none() && self.ready_at().is_none_or(|ready| ready <= now)
     }
+}
+
+/// What a task's `dates` rule allows a run's first call, from [`DateIs::call_at`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum CallAt<'a> {
+    /// The date is off, for this reason.
+    Off(&'a str),
+    /// The date's latest start, this time, has passed.
+    PastLatestStart(DateTime<Utc>),
+    /// The date is not ready until this time.
+    NotReadyUntil(DateTime<Utc>),
+    /// The call may start.
+    Go,
 }
 
 /// Whether `rule` says `date` is one of the task's dates, whatever its `from` and `until`. A rule

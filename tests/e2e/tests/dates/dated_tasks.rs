@@ -362,3 +362,36 @@ fn run_once_refuses_a_date_for_an_undated_task() {
     assert!(!ok, "{printed}");
     assert!(printed.contains("echo is not dated, so it takes no --date"), "{printed}");
 }
+
+// Spec 1.9f: run-once obeys the task's own rules, `dates` and then `accepts`, as a worker does
+// before a run's first call, unless told to ignore conditions; it does not wait for a date's ready
+// time.
+#[test]
+fn run_once_obeys_the_task_rules_unless_told_to_ignore_them() {
+    let even = ["run-once", "dated_child", "--input", r#"{"text":"a"}"#, "--date", "2030-01-04"];
+    let (ok, printed) = e2e_app(&even);
+    assert!(ok, "a date off skips, as a skipped run does: {printed}");
+    assert!(printed.contains("Skipped: 2030-01-04 is not one of this task's dates (even days are off)."), "{printed}");
+    assert!(!printed.contains("a then 2030-01-04"), "the function was called: {printed}");
+    let (ok, printed) = e2e_app(&[&even[..], &["--ignore-conditions"]].concat());
+    assert!(ok && printed.contains("a then 2030-01-04"), "{printed}");
+
+    let (ok, printed) = e2e_app(&["run-once", "never_ready", "--date", "2030-01-03"]);
+    assert!(ok, "{printed}");
+    assert!(printed.contains("NotReady(\"Waiting until 2129-"), "it reports the ready time and stops: {printed}");
+
+    let yesterday = (today() - chrono::Days::new(1)).to_string();
+    let (ok, printed) = e2e_app(&["run-once", "starts_by_midnight", "--date", &yesterday]);
+    assert!(!ok, "a date past its latest start fails: {printed}");
+    assert!(printed.contains(&format!("Expired: its latest start for {yesterday} was")), "{printed}");
+
+    let (ok, printed) = e2e_app(&["run-once", "guarded", "--input", r#"{"n":-1}"#]);
+    assert!(ok, "{printed}");
+    assert!(printed.contains("Skipped: positive does not accept this input."), "{printed}");
+    let (ok, printed) = e2e_app(&["run-once", "guarded", "--input", r#"{"n":-1}"#, "--ignore-conditions"]);
+    assert!(ok && printed.contains("Succeeded("), "{printed}");
+
+    let (ok, printed) = e2e_app(&["run-once", "today_off_accepts_panics", "--input", r#"{"text":"a"}"#]);
+    assert!(ok, "the date decides before the input is judged: {printed}");
+    assert!(printed.contains("(today is off)"), "{printed}");
+}

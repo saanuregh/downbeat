@@ -63,6 +63,9 @@ enum Command {
         /// Ask for a dry run; only a task that takes `DryRun` accepts one.
         #[arg(long)]
         dry_run: bool,
+        /// Call it even when the task's `dates` or `accepts` rule would stop the call.
+        #[arg(long)]
+        ignore_conditions: bool,
     },
     /// Start a task through a running server's RPC, with history, limits and the audit, as the
     /// console's Start… does. The server is `DOWNBEAT_SERVER_URL` and the API key `DOWNBEAT_API_KEY`.
@@ -221,8 +224,8 @@ async fn dispatch<S>(command: Command, definition: fn() -> Definition<S>) -> Res
     match command {
         Command::Check => Ok(crate::check::run(definition())),
         Command::Schedules { next } => crate::check::schedules(definition(), next),
-        Command::RunOnce { task, input, date, dry_run } => {
-            crate::check::run_once(definition(), &task, input.as_deref(), date, dry_run).await
+        Command::RunOnce { task, input, date, dry_run, ignore_conditions } => {
+            crate::check::run_once(definition(), &task, input.as_deref(), date, dry_run, ignore_conditions).await
         }
         Command::Migrate => {
             crate::migrate(&database_url()?).await?;

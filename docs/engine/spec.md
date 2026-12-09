@@ -102,8 +102,14 @@ Modules: `task/`, `definition.rs`, `registry/`, `check.rs`, `year_ahead.rs`, `en
    - e. A run of a dated task found with no date (queued before its task became dated) must fail as
       `bad_input` when a worker claims it, before its function is called, because the date it was
       meant for is unknown.
-   - f. `run-once` calls the function for the date given or the default date, and neither skips an
-      off date, waits for a ready time, nor expires past a latest start.
+   - f. `run-once` calls the function for the date given or the default date (an undated task's is
+      today in the definition's zone), after the task's `dates` rule and then its `accepts` rule,
+      acted on as rules 6.3 and 6.9 say, with the same reasons: an off date or a rejected input
+      prints `Skipped`, a passed latest start or a failed rule prints `Failed`, and a ready time
+      still to come prints `NotReady` without waiting for it, because a person at a terminal can
+      run it again. With `--ignore-conditions` neither rule is asked. The rules that read history
+      (needs, `if_changed`, `latest_date_only`, `.until_done()`) do not apply, because `run-once`
+      has no database.
    - g. Whether a task is dated is its type's `Task::Date`, `Dated` or `Undated`, so
       `done_on_same_date()` must compile only between two dated tasks, a typed start's
       `.for_date` only for a dated task, `TestRun::dated` only for a dated task and
