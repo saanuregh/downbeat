@@ -217,7 +217,8 @@ pub(crate) fn decode<T: TaskData>(value: Value) -> std::result::Result<T, String
     serde_json::from_value(value).map_err(|error| error.to_string())
 }
 
-/// The link of a `run-once` run: progress and checkpoints go nowhere, warnings go to stderr. Its program steps get the definition's variables.
+/// The link of a `run-once` run: progress and checkpoints go nowhere, warnings go to stderr. Its
+/// program steps get the definition's variables.
 struct RunOnceLink {
     program_env: ProgramEnv,
 }

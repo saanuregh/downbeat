@@ -183,10 +183,10 @@ fn check_occurrences(registry: &Registry, schedule: &CompiledSchedule, today: Na
         }
     }
     if let Some((chosen, date)) = picks_a_date {
+        let (name, task) = (&schedule.name, schedule.task);
         found.warnings.push(format!(
-            "{}: its rule picks its runs' date ({chosen} for the occurrence on {date}), but {} has no dates rule, so a \
-             start by hand or a backfill runs on any date; give {} a dates rule and pick the date with .runs_for",
-            schedule.name, schedule.task, schedule.task
+            "{name}: its rule picks its runs' date ({chosen} for the occurrence on {date}), but {task} has no dates rule, \
+             so a start by hand or a backfill runs on any date; give {task} a dates rule and pick the date with .runs_for"
         ));
     }
     // Only a warning: a task whose dates have not begun yet, such as a market that opens next

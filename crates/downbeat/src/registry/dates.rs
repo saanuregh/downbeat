@@ -27,15 +27,10 @@ impl RegisteredTask {
         }
     }
 
-    /// Why a date is not one of the task's: the reason its `dates` rule turns it off. `None` when
-    /// it is one, and when the rule cannot say yet, as [`RegisteredTask::date_is`].
-    pub(crate) fn date_off(&self, date: NaiveDate, input: Option<&Value>, zone: Tz) -> Result<Option<String>, String> {
-        Ok(self.date_is(date, input, zone)?.and_then(|is| is.off_reason().map(str::to_owned)))
-    }
-
     /// Whether a date is one of the task's: its `dates` rule, if it has one, does not turn it off.
+    /// A rule that cannot say yet counts as on, as [`RegisteredTask::date_is`].
     pub(crate) fn has_date(&self, date: NaiveDate, input: Option<&Value>, zone: Tz) -> Result<bool, String> {
-        Ok(self.date_off(date, input, zone)?.is_none())
+        Ok(self.date_is(date, input, zone)?.is_none_or(|is| is.off_reason().is_none()))
     }
 }
 
