@@ -197,7 +197,10 @@ the fix, on:
 Once the definition builds, `check` runs its year-ahead pass. From today in the definition's zone,
 it decides every occurrence of each schedule as firing would, calling the schedule's rule and its
 task's `dates` rule: 366 days of a `daily_at` schedule, and 7 days of an `every` schedule, at most
-100,000 occurrences. It fails, naming the schedule, on:
+100,000 occurrences. It also calls the `dates` rule of each task no schedule starts for each of
+the 366 days, because a link, a person or a program can start it for any date; a rule that reads
+the task's input is left out, because no input is known yet. It fails, naming the schedule or that
+task, on:
 
 - a rule or `dates` rule that panics, with the date;
 - a `.delayed` at or past the gap to the schedule's next occurrence;

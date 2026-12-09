@@ -1,6 +1,9 @@
 //! `check`'s year-ahead pass calls every schedule's rule and every `dates` rule over the year from
 //! today, and reports a rule that panics, a delay that reaches the next occurrence, a schedule
-//! input its task does not accept and a date whose `from` is after its `until`. Building a definition, as every role does, never runs the pass.
+//! input its task does not accept and a date whose `from` is after its `until`. A task no schedule
+//! starts has its `dates` rule called for each day of the year too, unless the rule reads the
+//! input, which only a schedule knows. Building a definition, as every role does, never runs the
+//! pass.
 
 use downbeat::prelude::*;
 use downbeat::testing::Schedules;
@@ -53,6 +56,30 @@ async fn window_forwards(_run: Run) -> TaskResult<()> {
     Ok(())
 }
 
+/// Follows `window_forwards`, with no schedule of its own.
+#[task]
+async fn follower_dates_panic(_run: Run) -> TaskResult<()> {
+    Ok(())
+}
+
+/// Started only by hand.
+#[task]
+async fn by_hand_backwards(_run: Run) -> TaskResult<()> {
+    Ok(())
+}
+
+/// Started only by hand, with a dates rule that reads its input, which the pass cannot know.
+#[task]
+async fn by_hand_with_input(_run: Run, amount: i32) -> TaskResult<()> {
+    let _ = amount;
+    Ok(())
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)] // A dates rule takes the input by reference.
+fn panics_on_its_input(_date: NaiveDate, _amount: &i32) -> DateIs {
+    panic!("the pass cannot know the input")
+}
+
 #[task]
 async fn takes_an_amount(_run: Run, amount: i32) -> TaskResult<()> {
     let _ = amount;
@@ -76,6 +103,9 @@ fn troubles(pipeline: &mut Pipeline) {
         .accepts(positive)
         .schedule(daily_at([time!("09:00")]).input(-5))
         .schedule(daily_at([time!("09:00")]).input(5).named("a_good_amount"));
+    pipeline.task(follower_dates_panic).dates(panics_on_sundays).after(window_forwards);
+    pipeline.task(by_hand_backwards).dates(closes_before_it_opens);
+    pipeline.task(by_hand_with_input).dates(panics_on_its_input);
 }
 
 fn definition() -> Definition {
@@ -121,6 +151,14 @@ fn the_year_pass_reports_a_date_that_closes_before_it_opens() {
     let problems = problems();
     assert!(has(&problems, "window_backwards: ", "closes_before_it_opens"), "{problems:#?}");
     assert!(!problems.iter().any(|problem| problem.starts_with("window_forwards")), "{problems:#?}");
+}
+
+#[test]
+fn the_year_pass_calls_the_dates_rule_of_a_task_no_schedule_starts() {
+    let problems = problems();
+    assert!(has(&problems, "follower_dates_panic: ", "no dates rule on Sundays"), "{problems:#?}");
+    assert!(has(&problems, "by_hand_backwards: ", "closes_before_it_opens"), "{problems:#?}");
+    assert!(!problems.iter().any(|problem| problem.starts_with("by_hand_with_input")), "{problems:#?}");
 }
 
 #[test]

@@ -49,7 +49,7 @@ arguments and reads the [every-role](environment.md#every-role) and
 
 Builds the definition as a real start would, prints
 every pipeline, and exits with failure when the definition has problems, including those of its
-year-ahead pass over every schedule's rule. Warnings go to standard
+year-ahead pass over every schedule's rule and every `dates` rule. Warnings go to standard
 error and do not fail it. It needs no database. What it reports is in [Testing](../build/testing.md#check).
 
 ## `schedules`

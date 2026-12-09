@@ -63,8 +63,8 @@ pub async fn never_on_the_clock(_run: Run) -> TaskResult<()> {
     Ok(())
 }
 
-/// Dated, with a dates rule that panics, so its dates cannot be read and its schedule
-/// `dates_rule_panics` cannot fire.
+/// Dated, with a dates rule that panics in the groups that have its schedule, so its dates cannot
+/// be read and its schedule `dates_rule_panics` cannot fire.
 #[task]
 pub async fn on_a_panicking_rule(_run: Run, date: ForDate) -> TaskResult<NaiveDate> {
     Ok(*date)
@@ -137,10 +137,13 @@ pub(crate) fn scheduling_rules_tasks(pipeline: &mut Pipeline<AppState>, schedule
     for index in 0..CROWD {
         never = never.schedules(schedules.when_in(RULES, at_three().named(&format!("crowd_{index:02}"))));
     }
-    pipeline
-        .task(on_a_panicking_rule)
-        .dates(panics_on_purpose)
-        .schedules(schedules.when_in(RULES, at_three().named("dates_rule_panics")));
+    let panicking =
+        pipeline.task(on_a_panicking_rule).schedules(schedules.when_in(RULES, at_three().named("dates_rule_panics")));
+    // Only beside its schedule: elsewhere the task has no schedule, so `check`'s year-ahead pass
+    // would call the rule and refuse the definition that the other groups' tests check.
+    if RULES.contains(&schedules) {
+        panicking.dates(panics_on_purpose);
+    }
     // Fires at 03:00 only, which no test waits for; its input is a date. The other two each run on
     // every other date and skip the dates between, so of two days in a row one runs under each;
     // their inputs differ, so neither joins the other's run.

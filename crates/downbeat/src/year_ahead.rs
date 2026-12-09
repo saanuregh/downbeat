@@ -1,7 +1,8 @@
 //! `check`'s year-ahead pass: every schedule's rule and its task's `dates` rule, called for each
-//! occurrence from today, so a rule that panics on some date, a delay that reaches the next
-//! occurrence, a schedule input its task rejects, or a date that closes before it opens shows
-//! before a deploy rather than at fire time.
+//! occurrence from today, and the `dates` rule of each task no schedule starts, called for each day
+//! of the year, so a rule that panics on some date, a delay that reaches the next occurrence, a
+//! schedule input its task rejects, or a date that closes before it opens shows before a deploy
+//! rather than at fire time.
 //! Only `check` and `testing::check` run it, never [`Registry::build`], because every role and
 //! child builds the definition and must start quickly.
 
@@ -9,9 +10,10 @@ use std::time::Duration;
 
 use chrono::{Days, NaiveDate};
 
+use crate::dates::DateIs;
 use crate::registry::{Problem, RegisteredTask, Registry};
 use crate::schedule::plan::{self, Decision};
-use crate::schedule::{CompiledSchedule, Times};
+use crate::schedule::{CompiledSchedule, DatesRule, Times};
 use crate::units::format_duration;
 
 /// How many days a `daily_at` schedule is looked at, from today: a year, and a leap day.
@@ -39,6 +41,7 @@ pub(crate) fn check(registry: &Registry, today: NaiveDate) -> Found {
             }
             check_occurrences(registry, schedule, today, &mut found);
         }
+        check_unscheduled(registry, today, &mut found);
     });
     found.problems.sort();
     found
@@ -49,13 +52,39 @@ pub(crate) fn check(registry: &Registry, today: NaiveDate) -> Found {
 fn closes_before_it_opens(registry: &Registry, schedule: &CompiledSchedule, date: NaiveDate) -> Option<String> {
     let rule = registry.task(schedule.task)?.spec.dates.as_ref()?;
     let is = rule.call(date, Some(&schedule.input)).ok()?;
+    backwards(schedule.task, rule, &is, date)
+}
+
+/// The problem with `is`, what `task`'s `dates` rule said about `date`, when its `until` is before
+/// its `from`.
+fn backwards(task: &str, rule: &DatesRule, is: &DateIs, date: NaiveDate) -> Option<String> {
     let (from, until) = (is.ready_at()?, is.latest_start()?);
     (until < from).then(|| {
         format!(
-            "on {date}, {}'s dates rule {} gives an until, {until}, before its from, {from}, so every run for the date would wait and then expire",
-            schedule.task, rule.name
+            "on {date}, {task}'s dates rule {} gives an until, {until}, before its from, {from}, so every run for the date would wait and then expire",
+            rule.name
         )
     })
+}
+
+/// A task no schedule starts runs for whatever date a link, a person or a program gives it, so its
+/// `dates` rule is called for each day of the year. A rule that reads the input is left out,
+/// because only a schedule's input is known before a run exists.
+fn check_unscheduled(registry: &Registry, today: NaiveDate, found: &mut Found) {
+    let last = today.checked_add_days(Days::new(DAILY_DAYS - 1)).unwrap_or(NaiveDate::MAX);
+    for (name, task) in &registry.tasks {
+        let Some(rule) = task.spec.dates.as_ref().filter(|rule| !rule.uses_input) else { continue };
+        if !task.schedules.is_empty() {
+            continue;
+        }
+        let first = today.iter_days().take_while(|date| *date <= last).find_map(|date| match rule.call(date, None) {
+            Ok(is) => backwards(name, rule, &is, date),
+            Err(error) => Some(format!("on {date}, {error}")),
+        });
+        if let Some(message) = first {
+            found.problems.push(Problem { subject: (*name).to_owned(), message });
+        }
+    }
 }
 
 fn problem(found: &mut Found, schedule: &CompiledSchedule, message: String) {

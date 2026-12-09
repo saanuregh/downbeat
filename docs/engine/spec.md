@@ -145,8 +145,10 @@ Modules: `task/`, `definition.rs`, `registry/`, `check.rs`, `year_ahead.rs`, `en
 14. `check` and `testing::check` alone, after building, must run the year-ahead pass: from today in
     the definition's zone, every occurrence of each schedule for 366 days (`daily_at`) or 7 days
     (`every`, at most 100,000 occurrences per schedule) is decided as firing decides it, calling its
-    rule and its task's `dates` rule. They must fail on a rule that panics or fails, naming the
-    schedule and the date; on a `.delayed` at or past the gap to that schedule's next occurrence;
+    rule and its task's `dates` rule. The `dates` rule of each task no schedule starts is called for
+    each of the 366 days, unless it reads the task's input, because a link, a person or a program
+    may start that task for any date and only a schedule's input is known before a run exists.
+    They must fail on a rule that panics or fails, naming the schedule (or that task) and the date; on a `.delayed` at or past the gap to that schedule's next occurrence;
     on a schedule input its task's `accepts` rule rejects; and on a date of a run that its task's
     `dates` rule gives an `until` before its `from`. They must warn, not fail, about a
     schedule whose rule's `.for_date` its task's `dates` rule turns off on every occurrence of the
