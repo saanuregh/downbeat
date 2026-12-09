@@ -15,7 +15,7 @@ use crate::child_process::protocol::{ChildEnding, FromChild, RunInfo, ToChild};
 use crate::process::{Group, describe_exit};
 use crate::program_runner::{self, ProgramEnding, Redaction, RunVariables, Running};
 use crate::registry::{RegisteredTask, Registry};
-use crate::store::runs::{RunRow, Timeout};
+use crate::store::runs::RunRow;
 use crate::task::{ProgramFn, ProgramSpec};
 
 /// How product code the worker runs on a blocking thread was cut short.
@@ -157,11 +157,7 @@ pub(crate) struct Limits {
 
 impl Limits {
     pub(crate) fn of(run: &RunRow, task: &RegisteredTask, registry: &Registry) -> Limits {
-        let timeout = match run.timeout_override() {
-            Some(Timeout::Never) => None,
-            Some(Timeout::After(timeout)) => Some(timeout),
-            None => Some(task.spec.limits.timeout),
-        };
+        let timeout = task.timeout(run.timeout_override());
         Limits { deadline: timeout.map(|timeout| Instant::now() + timeout), kill_grace: registry.kill_grace(task) }
     }
 

@@ -220,10 +220,10 @@ fn stopped_by_task_rules(
             Ok(is) => is,
             Err(error) => return Some(Outcome::Failed(reasons::date_rule_failed(&error))),
         };
-        match is.call_at(now) {
+        match is.call_at(now, registry.longest_call(task, None)) {
             CallAt::Off(reason) => return Some(Outcome::Skipped(reasons::date_off(date, reason))),
             CallAt::PastLatestStart(latest) => {
-                return Some(Outcome::Failed(reasons::past_latest_start(date, latest, rule.name, registry.zone)));
+                return Some(Outcome::Failed(reasons::past_latest_start(date, &latest, rule.name, registry.zone)));
             }
             CallAt::NotReadyUntil(ready) => {
                 return Some(Outcome::NotReady(reasons::waiting_for_date(date, ready, rule.name, registry.zone)));

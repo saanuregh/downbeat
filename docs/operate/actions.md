@@ -188,7 +188,7 @@ a scheduled task, or one that only follows another.
   takes the input is asked with the input that date would start with. Dated overrides do not
   apply.
 - A date whose earliest start (`from`) has not come yet waits until it has. A date whose latest
-  start (`until`) has passed ends `expired`. Both come from the task's `dates` rule.
+  start (its `until`, or its `finish_by` less one call) has passed ends `expired`. Both come from the task's `dates` rule.
 - The task's other input, such as a market or a broker, is the same for every date. The console
   fills it in from one of the task's schedules. Through the API, send `input`, or name a `schedule`
   to take each date's input from it, as that schedule would have given it on the date.

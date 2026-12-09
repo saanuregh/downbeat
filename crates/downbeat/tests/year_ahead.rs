@@ -1,6 +1,7 @@
 //! `check`'s year-ahead pass calls every schedule's rule and every `dates` rule over the year from
 //! today, and reports a rule that panics, a delay that reaches the next occurrence, a schedule
-//! input its task does not accept and a date whose `from` is after its `until`. A task no schedule
+//! input its task does not accept, a date whose `from` is after its `until`, and a date whose
+//! `finish_by` leaves less than one call of the task after its `from`. A task no schedule
 //! starts has its `dates` rule called for each day of the year too, unless the rule reads the
 //! input, which only a schedule knows. Building a definition, as every role does, never runs the
 //! pass.
@@ -106,6 +107,8 @@ fn troubles(pipeline: &mut Pipeline) {
     pipeline.task(follower_dates_panic).dates(panics_on_sundays).after(window_forwards);
     pipeline.task(by_hand_backwards).dates(closes_before_it_opens);
     pipeline.task(by_hand_with_input).dates(panics_on_its_input);
+    pipeline.task(needs_an_hour).dates(half_an_hour).timeout(1.hours());
+    pipeline.task(needs_ten_minutes).dates(half_an_hour).timeout(10.minutes());
 }
 
 fn definition() -> Definition {
@@ -165,4 +168,29 @@ fn the_year_pass_calls_the_dates_rule_of_a_task_no_schedule_starts() {
 fn building_the_definition_never_runs_the_year_pass() {
     let schedules = Schedules::of(definition()).unwrap();
     assert!(schedules.names().contains(&"rule_panics".to_owned()));
+}
+
+/// Every date opens at 18:00 and must be done by 18:30.
+fn half_an_hour(date: NaiveDate) -> DateIs {
+    DateIs::open().from(date.and_time(time!("18:00"))).finish_by(date.and_time(time!("18:30")))
+}
+
+#[task]
+async fn needs_an_hour(_run: Run) -> TaskResult<()> {
+    Ok(())
+}
+
+#[task]
+async fn needs_ten_minutes(_run: Run) -> TaskResult<()> {
+    Ok(())
+}
+
+#[test]
+fn the_year_pass_reports_a_finish_by_too_soon_after_the_from_for_one_call() {
+    let problems = problems();
+    let part = "dates rule half_an_hour gives a finish_by, ";
+    assert!(has(&problems, "needs_an_hour: ", part), "{problems:#?}");
+    assert!(has(&problems, "needs_an_hour: ", ", too soon after its from, "), "{problems:#?}");
+    assert!(has(&problems, "needs_an_hour: ", ", for a call of up to 1h10s, so every run"), "{problems:#?}");
+    assert!(!problems.iter().any(|problem| problem.starts_with("needs_ten_minutes")), "ten minutes and the grace fit");
 }

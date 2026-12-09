@@ -47,23 +47,40 @@ pub(crate) fn check(registry: &Registry, today: NaiveDate) -> Found {
     found
 }
 
-/// Whether the task's `dates` rule gives `date` an `until` before its `from`, so every run for the
-/// date would wait for the `from` and then expire.
+/// Whether the task's `dates` rule gives `date` a latest start before its `from`, so every run for
+/// the date would wait for the `from` and then expire.
 fn closes_before_it_opens(registry: &Registry, schedule: &CompiledSchedule, date: NaiveDate) -> Option<String> {
-    let rule = registry.task(schedule.task)?.spec.dates.as_ref()?;
+    let task = registry.task(schedule.task)?;
+    let rule = task.spec.dates.as_ref()?;
     let is = rule.call(date, Some(&schedule.input), registry.zone).ok()?;
-    backwards(schedule.task, rule, &is, date)
+    backwards(registry, task, rule, &is, date)
 }
 
-/// The problem with `is`, what `task`'s `dates` rule said about `date`, when its `until` is before
-/// its `from`.
-fn backwards(task: &str, rule: &DatesRule, is: &ResolvedDate, date: NaiveDate) -> Option<String> {
-    let (from, until) = (is.ready_at()?, is.latest_start()?);
-    (until < from).then(|| {
-        format!(
-            "on {date}, {task}'s dates rule {} gives an until, {until}, before its from, {from}, so every run for the date would wait and then expire",
-            rule.name
-        )
+/// The problem with `is`, what `task`'s `dates` rule said about `date`, when its latest start is
+/// before its `from`: its `until`, or its `finish_by` less a call of the task's own timeout and
+/// kill grace.
+fn backwards(
+    registry: &Registry,
+    task: &RegisteredTask,
+    rule: &DatesRule,
+    is: &ResolvedDate,
+    date: NaiveDate,
+) -> Option<String> {
+    let from = is.ready_at()?;
+    let latest = is.latest_start(registry.longest_call(task, None))?;
+    let (name, rule) = (task.spec.name, rule.name);
+    (latest.at < from).then(|| match latest.finishing {
+        None => format!(
+            "on {date}, {name}'s dates rule {rule} gives an until, {}, before its from, {from}, so every run for the date would wait and then expire",
+            latest.at
+        ),
+        Some(finishing) => format!(
+            "on {date}, {name}'s dates rule {rule} gives a finish_by, {}, too soon after its from, {from}, for a call {}, so every run for the date would wait and then expire",
+            finishing.by,
+            finishing
+                .longest_call
+                .map_or_else(|| "with no timeout".to_owned(), |call| format!("of up to {}", format_duration(call)))
+        ),
     })
 }
 
@@ -79,7 +96,7 @@ fn check_unscheduled(registry: &Registry, today: NaiveDate, found: &mut Found) {
         }
         let first = today.iter_days().take_while(|date| *date <= last).find_map(|date| {
             match rule.call(date, None, registry.zone) {
-                Ok(is) => backwards(name, rule, &is, date),
+                Ok(is) => backwards(registry, task, rule, &is, date),
                 Err(error) => Some(format!("on {date}, {error}")),
             }
         });

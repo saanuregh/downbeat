@@ -259,6 +259,16 @@ impl Start {
         self
     }
 
+    pub fn timeout(mut self, timeout: std::time::Duration) -> Self {
+        self.request = self.request.timeout(timeout);
+        self
+    }
+
+    pub fn no_timeout(mut self) -> Self {
+        self.request = self.request.no_timeout();
+        self
+    }
+
     pub fn idempotency_key(mut self, key: &str) -> Self {
         self.key = Some(key.to_owned());
         self

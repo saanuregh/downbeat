@@ -204,8 +204,9 @@ task, on:
 - a `.delayed` at or past the gap to the schedule's next occurrence;
 - a schedule's `.input` that its task's `accepts` rule rejects, so every run it creates would be
   skipped;
-- a `dates` rule that gives a run's date an `until` before its `from`, so every run for the date
-  would wait and then expire.
+- a `dates` rule that gives a run's date an `until` before its `from`, or a `finish_by` that leaves
+  less than one call of the task (its timeout and kill grace) after its `from`, so every run for
+  the date would wait and then expire.
 
 Only `check` runs the pass: a role builds the definition without it.
 

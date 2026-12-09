@@ -103,8 +103,9 @@ For example:
   An undated task refuses it (`bad_request`).
 - Whatever date is asked for, the run is created. When the task's `dates` rule turns its date off,
   it ends `skipped` with `date_off`. When the rule's `from` for the date has not come, it waits as
-  `scheduled_later`. When the rule's `until` for the date has passed by the time it may start, it
-  ends `expired`. When the task's `accepts` rule does not accept the input, it ends `skipped` with
+  `scheduled_later`. When the date's latest start (the rule's `until`, or its `finish_by` less
+  the run's timeout and the task's kill grace) has passed by the time it may start, it ends
+  `expired`. When the task's `accepts` rule does not accept the input, it ends `skipped` with
   `not_accepted`. `ignore_conditions` runs it anyway. A preview says each.
 - `StartRequest`'s options are described in [start options](#start-options).
 - `schedules.run_now` starts the schedule's task with the schedule's input, for an occurrence at

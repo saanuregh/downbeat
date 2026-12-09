@@ -276,6 +276,34 @@ pub async fn waits_then_expires(_run: Run, window: Window) -> TaskResult<()> {
     Ok(())
 }
 
+/// When a run of `finishes_by_input` must end, and how long its first call takes before it fails.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, TaskData)]
+pub struct FinishBy {
+    pub at: chrono::DateTime<chrono::Utc>,
+    pub until: Option<chrono::DateTime<chrono::Utc>>,
+    pub first_call_ms: u64,
+}
+
+/// The deadline its input names, whatever the date, and its `until` when it has one.
+fn finish_by_the_input(_date: NaiveDate, finish: &FinishBy) -> DateIs {
+    let is = DateIs::open().finish_by(finish.at);
+    match finish.until {
+        Some(until) => is.until(until),
+        None => is,
+    }
+}
+
+/// Undated; a call lasts at most 6s (a 5s timeout and 1s of kill grace). With `first_call_ms`,
+/// its first call fails after that long.
+#[task]
+pub async fn finishes_by_input(run: Run, finish: FinishBy) -> TaskResult<()> {
+    if run.attempt() == 1 && finish.first_call_ms > 0 {
+        tokio::time::sleep(std::time::Duration::from_millis(finish.first_call_ms)).await;
+        return Err(TaskError::msg("fails on purpose"));
+    }
+    Ok(())
+}
+
 pub(crate) fn dated_rules_tasks(pipeline: &mut Pipeline<AppState>, schedules: ScheduleGroup) {
     const RULES: &[ScheduleGroup] = &[ScheduleGroup::Rules];
     const FIRING: &[ScheduleGroup] = &[ScheduleGroup::Firing];
@@ -295,6 +323,13 @@ pub(crate) fn dated_rules_tasks(pipeline: &mut Pipeline<AppState>, schedules: Sc
     pipeline.task(follows_by_own_midnight).dates(by_its_own_midnight).after(starts_by_midnight);
     pipeline.task(deadline_in_input).dates(by_the_input).attempts(2).backoff(1.seconds());
     pipeline.task(waits_then_expires).dates(in_the_window);
+    pipeline
+        .task(finishes_by_input)
+        .dates(finish_by_the_input)
+        .timeout(5.seconds())
+        .kill_grace(1.seconds())
+        .attempts(2)
+        .backoff(1.seconds());
     pipeline.task(needs_odd_root).needs(odd_root.done_on_same_date());
     pipeline
         .task(dated_clock)

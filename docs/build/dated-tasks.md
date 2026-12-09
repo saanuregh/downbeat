@@ -49,10 +49,11 @@ for it may start, and by when. Without a rule, every date is, at any time.
 | `DateIs::open_if(condition, reason)` | Open when the condition holds, otherwise off with the reason. |
 | `.from(at)` | A run for the date waits until `at`, such as its market's close. |
 | `.until(at)` | No call of a run for the date starts after `at`, such as the next session's open. |
+| `.finish_by(at)` | Every call of a run for the date must be able to end by `at`, such as before a morning reset. |
 
-- `.from` and `.until` take a local date-time, such as `date.and_time(time!("15:30"))`, read in
-  the definition's zone, or an instant, a `DateTime` in any zone. A local time the clocks skip is
-  the next valid instant, and one that happens twice is the first, as for a schedule's times. For
+- `.from`, `.until` and `.finish_by` take a local date-time, such as
+  `date.and_time(time!("15:30"))`, read in the definition's zone, or an instant, a `DateTime` in any
+  zone. A local time the clocks skip is the next valid instant, and one that happens twice is the first, as for a schedule's times. For
   a time in another zone, use [`time::at`](#helpers-for-dates). On an off date they do nothing.
 - The rule runs in every server, often. It must be quick and give the same answer for the same
   date everywhere: read a calendar the product has loaded, never the clock or the network. Keep
@@ -65,8 +66,9 @@ for it may start, and by when. Without a rule, every date is, at any time.
   instead of waiting for it. When a run is prepared, the rule is called once for the run's date, and its answer is
   read in this order:
   1. An off date skips the run as `date_off`, with the rule's reason.
-  2. A date whose `until` has passed ends the run as `expired`, with the reason "Expired: its
-     latest start for <date> was <time> (<rule>)."
+  2. A date whose latest start has passed ends the run as `expired`, with the reason "Expired: its
+     latest start for <date> was <time> (<rule>)." The latest start is the `until`, or the
+     `finish_by` less one call (see below), whichever is earlier.
   3. A date whose `from` has not come sends the run back to the queue as `scheduled_later` until
      then, spending no attempt.
 - `until` is checked again before every later call of the run: its retries and its own next
@@ -74,6 +76,16 @@ for it may start, and by when. Without a rule, every date is, at any time.
   is not stopped. The time is checked when a worker picks the run up, so a run past it waits in
   the queue until then.
 - An `until` not after the `from` leaves no time, so the date's runs expire.
+- `finish_by` is a deadline for the work, not for the start. A call may start only while its
+  whole timeout and kill grace still fit before it, so its latest start is the `finish_by` less
+  the run's timeout and the task's kill grace. Downbeat does the sum, so a new `.timeout(…)` on
+  the pipeline entry moves the latest start with it, and so does a start's own timeout. A run with
+  no timeout must start by the `finish_by` itself. The reason says the sum: "Expired: its latest
+  start for <date> was <time> (<rule>: a call of up to 25m10s must finish by <deadline>)."
+- Like `until`, `finish_by` is checked before every call, so a retry starts only if it too can end
+  in time; no time is set aside for retries before the first call. A `finish_by` that leaves less
+  than one call after the `from` is a [`check` problem](testing.md#check), as is an `until` before
+  the `from`.
 - A start without a date is for the latest date whose `from` has passed, whose `until` may have
   passed too: the run then expires. Name the date to run another one.
 - `until` holds for every start of a date. A schedule's
@@ -84,6 +96,7 @@ for it may start, and by when. Without a rule, every date is, at any time.
   carries the whole chain. A task with several links skips it only when each link has a parent
   that names the rule, because which link created the run is not known before each call. A
   linked task that names a rule of its own checks all of it, even when it gives the same times.
+  So a follower that must finish by the deadline with its own timeout names a rule of its own.
 - The rule is a named function, because its name is shown wherever it has an effect. A closure,
   a function pointer, a reference or a box is a [`check` problem](testing.md#check).
 - A rule that panics, such as one whose calendar did not load, is a failed call, tried again under
@@ -121,6 +134,11 @@ fn closed_sessions(date: NaiveDate) -> DateIs {
 /// The sessions, each worth syncing only before the market opens at 09:15 in Mumbai.
 fn sessions_before_open(date: NaiveDate) -> DateIs {
     trading_days(date).until(date.and_time(time!("09:15")))
+}
+
+/// The sessions, each closed at 15:30 and exported before the night's cleanup at 23:00.
+fn sessions_exported_before_cleanup(date: NaiveDate) -> DateIs {
+    trading_days(date).from(date.and_time(time!("15:30"))).finish_by(date.and_time(time!("23:00")))
 }
 
 /// The day's report, once the market has closed.

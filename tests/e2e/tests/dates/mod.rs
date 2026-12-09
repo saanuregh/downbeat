@@ -2,6 +2,7 @@
 //! zones.
 
 mod dated_tasks;
+mod finish_by;
 mod latest_start;
 mod task_dates;
 mod views;

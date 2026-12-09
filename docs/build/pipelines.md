@@ -292,8 +292,8 @@ produced something new".
 Conditions are checked once, before the function is first called:
 
 1. For a linked run, its link's `.when`. A false one skips the run (`link_not_taken`).
-2. The task's `dates` rule: an off date skips the run (`date_off`); a date whose `until` has passed
-   ends it as `expired`, and that is checked again before every later call; a date whose `from`
+2. The task's `dates` rule: an off date skips the run (`date_off`); a date whose latest start (its
+   `until`, or its `finish_by` less one call) has passed ends it as `expired`, and that is checked again before every later call; a date whose `from`
    has not come sends it back to the queue until it has.
 3. The task's `accepts` rule. A false one skips the run (`not_accepted`).
 4. `latest_date_only`, for a dated task.

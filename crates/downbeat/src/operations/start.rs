@@ -182,7 +182,7 @@ async fn start_asked(
         let due = options.wait_until.map_or(now, |at| at.max(now));
         let rules_date = registry.date_of_run(date, due);
         let ignore = options.ignore_conditions;
-        effects.extend(date_effects(registry, found, Some(&input), rules_date, ignore, due)?);
+        effects.extend(date_effects(registry, found, Some(&input), rules_date, ignore, options.timeout, due)?);
         return preview_start(ops, found, &input, &input_hash, &options, date, effects).await;
     }
     let request = CheckedStart {
@@ -277,14 +277,16 @@ async fn false_conditions(
 
 /// What the task's `dates` rule would do to a run for `date` prepared at `at`, as preparing it
 /// would decide: skip a date it turns off, wait for a date whose `from` has not come, and expire a
-/// run whose latest start, its `until`, has passed by the time it may start. `date` is the date the
-/// rule looks at, from `Registry::date_of_run`; an `input` of `None` is not known yet.
+/// run whose latest start (its `until`, or its `finish_by` less a call of the run's `timeout` and
+/// the kill grace) has passed by the time it may start. `date` is the date the rule looks at, from
+/// `Registry::date_of_run`; an `input` of `None` is not known yet.
 pub(crate) fn date_effects(
     registry: &Registry,
     found: &RegisteredTask,
     input: Option<&Value>,
     date: NaiveDate,
     ignore_conditions: bool,
+    timeout: Option<runs::Timeout>,
     at: chrono::DateTime<chrono::Utc>,
 ) -> Result<Vec<String>, Error> {
     let Some(rule) = &found.spec.dates else { return Ok(Vec::new()) };
@@ -311,14 +313,15 @@ pub(crate) fn date_effects(
             format!("{date}'s run may not start yet; it would wait until {until} ({rule}).")
         });
     }
-    if let Some(latest) = is.latest_start()
-        && starts_at > latest
+    if let Some(latest) = is.latest_start(registry.longest_call(found, timeout))
+        && starts_at > latest.at
     {
-        let latest = reasons::local_time(latest, registry.zone);
+        let basis = reasons::latest_start_basis(&latest, rule, registry.zone);
+        let latest = reasons::latest_start_time(&latest, registry.zone);
         effects.push(if ignore_conditions {
-            format!("{date}'s latest start was {latest} ({rule}); {anyway}.")
+            format!("{date}'s latest start was {latest} ({basis}); {anyway}.")
         } else {
-            format!("Would end as expired: its latest start was {latest} ({rule}).")
+            format!("Would end as expired: its latest start was {latest} ({basis}).")
         });
     }
     Ok(effects)

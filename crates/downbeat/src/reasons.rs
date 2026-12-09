@@ -4,10 +4,11 @@
 use std::time::Duration;
 
 use crate::rpc::types::{QueuedBecause, RunStatus};
-use chrono::{DateTime, NaiveDate, Utc};
+use chrono::{DateTime, NaiveDate, Timelike as _, Utc};
 use chrono_tz::Tz;
 use uuid::Uuid;
 
+use crate::dates::{Finishing, LatestStart};
 use crate::task::Turn;
 use crate::units::format_duration;
 
@@ -81,10 +82,46 @@ pub(crate) fn waiting_for_date(date: NaiveDate, from: DateTime<Utc>, rule: &str,
     format!("Waiting until {}, the earliest {date}'s run may start ({rule}).", local_time(from, zone))
 }
 
-/// A run that would start after its date's latest start, its `until`. `rule` is the task's `dates`
-/// rule.
-pub(crate) fn past_latest_start(date: NaiveDate, latest: DateTime<Utc>, rule: &str, zone: Tz) -> String {
-    format!("Expired: its latest start for {date} was {} ({rule}).", local_time(latest, zone))
+/// A run that would start a call after its date's latest start: its `until`, or its `finish_by` less
+/// the call. `rule` is the task's `dates` rule.
+pub(crate) fn past_latest_start(date: NaiveDate, latest: &LatestStart, rule: &str, zone: Tz) -> String {
+    format!(
+        "Expired: its latest start for {date} was {} ({}).",
+        latest_start_time(latest, zone),
+        latest_start_basis(latest, rule, zone)
+    )
+}
+
+/// A date's latest start as a local time: to the second when the rule's `finish_by` sets it, since
+/// it is a deadline less a call's length.
+pub(crate) fn latest_start_time(latest: &LatestStart, zone: Tz) -> String {
+    match latest.finishing {
+        None => local_time(latest.at, zone),
+        Some(_) => local_time_to_the_second(latest.at, zone),
+    }
+}
+
+/// Why a date's latest start is when it is: the rule, and when its `finish_by` sets it, the deadline
+/// and the call it leaves room for.
+pub(crate) fn latest_start_basis(latest: &LatestStart, rule: &str, zone: Tz) -> String {
+    match latest.finishing {
+        None => rule.to_owned(),
+        Some(Finishing { by, longest_call: Some(call) }) => format!(
+            "{rule}: a call of up to {} must finish by {}",
+            format_duration(call),
+            local_time_to_the_second(by, zone)
+        ),
+        Some(Finishing { by, longest_call: None }) => format!(
+            "{rule}: a call with no timeout must start by its finish_by, {}",
+            local_time_to_the_second(by, zone)
+        ),
+    }
+}
+
+/// A date and time in `zone`, with its seconds when they are not zero.
+fn local_time_to_the_second(at: DateTime<Utc>, zone: Tz) -> String {
+    let local = at.with_timezone(&zone);
+    local.format(if local.second() == 0 { "%Y-%m-%d %H:%M" } else { "%Y-%m-%d %H:%M:%S" }).to_string()
 }
 
 /// A date and time in `zone`, for a time that may be on another day.

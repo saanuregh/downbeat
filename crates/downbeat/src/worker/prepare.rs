@@ -12,7 +12,7 @@ use serde_json::Value;
 use super::call::{Limits, Unfinished, in_worker};
 use super::lease::{Lease, StopReason};
 use super::{CallFailure, Decision, WorkerContext};
-use crate::dates::{CallAt, ResolvedDate};
+use crate::dates::{CallAt, LatestStart, ResolvedDate};
 use crate::evaluate::{self, Evaluated, HandedOver, NotAccepted, NotEvaluated};
 use crate::pipeline::NeedTest;
 use crate::reasons;
@@ -132,7 +132,7 @@ async fn handed_over(context: &WorkerContext, run: &RunRow) -> Result<HandedOver
 }
 
 /// The task's `dates` rule about the run's date, which every start obeys, called once: a date it
-/// turns off is skipped, a date whose `until` has passed expires, and a date whose `from` has not
+/// turns off is skipped, a date whose latest start has passed expires, and a date whose `from` has not
 /// come waits, spending no attempt. A rule that fails, such as one that panics, is a failed call,
 /// tried again as an error is. A linked run does not check a rule it shares with a parent, which a
 /// follower has only by naming the same function: the parent's run settled the date by it, or ran
@@ -156,11 +156,11 @@ fn check_date(
         return Ok(());
     };
     let now = chrono::Utc::now();
-    match is.call_at(now) {
+    match is.call_at(now, registry.longest_call(task, run.timeout_override())) {
         CallAt::Off(reason) => {
             Err(Decision::End(Ending::skipped(SkippedBecause::DateOff, reasons::date_off(date, reason))))
         }
-        CallAt::PastLatestStart(latest) => Err(expired(context, rule.name, date, latest)),
+        CallAt::PastLatestStart(latest) => Err(expired(context, rule.name, date, &latest)),
         CallAt::NotReadyUntil(ready) => Err(Decision::Requeue(Requeue {
             delay: (ready - now).to_std().unwrap_or_default(),
             because: QueuedBecause::ScheduledLater,
@@ -187,19 +187,26 @@ fn shares_dates_rule(context: &WorkerContext, run: &RunRow, task: &RegisteredTas
     })
 }
 
-/// A run whose date's latest start, its `dates` rule's `until`, has passed expires before its call
-/// starts. Checked before every call, retries of a run that has begun included, because no call of
-/// a run for a date may start after that time.
+/// A run whose date's latest start (its `dates` rule's `until`, or its `finish_by` less the call's
+/// timeout and kill grace) has passed expires before its call starts. Checked before every call,
+/// retries of a run that has begun included, because no call of a run for a date may start after
+/// that time.
 #[allow(clippy::result_large_err)]
-fn past_latest_start(context: &WorkerContext, rule: &str, date: NaiveDate, is: &ResolvedDate) -> Result<(), Decision> {
-    match is.latest_start() {
-        Some(latest) if chrono::Utc::now() > latest => Err(expired(context, rule, date, latest)),
+fn past_latest_start(
+    context: &WorkerContext,
+    rule: &str,
+    date: NaiveDate,
+    is: &ResolvedDate,
+    longest_call: Option<std::time::Duration>,
+) -> Result<(), Decision> {
+    match is.latest_start(longest_call) {
+        Some(latest) if chrono::Utc::now() > latest.at => Err(expired(context, rule, date, &latest)),
         _ => Ok(()),
     }
 }
 
 /// The end of a run whose date's latest start, `latest`, has passed.
-fn expired(context: &WorkerContext, rule: &str, date: NaiveDate, latest: chrono::DateTime<chrono::Utc>) -> Decision {
+fn expired(context: &WorkerContext, rule: &str, date: NaiveDate, latest: &LatestStart) -> Decision {
     Decision::End(Ending::new(
         RunStatus::Expired,
         reasons::past_latest_start(date, latest, rule, context.registry.zone),
@@ -223,7 +230,10 @@ pub(crate) fn check_latest_start_again(
     let facts = super::CallFacts::new(context, task, run, chrono::Utc::now());
     let date = context.registry.date_of_run(run.for_date, run.due_at);
     match task.date_is(date, Some(input), context.registry.zone).map_err(|error| facts.date_rule_failed(&error))? {
-        Some(is) => past_latest_start(context, rule.name, date, &is),
+        Some(is) => {
+            let longest_call = context.registry.longest_call(task, run.timeout_override());
+            past_latest_start(context, rule.name, date, &is, longest_call)
+        }
         None => Ok(()),
     }
 }

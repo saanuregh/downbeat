@@ -10,6 +10,7 @@ use crate::pipeline::{Entry, LinkSpec, NeedSpec, Pipeline, unnamed};
 use crate::schedule::CompiledSchedule;
 use crate::schedule::compile;
 use crate::store::history::Watched;
+use crate::store::runs::Timeout;
 use crate::task::{ProgramEnv, TaskSpec};
 
 mod checks;
@@ -58,6 +59,15 @@ impl RegisteredTask {
     /// Why the task is off in this deployment, when it is (`.off(reason)`).
     pub(crate) fn off(&self) -> Option<&str> {
         self.spec.off.as_deref()
+    }
+
+    /// A run's timeout: `timeout`, the run's own, when it has one, else the task's; `None` for none.
+    pub(crate) fn timeout(&self, timeout: Option<Timeout>) -> Option<std::time::Duration> {
+        match timeout {
+            Some(Timeout::Never) => None,
+            Some(Timeout::After(timeout)) => Some(timeout),
+            None => Some(self.spec.limits.timeout),
+        }
     }
 
     /// The link that created a run whose parent runs are of these tasks, in this order: the one
@@ -197,6 +207,12 @@ impl Registry {
     /// How long a task's call has to stop once asked: its own `kill_grace`, or the definition's.
     pub(crate) fn kill_grace(&self, task: &RegisteredTask) -> std::time::Duration {
         task.spec.limits.kill_grace.unwrap_or(self.settings.kill_grace)
+    }
+
+    /// The longest one call of a run can last: its timeout, as [`RegisteredTask::timeout`] says,
+    /// and the task's kill grace; `None` for a call with no timeout.
+    pub(crate) fn longest_call(&self, task: &RegisteredTask, timeout: Option<Timeout>) -> Option<std::time::Duration> {
+        task.timeout(timeout).map(|timeout| timeout.saturating_add(self.kill_grace(task)))
     }
 
     /// Shutdown keeps this long to release runs back to the queue.

@@ -345,8 +345,8 @@ run ends as `expired`, which is not a failure, and `Event::needs_attention` does
 queued that long after it was created and due fails as `gave_up`, and is flagged. A scheduled run
 ends at whichever it reaches first.
 
-A task's `dates` rule may also end a run as `expired`, with `.until(at)`, for every start of a
-date; see [a task's dates](dated-tasks.md#a-tasks-dates).
+A task's `dates` rule may also end a run as `expired`, with `.until(at)` or `.finish_by(at)`,
+for every start of a date; see [a task's dates](dated-tasks.md#a-tasks-dates).
 
 ## Pausing
 

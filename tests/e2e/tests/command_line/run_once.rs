@@ -1,5 +1,6 @@
-//! `run-once`: a dry run only of a task that supports one, never a task that is off, and an input
-//! that is not JSON named as `start` names it.
+//! `run-once`: a dry run only of a task that supports one, never a task that is off, an input
+//! that is not JSON named as `start` names it, and a call that could not finish by its date's
+//! deadline.
 
 use crate::support;
 
@@ -27,4 +28,14 @@ fn run_once_says_which_option_is_not_json() {
     let (ok, printed) = support::e2e_app(&["run-once", "echo", "--input", "{text"]);
     assert!(!ok, "{printed}");
     assert!(printed.contains("error: --input is not JSON: key must be a string"), "as start says it: {printed}");
+}
+
+#[test]
+fn run_once_reports_a_call_that_could_not_finish_in_time() {
+    let at = chrono::Utc::now() + chrono::TimeDelta::seconds(3);
+    let input = serde_json::json!({ "at": at, "until": null, "first_call_ms": 0 }).to_string();
+    let (ok, printed) = support::e2e_app(&["run-once", "finishes_by_input", "--input", &input]);
+    assert!(!ok, "{printed}");
+    assert!(printed.contains("Expired: its latest start for "), "{printed}");
+    assert!(printed.contains("(finish_by_the_input: a call of up to 6s must finish by "), "{printed}");
 }
