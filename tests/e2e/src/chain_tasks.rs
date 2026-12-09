@@ -72,6 +72,12 @@ pub async fn rolls_up(_run: Run, input: Text) -> TaskResult<Text> {
     Ok(input)
 }
 
+/// Takes no input, so it follows `second_writer`'s `.when` without a `.map`.
+#[task]
+pub async fn tallies(_run: Run) -> TaskResult<()> {
+    Ok(())
+}
+
 /// Whether a writer wrote rows: not when its text starts with `empty`.
 pub fn wrote_rows(written: &Text) -> bool {
     !written.text.starts_with("empty")
@@ -124,6 +130,7 @@ pub(crate) fn chain_rules_tasks(pipeline: &mut Pipeline<AppState>, schedules: Sc
     pipeline.task(first_writer);
     pipeline.task(second_writer);
     pipeline.task(rolls_up).after(first_writer).or_after(second_writer.when(wrote_rows).map(rolled));
+    pipeline.task(tallies).after(second_writer.when(wrote_rows));
     pipeline
         .task(backfilled_day)
         .dates(only_the_31st)

@@ -1,7 +1,7 @@
 //! A task with several links (`.after` then `.or_after`): each chain creates its child through
 //! the link its parents are in, a false `.when` skips the child as `link_not_taken`, and a start by
 //! hand has no link to hold it back. `rolls_up` follows `first_writer`, or `second_writer` when it
-//! wrote rows, mapped to `rolled …`.
+//! wrote rows, mapped to `rolled …`; `tallies`, which takes no input, follows that `.when` unmapped.
 
 use crate::support;
 
@@ -18,15 +18,21 @@ use uuid::Uuid;
 /// The one run of `rolls_up` in this chain once it has finished, with its stored input and the
 /// tasks of its parent runs.
 async fn rollup_in(database: &Database, chain: Uuid) -> (Finished, Option<Value>, Vec<String>) {
+    finished_in(database, "rolls_up", chain).await
+}
+
+/// The one run of `task` in this chain once it has finished, with its stored input and the tasks
+/// of its parent runs.
+async fn finished_in(database: &Database, task: &str, chain: Uuid) -> (Finished, Option<Value>, Vec<String>) {
     let one_finished =
-        format!("SELECT count(*) = 1 FROM downbeat.run_history WHERE task_name = 'rolls_up' AND chain_id = '{chain}'");
+        format!("SELECT count(*) = 1 FROM downbeat.run_history WHERE task_name = '{task}' AND chain_id = '{chain}'");
     eventually(&database.pool, &one_finished, SOON).await;
-    let run: Finished =
-        sqlx::query_as("SELECT * FROM downbeat.run_history WHERE task_name = 'rolls_up' AND chain_id = $1")
-            .bind(chain)
-            .fetch_one(&database.pool)
-            .await
-            .unwrap();
+    let run: Finished = sqlx::query_as("SELECT * FROM downbeat.run_history WHERE task_name = $1 AND chain_id = $2")
+        .bind(task)
+        .bind(chain)
+        .fetch_one(&database.pool)
+        .await
+        .unwrap();
     let (input, parents): (Option<Value>, Vec<String>) = sqlx::query_as(
         "SELECT h.input, ARRAY(SELECT p.task_name FROM downbeat.run_history p WHERE p.run_id = ANY(h.parents))
            FROM downbeat.run_history h WHERE h.run_id = $1",
@@ -147,4 +153,25 @@ async fn a_start_by_hand_is_not_held_back_by_a_links_when() {
     let ended = finished(&database.pool, run, SOON).await;
     assert_eq!((ended.status.as_str(), ended.started_by.as_str()), ("succeeded", "client"), "{ended:?}");
     assert_eq!(ended.output, Some(json!({ "text": "empty by hand" })));
+}
+
+#[tokio::test]
+async fn a_child_without_input_follows_a_when_without_map() {
+    let database = Database::fresh().await;
+    let client = InAppClient::connect(definition, &database.url).await.unwrap();
+    let _app = App::start(&database);
+
+    let full = written(&database, client.start(second_writer, text("nse")).await.unwrap().run_id()).await;
+    let without_rows = written(&database, client.start(second_writer, text("empty day")).await.unwrap().run_id()).await;
+
+    let (tally, input, _) = finished_in(&database, "tallies", full.chain_id).await;
+    assert_eq!((tally.status.as_str(), tally.started_by.as_str()), ("succeeded", "link"), "{tally:?}");
+    assert_eq!(input, Some(Value::Null), "nothing is handed over");
+
+    let (skipped, ..) = finished_in(&database, "tallies", without_rows.chain_id).await;
+    assert_eq!(
+        (skipped.status.as_str(), skipped.skipped_because.as_deref()),
+        ("skipped", Some("link_not_taken")),
+        "the rule still tests what second_writer handed over: {skipped:?}"
+    );
 }

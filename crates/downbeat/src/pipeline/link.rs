@@ -3,8 +3,9 @@
 //!
 //! `.after(parent)` and `.or_after(parent)` accept anything that implements [`Parents`] for the
 //! child's input type: a task whose output is that type, a tuple of tasks whose outputs make that
-//! tuple, either one with a `.when(rule)`, and any of those adapted with `.map(…)`. Nothing is
-//! converted silently, so a mismatch fails to compile.
+//! tuple, either one with a `.when(rule)`, and any of those adapted with `.map(…)`. A child that
+//! takes no input follows any of them: there is nothing to hand over. Nothing else is converted
+//! silently, so a mismatch fails to compile.
 
 use std::marker::PhantomData;
 use std::sync::Arc;
@@ -122,7 +123,11 @@ pub fn one_parent(name: &'static str) -> LinkSpec {
 /// child needs no `.map(|_| ())`.
 #[doc(hidden)]
 pub fn one_parent_ignored(name: &'static str) -> LinkSpec {
-    LinkSpec { parents: vec![name], adapt: Arc::new(|_| Ok(Value::Null)), mapped: false, when: None }
+    ignored(vec![name])
+}
+
+fn ignored(parents: Vec<&'static str>) -> LinkSpec {
+    LinkSpec { parents, adapt: Arc::new(|_| Ok(Value::Null)), mapped: false, when: None }
 }
 
 macro_rules! tuple_parents {
@@ -135,6 +140,14 @@ macro_rules! tuple_parents {
                     mapped: false,
                     when: None,
                 }
+            }
+        }
+
+        /// A child that takes no input follows a join without `.map(|_| ())`. A tuple is never
+        /// `()`, so this does not overlap the impl above.
+        impl<$($name: Task),+> Parents<()> for ($($name,)+) {
+            fn into_link(self) -> LinkSpec {
+                ignored(vec![$($name::NAME),+])
             }
         }
     };
@@ -179,15 +192,19 @@ pub struct When<P, R, Data> {
     data: PhantomData<fn(Data)>,
 }
 
-impl<P, R, Data> Parents<Data> for When<P, R, Data>
+/// The rule tests what the parents hand over, `Data`, while the child receives `In`: the same
+/// data, or nothing for a child that takes no input. One impl serves both, because a second
+/// `Parents<()>` impl would overlap this one where `Data` is `()`.
+impl<P, R, Data, In> Parents<In> for When<P, R, Data>
 where
-    P: Parents<Data>,
+    P: Parents<Data> + Parents<In> + Copy,
     Data: TaskData,
     R: Fn(&Data) -> bool + Send + Sync + 'static,
 {
     fn into_link(self) -> LinkSpec {
-        let link = self.parents.into_link();
-        let (combine, rule) = (Arc::clone(&link.adapt), self.rule);
+        let combine = <P as Parents<Data>>::into_link(self.parents).adapt;
+        let link = <P as Parents<In>>::into_link(self.parents);
+        let rule = self.rule;
         let test: WhenTest = Arc::new(move |values| {
             let data: Data = decode(combine(values.to_vec())?)?;
             Ok(rule(&data))

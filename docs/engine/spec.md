@@ -445,8 +445,8 @@ transaction:
 
 **Links.** A task has its links in the order written: `.after(…)`, then any number of
 `.or_after(…)`. Each link is one parent or a join of up to four, optionally with a `.when` rule and
-then a `.map`. A child that takes no input may follow one parent without a `.map`: nothing is
-handed over, so its input is `null`.
+then a `.map`. A child that takes no input may follow any link without a `.map`: nothing is
+handed over, so its input is `null`, and a `.when` rule still tests what the parents handed over.
 
 1. `check` must refuse a task named as a parent in two links of one child, so a child's parents'
    tasks name the link that created it, with no column of its own.
