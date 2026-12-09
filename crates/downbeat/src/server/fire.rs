@@ -183,7 +183,7 @@ async fn create_run(
 
 /// `delay` after `at`, the start of a delayed run.
 fn delayed(at: DateTime<Utc>, delay: Duration) -> Result<DateTime<Utc>, String> {
-    let too_long = || format!("its rule's delay of {delay:?} is too long");
+    let too_long = || format!("its delay of {delay:?} is too long");
     let delay = TimeDelta::from_std(delay).map_err(|error| format!("{}: {error}", too_long()))?;
     at.checked_add_signed(delay).ok_or_else(too_long)
 }

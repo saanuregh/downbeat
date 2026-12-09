@@ -110,7 +110,7 @@ For example:
 - `schedules.run_now` starts the schedule's task with the schedule's input, for an occurrence at
   the database's now, in the definition's zone. The schedule's rule is asked about that occurrence:
   a skip is `conflict`, with the rule's reason, and the preview is refused the same way; a run is
-  for the date the rule gives and starts at once, whatever its delay. An `input` in its request is
+  for the date the rule gives or `.runs_for` picks, and starts at once, whatever the schedule's delay. An `input` in its request is
   `bad_input`; a schedule the server's definition does not have is `not_found`; a rule that panics
   is `rule_failed`. Dated overrides and a pause of the schedule do not hold it back; the task's
   `dates` and `accepts` rules do. The run and its audit entry record the schedule, and its

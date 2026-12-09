@@ -940,8 +940,8 @@ Modules: `server/http.rs` (listener and routes), `rpc/` (`server.rs`, `api_keys.
    `conflict` with the rule's reason, preview included, because the person can start the task
    itself with a date; refuse an `input` in the request (`bad_input`); answer `not_found` for a
    schedule not registered here and `rule_failed` for a rule that panics; ignore dated overrides,
-   a pause of the schedule and the rule's delay; for a dated task, take the date the rule gives,
-   else the occurrence's, or the default date when the task does not have that date, while a
+   a pause of the schedule and the schedule's delay; for a dated task, take the date the rule gives
+   or `.runs_for` picks, else the occurrence's, or the default date when the task does not have that date, while a
    date the request names is kept and the run is then skipped when the task does not have it (rule
    6.9); record the schedule on the run and its audit row; and claim an idempotency key for the
    schedule as well as the task.
