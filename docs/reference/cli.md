@@ -17,7 +17,7 @@ through `downbeat::run` ([`crates/downbeat/src/cli.rs`](../../crates/downbeat/sr
 <binary> worker
 <binary> check
 <binary> schedules [--next <N>]
-<binary> run-once <task> [--input <json>] [--date <YYYY-MM-DD>] [--dry-run] [--ignore-conditions]
+<binary> run-once <task> [--input <json>] [--for-date <YYYY-MM-DD>] [--dry-run] [--ignore-conditions]
 <binary> start <task> [--input <json>] [--for-date <YYYY-MM-DD>] [--ignore-conditions] [--preview]
 <binary> migrate
 <binary> health
@@ -81,7 +81,7 @@ limits, no database. It prints the `Outcome`, and exits with failure when the ou
 | --- | --- |
 | `<task>` (positional) | Required. The task's name. |
 | `--input <json>` | The input, as JSON. Default `null`. |
-| `--date <YYYY-MM-DD>` | For a [dated task](../build/dated-tasks.md), the date the run is for. Default: its latest date. Refused for an undated task. |
+| `--for-date <YYYY-MM-DD>` | For a [dated task](../build/dated-tasks.md), the date the run is for. Default: its latest date. Refused for an undated task. |
 | `--dry-run` | A dry run. Refused for a task whose function does not take `dry_run: DryRun`. |
 | `--ignore-conditions` | Call the function even when the task's `dates` or `accepts` rule would stop it. |
 

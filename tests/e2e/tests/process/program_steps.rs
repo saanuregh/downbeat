@@ -280,7 +280,7 @@ fn check_prints_no_panic_from_a_program_function_it_calls() {
 
 #[test]
 fn run_once_starts_a_program_task_as_a_worker_would() {
-    let (ok, printed) = e2e_app(&["run-once", "dated_program", "--date", "2030-01-03"]);
+    let (ok, printed) = e2e_app(&["run-once", "dated_program", "--for-date", "2030-01-03"]);
     assert!(ok, "{printed}");
     assert!(printed.contains("2030-01-03 2030-01-03"), "{printed}");
 }

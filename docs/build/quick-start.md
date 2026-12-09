@@ -158,7 +158,7 @@ To call one task's function in the foreground, with no supervisor, history or li
 `dates` and `accepts` rules:
 
 ```sh
-cargo run -- run-once nightly_report --date 2026-11-19
+cargo run -- run-once nightly_report --for-date 2026-11-19
 ```
 
 ## Next

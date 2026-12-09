@@ -162,7 +162,7 @@ pub(crate) async fn run_once<S>(
     let input = (found.spec.input_ops.normalize)(input, true)
         .map_err(|error| crate::Error::input(format!("the input does not fit {task}: {error}")))?;
     if date.is_some() && !found.spec.dated {
-        return Err(ProcessError::Refused(format!("{task} is not dated, so it takes no --date; leave it out")));
+        return Err(ProcessError::Refused(format!("{task} is not dated, so it takes no --for-date; leave it out")));
     }
     let date = registry
         .start_date(found, date, Some(&input), chrono::Utc::now())

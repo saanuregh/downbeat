@@ -343,7 +343,8 @@ async fn a_dated_program_task_gets_its_date_in_its_function_and_its_environment(
 
 #[test]
 fn run_once_calls_a_dated_task_for_the_date_given_or_the_default_date() {
-    let (ok, printed) = e2e_app(&["run-once", "dated_parent", "--input", r#"{"text":"a"}"#, "--date", "2030-01-03"]);
+    let (ok, printed) =
+        e2e_app(&["run-once", "dated_parent", "--input", r#"{"text":"a"}"#, "--for-date", "2030-01-03"]);
     assert!(ok, "{printed}");
     assert!(printed.contains("a on 2030-01-03"), "{printed}");
 
@@ -358,9 +359,12 @@ fn run_once_calls_a_dated_task_for_the_date_given_or_the_default_date() {
 
 #[test]
 fn run_once_refuses_a_date_for_an_undated_task() {
-    let (ok, printed) = e2e_app(&["run-once", "echo", "--input", r#"{"text":"a"}"#, "--date", "2030-01-03"]);
+    let (ok, printed) = e2e_app(&["run-once", "echo", "--input", r#"{"text":"a"}"#, "--for-date", "2030-01-03"]);
     assert!(!ok, "{printed}");
-    assert!(printed.contains("echo is not dated, so it takes no --date"), "{printed}");
+    assert!(printed.contains("echo is not dated, so it takes no --for-date"), "{printed}");
+
+    let (ok, printed) = e2e_app(&["run-once", "dated_parent", "--input", r#"{"text":"a"}"#, "--date", "2030-01-03"]);
+    assert!(!ok && printed.contains("--date"), "the date is --for-date, as for start: {printed}");
 }
 
 // Spec 1.9f: run-once obeys the task's own rules, `dates` and then `accepts`, as a worker does
@@ -368,7 +372,7 @@ fn run_once_refuses_a_date_for_an_undated_task() {
 // time.
 #[test]
 fn run_once_obeys_the_task_rules_unless_told_to_ignore_them() {
-    let even = ["run-once", "dated_child", "--input", r#"{"text":"a"}"#, "--date", "2030-01-04"];
+    let even = ["run-once", "dated_child", "--input", r#"{"text":"a"}"#, "--for-date", "2030-01-04"];
     let (ok, printed) = e2e_app(&even);
     assert!(ok, "a date off skips, as a skipped run does: {printed}");
     assert!(printed.contains("Skipped: 2030-01-04 is not one of this task's dates (even days are off)."), "{printed}");
@@ -376,12 +380,12 @@ fn run_once_obeys_the_task_rules_unless_told_to_ignore_them() {
     let (ok, printed) = e2e_app(&[&even[..], &["--ignore-conditions"]].concat());
     assert!(ok && printed.contains("a then 2030-01-04"), "{printed}");
 
-    let (ok, printed) = e2e_app(&["run-once", "never_ready", "--date", "2030-01-03"]);
+    let (ok, printed) = e2e_app(&["run-once", "never_ready", "--for-date", "2030-01-03"]);
     assert!(ok, "{printed}");
     assert!(printed.contains("NotReady(\"Waiting until 2129-"), "it reports the ready time and stops: {printed}");
 
     let yesterday = (today() - chrono::Days::new(1)).to_string();
-    let (ok, printed) = e2e_app(&["run-once", "starts_by_midnight", "--date", &yesterday]);
+    let (ok, printed) = e2e_app(&["run-once", "starts_by_midnight", "--for-date", &yesterday]);
     assert!(!ok, "a date past its latest start fails: {printed}");
     assert!(printed.contains(&format!("Expired: its latest start for {yesterday} was")), "{printed}");
 

@@ -57,9 +57,9 @@ enum Command {
         /// The input, as JSON.
         #[arg(long)]
         input: Option<String>,
-        /// For a dated task, the date to run it for (YYYY-MM-DD); default its latest date.
+        /// For a dated task, the date the run is for (YYYY-MM-DD); default its latest date.
         #[arg(long)]
-        date: Option<chrono::NaiveDate>,
+        for_date: Option<chrono::NaiveDate>,
         /// Ask for a dry run; only a task that takes `DryRun` accepts one.
         #[arg(long)]
         dry_run: bool,
@@ -224,7 +224,7 @@ async fn dispatch<S>(command: Command, definition: fn() -> Definition<S>) -> Res
     match command {
         Command::Check => Ok(crate::check::run(definition())),
         Command::Schedules { next } => crate::check::schedules(definition(), next),
-        Command::RunOnce { task, input, date, dry_run, ignore_conditions } => {
+        Command::RunOnce { task, input, for_date: date, dry_run, ignore_conditions } => {
             crate::check::run_once(definition(), &task, input.as_deref(), date, dry_run, ignore_conditions).await
         }
         Command::Migrate => {
