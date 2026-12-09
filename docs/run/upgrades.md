@@ -66,6 +66,9 @@ Old and new builds may run against one database at the same time.
   build gave every child of a dry run the flag. Each fails as `bad_input` when a new worker claims
   it, before its function is called, because the function cannot be told it is a dry run. Retrying
   such a run is refused for the same reason.
+- A run stored with `started_by = task` came from `run.start`, which earlier versions had. It stays
+  readable, and the API and console show it as started by `task`. An older build's workers still
+  start runs this way until they are replaced.
 - Deploying a worker interrupts the runs it holds. They go back to the queue and never count as a
   failed attempt; see [shutdown timing](deploy.md#shutdown-and-deploy-timing).
 - Every server registers its schedules again every minute, so schedules added, changed or removed

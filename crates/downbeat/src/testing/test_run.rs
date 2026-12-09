@@ -5,7 +5,6 @@ use std::future::Future;
 use std::marker::PhantomData;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
 
 use chrono::{DateTime, NaiveDate, Utc};
 use chrono_tz::Tz;
@@ -15,8 +14,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::task::{
-    DatedTask, Outcome, ProgramSpec, Run, RunLink, RunStartRequest, Started, SupportsDryRun, Task, TaskEnding,
-    TaskError, TaskResult, UndatedTask, decode,
+    DatedTask, Outcome, ProgramSpec, Run, RunLink, SupportsDryRun, Task, TaskEnding, TaskError, TaskResult, UndatedTask,
 };
 
 /// A run for a task's test: make it for the task, give it to the task's generated
@@ -207,55 +205,6 @@ impl<J: Task, S> TestRun<J, S> {
         self
     }
 
-    /// The starts the function made of one task, in order, each input decoded through the task's
-    /// input type. [`TestRun::started_all`] keeps the order across tasks.
-    ///
-    /// # Panics
-    ///
-    /// When a recorded input does not decode, which a start through `run.start` cannot record.
-    pub fn started<T: Task>(&self, task: T) -> Vec<RecordedStart<T::Input>> {
-        let _ = task;
-        self.started_all()
-            .into_iter()
-            .filter(|start| start.task == T::NAME)
-            .map(|start| RecordedStart {
-                input: decode(start.input)
-                    .unwrap_or_else(|error| panic!("a start of {} did not decode: {error}", T::NAME)),
-                task: start.task,
-                priority: start.priority,
-                wait_until: start.wait_until,
-                dry_run: start.dry_run,
-                without_children: start.without_children,
-                even_if_queued: start.even_if_queued,
-                ignore_conditions: start.ignore_conditions,
-                timeout: start.timeout,
-                for_date: start.for_date,
-            })
-            .collect()
-    }
-
-    /// Every start the function made, of any task, in order, with its input as JSON.
-    pub fn started_all(&self) -> Vec<RecordedStart<Value>> {
-        lock(&self.records.starts)
-            .iter()
-            .map(|start| {
-                let request = start.request.clone();
-                RecordedStart {
-                    task: start.task.clone(),
-                    input: request.input,
-                    priority: request.priority,
-                    wait_until: request.wait_until,
-                    dry_run: request.dry_run,
-                    without_children: request.without_children,
-                    even_if_queued: request.even_if_queued,
-                    ignore_conditions: request.ignore_conditions,
-                    timeout: request.timeout_seconds.map(Duration::from_secs),
-                    for_date: request.for_date,
-                }
-            })
-            .collect()
-    }
-
     /// The progress lines the function reported with [`Run::progress`], in order.
     pub fn progress_lines(&self) -> Vec<String> {
         lock(&self.records.progress_lines).clone()
@@ -321,38 +270,9 @@ impl<J: Task, S> TestRun<J, S> {
     }
 }
 
-/// One start a test run's function made, as [`TestRun::started`] and [`TestRun::started_all`]
-/// read it: the task, its input and every start option, as the RPC's
-/// [`StartRequest`](crate::rpc::types::StartRequest) names them.
-#[derive(Debug, Clone, PartialEq)]
-#[allow(clippy::struct_excessive_bools)] // The start options, as the RPC's start request has them.
-pub struct RecordedStart<I> {
-    /// The started task's name.
-    pub task: String,
-    /// The input it was started with.
-    pub input: I,
-    /// `.priority(…)`: its priority in its queue, in place of the task's.
-    pub priority: Option<i16>,
-    /// `.wait_until(…)`: the run waits in the queue until this time.
-    pub wait_until: Option<DateTime<Utc>>,
-    /// `.dry_run()`.
-    pub dry_run: bool,
-    /// `.without_children()`: nothing linked after the task runs.
-    pub without_children: bool,
-    /// `.even_if_queued()`: a new run even when the same work is already queued.
-    pub even_if_queued: bool,
-    /// `.ignore_conditions()`: the run skips its conditions and date rules.
-    pub ignore_conditions: bool,
-    /// `.timeout(…)`: a timeout for this run only, `None` for the task's own, zero for none.
-    pub timeout: Option<Duration>,
-    /// `.for_date(…)`: the date the run is for.
-    pub for_date: Option<NaiveDate>,
-}
-
 /// What a test run's function did, and the program endings the test gave it.
 #[derive(Debug, Default)]
 struct Records {
-    starts: Mutex<Vec<RunStartRequest>>,
     progress_lines: Mutex<Vec<String>>,
     warnings: Mutex<Vec<String>>,
     checkpoints: Mutex<Vec<Value>>,
@@ -376,11 +296,6 @@ impl RunLink for Records {
     fn checkpoint(&self, state: Value) -> Pin<Box<dyn Future<Output = TaskResult<()>> + Send + '_>> {
         lock(&self.checkpoints).push(state);
         Box::pin(async { Ok(()) })
-    }
-
-    fn start(&self, request: RunStartRequest) -> Pin<Box<dyn Future<Output = TaskResult<Started>> + Send + '_>> {
-        lock(&self.starts).push(request);
-        Box::pin(async { Ok(Started::New(Uuid::new_v4())) })
     }
 
     fn run_program<'a>(

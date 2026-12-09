@@ -45,7 +45,7 @@ impl InAppClient {
 
     /// Start a task. Await the result, optionally after setting the start's options, such as
     /// `.priority(…)` or `.wait_until(…)`, and `.actor(…)` or `.idempotency_key(…)`.
-    #[allow(clippy::needless_pass_by_value)] // By value, as `run.start` takes it.
+    #[allow(clippy::needless_pass_by_value)] // The input is the request's: passing it is handing it over.
     pub fn start<J: Task>(&self, _task: J, input: J::Input) -> InAppStart<'_, J> {
         InAppStart {
             task_type: PhantomData,

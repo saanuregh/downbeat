@@ -56,8 +56,8 @@ pub use pipeline::{
 pub use schedule::{ChoosesDate, DateRule, Fire, Occurrence, Schedule, daily_at, every};
 pub use task::{
     Backoff, DateKind, Dated, DatedTask, DryRun, EXIT_NOT_READY, EXIT_SKIP, FieldShape, ForDate, MAX_VALUE_BYTES,
-    Outcome, Program, ProgramSpec, Queue, RetryOn, Run, RunsWith, Shape, Start, Started, SupportsDryRun, Task,
-    TaskData, TaskError, TaskResult, Undated, UndatedTask, fail, not_ready, skip,
+    Outcome, Program, ProgramSpec, Queue, RetryOn, Run, RunsWith, Shape, Started, SupportsDryRun, Task, TaskData,
+    TaskError, TaskResult, Undated, UndatedTask, fail, not_ready, skip,
 };
 pub use units::DurationExt;
 

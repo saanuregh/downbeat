@@ -231,20 +231,6 @@ async fn a_program_task_ends_as_its_exit_status_says() {
 }
 
 #[tokio::test]
-async fn a_task_can_start_another_task() {
-    let database = Database::fresh().await;
-    let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let _app = App::start(&database);
-
-    let run = client.start(starter, Text { text: "a task".into() }).await.unwrap();
-    let done = finished(&database.pool, run.run_id(), SOON).await;
-    let started: uuid::Uuid = done.output.unwrap()["text"].as_str().unwrap().parse().unwrap();
-    let echoed = finished(&database.pool, started, SOON).await;
-    assert_eq!(echoed.output.unwrap()["text"], "started by a task");
-    assert_eq!(echoed.started_by, "task");
-}
-
-#[tokio::test]
 async fn a_program_that_leaves_a_background_process_still_finishes() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();

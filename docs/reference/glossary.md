@@ -31,7 +31,7 @@ a link to the page that explains it.
 
 | Word | Meaning |
 | --- | --- |
-| Start | Anything that asks for a run. A run records which kind started it: `schedule`, `link`, `person` (the console), `client` (the API or `InAppClient`), `backfill` or `task` (`run.start`). |
+| Start | Anything that asks for a run. A run records which kind started it: `schedule`, `link`, `person` (the console), `client` (the API or `InAppClient`), `backfill`, or `task` on a run stored by an earlier version's `run.start`. |
 | Run | One request to do a task with one input, and one date for a dated task. It is `queued` or `running` until it ends as `succeeded`, `skipped`, `failed`, `cancelled` or `expired`, with one reason. See [Runs](../operate/runs.md). |
 | Call | One invocation of the task's function or program for a run. A run can have several: another attempt, a wait after `not_ready`, a call cut short by a lost worker. |
 | Attempt | A run's attempt number is its failed calls plus one. Only failures count. |

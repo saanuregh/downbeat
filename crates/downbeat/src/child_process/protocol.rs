@@ -8,8 +8,6 @@ use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use uuid::Uuid;
 
-use crate::task::Started;
-
 /// The largest message either side accepts: inputs and outputs are capped well below this.
 const MAX_MESSAGE: u32 = 4 * 1024 * 1024;
 
@@ -32,8 +30,8 @@ pub(crate) enum ToChild {
     Go { run: RunInfo, input: Value, checkpoint: Option<Value> },
     /// Ask the running function to stop.
     Cancel,
-    /// The answer to a `Start` or a `Checkpoint`.
-    Answer { request: u64, result: Result<Option<Started>, String> },
+    /// The answer to a `Checkpoint`.
+    Answer { request: u64, result: Result<(), String> },
 }
 
 /// The child tells the worker.
@@ -52,28 +50,11 @@ pub(crate) enum FromChild {
         request: u64,
         state: Value,
     },
-    /// `run.start(…)`, with the input already checked and hashed.
-    Start {
-        request: u64,
-        start: ChildStart,
-    },
     /// How the call ended, with what it warned about (`run.warn`), at most a run's worth.
     Ended {
         ending: ChildEnding,
         warnings: Vec<String>,
     },
-}
-
-/// A `run.start(…)` request, checked in the child where the input's type is known.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub(crate) struct ChildStart {
-    pub(crate) task: String,
-    /// The input, decoded and encoded again by its type, and the options the task asked for.
-    pub(crate) request: crate::rpc::types::StartRequest,
-    pub(crate) input_hash: String,
-    pub(crate) turn_value: Option<String>,
-    /// The position of this call within the run, so a later attempt does not start it again.
-    pub(crate) position: u64,
 }
 
 /// How a function call ended, as the child saw it.

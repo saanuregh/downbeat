@@ -97,7 +97,7 @@ message broker; [Performance](performance.md#at-scale) measures how far that goe
 | `task/queue.rs` | `Queue`, a queue named once as a const, its name checked when the const is built. |
 | `task/date_kind.rs` | The sealed `DateKind` (`Dated`, `Undated`), and `DatedTask` and `UndatedTask`, which the macros implement, so what only a dated task has (`.for_date`, `done_on_same_date`, `TestRun::dated`) does not compile for another. |
 | `task/program.rs` | `Program`, `ProgramSpec`, `ProgramEnv` (the variables every program gets), the program environment names. |
-| `task/run.rs` | `Run`, and `run.start` with its `Start<'_, J>`, typed by the started task. |
+| `task/run.rs` | `Run`, and the link through which it reports to its worker or test. |
 | `task/warnings.rs` | A call's `run.warn` warnings, bounded. |
 | `task/for_date.rs` | `ForDate`, the date a dated task's run is for. |
 | `task/choices.rs` | The values a person can pick for a field: an enum's unit variants, read from its serde code. |
@@ -115,7 +115,7 @@ message broker; [Performance](performance.md#at-scale) measures how far that goe
 | `reasons.rs` | Every reason sentence, in one place. |
 | `views.rs` | Rows into API views, with reasons for unstored states and whether a running run is slow; the RPC, the console and callback delivery use it. |
 | `events.rs` | `Event`, `EventDelivery`. |
-| `starting.rs` | Starting a task on request (RPC, console, `run.start`, `InAppClient`): idempotency, rule 1, the turn key, audit; and the refusal of a dry run a task does not support, which `run-once` shares. |
+| `starting.rs` | Starting a task on request (RPC, console, `InAppClient`): idempotency, rule 1, the turn key, audit; and the refusal of a dry run a task does not support, which `run-once` shares. |
 | `start_options.rs` | `StartOptions`, what a start request asks for as the engine reads it, and which options make a start deliberate. |
 | `in_app_client.rs` | `InAppClient`. It starts through `operations::start`, so it applies every check the RPC's `tasks.start` applies, and turns that operation's error into `Error`. |
 | `error.rs` | `Error`, what `migrate`, `InAppClient` and `run-once` fail with. |
@@ -182,7 +182,7 @@ message broker; [Performance](performance.md#at-scale) measures how far that goe
 | `request.rs` | `Request`: one variant per method, with its params, and every method's name. |
 | `client.rs` | `Client`, `ClientStart` and `Error`: calling a server over HTTPS with a key. |
 | `task_declaration.rs` | `TaskDeclaration` and `declare_task!`. |
-| `start_setters.rs` | `start_setters!`, the start options' setters, which `StartRequest`, `ClientStart`, `InAppClient` and `run.start` all expand, so every way of starting offers the same options. A start by name gets `.dry_run()` and `.for_date(…)` from it, checked by the server; a typed start (`Start<'_, J>` in `task/run.rs`, `InAppStart<'_, J>`) gets the others from its `common` form and writes those two itself, only for the tasks that take them (`J: SupportsDryRun`, `J: DatedTask`). |
+| `start_setters.rs` | `start_setters!`, the start options' setters, which `StartRequest`, `ClientStart`, and `InAppClient` all expand, so every way of starting offers the same options. A start by name gets `.dry_run()` and `.for_date(…)` from it, checked by the server; a typed start (`InAppStart<'_, J>`) gets the others from its `common` form and writes those two itself, only for the tasks that take them (`J: SupportsDryRun`, `J: DatedTask`). |
 | `types/` | Every param and result type (`downbeat::rpc::types`): `runs.rs`, `tasks.rs`, `schedules.rs`, `operations.rs`, `report.rs`, `requests.rs`, `queries.rs` (`PageRequest`, which every list request flattens into its params, and `RunsQuery`), and `codes.rs`, the closed sets of words. The `sqlx` feature, which only `downbeat` turns on, stores the words as Postgres text. |
 
 ### `crates/downbeat-macros`
@@ -270,7 +270,7 @@ sequenceDiagram
     W->>P: store the input, record the function start (takes the turn)
     W->>C: Go
     par the call
-        C-->>W: Progress, Checkpoint, Start
+        C-->>W: Progress, Checkpoint
     and the lease
         W->>P: heartbeat every 15 s (its own pool)
     end
@@ -307,9 +307,8 @@ sequenceDiagram
    `claim::function_started` raises `calls`, which takes the turn (or fails on `run_turn`, the
    unused child is killed, and the run is requeued as `waiting_turn`).
 6. **Call.** `worker::call::function` sends the child `Go`. The child calls the
-   function and sends `Progress`, `Checkpoint` and `Start` messages, and finally `Ended`, with what
-   the call warned about (`run.warn`). The worker stores a `Checkpoint` at once and answers it, as
-   it answers a `Start`. Meanwhile `worker::lease` heartbeats with the latest progress, and `call`
+   function and sends `Progress` and `Checkpoint` messages, and finally `Ended`, with what
+   the call warned about (`run.warn`). The worker stores a `Checkpoint` at once and answers it. Meanwhile `worker::lease` heartbeats with the latest progress, and `call`
    watches the timeout, lease and shutdown. The child is then killed with its process group. A
    program task instead goes through `worker::call::program`: the worker calls its function,
    starts the program and reads its exit status, with no child.

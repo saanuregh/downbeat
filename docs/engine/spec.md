@@ -75,7 +75,7 @@ Modules: `task/`, `definition.rs`, `registry/`, `check.rs`, `year_ahead.rs`, `en
    `not_compared` fields. The *input hash* is the SHA-256 of the identity as canonical JSON:
    object keys sorted, keys whose value is `null` left out. Two inputs are *equal* when their
    hashes are equal.
-8. Input from a request (API, `run.start`, `InAppClient`, `run-once`) must be decoded strictly:
+8. Input from a request (API, `InAppClient`, `run-once`) must be decoded strictly:
    a field the type's decoder does not read, at any depth, is refused and named by its dotted
    path; a field sent as `null` is not refused. A field the type reads but leaves out when it
    writes itself (such as one with `skip_serializing_if`) is known. A stored value must be decoded
@@ -86,7 +86,7 @@ Modules: `task/`, `definition.rs`, `registry/`, `check.rs`, `year_ahead.rs`, `en
       created: a scheduled run's occurrence date, or the date its schedule's rule gives with
       `.for_date` (rule 8.2); a linked child's chain's date (every dated run of a chain is for the
       same date: the ended parent's, or any dated run's already in the chain), or the default date
-      when the chain has none; the calling run's date for `run.start`, unless the call names one;
+      when the chain has none;
       a retry's and a start again's original date; otherwise the date the start names, or the
       default date.
    - b. The default date is the latest date on or before today in the definition's zone that is
@@ -173,7 +173,8 @@ Modules: `store/runs.rs`, `store/ending.rs`, `views.rs`.
 2. The API must present both as one `status`: `queued`, `running`, or the finished status.
 3. `started_by` is one of `schedule`, `link`, `person`, `client`, `backfill`, `task`. Through the
    RPC, a key's holder starts runs as `client`; in the console, a person starts them as `person`.
-   `InAppClient` starts runs as `client`; `run.start` as `task`.
+   `InAppClient` starts runs as `client`. No run is started as `task` now; the word stays readable
+   because runs stored by earlier versions' `run.start` carry it.
 4. A finished run must have exactly one reason sentence. A skipped run must have one
    `skipped_because`: `task_skipped`, `not_accepted`, `need_not_met`, `input_unchanged`,
    `not_latest_date`, `date_off`, `link_not_taken` or `already_done`. A
@@ -309,8 +310,8 @@ and their input hashes are equal.
    the reason for waiting of the request that gave it, so a start that joins a delayed run ends the
    delay (rule 8.11). No run and no chain is created. The calendar matches runs to occurrences by `due_at`, so the occurrence the
    run was created for no longer shows it; this is accepted.
-3. Rule 1 covers: runs created by a schedule; and runs started by a person, a program or
-   `run.start`, unless the request is *deliberate*.
+3. Rule 1 covers: runs created by a schedule; and runs started by a person or a program,
+   unless the request is *deliberate*.
 4. A request is deliberate when it sets any of `even_if_queued`, `dry_run`, `without_children`,
    `ignore_conditions`, `wait_until` or a timeout. Rule 1 must not cover deliberate requests,
    linked children, backfill runs or retries.
@@ -916,10 +917,8 @@ Modules: `server/http.rs` (listener and routes), `rpc/` (`server.rs`, `api_keys.
 7. A start's input must be decoded strictly into the task's input type; failure is `bad_input`. A
    dry run of a task whose function does not take `dry_run: DryRun` is `bad_input`. An unknown task is `not_found`. A
    `for_date` for an undated task must be refused as `bad_request`, naming the field. The typed
-   starts (`run.start`, `InAppClient`) must offer `.for_date` only for a dated task and `.dry_run()`
-   only for a task whose function takes `dry_run: DryRun`, so neither mistake compiles there;
-   `run.start` gives the calling run's date only to a dated task, because a dated run's children
-   may be undated, and starts a real run, even from a dry run, unless it adds `.dry_run()`. A word outside its set in a filter of `runs.list`
+   start (`InAppClient`) must offer `.for_date` only for a dated task and `.dry_run()` only for a
+   task whose function takes `dry_run: DryRun`, so neither mistake compiles there. A word outside its set in a filter of `runs.list`
    (`unknown` included) must be refused as `bad_request` naming the words it takes; a stored word
    outside its set (written by a newer server) reads as `unknown`, because during a rolling
    deploy an older server reads what a newer one wrote. Running a
@@ -938,7 +937,7 @@ Modules: `server/http.rs` (listener and routes), `rpc/` (`server.rs`, `api_keys.
    for a person, and the actor for `InAppClient`; a schedule run now prefixes the key with
    `schedule <name>: `. A
    repeated key must answer the first run as `Started::Repeated`, creating nothing. In Rust,
-   every way of starting answers one `Started`: `New`, `Joined`, or `Repeated`. `run.start`,
+   every way of starting answers one `Started`: `New`, `Joined`, or `Repeated`.
    `InAppClient`, `Client`, the RPC and the console must accept every option `StartRequest` has, under the
    same names.
 9. Every changing method whose effect depends on the data (`tasks.start`, `schedules.run_now`,

@@ -63,27 +63,6 @@ async fn in_app_client_decodes_strictly_and_names_the_unknown_field() {
     assert_eq!(runs, 0, "nothing was created");
 }
 
-#[tokio::test]
-async fn run_start_from_a_task_decodes_strictly_and_names_the_unknown_field() {
-    let database = Database::fresh().await;
-    let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let _app = App::start(&database);
-
-    let run = client.start(starts_lopsided, ()).await.unwrap();
-    let done = finished(&database.pool, run.run_id(), SOON).await;
-    assert_eq!(done.status, "succeeded", "{}", done.reason);
-    let answer = done.output.unwrap()["text"].as_str().unwrap().to_owned();
-    assert!(answer.contains("inner.written_only"), "{answer}");
-    let started: i64 = sqlx::query_scalar(
-        "SELECT (SELECT count(*) FROM downbeat.run WHERE task_name = 'takes_lopsided')
-              + (SELECT count(*) FROM downbeat.run_history WHERE task_name = 'takes_lopsided')",
-    )
-    .fetch_one(&database.pool)
-    .await
-    .unwrap();
-    assert_eq!(started, 0, "no run of takes_lopsided was created");
-}
-
 #[test]
 fn run_once_decodes_strictly_and_names_the_unknown_field() {
     let output = Command::new(env!("CARGO_BIN_EXE_e2e-app"))

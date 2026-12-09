@@ -60,7 +60,7 @@ for it may start, and by when. Without a rule, every date is, at any time.
   worker's async threads, sometimes while a transaction holds a lock: load a calendar that comes
   from a database or the network in `main`, before `downbeat::run`; a `LazyLock` suits one that
   is read from memory or a local file.
-- Every start obeys it: a schedule, a link, a person, a program, a backfill, `run.start`, a
+- Every start obeys it: a schedule, a link, a person, a program, a backfill, a
   retry, and [`run-once`](../reference/cli.md#run-once), which reports a date not ready yet
   instead of waiting for it. When a run is prepared, the rule is called once for the run's date, and its answer is
   read in this order:
@@ -180,7 +180,6 @@ let open = downbeat::dates::is_open(trading_days, christmas);
 | --- | --- |
 | A scheduled run | Its occurrence's date, or the date the schedule's [rule](schedules.md#deciding-each-occurrence) gives with `.for_date`. |
 | A linked child | Its chain's date, even through an undated task in between. |
-| `run.start(task, input)` | The calling run's date, unless `.for_date(date)` names another. |
 | A **Retry this step** or a **Restart from here** | The original run's date. |
 | Any other start | The date it names, or the task's latest date up to today whose `from` has passed. A person's start before today's close is then for the last closed session. |
 

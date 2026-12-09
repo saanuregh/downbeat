@@ -1,7 +1,7 @@
 //! The `batch` pipeline: tasks started by hand in the console that show limits, failures and
 //! programs. Some fail on purpose, so the console has a retry that recovers, a timeout, a panic and
-//! a crash to show. Others show a task on the heavy queue, a task that waits for its input to arrive, runs started
-//! from a task, a program run as one step, a program task that skips or is not ready, and a secret
+//! a crash to show. Others show a task on the heavy queue, a task that waits for its input to arrive, a report
+//! that follows the request for it, a program run as one step, a program task that skips or is not ready, and a secret
 //! hidden in a failed program's output.
 
 use downbeat::prelude::*;
@@ -64,25 +64,25 @@ pub(crate) async fn wait_for_upload(run: Run) -> TaskResult<()> {
     Ok(())
 }
 
-/// Which brokers to render reports for.
+/// Which broker to render a report for.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TaskData)]
 pub(crate) struct ReportRequest {
-    /// The brokers to render a report for, one run each.
-    pub(crate) brokers: Vec<Broker>,
-    /// A note for the people who read the reports.
+    /// The broker to render a report for.
+    pub(crate) broker: Broker,
+    /// A note for the people who read the report.
     pub(crate) note: Option<String>,
 }
 
-/// Starts one `render_report` for each broker asked for, ahead of other work in its queue.
+/// Takes a request for a report and passes its broker to `render_report`, which follows it.
 #[task]
-pub(crate) async fn fan_out_reports(run: Run, request: ReportRequest) -> TaskResult<()> {
-    for broker in request.brokers {
-        run.start(render_report, broker).priority(5).await?;
+pub(crate) async fn request_report(run: Run, request: ReportRequest) -> TaskResult<Broker> {
+    if let Some(note) = &request.note {
+        run.progress(format!("note: {note}"));
     }
-    Ok(())
+    Ok(request.broker)
 }
 
-/// Renders one broker's report.
+/// Renders one broker's report, ahead of other work in its queue.
 #[task]
 pub(crate) async fn render_report(run: Run, broker: Broker) -> TaskResult<()> {
     run.progress(format!("rendering the report for {broker} as run {}", run.id()));
@@ -133,8 +133,8 @@ pub(crate) fn batch(pipeline: &mut Pipeline<Market>) {
     pipeline.task(panics_on_purpose);
     pipeline.task(crashes_on_purpose);
     pipeline.task(wait_for_upload).recheck_every(30.seconds()).give_up_after(1.hours());
-    pipeline.task(fan_out_reports);
-    pipeline.task(render_report);
+    pipeline.task(request_report);
+    pipeline.task(render_report).priority(5).after(request_report);
     pipeline.task(read_instruments);
     pipeline.task(import_trades);
     pipeline.task(upload_report);

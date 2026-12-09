@@ -194,31 +194,6 @@ pub async fn per_account(_run: Run, input: AccountWork) -> TaskResult<()> {
     Ok(())
 }
 
-/// Starts `echo`, then fails its first attempt; the second attempt's same start returns what the
-/// first one started, and the output says how it answered.
-#[task]
-pub async fn starts_then_fails(run: Run) -> TaskResult<Text> {
-    let started = run.start(echo, Text { text: "started once".into() }).await?;
-    if run.attempt() == 1 {
-        return Err(TaskError::msg("the first attempt fails on purpose"));
-    }
-    Ok(Text { text: format!("{started:?}") })
-}
-
-/// Starts `echo` for an hour after its own due time, and returns the started run's id.
-#[task]
-pub async fn starts_later(run: Run) -> TaskResult<Text> {
-    let at = run.due_at() + chrono::TimeDelta::hours(1);
-    let started = run.start(echo, Text { text: "for later".into() }).wait_until(at).await?;
-    Ok(Text { text: started.run_id().to_string() })
-}
-
-#[task]
-pub async fn starter(run: Run, input: Text) -> TaskResult<Text> {
-    let started = run.start(echo, Text { text: format!("started by {}", input.text) }).await?;
-    Ok(Text { text: started.run_id().to_string() })
-}
-
 /// Returns more than the 64 KiB a value may hold.
 #[task]
 pub async fn too_big(_run: Run) -> TaskResult<String> {
@@ -493,9 +468,6 @@ fn basics(pipeline: &mut Pipeline<AppState>) {
     pipeline.task(after_change).if_changed().after(echo);
     pipeline.task(guarded).accepts(positive);
     pipeline.task(empty);
-    pipeline.task(starter);
-    pipeline.task(starts_later);
-    pipeline.task(starts_then_fails).attempts(2).backoff(1.seconds());
     pipeline.task(noop);
     pipeline.task(tells_today);
     pipeline.task(child_pid);

@@ -1,5 +1,5 @@
-//! Starting a task on request: from a person or program through the API, from a task through
-//! `run.start`, or from code in the product. One path, so every request follows the same rules.
+//! Starting a task on request: from a person or program through the API, or from code in the
+//! product. One path, so every request follows the same rules.
 
 use crate::rpc::types::{AuditAction, StartedBy};
 use chrono::{NaiveDate, Utc};

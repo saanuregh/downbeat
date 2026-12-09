@@ -187,7 +187,7 @@ words! {
         Client => "client",
         /// A backfill.
         Backfill => "backfill",
-        /// Another task, through `run.start`.
+        /// Another task, through `run.start` in earlier versions. Kept so stored runs stay readable.
         Task => "task",
     }
 }

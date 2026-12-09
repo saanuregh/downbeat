@@ -13,7 +13,7 @@ use downbeat_e2e::*;
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use support::rpc::{input, local_rpc, local_rpc_in};
-use support::{App, Database, SOON, finished};
+use support::{Database, SOON, finished};
 use uuid::Uuid;
 
 fn sha256(text: &str) -> String {
@@ -205,26 +205,6 @@ async fn an_idempotency_key_returns_the_first_run() {
     assert_eq!(again, Started::Repeated(first.run_id()), "a repeat says it is one");
 }
 
-#[tokio::test]
-async fn a_start_a_task_made_on_an_earlier_attempt_answers_repeated() {
-    let database = Database::fresh().await;
-    let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let _app = App::start(&database);
-
-    let run = client.start(starts_then_fails, ()).await.unwrap().run_id();
-    let output = finished(&database.pool, run, SOON).await.output.unwrap();
-    let answer = output["text"].as_str().unwrap();
-    assert!(answer.starts_with("Repeated("), "{answer}");
-    let echoes: i64 = sqlx::query_scalar(
-        "SELECT (SELECT count(*) FROM downbeat.run WHERE task_name = 'echo')
-              + (SELECT count(*) FROM downbeat.run_history WHERE task_name = 'echo')",
-    )
-    .fetch_one(&database.pool)
-    .await
-    .unwrap();
-    assert_eq!(echoes, 1, "both attempts' starts made one run");
-}
-
 // Rule 5.5: a scheduled request that joins is not a run. The calendar shows its occurrence as
 // skipped, pointing at the run it joined; no run list, chain, latest run, report or on_event sees
 // it; and it goes after two days.
@@ -331,25 +311,6 @@ async fn a_join_keeps_the_later_due_time_and_the_looser_expiry() {
             .unwrap();
     assert!(later_due, "the join's later due time wins");
     assert_eq!(expiry, None, "a request that never expires lifts the expiry");
-}
-
-#[tokio::test]
-async fn a_task_that_starts_work_already_queued_joins_it() {
-    let database = Database::fresh().await;
-    database.hold("echo").await;
-    let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let queued = client.start(echo, Text { text: "started by asha".into() }).await.unwrap().run_id();
-    let _app = App::start(&database);
-
-    let starter_run = client.start(starter, Text { text: "asha".into() }).await.unwrap().run_id();
-    let done = finished(&database.pool, starter_run, SOON).await;
-    assert_eq!(done.status, "succeeded", "{}", done.reason);
-    assert_eq!(done.output, Some(serde_json::json!({ "text": queued.to_string() })), "run.start joined the queued run");
-    let echo_runs: i64 = sqlx::query_scalar("SELECT count(*) FROM downbeat.run WHERE task_name = 'echo'")
-        .fetch_one(&database.pool)
-        .await
-        .unwrap();
-    assert_eq!(echo_runs, 1);
 }
 
 #[tokio::test]

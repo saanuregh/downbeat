@@ -6,7 +6,7 @@
 ///
 /// - `start_setters!(|this| …)`, for a start by name (`StartRequest`, `ClientStart`): every option,
 ///   with `.dry_run()` and `.for_date(…)` checked by the server.
-/// - `start_setters!(common, |this| …)`, for a typed start (`run.start`, `InAppClient`): every option
+/// - `start_setters!(common, |this| …)`, for a typed start (`InAppClient`): every option
 ///   but those two, which the typed start writes for the tasks that take them.
 #[doc(hidden)]
 #[macro_export]

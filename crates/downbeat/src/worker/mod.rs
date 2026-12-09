@@ -12,23 +12,19 @@ mod prepare;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::rpc::types::{FailedBecause, QueuedBecause, RunStatus, StartedBy};
+use crate::rpc::types::{FailedBecause, QueuedBecause, RunStatus};
 use chrono::Utc;
 use sqlx::PgPool;
 use tokio_util::sync::CancellationToken;
 
-use crate::child_process::protocol::ChildStart;
-use crate::operations;
 use crate::process::Spawner;
 use crate::reasons;
 use crate::registry::{RegisteredTask, Registry};
-use crate::start_options::StartOptions;
-use crate::starting::{self, CheckedStart};
 use crate::store::claim::{self, Counts, FunctionStart, Held, Requeue};
 use crate::store::ending::{self, Ending};
 use crate::store::runs::RunRow;
 use crate::store::workers;
-use crate::task::{Body, ProgramFn, Started};
+use crate::task::{Body, ProgramFn};
 use child_handle::ChildHandle;
 use decide::{CallFacts, CallFailure, decide, unreachable};
 use lease::Lease;
@@ -321,28 +317,6 @@ async fn record(context: &WorkerContext, run: &RunRow, mut decision: Decision) {
             }
         }
     }
-}
-
-/// `run.start(…)` from a function: a new chain, keyed on the calling run and the call's position.
-async fn start_from_task(context: &WorkerContext, run: &RunRow, start: ChildStart) -> Result<Started, String> {
-    let options = StartOptions::from_request(&start.request);
-    let request = CheckedStart {
-        task: start.task,
-        input: start.request.input,
-        input_hash: start.input_hash,
-        turn_value: start.turn_value,
-        options,
-        started_by: StartedBy::Task,
-        actor: Some(format!("run {}", reasons::short(run.run_id))),
-        idempotency: Some((format!("run:{}", run.run_id), start.position.to_string())),
-        schedule: None,
-        for_date: start.request.for_date,
-    };
-    starting::start(&context.pool, &context.registry, request).await.map_err(|error| match error {
-        // The task is told the database's own failure, not only that it failed.
-        operations::Error::Database(error) => error.to_string(),
-        refused => refused.to_string(),
-    })
 }
 
 /// `<host>-<process id>-<4 hex digits>`; `health` reads the host back out of it.

@@ -1,11 +1,10 @@
 //! The test kit's whole-day view and typed answers: every schedule's firings on a date, the
 //! schedules each deployment's definition has, a lookup error that names an unknown schedule, and
-//! a test run: its settings as a task function reads them, and what the function did,
-//! such as the starts it made, decoded through the started task's input.
+//! a test run: its settings as a task function reads them, and what the function did.
 
 use chrono::{DateTime, NaiveTime, TimeZone, Utc};
 use downbeat::prelude::*;
-use downbeat::testing::{Firing, RecordedStart, ScheduleLookup, Schedules, TestRun};
+use downbeat::testing::{Firing, ScheduleLookup, Schedules, TestRun};
 use serde_json::json;
 
 #[task]
@@ -33,16 +32,6 @@ async fn seed(_run: Run) -> TaskResult<()> {
 /// Scheduled only in production.
 #[task]
 async fn back_up(_run: Run) -> TaskResult<()> {
-    Ok(())
-}
-
-/// Starts `fetch` twice: once plainly, once with options. Dated, so its starts carry its date.
-#[task]
-async fn fan_out(run: Run, _date: ForDate) -> TaskResult<()> {
-    run.start(fetch, 1).await?;
-    let at = Utc.with_ymd_and_hms(2026, 11, 24, 3, 0, 0).unwrap();
-    run.start(fetch, 2).priority(5).wait_until(at).without_children().even_if_queued().timeout(90.seconds()).await?;
-    run.start(ping, ()).no_timeout().await?;
     Ok(())
 }
 
@@ -112,7 +101,6 @@ fn brokers(pipeline: &mut Pipeline, deployment: Deployment) {
             .named("weekday_ping")
             .decide(|o| Fire::run_if(!matches!(o.weekday(), Weekday::Sat | Weekday::Sun), "the weekend")),
     );
-    pipeline.task(fan_out);
     pipeline.task(read_clock);
     pipeline.task(read_dates);
     pipeline.task(count_up);
@@ -205,26 +193,6 @@ fn a_lookup_names_a_schedule_the_definition_does_not_have() {
 
     let in_dev_only = schedules.on("seed_dev", monday()).unwrap_err();
     assert_eq!(in_dev_only, ScheduleLookup::Unknown("seed_dev".into()));
-}
-
-#[tokio::test]
-async fn a_test_reads_a_tasks_starts_through_its_input_type() {
-    let run = TestRun::dated(fan_out, monday());
-    assert_eq!(fan_out.test(&run).await, Outcome::Succeeded(()));
-
-    let started: Vec<RecordedStart<u32>> = run.started(fetch);
-    assert_eq!(started.iter().map(|start| start.input).collect::<Vec<_>>(), [1, 2]);
-    assert_eq!((started[0].priority, started[0].timeout), (None, None));
-    let second = &started[1];
-    assert_eq!(second.priority, Some(5));
-    assert_eq!(second.wait_until, Some(Utc.with_ymd_and_hms(2026, 11, 24, 3, 0, 0).unwrap()));
-    assert!(second.without_children && second.even_if_queued && !second.dry_run && !second.ignore_conditions);
-    assert_eq!(second.for_date, Some(monday()));
-    assert_eq!(second.timeout, Some(std::time::Duration::from_secs(90)));
-
-    assert_eq!(run.started(ping)[0].timeout, Some(std::time::Duration::ZERO), "zero is no timeout");
-    let order: Vec<String> = run.started_all().into_iter().map(|start| start.task).collect();
-    assert_eq!(order, ["fetch", "fetch", "ping"], "started_all keeps every start, in order");
 }
 
 #[tokio::test]

@@ -7,12 +7,6 @@ async fn writes_for_real(_run: Run) -> TaskResult<()> {
     Ok(())
 }
 
-#[task]
-async fn starts_it(run: Run) -> TaskResult<()> {
-    run.start(writes_for_real, ()).dry_run().await?;
-    Ok(())
-}
-
 async fn from_the_app(client: &InAppClient) {
     let _ = client.start(writes_for_real, ()).dry_run().await;
 }

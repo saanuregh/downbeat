@@ -68,7 +68,7 @@ pub struct Prices {
 - Change types additively. A stored value with a field this build does not know still decodes, so
   old and new builds can run side by side. A field that is `None` leaves the comparison unchanged,
   so adding an `Option` field does not make old values compare differently.
-- An input sent through the API or `run.start` is decoded strictly: an unknown field is refused,
+- An input sent through the API or `InAppClient` is decoded strictly: an unknown field is refused,
   named by its path.
 
 The console's start form is built from the input type. Write it for the person who starts the task
@@ -187,7 +187,7 @@ pipeline.task(load_closing_quotes).accepts(is_nse_or_bse);
 ```
 
 - It is the task's own test, so every start obeys it: a schedule, a link, a person, a program, a
-  backfill, `run.start` or a retry.
+  backfill or a retry.
 - It is checked when the run is prepared, with the other conditions; see
   [the order conditions are checked in](pipelines.md#the-order-conditions-are-checked-in).
 - Only a start with `ignore_conditions` runs it anyway, and the rule is then not called. The
@@ -211,7 +211,6 @@ pipeline.task(load_closing_quotes).accepts(is_nse_or_bse);
 | `run.checkpoint(&state).await?` | State a later call of the same run reads to continue. At most 64 KiB. Stored before it returns, in place of the last one. An error when this worker no longer holds the run. Each call is a database write, so save one per step of real work, not per row. |
 | `run.last_checkpoint::<S>()` | What an earlier call of this run last saved. A checkpoint that no longer decodes as `S` reads as none, so the run starts over. |
 | `run.run_program(program).await?` | Run a program as one step of this task. See [a program as one step](program-tasks.md#a-program-as-one-step-of-a-task). |
-| `run.start(task, input).await?` | Start another task. See [starting other tasks](#starting-other-tasks). |
 | `run.due_at()`, `run.attempt()`, `run.id()` | When the run was due; which attempt this is (1 for the first, counting failed calls); its id. |
 | `run.now()`, `run.today()` | The current time, and its date in the definition's zone. Read them instead of `Utc::now()`, so a test can set the time. |
 | `run.due_date()` | The date `run.due_at()` falls on in the definition's zone: the date an undated task's `dates` rule judged the run by, when its schedule is in that zone. Read it for "the day the run was due", because `run.today()` moves on when a run is late or retried after midnight. |
@@ -227,29 +226,6 @@ pipeline.task(load_closing_quotes).accepts(is_nse_or_bse);
 - The first 20 are kept, each cut to 1,000 bytes with any NUL character replaced; a last line
   counts the rest.
 - A program step cannot warn.
-
-### Starting other tasks
-
-```rust
-#[task]
-async fn sync_all_accounts(run: Run) -> TaskResult<()> {
-    for id in [1, 2, 3] {
-        run.start(sync_account, Account { id }).priority(5).await?;
-    }
-    Ok(())
-}
-```
-
-- Each call is keyed on the calling run and the call's position in the function. A function that
-  calls it twice starts two runs; a later attempt that reaches the same calls gets the same two
-  runs back, answered `Started::Repeated`.
-- The started runs begin chains of their own, so they cannot be joined on.
-- A dated task is started for the calling run's date, unless `.for_date(date)` names another.
-- Set any [start option](../integrate/api.md#start-options), such as `.priority(n)` or
-  `.wait_until(at)`, before awaiting. `.for_date(date)` exists only on a start of a dated task, and
-  `.dry_run()` only on a start of a task whose function takes `dry_run: DryRun`; either one on
-  another task fails to compile. `InAppClient::start` is typed the same way.
-- A start from a dry run is a real run unless it adds `.dry_run()`.
 
 ### Dry runs
 
@@ -267,8 +243,8 @@ async fn post_payouts(run: Run, dry_run: DryRun) -> TaskResult<()> {
 }
 ```
 
-- Only such a task accepts a dry run. `.dry_run()` on a typed start of another task (`run.start`,
-  `InAppClient`, `TestRun`) fails to compile, and the API refuses it.
+- Only such a task accepts a dry run. `.dry_run()` on a typed start of another task (`InAppClient`,
+  `TestRun`) fails to compile, and the API refuses it.
 - A child of a dry run is a dry run too, so a dry run creates only the children whose task takes
   `DryRun`. The others, and every task below them, are left out of the chain, and the chain view
   says why. Give a child `dry_run: DryRun` once it honours it.

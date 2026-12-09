@@ -1,6 +1,6 @@
 //! The options a start request asks for, as the engine reads them. Their setters, which every way
-//! of starting a task offers, are `downbeat_client::start_setters!`; a typed start (`run.start`,
-//! `InAppClient`) writes its own `.dry_run()` and `.for_date(…)`, for the tasks that take them.
+//! of starting a task offers, are `downbeat_client::start_setters!`; `InAppClient`'s typed start
+//! writes its own `.dry_run()` and `.for_date(…)`, for the tasks that take them.
 
 use chrono::{DateTime, Utc};
 
@@ -20,8 +20,8 @@ pub(crate) struct StartOptions {
 }
 
 impl StartOptions {
-    /// The options a request asks for, however it was made: through the RPC, by a task's
-    /// `run.start`, or by `InAppClient`.
+    /// The options a request asks for, however it was made: through the RPC or by
+    /// `InAppClient`.
     pub(crate) fn from_request(request: &crate::rpc::types::StartRequest) -> Self {
         StartOptions {
             priority: request.priority,

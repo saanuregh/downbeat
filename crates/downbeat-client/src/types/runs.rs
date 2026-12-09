@@ -160,8 +160,8 @@ pub enum Started {
     New(Uuid),
     /// The same work was already queued; this is its run.
     Joined(Uuid),
-    /// The request was made before, with the same idempotency key, or, from `run.start`, by an
-    /// earlier attempt of the same run; this is the run it produced then.
+    /// The request was made before, with the same idempotency key; this is the run it
+    /// produced then.
     Repeated(Uuid),
 }
 

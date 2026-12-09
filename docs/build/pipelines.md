@@ -163,7 +163,7 @@ such as a person's or a program's, also be wrong?
 A **chain** is one starting run and every run it leads to through links. The starting run's task
 is the chain's **first task**.
 
-- A run that a schedule, a person, a program, a backfill or `run.start` starts begins a new chain.
+- A run that a schedule, a person, a program or a backfill starts begins a new chain.
 - A linked child belongs to its parent's chain, and so does a step a person retries.
 - "All parents" in a join means all parents *in this chain*. `check` rejects a join whose parents
   share no first task, because they could never end in the same chain.
@@ -226,7 +226,6 @@ pipeline.task(record_success).after(refresh_tokens.when(every_refresh_succeeded)
 - A person can still start `notify_users` with any report, because only a link calls `.when`.
   A test that every start must obey is the task's own
   [`accepts`](tasks.md#accepting-an-input); see [`accepts` or `.when`?](#accepts-or-when).
-- For one run per item of a list, call [`run.start`](tasks.md#starting-other-tasks) once per item.
 
 ## Needs: preconditions
 

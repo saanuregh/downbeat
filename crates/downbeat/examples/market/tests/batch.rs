@@ -3,8 +3,8 @@
 
 use crate::accounts::Broker;
 use crate::batch::{
-    ReportRequest, fails_once, fan_out_reports, import_trades, read_instruments, render_report, times_out_once,
-    upload_report, wait_for_upload,
+    ReportRequest, fails_once, import_trades, read_instruments, request_report, times_out_once, upload_report,
+    wait_for_upload,
 };
 use downbeat::Outcome;
 use downbeat::chrono::{TimeZone, Utc};
@@ -39,13 +39,11 @@ async fn the_upload_is_not_ready_until_two_minutes_after_the_due_time() {
 }
 
 #[tokio::test]
-async fn fan_out_starts_one_report_per_broker_ahead_of_other_work() {
-    let run = TestRun::new(fan_out_reports);
-    let request = ReportRequest { brokers: vec![Broker::North, Broker::South], note: None };
-    assert_eq!(fan_out_reports.test(&run, request).await, Outcome::Succeeded(()));
-    let started = run.started(render_report);
-    let brokers: Vec<_> = started.iter().map(|start| (start.input, start.priority)).collect();
-    assert_eq!(brokers, [(Broker::North, Some(5)), (Broker::South, Some(5))]);
+async fn a_report_request_passes_its_broker_on() {
+    let run = TestRun::new(request_report);
+    let request = ReportRequest { broker: Broker::North, note: Some("for the audit".into()) };
+    assert_eq!(request_report.test(&run, request).await, Outcome::Succeeded(Broker::North));
+    assert_eq!(run.progress_lines(), ["note: for the audit"]);
 }
 
 #[tokio::test]

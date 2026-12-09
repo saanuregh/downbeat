@@ -58,7 +58,7 @@ The console offers these options:
 
 | Option | Effect |
 | --- | --- |
-| Dry run | The task is told it is a dry run; what it leaves out is up to the task. Only for a task that supports dry runs. Only the children that support dry runs follow it, as dry runs too; the preview lists them, and the chain says why the others were left out. A task the run starts with `run.start` gets a real run, unless that start asks for a dry run. |
+| Dry run | The task is told it is a dry run; what it leaves out is up to the task. Only for a task that supports dry runs. Only the children that support dry runs follow it, as dry runs too; the preview lists them, and the chain says why the others were left out. |
 | Without children | Nothing linked after this task starts when the run ends. |
 | Even if the same work is already queued | Otherwise a start with the same input joins the run already queued. |
 | Ignore conditions | Run even when one of the task's checks would skip it, and even when the date is not ready. The checks are: whether the task takes this input (`accepts`), whether the date is one of its dates (`dates`), whether another task it needs succeeded (a need), whether the input changed (`if_changed`), and whether a newer date already succeeded (`latest_date_only`). |

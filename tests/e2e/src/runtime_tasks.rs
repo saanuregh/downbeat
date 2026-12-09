@@ -58,17 +58,6 @@ pub async fn takes_lopsided(_run: Run, input: Wrapped) -> TaskResult<Text> {
     Ok(Text { text: input.inner.kept })
 }
 
-/// Starts `takes_lopsided` with an unknown field, and returns what the start answered.
-#[task]
-pub async fn starts_lopsided(run: Run) -> TaskResult<Text> {
-    let input = Wrapped { inner: Lopsided { kept: "a".into(), written_only: "b".into() } };
-    let text = match run.start(takes_lopsided, input).await {
-        Ok(started) => format!("started {}", started.run_id()),
-        Err(error) => format!("{error:?}"),
-    };
-    Ok(Text { text })
-}
-
 /// Tries to save a checkpoint over 64 KiB, and returns what it answered.
 #[task]
 pub async fn checkpoints_too_much(run: Run) -> TaskResult<Text> {
@@ -182,14 +171,6 @@ pub async fn needs_a_rehearsed_task(_run: Run) -> TaskResult<()> {
 #[task]
 pub async fn only_when_changed(_run: Run, input: Text) -> TaskResult<Text> {
     Ok(input)
-}
-
-/// Starts `only_when_changed` with the text `same`.
-#[task]
-pub async fn starts_only_when_changed(run: Run, input: Text) -> TaskResult<Text> {
-    let _ = input;
-    let started = run.start(only_when_changed, Text { text: "same".into() }).await?;
-    Ok(Text { text: started.run_id().to_string() })
 }
 
 /// Skipped unless its number is positive; `after_may_skip` follows it with `.after`. Its schedule
@@ -375,7 +356,6 @@ pub(crate) fn runtime_rules_tasks(pipeline: &mut Pipeline<AppState>, schedules: 
             holidays_of: vec![Market::Nse],
         }),
     ));
-    pipeline.task(starts_lopsided);
     pipeline.task(checkpoints_too_much);
     pipeline.task(kills_itself).attempts(2).backoff(1.seconds());
     pipeline.task(exits_with_three).attempts(2).backoff(1.seconds());
@@ -405,7 +385,6 @@ pub(crate) fn runtime_rules_tasks(pipeline: &mut Pipeline<AppState>, schedules: 
     pipeline.task(changed_after_rehearsal).if_changed().after(rehearses_a_change);
     pipeline.task(rehearsed_need);
     pipeline.task(needs_a_rehearsed_task).needs(rehearsed_need.done_within(1.minutes()));
-    pipeline.task(starts_only_when_changed);
     // Its input is zero, which `positive` does not accept, so every run it starts is skipped.
     pipeline.task(may_skip).accepts(positive).schedules(
         schedules.when_in(&[ScheduleGroup::Firing], every(10.minutes()).named("may_skip_zero").input(Number { n: 0 })),

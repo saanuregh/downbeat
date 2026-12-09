@@ -8,9 +8,9 @@ use tokio::sync::watch;
 use tokio::time::{Instant, sleep_until};
 use tokio_util::sync::CancellationToken;
 
+use super::WorkerContext;
 use super::child_handle::ChildHandle;
 use super::lease::{Lease, StopReason};
-use super::{WorkerContext, start_from_task};
 use crate::child_process::protocol::{ChildEnding, FromChild, RunInfo, ToChild};
 use crate::process::{Group, describe_exit};
 use crate::program_runner::{self, ProgramEnding, Redaction, RunVariables, Running};
@@ -204,7 +204,7 @@ pub(crate) async fn function(
                 None => return (crashed(child).await, Vec::new()),
                 Some(FromChild::Ended { ending, warnings }) => return (CallEnding::Ended(ending), warnings),
                 Some(message) => {
-                    if let Err(reason) = answer(context, child, run, lease, message, &mut has_checkpoint).await {
+                    if let Err(reason) = answer(child, lease, message, &mut has_checkpoint).await {
                         break CallEnding::Stopped(reason);
                     }
                 }
@@ -248,7 +248,7 @@ pub(crate) async fn function(
                     return (with_latest(stop, has_checkpoint, stopped_with), Vec::new());
                 }
                 Some(message) => {
-                    if let Err(reason) = answer(context, child, run, lease, message, &mut has_checkpoint).await {
+                    if let Err(reason) = answer(child, lease, message, &mut has_checkpoint).await {
                         child.process.kill();
                         return (CallEnding::Stopped(reason), Vec::new());
                     }
@@ -270,9 +270,7 @@ pub(crate) async fn function(
 /// Handles what a running function sends besides its ending, and notes a checkpoint it stores. Its
 /// database work stops when the lease says the run may be someone else's, which this returns.
 async fn answer(
-    context: &WorkerContext,
     child: &mut ChildHandle,
-    run: &RunRow,
     lease: &Lease,
     message: FromChild,
     has_checkpoint: &mut bool,
@@ -289,22 +287,11 @@ async fn answer(
             let result = match stored {
                 Ok(Ok(true)) => {
                     *has_checkpoint = true;
-                    Ok(None)
+                    Ok(())
                 }
                 Ok(Ok(false)) => Err("this worker no longer holds the run".to_owned()),
                 Ok(Err(error)) => Err(error.to_string()),
                 Err(_) => Err("storing the checkpoint took too long".to_owned()),
-            };
-            let _ = child.send(&ToChild::Answer { request, result }).await;
-        }
-        FromChild::Start { request, start } => {
-            let started = tokio::select! {
-                started = tokio::time::timeout(ANSWER_WITHIN, start_from_task(context, run, start)) => started,
-                reason = lease_lost(&mut stop) => return Err(reason),
-            };
-            let result = match started {
-                Ok(result) => result.map(Some),
-                Err(_) => Err("starting the task took too long".to_owned()),
             };
             let _ = child.send(&ToChild::Answer { request, result }).await;
         }

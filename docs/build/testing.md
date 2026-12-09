@@ -71,8 +71,6 @@ test of another task makes its own:
 
 | Reader | Returns |
 | --- | --- |
-| `run.started(task)` | The starts of one task, in order, as `RecordedStart`s: the `input`, decoded through the task's input type, and each [start option](../integrate/api.md#start-options) as a field, such as `priority`, `wait_until` or `for_date`. `timeout` is `None` for the task's own, or a `Duration`, zero for `.no_timeout()`. |
-| `run.started_all()` | Every start, of any task, in order, with the task's name in `task` and the input as JSON. |
 | `run.progress_lines()` | The progress lines, in order. |
 | `run.warnings()` | What the function passed to `run.warn`, every call in order, uncut. |
 | `run.checkpoints::<S>()` | The checkpoints saved, in order, decoded as `S`. |

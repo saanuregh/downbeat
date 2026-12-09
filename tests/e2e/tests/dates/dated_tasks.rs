@@ -1,4 +1,4 @@
-//! Dated tasks: the date a run is for, from a schedule, a start, a link or `run.start`; which dates
+//! Dated tasks: the date a run is for, from a schedule, a start or a link; which dates
 //! a task has; and the rules that read the date (same work, `if_changed`, needs, the latest date
 //! only, backfills).
 
@@ -105,7 +105,7 @@ async fn a_start_without_a_date_is_for_the_default_date_and_joins_the_same_work_
 }
 
 #[tokio::test]
-async fn a_linked_child_and_run_start_inherit_the_date_and_for_date_overrides_it() {
+async fn a_linked_child_inherits_the_date() {
     let database = Database::fresh().await;
     let pool = &database.pool;
     let rpc = local_rpc(&database).await;
@@ -123,15 +123,6 @@ async fn a_linked_child_and_run_start_inherit_the_date_and_for_date_overrides_it
     rpc.start_task("undated_parent", ()).await;
     let after_undated = support::finished_task(pool, "dated_after_undated", SOON).await;
     assert_eq!(after_undated.output, Some(json!(today())), "an undated parent's child takes the default date");
-
-    let starter = rpc.start_task_with("dated_starter", input(()).for_date(day)).await;
-    let ended = finished(pool, starter.run_id(), SOON).await;
-    assert_eq!(ended.status, "succeeded", "{}", ended.reason);
-    let ids: Vec<Uuid> =
-        ended.output.unwrap()["text"].as_str().unwrap().split(',').map(|id| id.parse().unwrap()).collect();
-    assert_eq!(for_date(pool, ids[0]).await, Some(day), "run.start passes the caller's date");
-    assert_eq!(for_date(pool, ids[1]).await, Some(date("2030-01-02")), ".for_date overrides it");
-    assert_eq!(for_date(pool, ids[2]).await, None, "an undated task ignores it");
 }
 
 #[tokio::test]
@@ -351,10 +342,6 @@ fn run_once_calls_a_dated_task_for_the_date_given_or_the_default_date() {
     let (ok, printed) = e2e_app(&["run-once", "dated_child", "--input", r#"{"text":"a"}"#]);
     assert!(ok, "{printed}");
     assert!(printed.contains(&format!("a then {}", latest_odd_on_or_before(today()))), "{printed}");
-
-    let (ok, printed) = e2e_app(&["run-once", "dated_starter"]);
-    assert!(!ok, "run-once refuses run.start: {printed}");
-    assert!(printed.contains("run-once cannot start other tasks"), "{printed}");
 }
 
 #[test]

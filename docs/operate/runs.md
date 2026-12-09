@@ -113,7 +113,7 @@ failure the developer allowed to retry (`retry_on`).
 | `person` | A person, in the console. |
 | `client` | A program with an API key, or code in the product through `InAppClient`. |
 | `backfill` | A backfill. |
-| `task` | Another task, through `run.start`. |
+| `task` | Another task, through `run.start`, in an earlier version. No run starts this way now. |
 
 The run's page names the person or program, and the schedule when someone ran a schedule now.
 

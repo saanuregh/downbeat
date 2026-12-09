@@ -96,8 +96,6 @@ limits, no database. It prints the `Outcome`, and exits with failure when the ou
   there is no database: needs, `if_changed`, `latest_date_only` and `.until_done()`.
 - A task that takes the definition's [state](../build/tasks.md#state) builds it first, in this
   process. `check`, `start`, `health` and the server never build it.
-- A `run.start(…)` in the function fails the run, naming the task, because there is no database to
-  start it in.
 - A program task's program starts as a worker would start it, with its input on standard input,
   and its standard output and error go to the terminal, redacted as a worker redacts them. Exit status 75 prints `NotReady`, and 76 `Skipped`. It has no timeout. A
   program step (`run.run_program`) in a function runs the same way.

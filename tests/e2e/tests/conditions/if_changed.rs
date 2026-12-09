@@ -127,7 +127,7 @@ async fn if_changed_with_one_per_compares_only_succeeded_rows_with_the_same_turn
 }
 
 #[tokio::test]
-async fn if_changed_leaves_runs_started_by_a_client_a_caller_or_a_task_alone() {
+async fn if_changed_leaves_runs_started_by_a_client_or_a_caller_alone() {
     let database = Database::fresh().await;
     let rpc = local_rpc(&database).await;
     let app_client = InAppClient::connect(definition, &database.url).await.unwrap();
@@ -143,13 +143,6 @@ async fn if_changed_leaves_runs_started_by_a_client_a_caller_or_a_task_alone() {
     let by_caller = rpc.start("only_when_changed", &same()).send().await.unwrap().run_id();
     let done = finished(&database.pool, by_caller, SOON).await;
     assert_eq!((done.started_by.as_str(), done.status.as_str()), ("client", "succeeded"), "{}", done.reason);
-
-    let parent = app_client.start(starts_only_when_changed, Text { text: "go".into() }).await.unwrap();
-    let parent = finished(&database.pool, parent.run_id(), SOON).await;
-    assert_eq!(parent.status, "succeeded", "{}", parent.reason);
-    let by_task: Uuid = parent.output.unwrap()["text"].as_str().unwrap().parse().unwrap();
-    let done = finished(&database.pool, by_task, SOON).await;
-    assert_eq!((done.started_by.as_str(), done.status.as_str()), ("task", "succeeded"), "{}", done.reason);
 }
 
 // Rule 6.7: a dry run's success is not the input's last success.

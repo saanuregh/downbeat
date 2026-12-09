@@ -1,4 +1,4 @@
-//! Tasks for tests of dated tasks: the date a run is for, how children and `run.start` inherit it,
+//! Tasks for tests of dated tasks: the date a run is for, how children inherit it,
 //! which dates a task has (undated tasks too), when a date is ready, and the rules that read it. The
 //! schedules here exist only in the `Firing` schedule group, which tests drive one engine step at a
 //! time, and `Rules`, where they never fire.
@@ -70,21 +70,10 @@ pub async fn dated_after_middle(_run: Run, date: ForDate, input: Text) -> TaskRe
     Ok(Text { text: format!("{} at last on {date}", input.text) })
 }
 
-/// Dated, no input: what `dated_starter` starts.
+/// Dated, no input.
 #[task]
 pub async fn dated_target(_run: Run, date: ForDate) -> TaskResult<NaiveDate> {
     Ok(*date)
-}
-
-/// Starts `dated_target` for its own date and for the day before, and `echo`, which is undated;
-/// returns the three run ids, comma-separated.
-#[task]
-pub async fn dated_starter(run: Run, date: ForDate) -> TaskResult<Text> {
-    let same = run.start(dated_target, ()).await?;
-    let before = date.pred_opt().unwrap_or(*date);
-    let earlier = run.start(dated_target, ()).for_date(before).await?;
-    let undated = run.start(crate::echo, Text { text: "undated".into() }).await?;
-    Ok(Text { text: format!("{},{},{}", same.run_id(), earlier.run_id(), undated.run_id()) })
 }
 
 /// Needs `dated_parent` to have succeeded for the same date.
@@ -332,7 +321,6 @@ pub(crate) fn dated_rules_tasks(pipeline: &mut Pipeline<AppState>, schedules: Sc
     pipeline.task(undated_middle).after(dated_parent);
     pipeline.task(dated_after_middle).after(undated_middle);
     pipeline.task(dated_target);
-    pipeline.task(dated_starter);
     pipeline.task(needs_same_date).needs(dated_parent.done_on_same_date());
     pipeline.task(latest_only).latest_date_only();
     pipeline.task(dated_program);

@@ -23,16 +23,13 @@ use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 use tracing::Instrument;
 
-use self::protocol::{ChildEnding, ChildStart, FromChild, RunInfo, ToChild};
+use self::protocol::{ChildEnding, FromChild, RunInfo, ToChild};
 use crate::definition::Definition;
 use crate::registry::Registry;
-use crate::task::{
-    Body, KeyedInput, MAX_VALUE_BYTES, ProgramSpec, Run, RunLink, RunStartRequest, Started, TaskEnding, TaskError,
-    Warnings, storable_text,
-};
+use crate::task::{Body, MAX_VALUE_BYTES, ProgramSpec, Run, RunLink, TaskEnding, TaskError, Warnings, storable_text};
 
 /// Answers the running function waits for, by request number.
-type Pending = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Option<Started>, String>>>>>;
+type Pending = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<(), String>>>>>;
 
 /// Runs the child until the worker closes the socket.
 pub(crate) fn main<S>(definition: fn() -> Definition<S>, descriptor: &str) -> std::process::ExitCode {
@@ -140,7 +137,6 @@ fn go(
         registry: Arc::clone(registry),
         kill_grace: registry.task(&info.task).map_or(registry.settings.kill_grace, |task| registry.kill_grace(task)),
         next: AtomicU64::new(0),
-        starts: AtomicU64::new(0),
         warnings: Mutex::new(Warnings::default()),
     });
     let run = Run {
@@ -212,14 +208,12 @@ struct ChildLink {
     kill_grace: Duration,
     /// Request numbers for answers the function waits for.
     next: AtomicU64,
-    /// How many `run.start` calls this call of the function has made: a start's position.
-    starts: AtomicU64,
     /// What this call warned about, sent with its ending.
     warnings: Mutex<Warnings>,
 }
 
 impl ChildLink {
-    fn ask(&self, message: impl FnOnce(u64) -> FromChild) -> oneshot::Receiver<Result<Option<Started>, String>> {
+    fn ask(&self, message: impl FnOnce(u64) -> FromChild) -> oneshot::Receiver<Result<(), String>> {
         let request = self.next.fetch_add(1, Ordering::SeqCst);
         let (answer, receiver) = oneshot::channel();
         self.pending.lock().expect("pending answers").insert(request, answer);
@@ -241,37 +235,13 @@ impl RunLink for ChildLink {
         let answer = self.ask(|request| FromChild::Checkpoint { state, request });
         Box::pin(async move {
             match answer.await {
-                Ok(Ok(_)) => Ok(()),
+                Ok(Ok(())) => Ok(()),
                 Ok(Err(error)) => Err(TaskError::msg(error)),
                 Err(_) => Err(TaskError::msg("the worker went away before the checkpoint was stored")),
             }
         })
     }
 
-    fn start(
-        &self,
-        request: RunStartRequest,
-    ) -> Pin<Box<dyn Future<Output = crate::task::TaskResult<Started>> + Send + '_>> {
-        Box::pin(async move {
-            let task = self
-                .registry
-                .task(&request.task)
-                .ok_or_else(|| TaskError::msg(format!("there is no task named {}", request.task)))?;
-            let mut options = request.request;
-            let KeyedInput { input, hash: input_hash, turn_value } =
-                task.spec.keyed(std::mem::take(&mut options.input), true).map_err(TaskError::msg)?;
-            options.input = input;
-            let position = self.starts.fetch_add(1, Ordering::SeqCst);
-            let start = ChildStart { task: request.task, request: options, input_hash, turn_value, position };
-            let answer = self.ask(|request| FromChild::Start { request, start });
-            match answer.await {
-                Ok(Ok(Some(started))) => Ok(started),
-                Ok(Ok(None)) => Err(TaskError::msg("the worker gave no run for this start")),
-                Ok(Err(error)) => Err(TaskError::msg(error)),
-                Err(_) => Err(TaskError::msg("the worker went away before the task was started")),
-            }
-        })
-    }
     fn run_program<'a>(
         &'a self,
         run: &'a Run,

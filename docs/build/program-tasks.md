@@ -42,7 +42,7 @@ so it must be quick.
 | Standard streams | Standard output passes on to the worker's and is never stored. Standard error passes on to the worker's too, and its last 16 KiB is stored with a failed run. Both are redacted first, as the next row says. |
 | Secrets | Each line of standard output and standard error is redacted before it reaches the worker's log or the stored tail: the value of every secret variable (`pass_secret_env`, the program's or the definition's) is replaced with `[redacted]`. Values under 4 bytes are not hidden. A line over 64 KiB is read in pieces of about 64 KiB, and a value split between two pieces is still hidden. |
 | Stopping | At a timeout or a cancel, the program's process group gets SIGTERM, then SIGKILL after the grace period. A lost lease kills the group at once, even during the grace period. Anything it leaves running in its process group is killed when it exits. |
-| Not available | Progress, warnings, checkpoints and `run.start`. Another attempt starts the program again. |
+| Not available | Progress, warnings and checkpoints. Another attempt starts the program again. |
 
 When the program's work is ported later, `#[program]` becomes `#[task]` on a function of the same
 name. Its history and its place in every pipeline carry over.

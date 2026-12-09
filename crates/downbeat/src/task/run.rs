@@ -1,8 +1,7 @@
 //! `Run`: what a task function knows about the run it is doing, and how it talks back.
 
 use std::fmt;
-use std::future::{Future, IntoFuture};
-use std::marker::PhantomData;
+use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
@@ -13,9 +12,7 @@ use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use super::{
-    DatedTask, Program, ProgramSpec, Started, SupportsDryRun, Task, TaskData, TaskEnding, TaskError, TaskResult,
-};
+use super::{Program, ProgramSpec, TaskData, TaskEnding, TaskError, TaskResult};
 use crate::task::ProgramEnv;
 
 /// The run a task function is doing.
@@ -58,7 +55,6 @@ pub(crate) trait RunLink: Send + Sync {
     fn progress(&self, text: String);
     fn warn(&self, text: String);
     fn checkpoint(&self, state: Value) -> Pin<Box<dyn Future<Output = TaskResult<()>> + Send + '_>>;
-    fn start(&self, request: RunStartRequest) -> Pin<Box<dyn Future<Output = TaskResult<Started>> + Send + '_>>;
 
     /// Runs a program step of `run` to its exit. A test run records it instead.
     fn run_program<'a>(
@@ -66,13 +62,6 @@ pub(crate) trait RunLink: Send + Sync {
         run: &'a Run,
         program: ProgramSpec,
     ) -> Pin<Box<dyn Future<Output = TaskResult<()>> + Send + 'a>>;
-}
-
-/// A `run.start(…)` request: the task, and the input and options the RPC's start takes.
-#[derive(Debug, Clone)]
-pub(crate) struct RunStartRequest {
-    pub(crate) task: String,
-    pub(crate) request: crate::rpc::types::StartRequest,
 }
 
 /// The largest input, output or checkpoint the engine stores, in bytes.
@@ -136,25 +125,6 @@ impl Run {
         self.last_checkpoint.clone().and_then(|state| serde_json::from_value(state).ok())
     }
 
-    /// Start another task. Calling it again on a later attempt of this run does not start a second
-    /// run: the engine keys the request on this run and the position of the call. A dated task is
-    /// started for this run's date, unless `.for_date(…)` names another.
-    #[allow(clippy::needless_pass_by_value)] // The input is the request's: passing it is handing it over.
-    pub fn start<J: Task>(&self, task: J, input: J::Input) -> Start<'_, J> {
-        let _ = task;
-        Start {
-            task: PhantomData,
-            run: self,
-            request: serde_json::to_value(&input)
-                .map_err(|error| TaskError::msg(format!("the input to {} could not be encoded: {error}", J::NAME)))
-                .map(|input| {
-                    let mut request = crate::rpc::types::StartRequest::new(input);
-                    request.for_date = self.for_date;
-                    RunStartRequest { task: J::NAME.to_owned(), request }
-                }),
-        }
-    }
-
     /// Runs a program as one step of this task, to its exit, as a `#[program]` runs its program: a
     /// cleared environment with its `pass_env` and `env` variables and the run's `TASK_*` variables,
     /// no shell, a value that looks like an option refused, and its standard output and error
@@ -215,8 +185,7 @@ impl Run {
         self.id
     }
 
-    /// A run for `run-once`, for this date: attempt 1, due now, and `run.start` fails, because
-    /// `run-once` has no database to start another task in.
+    /// A run for `run-once`, for this date: attempt 1, due now.
     pub(crate) fn for_run_once(for_date: Option<NaiveDate>, zone: Tz, dry_run: bool, program_env: ProgramEnv) -> Self {
         Run {
             id: Uuid::nil(),
@@ -230,57 +199,6 @@ impl Run {
             last_checkpoint: None,
             link: Arc::new(RunOnceLink { program_env }),
         }
-    }
-}
-
-/// A pending `run.start(…)` of the task `J`. Await it, optionally after setting the start's
-/// options, such as `.priority(…)`, `.wait_until(…)` or `.without_children()`; `.dry_run()` only
-/// for a task whose function takes `dry_run: DryRun`, and `.for_date(…)` only for a dated task.
-#[must_use = "a start request does nothing until it is awaited"]
-pub struct Start<'a, J> {
-    run: &'a Run,
-    request: TaskResult<RunStartRequest>,
-    task: PhantomData<fn() -> J>,
-}
-
-impl<J> fmt::Debug for Start<'_, J> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Start").field("request", &self.request).finish_non_exhaustive()
-    }
-}
-
-impl<J: Task> Start<'_, J> {
-    downbeat_client::start_setters!(common, |this| this.request.as_mut().ok().map(|start| &mut start.request));
-
-    /// A dry run: the function's `dry_run: DryRun` is on. Only for a task that takes `DryRun`.
-    pub fn dry_run(mut self) -> Self
-    where
-        J: SupportsDryRun,
-    {
-        if let Ok(start) = &mut self.request {
-            start.request.dry_run = true;
-        }
-        self
-    }
-
-    /// The date the run is for, in place of this run's date. Only for a dated task.
-    pub fn for_date(mut self, date: NaiveDate) -> Self
-    where
-        J: DatedTask,
-    {
-        if let Ok(start) = &mut self.request {
-            start.request.for_date = Some(date);
-        }
-        self
-    }
-}
-
-impl<'a, J> IntoFuture for Start<'a, J> {
-    type Output = TaskResult<Started>;
-    type IntoFuture = Pin<Box<dyn Future<Output = TaskResult<Started>> + Send + 'a>>;
-
-    fn into_future(self) -> Self::IntoFuture {
-        Box::pin(async move { self.run.link.start(self.request?).await })
     }
 }
 
@@ -299,8 +217,7 @@ pub(crate) fn decode<T: TaskData>(value: Value) -> std::result::Result<T, String
     serde_json::from_value(value).map_err(|error| error.to_string())
 }
 
-/// The link of a `run-once` run: progress and checkpoints go nowhere, warnings go to stderr, and
-/// a start fails. Its program steps get the definition's variables.
+/// The link of a `run-once` run: progress and checkpoints go nowhere, warnings go to stderr. Its program steps get the definition's variables.
 struct RunOnceLink {
     program_env: ProgramEnv,
 }
@@ -314,12 +231,6 @@ impl RunLink for RunOnceLink {
 
     fn checkpoint(&self, _state: Value) -> Pin<Box<dyn Future<Output = TaskResult<()>> + Send + '_>> {
         Box::pin(async { Ok(()) })
-    }
-
-    fn start(&self, request: RunStartRequest) -> Pin<Box<dyn Future<Output = TaskResult<Started>> + Send + '_>> {
-        let message =
-            format!("run-once cannot start other tasks: {}; start it from the console or the API", request.task);
-        Box::pin(async move { Err(TaskError::msg(message)) })
     }
 
     fn run_program<'a>(

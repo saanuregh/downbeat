@@ -72,15 +72,6 @@ async fn snapshot_candles(_run: Run, day: TradingDay) -> TaskResult<Candles> {
     Ok(Candles { day, rows: 1 })
 }
 
-/// Asks for tomorrow's snapshot, to run alone a day after this run was due.
-#[task]
-async fn snapshot_tomorrow(run: Run, day: TradingDay) -> TaskResult<()> {
-    let tomorrow = TradingDay(day.0.succ_opt().unwrap());
-    let at = run.due_at() + chrono::TimeDelta::days(1);
-    run.start(snapshot_candles, tomorrow).wait_until(at).without_children().await?;
-    Ok(())
-}
-
 #[task]
 async fn token_refresh(_run: Run) -> TaskResult<()> {
     Ok(())
@@ -131,7 +122,6 @@ fn end_of_day(pipeline: &mut Pipeline<Market>) {
         .retry_on([RetryOn::Error, RetryOn::Timeout])
         .after(bhav_archive.map(|a: Archive| OhlcInput { date: a.day.0, broker_id: 2 }));
     pipeline.task(day_report).after((bhav_archive, bhav_candles));
-    pipeline.task(snapshot_tomorrow);
 }
 
 /// A dated task: it works for one date, and takes a broker as its other input.
@@ -285,21 +275,6 @@ fn not_compared_fields_do_not_change_identity() {
     let a = Archive { day, sha256: "x".into(), count: 1, fetched_at: "t1".into() };
     let b = Archive { fetched_at: "t2".into(), ..a.clone() };
     assert_eq!(a.identity(), b.identity());
-}
-
-#[tokio::test]
-async fn a_test_sees_the_options_a_task_started_with() {
-    let due = chrono::TimeZone::with_ymd_and_hms(&chrono::Utc, 2026, 11, 20, 12, 0, 0).unwrap();
-    let run = TestRun::new(snapshot_tomorrow).due(due);
-    let day = TradingDay(downbeat::date!("2026-11-20"));
-    assert_eq!(snapshot_tomorrow.test(&run, day).await, Outcome::Succeeded(()));
-
-    let started = run.started_all();
-    let start = &started[0];
-    assert_eq!(start.task, "snapshot_candles");
-    assert_eq!(start.input, serde_json::json!("2026-11-21"));
-    assert_eq!(start.wait_until, Some(due + chrono::TimeDelta::days(1)));
-    assert!(start.without_children && !start.even_if_queued);
 }
 
 // ---- What the derive publishes about each field: values to pick from and descriptions.

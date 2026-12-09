@@ -43,8 +43,8 @@ pub use program::{EXIT_NOT_READY, EXIT_SKIP, Program, ProgramSpec, program_spec}
 pub(crate) use program::{ProgramEnv, env_names};
 pub use queue::Queue;
 pub(crate) use queue::is_queue_name;
-pub use run::{MAX_VALUE_BYTES, Run, Start};
-pub(crate) use run::{RunLink, RunStartRequest, decode, storable_text, without_nul};
+pub use run::{MAX_VALUE_BYTES, Run};
+pub(crate) use run::{RunLink, decode, storable_text, without_nul};
 pub(crate) use warnings::Warnings;
 
 use crate::schedule::DatesRule;

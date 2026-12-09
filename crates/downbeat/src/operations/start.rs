@@ -128,7 +128,7 @@ pub(crate) async fn start_schedule(
 }
 
 /// A request field is never silently dropped: an undated task's run has no date, so a start that
-/// names one is refused. `run.start` still ignores it, since a dated run's children may be undated.
+/// names one is refused.
 fn refuse_date_of_undated(found: &RegisteredTask, request: &StartRequest) -> Result<(), Error> {
     if request.for_date.is_some() && !found.spec.dated {
         return Err(Error::BadRequest(format!(

@@ -7,7 +7,6 @@ errors) is in [The API](api.md); every method is in the [API reference](../refer
 
 | Your code runs | Use | Goes through |
 | --- | --- | --- |
-| In a task function | [`run.start(task, input)`](../build/tasks.md#starting-other-tasks) | The worker, which writes the run |
 | In the product's binary, outside a task (an admin server, say) | `InAppClient` | The engine's tables, with no key |
 | In another service | `downbeat_client::Client` | The API, with a key |
 
