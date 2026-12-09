@@ -100,14 +100,6 @@ async fn clear_intraday_quotes(run: Run) -> TaskResult<()> {
     Ok(())
 }
 
-/// A run for the latest trading day before the occurrence's date, such as Friday's on a Monday.
-fn the_trading_day_before(o: &Occurrence) -> Fire<Dated> {
-    match downbeat::dates::latest_open_before(trading_days, o.date()) {
-        Some(date) => Fire::run().for_date(date),
-        None => Fire::skip("no trading day in the month before"),
-    }
-}
-
 pub(crate) fn reports(pipeline: &mut Pipeline<Market>, deployment: Deployment) {
     pipeline.task(day_report).dates(sessions_after_close).after((fetch_prices, build_candles));
     pipeline.task(day_digest).dates(trading_days).after((fetch_prices, build_candles).map(|(prices, _)| prices.count));
@@ -116,7 +108,7 @@ pub(crate) fn reports(pipeline: &mut Pipeline<Market>, deployment: Deployment) {
         .task(summarise_day)
         .dates(trading_days)
         .schedule(daily_at([time!("18:00")]))
-        .schedule(daily_at([time!("07:30")]).named("summarise_day_next_morning").decide(the_trading_day_before));
+        .schedule(daily_at([time!("07:30")]).named("summarise_day_next_morning").runs_for(RunDate::LatestBefore));
     pipeline.task(publish_summary).dates(trading_days).after(summarise_day);
     pipeline.task(close_ledger).schedule(daily_at([time!("23:30")]));
     pipeline.task(export_ledger).after(close_ledger);
@@ -127,9 +119,10 @@ pub(crate) fn reports(pipeline: &mut Pipeline<Market>, deployment: Deployment) {
     // In dev, the database is not backed up, and the feed is polled once per quarter hour when it
     // publishes, so the demo's console is not flooded with skips.
     let backups = pipeline.task(backup_database);
-    if deployment == Deployment::Production {
-        backups.schedule(daily_at([time!("03:00")]));
-    }
+    match deployment {
+        Deployment::Production => backups.schedule(daily_at([time!("03:00")])),
+        Deployment::Dev => backups.off("only production's database is backed up"),
+    };
     let polls = pipeline.task(poll_feed).keep_runs_for(2.days());
     match deployment {
         Deployment::Production => polls.schedule(every(1.minutes())),

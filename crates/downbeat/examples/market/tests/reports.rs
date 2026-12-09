@@ -71,6 +71,11 @@ fn the_database_is_backed_up_only_in_production() {
     assert_eq!(production().on("backup_database", date(2026, 11, 23)).unwrap().len(), 1);
     let dev = Schedules::of(definition_for(Deployment::Dev)).unwrap();
     assert_eq!(dev.on("backup_database", date(2026, 11, 23)), Err(ScheduleLookup::Unknown("backup_database".into())));
+    let dev = downbeat::testing::check(definition_for(Deployment::Dev)).unwrap().pipelines;
+    assert!(
+        dev.contains("  backup_database\n    off in this deployment: only production's database is backed up\n"),
+        "in dev no one can start it either: {dev}"
+    );
 }
 
 #[test]
