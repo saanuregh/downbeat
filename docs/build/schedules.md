@@ -213,6 +213,8 @@ pipeline
   found, the nearest candidate is asked, and the rule turns it off with its own reason.
 - The task must have a dates rule, and a schedule rule beside `.runs_for` must not also call
   `.for_date`; `check` refuses either.
+- `check`, `schedules` and the console show it after the schedule's times, as in `for the task's
+  latest date before that day`.
 - `check` warns about a dated task with no dates rule whose schedule's rule picks another date with
   `.for_date`: the calendar is then only in that schedule, so a start by hand or a backfill runs on
   any date.
@@ -247,6 +249,7 @@ pipeline.task(sync_account).schedule([1, 2, 3].map(|id| {
 - The run is created at the occurrence and waits, shown as scheduled for later, until the
   occurrence's time plus the delay.
 - Its due time and its date stay the occurrence's.
+- `check`, `schedules` and the console show it after the schedule's times, as `starts 1m later`.
 - A start of the same work that [joins](pipelines.md#the-same-work-is-done-once) the waiting run ends the wait: the run starts
   at the earlier of the two.
 - Keep a delay shorter than the gap to the schedule's next occurrence; `check` fails on one that is

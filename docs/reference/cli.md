@@ -67,8 +67,8 @@ days prints `none soon`. It fails when a rule panics.
 
 ```text
 $ my-product schedules --next 2
-summarise_day: starts summarise_day, Asia/Kolkata daily at 18:00, decided by a rule
-  Mon 2026-12-07 18:00 for 2026-12-07
+summarise_day: starts summarise_day, Asia/Kolkata daily at 18:00, decided by a rule, starts 15m later
+  Mon 2026-12-07 18:00 for 2026-12-07, starts 15m later
   Tue 2026-12-08 18:00 for 2026-12-08, starts 15m later
 ```
 
