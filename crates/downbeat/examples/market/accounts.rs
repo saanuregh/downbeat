@@ -63,14 +63,14 @@ pub(crate) async fn refresh_token(run: Run) -> TaskResult<RefreshReport> {
 
 /// Tells the users whose token could not be refreshed.
 #[task]
-async fn notify_users(run: Run, report: RefreshReport) -> TaskResult<()> {
+pub(crate) async fn notify_users(run: Run, report: RefreshReport) -> TaskResult<()> {
     run.progress(format!("telling the users of {} accounts", report.failed));
     Ok(())
 }
 
 /// Records that every token was refreshed.
 #[task]
-async fn confirm_refreshed(run: Run, report: RefreshReport) -> TaskResult<()> {
+pub(crate) async fn confirm_refreshed(run: Run, report: RefreshReport) -> TaskResult<()> {
     run.progress(format!("all {} tokens refreshed", report.refreshed));
     Ok(())
 }
@@ -99,7 +99,7 @@ async fn expire_tokens(run: Run, broker: Broker) -> TaskResult<()> {
 
 /// Settles the day's trades at a broker, once the broker has closed its books.
 #[task]
-async fn settle_trades(run: Run, date: ForDate, broker: Broker) -> TaskResult<()> {
+pub(crate) async fn settle_trades(run: Run, date: ForDate, broker: Broker) -> TaskResult<()> {
     run.progress(format!("settling the trades of {date} at {broker}"));
     Ok(())
 }
@@ -168,11 +168,15 @@ pub(crate) fn accounts(pipeline: &mut Pipeline<Market>, deployment: Deployment) 
     pipeline.task(send_statement);
     // Each broker's dates and ready time depend on the broker, so the dates rule and the not_before
     // function take the input. At
-    // 17:00 South's books are not closed yet: that run waits until 17:30.
+    // 17:00 South's books are not closed yet: that run waits until 17:30. The 20:00 time is a
+    // second chance: it makes no run once the date's trades at that broker are settled.
     let brokers = [(Broker::North, "north"), (Broker::South, "south")];
     pipeline.task(settle_trades).dates(settlement_days).not_before(books_closed).schedule(brokers.map(
         |(broker, name)| {
-            daily_at([time!("17:00"), time!("20:00")]).with_input(broker).named(format!("settle_trades_{name}"))
+            daily_at([time!("17:00"), time!("20:00")])
+                .with_input(broker)
+                .named(format!("settle_trades_{name}"))
+                .unless_already_done()
         },
     ));
     pipeline.task(expire_tokens).dates(trading_days).schedule(

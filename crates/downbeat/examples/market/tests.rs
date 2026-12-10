@@ -1,5 +1,6 @@
-//! How a product tests its tasks and its schedules: functions are called directly, and schedules
-//! are asked about any date, with no database and no waiting.
+//! How a product tests its tasks, its schedules and its chains: functions are called directly,
+//! schedules are asked about any date, and chains are played out step by step, with no database
+//! and no waiting.
 
 use crate::{Deployment, Exchange, Market, definition_for, fetch_prices};
 use downbeat::chrono::{NaiveDate, NaiveTime, TimeZone, Utc};
@@ -8,6 +9,7 @@ use downbeat::{Outcome, time};
 
 mod accounts;
 mod batch;
+mod chains;
 mod reports;
 
 fn date(year: i32, month: u32, day: u32) -> NaiveDate {

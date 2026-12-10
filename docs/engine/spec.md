@@ -397,7 +397,7 @@ hashes are equal. Every run has a date (rule 1.9).
 
 ## 6. Conditions
 
-Modules: `worker/prepare.rs`, `evaluate.rs`, `store/history.rs`, `pipeline/need.rs`.
+Modules: `worker/prepare.rs`, `evaluate.rs`, `conditions.rs`, `store/history.rs`, `pipeline/need.rs`.
 
 1. Conditions must be evaluated only while the run has not begun (`calls = 0`), and must be
    skipped entirely when the run was started with `ignore_conditions`. Every later run of the chain
@@ -414,6 +414,10 @@ Modules: `worker/prepare.rs`, `evaluate.rs`, `store/history.rs`, `pipeline/need.
    order written; then the link's `.when_changed()` (rule 6.7). The first that
    stops the run decides. An `accepts` rule that panics or fails stops the run in its own place, so
    a date off still skips the run, because the date decides before the input is judged.
+   The worker and the test kit's `ChainTest` decide by one function, `conditions::decide`, which
+   asks about earlier runs only once every condition before the question has let the run go on,
+   because a test must see the engine's decision and the worker must make no query a condition
+   before it made needless.
 4. An input the task's `accepts` rule does not accept must end the run as `skipped`
    (`not_accepted`), naming the rule by its function's name. It binds every start of the task,
    because it is the task's own.

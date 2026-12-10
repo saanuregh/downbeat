@@ -1,0 +1,268 @@
+//! The decision before a run's first try, after its input is built ([`crate::evaluate`]): the
+//! task's `dates` rule and window for the run's date, then `accepts`, `latest_date_only`, a
+//! schedule's `.unless_already_done()`, needs and a link's `.when_changed()`. The questions about
+//! earlier runs go through [`History`], which the worker answers from the database and
+//! `testing::ChainTest` from its own record, so both decide by this one function. Each question is
+//! asked only when the conditions before it let the run go on, in this order, so the worker makes
+//! the same round trips, in the same order, as the conditions it checks.
+
+use std::future::Future;
+use std::time::Duration;
+
+use chrono::{DateTime, NaiveDate, Utc};
+use serde_json::Value;
+use uuid::Uuid;
+
+use crate::dates::CallAt;
+use crate::evaluate::{ComparedHandOver, Evaluated, NotAccepted, NotEvaluated};
+use crate::pipeline::NeedTest;
+use crate::reasons;
+use crate::registry::{RegisteredTask, Registry};
+use crate::rpc::types::{SkippedBecause, StartedBy};
+use crate::store::history::LastSuccess;
+use crate::store::runs::Timeout;
+use crate::task::Turn;
+
+/// The questions the conditions ask about earlier runs. Only real successes count, never a dry
+/// run. Each answer is a future, so the worker can ask the database; a record in memory answers at
+/// once.
+pub(crate) trait History: Sync {
+    /// Why an answer could not be read.
+    type Error;
+
+    /// The newest date after `date` the task has succeeded for, for `latest_date_only`.
+    fn newest_success_after(
+        &self,
+        task: &str,
+        date: NaiveDate,
+    ) -> impl Future<Output = Result<Option<NaiveDate>, Self::Error>> + Send;
+
+    /// The latest run that did this work, the same task and input for the same date, for a
+    /// schedule's `.unless_already_done()`.
+    fn done_for(
+        &self,
+        task: &str,
+        input_hash: &str,
+        date: NaiveDate,
+    ) -> impl Future<Output = Result<Option<Uuid>, Self::Error>> + Send;
+
+    /// Whether the task has succeeded for this date, for a `done_on_same_date()` need.
+    fn succeeded_on_date(&self, task: &str, date: NaiveDate) -> impl Future<Output = Result<bool, Self::Error>> + Send;
+
+    /// Whether the task has succeeded within this long, outside a backfill, for a `done_within`
+    /// need.
+    fn succeeded_within(&self, task: &str, within: Duration) -> impl Future<Output = Result<bool, Self::Error>> + Send;
+
+    /// The task's latest success for this date through the link after `parents`, with what its
+    /// parent runs handed over; with a turn key, only one that held that turn. For
+    /// `.when_changed()`.
+    fn last_success_through(
+        &self,
+        task: &str,
+        date: NaiveDate,
+        turn_key: Option<&str>,
+        parents: &[&str],
+    ) -> impl Future<Output = Result<Option<LastSuccess>, Self::Error>> + Send;
+}
+
+/// What the conditions read about the run itself.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct RunFacts<'a> {
+    pub(crate) for_date: NaiveDate,
+    pub(crate) started_by: StartedBy,
+    /// The schedule that made the run, if one did.
+    pub(crate) schedule: Option<&'a str>,
+    /// Whether a person or a program asked for the run, as a retry of a linked run does.
+    pub(crate) has_actor: bool,
+    /// The run was started with `ignore_conditions`: it checks none of them.
+    pub(crate) ignore_conditions: bool,
+    /// Its chain was started with `ignore_conditions`: it checks neither the `dates` rule nor the
+    /// window.
+    pub(crate) chain_ignores_conditions: bool,
+    /// When it became due, from when its task's `start_within` counts.
+    pub(crate) became_due: DateTime<Utc>,
+    /// The timeout a person gave the run, if any.
+    pub(crate) timeout: Option<Timeout>,
+    /// The turn the run takes, from its prepared input.
+    pub(crate) turn_key: &'a str,
+}
+
+/// What the conditions decide about a run before its first try.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Fate {
+    /// Every condition lets it go ahead.
+    Go,
+    /// It ends skipped, with this reason.
+    Skipped { because: SkippedBecause, reason: String },
+    /// Its latest start has passed: it ends expired, with this reason.
+    Expired { reason: String },
+    /// Its date's `not_before` has not come: it waits until then, spending nothing.
+    WaitsUntil { at: DateTime<Utc>, reason: String },
+    /// Its input, or what its parents handed over, does not fit: this error from the product's code.
+    BadInput(String),
+    /// Product code it called panicked, with this message, which names that code.
+    Panicked(String),
+    /// A rule or time function about its date failed with this error.
+    DateRuleFailed(String),
+}
+
+impl Fate {
+    /// The fate of a run whose input could not be built, or whose link's `.when` rule was false.
+    pub(crate) fn not_evaluated(error: NotEvaluated) -> Fate {
+        match error {
+            NotEvaluated::BadInput(error) => Fate::BadInput(error),
+            NotEvaluated::Panic(message) => Fate::Panicked(message),
+            NotEvaluated::LinkNotTaken { after, rule } => {
+                Fate::Skipped { because: SkippedBecause::LinkNotTaken, reason: reasons::link_not_taken(&after, &rule) }
+            }
+        }
+    }
+
+    fn skipped(because: SkippedBecause, reason: String) -> Fate {
+        Fate::Skipped { because, reason }
+    }
+}
+
+/// Decides a run whose input is `prepared` at `now`, asking `history` only what the conditions
+/// before each question leave open. A run that ignores conditions goes ahead; one whose chain does
+/// skips the `dates` rule and the window.
+pub(crate) async fn decide<H: History>(
+    registry: &Registry,
+    task: &RegisteredTask,
+    run: &RunFacts<'_>,
+    prepared: &Evaluated,
+    now: DateTime<Utc>,
+    history: &H,
+) -> Result<Fate, H::Error> {
+    if run.ignore_conditions {
+        return Ok(Fate::Go);
+    }
+    if !run.chain_ignores_conditions
+        && let Some(fate) = date_and_window(registry, task, run, &prepared.input, now)
+    {
+        return Ok(fate);
+    }
+    match &prepared.not_accepted {
+        None => {}
+        Some(NotAccepted::By(name)) => {
+            return Ok(Fate::skipped(SkippedBecause::NotAccepted, reasons::not_accepted(name)));
+        }
+        Some(NotAccepted::Failed(error)) => return Ok(Fate::not_evaluated(error.clone())),
+    }
+    // "Latest" means no newer date has run: older results must never overwrite newer ones. Not
+    // "older than today", which would skip a previous-date schedule's runs and runs that waited
+    // past midnight.
+    let date = run.for_date;
+    if task.spec.latest_date_only
+        && let Some(newer) = history.newest_success_after(task.spec.name, date).await?
+    {
+        return Ok(Fate::skipped(SkippedBecause::NotLatestDate, reasons::not_latest_date(date, newer)));
+    }
+    if run.started_by == StartedBy::Schedule
+        && unless_already_done(registry, run.schedule)
+        && let Some(by) = history.done_for(task.spec.name, &prepared.input_hash, date).await?
+    {
+        return Ok(Fate::skipped(SkippedBecause::AlreadyDone, reasons::already_done(by)));
+    }
+    for need in &task.needs {
+        let (met, what) = match need.test {
+            NeedTest::DoneWithin(within) => (
+                history.succeeded_within(need.task, within).await?,
+                format!("within {}", crate::units::format_duration(within)),
+            ),
+            NeedTest::DoneOnSameDate => {
+                // Met on a date the needed task does not have: it has no run to wait for.
+                let off = match registry.needed_date_off(need.task, date) {
+                    Ok(off) => off,
+                    Err(error) => return Ok(Fate::DateRuleFailed(error)),
+                };
+                (off || history.succeeded_on_date(need.task, date).await?, format!("for {date}"))
+            }
+        };
+        if !met {
+            let unmet = reasons::need_unmet(need.task, &what);
+            return Ok(Fate::skipped(SkippedBecause::NeedNotMet, reasons::skipped_need(&unmet)));
+        }
+    }
+    // Only a run its link started compares: a person's or a program's retry of a linked run that
+    // ended before it was prepared is started by `link` too, and names who retried it.
+    if run.started_by == StartedBy::Link
+        && !run.has_actor
+        && let Some(compared) = &prepared.when_changed
+    {
+        let per_value = matches!(task.spec.limits.turn, Turn::OneAtATimePer(_)).then_some(run.turn_key);
+        let last = history.last_success_through(task.spec.name, date, per_value, &compared.parents).await?;
+        if let Some(last) = last
+            && handed_over_the_same(compared, last.outputs.as_deref())
+        {
+            let reason = reasons::parent_output_unchanged(&compared.parents, last.finished_at, registry.zone);
+            return Ok(Fate::skipped(SkippedBecause::ParentOutputUnchanged, reason));
+        }
+    }
+    Ok(Fate::Go)
+}
+
+/// The task's `dates` rule and window about the run's date, which every start obeys, each function
+/// called once: a date the rule is false for is skipped, a run whose latest start (with its
+/// `start_within`) has passed expires, and a date whose `not_before` has not come waits. `None`
+/// when they let the run go on.
+fn date_and_window(
+    registry: &Registry,
+    task: &RegisteredTask,
+    run: &RunFacts<'_>,
+    input: &Value,
+    now: DateTime<Utc>,
+) -> Option<Fate> {
+    let date = run.for_date;
+    match task.date_off_by(date, Some(input)) {
+        Err(error) => return Some(Fate::DateRuleFailed(error)),
+        Ok(Some(rule)) => return Some(Fate::skipped(SkippedBecause::DateOff, reasons::date_off(date, rule))),
+        Ok(None) => {}
+    }
+    let window = match task.window(date, Some(input), registry.zone) {
+        Ok(window) => window.with_start_within(run.became_due, task.spec.limits.start_within),
+        Err(error) => return Some(Fate::DateRuleFailed(error)),
+    };
+    match window.call_at(now, registry.longest_call(task, run.timeout)) {
+        CallAt::PastLatestStart(latest) => {
+            Some(Fate::Expired { reason: reasons::past_latest_start(date, &latest, registry.zone) })
+        }
+        CallAt::NotReadyUntil(not_before) => Some(Fate::WaitsUntil {
+            at: not_before.at,
+            reason: reasons::waiting_for_date(date, &not_before, registry.zone),
+        }),
+        CallAt::Go => None,
+    }
+}
+
+/// What a queued run's stored times allow at `now`, before any worker may prepare it: past its
+/// `expires_at` the server's sweep ends it, and before its `run_at` no worker claims it. `None`
+/// once it may be claimed. The claim and the sweep test the same times in SQL
+/// (`store/claim.rs`, `store/sweeps.rs`); this is that rule for a caller with no database.
+pub(crate) fn before_claim(
+    registry: &Registry,
+    due_at: DateTime<Utc>,
+    run_at: DateTime<Utc>,
+    expires_at: Option<DateTime<Utc>>,
+    now: DateTime<Utc>,
+) -> Option<Fate> {
+    if let Some(expires_at) = expires_at.filter(|expires_at| *expires_at <= now) {
+        return Some(Fate::Expired { reason: reasons::expired(due_at, expires_at, registry.zone, None) });
+    }
+    (run_at > now).then(|| Fate::WaitsUntil { at: run_at, reason: reasons::queued_until(run_at) })
+}
+
+/// Whether the parents handed over to an earlier run, `earlier`, what they handed over to this
+/// one. Parent runs that are gone, or outputs that no longer read as their types, count as
+/// different: the run goes ahead.
+fn handed_over_the_same(compared: &ComparedHandOver, earlier: Option<&[Value]>) -> bool {
+    let Some(earlier) = earlier else { return false };
+    let what = "the output types of an earlier run's parents";
+    crate::guard::guarded(what, || (compared.key_of)(earlier)).is_ok_and(|key| key == compared.key)
+}
+
+/// Whether the schedule, in this build, has `.unless_already_done()`. A schedule a deploy removed
+/// has not: its run goes ahead.
+fn unless_already_done(registry: &Registry, schedule: Option<&str>) -> bool {
+    schedule.and_then(|name| registry.schedules.get(name)).is_some_and(|s| s.unless_already_done)
+}

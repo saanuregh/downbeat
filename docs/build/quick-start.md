@@ -170,5 +170,5 @@ and commands to paste.
 - [Tasks](tasks.md): everything about writing a task.
 - [Pipelines](pipelines.md): links between tasks, and conditions.
 - [Schedules](schedules.md): when tasks start.
-- [Testing](testing.md): test tasks, schedules and the definition.
+- [Testing](testing.md): test tasks, schedules, chains and the definition.
 - The [market example](../../crates/downbeat/examples/market/main.rs) is a small, complete product.

@@ -5,7 +5,7 @@
 
 use std::sync::Arc;
 
-use chrono::{DateTime, NaiveDate, NaiveDateTime, TimeZone};
+use chrono::{DateTime, NaiveDate, NaiveDateTime, TimeZone, Utc};
 use chrono_tz::Tz;
 use serde_json::Value;
 
@@ -85,6 +85,12 @@ impl<T: sealed::Erase<I, M, Answer = sealed::Time>, I, M> TimeFunction<I, M> for
 pub trait WindowTime: sealed::Answer<Erased = sealed::Time> {}
 
 impl<T: sealed::Answer<Erased = sealed::Time>> WindowTime for T {}
+
+/// The instant a [`WindowTime`] names, a local time read in `zone`; `None` for an `Option` that is
+/// `None`. For the test kit, whose clock takes the same times a time function returns.
+pub(crate) fn instant_of<T: WindowTime>(time: T, zone: Tz) -> Option<DateTime<Utc>> {
+    sealed::Answer::erase(time).0.map(|at| at.resolve(zone))
+}
 
 mod sealed {
     use super::{At, DateTime, NaiveDateTime, TimeZone};

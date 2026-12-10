@@ -1,28 +1,34 @@
-//! Preparing a run, before its function is first called: for a linked run, test its link's `.when`
-//! rule; build its input and test it with the task's `accepts` rule in the worker, store the
-//! input, check the task's `dates` rule and window about the run's date, and check
-//! `.unless_already_done()`, needs and the link's `.when_changed()` against history. A run that has
-//! begun its work is never prepared again; only its latest start is checked again before each later
-//! call. A run started with `ignore_conditions` checks none of it; a later run of the chain it
-//! started checks all but the `dates` rule and the window.
+//! Preparing a run, before its function is first called: for a linked run, read what its parents
+//! handed over; build its input and test its link's `.when` rule and the task's `accepts` rule in
+//! the worker ([`evaluate`]); store the input; then decide the run by [`conditions::decide`], which
+//! checks the task's `dates` rule and window about the run's date and asks the database, through
+//! [`StoreHistory`], about `latest_date_only`, `.unless_already_done()`, needs and the link's
+//! `.when_changed()`. A run that has begun its work is never prepared again; only its latest start
+//! is checked again before each later call. A run started with `ignore_conditions` checks none of
+//! it; a later run of the chain it started checks all but the `dates` rule and the window.
 
+use std::future::Future;
 use std::sync::Arc;
+use std::time::Duration;
 
-use crate::rpc::types::{FailedBecause, QueuedBecause, RunStatus, SkippedBecause, StartedBy};
+use crate::rpc::types::{FailedBecause, QueuedBecause, RunStatus, StartedBy};
+use chrono::NaiveDate;
 use serde_json::Value;
+use sqlx::PgPool;
+use uuid::Uuid;
 
 use super::call::{Limits, Unfinished, in_worker};
 use super::lease::{Lease, StopReason};
 use super::{CallFailure, Decision, WorkerContext};
-use crate::dates::{CallAt, LatestStart, Window};
-use crate::evaluate::{self, ComparedHandOver, Evaluated, HandedOver, NotAccepted, NotEvaluated};
-use crate::pipeline::NeedTest;
+use crate::conditions::{self, Fate, History, RunFacts};
+use crate::dates::{LatestStart, Window};
+use crate::evaluate::{self, HandedOver, NotEvaluated};
 use crate::reasons;
 use crate::registry::RegisteredTask;
 use crate::starting::turn_key;
 use crate::store::claim::{self, Counts, Held, Requeue};
 use crate::store::ending::Ending;
-use crate::store::history;
+use crate::store::history::{self, LastSuccess};
 use crate::store::runs::RunRow;
 use crate::task::Failure;
 
@@ -57,7 +63,7 @@ pub(crate) async fn prepare(
     let facts = super::CallFacts::new(context, task, run, started_at);
     let prepared = match prepared {
         Ok(Ok(prepared)) => prepared,
-        Ok(Err(error)) => return Err(not_evaluated(&facts, error)),
+        Ok(Err(error)) => return Err(decision_of(context, run, &facts, Fate::not_evaluated(error), started_at)),
         Err(unfinished) => return Err(cut_short(context, run, &facts, unfinished)),
     };
 
@@ -77,25 +83,96 @@ pub(crate) async fn prepare(
             Err(error) => return Err(Decision::database(error)),
         }
     }
-    if !run.ignore_conditions {
-        if !chain_ignores_conditions {
-            check_date(context, run, task, &prepared.input, &facts)?;
-        }
-        check_conditions(context, run, task, &prepared, &turn, &facts).await?;
+    let run_facts = RunFacts {
+        for_date: run.for_date,
+        started_by: run.started_by,
+        schedule: run.schedule.as_deref(),
+        has_actor: run.actor.is_some(),
+        ignore_conditions: run.ignore_conditions,
+        chain_ignores_conditions,
+        became_due: run.became_due(),
+        timeout: run.timeout_override(),
+        turn_key: &turn,
+    };
+    let now = chrono::Utc::now();
+    let history = StoreHistory(&context.pool);
+    let fate = conditions::decide(&context.registry, task, &run_facts, &prepared, now, &history)
+        .await
+        .map_err(Decision::database)?;
+    match fate {
+        Fate::Go => Ok(prepared.input),
+        fate => Err(decision_of(context, run, &facts, fate, now)),
     }
-    Ok(prepared.input)
 }
 
-/// How a run ends when its preparation called product code that stopped it.
-fn not_evaluated(facts: &super::CallFacts<'_>, error: NotEvaluated) -> Decision {
-    match error {
-        NotEvaluated::BadInput(error) => {
-            Decision::End(Ending::failed(FailedBecause::BadInput, reasons::bad_input(&error)))
+/// What to record for a run the conditions, or its preparation's product code, stopped, decided
+/// at `now`.
+fn decision_of(
+    context: &WorkerContext,
+    run: &RunRow,
+    facts: &super::CallFacts<'_>,
+    fate: Fate,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Decision {
+    match fate {
+        Fate::Go => Decision::Nothing,
+        Fate::Skipped { because, reason } => Decision::End(Ending::skipped(because, reason)),
+        Fate::Expired { reason } => {
+            let quietly = context.registry.expires_quietly(&run.task_name, run.schedule.as_deref());
+            Decision::End(Ending::expired(reason, quietly))
         }
-        NotEvaluated::Panic(message) => facts.fail(CallFailure::Panic, reasons::code_panicked(&message), Some(message)),
-        NotEvaluated::LinkNotTaken { after, rule } => {
-            Decision::End(Ending::skipped(SkippedBecause::LinkNotTaken, reasons::link_not_taken(&after, &rule)))
-        }
+        Fate::WaitsUntil { at, reason } => Decision::Requeue(Requeue {
+            delay: (at - now).to_std().unwrap_or_default(),
+            because: QueuedBecause::ScheduledLater,
+            reason,
+            counts: Counts::Neither,
+            call: None,
+        }),
+        Fate::BadInput(error) => Decision::End(Ending::failed(FailedBecause::BadInput, reasons::bad_input(&error))),
+        Fate::Panicked(message) => facts.fail(CallFailure::Panic, reasons::code_panicked(&message), Some(message)),
+        Fate::DateRuleFailed(error) => facts.date_rule_failed(&error),
+    }
+}
+
+/// The conditions' questions, answered from the database, one statement each.
+struct StoreHistory<'a>(&'a PgPool);
+
+impl History for StoreHistory<'_> {
+    type Error = sqlx::Error;
+
+    fn newest_success_after(
+        &self,
+        task: &str,
+        date: NaiveDate,
+    ) -> impl Future<Output = sqlx::Result<Option<NaiveDate>>> + Send {
+        history::newest_success_after(self.0, task, date)
+    }
+
+    fn done_for(
+        &self,
+        task: &str,
+        input_hash: &str,
+        date: NaiveDate,
+    ) -> impl Future<Output = sqlx::Result<Option<Uuid>>> + Send {
+        history::done_for(self.0, task, input_hash, date)
+    }
+
+    fn succeeded_on_date(&self, task: &str, date: NaiveDate) -> impl Future<Output = sqlx::Result<bool>> + Send {
+        history::succeeded_on_date(self.0, task, date)
+    }
+
+    fn succeeded_within(&self, task: &str, within: Duration) -> impl Future<Output = sqlx::Result<bool>> + Send {
+        history::succeeded_within(self.0, task, within)
+    }
+
+    fn last_success_through(
+        &self,
+        task: &str,
+        date: NaiveDate,
+        turn_key: Option<&str>,
+        parents: &[&str],
+    ) -> impl Future<Output = sqlx::Result<Option<LastSuccess>>> + Send {
+        history::last_success_through(self.0, task, date, turn_key, parents)
     }
 }
 
@@ -136,41 +213,6 @@ async fn handed_over(context: &WorkerContext, run: &RunRow) -> Result<HandedOver
     Ok(HandedOver { tasks, outputs })
 }
 
-/// The task's `dates` rule and window about the run's date, which every start obeys, each function
-/// called once: a date the rule is false for is skipped, a run whose latest start (with its
-/// `start_within`) has passed expires, and a date whose `not_before` has not come waits, spending
-/// nothing. A function that fails, such as one that panics, is a failed call, tried again as an
-/// error is.
-#[allow(clippy::result_large_err)]
-fn check_date(
-    context: &WorkerContext,
-    run: &RunRow,
-    task: &RegisteredTask,
-    input: &Value,
-    facts: &super::CallFacts<'_>,
-) -> Result<(), Decision> {
-    let registry = &context.registry;
-    let date = run.for_date;
-    let failed = |error: String| facts.date_rule_failed(&error);
-    if let Some(rule) = task.date_off_by(date, Some(input)).map_err(failed)? {
-        return Err(Decision::End(Ending::skipped(SkippedBecause::DateOff, reasons::date_off(date, rule))));
-    }
-    let window = task.window(date, Some(input), registry.zone).map_err(failed)?;
-    let window = window.with_start_within(run.became_due(), task.spec.limits.start_within);
-    let now = chrono::Utc::now();
-    match window.call_at(now, registry.longest_call(task, run.timeout_override())) {
-        CallAt::PastLatestStart(latest) => Err(expired(context, run, &latest)),
-        CallAt::NotReadyUntil(not_before) => Err(Decision::Requeue(Requeue {
-            delay: (not_before.at - now).to_std().unwrap_or_default(),
-            because: QueuedBecause::ScheduledLater,
-            reason: reasons::waiting_for_date(date, &not_before, registry.zone),
-            counts: Counts::Neither,
-            call: None,
-        })),
-        CallAt::Go => Ok(()),
-    }
-}
-
 /// The end of a run whose latest start, `latest`, has passed.
 fn expired(context: &WorkerContext, run: &RunRow, latest: &LatestStart) -> Decision {
     let registry = &context.registry;
@@ -207,109 +249,4 @@ pub(crate) fn check_latest_start_again(
         Some(latest) if chrono::Utc::now() > latest.at => Err(expired(context, run, &latest)),
         _ => Ok(()),
     }
-}
-
-#[allow(clippy::result_large_err)]
-async fn check_conditions(
-    context: &WorkerContext,
-    run: &RunRow,
-    task: &RegisteredTask,
-    prepared: &Evaluated,
-    turn: &str,
-    facts: &super::CallFacts<'_>,
-) -> Result<(), Decision> {
-    match &prepared.not_accepted {
-        None => {}
-        Some(NotAccepted::By(name)) => {
-            return Err(Decision::End(Ending::skipped(SkippedBecause::NotAccepted, reasons::not_accepted(name))));
-        }
-        Some(NotAccepted::Failed(error)) => return Err(not_evaluated(facts, error.clone())),
-    }
-    // "Latest" means no newer date has run: older results must never overwrite newer ones. Not
-    // "older than today", which would skip a previous-date schedule's runs and runs that waited
-    // past midnight.
-    let date = run.for_date;
-    if task.spec.latest_date_only
-        && let Some(newer) =
-            history::newest_success_after(&context.pool, &run.task_name, date).await.map_err(Decision::database)?
-    {
-        return Err(Decision::End(Ending::skipped(
-            SkippedBecause::NotLatestDate,
-            reasons::not_latest_date(date, newer),
-        )));
-    }
-    let pool = &context.pool;
-    if run.started_by == StartedBy::Schedule
-        && unless_already_done(context, run)
-        && let Some(by) =
-            history::done_for(pool, &run.task_name, &prepared.input_hash, date).await.map_err(Decision::database)?
-    {
-        return Err(Decision::End(Ending::skipped(SkippedBecause::AlreadyDone, reasons::already_done(by))));
-    }
-    for need in &task.needs {
-        let (met, what) = match need.test {
-            NeedTest::DoneWithin(within) => (
-                history::succeeded_within(pool, need.task, within).await.map_err(Decision::database)?,
-                format!("within {}", crate::units::format_duration(within)),
-            ),
-            NeedTest::DoneOnSameDate => {
-                (done_on_same_date(context, need.task, date, facts).await?, format!("for {date}"))
-            }
-        };
-        if met {
-            continue;
-        }
-        let unmet = reasons::need_unmet(need.task, &what);
-        return Err(Decision::End(Ending::skipped(SkippedBecause::NeedNotMet, reasons::skipped_need(&unmet))));
-    }
-    // Only a run its link started compares: a person's or a program's retry of a linked run that
-    // ended before it was prepared is started by `link` too, and names who retried it.
-    if run.started_by == StartedBy::Link
-        && run.actor.is_none()
-        && let Some(compared) = &prepared.when_changed
-    {
-        let per_value = matches!(task.spec.limits.turn, crate::task::Turn::OneAtATimePer(_)).then_some(turn);
-        let last = history::last_success_through(pool, &run.task_name, date, per_value, &compared.parents)
-            .await
-            .map_err(Decision::database)?;
-        if let Some(last) = last
-            && handed_over_the_same(compared, last.outputs.as_deref())
-        {
-            return Err(Decision::End(Ending::skipped(
-                SkippedBecause::ParentOutputUnchanged,
-                reasons::parent_output_unchanged(&compared.parents, last.finished_at, context.registry.zone),
-            )));
-        }
-    }
-    Ok(())
-}
-
-/// Whether the parents handed over to an earlier run, `earlier`, what they handed over to this
-/// one. Parent runs that are gone, or outputs that no longer read as their types, count as
-/// different: the run goes ahead.
-fn handed_over_the_same(compared: &ComparedHandOver, earlier: Option<&[Value]>) -> bool {
-    let Some(earlier) = earlier else { return false };
-    let what = "the output types of an earlier run's parents";
-    crate::guard::guarded(what, || (compared.key_of)(earlier)).is_ok_and(|key| key == compared.key)
-}
-
-/// Whether the run's schedule, in this build, has `.unless_already_done()`. A schedule a deploy removed has
-/// not: its run goes ahead.
-fn unless_already_done(context: &WorkerContext, run: &RunRow) -> bool {
-    run.schedule.as_deref().and_then(|name| context.registry.schedules.get(name)).is_some_and(|s| s.unless_already_done)
-}
-
-/// A `done_on_same_date` need is met by the needed task's success for the date, or when the date
-/// is not one of its dates: it then has no run to wait for. Its rule failing is a failed call.
-#[allow(clippy::result_large_err)]
-async fn done_on_same_date(
-    context: &WorkerContext,
-    needed: &str,
-    date: chrono::NaiveDate,
-    facts: &super::CallFacts<'_>,
-) -> Result<bool, Decision> {
-    if context.registry.needed_date_off(needed, date).map_err(|error| facts.date_rule_failed(&error))? {
-        return Ok(true);
-    }
-    history::succeeded_on_date(&context.pool, needed, date).await.map_err(Decision::database)
 }

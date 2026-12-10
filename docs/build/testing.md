@@ -1,6 +1,6 @@
 # Testing
 
-For product developers testing their tasks, schedules and definition. Everything here runs in
+For product developers testing their tasks, schedules, chains and definition. Everything here runs in
 `cargo test`, with no database and no waiting: the test chooses the clock.
 
 ## Testing a task
@@ -133,7 +133,7 @@ instant:
 
 `Schedules` reads no run history, so it lists every occurrence of an
 [`.unless_already_done()`](schedules.md#trying-until-the-work-is-done) schedule as running. Test what the
-option skips against a real database, with the product running.
+option skips with a [chain test](#testing-a-chain).
 
 In a test:
 
@@ -159,6 +159,65 @@ So a typo in a test fails, instead of looking like a schedule that is off.
 The [market example's tests](../../crates/downbeat/examples/market/tests.rs) use it: fetches every
 half hour of a trading day, a trading day and a Saturday at a glance, the next fetch after a Friday
 evening, and two missed during an hour's outage.
+
+## Testing a chain
+
+`downbeat::testing::ChainTest` plays out the definition's chains: which tasks start after a task
+succeeds, with what input, on which dates, and why a task does not start. It calls no task
+function and needs no database or async runtime: the test says how each run ends. Each run is
+decided by the worker's own conditions, in the worker's order, and a reason is the sentence the
+engine would store.
+
+In a `#[test]`, with the market example's pipeline:
+
+```rust
+let monday = date!("2026-11-23");
+let test = downbeat::testing::ChainTest::of(definition()).unwrap();
+let mut chain = test.fire("fetch_prices", monday.and_time(time!("10:15")));
+let prices = Prices { date: monday, count: 600, digest: "a1".into(), fetched_at: String::new() };
+chain.succeeds(fetch_prices, &prices);
+assert_eq!(chain.ready(), ["build_candles"]);
+assert_eq!(chain.input_of(build_candles), Some(prices.clone()));
+chain.succeeds(build_candles, &Candles { date: monday, rows: 60 });
+
+// The same prices again, for the same date: the link's `.when_changed()` skips the candles.
+let mut again = test.fire("fetch_prices", monday.and_time(time!("10:45")));
+again.succeeds(fetch_prices, &prices);
+let reason = again.why_not(build_candles).unwrap();
+assert!(reason.starts_with("Skipped: what fetch_prices handed over is unchanged"), "{reason}");
+```
+
+| On the `ChainTest` | What it does |
+| --- | --- |
+| `ChainTest::of(definition())` | Builds the definition as a role would, or fails with `check`'s problems. The clock starts at the real time. |
+| `.clock_at(time)` | Moves the clock: a local time (`NaiveDateTime`) in the definition's zone, or an instant. Every chain reads it. |
+| `.start(task, date)`, `.start_with(task, date, &input)` | A chain a person starts for the date, at the clock's time; `start_with` for a task that takes an input. A start the engine would refuse (the task is off, or the input does not fit) panics. |
+| `.fire(schedule, at)` | The chain the schedule's occurrence at `at` starts, decided as firing decides it: its `.on` rule, its date picker, its task's `dates` rule and `.unless_already_done()`, with its window stored on the run. The clock moves to `at`. |
+| `.followers_of(task)` | The tasks linked directly after the task, sorted by name. |
+| `.leads_to(task)` | Every task a run of it can lead to, nearest first. |
+
+| On a chain | What it does |
+| --- | --- |
+| `.succeeds(task, &output)` | The task's run succeeds with this output, at the clock's time. Each follower one of whose links has every parent succeeded in the chain gets a run, decided at once: its link's `.when`, `.map` or `.with_input`, its `dates` rule and window, `accepts`, `latest_date_only`, needs and `.when_changed()`. |
+| `.skips(task)`, `.fails(task)` | The task's run ends skipped, or failed with its retries spent. As in the engine, a follower starts only when every parent of its link succeeded, so neither starts one. |
+| `.ready()` | The tasks whose runs would start a try now. |
+| `.waiting()` | Each run that waits, as a `Waiting` with its `task`, the time it waits `until` (its date's `not_before`, or the earliest start its schedule stored) and the `reason`. |
+| `.why_not(task)` | Why the task does not run: the reason its run was skipped, expired or failed before its function was called, or why it waits; why its occurrence made no run; or, for a task with no run in the chain, the parent it waits for or how that parent ended. `None` when its run is ready, or the test ended it. |
+| `.input_of(task)` | The input its run gets, typed; `None` without a run, or when the input could not be built, as after a false `.when` rule. |
+
+The rules a chain test keeps:
+
+- A success is recorded in the `ChainTest`, so a later chain's `latest_date_only`,
+  `.unless_already_done()`, needs and `.when_changed()` see it.
+- A run is decided when it is created. A run that waits is decided again at the time it waits for,
+  once `.clock_at` passes it, as a worker prepares a run as soon as it may.
+- Ending a run that is not ready panics, with its state.
+- Dated overrides, pauses, queues, turns, joining a run already queued for the same work, retries
+  and dry runs are left out: they need the database or a running function.
+
+The [market example's chain tests](../../crates/downbeat/examples/market/tests/chains.rs) show a
+join, a `.when` rule, a `not_before` and a `start_by`, `.when_changed()` and
+`.unless_already_done()`.
 
 ## Check
 

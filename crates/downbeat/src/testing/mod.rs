@@ -1,6 +1,7 @@
 //! The test kit: run a task function with a [`TestRun`] and read what it did, check a definition
-//! with [`check`], and ask a definition's [`Schedules`] about any date or instant, with
-//! no database and no waiting. The clock is whatever the test passes in.
+//! with [`check`], ask a definition's [`Schedules`] about any date or instant, and play out its
+//! chains with a [`ChainTest`], with no database and no waiting. The clock is whatever the test
+//! passes in.
 //!
 //! ```ignore
 //! let schedules = downbeat::testing::Schedules::of(definition_for(Deployment::Production)).unwrap();
@@ -9,11 +10,15 @@
 //! assert_eq!(times.first().unwrap().local().time(), time!("09:15"));
 //! ```
 
+mod chain_test;
 mod schedules;
 pub(crate) mod test_call;
+mod test_chain;
 mod test_run;
 
+pub use chain_test::ChainTest;
 pub use schedules::{Firing, ScheduleLookup, Schedules, TaskSchedules};
+pub use test_chain::{TestChain, Waiting};
 pub use test_run::{TestRun, TestState};
 
 use crate::definition::Definition;

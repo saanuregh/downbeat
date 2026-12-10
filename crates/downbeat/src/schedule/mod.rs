@@ -18,7 +18,7 @@ use crate::task::TaskData;
 
 pub(crate) use on::OnRule;
 pub use rule::{DateRule, TimeFunction, WindowTime};
-pub(crate) use rule::{DatesRule, TimeFn, erase_rule, erase_time};
+pub(crate) use rule::{DatesRule, TimeFn, erase_rule, erase_time, instant_of};
 pub(crate) use times::{CompiledSchedule, DayPlan, Times};
 pub(crate) use window::{RunWindow, ScheduleWindow};
 

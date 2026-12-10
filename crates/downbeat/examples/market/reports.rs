@@ -1,10 +1,11 @@
 //! The reports a trading day leads to, and the office's routine tasks around it.
 //!
-//! It shows joins and `.map` on links, a `dates` rule with a `not_before` time, a task that only
-//! cares about the newest date, a task run twice for one date, and the other forms a schedule can
-//! take: in another zone, on days of the month, in production only, slower in dev.
+//! It shows joins and `.map` on links, a `dates` rule with `not_before` and `start_by` times, a
+//! follower with a `dates` rule of its own, a task that only cares about the newest date, a task
+//! run twice for one date, and the other forms a schedule can take: in another zone, on days of
+//! the month, in production only, slower in dev.
 
-use downbeat::chrono::{Datelike as _, NaiveDateTime, Timelike};
+use downbeat::chrono::{Datelike as _, Days, NaiveDateTime, Timelike};
 use downbeat::prelude::*;
 
 use crate::{Candles, Deployment, Market, Prices, build_candles, fetch_prices, trading_days};
@@ -14,7 +15,13 @@ pub(crate) fn market_close(date: NaiveDate) -> NaiveDateTime {
     date.and_time(time!("15:30"))
 }
 
-/// The day's report, from its prices and its candles, written once the market has closed.
+/// The latest a day's report is worth writing: 09:00 the next morning, before the next session.
+pub(crate) fn next_morning(date: NaiveDate) -> NaiveDateTime {
+    (date + Days::new(1)).and_time(time!("09:00"))
+}
+
+/// The day's report, from its prices and its candles, written once the market has closed and by
+/// the next morning.
 #[task]
 pub(crate) async fn day_report(run: Run, date: ForDate, (prices, candles): (Prices, Candles)) -> TaskResult<String> {
     run.progress(format!("{} prices, {} candles", prices.count, candles.rows));
@@ -23,7 +30,7 @@ pub(crate) async fn day_report(run: Run, date: ForDate, (prices, candles): (Pric
 
 /// A one-line digest of the day for the morning email: just how many prices traded.
 #[task]
-async fn day_digest(run: Run, date: ForDate, count: u32) -> TaskResult<String> {
+pub(crate) async fn day_digest(run: Run, date: ForDate, count: u32) -> TaskResult<String> {
     run.progress(format!("digesting {date}"));
     Ok(format!("{date}: {count} prices"))
 }
@@ -51,13 +58,13 @@ async fn publish_summary(run: Run, date: ForDate, rows: u32) -> TaskResult<()> {
 
 /// Closes the day's ledger at 23:30, every calendar day, trading or not: it has no dates rule.
 #[task]
-async fn close_ledger(run: Run, date: ForDate) -> TaskResult<()> {
+pub(crate) async fn close_ledger(run: Run, date: ForDate) -> TaskResult<()> {
     run.progress(format!("closing the ledger of {date}"));
     Ok(())
 }
 
-/// Exports the closed ledger with the accounting team's program, which reports only its exit
-/// status. The date is passed as a value and reaches the program as `TASK_DATE` too.
+/// Exports a trading day's closed ledger with the accounting team's program, which reports only
+/// its exit status. The date is passed as a value and reaches the program as `TASK_DATE` too.
 #[program]
 pub(crate) fn export_ledger(date: ForDate) -> Program {
     Program::new("/bin/sh")
@@ -111,7 +118,12 @@ fn price_count((prices, _): (Prices, Candles)) -> u32 {
 }
 
 pub(crate) fn reports(pipeline: &mut Pipeline<Market>, deployment: Deployment) {
-    pipeline.task(day_report).dates(trading_days).not_before(market_close).after((fetch_prices, build_candles));
+    pipeline
+        .task(day_report)
+        .dates(trading_days)
+        .not_before(market_close)
+        .start_by(next_morning)
+        .after((fetch_prices, build_candles));
     pipeline.task(day_digest).dates(trading_days).after((fetch_prices, build_candles).map(price_count));
     pipeline.task(refresh_cache).latest_date_only().after(build_candles);
     pipeline
@@ -121,7 +133,9 @@ pub(crate) fn reports(pipeline: &mut Pipeline<Market>, deployment: Deployment) {
         .schedule(daily_at(time!("07:30")).named("summarise_day_next_morning").for_previous_date());
     pipeline.task(publish_summary).dates(trading_days).after(summarise_day);
     pipeline.task(close_ledger).schedule(daily_at(time!("23:30")));
-    pipeline.task(export_ledger).after(close_ledger);
+    // A follower checks its own dates rule: the ledger closes every day, and only a trading day's
+    // is exported.
+    pipeline.task(export_ledger).dates(trading_days).after(close_ledger);
     pipeline.task(monthly_invoices).schedule(daily_at(time!("06:00")).on(invoice_days));
     // In dev, the database is not backed up, and the feed is polled once per quarter hour when it
     // publishes, so the demo's console is not flooded with skips.

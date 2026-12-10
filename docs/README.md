@@ -13,7 +13,7 @@ Every page, grouped by reader. Each page opens with who it is for and what it gi
 | [Program tasks](build/program-tasks.md) | Running another program as a task, or as one step of a task. |
 | [Pipelines](build/pipelines.md) | Links, joins, chains, branches with `.when`, needs, `.with_input`, named `.map` functions, `.when_changed()`, and the same-work rules. |
 | [Schedules](build/schedules.md) | `daily_at`, `every`, a schedule's rule (`.on`), picking a run's date, special days, zones, different deployments, late occurrences. |
-| [Testing](build/testing.md) | Testing tasks and schedules without a database, and `check`. |
+| [Testing](build/testing.md) | Testing tasks, schedules and chains without a database, and `check`. |
 
 ## Run: operators deploying the product
 
