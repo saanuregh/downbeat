@@ -170,7 +170,8 @@ fn the_year_pass_reports_a_schedule_input_the_task_does_not_accept() {
 #[test]
 fn the_year_pass_reports_a_date_whose_start_by_is_not_after_its_not_before() {
     let problems = problems();
-    let line = problems.iter().find(|problem| problem.starts_with("window_backwards: ")).expect("{problems:#?}");
+    let line = problems.iter().find(|problem| problem.starts_with("window_backwards: "));
+    let line = line.unwrap_or_else(|| panic!("{problems:#?}"));
     assert!(line.contains("start_by closes_at_five_pm") && line.contains("not_before opens_at_six_pm"), "{line}");
     assert!(!problems.iter().any(|problem| problem.starts_with("window_forwards")), "{problems:#?}");
 }

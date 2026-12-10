@@ -2,12 +2,12 @@
 
 use std::collections::{HashMap, VecDeque};
 
-use crate::rpc::types::{AuditAction, ChainNode, ChainView, RunStatus, RunSummary};
+use crate::rpc::types::{AuditAction, ChainNode, ChainView, RunSummary};
 use serde_json::json;
 use uuid::Uuid;
 
 use super::{Acted, Actor, Error, Mode, Operations};
-use crate::reasons::{self, NotInChain};
+use crate::reasons::{self, NotInChain, ParentRun};
 use crate::registry::RegisteredTask;
 use crate::store::chains::{self, ChainRow};
 use crate::store::ending::{HistoryRow, lock_chain};
@@ -135,19 +135,16 @@ fn why_not(
     if let Some(task) = left_out_for {
         return reasons::not_in_chain(NotInChain::NoDryRun(task));
     }
-    for parent in parents {
-        if unfinished.iter().any(|run| &run.task_name == parent) {
-            return reasons::not_in_chain(NotInChain::ParentUnfinished(parent));
+    reasons::not_in_chain(reasons::parent_holding_back(parents.iter().map(String::as_str), |parent| {
+        if unfinished.iter().any(|run| run.task_name == parent) {
+            ParentRun::Unfinished
+        } else {
+            ended
+                .iter()
+                .find(|row| row.task_name == parent)
+                .map_or(ParentRun::NotRun, |row| ParentRun::Ended(row.status))
         }
-        match ended.iter().find(|row| &row.task_name == parent) {
-            None => return reasons::not_in_chain(NotInChain::ParentNotRun(parent)),
-            Some(row) if row.status != RunStatus::Succeeded => {
-                return reasons::not_in_chain(NotInChain::ParentEnded(parent, row.status));
-            }
-            Some(_) => {}
-        }
-    }
-    reasons::not_in_chain(NotInChain::Otherwise)
+    }))
 }
 
 /// Cancels the chain: everything queued or running in it stops; nothing more is created.

@@ -29,6 +29,9 @@ pub(crate) struct Claimed {
 /// still read one by one: a run is passed over while another run holds its turn key, or while
 /// another try of its task with its input runs, whatever its date (rule 2). A linked run not yet
 /// prepared has neither, so it is claimed and finds a taken turn when its function would start.
+///
+/// The `run_at` and `expires_at` tests are the rule `conditions::before_claim` states for the test
+/// kit; change them together.
 pub(crate) async fn claim(
     executor: impl sqlx::PgExecutor<'_>,
     queue: &str,

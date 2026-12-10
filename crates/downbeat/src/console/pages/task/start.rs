@@ -1,6 +1,6 @@
 //! Starting a task by hand, and running one of its schedules now.
 //!
-//! `GET /tasks/{name}/start` is the start form: the date a dated task's run is for, its input from
+//! `GET /tasks/{name}/start` is the start form: the date the run is for, its input from
 //! its shape (filled from its last run's input, or from a schedule's with `?schedule=`), and the
 //! start options. It posts to `POST /tasks/{name}/start`, which shows the form again with each
 //! field's error, or the preview, then starts the run on confirm and opens it.

@@ -13,7 +13,7 @@ use uuid::Uuid;
 use super::chain_test::{Shared, Success, answered, lock};
 use crate::conditions::{self, Fate, RunFacts};
 use crate::evaluate::{self, HandedOver};
-use crate::reasons::{self, NotInChain};
+use crate::reasons::{self, NotInChain, ParentRun};
 use crate::rpc::types::{RunStatus, StartedBy};
 use crate::starting::turn_key;
 use crate::task::{Task, decode};
@@ -245,16 +245,13 @@ impl Runs {
         }
         // The link through which the chain reaches the task, as the console's chain view finds it.
         let link = registered.links.iter().find(|link| link.parents.iter().any(|parent| reachable.contains(parent)));
-        for parent in link.map_or_default(|link| link.parents.clone()) {
-            let why = match self.run_of(parent).map(|run| &run.state) {
-                None => NotInChain::ParentNotRun(parent),
-                Some(RunState::Waiting { .. } | RunState::Ready) => NotInChain::ParentUnfinished(parent),
-                Some(RunState::Ended { status: RunStatus::Succeeded, .. }) => continue,
-                Some(RunState::Ended { status, .. }) => NotInChain::ParentEnded(parent, *status),
-            };
-            return Some(reasons::not_in_chain(why));
-        }
-        Some(reasons::not_in_chain(NotInChain::Otherwise))
+        let parents = link.map_or_default(|link| link.parents.clone());
+        let why = reasons::parent_holding_back(parents, |parent| match self.run_of(parent).map(|run| &run.state) {
+            None => ParentRun::NotRun,
+            Some(RunState::Waiting { .. } | RunState::Ready) => ParentRun::Unfinished,
+            Some(RunState::Ended { status, .. }) => ParentRun::Ended(*status),
+        });
+        Some(reasons::not_in_chain(why))
     }
 
     fn run_of(&self, task: &str) -> Option<&ChainRun> {

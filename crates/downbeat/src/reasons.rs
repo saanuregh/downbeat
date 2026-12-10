@@ -355,6 +355,30 @@ pub(crate) enum NotInChain<'a> {
     Otherwise,
 }
 
+/// Where a parent's run stands in a chain, for [`parent_holding_back`].
+pub(crate) enum ParentRun {
+    NotRun,
+    Unfinished,
+    Ended(RunStatus),
+}
+
+/// Why a task has no run in a chain, from its parents in its link's order: the first parent that
+/// has not run, has not finished, or ended other than succeeded; `Otherwise` when none did.
+pub(crate) fn parent_holding_back<'a>(
+    parents: impl IntoIterator<Item = &'a str>,
+    run_of: impl Fn(&str) -> ParentRun,
+) -> NotInChain<'a> {
+    for parent in parents {
+        match run_of(parent) {
+            ParentRun::NotRun => return NotInChain::ParentNotRun(parent),
+            ParentRun::Unfinished => return NotInChain::ParentUnfinished(parent),
+            ParentRun::Ended(RunStatus::Succeeded) => {}
+            ParentRun::Ended(status) => return NotInChain::ParentEnded(parent, status),
+        }
+    }
+    NotInChain::Otherwise
+}
+
 pub(crate) fn not_in_chain(why: NotInChain<'_>) -> String {
     match why {
         NotInChain::ChainCancelled => "Did not run: the chain was cancelled.".to_owned(),

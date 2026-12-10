@@ -65,6 +65,9 @@ pub(crate) async fn lost(
 /// Nothing stores `paused` as the reason a run waits: a paused run is not looked at. So a run with
 /// no more particular wait recorded (none, a free worker, or a later start time) is read as
 /// `paused` when a pause holds it now.
+///
+/// The `expires_at` test is the rule `conditions::before_claim` states for the test kit; change
+/// them together.
 pub(crate) async fn expired(
     executor: impl sqlx::PgExecutor<'_>,
     limit: i64,
